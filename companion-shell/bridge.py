@@ -74,6 +74,59 @@ def volume():
         return None
 
 
+def quiet(args):
+    try:
+        return output(args)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def brightness():
+    if not shutil.which("brightnessctl"):
+        return None
+    # Machine-readable form: device,class,current,percent%,max
+    fields = quiet(["brightnessctl", "-m"]).strip().split(",")
+    if len(fields) < 5 or fields[1] != "backlight" or not fields[3].endswith("%"):
+        return None
+    try:
+        return max(0, min(100, int(fields[3][:-1])))
+    except ValueError:
+        return None
+
+
+def wifi():
+    if not shutil.which("nmcli"):
+        return None
+    radio = quiet(["nmcli", "-t", "-f", "WIFI", "radio"]).strip()
+    if radio not in ("enabled", "disabled"):
+        return None
+    name = ""
+    for line in quiet(["nmcli", "-t", "-f", "TYPE,STATE,CONNECTION", "device"]).splitlines():
+        kind, _, rest = line.partition(":")
+        state, _, connection = rest.partition(":")
+        if kind == "wifi" and state == "connected":
+            name = connection.replace("\\:", ":")
+            break
+    return {"enabled": radio == "enabled", "name": name}
+
+
+def bluetooth():
+    if not shutil.which("bluetoothctl"):
+        return None
+    powered = re.search(r"^\s*Powered:\s*(yes|no)\s*$", quiet(["bluetoothctl", "show"]), re.MULTILINE)
+    return {"enabled": powered[1] == "yes"} if powered else None
+
+
+def status():
+    return {"sound": volume(), "brightness": brightness(), "wifi": wifi(), "bluetooth": bluetooth()}
+
+
+def percent(text):
+    if not re.fullmatch(r"\d{1,3}", text) or int(text) > 100:
+        raise ValueError("Level out of range")
+    return int(text)
+
+
 def capabilities():
     try:
         shortcuts = dbus("org.kde.kglobalaccel", "/component/kwin", "org.kde.kglobalaccel.Component", "shortcutNames")
@@ -117,8 +170,8 @@ def main(args):
         return windows()
     if args == ["capabilities"]:
         return capabilities()
-    if args == ["volume"]:
-        return volume()
+    if args == ["status"]:
+        return status()
     if args == ["home", ""]:
         names = dbus("org.kde.kglobalaccel", "/component/kwin", "org.kde.kglobalaccel.Component", "shortcutNames")
         home = next((name for name in ("Show Desktop", "Overview") if name in names), "")
@@ -136,7 +189,20 @@ def main(args):
             output(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])
         else:
             output(["wpctl", "set-volume", "-l", "1", "@DEFAULT_AUDIO_SINK@", "5%+" if args[1] == "up" else "5%-"])
-        return volume()
+        return status()
+    if len(args) == 2 and args[0] == "volume":
+        output(["wpctl", "set-volume", "-l", "1", "@DEFAULT_AUDIO_SINK@", f"{percent(args[1]) / 100:.2f}"])
+        return status()
+    if len(args) == 2 and args[0] == "brightness":
+        # Never go fully dark from a touch slider.
+        output(["brightnessctl", "-q", "set", f"{max(1, percent(args[1]))}%"])
+        return status()
+    if len(args) == 2 and args[0] == "wifi" and args[1] in ("on", "off"):
+        output(["nmcli", "radio", "wifi", args[1]])
+        return status()
+    if len(args) == 2 and args[0] == "bluetooth" and args[1] in ("on", "off"):
+        output(["bluetoothctl", "power", args[1]])
+        return status()
     raise ValueError("Unknown action")
 
 

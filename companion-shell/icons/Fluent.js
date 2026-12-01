@@ -8,12 +8,14 @@ var aliases = {
     "edit-find": "search", "system-search": "search",
     "view-split-left-right": "columns", "view-split-top-bottom": "columns",
     "view-grid-symbolic": "grid", "view-restore": "restore", "edit-undo": "restore",
-    "go-previous": "restore", "window-close": "dismiss",
+    "go-previous": "back", "window-close": "dismiss",
     "audio-volume-high": "speaker", "input-keyboard": "keyboard",
     "preferences-desktop-color": "palette", "video-display-brightness": "sun"
 };
 var names = ["bell", "home", "apps", "windows", "search", "settings", "swap", "columns", "grid",
-             "speaker", "sun", "dismiss", "restore", "keyboard", "palette", "list"];
+             "speaker", "sun", "dismiss", "restore", "keyboard", "palette", "list",
+             // Drawn for this shell, not from the Fluent set.
+             "wifi", "bluetooth", "next", "back", "display", "battery"];
 
 function urlFor(id) {
     var name = aliases[id] || id;

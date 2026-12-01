@@ -7,6 +7,8 @@ import Quickshell.Io
 import Quickshell.Wayland
 import "design.js" as Design
 import "icons/Fluent.js" as Fluent
+import "app-icons" as Artwork
+import "app-launch" as AppLaunch
 
 Scope {
     id: scene
@@ -56,7 +58,24 @@ Scope {
     property bool notificationModule: false
     property string notificationPhase: "idle"
     readonly property bool notificationBusy: notificationPhase !== "idle"
-    property var sound: null
+    // Volume, brightness and radios, read while the control center is open.
+    property var device: null
+    readonly property var sound: device ? device.sound : null
+    readonly property var deviceVerbs: ["sound", "volume", "brightness", "wifi", "bluetooth"]
+    readonly property var pinnedEntries: {
+        const found = [];
+        for (const id of theme.pinnedApps || []) {
+            const entry = Artwork.AppIcons.entries[String(id).toLowerCase()];
+            if (entry && !found.includes(entry)) found.push(entry);
+        }
+        return found;
+    }
+    AppLaunch.AppLauncher { id: pinnedLauncher; dark: scene.theme.isDark === true }
+    function launchPinned(entry) {
+        dismissDock();
+        pinnedLauncher.launch(entry, scene.theme.styleApps, scene.theme.flavour);
+    }
+    Loader { id: battery; source: Qt.resolvedUrl("BatteryState.qml") }
     property string windowMessage: ""
     property string actionMessage: ""
     readonly property string helper: Quickshell.shellPath("bridge.py")
@@ -131,6 +150,10 @@ Scope {
         target: "dock-" + scene.targetScreen.name
         function showDock(): void { scene.showDockFromControls(true); }
         function showControls(): void { scene.openPage("controls"); }
+        function showApps(): void { scene.openPage("apps"); }
+        function showWindows(): void { scene.openPage("windows"); }
+        function showAppearance(): void { scene.openPage("appearance"); }
+        function closePage(): void { if (!scene.notificationBusy) scene.page = ""; }
     }
 
     function openPage(name) {
@@ -140,7 +163,7 @@ Scope {
         page = name;
         actionMessage = "";
         if (name === "windows") refreshWindows();
-        if (name === "controls") readSound.running = true;
+        if (name === "controls" || name === "appearance") readSound.running = true;
     }
     function refreshWindows() {
         if (!readWindows.running) readWindows.running = true;
@@ -282,11 +305,11 @@ Scope {
     Timer { interval: 3500; running: scene.page === "windows"; repeat: true; onTriggered: scene.refreshWindows() }
     Process {
         id: readSound
-        command: ["python3", scene.helper, "volume"]
+        command: ["python3", scene.helper, "status"]
         stdout: StdioCollector {
             onStreamFinished: {
                 const result = scene.parse(text);
-                scene.sound = result.ok ? result.value : null;
+                scene.device = result.ok ? result.value : null;
             }
         }
     }
@@ -302,8 +325,8 @@ Scope {
                     scene.actionQueue = [];
                     scene.actionMessage = result.message || "실행하지 못했습니다. 다시 시도하세요.";
                     if (action.verb === "activate") scene.refreshWindows();
-                } else if (action.verb === "sound") {
-                    scene.sound = result.value;
+                } else if (scene.deviceVerbs.includes(action.verb)) {
+                    scene.device = result.value;
                 } else {
                     // The sheet closes, so taps queued behind this action no longer apply.
                     scene.actionQueue = [];
@@ -413,20 +436,38 @@ Scope {
                 id: statusRow
                 x: status.x - statusBody.x + (status.width - width) / 2
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: 6
+                spacing: 12
+                Text {
+                    text: Qt.locale("ko_KR").toString(scene.clock.date, "M월 d일 ddd")
+                    font.family: scene.theme.fontFamily
+                    font.pixelSize: 14
+                    font.variableAxes: scene.theme.fontAxes(Font.Normal)
+                    color: scene.theme.secondary
+                }
+                RowLayout {
+                    visible: battery.item !== null && battery.item.present === true
+                    spacing: 4
+                    ShellGlyph {
+                        theme: scene.theme
+                        source: Fluent.urlFor("battery")
+                        Layout.preferredWidth: 18
+                        Layout.preferredHeight: 18
+                    }
+                    Text {
+                        text: battery.item ? battery.item.percent + "%" : ""
+                        font.family: scene.theme.fontFamily
+                        font.pixelSize: 14
+                        font.variableAxes: scene.theme.fontAxes(Font.Normal)
+                        color: scene.theme.ink
+                    }
+                }
                 Text {
                     text: status.text
                     font.family: scene.theme.fontFamily
                     font.pixelSize: 15
-                    font.weight: Font.DemiBold
-                    font.variableAxes: scene.theme.fontAxes(Font.DemiBold)
+                    font.weight: Font.Bold
+                    font.variableAxes: scene.theme.fontAxes(Font.Bold)
                     color: scene.theme.ink
-                }
-                ShellGlyph {
-                    theme: scene.theme
-                    source: Fluent.urlFor("configure")
-                    Layout.preferredWidth: 14
-                    Layout.preferredHeight: 14
                 }
             }
         }
@@ -434,7 +475,7 @@ Scope {
             id: status
             x: scene.flatClock ? parent.width - width - 8 : statusBody.x
             y: scene.flatClock ? 0 : statusBody.y + statusBody.height - height
-            implicitWidth: Math.max(Design.touchTarget + 32, statusRow.implicitWidth + 20)
+            implicitWidth: Math.max(Design.touchTarget + 32, statusRow.implicitWidth + 28)
             width: implicitWidth
             height: scene.flatClock ? statusBody.height : Design.touchTarget
             text: Qt.formatTime(scene.clock.date, "HH:mm")
@@ -449,8 +490,7 @@ Scope {
     PanelWindow {
         id: dock
         readonly property int contentInset: 8
-        readonly property int slotWidth: Math.ceil(Math.max(dockApps.implicitWidth, dockHome.implicitWidth, dockWindows.implicitWidth))
-        readonly property real buttonRadius: Math.max(0, dockBody.radius - contentInset)
+        readonly property int buttonSize: 56
         property real reveal: scene.dockShown ? 1 : 0
         Behavior on reveal {
             NumberAnimation {
@@ -514,32 +554,82 @@ Scope {
                 id: dockRow
                 anchors.fill: parent
                 anchors.margins: dock.contentInset
-                spacing: dock.contentInset
+                spacing: 4
                 TouchButton {
                     id: dockApps
                     theme: scene.theme
-                    Layout.preferredWidth: dock.slotWidth
-                    Layout.preferredHeight: 50
-                    curve: dock.buttonRadius
+                    Layout.preferredWidth: dock.buttonSize
+                    Layout.preferredHeight: dock.buttonSize
+                    curve: dock.buttonSize / 2
+                    iconSize: 24
                     symbol: "view-grid"
-                    text: "앱"
                     label: "앱 보관함"
-                    accent: true
+                    strong: true
                     Keys.onReturnPressed: scene.openPage("apps")
                     Keys.onEnterPressed: scene.openPage("apps")
                     onClicked: scene.openPage("apps")
                 }
+                Rectangle {
+                    visible: scene.pinnedEntries.length > 0
+                    Layout.preferredWidth: 1
+                    Layout.preferredHeight: 28
+                    Layout.leftMargin: 8
+                    Layout.rightMargin: 8
+                    color: scene.theme.tint
+                }
+                Repeater {
+                    model: scene.pinnedEntries
+                    QQC.Button {
+                        id: pinned
+                        required property var modelData
+                        Layout.preferredWidth: dock.buttonSize
+                        Layout.preferredHeight: dock.buttonSize
+                        padding: 0
+                        focusPolicy: Qt.StrongFocus
+                        Accessible.name: modelData.name
+                        Keys.onReturnPressed: scene.launchPinned(modelData)
+                        Keys.onEnterPressed: scene.launchPinned(modelData)
+                        onClicked: scene.launchPinned(modelData)
+                        background: PressSurface {
+                            id: pinnedFace
+                            theme: scene.theme
+                            pressed: pinned.down
+                            hovered: pinned.hovered
+                            keyboardFocus: pinned.visualFocus
+                            baseColor: "transparent"
+                            curve: 18
+                        }
+                        contentItem: Item {
+                            transform: Translate { x: pinnedFace.contentOffsetX; y: pinnedFace.contentOffset }
+                            Image {
+                                anchors.centerIn: parent
+                                width: 44
+                                height: 44
+                                sourceSize: Qt.size(64, 64)
+                                fillMode: Image.PreserveAspectFit
+                                source: Artwork.AppIcons.source(pinned.modelData, "", "application-x-executable")
+                            }
+                        }
+                    }
+                }
+                Rectangle {
+                    Layout.preferredWidth: 1
+                    Layout.preferredHeight: 28
+                    Layout.leftMargin: 8
+                    Layout.rightMargin: 8
+                    color: scene.theme.tint
+                }
                 TouchButton {
                     id: dockHome
                     theme: scene.theme
-                    Layout.preferredWidth: dock.slotWidth
-                    Layout.preferredHeight: 50
-                    curve: dock.buttonRadius
-                    text: "홈"
+                    Layout.preferredWidth: dock.buttonSize
+                    Layout.preferredHeight: dock.buttonSize
+                    curve: dock.buttonSize / 2
+                    iconSize: 24
                     label: scene.homeAction === "Overview" ? "한눈에 보기" : "바탕 화면 보기"
                     symbol: "user-home"
-                    enabled: !!scene.homeAction
-                    filled: false
+                    visible: !!scene.homeAction
+                    plain: true
                     Keys.onReturnPressed: scene.showHome()
                     Keys.onEnterPressed: scene.showHome()
                     onClicked: scene.showHome()
@@ -547,12 +637,13 @@ Scope {
                 TouchButton {
                     id: dockWindows
                     theme: scene.theme
-                    Layout.preferredWidth: dock.slotWidth
-                    Layout.preferredHeight: 50
-                    curve: dock.buttonRadius
+                    Layout.preferredWidth: dock.buttonSize
+                    Layout.preferredHeight: dock.buttonSize
+                    curve: dock.buttonSize / 2
+                    iconSize: 24
                     symbol: "preferences-system-windows"
-                    text: "열린 창"
-                    filled: false
+                    label: "열린 창"
+                    plain: true
                     Keys.onReturnPressed: scene.openPage("windows")
                     Keys.onEnterPressed: scene.openPage("windows")
                     onClicked: scene.openPage("windows")

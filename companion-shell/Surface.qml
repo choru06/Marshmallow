@@ -8,15 +8,19 @@ FocusScope {
     required property var stateModel
     readonly property var theme: stateModel.theme
     property real reveal: 1
-    readonly property bool full: stateModel.displayedPage === "apps"
-    readonly property bool quick: stateModel.displayedPage === "controls"
+    readonly property string shown: stateModel.displayedPage
+    readonly property bool full: shown === "apps"
+    readonly property bool quick: shown === "controls" || shown === "appearance"
+    readonly property bool wide: shown === "appearance"
     readonly property real motionOffset: (1 - reveal) * theme.travel * (full ? 1.5 : 1)
                                         * Math.min(1, theme.motionStrength) * (quick ? -1 : 1)
-    readonly property int inset: width < 560 ? 12 : 28
+    readonly property int inset: width < 560 ? 8 : 12
+    readonly property int pad: full ? (width < 580 ? 16 : 40) : width < 560 ? 16 : 20
     readonly property rect panelBounds: Qt.rect(panel.x, panel.y, panel.width, panel.height)
-    readonly property int panelRadius: full ? 0 : Math.min(theme.radius, panel.width / 2, panel.height / 2)
+    // A sheet holds 16–20px cards at a 20px inset, so its own corner is larger.
+    readonly property int panelRadius: full ? 0 : Math.min(28, panel.width / 2, panel.height / 2)
     readonly property int shadowPadding: panelShadow.item ? panelShadow.item.padding : 0
-    readonly property bool operationBusy: !full && !quick && pageLoader.item ? pageLoader.item.operationBusy === true : false
+    readonly property bool operationBusy: shown === "windows" && pageLoader.item ? pageLoader.item.operationBusy === true : false
 
     function closePage() {
         if (!operationBusy) stateModel.page = "";
@@ -25,7 +29,7 @@ FocusScope {
     Keys.onEscapePressed: closePage()
     Rectangle {
         anchors.fill: parent
-        color: view.full ? view.theme.paper : "#4541373b"
+        color: view.full ? view.theme.paper : "#3d493239"
         transform: Translate { y: view.full ? view.motionOffset : 0 }
         radius: view.theme.roundedEdges ? view.theme.edgeRadius : 0
         antialiasing: radius > 0
@@ -33,11 +37,15 @@ FocusScope {
     }
     Rectangle {
         id: panel
+        readonly property int available: Math.max(1, view.height - 2 * view.inset)
         x: view.quick ? view.width - width - view.inset : Math.round((view.width - width) / 2)
         y: (view.full ? 0 : view.quick ? view.inset : view.height - height - view.inset)
            + view.motionOffset
-        width: view.full ? Math.min(1180, view.width) : Math.min(view.quick ? 460 : 660, Math.max(1, view.width - 2 * view.inset))
-        height: view.full ? view.height : Math.max(1, Math.min(view.height - 2 * view.inset, view.quick ? 770 : 580))
+        width: view.full ? Math.min(1120, view.width)
+             : Math.min(view.wide ? 780 : view.quick ? 400 : 760, Math.max(1, view.width - 2 * view.inset))
+        // Sheets are as tall as their contents, up to the screen.
+        height: view.full ? view.height
+              : Math.min(available, layout.implicitHeight + 2 * view.pad)
         radius: view.panelRadius
         antialiasing: radius > 0
         color: view.full ? "transparent" : view.stateModel.panelColor
@@ -50,24 +58,60 @@ FocusScope {
         }
         MouseArea { anchors.fill: parent }
         ColumnLayout {
+            id: layout
             anchors.fill: parent
-            anchors.margins: view.full ? (view.width < 580 ? 18 : 42) : 22
-            spacing: view.full ? 22 : 14
+            anchors.margins: view.pad
+            spacing: 16
+
+            // The control center is titled by the time, the other sheets by their name.
             RowLayout {
+                visible: !view.full
                 spacing: 8
                 Layout.fillWidth: true
-                Text {
-                    text: view.full ? "앱 보관함" : view.quick ? "제어 센터" : "열린 창"
-                    color: view.theme.ink
-                    font.family: view.theme.fontFamily
-                    font.variableAxes: view.theme.fontAxes(Font.Bold)
-                    font.pixelSize: view.full ? (view.width < 580 ? 34 : 44) : 29
-                    font.weight: Font.Bold
+                TouchButton {
+                    visible: view.wide
+                    theme: view.theme
+                    Layout.preferredWidth: 48
+                    Layout.leftMargin: -8
+                    curve: 24
+                    plain: true
+                    symbol: "go-previous"
+                    label: "제어 센터로 돌아가기"
+                    onClicked: view.stateModel.openPage("controls")
+                }
+                ColumnLayout {
                     Layout.fillWidth: true
+                    Layout.leftMargin: view.wide ? 0 : 4
+                    spacing: 6
+                    Text {
+                        Layout.fillWidth: true
+                        text: view.shown === "controls" ? Qt.formatTime(view.stateModel.clock.date, "HH:mm")
+                            : view.wide ? "모양과 움직임" : "열린 창"
+                        color: view.theme.ink
+                        elide: Text.ElideRight
+                        font.family: view.theme.fontFamily
+                        font.variableAxes: view.theme.fontAxes(Font.Bold)
+                        font.pixelSize: view.shown === "controls" ? 40 : 24
+                        font.weight: Font.Bold
+                        Accessible.role: Accessible.Heading
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        visible: view.shown === "controls"
+                        text: Qt.locale("ko_KR").toString(view.stateModel.clock.date, "M월 d일 dddd")
+                        color: view.theme.secondary
+                        font.family: view.theme.fontFamily
+                        font.variableAxes: view.theme.fontAxes(Font.Normal)
+                        font.pixelSize: view.theme.typeScale.control
+                    }
                 }
                 TouchButton {
                     theme: view.theme
-                    text: "닫기"
+                    Layout.preferredWidth: 48
+                    Layout.alignment: Qt.AlignTop
+                    curve: 24
+                    symbol: "window-close"
+                    label: "닫기"
                     enabled: !view.operationBusy
                     onClicked: view.closePage()
                 }
@@ -76,18 +120,42 @@ FocusScope {
                 id: pageLoader
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                sourceComponent: view.full ? appsPage : view.quick ? controlsPage : windowsPage
+                sourceComponent: view.full ? appsPage : view.shown === "controls" ? controlsPage
+                               : view.wide ? appearancePage : windowsPage
                 Component { id: appsPage; Launcher { stateModel: view.stateModel } }
                 Component { id: controlsPage; Controls { stateModel: view.stateModel } }
                 Component { id: windowsPage; Windows { stateModel: view.stateModel } }
+                Component {
+                    id: appearancePage
+                    Item {
+                        implicitHeight: appearance.implicitHeight
+                        Flickable {
+                            id: appearanceScroll
+                            anchors.fill: parent
+                            contentWidth: width
+                            contentHeight: appearance.implicitHeight
+                            clip: contentHeight > height
+                            boundsBehavior: Flickable.StopAtBounds
+                            flickableDirection: Flickable.VerticalFlick
+                            ScrollIndicator.vertical: ScrollIndicator {}
+                            AppearanceSettings {
+                                id: appearance
+                                width: appearanceScroll.width
+                                theme: view.theme
+                                blurAvailable: view.stateModel.blurAvailable === true
+                            }
+                        }
+                    }
+                }
             }
             Text {
                 Layout.fillWidth: true
-                visible: text !== ""
-                text: view.stateModel.actionMessage
+                visible: text !== "" && !view.full
+                text: view.stateModel.actionMessage || view.theme.settingsMessage
                 color: view.theme.berry
                 font.family: view.theme.fontFamily
                 font.variableAxes: view.theme.fontAxes(Font.Normal)
+                font.pixelSize: view.theme.typeScale.control
                 wrapMode: Text.Wrap
             }
         }

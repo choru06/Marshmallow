@@ -3,86 +3,96 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import Quickshell
+import "icons/Fluent.js" as Fluent
 
-ColumnLayout {
+Item {
     id: controls
     required property var stateModel
     readonly property var theme: stateModel.theme
-    property bool appearanceOpen: false
-    spacing: 8
-    onAppearanceOpenChanged: scroller.contentY = 0
+    readonly property var device: stateModel.device
+    readonly property var sound: device ? device.sound : null
+    readonly property var wifi: device ? device.wifi : null
+    readonly property var bluetooth: device ? device.bluetooth : null
+    readonly property bool hasBrightness: !!device && typeof device.brightness === "number"
+    readonly property var modules: stateModel.modules || []
+    implicitHeight: contents.implicitHeight
 
-    RowLayout {
+    // A radio that is on carries the accent colour. One that is off stays quiet.
+    component ToggleTile: Button {
+        id: tile
+        property bool on: false
+        property string symbol: ""
+        property string status: ""
         Layout.fillWidth: true
-        spacing: 8
-        TouchButton {
-            objectName: "notificationCenter"
-            theme: controls.theme
-            Layout.fillWidth: true
-            Layout.preferredWidth: 1
-            text: "알림 센터"
-            label: "알림 센터 열기"
-            symbol: "notifications"
-            enabled: typeof controls.stateModel.openNotifications === "function" && !controls.stateModel.notificationBusy
-            onClicked: controls.stateModel.openNotifications()
+        Layout.preferredWidth: 1
+        implicitHeight: 72
+        leftPadding: 14
+        rightPadding: 14
+        focusPolicy: Qt.StrongFocus
+        Accessible.name: text
+        Accessible.description: status
+        Accessible.role: Accessible.CheckBox
+        Accessible.checkable: true
+        Accessible.checked: on
+        Accessible.onToggleAction: tile.click()
+        readonly property bool lit: on && !down && !visualFocus
+        background: Rectangle {
+            radius: 20
+            color: tile.down || tile.visualFocus ? controls.theme.pressed : tile.on ? controls.theme.berry
+                 : tile.hovered ? controls.theme.hover : controls.theme.card
         }
-        TouchButton {
-            objectName: "openDock"
-            theme: controls.theme
-            Layout.fillWidth: true
-            Layout.preferredWidth: 1
-            text: "독 열기"
-            symbol: "view-grid"
-            enabled: typeof controls.stateModel.showDockFromControls === "function" && !controls.stateModel.notificationBusy
-            function activateFromKey(event) {
-                event.accepted = true;
-                if (!event.isAutoRepeat) controls.stateModel.showDockFromControls(true);
+        contentItem: RowLayout {
+            spacing: 12
+            Rectangle {
+                Layout.preferredWidth: 40
+                Layout.preferredHeight: 40
+                radius: 20
+                color: tile.lit ? Qt.rgba(controls.theme.paper.r, controls.theme.paper.g, controls.theme.paper.b, 0.18)
+                                : controls.theme.tint
+                ShellGlyph {
+                    anchors.centerIn: parent
+                    width: 22
+                    height: 22
+                    theme: controls.theme
+                    tone: tile.lit ? controls.theme.paper : controls.theme.berry
+                    source: Fluent.urlFor(tile.symbol)
+                }
             }
-            Keys.onSpacePressed: event => activateFromKey(event)
-            Keys.onReturnPressed: event => activateFromKey(event)
-            Keys.onEnterPressed: event => activateFromKey(event)
-            Accessible.onPressAction: controls.stateModel.showDockFromControls(true)
-            onClicked: controls.stateModel.showDockFromControls(false)
-        }
-    }
-    RowLayout {
-        Layout.fillWidth: true
-        spacing: 8
-        TouchButton {
-            theme: controls.theme
-            text: "기기 설정"
-            objectName: "deviceSettingsTab"
-            accent: !controls.appearanceOpen
-            Layout.fillWidth: true
-            Layout.preferredWidth: 1
-            Layout.minimumWidth: controls.theme.touchTarget
-            Accessible.role: Accessible.PageTab
-            Accessible.selected: !controls.appearanceOpen
-            onClicked: controls.appearanceOpen = false
-        }
-        TouchButton {
-            theme: controls.theme
-            text: "모양과 움직임"
-            objectName: "appearanceTab"
-            accent: controls.appearanceOpen
-            Layout.fillWidth: true
-            Layout.preferredWidth: 1
-            Layout.minimumWidth: controls.theme.touchTarget
-            Accessible.role: Accessible.PageTab
-            Accessible.selected: controls.appearanceOpen
-            onClicked: controls.appearanceOpen = true
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 3
+                Text {
+                    Layout.fillWidth: true
+                    text: tile.text
+                    elide: Text.ElideRight
+                    font.family: controls.theme.fontFamily
+                    font.variableAxes: controls.theme.fontAxes(Font.Bold)
+                    font.weight: Font.Bold
+                    font.pixelSize: controls.theme.typeScale.control
+                    color: tile.lit ? controls.theme.paper : controls.theme.ink
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: tile.status
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    font.family: controls.theme.fontFamily
+                    font.variableAxes: controls.theme.fontAxes(Font.Normal)
+                    font.pixelSize: controls.theme.typeScale.caption
+                    color: tile.lit ? controls.theme.paper : controls.theme.secondary
+                }
+            }
         }
     }
 
     Flickable {
         id: scroller
-        Layout.fillHeight: true
-        Layout.fillWidth: true
+        anchors.fill: parent
         contentWidth: width
         contentHeight: contents.implicitHeight
         flickableDirection: Flickable.VerticalFlick
         boundsBehavior: Flickable.StopAtBounds
-        clip: true
+        clip: contentHeight > height
         ScrollIndicator.vertical: ScrollIndicator {}
         Connections {
             target: controls.Window.window
@@ -101,106 +111,127 @@ ColumnLayout {
         ColumnLayout {
             id: contents
             width: scroller.width
-            spacing: 8
-            ColumnLayout {
-                visible: !controls.appearanceOpen
+            spacing: 16
+
+            RowLayout {
                 Layout.fillWidth: true
+                visible: controls.wifi !== null || controls.bluetooth !== null
                 spacing: 8
-                Text {
-                    Layout.fillWidth: true
-                    text: Qt.locale("ko_KR").toString(controls.stateModel.clock.date, "M월 d일 dddd")
-                    font.family: controls.theme.fontFamily
-                    font.variableAxes: controls.theme.fontAxes(Font.Normal)
-                    font.pixelSize: 16
-                    color: controls.theme.secondary
+                ToggleTile {
+                    objectName: "wifiToggle"
+                    visible: controls.wifi !== null
+                    text: "Wi-Fi"
+                    symbol: "wifi"
+                    on: !!controls.wifi && controls.wifi.enabled === true
+                    status: !on ? "꺼짐" : controls.wifi.name ? controls.wifi.name : "연결 안 됨"
+                    onClicked: controls.stateModel.runAction("wifi", on ? "off" : "on")
                 }
-                Rectangle {
-                    id: soundCard
-                    objectName: "soundCard"
-                    readonly property int inset: 12
-                    Layout.fillWidth: true
-                    implicitHeight: 111
-                    radius: Math.min(controls.theme.radius + inset, width / 2, height / 2)
-                    color: controls.theme.tint
-                    visible: controls.stateModel.sound !== null
-                    SurfaceShadow { dark: controls.theme.isDark === true; cornerRadius: soundCard.radius; depth: 0.55 }
-                    ColumnLayout {
-                        anchors.fill: parent
-                        anchors.margins: soundCard.inset
-                        spacing: 4
-                        Text {
-                            text: controls.stateModel.sound ? "음량  " + controls.stateModel.sound.value + "%" : ""
-                            font.family: controls.theme.fontFamily
-                            font.variableAxes: controls.theme.fontAxes(Font.DemiBold)
-                            font.pixelSize: 18
-                            font.weight: Font.DemiBold
-                            color: controls.theme.ink
-                        }
-                        RowLayout {
-                            spacing: 8
-                            TouchButton { objectName: "soundDown"; theme: controls.theme; text: "−"; label: "음량 5% 낮추기"; onClicked: controls.stateModel.runAction("sound", "down") }
-                            TouchButton { theme: controls.theme; text: "+"; label: "음량 5% 높이기"; onClicked: controls.stateModel.runAction("sound", "up") }
-                            TouchButton {
-                                theme: controls.theme
-                                text: controls.stateModel.sound && controls.stateModel.sound.muted ? "음소거 해제" : "음소거"
-                                onClicked: controls.stateModel.runAction("sound", "mute")
-                            }
-                        }
-                    }
-                }
-                GridLayout {
-                    Layout.fillWidth: true
-                    columns: controls.width >= 290 ? 2 : 1
-                    columnSpacing: 8
-                    rowSpacing: 8
-                    Repeater {
-                        model: [["kcm_kscreen", "디스플레이", "video-display"], ["kcm_networkmanagement", "네트워크", "network-wireless"],
-                                ["kcm_pulseaudio", "오디오", "audio-volume-high"], ["kcm_bluetooth", "블루투스", "preferences-system-bluetooth"]]
-                        TouchButton {
-                            required property var modelData
-                            theme: controls.theme
-                            Layout.fillWidth: true
-                            objectName: modelData[0]
-                            Layout.preferredWidth: 1
-                            Layout.minimumWidth: controls.theme.touchTarget
-                            Layout.preferredHeight: 61
-                            visible: controls.stateModel.modules.includes(modelData[0])
-                            text: modelData[1]
-                            symbol: modelData[2]
-                            onClicked: {
-                                Quickshell.execDetached(["systemsettings", modelData[0]]);
-                                controls.stateModel.page = "";
-                            }
-                        }
-                    }
-                }
-                Text {
-                    Layout.fillWidth: true
-                    visible: controls.stateModel.sound === null && controls.stateModel.modules.length === 0
-                    text: "사용할 수 있는 기기 설정이 없습니다."
-                    color: controls.theme.secondary
-                    font.family: controls.theme.fontFamily
-                    font.variableAxes: controls.theme.fontAxes(Font.Normal)
-                    font.pixelSize: 15
-                    wrapMode: Text.Wrap
+                ToggleTile {
+                    objectName: "bluetoothToggle"
+                    visible: controls.bluetooth !== null
+                    text: "블루투스"
+                    symbol: "bluetooth"
+                    on: !!controls.bluetooth && controls.bluetooth.enabled === true
+                    status: on ? "켜짐" : "꺼짐"
+                    onClicked: controls.stateModel.runAction("bluetooth", on ? "off" : "on")
                 }
             }
-            AppearanceSettings {
-                theme: controls.theme
-                blurAvailable: controls.stateModel.blurAvailable === true
+
+            ColumnLayout {
                 Layout.fillWidth: true
-                visible: controls.appearanceOpen
+                visible: controls.sound !== null || controls.hasBrightness
+                spacing: 10
+                RowLayout {
+                    Layout.fillWidth: true
+                    visible: controls.sound !== null
+                    spacing: 8
+                    LevelBar {
+                        objectName: "volumeBar"
+                        theme: controls.theme
+                        Layout.fillWidth: true
+                        label: controls.sound && controls.sound.muted ? "음량 · 음소거" : "음량"
+                        symbol: "audio-volume-high"
+                        level: controls.sound ? Math.min(100, controls.sound.value) : 0
+                        onSettled: level => controls.stateModel.runAction("volume", String(level))
+                    }
+                    TouchButton {
+                        objectName: "muteToggle"
+                        theme: controls.theme
+                        Layout.preferredWidth: 48
+                        curve: 24
+                        symbol: "audio-volume-high"
+                        label: controls.sound && controls.sound.muted ? "음소거 해제" : "음소거"
+                        accent: !!controls.sound && controls.sound.muted === true
+                        Accessible.checkable: true
+                        Accessible.checked: accent
+                        onClicked: controls.stateModel.runAction("sound", "mute")
+                    }
+                }
+                LevelBar {
+                    objectName: "brightnessBar"
+                    theme: controls.theme
+                    Layout.fillWidth: true
+                    visible: controls.hasBrightness
+                    label: "밝기"
+                    symbol: "video-display-brightness"
+                    level: controls.hasBrightness ? controls.device.brightness : 0
+                    onSettled: level => controls.stateModel.runAction("brightness", String(level))
+                }
+            }
+
+            Group {
+                theme: controls.theme
+                ListRow {
+                    objectName: "notificationCenter"
+                    theme: controls.theme
+                    text: "알림"
+                    symbol: "notifications"
+                    enabled: typeof controls.stateModel.openNotifications === "function" && !controls.stateModel.notificationBusy
+                    onClicked: controls.stateModel.openNotifications()
+                }
+                Repeater {
+                    model: [["kcm_kscreen", "디스플레이", "display"], ["kcm_networkmanagement", "네트워크", "wifi"],
+                            ["kcm_pulseaudio", "오디오", "audio-volume-high"], ["kcm_bluetooth", "블루투스", "bluetooth"]]
+                    ListRow {
+                        required property var modelData
+                        theme: controls.theme
+                        objectName: modelData[0]
+                        visible: controls.modules.includes(modelData[0])
+                        text: modelData[1]
+                        note: "시스템 설정"
+                        symbol: modelData[2]
+                        onClicked: {
+                            Quickshell.execDetached(["systemsettings", modelData[0]]);
+                            controls.stateModel.page = "";
+                        }
+                    }
+                }
+                ListRow {
+                    objectName: "appearanceTab"
+                    theme: controls.theme
+                    text: "모양과 움직임"
+                    note: controls.theme.palette.name
+                    symbol: "preferences-desktop-color"
+                    onClicked: controls.stateModel.openPage("appearance")
+                }
+                ListRow {
+                    objectName: "openDock"
+                    theme: controls.theme
+                    text: "독 열기"
+                    symbol: "view-grid"
+                    divider: false
+                    enabled: typeof controls.stateModel.showDockFromControls === "function" && !controls.stateModel.notificationBusy
+                    function activateFromKey(event) {
+                        event.accepted = true;
+                        if (!event.isAutoRepeat) controls.stateModel.showDockFromControls(true);
+                    }
+                    Keys.onSpacePressed: event => activateFromKey(event)
+                    Keys.onReturnPressed: event => activateFromKey(event)
+                    Keys.onEnterPressed: event => activateFromKey(event)
+                    Accessible.onPressAction: controls.stateModel.showDockFromControls(true)
+                    onClicked: controls.stateModel.showDockFromControls(false)
+                }
             }
         }
-    }
-    Text {
-        Layout.fillWidth: true
-        visible: controls.theme.settingsMessage.length > 0
-        text: controls.theme.settingsMessage
-        font.family: controls.theme.fontFamily
-        font.variableAxes: controls.theme.fontAxes(Font.Normal)
-        font.pixelSize: controls.theme.typeScale.control
-        color: controls.theme.berry
-        wrapMode: Text.Wrap
     }
 }

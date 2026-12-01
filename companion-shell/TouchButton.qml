@@ -11,6 +11,10 @@ Button {
     property string symbol: ""
     property bool accent: false
     property bool filled: true
+    property bool raised: false
+    // Plain buttons have no resting surface, for text tabs and quiet actions.
+    property bool plain: false
+    property bool strong: false
     property int curve: theme.radius
     property int iconSize: 21
     property string label: text
@@ -31,6 +35,9 @@ Button {
         selected: control.accent
         keyboardFocus: control.visualFocus
         filled: control.filled
+        raised: control.raised
+        baseColor: control.strong ? control.theme.berry : control.plain ? "transparent"
+                 : control.filled ? control.theme.card : control.theme.paper
         curve: control.curve
     }
     contentItem: Item {
@@ -42,6 +49,7 @@ Button {
             spacing: 8
             ShellGlyph {
                 theme: control.theme
+                tone: control.strong && !control.down && !control.visualFocus ? control.theme.paper : control.theme.ink
                 monochrome: !!Fluent.urlFor(control.symbol) || control.symbol === "notifications"
                 visible: control.symbol !== ""
                 source: visible ? (Fluent.urlFor(control.symbol) || Quickshell.iconPath(control.symbol, "application-x-executable")) : ""
@@ -58,7 +66,9 @@ Button {
                 font.pixelSize: Design.typeScale.control
                 font.weight: Font.DemiBold
                 elide: Text.ElideRight
-                color: buttonSurface.foreground
+                color: control.strong && !control.down && !control.visualFocus ? control.theme.paper
+                     : control.plain && !control.accent && !control.down && !control.visualFocus ? control.theme.secondary
+                     : buttonSurface.foreground
             }
         }
     }
