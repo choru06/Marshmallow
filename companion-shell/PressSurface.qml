@@ -15,11 +15,20 @@ Rectangle {
 
     readonly property bool animatePress: theme.motionEnabled && theme.motionStrength > 0
     property real pressure: animatePress && pressed ? 1 : 0
-    readonly property real contentOffset: pressure * Math.min(3, theme.travel * theme.motionStrength / 8)
+    readonly property real pressDepth: animatePress ? pressure * Math.min(3, theme.travel * theme.motionStrength / 8) : 0
+    readonly property real offsetScale: 4 / Math.max(4, Math.hypot(pull.offset.x, pressDepth + pull.offset.y))
+    readonly property real contentOffsetX: pull.offset.x * offsetScale
+    readonly property real contentOffset: (pressDepth + pull.offset.y) * offsetScale
     radius: Math.max(0, Math.min(curve, width / 2, height / 2))
     antialiasing: true
     color: keyboardFocus || pressed ? theme.pressed : selected ? theme.tint : hovered ? theme.hover : baseColor
-    transform: Translate { y: surface.contentOffset }
+    transform: Translate { x: surface.contentOffsetX; y: surface.contentOffset }
+    PointerPull {
+        id: pull
+        control: surface.parent
+        theme: surface.theme
+        pressed: surface.pressed
+    }
     Behavior on pressure {
         enabled: surface.animatePress
         NumberAnimation {
