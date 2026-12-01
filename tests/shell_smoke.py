@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SHELL = ROOT / "companion-shell/shell.qml"
 PAGES = (("showControls", "controls"), ("showCalendar", "controls"), ("showAppearance", "appearance"),
          ("showApps", "apps"), ("showWindows", "windows"), ("showNotifications", "notifications"),
-         ("showMemo", "memo"), ("showDock", ""))
+         ("showMemo", "memo"), ("showTips", "tips"), ("showDock", ""))
 
 
 def main():

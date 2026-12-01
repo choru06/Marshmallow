@@ -12,6 +12,8 @@ Rectangle {
     required property var center
     required property var note
     property bool floating: false
+    // Shown after the app name in the list, such as "3분 전".
+    property string when: ""
     signal closeRequested()
     signal activated()
 
@@ -88,7 +90,7 @@ Rectangle {
                 Text {
                     Layout.fillWidth: true
                     visible: text !== ""
-                    text: card.note.appName || ""
+                    text: [card.note.appName || "", card.when].filter(Boolean).join(" · ")
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
                     font.family: card.theme.fontFamily

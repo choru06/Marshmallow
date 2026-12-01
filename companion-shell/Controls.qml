@@ -484,6 +484,16 @@ Item {
                     onClicked: controls.stateModel.openPage("appearance")
                 }
                 ListRow {
+                    objectName: "openTips"
+                    theme: controls.theme
+                    text: "쓰는 법"
+                    symbol: "help"
+                    onClicked: {
+                        if (!controls.theme.tipsSeen) controls.theme.setOption("tipsSeen", true);
+                        controls.stateModel.openPage("tips");
+                    }
+                }
+                ListRow {
                     objectName: "openDock"
                     theme: controls.theme
                     text: "독 열기"
