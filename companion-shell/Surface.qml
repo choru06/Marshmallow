@@ -10,8 +10,8 @@ FocusScope {
     property real reveal: 1
     readonly property string shown: stateModel.displayedPage
     readonly property bool full: shown === "apps"
-    readonly property bool quick: shown === "controls" || shown === "appearance" || shown === "notifications"
-    readonly property bool sub: wide || shown === "notifications"
+    readonly property bool quick: shown === "controls" || shown === "appearance" || shown === "notifications" || shown === "memo"
+    readonly property bool sub: wide || shown === "notifications" || shown === "memo"
     readonly property bool wide: shown === "appearance"
     readonly property real motionOffset: (1 - reveal) * theme.travel * (full ? 1.5 : 1)
                                         * Math.min(1, theme.motionStrength) * (quick ? -1 : 1)
@@ -103,7 +103,7 @@ FocusScope {
                     Text {
                         Layout.fillWidth: true
                         text: view.shown === "controls" ? Qt.formatTime(view.stateModel.clock.date, "HH:mm")
-                            : view.wide ? "모양과 움직임" : view.shown === "notifications" ? "알림" : "열린 창"
+                            : view.wide ? "모양과 움직임" : view.shown === "notifications" ? "알림" : view.shown === "memo" ? "메모" : "열린 창"
                         color: view.theme.ink
                         elide: Text.ElideRight
                         font.family: view.theme.fontFamily
@@ -164,11 +164,13 @@ FocusScope {
                     easing.type: Easing.OutCubic
                 }
                 sourceComponent: view.full ? appsPage : view.shown === "controls" ? controlsPage
-                               : view.wide ? appearancePage : view.shown === "notifications" ? notificationsPage : windowsPage
+                               : view.wide ? appearancePage : view.shown === "notifications" ? notificationsPage
+                               : view.shown === "memo" ? memoPage : windowsPage
                 Component { id: appsPage; Launcher { stateModel: view.stateModel } }
                 Component { id: controlsPage; Controls { stateModel: view.stateModel } }
                 Component { id: windowsPage; Windows { stateModel: view.stateModel } }
                 Component { id: notificationsPage; Notifications { stateModel: view.stateModel } }
+                Component { id: memoPage; Memo { stateModel: view.stateModel } }
                 Component {
                     id: appearancePage
                     Item {

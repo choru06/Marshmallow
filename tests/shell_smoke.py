@@ -16,7 +16,8 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 SHELL = ROOT / "companion-shell/shell.qml"
 PAGES = (("showControls", "controls"), ("showCalendar", "controls"), ("showAppearance", "appearance"),
-         ("showApps", "apps"), ("showWindows", "windows"), ("showNotifications", "notifications"))
+         ("showApps", "apps"), ("showWindows", "windows"), ("showNotifications", "notifications"),
+         ("showMemo", "memo"), ("showDock", ""))
 
 
 def main():
@@ -84,7 +85,8 @@ def main():
             ipc("call", target, "closePage")
             time.sleep(0.5)
             ipc("call", target, call)
-            ready = wait(lambda: ipc("call", target, "pageState") == page + ":ready", 5)
+            expected = page + ":ready" if page else ":empty"
+            ready = wait(lambda: ipc("call", target, "pageState") == expected, 5)
             print(("통과" if ready else "실패"), call)
             if not ready:
                 failures.append(call)
