@@ -113,3 +113,9 @@ jobs:
                 exit 1
               fi
             done
+
+      - name: 셸 부품과 화면 / Shell components and sheets
+        # Both scripts skip themselves where Qt's test runner, Quickshell or KWin is missing.
+        run: |
+          python3 -B tests/shell_components.py
+          python3 -B tests/shell_smoke.py
