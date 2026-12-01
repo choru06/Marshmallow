@@ -16,6 +16,7 @@ Item {
     readonly property var dnd: device ? device.dnd : null
     readonly property bool hasBrightness: !!device && typeof device.brightness === "number"
     readonly property var modules: stateModel.modules || []
+    readonly property var sessionActions: stateModel.sessionActions || []
     implicitHeight: contents.implicitHeight
 
     // A radio that is on carries the accent colour. One that is off stays quiet.
@@ -188,6 +189,13 @@ Item {
                 }
             }
 
+            Loader {
+                id: media
+                Layout.fillWidth: true
+                visible: status === Loader.Ready && item.present === true
+                Component.onCompleted: setSource(Qt.resolvedUrl("MediaCard.qml"), {theme: controls.theme})
+            }
+
             Group {
                 theme: controls.theme
                 ListRow {
@@ -239,6 +247,46 @@ Item {
                     Keys.onEnterPressed: event => activateFromKey(event)
                     Accessible.onPressAction: controls.stateModel.showDockFromControls(true)
                     onClicked: controls.stateModel.showDockFromControls(false)
+                }
+            }
+
+            // Leaving the session. Log out, restart and shut down open KDE's own confirmation.
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: 4
+                visible: controls.sessionActions.length > 0
+                spacing: 0
+                Repeater {
+                    model: [["lock", "잠금", "lock"], ["logout", "로그아웃", "logout"],
+                            ["reboot", "다시 시작", "restart"], ["shutdown", "종료", "power"]]
+                    ColumnLayout {
+                        id: leave
+                        required property var modelData
+                        visible: controls.sessionActions.includes(modelData[0])
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        spacing: 6
+                        TouchButton {
+                            objectName: "session_" + leave.modelData[0]
+                            theme: controls.theme
+                            Layout.alignment: Qt.AlignHCenter
+                            Layout.preferredWidth: 52
+                            Layout.preferredHeight: 52
+                            curve: 26
+                            symbol: leave.modelData[2]
+                            label: leave.modelData[1]
+                            onClicked: controls.stateModel.runAction("session", leave.modelData[0])
+                        }
+                        Text {
+                            Layout.alignment: Qt.AlignHCenter
+                            text: leave.modelData[1]
+                            font.family: controls.theme.fontFamily
+                            font.variableAxes: controls.theme.fontAxes(Font.Normal)
+                            font.pixelSize: controls.theme.typeScale.caption
+                            color: controls.theme.secondary
+                            Accessible.ignored: true
+                        }
+                    }
                 }
             }
         }

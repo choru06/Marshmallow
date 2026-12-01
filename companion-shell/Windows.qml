@@ -147,6 +147,17 @@ Item {
                             wrapMode: Text.Wrap
                             elide: Text.ElideRight
                         }
+                        TouchButton {
+                            theme: page.theme
+                            Layout.preferredWidth: 48
+                            Layout.rightMargin: -8
+                            curve: 24
+                            plain: true
+                            iconSize: 18
+                            symbol: "window-close"
+                            label: qsTr("%1 닫기").arg(row.windowTitle)
+                            onClicked: page.stateModel.runAction("close", card.windowId)
+                        }
                     }
                 }
             }

@@ -15,11 +15,12 @@ for tool in qs python3 busctl; do
 done
 for file in shell.qml ScreenShell.qml Surface.qml SurfaceShadow.qml Corner.qml Controls.qml \
             AppearanceSettings.qml Launcher.qml Windows.qml TouchButton.qml PointerPull.qml ShellGlyph.qml PressSurface.qml Config.qml \
-            Segmented.qml Group.qml ListRow.qml LevelBar.qml AdjustRow.qml BatteryState.qml \
+            Segmented.qml Group.qml ListRow.qml LevelBar.qml AdjustRow.qml BatteryState.qml MediaCard.qml \
             bridge.py blur-capability.py design.js app-launch/AppLauncher.qml app-launch/qmldir icons/Fluent.js \
             app-icons/AppIcons.qml app-icons/qmldir app-icons/originals.py \
             icons/apps.svg icons/home.svg icons/windows.svg icons/settings.svg icons/search.svg icons/bell.svg \
-            icons/wifi.svg icons/bluetooth.svg icons/next.svg icons/back.svg icons/display.svg icons/battery.svg icons/moon.svg icons/pin.svg; do
+            icons/wifi.svg icons/bluetooth.svg icons/next.svg icons/back.svg icons/display.svg icons/battery.svg icons/moon.svg icons/pin.svg icons/lock.svg icons/logout.svg \
+            icons/restart.svg icons/power.svg icons/play.svg icons/pause.svg icons/skip-next.svg icons/skip-back.svg; do
     [ -r "$base/$file" ] || { echo "배포 파일을 읽을 수 없습니다: $file" >&2; exit 1; }
 done
 

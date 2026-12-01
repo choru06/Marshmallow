@@ -25,9 +25,20 @@ ColumnLayout {
         }).sort((a, b) => a.name.localeCompare(b.name));
     }
     AppLaunch.AppLauncher { id: appLauncher; dark: library.theme.isDark === true }
+    // The last few apps opened from here, newest first.
+    readonly property var recents: {
+        const apps = Array.from(DesktopEntries.applications.values);
+        return (theme.recentApps || []).map(id => apps.find(entry => entry && entry.id === id && !entry.noDisplay)).filter(Boolean);
+    }
+    readonly property bool browsing: category === "" && search.text.trim() === ""
     function launch(entry) {
         if (!entry) return;
         appLauncher.launch(entry, theme.styleApps, theme.flavour);
+        if (/^[\w.-]{1,120}$/.test(entry.id)) {
+            const recent = (theme.recentApps || []).filter(id => id !== entry.id);
+            recent.unshift(entry.id);
+            theme.setOption("recentApps", recent.slice(0, 7));
+        }
         stateModel.page = "";
     }
     function isPinned(entry) {
@@ -142,6 +153,79 @@ ColumnLayout {
                             filterStrip.contentX = x + width - filterStrip.width;
                     }
                     onClicked: library.category = modelData[0]
+                }
+            }
+        }
+    }
+    ColumnLayout {
+        Layout.fillWidth: true
+        visible: library.browsing && library.recents.length > 0
+        spacing: 8
+        Text {
+            Layout.leftMargin: 4
+            text: "최근"
+            color: library.theme.secondary
+            font.family: library.theme.fontFamily
+            font.variableAxes: library.theme.fontAxes(Font.Normal)
+            font.pixelSize: library.theme.typeScale.caption + 1
+            Accessible.role: Accessible.Heading
+        }
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: 104
+            radius: 24
+            color: library.theme.card
+            Row {
+                anchors.fill: parent
+                anchors.margins: 8
+                Repeater {
+                    model: library.recents
+                    Button {
+                        id: recent
+                        required property var modelData
+                        width: Math.min(148, Math.floor(parent.width / Math.max(1, library.recents.length)))
+                        height: parent.height
+                        padding: 4
+                        focusPolicy: Qt.StrongFocus
+                        Accessible.name: modelData.name
+                        onClicked: library.launch(modelData)
+                        background: PressSurface {
+                            id: recentFace
+                            theme: library.theme
+                            pressed: recent.down
+                            hovered: recent.hovered
+                            keyboardFocus: recent.visualFocus
+                            baseColor: "transparent"
+                            curve: 16
+                        }
+                        contentItem: Item {
+                            transform: Translate { x: recentFace.contentOffsetX; y: recentFace.contentOffset }
+                            Image {
+                                id: recentIcon
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                y: 4
+                                width: 44
+                                height: 44
+                                sourceSize: Qt.size(64, 64)
+                                fillMode: Image.PreserveAspectFit
+                                source: Artwork.AppIcons.source(recent.modelData, "", "application-x-executable")
+                            }
+                            Text {
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.top: recentIcon.bottom
+                                anchors.topMargin: 6
+                                horizontalAlignment: Text.AlignHCenter
+                                text: recent.modelData.name
+                                textFormat: Text.PlainText
+                                elide: Text.ElideRight
+                                color: recentFace.foreground
+                                font.family: library.theme.fontFamily
+                                font.variableAxes: library.theme.fontAxes(Font.Normal)
+                                font.pixelSize: library.theme.typeScale.caption + 1
+                            }
+                        }
+                    }
                 }
             }
         }

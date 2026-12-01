@@ -23,6 +23,7 @@ Scope {
     property var shortcuts: []
     property string homeAction: ""
     property var modules: []
+    property var sessionActions: []
     property var windows: []
     property bool pairingVerified: false
     property bool pairingRequested: false
@@ -179,6 +180,7 @@ Scope {
         if (name === "windows") refreshWindows();
         if (name === "controls" || name === "appearance") readSound.running = true;
     }
+    Timer { id: closeRefresh; interval: 450; onTriggered: scene.refreshWindows() }
     function refreshWindows() {
         if (!readWindows.running) readWindows.running = true;
     }
@@ -296,6 +298,7 @@ Scope {
                     scene.shortcuts = result.value.shortcuts;
                     scene.homeAction = result.value.homeAction || "";
                     scene.modules = result.value.modules;
+                    scene.sessionActions = result.value.session || [];
                     scene.pairingVerified = result.value.pairing === true;
                     scene.windowStateModule = result.value.windowState === true;
                     scene.notificationModule = result.value.notifications === true;
@@ -345,9 +348,12 @@ Scope {
                 if (!result.ok) {
                     scene.actionQueue = [];
                     scene.actionMessage = result.message || "실행하지 못했습니다. 다시 시도하세요.";
-                    if (action.verb === "activate") scene.refreshWindows();
+                    if (action.verb === "activate" || action.verb === "close") scene.refreshWindows();
                 } else if (scene.deviceVerbs.includes(action.verb)) {
                     scene.device = result.value;
+                } else if (action.verb === "close") {
+                    // The window needs a moment to go, or to ask about unsaved work.
+                    closeRefresh.restart();
                 } else {
                     // The sheet closes, so taps queued behind this action no longer apply.
                     scene.actionQueue = [];
