@@ -223,6 +223,8 @@ Scope {
             scene.openPage("windows");
         }
         function closePage(): void { if (!scene.notificationBusy) scene.page = ""; }
+        // For checks: the open page, and whether its sheet has actually been built.
+        function pageState(): string { return scene.page + ":" + (content.item ? "ready" : "empty"); }
         function startTimer(minutes: int): void { if (minutes > 0 && minutes <= 180) scene.shellTimer.start(minutes); }
         function cancelTimer(): void { scene.shellTimer.cancel(); }
         function startFocus(minutes: int): void { if (minutes > 0 && minutes <= 180) scene.shellTimer.startFocus(minutes); }

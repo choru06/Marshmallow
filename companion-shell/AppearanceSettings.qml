@@ -97,9 +97,14 @@ GridLayout {
                 theme: settings.theme
                 Layout.fillWidth: true
                 label: "화면 모드"
-                options: [["system", "시스템"], ["light", "밝게"], ["dark", "어둡게"]]
+                options: [["system", "시스템"], ["light", "밝게"], ["dark", "어둡게"], ["evening", "저녁에"]]
                 current: settings.theme.appearanceMode
                 onChosen: value => settings.theme.setOption("appearanceMode", value)
+            }
+            Caption {
+                visible: settings.theme.appearanceMode === "evening"
+                text: "저녁 7시부터 아침 7시까지 어둡게 표시합니다."
+                wrapMode: Text.Wrap
             }
             Caption {
                 visible: settings.theme.requestedDark && !settings.theme.isDark

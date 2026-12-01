@@ -51,3 +51,5 @@ KSvg 프레임에서는 윗변 위 최대 알파가 0이었습니다. 아랫변 
 - [Qt 앱](apps/README.ko.md), [GTK 3 앱](apps/gtk3/README.ko.md), [브라우저](apps/browser/README.ko.md)의 결과와 엔진별 제약은 각 기록에 있습니다.
 - Marshmallow Paper의 KDE·시스템 아이콘 이름 40개를 16·24·32·48px로 렌더한 결과 160건이 배포 SVG와 일치했습니다. Firefox, NAVER Whale, GNOME 텍스트 편집기·계산기는 앱 보관함과 열린 창에서 각 앱이 설치한 원본 파일을 선택했습니다. [아이콘 검수](art/Icons.png)
 - 서체와 문구는 실제 렌더와 agy의 Gemini 4 Neon High 검수를 거쳤습니다. [서체와 문구](docs/한국어-문구.md)
+
+터치 셸의 모든 시트가 실제로 만들어지는지는 `python3 tests/shell_smoke.py`로 확인합니다. 독립된 가상 KWin 세션에서 제어 센터, 달력, 모양과 움직임, 앱 보관함, 열린 창, 알림을 차례로 열고 셸에 시트가 준비됐는지 묻습니다. 사용 중인 세션과 설정은 건드리지 않습니다.
