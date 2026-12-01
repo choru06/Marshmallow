@@ -249,6 +249,9 @@ def main(args):
         return capabilities()
     if args == ["status"]:
         return status()
+    if args == ["glance"]:
+        # What the status chip shows between visits to the control center. Much cheaper than status().
+        return {"wifi": wifi(), "dnd": dnd()}
     if args == ["home", ""]:
         names = dbus("org.kde.kglobalaccel", "/component/kwin", "org.kde.kglobalaccel.Component", "shortcutNames")
         home = next((name for name in ("Show Desktop", "Overview") if name in names), "")
