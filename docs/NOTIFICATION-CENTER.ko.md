@@ -68,4 +68,4 @@ python3 tests/notifications/native_toast.py "$evidence_dir/shell" --layout shell
 
 기본 시험은 패널 0개와 데스크톱 알림 위젯 1개에서 서비스 소유자, 버튼의 화면 내 배치, 동작·닫기 신호와 배경 복원을 검사합니다. `--layout shell`은 위젯이 없는 프로필에서 실제 동반 셸을 시작해 기본 서비스를 준비하고 시계 → 알림 센터 → 이력의 앱 동작을 확인합니다. `shell-result.json`과 `shell-history.png`가 그 결과입니다. 기존 컴팩트 패널의 잘림을 비교하려면 `--layout panels --position CloseToWidget`을 사용합니다. [가상 KWin 시험](../tests/notifications/native_toast.py) · [화면 색·모서리·그림자 검사](../tests/notifications/check_render.py)
 
-**통합 문구 검수 요청** · ‘알림 센터’와 ‘알림 센터 열기’는 기존 agy Gemini 4 Neon High 검수를 마쳤습니다. 최종 공개 이미지와 이력 시험에 쓴 두 문구(‘다운로드를 마쳤습니다 / 독서 모임 안내.pdf / 폴더 열기’, ‘메모를 저장했어요 / 오늘 적은 메모를 다시 열어볼 수 있어요. / 메모 열기’)과 위의 팝업 위치 안내도 통합 담당자의 agy neon 최종 검수에 포함해 주세요. KDE에서 표시하는 ‘최소화’, ‘닫기’, ‘복원’은 화면의 번역을 따랐습니다.
+두 시험 알림과 메뉴 경로는 agy의 Gemini 4 Neon High에서 실제 문구를 검수했습니다. [한국어 문구 기록](한국어-문구.md)

@@ -5,7 +5,7 @@
     "Name": "Marshmallow Window Switcher",
     "Name[ko]": "마시멜로 창 전환기",
     "Description": "Choose an open window from a grid of live previews.",
-    "Description[ko]": "미리 보기에서 전환할 창을 고르세요.",
+    "Description[ko]": "미리보기에서 전환할 창을 고르세요.",
     "Version": "0.1.0",
     "License": "MIT",
     "Authors": [{ "Name": "Marshmallow" }]
