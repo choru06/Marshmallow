@@ -799,13 +799,15 @@ Scope {
         property var bubbleRow: null
         property Item bubbleItem: null
         property bool bubbleMenu: false
+        property bool bubbleByKey: false
         readonly property bool bubbleShown: bubbleText !== "" && scene.dockShown
         function showBubble(text, item, row, menu) {
             bubbleRest.stop();
             bubbleText = text;
             bubbleItem = item;
             bubbleRow = row;
-            bubbleMenu = menu === true && row !== null;
+            bubbleByKey = menu === "key";
+            bubbleMenu = (menu === true || menu === "key") && row !== null;
             if (bubbleMenu) bubbleRest.restart();
         }
         function hideBubble() {
@@ -814,6 +816,7 @@ Scope {
             bubbleRow = null;
             bubbleItem = null;
             bubbleMenu = false;
+            bubbleByKey = false;
         }
         function leaveBubble(item) { if (bubbleItem === item && !bubbleMenu) hideBubble(); }
         Timer { id: bubbleRest; interval: 5000; onTriggered: dock.hideBubble() }
@@ -935,7 +938,7 @@ Scope {
                         Accessible.name: modelData.entry.name + (modelData.running ? ", 실행 중" : "")
                         Keys.onReturnPressed: scene.launchPinned(modelData)
                         Keys.onEnterPressed: scene.launchPinned(modelData)
-                        Keys.onMenuPressed: dock.showBubble(modelData.entry.name, pinned, modelData, true)
+                        Keys.onMenuPressed: dock.showBubble(modelData.entry.name, pinned, modelData, "key")
                         onClicked: dock.bubbleMenu ? dock.hideBubble() : scene.launchPinned(modelData)
                         onPressAndHold: dock.showBubble(modelData.entry.name, pinned, modelData, true)
                         onHoveredChanged: hovered ? dock.showBubble(modelData.entry.name, pinned, modelData, false) : dock.leaveBubble(pinned)
@@ -1075,8 +1078,14 @@ Scope {
                             implicitHeight: 44
                             leftPadding: 14
                             rightPadding: 14
-                            focusPolicy: Qt.NoFocus
+                            required property int index
+                            // Reachable with Tab and the arrow keys once the menu key has opened the menu.
+                            focusPolicy: Qt.StrongFocus
                             Accessible.name: modelData[1]
+                            Keys.onEscapePressed: { const from = dock.bubbleItem; dock.hideBubble(); if (from) from.forceActiveFocus(Qt.BacktabFocusReason); }
+                            Keys.onLeftPressed: nextItemInFocusChain(false).forceActiveFocus(Qt.BacktabFocusReason)
+                            Keys.onRightPressed: nextItemInFocusChain(true).forceActiveFocus(Qt.TabFocusReason)
+                            Component.onCompleted: if (index === 0 && dock.bubbleByKey) forceActiveFocus(Qt.TabFocusReason)
                             onClicked: {
                                 const row = dock.bubbleRow;
                                 dock.hideBubble();
@@ -1090,7 +1099,7 @@ Scope {
                             }
                             background: Rectangle {
                                 radius: height / 2
-                                color: Qt.rgba(bubble.text.r, bubble.text.g, bubble.text.b, choice.down ? 0.3 : 0.16)
+                                color: Qt.rgba(bubble.text.r, bubble.text.g, bubble.text.b, choice.down || choice.visualFocus ? 0.34 : 0.16)
                             }
                             contentItem: Text {
                                 text: choice.modelData[1]
