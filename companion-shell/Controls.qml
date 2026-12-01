@@ -13,6 +13,7 @@ Item {
     readonly property var sound: device ? device.sound : null
     readonly property var wifi: device ? device.wifi : null
     readonly property var bluetooth: device ? device.bluetooth : null
+    readonly property var dnd: device ? device.dnd : null
     readonly property bool hasBrightness: !!device && typeof device.brightness === "number"
     readonly property var modules: stateModel.modules || []
     implicitHeight: contents.implicitHeight
@@ -113,10 +114,12 @@ Item {
             width: scroller.width
             spacing: 16
 
-            RowLayout {
+            GridLayout {
                 Layout.fillWidth: true
-                visible: controls.wifi !== null || controls.bluetooth !== null
-                spacing: 8
+                visible: controls.wifi !== null || controls.bluetooth !== null || controls.dnd !== null || controls.sound !== null
+                columns: width >= 300 ? 2 : 1
+                columnSpacing: 8
+                rowSpacing: 8
                 ToggleTile {
                     objectName: "wifiToggle"
                     visible: controls.wifi !== null
@@ -134,6 +137,24 @@ Item {
                     on: !!controls.bluetooth && controls.bluetooth.enabled === true
                     status: on ? "켜짐" : "꺼짐"
                     onClicked: controls.stateModel.runAction("bluetooth", on ? "off" : "on")
+                }
+                ToggleTile {
+                    objectName: "dndToggle"
+                    visible: controls.dnd !== null
+                    text: "방해 금지"
+                    symbol: "moon"
+                    on: !!controls.dnd && controls.dnd.enabled === true
+                    status: on ? "알림 숨김" : "꺼짐"
+                    onClicked: controls.stateModel.runAction("dnd", on ? "off" : "on")
+                }
+                ToggleTile {
+                    objectName: "muteToggle"
+                    visible: controls.sound !== null
+                    text: "음소거"
+                    symbol: "audio-volume-high"
+                    on: !!controls.sound && controls.sound.muted === true
+                    status: on ? "소리 꺼짐" : "꺼짐"
+                    onClicked: controls.stateModel.runAction("sound", "mute")
                 }
             }
 
@@ -153,18 +174,6 @@ Item {
                         symbol: "audio-volume-high"
                         level: controls.sound ? Math.min(100, controls.sound.value) : 0
                         onSettled: level => controls.stateModel.runAction("volume", String(level))
-                    }
-                    TouchButton {
-                        objectName: "muteToggle"
-                        theme: controls.theme
-                        Layout.preferredWidth: 48
-                        curve: 24
-                        symbol: "audio-volume-high"
-                        label: controls.sound && controls.sound.muted ? "음소거 해제" : "음소거"
-                        accent: !!controls.sound && controls.sound.muted === true
-                        Accessible.checkable: true
-                        Accessible.checked: accent
-                        onClicked: controls.stateModel.runAction("sound", "mute")
                     }
                 }
                 LevelBar {

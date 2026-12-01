@@ -15,7 +15,7 @@ var aliases = {
 var names = ["bell", "home", "apps", "windows", "search", "settings", "swap", "columns", "grid",
              "speaker", "sun", "dismiss", "restore", "keyboard", "palette", "list",
              // Drawn for this shell, not from the Fluent set.
-             "wifi", "bluetooth", "next", "back", "display", "battery"];
+             "wifi", "bluetooth", "next", "back", "display", "battery", "moon", "pin"];
 
 function urlFor(id) {
     var name = aliases[id] || id;

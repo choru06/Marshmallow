@@ -30,6 +30,18 @@ ColumnLayout {
         appLauncher.launch(entry, theme.styleApps, theme.flavour);
         stateModel.page = "";
     }
+    function isPinned(entry) {
+        return !!entry && (theme.pinnedApps || []).includes(entry.id);
+    }
+    function togglePin(entry) {
+        if (!entry) return;
+        const pins = (theme.pinnedApps || []).slice();
+        const at = pins.indexOf(entry.id);
+        if (at >= 0) pins.splice(at, 1);
+        else if (pins.length < 8) pins.push(entry.id);
+        else return;
+        theme.setOption("pinnedApps", pins);
+    }
     function focusEntry(index) {
         if (grid.count === 0) return;
         const next = Math.min(grid.count - 1, Math.max(0, index));
@@ -185,6 +197,9 @@ ColumnLayout {
                     }
                     Keys.onDownPressed: library.focusEntry(cell.index + grid.columns)
                     onClicked: library.launch(cell.modelData)
+                    onPressAndHold: library.togglePin(cell.modelData)
+                    Keys.onMenuPressed: library.togglePin(cell.modelData)
+                    Accessible.description: library.isPinned(cell.modelData) ? "독에 고정됨" : ""
                     background: PressSurface {
                         id: tileSurface
                         theme: library.theme
@@ -196,6 +211,24 @@ ColumnLayout {
                     }
                     contentItem: Item {
                         transform: Translate { x: tileSurface.contentOffsetX; y: tileSurface.contentOffset }
+                        Rectangle {
+                            visible: library.isPinned(cell.modelData)
+                            x: appIcon.x + appIcon.width - 10
+                            y: appIcon.y - 6
+                            z: 1
+                            width: 22
+                            height: 22
+                            radius: 11
+                            color: library.theme.berry
+                            ShellGlyph {
+                                anchors.centerIn: parent
+                                width: 14
+                                height: 14
+                                theme: library.theme
+                                tone: library.theme.paper
+                                source: Qt.resolvedUrl("icons/pin.svg")
+                            }
+                        }
                         Image {
                             id: appIcon
                             x: Math.round((parent.width - width) / 2)
@@ -240,5 +273,15 @@ ColumnLayout {
                 font.pixelSize: library.theme.typeScale.body
             }
         }
+    }
+    Text {
+        Layout.fillWidth: true
+        Layout.bottomMargin: 12
+        horizontalAlignment: Text.AlignHCenter
+        text: "앱을 길게 누르면 독에 고정하거나 뺍니다."
+        color: library.theme.secondary
+        font.family: library.theme.fontFamily
+        font.variableAxes: library.theme.fontAxes(Font.Normal)
+        font.pixelSize: library.theme.typeScale.caption
     }
 }

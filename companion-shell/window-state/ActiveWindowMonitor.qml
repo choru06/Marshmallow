@@ -3,20 +3,24 @@ pragma Singleton
 import QtQml
 import org.kde.taskmanager as TaskManager
 
-// One Plasma task model serves every output. Only active-window state and screen geometry are read.
+// One Plasma task model serves every output. It reads the active window's state and screen
+// geometry, and the application IDs of open windows for the dock. Captions are never read.
 QtObject {
     id: monitor
 
     property rect activeScreen: Qt.rect(0, 0, 0, 0)
     property bool expanded: false
     property bool fullscreen: false
+    property var appIds: []
 
     readonly property TaskManager.TasksModel tasks: TaskManager.TasksModel {
         groupMode: TaskManager.TasksModel.GroupDisabled
         sortMode: TaskManager.TasksModel.SortDisabled
         launcherList: []
         onActiveTaskChanged: monitor.refresh()
-        onCountChanged: monitor.refresh()
+        onCountChanged: { monitor.refresh(); monitor.refreshApps() }
+        onRowsInserted: monitor.refreshApps()
+        onRowsRemoved: monitor.refreshApps()
         onDataChanged: function(first, last, roles) {
             const index = activeTask
             if (!index.valid || index.row < first.row || index.row > last.row)
@@ -28,7 +32,7 @@ QtObject {
                     roles.indexOf(TaskManager.AbstractTasksModel.ScreenGeometry) !== -1)
                 monitor.refresh()
         }
-        onModelReset: monitor.refresh()
+        onModelReset: { monitor.refresh(); monitor.refreshApps() }
     }
 
     function refresh() {
@@ -48,5 +52,33 @@ QtObject {
         fullscreen = Boolean(expanded && full)
     }
 
-    Component.onCompleted: refresh()
+    function appIdAt(row) {
+        const value = tasks.data(tasks.makeModelIndex(row), TaskManager.AbstractTasksModel.AppId)
+        return String(value || "").replace(/\.desktop$/, "").toLowerCase()
+    }
+
+    function refreshApps() {
+        const ids = []
+        for (let row = 0; row < tasks.count; ++row) {
+            const id = appIdAt(row)
+            if (id && ids.indexOf(id) === -1)
+                ids.push(id)
+        }
+        if (ids.join("\n") !== appIds.join("\n"))
+            appIds = ids
+    }
+
+    // Bring the first window of an application to the front. False when it has none.
+    function activateApp(id) {
+        const wanted = String(id || "").toLowerCase()
+        for (let row = 0; row < tasks.count; ++row) {
+            if (appIdAt(row) === wanted) {
+                tasks.requestActivate(tasks.makeModelIndex(row))
+                return true
+            }
+        }
+        return false
+    }
+
+    Component.onCompleted: { refresh(); refreshApps() }
 }
