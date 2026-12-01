@@ -2,6 +2,7 @@
 import configparser
 import hashlib
 import io
+import itertools
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,10 @@ DATA = ROOT / "data"
 FLAVOURS = ("Strawberry", "Cream", "Lavender", "Mint")
 SYSTEM_RESOURCES = ("kwin/tabbox/org.marshmallow.switcher",
                     "plasma/wallpapers/org.marshmallow.lockscreen")
+DARK_SCHEMES = tuple(f"color-schemes/Marshmallow{name}Dark.colors" for name in FLAVOURS)
+DARK_STYLES = tuple(key for name in FLAVOURS for key in (
+    f"aurorae/themes/MarshmallowTouch{name}Dark",
+    f"plasma/look-and-feel/org.marshmallow.{name.lower()}.dark"))
 
 
 def luminance(color):
@@ -86,18 +91,19 @@ class ReleaseTests(unittest.TestCase):
         return self.python(str(ROOT / "manage.py"), *args, code=code)
 
     def test_packages_and_contrast(self):
-        for name in FLAVOURS:
-            ident = "org.marshmallow." + name.lower()
+        for name, suffix in itertools.product(FLAVOURS, ("", "Dark")):
+            wallpaper_id = "org.marshmallow." + name.lower() + ".wallpaper"
+            ident = "org.marshmallow." + name.lower() + (".dark" if suffix else "")
             folder = DATA / "plasma/look-and-feel" / ident
             meta = json.loads((folder / "metadata.json").read_text())
             self.assertEqual(ident, meta["KPlugin"]["Id"])
             self.assertEqual("Plasma/LookAndFeel", meta["KPackageStructure"])
             theme = configparser.ConfigParser()
             theme.read(folder / "contents/defaults", encoding="utf-8")
-            self.assertEqual("Marshmallow" + name, theme["kdeglobals][General"]["ColorScheme"])
-            self.assertEqual(ident + ".wallpaper", theme["Wallpaper"]["Image"])
+            self.assertEqual("Marshmallow" + name + suffix, theme["kdeglobals][General"]["ColorScheme"])
+            self.assertEqual(wallpaper_id, theme["Wallpaper"]["Image"])
             self.assertEqual("MarshmallowPaper", theme["kdeglobals][Icons"]["Theme"])
-            decoration = "MarshmallowTouch" + ("" if name == "Strawberry" else name)
+            decoration = "MarshmallowTouch" + (name + suffix if suffix or name != "Strawberry" else "")
             settings = theme["kwinrc][org.kde.kdecoration2"]
             self.assertEqual("org.kde.kwin.aurorae.v2", settings["library"])
             self.assertEqual("__aurorae__svg__" + decoration, settings["theme"])
@@ -107,16 +113,18 @@ class ReleaseTests(unittest.TestCase):
             metadata.read(directory / "metadata.desktop", encoding="utf-8")
             self.assertEqual(decoration, metadata["Desktop Entry"]["X-KDE-PluginInfo-Name"])
             for w, h in ((2560, 1440), (2560, 1600), (1600, 2560)):
-                png = DATA / "wallpapers" / (ident + ".wallpaper") / f"contents/images/{w}x{h}.png"
+                png = DATA / "wallpapers" / wallpaper_id / f"contents/images/{w}x{h}.png"
                 self.assertEqual((w, h), png_image(png)[0])
             scheme = configparser.ConfigParser()
-            scheme.read(DATA / f"color-schemes/Marshmallow{name}.colors", encoding="utf-8")
+            scheme.read(DATA / f"color-schemes/Marshmallow{name}{suffix}.colors", encoding="utf-8")
             for section in (s for s in scheme if s.startswith("Colors:")):
                 colors = scheme[section]
                 for key in ("ForegroundNormal", "ForegroundInactive", "ForegroundLink", "ForegroundActive",
                             "ForegroundVisited", "ForegroundPositive", "ForegroundNeutral", "ForegroundNegative"):
-                    light, dark = sorted((luminance(colors["BackgroundNormal"]), luminance(colors[key])), reverse=True)
-                    self.assertGreaterEqual((light + 0.05) / (dark + 0.05), 4.5, (name, section, key))
+                    backgrounds = ("BackgroundNormal", "BackgroundAlternate") if suffix else ("BackgroundNormal",)
+                    for bg in backgrounds:
+                        light, dark = sorted((luminance(colors[bg]), luminance(colors[key])), reverse=True)
+                        self.assertGreaterEqual((light + 0.05) / (dark + 0.05), 4.5, (name, suffix, section, bg, key))
 
     def test_frame_geometry(self):
         style = DATA / "plasma/desktoptheme/org.marshmallow.soft"
@@ -174,9 +182,8 @@ class ReleaseTests(unittest.TestCase):
         self.assertAlmostEqual(start[0], radius, places=4)
         self.assertAlmostEqual(start[1], 0, places=4)
 
-        for flavour in FLAVOURS:
-            theme = "MarshmallowTouch" + ("" if flavour == "Strawberry" else flavour)
-            folder = DATA / "aurorae/themes" / theme
+        for folder in sorted((DATA / "aurorae/themes").glob("MarshmallowTouch*")):
+            theme = folder.name
             svg = ET.parse(folder / "decoration.svg")
             elements = {node.get("id"): node for node in svg.iter() if node.get("id")}
             for state in ("decoration", "decoration-inactive", "mask"):
@@ -247,8 +254,8 @@ class ReleaseTests(unittest.TestCase):
         share = self.share
         preview = self.manage("install").stdout.splitlines()
         installing = [line.removeprefix("추가 ") for line in preview if line.startswith("추가 ")]
-        self.assertEqual(22, len(installing))
-        self.assertEqual(list(SYSTEM_RESOURCES), installing[-2:])
+        self.assertEqual(34, len(installing))
+        self.assertEqual(list(SYSTEM_RESOURCES + DARK_SCHEMES + DARK_STYLES), installing[20:])
         self.assertFalse(share.exists())
         self.manage("install", "--apply")
         self.manage("install", "--apply")
@@ -417,22 +424,22 @@ def move(src, dst):
         self.assertFalse((self.share / "aurorae").exists())
 
     def test_earlier_receipts_remove_only_their_own_units(self):
-        for count in (16, 17, 20):
+        for count in (16, 17, 20, 22, 26):
             with self.subTest(count=count):
                 share = self.profile / f"previous-{count}"
                 location = ["--data-home", str(share)]
                 self.manage("install", "--apply", *location)
                 receipt, = share.glob("*.receipt.json")
                 contents = json.loads(receipt.read_bytes())
-                unowned = list(SYSTEM_RESOURCES)
-                if count <= 17:
-                    unowned.extend("aurorae/themes/MarshmallowTouch" + name for name in FLAVOURS[1:])
-                if count == 16:
-                    unowned.append("icons/MarshmallowPaper")
-                for key in unowned:
+                unowned = list(contents["units"])[count:]
+                for index, key in enumerate(unowned):
                     del contents["units"][key]
-                    shutil.rmtree(share / key)
-                    if key == SYSTEM_RESOURCES[0]:
+                    path = share / key
+                    if path.is_dir():
+                        shutil.rmtree(path)
+                    else:
+                        path.unlink()
+                    if index == 0:
                         (share / key).write_text("personal file")
                     else:
                         (share / key).mkdir()
@@ -444,14 +451,14 @@ def move(src, dst):
                 removing = [line.removeprefix("제거 ") for line in preview if line.startswith("제거 ")]
                 self.assertEqual(list(contents["units"]), removing)
                 self.manage("remove", "--apply", *location)
-                self.assertEqual((share / SYSTEM_RESOURCES[0]).read_text(), "personal file")
+                self.assertEqual((share / unowned[0]).read_text(), "personal file")
                 for key in unowned[1:]:
                     self.assertEqual((share / key / "personal").read_text(), "personal directory")
                 self.assertEqual((share / "icons/MarshmallowPaper").exists(), count == 16)
                 self.assertFalse(receipt.exists())
 
     def test_previous_transaction_keeps_receipt_slot(self):
-        # In a 20-unit transaction the receipt is two slots earlier than in the current one.
+        # A 20-unit transaction retains its original, earlier receipt slot.
         previous = "manage.UNITS = manage.DECORATION_UNITS\n"
         interrupt_receipt = """
 def move(src, dst):

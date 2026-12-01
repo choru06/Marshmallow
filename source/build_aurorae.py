@@ -14,16 +14,22 @@ THEME = "MarshmallowTouch"
 DEFAULT_OUTPUT = ROOT / "data" / "aurorae" / "themes"
 DESIGN = json.loads((ROOT / "source/design.json").read_text(encoding="utf-8"))
 PALETTES = json.loads((ROOT / "source/palettes.json").read_text(encoding="utf-8"))
+DARK_PALETTES = json.loads((ROOT / "source/dark-palettes.json").read_text(encoding="utf-8"))
+PALETTES.update({flavor + "Dark": palette for flavor, palette in DARK_PALETTES.items()})
 
 # The outer margins also delimit the KDecoration3 shadow texture. Aurorae
 # removes these pixels from the window geometry and drops them when maximized.
-SIDE_PADDING = DESIGN["elevation"]["panel"]["blur"]
-TOP_PADDING = DESIGN["elevation"]["panel"]["y"]
-BOTTOM_PADDING = 22
-SHADOW_OFFSET = 7
+PANEL_DEPTH = DESIGN["elevation"]["panel"]
+SIDE_PADDING = PANEL_DEPTH["blur"]
+SHADOW_OFFSET = PANEL_DEPTH["y"]
+# Aurorae subtracts one pixel at each mask edge. Keep a clear top area so
+# its mask can still use nonnegative coordinates with a downward-only shadow.
+TOP_PADDING = 5
+BOTTOM_PADDING = SIDE_PADDING + SHADOW_OFFSET + 1
 SHADOW_REACH = 12
 SHADOW_SIGMA = 4.4
 SHADOW_COLOR = "#5e3b47"
+NIGHT_SHADOW_COLOR = "#0b080a"
 FRAME_RADIUS = DESIGN["geometry"]["radius"]
 TILE_SIDE = SIDE_PADDING + FRAME_RADIUS
 TILE_TOP = TOP_PADDING + SHADOW_OFFSET + FRAME_RADIUS
@@ -86,9 +92,10 @@ def shadow_contours(intensity):
             previous = target
 
 
-def paint_slice(group, row, col, width, height, left, top, radius, **paint):
+def paint_slice(group, row, col, width, height, left, top, radius, *, radius_y=None, **paint):
     if row != 1 and col != 1:
-        shape = (f"M {left},{height} V {top + radius} {round_corner(radius)} "
+        ry = radius if radius_y is None else radius_y
+        shape = (f"M {left},{height} V {top + ry} {round_corner(radius, ry)} "
                  f"H {width} V {height} Z")
         element(group, "path", d=shape, **paint)
     else:
@@ -97,7 +104,7 @@ def paint_slice(group, row, col, width, height, left, top, radius, **paint):
         rect(group, x, y, width - x, height - y, **paint)
 
 
-def frame(root, prefix, origin_x, color, *, shadow=0, mask_inset=0):
+def frame(root, prefix, origin_x, color, *, shadow=0, shadow_color=SHADOW_COLOR, mask_inset=0):
     # Aurorae sizes its blur FrameSvg two pixels smaller, then translates it
     # inward by one pixel. Removing one clear pixel per side in the mask tiles
     # puts its final quartic boundary exactly on the visible frame.
@@ -118,24 +125,34 @@ def frame(root, prefix, origin_x, color, *, shadow=0, mask_inset=0):
             left = SIDE_PADDING - mask_inset
             top = (TOP_PADDING, 0, BOTTOM_PADDING)[row] - mask_inset
             if (row, col) != (1, 1) and contours:
-                layers = element(g, "g", fill=SHADOW_COLOR)
+                layers = element(g, "g", fill=shadow_color)
                 for spread, opacity in contours:
                     # Translate the casting shape down once, then expand or
                     # contract each contour on the same quartic metric.
+                    dy = min(spread, SHADOW_OFFSET) if row == 0 else spread
+                    # Cap top expansion at the face tangent. Contract the
+                    # vertical corner radius equally so its lower end stays
+                    # inside the tile and KSvg preserves the full slice bounds.
+                    shadow_top = top + sy * SHADOW_OFFSET - dy
                     paint_slice(layers, row, col, width, height, left - spread,
-                                top + sy * SHADOW_OFFSET - spread, FRAME_RADIUS + spread,
-                                fill_opacity=f"{opacity:.6f}")
+                                shadow_top, FRAME_RADIUS + spread,
+                                radius_y=FRAME_RADIUS + dy, fill_opacity=f"{opacity:.6f}")
             paint_slice(g, row, col, width, height, left, top, FRAME_RADIUS, fill=color)
 
 
-def decoration(palette):
+def decoration(palette, dark):
     stride = FRAME_WIDTH + 8
     width = 3 * stride
     root = svg(width, FRAME_HEIGHT + TILE_CENTER + 12)
-    for index, (state, role, intensity) in enumerate((
-            ("", "card", .195), ("-inactive", "window", .122))):
+    # Window shadows cover a larger surface and need more density than a panel.
+    # Scale both active/inactive densities with the shared panel opacity.
+    factors = (2.285714, 1.428571) if dark else (1.392857, .871429)
+    window_depth = tuple(PANEL_DEPTH["opacity"] * factor for factor in factors)
+    shade = NIGHT_SHADOW_COLOR if dark else SHADOW_COLOR
+    for index, (state, role) in enumerate((("", "card"), ("-inactive", "window"))):
         origin_x = index * stride
-        frame(root, "decoration" + state, origin_x, palette[role], shadow=intensity)
+        frame(root, "decoration" + state, origin_x, palette[role],
+              shadow=window_depth[index], shadow_color=shade)
         # Aurorae uses NoBorder here. The opaque center reaches all four corners.
         rect(root, origin_x, FRAME_HEIGHT + 6, TILE_CENTER, TILE_CENTER,
              id=f"decoration-maximized{state}-center", fill=palette[role])
@@ -153,20 +170,60 @@ def mix(first, second, amount):
                          for a, b in zip(rgb(first), rgb(second)))
 
 
-def button_face(group, color, state, inactive):
+def button_face(group, color, state, inactive, dark):
     # A true circle shares the glyph center. Keep the 48px square hit target.
     depth = DESIGN["elevation"]["pressed" if state == "pressed" else "rest"]
     strength = depth["opacity"] * (.70 if inactive else 1)
+    shade = NIGHT_SHADOW_COLOR if dark else SHADOW_COLOR
     if state == "deactivated":
         strength *= .55
     for extent, weight in ((.6, .08), (.4, .14), (.2, .22), (0, .31), (-.2, .25)):
-        spread = round(extent * depth["blur"], 2)
+        # Each circular layer starts at or below the top of its face.
+        spread = min(round(extent * depth["blur"], 2), depth["y"])
         element(group, "circle", cx=24, cy=24 + depth["y"], r=BUTTON_FACE_RADIUS + spread,
-                fill=SHADOW_COLOR, fill_opacity=f"{strength * weight:.4f}")
+                fill=shade, fill_opacity=f"{strength * weight:.4f}")
     element(group, "circle", cx=24, cy=24, r=BUTTON_FACE_RADIUS, fill=color)
 
 
-def button(name, glyph, palette):
+def button_colors(palette, is_close, state, inactive, dark):
+    ink = palette["muted"] if inactive else palette["ink"]
+    if dark:
+        if is_close:
+            # Keep the destructive control rose in every flavor; its pressed
+            # state uses a dark glyph against a warm, lighter face.
+            face = {"hover": "#82485a", "pressed": "#e19baa",
+                    "deactivated": palette["window"]}.get(
+                        state, mix(palette["card"], "#713b4b", .73))
+            if state == "pressed":
+                ink = "#351e26"
+        else:
+            face = {"hover": palette["tint"], "pressed": palette["accent"],
+                    "deactivated": palette["window"]}.get(
+                        state, mix(palette["card"], palette["tint"], .33))
+            if state == "pressed":
+                ink = palette["view"]
+        if inactive and state != "pressed":
+            face = mix(face, palette["window"], .28)
+        if state == "deactivated":
+            ink = mix(palette["muted"], palette["window"], .24)
+        return face, ink
+    if is_close:
+        face = {"hover": "#efbfc7", "pressed": "#a24e65",
+                "deactivated": "#f3eae7"}.get(state, "#f6dce0")
+        if state == "pressed":
+            ink = "#fffaf5"
+    else:
+        face = {"hover": mix(palette["view"], palette["tint"], .66),
+                "pressed": mix(palette["tint"], palette["accent"], .19),
+                "deactivated": palette["window"]}.get(state, palette["view"])
+    if inactive and state != "pressed":
+        face = mix(face, palette["window"], .32)
+    if state == "deactivated":
+        ink = mix(palette["muted"], palette["window"], .42)
+    return face, ink
+
+
+def button(name, glyph, palette, dark):
     stride = BUTTON_SIZE + 2
     root = svg(4 * stride, 2 * stride)
     is_close = name == "close"
@@ -176,25 +233,12 @@ def button(name, glyph, palette):
         rect(group, 0, 0, BUTTON_SIZE, BUTTON_SIZE, fill="#fff", fill_opacity="0")
         base_state = state.split("-")[0]
         inactive = "inactive" in state
-        ink = palette["muted"] if inactive else palette["ink"]
-        if is_close:
-            face = {"hover": "#efbfc7", "pressed": "#a24e65",
-                    "deactivated": "#f3eae7"}.get(base_state, "#f6dce0")
-            if base_state == "pressed":
-                ink = "#fffaf5"
-        else:
-            face = {"hover": mix(palette["view"], palette["tint"], .66),
-                    "pressed": mix(palette["tint"], palette["accent"], .19),
-                    "deactivated": palette["window"]}.get(base_state, palette["view"])
-        if inactive and base_state != "pressed":
-            face = mix(face, palette["window"], .32)
-        if base_state == "deactivated":
-            ink = mix(palette["muted"], palette["window"], .42)
+        face, ink = button_colors(palette, is_close, base_state, inactive, dark)
         # The artwork has a 48px design grid; center it inside the touch target.
         if BUTTON_SIZE != 48:
             inset = (BUTTON_SIZE - 48) / 2
             group = element(group, "g", transform=f"translate({inset} {inset})")
-        button_face(group, face, base_state, inactive)
+        button_face(group, face, base_state, inactive, dark)
         symbol = element(group, "g", fill="none", stroke=ink, stroke_width="2.1",
                          stroke_linejoin="round", stroke_linecap="round")
         symbol.extend(ET.fromstring("<g>" + glyph + "</g>"))
@@ -203,12 +247,13 @@ def button(name, glyph, palette):
 
 def build(out, flavor):
     palette = PALETTES[flavor]
+    dark = flavor.endswith("Dark")
     ident = THEME if flavor == "Strawberry" else THEME + flavor
     theme_dir = out / ident
     theme_dir.mkdir(parents=True, exist_ok=True)
-    save_svg(theme_dir / "decoration.svg", decoration(palette))
+    save_svg(theme_dir / "decoration.svg", decoration(palette, dark))
     for name, glyph in GLYPHS.items():
-        save_svg(theme_dir / (name + ".svg"), button(name, glyph, palette))
+        save_svg(theme_dir / (name + ".svg"), button(name, glyph, palette, dark))
     active_ink = ",".join(map(str, rgb(palette["ink"])))
     inactive_ink = ",".join(map(str, rgb(palette["muted"])))
     (theme_dir / (ident + "rc")).write_text(f"""[General]
@@ -249,14 +294,19 @@ PaddingTop={TOP_PADDING}
 PaddingRight={SIDE_PADDING}
 PaddingBottom={BOTTOM_PADDING}
 """, encoding="utf-8")
-    label = "" if flavor == "Strawberry" else " · " + flavor
+    display_flavor = flavor.removesuffix("Dark") + " Night" if dark else flavor
+    label = "" if flavor == "Strawberry" else " · " + display_flavor
     ko_label = "" if flavor == "Strawberry" else " · " + palette["ko"]
+    description = ("Dark pastel title bars with soft lower shadows and touch-sized controls" if dark else
+                   "Milk-cream title bars with soft lower shadows and touch-sized controls")
+    description_ko = ("차분한 밤색 제목 표시줄에 아래 그림자와 넉넉한 터치 버튼을 더했습니다" if dark else
+                      "아래쪽에 부드러운 그림자가 맺힌 우윳빛 제목 표시줄과 터치 버튼")
     (theme_dir / "metadata.desktop").write_text(f"""[Desktop Entry]
 Type=Service
 Name=Marshmallow Touch{label}
 Name[ko]=마시멜로 터치{ko_label}
-Comment=Milk-cream title bars with soft lower shadows and touch-sized controls
-Comment[ko]=아래쪽에 부드러운 그림자가 맺힌 우윳빛 제목 표시줄과 터치 버튼
+Comment={description}
+Comment[ko]={description_ko}
 X-KDE-PluginInfo-Name={ident}
 X-KDE-PluginInfo-Author=Marshmallow
 X-KDE-PluginInfo-Version=0.1.0

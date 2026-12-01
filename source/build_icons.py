@@ -276,16 +276,16 @@ def markdown():
 # Each alias is a regular SVG so the installer can verify every installed file.
 ICONS = [
     ("앱 메뉴", "apps", launcher, ("org.marshmallow.launcher",)),
-    ("브라우저", "apps", browser, ("internet-web-browser", "firefox", "org.mozilla.firefox")),
+    ("브라우저 기능", "apps", browser, ("internet-web-browser",)),
     ("파일 관리자", "apps", dolphin, ("org.kde.dolphin", "system-file-manager")),
     ("설정", "apps", settings, ("preferences-system", "systemsettings", "org.kde.systemsettings")),
     ("앱 스토어", "apps", discover, ("plasmadiscover", "org.kde.discover")),
     ("터미널", "apps", terminal, ("utilities-terminal", "org.kde.konsole", "konsole")),
     ("화면 캡처", "apps", camera, ("spectacle", "org.kde.spectacle")),
-    ("텍스트 편집기", "apps", editor, ("accessories-text-editor", "org.gnome.TextEditor", "kate", "org.kde.kate", "kwrite", "org.kde.kwrite")),
-    ("사진 뷰어", "apps", viewer, ("image-viewer", "gwenview", "org.kde.gwenview", "com.interversehq.qView", "org.gnome.Loupe")),
-    ("달력", "apps", calendar, ("office-calendar", "korganizer", "org.kde.korganizer", "org.kde.merkuro.calendar", "org.gnome.Calendar")),
-    ("계산기", "apps", calculator, ("accessories-calculator", "org.gnome.Calculator", "kcalc", "org.kde.kcalc")),
+    ("텍스트 편집기", "apps", editor, ("accessories-text-editor", "kate", "org.kde.kate", "kwrite", "org.kde.kwrite")),
+    ("사진 뷰어", "apps", viewer, ("image-viewer", "gwenview", "org.kde.gwenview")),
+    ("달력", "apps", calendar, ("office-calendar", "korganizer", "org.kde.korganizer", "org.kde.merkuro.calendar")),
+    ("계산기", "apps", calculator, ("accessories-calculator", "kcalc", "org.kde.kcalc")),
     ("폴더", "places", folder, ("folder", "folder-blue")),
     ("홈", "places", home, ("user-home", "folder-home")),
     ("다운로드", "places", downloads, ("folder-downloads", "folder-download")),
@@ -336,7 +336,7 @@ Window {
         Label { x: 48; y: 27; text: "Marshmallow Paper"; font.pixelSize: 48; typeWeight: 725 }
         Label {
             anchors.right: parent.right; anchors.rightMargin: 50; y: 55
-            text: "앱 11종   ·   장소 3종   ·   파일 형식 3종"; color: "@MUTED@"; font.pixelSize: 17
+            text: "KDE 앱·시스템 기능 11종   ·   장소 3종   ·   파일 형식 3종"; color: "@MUTED@"; font.pixelSize: 17
         }
         Rectangle { x: 50; y: 103; width: 1180; height: 1; color: "@RULE@" }
         Repeater {

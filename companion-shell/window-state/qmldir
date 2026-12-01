@@ -1,0 +1,2 @@
+singleton ActiveWindowMonitor 1.0 ActiveWindowMonitor.qml
+ActiveWindowState 1.0 ActiveWindowState.qml

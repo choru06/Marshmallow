@@ -40,13 +40,13 @@ Button {
             anchors.centerIn: parent
             width: Math.min(parent.width, implicitWidth)
             spacing: 8
-            Image {
+            ShellGlyph {
+                theme: control.theme
+                monochrome: !!Fluent.urlFor(control.symbol) || control.symbol === "notifications"
                 visible: control.symbol !== ""
                 source: visible ? (Fluent.urlFor(control.symbol) || Quickshell.iconPath(control.symbol, "application-x-executable")) : ""
-                sourceSize: Qt.size(control.iconSize, control.iconSize)
                 Layout.preferredWidth: control.iconSize
                 Layout.preferredHeight: control.iconSize
-                fillMode: Image.PreserveAspectFit
             }
             Text {
                 visible: control.text !== ""

@@ -8,7 +8,6 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PALETTES = HERE.parents[1] / "source" / "palettes.json"
-FLAVOURS = ("Strawberry", "Cream", "Lavender", "Mint")
 
 FIREFOX_COLORS = {
     "frame": "tint",
@@ -80,7 +79,8 @@ def manifests(flavour, palette):
         },
         "theme": {
             "colors": firefox_colors,
-            "properties": {"color_scheme": "light", "content_color_scheme": "system"},
+            "properties": {"color_scheme": "dark" if flavour.endswith("Dark") else "light",
+                           "content_color_scheme": "system"},
         },
     }
     chromium_colors = {
@@ -100,9 +100,11 @@ def main():
     parser.add_argument("--check", action="store_true", help="파일을 쓰지 않고 생성물 대조")
     args = parser.parse_args()
     palettes = json.loads(PALETTES.read_text(encoding="utf-8"))
+    night = json.loads(PALETTES.with_name("dark-palettes.json").read_text(encoding="utf-8"))
+    palettes.update({name + "Dark": colours for name, colours in night.items()})
     failures = []
-    for flavour in FLAVOURS:
-        for browser, manifest in manifests(flavour, palettes[flavour]):
+    for flavour, palette in palettes.items():
+        for browser, manifest in manifests(flavour, palette):
             target = args.output / browser / flavour / "manifest.json"
             data = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
             if args.check:
@@ -115,7 +117,7 @@ def main():
                 target.write_bytes(data)
     if failures:
         parser.exit(1, "\n".join(failures) + "\n")
-    print("브라우저 테마 8개 " + ("대조 완료" if args.check else "생성 완료"))
+    print(f"브라우저 테마 {len(palettes) * 2}개 " + ("대조 완료" if args.check else "생성 완료"))
 
 
 if __name__ == "__main__":

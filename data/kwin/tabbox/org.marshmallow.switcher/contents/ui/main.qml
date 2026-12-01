@@ -25,7 +25,8 @@ KWin.TabBoxSwitcher {
             LayoutMirroring.enabled: Qt.application.layoutDirection === Qt.RightToLeft
             LayoutMirroring.childrenInherit: true
 
-            readonly property bool korean: Qt.uiLanguage.toLowerCase().startsWith("ko")
+            readonly property string language: Qt.uiLanguage || Qt.locale().uiLanguages[0] || Qt.locale().name
+            readonly property bool korean: language.toLowerCase().startsWith("ko")
             readonly property string heading: korean ? "열린 창" : "Open windows"
             readonly property string family: rounded.status === FontLoader.Ready ? rounded.name : Kirigami.Theme.defaultFont.family
             readonly property int bodySize: Math.max(16, Kirigami.Theme.defaultFont.pixelSize,
@@ -82,6 +83,23 @@ KWin.TabBoxSwitcher {
                 default: return
                 }
                 event.accepted = true
+            }
+
+            // Kirigami's software renderer draws the panel without its shadow.
+            Repeater {
+                model: surface.GraphicsInfo.api === GraphicsInfo.Software ? 7 : 0
+                Rectangle {
+                    required property int index
+                    readonly property int spread: (6 - index) * 2
+                    x: panel.x - spread
+                    y: panel.y + 5 - spread
+                    width: panel.width + 2 * spread
+                    height: panel.height + 2 * spread
+                    radius: surface.radius + spread
+                    color: "black"
+                    opacity: (index + 1) * 0.005
+                    Accessible.ignored: true
+                }
             }
 
             Kirigami.ShadowedRectangle {

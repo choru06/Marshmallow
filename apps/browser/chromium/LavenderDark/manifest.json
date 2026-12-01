@@ -1,0 +1,94 @@
+{
+  "manifest_version": 3,
+  "name": "마시멜로 · 라벤더 · 밤",
+  "version": "0.1.0",
+  "theme": {
+    "colors": {
+      "frame": [
+        81,
+        65,
+        97
+      ],
+      "frame_inactive": [
+        41,
+        36,
+        49
+      ],
+      "background_tab": [
+        81,
+        65,
+        97
+      ],
+      "background_tab_inactive": [
+        41,
+        36,
+        49
+      ],
+      "tab_background_text": [
+        243,
+        236,
+        243
+      ],
+      "tab_background_text_inactive": [
+        243,
+        236,
+        243
+      ],
+      "tab_text": [
+        243,
+        236,
+        243
+      ],
+      "toolbar": [
+        56,
+        49,
+        63
+      ],
+      "toolbar_text": [
+        243,
+        236,
+        243
+      ],
+      "toolbar_button_icon": [
+        210,
+        185,
+        243
+      ],
+      "bookmark_text": [
+        243,
+        236,
+        243
+      ],
+      "omnibox_background": [
+        32,
+        29,
+        39
+      ],
+      "omnibox_text": [
+        243,
+        236,
+        243
+      ],
+      "ntp_background": [
+        41,
+        36,
+        49
+      ],
+      "ntp_text": [
+        243,
+        236,
+        243
+      ],
+      "ntp_link": [
+        210,
+        185,
+        243
+      ],
+      "ntp_header": [
+        201,
+        191,
+        208
+      ]
+    }
+  }
+}

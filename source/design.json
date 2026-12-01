@@ -2,14 +2,34 @@
   "geometry": {
     "radius": 16,
     "minimumTarget": 48,
-    "spacing": [4, 8, 12, 16, 24, 32, 48],
+    "spacing": [
+      4,
+      8,
+      12,
+      16,
+      24,
+      32,
+      48
+    ],
     "displayRadius": 16
   },
   "elevation": {
     "lightDirection": "top",
-    "rest": {"y": 2, "blur": 5, "opacity": 0.12},
-    "panel": {"y": 5, "blur": 14, "opacity": 0.14},
-    "pressed": {"y": 1, "blur": 2, "opacity": 0.08}
+    "rest": {
+      "y": 3,
+      "blur": 5,
+      "opacity": 0.09
+    },
+    "panel": {
+      "y": 7,
+      "blur": 14,
+      "opacity": 0.105
+    },
+    "pressed": {
+      "y": 1,
+      "blur": 2,
+      "opacity": 0.06
+    }
   },
   "motion": {
     "pressMs": 90,

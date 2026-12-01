@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 200 100">
+  <!-- SPDX-License-Identifier: MIT -->
+  <g id="active-center" transform="translate(0 0)">
+    <rect x="0" y="0" width="48" height="48" fill="#fff" fill-opacity="0" />
+    <circle cx="24" cy="27" r="19.0" fill="#0b080a" fill-opacity="0.0072" />
+    <circle cx="24" cy="27" r="18.0" fill="#0b080a" fill-opacity="0.0126" />
+    <circle cx="24" cy="27" r="17.0" fill="#0b080a" fill-opacity="0.0198" />
+    <circle cx="24" cy="27" r="16" fill="#0b080a" fill-opacity="0.0279" />
+    <circle cx="24" cy="27" r="15.0" fill="#0b080a" fill-opacity="0.0225" />
+    <circle cx="24" cy="24" r="16" fill="#623841" />
+    <g fill="none" stroke="#F9EEDB" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round">
+      <path d="m18 18 12 12m0-12L18 30" />
+    </g>
+  </g>
+  <g id="inactive-center" transform="translate(50 0)">
+    <rect x="0" y="0" width="48" height="48" fill="#fff" fill-opacity="0" />
+    <circle cx="24" cy="27" r="19.0" fill="#0b080a" fill-opacity="0.0050" />
+    <circle cx="24" cy="27" r="18.0" fill="#0b080a" fill-opacity="0.0088" />
+    <circle cx="24" cy="27" r="17.0" fill="#0b080a" fill-opacity="0.0139" />
+    <circle cx="24" cy="27" r="16" fill="#0b080a" fill-opacity="0.0195" />
+    <circle cx="24" cy="27" r="15.0" fill="#0b080a" fill-opacity="0.0158" />
+    <circle cx="24" cy="24" r="16" fill="#533337" />
+    <g fill="none" stroke="#D0BEA8" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round">
+      <path d="m18 18 12 12m0-12L18 30" />
+    </g>
+  </g>
+  <g id="hover-center" transform="translate(100 0)">
+    <rect x="0" y="0" width="48" height="48" fill="#fff" fill-opacity="0" />
+    <circle cx="24" cy="27" r="19.0" fill="#0b080a" fill-opacity="0.0072" />
+    <circle cx="24" cy="27" r="18.0" fill="#0b080a" fill-opacity="0.0126" />
+    <circle cx="24" cy="27" r="17.0" fill="#0b080a" fill-opacity="0.0198" />
+    <circle cx="24" cy="27" r="16" fill="#0b080a" fill-opacity="0.0279" />
+    <circle cx="24" cy="27" r="15.0" fill="#0b080a" fill-opacity="0.0225" />
+    <circle cx="24" cy="24" r="16" fill="#82485a" />
+    <g fill="none" stroke="#F9EEDB" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round">
+      <path d="m18 18 12 12m0-12L18 30" />
+    </g>
+  </g>
+  <g id="hover-inactive-center" transform="translate(150 0)">
+    <rect x="0" y="0" width="48" height="48" fill="#fff" fill-opacity="0" />
+    <circle cx="24" cy="27" r="19.0" fill="#0b080a" fill-opacity="0.0050" />
+    <circle cx="24" cy="27" r="18.0" fill="#0b080a" fill-opacity="0.0088" />
+    <circle cx="24" cy="27" r="17.0" fill="#0b080a" fill-opacity="0.0139" />
+    <circle cx="24" cy="27" r="16" fill="#0b080a" fill-opacity="0.0195" />
+    <circle cx="24" cy="27" r="15.0" fill="#0b080a" fill-opacity="0.0158" />
+    <circle cx="24" cy="24" r="16" fill="#6a3e49" />
+    <g fill="none" stroke="#D0BEA8" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round">
+      <path d="m18 18 12 12m0-12L18 30" />
+    </g>
+  </g>
+  <g id="pressed-center" transform="translate(0 50)">
+    <rect x="0" y="0" width="48" height="48" fill="#fff" fill-opacity="0" />
+    <circle cx="24" cy="25" r="17" fill="#0b080a" fill-opacity="0.0048" />
+    <circle cx="24" cy="25" r="16.8" fill="#0b080a" fill-opacity="0.0084" />
+    <circle cx="24" cy="25" r="16.4" fill="#0b080a" fill-opacity="0.0132" />
+    <circle cx="24" cy="25" r="16" fill="#0b080a" fill-opacity="0.0186" />
+    <circle cx="24" cy="25" r="15.6" fill="#0b080a" fill-opacity="0.0150" />
+    <circle cx="24" cy="24" r="16" fill="#e19baa" />
+    <g fill="none" stroke="#351e26" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round">
+      <path d="m18 18 12 12m0-12L18 30" />
+    </g>
+  </g>
+  <g id="pressed-inactive-center" transform="translate(50 50)">
+    <rect x="0" y="0" width="48" height="48" fill="#fff" fill-opacity="0" />
+    <circle cx="24" cy="25" r="17" fill="#0b080a" fill-opacity="0.0034" />
+    <circle cx="24" cy="25" r="16.8" fill="#0b080a" fill-opacity="0.0059" />
+    <circle cx="24" cy="25" r="16.4" fill="#0b080a" fill-opacity="0.0092" />
+    <circle cx="24" cy="25" r="16" fill="#0b080a" fill-opacity="0.0130" />
+    <circle cx="24" cy="25" r="15.6" fill="#0b080a" fill-opacity="0.0105" />
+    <circle cx="24" cy="24" r="16" fill="#e19baa" />
+    <g fill="none" stroke="#351e26" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round">
+      <path d="m18 18 12 12m0-12L18 30" />
+    </g>
+  </g>
+  <g id="deactivated-center" transform="translate(100 50)">
+    <rect x="0" y="0" width="48" height="48" fill="#fff" fill-opacity="0" />
+    <circle cx="24" cy="27" r="19.0" fill="#0b080a" fill-opacity="0.0040" />
+    <circle cx="24" cy="27" r="18.0" fill="#0b080a" fill-opacity="0.0069" />
+    <circle cx="24" cy="27" r="17.0" fill="#0b080a" fill-opacity="0.0109" />
+    <circle cx="24" cy="27" r="16" fill="#0b080a" fill-opacity="0.0153" />
+    <circle cx="24" cy="27" r="15.0" fill="#0b080a" fill-opacity="0.0124" />
+    <circle cx="24" cy="24" r="16" fill="#2B251F" />
+    <g fill="none" stroke="#a89987" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round">
+      <path d="m18 18 12 12m0-12L18 30" />
+    </g>
+  </g>
+  <g id="deactivated-inactive-center" transform="translate(150 50)">
+    <rect x="0" y="0" width="48" height="48" fill="#fff" fill-opacity="0" />
+    <circle cx="24" cy="27" r="19.0" fill="#0b080a" fill-opacity="0.0028" />
+    <circle cx="24" cy="27" r="18.0" fill="#0b080a" fill-opacity="0.0049" />
+    <circle cx="24" cy="27" r="17.0" fill="#0b080a" fill-opacity="0.0076" />
+    <circle cx="24" cy="27" r="16" fill="#0b080a" fill-opacity="0.0107" />
+    <circle cx="24" cy="27" r="15.0" fill="#0b080a" fill-opacity="0.0087" />
+    <circle cx="24" cy="24" r="16" fill="#2b251f" />
+    <g fill="none" stroke="#a89987" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round">
+      <path d="m18 18 12 12m0-12L18 30" />
+    </g>
+  </g>
+</svg>

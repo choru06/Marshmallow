@@ -16,7 +16,7 @@ Rectangle {
     readonly property bool animatePress: theme.motionEnabled && theme.motionStrength > 0
     property real pressure: animatePress && pressed ? 1 : 0
     readonly property real contentOffset: pressure * Math.min(3, theme.travel * theme.motionStrength / 8)
-    radius: Math.max(0, Math.min(theme.radius, curve, width / 2, height / 2))
+    radius: Math.max(0, Math.min(curve, width / 2, height / 2))
     antialiasing: true
     color: keyboardFocus || pressed ? theme.pressed : selected ? theme.tint : hovered ? theme.hover : baseColor
     transform: Translate { y: surface.contentOffset }
@@ -29,6 +29,7 @@ Rectangle {
         }
     }
     SurfaceShadow {
+        dark: surface.theme.isDark
         cornerRadius: surface.radius
         depth: surface.animatePress ? 0.55 - 0.30 * surface.pressure : surface.pressed ? 0.25 : 0.55
     }

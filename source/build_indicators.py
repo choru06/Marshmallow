@@ -38,7 +38,8 @@ def shadow(group, diameter, pressed=False):
     depth = DESIGN["elevation"]["pressed" if pressed else "rest"]
     # Fixed circular geometry remains concentric while the shadow moves down.
     for fraction, weight in ((.75, .12), (.5, .19), (.25, .27), (0, .42)):
-        disc(group, diameter + 2 * depth["blur"] * fraction, dy=depth["y"],
+        spread = depth["blur"] * fraction
+        disc(group, diameter + 2 * spread, dy=max(depth["y"], spread),
              fill="#493239", fill_opacity=round(depth["opacity"] * weight, 4))
 
 

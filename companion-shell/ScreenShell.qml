@@ -19,9 +19,12 @@ Scope {
     property string displayedPage: ""
     onPageChanged: if (page !== "") displayedPage = page
     property var shortcuts: []
+    property string homeAction: ""
     property var modules: []
     property var windows: []
     property bool pairingVerified: false
+    property bool windowStateModule: false
+    readonly property bool flatClock: windowState.item ? windowState.item.expanded === true : false
     property bool notificationModule: false
     property string notificationPhase: "idle"
     readonly property bool notificationBusy: notificationPhase !== "idle"
@@ -29,9 +32,69 @@ Scope {
     property string windowMessage: ""
     property string actionMessage: ""
     readonly property string helper: Quickshell.shellPath("bridge.py")
+    readonly property bool dockAutomatic: theme.dockAutoHide !== false
+    property bool dockRequested: false
+    property bool dockKeyboard: false
+    property bool dockKeyboardGrant: false
+    property bool dockPending: false
+    property bool dockPendingKeyboard: false
+    property bool dockTouch: false
+    readonly property bool dockShown: !dockAutomatic || (dockRequested && page === "")
+    readonly property bool dockProtected: edgePress.pressed || dockPress.active || dockApps.down || dockHome.down || dockWindows.down
+                                        || (dockKeyboard && (dockApps.visualFocus || dockHome.visualFocus || dockWindows.visualFocus))
+                                        || (!dockTouch && (edgeHover.hovered || dockHover.hovered))
+    function revealDock(keyboard, touch) {
+        if (page !== "" || overlay.visible || notificationBusy) return;
+        dockTouch = touch === true;
+        dockKeyboard = keyboard === true;
+        dockKeyboardGrant = dockKeyboard;
+        dockRequested = true;
+        if (dockKeyboard) {
+            dockApps.forceActiveFocus(Qt.TabFocusReason);
+            releaseKeyboard.restart();
+        }
+    }
+    function dismissDock() {
+        dockRequested = false;
+        dockKeyboard = false;
+        dockKeyboardGrant = false;
+    }
+    function showHome() {
+        if (!homeAction || action.running) return;
+        dismissDock();
+        runAction("home", "");
+    }
+    function showDockFromControls(keyboard) {
+        if (notificationBusy || (content.item && content.item.operationBusy)) return;
+        dockPendingKeyboard = keyboard !== false;
+        dockPending = true;
+        page = "";
+        Qt.callLater(finishDockReveal);
+    }
+    function finishDockReveal() {
+        if (!dockPending || overlay.visible) return;
+        dockPending = false;
+        revealDock(dockPendingKeyboard, false);
+    }
+    Timer {
+        interval: 1600
+        running: scene.dockAutomatic && scene.dockRequested && !scene.dockProtected
+        onTriggered: scene.dismissDock()
+    }
+    Timer {
+        id: releaseKeyboard
+        interval: 180
+        onTriggered: scene.dockKeyboardGrant = false
+    }
+    IpcHandler {
+        target: "dock-" + scene.targetScreen.name
+        function showDock(): void { scene.showDockFromControls(true); }
+    }
 
     function openPage(name) {
         if (notificationBusy || (content.item && content.item.operationBusy)) return;
+        dockPending = false;
+        dismissDock();
         page = name;
         actionMessage = "";
         if (name === "windows") refreshWindows();
@@ -118,6 +181,20 @@ Scope {
     onNotificationModuleChanged: {
         if (!notificationModule && notificationBusy) finishNotification("알림 센터 모듈을 찾을 수 없습니다.");
     }
+    Loader {
+        id: windowState
+        active: scene.windowStateModule
+        Binding {
+            target: windowState.item
+            property: "screen"
+            value: scene.targetScreen
+            when: windowState.item !== null
+        }
+        onActiveChanged: {
+            if (active) setSource(Qt.resolvedUrl("ClockWindowState.qml"), {screen: scene.targetScreen});
+            else source = "";
+        }
+    }
 
     Process {
         command: ["python3", scene.helper, "capabilities"]
@@ -127,8 +204,10 @@ Scope {
                 const result = scene.parse(text);
                 if (result.ok) {
                     scene.shortcuts = result.value.shortcuts;
+                    scene.homeAction = result.value.homeAction || "";
                     scene.modules = result.value.modules;
                     scene.pairingVerified = result.value.pairing === true;
+                    scene.windowStateModule = result.value.windowState === true;
                     scene.notificationModule = result.value.notifications === true;
                 }
             }
@@ -190,39 +269,59 @@ Scope {
         screen: scene.targetScreen
         anchors.top: true
         anchors.right: true
+        anchors.left: scene.flatClock
         margins.top: 0
-        margins.right: 2
+        margins.right: scene.flatClock ? 0 : 2
         implicitWidth: status.implicitWidth + 2 * statusShadow.padding
-        implicitHeight: 32 + 2 * statusShadow.padding
+        implicitHeight: scene.flatClock ? Design.touchTarget : 32 + 2 * statusShadow.padding
         color: "transparent"
         mask: Region {
-            Region { id: statusVisualRegion; item: statusBody; radius: statusBody.radius }
+            Region {
+                x: status.x; y: statusBody.y
+                width: status.width; height: statusBody.height
+                radius: statusBody.radius
+            }
             // Extend the middle of the target upwards. Its visible cutouts
             // and the shadow below the chip still pass through to other apps.
             Region {
-                x: statusBody.x + statusBody.radius
-                y: status.y
+                x: status.x + statusBody.radius
+                y: scene.flatClock ? statusBody.height : status.y
                 width: status.width - 2 * statusBody.radius
                 height: status.height - statusBody.height
             }
         }
-        BackgroundEffect.blurRegion: scene.blurAvailable ? statusVisualRegion : null
-        exclusionMode: ExclusionMode.Normal
-        exclusiveZone: 0
+        property Region materialRegion: Region { item: statusBody; radius: statusBody.radius }
+        BackgroundEffect.blurRegion: scene.blurAvailable ? materialRegion : null
+        exclusionMode: scene.flatClock ? ExclusionMode.Ignore : ExclusionMode.Normal
         WlrLayershell.namespace: "marshmallow-status"
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.OnDemand
-        WlrLayershell.layer: WlrLayer.Top
+        WlrLayershell.layer: scene.flatClock ? WlrLayer.Overlay : WlrLayer.Top
         Rectangle {
             id: statusBody
-            anchors.fill: parent
-            anchors.margins: statusShadow.padding
-            radius: Math.min(scene.theme.radius, width / 2, height / 2)
+            x: scene.flatClock ? 0 : statusShadow.padding
+            y: scene.flatClock ? 0 : statusShadow.padding
+            width: scene.flatClock ? parent.width : parent.width - 2 * statusShadow.padding
+            height: 32
+            radius: scene.flatClock ? 0 : Math.min(scene.theme.radius, width / 2, height / 2)
             antialiasing: radius > 0
-            color: status.visualFocus || status.down ? scene.theme.pressed : status.hovered ? scene.theme.hover : scene.panelColor
-            SurfaceShadow { id: statusShadow; cornerRadius: statusBody.radius; depth: status.down ? 0.25 : 0.55 }
+            color: !scene.flatClock && (status.visualFocus || status.down) ? scene.theme.pressed
+                   : !scene.flatClock && status.hovered ? scene.theme.hover : scene.panelColor
+            SurfaceShadow {
+                id: statusShadow
+                dark: scene.theme.isDark
+                visible: !scene.flatClock
+                cornerRadius: statusBody.radius
+                depth: status.down ? 0.25 : 0.55
+            }
+            Rectangle {
+                x: status.x; y: 0; width: status.width; height: parent.height
+                visible: scene.flatClock && (status.visualFocus || status.down || status.hovered)
+                color: status.visualFocus || status.down ? scene.theme.pressed : scene.theme.hover
+            }
             RowLayout {
                 id: statusRow
-                anchors.centerIn: parent
+                x: status.x - statusBody.x + (status.width - width) / 2
+                anchors.verticalCenter: parent.verticalCenter
                 spacing: 6
                 Text {
                     text: status.text
@@ -232,21 +331,20 @@ Scope {
                     font.variableAxes: scene.theme.fontAxes(Font.DemiBold)
                     color: scene.theme.ink
                 }
-                Image {
+                ShellGlyph {
+                    theme: scene.theme
                     source: Fluent.urlFor("configure")
-                    sourceSize: Qt.size(14, 14)
                     Layout.preferredWidth: 14
                     Layout.preferredHeight: 14
-                    fillMode: Image.PreserveAspectFit
                 }
             }
         }
         QQC.AbstractButton {
             id: status
-            x: statusBody.x
-            y: statusBody.y + statusBody.height - height
+            x: scene.flatClock ? parent.width - width - 8 : statusBody.x
+            y: scene.flatClock ? 0 : statusBody.y + statusBody.height - height
             implicitWidth: Math.max(Design.touchTarget + 32, statusRow.implicitWidth + 20)
-            width: statusBody.width
+            width: implicitWidth
             height: Design.touchTarget
             text: Qt.formatTime(scene.clock.date, "HH:mm")
             Accessible.name: "제어 센터 열기, " + text
@@ -259,45 +357,148 @@ Scope {
     }
     PanelWindow {
         id: dock
+        readonly property int contentInset: 8
+        readonly property int slotWidth: Math.ceil(Math.max(dockApps.implicitWidth, dockHome.implicitWidth, dockWindows.implicitWidth))
+        readonly property real buttonRadius: Math.max(0, dockBody.radius - contentInset)
+        property real reveal: scene.dockShown ? 1 : 0
+        Behavior on reveal {
+            NumberAnimation {
+                duration: scene.theme.duration(scene.dockShown ? Design.openMs : Design.closeMs)
+                easing.type: scene.dockShown ? Easing.OutBack : Easing.OutCubic
+                easing.overshoot: Design.overshoot * scene.theme.motionStrength
+            }
+        }
         screen: scene.targetScreen
         anchors.bottom: true
-        implicitWidth: dockRow.implicitWidth + 16 + 2 * dockShadow.padding
-        implicitHeight: 66 + 2 * dockShadow.padding
+        implicitWidth: dockRow.implicitWidth + 2 * (contentInset + dockShadow.padding)
+        implicitHeight: dockRow.implicitHeight + 2 * (contentInset + dockShadow.padding)
         color: "transparent"
-        mask: Region { item: dockBody; radius: dockBody.radius }
-        BackgroundEffect.blurRegion: scene.blurAvailable ? dock.mask : null
+        mask: Region {
+            Region {
+                id: dockHit
+                x: Math.round(dockBody.x); y: Math.round(dockBody.y)
+                width: scene.dockShown ? dockBody.width : 0
+                height: scene.dockShown ? dockBody.height : 0
+                radius: dockBody.radius
+            }
+            Region { item: edgeArea }
+        }
+        BackgroundEffect.blurRegion: scene.blurAvailable && scene.dockShown ? dockHit : null
         exclusionMode: ExclusionMode.Normal
         exclusiveZone: 0
         WlrLayershell.namespace: "marshmallow-dock"
-        WlrLayershell.keyboardFocus: WlrKeyboardFocus.OnDemand
+        WlrLayershell.keyboardFocus: scene.dockKeyboardGrant ? WlrKeyboardFocus.Exclusive
+                                     : scene.dockShown ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
         WlrLayershell.layer: WlrLayer.Top
         Rectangle {
             id: dockBody
-            anchors.fill: parent
-            anchors.margins: dockShadow.padding
-            radius: Math.min(scene.theme.radius, width / 2, height / 2)
+            x: dockShadow.padding
+            y: dockShadow.padding + (1 - dock.reveal) * scene.theme.travel * Math.min(1, scene.theme.motionStrength)
+            width: parent.width - 2 * dockShadow.padding
+            height: parent.height - 2 * dockShadow.padding
+            radius: Math.min(width / 2, height / 2)
             antialiasing: radius > 0
             color: scene.panelColor
-            SurfaceShadow { id: dockShadow; cornerRadius: dockBody.radius }
+            visible: scene.dockShown || (scene.theme.motionEnabled && dock.reveal > 0)
+            enabled: scene.dockShown
+            opacity: scene.theme.motionEnabled && scene.theme.fades ? Math.max(0, Math.min(1, dock.reveal)) : 1
+            HoverHandler {
+                id: dockHover
+                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                onHoveredChanged: if (hovered) {
+                    scene.dockTouch = false;
+                    if (!scene.dockKeyboardGrant) scene.dockKeyboard = false;
+                }
+            }
+            PointHandler {
+                id: dockPress
+                onActiveChanged: if (active) {
+                    scene.dockKeyboard = false;
+                    scene.dockKeyboardGrant = false;
+                    scene.dockTouch = point.device.type === PointerDevice.TouchScreen;
+                }
+            }
+            Keys.onEscapePressed: scene.dismissDock()
+            SurfaceShadow { id: dockShadow; dark: scene.theme.isDark; cornerRadius: dockBody.radius }
             RowLayout {
                 id: dockRow
-                anchors.centerIn: parent
-                spacing: 8
+                anchors.fill: parent
+                anchors.margins: dock.contentInset
+                spacing: dock.contentInset
                 TouchButton {
+                    id: dockApps
                     theme: scene.theme
+                    Layout.preferredWidth: dock.slotWidth
+                    Layout.preferredHeight: 50
+                    curve: dock.buttonRadius
                     symbol: "view-grid"
                     text: "앱"
                     label: "앱 보관함"
                     accent: true
+                    Keys.onReturnPressed: scene.openPage("apps")
+                    Keys.onEnterPressed: scene.openPage("apps")
                     onClicked: scene.openPage("apps")
                 }
                 TouchButton {
+                    id: dockHome
                     theme: scene.theme
+                    Layout.preferredWidth: dock.slotWidth
+                    Layout.preferredHeight: 50
+                    curve: dock.buttonRadius
+                    text: "홈"
+                    label: scene.homeAction === "Overview" ? "한눈에 보기" : "바탕 화면 보기"
+                    symbol: "user-home"
+                    enabled: !!scene.homeAction
+                    filled: false
+                    Keys.onReturnPressed: scene.showHome()
+                    Keys.onEnterPressed: scene.showHome()
+                    onClicked: scene.showHome()
+                }
+                TouchButton {
+                    id: dockWindows
+                    theme: scene.theme
+                    Layout.preferredWidth: dock.slotWidth
+                    Layout.preferredHeight: 50
+                    curve: dock.buttonRadius
                     symbol: "preferences-system-windows"
                     text: "열린 창"
                     filled: false
+                    Keys.onReturnPressed: scene.openPage("windows")
+                    Keys.onEnterPressed: scene.openPage("windows")
                     onClicked: scene.openPage("windows")
                 }
+            }
+        }
+        Item {
+            id: edgeArea
+            width: scene.dockAutomatic && scene.page === "" ? Math.min(80, parent.width) : 0
+            height: width > 0 ? 8 : 0
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom
+            Rectangle {
+                anchors.centerIn: parent
+                width: Math.min(40, parent.width)
+                height: 3
+                radius: height / 2
+                visible: !scene.dockShown && edgeArea.width > 0
+                color: scene.theme.secondary
+                opacity: 0.75
+            }
+            HoverHandler {
+                id: edgeHover
+                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                onHoveredChanged: if (hovered) scene.revealDock(false, false)
+            }
+            TapHandler {
+                id: edgePress
+                gesturePolicy: TapHandler.DragThreshold
+                onTapped: (point) => scene.revealDock(false, point.device.type === PointerDevice.TouchScreen)
+            }
+            DragHandler {
+                target: null
+                xAxis.enabled: false
+                dragThreshold: 8
+                onActiveTranslationChanged: if (active && activeTranslation.y < -8) scene.revealDock(false, true)
             }
         }
     }
@@ -306,7 +507,10 @@ Scope {
         screen: scene.targetScreen
         anchors { left: true; right: true; top: true; bottom: true }
         visible: scene.page !== "" || (scene.theme.motionEnabled && content.reveal > 0)
-        onVisibleChanged: if (!visible && scene.notificationPhase === "closing") Qt.callLater(scene.beginNotificationAction)
+        onVisibleChanged: if (!visible) {
+            if (scene.notificationPhase === "closing") Qt.callLater(scene.beginNotificationAction);
+            if (scene.dockPending) Qt.callLater(scene.finishDockReveal);
+        }
         color: "transparent"
         // Keep the dismissible backdrop while passing the sheet's soft shadow
         // and rounded cutouts through to the window underneath.

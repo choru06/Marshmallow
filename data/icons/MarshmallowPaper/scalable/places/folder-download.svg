@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
   <!-- SPDX-License-Identifier: MIT · Marshmallow contributors -->
   <title>다운로드</title>
-  <g opacity="0.06" transform="translate(0 3)"><path d="M10 30L16 24H23V29H19L15 35H24L27 40H37L40 35H49L45 29H41V24H48L54 30Q56 32 56 36V46Q56 52 50 52H14Q8 52 8 46V36Q8 32 10 30Z" fill="#30473C"/></g><g opacity="0.12" transform="translate(0 2)"><path d="M10 30L16 24H23V29H19L15 35H24L27 40H37L40 35H49L45 29H41V24H48L54 30Q56 32 56 36V46Q56 52 50 52H14Q8 52 8 46V36Q8 32 10 30Z" fill="#30473C"/></g>
+  <g opacity="0.045" transform="translate(0 4)"><path d="M10 30L16 24H23V29H19L15 35H24L27 40H37L40 35H49L45 29H41V24H48L54 30Q56 32 56 36V46Q56 52 50 52H14Q8 52 8 46V36Q8 32 10 30Z" fill="#30473C"/></g><g opacity="0.09" transform="translate(0 3)"><path d="M10 30L16 24H23V29H19L15 35H24L27 40H37L40 35H49L45 29H41V24H48L54 30Q56 32 56 36V46Q56 52 50 52H14Q8 52 8 46V36Q8 32 10 30Z" fill="#30473C"/></g>
   <path d="M10 30L16 24H23V29H19L15 35H24L27 40H37L40 35H49L45 29H41V24H48L54 30Q56 32 56 36V46Q56 52 50 52H14Q8 52 8 46V36Q8 32 10 30Z" fill="#8eb4a3"/>
   <path d="M8 36H24L27 41H37L40 36H56V46Q56 52 50 52H14Q8 52 8 46Z" fill="#bad8c8"/>
   <path d="M32 10V30M24 23L32 31L40 23" fill="none" stroke="#376D5A" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>

@@ -39,11 +39,17 @@ UNITS.extend(Path("aurorae/themes") / ("MarshmallowTouch" + flavour)
 DECORATION_UNITS = UNITS.copy()
 UNITS.extend((Path("kwin/tabbox/org.marshmallow.switcher"),
               Path("plasma/wallpapers/org.marshmallow.lockscreen")))
+NATIVE_UNITS = UNITS.copy()
+UNITS.extend(Path("color-schemes") / f"Marshmallow{flavour}Dark.colors" for flavour in FLAVOURS)
+DARK_COLOR_UNITS = UNITS.copy()
+for flavour in FLAVOURS:
+    UNITS.extend((Path("aurorae/themes") / f"MarshmallowTouch{flavour}Dark",
+                  Path("plasma/look-and-feel") / f"org.marshmallow.{flavour.lower()}.dark"))
 
 
 def recorded_units(keys):
     paths = set(keys)
-    for version_units in (UNITS, DECORATION_UNITS, ICON_UNITS, INITIAL_UNITS):
+    for version_units in (UNITS, DARK_COLOR_UNITS, NATIVE_UNITS, DECORATION_UNITS, ICON_UNITS, INITIAL_UNITS):
         if paths == {str(rel) for rel in version_units}:
             return version_units
     raise ValueError("설치 기록과 패키지 경로가 일치하지 않습니다.")

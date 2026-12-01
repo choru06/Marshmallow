@@ -7,9 +7,11 @@ import "design.js" as Design
 Scope {
     id: config
     property string flavour: "Strawberry"
+    property string appearanceMode: "system"
     property string material: "milk"
     property int opacityPercent: 90
     property bool styleApps: false
+    property bool dockAutoHide: true
     property string fontChoice: "rounded"
     property bool useSystemFont: false
     property bool animationsEnabled: true
@@ -45,16 +47,43 @@ Scope {
     }
 
     readonly property var flavours: ["Strawberry", "Cream", "Lavender", "Mint"]
-    readonly property var palettes: ({
+    readonly property var lightPalettes: ({
         Strawberry: {name: "딸기우유", wallpaper: "#F5C6CD", paper: "#FFF8F8", card: "#FFF0F0", tint: "#F5D1D8", berry: "#934358", ink: "#493239", secondary: "#7B5D66"},
         Cream: {name: "크림", wallpaper: "#F6D69E", paper: "#FFFBF3", card: "#FFF7E8", tint: "#F5DAAD", berry: "#86522C", ink: "#49372E", secondary: "#776456"},
         Lavender: {name: "라벤더", wallpaper: "#D5CBEA", paper: "#FBF8FF", card: "#F5F0FF", tint: "#E1D7F3", berry: "#66518B", ink: "#3F364C", secondary: "#70637D"},
         Mint: {name: "민트", wallpaper: "#C7E1CE", paper: "#F7FCF8", card: "#EEF8F1", tint: "#CDE8D8", berry: "#376D5A", ink: "#30473C", secondary: "#576F61"}
     })
+    FileView {
+        id: darkSource
+        path: Quickshell.shellPath("../source/dark-palettes.json")
+        preload: false
+        blockLoading: true
+        printErrors: false
+    }
+    function loadDarkPalettes() {
+        try {
+            const source = JSON.parse(darkSource.text());
+            const result = {};
+            for (const name of flavours) {
+                const p = source[name];
+                if (!p || !["window", "view", "card", "tint", "accent", "ink", "muted"].every(k => /^#[0-9a-f]{6}$/i.test(p[k])))
+                    return null;
+                result[name] = {name: lightPalettes[name].name, wallpaper: p.window, paper: p.view,
+                                card: p.card, tint: p.tint, berry: p.accent, ink: p.ink, secondary: p.muted};
+            }
+            return result;
+        } catch (_) {
+            return null;
+        }
+    }
+    readonly property var darkPalettes: loadDarkPalettes()
+    readonly property bool requestedDark: appearanceMode === "dark" || (appearanceMode === "system" && Application.styleHints.colorScheme === Qt.ColorScheme.Dark)
+    readonly property bool isDark: requestedDark && darkPalettes !== null
+    readonly property var palettes: isDark ? darkPalettes : lightPalettes
     readonly property var palette: palettes[flavour] || palettes.Strawberry
     readonly property color paper: palette.paper
     readonly property color wallpaper: palette.wallpaper
-    // The middle foreground band in art/<flavour>.svg supplies the wallpaper colour.
+    // Day uses the wallpaper’s middle foreground band, night uses the native dark window tone.
     readonly property color wallpaperTint: Qt.tint(paper, Qt.rgba(wallpaper.r, wallpaper.g, wallpaper.b, 0.32))
     readonly property real translucentOpacity: opacityPercent / 100
     function surfaceColor(blurAvailable) {
@@ -120,9 +149,11 @@ Scope {
                    : typeof data.useSystemFont === "boolean" ? (data.useSystemFont ? "system" : "suit") : "rounded";
         return {
             flavour: flavours.includes(data.flavour) ? data.flavour : "Strawberry",
+            appearanceMode: ["system", "light", "dark"].includes(data.appearanceMode) ? data.appearanceMode : "system",
             material: ["milk", "wallpaper", "translucent"].includes(data.material) ? data.material : "milk",
             opacityPercent: Math.round(bounded(data.opacityPercent, 90, 82, 96)),
             styleApps: flag(data.styleApps, false),
+            dockAutoHide: flag(data.dockAutoHide, true),
             fontChoice: font,
             useSystemFont: font === "system",
             animationsEnabled: flag(data.animationsEnabled, scale > 0),

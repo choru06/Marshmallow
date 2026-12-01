@@ -1,0 +1,6 @@
+{
+  "Strawberry": {"ko":"딸기우유 · 밤", "window":"#292126", "view":"#211B20", "card":"#382B31", "tint":"#613644", "accent":"#F4A9BD", "ink":"#F9EDE3", "muted":"#D0B9BB"},
+  "Cream":      {"ko":"크림 · 밤", "window":"#2B251F", "view":"#231E19", "card":"#3B3127", "tint":"#57432E", "accent":"#EFC597", "ink":"#F9EEDB", "muted":"#D0BEA8"},
+  "Lavender":   {"ko":"라벤더 · 밤", "window":"#292431", "view":"#201D27", "card":"#38313F", "tint":"#514161", "accent":"#D2B9F3", "ink":"#F3ECF3", "muted":"#C9BFD0"},
+  "Mint":       {"ko":"민트 · 밤", "window":"#212A27", "view":"#1A2320", "card":"#2E3B35", "tint":"#354F44", "accent":"#A1D9BD", "ink":"#EEF2E7", "muted":"#B9CBBE"}
+}

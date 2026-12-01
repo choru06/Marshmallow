@@ -1,9 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
   <!-- SPDX-License-Identifier: MIT · Marshmallow contributors -->
   <title>디렉터리</title>
-  <g opacity="0.06" transform="translate(0 3)"><path d="M5 22Q5 15 12 15H23Q26 15 29 19L31 21H50Q56 21 56 28V44Q56 52 48 52H12Q5 52 5 45Z" fill="#49372E"/></g><g opacity="0.12" transform="translate(0 2)"><path d="M5 22Q5 15 12 15H23Q26 15 29 19L31 21H50Q56 21 56 28V44Q56 52 48 52H12Q5 52 5 45Z" fill="#49372E"/></g>
+  <g opacity="0.045" transform="translate(0 4)"><path d="M5 22Q5 15 12 15H23Q26 15 29 19L31 21H50Q56 21 56 28V44Q56 52 48 52H12Q5 52 5 45Z" fill="#49372E"/></g><g opacity="0.09" transform="translate(0 3)"><path d="M5 22Q5 15 12 15H23Q26 15 29 19L31 21H50Q56 21 56 28V44Q56 52 48 52H12Q5 52 5 45Z" fill="#49372E"/></g>
   <path d="M5 22Q5 15 12 15H23Q26 15 29 19L31 21H50Q56 21 56 28V44Q56 52 48 52H12Q5 52 5 45Z" fill="#b48a61"/>
-  <g opacity="0.06" transform="translate(0 3)"><path d="M7 30Q8 25 13 25H55Q59 25 58 30L55 46Q54 52 48 52H13Q8 52 8 47Z" fill="#49372E"/></g><g opacity="0.12" transform="translate(0 2)"><path d="M7 30Q8 25 13 25H55Q59 25 58 30L55 46Q54 52 48 52H13Q8 52 8 47Z" fill="#49372E"/></g>
+  <g opacity="0.045" transform="translate(0 4)"><path d="M7 30Q8 25 13 25H55Q59 25 58 30L55 46Q54 52 48 52H13Q8 52 8 47Z" fill="#49372E"/></g><g opacity="0.09" transform="translate(0 3)"><path d="M7 30Q8 25 13 25H55Q59 25 58 30L55 46Q54 52 48 52H13Q8 52 8 47Z" fill="#49372E"/></g>
   <path d="M7 30Q8 25 13 25H55Q59 25 58 30L55 46Q54 52 48 52H13Q8 52 8 47Z" fill="#e9cb9f"/>
   <path d="M47 25H55Q59 25 58 30L57 35Z" fill="#d3b085"/>
 </svg>

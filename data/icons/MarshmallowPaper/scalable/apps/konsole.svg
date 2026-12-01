@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
   <!-- SPDX-License-Identifier: MIT · Marshmallow contributors -->
   <title>터미널</title>
-  <g opacity="0.06" transform="translate(0 3)"><path d="M21 11H43A16 16 0 0 1 59 27V37A16 16 0 0 1 43 53H21A16 16 0 0 1 5 37V27A16 16 0 0 1 21 11Z" fill="#30473C"/></g><g opacity="0.12" transform="translate(0 2)"><path d="M21 11H43A16 16 0 0 1 59 27V37A16 16 0 0 1 43 53H21A16 16 0 0 1 5 37V27A16 16 0 0 1 21 11Z" fill="#30473C"/></g>
+  <g opacity="0.045" transform="translate(0 4)"><path d="M21 11H43A16 16 0 0 1 59 27V37A16 16 0 0 1 43 53H21A16 16 0 0 1 5 37V27A16 16 0 0 1 21 11Z" fill="#30473C"/></g><g opacity="0.09" transform="translate(0 3)"><path d="M21 11H43A16 16 0 0 1 59 27V37A16 16 0 0 1 43 53H21A16 16 0 0 1 5 37V27A16 16 0 0 1 21 11Z" fill="#30473C"/></g>
   <path d="M21 11H43A16 16 0 0 1 59 27V37A16 16 0 0 1 43 53H21A16 16 0 0 1 5 37V27A16 16 0 0 1 21 11Z" fill="#608e7c"/>
   <path d="M37 11H43Q49 11 53 15H41Z" fill="#30473C"/>
   <path d="M16 25L24 32L16 39" fill="none" stroke="#EEF8F1" stroke-width="4.8" stroke-linecap="round" stroke-linejoin="round"/>

@@ -52,6 +52,8 @@ def surface_png(face, ink, radius, elevation, pressed=False):
 
 def main():
     palettes = json.loads((SOURCE_DIR / 'palettes.json').read_text())
+    night = json.loads((SOURCE_DIR / 'dark-palettes.json').read_text())
+    palettes.update({name + 'Dark': palette for name, palette in night.items()})
     design = json.loads((SOURCE_DIR / 'design.json').read_text())
     radius = design['geometry']['radius']
     template = (APP_DIR / 'Marshmallow.qss.in').read_text()
@@ -59,13 +61,18 @@ def main():
     for flavour, palette in palettes.items():
         assets = styles / 'assets' / flavour
         assets.mkdir(parents=True, exist_ok=True)
+        dark = flavour.endswith('Dark')
+        shadow = rgb('#110E10' if dark else palette['ink'])
         for name, token, pressed in [('card', 'card', False), ('field', 'view', False),
                                      ('selected', 'tint', False), ('primary', 'accent', False),
                                      ('down', 'tint', True), ('primary-down', 'accent', True)]:
             elevation = design['elevation']['pressed' if pressed else 'rest']
-            (assets / f'{name}.png').write_bytes(surface_png(rgb(palette[token]), rgb(palette['ink']),
+            (assets / f'{name}.png').write_bytes(surface_png(rgb(palette[token]), shadow,
                                                               radius, elevation, pressed))
         css = template.replace('@assets', f'assets/{flavour}').replace('@radius', str(radius))
+        if dark:
+            css = ("QWidget { color: @ink; }\nQMainWindow, QDialog, QTabWidget::pane { background: @window; }\n"
+                   "QAbstractItemView, QLineEdit, QPlainTextEdit, QTextEdit { background-color: @view; }\n" + css)
         for token, value in palette.items():
             css = css.replace('@' + token, value)
         (styles / f'{flavour}.qss').write_text(css)

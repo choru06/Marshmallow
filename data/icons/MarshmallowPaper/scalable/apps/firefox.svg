@@ -1,8 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-  <!-- SPDX-License-Identifier: MIT · Marshmallow contributors -->
-  <title>브라우저</title>
-  <g opacity="0.06" transform="translate(0 3)"><path d="M32 6A24 24 0 1 1 32 54A24 24 0 1 1 32 6Z" fill="#3F364C"/></g><g opacity="0.12" transform="translate(0 2)"><path d="M32 6A24 24 0 1 1 32 54A24 24 0 1 1 32 6Z" fill="#3F364C"/></g>
-  <circle cx="32" cy="30" r="24" fill="#ad9fc7"/>
-  <path d="M32 10C19 18 19 41 32 50M32 10C43 18 45 35 39 45M13 30H50" fill="none" stroke="#FBF8FF" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M39 37L57 44L48 47L45 56Z" fill="#30473C"/>
-</svg>

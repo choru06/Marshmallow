@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import Quickshell
+import "app-icons" as Artwork
 import "app-launch" as AppLaunch
 
 ColumnLayout {
@@ -23,7 +24,7 @@ ColumnLayout {
                 .join(" ").toLocaleLowerCase().includes(query);
         }).sort((a, b) => a.name.localeCompare(b.name));
     }
-    AppLaunch.AppLauncher { id: appLauncher }
+    AppLaunch.AppLauncher { id: appLauncher; dark: library.theme.isDark === true }
     function launch(entry) {
         if (!entry) return;
         appLauncher.launch(entry, theme.styleApps, theme.flavour);
@@ -69,14 +70,13 @@ ColumnLayout {
                     || search.focusReason === Qt.BacktabFocusReason || search.focusReason === Qt.ShortcutFocusReason)
                 hovered: search.hovered
             }
-            Image {
+            ShellGlyph {
+                theme: library.theme
                 x: 18
                 anchors.verticalCenter: parent.verticalCenter
                 width: 22
                 height: 22
                 source: Qt.resolvedUrl("icons/search.svg")
-                sourceSize: Qt.size(22, 22)
-                fillMode: Image.PreserveAspectFit
             }
             Component.onCompleted: forceActiveFocus(Qt.OtherFocusReason)
             Keys.onDownPressed: library.focusEntry(0)
@@ -181,7 +181,7 @@ ColumnLayout {
                         keyboardFocus: tile.visualFocus
                     }
                     contentItem: Item {
-                        transform: Translate { y: tileSurface.contentOffset }
+                        transform: Translate { x: tileSurface.contentOffsetX || 0; y: tileSurface.contentOffset }
                         Image {
                             id: appIcon
                             x: Math.round((parent.width - width) / 2)
@@ -189,7 +189,7 @@ ColumnLayout {
                             width: 40
                             height: 40
                             sourceSize: Qt.size(48, 48)
-                            source: cell.modelData ? Quickshell.iconPath(cell.modelData.icon || "application-x-executable", "application-x-executable") : ""
+                            source: cell.modelData ? Artwork.AppIcons.source(cell.modelData, "", "application-x-executable") : ""
                             fillMode: Image.PreserveAspectFit
                         }
                         Text {

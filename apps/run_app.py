@@ -14,6 +14,7 @@ def main():
     parser.add_argument('--flavour', choices=['Strawberry', 'Cream', 'Lavender', 'Mint'],
                         default='Strawberry', help='적용할 색상')
     parser.add_argument('--run', action='store_true', help='앱을 실제로 실행')
+    parser.add_argument('--dark', action='store_true', help='이 앱에 어두운 색상 사용')
     parser.add_argument('command', nargs=argparse.REMAINDER)
     args = parser.parse_args()
 
@@ -25,7 +26,8 @@ def main():
     executable = shutil.which(command[0])
     if not executable:
         sys.exit('앱을 찾지 못했습니다: ' + command[0])
-    style = Path(__file__).resolve().parent / 'styles' / f'{args.flavour}.qss'
+    variant = args.flavour + ('Dark' if args.dark else '')
+    style = Path(__file__).resolve().parent / 'styles' / f'{variant}.qss'
     if not style.is_file():
         sys.exit('스타일 파일을 찾지 못했습니다: ' + str(style))
     argv = [executable, '-stylesheet', str(style), *command[1:]]

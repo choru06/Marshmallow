@@ -7,6 +7,10 @@ ShellRoot {
     id: root
     Config { id: palette }
     Process {
+        command: ["python3", Quickshell.shellPath("bridge.py"), "prepare-notifications"]
+        running: true
+    }
+    Process {
         id: blurMonitor
         property bool available: false
         command: ["python3", Quickshell.shellPath("blur-capability.py")]

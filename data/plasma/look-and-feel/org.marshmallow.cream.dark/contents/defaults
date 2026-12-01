@@ -1,0 +1,15 @@
+[kdeglobals][General]
+ColorScheme=MarshmallowCreamDark
+
+[kdeglobals][Icons]
+Theme=MarshmallowPaper
+
+[plasmarc][Theme]
+name=org.marshmallow.soft
+
+[kwinrc][org.kde.kdecoration2]
+library=org.kde.kwin.aurorae.v2
+theme=__aurorae__svg__MarshmallowTouchCreamDark
+
+[Wallpaper]
+Image=org.marshmallow.cream.wallpaper

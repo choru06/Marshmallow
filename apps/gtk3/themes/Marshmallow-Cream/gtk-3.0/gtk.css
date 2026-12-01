@@ -26,18 +26,18 @@
 
 headerbar, toolbar, .marshmallow-card {
     border: none;
-    box-shadow: 0 5px 14px alpha(@theme_fg_color, 0.14);
+    box-shadow: 0 7px 14px alpha(@theme_fg_color, 0.105);
 }
 .marshmallow-card {
     background-color: @theme_base_color;
     border-radius: 16px;
 }
-.marshmallow-note-paper { box-shadow: 0 2px 5px alpha(@theme_fg_color, 0.12); }
-.marshmallow-note-paper.editing { box-shadow: inset 0 0 0 2px @mm_accent, 0 2px 5px alpha(@theme_fg_color, 0.12); }
+.marshmallow-note-paper { box-shadow: 0 3px 5px alpha(@theme_fg_color, 0.09); }
+.marshmallow-note-paper.editing { box-shadow: inset 0 0 0 2px @mm_accent, 0 3px 5px alpha(@theme_fg_color, 0.09); }
 window.csd > decoration, window.csd > decoration:backdrop {
     border: none;
     border-radius: 16px;
-    box-shadow: 0 5px 14px alpha(@theme_fg_color, 0.14);
+    box-shadow: 0 7px 14px alpha(@theme_fg_color, 0.105);
 }
 headerbar.titlebar { border-radius: 16px 16px 0 0; }
 window.csd.maximized > decoration, window.csd.fullscreen > decoration,
@@ -54,7 +54,7 @@ headerbar button.titlebutton, headerbar button.image-button, toolbar button, spi
     border-radius: 16px;
     background-image: none;
     color: @theme_fg_color;
-    box-shadow: 0 2px 5px alpha(@theme_fg_color, 0.12);
+    box-shadow: 0 3px 5px alpha(@theme_fg_color, 0.09);
     text-shadow: none;
     -gtk-icon-shadow: none;
     transition: none;
@@ -66,7 +66,7 @@ headerbar.default-decoration button.titlebutton:not(.appmenu), headerbar button.
     min-height: 48px;
     padding: 0;
     border-radius: 16px;
-    box-shadow: 0 2px 5px alpha(@theme_fg_color, 0.12);
+    box-shadow: 0 3px 5px alpha(@theme_fg_color, 0.09);
 }
 button, button.flat, modelbutton.flat, toolbar button { background-color: @mm_card; }
 entry, entry:backdrop { background-color: @theme_base_color; }
@@ -84,7 +84,7 @@ combobox > box.linked > button.combo:only-child,
     border: none;
     border-radius: 16px;
     -gtk-outline-radius: 16px;
-    box-shadow: 0 2px 5px alpha(@theme_fg_color, 0.12);
+    box-shadow: 0 3px 5px alpha(@theme_fg_color, 0.09);
 }
 spinbutton:not(.vertical), spinbutton.vertical {
     background-color: @theme_base_color;
@@ -92,7 +92,7 @@ spinbutton:not(.vertical), spinbutton.vertical {
     padding: 0;
     border: none;
     border-radius: 16px;
-    box-shadow: 0 2px 5px alpha(@theme_fg_color, 0.12);
+    box-shadow: 0 3px 5px alpha(@theme_fg_color, 0.09);
 }
 spinbutton:not(.vertical) > entry, spinbutton.vertical > entry {
     background: transparent;
@@ -113,14 +113,14 @@ spinbutton.vertical > button.up, spinbutton.vertical > button.down {
     border: none;
     border-radius: 16px;
     background-color: @mm_card;
-    box-shadow: 0 2px 5px alpha(@theme_fg_color, 0.12);
+    box-shadow: 0 3px 5px alpha(@theme_fg_color, 0.09);
 }
 button.suggested-action, button.suggested-action:hover, button.suggested-action:active {
     background-image: none;
     background-color: @mm_accent;
     color: @theme_base_color;
     text-shadow: none;
-    box-shadow: 0 2px 5px alpha(@theme_fg_color, 0.12);
+    box-shadow: 0 3px 5px alpha(@theme_fg_color, 0.09);
 }
 
 /* Keep Adwaita's symbolic checkmark, mixed state, radio dot and combo arrow. */
@@ -132,7 +132,7 @@ notebook > header > tabs > tab, expander > title {
 check, radio, switch, switch slider, switch:checked > slider, scale slider, scale trough,
 scrollbar slider, list row, menuitem, notebook > header > tabs > tab, expander > title {
     border: none;
-    box-shadow: 0 2px 5px alpha(@theme_fg_color, 0.12);
+    box-shadow: 0 3px 5px alpha(@theme_fg_color, 0.09);
     transition: none;
 }
 check, radio, check:hover, radio:hover, switch, scale trough {
@@ -191,12 +191,12 @@ menu, popover.background, .csd popover.background, tooltip.background {
     border-color: transparent;
     border-radius: 16px;
     padding: 6px;
-    box-shadow: 0 5px 14px alpha(@theme_fg_color, 0.14);
+    box-shadow: 0 7px 14px alpha(@theme_fg_color, 0.105);
 }
 tooltip *, tooltip { color: @theme_fg_color; text-shadow: none; }
 tooltip.csd decoration, window.popup decoration {
     border: none;
-    box-shadow: 0 5px 14px alpha(@theme_fg_color, 0.14);
+    box-shadow: 0 7px 14px alpha(@theme_fg_color, 0.105);
 }
 
 /* Press lowers the shadow immediately without moving the hit rectangle. */
@@ -210,7 +210,7 @@ check:active, radio:active, check:checked:active, radio:checked:active,
 checkbutton:active check, radiobutton:active radio, switch:active, switch:active slider,
 scale:active slider, scale slider:active, scrollbar slider:active, list row:active,
 menuitem:active, notebook > header > tabs > tab:active, expander > title:active {
-    box-shadow: 0 1px 2px alpha(@theme_fg_color, 0.08);
+    box-shadow: 0 1px 2px alpha(@theme_fg_color, 0.06);
     transition: none;
 }
 
@@ -223,7 +223,7 @@ combobox button:focus, notebook > header > tabs > tab:focus, expander:focus > ti
 }
 button.suggested-action:focus { outline-color: @theme_base_color; }
 entry:focus, spinbutton:focus:not(.vertical) {
-    box-shadow: inset 0 0 0 2px @mm_accent, 0 2px 5px alpha(@theme_fg_color, 0.12);
+    box-shadow: inset 0 0 0 2px @mm_accent, 0 3px 5px alpha(@theme_fg_color, 0.09);
 }
 button:disabled, entry:disabled, button.suggested-action:disabled {
     background-image: none;
