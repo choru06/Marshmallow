@@ -12,6 +12,9 @@ Item {
     required property var timer
     property var media: null
     property string notice: ""
+    // The last notice stays readable while the pill fades out.
+    property string lastNotice: ""
+    onNoticeChanged: if (notice !== "") lastNotice = notice
     // A level between 0 and 100 to show briefly, or -1.
     property int level: -1
     property bool levelMuted: false
@@ -211,7 +214,7 @@ Item {
             }
             Text {
                 visible: !island.hasTimer && !island.hasMedia && !island.hasLevel
-                text: island.notice
+                text: island.notice !== "" ? island.notice : island.lastNotice
                 textFormat: Text.PlainText
                 color: island.text
                 font.family: island.theme.fontFamily
