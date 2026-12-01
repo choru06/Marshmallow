@@ -32,21 +32,30 @@ KWin.TabBoxSwitcher {
             readonly property int bodySize: Math.max(16, Kirigami.Theme.defaultFont.pixelSize,
                                                      Math.round(Kirigami.Theme.defaultFont.pointSize * 4 / 3))
             readonly property int radius: 16
-            readonly property int shadowRoom: Math.min(20, Math.floor(Math.min(switcher.screenGeometry.width,
-                                                                               switcher.screenGeometry.height) / 20))
-            readonly property int inset: switcher.screenGeometry.width >= 400 ? 16 : 8
-            readonly property bool split: switcher.screenGeometry.width >= 760
-                                          && switcher.screenGeometry.width >= switcher.screenGeometry.height
-                                          && switcher.screenGeometry.height >= 400 && entries.count > 0
-            readonly property bool showHeading: switcher.screenGeometry.height >= 240 && width >= 245
-            readonly property int headingSpace: showHeading ? Math.ceil(header.implicitHeight) + 12 : 0
-            readonly property int rowHeight: Math.max(56, Math.ceil(2 * metrics.height + 14))
-            readonly property int rowsHeight: Math.max(1, entries.count) * rowHeight + Math.max(0, entries.count - 1) * entries.spacing
-            readonly property int contentHeight: Math.min(Math.max(split ? 196 : rowHeight, rowsHeight),
-                                                         Math.max(rowHeight, Math.floor(switcher.screenGeometry.height * 0.70)))
-            width: Math.max(1, Math.min(split ? 792 : 472, switcher.screenGeometry.width - 2 * inset))
-            height: Math.max(1, Math.min(switcher.screenGeometry.height - 2 * inset,
-                                        contentHeight + headingSpace + 2 * (shadowRoom + inset)))
+            readonly property int gap: 12
+            readonly property int cardInset: 8
+            readonly property int screenWidth: switcher.screenGeometry.width
+            readonly property int screenHeight: switcher.screenGeometry.height
+            readonly property int inset: screenWidth >= 480 ? 16 : 8
+            readonly property int shadowRoom: Math.min(20, Math.floor(Math.min(screenWidth, screenHeight) / 20))
+            readonly property int margins: 2 * (shadowRoom + inset)
+            readonly property int availableWidth: Math.max(1, Math.min(1160, screenWidth - 2 * inset) - margins)
+            readonly property int minCellWidth: Math.max(186, bodySize * 8)
+            readonly property int maxColumns: Math.max(1, Math.min(screenHeight > screenWidth ? 2 : 4,
+                                                                 Math.floor(availableWidth / minCellWidth)))
+            readonly property int rows: Math.max(1, Math.ceil(grid.count / maxColumns))
+            readonly property int columns: Math.max(1, Math.ceil(grid.count / rows))
+            readonly property int cellWidth: Math.max(1, Math.min(268, Math.floor(availableWidth / columns)))
+            readonly property int footerHeight: Math.max(28, Math.ceil(metrics.height))
+            readonly property int previewHeight: Math.max(48, Math.min(Math.round((cellWidth - gap - 2 * cardInset) * 9 / 16),
+                                                                     Math.floor(screenHeight * 0.33)))
+            readonly property int cellHeight: previewHeight + footerHeight + 2 * cardInset + 4 + gap
+            readonly property bool showHeading: screenHeight >= 240 && width >= 225
+            readonly property int headingSpace: showHeading ? Math.ceil(header.implicitHeight) + 8 : 0
+            readonly property int gridHeight: Math.max(1, Math.min(rows * cellHeight, Math.floor(screenHeight * 0.76),
+                                                                 screenHeight - 2 * inset - margins - headingSpace))
+            width: cellWidth * columns + margins
+            height: gridHeight + headingSpace + margins
 
             FontLoader {
                 id: rounded
@@ -59,24 +68,32 @@ KWin.TabBoxSwitcher {
             }
 
             function activate(index) {
-                if (index < 0 || index >= entries.count) return
+                if (index < 0 || index >= grid.count) return
                 switcher.currentIndex = index
-                // The settings preview exposes the rows and selection only.
+                // The settings preview exposes selection but has no activate() method.
                 if (typeof switcher.model.activate === "function") switcher.model.activate(index)
             }
 
             Keys.onPressed: event => {
-                if (entries.count === 0) return
+                if (grid.count === 0) return
                 const at = switcher.currentIndex
+                const direction = grid.effectiveLayoutDirection === Qt.RightToLeft ? -1 : 1
                 switch (event.key) {
-                case Qt.Key_Up: case Qt.Key_Left:
-                    switcher.currentIndex = (at + entries.count - 1) % entries.count
+                case Qt.Key_Left:
+                    switcher.currentIndex = (at - direction + grid.count) % grid.count
                     break
-                case Qt.Key_Down: case Qt.Key_Right:
-                    switcher.currentIndex = (at + 1) % entries.count
+                case Qt.Key_Right:
+                    switcher.currentIndex = (at + direction + grid.count) % grid.count
+                    break
+                case Qt.Key_Up:
+                    if (at >= surface.columns) switcher.currentIndex = at - surface.columns
+                    break
+                case Qt.Key_Down:
+                    if (Math.floor(at / surface.columns) + 1 < surface.rows)
+                        switcher.currentIndex = Math.min(at + surface.columns, grid.count - 1)
                     break
                 case Qt.Key_Home: switcher.currentIndex = 0; break
-                case Qt.Key_End: switcher.currentIndex = entries.count - 1; break
+                case Qt.Key_End: switcher.currentIndex = grid.count - 1; break
                 case Qt.Key_Return: case Qt.Key_Enter: case Qt.Key_Space:
                     surface.activate(at)
                     break
@@ -85,32 +102,42 @@ KWin.TabBoxSwitcher {
                 event.accepted = true
             }
 
-            // Kirigami's software renderer draws the panel without its shadow.
-            Repeater {
-                model: surface.GraphicsInfo.api === GraphicsInfo.Software ? 7 : 0
-                Rectangle {
-                    required property int index
-                    readonly property int spread: (6 - index) * 2
-                    x: panel.x - spread
-                    y: panel.y + 5 - spread
-                    width: panel.width + 2 * spread
-                    height: panel.height + 2 * spread
-                    radius: surface.radius + spread
-                    color: "black"
-                    opacity: (index + 1) * 0.005
-                    Accessible.ignored: true
+            component RaisedSurface: Kirigami.ShadowedRectangle {
+                id: box
+                required property real blurSize
+                required property real drop
+                required property real shadowAlpha
+                radius: 16
+                shadow.size: blurSize
+                shadow.yOffset: drop
+                shadow.color: Qt.rgba(0, 0, 0, shadowAlpha)
+                // Kirigami omits its shader shadow on the software scene graph.
+                Repeater {
+                    model: box.softwareRendering ? 7 : 0
+                    Rectangle {
+                        required property int index
+                        readonly property real spread: (6 - index) * box.blurSize / 7
+                        z: -1
+                        x: -spread
+                        y: box.drop - spread
+                        width: box.width + 2 * spread
+                        height: box.height + 2 * spread
+                        radius: box.radius + spread
+                        color: "black"
+                        opacity: (index + 1) * box.shadowAlpha / 28
+                        Accessible.ignored: true
+                    }
                 }
             }
 
-            Kirigami.ShadowedRectangle {
+            RaisedSurface {
                 id: panel
                 anchors.fill: parent
                 anchors.margins: surface.shadowRoom
-                radius: surface.radius
                 color: surface.Kirigami.Theme.backgroundColor
-                shadow.size: 14
-                shadow.yOffset: 5
-                shadow.color: Qt.rgba(0, 0, 0, 0.14)
+                blurSize: 14
+                drop: 5
+                shadowAlpha: 0.14
                 border.width: 1
                 border.color: Qt.alpha(surface.Kirigami.Theme.textColor, 0.20)
             }
@@ -124,6 +151,7 @@ KWin.TabBoxSwitcher {
                     id: header
                     visible: surface.showHeading
                     anchors.left: parent.left
+                    anchors.leftMargin: surface.gap / 2
                     anchors.right: counter.left
                     anchors.rightMargin: 12
                     text: surface.heading
@@ -137,54 +165,61 @@ KWin.TabBoxSwitcher {
                 }
                 Text {
                     id: counter
-                    visible: surface.showHeading && entries.count > 0
+                    visible: surface.showHeading && grid.count > 0
                     anchors.right: parent.right
+                    anchors.rightMargin: surface.gap / 2
                     anchors.verticalCenter: header.verticalCenter
-                    text: (switcher.currentIndex + 1) + " / " + entries.count
+                    text: (switcher.currentIndex + 1) + " / " + grid.count
                     color: surface.Kirigami.Theme.textColor
                     font.family: surface.family
                     font.pixelSize: surface.bodySize
                     Accessible.ignored: true
                 }
 
-                ListView {
-                    id: entries
-                    anchors.left: parent.left
+                GridView {
+                    id: grid
+                    width: inner.width
+                    height: surface.gridHeight
                     y: surface.headingSpace
-                    width: surface.split ? Math.floor((inner.width - 16) * 0.51) : inner.width
-                    height: Math.max(0, inner.height - y)
+                    cellWidth: surface.cellWidth
+                    cellHeight: surface.cellHeight
                     clip: true
                     focus: true
                     keyNavigationEnabled: false
+                    flickableDirection: Flickable.VerticalFlick
                     boundsBehavior: Flickable.StopAtBounds
+                    cacheBuffer: 0
                     model: switcher.model
                     currentIndex: switcher.currentIndex
-                    spacing: 4
                     highlightMoveDuration: 0
                     Accessible.role: Accessible.List
                     Accessible.name: surface.heading
                     onCurrentIndexChanged: {
-                        if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain)
+                        if (currentIndex >= 0) positionViewAtIndex(currentIndex, GridView.Contain)
                     }
 
-                    delegate: Rectangle {
-                        id: row
+                    delegate: Item {
+                        id: cell
                         required property int index
                         required property var model
-                        readonly property bool selected: ListView.isCurrentItem
+                        readonly property bool selected: GridView.isCurrentItem
                         readonly property string title: model.caption || (surface.korean ? "제목 없는 창" : "Untitled window")
                         readonly property string contextText: [
                             model.minimized ? (surface.korean ? "최소화됨" : "Minimized") : "",
                             switcher.allDesktops ? model.desktopName : ""
                         ].filter(Boolean).join(" · ")
-                        readonly property color ink: selected ? surface.Kirigami.Theme.highlightedTextColor : surface.Kirigami.Theme.textColor
-                        width: entries.width
-                        height: surface.rowHeight
-                        radius: surface.radius
-                        color: selected ? surface.Kirigami.Theme.highlightColor : "transparent"
-                        border.width: selected ? 2 : 0
-                        border.color: ink
+                        readonly property color ink: selected ? surface.Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor
+                        readonly property int lastRowCount: grid.count % surface.columns
+                        readonly property real lastRowOffset: lastRowCount > 0 && index >= grid.count - lastRowCount
+                                                             ? (surface.columns - lastRowCount) * width / 2 : 0
+                        width: grid.cellWidth
+                        height: grid.cellHeight
+                        transform: Translate {
+                            x: grid.effectiveLayoutDirection === Qt.RightToLeft ? -cell.lastRowOffset : cell.lastRowOffset
+                        }
                         focus: selected
+                        Kirigami.Theme.inherit: false
+                        Kirigami.Theme.colorSet: Kirigami.Theme.View
                         Accessible.role: Accessible.ListItem
                         Accessible.name: title
                         Accessible.description: contextText
@@ -193,113 +228,114 @@ KWin.TabBoxSwitcher {
                         Accessible.selected: selected
                         Accessible.onPressAction: surface.activate(index)
 
-                        Kirigami.Icon {
-                            id: appIcon
-                            anchors.left: parent.left
-                            anchors.leftMargin: 12
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 32
-                            height: width
-                            source: row.model.icon
-                            fallback: "application-x-executable"
-                            Accessible.ignored: true
-                        }
-                        Column {
-                            anchors.left: appIcon.right
-                            anchors.leftMargin: 12
-                            anchors.right: marker.left
-                            anchors.rightMargin: 8
-                            anchors.verticalCenter: parent.verticalCenter
-                            Text {
-                                width: parent.width
-                                text: row.title
-                                textFormat: Text.PlainText
-                                font.family: surface.family
-                                font.pixelSize: surface.bodySize
-                                color: row.ink
-                                wrapMode: Text.WrapAtWordBoundaryOrAnywhere
-                                maximumLineCount: row.contextText ? 1 : 2
-                                elide: Text.ElideRight
-                                Accessible.ignored: true
-                            }
-                            Text {
-                                visible: row.contextText !== ""
-                                width: parent.width
-                                text: row.contextText
-                                textFormat: Text.PlainText
-                                font.family: surface.family
-                                font.pixelSize: Math.round(surface.bodySize * 0.8125)
-                                color: row.ink
-                                elide: Text.ElideRight
-                                Accessible.ignored: true
-                            }
-                        }
-                        Rectangle {
-                            id: marker
-                            visible: row.selected
-                            anchors.right: parent.right
-                            anchors.rightMargin: 12
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 8
-                            height: width
-                            radius: width / 2
-                            color: row.ink
-                        }
-                        TapHandler { onTapped: surface.activate(row.index) }
-                    }
-                }
+                        RaisedSurface {
+                            id: card
+                            anchors.fill: parent
+                            anchors.margins: surface.gap / 2
+                            color: cell.selected ? surface.Kirigami.Theme.highlightColor : cell.Kirigami.Theme.backgroundColor
+                            blurSize: 5
+                            drop: 2
+                            shadowAlpha: cell.selected ? 0.12 : 0.08
+                            border.width: cell.selected ? 2 : 1
+                            border.color: cell.selected ? cell.ink : Qt.alpha(cell.ink, 0.16)
 
-                Rectangle {
-                    id: preview
-                    visible: surface.split
-                    anchors.left: entries.right
-                    anchors.leftMargin: 16
-                    anchors.right: parent.right
-                    y: entries.y
-                    height: entries.height
-                    radius: surface.radius
-                    Kirigami.Theme.inherit: false
-                    Kirigami.Theme.colorSet: Kirigami.Theme.View
-                    color: Kirigami.Theme.backgroundColor
-                    Accessible.ignored: true
-
-                    // Keep an app icon in software rendering or whenever KWin has no live frame.
-                    Kirigami.Icon {
-                        anchors.centerIn: parent
-                        width: Math.min(64, parent.width, parent.height)
-                        height: width
-                        source: entries.currentItem?.model.icon
-                        fallback: "application-x-executable"
-                    }
-                    Loader {
-                        anchors.fill: parent
-                        active: preview.visible && switcher.visible && !!entries.currentItem
-                                && GraphicsInfo.api !== GraphicsInfo.Software
-                        sourceComponent: Item {
-                            KWin.WindowThumbnail {
-                                anchors.fill: parent
-                                anchors.margins: 12
-                                wId: entries.currentItem.model.windowId
-                            }
-                            layer.enabled: true
-                            layer.effect: MultiEffect {
-                                maskEnabled: true
-                                maskSource: previewMask
-                            }
                             Rectangle {
-                                id: previewMask
-                                anchors.fill: parent
-                                radius: surface.radius
-                                visible: false
-                                layer.enabled: true
+                                id: preview
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.top: parent.top
+                                anchors.margins: surface.cardInset
+                                height: surface.previewHeight
+                                radius: Math.max(0, card.radius - surface.cardInset)
+                                color: Qt.tint(cell.Kirigami.Theme.backgroundColor, Qt.alpha(cell.Kirigami.Theme.textColor, 0.05))
+                                Accessible.ignored: true
+
+                                // Empty native frames and software rendering retain the window's own app icon.
+                                Kirigami.Icon {
+                                    anchors.centerIn: parent
+                                    width: Math.min(56, parent.width, Math.floor(parent.height * 0.64))
+                                    height: width
+                                    source: cell.model.icon
+                                    fallback: "application-x-executable"
+                                }
+                                Loader {
+                                    anchors.fill: parent
+                                    active: switcher.visible && preview.GraphicsInfo.api !== GraphicsInfo.Software
+                                            && cell.y < grid.contentY + grid.height && cell.y + cell.height > grid.contentY
+                                    sourceComponent: Item {
+                                        // WindowThumbnail fits the whole window, keeping its aspect ratio.
+                                        KWin.WindowThumbnail {
+                                            anchors.fill: parent
+                                            wId: cell.model.windowId
+                                        }
+                                        layer.enabled: true
+                                        layer.effect: MultiEffect {
+                                            maskEnabled: true
+                                            maskSource: roundedMask
+                                        }
+                                        Rectangle {
+                                            id: roundedMask
+                                            anchors.fill: parent
+                                            radius: preview.radius
+                                            visible: false
+                                            layer.enabled: true
+                                        }
+                                    }
+                                }
                             }
+
+                            Item {
+                                anchors.left: preview.left
+                                anchors.right: preview.right
+                                anchors.top: preview.bottom
+                                anchors.topMargin: 4
+                                height: surface.footerHeight
+
+                                Kirigami.Icon {
+                                    id: appIcon
+                                    anchors.left: parent.left
+                                    anchors.leftMargin: 4
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 24
+                                    height: width
+                                    source: cell.model.icon
+                                    fallback: "application-x-executable"
+                                    Accessible.ignored: true
+                                }
+                                Text {
+                                    anchors.left: appIcon.right
+                                    anchors.leftMargin: 8
+                                    anchors.right: marker.left
+                                    anchors.rightMargin: 8
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: cell.title
+                                    textFormat: Text.PlainText
+                                    font.family: surface.family
+                                    font.pixelSize: surface.bodySize
+                                    color: cell.ink
+                                    elide: Text.ElideRight
+                                    Accessible.ignored: true
+                                }
+                                Rectangle {
+                                    id: marker
+                                    visible: cell.selected
+                                    anchors.right: parent.right
+                                    anchors.rightMargin: 4
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 8
+                                    height: width
+                                    radius: width / 2
+                                    color: cell.ink
+                                }
+                            }
+                            TapHandler { onTapped: surface.activate(cell.index) }
                         }
                     }
                 }
                 Text {
-                    visible: entries.count === 0
-                    anchors.centerIn: entries
-                    width: entries.width
+                    visible: grid.count === 0
+                    anchors.centerIn: grid
+                    width: grid.width
                     text: surface.korean ? "열린 창이 없습니다." : "No open windows."
                     textFormat: Text.PlainText
                     horizontalAlignment: Text.AlignHCenter

@@ -4,6 +4,7 @@ import Quickshell
 
 QtObject {
     required property ShellScreen screen
+    readonly property bool fullscreen: expanded && ActiveWindowMonitor.fullscreen
     readonly property bool expanded: {
         if (!screen || !ActiveWindowMonitor.expanded)
             return false

@@ -34,7 +34,15 @@ ColumnLayout {
             text: "독 열기"
             symbol: "view-grid"
             enabled: typeof controls.stateModel.showDockFromControls === "function" && !controls.stateModel.notificationBusy
-            onClicked: controls.stateModel.showDockFromControls(visualFocus)
+            function activateFromKey(event) {
+                event.accepted = true;
+                if (!event.isAutoRepeat) controls.stateModel.showDockFromControls(true);
+            }
+            Keys.onSpacePressed: event => activateFromKey(event)
+            Keys.onReturnPressed: event => activateFromKey(event)
+            Keys.onEnterPressed: event => activateFromKey(event)
+            Accessible.onPressAction: controls.stateModel.showDockFromControls(true)
+            onClicked: controls.stateModel.showDockFromControls(false)
         }
     }
     RowLayout {

@@ -26,6 +26,11 @@ Item {
     function openPairing() {
         if (stateModel.pairingVerified !== true || choosingPair) return;
         choosingPair = true;
+        if (pairPanel.item) {
+            pairPanel.item.refresh();
+            back.forceActiveFocus(Qt.TabFocusReason);
+            return;
+        }
         pairPanel.setSource(Qt.resolvedUrl("PairingPanel.qml"), {
             theme: theme,
             capability: true
@@ -71,7 +76,7 @@ Item {
                 }
                 contentItem: RowLayout {
                     spacing: 12
-                    transform: Translate { x: rowFace.contentOffsetX || 0; y: rowFace.contentOffset }
+                    transform: Translate { x: rowFace.contentOffsetX; y: rowFace.contentOffset }
                     Image {
                         source: Artwork.AppIcons.windowSource(row.modelData)
                         sourceSize: Qt.size(32, 32)

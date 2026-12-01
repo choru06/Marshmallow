@@ -15,7 +15,8 @@ Rectangle {
 
     readonly property bool animatePress: theme.motionEnabled && theme.motionStrength > 0
     property real pressure: animatePress && pressed ? 1 : 0
-    readonly property real pressDepth: animatePress ? pressure * Math.min(3, theme.travel * theme.motionStrength / 8) : 0
+    readonly property real effectivePressure: pull.suppressed ? 0 : pressure
+    readonly property real pressDepth: animatePress ? effectivePressure * Math.min(3, theme.travel * theme.motionStrength / 8) : 0
     readonly property real offsetScale: 4 / Math.max(4, Math.hypot(pull.offset.x, pressDepth + pull.offset.y))
     readonly property real contentOffsetX: pull.offset.x * offsetScale
     readonly property real contentOffset: (pressDepth + pull.offset.y) * offsetScale
@@ -38,9 +39,9 @@ Rectangle {
         }
     }
     SurfaceShadow {
-        dark: surface.theme.isDark
+        dark: surface.theme.isDark === true
         cornerRadius: surface.radius
-        depth: surface.animatePress ? 0.55 - 0.30 * surface.pressure : surface.pressed ? 0.25 : 0.55
+        depth: surface.animatePress ? 0.55 - 0.30 * surface.effectivePressure : surface.pressed ? 0.25 : 0.55
     }
     Rectangle {
         visible: surface.keyboardFocus
