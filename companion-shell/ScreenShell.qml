@@ -411,11 +411,17 @@ Scope {
     Timer { interval: 3500; running: scene.page === "windows"; repeat: true; onTriggered: scene.refreshWindows() }
     Process {
         id: readSound
-        command: ["python3", scene.helper, "status"]
+        // A full reading while the control center is open and once at start. Otherwise only
+        // what the status chip shows, so the minute-by-minute check stays light.
+        readonly property bool full: scene.device === null || scene.page === "controls" || scene.page === "appearance"
+        property bool wasFull: true
+        command: ["python3", scene.helper, full ? "status" : "glance"]
+        onRunningChanged: if (running) wasFull = full
         stdout: StdioCollector {
             onStreamFinished: {
                 const result = scene.parse(text);
-                scene.device = result.ok ? result.value : null;
+                if (!result.ok) scene.device = null;
+                else scene.device = readSound.wasFull ? result.value : Object.assign({}, scene.device || {}, result.value);
             }
         }
     }
