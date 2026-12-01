@@ -25,6 +25,10 @@ kwriteconfig6 --file kscreenlocker_greetrc --group Colors:Complementary --key Fo
 
 새 greeter 프로세스가 설정을 읽습니다. 적용을 위해 현재 화면을 잠그거나 KDE를 재시작할 필요가 없습니다. 되돌릴 때에는 원래 키의 값을 복원하고, 새로 추가한 키만 같은 명령의 값 대신 `--delete`로 지우세요. 리소스 설치기는 이 설정 파일을 편집하지 않습니다.
 
+## 창 전환기 갱신 확인
+
+설치 경로는 `$XDG_DATA_HOME/kwin/tabbox/org.marshmallow.switcher/`입니다. 시스템 설정에서 선택하면 `kwinrc`의 `[TabBox]` 아래에 `LayoutName=org.marshmallow.switcher`가 저장됩니다. KWin 6.8.3은 한 번 연 전환기 객체를 레이아웃 이름별로 보관합니다. 같은 ID의 구버전을 이미 연 세션에서 예전 목록이 보이면, 설정의 미리보기 버튼은 새 프로세스로 설치 파일을 확인합니다. 다음 로그인 시 실제 Alt+Tab도 새 파일을 읽습니다. [KWin의 전환기 로딩 코드](https://github.com/KDE/kwin/blob/v6.8.3/src/tabbox/tabboxhandler.cpp)
+
 기존 설치 기록의 경로와 순서를 보존하는 제거 시험과 중단된 트랜잭션 복구 시험을 통과했습니다. 두 항목은 설치 후 시스템 설정에서 사용자가 선택할 때 활성화됩니다.
 
 통합 담당자께서는 배포 전에 두 패키지의 한국어 표시 이름과 설정 문구, 사용 안내를 **agy neon**으로 최종 검수해 주세요. 선택 방법과 검증 범위는 [사용 안내](SYSTEM-SURFACES.ko.md)에 있습니다.

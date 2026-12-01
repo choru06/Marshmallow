@@ -2,6 +2,7 @@
 """KWin의 창 전환기 설정 미리보기를 독립 Wayland 세션에서 확인합니다."""
 
 import argparse
+from itertools import combinations
 from contextlib import ExitStack
 import os
 from pathlib import Path
@@ -13,6 +14,7 @@ import time
 
 
 SWITCHER = "org.marshmallow.switcher"
+WIDTH, HEIGHT = 1024, 720
 
 
 def wait_for(check, description):
@@ -31,6 +33,27 @@ def stop_child(process):
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
+
+
+def has_four_previews(pixels):
+    """Check distinct picture interiors across the KCM's four-column sample scene."""
+    if len(pixels) != WIDTH * HEIGHT:
+        return False
+    patches = []
+    patch_width, patch_height = 72, 60
+    for column in range(4):
+        x = WIDTH * (2 * column + 1) // 8 - patch_width // 2
+        y = (HEIGHT - patch_height) // 2
+        rows = [pixels[(y+i)*WIDTH+x:(y+i)*WIDTH+x+patch_width] for i in range(patch_height)]
+        # A window image contains detail in both directions; a flat card
+        # or a single row of text can change only a small part of this region.
+        horizontal = sum(abs(a-b) > 7 for row in rows for a, b in zip(row, row[1:]))
+        vertical = sum(abs(a-b) > 7 for top, bottom in zip(rows, rows[1:]) for a, b in zip(top, bottom))
+        if min(horizontal, vertical) < 150:
+            return False
+        patches.append(b"".join(rows))
+    return all(sum(abs(a-b) for a, b in zip(first, second)) > len(first) * 6
+               for first, second in combinations(patches, 2))
 
 
 def run_preview(work_dir, helper, package):
@@ -78,7 +101,7 @@ def run_preview(work_dir, helper, package):
         wait_for(lambda: (root / "runtime/bus").is_socket(), "전용 D-Bus")
         run(["kpackagetool6", "--type", "KWin/WindowSwitcher", "--show", SWITCHER],
             check=True, capture_output=True)
-        compositor = start(["kwin_wayland", "--virtual", "--width", "1024", "--height", "720",
+        compositor = start(["kwin_wayland", "--virtual", "--width", str(WIDTH), "--height", str(HEIGHT),
                             "--socket", env["WAYLAND_DISPLAY"], "--no-lockscreen",
                             "--no-global-shortcuts"], "kwin.log")
         env["QT_QPA_PLATFORM"] = "wayland"
@@ -105,9 +128,13 @@ def run_preview(work_dir, helper, package):
             if diff.returncode not in (0, 1):
                 raise RuntimeError(diff.stderr.strip())
             # A visible list changes many more pixels than the compositor cursor.
-            return preview.poll() is None and float(diff.stderr.split()[0]) > 48 * 48
+            if preview.poll() is not None or float(diff.stderr.split()[0]) <= 48 * 48:
+                return False
+            gray = run(["magick", str(current), "-colorspace", "Gray", "-depth", "8", "gray:-"],
+                       check=True, capture_output=True).stdout
+            return has_four_previews(gray)
 
-        wait_for(panel_visible, "창 목록 렌더링")
+        wait_for(panel_visible, "서로 다른 네 창의 미리보기 렌더링")
 
 
 def main():
@@ -132,7 +159,7 @@ def main():
         run_preview(args.work_dir, str(helper.resolve()), package)
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         sys.exit(str(error))
-    print("KWin 패키지 검색과 공식 창 전환기 미리보기 렌더링을 확인했습니다.")
+    print("KWin 패키지 검색과 공식 설정의 네 창 미리보기 동시 렌더링을 확인했습니다.")
 
 
 if __name__ == "__main__":

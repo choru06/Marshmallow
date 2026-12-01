@@ -320,7 +320,6 @@ Scope {
         property Region materialRegion: Region { item: statusBody; radius: statusBody.radius }
         BackgroundEffect.blurRegion: scene.blurAvailable ? materialRegion : null
         exclusionMode: ExclusionMode.Ignore
-        exclusiveZone: 0
         WlrLayershell.namespace: "marshmallow-status"
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.OnDemand
         WlrLayershell.layer: WlrLayer.Overlay
@@ -413,7 +412,6 @@ Scope {
         }
         BackgroundEffect.blurRegion: scene.blurAvailable && scene.dockShown ? dockHit : null
         exclusionMode: ExclusionMode.Ignore
-        exclusiveZone: 0
         WlrLayershell.namespace: "marshmallow-dock"
         WlrLayershell.keyboardFocus: scene.dockKeyboardGrant ? WlrKeyboardFocus.Exclusive
                                      : scene.dockKeyboard && scene.dockShown ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
