@@ -119,6 +119,13 @@ Item {
             compare(level.signalArguments[level.count - 1][0], 70);
             bar.level = 40;
             compare(Math.round(bar.value), 40, "follows the reported level again after the drag");
+            // The grip never sits on the label: it hides at a very low level.
+            const grip = findChild(bar, "grip");
+            verify(grip !== null);
+            tryCompare(grip, "visible", true);
+            bar.level = 1;
+            tryCompare(grip, "visible", false);
+            bar.level = 40;
         }
 
         function test_button_reports_clicks_only_when_enabled() {

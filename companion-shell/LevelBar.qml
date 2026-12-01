@@ -91,7 +91,10 @@ Slider {
             }
         }
         // The grip marks the end of the fill, so the bar reads as something to drag.
+        // At a very low level it would sit on the label, so it waits until the fill has passed it.
         Rectangle {
+            objectName: "grip"
+            visible: fill.width >= caption.x + caption.width + 22
             x: fill.width - width - 9
             anchors.verticalCenter: parent.verticalCenter
             width: 4
@@ -114,6 +117,7 @@ Slider {
             source: Fluent.urlFor(bar.symbol)
         }
         Text {
+            id: caption
             x: glyph.x + glyph.width + 10
             anchors.verticalCenter: parent.verticalCenter
             text: bar.label

@@ -152,7 +152,8 @@ Rectangle {
                     required property var modelData
                     theme: card.theme
                     Layout.fillWidth: true
-                    filled: !card.floating
+                    // On a popup's paper the buttons take the card tone, in the list the paper tone.
+                    filled: card.floating
                     baseHeight: 44
                     text: modelData.text
                     onClicked: {
