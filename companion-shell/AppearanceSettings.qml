@@ -40,7 +40,7 @@ ColumnLayout {
         }
         contentItem: Item {
             implicitHeight: toggleContents.implicitHeight
-            transform: Translate { y: toggleSurface.contentOffset }
+            transform: Translate { x: toggleSurface.contentOffsetX; y: toggleSurface.contentOffset }
             RowLayout {
                 id: toggleContents
                 anchors.fill: parent
@@ -189,7 +189,7 @@ ColumnLayout {
                 }
                 contentItem: Item {
                     implicitHeight: swatchContents.implicitHeight
-                    transform: Translate { y: swatchSurface.contentOffset }
+                    transform: Translate { x: swatchSurface.contentOffsetX; y: swatchSurface.contentOffset }
                     RowLayout {
                         id: swatchContents
                         anchors.fill: parent

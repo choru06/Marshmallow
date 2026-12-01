@@ -181,7 +181,7 @@ ColumnLayout {
                         keyboardFocus: tile.visualFocus
                     }
                     contentItem: Item {
-                        transform: Translate { x: tileSurface.contentOffsetX || 0; y: tileSurface.contentOffset }
+                        transform: Translate { x: tileSurface.contentOffsetX; y: tileSurface.contentOffset }
                         Image {
                             id: appIcon
                             x: Math.round((parent.width - width) / 2)

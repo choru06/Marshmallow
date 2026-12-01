@@ -120,11 +120,11 @@ def prepare_or_open(bus, *, prepare_only=False, in_transition=False):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description="패널 없는 바탕 화면에서 KDE 알림 이력을 열거나 닫습니다.")
     modes = parser.add_mutually_exclusive_group()
-    modes.add_argument("--ensure", action="store_true", help="prepare the widget on a panel-free desktop")
+    modes.add_argument("--ensure", action="store_true", help="패널 없는 바탕 화면에 알림 위젯을 준비합니다.")
     modes.add_argument("--prepare-transition", action="store_true",
-                       help="prepare the desktop widget before switching away from native panels")
+                       help="기존 패널을 전환하기 전에 바탕 화면 알림 위젯을 준비합니다.")
     args = parser.parse_args()
     try:
         widget_id = prepare_or_open(dbus.SessionBus(), prepare_only=args.ensure or args.prepare_transition,

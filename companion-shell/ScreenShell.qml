@@ -25,6 +25,7 @@ Scope {
     property bool pairingVerified: false
     property bool windowStateModule: false
     readonly property bool flatClock: windowState.item ? windowState.item.expanded === true : false
+    readonly property bool fullscreenWindow: flatClock && windowState.item.fullscreen === true
     property bool notificationModule: false
     property string notificationPhase: "idle"
     readonly property bool notificationBusy: notificationPhase !== "idle"
@@ -40,7 +41,7 @@ Scope {
     property bool dockPendingKeyboard: false
     property bool dockTouch: false
     readonly property bool dockShown: !dockAutomatic || (dockRequested && page === "")
-    readonly property bool dockProtected: edgePress.pressed || dockPress.active || dockApps.down || dockHome.down || dockWindows.down
+    readonly property bool dockProtected: dockKeyboardGrant || edgePress.pressed || dockPress.active || dockApps.down || dockHome.down || dockWindows.down
                                         || (dockKeyboard && (dockApps.visualFocus || dockHome.visualFocus || dockWindows.visualFocus))
                                         || (!dockTouch && (edgeHover.hovered || dockHover.hovered))
     function revealDock(keyboard, touch) {
@@ -50,9 +51,13 @@ Scope {
         dockKeyboardGrant = dockKeyboard;
         dockRequested = true;
         if (dockKeyboard) {
-            dockApps.forceActiveFocus(Qt.TabFocusReason);
+            Qt.callLater(focusDockApp);
             releaseKeyboard.restart();
         }
+    }
+    function focusDockApp() {
+        if (dockKeyboardGrant && dockShown)
+            dockApps.forceActiveFocus(Qt.TabFocusReason);
     }
     function dismissDock() {
         dockRequested = false;
@@ -84,7 +89,14 @@ Scope {
     Timer {
         id: releaseKeyboard
         interval: 180
-        onTriggered: scene.dockKeyboardGrant = false
+        onTriggered: {
+            scene.focusDockApp();
+            scene.dockKeyboardGrant = false;
+        }
+    }
+    Connections {
+        target: dockBody.Window.window
+        function onActiveChanged() { if (scene.dockKeyboardGrant) Qt.callLater(scene.focusDockApp); }
     }
     IpcHandler {
         target: "dock-" + scene.targetScreen.name
@@ -292,10 +304,11 @@ Scope {
         }
         property Region materialRegion: Region { item: statusBody; radius: statusBody.radius }
         BackgroundEffect.blurRegion: scene.blurAvailable ? materialRegion : null
-        exclusionMode: scene.flatClock ? ExclusionMode.Ignore : ExclusionMode.Normal
+        exclusionMode: scene.fullscreenWindow ? ExclusionMode.Ignore : ExclusionMode.Normal
+        exclusiveZone: scene.flatClock && !scene.fullscreenWindow ? statusBody.height : 0
         WlrLayershell.namespace: "marshmallow-status"
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.OnDemand
-        WlrLayershell.layer: scene.flatClock ? WlrLayer.Overlay : WlrLayer.Top
+        WlrLayershell.layer: scene.fullscreenWindow ? WlrLayer.Overlay : WlrLayer.Top
         Rectangle {
             id: statusBody
             x: scene.flatClock ? 0 : statusShadow.padding
@@ -384,12 +397,12 @@ Scope {
             Region { item: edgeArea }
         }
         BackgroundEffect.blurRegion: scene.blurAvailable && scene.dockShown ? dockHit : null
-        exclusionMode: ExclusionMode.Normal
+        exclusionMode: scene.fullscreenWindow ? ExclusionMode.Ignore : ExclusionMode.Normal
         exclusiveZone: 0
         WlrLayershell.namespace: "marshmallow-dock"
         WlrLayershell.keyboardFocus: scene.dockKeyboardGrant ? WlrKeyboardFocus.Exclusive
                                      : scene.dockShown ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
-        WlrLayershell.layer: WlrLayer.Top
+        WlrLayershell.layer: scene.fullscreenWindow ? WlrLayer.Overlay : WlrLayer.Top
         Rectangle {
             id: dockBody
             x: dockShadow.padding

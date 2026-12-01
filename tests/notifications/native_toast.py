@@ -125,8 +125,11 @@ def verify(package, profile, palette, critical, position, layout):
         wait_for(lambda: Path("r/bus").is_socket(), "Private bus did not start")
         bus = dbus.bus.BusConnection(os.environ["DBUS_SESSION_BUS_ADDRESS"])
         daemon = dbus.Interface(bus.get_object("org.freedesktop.DBus", "/org/freedesktop/DBus"), "org.freedesktop.DBus")
-        kwin = stack.enter_context(child("kwin", ["kwin_wayland", "--virtual", "--width", "1600", "--height", "1000",
-                                                 "--socket", "mm-notify", "--no-lockscreen", "--no-global-shortcuts", "--no-kactivities"]))
+        kwin_args = ["kwin_wayland", "--virtual", "--width", "1600", "--height", "1000",
+                     "--socket", "mm-notify", "--no-lockscreen", "--no-kactivities"]
+        if layout != "shell":
+            kwin_args.append("--no-global-shortcuts")
+        kwin = stack.enter_context(child("kwin", kwin_args))
         wait_for(lambda: Path("r/mm-notify").is_socket() and bus.name_has_owner("org.kde.KWin"), "Virtual KWin did not start")
         if int(daemon.GetConnectionUnixProcessID("org.kde.KWin")) != kwin.pid:
             raise RuntimeError("Unexpected KWin owner")
@@ -146,7 +149,7 @@ def verify(package, profile, palette, critical, position, layout):
         def owner_changed(service_name, previous, current):
             owner_changes.append({"previous": str(previous), "current": str(current)})
         daemon.connect_to_signal("NameOwnerChanged", owner_changed, arg0=name)
-        if layout == "desktop":
+        if layout != "panels":
             # A fresh empty config would let Plasma build its distribution's
             # default panel. Seed exactly one desktop for this private activity.
             activities = dbus.Interface(bus.get_object("org.kde.ActivityManager", "/ActivityManager/Activities"),
@@ -190,19 +193,22 @@ def verify(package, profile, palette, critical, position, layout):
             state["owner_pid"] = int(daemon.GetConnectionUnixProcessID(name)) if state["owner"] else None
             layout_log[stage] = state
             write_json("layout.json", layout_log)
-            if layout == "desktop" and (state["panels"] or len(state["desktops"]) != 1):
+            if layout != "panels" and (state["panels"] or len(state["desktops"]) != 1):
                 raise RuntimeError(f"Panel-free desktop invariant failed at {stage}: {state}")
             return state
 
         run("plasma-apply-wallpaperimage", str(profile / f"data/wallpapers/org.marshmallow.{palette.lower()}.wallpaper"))
-        if layout == "desktop":
+        if layout != "panels":
             time.sleep(.7)
             screenshot("desktop-empty")
         initial_layout = snapshot_layout("before_widget")
-        if layout == "desktop":
+        if layout != "panels":
             if initial_layout["desktops"][0]["widgets"]:
                 raise RuntimeError(f"Expected an empty private desktop: {initial_layout}")
-            engine.evaluateScript('desktops()[0].addWidget("org.kde.plasma.notifications", 36, 36, 112, 112)')
+            if layout == "shell":
+                companion = stack.enter_context(child("quickshell", ["qs", "--path", str(package / "companion-shell/shell.qml")]))
+            else:
+                engine.evaluateScript('desktops()[0].addWidget("org.kde.plasma.notifications", 36, 36, 112, 112)')
         else:
             # All panels here belong to our freshly created package comparison profile.
             engine.evaluateScript("panels().forEach(function(p){p.remove()});")
@@ -217,7 +223,7 @@ def verify(package, profile, palette, critical, position, layout):
             state = snapshot_layout(stage)
             if (state["owner"], state["owner_pid"]) != (owner, service_pid):
                 raise RuntimeError(f"Notification service changed at {stage}: {state}")
-            if layout == "desktop" and [w["type"] for w in state["desktops"][0]["widgets"]] != ["org.kde.plasma.notifications"]:
+            if layout != "panels" and [w["type"] for w in state["desktops"][0]["widgets"]] != ["org.kde.plasma.notifications"]:
                 raise RuntimeError(f"Expected exactly one native notification widget at {stage}: {state}")
         check_layout("service_ready")
         service = dbus.Interface(bus.get_object(name, "/org/freedesktop/Notifications"), name)
@@ -229,7 +235,7 @@ def verify(package, profile, palette, critical, position, layout):
             while context.pending():
                 context.iteration(False)
             return event in events
-        def tree():
+        def tree(pid=shell.pid):
             desktop = Atspi.get_desktop(0)
             found = []
             def walk(item, depth):
@@ -237,7 +243,7 @@ def verify(package, profile, palette, critical, position, layout):
                     return
                 try:
                     showing = item.get_state_set().contains(Atspi.StateType.SHOWING)
-                    if not showing and depth > 0:
+                    if not showing and depth > 0 and layout != "shell":
                         return
                     name = item.get_name()
                     role = item.get_role().value_nick
@@ -257,9 +263,9 @@ def verify(package, profile, palette, critical, position, layout):
                     return
             for i in range(desktop.get_child_count()):
                 app = desktop.get_child_at_index(i)
-                if app and app.get_process_id() == shell.pid:
+                if app and app.get_process_id() == pid:
                     walk(app, 0)
-            return found
+            return [(item, row) for item, row in found if row["showing"]]
         def outputs():
             return json.loads(run("kscreen-doctor", "--json"))["outputs"]
         def rotate(direction, size):
@@ -282,9 +288,18 @@ def verify(package, profile, palette, critical, position, layout):
         action_key, action_label = "show-folder", "폴더 열기"
         icon = "folder-downloads"
         timeout_ms = 0
+        if layout == "shell":
+            # Give Plasma a private desktop entry for this test's history policy.
+            desktop_file = profile / "data/applications/org.marshmallow.files-test.desktop"
+            desktop_file.parent.mkdir(exist_ok=True)
+            desktop_file.write_text("[Desktop Entry]\nType=Application\nName=파일\nIcon=folder-downloads\n"
+                                    "Exec=/usr/bin/true\nNoDisplay=true\n", encoding="utf-8")
+
         def notify(replaces_id, urgency):
             hints = dbus.Dictionary({"urgency": dbus.Byte(urgency), "resident": dbus.Boolean(True),
                                      "suppress-sound": dbus.Boolean(True)}, signature="sv")
+            if layout == "shell":
+                hints["desktop-entry"] = dbus.String("org.marshmallow.files-test")
             return int(service.Notify(app, dbus.UInt32(replaces_id), icon, title, body,
                                       dbus.Array([action_key, action_label], signature="s"), hints,
                                       dbus.Int32(timeout_ms)))
@@ -352,6 +367,34 @@ def verify(package, profile, palette, critical, position, layout):
             time.sleep(.4)
             measure("critical")
             screenshot("critical-portrait")
+        if layout == "shell":
+            def activate(pid, label, *, prefix=False):
+                def locate():
+                    for item, row in tree(pid):
+                        matches = row["name"].startswith(label) if prefix else row["name"] == label
+                        if matches and row["role"] == "button" and "Press" in row["actions"]:
+                            return item, row
+                item, row = wait_for(locate, f"Missing accessible button: {label}")
+                if not item.get_action_iface().do_action(row["actions"].index("Press")):
+                    raise RuntimeError(f"Could not activate: {label}")
+                return row
+
+            press("최소화")
+            wait_for(lambda: popup() is None, "Minimized notification still visible")
+            status = activate(companion.pid, "제어 센터 열기", prefix=True)
+            bell = activate(companion.pid, "알림 센터 열기")
+            def visible_title():
+                return next((row for _, row in tree() if row["role"] == "heading" and row["name"] == title), None)
+            heading = wait_for(visible_title, "The shell did not open the native history entry")
+            screenshot("shell-history")
+            activate(shell.pid, action_label)
+            wait_for(lambda: signal_seen(["ActionInvoked", nid, action_key]), "Missing action from history")
+            check_layout("shell_opened_history")
+            write_json("shell-result.json", {"status_button": status, "history_button": bell,
+                       "heading": heading, "events": events, "layout": layout_log, "owner": owner})
+            print("Verified shell startup, native history and history action", flush=True)
+            return
+
         press(action_label)
         wait_for(lambda: signal_seen(["ActionInvoked", nid, action_key]), "Missing ActionInvoked")
         check_layout("after_action")
@@ -412,9 +455,9 @@ def main():
     parser.add_argument("output_parent", type=Path, help="create a private, fresh profile and evidence directory here")
     parser.add_argument("--package", type=Path, default=Path(__file__).resolve().parents[2])
     parser.add_argument("--palette", choices=("Strawberry", "Cream", "Lavender", "Mint"), default="Strawberry")
-    parser.add_argument("--layout", choices=("desktop", "panels"), default="desktop",
-                        help="one native notification widget on a panel-free desktop, or compare the package's panel layout")
-    parser.add_argument("--position", choices=("TopRight", "CloseToWidget"), default="TopRight",
+    parser.add_argument("--layout", choices=("desktop", "panels", "shell"), default="desktop",
+                        help="desktop tests native toasts; shell opens history through Quickshell; panels compares the panel layout")
+    parser.add_argument("--position", choices=("TopLeft", "TopRight", "CloseToWidget"), default="TopRight",
                         help="choose the native popup location in the temporary profile; fail if it clips")
     parser.add_argument("--critical", action="store_true", help="update the same notification ID to critical urgency")
     args = parser.parse_args()
