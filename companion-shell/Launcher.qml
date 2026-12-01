@@ -4,6 +4,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import Quickshell
 import "app-icons" as Artwork
+import "icons/Fluent.js" as Fluent
 import "app-launch" as AppLaunch
 
 ColumnLayout {
@@ -31,6 +32,38 @@ ColumnLayout {
         return (theme.recentApps || []).map(id => apps.find(entry => entry && entry.id === id && !entry.noDisplay)).filter(Boolean);
     }
     readonly property bool browsing: category === "" && search.text.trim() === ""
+    // The search field also runs the shell's own actions: "타이머 10", "어둡게", "메모", "캡처".
+    readonly property var actions: {
+        const typed = search.text.trim().toLocaleLowerCase();
+        if (typed.length === 0) return [];
+        const s = stateModel;
+        const found = [];
+        const offer = (words, label, hint, symbol, run) => {
+            if (found.length < 3 && words.some(word => word.startsWith(typed) || typed.startsWith(word)))
+                found.push({label: label, hint: hint, symbol: symbol, run: run});
+        };
+        const minutes = /^(?:타이머\s*)?(\d{1,3})\s*분?$/.exec(typed);
+        if (minutes && Number(minutes[1]) > 0 && Number(minutes[1]) <= 180)
+            found.push({label: minutes[1] + "분 타이머 시작", hint: "타이머", symbol: "timer",
+                        run: () => { s.shellTimer.start(Number(minutes[1])); s.page = ""; }});
+        if (!minutes) offer(["타이머", "timer"], "5분 타이머 시작", "타이머", "timer", () => { s.shellTimer.start(5); s.page = ""; });
+        offer(["집중", "focus"], "25분 집중 시작", "알림 팝업을 숨깁니다", "moon", () => { s.shellTimer.startFocus(25); s.page = ""; });
+        offer(["메모", "memo", "note"], "메모 열기", "", "edit", () => s.openPage("memo"));
+        offer(["제어", "설정", "control"], "제어 센터 열기", "", "configure", () => s.openPage("controls"));
+        offer(["모양", "테마", "색", "theme"], "모양과 움직임 열기", "", "preferences-desktop-color", () => s.openPage("appearance"));
+        offer(["달력", "calendar"], "달력 보기", "", "configure", () => { s.openPage("controls"); s.calendarOpen = true; });
+        offer(["열린", "창", "window"], "열린 창 보기", "", "preferences-system-windows", () => s.openPage("windows"));
+        if (s.notify) offer(["알림", "notification"], "알림 보기", "", "notifications", () => s.openPage("notifications"));
+        if (s.captureReady) offer(["캡처", "스크린샷", "화면", "capture", "screenshot"], "화면 캡처", "사진 폴더에 저장", "camera", () => s.captureScreen());
+        offer(["어둡게", "다크", "dark"], "어둡게 표시", "화면 모드", "moon", () => { theme.setOption("appearanceMode", "dark"); s.page = ""; });
+        offer(["밝게", "라이트", "light"], "밝게 표시", "화면 모드", "video-display-brightness", () => { theme.setOption("appearanceMode", "light"); s.page = ""; });
+        for (const name of theme.flavours) {
+            const korean = theme.lightPalettes[name].name;
+            offer([korean, name.toLocaleLowerCase()], korean + " 색으로 바꾸기", "색상", "preferences-desktop-color",
+                  () => { theme.setOption("flavour", name); s.page = ""; });
+        }
+        return found;
+    }
     // Plain arithmetic typed into the search field is answered in place.
     readonly property string answer: {
         const typed = search.text.trim().replace(/×/g, "*").replace(/÷/g, "/").replace(/,/g, "");
@@ -124,7 +157,12 @@ ColumnLayout {
                 }
             }
             Keys.onDownPressed: library.focusEntry(0)
-            onAccepted: if (!inputMethodComposing && library.entries.length) library.launch(library.entries[0])
+            onAccepted: {
+                if (inputMethodComposing) return;
+                // An app that matches comes first. With none, Enter runs the first shell action.
+                if (library.entries.length) library.launch(library.entries[0]);
+                else if (library.actions.length) library.actions[0].run();
+            }
         }
         TouchButton {
             theme: library.theme
@@ -224,6 +262,62 @@ ColumnLayout {
                 font.family: library.theme.fontFamily
                 font.variableAxes: library.theme.fontAxes(Font.Normal)
                 font.pixelSize: library.theme.typeScale.caption + 1
+            }
+        }
+    }
+    ColumnLayout {
+        Layout.fillWidth: true
+        visible: library.actions.length > 0
+        spacing: 6
+        Repeater {
+            model: library.actions
+            Button {
+                id: act
+                required property var modelData
+                Layout.fillWidth: true
+                implicitHeight: 60
+                leftPadding: 20
+                rightPadding: 20
+                focusPolicy: Qt.StrongFocus
+                Accessible.name: modelData.label
+                Accessible.description: modelData.hint
+                onClicked: modelData.run()
+                background: PressSurface {
+                    id: actFace
+                    theme: library.theme
+                    pressed: act.down
+                    hovered: act.hovered
+                    keyboardFocus: act.visualFocus
+                    curve: 20
+                }
+                contentItem: RowLayout {
+                    spacing: 14
+                    ShellGlyph {
+                        theme: library.theme
+                        tone: library.theme.berry
+                        source: Fluent.urlFor(act.modelData.symbol)
+                        Layout.preferredWidth: 22
+                        Layout.preferredHeight: 22
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: act.modelData.label
+                        elide: Text.ElideRight
+                        color: actFace.foreground
+                        font.family: library.theme.fontFamily
+                        font.variableAxes: library.theme.fontAxes(Font.Bold)
+                        font.weight: Font.Bold
+                        font.pixelSize: library.theme.typeScale.body
+                    }
+                    Text {
+                        visible: text !== ""
+                        text: act.modelData.hint
+                        color: library.theme.secondary
+                        font.family: library.theme.fontFamily
+                        font.variableAxes: library.theme.fontAxes(Font.Normal)
+                        font.pixelSize: library.theme.typeScale.caption + 1
+                    }
+                }
             }
         }
     }
@@ -414,7 +508,7 @@ ColumnLayout {
                 }
             }
             Mascot {
-                visible: grid.count === 0 && library.answer === ""
+                visible: grid.count === 0 && library.answer === "" && library.actions.length === 0
                 anchors.horizontalCenter: parent.horizontalCenter
                 y: Math.max(0, parent.height / 2 - height - 22)
                 theme: library.theme
@@ -424,7 +518,7 @@ ColumnLayout {
                 y: parent.height / 2 + 2
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
-                visible: grid.count === 0 && library.answer === ""
+                visible: grid.count === 0 && library.answer === "" && library.actions.length === 0
                 text: search.text.trim() ? "검색 결과가 없습니다." : "이 분류에 표시할 앱이 없습니다."
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
@@ -439,7 +533,7 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.bottomMargin: 12
         horizontalAlignment: Text.AlignHCenter
-        text: "앱을 길게 누르면 독에 고정하거나 뺍니다."
+        text: "앱을 길게 누르면 독에 고정하거나 뺍니다. 검색창에 \"타이머 10\", \"어둡게\", \"메모\"처럼 써도 됩니다."
         color: library.theme.secondary
         font.family: library.theme.fontFamily
         font.variableAxes: library.theme.fontAxes(Font.Normal)
