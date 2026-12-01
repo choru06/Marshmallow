@@ -1,0 +1,13 @@
+{
+  "KPackageStructure": "KWin/WindowSwitcher",
+  "KPlugin": {
+    "Id": "org.marshmallow.switcher",
+    "Name": "Marshmallow Window Switcher",
+    "Name[ko]": "마시멜로 창 전환기",
+    "Description": "Choose an open window from a list. Wide screens also show the selected window.",
+    "Description[ko]": "목록에서 열린 창을 고르세요. 넓은 화면에서는 선택한 창의 미리 보기도 표시합니다.",
+    "Version": "0.1.0",
+    "License": "MIT",
+    "Authors": [{ "Name": "Marshmallow" }]
+  }
+}

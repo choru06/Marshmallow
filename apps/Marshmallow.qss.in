@@ -1,0 +1,79 @@
+/* SPDX-License-Identifier: MIT. Relative image URLs are resolved by Qt's -stylesheet option. */
+QLineEdit, QTextEdit, QPlainTextEdit, QAbstractItemView { selection-background-color: @tint; selection-color: @ink; }
+QMenu, QToolButton, QPushButton, QLineEdit, QAbstractItemView, QTabBar, QTextEdit, QPlainTextEdit { color: @ink; }
+QAbstractItemView:disabled { color: @muted; }
+QMainWindow, QDialog, QMainWindow > .QWidget { background: @window; }
+QToolBar { background: @window; border: none; spacing: 4px; padding: 6px; }
+QStatusBar { background: @window; border: none; padding: 4px; }
+
+/* The transparent margins contain the shadow. The hit box stays fixed while the face moves. */
+QPushButton, QToolButton, QLineEdit {
+    background: transparent; border-style: solid; border-width: 18px 20px 22px 20px;
+    border-color: transparent; border-image: url(@assets/card.png) 18 20 22 20 stretch stretch;
+    min-height: 20px; padding: -6px 0 -6px 0;
+}
+QPushButton { min-width: 52px; }
+QToolButton { min-width: 8px; }
+QToolButton[popupMode="MenuButtonPopup"], QToolButton[popupMode="1"] { min-width: 24px; padding-right: 6px; }
+QToolButton::menu-indicator { subcontrol-origin: border; subcontrol-position: bottom right; right: 7px; bottom: 7px; }
+QPushButton:hover, QToolButton:hover, QPushButton:checked, QToolButton:checked {
+    border-image: url(@assets/selected.png) 18 20 22 20 stretch stretch;
+}
+QPushButton:default, QPushButton[default="true"] {
+    border-image: url(@assets/primary.png) 18 20 22 20 stretch stretch; color: @view;
+}
+QPushButton:pressed, QToolButton:pressed {
+    border-image: url(@assets/down.png) 18 20 22 20 stretch stretch; padding: -4px 0 -8px 0;
+}
+QPushButton:default:pressed, QPushButton[default="true"]:pressed {
+    border-image: url(@assets/primary-down.png) 18 20 22 20 stretch stretch; color: @view;
+}
+QPushButton:focus:!pressed, QToolButton:focus:!pressed, QLineEdit:focus {
+    border-image: none; background: @view; color: @ink; border: 2px solid @accent;
+    border-radius: @radiuspx; padding: 12px 18px;
+}
+QPushButton:disabled, QToolButton:disabled { border-image: none; color: @muted; background: transparent; }
+QLineEdit {
+    border-image: url(@assets/field.png) 18 20 22 20 stretch stretch;
+    min-height: 22px; padding: -7px 0 -7px 0; placeholder-text-color: @muted;
+}
+QLineEdit:focus { padding: 11px 18px; }
+QTextEdit, QPlainTextEdit, QAbstractItemView {
+    background: @view; border: 1px solid transparent; border-radius: @radiuspx; padding: 8px;
+}
+QTextEdit:focus, QPlainTextEdit:focus { border: 2px solid @accent; padding: 7px; }
+QTabWidget::pane {
+    background: @view; background-clip: content; border-style: solid; border-color: transparent;
+    border-width: 18px 20px 22px 20px; border-image: url(@assets/field.png) 18 20 22 20 stretch stretch;
+    padding: -9px -11px -13px -11px;
+}
+QListView::item, QTreeView::item, QTableView::item { border: none; border-radius: @radiuspx; }
+QListView::item:focus, QTreeView::item:focus, QTableView::item:focus { border: 1px solid @accent; }
+QListView::item:selected, QTreeView::item:selected, QTableView::item:selected { background: @tint; color: @ink; }
+QListView::item:hover:!selected, QTreeView::item:hover:!selected, QTableView::item:hover:!selected { background: @card; }
+QHeaderView::section { background: @card; color: @ink; border: none; padding: 10px; }
+QTabBar::tab {
+    background: transparent; border-style: solid; border-color: transparent; margin: 2px;
+    border-width: 18px 20px 22px 20px; border-image: url(@assets/card.png) 18 20 22 20 stretch stretch;
+    min-height: 20px; padding: -6px 3px -6px 3px;
+}
+QTabBar::tab:selected { border-image: url(@assets/selected.png) 18 20 22 20 stretch stretch; color: @ink; }
+QTabBar::tab:focus { border-image: none; border: 2px solid @accent; border-radius: @radiuspx; padding: 12px 21px; }
+QMenu { background: @view; color: @ink; border: none; border-radius: @radiuspx; padding: 8px; }
+QMenu::item { border-radius: @radiuspx; padding: 12px 28px; min-height: 24px; }
+QMenu::item:selected { background: @tint; color: @ink; }
+QMenu::item:disabled { color: @muted; }
+QMenu::separator { height: 1px; background: @tint; margin: 6px 10px; }
+QScrollBar:vertical { background: @window; width: 18px; margin: 0; border-radius: 9px; }
+QScrollBar::handle:vertical { background: @muted; min-height: 48px; border: 4px solid @window; border-radius: 9px; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+QScrollBar:horizontal { background: @window; height: 18px; margin: 0; border-radius: 9px; }
+QScrollBar::handle:horizontal { background: @muted; min-width: 48px; border: 4px solid @window; border-radius: 9px; }
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
+QGroupBox {
+    background: transparent; border-style: solid; border-color: transparent; margin-top: 16px;
+    border-width: 18px 20px 22px 20px; border-image: url(@assets/card.png) 18 20 22 20 stretch stretch;
+    padding: 0 -8px -10px -8px;
+}
+QGroupBox::title { subcontrol-origin: margin; left: 14px; padding: 0 5px; }
+QToolTip { background: @card; color: @ink; border: none; border-radius: @radiuspx; padding: 10px; }

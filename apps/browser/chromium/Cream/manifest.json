@@ -1,0 +1,94 @@
+{
+  "manifest_version": 3,
+  "name": "마시멜로 · 크림",
+  "version": "0.1.0",
+  "theme": {
+    "colors": {
+      "frame": [
+        245,
+        218,
+        173
+      ],
+      "frame_inactive": [
+        250,
+        242,
+        230
+      ],
+      "background_tab": [
+        245,
+        218,
+        173
+      ],
+      "background_tab_inactive": [
+        250,
+        242,
+        230
+      ],
+      "tab_background_text": [
+        73,
+        55,
+        46
+      ],
+      "tab_background_text_inactive": [
+        73,
+        55,
+        46
+      ],
+      "tab_text": [
+        73,
+        55,
+        46
+      ],
+      "toolbar": [
+        255,
+        247,
+        232
+      ],
+      "toolbar_text": [
+        73,
+        55,
+        46
+      ],
+      "toolbar_button_icon": [
+        134,
+        82,
+        44
+      ],
+      "bookmark_text": [
+        73,
+        55,
+        46
+      ],
+      "omnibox_background": [
+        255,
+        251,
+        243
+      ],
+      "omnibox_text": [
+        73,
+        55,
+        46
+      ],
+      "ntp_background": [
+        250,
+        242,
+        230
+      ],
+      "ntp_text": [
+        73,
+        55,
+        46
+      ],
+      "ntp_link": [
+        134,
+        82,
+        44
+      ],
+      "ntp_header": [
+        119,
+        100,
+        86
+      ]
+    }
+  }
+}

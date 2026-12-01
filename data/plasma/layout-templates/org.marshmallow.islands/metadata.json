@@ -1,0 +1,20 @@
+{
+  "KPlugin": {
+    "Id": "org.marshmallow.islands",
+    "Name": "Marshmallow · Two islands",
+    "Name[ko]": "마시멜로 · 두 개의 섬",
+    "Description": "Add a corner status panel and a centered floating dock.",
+    "Version": "0.1.0",
+    "License": "MIT",
+    "Authors": [
+      {
+        "Name": "Marshmallow"
+      }
+    ]
+  },
+  "KPackageStructure": "Plasma/LayoutTemplate",
+  "X-Plasma-ContainmentCategories": [
+    "panel"
+  ],
+  "X-Plasma-Shell": "plasmashell"
+}

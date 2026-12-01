@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <!-- SPDX-License-Identifier: MIT · Marshmallow contributors -->
+  <title>설정</title>
+  <g opacity="0.06" transform="translate(0 3)"><path d="M23 9H41A16 16 0 0 1 57 25V37A16 16 0 0 1 41 53H23A16 16 0 0 1 7 37V25A16 16 0 0 1 23 9Z" fill="#3F364C"/></g><g opacity="0.12" transform="translate(0 2)"><path d="M23 9H41A16 16 0 0 1 57 25V37A16 16 0 0 1 41 53H23A16 16 0 0 1 7 37V25A16 16 0 0 1 23 9Z" fill="#3F364C"/></g>
+  <path d="M23 9H41A16 16 0 0 1 57 25V37A16 16 0 0 1 41 53H23A16 16 0 0 1 7 37V25A16 16 0 0 1 23 9Z" fill="#cbbfe0"/>
+  <path d="M18 23H46M18 38H46" fill="none" stroke="#66518B" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="21" y="16" width="9" height="14" rx="4.5" fill="#FBF8FF"/>
+  <rect x="35" y="31" width="9" height="14" rx="4.5" fill="#FBF8FF"/>
+  <path d="M25.5 20V24M39.5 35V39" fill="none" stroke="#aa9bc4" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

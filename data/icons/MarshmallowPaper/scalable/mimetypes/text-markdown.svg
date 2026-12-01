@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <!-- SPDX-License-Identifier: MIT · Marshmallow contributors -->
+  <title>마크다운 문서</title>
+  <g opacity="0.06" transform="translate(0 3)"><path d="M18 7H37L50 20V46Q50 55 41 55H22Q13 55 13 46V16Q13 7 18 7Z" fill="#3F364C"/></g><g opacity="0.12" transform="translate(0 2)"><path d="M18 7H37L50 20V46Q50 55 41 55H22Q13 55 13 46V16Q13 7 18 7Z" fill="#3F364C"/></g>
+  <path d="M18 7H37L50 20V46Q50 55 41 55H22Q13 55 13 46V16Q13 7 18 7Z" fill="#e5ddf4"/>
+  <path d="M37 7L50 20H41Q37 20 37 16Z" fill="#afa0c8"/>
+  <path d="M20 40V29L25 35L30 29V40M39 28V40M35 36L39 40L43 36" fill="none" stroke="#66518B" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

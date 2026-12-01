@@ -1,0 +1,394 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import Quickshell
+import Quickshell.Io
+import "design.js" as Design
+
+ColumnLayout {
+    id: panel
+    property bool capability: false
+    property string helperPath: Quickshell.shellPath("pairing/backend/pairctl.py")
+    property string flavour: "Strawberry"
+    property var theme: stockThemes[flavour] || stockThemes.Strawberry
+    property bool reducedMotion: theme.reducedMotion === true
+    readonly property string textFamily: theme.fontFamily || Application.font.family
+    readonly property var controlTheme: ({
+        card: theme.card, paper: theme.paper || theme.card, ink: theme.ink, berry: theme.berry,
+        tint: theme.tint, hover: theme.hover || theme.tint,
+        pressed: theme.pressed || Qt.darker(theme.tint, 1.06),
+        radius: Design.radius, fontFamily: textFamily,
+        fontAxes: weight => typeof theme.fontAxes === "function" ? theme.fontAxes(weight) : ({}),
+        motionEnabled: !reducedMotion && theme.motionEnabled !== false && theme.animationsEnabled !== false,
+        motionStrength: theme.motionStrength ?? 1, travel: theme.travel ?? Design.travel,
+        duration: ms => panel.motionTime(ms)
+    })
+    readonly property bool busy: session.pending !== "" || helper.running
+    readonly property var stockThemes: ({
+        Strawberry: { card: "#fff0f0", ink: "#493239", secondary: "#7b5d66", tint: "#f5d1d8", berry: "#934358" },
+        Cream:      { card: "#fff7e8", ink: "#49372e", secondary: "#776456", tint: "#f5daad", berry: "#86522c" },
+        Lavender:   { card: "#f5f0ff", ink: "#3f364c", secondary: "#70637d", tint: "#e1d7f3", berry: "#66518b" },
+        Mint:       { card: "#eef8f1", ink: "#30473c", secondary: "#576f61", tint: "#cde8d8", berry: "#376d5a" }
+    })
+    visible: capability
+    enabled: capability
+    spacing: 8
+
+    // The host can call this from its open-button handler when this page is already mounted.
+    function refresh() { session.request("list", session.ratio === "1:1" ? undefined : session.ratio); }
+    function motionTime(ms) {
+        if (reducedMotion || theme.animationsEnabled === false) return 0;
+        return typeof theme.duration === "function" ? theme.duration(ms) : ms;
+    }
+
+    QtObject {
+        id: session
+        property var windows: []
+        property var selected: []
+        property bool listed: false
+        property bool canRestore: false
+        property bool portrait: false
+        property string ratio: "1:1"
+        readonly property var ratios: ["1:1", "2:1", "1:2"]
+        property string pending: ""
+        property string message: ""
+        readonly property var uuid: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+
+        function windowById(id) { return windows.find(w => w.id === id); }
+
+        function reason(window) {
+            if (window.eligible !== true)
+                return window.reason || "배치할 수 없는 창입니다.";
+            const first = windowById(selected[0]);
+            if (first && first.output !== window.output)
+                return "먼저 고른 창과 화면이 다릅니다.";
+            if (first && first.desktop !== window.desktop)
+                return "먼저 고른 창과 데스크톱이 다릅니다.";
+            const current = selected.indexOf(window.id);
+            const slot = current >= 0 ? current : Math.min(selected.length, 1);
+            if (window.fits && window.fits.length === 2 && !window.fits[slot]) {
+                const side = portrait ? (slot ? "아래쪽" : "위쪽") : (slot ? "오른쪽" : "왼쪽");
+                return "이 창의 크기 제한 때문에 " + side + " 칸에 놓을 수 없습니다.";
+            }
+            return "";
+        }
+
+        function keepChoices(ids) {
+            selected = [];
+            for (const id of ids) {
+                const window = windowById(id);
+                if (window && !reason(window)) selected = selected.concat([id]);
+            }
+        }
+
+        function toggle(id) {
+            if (panel.busy || !listed || canRestore) return;
+            const window = windowById(id);
+            if (!window || reason(window)) return;
+            if (selected.includes(id)) keepChoices(selected.filter(value => value !== id));
+            else if (selected.length < 2) selected = selected.concat([id]);
+            message = "";
+        }
+
+        function request(verb, requestedRatio) {
+            if (!panel.capability || !panel.visible || panel.busy) return;
+            if (!panel.helperPath.startsWith("/")) {
+                message = "창 배치 도구의 절대 경로를 확인하세요.";
+                return;
+            }
+            const args = ["python3", panel.helperPath, verb];
+            if (verb === "pair") {
+                if (!listed || canRestore || selected.length !== 2 || selected[0] === selected[1]) return;
+                for (const id of selected) {
+                    const window = windowById(id);
+                    if (!window || !uuid.test(id) || reason(window)) return;
+                    args.push(id);
+                }
+                if (ratio !== "1:1") args.push(ratio);
+            } else if (verb === "restore" || verb === "swap" || verb === "ratio") {
+                if (!canRestore) return;
+                if (verb === "ratio") {
+                    if (!ratios.includes(requestedRatio) || requestedRatio === ratio) return;
+                    args.push(requestedRatio);
+                }
+            } else if (verb === "list") {
+                if (requestedRatio !== undefined) {
+                    if (!ratios.includes(requestedRatio)) return;
+                    args.push(requestedRatio);
+                }
+            } else {
+                return;
+            }
+            pending = verb;
+            message = "";
+            helper.command = args;
+            helper.running = true;
+        }
+
+        function finish(text, success) {
+            const verb = pending;
+            if (!verb) return;
+            pending = "";
+            let reply;
+            try { reply = JSON.parse(text); } catch (_) { reply = null; }
+            if (!success || !reply || reply.ok !== true
+                    || (verb === "list" && (reply.capability !== true || !Array.isArray(reply.windows)))) {
+                if (reply && typeof reply.canRestore === "boolean") canRestore = reply.canRestore;
+                if (!canRestore) {
+                    windows = [];
+                    selected = [];
+                    listed = false;
+                }
+                if (reply && ratios.includes(reply.ratio)) ratio = reply.ratio;
+                message = (reply && typeof reply.message === "string" && reply.message)
+                        || "창 배치 도구의 응답을 확인할 수 없습니다.";
+                return;
+            }
+            if (ratios.includes(reply.ratio)) ratio = reply.ratio;
+            if (reply.orientation === "landscape" || reply.orientation === "portrait")
+                portrait = reply.orientation === "portrait";
+            if (verb === "list") {
+                const previous = canRestore ? [] : selected;
+                windows = reply.windows.filter(w => w && typeof w.id === "string" && uuid.test(w.id));
+                listed = true;
+                canRestore = reply.canRestore === true;
+                message = typeof reply.message === "string" ? reply.message : "";
+                if (canRestore) {
+                    selected = Array.isArray(reply.activeIds) && reply.activeIds.length === 2
+                            && reply.activeIds.every(id => windowById(id)) ? reply.activeIds.slice() : [];
+                } else {
+                    keepChoices(previous);
+                    if (!message && selected.length !== previous.length)
+                        message = "현재 칸에 놓을 수 없는 창의 선택을 해제했습니다.";
+                }
+            } else if (verb === "restore") {
+                selected = [];
+                ratio = "1:1";
+                canRestore = false;
+                message = "두 창을 원래 위치와 크기로 복원했습니다.";
+            } else {
+                canRestore = true;
+                if (verb === "swap") {
+                    selected = selected.slice().reverse();
+                    message = "두 창의 자리를 바꿨습니다.";
+                } else if (verb === "ratio") {
+                    message = "두 칸의 비율을 " + ratio + "로 바꿨습니다.";
+                } else {
+                    message = portrait ? "두 창을 위아래로 배치했습니다." : "두 창을 좌우로 배치했습니다.";
+                }
+            }
+        }
+    }
+
+    Process {
+        id: helper
+        stdout: StdioCollector { id: output; waitForEnd: false }
+        onExited: (exitCode, exitStatus) => session.finish(output.text, exitCode === 0 && exitStatus === 0)
+        // A process that fails to start can stop without emitting exited.
+        onRunningChanged: if (!running && session.pending) Qt.callLater(function() {
+            if (!helper.running && session.pending) session.finish("", false);
+        })
+    }
+
+    component PadButton: TouchButton {
+        id: control
+        property bool marked: false
+        property bool primary: false
+        readonly property real corner: Math.min(Design.radius, width / 2, height / 2)
+        readonly property PressSurface face: background as PressSurface
+        readonly property real pressDepth: face ? face.contentOffset : 0
+        theme: panel.controlTheme
+        curve: Design.radius
+        accent: marked || primary
+    }
+
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: 8
+        Text {
+            Layout.fillWidth: true
+            text: "두 창 나란히"
+            color: panel.theme.ink
+            font.family: panel.textFamily
+            font.pixelSize: Design.typeScale.section
+            font.weight: Font.Bold
+            wrapMode: Text.Wrap
+        }
+        PadButton {
+            objectName: "pairRefresh"
+            text: session.listed ? "새로고침" : "창 목록 열기"
+            enabled: !panel.busy
+            onClicked: panel.refresh()
+        }
+    }
+
+    Text {
+        Layout.fillWidth: true
+        color: panel.theme.secondary
+        font.family: panel.textFamily
+        font.pixelSize: Design.typeScale.control
+        wrapMode: Text.Wrap
+        textFormat: Text.PlainText
+        text: {
+            if (panel.busy) return session.pending === "list" ? "열린 창을 확인하고 있습니다…"
+                                : session.pending === "restore" ? "원래 배치로 복원하고 있습니다…" : "창 배치를 적용하고 있습니다…";
+            if (session.message) return session.message;
+            if (session.canRestore) return "두 창의 자리와 비율을 바꾸거나 원래 배치로 복원할 수 있습니다.";
+            if (!session.listed) return "같은 화면과 데스크톱에서 배치할 창 두 개를 고르세요.";
+            if (!session.windows.length) return "현재 선택할 창이 없습니다. 앱 창을 연 뒤 새로고침하세요.";
+            if (session.selected.length === 2) return "순서를 바꾸려면 선택한 창을 다시 누르세요.";
+            if (session.portrait) return session.selected.length ? "아래쪽에 놓을 창을 고르세요." : "위쪽에 놓을 창부터 고르세요.";
+            return session.selected.length ? "오른쪽에 놓을 창을 고르세요." : "왼쪽에 놓을 창부터 고르세요.";
+        }
+    }
+
+    ListView {
+        id: choices
+        objectName: "pairChoices"
+        Layout.fillWidth: true
+        Layout.fillHeight: true
+        Layout.preferredHeight: 190
+        clip: true
+        spacing: 7
+        bottomMargin: 4
+        boundsBehavior: Flickable.StopAtBounds
+        flickDeceleration: panel.reducedMotion ? 10000 : 2500
+        model: session.windows
+        ScrollIndicator.vertical: ScrollIndicator {}
+        delegate: PadButton {
+            id: row
+            required property int index
+            required property var modelData
+            readonly property int slot: session.selected.indexOf(modelData.id)
+            readonly property string unavailable: session.reason(session.windowById(modelData.id) || modelData)
+            readonly property string position: slot === 0 ? (session.portrait ? "위쪽" : "왼쪽")
+                                             : slot === 1 ? (session.portrait ? "아래쪽" : "오른쪽") : ""
+            width: choices.width
+            height: Math.max(54, implicitContentHeight + topPadding + bottomPadding)
+            leftPadding: 14
+            rightPadding: 14
+            topPadding: 7
+            bottomPadding: 7
+            opacity: 1
+            marked: slot >= 0
+            enabled: !panel.busy && !session.canRestore && !unavailable && (marked || session.selected.length < 2)
+            text: modelData.title || "제목 없는 창"
+            Accessible.role: Accessible.CheckBox
+            Accessible.checkable: true
+            Accessible.checked: marked
+            Accessible.description: unavailable || position
+            Accessible.onToggleAction: if (enabled) session.toggle(modelData.id)
+            onClicked: session.toggle(modelData.id)
+            onActiveFocusChanged: if (activeFocus) choices.positionViewAtIndex(index, ListView.Contain)
+            contentItem: Item {
+                implicitHeight: rowContent.implicitHeight
+                transform: Translate { y: row.pressDepth }
+                RowLayout {
+                    id: rowContent
+                    anchors.fill: parent
+                    spacing: 10
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+                        Text {
+                            Layout.fillWidth: true
+                            text: row.text
+                            textFormat: Text.PlainText
+                            color: row.unavailable ? panel.theme.secondary : panel.theme.ink
+                            font.family: panel.textFamily
+                            font.pixelSize: Design.typeScale.body
+                            maximumLineCount: 2
+                            elide: Text.ElideRight
+                            wrapMode: Text.WrapAnywhere
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            visible: row.unavailable !== ""
+                            text: row.unavailable
+                            textFormat: Text.PlainText
+                            color: panel.theme.secondary
+                            font.family: panel.textFamily
+                            font.pixelSize: Design.typeScale.caption
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                    Text {
+                        visible: row.marked || row.enabled
+                        text: row.marked ? row.position : "＋"
+                        color: panel.theme.berry
+                        font.family: panel.textFamily
+                        font.pixelSize: row.marked ? Design.typeScale.control : 19
+                        font.weight: Font.DemiBold
+                    }
+                }
+            }
+        }
+    }
+
+    Text {
+        Layout.fillWidth: true
+        visible: !session.canRestore
+        color: panel.theme.secondary
+        font.family: panel.textFamily
+        font.pixelSize: Design.typeScale.caption
+        wrapMode: Text.Wrap
+        text: "최대화·전체 화면 창은 일반 크기로 돌려놓으세요. 칸이 창의 최소 크기보다 크거나 같아야 합니다."
+    }
+    RowLayout {
+        Layout.fillWidth: true
+        visible: session.canRestore || session.listed
+        spacing: 6
+        Text {
+            visible: panel.width >= 260
+            text: session.portrait ? "위 : 아래" : "왼쪽 : 오른쪽"
+            color: panel.theme.secondary
+            font.family: panel.textFamily
+            font.pixelSize: Design.typeScale.caption
+        }
+        Repeater {
+            model: session.ratios
+            PadButton {
+                required property string modelData
+                Layout.fillWidth: true
+                Layout.minimumWidth: Design.touchTarget
+                text: modelData
+                marked: session.ratio === modelData
+                enabled: !panel.busy
+                Accessible.role: Accessible.RadioButton
+                Accessible.name: (session.portrait ? "위쪽과 아래쪽 비율 " : "왼쪽과 오른쪽 비율 ") + modelData
+                Accessible.checkable: true
+                Accessible.checked: marked
+                onClicked: {
+                    if (session.ratio !== modelData)
+                        session.request(session.canRestore ? "ratio" : "list", modelData);
+                }
+            }
+        }
+    }
+    GridLayout {
+        Layout.fillWidth: true
+        visible: session.listed || session.canRestore
+        columns: session.canRestore && panel.width >= 300 ? 2 : 1
+        rowSpacing: 6
+        columnSpacing: 8
+        PadButton {
+            objectName: "pairSwap"
+            Layout.fillWidth: true
+            visible: session.canRestore
+            enabled: !panel.busy
+            text: "자리 바꾸기"
+            symbol: "swap"
+            onClicked: session.request("swap")
+        }
+        PadButton {
+            objectName: "pairApply"
+            Layout.fillWidth: true
+            primary: true
+            enabled: !panel.busy && (session.canRestore || session.selected.length === 2)
+            text: session.canRestore ? "원래 배치로 복원" : "나란히 배치"
+            symbol: session.canRestore ? "restore" : "columns"
+            onClicked: session.request(session.canRestore ? "restore" : "pair")
+        }
+    }
+}

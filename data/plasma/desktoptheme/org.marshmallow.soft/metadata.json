@@ -1,0 +1,16 @@
+{
+  "KPlugin": {
+    "Id": "org.marshmallow.soft",
+    "Name": "Marshmallow",
+    "Name[ko]": "마시멜로",
+    "Description": "Rounded, milky surfaces with soft lower shadows.",
+    "Version": "0.1.0",
+    "License": "MIT",
+    "Authors": [
+      {
+        "Name": "Marshmallow"
+      }
+    ]
+  },
+  "X-Plasma-API": "5.0"
+}

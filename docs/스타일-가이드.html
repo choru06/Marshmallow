@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="ko" data-flavour="Strawberry" data-material="milk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>마시멜로 · 눌러보는 스타일 가이드</title>
+<style>
+@font-face{font-family:Round;src:url("../typography/rounded/NanumSquareRoundR.ttf") format("truetype");font-weight:400;font-display:swap}
+@font-face{font-family:Round;src:url("../typography/rounded/NanumSquareRoundB.ttf") format("truetype");font-weight:700;font-display:swap}
+@font-face{font-family:Suit;src:url("../typography/SUIT-Variable.ttf") format("truetype");font-weight:100 900;font-display:swap}
+:root{
+  --window:#FAEDF0;--view:#FFF8F8;--card:#FFF0F0;--tint:#F5D1D8;--accent:#934358;--ink:#493239;--muted:#7B5D66;
+  --radius:16px;--target:48px;--press:90ms;--release:280ms;--heading:34px;
+  --shade-rest:0 2px 5px color-mix(in srgb,var(--ink) 12%,transparent);
+  --shade-panel:0 5px 14px color-mix(in srgb,var(--ink) 14%,transparent);
+  --shade-down:0 1px 2px color-mix(in srgb,var(--ink) 8%,transparent);
+  --curve:cubic-bezier(.2,.85,.33,1.15);
+  --paper:color-mix(in srgb,var(--view) 45%,white);
+}
+*{box-sizing:border-box}
+html{color-scheme:light}
+body{margin:0;background:var(--paper);color:var(--ink);font:400 16px/1.55 Suit,system-ui,sans-serif;font-variation-settings:"wght" 450;word-break:keep-all;overflow-wrap:anywhere}
+h1,h2,h3,p,fieldset,legend{margin:0}
+h1,h2,h3,legend,.rounded{font-family:Round,Suit,system-ui,sans-serif;font-variation-settings:normal}
+button,input{font:inherit;color:inherit}
+button,label{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+button{border:0;cursor:pointer}
+.page{width:min(1168px,100%);margin:0 auto;padding:clamp(22px,5vw,64px) clamp(16px,4vw,48px) 32px}
+.brand{display:flex;align-items:center;gap:15px;margin-bottom:clamp(24px,4vw,40px)}
+.brand img{width:56px;height:56px;display:block;flex:none}
+.brand h1{font-size:var(--heading);line-height:1.1;letter-spacing:-.055em}
+.brand p{margin-top:4px;color:var(--muted);font-size:14px}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(210px,248px);gap:clamp(24px,3.6vw,48px);align-items:start}
+.stage{position:relative;isolation:isolate;display:grid;align-items:center;justify-items:start;min-height:570px;padding:32px clamp(20px,5vw,68px) 65px;border-radius:var(--radius);background:var(--window);box-shadow:var(--shade-panel);overflow:hidden}
+.wallpaper{position:absolute;z-index:-1;inset:0;width:100%;height:100%;object-fit:cover;object-position:right bottom}
+.note{width:min(100%,362px);padding:23px 26px 22px;background:var(--view);border-radius:var(--radius);box-shadow:var(--shade-panel)}
+[data-material="tint"] .note{background:color-mix(in srgb,var(--tint) 57%,var(--view))}
+[data-material="glass"] .note{background:color-mix(in srgb,var(--view) 63%,transparent);backdrop-filter:blur(15px);-webkit-backdrop-filter:blur(15px)}
+.note-head{display:flex;align-items:center;justify-content:space-between;gap:16px;margin:-7px -5px 12px -3px}
+.app-name{display:flex;align-items:center;gap:6px;font-weight:700;font-size:15px}
+.app-name img{width:33px;height:33px;display:block}
+.circular{width:var(--target);height:var(--target);aspect-ratio:1/1;min-width:var(--target);border-radius:50%;display:grid;place-items:center;background:var(--paper)}
+.circular svg{width:20px;height:20px;display:block;fill:transparent;stroke:var(--muted);stroke-width:1.7;stroke-linejoin:round}
+.circular[aria-pressed="true"] svg{fill:var(--accent);stroke:var(--accent)}
+.note h2{font-size:clamp(25px,2.6vw,32px);line-height:1.26;letter-spacing:-.055em}
+.note-intro{margin:10px 0 19px;line-height:1.65}
+.note h3{font-size:15px;line-height:1.45}
+.items{display:grid;margin-top:4px}
+.item{display:flex;align-items:center;gap:12px;position:relative;min-height:var(--target);cursor:pointer;border-radius:var(--radius)}
+.item input,.option input,.motion input{position:absolute;inline-size:1px;block-size:1px;opacity:0}
+.check,.sample-dot{width:24px;height:24px;flex:0 0 24px;border-radius:50%;display:grid;place-items:center}
+.check{background:color-mix(in srgb,var(--ink) 10%,var(--view))}
+.check svg,.sample-dot svg{width:15px;height:15px;display:block;fill:none;stroke:currentColor;stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round;opacity:0}
+.item input:checked+.check{background:var(--accent);color:white}
+.item input:checked+.check svg,.option input:checked~.sample-dot svg{opacity:1}
+.item input:checked~.item-text{color:var(--muted);text-decoration:line-through;text-decoration-thickness:1px}
+.note-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:17px}
+.counter{font-size:14px;color:var(--muted);font-variant-numeric:tabular-nums}
+.primary{min-height:var(--target);padding:0 18px;border-radius:var(--radius);background:var(--accent);color:white;font-weight:700}
+.side{padding-top:5px;display:grid;gap:26px}
+fieldset{border:0;padding:0;min-width:0}
+legend,.motion-title{font-size:18px;font-weight:700;line-height:1.4;letter-spacing:-.035em}
+.options{display:grid;gap:8px;margin-top:11px}
+.flavours{grid-template-columns:repeat(2,minmax(0,1fr))}
+.option,.motion{position:relative;cursor:pointer}
+.option{display:flex;align-items:center;gap:9px;min-height:var(--target);padding:0 12px;border-radius:var(--radius);background:var(--paper);font:400 15px/1.45 Round,Suit,system-ui,sans-serif}
+.option:has(input:checked){background:var(--tint);font-weight:700}
+.sample-dot{width:20px;height:20px;flex-basis:20px;background:var(--chip);color:#392d31}
+.flavours .option:has(input:checked) .sample-dot{background:var(--accent);color:var(--view)}
+.sample-dot svg{width:12px;height:12px}
+.materials .option::after{content:"";margin-left:auto;display:block;width:10px;height:10px;border-radius:50%;background:transparent}
+.materials .option:has(input:checked)::after{background:var(--accent)}
+.material-chip{width:24px;height:24px;flex:0 0 24px;border-radius:min(var(--radius),50%);box-shadow:var(--shade-rest)}
+.chip-milk{background:var(--view)}
+.chip-tint{background:color-mix(in srgb,var(--tint) 65%,var(--view))}
+.chip-glass{background:linear-gradient(125deg,var(--tint) 8%,var(--view) 43%,var(--tint) 58%,var(--window) 91%)}
+.motion{min-height:var(--target);display:flex;align-items:center;justify-content:space-between;gap:12px}
+.switch{width:48px;height:28px;flex:0 0 48px;border-radius:100px;padding:4px;background:color-mix(in srgb,var(--muted) 28%,var(--view));display:flex;align-items:center;box-shadow:var(--shade-rest)}
+.knob{width:20px;height:20px;border-radius:50%;background:white;box-shadow:0 1px 2px #0002;transition:transform var(--release) var(--curve)}
+.motion input:checked+.switch{background:var(--accent)}
+.motion input:checked+.switch .knob{transform:translateX(20px)}
+.lift{box-shadow:var(--shade-rest);transition:transform var(--release) var(--curve),box-shadow var(--release) ease}
+.lift:active,.lift.pressing{transform:translateY(2px) scale(.985);box-shadow:var(--shade-down);transition-duration:var(--press);transition-timing-function:cubic-bezier(.215,.61,.355,1),ease}
+.item:active .check{transform:translateY(1px) scale(.94)}
+button:focus-visible,.option:has(input:focus-visible),.motion:has(input:focus-visible),.item:has(input:focus-visible){outline:2px solid var(--accent);outline-offset:3px}
+@supports(corner-shape:squircle){.stage,.note,.primary,.option,.item,.material-chip{corner-shape:squircle}}
+[data-reduced="true"] *,[data-reduced="true"] *::before,[data-reduced="true"] *::after{transition:none!important;animation:none!important}
+[data-reduced="true"] .lift:active,[data-reduced="true"] .lift.pressing,[data-reduced="true"] .item:active .check{transform:none}
+@media(max-width:790px){
+  .layout{grid-template-columns:1fr;gap:24px}
+  .stage{min-height:490px;padding:28px clamp(20px,7vw,64px) 40px}
+  .side{grid-template-columns:1fr 1fr;gap:18px 24px}
+  .motion{align-self:start;grid-column:1/-1;max-width:270px}
+}
+@media(max-width:480px){
+  .page{padding:20px 14px 28px}.brand{gap:9px;margin-bottom:20px}.brand img{width:47px;height:47px}.brand h1{font-size:29px}
+  .stage{min-height:442px;padding:20px 15px 35px}.note{padding:18px 19px;max-width:310px}.note-head{margin-bottom:6px}
+  .side{grid-template-columns:1fr;gap:20px}.flavours{grid-template-columns:repeat(2,1fr)}
+  .materials{grid-template-columns:repeat(3,minmax(0,1fr))}.materials .option{justify-content:center;padding:0 5px;gap:5px}.materials .option::after{display:none}
+  .material-chip{width:17px;height:17px;flex-basis:17px}.motion{width:100%;max-width:none}
+}
+</style>
+</head>
+<body>
+<main class="page">
+<header class="brand"><img src="../data/icons/MarshmallowPaper/scalable/apps/org.marshmallow.launcher.svg" width="56" height="56" alt=""><div><h1>마시멜로</h1><p>눌러보는 스타일 가이드</p></div></header>
+<div class="layout">
+<section class="stage" aria-label="메모 화면 견본">
+<img id="wallpaper" class="wallpaper" src="../art/Strawberry-Landscape.svg" alt="">
+<article class="note" aria-labelledby="note-title">
+<div class="note-head"><span class="app-name rounded"><img src="../data/icons/MarshmallowPaper/scalable/apps/org.kde.kwrite.svg" width="33" height="33" alt="">메모</span>
+<button class="circular lift" type="button" id="favorite" aria-label="즐겨찾기" aria-pressed="false" title="즐겨찾기"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.3 3.8 12.6C-1.2 7.6 6.2.5 12 7.1 17.8.5 25.2 7.6 20.2 12.6Z"/></svg></button></div>
+<h2 id="note-title">토요일, 작은 책방</h2>
+<p class="note-intro">오전 열한 시에 다리 건너 책방에서 만나기.<br>돌아오는 길에는 강을 따라 걷자.</p>
+<h3>챙길 것</h3>
+<div class="items" id="items"></div>
+<div class="note-foot"><output class="counter" id="count" aria-live="polite"></output><button class="primary rounded lift" type="button" id="toggle-all">모두 챙기기</button></div>
+</article>
+</section>
+<aside class="side" aria-label="견본 설정">
+<fieldset><legend>색상</legend><div class="options flavours" id="flavours"></div></fieldset>
+<fieldset><legend>메모 표면</legend><div class="options materials" id="materials"></div></fieldset>
+<label class="motion"><span class="motion-title rounded">움직임 줄이기</span><input id="reduced" type="checkbox" role="switch"><span class="switch" aria-hidden="true"><span class="knob"></span></span></label>
+</aside>
+</div>
+</main>
+<script type="application/json" id="tokens">{"design":{"geometry":{"radius":16,"minimumTarget":48,"spacing":[4,8,12,16,24,32,48],"displayRadius":16},"elevation":{"lightDirection":"top","rest":{"y":2,"blur":5,"opacity":0.12},"panel":{"y":5,"blur":14,"opacity":0.14},"pressed":{"y":1,"blur":2,"opacity":0.08}},"motion":{"pressMs":90,"releaseMs":280,"openMs":320,"closeMs":180,"overshoot":0.65,"travel":12},"type":{"family":"NanumSquareRound","alternateFamily":"SUIT Variable","caption":13,"control":15,"body":16,"section":24,"title":34}},"palettes":{"Cream":{"ko":"크림","window":"#FAF2E6","view":"#FFFBF3","card":"#FFF7E8","tint":"#F5DAAD","accent":"#86522C","ink":"#49372E","muted":"#776456"},"Strawberry":{"ko":"딸기우유","window":"#FAEDF0","view":"#FFF8F8","card":"#FFF0F0","tint":"#F5D1D8","accent":"#934358","ink":"#493239","muted":"#7B5D66"},"Lavender":{"ko":"라벤더","window":"#F1EDF8","view":"#FBF8FF","card":"#F5F0FF","tint":"#E1D7F3","accent":"#66518B","ink":"#3F364C","muted":"#70637D"},"Mint":{"ko":"민트","window":"#EAF4EE","view":"#F7FCF8","card":"#EEF8F1","tint":"#CDE8D8","accent":"#376D5A","ink":"#30473C","muted":"#576F61"}}}</script>
+<script>
+'use strict';
+const doc = document.documentElement;
+const {design, palettes} = JSON.parse(document.getElementById('tokens').textContent);
+const prop = (name, value) => doc.style.setProperty('--' + name, value);
+const check = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3 8 3 3 7-7"/></svg>';
+function option(group, value, label, chip, first) {
+  const row = document.createElement('label');
+  row.className = 'option lift';
+  const radio = document.createElement('input');
+  radio.type = 'radio'; radio.name = group; radio.value = value; radio.checked = first;
+  row.append(radio, chip, document.createTextNode(label));
+  return row;
+}
+function setFlavour(name) {
+  for (const [token, value] of Object.entries(palettes[name])) if (token !== 'ko') prop(token, value);
+  doc.dataset.flavour = name;
+  document.getElementById('wallpaper').src = '../art/' + name + '-Landscape.svg';
+}
+for (const name of ['Strawberry','Cream','Lavender','Mint']) {
+  const chip = document.createElement('span');
+  chip.className = 'sample-dot'; chip.style.setProperty('--chip', palettes[name].tint); chip.innerHTML = check;
+  document.getElementById('flavours').append(option('flavour',name,palettes[name].ko,chip,name === 'Strawberry'));
+}
+for (const [value, name] of [['milk','우유빛'],['tint','배경빛'],['glass','반투명']]) {
+  const chip = document.createElement('span'); chip.className = 'material-chip chip-' + value;
+  document.getElementById('materials').append(option('material',value,name,chip,value === 'milk'));
+}
+document.getElementById('flavours').addEventListener('change',e => setFlavour(e.target.value));
+document.getElementById('materials').addEventListener('change',e => {doc.dataset.material = e.target.value;});
+const items = document.getElementById('items');
+for (const [i, name] of ['물병','얇은 겉옷','돌려줄 책 한 권'].entries()) {
+  const row = document.createElement('label'); row.className = 'item';
+  const input = document.createElement('input'); input.type = 'checkbox'; input.checked = i === 0;
+  const mark = document.createElement('span'); mark.className = 'check'; mark.innerHTML = check;
+  const text = document.createElement('span'); text.className = 'item-text'; text.textContent = name;
+  row.append(input,mark,text); items.append(row);
+}
+const todos = [...items.querySelectorAll('input')], allButton = document.getElementById('toggle-all');
+function updateCount() {
+  const done = todos.filter(input => input.checked).length;
+  document.getElementById('count').textContent = done + ' / ' + todos.length + '개 챙김';
+  allButton.textContent = done === todos.length ? '모두 해제' : '모두 챙기기';
+}
+items.addEventListener('change',updateCount);
+allButton.addEventListener('click',() => {
+  const next = !todos.every(input => input.checked);
+  todos.forEach(input => {input.checked = next;}); updateCount();
+});
+const heart = document.getElementById('favorite');
+heart.addEventListener('click',() => heart.setAttribute('aria-pressed',heart.getAttribute('aria-pressed') === 'false'));
+for (const button of document.querySelectorAll('button.lift')) {
+  button.addEventListener('keydown',e => {if (e.key === ' ' || e.key === 'Enter') button.classList.add('pressing');});
+  for (const event of ['keyup','blur']) button.addEventListener(event,() => button.classList.remove('pressing'));
+}
+const reduced = document.getElementById('reduced'), preference = matchMedia('(prefers-reduced-motion: reduce)');
+let followsSystem = true;
+function setReduced(on) {doc.dataset.reduced = String(on); reduced.checked = on;}
+reduced.addEventListener('change',() => {followsSystem = false; setReduced(reduced.checked);});
+preference.addEventListener('change',() => {if (followsSystem) setReduced(preference.matches);});
+setReduced(preference.matches);
+prop('radius',design.geometry.radius+'px'); prop('target',design.geometry.minimumTarget+'px'); prop('heading',design.type.title+'px');
+prop('press',design.motion.pressMs+'ms'); prop('release',design.motion.releaseMs+'ms');
+for (const [name,key] of [['shade-rest','rest'],['shade-panel','panel'],['shade-down','pressed']]) {
+  const v = design.elevation[key]; prop(name,'0 '+v.y+'px '+v.blur+'px color-mix(in srgb,var(--ink) '+v.opacity*100+'%,transparent)');
+}
+if (CSS.supports('transition-timing-function','linear(0,1)')) {
+  const s = design.motion.overshoot, points = Array.from({length:25},(_,i) => {const x=i/24-1;return (1+(s+1)*x*x*x+s*x*x).toFixed(4);});
+  prop('curve','linear('+points.join(',')+')');
+}
+setFlavour('Strawberry'); updateCount();
+</script>
+</body>
+</html>

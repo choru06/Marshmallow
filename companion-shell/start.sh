@@ -1,0 +1,50 @@
+#!/bin/sh
+set -eu
+base=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+
+usage() {
+    echo '사용법: start.sh [--check | --dry-run | --run]' >&2
+    exit 2
+}
+
+[ "$#" -le 1 ] || usage
+mode=${1:---check}
+case "$mode" in --check|--dry-run|--run) ;; *) usage ;; esac
+for tool in qs python3 busctl; do
+    command -v "$tool" >/dev/null || { echo "필수 명령을 찾을 수 없습니다: $tool" >&2; exit 1; }
+done
+for file in shell.qml ScreenShell.qml Surface.qml SurfaceShadow.qml Corner.qml Controls.qml \
+            AppearanceSettings.qml Launcher.qml Windows.qml TouchButton.qml PressSurface.qml Config.qml \
+            bridge.py blur-capability.py design.js app-launch/AppLauncher.qml app-launch/qmldir icons/Fluent.js \
+            icons/apps.svg icons/windows.svg icons/settings.svg icons/search.svg; do
+    [ -r "$base/$file" ] || { echo "배포 파일을 읽을 수 없습니다: $file" >&2; exit 1; }
+done
+
+if [ "$mode" != "--run" ]; then
+    qs --version
+    for font in rounded/NanumSquareRoundR.ttf rounded/NanumSquareRoundB.ttf SUIT-Variable.ttf; do
+        [ -r "$base/../typography/$font" ] || echo "글꼴을 읽을 수 없어 대체 글꼴을 사용합니다: $font" >&2
+    done
+    python3 "$base/bridge.py" capabilities | python3 -c '
+import json, sys
+data = json.load(sys.stdin)
+if not data["ok"]:
+    raise SystemExit("KDE 기능을 확인할 수 없습니다.")
+v = data["value"]
+labels = {"Overview": "한눈에 보기", "Grid View": "데스크톱 격자", "Edit Tiles": "창 배치 편집"}
+print("KWin 동작:", ", ".join(labels[key] for key in v["shortcuts"] if key in labels) or "현재 세션에서 확인할 수 없음")
+print("기기 설정 페이지:", len(v["modules"]))
+print("알림 센터 연결 모듈:", "있음" if v["notifications"] else "없음")
+print("두 창 나란히:", "사용 가능" if v["pairing"] else "현재 세션에서 사용할 수 없음")'
+    echo '점검 완료. 셸을 열려면 --run을 사용하세요.'
+    exit 0
+fi
+
+case ${WAYLAND_DISPLAY:-} in
+    /*) socket=$WAYLAND_DISPLAY ;;
+    "") echo 'KDE Plasma Wayland 세션에서 실행하세요.' >&2; exit 1 ;;
+    *) socket=${XDG_RUNTIME_DIR:-}/$WAYLAND_DISPLAY ;;
+esac
+[ -S "$socket" ] || { echo '현재 세션의 Wayland 소켓을 열 수 없습니다.' >&2; exit 1; }
+export QT_QPA_PLATFORM=wayland
+exec qs --no-duplicate --path "$base/shell.qml"

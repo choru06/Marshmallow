@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Service
+Name=Marshmallow Touch · Lavender
+Name[ko]=마시멜로 터치 · 라벤더
+Comment=Milk-cream title bars with soft lower shadows and touch-sized controls
+Comment[ko]=아래쪽에 부드러운 그림자가 맺힌 우윳빛 제목 표시줄과 터치 버튼
+X-KDE-PluginInfo-Name=MarshmallowTouchLavender
+X-KDE-PluginInfo-Author=Marshmallow
+X-KDE-PluginInfo-Version=0.1.0
+X-KDE-PluginInfo-License=MIT

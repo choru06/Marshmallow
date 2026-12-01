@@ -1,0 +1,14 @@
+{
+  "KPlugin": {
+    "Id": "org.marshmallow.strawberry.wallpaper",
+    "Name": "Marshmallow Strawberry",
+    "Name[ko]": "마시멜로 딸기우유",
+    "Authors": [
+      {
+        "Name": "Marshmallow Theme Project"
+      }
+    ],
+    "License": "CC0-1.0",
+    "Version": "0.1.0"
+  }
+}

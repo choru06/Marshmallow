@@ -1,0 +1,17 @@
+{
+  "KPlugin": {
+    "Id": "org.marshmallow.strawberry",
+    "Name": "Marshmallow · Strawberry",
+    "Name[ko]": "마시멜로 · 딸기우유",
+    "Description": "Pastel Plasma style, strawberry colors and matching wallpaper.",
+    "Version": "0.1.0",
+    "License": "MIT",
+    "Authors": [
+      {
+        "Name": "Marshmallow"
+      }
+    ]
+  },
+  "KPackageStructure": "Plasma/LookAndFeel",
+  "X-Plasma-APIVersion": "2"
+}

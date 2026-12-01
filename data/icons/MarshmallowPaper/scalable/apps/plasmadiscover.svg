@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <!-- SPDX-License-Identifier: MIT · Marshmallow contributors -->
+  <title>앱 스토어</title>
+  <g opacity="0.06" transform="translate(0 3)"><path d="M16 12Q16 8 20 8H42Q45 8 45 11V15L52 23Q54 25 54 29V46Q54 50 50 52L40 56H17Q12 56 12 51V27Q12 24 14 21L18 15Z" fill="#493239"/></g><g opacity="0.12" transform="translate(0 2)"><path d="M16 12Q16 8 20 8H42Q45 8 45 11V15L52 23Q54 25 54 29V46Q54 50 50 52L40 56H17Q12 56 12 51V27Q12 24 14 21L18 15Z" fill="#493239"/></g>
+  <path d="M16 12Q16 8 20 8H42Q45 8 45 11V15L52 23Q54 25 54 29V46Q54 50 50 52L40 56H17Q12 56 12 51V27Q12 24 14 21L18 15Z" fill="#ddafb9"/>
+  <path d="M18 15H43L49 24H13Z" fill="#FFF8F8"/>
+  <path d="M40 25L47 19L53 25V48Q53 51 49 52L40 56Z" fill="#cb94a1"/>
+  <rect x="16" y="8" width="29" height="6" rx="3" fill="#934358"/>
+  <path d="M26 28Q28 35 34 37Q28 40 26 47Q24 40 18 37Q24 35 26 28Z" fill="#FFF8F8"/>
+</svg>

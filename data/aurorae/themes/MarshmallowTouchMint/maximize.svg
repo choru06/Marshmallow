@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 200 100">
+  <!-- SPDX-License-Identifier: MIT -->
+  <g id="active-center" transform="translate(0 0)">
+    <rect x="0" y="0" width="48" height="48" fill="#fff" fill-opacity="0" />
+    <circle cx="24" cy="26" r="19.0" fill="#5e3b47" fill-opacity="0.0096" />
+    <circle cx="24" cy="26" r="18.0" fill="#5e3b47" fill-opacity="0.0168" />
+    <circle cx="24" cy="26" r="17.0" fill="#5e3b47" fill-opacity="0.0264" />
+    <circle cx="24" cy="26" r="16" fill="#5e3b47" fill-opacity="0.0372" />
+    <circle cx="24" cy="26" r="15.0" fill="#5e3b47" fill-opacity="0.0300" />
+    <circle cx="24" cy="24" r="16" fill="#F7FCF8" />
+    <g fill="none" stroke="#30473C" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round">
+      <rect x="17" y="17" width="14" height="14" rx="3" />
+    </g>
+  </g>
+  <g id="inactive-center" transform="translate(50 0)">
+    <rect x="0" y="0" width="48" height="48" fill="#fff" fill-opacity="0" />
+    <circle cx="24" cy="26" r="19.0" fill="#5e3b47" fill-opacity="0.0067" />
+    <circle cx="24" cy="26" r="18.0" fill="#5e3b47" fill-opacity="0.0118" />
+    <circle cx="24" cy="26" r="17.0" fill="#5e3b47" fill-opacity="0.0185" />
+    <circle cx="24" cy="26" r="16" fill="#5e3b47" fill-opacity="0.0260" />
+    <circle cx="24" cy="26" r="15.0" fill="#5e3b47" fill-opacity="0.0210" />
+    <circle cx="24" cy="24" r="16" fill="#f3f9f5" />
+    <g fill="none" stroke="#576F61" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round">
+      <rect x="17" y="17" width="14" height="14" rx="3" />
+    </g>
+  </g>
+  <g id="hover-center" transform="translate(100 0)">
+    <rect x="0" y="0" width="48" height="48" fill="#fff" fill-opacity="0" />
+    <circle cx="24" cy="26" r="19.0" fill="#5e3b47" fill-opacity="0.0096" />
+    <circle cx="24" cy="26" r="18.0" fill="#5e3b47" fill-opacity="0.0168" />
+    <circle cx="24" cy="26" r="17.0" fill="#5e3b47" fill-opacity="0.0264" />
+    <circle cx="24" cy="26" r="16" fill="#5e3b47" fill-opacity="0.0372" />
+    <circle cx="24" cy="26" r="15.0" fill="#5e3b47" fill-opacity="0.0300" />
+    <circle cx="24" cy="24" r="16" fill="#dbefe3" />
+    <g fill="none" stroke="#30473C" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round">
+      <rect x="17" y="17" width="14" height="14" rx="3" />
+    </g>
+  </g>
+  <g id="hover-inactive-center" transform="translate(150 0)">
+    <rect x="0" y="0" width="48" height="48" fill="#fff" fill-opacity="0" />
+    <circle cx="24" cy="26" r="19.0" fill="#5e3b47" fill-opacity="0.0067" />
+    <circle cx="24" cy="26" r="18.0" fill="#5e3b47" fill-opacity="0.0118" />
+    <circle cx="24" cy="26" r="17.0" fill="#5e3b47" fill-opacity="0.0185" />
+    <circle cx="24" cy="26" r="16" fill="#5e3b47" fill-opacity="0.0260" />
+    <circle cx="24" cy="26" r="15.0" fill="#5e3b47" fill-opacity="0.0210" />
+    <circle cx="24" cy="24" r="16" fill="#e0f1e7" />
+    <g fill="none" stroke="#576F61" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round">
+      <rect x="17" y="17" width="14" height="14" rx="3" />
+    </g>
+  </g>
+  <g id="pressed-center" transform="translate(0 50)">
+    <rect x="0" y="0" width="48" height="48" fill="#fff" fill-opacity="0" />
+    <circle cx="24" cy="25" r="17.2" fill="#5e3b47" fill-opacity="0.0064" />
+    <circle cx="24" cy="25" r="16.8" fill="#5e3b47" fill-opacity="0.0112" />
+    <circle cx="24" cy="25" r="16.4" fill="#5e3b47" fill-opacity="0.0176" />
+    <circle cx="24" cy="25" r="16" fill="#5e3b47" fill-opacity="0.0248" />
+    <circle cx="24" cy="25" r="15.6" fill="#5e3b47" fill-opacity="0.0200" />
+    <circle cx="24" cy="24" r="16" fill="#b0d1c0" />
+    <g fill="none" stroke="#30473C" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round">
+      <rect x="17" y="17" width="14" height="14" rx="3" />
+    </g>
+  </g>
+  <g id="pressed-inactive-center" transform="translate(50 50)">
+    <rect x="0" y="0" width="48" height="48" fill="#fff" fill-opacity="0" />
+    <circle cx="24" cy="25" r="17.2" fill="#5e3b47" fill-opacity="0.0045" />
+    <circle cx="24" cy="25" r="16.8" fill="#5e3b47" fill-opacity="0.0078" />
+    <circle cx="24" cy="25" r="16.4" fill="#5e3b47" fill-opacity="0.0123" />
+    <circle cx="24" cy="25" r="16" fill="#5e3b47" fill-opacity="0.0174" />
+    <circle cx="24" cy="25" r="15.6" fill="#5e3b47" fill-opacity="0.0140" />
+    <circle cx="24" cy="24" r="16" fill="#b0d1c0" />
+    <g fill="none" stroke="#576F61" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round">
+      <rect x="17" y="17" width="14" height="14" rx="3" />
+    </g>
+  </g>
+  <g id="deactivated-center" transform="translate(100 50)">
+    <rect x="0" y="0" width="48" height="48" fill="#fff" fill-opacity="0" />
+    <circle cx="24" cy="26" r="19.0" fill="#5e3b47" fill-opacity="0.0053" />
+    <circle cx="24" cy="26" r="18.0" fill="#5e3b47" fill-opacity="0.0092" />
+    <circle cx="24" cy="26" r="17.0" fill="#5e3b47" fill-opacity="0.0145" />
+    <circle cx="24" cy="26" r="16" fill="#5e3b47" fill-opacity="0.0205" />
+    <circle cx="24" cy="26" r="15.0" fill="#5e3b47" fill-opacity="0.0165" />
+    <circle cx="24" cy="24" r="16" fill="#EAF4EE" />
+    <g fill="none" stroke="#95a79c" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round">
+      <rect x="17" y="17" width="14" height="14" rx="3" />
+    </g>
+  </g>
+  <g id="deactivated-inactive-center" transform="translate(150 50)">
+    <rect x="0" y="0" width="48" height="48" fill="#fff" fill-opacity="0" />
+    <circle cx="24" cy="26" r="19.0" fill="#5e3b47" fill-opacity="0.0037" />
+    <circle cx="24" cy="26" r="18.0" fill="#5e3b47" fill-opacity="0.0065" />
+    <circle cx="24" cy="26" r="17.0" fill="#5e3b47" fill-opacity="0.0102" />
+    <circle cx="24" cy="26" r="16" fill="#5e3b47" fill-opacity="0.0143" />
+    <circle cx="24" cy="26" r="15.0" fill="#5e3b47" fill-opacity="0.0115" />
+    <circle cx="24" cy="24" r="16" fill="#eaf4ee" />
+    <g fill="none" stroke="#95a79c" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round">
+      <rect x="17" y="17" width="14" height="14" rx="3" />
+    </g>
+  </g>
+</svg>

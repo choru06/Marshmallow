@@ -1,0 +1,29 @@
+[Icon Theme]
+Name=Marshmallow Paper
+Name[ko]=마시멜로 페이퍼
+Comment=Folded paper icons for the Marshmallow desktop
+Comment[ko]=접은 종이 모양의 마시멜로 데스크톱 아이콘
+Inherits=breeze,hicolor
+Directories=scalable/apps,scalable/places,scalable/mimetypes
+Example=org.kde.dolphin
+
+[scalable/apps]
+Size=48
+Type=Scalable
+MinSize=16
+MaxSize=256
+Context=Applications
+
+[scalable/places]
+Size=48
+Type=Scalable
+MinSize=16
+MaxSize=256
+Context=Places
+
+[scalable/mimetypes]
+Size=48
+Type=Scalable
+MinSize=16
+MaxSize=256
+Context=MimeTypes

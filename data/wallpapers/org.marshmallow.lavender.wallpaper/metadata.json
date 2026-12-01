@@ -1,0 +1,14 @@
+{
+  "KPlugin": {
+    "Id": "org.marshmallow.lavender.wallpaper",
+    "Name": "Marshmallow Lavender",
+    "Name[ko]": "마시멜로 라벤더",
+    "Authors": [
+      {
+        "Name": "Marshmallow Theme Project"
+      }
+    ],
+    "License": "CC0-1.0",
+    "Version": "0.1.0"
+  }
+}

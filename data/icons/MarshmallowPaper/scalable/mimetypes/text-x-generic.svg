@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <!-- SPDX-License-Identifier: MIT · Marshmallow contributors -->
+  <title>텍스트 문서</title>
+  <g opacity="0.06" transform="translate(0 3)"><path d="M18 7H37L50 20V46Q50 55 41 55H22Q13 55 13 46V16Q13 7 18 7Z" fill="#49372E"/></g><g opacity="0.12" transform="translate(0 2)"><path d="M18 7H37L50 20V46Q50 55 41 55H22Q13 55 13 46V16Q13 7 18 7Z" fill="#49372E"/></g>
+  <path d="M18 7H37L50 20V46Q50 55 41 55H22Q13 55 13 46V16Q13 7 18 7Z" fill="#f6e0bc"/>
+  <path d="M37 7L50 20H41Q37 20 37 16Z" fill="#c7a278"/>
+  <path d="M22 28H39M22 35H39M22 42H33" fill="none" stroke="#86522C" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

@@ -1,0 +1,239 @@
+/* SPDX-License-Identifier: MIT — Marshmallow 크림, GTK 3.24 */
+@import url("resource:///org/gtk/libgtk/theme/Adwaita/gtk.css");
+
+@define-color theme_fg_color #49372E;
+@define-color theme_text_color #49372E;
+@define-color theme_bg_color #FAF2E6;
+@define-color theme_base_color #FFFBF3;
+@define-color theme_selected_bg_color #F5DAAD;
+@define-color theme_selected_fg_color #49372E;
+@define-color unfocused_selected_bg_color #F5DAAD;
+@define-color unfocused_selected_fg_color #49372E;
+@define-color mm_card #FFF7E8;
+@define-color mm_accent #86522C;
+@define-color mm_muted #776456;
+
+.background, headerbar, toolbar {
+    background-color: @theme_bg_color;
+    background-image: none;
+    color: @theme_fg_color;
+}
+.view, .view text, textview.view > text, list, treeview.view {
+    color: @theme_text_color;
+    caret-color: @theme_text_color;
+    background-color: @theme_base_color;
+}
+
+headerbar, toolbar, .marshmallow-card {
+    border: none;
+    box-shadow: 0 5px 14px alpha(@theme_fg_color, 0.14);
+}
+.marshmallow-card {
+    background-color: @theme_base_color;
+    border-radius: 16px;
+}
+.marshmallow-note-paper { box-shadow: 0 2px 5px alpha(@theme_fg_color, 0.12); }
+.marshmallow-note-paper.editing { box-shadow: inset 0 0 0 2px @mm_accent, 0 2px 5px alpha(@theme_fg_color, 0.12); }
+window.csd > decoration, window.csd > decoration:backdrop {
+    border: none;
+    border-radius: 16px;
+    box-shadow: 0 5px 14px alpha(@theme_fg_color, 0.14);
+}
+headerbar.titlebar { border-radius: 16px 16px 0 0; }
+window.csd.maximized > decoration, window.csd.fullscreen > decoration,
+window.csd.tiled > decoration, .maximized headerbar.titlebar, .fullscreen headerbar.titlebar {
+    border-radius: 0;
+    box-shadow: none;
+}
+
+button, entry, button.flat, modelbutton.flat, combobox button.combo,
+headerbar button.titlebutton, headerbar button.image-button, toolbar button, spinbutton button {
+    min-height: 48px;
+    min-width: 48px;
+    border: none;
+    border-radius: 16px;
+    background-image: none;
+    color: @theme_fg_color;
+    box-shadow: 0 2px 5px alpha(@theme_fg_color, 0.12);
+    text-shadow: none;
+    -gtk-icon-shadow: none;
+    transition: none;
+}
+button, entry, modelbutton.flat { padding: 0 12px; }
+button.image-button, headerbar button.titlebutton:not(.appmenu),
+headerbar.default-decoration button.titlebutton:not(.appmenu), headerbar button.image-button {
+    min-width: 48px;
+    min-height: 48px;
+    padding: 0;
+    border-radius: 16px;
+    box-shadow: 0 2px 5px alpha(@theme_fg_color, 0.12);
+}
+button, button.flat, modelbutton.flat, toolbar button { background-color: @mm_card; }
+entry, entry:backdrop { background-color: @theme_base_color; }
+entry placeholder { color: @mm_muted; }
+button:hover, button.flat:hover, modelbutton.flat:hover,
+button:active, button:checked, headerbar button.image-button:checked, combobox button.combo:hover {
+    background-image: none;
+    background-color: @theme_selected_bg_color;
+    color: @theme_selected_fg_color;
+}
+
+/* Linked controls retain their native arrows and editable children. */
+combobox > box.linked > button.combo:only-child,
+.linked:not(.vertical) > combobox:only-child > box > button.combo {
+    border: none;
+    border-radius: 16px;
+    -gtk-outline-radius: 16px;
+    box-shadow: 0 2px 5px alpha(@theme_fg_color, 0.12);
+}
+spinbutton:not(.vertical), spinbutton.vertical {
+    background-color: @theme_base_color;
+    color: @theme_fg_color;
+    padding: 0;
+    border: none;
+    border-radius: 16px;
+    box-shadow: 0 2px 5px alpha(@theme_fg_color, 0.12);
+}
+spinbutton:not(.vertical) > entry, spinbutton.vertical > entry {
+    background: transparent;
+    color: @theme_fg_color;
+    padding: 0 10px;
+    border: none;
+    border-radius: 16px;
+    box-shadow: none;
+    min-height: 48px;
+}
+spinbutton:not(.vertical) > button:dir(ltr), spinbutton:not(.vertical) > button:dir(rtl),
+spinbutton:not(.vertical) > button:dir(ltr):last-child,
+spinbutton:not(.vertical) > button:dir(rtl):first-child,
+spinbutton.vertical > button.up, spinbutton.vertical > button.down {
+    min-width: 48px;
+    min-height: 48px;
+    padding: 0;
+    border: none;
+    border-radius: 16px;
+    background-color: @mm_card;
+    box-shadow: 0 2px 5px alpha(@theme_fg_color, 0.12);
+}
+button.suggested-action, button.suggested-action:hover, button.suggested-action:active {
+    background-image: none;
+    background-color: @mm_accent;
+    color: @theme_base_color;
+    text-shadow: none;
+    box-shadow: 0 2px 5px alpha(@theme_fg_color, 0.12);
+}
+
+/* Keep Adwaita's symbolic checkmark, mixed state, radio dot and combo arrow. */
+checkbutton, radiobutton, switch, spinbutton, list row, menuitem,
+notebook > header > tabs > tab, expander > title {
+    min-height: 48px;
+    min-width: 48px;
+}
+check, radio, switch, switch slider, switch:checked > slider, scale slider, scale trough,
+scrollbar slider, list row, menuitem, notebook > header > tabs > tab, expander > title {
+    border: none;
+    box-shadow: 0 2px 5px alpha(@theme_fg_color, 0.12);
+    transition: none;
+}
+check, radio, check:hover, radio:hover, switch, scale trough {
+    background-image: none;
+    background-color: @theme_selected_bg_color;
+    color: @theme_fg_color;
+}
+check, radio { min-width: 20px; min-height: 20px; }
+check:checked, check:indeterminate, radio:checked,
+check:checked:hover, check:indeterminate:hover, radio:checked:hover, switch:checked {
+    background-image: none;
+    background-color: @mm_accent;
+    color: @theme_base_color;
+}
+check:checked:not(:backdrop), radio:checked:not(:backdrop),
+check:indeterminate:not(:backdrop), radio:indeterminate:not(:backdrop) {
+    transition: none;
+}
+switch { border-radius: 16px; }
+switch slider, switch:checked > slider, scale slider {
+    min-width: 24px;
+    min-height: 24px;
+    background-image: none;
+    background-color: @theme_base_color;
+    border-radius: 50%;
+}
+switch slider, switch:checked > slider {
+    min-width: 32px;
+    min-height: 32px;
+    margin: 8px;
+}
+scale.horizontal, scrollbar.horizontal { min-height: 48px; }
+scale.vertical, scrollbar.vertical { min-width: 48px; }
+scale highlight { background-color: @mm_accent; border: none; }
+scrollbar.vertical slider, scrollbar.vertical.overlay-indicator slider { margin: 0 16px; }
+scrollbar.horizontal slider, scrollbar.horizontal.overlay-indicator slider { margin: 16px 0; }
+
+list, list row, menuitem, notebook > header > tabs > tab, expander > title {
+    border-radius: 16px;
+}
+list row, menuitem {
+    padding: 0 12px;
+    color: @theme_fg_color;
+}
+list row:hover, menuitem:hover { background-color: @mm_card; }
+list row:selected, notebook > header > tabs > tab:checked, menuitem:hover,
+treeview.view:selected, selection, entry selection, textview text selection {
+    background-color: @theme_selected_bg_color;
+    color: @theme_selected_fg_color;
+}
+
+menu, popover.background, .csd popover.background, tooltip.background {
+    background-color: @theme_base_color;
+    color: @theme_fg_color;
+    border: none;
+    border-color: transparent;
+    border-radius: 16px;
+    padding: 6px;
+    box-shadow: 0 5px 14px alpha(@theme_fg_color, 0.14);
+}
+tooltip *, tooltip { color: @theme_fg_color; text-shadow: none; }
+tooltip.csd decoration, window.popup decoration {
+    border: none;
+    box-shadow: 0 5px 14px alpha(@theme_fg_color, 0.14);
+}
+
+/* Press lowers the shadow immediately without moving the hit rectangle. */
+button:active, button.flat:active, modelbutton.flat:active, button.suggested-action:active,
+headerbar button.titlebutton:active, headerbar button.image-button:active, toolbar button:active,
+headerbar button.titlebutton:not(.appmenu):active,
+combobox > box.linked > button.combo:only-child:active,
+spinbutton:not(.vertical) > button:dir(ltr):active, spinbutton:not(.vertical) > button:dir(rtl):active,
+combobox button.combo:active, spinbutton button:active, entry:active,
+check:active, radio:active, check:checked:active, radio:checked:active,
+checkbutton:active check, radiobutton:active radio, switch:active, switch:active slider,
+scale:active slider, scale slider:active, scrollbar slider:active, list row:active,
+menuitem:active, notebook > header > tabs > tab:active, expander > title:active {
+    box-shadow: 0 1px 2px alpha(@theme_fg_color, 0.08);
+    transition: none;
+}
+
+button:focus, entry:focus, list row:focus, checkbutton:focus, radiobutton:focus,
+switch:focus, scale:focus trough, spinbutton:focus, modelbutton:focus,
+combobox button:focus, notebook > header > tabs > tab:focus, expander:focus > title {
+    outline: 2px solid @mm_accent;
+    outline-offset: -3px;
+    -gtk-outline-radius: 16px;
+}
+button.suggested-action:focus { outline-color: @theme_base_color; }
+entry:focus, spinbutton:focus:not(.vertical) {
+    box-shadow: inset 0 0 0 2px @mm_accent, 0 2px 5px alpha(@theme_fg_color, 0.12);
+}
+button:disabled, entry:disabled, button.suggested-action:disabled {
+    background-image: none;
+    background-color: @mm_card;
+    color: @mm_muted;
+    box-shadow: none;
+}
+check:disabled, radio:disabled, switch:disabled, scale:disabled slider {
+    opacity: 0.55;
+    box-shadow: none;
+}
+label:disabled { color: @mm_muted; }
+spinbutton:not(.vertical) > button:disabled { color: @mm_muted; opacity: 0.55; box-shadow: none; }

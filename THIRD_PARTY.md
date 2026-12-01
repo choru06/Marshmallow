@@ -1,0 +1,40 @@
+# 서체와 이미지 출처 · Credits and licenses
+
+## SUIT Variable
+
+`typography/SUIT-Variable.ttf`는 SUIT v2.0.5에서 가져온 원본 글꼴입니다. Copyright (c) 2022, SUNN. “SUIT”는 예약된 글꼴 이름입니다. 글꼴을 재배포할 때는 동봉한 저작권 고지와 SIL Open Font License 1.1 원문을 함께 제공하세요. [SUIT 원본 파일 / Upstream font](https://github.com/sun-typeface/SUIT/blob/55118d981336d8fce005eb62888c12c0568ef7b0/fonts/variable/ttf/SUIT-Variable.ttf) · [동봉한 라이선스 / Bundled license](typography/OFL-SUIT.txt)
+
+SHA-256 `12e1fea375d27869a686d7432c1e6a38154d394994f5d82ace24f36a7db68333`
+
+## 나눔스퀘어라운드 · NanumSquareRound
+
+`typography/rounded/NanumSquareRoundR.ttf`와 `NanumSquareRoundB.ttf`는 네이버 나눔스퀘어라운드 Regular·Bold 원본입니다. 배포 ZIP 안의 두 파일 경로는 `NaverNanumSquareRound/NanumFontSetup_TTF_SQUARE_ROUND/`입니다. 배포본의 `typography/rounded/Korean-14-16.png`는 두 글꼴로 그린 14·16픽셀 견본입니다. Copyright (c) 2010, NAVER Corporation. 공식 고지는 네이버와 네이버문화재단의 권리, 예약 이름 NanumSquareRound, SIL Open Font License 1.1을 명시합니다. [네이버 원본 ZIP](https://campaign.naver.com/nanumsquare_neo/download/NaverNanumSquareRound.zip) · [동봉한 라이선스](typography/rounded/LICENSE-NanumSquareRound.txt) · [파일별 SHA-256](typography/rounded/SHA256SUMS)
+
+## Microsoft Fluent UI System Icons
+
+선택형 셸은 배포 폴더의 `companion-shell/icons/`에서 Microsoft Fluent UI System Icons의 24 Filled SVG 14개를 읽습니다. Copyright (c) 2020 Microsoft Corporation. MIT License. 동봉한 출처 목록에 각 원본 파일명, 업스트림 커밋, SHA-256을 기록했습니다. [공식 저장소 / Upstream](https://github.com/microsoft/fluentui-system-icons) · [동봉한 MIT 고지](companion-shell/icons/LICENSE.txt) · [파일별 출처](companion-shell/icons/sources.json)
+
+## 디자인 검토 · Design credit
+
+**unslop** by **Damir Sokolovsky** (@heydamir) is licensed under Creative Commons Attribution 4.0 International. 마시멜로는 이 지침의 글자·표면·움직임 검토 방식을 한글과 터치 중심의 Plasma 환경에 맞춰 적용했습니다. [작가의 원본 / Original](https://heydamir.design/unslop) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+
+## 그림과 캡처 · Artwork and screenshots
+
+| 파일 / Files | 출처와 적용 범위 / Origin and terms |
+| --- | --- |
+| `art/`의 Strawberry·Cream·Lavender·Mint SVG, `data/wallpapers/*/contents/images/*.png` | 마시멜로 기여자가 그린 네 가지 벽지와 그 PNG 출력물. CC0-1.0. |
+| `art/Marshmallow.png`, `data/plasma/look-and-feel/*/contents/previews/preview.png` | 같은 벽지에 프로젝트에서 그린 상태 표시와 독 아이콘을 얹은 시안. CC0-1.0. |
+| `data/icons/MarshmallowPaper/`, `data/icons/hicolor/scalable/apps/org.marshmallow.launcher.svg`, `art/Icons.png` | 마시멜로의 종이 아이콘과 얼굴 실행 아이콘, 그 견본. MIT. Paper 테마는 빠진 이름을 시스템의 Breeze·hicolor에서 찾습니다. |
+| `data/aurorae/themes/MarshmallowTouch*/`, `apps/styles/assets/*/*.png` | 프로젝트 생성기가 그린 창 장식, 창 버튼, Qt 표면 및 아래쪽 그림자. MIT. |
+| `art/Native-Frames.png`, `art/App-Styles.png` | 각각 KDE의 KSvg로 렌더한 마시멜로 프레임, Qt Widgets로 렌더한 프로젝트 예제 앱. 프레임·스타일·예제 내용에는 MIT가 적용됩니다. |
+| `art/Native-Landscape.png`, `art/Native-Portrait.png` | 격리된 KDE Plasma 세션을 캡처한 화면. 벽지는 CC0-1.0, 마시멜로 실행 아이콘은 MIT이며 설치된 프로그램의 아이콘도 보입니다. |
+| `art/Type-Korean.png` | SUIT·Pretendard·Wanted Sans 세 글꼴로 고정된 견본 문구를 그린 이미지. 세 글꼴 모두 OFL-1.1이며 Pretendard와 Wanted Sans는 이 견본에서만 사용했습니다. [글꼴별 제작자·공식 원본](typography/README.ko.md) |
+| `art/Aurorae-Native.png`, `art/Dolphin.png`, `art/Workspace.png` | 시험 세션의 예제 창, 파일 관리자와 시험용 폴더. 프로젝트의 창 장식·스타일은 MIT이고 KDE의 파일·도구 아이콘은 해당 제작자의 자료입니다. |
+| `art/Touch-Apps.png`, `art/Touch-QuickSettings.png`, `art/Touch-Windows.png` | 선택형 셸, 기기 설정 및 시험용 창 목록. 화면에는 셸에서 쓰는 Fluent UI 아이콘과 설치된 앱의 아이콘이 함께 나타납니다. |
+| `apps/gtk3/preview-landscape.png`, `apps/gtk3/preview-portrait.png` | GTK 3로 그린 마시멜로 예제 메모장. 예제 내용과 스타일은 MIT이며, GTK의 기본 아이콘은 GNOME 및 해당 제작자의 자료입니다. [GNOME Adwaita Icons](https://gitlab.gnome.org/GNOME/adwaita-icon-theme) |
+
+시스템 트레이와 Dolphin 등에서 보이는 KDE 아이콘에는 KDE 및 각 아이콘 제작자의 권리가 적용됩니다. 검증 환경의 Breeze Icons 6.32 패키지는 구성 파일에 따라 LGPL-3.0-or-later와 LGPL-2.1-only를 기재합니다. 독에 보이는 ChatGPT 앱의 OpenAI 로고는 OpenAI의 상표입니다. 앱 보관함에서 보이는 Claude, Firefox, NAVER Whale, CachyOS 등 설치된 앱의 이름·로고도 각 권리자의 자료입니다. [KDE Breeze Icons](https://invent.kde.org/frameworks/breeze-icons) · [OpenAI 브랜드 안내](https://openai.com/brand/)
+
+네 가지 벽지를 모은 디자인 시안의 한글은 시스템에 설치된 Noto Sans CJK KR로 그렸습니다. Noto CJK는 SIL Open Font License 1.1을 따릅니다. [Noto CJK](https://github.com/notofonts/noto-cjk)
+
+KDE Plasma, KWin, KSvg, Qt와 Quickshell은 시스템이 제공하는 실행·렌더링 구성 요소입니다. GTK 3 테마는 설치된 GTK의 Adwaita CSS를 불러옵니다. Firefox·Chromium용 테마는 프로젝트 팔레트에서 생성한 색상 매니페스트입니다. [GTK 스타일 원본](apps/gtk3/gtk.css.in) · [브라우저 테마 생성기](apps/browser/build.py) · [마시멜로의 MIT·CC0 원문 / Project licenses](LICENSE)
