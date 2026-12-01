@@ -6,6 +6,7 @@ QtObject {
     readonly property var device: UPower.displayDevice
     readonly property bool present: !!device && device.ready === true && device.isLaptopBattery === true
     readonly property bool plugged: UPower.onBattery === false
+    readonly property bool low: present && !plugged && percent <= 20
     readonly property int percent: {
         if (!present) return 0;
         const level = device.percentage;

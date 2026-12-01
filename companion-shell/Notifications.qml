@@ -30,6 +30,7 @@ Item {
                 theme: page.theme
                 center: page.center
                 note: modelData
+                when: page.center.age(modelData, page.stateModel.clock.date)
                 onCloseRequested: modelData.dismiss()
                 onActivated: page.stateModel.page = ""
             }

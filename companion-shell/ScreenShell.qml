@@ -69,7 +69,20 @@ Scope {
     property int shownLevel: -1
     property string islandNotice: ""
     property bool levelArmed: false
-    Timer { interval: 2500; running: true; onTriggered: scene.levelArmed = true }
+    Timer {
+        interval: 2500
+        running: true
+        onTriggered: {
+            scene.levelArmed = true;
+            // Once, on the very first start: point to where the gestures are explained.
+            if (scene.firstScreen && !scene.theme.tipsSeen) {
+                scene.theme.setOption("tipsSeen", true);
+                scene.islandNotice = "처음이신가요? 제어 센터의 '쓰는 법'을 보세요";
+                firstNotice.restart();
+            }
+        }
+    }
+    Timer { id: firstNotice; interval: 9000; onTriggered: scene.islandNotice = "" }
     Timer { id: levelRest; interval: 1600; onTriggered: scene.shownLevel = -1 }
     Timer { id: noticeRest; interval: 2600; onTriggered: scene.islandNotice = "" }
     function showNotice(text) { islandNotice = text; noticeRest.restart(); }
@@ -88,6 +101,10 @@ Scope {
     Connections {
         target: battery.item
         ignoreUnknownSignals: true
+        function onLowChanged() {
+            if (scene.levelArmed && battery.item.low)
+                scene.showNotice("배터리 " + battery.item.percent + "% · 충전기를 연결하세요");
+        }
         function onPluggedChanged() {
             if (scene.levelArmed && battery.item.present)
                 scene.showNotice(battery.item.plugged ? "충전 중 · " + battery.item.percent + "%" : "배터리 사용 · " + battery.item.percent + "%");
@@ -225,6 +242,7 @@ Scope {
         function showWindows(): void { scene.openPage("windows"); }
         function showAppearance(): void { scene.openPage("appearance"); }
         function showMemo(): void { scene.openPage("memo"); }
+        function showTips(): void { scene.openPage("tips"); }
         function showCalendar(): void { scene.openPage("controls"); scene.calendarOpen = true; }
         function showNotifications(): void { scene.openPage(scene.notify ? "notifications" : "controls"); }
         function showPairing(): void {
@@ -894,8 +912,9 @@ Scope {
                         text: battery.item ? battery.item.percent + "%" : ""
                         font.family: scene.theme.fontFamily
                         font.pixelSize: 14
-                        font.variableAxes: scene.theme.fontAxes(Font.Normal)
-                        color: scene.theme.ink
+                        font.weight: battery.item && battery.item.low ? Font.Bold : Font.Normal
+                        font.variableAxes: scene.theme.fontAxes(battery.item && battery.item.low ? Font.Bold : Font.Normal)
+                        color: battery.item && battery.item.low ? scene.theme.berry : scene.theme.ink
                     }
                 }
                 Text {
