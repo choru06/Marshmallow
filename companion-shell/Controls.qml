@@ -125,79 +125,83 @@ Item {
             width: scroller.width
             spacing: 16
 
-            // Month view, opened from the date under the clock.
-            Rectangle {
-                id: calendar
-                property date shown: new Date()
-                readonly property date today: controls.stateModel.clock.date
-                visible: controls.stateModel.calendarOpen === true
-                onVisibleChanged: if (visible) shown = new Date()
-                function step(months) { shown = new Date(shown.getFullYear(), shown.getMonth() + months, 1); }
+            // Month view, opened from the date under the clock. It is only built while open:
+            // an unseen month grid without a size kept the layout busy and stalled the sheet.
+            Loader {
                 Layout.fillWidth: true
-                implicitHeight: calendarColumn.implicitHeight + 28
-                radius: 20
-                color: controls.theme.card
-                ColumnLayout {
-                    id: calendarColumn
-                    anchors.fill: parent
-                    anchors.margins: 14
-                    spacing: 6
-                    RowLayout {
-                        Layout.fillWidth: true
-                        Text {
+                active: controls.stateModel.calendarOpen === true
+                visible: active
+                sourceComponent: Rectangle {
+                    id: calendar
+                    property date shown: new Date()
+                    readonly property date today: controls.stateModel.clock.date
+                    function step(months) { shown = new Date(shown.getFullYear(), shown.getMonth() + months, 1); }
+                    Layout.fillWidth: true
+                    implicitHeight: calendarColumn.implicitHeight + 28
+                    radius: 20
+                    color: controls.theme.card
+                    ColumnLayout {
+                        id: calendarColumn
+                        anchors.fill: parent
+                        anchors.margins: 14
+                        spacing: 6
+                        RowLayout {
                             Layout.fillWidth: true
-                            Layout.leftMargin: 6
-                            text: calendar.shown.getFullYear() + "년 " + (calendar.shown.getMonth() + 1) + "월"
-                            font.family: controls.theme.fontFamily
-                            font.variableAxes: controls.theme.fontAxes(Font.Bold)
-                            font.weight: Font.Bold
-                            font.pixelSize: controls.theme.typeScale.body
-                            color: controls.theme.ink
-                        }
-                        TouchButton { theme: controls.theme; Layout.preferredWidth: 44; baseHeight: 44; curve: 22; plain: true; iconSize: 18; symbol: "go-previous"; label: "이전 달"; onClicked: calendar.step(-1) }
-                        TouchButton { theme: controls.theme; Layout.preferredWidth: 44; baseHeight: 44; curve: 22; plain: true; iconSize: 18; symbol: "next"; label: "다음 달"; onClicked: calendar.step(1) }
-                    }
-                    DayOfWeekRow {
-                        Layout.fillWidth: true
-                        locale: Qt.locale("ko_KR")
-                        delegate: Text {
-                            required property string shortName
-                            text: shortName
-                            horizontalAlignment: Text.AlignHCenter
-                            font.family: controls.theme.fontFamily
-                            font.pixelSize: controls.theme.typeScale.caption
-                            color: controls.theme.secondary
-                        }
-                    }
-                    MonthGrid {
-                        Layout.fillWidth: true
-                        implicitHeight: 6 * 36
-                        locale: Qt.locale("ko_KR")
-                        month: calendar.shown.getMonth()
-                        year: calendar.shown.getFullYear()
-                        delegate: Item {
-                            id: day
-                            required property var model
-                            readonly property bool isToday: model.day === calendar.today.getDate() && model.month === calendar.today.getMonth()
-                                                            && model.year === calendar.today.getFullYear()
-                            readonly property bool inMonth: model.month === calendar.shown.getMonth()
-                            Rectangle {
-                                anchors.centerIn: parent
-                                width: 32
-                                height: 32
-                                radius: 16
-                                visible: day.isToday
-                                color: controls.theme.berry
-                            }
                             Text {
-                                anchors.centerIn: parent
-                                text: day.model.day
-                                opacity: day.inMonth ? 1 : 0.38
+                                Layout.fillWidth: true
+                                Layout.leftMargin: 6
+                                text: calendar.shown.getFullYear() + "년 " + (calendar.shown.getMonth() + 1) + "월"
                                 font.family: controls.theme.fontFamily
-                                font.variableAxes: controls.theme.fontAxes(day.isToday ? Font.Bold : Font.Normal)
-                                font.weight: day.isToday ? Font.Bold : Font.Normal
-                                font.pixelSize: controls.theme.typeScale.caption + 1
-                                color: day.isToday ? controls.theme.paper : controls.theme.ink
+                                font.variableAxes: controls.theme.fontAxes(Font.Bold)
+                                font.weight: Font.Bold
+                                font.pixelSize: controls.theme.typeScale.body
+                                color: controls.theme.ink
+                            }
+                            TouchButton { theme: controls.theme; Layout.preferredWidth: 44; baseHeight: 44; curve: 22; plain: true; iconSize: 18; symbol: "go-previous"; label: "이전 달"; onClicked: calendar.step(-1) }
+                            TouchButton { theme: controls.theme; Layout.preferredWidth: 44; baseHeight: 44; curve: 22; plain: true; iconSize: 18; symbol: "next"; label: "다음 달"; onClicked: calendar.step(1) }
+                        }
+                        DayOfWeekRow {
+                            Layout.fillWidth: true
+                            locale: Qt.locale("ko_KR")
+                            delegate: Text {
+                                required property string shortName
+                                text: shortName
+                                horizontalAlignment: Text.AlignHCenter
+                                font.family: controls.theme.fontFamily
+                                font.pixelSize: controls.theme.typeScale.caption
+                                color: controls.theme.secondary
+                            }
+                        }
+                        MonthGrid {
+                            Layout.fillWidth: true
+                            implicitHeight: 6 * 36
+                            locale: Qt.locale("ko_KR")
+                            month: calendar.shown.getMonth()
+                            year: calendar.shown.getFullYear()
+                            delegate: Item {
+                                id: day
+                                required property var model
+                                readonly property bool isToday: model.day === calendar.today.getDate() && model.month === calendar.today.getMonth()
+                                                                && model.year === calendar.today.getFullYear()
+                                readonly property bool inMonth: model.month === calendar.shown.getMonth()
+                                Rectangle {
+                                    anchors.centerIn: parent
+                                    width: 32
+                                    height: 32
+                                    radius: 16
+                                    visible: day.isToday
+                                    color: controls.theme.berry
+                                }
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: day.model.day
+                                    opacity: day.inMonth ? 1 : 0.38
+                                    font.family: controls.theme.fontFamily
+                                    font.variableAxes: controls.theme.fontAxes(day.isToday ? Font.Bold : Font.Normal)
+                                    font.weight: day.isToday ? Font.Bold : Font.Normal
+                                    font.pixelSize: controls.theme.typeScale.caption + 1
+                                    color: day.isToday ? controls.theme.paper : controls.theme.ink
+                                }
                             }
                         }
                     }
@@ -312,8 +316,9 @@ Item {
                         Layout.fillWidth: true
                         Layout.leftMargin: 10
                         text: timerCard.counting
-                            ? Math.floor(timerCard.timer.remaining / 60) + ":" + String(timerCard.timer.remaining % 60).padStart(2, "0")
+                            ? (timerCard.timer.focus ? "집중 " : "") + Math.floor(timerCard.timer.remaining / 60) + ":" + String(timerCard.timer.remaining % 60).padStart(2, "0")
                             : "타이머"
+                        elide: Text.ElideRight
                         font.family: controls.theme.fontFamily
                         font.variableAxes: controls.theme.fontAxes(timerCard.counting ? Font.Bold : Font.Normal)
                         font.weight: timerCard.counting ? Font.Bold : Font.Normal
@@ -321,12 +326,12 @@ Item {
                         color: controls.theme.ink
                     }
                     Repeater {
-                        model: [1, 3, 5, 10]
+                        model: [5, 10]
                         TouchButton {
                             required property int modelData
                             visible: !timerCard.counting
                             theme: controls.theme
-                            Layout.preferredWidth: 52
+                            Layout.preferredWidth: 58
                             curve: 24
                             plain: true
                             accent: true
@@ -334,6 +339,17 @@ Item {
                             label: modelData + "분 타이머 시작"
                             onClicked: timerCard.timer.start(modelData)
                         }
+                    }
+                    // Focus: 25 minutes with popups held back until it ends.
+                    TouchButton {
+                        objectName: "focusStart"
+                        visible: !timerCard.counting
+                        theme: controls.theme
+                        curve: 24
+                        strong: true
+                        text: "집중 25분"
+                        label: "25분 집중 시작, 끝날 때까지 알림 팝업을 숨깁니다"
+                        onClicked: timerCard.timer.startFocus(25)
                     }
                     TouchButton {
                         visible: timerCard.counting
@@ -370,20 +386,62 @@ Item {
                     onClicked: controls.stateModel.notify ? controls.stateModel.openPage("notifications")
                                                           : controls.stateModel.openNotifications()
                 }
-                Repeater {
-                    model: [["kcm_kscreen", "디스플레이", "display"], ["kcm_networkmanagement", "네트워크", "wifi"],
-                            ["kcm_pulseaudio", "오디오", "audio-volume-high"], ["kcm_bluetooth", "블루투스", "bluetooth"]]
-                    ListRow {
-                        required property var modelData
-                        theme: controls.theme
-                        objectName: modelData[0]
-                        visible: controls.modules.includes(modelData[0])
-                        text: modelData[1]
-                        note: "시스템 설정"
-                        symbol: modelData[2]
-                        onClicked: {
-                            Quickshell.execDetached(["systemsettings", modelData[0]]);
-                            controls.stateModel.page = "";
+                // Shortcuts into KDE's own settings, side by side instead of four rows.
+                Item {
+                    id: shortcuts
+                    readonly property var pages: [["kcm_kscreen", "디스플레이", "display"], ["kcm_networkmanagement", "네트워크", "wifi"],
+                                                  ["kcm_pulseaudio", "오디오", "audio-volume-high"], ["kcm_bluetooth", "블루투스", "bluetooth"]]
+                    visible: pages.some(page => controls.modules.includes(page[0]))
+                    Layout.fillWidth: true
+                    implicitHeight: 64
+                    Rectangle {
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        anchors.leftMargin: 16
+                        anchors.rightMargin: 16
+                        height: 1
+                        color: controls.theme.tint
+                    }
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 16
+                        anchors.rightMargin: 8
+                        spacing: 4
+                        ShellGlyph {
+                            theme: controls.theme
+                            tone: controls.theme.berry
+                            source: Fluent.urlFor("configure")
+                            Layout.preferredWidth: 22
+                            Layout.preferredHeight: 22
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 10
+                            text: "시스템 설정"
+                            elide: Text.ElideRight
+                            font.family: controls.theme.fontFamily
+                            font.variableAxes: controls.theme.fontAxes(Font.Normal)
+                            font.pixelSize: controls.theme.typeScale.body
+                            color: controls.theme.ink
+                        }
+                        Repeater {
+                            model: shortcuts.pages
+                            TouchButton {
+                                required property var modelData
+                                objectName: modelData[0]
+                                visible: controls.modules.includes(modelData[0])
+                                theme: controls.theme
+                                Layout.preferredWidth: 48
+                                curve: 24
+                                filled: false
+                                symbol: modelData[2]
+                                label: modelData[1] + " 설정 열기"
+                                onClicked: {
+                                    Quickshell.execDetached(["systemsettings", modelData[0]]);
+                                    controls.stateModel.page = "";
+                                }
+                            }
                         }
                     }
                 }
@@ -432,12 +490,16 @@ Item {
                 Repeater {
                     model: [["lock", "잠금", "lock"], ["logout", "로그아웃", "logout"],
                             ["reboot", "다시 시작", "restart"], ["shutdown", "종료", "power"]]
-                    ColumnLayout {
+                    Item {
                         id: leave
                         required property var modelData
                         visible: controls.sessionActions.includes(modelData[0])
                         Layout.fillWidth: true
                         Layout.preferredWidth: 1
+                        implicitHeight: leaveColumn.implicitHeight
+                        ColumnLayout {
+                        id: leaveColumn
+                        anchors.horizontalCenter: parent.horizontalCenter
                         spacing: 6
                         TouchButton {
                             objectName: "session_" + leave.modelData[0]
@@ -458,6 +520,7 @@ Item {
                             font.pixelSize: controls.theme.typeScale.caption
                             color: controls.theme.secondary
                             Accessible.ignored: true
+                        }
                         }
                     }
                 }

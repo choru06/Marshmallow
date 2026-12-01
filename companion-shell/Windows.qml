@@ -176,8 +176,15 @@ Item {
                     }
                 }
             }
+            Mascot {
+                visible: list.count === 0 && page.stateModel.windowMessage !== ""
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: Math.max(0, parent.height / 2 - height - 22)
+                theme: page.theme
+            }
             Text {
-                anchors.centerIn: parent
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: parent.height / 2 + 2
                 width: Math.max(0, parent.width - 20)
                 horizontalAlignment: Text.AlignHCenter
                 visible: list.count === 0
