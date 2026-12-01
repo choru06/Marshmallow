@@ -14,6 +14,9 @@ Item {
     readonly property real slideDistance: Math.min(width / 5, theme.travel * 4 * theme.motionStrength)
     property real slide: choosingPair ? 1 : 0
     clip: true
+    // Tall enough for the open windows, and a fixed working height while pairing.
+    implicitHeight: choosingPair || slide > 0 ? 500
+                  : Math.max(160, Math.min(420, list.contentHeight)) + actions.implicitHeight + 10
     Behavior on slide {
         enabled: page.slideDistance > 0
         NumberAnimation {
@@ -163,7 +166,7 @@ Item {
                     text: modelData[1]
                     symbol: modelData[2]
                     Accessible.description: enabled ? "" : qsTr("현재 KWin 세션에서 사용할 수 없습니다.")
-                    accent: modelData[0] === "Overview"
+                    plain: true
                     onClicked: page.stateModel.runAction("shortcut", modelData[0])
                 }
             }
@@ -174,6 +177,7 @@ Item {
                 id: pairEntry
                 text: qsTr("두 창 나란히")
                 symbol: "columns"
+                strong: true
                 visible: page.stateModel.pairingVerified === true
                 onClicked: page.openPairing()
             }

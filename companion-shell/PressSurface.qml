@@ -9,6 +9,8 @@ Rectangle {
     property bool selected: false
     property bool keyboardFocus: false
     property bool filled: true
+    // Only surfaces that float above the page cast a shadow. Controls inside a sheet stay flat.
+    property bool raised: false
     property real curve: theme.radius
     readonly property color foreground: selected && !pressed && !keyboardFocus ? theme.berry : theme.ink
     property color baseColor: filled ? theme.card : theme.paper
@@ -38,10 +40,15 @@ Rectangle {
             easing.overshoot: Design.overshoot * surface.theme.motionStrength
         }
     }
-    SurfaceShadow {
-        dark: surface.theme.isDark === true
-        cornerRadius: surface.radius
-        depth: surface.animatePress ? 0.55 - 0.30 * surface.effectivePressure : surface.pressed ? 0.25 : 0.55
+    Loader {
+        anchors.fill: parent
+        active: surface.raised
+        z: -1
+        sourceComponent: SurfaceShadow {
+            dark: surface.theme.isDark === true
+            cornerRadius: surface.radius
+            depth: surface.animatePress ? 0.55 - 0.30 * surface.effectivePressure : surface.pressed ? 0.25 : 0.55
+        }
     }
     Rectangle {
         visible: surface.keyboardFocus

@@ -1,0 +1,99 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+// A named amount inside a Group, set with a thin slider instead of plus and minus buttons.
+Item {
+    id: row
+    required property var theme
+    required property string title
+    required property string keyName
+    required property real value
+    required property real minimum
+    required property real maximum
+    required property real increment
+    property string unit: ""
+    property bool divider: true
+    signal settled(real amount)
+
+    Layout.fillWidth: true
+    implicitHeight: 60
+    opacity: enabled ? 1 : 0.48
+    onValueChanged: if (!slider.pressed) slider.value = value
+    Component.onCompleted: slider.value = value
+
+    Rectangle {
+        visible: row.divider
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.leftMargin: 16
+        anchors.rightMargin: 16
+        height: 1
+        color: row.theme.tint
+    }
+    RowLayout {
+        anchors.fill: parent
+        anchors.leftMargin: 16
+        anchors.rightMargin: 16
+        spacing: 14
+        Text {
+            Layout.preferredWidth: 78
+            text: row.title
+            elide: Text.ElideRight
+            font.family: row.theme.fontFamily
+            font.variableAxes: row.theme.fontAxes(Font.Normal)
+            font.pixelSize: row.theme.typeScale.body
+            color: row.theme.ink
+        }
+        Slider {
+            id: slider
+            objectName: row.keyName + "Slider"
+            Layout.fillWidth: true
+            implicitHeight: 48
+            from: row.minimum
+            to: row.maximum
+            stepSize: row.increment
+            snapMode: Slider.SnapAlways
+            focusPolicy: Qt.StrongFocus
+            Accessible.name: row.title
+            function commit() { if (Math.abs(value - row.value) > 0.0001) row.settled(value); }
+            onPressedChanged: if (!pressed) commit()
+            onMoved: if (!pressed) commit()
+            background: Item {
+                Rectangle {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: parent.width
+                    height: 6
+                    radius: 3
+                    color: row.theme.tint
+                    Rectangle {
+                        width: slider.visualPosition * parent.width
+                        height: parent.height
+                        radius: 3
+                        color: row.theme.berry
+                    }
+                }
+            }
+            handle: Rectangle {
+                x: slider.visualPosition * (slider.availableWidth - width)
+                y: (slider.height - height) / 2
+                width: slider.pressed || slider.visualFocus ? 26 : 22
+                height: width
+                radius: width / 2
+                color: row.theme.berry
+                border.width: 4
+                border.color: row.theme.card
+            }
+        }
+        Text {
+            Layout.preferredWidth: 46
+            horizontalAlignment: Text.AlignRight
+            text: Number(slider.value.toFixed(2)) + row.unit
+            font.family: row.theme.fontFamily
+            font.variableAxes: row.theme.fontAxes(Font.Normal)
+            font.pixelSize: row.theme.typeScale.caption + 1
+            color: row.theme.secondary
+        }
+    }
+}

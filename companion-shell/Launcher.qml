@@ -53,8 +53,8 @@ ColumnLayout {
             id: search
             Layout.fillWidth: true
             Layout.preferredHeight: 56
-            leftPadding: 53
-            rightPadding: 16
+            leftPadding: 54
+            rightPadding: 20
             placeholderText: "앱 검색"
             Accessible.name: "앱 검색"
             Accessible.description: "앱 이름이나 키워드를 입력하세요."
@@ -69,10 +69,12 @@ ColumnLayout {
                 keyboardFocus: search.activeFocus && (search.focusReason === Qt.TabFocusReason
                     || search.focusReason === Qt.BacktabFocusReason || search.focusReason === Qt.ShortcutFocusReason)
                 hovered: search.hovered
+                curve: height / 2
             }
             ShellGlyph {
                 theme: library.theme
-                x: 18
+                x: 20
+                tone: library.theme.berry
                 anchors.verticalCenter: parent.verticalCenter
                 width: 22
                 height: 22
@@ -89,6 +91,15 @@ ColumnLayout {
             label: "검색어 지우기"
             onClicked: { search.clear(); search.forceActiveFocus(Qt.OtherFocusReason); }
         }
+        TouchButton {
+            theme: library.theme
+            Layout.preferredWidth: 56
+            Layout.preferredHeight: 56
+            curve: 28
+            symbol: "window-close"
+            label: "앱 보관함 닫기"
+            onClicked: library.stateModel.page = ""
+        }
     }
     Flickable {
         id: filterStrip
@@ -101,7 +112,7 @@ ColumnLayout {
         Row {
             id: filters
             y: 2
-            spacing: 8
+            spacing: 4
             Repeater {
                 model: library.categories
                 TouchButton {
@@ -111,7 +122,8 @@ ColumnLayout {
                     accent: modelData[0] === library.category
                     Accessible.checkable: true
                     Accessible.checked: accent
-                    filled: false
+                    plain: true
+                    curve: height / 2
                     onActiveFocusChanged: if (activeFocus) {
                         if (x < filterStrip.contentX) filterStrip.contentX = x;
                         else if (x + width > filterStrip.contentX + filterStrip.width)
@@ -133,10 +145,10 @@ ColumnLayout {
             height: gridFrame.height
             clip: true
             boundsBehavior: Flickable.StopAtBounds
-            readonly property int columns: Math.max(1, Math.floor(gridFrame.width / 142))
+            readonly property int columns: Math.max(1, Math.floor(gridFrame.width / 148))
             cellWidth: Math.floor(width / columns)
             readonly property int remainder: Math.round(width - columns * cellWidth)
-            cellHeight: 118
+            cellHeight: 136
             model: library.entries
             onModelChanged: positionViewAtBeginning()
             ScrollBar.vertical: ScrollBar {
@@ -179,16 +191,18 @@ ColumnLayout {
                         pressed: tile.down
                         hovered: tile.hovered
                         keyboardFocus: tile.visualFocus
+                        baseColor: "transparent"
+                        curve: 20
                     }
                     contentItem: Item {
                         transform: Translate { x: tileSurface.contentOffsetX; y: tileSurface.contentOffset }
                         Image {
                             id: appIcon
                             x: Math.round((parent.width - width) / 2)
-                            y: 6
-                            width: 40
-                            height: 40
-                            sourceSize: Qt.size(48, 48)
+                            y: 8
+                            width: 56
+                            height: 56
+                            sourceSize: Qt.size(64, 64)
                             source: cell.modelData ? Artwork.AppIcons.source(cell.modelData, "", "application-x-executable") : ""
                             fillMode: Image.PreserveAspectFit
                         }
@@ -196,7 +210,7 @@ ColumnLayout {
                             anchors.left: parent.left
                             anchors.right: parent.right
                             anchors.top: appIcon.bottom
-                            anchors.topMargin: 8
+                            anchors.topMargin: 10
                             horizontalAlignment: Text.AlignHCenter
                             text: cell.modelData ? cell.modelData.name : ""
                             textFormat: Text.PlainText
