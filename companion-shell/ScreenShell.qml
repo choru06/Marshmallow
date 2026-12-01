@@ -321,7 +321,8 @@ Scope {
         BackgroundEffect.blurRegion: scene.blurAvailable ? materialRegion : null
         exclusionMode: ExclusionMode.Ignore
         WlrLayershell.namespace: "marshmallow-status"
-        WlrLayershell.keyboardFocus: WlrKeyboardFocus.OnDemand
+        // Let a press finish opening Controls before keyboard focus leaves the app.
+        WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
         WlrLayershell.layer: WlrLayer.Overlay
         Rectangle {
             id: statusBody
