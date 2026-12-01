@@ -227,8 +227,9 @@ Item {
             anchors.horizontalCenter: parent.horizontalCenter
             width: Math.max(248, island.targetWidth - 32)
             spacing: 14
+            // Kept laid out while hidden, so the pill knows its open size before it starts to grow.
             opacity: island.expanded ? 1 : 0
-            visible: opacity > 0
+            enabled: island.expanded
             Behavior on opacity {
                 enabled: island.theme.motionEnabled && island.theme.fades
                 NumberAnimation { duration: island.theme.duration(200) }
