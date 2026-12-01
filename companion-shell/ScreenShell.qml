@@ -276,6 +276,21 @@ Scope {
         }
     }
 
+    // KWin's work area is fixed for the life of each output. Shell focus, dock
+    // visibility and window-state transitions must never reflow maximized apps.
+    PanelWindow {
+        id: workArea
+        screen: scene.targetScreen
+        anchors { top: true; left: true; right: true }
+        implicitHeight: 1
+        exclusionMode: ExclusionMode.Normal
+        exclusiveZone: 32
+        color: "transparent"
+        mask: Region {}
+        WlrLayershell.namespace: "marshmallow-workarea"
+        WlrLayershell.layer: WlrLayer.Bottom
+        WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+    }
     PanelWindow {
         id: top
         screen: scene.targetScreen
@@ -304,11 +319,11 @@ Scope {
         }
         property Region materialRegion: Region { item: statusBody; radius: statusBody.radius }
         BackgroundEffect.blurRegion: scene.blurAvailable ? materialRegion : null
-        exclusionMode: scene.fullscreenWindow ? ExclusionMode.Ignore : ExclusionMode.Normal
-        exclusiveZone: scene.flatClock && !scene.fullscreenWindow ? statusBody.height : 0
+        exclusionMode: ExclusionMode.Ignore
+        exclusiveZone: 0
         WlrLayershell.namespace: "marshmallow-status"
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.OnDemand
-        WlrLayershell.layer: scene.fullscreenWindow ? WlrLayer.Overlay : WlrLayer.Top
+        WlrLayershell.layer: WlrLayer.Overlay
         Rectangle {
             id: statusBody
             x: scene.flatClock ? 0 : statusShadow.padding
@@ -397,12 +412,12 @@ Scope {
             Region { item: edgeArea }
         }
         BackgroundEffect.blurRegion: scene.blurAvailable && scene.dockShown ? dockHit : null
-        exclusionMode: scene.fullscreenWindow ? ExclusionMode.Ignore : ExclusionMode.Normal
+        exclusionMode: ExclusionMode.Ignore
         exclusiveZone: 0
         WlrLayershell.namespace: "marshmallow-dock"
         WlrLayershell.keyboardFocus: scene.dockKeyboardGrant ? WlrKeyboardFocus.Exclusive
-                                     : scene.dockShown ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
-        WlrLayershell.layer: scene.fullscreenWindow ? WlrLayer.Overlay : WlrLayer.Top
+                                     : scene.dockKeyboard && scene.dockShown ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
+        WlrLayershell.layer: WlrLayer.Overlay
         Rectangle {
             id: dockBody
             x: dockShadow.padding

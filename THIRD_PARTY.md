@@ -38,3 +38,5 @@ SHA-256 `12e1fea375d27869a686d7432c1e6a38154d394994f5d82ace24f36a7db68333`
 네 가지 벽지를 모은 디자인 시안의 한글은 시스템에 설치된 Noto Sans CJK KR로 그렸습니다. Noto CJK는 SIL Open Font License 1.1을 따릅니다. [Noto CJK](https://github.com/notofonts/noto-cjk)
 
 KDE Plasma, KWin, KSvg, Qt와 Quickshell은 시스템이 제공하는 실행·렌더링 구성 요소입니다. GTK 3 테마는 설치된 GTK의 Adwaita CSS를 불러옵니다. Firefox·Chromium용 테마는 프로젝트 팔레트에서 생성한 색상 매니페스트입니다. [GTK 스타일 원본](apps/gtk3/gtk.css.in) · [브라우저 테마 생성기](apps/browser/build.py) · [마시멜로의 MIT·CC0 원문 / Project licenses](LICENSE)
+
+활성 창의 최대화·전체화면 상태를 읽는 두 QML 파일은 각 파일의 표시대로 Apache-2.0을 사용합니다. [해당 파일과 라이선스](companion-shell/window-state/LICENSE.txt)
