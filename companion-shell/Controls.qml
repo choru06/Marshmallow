@@ -125,8 +125,7 @@ Item {
             width: scroller.width
             spacing: 16
 
-            // Month view, opened from the date under the clock. It is only built while open:
-            // an unseen month grid without a size kept the layout busy and stalled the sheet.
+            // Month view, opened from the date under the clock. It is only built while open.
             Loader {
                 Layout.fillWidth: true
                 active: controls.stateModel.calendarOpen === true
@@ -160,47 +159,61 @@ Item {
                             TouchButton { theme: controls.theme; Layout.preferredWidth: 44; baseHeight: 44; curve: 22; plain: true; iconSize: 18; symbol: "go-previous"; label: "이전 달"; onClicked: calendar.step(-1) }
                             TouchButton { theme: controls.theme; Layout.preferredWidth: 44; baseHeight: 44; curve: 22; plain: true; iconSize: 18; symbol: "next"; label: "다음 달"; onClicked: calendar.step(1) }
                         }
-                        DayOfWeekRow {
+                        // Drawn with plain items. Qt's month grid stalls the layout while it has no width.
+                        GridLayout {
                             Layout.fillWidth: true
-                            locale: Qt.locale("ko_KR")
-                            delegate: Text {
-                                required property string shortName
-                                text: shortName
-                                horizontalAlignment: Text.AlignHCenter
-                                font.family: controls.theme.fontFamily
-                                font.pixelSize: controls.theme.typeScale.caption
-                                color: controls.theme.secondary
-                            }
-                        }
-                        MonthGrid {
-                            Layout.fillWidth: true
-                            implicitHeight: 6 * 36
-                            locale: Qt.locale("ko_KR")
-                            month: calendar.shown.getMonth()
-                            year: calendar.shown.getFullYear()
-                            delegate: Item {
-                                id: day
-                                required property var model
-                                readonly property bool isToday: model.day === calendar.today.getDate() && model.month === calendar.today.getMonth()
-                                                                && model.year === calendar.today.getFullYear()
-                                readonly property bool inMonth: model.month === calendar.shown.getMonth()
-                                Rectangle {
-                                    anchors.centerIn: parent
-                                    width: 32
-                                    height: 32
-                                    radius: 16
-                                    visible: day.isToday
-                                    color: controls.theme.berry
-                                }
+                            columns: 7
+                            columnSpacing: 0
+                            rowSpacing: 0
+                            Repeater {
+                                model: ["일", "월", "화", "수", "목", "금", "토"]
                                 Text {
-                                    anchors.centerIn: parent
-                                    text: day.model.day
-                                    opacity: day.inMonth ? 1 : 0.38
+                                    required property string modelData
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
+                                    Layout.preferredHeight: 28
+                                    text: modelData
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
                                     font.family: controls.theme.fontFamily
-                                    font.variableAxes: controls.theme.fontAxes(day.isToday ? Font.Bold : Font.Normal)
-                                    font.weight: day.isToday ? Font.Bold : Font.Normal
-                                    font.pixelSize: controls.theme.typeScale.caption + 1
-                                    color: day.isToday ? controls.theme.paper : controls.theme.ink
+                                    font.pixelSize: controls.theme.typeScale.caption
+                                    color: controls.theme.secondary
+                                }
+                            }
+                            Repeater {
+                                // Six weeks starting on the Sunday on or before the first of the month.
+                                model: 42
+                                Item {
+                                    id: day
+                                    required property int index
+                                    readonly property date when: {
+                                        const first = new Date(calendar.shown.getFullYear(), calendar.shown.getMonth(), 1);
+                                        return new Date(first.getFullYear(), first.getMonth(), 1 - first.getDay() + index);
+                                    }
+                                    readonly property bool isToday: when.getDate() === calendar.today.getDate()
+                                        && when.getMonth() === calendar.today.getMonth() && when.getFullYear() === calendar.today.getFullYear()
+                                    readonly property bool inMonth: when.getMonth() === calendar.shown.getMonth()
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
+                                    Layout.preferredHeight: 36
+                                    Rectangle {
+                                        anchors.centerIn: parent
+                                        width: 32
+                                        height: 32
+                                        radius: 16
+                                        visible: day.isToday
+                                        color: controls.theme.berry
+                                    }
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: day.when.getDate()
+                                        opacity: day.inMonth ? 1 : 0.38
+                                        font.family: controls.theme.fontFamily
+                                        font.variableAxes: controls.theme.fontAxes(day.isToday ? Font.Bold : Font.Normal)
+                                        font.weight: day.isToday ? Font.Bold : Font.Normal
+                                        font.pixelSize: controls.theme.typeScale.caption + 1
+                                        color: day.isToday ? controls.theme.paper : controls.theme.ink
+                                    }
                                 }
                             }
                         }

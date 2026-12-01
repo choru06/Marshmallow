@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Open every shell page in a private virtual KWin session and check that its sheet is built.
+
+A page whose contents stall never finishes loading. That has happened once, so this
+check opens each page the way a user would and asks the shell whether the sheet exists.
+Nothing here touches the caller's session, settings or devices."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+SHELL = ROOT / "companion-shell/shell.qml"
+PAGES = (("showControls", "controls"), ("showCalendar", "controls"), ("showAppearance", "appearance"),
+         ("showApps", "apps"), ("showWindows", "windows"), ("showNotifications", "notifications"))
+
+
+def main():
+    for tool in ("qs", "kwin_wayland", "dbus-daemon"):
+        if not shutil.which(tool):
+            print(f"건너뜀: {tool}을(를) 찾을 수 없습니다.")
+            return 0
+    work = Path(tempfile.mkdtemp(prefix="mm-smoke-"))
+    runtime = Path(tempfile.mkdtemp(prefix="mms-", dir="/tmp"))
+    env = {"PATH": os.defpath + ":/usr/bin", "LANG": "ko_KR.UTF-8", "XDG_RUNTIME_DIR": str(runtime),
+           "DBUS_SESSION_BUS_ADDRESS": f"unix:path={runtime}/bus", "XDG_DATA_DIRS": "/usr/local/share:/usr/share",
+           "XDG_SESSION_TYPE": "wayland", "QT_QPA_PLATFORM": "wayland", "QT_QUICK_BACKEND": "software",
+           "LIBGL_ALWAYS_SOFTWARE": "1", "NO_AT_BRIDGE": "1", "PYTHONDONTWRITEBYTECODE": "1"}
+    for key, name in (("HOME", "home"), ("XDG_CONFIG_HOME", "config"), ("XDG_CACHE_HOME", "cache"),
+                      ("XDG_DATA_HOME", "data"), ("XDG_STATE_HOME", "state")):
+        (work / name).mkdir()
+        env[key] = str(work / name)
+    (work / "config/marshmallow-touch.json").write_text('{"shellNotifications": true}', encoding="utf-8")
+    conf = work / "bus.conf"
+    conf.write_text('<busconfig><type>session</type><listen>' + env["DBUS_SESSION_BUS_ADDRESS"]
+                    + '</listen><policy context="default"><allow own="*"/><allow send_destination="*"/>'
+                      '<allow receive_sender="*"/></policy></busconfig>', encoding="utf-8")
+    procs = []
+
+    def start(args, log):
+        procs.append(subprocess.Popen(args, env=env, cwd=work, stdout=open(work / log, "wb"), stderr=subprocess.STDOUT))
+
+    def wait(test, seconds):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            if test():
+                return True
+            time.sleep(0.1)
+        return False
+
+    def ipc(*args):
+        try:
+            return subprocess.run(["qs", "ipc", "--path", str(SHELL), *args], env=env, cwd=work,
+                                  text=True, capture_output=True, timeout=6).stdout.strip()
+        except subprocess.TimeoutExpired:
+            return "timeout"
+
+    failures = []
+    try:
+        start(["dbus-daemon", "--nofork", "--config-file=" + str(conf)], "bus.log")
+        if not wait(lambda: (runtime / "bus").is_socket(), 10):
+            raise SystemExit("D-Bus가 시작되지 않았습니다.")
+        start(["kwin_wayland", "--virtual", "--width", "1280", "--height", "800", "--socket", "mm-smoke",
+               "--no-lockscreen", "--no-kactivities"], "kwin.log")
+        if not wait(lambda: (runtime / "mm-smoke").is_socket(), 20):
+            raise SystemExit("가상 KWin이 시작되지 않았습니다.")
+        env["WAYLAND_DISPLAY"] = "mm-smoke"
+        time.sleep(1.5)
+        start(["qs", "--path", str(SHELL)], "qs.log")
+        target = ""
+
+        def found():
+            nonlocal target
+            target = next((line.split()[1] for line in ipc("show").splitlines() if line.startswith("target dock-")), "")
+            return bool(target)
+
+        if not wait(found, 20):
+            raise SystemExit("셸이 시작되지 않았습니다.\n" + (work / "qs.log").read_text(errors="replace")[-2000:])
+        for call, page in PAGES:
+            ipc("call", target, "closePage")
+            time.sleep(0.5)
+            ipc("call", target, call)
+            ready = wait(lambda: ipc("call", target, "pageState") == page + ":ready", 5)
+            print(("통과" if ready else "실패"), call)
+            if not ready:
+                failures.append(call)
+                break  # a stalled shell answers nothing further
+        log = (work / "qs.log").read_text(errors="replace")
+        errors = [line for line in log.splitlines() if "ERROR" in line and "pipewire" not in line]
+        for line in errors[-10:]:
+            print(line)
+        failures.extend(errors[:1])
+    finally:
+        for proc in reversed(procs):
+            proc.terminate()
+        for proc in procs:
+            try:
+                proc.wait(timeout=4)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        shutil.rmtree(runtime, ignore_errors=True)
+        shutil.rmtree(work, ignore_errors=True)
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

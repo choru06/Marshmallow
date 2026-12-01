@@ -86,7 +86,11 @@ Scope {
         }
     }
     readonly property var darkPalettes: loadDarkPalettes()
-    readonly property bool requestedDark: appearanceMode === "dark" || (appearanceMode === "system" && Application.styleHints.colorScheme === Qt.ColorScheme.Dark)
+    // "evening" follows the clock: dark from seven in the evening until seven in the morning.
+    SystemClock { id: hourClock; precision: SystemClock.Hours }
+    readonly property bool evening: hourClock.date.getHours() >= 19 || hourClock.date.getHours() < 7
+    readonly property bool requestedDark: appearanceMode === "dark" || (appearanceMode === "evening" && evening)
+                                          || (appearanceMode === "system" && Application.styleHints.colorScheme === Qt.ColorScheme.Dark)
     readonly property bool isDark: requestedDark && darkPalettes !== null
     readonly property var palettes: isDark ? darkPalettes : lightPalettes
     readonly property var palette: palettes[flavour] || palettes.Strawberry
@@ -158,7 +162,7 @@ Scope {
                    : typeof data.useSystemFont === "boolean" ? (data.useSystemFont ? "system" : "suit") : "rounded";
         return {
             flavour: flavours.includes(data.flavour) ? data.flavour : "Strawberry",
-            appearanceMode: ["system", "light", "dark"].includes(data.appearanceMode) ? data.appearanceMode : "system",
+            appearanceMode: ["system", "light", "dark", "evening"].includes(data.appearanceMode) ? data.appearanceMode : "system",
             material: ["milk", "wallpaper", "translucent"].includes(data.material) ? data.material : "milk",
             opacityPercent: Math.round(bounded(data.opacityPercent, 90, 82, 96)),
             styleApps: flag(data.styleApps, false),
