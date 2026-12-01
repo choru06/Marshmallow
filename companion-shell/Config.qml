@@ -17,6 +17,8 @@ Scope {
     // The shell draws notifications itself instead of handing them to Plasma.
     property bool shellNotifications: false
     property bool doNotDisturb: false
+    // A small card on the desktop with the time and the marshmallow.
+    property bool desktopWidget: true
     readonly property var defaultPinned: ["org.kde.dolphin", "firefox", "org.kde.konsole", "org.kde.kate", "systemsettings"]
     property string fontChoice: "rounded"
     property bool useSystemFont: false
@@ -163,6 +165,7 @@ Scope {
             dockAutoHide: flag(data.dockAutoHide, true),
             shellNotifications: flag(data.shellNotifications, false),
             doNotDisturb: flag(data.doNotDisturb, false),
+            desktopWidget: flag(data.desktopWidget, true),
             pinnedApps: Array.isArray(data.pinnedApps)
                 ? data.pinnedApps.filter(id => typeof id === "string" && /^[\w.-]{1,120}$/.test(id)).slice(0, 8)
                 : defaultPinned,

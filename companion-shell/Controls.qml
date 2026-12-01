@@ -125,6 +125,85 @@ Item {
             width: scroller.width
             spacing: 16
 
+            // Month view, opened from the date under the clock.
+            Rectangle {
+                id: calendar
+                property date shown: new Date()
+                readonly property date today: controls.stateModel.clock.date
+                visible: controls.stateModel.calendarOpen === true
+                onVisibleChanged: if (visible) shown = new Date()
+                function step(months) { shown = new Date(shown.getFullYear(), shown.getMonth() + months, 1); }
+                Layout.fillWidth: true
+                implicitHeight: calendarColumn.implicitHeight + 28
+                radius: 20
+                color: controls.theme.card
+                ColumnLayout {
+                    id: calendarColumn
+                    anchors.fill: parent
+                    anchors.margins: 14
+                    spacing: 6
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Text {
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 6
+                            text: calendar.shown.getFullYear() + "년 " + (calendar.shown.getMonth() + 1) + "월"
+                            font.family: controls.theme.fontFamily
+                            font.variableAxes: controls.theme.fontAxes(Font.Bold)
+                            font.weight: Font.Bold
+                            font.pixelSize: controls.theme.typeScale.body
+                            color: controls.theme.ink
+                        }
+                        TouchButton { theme: controls.theme; Layout.preferredWidth: 44; baseHeight: 44; curve: 22; plain: true; iconSize: 18; symbol: "go-previous"; label: "이전 달"; onClicked: calendar.step(-1) }
+                        TouchButton { theme: controls.theme; Layout.preferredWidth: 44; baseHeight: 44; curve: 22; plain: true; iconSize: 18; symbol: "next"; label: "다음 달"; onClicked: calendar.step(1) }
+                    }
+                    DayOfWeekRow {
+                        Layout.fillWidth: true
+                        locale: Qt.locale("ko_KR")
+                        delegate: Text {
+                            required property string shortName
+                            text: shortName
+                            horizontalAlignment: Text.AlignHCenter
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.caption
+                            color: controls.theme.secondary
+                        }
+                    }
+                    MonthGrid {
+                        Layout.fillWidth: true
+                        implicitHeight: 6 * 36
+                        locale: Qt.locale("ko_KR")
+                        month: calendar.shown.getMonth()
+                        year: calendar.shown.getFullYear()
+                        delegate: Item {
+                            id: day
+                            required property var model
+                            readonly property bool isToday: model.day === calendar.today.getDate() && model.month === calendar.today.getMonth()
+                                                            && model.year === calendar.today.getFullYear()
+                            readonly property bool inMonth: model.month === calendar.shown.getMonth()
+                            Rectangle {
+                                anchors.centerIn: parent
+                                width: 32
+                                height: 32
+                                radius: 16
+                                visible: day.isToday
+                                color: controls.theme.berry
+                            }
+                            Text {
+                                anchors.centerIn: parent
+                                text: day.model.day
+                                opacity: day.inMonth ? 1 : 0.38
+                                font.family: controls.theme.fontFamily
+                                font.variableAxes: controls.theme.fontAxes(day.isToday ? Font.Bold : Font.Normal)
+                                font.weight: day.isToday ? Font.Bold : Font.Normal
+                                font.pixelSize: controls.theme.typeScale.caption + 1
+                                color: day.isToday ? controls.theme.paper : controls.theme.ink
+                            }
+                        }
+                    }
+                }
+            }
+
             GridLayout {
                 Layout.fillWidth: true
                 visible: controls.wifi !== null || controls.bluetooth !== null || controls.dnd !== null || controls.sound !== null || !!controls.stateModel.notify
@@ -307,6 +386,15 @@ Item {
                             controls.stateModel.page = "";
                         }
                     }
+                }
+                ListRow {
+                    objectName: "captureScreen"
+                    theme: controls.theme
+                    visible: controls.stateModel.captureReady === true
+                    text: "화면 캡처"
+                    note: "사진 폴더에 저장"
+                    symbol: "camera"
+                    onClicked: controls.stateModel.captureScreen()
                 }
                 ListRow {
                     objectName: "appearanceTab"

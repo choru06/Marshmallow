@@ -209,6 +209,7 @@ def capabilities():
         *((name, any(os.path.isfile(os.path.join(root, "dbus-1/services/org.kde.LogoutPrompt.service")) for root in roots))
           for name in ("logout", "reboot", "shutdown"))) if ready]
     return {"shortcuts": [name for name in SHORTCUTS if name in shortcuts], "homeAction": home, "session": session,
+            "capture": bool(shutil.which("spectacle")),
             "modules": modules, "pairing": pairing_available(), "notifications": notification_module,
             "windowState": window_state_module}
 
@@ -283,12 +284,24 @@ def main(args):
         output(["wpctl", "set-volume", "-l", "1", "@DEFAULT_AUDIO_SINK@", f"{percent(args[1]) / 100:.2f}"])
         return status()
     if len(args) == 2 and args[0] == "brightness":
-        # Never go fully dark from a touch slider.
-        output(["brightnessctl", "-q", "set", f"{max(1, percent(args[1]))}%"])
+        # Never go close to dark from a touch slider. The screen has to stay readable.
+        output(["brightnessctl", "-q", "set", f"{max(5, percent(args[1]))}%"])
         return status()
     if len(args) == 2 and args[0] == "wifi" and args[1] in ("on", "off"):
         output(["nmcli", "radio", "wifi", args[1]])
         return status()
+    if args[:1] == ["capture"]:
+        if not shutil.which("spectacle"):
+            raise ValueError("Capture tool unavailable")
+        pictures = quiet(["xdg-user-dir", "PICTURES"]).strip() if shutil.which("xdg-user-dir") else ""
+        folder = Path(pictures if pictures and Path(pictures).is_absolute() else Path.home() / "Pictures") / "Screenshots"
+        folder.mkdir(parents=True, exist_ok=True)
+        target = folder / datetime.now().strftime("marshmallow-%Y%m%d-%H%M%S.png")
+        subprocess.run(["spectacle", "--background", "--nonotify", "--fullscreen", "--output", str(target)],
+                       capture_output=True, timeout=20, check=True)
+        if not target.is_file():
+            raise ValueError("Capture failed")
+        return {"file": target.name}
     if len(args) == 2 and args[0] == "notifier" and args[1] in ("shell", "plasma"):
         switch_notifier(args[1])
         return status()

@@ -235,6 +235,15 @@ GridLayout {
                     onClicked: settings.theme.setOption("dockAutoHide", !current)
                 }
                 ListRow {
+                    objectName: "desktopWidgetToggle"
+                    theme: settings.theme
+                    toggle: true
+                    text: "바탕 화면 카드"
+                    note: "시각과 마시멜로를 바탕 화면에 둡니다"
+                    current: settings.theme.desktopWidget
+                    onClicked: settings.theme.setOption("desktopWidget", !current)
+                }
+                ListRow {
                     objectName: "shellNotificationsToggle"
                     theme: settings.theme
                     toggle: true
