@@ -104,7 +104,12 @@ def shadow_contours(strength):
         previous = level
 
 
-def shadow_paint(svg, radius, outset, strength=1):
+def shadow_paint(svg, radius, outset, strength, drop):
+    # Keep the native content, mask, and shadow frame dimensions fixed. The
+    # lower penumbra uses a gentler shoulder and the top face remains unshaded.
+    left, top, right, bottom = outset
+    def lower_spread(distance):
+        return distance + (drop / radius) * distance * distance * (1 - distance)
     defs = node(svg, "defs")
     for name, padding in zip(SIDES, outset):
         horizontal = name in ("left", "right")
@@ -113,10 +118,17 @@ def shadow_paint(svg, radius, outset, strength=1):
                         gradientUnits="userSpaceOnUse", x1=length if horizontal else 0,
                         y1=0 if horizontal else length, x2=0, y2=0)
         for offset, alpha in FALLOFF:
-            node(gradient, "stop", offset=offset, stop_color=SHADOW_INK,
+            if name == "top":
+                alpha = 0
+            elif name == "bottom":
+                # Widen the lower falloff while preserving its opacity where
+                # it meets the face. The same mapping is used for the corners.
+                distance = ((radius + padding) * offset - radius) / padding
+                if distance > 0:
+                    offset = (radius + padding * lower_spread(distance)) / length
+            node(gradient, "stop", offset=round(offset, 6), stop_color=SHADOW_INK,
                  stop_opacity=round(alpha * strength, 4))
 
-    left, top, right, bottom = outset
     for px, py in dict.fromkeys(((left, top), (right, top), (left, bottom), (right, bottom))):
         w, h = radius + px, radius + py
         mask_id = f"curve-alpha-{px}-{py}"
@@ -125,14 +137,16 @@ def shadow_paint(svg, radius, outset, strength=1):
         g = node(mask, "g", fill="#ffffff", fill_rule="evenodd")
         cutout = quadrant(w, h, radius)
         for scale, opacity in shadow_contours(strength):
-            # Clamp to the material boundary so a narrow upper penumbra and a
-            # wider side/bottom one both meet the exact same mask at the corner.
-            rx, ry = max(radius, w * scale), max(radius, h * scale)
+            rx = max(radius, w * scale)
+            # Upper corners meet the top edge at the unshaded face itself.
+            # Their lateral ends still match the straight side shadow.
+            lower_distance = max(0, (h * scale - radius) / py)
+            ry = radius + (py * lower_spread(lower_distance) if py == bottom else 0)
             if rx == ry == radius:
                 break
             node(g, "path", d=quadrant(w, h, rx, ry) + " " + cutout,
                  fill_opacity=round(opacity, 6))
-        # Tint the finished alpha mask once to avoid 8-bit accumulation of RGB.
+        # Tint the assembled alpha mask once to preserve 8-bit colour at joins.
         node(defs, "path", id=f"shadow-curve-{px}-{py}",
              d=quadrant(w, h, w, h) + " " + cutout, fill=SHADOW_INK,
              fill_rule="evenodd", mask=f"url(#{mask_id})")
@@ -234,7 +248,7 @@ def paint(role, alpha=1):
 def controls(folder):
     rest = DESIGN["elevation"]["rest"]
     side = max(1, round(rest["blur"] * .6))
-    outset = (side, max(1, side - rest["y"]), side, side + rest["y"])
+    outset = (side, 1, side, rest["blur"])
     target = DESIGN["geometry"]["minimumTarget"]
     # A 16px label or icon plus this padding gives an implicit 48px touch control.
     pad = (target - 16) // 2
@@ -252,7 +266,7 @@ def controls(folder):
 
     def new_sheet(count):
         svg = atlas(4 * 90, ((count + 3) // 4) * 90)
-        shadow_paint(svg, RADIUS, outset, rest["opacity"] / .14)
+        shadow_paint(svg, RADIUS, outset, rest["opacity"] / .14, rest["y"])
         node(svg, "rect", id="hint-stretch-borders", x=0, y=0, width=1, height=1, fill="none")
         return svg
 
@@ -325,7 +339,8 @@ def controls(folder):
 
 def surface(path, radius, margins, opacity, role, outset, *, widget=False, panel=False):
     svg = atlas(390, 132)
-    shadow_paint(svg, radius, outset)
+    panel_depth = DESIGN["elevation"]["panel"]
+    shadow_paint(svg, radius, outset, panel_depth["opacity"] / .14, panel_depth["y"])
     fill = {"class": "ColorScheme-" + role, "fill": "currentColor", "fill-opacity": opacity}
     # Plasma composites panel/dialog/tooltip shadows separately. Desktop applets
     # paint only their default widgets/background frame, so it carries its shadow.
@@ -359,7 +374,7 @@ def build_style():
     # Distances are in logical pixels and ordered left, top, right, bottom.
     panel_depth = DESIGN["elevation"]["panel"]
     side = round(.6 * panel_depth["blur"])
-    panel_outset = (side, max(1, side - panel_depth["y"]), side, side + panel_depth["y"])
+    panel_outset = (side, max(1, round(panel_depth["blur"] / 5)), side, panel_depth["blur"] - 1)
     surfaces = [
         ("widgets/panel-background", (11, 4, 11, 4), "Background", panel_outset),
         ("dialogs/background", (20, 20, 20, 20), "ViewBackground", (10, 4, 10, 16)),

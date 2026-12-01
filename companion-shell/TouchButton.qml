@@ -34,7 +34,7 @@ Button {
         curve: control.curve
     }
     contentItem: Item {
-        transform: Translate { y: buttonSurface.contentOffset }
+        transform: Translate { x: buttonSurface.contentOffsetX; y: buttonSurface.contentOffset }
         RowLayout {
             id: contentRow
             anchors.centerIn: parent

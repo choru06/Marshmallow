@@ -2,64 +2,61 @@
   <style id="current-color-scheme" type="text/css">.ColorScheme-Background {color:#FAEDF0;} .ColorScheme-ViewBackground {color:#FFF8F8;} .ColorScheme-ButtonBackground {color:#FFF0F0;} .ColorScheme-ButtonText {color:#493239;} .ColorScheme-Text {color:#493239;} .ColorScheme-Highlight {color:#F5D1D8;} .ColorScheme-ButtonFocus {color:#934358;}</style>
   <defs>
     <linearGradient id="left-falloff" gradientUnits="userSpaceOnUse" x1="19" y1="0" x2="0" y2="0">
-      <stop offset="0" stop-color="#4A3A40" stop-opacity="0.2057" />
-      <stop offset="0.46" stop-color="#4A3A40" stop-opacity="0.2014" />
-      <stop offset="0.6" stop-color="#4A3A40" stop-opacity="0.15" />
-      <stop offset="0.7" stop-color="#4A3A40" stop-opacity="0.0943" />
-      <stop offset="0.78" stop-color="#4A3A40" stop-opacity="0.0523" />
-      <stop offset="0.86" stop-color="#4A3A40" stop-opacity="0.0231" />
-      <stop offset="0.94" stop-color="#4A3A40" stop-opacity="0.006" />
+      <stop offset="0" stop-color="#4A3A40" stop-opacity="0.1543" />
+      <stop offset="0.46" stop-color="#4A3A40" stop-opacity="0.1511" />
+      <stop offset="0.6" stop-color="#4A3A40" stop-opacity="0.1125" />
+      <stop offset="0.7" stop-color="#4A3A40" stop-opacity="0.0707" />
+      <stop offset="0.78" stop-color="#4A3A40" stop-opacity="0.0392" />
+      <stop offset="0.86" stop-color="#4A3A40" stop-opacity="0.0174" />
+      <stop offset="0.94" stop-color="#4A3A40" stop-opacity="0.0045" />
       <stop offset="1" stop-color="#4A3A40" stop-opacity="0.0" />
     </linearGradient>
     <linearGradient id="top-falloff" gradientUnits="userSpaceOnUse" x1="0" y1="17" x2="0" y2="0">
-      <stop offset="0" stop-color="#4A3A40" stop-opacity="0.2057" />
-      <stop offset="0.46" stop-color="#4A3A40" stop-opacity="0.2014" />
-      <stop offset="0.6" stop-color="#4A3A40" stop-opacity="0.15" />
-      <stop offset="0.7" stop-color="#4A3A40" stop-opacity="0.0943" />
-      <stop offset="0.78" stop-color="#4A3A40" stop-opacity="0.0523" />
-      <stop offset="0.86" stop-color="#4A3A40" stop-opacity="0.0231" />
-      <stop offset="0.94" stop-color="#4A3A40" stop-opacity="0.006" />
+      <stop offset="0" stop-color="#4A3A40" stop-opacity="0.0" />
+      <stop offset="0.46" stop-color="#4A3A40" stop-opacity="0.0" />
+      <stop offset="0.6" stop-color="#4A3A40" stop-opacity="0.0" />
+      <stop offset="0.7" stop-color="#4A3A40" stop-opacity="0.0" />
+      <stop offset="0.78" stop-color="#4A3A40" stop-opacity="0.0" />
+      <stop offset="0.86" stop-color="#4A3A40" stop-opacity="0.0" />
+      <stop offset="0.94" stop-color="#4A3A40" stop-opacity="0.0" />
       <stop offset="1" stop-color="#4A3A40" stop-opacity="0.0" />
     </linearGradient>
     <linearGradient id="right-falloff" gradientUnits="userSpaceOnUse" x1="19" y1="0" x2="0" y2="0">
-      <stop offset="0" stop-color="#4A3A40" stop-opacity="0.2057" />
-      <stop offset="0.46" stop-color="#4A3A40" stop-opacity="0.2014" />
-      <stop offset="0.6" stop-color="#4A3A40" stop-opacity="0.15" />
-      <stop offset="0.7" stop-color="#4A3A40" stop-opacity="0.0943" />
-      <stop offset="0.78" stop-color="#4A3A40" stop-opacity="0.0523" />
-      <stop offset="0.86" stop-color="#4A3A40" stop-opacity="0.0231" />
-      <stop offset="0.94" stop-color="#4A3A40" stop-opacity="0.006" />
+      <stop offset="0" stop-color="#4A3A40" stop-opacity="0.1543" />
+      <stop offset="0.46" stop-color="#4A3A40" stop-opacity="0.1511" />
+      <stop offset="0.6" stop-color="#4A3A40" stop-opacity="0.1125" />
+      <stop offset="0.7" stop-color="#4A3A40" stop-opacity="0.0707" />
+      <stop offset="0.78" stop-color="#4A3A40" stop-opacity="0.0392" />
+      <stop offset="0.86" stop-color="#4A3A40" stop-opacity="0.0174" />
+      <stop offset="0.94" stop-color="#4A3A40" stop-opacity="0.0045" />
       <stop offset="1" stop-color="#4A3A40" stop-opacity="0.0" />
     </linearGradient>
     <linearGradient id="bottom-falloff" gradientUnits="userSpaceOnUse" x1="0" y1="21" x2="0" y2="0">
-      <stop offset="0" stop-color="#4A3A40" stop-opacity="0.2057" />
-      <stop offset="0.46" stop-color="#4A3A40" stop-opacity="0.2014" />
-      <stop offset="0.6" stop-color="#4A3A40" stop-opacity="0.15" />
-      <stop offset="0.7" stop-color="#4A3A40" stop-opacity="0.0943" />
-      <stop offset="0.78" stop-color="#4A3A40" stop-opacity="0.0523" />
-      <stop offset="0.86" stop-color="#4A3A40" stop-opacity="0.0231" />
-      <stop offset="0.94" stop-color="#4A3A40" stop-opacity="0.006" />
-      <stop offset="1" stop-color="#4A3A40" stop-opacity="0.0" />
+      <stop offset="0" stop-color="#4A3A40" stop-opacity="0.1543" />
+      <stop offset="0.46" stop-color="#4A3A40" stop-opacity="0.1511" />
+      <stop offset="0.6" stop-color="#4A3A40" stop-opacity="0.1125" />
+      <stop offset="0.7" stop-color="#4A3A40" stop-opacity="0.0707" />
+      <stop offset="0.780238" stop-color="#4A3A40" stop-opacity="0.0392" />
+      <stop offset="0.864456" stop-color="#4A3A40" stop-opacity="0.0174" />
+      <stop offset="0.946294" stop-color="#4A3A40" stop-opacity="0.0045" />
+      <stop offset="1.0" stop-color="#4A3A40" stop-opacity="0.0" />
     </linearGradient>
     <mask id="curve-alpha-3-1" x="0" y="0" width="19" height="17" maskUnits="userSpaceOnUse" maskContentUnits="userSpaceOnUse">
       <g fill="#ffffff" fill-rule="evenodd">
-        <path d="M 0.37255,17 c 0,-7.29333 0,-11.36321 2.96369,-14.01494 c 2.96369,-2.65173 7.51238,-2.65173 15.66376,-2.65173 V 17 Z M 3.00000,17 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 17 Z" fill-opacity="0.003922" />
-        <path d="M 1.30342,17 c 0,-7.0016 0,-10.90869 2.81559,-13.45434 c 2.81559,-2.54566 7.13697,-2.54566 14.88099,-2.54566 V 17 Z M 3.00000,17 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 17 Z" fill-opacity="0.007874" />
-        <path d="M 1.99885,17 c 0,-7.0016 0,-10.90869 2.70494,-13.45434 c 2.70494,-2.54566 6.8565,-2.54566 14.29621,-2.54566 V 17 Z M 3.00000,17 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 17 Z" fill-opacity="0.007937" />
-        <path d="M 2.68016,17 c 0,-7.0016 0,-10.90869 2.59654,-13.45434 c 2.59654,-2.54566 6.58173,-2.54566 13.72329,-2.54566 V 17 Z M 3.00000,17 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 17 Z" fill-opacity="0.008" />
+        <path d="M 0.49673,17 c 0,-7.0016 0,-10.90869 2.94394,-13.45434 c 2.94394,-2.54566 7.4623,-2.54566 15.55933,-2.54566 V 17 Z M 3.00000,17 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 17 Z" fill-opacity="0.003922" />
+        <path d="M 1.53523,17 c 0,-7.0016 0,-10.90869 2.77871,-13.45434 c 2.77871,-2.54566 7.04348,-2.54566 14.68606,-2.54566 V 17 Z M 3.00000,17 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 17 Z" fill-opacity="0.007874" />
+        <path d="M 2.46247,17 c 0,-7.0016 0,-10.90869 2.63118,-13.45434 c 2.63118,-2.54566 6.66953,-2.54566 13.90635,-2.54566 V 17 Z M 3.00000,17 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 17 Z" fill-opacity="0.007937" />
       </g>
     </mask>
     <path id="shadow-curve-3-1" d="M 0.00000,17 c 0,-7.4392 0,-11.59048 3.02297,-14.29524 c 3.02297,-2.70476 7.66263,-2.70476 15.97703,-2.70476 V 17 Z M 3.00000,17 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 17 Z" fill="#4A3A40" fill-rule="evenodd" mask="url(#curve-alpha-3-1)" />
     <mask id="curve-alpha-3-5" x="0" y="0" width="19" height="21" maskUnits="userSpaceOnUse" maskContentUnits="userSpaceOnUse">
       <g fill="#ffffff" fill-rule="evenodd">
-        <path d="M 0.37255,21 c 0,-9.00941 0,-14.03691 2.96369,-17.31257 c 2.96369,-3.27566 7.51238,-3.27566 15.66376,-3.27566 V 21 Z M 3.00000,21 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 21 Z" fill-opacity="0.003922" />
-        <path d="M 1.30342,21 c 0,-8.55918 0,-13.33544 2.81559,-16.44741 c 2.81559,-3.11197 7.13697,-3.11197 14.88099,-3.11197 V 21 Z M 3.00000,21 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 21 Z" fill-opacity="0.007874" />
-        <path d="M 1.99885,21 c 0,-8.22283 0,-12.8114 2.70494,-15.80107 c 2.70494,-2.98967 6.8565,-2.98967 14.29621,-2.98967 V 21 Z M 3.00000,21 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 21 Z" fill-opacity="0.007937" />
-        <path d="M 2.68016,21 c 0,-7.8933 0,-12.29799 2.59654,-15.16785 c 2.59654,-2.86987 6.58173,-2.86987 13.72329,-2.86987 V 21 Z M 3.00000,21 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 21 Z" fill-opacity="0.008" />
-        <path d="M 3.00000,21 c 0,-7.69545 0,-11.98972 2.54566,-14.78765 c 2.54566,-2.79793 6.45274,-2.79793 13.45434,-2.79793 V 21 Z M 3.00000,21 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 21 Z" fill-opacity="0.008065" />
-        <path d="M 3.00000,21 c 0,-7.4976 0,-11.68146 2.54566,-14.40746 c 2.54566,-2.72599 6.45274,-2.72599 13.45434,-2.72599 V 21 Z M 3.00000,21 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 21 Z" fill-opacity="0.00813" />
-        <path d="M 3.00000,21 c 0,-7.29974 0,-11.3732 2.54566,-14.02726 c 2.54566,-2.65406 6.45274,-2.65406 13.45434,-2.65406 V 21 Z M 3.00000,21 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 21 Z" fill-opacity="0.008197" />
-        <path d="M 3.00000,21 c 0,-7.12209 0,-11.09642 2.54566,-13.68588 c 2.54566,-2.58947 6.45274,-2.58947 13.45434,-2.58947 V 21 Z M 3.00000,21 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 21 Z" fill-opacity="0.008264" />
+        <path d="M 0.49673,21 c 0,-8.98505 0,-13.99895 2.94394,-17.26575 c 2.94394,-3.2668 7.4623,-3.2668 15.55933,-3.2668 V 21 Z M 3.00000,21 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 21 Z" fill-opacity="0.003922" />
+        <path d="M 1.53523,21 c 0,-8.50783 0,-13.25543 2.77871,-16.34872 c 2.77871,-3.09329 7.04348,-3.09329 14.68606,-3.09329 V 21 Z M 3.00000,21 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 21 Z" fill-opacity="0.007874" />
+        <path d="M 2.46247,21 c 0,-8.04496 0,-12.53427 2.63118,-15.45928 c 2.63118,-2.92501 6.66953,-2.92501 13.90635,-2.92501 V 21 Z M 3.00000,21 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 21 Z" fill-opacity="0.007937" />
+        <path d="M 3.00000,21 c 0,-7.72362 0,-12.03362 2.54566,-14.84179 c 2.54566,-2.80817 6.45274,-2.80817 13.45434,-2.80817 V 21 Z M 3.00000,21 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 21 Z" fill-opacity="0.008" />
+        <path d="M 3.00000,21 c 0,-7.44438 0,-11.59855 2.54566,-14.30519 c 2.54566,-2.70664 6.45274,-2.70664 13.45434,-2.70664 V 21 Z M 3.00000,21 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 21 Z" fill-opacity="0.008065" />
+        <path d="M 3.00000,21 c 0,-7.17004 0,-11.17113 2.54566,-13.77803 c 2.54566,-2.6069 6.45274,-2.6069 13.45434,-2.6069 V 21 Z M 3.00000,21 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 21 Z" fill-opacity="0.00813" />
       </g>
     </mask>
     <path id="shadow-curve-3-5" d="M 0.00000,21 c 0,-9.1896 0,-14.31765 3.02297,-17.65882 c 3.02297,-3.34118 7.66263,-3.34118 15.97703,-3.34118 V 21 Z M 3.00000,21 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 21 Z" fill="#4A3A40" fill-rule="evenodd" mask="url(#curve-alpha-3-5)" />
