@@ -102,6 +102,16 @@ def signature(path):
     return {"identity": identity(path), "contents": contents, "modes": modes}
 
 
+def recorded(item):
+    """The receipt outlives a restored or migrated home, where device and inode numbers change."""
+    return {"contents": item["contents"], "modes": item["modes"]}
+
+
+def verify_installed(path, item):
+    if recorded(signature(path)) != recorded(item):
+        raise ValueError(f"설치 이후 내용이나 권한이 변경됐습니다. {path}")
+
+
 def sources(layout, requested):
     result = {"bundle": {name: SOURCE / name for name in BUNDLE_FILES}}
     if "desktop-font" in requested:
@@ -148,13 +158,14 @@ def load_receipt(layout):
         raise ValueError(f"설치 기록이 이 경로와 일치하지 않습니다. {layout.receipt}")
     units = record["units"]
     if ("bundle" not in units or set(units) - (layout.targets.keys() - {"receipt"})
-            or any(not isinstance(item, dict) or set(item) != {"identity", "contents", "modes"}
+            # Receipts written before this change also carry an "identity" entry, which is ignored.
+            or any(not isinstance(item, dict) or set(item) - {"identity"} != {"contents", "modes"}
                    for item in units.values())):
         raise ValueError(f"예상하지 않은 설치 기록입니다. {layout.receipt}")
     for key, item in units.items():
         path = layout.targets[key]
         check_parent(path)
-        verify_item(path, item)
+        verify_installed(path, item)
     return units, raw
 
 
@@ -316,8 +327,13 @@ def transact(layout, added, removed, current, old_receipt):
                 stores[store] = identity(store)
             saved = store / str(i)
             if direction == "remove":
-                item = previous if key == "receipt" else units.pop(key)
-                verify_item(destination, item)
+                if key == "receipt":
+                    item = previous
+                    verify_item(destination, item)
+                else:
+                    # The journal pins this run's inode. The receipt only vouches for contents.
+                    verify_installed(destination, units.pop(key))
+                    item = signature(destination)
             else:
                 if key == "receipt":
                     payload = json_bytes({"format": "marshmallow-touch-1", "version": VERSION,
@@ -330,7 +346,7 @@ def transact(layout, added, removed, current, old_receipt):
                 if item["contents"] != contents:
                     raise ValueError(f"복사 중 원본이 바뀌었습니다. {destination}")
                 if key != "receipt":
-                    units[key] = item
+                    units[key] = recorded(item)
             steps.append({"key": key, "direction": direction, "item": item})
         record = {"format": "marshmallow-touch-transaction-1", "token": token,
                   "base": identity(layout.base), "config": str(layout.config), "steps": steps,

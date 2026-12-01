@@ -26,6 +26,7 @@ ColumnLayout {
         leftPadding: 10
         rightPadding: 10
         focusPolicy: Qt.StrongFocus
+        opacity: enabled ? 1 : 0.48
         Accessible.name: text
         Accessible.role: Accessible.CheckBox
         Accessible.checkable: true
@@ -287,12 +288,13 @@ ColumnLayout {
     SettingToggle {
         objectName: "reducedMotionToggle"
         text: "움직임 줄이기"
+        enabled: settings.theme.animationsEnabled
         current: settings.theme.reducedMotion
         onClicked: settings.theme.setOption("reducedMotion", !current)
     }
-    Adjustment { title: "속도"; keyName: "speed"; value: settings.theme.speed; minimum: 0.5; maximum: 2; increment: 0.25; unit: "배" }
-    Adjustment { title: "눌림 강도"; keyName: "motionStrength"; value: settings.theme.motionStrength; minimum: 0; maximum: 2; increment: 0.25; unit: "배" }
-    Adjustment { title: "이동 거리"; keyName: "motionDistance"; value: settings.theme.motionDistance; minimum: 0; maximum: 24; increment: 4; unit: " px" }
+    Adjustment { enabled: settings.theme.animationsEnabled; title: "속도"; keyName: "speed"; value: settings.theme.speed; minimum: 0.5; maximum: 2; increment: 0.25; unit: "배" }
+    Adjustment { enabled: settings.theme.animationsEnabled && !settings.theme.reducedMotion; title: "눌림 강도"; keyName: "motionStrength"; value: settings.theme.motionStrength; minimum: 0; maximum: 2; increment: 0.25; unit: "배" }
+    Adjustment { enabled: settings.theme.animationsEnabled && !settings.theme.reducedMotion; title: "이동 거리"; keyName: "motionDistance"; value: settings.theme.motionDistance; minimum: 0; maximum: 24; increment: 4; unit: " px" }
     Heading { text: "독"; Layout.topMargin: 10 }
     SettingToggle {
         objectName: "dockAutoHideToggle"
@@ -307,7 +309,7 @@ ColumnLayout {
         current: settings.theme.roundedEdges
         onClicked: settings.theme.setOption("roundedEdges", !current)
     }
-    Adjustment { title: "모서리 반경"; keyName: "edgeRadius"; value: settings.theme.edgeRadius; minimum: 0; maximum: 48; increment: 4; unit: " px" }
+    Adjustment { enabled: settings.theme.roundedEdges; title: "모서리 반경"; keyName: "edgeRadius"; value: settings.theme.edgeRadius; minimum: 0; maximum: 48; increment: 4; unit: " px" }
 
     Heading { text: "글꼴"; Layout.topMargin: 10 }
     GridLayout {

@@ -26,8 +26,9 @@ Scope {
     property color edgeColor: "#100e10"
     property string settingsMessage: ""
 
-    readonly property bool motionEnabled: animationsEnabled && !reducedMotion
-    readonly property real travel: motionEnabled ? Math.max(0, Math.min(24, motionDistance)) : 0
+    // Reduced motion keeps fades and shadow changes but removes every positional movement.
+    readonly property bool motionEnabled: animationsEnabled
+    readonly property real travel: motionEnabled && !reducedMotion ? Math.max(0, Math.min(24, motionDistance)) : 0
     readonly property int radius: Design.radius
     readonly property int touchTarget: Design.touchTarget
     readonly property int pressMs: Design.pressMs

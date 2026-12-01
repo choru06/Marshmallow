@@ -18,7 +18,7 @@ ColumnLayout {
         card: theme.card, paper: theme.paper || theme.card, ink: theme.ink, berry: theme.berry,
         tint: theme.tint, hover: theme.hover || theme.tint,
         pressed: theme.pressed || Qt.darker(theme.tint, 1.06),
-        radius: Design.radius, fontFamily: textFamily,
+        radius: Design.radius, fontFamily: textFamily, isDark: theme.isDark === true,
         fontAxes: weight => typeof theme.fontAxes === "function" ? theme.fontAxes(weight) : ({}),
         motionEnabled: !reducedMotion && theme.motionEnabled !== false && theme.animationsEnabled !== false,
         motionStrength: theme.motionStrength ?? 1, travel: theme.travel ?? Design.travel,

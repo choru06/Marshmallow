@@ -20,6 +20,7 @@ ShellRoot {
             onRead: line => blurMonitor.available = line.trim() === "1"
         }
     }
+    QtObject { id: focusHold; property int count: 0 }
     SystemClock { id: minuteClock; precision: SystemClock.Minutes }
     Variants {
         model: Quickshell.screens
@@ -29,6 +30,7 @@ ShellRoot {
             theme: palette
             blurAvailable: palette.material === "translucent" && blurMonitor.available
             clock: minuteClock
+            shellFocus: focusHold
         }
     }
 }

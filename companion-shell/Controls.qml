@@ -123,7 +123,7 @@ ColumnLayout {
                     radius: Math.min(controls.theme.radius + inset, width / 2, height / 2)
                     color: controls.theme.tint
                     visible: controls.stateModel.sound !== null
-                    SurfaceShadow { cornerRadius: soundCard.radius; depth: 0.55 }
+                    SurfaceShadow { dark: controls.theme.isDark === true; cornerRadius: soundCard.radius; depth: 0.55 }
                     ColumnLayout {
                         anchors.fill: parent
                         anchors.margins: soundCard.inset
