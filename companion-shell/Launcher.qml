@@ -31,6 +31,19 @@ ColumnLayout {
         return (theme.recentApps || []).map(id => apps.find(entry => entry && entry.id === id && !entry.noDisplay)).filter(Boolean);
     }
     readonly property bool browsing: category === "" && search.text.trim() === ""
+    // Plain arithmetic typed into the search field is answered in place.
+    readonly property string answer: {
+        const typed = search.text.trim().replace(/×/g, "*").replace(/÷/g, "/").replace(/,/g, "");
+        // Digits, spaces and operators only, so nothing but arithmetic can reach the evaluator.
+        if (!/^[\d\s.+\-*/()%^]{3,60}$/.test(typed) || !/\d\s*[+\-*/%^]\s*[\d(]/.test(typed)) return "";
+        try {
+            const value = Function("\"use strict\"; return (" + typed.replace(/\^/g, "**") + ");")();
+            if (typeof value !== "number" || !Number.isFinite(value)) return "";
+            return String(Math.round(value * 1e10) / 1e10);
+        } catch (_) {
+            return "";
+        }
+    }
     function launch(entry) {
         if (!entry) return;
         appLauncher.launch(entry, theme.styleApps, theme.flavour);
@@ -103,7 +116,13 @@ ColumnLayout {
                 height: 22
                 source: Qt.resolvedUrl("icons/search.svg")
             }
-            Component.onCompleted: forceActiveFocus(Qt.OtherFocusReason)
+            Component.onCompleted: {
+                forceActiveFocus(Qt.OtherFocusReason);
+                if (library.stateModel.initialQuery) {
+                    text = library.stateModel.initialQuery;
+                    library.stateModel.initialQuery = "";
+                }
+            }
             Keys.onDownPressed: library.focusEntry(0)
             onAccepted: if (!inputMethodComposing && library.entries.length) library.launch(library.entries[0])
         }
@@ -154,6 +173,57 @@ ColumnLayout {
                     }
                     onClicked: library.category = modelData[0]
                 }
+            }
+        }
+    }
+    Button {
+        id: sum
+        visible: library.answer !== ""
+        Layout.fillWidth: true
+        implicitHeight: 76
+        leftPadding: 24
+        rightPadding: 24
+        focusPolicy: Qt.StrongFocus
+        Accessible.name: "계산 결과 " + library.answer + ", 누르면 복사"
+        onClicked: {
+            Quickshell.execDetached(["wl-copy", library.answer]);
+            copied.restart();
+        }
+        Timer { id: copied; interval: 1600 }
+        background: PressSurface {
+            id: sumFace
+            theme: library.theme
+            pressed: sum.down
+            hovered: sum.hovered
+            keyboardFocus: sum.visualFocus
+            curve: 24
+        }
+        contentItem: RowLayout {
+            spacing: 12
+            Text {
+                text: "="
+                color: library.theme.berry
+                font.family: library.theme.fontFamily
+                font.variableAxes: library.theme.fontAxes(Font.Bold)
+                font.weight: Font.Bold
+                font.pixelSize: 28
+            }
+            Text {
+                Layout.fillWidth: true
+                text: library.answer
+                elide: Text.ElideRight
+                color: sumFace.foreground
+                font.family: library.theme.fontFamily
+                font.variableAxes: library.theme.fontAxes(Font.Bold)
+                font.weight: Font.Bold
+                font.pixelSize: 28
+            }
+            Text {
+                text: copied.running ? "복사했습니다" : "누르면 복사"
+                color: library.theme.secondary
+                font.family: library.theme.fontFamily
+                font.variableAxes: library.theme.fontAxes(Font.Normal)
+                font.pixelSize: library.theme.typeScale.caption + 1
             }
         }
     }
@@ -343,11 +413,18 @@ ColumnLayout {
                     }
                 }
             }
+            Mascot {
+                visible: grid.count === 0 && library.answer === ""
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: Math.max(0, parent.height / 2 - height - 22)
+                theme: library.theme
+            }
             Text {
-                anchors.centerIn: parent
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: parent.height / 2 + 2
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
-                visible: grid.count === 0
+                visible: grid.count === 0 && library.answer === ""
                 text: search.text.trim() ? "검색 결과가 없습니다." : "이 분류에 표시할 앱이 없습니다."
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap

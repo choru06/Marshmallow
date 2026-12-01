@@ -35,6 +35,7 @@ Scope {
     property var windows: []
     property bool pairingVerified: false
     property bool pairingRequested: false
+    property string initialQuery: ""
     property bool windowStateModule: false
     required property var shellFocus
     required property var shellTimer
@@ -212,6 +213,7 @@ Scope {
         function showDock(): void { scene.showDockFromControls(true); }
         function showControls(): void { scene.openPage("controls"); }
         function showApps(): void { scene.openPage("apps"); }
+        function searchApps(text: string): void { scene.initialQuery = text; scene.openPage("apps"); }
         function showWindows(): void { scene.openPage("windows"); }
         function showAppearance(): void { scene.openPage("appearance"); }
         function showCalendar(): void { scene.openPage("controls"); scene.calendarOpen = true; }
@@ -223,6 +225,7 @@ Scope {
         function closePage(): void { if (!scene.notificationBusy) scene.page = ""; }
         function startTimer(minutes: int): void { if (minutes > 0 && minutes <= 180) scene.shellTimer.start(minutes); }
         function cancelTimer(): void { scene.shellTimer.cancel(); }
+        function startFocus(minutes: int): void { if (minutes > 0 && minutes <= 180) scene.shellTimer.startFocus(minutes); }
         function toggleIsland(): void { if (island.hasTimer || island.hasMedia) island.expanded = !island.expanded; }
     }
 
@@ -534,7 +537,7 @@ Scope {
                         font.pixelSize: scene.theme.typeScale.body
                     }
                     Text {
-                        text: scene.shellTimer.running ? "타이머 " + Math.floor(scene.shellTimer.remaining / 60) + ":" + String(scene.shellTimer.remaining % 60).padStart(2, "0")
+                        text: scene.shellTimer.running ? (scene.shellTimer.focus ? "집중 중 · " : "타이머 ") + Math.floor(scene.shellTimer.remaining / 60) + ":" + String(scene.shellTimer.remaining % 60).padStart(2, "0")
                             : scene.quiet ? "방해 금지 중이에요"
                             : scene.noteCount > 0 ? "새 알림 " + scene.noteCount + "개"
                             : scene.greeting

@@ -241,7 +241,7 @@ Item {
                     Layout.fillWidth: true
                     spacing: 2
                     Text {
-                        text: "타이머"
+                        text: island.timer && island.timer.focus ? "집중" : "타이머"
                         color: island.faint
                         font.family: island.theme.fontFamily
                         font.variableAxes: island.theme.fontAxes(Font.Normal)
