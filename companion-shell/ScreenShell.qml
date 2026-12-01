@@ -840,6 +840,8 @@ Scope {
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 12
                 Text {
+                    // On a narrow screen the date gives way so the island keeps the centre.
+                    visible: scene.targetScreen.width >= 720
                     text: Qt.locale("ko_KR").toString(scene.clock.date, "M월 d일 ddd")
                     font.family: scene.theme.fontFamily
                     font.pixelSize: 14
