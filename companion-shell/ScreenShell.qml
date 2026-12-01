@@ -24,8 +24,35 @@ Scope {
     property var windows: []
     property bool pairingVerified: false
     property bool windowStateModule: false
-    readonly property bool flatClock: windowState.item ? windowState.item.expanded === true : false
-    readonly property bool fullscreenWindow: flatClock && windowState.item.fullscreen === true
+    required property var shellFocus
+    readonly property bool liveExpanded: windowState.item ? windowState.item.expanded === true : false
+    readonly property bool liveFullscreen: liveExpanded && windowState.item.fullscreen === true
+    // While a shell surface on any output holds keyboard focus, no task is active.
+    // Keep the last app state so the bar does not change shape under an open sheet.
+    property bool expandedWindow: false
+    property bool fullscreenWindow: false
+    readonly property bool shellFocused: page !== "" || overlay.visible || dockKeyboardGrant || (dockKeyboard && dockShown)
+    readonly property bool shellHeld: shellFocus.count > 0
+    property bool countedFocus: false
+    function syncWindowState() {
+        if (shellHeld || releaseHold.running) return;
+        expandedWindow = liveExpanded;
+        fullscreenWindow = liveFullscreen;
+    }
+    onLiveExpandedChanged: syncWindowState()
+    onLiveFullscreenChanged: syncWindowState()
+    onShellFocusedChanged: {
+        if (shellFocused === countedFocus) return;
+        countedFocus = shellFocused;
+        shellFocus.count += shellFocused ? 1 : -1;
+    }
+    // Focus returns to the app a moment after the shell surface lets go.
+    onShellHeldChanged: if (!shellHeld) releaseHold.restart()
+    Timer { id: releaseHold; interval: 250; onTriggered: scene.syncWindowState() }
+    Component.onCompleted: syncWindowState()
+    Component.onDestruction: if (countedFocus) shellFocus.count -= 1
+    // A fullscreen app keeps its whole surface. Only the floating clock chip stays above it.
+    readonly property bool flatClock: expandedWindow && !fullscreenWindow
     property bool notificationModule: false
     property string notificationPhase: "idle"
     readonly property bool notificationBusy: notificationPhase !== "idle"
@@ -33,7 +60,9 @@ Scope {
     property string windowMessage: ""
     property string actionMessage: ""
     readonly property string helper: Quickshell.shellPath("bridge.py")
-    readonly property bool dockAutomatic: theme.dockAutoHide !== false
+    readonly property bool dockPinned: theme.dockAutoHide === false
+    // A pinned dock still hides over a fullscreen app and returns from the bottom edge.
+    readonly property bool dockAutomatic: !dockPinned || fullscreenWindow
     property bool dockRequested: false
     property bool dockKeyboard: false
     property bool dockKeyboardGrant: false
@@ -101,6 +130,7 @@ Scope {
     IpcHandler {
         target: "dock-" + scene.targetScreen.name
         function showDock(): void { scene.showDockFromControls(true); }
+        function showControls(): void { scene.openPage("controls"); }
     }
 
     function openPage(name) {
@@ -115,12 +145,23 @@ Scope {
     function refreshWindows() {
         if (!readWindows.running) readWindows.running = true;
     }
+    property var actionQueue: []
     function runAction(verb, arg) {
-        if (action.running) return;
+        if (action.running) {
+            // Keep taps made while the helper is busy, such as repeated volume steps.
+            if (actionQueue.length < 8) actionQueue = actionQueue.concat([[verb, arg]]);
+            return;
+        }
         actionMessage = "";
         action.verb = verb;
         action.command = ["python3", helper, verb, arg];
         action.running = true;
+    }
+    function nextAction() {
+        if (action.running || actionQueue.length === 0) return;
+        const next = actionQueue[0];
+        actionQueue = actionQueue.slice(1);
+        runAction(next[0], next[1]);
     }
     function parse(text) {
         try { return JSON.parse(text); } catch (_) { return {ok: false}; }
@@ -253,15 +294,22 @@ Scope {
     Process {
         id: action
         property string verb: ""
+        onExited: Qt.callLater(scene.nextAction)
         stdout: StdioCollector {
             onStreamFinished: {
                 const result = scene.parse(text);
                 if (!result.ok) {
+                    scene.actionQueue = [];
                     scene.actionMessage = result.message || "실행하지 못했습니다. 다시 시도하세요.";
                     if (action.verb === "activate") scene.refreshWindows();
                 } else if (action.verb === "sound") {
                     scene.sound = result.value;
-                } else scene.page = "";
+                } else {
+                    // The sheet closes, so taps queued behind this action no longer apply.
+                    scene.actionQueue = [];
+                    scene.page = "";
+                }
+                Qt.callLater(scene.nextAction);
             }
         }
     }
@@ -291,6 +339,20 @@ Scope {
         WlrLayershell.layer: WlrLayer.Bottom
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
     }
+    // A pinned dock reserves its own strip, so maximized apps end above it.
+    PanelWindow {
+        screen: scene.targetScreen
+        visible: scene.dockPinned
+        anchors { bottom: true; left: true; right: true }
+        implicitHeight: 1
+        exclusionMode: ExclusionMode.Normal
+        exclusiveZone: dock.implicitHeight - dockShadow.padding
+        color: "transparent"
+        mask: Region {}
+        WlrLayershell.namespace: "marshmallow-dockarea"
+        WlrLayershell.layer: WlrLayer.Bottom
+        WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+    }
     PanelWindow {
         id: top
         screen: scene.targetScreen
@@ -300,7 +362,8 @@ Scope {
         margins.top: 0
         margins.right: scene.flatClock ? 0 : 2
         implicitWidth: status.implicitWidth + 2 * statusShadow.padding
-        implicitHeight: scene.flatClock ? Design.touchTarget : 32 + 2 * statusShadow.padding
+        // The flat bar stays inside the reserved 32px so it never covers a maximized title bar.
+        implicitHeight: scene.flatClock ? statusBody.height : 32 + 2 * statusShadow.padding
         color: "transparent"
         mask: Region {
             Region {
@@ -373,7 +436,7 @@ Scope {
             y: scene.flatClock ? 0 : statusBody.y + statusBody.height - height
             implicitWidth: Math.max(Design.touchTarget + 32, statusRow.implicitWidth + 20)
             width: implicitWidth
-            height: Design.touchTarget
+            height: scene.flatClock ? statusBody.height : Design.touchTarget
             text: Qt.formatTime(scene.clock.date, "HH:mm")
             Accessible.name: "제어 센터 열기, " + text
             focusPolicy: Qt.StrongFocus

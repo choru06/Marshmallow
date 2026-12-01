@@ -23,6 +23,35 @@ Item {
         }
     }
 
+    // Update rows in place. Replacing the whole model would reset scrolling and focus
+    // whenever one caption changes.
+    ListModel { id: windowModel }
+    function syncWindows() {
+        const rows = stateModel.windows || [];
+        for (let i = windowModel.count - 1; i >= 0; --i) {
+            const id = windowModel.get(i).windowId;
+            if (!rows.some(row => row.id === id)) windowModel.remove(i);
+        }
+        for (let i = 0; i < rows.length; ++i) {
+            const row = {windowId: String(rows[i].id), caption: String(rows[i].title || ""),
+                         iconName: String(rows[i].icon || ""), appId: String(rows[i].appId || "")};
+            let at = -1;
+            for (let j = i; j < windowModel.count && at < 0; ++j)
+                if (windowModel.get(j).windowId === row.windowId) at = j;
+            if (at < 0) {
+                windowModel.insert(i, row);
+            } else {
+                if (at !== i) windowModel.move(at, i, 1);
+                windowModel.set(i, row);
+            }
+        }
+    }
+    Connections {
+        target: page.stateModel
+        function onWindowsChanged() { page.syncWindows(); }
+    }
+    Component.onCompleted: syncWindows()
+
     function openPairing() {
         if (stateModel.pairingVerified !== true || choosingPair) return;
         choosingPair = true;
@@ -51,21 +80,24 @@ Item {
             clip: true
             spacing: 8
             boundsBehavior: Flickable.StopAtBounds
-            model: page.stateModel.windows
+            model: windowModel
             ScrollBar.vertical: ScrollBar {}
             delegate: Button {
                 id: row
                 required property int index
-                required property var modelData
+                required property string windowId
+                required property string caption
+                required property string iconName
+                required property string appId
                 width: list.width
                 height: 64
                 leftPadding: 16
                 rightPadding: 16
-                property string windowTitle: modelData.title || qsTr("제목 없는 창")
+                property string windowTitle: caption || qsTr("제목 없는 창")
                 focusPolicy: Qt.StrongFocus
                 Accessible.name: windowTitle
                 Accessible.description: qsTr("이 창으로 전환")
-                onClicked: page.stateModel.runAction("activate", modelData.id)
+                onClicked: page.stateModel.runAction("activate", windowId)
                 onActiveFocusChanged: if (activeFocus) list.positionViewAtIndex(index, ListView.Contain)
                 background: PressSurface {
                     id: rowFace
@@ -78,7 +110,7 @@ Item {
                     spacing: 12
                     transform: Translate { x: rowFace.contentOffsetX; y: rowFace.contentOffset }
                     Image {
-                        source: Artwork.AppIcons.windowSource(row.modelData)
+                        source: Artwork.AppIcons.windowSource({icon: row.iconName, appId: row.appId})
                         sourceSize: Qt.size(32, 32)
                         Layout.preferredWidth: 32
                         Layout.preferredHeight: 32
