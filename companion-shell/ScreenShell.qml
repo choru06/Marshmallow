@@ -25,6 +25,7 @@ Scope {
     property var modules: []
     property var windows: []
     property bool pairingVerified: false
+    property bool pairingRequested: false
     property bool windowStateModule: false
     required property var shellFocus
     readonly property bool liveExpanded: windowState.item ? windowState.item.expanded === true : false
@@ -61,19 +62,28 @@ Scope {
     // Volume, brightness and radios, read while the control center is open.
     property var device: null
     readonly property var sound: device ? device.sound : null
-    readonly property var deviceVerbs: ["sound", "volume", "brightness", "wifi", "bluetooth"]
+    readonly property var deviceVerbs: ["sound", "volume", "brightness", "wifi", "bluetooth", "dnd"]
+    readonly property var runningIds: windowState.item && windowState.item.appIds ? windowState.item.appIds : []
+    // Pinned apps first, then other apps that have a window open.
     readonly property var pinnedEntries: {
-        const found = [];
-        for (const id of theme.pinnedApps || []) {
+        const rows = [];
+        const add = (id, pinned) => {
             const entry = Artwork.AppIcons.entries[String(id).toLowerCase()];
-            if (entry && !found.includes(entry)) found.push(entry);
-        }
-        return found;
+            if (!entry || rows.some(row => row.entry === entry)) return;
+            const own = String(entry.id).toLowerCase();
+            const live = runningIds.find(open => open === own || Artwork.AppIcons.entries[open] === entry);
+            if (pinned || live) rows.push({entry: entry, pinned: pinned, running: live || ""});
+        };
+        for (const id of theme.pinnedApps || []) add(id, true);
+        for (const id of runningIds) { if (rows.length < 10) add(id, false); }
+        return rows;
     }
     AppLaunch.AppLauncher { id: pinnedLauncher; dark: scene.theme.isDark === true }
-    function launchPinned(entry) {
+    function launchPinned(row) {
         dismissDock();
-        pinnedLauncher.launch(entry, scene.theme.styleApps, scene.theme.flavour);
+        // An app that is already open comes to the front instead of starting again.
+        if (row.running && windowState.item && windowState.item.activateApp(row.running)) return;
+        pinnedLauncher.launch(row.entry, scene.theme.styleApps, scene.theme.flavour);
     }
     Loader { id: battery; source: Qt.resolvedUrl("BatteryState.qml") }
     property string windowMessage: ""
@@ -153,6 +163,10 @@ Scope {
         function showApps(): void { scene.openPage("apps"); }
         function showWindows(): void { scene.openPage("windows"); }
         function showAppearance(): void { scene.openPage("appearance"); }
+        function showPairing(): void {
+            scene.pairingRequested = scene.pairingVerified;
+            scene.openPage("windows");
+        }
         function closePage(): void { if (!scene.notificationBusy) scene.page = ""; }
     }
 
@@ -313,7 +327,14 @@ Scope {
             }
         }
     }
-    Timer { interval: 4000; running: scene.page === "controls"; repeat: true; onTriggered: if (!action.running) readSound.running = true }
+    // Fast while the control center is open, slow otherwise for the status chip.
+    Timer {
+        interval: scene.page === "controls" ? 4000 : 60000
+        running: true
+        repeat: true
+        triggeredOnStart: true
+        onTriggered: if (!action.running) readSound.running = true
+    }
     Process {
         id: action
         property string verb: ""
@@ -443,6 +464,20 @@ Scope {
                     font.pixelSize: 14
                     font.variableAxes: scene.theme.fontAxes(Font.Normal)
                     color: scene.theme.secondary
+                }
+                ShellGlyph {
+                    visible: !!scene.device && !!scene.device.wifi && scene.device.wifi.enabled === true && scene.device.wifi.name !== ""
+                    theme: scene.theme
+                    source: Fluent.urlFor("wifi")
+                    Layout.preferredWidth: 17
+                    Layout.preferredHeight: 17
+                }
+                ShellGlyph {
+                    visible: !!scene.device && !!scene.device.dnd && scene.device.dnd.enabled === true
+                    theme: scene.theme
+                    source: Fluent.urlFor("moon")
+                    Layout.preferredWidth: 16
+                    Layout.preferredHeight: 16
                 }
                 RowLayout {
                     visible: battery.item !== null && battery.item.present === true
@@ -586,7 +621,7 @@ Scope {
                         Layout.preferredHeight: dock.buttonSize
                         padding: 0
                         focusPolicy: Qt.StrongFocus
-                        Accessible.name: modelData.name
+                        Accessible.name: modelData.entry.name + (modelData.running ? ", 실행 중" : "")
                         Keys.onReturnPressed: scene.launchPinned(modelData)
                         Keys.onEnterPressed: scene.launchPinned(modelData)
                         onClicked: scene.launchPinned(modelData)
@@ -607,7 +642,17 @@ Scope {
                                 height: 44
                                 sourceSize: Qt.size(64, 64)
                                 fillMode: Image.PreserveAspectFit
-                                source: Artwork.AppIcons.source(pinned.modelData, "", "application-x-executable")
+                                source: Artwork.AppIcons.source(pinned.modelData.entry, "", "application-x-executable")
+                            }
+                            Rectangle {
+                                visible: pinned.modelData.running !== ""
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                anchors.bottom: parent.bottom
+                                anchors.bottomMargin: 1
+                                width: 14
+                                height: 4
+                                radius: 2
+                                color: scene.theme.berry
                             }
                         }
                     }

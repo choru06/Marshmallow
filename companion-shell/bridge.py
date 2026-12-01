@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Read KDE session data. All state-changing commands originate from a UI gesture."""
+from datetime import datetime, timedelta
 import gettext
 import importlib.util
 import json
@@ -117,8 +118,26 @@ def bluetooth():
     return {"enabled": powered[1] == "yes"} if powered else None
 
 
+DND = ["--file", "plasmanotifyrc", "--group", "DoNotDisturb", "--key", "Until"]
+
+
+def dnd():
+    # Plasma keeps "do not disturb until" in its notification settings and watches the file.
+    if not (shutil.which("kreadconfig6") and shutil.which("kwriteconfig6")):
+        return None
+    until = quiet(["kreadconfig6", *DND]).strip()
+    try:
+        # KConfig writes a date as "year,month,day,hour,minute,second".
+        parts = [int(float(part)) for part in until.split(",")]
+        moment = datetime(*parts[:6]) if len(parts) >= 6 else datetime.fromisoformat(until)
+        return {"enabled": moment > datetime.now()}
+    except (ValueError, TypeError):
+        return {"enabled": False}
+
+
 def status():
-    return {"sound": volume(), "brightness": brightness(), "wifi": wifi(), "bluetooth": bluetooth()}
+    return {"sound": volume(), "brightness": brightness(), "wifi": wifi(), "bluetooth": bluetooth(),
+            "dnd": dnd()}
 
 
 def percent(text):
@@ -199,6 +218,15 @@ def main(args):
         return status()
     if len(args) == 2 and args[0] == "wifi" and args[1] in ("on", "off"):
         output(["nmcli", "radio", "wifi", args[1]])
+        return status()
+    if len(args) == 2 and args[0] == "dnd" and args[1] in ("on", "off"):
+        if args[1] == "on":
+            # Plasma's own "until turned off" also stores a date one year ahead.
+            later = datetime.now() + timedelta(days=365)
+            until = f"{later.year},{later.month},{later.day},{later.hour},{later.minute},{later.second}"
+            output(["kwriteconfig6", *DND, "--notify", until])
+        else:
+            output(["kwriteconfig6", *DND, "--notify", "--delete"])
         return status()
     if len(args) == 2 and args[0] == "bluetooth" and args[1] in ("on", "off"):
         output(["bluetoothctl", "power", args[1]])

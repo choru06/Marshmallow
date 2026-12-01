@@ -5,6 +5,8 @@ import Quickshell
 QtObject {
     required property ShellScreen screen
     readonly property bool fullscreen: expanded && ActiveWindowMonitor.fullscreen
+    readonly property var appIds: ActiveWindowMonitor.appIds
+    function activateApp(id) { return ActiveWindowMonitor.activateApp(id) }
     readonly property bool expanded: {
         if (!screen || !ActiveWindowMonitor.expanded)
             return false

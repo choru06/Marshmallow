@@ -18,7 +18,8 @@ ColumnLayout {
         card: theme.card, paper: theme.paper || theme.card, ink: theme.ink, berry: theme.berry,
         tint: theme.tint, hover: theme.hover || theme.tint,
         pressed: theme.pressed || Qt.darker(theme.tint, 1.06),
-        radius: Design.radius, fontFamily: textFamily, isDark: theme.isDark === true,
+        radius: Design.radius, typeScale: Design.typeScale, secondary: theme.secondary,
+        fontFamily: textFamily, isDark: theme.isDark === true,
         fontAxes: weight => typeof theme.fontAxes === "function" ? theme.fontAxes(weight) : ({}),
         motionEnabled: !reducedMotion && theme.motionEnabled !== false && theme.animationsEnabled !== false,
         motionStrength: theme.motionStrength ?? 1, travel: theme.travel ?? Design.travel,
@@ -203,192 +204,268 @@ ColumnLayout {
         accent: marked || primary
     }
 
-    RowLayout {
-        Layout.fillWidth: true
-        spacing: 8
-        Text {
-            Layout.fillWidth: true
-            text: "두 창 나란히"
-            color: panel.theme.ink
-            font.family: panel.textFamily
-            font.pixelSize: Design.typeScale.section
-            font.weight: Font.Bold
-            wrapMode: Text.Wrap
-        }
-        PadButton {
-            objectName: "pairRefresh"
-            text: session.listed ? "새로고침" : "창 목록 열기"
-            enabled: !panel.busy
-            onClicked: panel.refresh()
-        }
-    }
-
-    Text {
-        Layout.fillWidth: true
-        color: panel.theme.secondary
-        font.family: panel.textFamily
-        font.pixelSize: Design.typeScale.control
-        wrapMode: Text.Wrap
-        textFormat: Text.PlainText
-        text: {
-            if (panel.busy) return session.pending === "list" ? "열린 창을 확인하고 있습니다…"
-                                : session.pending === "restore" ? "원래 배치로 복원하고 있습니다…" : "창 배치를 적용하고 있습니다…";
-            if (session.message) return session.message;
-            if (session.canRestore) return "두 창의 자리와 비율을 바꾸거나 원래 배치로 복원할 수 있습니다.";
-            if (!session.listed) return "같은 화면과 데스크톱에서 배치할 창 두 개를 고르세요.";
-            if (!session.windows.length) return "현재 선택할 창이 없습니다. 앱 창을 연 뒤 새로고침하세요.";
-            if (session.selected.length === 2) return "순서를 바꾸려면 선택한 창을 다시 누르세요.";
-            if (session.portrait) return session.selected.length ? "아래쪽에 놓을 창을 고르세요." : "위쪽에 놓을 창부터 고르세요.";
-            return session.selected.length ? "오른쪽에 놓을 창을 고르세요." : "왼쪽에 놓을 창부터 고르세요.";
-        }
-    }
-
-    ListView {
-        id: choices
-        objectName: "pairChoices"
-        Layout.fillWidth: true
-        Layout.fillHeight: true
-        Layout.preferredHeight: 190
-        clip: true
-        spacing: 7
-        bottomMargin: 4
-        boundsBehavior: Flickable.StopAtBounds
-        flickDeceleration: panel.reducedMotion ? 10000 : 2500
-        model: session.windows
-        ScrollIndicator.vertical: ScrollIndicator {}
-        delegate: PadButton {
-            id: row
-            required property int index
-            required property var modelData
-            readonly property int slot: session.selected.indexOf(modelData.id)
-            readonly property string unavailable: session.reason(session.windowById(modelData.id) || modelData)
-            readonly property string position: slot === 0 ? (session.portrait ? "위쪽" : "왼쪽")
-                                             : slot === 1 ? (session.portrait ? "아래쪽" : "오른쪽") : ""
-            width: choices.width
-            height: Math.max(54, implicitContentHeight + topPadding + bottomPadding)
-            leftPadding: 14
-            rightPadding: 14
-            topPadding: 7
-            bottomPadding: 7
-            opacity: 1
-            marked: slot >= 0
-            enabled: !panel.busy && !session.canRestore && !unavailable && (marked || session.selected.length < 2)
-            text: modelData.title || "제목 없는 창"
-            Accessible.role: Accessible.CheckBox
-            Accessible.checkable: true
-            Accessible.checked: marked
-            Accessible.description: unavailable || position
-            Accessible.onToggleAction: if (enabled) session.toggle(modelData.id)
-            onClicked: session.toggle(modelData.id)
-            onActiveFocusChanged: if (activeFocus) choices.positionViewAtIndex(index, ListView.Contain)
-            contentItem: Item {
-                implicitHeight: rowContent.implicitHeight
-                transform: Translate { y: row.pressDepth }
-                RowLayout {
-                    id: rowContent
-                    anchors.fill: parent
-                    spacing: 10
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 2
-                        Text {
-                            Layout.fillWidth: true
-                            text: row.text
-                            textFormat: Text.PlainText
-                            color: row.unavailable ? panel.theme.secondary : panel.theme.ink
-                            font.family: panel.textFamily
-                            font.pixelSize: Design.typeScale.body
-                            maximumLineCount: 2
-                            elide: Text.ElideRight
-                            wrapMode: Text.WrapAnywhere
-                        }
-                        Text {
-                            Layout.fillWidth: true
-                            visible: row.unavailable !== ""
-                            text: row.unavailable
-                            textFormat: Text.PlainText
-                            color: panel.theme.secondary
-                            font.family: panel.textFamily
-                            font.pixelSize: Design.typeScale.caption
-                            wrapMode: Text.Wrap
-                        }
-                    }
-                    Text {
-                        visible: row.marked || row.enabled
-                        text: row.marked ? row.position : "＋"
-                        color: panel.theme.berry
-                        font.family: panel.textFamily
-                        font.pixelSize: row.marked ? Design.typeScale.control : 19
-                        font.weight: Font.DemiBold
-                    }
-                }
+    // What the arrangement will look like, before anything moves.
+    component Pane: Rectangle {
+        id: pane
+        required property int slot
+        readonly property var chosen: session.windowById(session.selected[slot])
+        radius: 9
+        color: panel.controlTheme.paper
+        Column {
+            anchors.centerIn: parent
+            width: Math.max(0, parent.width - 12)
+            spacing: 4
+            Text {
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                text: session.portrait ? (pane.slot ? "아래쪽" : "위쪽") : (pane.slot ? "오른쪽" : "왼쪽")
+                color: panel.theme.secondary
+                font.family: panel.textFamily
+                font.pixelSize: Design.typeScale.caption
+            }
+            Text {
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                text: pane.chosen ? (pane.chosen.title || "제목 없는 창") : "고르지 않음"
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                maximumLineCount: 2
+                wrapMode: Text.Wrap
+                color: pane.chosen ? panel.theme.ink : panel.theme.secondary
+                font.family: panel.textFamily
+                font.pixelSize: Design.typeScale.caption + 1
+                font.weight: pane.chosen ? Font.Bold : Font.Normal
             }
         }
     }
 
-    Text {
-        Layout.fillWidth: true
-        visible: !session.canRestore
-        color: panel.theme.secondary
-        font.family: panel.textFamily
-        font.pixelSize: Design.typeScale.caption
-        wrapMode: Text.Wrap
-        text: "최대화·전체 화면 창은 일반 크기로 돌려놓으세요. 칸이 창의 최소 크기보다 크거나 같아야 합니다."
-    }
-    RowLayout {
-        Layout.fillWidth: true
-        visible: session.canRestore || session.listed
-        spacing: 6
-        Text {
-            visible: panel.width >= 260
-            text: session.portrait ? "위 : 아래" : "왼쪽 : 오른쪽"
-            color: panel.theme.secondary
-            font.family: panel.textFamily
-            font.pixelSize: Design.typeScale.caption
-        }
-        Repeater {
-            model: session.ratios
-            PadButton {
-                required property string modelData
-                Layout.fillWidth: true
-                Layout.minimumWidth: Design.touchTarget
-                text: modelData
-                marked: session.ratio === modelData
-                enabled: !panel.busy
-                Accessible.role: Accessible.RadioButton
-                Accessible.name: (session.portrait ? "위쪽과 아래쪽 비율 " : "왼쪽과 오른쪽 비율 ") + modelData
-                Accessible.checkable: true
-                Accessible.checked: marked
-                onClicked: {
-                    if (session.ratio !== modelData)
-                        session.request(session.canRestore ? "ratio" : "list", modelData);
-                }
-            }
-        }
-    }
     GridLayout {
         Layout.fillWidth: true
-        visible: session.listed || session.canRestore
-        columns: session.canRestore && panel.width >= 300 ? 2 : 1
-        rowSpacing: 6
-        columnSpacing: 8
-        PadButton {
-            objectName: "pairSwap"
+        Layout.fillHeight: true
+        columns: panel.width >= 600 ? 2 : 1
+        columnSpacing: 20
+        rowSpacing: 12
+
+        ColumnLayout {
             Layout.fillWidth: true
-            visible: session.canRestore
-            enabled: !panel.busy
-            text: "자리 바꾸기"
-            symbol: "swap"
-            onClicked: session.request("swap")
+            Layout.fillHeight: true
+            Layout.preferredWidth: 3
+            spacing: 8
+            Text {
+                Layout.fillWidth: true
+                color: panel.theme.secondary
+                font.family: panel.textFamily
+                font.pixelSize: Design.typeScale.control
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                text: {
+                    if (panel.busy) return session.pending === "list" ? "열린 창을 확인하고 있습니다…"
+                                        : session.pending === "restore" ? "원래 배치로 복원하고 있습니다…" : "창 배치를 적용하고 있습니다…";
+                    if (session.message) return session.message;
+                    if (session.canRestore) return "두 창의 자리와 비율을 바꾸거나 원래 배치로 복원할 수 있습니다.";
+                    if (!session.listed) return "같은 화면과 데스크톱에서 배치할 창 두 개를 고르세요.";
+                    if (!session.windows.length) return "현재 선택할 창이 없습니다. 앱 창을 연 뒤 새로고침하세요.";
+                    if (session.selected.length === 2) return "순서를 바꾸려면 선택한 창을 다시 누르세요.";
+                    if (session.portrait) return session.selected.length ? "아래쪽에 놓을 창을 고르세요." : "위쪽에 놓을 창부터 고르세요.";
+                    return session.selected.length ? "오른쪽에 놓을 창을 고르세요." : "왼쪽에 놓을 창부터 고르세요.";
+                }
+            }
+            ListView {
+                id: choices
+                objectName: "pairChoices"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.preferredHeight: 190
+                clip: true
+                spacing: 8
+                bottomMargin: 4
+                boundsBehavior: Flickable.StopAtBounds
+                flickDeceleration: panel.reducedMotion ? 10000 : 2500
+                model: session.windows
+                ScrollIndicator.vertical: ScrollIndicator {}
+                delegate: PadButton {
+                    id: row
+                    required property int index
+                    required property var modelData
+                    readonly property int slot: session.selected.indexOf(modelData.id)
+                    readonly property string unavailable: session.reason(session.windowById(modelData.id) || modelData)
+                    readonly property string position: slot === 0 ? (session.portrait ? "위쪽" : "왼쪽")
+                                                     : slot === 1 ? (session.portrait ? "아래쪽" : "오른쪽") : ""
+                    width: choices.width
+                    height: Math.max(56, implicitContentHeight + topPadding + bottomPadding)
+                    leftPadding: 16
+                    rightPadding: 12
+                    topPadding: 8
+                    bottomPadding: 8
+                    opacity: 1
+                    marked: slot >= 0
+                    enabled: !panel.busy && !session.canRestore && !unavailable && (marked || session.selected.length < 2)
+                    text: modelData.title || "제목 없는 창"
+                    Accessible.role: Accessible.CheckBox
+                    Accessible.checkable: true
+                    Accessible.checked: marked
+                    Accessible.description: unavailable || position
+                    Accessible.onToggleAction: if (enabled) session.toggle(modelData.id)
+                    onClicked: session.toggle(modelData.id)
+                    onActiveFocusChanged: if (activeFocus) choices.positionViewAtIndex(index, ListView.Contain)
+                    contentItem: Item {
+                        implicitHeight: rowContent.implicitHeight
+                        transform: Translate { y: row.pressDepth }
+                        RowLayout {
+                            id: rowContent
+                            anchors.fill: parent
+                            spacing: 10
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: row.text
+                                    textFormat: Text.PlainText
+                                    color: row.unavailable ? panel.theme.secondary : panel.theme.ink
+                                    font.family: panel.textFamily
+                                    font.pixelSize: Design.typeScale.body
+                                    maximumLineCount: 2
+                                    elide: Text.ElideRight
+                                    wrapMode: Text.WrapAnywhere
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    visible: row.unavailable !== ""
+                                    text: row.unavailable
+                                    textFormat: Text.PlainText
+                                    color: panel.theme.secondary
+                                    font.family: panel.textFamily
+                                    font.pixelSize: Design.typeScale.caption
+                                    wrapMode: Text.Wrap
+                                }
+                            }
+                            // The chosen side is a filled badge. An open slot is not marked at all.
+                            Rectangle {
+                                visible: row.marked
+                                Layout.preferredHeight: 26
+                                Layout.preferredWidth: badge.implicitWidth + 20
+                                radius: 13
+                                color: panel.theme.berry
+                                Text {
+                                    id: badge
+                                    anchors.centerIn: parent
+                                    text: row.position
+                                    color: panel.controlTheme.paper
+                                    font.family: panel.textFamily
+                                    font.pixelSize: Design.typeScale.caption
+                                    font.weight: Font.Bold
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Text {
+                Layout.fillWidth: true
+                visible: !session.canRestore
+                color: panel.theme.secondary
+                font.family: panel.textFamily
+                font.pixelSize: Design.typeScale.caption
+                wrapMode: Text.Wrap
+                text: "최대화·전체 화면 창은 일반 크기로 돌려놓으세요. 칸이 창의 최소 크기보다 크거나 같아야 합니다."
+            }
         }
-        PadButton {
-            objectName: "pairApply"
+
+        Rectangle {
             Layout.fillWidth: true
-            primary: true
-            enabled: !panel.busy && (session.canRestore || session.selected.length === 2)
-            text: session.canRestore ? "원래 배치로 복원" : "나란히 배치"
-            symbol: session.canRestore ? "restore" : "columns"
-            onClicked: session.request(session.canRestore ? "restore" : "pair")
+            Layout.fillHeight: panel.width >= 600
+            Layout.preferredWidth: 2
+            Layout.alignment: Qt.AlignTop
+            implicitHeight: side.implicitHeight + 32
+            radius: 20
+            color: panel.theme.card
+            ColumnLayout {
+                id: side
+                anchors.fill: parent
+                anchors.margins: 16
+                spacing: 12
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: panel.width >= 600 ? 150 : 96
+                    radius: 14
+                    color: panel.theme.tint
+                    GridLayout {
+                        anchors.fill: parent
+                        anchors.margins: 8
+                        columns: session.portrait ? 1 : 2
+                        columnSpacing: 6
+                        rowSpacing: 6
+                        readonly property var parts: session.ratio.split(":").map(Number)
+                        Pane {
+                            slot: 0
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            Layout.preferredWidth: session.portrait ? 1 : parent.parts[0]
+                            Layout.preferredHeight: session.portrait ? parent.parts[0] : 1
+                        }
+                        Pane {
+                            slot: 1
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            Layout.preferredWidth: session.portrait ? 1 : parent.parts[1]
+                            Layout.preferredHeight: session.portrait ? parent.parts[1] : 1
+                        }
+                    }
+                }
+                Text {
+                    text: session.portrait ? "위 : 아래" : "왼쪽 : 오른쪽"
+                    color: panel.theme.secondary
+                    font.family: panel.textFamily
+                    font.pixelSize: Design.typeScale.caption
+                }
+                Segmented {
+                    objectName: "pairRatio"
+                    theme: panel.controlTheme
+                    Layout.fillWidth: true
+                    color: panel.controlTheme.paper
+                    enabled: !panel.busy && (session.listed || session.canRestore)
+                    opacity: enabled ? 1 : 0.48
+                    label: session.portrait ? "위쪽과 아래쪽 비율" : "왼쪽과 오른쪽 비율"
+                    options: [["1:1", "1:1"], ["2:1", "2:1"], ["1:2", "1:2"]]
+                    current: session.ratio
+                    onChosen: value => session.request(session.canRestore ? "ratio" : "list", value)
+                }
+                Item { Layout.fillHeight: true; visible: panel.width >= 600 }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    PadButton {
+                        objectName: "pairRefresh"
+                        Layout.fillWidth: true
+                        filled: false
+                        text: session.listed ? "새로고침" : "창 목록 열기"
+                        enabled: !panel.busy
+                        onClicked: panel.refresh()
+                    }
+                    PadButton {
+                        objectName: "pairSwap"
+                        Layout.fillWidth: true
+                        filled: false
+                        visible: session.canRestore
+                        enabled: !panel.busy
+                        text: "자리 바꾸기"
+                        symbol: "swap"
+                        onClicked: session.request("swap")
+                    }
+                }
+                PadButton {
+                    objectName: "pairApply"
+                    Layout.fillWidth: true
+                    implicitHeight: 56
+                    curve: 28
+                    strong: true
+                    enabled: !panel.busy && (session.canRestore || session.selected.length === 2)
+                    text: session.canRestore ? "원래 배치로 복원" : "나란히 배치"
+                    symbol: session.canRestore ? "restore" : "columns"
+                    onClicked: session.request(session.canRestore ? "restore" : "pair")
+                }
+            }
         }
     }
 }

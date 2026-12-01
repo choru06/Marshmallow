@@ -16,7 +16,7 @@ Item {
     clip: true
     // Tall enough for the open windows, and a fixed working height while pairing.
     implicitHeight: choosingPair || slide > 0 ? 500
-                  : Math.max(160, Math.min(420, list.contentHeight)) + actions.implicitHeight + 10
+                  : Math.max(168, Math.min(420, list.contentHeight)) + actions.implicitHeight + 10
     Behavior on slide {
         enabled: page.slideDistance > 0
         NumberAnimation {
@@ -53,7 +53,13 @@ Item {
         target: page.stateModel
         function onWindowsChanged() { page.syncWindows(); }
     }
-    Component.onCompleted: syncWindows()
+    Component.onCompleted: {
+        syncWindows();
+        if (stateModel.pairingRequested === true) {
+            stateModel.pairingRequested = false;
+            openPairing();
+        }
+    }
 
     function openPairing() {
         if (stateModel.pairingVerified !== true || choosingPair) return;
@@ -76,60 +82,71 @@ Item {
         enabled: !page.choosingPair
         opacity: Math.max(0, Math.min(1, 1 - page.slide))
         transform: Translate { x: -page.slideDistance * page.slide }
-        ListView {
+        // Windows are cards in a grid: an icon to recognise the app and room for a long title.
+        GridView {
             id: list
+            readonly property int columns: width >= 520 ? 2 : 1
             Layout.fillWidth: true
             Layout.fillHeight: true
+            Layout.leftMargin: -4
+            Layout.rightMargin: -4
             clip: true
-            spacing: 8
+            cellWidth: Math.floor(width / columns)
+            cellHeight: 84
             boundsBehavior: Flickable.StopAtBounds
             model: windowModel
             ScrollBar.vertical: ScrollBar {}
-            delegate: Button {
-                id: row
+            delegate: Item {
+                id: card
                 required property int index
                 required property string windowId
                 required property string caption
                 required property string iconName
                 required property string appId
-                width: list.width
-                height: 64
-                leftPadding: 16
-                rightPadding: 16
-                property string windowTitle: caption || qsTr("제목 없는 창")
-                focusPolicy: Qt.StrongFocus
-                Accessible.name: windowTitle
-                Accessible.description: qsTr("이 창으로 전환")
-                onClicked: page.stateModel.runAction("activate", windowId)
-                onActiveFocusChanged: if (activeFocus) list.positionViewAtIndex(index, ListView.Contain)
-                background: PressSurface {
-                    id: rowFace
-                    theme: page.theme
-                    pressed: row.down
-                    hovered: row.hovered
-                    keyboardFocus: row.visualFocus
-                }
-                contentItem: RowLayout {
-                    spacing: 12
-                    transform: Translate { x: rowFace.contentOffsetX; y: rowFace.contentOffset }
-                    Image {
-                        source: Artwork.AppIcons.windowSource({icon: row.iconName, appId: row.appId})
-                        sourceSize: Qt.size(32, 32)
-                        Layout.preferredWidth: 32
-                        Layout.preferredHeight: 32
-                        fillMode: Image.PreserveAspectFit
+                width: list.cellWidth
+                height: list.cellHeight
+                Button {
+                    id: row
+                    anchors.fill: parent
+                    anchors.margins: 4
+                    leftPadding: 16
+                    rightPadding: 16
+                    property string windowTitle: card.caption || qsTr("제목 없는 창")
+                    focusPolicy: Qt.StrongFocus
+                    Accessible.name: windowTitle
+                    Accessible.description: qsTr("이 창으로 전환")
+                    onClicked: page.stateModel.runAction("activate", card.windowId)
+                    onActiveFocusChanged: if (activeFocus) list.positionViewAtIndex(card.index, GridView.Contain)
+                    background: PressSurface {
+                        id: rowFace
+                        theme: page.theme
+                        pressed: row.down
+                        hovered: row.hovered
+                        keyboardFocus: row.visualFocus
+                        curve: 20
                     }
-                    Text {
-                        Layout.fillWidth: true
-                        text: row.windowTitle
-                        textFormat: Text.PlainText
-                        font.family: page.theme.fontFamily
-                        font.variableAxes: page.theme.fontAxes(Font.Normal)
-                        font.pixelSize: 16
-                        color: rowFace.foreground
-                        maximumLineCount: 2
-                        wrapMode: Text.Wrap
-                        elide: Text.ElideRight
+                    contentItem: RowLayout {
+                        spacing: 14
+                        transform: Translate { x: rowFace.contentOffsetX; y: rowFace.contentOffset }
+                        Image {
+                            source: Artwork.AppIcons.windowSource({icon: card.iconName, appId: card.appId})
+                            sourceSize: Qt.size(48, 48)
+                            Layout.preferredWidth: 40
+                            Layout.preferredHeight: 40
+                            fillMode: Image.PreserveAspectFit
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: row.windowTitle
+                            textFormat: Text.PlainText
+                            font.family: page.theme.fontFamily
+                            font.variableAxes: page.theme.fontAxes(Font.Normal)
+                            font.pixelSize: 16
+                            color: rowFace.foreground
+                            maximumLineCount: 2
+                            wrapMode: Text.Wrap
+                            elide: Text.ElideRight
+                        }
                     }
                 }
             }
