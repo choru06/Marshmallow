@@ -10,7 +10,7 @@ Item {
     readonly property var theme: stateModel.theme
     readonly property var center: stateModel.notify
     readonly property var notes: center ? center.list : []
-    implicitHeight: Math.max(150, Math.min(520, list.contentHeight + 60))
+    implicitHeight: Math.max(190, Math.min(520, list.contentHeight + 60))
 
     ColumnLayout {
         anchors.fill: parent
@@ -33,8 +33,18 @@ Item {
                 onCloseRequested: modelData.dismiss()
                 onActivated: page.stateModel.page = ""
             }
+            Mascot {
+                id: resting
+                visible: list.count === 0
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: Math.max(0, parent.height / 2 - height - 8)
+                theme: page.theme
+                mood: "sleep"
+            }
             Text {
-                anchors.centerIn: parent
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.top: resting.bottom
+                anchors.topMargin: 12
                 visible: list.count === 0
                 text: "새 알림이 없습니다."
                 color: page.theme.secondary

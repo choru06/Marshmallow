@@ -112,14 +112,31 @@ FocusScope {
                         font.weight: Font.Bold
                         Accessible.role: Accessible.Heading
                     }
-                    Text {
-                        Layout.fillWidth: true
+                    Button {
+                        id: dateButton
                         visible: view.shown === "controls"
+                        Layout.leftMargin: -10
+                        Layout.topMargin: -6
+                        leftPadding: 10
+                        rightPadding: 10
+                        implicitHeight: 36
+                        focusPolicy: Qt.StrongFocus
                         text: Qt.locale("ko_KR").toString(view.stateModel.clock.date, "M월 d일 dddd")
-                        color: view.theme.secondary
-                        font.family: view.theme.fontFamily
-                        font.variableAxes: view.theme.fontAxes(Font.Normal)
-                        font.pixelSize: view.theme.typeScale.control
+                        Accessible.name: text + ", 달력 " + (view.stateModel.calendarOpen ? "접기" : "펼치기")
+                        onClicked: view.stateModel.calendarOpen = !view.stateModel.calendarOpen
+                        background: Rectangle {
+                            radius: height / 2
+                            color: dateButton.down || dateButton.visualFocus ? view.theme.pressed
+                                 : view.stateModel.calendarOpen ? view.theme.tint : dateButton.hovered ? view.theme.hover : "transparent"
+                        }
+                        contentItem: Text {
+                            text: dateButton.text
+                            verticalAlignment: Text.AlignVCenter
+                            color: view.stateModel.calendarOpen ? view.theme.berry : view.theme.secondary
+                            font.family: view.theme.fontFamily
+                            font.variableAxes: view.theme.fontAxes(Font.Normal)
+                            font.pixelSize: view.theme.typeScale.control
+                        }
                     }
                 }
                 TouchButton {

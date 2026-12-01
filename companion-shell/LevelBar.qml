@@ -11,7 +11,9 @@ Slider {
     // The reported level. The handle follows it except while a finger holds it.
     property real level: 0
     signal settled(int amount)
-    onLevelChanged: if (!pressed) { value = level; sent = Math.round(level); }
+    // True while a finger or the pointer is dragging the bar.
+    property bool held: false
+    onLevelChanged: if (!held) { value = level; sent = Math.round(level); }
     Component.onCompleted: { value = level; sent = Math.round(level); }
 
     implicitHeight: 48
@@ -29,10 +31,46 @@ Slider {
             settled(amount);
         }
     }
-    onPressedChanged: if (!pressed) { whileDragging.stop(); commit(); }
+    // Keyboard steps apply at once.
+    onMoved: if (!held) commit()
     // Apply the level while the finger is still down, a few times a second.
-    onMoved: pressed ? whileDragging.start() : commit()
     Timer { id: whileDragging; interval: 140; onTriggered: bar.commit() }
+
+    // The bar moves by how far it is dragged, not to where it is touched. A tap on the
+    // label must never send the volume or the backlight to the far end.
+    MouseArea {
+        id: grab
+        anchors.fill: parent
+        z: 1
+        property real startX: 0
+        property real startValue: 0
+        property bool dragging: false
+        preventStealing: dragging
+        onPressed: mouse => {
+            startX = mouse.x;
+            startValue = bar.value;
+            dragging = false;
+            bar.forceActiveFocus(Qt.MouseFocusReason);
+        }
+        onPositionChanged: mouse => {
+            const moved = mouse.x - startX;
+            if (!dragging && Math.abs(moved) < 8) return;
+            dragging = true;
+            bar.held = true;
+            bar.value = Math.max(bar.from, Math.min(bar.to, startValue + moved / width * (bar.to - bar.from)));
+            whileDragging.start();
+        }
+        function finish() {
+            if (!dragging) return;
+            dragging = false;
+            whileDragging.stop();
+            bar.value = Math.round(bar.value / bar.stepSize) * bar.stepSize;
+            bar.commit();
+            bar.held = false;
+        }
+        onReleased: finish()
+        onCanceled: finish()
+    }
 
     background: Rectangle {
         radius: height / 2
@@ -42,9 +80,9 @@ Slider {
             height: parent.height
             width: Math.max(parent.height, bar.visualPosition * parent.width)
             radius: height / 2
-            color: bar.visualFocus || bar.pressed ? bar.theme.pressed : bar.theme.tint
+            color: bar.visualFocus || bar.held ? bar.theme.pressed : bar.theme.tint
             Behavior on width {
-                enabled: bar.theme.motionEnabled && !bar.pressed
+                enabled: bar.theme.motionEnabled && !bar.held
                 NumberAnimation { duration: bar.theme.duration(160); easing.type: Easing.OutCubic }
             }
             Behavior on color {
@@ -57,7 +95,7 @@ Slider {
             x: fill.width - width - 9
             anchors.verticalCenter: parent.verticalCenter
             width: 4
-            height: bar.pressed ? 26 : 20
+            height: bar.held ? 26 : 20
             radius: 2
             color: bar.theme.berry
             Behavior on height {

@@ -24,6 +24,14 @@ Scope {
     property string homeAction: ""
     property var modules: []
     property var sessionActions: []
+    property bool captureReady: false
+    property bool calendarOpen: false
+    // Take the picture once the sheet has left the screen.
+    Timer { id: captureDelay; interval: 520; onTriggered: scene.runAction("capture", "") }
+    function captureScreen() {
+        page = "";
+        captureDelay.restart();
+    }
     property var windows: []
     property bool pairingVerified: false
     property bool pairingRequested: false
@@ -206,6 +214,7 @@ Scope {
         function showApps(): void { scene.openPage("apps"); }
         function showWindows(): void { scene.openPage("windows"); }
         function showAppearance(): void { scene.openPage("appearance"); }
+        function showCalendar(): void { scene.openPage("controls"); scene.calendarOpen = true; }
         function showNotifications(): void { scene.openPage(scene.notify ? "notifications" : "controls"); }
         function showPairing(): void {
             scene.pairingRequested = scene.pairingVerified;
@@ -225,6 +234,7 @@ Scope {
         actionMessage = "";
         if (name === "windows") refreshWindows();
         if (name === "controls" || name === "appearance") readSound.running = true;
+        if (name !== "controls") calendarOpen = false;
     }
     Timer { id: closeRefresh; interval: 450; onTriggered: scene.refreshWindows() }
     function refreshWindows() {
@@ -345,6 +355,7 @@ Scope {
                     scene.homeAction = result.value.homeAction || "";
                     scene.modules = result.value.modules;
                     scene.sessionActions = result.value.session || [];
+                    scene.captureReady = result.value.capture === true;
                     scene.pairingVerified = result.value.pairing === true;
                     scene.windowStateModule = result.value.windowState === true;
                     scene.notificationModule = result.value.notifications === true;
@@ -397,6 +408,8 @@ Scope {
                     if (action.verb === "activate" || action.verb === "close") scene.refreshWindows();
                 } else if (scene.deviceVerbs.includes(action.verb)) {
                     scene.device = result.value;
+                } else if (action.verb === "capture") {
+                    scene.showNotice("화면을 저장했습니다");
                 } else if (action.verb === "close") {
                     // The window needs a moment to go, or to ask about unsaved work.
                     closeRefresh.restart();
@@ -448,6 +461,91 @@ Scope {
         WlrLayershell.namespace: "marshmallow-dockarea"
         WlrLayershell.layer: WlrLayer.Bottom
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+    }
+    // "Today" card on the desktop, under every window: the time, the date and the marshmallow.
+    readonly property string greeting: {
+        const hour = clock.date.getHours();
+        return hour >= 5 && hour < 11 ? "좋은 아침이에요" : hour < 17 ? "좋은 오후예요"
+             : hour < 22 ? "좋은 저녁이에요" : "늦은 밤이에요";
+    }
+    readonly property string mood: quiet || clock.date.getHours() >= 23 || clock.date.getHours() < 6 ? "sleep"
+                                 : cheering ? "happy" : "calm"
+    property bool cheering: false
+    property int knownNotes: 0
+    readonly property int noteCount: notify ? notify.count : 0
+    onNoteCountChanged: {
+        if (noteCount > knownNotes) { cheering = true; calmDown.restart(); }
+        knownNotes = noteCount;
+    }
+    Timer { id: calmDown; interval: 3200; onTriggered: scene.cheering = false }
+    PanelWindow {
+        id: today
+        readonly property int pad: 22
+        screen: scene.targetScreen
+        visible: scene.theme.desktopWidget === true
+        anchors.top: true
+        anchors.left: true
+        margins.top: 72
+        margins.left: 24
+        implicitWidth: todayCard.width + 2 * pad
+        implicitHeight: todayCard.height + 2 * pad
+        color: "transparent"
+        // Decoration only: every touch goes to the desktop underneath.
+        mask: Region {}
+        exclusionMode: ExclusionMode.Ignore
+        WlrLayershell.namespace: "marshmallow-today"
+        WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+        WlrLayershell.layer: WlrLayer.Bottom
+        Rectangle {
+            id: todayCard
+            x: today.pad
+            y: today.pad
+            width: todayRow.implicitWidth + 44
+            height: todayRow.implicitHeight + 36
+            radius: 28
+            color: scene.panelColor
+            SurfaceShadow { dark: scene.theme.isDark; cornerRadius: todayCard.radius }
+            RowLayout {
+                id: todayRow
+                anchors.centerIn: parent
+                spacing: 20
+                Mascot {
+                    theme: scene.theme
+                    mood: scene.mood
+                    Layout.alignment: Qt.AlignBottom
+                    Layout.bottomMargin: 6
+                }
+                ColumnLayout {
+                    spacing: 4
+                    Text {
+                        text: Qt.formatTime(scene.clock.date, "HH:mm")
+                        color: scene.theme.ink
+                        font.family: scene.theme.fontFamily
+                        font.variableAxes: scene.theme.fontAxes(Font.Bold)
+                        font.weight: Font.Bold
+                        font.pixelSize: 52
+                        lineHeight: 0.9
+                    }
+                    Text {
+                        text: Qt.locale("ko_KR").toString(scene.clock.date, "M월 d일 dddd")
+                        color: scene.theme.ink
+                        font.family: scene.theme.fontFamily
+                        font.variableAxes: scene.theme.fontAxes(Font.Normal)
+                        font.pixelSize: scene.theme.typeScale.body
+                    }
+                    Text {
+                        text: scene.shellTimer.running ? "타이머 " + Math.floor(scene.shellTimer.remaining / 60) + ":" + String(scene.shellTimer.remaining % 60).padStart(2, "0")
+                            : scene.quiet ? "방해 금지 중이에요"
+                            : scene.noteCount > 0 ? "새 알림 " + scene.noteCount + "개"
+                            : scene.greeting
+                        color: scene.theme.secondary
+                        font.family: scene.theme.fontFamily
+                        font.variableAxes: scene.theme.fontAxes(Font.Normal)
+                        font.pixelSize: scene.theme.typeScale.caption + 1
+                    }
+                }
+            }
+        }
     }
     // The flat bar behind the chips while a window is maximized. It sits one layer below them.
     PanelWindow {
@@ -598,6 +696,20 @@ Scope {
                     Connections {
                         target: toast.modelData
                         function onClosed() { scene.notify.dismissPopup(toast.modelData); }
+                    }
+                    // Push a popup sideways to put it away. It stays in the list.
+                    DragHandler {
+                        target: toast
+                        yAxis.enabled: false
+                        onActiveChanged: {
+                            if (active) return;
+                            if (Math.abs(toast.x) > 110) scene.notify.dismissPopup(toast.modelData);
+                            else toast.x = 0;
+                        }
+                    }
+                    Behavior on x {
+                        enabled: scene.theme.motionEnabled
+                        NumberAnimation { duration: scene.theme.duration(220); easing.type: Easing.OutBack }
                     }
                     readonly property bool moving: scene.theme.motionEnabled && scene.theme.travel > 0
                     opacity: 0
