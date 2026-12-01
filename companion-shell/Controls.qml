@@ -459,6 +459,14 @@ Item {
                     }
                 }
                 ListRow {
+                    objectName: "openMemo"
+                    theme: controls.theme
+                    text: "메모"
+                    note: controls.theme.memo.trim().split("\n")[0].slice(0, 18)
+                    symbol: "edit"
+                    onClicked: controls.stateModel.openPage("memo")
+                }
+                ListRow {
                     objectName: "captureScreen"
                     theme: controls.theme
                     visible: controls.stateModel.captureReady === true

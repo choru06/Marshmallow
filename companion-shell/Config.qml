@@ -19,6 +19,7 @@ Scope {
     property bool doNotDisturb: false
     // A small card on the desktop with the time and the marshmallow.
     property bool desktopWidget: true
+    property string memo: ""
     readonly property var defaultPinned: ["org.kde.dolphin", "firefox", "org.kde.konsole", "org.kde.kate", "systemsettings"]
     property string fontChoice: "rounded"
     property bool useSystemFont: false
@@ -170,6 +171,7 @@ Scope {
             shellNotifications: flag(data.shellNotifications, false),
             doNotDisturb: flag(data.doNotDisturb, false),
             desktopWidget: flag(data.desktopWidget, true),
+            memo: typeof data.memo === "string" ? data.memo.slice(0, 2000) : "",
             pinnedApps: Array.isArray(data.pinnedApps)
                 ? data.pinnedApps.filter(id => typeof id === "string" && /^[\w.-]{1,120}$/.test(id)).slice(0, 8)
                 : defaultPinned,

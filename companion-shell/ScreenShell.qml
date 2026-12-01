@@ -131,6 +131,14 @@ Scope {
         return rows;
     }
     AppLaunch.AppLauncher { id: pinnedLauncher; dark: scene.theme.isDark === true }
+    function togglePinned(entry) {
+        const pins = (theme.pinnedApps || []).slice();
+        const at = pins.findIndex(id => String(id).toLowerCase() === String(entry.id).toLowerCase());
+        if (at >= 0) pins.splice(at, 1);
+        else if (pins.length < 8) pins.push(entry.id);
+        else return;
+        theme.setOption("pinnedApps", pins);
+    }
     function launchPinned(row) {
         dismissDock();
         // An app that is already open comes to the front instead of starting again.
@@ -151,7 +159,7 @@ Scope {
     property bool dockPendingKeyboard: false
     property bool dockTouch: false
     readonly property bool dockShown: !dockAutomatic || (dockRequested && page === "")
-    readonly property bool dockProtected: dockKeyboardGrant || edgePress.pressed || dockPress.active || dockApps.down || dockHome.down || dockWindows.down
+    readonly property bool dockProtected: dock.bubbleMenu || dockKeyboardGrant || edgePress.pressed || dockPress.active || dockApps.down || dockHome.down || dockWindows.down
                                         || (dockKeyboard && (dockApps.visualFocus || dockHome.visualFocus || dockWindows.visualFocus))
                                         || (!dockTouch && (edgeHover.hovered || dockHover.hovered))
     function revealDock(keyboard, touch) {
@@ -216,6 +224,7 @@ Scope {
         function searchApps(text: string): void { scene.initialQuery = text; scene.openPage("apps"); }
         function showWindows(): void { scene.openPage("windows"); }
         function showAppearance(): void { scene.openPage("appearance"); }
+        function showMemo(): void { scene.openPage("memo"); }
         function showCalendar(): void { scene.openPage("controls"); scene.calendarOpen = true; }
         function showNotifications(): void { scene.openPage(scene.notify ? "notifications" : "controls"); }
         function showPairing(): void {
@@ -460,7 +469,7 @@ Scope {
         anchors { bottom: true; left: true; right: true }
         implicitHeight: 1
         exclusionMode: ExclusionMode.Normal
-        exclusiveZone: dock.implicitHeight - dockShadow.padding
+        exclusiveZone: dock.baseHeight - dockShadow.padding
         color: "transparent"
         mask: Region {}
         WlrLayershell.namespace: "marshmallow-dockarea"
@@ -470,8 +479,8 @@ Scope {
     // "Today" card on the desktop, under every window: the time, the date and the marshmallow.
     readonly property string greeting: {
         const hour = clock.date.getHours();
-        return hour >= 5 && hour < 11 ? "좋은 아침이에요" : hour < 17 ? "좋은 오후예요"
-             : hour < 22 ? "좋은 저녁이에요" : "늦은 밤이에요";
+        return hour < 5 || hour >= 22 ? "늦은 밤이에요" : hour < 11 ? "좋은 아침이에요"
+             : hour < 17 ? "좋은 오후예요" : "좋은 저녁이에요";
     }
     readonly property string mood: quiet || clock.date.getHours() >= 23 || clock.date.getHours() < 6 ? "sleep"
                                  : cheering ? "happy" : "calm"
@@ -537,6 +546,18 @@ Scope {
                         font.family: scene.theme.fontFamily
                         font.variableAxes: scene.theme.fontAxes(Font.Normal)
                         font.pixelSize: scene.theme.typeScale.body
+                    }
+                    Text {
+                        visible: text !== ""
+                        Layout.maximumWidth: 240
+                        text: scene.theme.memo.trim().split("\n")[0]
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        color: scene.theme.berry
+                        font.family: scene.theme.fontFamily
+                        font.variableAxes: scene.theme.fontAxes(Font.Bold)
+                        font.weight: Font.Bold
+                        font.pixelSize: scene.theme.typeScale.control
                     }
                     Text {
                         text: scene.shellTimer.running ? (scene.shellTimer.focus ? "집중 중 · " : "타이머 ") + Math.floor(scene.shellTimer.remaining / 60) + ":" + String(scene.shellTimer.remaining % 60).padStart(2, "0")
@@ -905,6 +926,34 @@ Scope {
         id: dock
         readonly property int contentInset: 8
         readonly property int buttonSize: 56
+        readonly property int baseHeight: dockRow.implicitHeight + 2 * (contentInset + dockShadow.padding)
+        // A small label above a dock icon. A long press turns it into a menu for that app.
+        property string bubbleText: ""
+        property var bubbleRow: null
+        property Item bubbleItem: null
+        property bool bubbleMenu: false
+        readonly property bool bubbleShown: bubbleText !== "" && scene.dockShown
+        function showBubble(text, item, row, menu) {
+            bubbleRest.stop();
+            bubbleText = text;
+            bubbleItem = item;
+            bubbleRow = row;
+            bubbleMenu = menu === true && row !== null;
+            if (bubbleMenu) bubbleRest.restart();
+        }
+        function hideBubble() {
+            bubbleRest.stop();
+            bubbleText = "";
+            bubbleRow = null;
+            bubbleItem = null;
+            bubbleMenu = false;
+        }
+        function leaveBubble(item) { if (bubbleItem === item && !bubbleMenu) hideBubble(); }
+        Timer { id: bubbleRest; interval: 5000; onTriggered: dock.hideBubble() }
+        Connections {
+            target: scene
+            function onDockShownChanged() { if (!scene.dockShown) dock.hideBubble(); }
+        }
         property real reveal: scene.dockShown ? 1 : 0
         Behavior on reveal {
             NumberAnimation {
@@ -916,9 +965,16 @@ Scope {
         screen: scene.targetScreen
         anchors.bottom: true
         implicitWidth: dockRow.implicitWidth + 2 * (contentInset + dockShadow.padding)
-        implicitHeight: dockRow.implicitHeight + 2 * (contentInset + dockShadow.padding)
+        // The window grows upwards while a label or menu is showing. The dock itself does not move.
+        implicitHeight: baseHeight + (bubbleShown ? bubble.height + 12 : 0)
         color: "transparent"
         mask: Region {
+            Region {
+                x: Math.round(bubble.x); y: Math.round(bubble.y)
+                width: dock.bubbleShown && dock.bubbleMenu ? bubble.width : 0
+                height: dock.bubbleShown && dock.bubbleMenu ? bubble.height : 0
+                radius: bubble.radius
+            }
             Region {
                 id: dockHit
                 x: Math.round(dockBody.x); y: Math.round(dockBody.y)
@@ -937,9 +993,9 @@ Scope {
         Rectangle {
             id: dockBody
             x: dockShadow.padding
-            y: dockShadow.padding + (1 - dock.reveal) * scene.theme.travel * Math.min(1, scene.theme.motionStrength)
+            y: parent.height - dock.baseHeight + dockShadow.padding + (1 - dock.reveal) * scene.theme.travel * Math.min(1, scene.theme.motionStrength)
             width: parent.width - 2 * dockShadow.padding
-            height: parent.height - 2 * dockShadow.padding
+            height: dock.baseHeight - 2 * dockShadow.padding
             radius: Math.min(width / 2, height / 2)
             antialiasing: radius > 0
             color: scene.panelColor
@@ -963,6 +1019,13 @@ Scope {
                 }
             }
             Keys.onEscapePressed: scene.dismissDock()
+            // Pushing the dock upwards opens the app library.
+            DragHandler {
+                target: null
+                xAxis.enabled: false
+                dragThreshold: 12
+                onActiveTranslationChanged: if (active && activeTranslation.y < -28) scene.openPage("apps")
+            }
             SurfaceShadow { id: dockShadow; dark: scene.theme.isDark; cornerRadius: dockBody.radius }
             RowLayout {
                 id: dockRow
@@ -972,6 +1035,8 @@ Scope {
                 TouchButton {
                     id: dockApps
                     theme: scene.theme
+                    onHoveredChanged: hovered ? dock.showBubble(label, dockApps, null, false) : dock.leaveBubble(dockApps)
+                    onVisualFocusChanged: visualFocus ? dock.showBubble(label, dockApps, null, false) : dock.leaveBubble(dockApps)
                     Layout.preferredWidth: dock.buttonSize
                     Layout.preferredHeight: dock.buttonSize
                     curve: dock.buttonSize / 2
@@ -1003,7 +1068,11 @@ Scope {
                         Accessible.name: modelData.entry.name + (modelData.running ? ", 실행 중" : "")
                         Keys.onReturnPressed: scene.launchPinned(modelData)
                         Keys.onEnterPressed: scene.launchPinned(modelData)
-                        onClicked: scene.launchPinned(modelData)
+                        Keys.onMenuPressed: dock.showBubble(modelData.entry.name, pinned, modelData, true)
+                        onClicked: dock.bubbleMenu ? dock.hideBubble() : scene.launchPinned(modelData)
+                        onPressAndHold: dock.showBubble(modelData.entry.name, pinned, modelData, true)
+                        onHoveredChanged: hovered ? dock.showBubble(modelData.entry.name, pinned, modelData, false) : dock.leaveBubble(pinned)
+                        onVisualFocusChanged: visualFocus ? dock.showBubble(modelData.entry.name, pinned, modelData, false) : dock.leaveBubble(pinned)
                         background: PressSurface {
                             id: pinnedFace
                             theme: scene.theme
@@ -1063,6 +1132,8 @@ Scope {
                 TouchButton {
                     id: dockHome
                     theme: scene.theme
+                    onHoveredChanged: hovered ? dock.showBubble(label, dockHome, null, false) : dock.leaveBubble(dockHome)
+                    onVisualFocusChanged: visualFocus ? dock.showBubble(label, dockHome, null, false) : dock.leaveBubble(dockHome)
                     Layout.preferredWidth: dock.buttonSize
                     Layout.preferredHeight: dock.buttonSize
                     curve: dock.buttonSize / 2
@@ -1078,6 +1149,8 @@ Scope {
                 TouchButton {
                     id: dockWindows
                     theme: scene.theme
+                    onHoveredChanged: hovered ? dock.showBubble(label, dockWindows, null, false) : dock.leaveBubble(dockWindows)
+                    onVisualFocusChanged: visualFocus ? dock.showBubble(label, dockWindows, null, false) : dock.leaveBubble(dockWindows)
                     Layout.preferredWidth: dock.buttonSize
                     Layout.preferredHeight: dock.buttonSize
                     curve: dock.buttonSize / 2
@@ -1088,6 +1161,80 @@ Scope {
                     Keys.onReturnPressed: scene.openPage("windows")
                     Keys.onEnterPressed: scene.openPage("windows")
                     onClicked: scene.openPage("windows")
+                }
+            }
+        }
+        Rectangle {
+            id: bubble
+            readonly property bool pinnedApp: !!dock.bubbleRow && dock.bubbleRow.pinned === true
+            readonly property real anchorX: dock.bubbleItem ? dock.bubbleItem.mapToItem(dockBody.parent, dock.bubbleItem.width / 2, 0).x : parent.width / 2
+            readonly property color text: scene.theme.isDark ? scene.theme.ink : scene.theme.paper
+            visible: dock.bubbleShown
+            x: Math.max(4, Math.min(parent.width - width - 4, anchorX - width / 2))
+            y: dockBody.y - height - 10
+            width: bubbleColumn.implicitWidth + 24
+            height: bubbleColumn.implicitHeight + (dock.bubbleMenu ? 20 : 14)
+            radius: dock.bubbleMenu ? 18 : height / 2
+            color: scene.theme.isDark ? scene.theme.card : scene.theme.ink
+            scale: dock.bubbleShown ? 1 : 0.9
+            transformOrigin: Item.Bottom
+            Behavior on scale {
+                enabled: scene.theme.motionEnabled && scene.theme.travel > 0
+                NumberAnimation { duration: scene.theme.duration(200); easing.type: Easing.OutBack }
+            }
+            Column {
+                id: bubbleColumn
+                anchors.centerIn: parent
+                spacing: 8
+                Text {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: dock.bubbleText
+                    textFormat: Text.PlainText
+                    color: bubble.text
+                    font.family: scene.theme.fontFamily
+                    font.variableAxes: scene.theme.fontAxes(Font.Bold)
+                    font.weight: Font.Bold
+                    font.pixelSize: 14
+                }
+                Row {
+                    visible: dock.bubbleMenu
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    spacing: 6
+                    Repeater {
+                        model: dock.bubbleMenu ? [["new", "새 창"], ["pin", bubble.pinnedApp ? "독에서 빼기" : "독에 고정"]] : []
+                        QQC.Button {
+                            id: choice
+                            required property var modelData
+                            implicitHeight: 44
+                            leftPadding: 14
+                            rightPadding: 14
+                            focusPolicy: Qt.NoFocus
+                            Accessible.name: modelData[1]
+                            onClicked: {
+                                const row = dock.bubbleRow;
+                                dock.hideBubble();
+                                if (!row) return;
+                                if (modelData[0] === "new") {
+                                    scene.dismissDock();
+                                    pinnedLauncher.launch(row.entry, scene.theme.styleApps, scene.theme.flavour);
+                                } else {
+                                    scene.togglePinned(row.entry);
+                                }
+                            }
+                            background: Rectangle {
+                                radius: height / 2
+                                color: Qt.rgba(bubble.text.r, bubble.text.g, bubble.text.b, choice.down ? 0.3 : 0.16)
+                            }
+                            contentItem: Text {
+                                text: choice.modelData[1]
+                                verticalAlignment: Text.AlignVCenter
+                                color: bubble.text
+                                font.family: scene.theme.fontFamily
+                                font.variableAxes: scene.theme.fontAxes(Font.Normal)
+                                font.pixelSize: 14
+                            }
+                        }
+                    }
                 }
             }
         }
