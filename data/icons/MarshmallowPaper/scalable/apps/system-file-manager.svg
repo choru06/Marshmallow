@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
   <!-- SPDX-License-Identifier: MIT · Marshmallow contributors -->
   <title>파일 관리자</title>
-  <g opacity="0.06" transform="translate(0 3)"><path d="M5 23Q5 16 12 16H23Q26 16 29 20L32 23H52Q59 23 59 30V47Q59 53 52 53H12Q5 53 5 46Z" fill="#30473C"/></g><g opacity="0.12" transform="translate(0 2)"><path d="M5 23Q5 16 12 16H23Q26 16 29 20L32 23H52Q59 23 59 30V47Q59 53 52 53H12Q5 53 5 46Z" fill="#30473C"/></g>
+  <g opacity="0.045" transform="translate(0 4)"><path d="M5 23Q5 16 12 16H23Q26 16 29 20L32 23H52Q59 23 59 30V47Q59 53 52 53H12Q5 53 5 46Z" fill="#30473C"/></g><g opacity="0.09" transform="translate(0 3)"><path d="M5 23Q5 16 12 16H23Q26 16 29 20L32 23H52Q59 23 59 30V47Q59 53 52 53H12Q5 53 5 46Z" fill="#30473C"/></g>
   <path d="M5 23Q5 16 12 16H23Q26 16 29 20L32 23H52Q59 23 59 30V47Q59 53 52 53H12Q5 53 5 46Z" fill="#376D5A"/>
   <rect x="14" y="22" width="37" height="17" rx="8.5" fill="#FFFBF3"/>
   <path d="M6 31Q6 27 11 27H54Q59 27 59 32V45Q59 53 51 53H14Q6 53 6 45Z" fill="#b6d6c5"/>

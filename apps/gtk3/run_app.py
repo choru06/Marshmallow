@@ -13,6 +13,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--flavour", choices=("Strawberry", "Cream", "Lavender", "Mint"),
                         default="Strawberry", help="색상 (기본 딸기우유)")
+    parser.add_argument("--dark", action="store_true", help="GTK 3 어두운 색상 사용")
     parser.add_argument("command", nargs=argparse.REMAINDER, help="-- 뒤에 실행할 GTK 3 앱과 인수")
     args = parser.parse_args()
     command = args.command
@@ -22,11 +23,12 @@ def main():
         command = [sys.executable, str(HERE / "preview.py")]
 
     theme = f"Marshmallow-{args.flavour}"
-    if not (HERE / "themes" / theme / "gtk-3.0" / "gtk.css").is_file():
+    filename = "gtk-dark.css" if args.dark else "gtk.css"
+    if not (HERE / "themes" / theme / "gtk-3.0" / filename).is_file():
         parser.exit(1, f"{theme} 테마를 찾을 수 없습니다. apps/gtk3/build.py를 실행하세요.\n")
     env = os.environ.copy()
     search = env.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share"
-    env.update(GTK_THEME=theme, XDG_DATA_DIRS=str(HERE) + os.pathsep + search)
+    env.update(GTK_THEME=theme + (":dark" if args.dark else ""), XDG_DATA_DIRS=str(HERE) + os.pathsep + search)
     try:
         os.execvpe(command[0], command, env)
     except FileNotFoundError:

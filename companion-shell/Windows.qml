@@ -3,14 +3,25 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import Quickshell
+import "app-icons" as Artwork
 
-ColumnLayout {
+Item {
     id: page
     required property var stateModel
     readonly property var theme: stateModel.theme
     property bool choosingPair: false
     readonly property bool operationBusy: !!(choosingPair && pairPanel.item && pairPanel.item.busy)
-    spacing: 10
+    readonly property real slideDistance: Math.min(width / 5, theme.travel * 4 * theme.motionStrength)
+    property real slide: choosingPair ? 1 : 0
+    clip: true
+    Behavior on slide {
+        enabled: page.slideDistance > 0
+        NumberAnimation {
+            duration: page.theme.duration(page.choosingPair ? page.theme.openMs : page.theme.closeMs)
+            easing.type: page.choosingPair ? Easing.OutBack : Easing.OutCubic
+            easing.overshoot: page.theme.overshoot * page.theme.motionStrength
+        }
+    }
 
     function openPairing() {
         if (stateModel.pairingVerified !== true || choosingPair) return;
@@ -21,135 +32,154 @@ ColumnLayout {
         });
     }
 
-    ListView {
-        id: list
-        Layout.fillWidth: true
-        Layout.fillHeight: true
-        visible: !page.choosingPair
-        clip: true
-        spacing: 8
-        boundsBehavior: Flickable.StopAtBounds
-        model: page.stateModel.windows
-        ScrollBar.vertical: ScrollBar {}
-        delegate: Button {
-            id: row
-            required property int index
-            required property var modelData
-            width: list.width
-            height: 64
-            leftPadding: 16
-            rightPadding: 16
-            property string windowTitle: modelData.title || qsTr("제목 없는 창")
-            focusPolicy: Qt.StrongFocus
-            Accessible.name: windowTitle
-            Accessible.description: qsTr("이 창으로 전환")
-            onClicked: page.stateModel.runAction("activate", modelData.id)
-            onActiveFocusChanged: if (activeFocus) list.positionViewAtIndex(index, ListView.Contain)
-            background: PressSurface {
-                id: rowFace
-                theme: page.theme
-                pressed: row.down
-                hovered: row.hovered
-                keyboardFocus: row.visualFocus
-            }
-            contentItem: RowLayout {
-                spacing: 12
-                transform: Translate { y: rowFace.contentOffset }
-                Image {
-                    source: Quickshell.iconPath(row.modelData.icon || "preferences-system-windows", "preferences-system-windows")
-                    sourceSize: Qt.size(32, 32)
-                    Layout.preferredWidth: 32
-                    Layout.preferredHeight: 32
-                    fillMode: Image.PreserveAspectFit
-                }
-                Text {
-                    Layout.fillWidth: true
-                    text: row.windowTitle
-                    textFormat: Text.PlainText
-                    font.family: page.theme.fontFamily
-                    font.variableAxes: page.theme.fontAxes(Font.Normal)
-                    font.pixelSize: 16
-                    color: rowFace.foreground
-                    maximumLineCount: 2
-                    wrapMode: Text.Wrap
-                    elide: Text.ElideRight
-                }
-            }
-        }
-        Text {
-            anchors.centerIn: parent
-            width: Math.max(0, parent.width - 20)
-            horizontalAlignment: Text.AlignHCenter
-            visible: list.count === 0
-            text: page.stateModel.windowMessage || qsTr("창 목록을 읽는 중…")
-            color: page.theme.secondary
-            font.family: page.theme.fontFamily
-            font.variableAxes: page.theme.fontAxes(Font.Normal)
-            font.pixelSize: 16
-            wrapMode: Text.Wrap
-        }
-    }
-
-    GridLayout {
-        id: actions
-        Layout.fillWidth: true
-        visible: !page.choosingPair
-        readonly property int count: page.stateModel.pairingVerified === true ? 4 : 3
-        columns: width >= count * 138 + (count - 1) * 8 ? count : width >= 288 ? 2 : 1
-        uniformCellWidths: true
-        rowSpacing: 8
-        columnSpacing: 8
-        Repeater {
-            model: [["Overview", qsTr("한눈에 보기"), "windows"], ["Grid View", qsTr("데스크톱 격자"), "grid"], ["Edit Tiles", qsTr("창 배치 편집"), "columns"]]
-            TouchButton {
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 10
+        visible: !page.choosingPair || page.slide < 1
+        enabled: !page.choosingPair
+        opacity: Math.max(0, Math.min(1, 1 - page.slide))
+        transform: Translate { x: -page.slideDistance * page.slide }
+        ListView {
+            id: list
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            spacing: 8
+            boundsBehavior: Flickable.StopAtBounds
+            model: page.stateModel.windows
+            ScrollBar.vertical: ScrollBar {}
+            delegate: Button {
+                id: row
+                required property int index
                 required property var modelData
+                width: list.width
+                height: 64
+                leftPadding: 16
+                rightPadding: 16
+                property string windowTitle: modelData.title || qsTr("제목 없는 창")
+                focusPolicy: Qt.StrongFocus
+                Accessible.name: windowTitle
+                Accessible.description: qsTr("이 창으로 전환")
+                onClicked: page.stateModel.runAction("activate", modelData.id)
+                onActiveFocusChanged: if (activeFocus) list.positionViewAtIndex(index, ListView.Contain)
+                background: PressSurface {
+                    id: rowFace
+                    theme: page.theme
+                    pressed: row.down
+                    hovered: row.hovered
+                    keyboardFocus: row.visualFocus
+                }
+                contentItem: RowLayout {
+                    spacing: 12
+                    transform: Translate { x: rowFace.contentOffsetX || 0; y: rowFace.contentOffset }
+                    Image {
+                        source: Artwork.AppIcons.windowSource(row.modelData)
+                        sourceSize: Qt.size(32, 32)
+                        Layout.preferredWidth: 32
+                        Layout.preferredHeight: 32
+                        fillMode: Image.PreserveAspectFit
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: row.windowTitle
+                        textFormat: Text.PlainText
+                        font.family: page.theme.fontFamily
+                        font.variableAxes: page.theme.fontAxes(Font.Normal)
+                        font.pixelSize: 16
+                        color: rowFace.foreground
+                        maximumLineCount: 2
+                        wrapMode: Text.Wrap
+                        elide: Text.ElideRight
+                    }
+                }
+            }
+            Text {
+                anchors.centerIn: parent
+                width: Math.max(0, parent.width - 20)
+                horizontalAlignment: Text.AlignHCenter
+                visible: list.count === 0
+                text: page.stateModel.windowMessage || qsTr("창 목록을 읽는 중…")
+                color: page.theme.secondary
+                font.family: page.theme.fontFamily
+                font.variableAxes: page.theme.fontAxes(Font.Normal)
+                font.pixelSize: 16
+                wrapMode: Text.Wrap
+            }
+        }
+
+        GridLayout {
+            id: actions
+            Layout.fillWidth: true
+            readonly property int count: page.stateModel.pairingVerified === true ? 4 : 3
+            columns: width >= count * 138 + (count - 1) * 8 ? count : width >= 288 ? 2 : 1
+            uniformCellWidths: true
+            rowSpacing: 8
+            columnSpacing: 8
+            Repeater {
+                model: [["Overview", qsTr("한눈에 보기"), "windows"], ["Grid View", qsTr("데스크톱 격자"), "grid"], ["Edit Tiles", qsTr("창 배치 편집"), "columns"]]
+                TouchButton {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    theme: page.theme
+                    enabled: page.stateModel.shortcuts.includes(modelData[0])
+                    text: modelData[1]
+                    symbol: modelData[2]
+                    Accessible.description: enabled ? "" : qsTr("현재 KWin 세션에서 사용할 수 없습니다.")
+                    accent: modelData[0] === "Overview"
+                    onClicked: page.stateModel.runAction("shortcut", modelData[0])
+                }
+            }
+            TouchButton {
                 Layout.fillWidth: true
                 Layout.preferredWidth: 1
                 theme: page.theme
-                enabled: page.stateModel.shortcuts.includes(modelData[0])
-                text: modelData[1]
-                symbol: modelData[2]
-                Accessible.description: enabled ? "" : qsTr("현재 KWin 세션에서 사용할 수 없습니다.")
-                accent: modelData[0] === "Overview"
-                onClicked: page.stateModel.runAction("shortcut", modelData[0])
+                id: pairEntry
+                text: qsTr("두 창 나란히")
+                symbol: "columns"
+                visible: page.stateModel.pairingVerified === true
+                onClicked: page.openPairing()
             }
-        }
-        TouchButton {
-            Layout.fillWidth: true
-            Layout.preferredWidth: 1
-            theme: page.theme
-            text: qsTr("두 창 나란히")
-            symbol: "columns"
-            visible: page.stateModel.pairingVerified === true
-            onClicked: page.openPairing()
         }
     }
 
-    TouchButton {
-        id: back
-        visible: page.choosingPair
-        enabled: !page.operationBusy
-        theme: page.theme
-        text: qsTr("열린 창 목록으로")
-        symbol: "go-previous"
-        onClicked: {
-            page.choosingPair = false;
-            pairPanel.source = "";
-        }
-    }
-    Loader {
-        id: pairPanel
-        Layout.fillWidth: true
-        Layout.fillHeight: true
-        visible: page.choosingPair
-        onLoaded: {
-            back.forceActiveFocus(Qt.TabFocusReason);
-            item.refresh();
-        }
-        onStatusChanged: {
-            if (status === Loader.Error) {
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 10
+        visible: page.choosingPair || page.slide > 0
+        enabled: page.choosingPair
+        opacity: Math.max(0, Math.min(1, page.slide))
+        transform: Translate { x: page.slideDistance * (1 - page.slide) }
+        TouchButton {
+            id: back
+            enabled: !page.operationBusy
+            theme: page.theme
+            text: qsTr("열린 창 목록으로")
+            symbol: "go-previous"
+            onClicked: {
                 page.choosingPair = false;
-                page.stateModel.actionMessage = qsTr("두 창 나란히를 열 수 없습니다. 창 목록에서 다시 시도하세요.");
+                pairEntry.forceActiveFocus(Qt.BacktabFocusReason);
+            }
+        }
+        Loader {
+            id: pairPanel
+            Connections {
+                target: page
+                function onSlideChanged() {
+                    if (!page.choosingPair && page.slide === 0) pairPanel.source = "";
+                }
+            }
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            onLoaded: {
+                back.forceActiveFocus(Qt.TabFocusReason);
+                item.refresh();
+            }
+            onStatusChanged: {
+                if (status === Loader.Error) {
+                    page.choosingPair = false;
+                    page.stateModel.actionMessage = qsTr("두 창 나란히를 열 수 없습니다. 창 목록에서 다시 시도하세요.");
+                }
             }
         }
     }

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Service
+Name=Marshmallow Touch · Mint Night
+Name[ko]=마시멜로 터치 · 민트 · 밤
+Comment=Dark pastel title bars with soft lower shadows and touch-sized controls
+Comment[ko]=차분한 밤색 제목 표시줄에 아래 그림자와 넉넉한 터치 버튼을 더했습니다
+X-KDE-PluginInfo-Name=MarshmallowTouchMintDark
+X-KDE-PluginInfo-Author=Marshmallow
+X-KDE-PluginInfo-Version=0.1.0
+X-KDE-PluginInfo-License=MIT

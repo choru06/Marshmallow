@@ -8,6 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data"
 STYLE = "org.marshmallow.soft"
 PALETTES = json.loads((ROOT / "source/palettes.json").read_text())
+DARK_PALETTES = json.loads((ROOT / "source/dark-palettes.json").read_text())
 VERSION = "0.1.0"
 DESIGN = json.loads((ROOT / "source/design.json").read_text(encoding="utf-8"))
 RADIUS = DESIGN["geometry"]["radius"]
@@ -30,11 +31,13 @@ def rgb(value):
     return ",".join(str(int(value[i:i + 2], 16)) for i in (1, 3, 5))
 
 
-def scheme(name, p):
+def scheme(name, p, night=False):
     def group(title, values):
         return "[" + title + "]\n" + "".join(f"{k}={v}\n" for k, v in values.items()) + "\n"
 
-    sections = [group("General", {"ColorScheme": "Marshmallow" + name, "Name": "Marshmallow " + name,
+    suffix = "Dark" if night else ""
+    label = name + (" Dark" if night else "")
+    sections = [group("General", {"ColorScheme": "Marshmallow" + name + suffix, "Name": "Marshmallow " + label,
                                   "Name[ko]": "마시멜로 · " + p["ko"], "shadeSortColumn": "true"}),
                 group("KDE", {"contrast": "4"}),
                 group("ColorEffects:Inactive", {"Enable": "false", "ChangeSelectionColor": "true"}),
@@ -43,12 +46,14 @@ def scheme(name, p):
     large = {"Window": (p["window"], p["card"]), "View": (p["view"], p["window"]),
              "Button": (p["card"], p["tint"]), "Header": (p["card"], p["window"]),
              "Header][Inactive": (p["window"], p["view"]), "Tooltip": (p["card"], p["tint"]),
-             "Selection": (p["tint"], p["card"]), "Complementary": (p["ink"], "#483E45")}
+             "Selection": (p["tint"], p["card"]),
+             "Complementary": (p["view"], p["window"]) if night else (p["ink"], "#483E45")}
     for role, (base, alt) in large.items():
-        dark = role == "Complementary"
-        fg = "#FFF9F0" if dark else p["ink"]
-        accent = "#FFE4AE" if dark else p["accent"]
-        muted = "#E1CFC4" if dark else (p["ink"] if role == "Selection" else p["muted"])
+        complementary = role == "Complementary" and not night
+        dark = night or complementary
+        fg = "#FFF9F0" if complementary else p["ink"]
+        accent = "#FFE4AE" if complementary else p["accent"]
+        muted = "#E1CFC4" if complementary else (p["ink"] if role == "Selection" else p["muted"])
         colors = {"BackgroundNormal": base, "BackgroundAlternate": alt, "ForegroundNormal": fg,
                   "ForegroundInactive": muted, "ForegroundActive": accent, "ForegroundLink": accent,
                   "ForegroundVisited": "#EBD3FF" if dark else "#704779",
@@ -60,7 +65,7 @@ def scheme(name, p):
     wm = {"activeBackground": p["card"], "activeBlend": p["card"], "activeForeground": p["ink"],
           "inactiveBackground": p["window"], "inactiveBlend": p["window"], "inactiveForeground": p["muted"]}
     sections.append(group("WM", {k: rgb(v) for k, v in wm.items()}))
-    write(DATA / f"color-schemes/Marshmallow{name}.colors", "".join(sections))
+    write(DATA / f"color-schemes/Marshmallow{name}{suffix}.colors", "".join(sections))
 
 
 def node(parent, tag, **attrs):
@@ -372,18 +377,29 @@ def build_style():
     build_indicators(base)
 
 
+def global_theme(name, palette, night):
+    family_id = "org.marshmallow." + name.lower()
+    folder = DATA / "plasma/look-and-feel" / (family_id + (".dark" if night else ""))
+    suffix = "Dark" if night else ""
+    style_name = name + (" Night" if night else "")
+    description = ("Night Plasma style, " if night else "Pastel Plasma style, ") + name.lower() + " colors and matching wallpaper."
+    metadata(folder, "Marshmallow · " + style_name, "마시멜로 · " + palette["ko"], description,
+             KPackageStructure="Plasma/LookAndFeel", **{"X-Plasma-APIVersion": "2"})
+    decoration = "MarshmallowTouch" + (name + suffix if night or name != "Strawberry" else "")
+    defaults = (f"[kdeglobals][General]\nColorScheme=Marshmallow{name}{suffix}\n\n"
+                "[kdeglobals][Icons]\nTheme=MarshmallowPaper\n\n"
+                f"[plasmarc][Theme]\nname={STYLE}\n\n"
+                "[kwinrc][org.kde.kdecoration2]\nlibrary=org.kde.kwin.aurorae.v2\n"
+                f"theme=__aurorae__svg__{decoration}\n\n[Wallpaper]\nImage={family_id}.wallpaper\n")
+    write(folder / "contents/defaults", defaults)
+    scheme(name, palette, night=night)
+
+
 def main():
     build_style()
     for name, palette in PALETTES.items():
-        ident = "org.marshmallow."+name.lower()
-        base = DATA / "plasma/look-and-feel" / ident
-        metadata(base,"Marshmallow · "+name, "마시멜로 · "+palette["ko"],
-                 "Pastel Plasma style, " + name.lower() + " colors and matching wallpaper.",
-                 KPackageStructure="Plasma/LookAndFeel", **{"X-Plasma-APIVersion":"2"})
-        decoration = "MarshmallowTouch" + ("" if name == "Strawberry" else name)
-        write(base/"contents/defaults",
-              f"[kdeglobals][General]\nColorScheme=Marshmallow{name}\n\n[kdeglobals][Icons]\nTheme=MarshmallowPaper\n\n[plasmarc][Theme]\nname={STYLE}\n\n[kwinrc][org.kde.kdecoration2]\nlibrary=org.kde.kwin.aurorae.v2\ntheme=__aurorae__svg__{decoration}\n\n[Wallpaper]\nImage={ident}.wallpaper\n")
-        scheme(name, palette)
+        global_theme(name, palette, night=False)
+        global_theme(name, DARK_PALETTES[name], night=True)
     metadata(DATA/"plasma/layout-templates/org.marshmallow.islands",
              "Marshmallow · Two islands","마시멜로 · 두 개의 섬",
              "Add a corner status panel and a centered floating dock.",

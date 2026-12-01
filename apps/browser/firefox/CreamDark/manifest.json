@@ -1,0 +1,53 @@
+{
+  "manifest_version": 2,
+  "name": "마시멜로 · 크림 · 밤",
+  "version": "0.1.0",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "marshmallow-creamdark@themes.invalid"
+    }
+  },
+  "theme": {
+    "colors": {
+      "frame": "#57432E",
+      "frame_inactive": "#2B251F",
+      "tab_background_text": "#F9EEDB",
+      "tab_selected": "#231E19",
+      "tab_text": "#F9EEDB",
+      "tab_line": "#231E19",
+      "toolbar": "#3B3127",
+      "toolbar_text": "#F9EEDB",
+      "toolbar_top_separator": "#3B3127",
+      "toolbar_bottom_separator": "#3B3127",
+      "toolbar_field": "#231E19",
+      "toolbar_field_text": "#F9EEDB",
+      "toolbar_field_border": "#231E19",
+      "toolbar_field_focus": "#231E19",
+      "toolbar_field_text_focus": "#F9EEDB",
+      "toolbar_field_border_focus": "#EFC597",
+      "toolbar_field_highlight": "#57432E",
+      "toolbar_field_highlight_text": "#F9EEDB",
+      "icons": "#F9EEDB",
+      "icons_attention": "#EFC597",
+      "button_background_hover": "#2B251F",
+      "button_background_active": "#57432E",
+      "popup": "#231E19",
+      "popup_text": "#F9EEDB",
+      "popup_border": "#231E19",
+      "popup_highlight": "#57432E",
+      "popup_highlight_text": "#F9EEDB",
+      "sidebar": "#2B251F",
+      "sidebar_text": "#F9EEDB",
+      "sidebar_border": "#2B251F",
+      "sidebar_highlight": "#57432E",
+      "sidebar_highlight_text": "#F9EEDB",
+      "ntp_background": "#2B251F",
+      "ntp_card_background": "#3B3127",
+      "ntp_text": "#F9EEDB"
+    },
+    "properties": {
+      "color_scheme": "dark",
+      "content_color_scheme": "system"
+    }
+  }
+}

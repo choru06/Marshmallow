@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT — Marshmallow $ko, GTK 3.24 */
-@import url("resource:///org/gtk/libgtk/theme/Adwaita/gtk.css");
+@import url("resource:///org/gtk/libgtk/theme/Adwaita/$base_css");
 
 @define-color theme_fg_color $ink;
 @define-color theme_text_color $ink;

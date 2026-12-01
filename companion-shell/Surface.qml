@@ -10,6 +10,8 @@ FocusScope {
     property real reveal: 1
     readonly property bool full: stateModel.displayedPage === "apps"
     readonly property bool quick: stateModel.displayedPage === "controls"
+    readonly property real motionOffset: (1 - reveal) * theme.travel * (full ? 1.5 : 1)
+                                        * Math.min(1, theme.motionStrength) * (quick ? -1 : 1)
     readonly property int inset: width < 560 ? 12 : 28
     readonly property rect panelBounds: Qt.rect(panel.x, panel.y, panel.width, panel.height)
     readonly property int panelRadius: full ? 0 : Math.min(theme.radius, panel.width / 2, panel.height / 2)
@@ -24,6 +26,7 @@ FocusScope {
     Rectangle {
         anchors.fill: parent
         color: view.full ? view.theme.paper : "#4541373b"
+        transform: Translate { y: view.full ? view.motionOffset : 0 }
         radius: view.theme.roundedEdges ? view.theme.edgeRadius : 0
         antialiasing: radius > 0
         MouseArea { anchors.fill: parent; onClicked: view.closePage() }
@@ -32,7 +35,7 @@ FocusScope {
         id: panel
         x: view.quick ? view.width - width - view.inset : Math.round((view.width - width) / 2)
         y: (view.full ? 0 : view.quick ? view.inset : view.height - height - view.inset)
-           + (1 - view.reveal) * view.theme.travel * Math.min(1, view.theme.motionStrength) * (view.quick ? -1 : 1)
+           + view.motionOffset
         width: view.full ? Math.min(1180, view.width) : Math.min(view.quick ? 460 : 660, Math.max(1, view.width - 2 * view.inset))
         height: view.full ? view.height : Math.max(1, Math.min(view.height - 2 * view.inset, view.quick ? 770 : 580))
         radius: view.panelRadius
@@ -43,7 +46,7 @@ FocusScope {
             anchors.fill: parent
             active: !view.full
             z: -1
-            sourceComponent: SurfaceShadow { cornerRadius: view.panelRadius }
+            sourceComponent: SurfaceShadow { dark: view.theme.isDark; cornerRadius: view.panelRadius }
         }
         MouseArea { anchors.fill: parent }
         ColumnLayout {

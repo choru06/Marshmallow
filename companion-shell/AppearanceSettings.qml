@@ -67,7 +67,7 @@ ColumnLayout {
                         width: 22
                         height: width
                         radius: width / 2
-                        color: "white"
+                        color: settings.theme.isDark ? settings.theme.paper : "white"
                         Behavior on x {
                             enabled: settings.theme.motionEnabled
                             NumberAnimation { duration: settings.theme.duration(120); easing.type: Easing.OutCubic }
@@ -122,7 +122,40 @@ ColumnLayout {
         }
     }
 
-    Heading { text: "색상" }
+    Heading { text: "화면 모드" }
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: 8
+        Repeater {
+            model: [["system", "시스템"], ["light", "밝게"], ["dark", "어둡게"]]
+            TouchButton {
+                required property var modelData
+                readonly property bool chosen: settings.theme.appearanceMode === modelData[0]
+                objectName: "appearance_" + modelData[0]
+                theme: settings.theme
+                text: (chosen ? "✓ " : "") + modelData[1]
+                label: modelData[1]
+                accent: chosen
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                Accessible.role: Accessible.RadioButton
+                Accessible.checkable: true
+                Accessible.checked: chosen
+                onClicked: settings.theme.setOption("appearanceMode", modelData[0])
+            }
+        }
+    }
+    Text {
+        Layout.fillWidth: true
+        visible: settings.theme.requestedDark && !settings.theme.isDark
+        text: "어두운 색상 파일을 읽을 수 없어 밝은 색상을 사용합니다."
+        font.family: settings.theme.fontFamily
+        font.variableAxes: settings.theme.fontAxes(Font.Normal)
+        font.pixelSize: settings.theme.typeScale.control
+        color: settings.theme.secondary
+        wrapMode: Text.Wrap
+    }
+    Heading { text: "색상"; Layout.topMargin: 8 }
     GridLayout {
         id: swatches
         Layout.fillWidth: true
@@ -172,7 +205,7 @@ ColumnLayout {
                                 anchors.centerIn: parent
                                 visible: swatch.chosen
                                 text: "✓"
-                                color: "white"
+                                color: settings.theme.isDark ? settings.theme.paper : "white"
                                 font.family: settings.theme.fontFamily
                                 font.variableAxes: settings.theme.fontAxes(Font.Bold)
                                 font.pixelSize: 12
@@ -260,6 +293,13 @@ ColumnLayout {
     Adjustment { title: "속도"; keyName: "speed"; value: settings.theme.speed; minimum: 0.5; maximum: 2; increment: 0.25; unit: "배" }
     Adjustment { title: "눌림 강도"; keyName: "motionStrength"; value: settings.theme.motionStrength; minimum: 0; maximum: 2; increment: 0.25; unit: "배" }
     Adjustment { title: "이동 거리"; keyName: "motionDistance"; value: settings.theme.motionDistance; minimum: 0; maximum: 24; increment: 4; unit: " px" }
+    Heading { text: "독"; Layout.topMargin: 10 }
+    SettingToggle {
+        objectName: "dockAutoHideToggle"
+        text: "독 자동 숨기기"
+        current: settings.theme.dockAutoHide
+        onClicked: settings.theme.setOption("dockAutoHide", !current)
+    }
     Heading { text: "화면 모서리"; Layout.topMargin: 10 }
     SettingToggle {
         objectName: "roundedEdgesToggle"

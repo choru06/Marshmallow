@@ -80,7 +80,7 @@ legend,.motion-title{font-size:18px;font-weight:700;line-height:1.4;letter-spaci
 .motion input:checked+.switch{background:var(--accent)}
 .motion input:checked+.switch .knob{transform:translateX(20px)}
 .lift{box-shadow:var(--shade-rest);transition:transform var(--release) var(--curve),box-shadow var(--release) ease}
-.lift:active,.lift.pressing{transform:translateY(2px) scale(.985);box-shadow:var(--shade-down);transition-duration:var(--press);transition-timing-function:cubic-bezier(.215,.61,.355,1),ease}
+.lift:active,.lift.pressing{transform:translate(var(--pull-x,0px),calc(2px + var(--pull-y,0px))) scale(.985);box-shadow:var(--shade-down);transition-duration:var(--press);transition-timing-function:cubic-bezier(.215,.61,.355,1),ease}
 .item:active .check{transform:translateY(1px) scale(.94)}
 button:focus-visible,.option:has(input:focus-visible),.motion:has(input:focus-visible),.item:has(input:focus-visible){outline:2px solid var(--accent);outline-offset:3px}
 @supports(corner-shape:squircle){.stage,.note,.primary,.option,.item,.material-chip{corner-shape:squircle}}
@@ -99,6 +99,8 @@ button:focus-visible,.option:has(input:focus-visible),.motion:has(input:focus-vi
   .materials{grid-template-columns:repeat(3,minmax(0,1fr))}.materials .option{justify-content:center;padding:0 5px;gap:5px}.materials .option::after{display:none}
   .material-chip{width:17px;height:17px;flex-basis:17px}.motion{width:100%;max-width:none}
 }
+[data-mode="dark"] .wallpaper{opacity:.18}
+[data-mode="dark"] .stage{background:var(--window)}
 </style>
 </head>
 <body>
@@ -120,15 +122,16 @@ button:focus-visible,.option:has(input:focus-visible),.motion:has(input:focus-vi
 <aside class="side" aria-label="견본 설정">
 <fieldset><legend>색상</legend><div class="options flavours" id="flavours"></div></fieldset>
 <fieldset><legend>메모 표면</legend><div class="options materials" id="materials"></div></fieldset>
+<label class="motion"><span class="motion-title rounded">어두운 모드</span><input id="dark" type="checkbox" role="switch"><span class="switch" aria-hidden="true"><span class="knob"></span></span></label>
 <label class="motion"><span class="motion-title rounded">움직임 줄이기</span><input id="reduced" type="checkbox" role="switch"><span class="switch" aria-hidden="true"><span class="knob"></span></span></label>
 </aside>
 </div>
 </main>
-<script type="application/json" id="tokens">{"design":{"geometry":{"radius":16,"minimumTarget":48,"spacing":[4,8,12,16,24,32,48],"displayRadius":16},"elevation":{"lightDirection":"top","rest":{"y":2,"blur":5,"opacity":0.12},"panel":{"y":5,"blur":14,"opacity":0.14},"pressed":{"y":1,"blur":2,"opacity":0.08}},"motion":{"pressMs":90,"releaseMs":280,"openMs":320,"closeMs":180,"overshoot":0.65,"travel":12},"type":{"family":"NanumSquareRound","alternateFamily":"SUIT Variable","caption":13,"control":15,"body":16,"section":24,"title":34}},"palettes":{"Cream":{"ko":"크림","window":"#FAF2E6","view":"#FFFBF3","card":"#FFF7E8","tint":"#F5DAAD","accent":"#86522C","ink":"#49372E","muted":"#776456"},"Strawberry":{"ko":"딸기우유","window":"#FAEDF0","view":"#FFF8F8","card":"#FFF0F0","tint":"#F5D1D8","accent":"#934358","ink":"#493239","muted":"#7B5D66"},"Lavender":{"ko":"라벤더","window":"#F1EDF8","view":"#FBF8FF","card":"#F5F0FF","tint":"#E1D7F3","accent":"#66518B","ink":"#3F364C","muted":"#70637D"},"Mint":{"ko":"민트","window":"#EAF4EE","view":"#F7FCF8","card":"#EEF8F1","tint":"#CDE8D8","accent":"#376D5A","ink":"#30473C","muted":"#576F61"}}}</script>
+<script type="application/json" id="tokens">{"design":{"geometry":{"radius":16,"minimumTarget":48,"spacing":[4,8,12,16,24,32,48],"displayRadius":16},"elevation":{"lightDirection":"top","rest":{"y":3,"blur":5,"opacity":0.09},"panel":{"y":7,"blur":14,"opacity":0.105},"pressed":{"y":1,"blur":2,"opacity":0.06}},"motion":{"pressMs":90,"releaseMs":280,"openMs":320,"closeMs":180,"overshoot":0.65,"travel":12},"type":{"family":"NanumSquareRound","alternateFamily":"SUIT Variable","caption":13,"control":15,"body":16,"section":24,"title":34}},"palettes":{"Cream":{"ko":"크림","window":"#FAF2E6","view":"#FFFBF3","card":"#FFF7E8","tint":"#F5DAAD","accent":"#86522C","ink":"#49372E","muted":"#776456"},"Strawberry":{"ko":"딸기우유","window":"#FAEDF0","view":"#FFF8F8","card":"#FFF0F0","tint":"#F5D1D8","accent":"#934358","ink":"#493239","muted":"#7B5D66"},"Lavender":{"ko":"라벤더","window":"#F1EDF8","view":"#FBF8FF","card":"#F5F0FF","tint":"#E1D7F3","accent":"#66518B","ink":"#3F364C","muted":"#70637D"},"Mint":{"ko":"민트","window":"#EAF4EE","view":"#F7FCF8","card":"#EEF8F1","tint":"#CDE8D8","accent":"#376D5A","ink":"#30473C","muted":"#576F61"}},"dark-palettes":{"Strawberry":{"ko":"딸기우유 · 밤","window":"#292126","view":"#211B20","card":"#382B31","tint":"#613644","accent":"#F4A9BD","ink":"#F9EDE3","muted":"#D0B9BB"},"Cream":{"ko":"크림 · 밤","window":"#2B251F","view":"#231E19","card":"#3B3127","tint":"#57432E","accent":"#EFC597","ink":"#F9EEDB","muted":"#D0BEA8"},"Lavender":{"ko":"라벤더 · 밤","window":"#292431","view":"#201D27","card":"#38313F","tint":"#514161","accent":"#D2B9F3","ink":"#F3ECF3","muted":"#C9BFD0"},"Mint":{"ko":"민트 · 밤","window":"#212A27","view":"#1A2320","card":"#2E3B35","tint":"#354F44","accent":"#A1D9BD","ink":"#EEF2E7","muted":"#B9CBBE"}}}</script>
 <script>
 'use strict';
 const doc = document.documentElement;
-const {design, palettes} = JSON.parse(document.getElementById('tokens').textContent);
+const {design, palettes, 'dark-palettes': darkPalettes} = JSON.parse(document.getElementById('tokens').textContent);
 const prop = (name, value) => doc.style.setProperty('--' + name, value);
 const check = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3 8 3 3 7-7"/></svg>';
 function option(group, value, label, chip, first) {
@@ -140,7 +143,10 @@ function option(group, value, label, chip, first) {
   return row;
 }
 function setFlavour(name) {
-  for (const [token, value] of Object.entries(palettes[name])) if (token !== 'ko') prop(token, value);
+  const dark = document.getElementById("dark").checked;
+  doc.dataset.mode = dark ? "dark" : "light";
+  doc.style.colorScheme = doc.dataset.mode;
+  for (const [token, value] of Object.entries((dark ? darkPalettes : palettes)[name])) if (token !== 'ko') prop(token, value);
   doc.dataset.flavour = name;
   document.getElementById('wallpaper').src = '../art/' + name + '-Landscape.svg';
 }
@@ -195,6 +201,31 @@ if (CSS.supports('transition-timing-function','linear(0,1)')) {
   const s = design.motion.overshoot, points = Array.from({length:25},(_,i) => {const x=i/24-1;return (1+(s+1)*x*x*x+s*x*x).toFixed(4);});
   prop('curve','linear('+points.join(',')+')');
 }
+// The outer target remains stationary while the pressed content follows the pointer.
+for (const button of document.querySelectorAll('button.lift')) {
+  let origin;
+  button.addEventListener('pointerdown', event => {
+    if (!event.isPrimary || event.button !== 0) return;
+    origin = [event.clientX, event.clientY, event.pointerId];
+  });
+  button.addEventListener('pointermove', event => {
+    if (!origin || event.pointerId !== origin[2] || doc.dataset.reduced === 'true') return;
+    const dx = event.clientX - origin[0], dy = event.clientY - origin[1];
+    const length = Math.hypot(dx, dy);
+    const factor = length ? 3.5 * Math.tanh(length / 24) / length : 0;
+    button.style.setProperty('--pull-x', (dx * factor) + 'px');
+    button.style.setProperty('--pull-y', (dy * factor) + 'px');
+  });
+  function reset() {
+    origin = null;
+    button.style.removeProperty('--pull-x');
+    button.style.removeProperty('--pull-y');
+  }
+  for (const name of ['pointerup','pointercancel','blur','lostpointercapture','pointerleave'])
+    button.addEventListener(name, reset);
+}
+document.getElementById("dark").checked = matchMedia("(prefers-color-scheme: dark)").matches;
+document.getElementById("dark").addEventListener("change", () => setFlavour(doc.dataset.flavour));
 setFlavour('Strawberry'); updateCount();
 </script>
 </body>

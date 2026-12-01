@@ -58,6 +58,14 @@
     "list": {
       "file": "assets/Apps List/SVG/ic_fluent_apps_list_24_filled.svg",
       "sha256": "ca66c39d0c2d84d723886232bedd394c171b536247f8a8270c4024540f81d25d"
+    },
+    "home": {
+      "file": "assets/Home/SVG/ic_fluent_home_24_filled.svg",
+      "sha256": "1f7d28af9fee0a889982a328b3b9949ec71f08c194ca1f4bbae3fbaab25b41a1"
+    },
+    "bell": {
+      "file": "assets/Alert/SVG/ic_fluent_alert_24_filled.svg",
+      "sha256": "f9317b0d723db1234c051e30bebad503d5a56b06cee7beb26fc1cf58ee17655a"
     }
   }
 }

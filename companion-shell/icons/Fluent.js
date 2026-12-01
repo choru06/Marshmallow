@@ -1,6 +1,7 @@
 .pragma library
 
 var aliases = {
+    "notifications": "bell", "user-home": "home", "go-home": "home",
     "view-grid": "apps", "view-app-grid": "apps", "application-menu": "apps",
     "preferences-system-windows": "windows", "window-duplicate": "windows",
     "preferences-system": "settings", "configure": "settings",
@@ -11,7 +12,7 @@ var aliases = {
     "audio-volume-high": "speaker", "input-keyboard": "keyboard",
     "preferences-desktop-color": "palette", "video-display-brightness": "sun"
 };
-var names = ["apps", "windows", "search", "settings", "swap", "columns", "grid",
+var names = ["bell", "home", "apps", "windows", "search", "settings", "swap", "columns", "grid",
              "speaker", "sun", "dismiss", "restore", "keyboard", "palette", "list"];
 
 function urlFor(id) {

@@ -121,11 +121,24 @@ def press_notification_button(Atspi, application, labels):
     return False
 
 
-def open_existing():
+def open_existing(prepare=False):
     import dbus
     bus = dbus.SessionBus()
     try:
         owner = bus.get_name_owner(PLASMA)
+        helper = Path(__file__).resolve().parents[2] / "native-notifications" / "desktop_history.py"
+        if helper.is_file():
+            shell = bus.get_object(owner, "/PlasmaShell", introspect=False)
+            try:
+                count = shell.get_dbus_method("evaluateScript", "org.kde.PlasmaShell")("print(panels().length)", timeout=2)
+            except dbus.DBusException:
+                count = None
+            if str(count).strip() == "0":
+                command = [sys.executable, str(helper)] + (["--ensure"] if prepare else [])
+                result = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=9)
+                return 0 if result.returncode == 0 else 3
+        if prepare:
+            return 0
         if owner != bus.get_name_owner("org.freedesktop.Notifications"):
             return 2
     except dbus.DBusException:
@@ -156,9 +169,11 @@ def open_existing():
 
 
 if __name__ == "__main__":
-    signal.alarm(7)
+    signal.alarm(14)
     try:
-        sys.exit(open_existing())
+        if sys.argv[1:] not in ([], ["--ensure"]):
+            sys.exit(1)
+        sys.exit(open_existing(prepare=sys.argv[1:] == ["--ensure"]))
     except Exception:
         # Send a localized message from the UI, without logging any bus payload.
         sys.exit(1)

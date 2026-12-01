@@ -1,0 +1,94 @@
+{
+  "manifest_version": 3,
+  "name": "마시멜로 · 딸기우유 · 밤",
+  "version": "0.1.0",
+  "theme": {
+    "colors": {
+      "frame": [
+        97,
+        54,
+        68
+      ],
+      "frame_inactive": [
+        41,
+        33,
+        38
+      ],
+      "background_tab": [
+        97,
+        54,
+        68
+      ],
+      "background_tab_inactive": [
+        41,
+        33,
+        38
+      ],
+      "tab_background_text": [
+        249,
+        237,
+        227
+      ],
+      "tab_background_text_inactive": [
+        249,
+        237,
+        227
+      ],
+      "tab_text": [
+        249,
+        237,
+        227
+      ],
+      "toolbar": [
+        56,
+        43,
+        49
+      ],
+      "toolbar_text": [
+        249,
+        237,
+        227
+      ],
+      "toolbar_button_icon": [
+        244,
+        169,
+        189
+      ],
+      "bookmark_text": [
+        249,
+        237,
+        227
+      ],
+      "omnibox_background": [
+        33,
+        27,
+        32
+      ],
+      "omnibox_text": [
+        249,
+        237,
+        227
+      ],
+      "ntp_background": [
+        41,
+        33,
+        38
+      ],
+      "ntp_text": [
+        249,
+        237,
+        227
+      ],
+      "ntp_link": [
+        244,
+        169,
+        189
+      ],
+      "ntp_header": [
+        208,
+        185,
+        187
+      ]
+    }
+  }
+}

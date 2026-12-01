@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
   <!-- SPDX-License-Identifier: MIT · Marshmallow contributors -->
   <title>텍스트 편집기</title>
-  <g opacity="0.06" transform="translate(0 3)"><path d="M14 9H37L47 19V46Q47 53 40 53H15Q9 53 9 47V16Q9 9 14 9Z" fill="#49372E"/></g><g opacity="0.12" transform="translate(0 2)"><path d="M14 9H37L47 19V46Q47 53 40 53H15Q9 53 9 47V16Q9 9 14 9Z" fill="#49372E"/></g>
+  <g opacity="0.045" transform="translate(0 4)"><path d="M14 9H37L47 19V46Q47 53 40 53H15Q9 53 9 47V16Q9 9 14 9Z" fill="#49372E"/></g><g opacity="0.09" transform="translate(0 3)"><path d="M14 9H37L47 19V46Q47 53 40 53H15Q9 53 9 47V16Q9 9 14 9Z" fill="#49372E"/></g>
   <path d="M14 9H37L47 19V46Q47 53 40 53H15Q9 53 9 47V16Q9 9 14 9Z" fill="#f8e3bf"/>
   <path d="M37 9L47 19H40Q37 19 37 16Z" fill="#cda97f"/>
   <path d="M17 26H32M17 34H26" fill="none" stroke="#ab7f57" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>

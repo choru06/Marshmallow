@@ -15,6 +15,7 @@ def main():
     args = parser.parse_args()
     source = HERE.parent.parent / "source"
     palettes = json.loads((source / "palettes.json").read_text(encoding="utf-8"))
+    dark_palettes = json.loads((source / "dark-palettes.json").read_text(encoding="utf-8"))
     design = json.loads((source / "design.json").read_text(encoding="utf-8"))
     geometry = design["geometry"]
     target = geometry["minimumTarget"]
@@ -27,15 +28,20 @@ def main():
                              f"alpha(@theme_fg_color, {shadow['opacity']})")
     template = Template((HERE / "gtk.css.in").read_text(encoding="utf-8"))
     stale = []
-    for name, colours in palettes.items():
-        path = HERE / "themes" / f"Marshmallow-{name}" / "gtk-3.0" / "gtk.css"
-        css = template.substitute(colours, **properties)
-        if args.check:
-            if not path.is_file() or path.read_bytes() != css.encode("utf-8"):
-                stale.append(str(path.relative_to(HERE)))
-        else:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(css.encode("utf-8"))
+    for filename, shades in (("gtk.css", palettes), ("gtk-dark.css", dark_palettes)):
+        values = dict(properties)
+        if filename == "gtk-dark.css":
+            for state in ("rest", "panel", "pressed"):
+                values[state] = properties[state].replace("@theme_fg_color", "#110e10")
+        for name, colours in shades.items():
+            path = HERE / "themes" / f"Marshmallow-{name}" / "gtk-3.0" / filename
+            css = template.substitute(colours, base_css=filename, **values)
+            if args.check:
+                if not path.is_file() or path.read_bytes() != css.encode("utf-8"):
+                    stale.append(str(path.relative_to(HERE)))
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(css.encode("utf-8"))
     if stale:
         raise SystemExit("다시 생성할 파일\n" + "\n".join(stale))
 

@@ -6,6 +6,7 @@
 python3 apps/run_app.py -- dolphin
 python3 apps/run_app.py --run -- dolphin --new-window
 python3 apps/run_app.py --flavour Lavender --run -- dolphin --new-window
+python3 apps/run_app.py --flavour Strawberry --dark --run -- dolphin --new-window
 ```
 
 첫 줄은 실행할 명령을 보여 줍니다. Dolphin이 이미 실행 중일 때는 새 창을 기존 프로세스에서 열 수 있습니다. 다른 창을 먼저 닫고 실행하면 새 프로세스에서 스타일을 읽습니다.
@@ -34,4 +35,4 @@ g++ -fPIC apps/preview.cpp -o /tmp/marshmallow-app-preview $(pkg-config --cflags
 QT_QPA_PLATFORM=offscreen /tmp/marshmallow-app-preview -stylesheet apps/styles/Strawberry.qss --output /tmp/marshmallow-gallery.png
 ```
 
-원본을 고친 뒤에는 `python3 apps/build_styles.py`로 네 색상의 QSS와 그림자를 다시 생성합니다. [앱 전용 글꼴 등록](https://doc.qt.io/qt-6/qfontdatabase.html#addApplicationFont) · [Qt의 스타일시트 실행 옵션](https://doc.qt.io/qt-6/qapplication.html#styleSheet-prop)
+원본을 고친 뒤에는 `python3 apps/build_styles.py`로 네 가지 색상의 밝은·어두운 QSS와 그림자를 생성합니다. [밤 모드와 대비 측정값](../docs/DARK.ko.md) · [앱 전용 글꼴 등록](https://doc.qt.io/qt-6/qfontdatabase.html#addApplicationFont) · [Qt의 스타일시트 실행 옵션](https://doc.qt.io/qt-6/qapplication.html#styleSheet-prop)

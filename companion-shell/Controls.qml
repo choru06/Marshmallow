@@ -12,15 +12,30 @@ ColumnLayout {
     spacing: 8
     onAppearanceOpenChanged: scroller.contentY = 0
 
-    TouchButton {
-        objectName: "notificationCenter"
-        theme: controls.theme
+    RowLayout {
         Layout.fillWidth: true
-        text: "알림 센터"
-        label: "알림 센터 열기"
-        symbol: "notifications"
-        enabled: typeof controls.stateModel.openNotifications === "function"
-        onClicked: controls.stateModel.openNotifications()
+        spacing: 8
+        TouchButton {
+            objectName: "notificationCenter"
+            theme: controls.theme
+            Layout.fillWidth: true
+            Layout.preferredWidth: 1
+            text: "알림 센터"
+            label: "알림 센터 열기"
+            symbol: "notifications"
+            enabled: typeof controls.stateModel.openNotifications === "function" && !controls.stateModel.notificationBusy
+            onClicked: controls.stateModel.openNotifications()
+        }
+        TouchButton {
+            objectName: "openDock"
+            theme: controls.theme
+            Layout.fillWidth: true
+            Layout.preferredWidth: 1
+            text: "독 열기"
+            symbol: "view-grid"
+            enabled: typeof controls.stateModel.showDockFromControls === "function" && !controls.stateModel.notificationBusy
+            onClicked: controls.stateModel.showDockFromControls(visualFocus)
+        }
     }
     RowLayout {
         Layout.fillWidth: true
@@ -94,15 +109,16 @@ ColumnLayout {
                 Rectangle {
                     id: soundCard
                     objectName: "soundCard"
+                    readonly property int inset: 12
                     Layout.fillWidth: true
                     implicitHeight: 111
-                    radius: Math.min(19, controls.theme.radius)
+                    radius: Math.min(controls.theme.radius + inset, width / 2, height / 2)
                     color: controls.theme.tint
                     visible: controls.stateModel.sound !== null
                     SurfaceShadow { cornerRadius: soundCard.radius; depth: 0.55 }
                     ColumnLayout {
                         anchors.fill: parent
-                        anchors.margins: 12
+                        anchors.margins: soundCard.inset
                         spacing: 4
                         Text {
                             text: controls.stateModel.sound ? "음량  " + controls.stateModel.sound.value + "%" : ""
@@ -114,7 +130,7 @@ ColumnLayout {
                         }
                         RowLayout {
                             spacing: 8
-                            TouchButton { theme: controls.theme; text: "−"; label: "음량 5% 낮추기"; onClicked: controls.stateModel.runAction("sound", "down") }
+                            TouchButton { objectName: "soundDown"; theme: controls.theme; text: "−"; label: "음량 5% 낮추기"; onClicked: controls.stateModel.runAction("sound", "down") }
                             TouchButton { theme: controls.theme; text: "+"; label: "음량 5% 높이기"; onClicked: controls.stateModel.runAction("sound", "up") }
                             TouchButton {
                                 theme: controls.theme

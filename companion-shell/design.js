@@ -10,6 +10,6 @@ var openMs = 320;
 var closeMs = 180;
 var overshoot = 0.65;
 var travel = 12;
-var elevation = {"lightDirection": "top", "rest": {"y": 2, "blur": 5, "opacity": 0.12}, "panel": {"y": 5, "blur": 14, "opacity": 0.14}, "pressed": {"y": 1, "blur": 2, "opacity": 0.08}};
+var elevation = {"lightDirection": "top", "rest": {"y": 3, "blur": 5, "opacity": 0.09}, "panel": {"y": 7, "blur": 14, "opacity": 0.105}, "pressed": {"y": 1, "blur": 2, "opacity": 0.06}};
 var typeScale = {"family": "NanumSquareRound", "alternateFamily": "SUIT Variable", "caption": 13, "control": 15, "body": 16, "section": 24, "title": 34};
 var spacing = [4, 8, 12, 16, 24, 32, 48];

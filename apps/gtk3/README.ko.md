@@ -5,6 +5,7 @@
 ```sh
 python3 apps/gtk3/run_app.py
 python3 apps/gtk3/run_app.py --flavour Lavender
+python3 apps/gtk3/run_app.py --flavour Strawberry --dark
 python3 apps/gtk3/run_app.py --flavour Mint -- meld
 ```
 

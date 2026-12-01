@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
   <!-- SPDX-License-Identifier: MIT · Marshmallow contributors -->
   <title>화면 캡처</title>
-  <g opacity="0.06" transform="translate(0 3)"><path d="M6 28Q6 21 13 21H21L24 15Q25 12 29 12H38Q41 12 43 15L47 21H51Q58 21 58 28V44Q58 52 50 52H14Q6 52 6 44Z" fill="#493239"/></g><g opacity="0.12" transform="translate(0 2)"><path d="M6 28Q6 21 13 21H21L24 15Q25 12 29 12H38Q41 12 43 15L47 21H51Q58 21 58 28V44Q58 52 50 52H14Q6 52 6 44Z" fill="#493239"/></g>
+  <g opacity="0.045" transform="translate(0 4)"><path d="M6 28Q6 21 13 21H21L24 15Q25 12 29 12H38Q41 12 43 15L47 21H51Q58 21 58 28V44Q58 52 50 52H14Q6 52 6 44Z" fill="#493239"/></g><g opacity="0.09" transform="translate(0 3)"><path d="M6 28Q6 21 13 21H21L24 15Q25 12 29 12H38Q41 12 43 15L47 21H51Q58 21 58 28V44Q58 52 50 52H14Q6 52 6 44Z" fill="#493239"/></g>
   <path d="M6 28Q6 21 13 21H21L24 15Q25 12 29 12H38Q41 12 43 15L47 21H51Q58 21 58 28V44Q58 52 50 52H14Q6 52 6 44Z" fill="#ddafb9"/>
   <path d="M23 17L25 14Q26 12 29 12H38Q41 12 43 16L45 19H22Z" fill="#934358"/>
   <circle cx="32" cy="36" r="11" fill="#FFF8F8"/>

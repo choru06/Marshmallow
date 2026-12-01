@@ -31,6 +31,22 @@ def dbus(service, path, interface, method, *args):
     return json.loads(reply)["data"][0] if reply.strip() else None
 
 
+def window_app_id(window_id):
+    # GTK and Chromium windows can omit the runner's icon even though KWin
+    # knows the corresponding desktop file. Use the UUID, never the caption.
+    try:
+        fields = dbus("org.kde.KWin", "/KWin", "org.kde.KWin", "getWindowInfo",
+                      "s", window_id.removeprefix("0_"))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return ""
+    for key in ("desktopFile", "resourceClass", "resourceName"):
+        field = (fields or {}).get(key, {})
+        value = field.get("data") if isinstance(field, dict) else field
+        if isinstance(value, str) and value:
+            return Path(value).name.removesuffix(".desktop")
+    return ""
+
+
 def windows():
     # The runner translates this keyword in the compositor's locale, independently of QML.
     local = gettext.translation("kwin", fallback=True).pgettext("Note this is a KRunner keyword", "window")
@@ -40,6 +56,9 @@ def windows():
         result = [{"id": row[0], "title": row[1], "icon": row[2]} for row in matches
                   if WINDOW_ID.fullmatch(row[0]) and (row[1].strip() or row[2].strip())]
         if result:
+            for row in result:
+                if not row["icon"]:
+                    row["appId"] = window_app_id(row["id"])
             return sorted(result, key=lambda item: item["title"].casefold())
     return []
 
@@ -65,8 +84,12 @@ def capabilities():
                if shutil.which("systemsettings") and any(os.path.isfile(os.path.join(root, "applications", mod + ".desktop")) for root in roots)]
     notification_module = all((SHELL_DIR / file).is_file() for file in (
         "NotificationAction.qml", "notification-center/NotificationCenter.qml"))
-    return {"shortcuts": [name for name in SHORTCUTS if name in shortcuts],
-            "modules": modules, "pairing": pairing_available(), "notifications": notification_module}
+    window_state_module = all((SHELL_DIR / file).is_file() for file in (
+        "ClockWindowState.qml", "window-state/ActiveWindowState.qml"))
+    home = next((name for name in ("Show Desktop", "Overview") if name in shortcuts), "")
+    return {"shortcuts": [name for name in SHORTCUTS if name in shortcuts], "homeAction": home,
+            "modules": modules, "pairing": pairing_available(), "notifications": notification_module,
+            "windowState": window_state_module}
 
 
 def pairing_available():
@@ -85,12 +108,23 @@ def pairing_available():
 
 
 def main(args):
+    if args == ["prepare-notifications"]:
+        helper = SHELL_DIR / "notification-center/open_history.py"
+        if helper.is_file() and (SHELL_DIR.parent / "native-notifications/desktop_history.py").is_file():
+            subprocess.run([sys.executable, str(helper), "--ensure"], capture_output=True, timeout=15, check=True)
+        return None
     if args == ["windows"]:
         return windows()
     if args == ["capabilities"]:
         return capabilities()
     if args == ["volume"]:
         return volume()
+    if args == ["home", ""]:
+        names = dbus("org.kde.kglobalaccel", "/component/kwin", "org.kde.kglobalaccel.Component", "shortcutNames")
+        home = next((name for name in ("Show Desktop", "Overview") if name in names), "")
+        if not home:
+            raise ValueError("Desktop action unavailable")
+        return dbus("org.kde.kglobalaccel", "/component/kwin", "org.kde.kglobalaccel.Component", "invokeShortcut", "s", home)
     if len(args) == 2 and args[0] == "activate" and WINDOW_ID.fullmatch(args[1]):
         if not any(window["id"] == args[1] for window in windows()):
             raise WindowClosedError()

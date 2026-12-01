@@ -1,0 +1,53 @@
+{
+  "manifest_version": 2,
+  "name": "마시멜로 · 딸기우유 · 밤",
+  "version": "0.1.0",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "marshmallow-strawberrydark@themes.invalid"
+    }
+  },
+  "theme": {
+    "colors": {
+      "frame": "#613644",
+      "frame_inactive": "#292126",
+      "tab_background_text": "#F9EDE3",
+      "tab_selected": "#211B20",
+      "tab_text": "#F9EDE3",
+      "tab_line": "#211B20",
+      "toolbar": "#382B31",
+      "toolbar_text": "#F9EDE3",
+      "toolbar_top_separator": "#382B31",
+      "toolbar_bottom_separator": "#382B31",
+      "toolbar_field": "#211B20",
+      "toolbar_field_text": "#F9EDE3",
+      "toolbar_field_border": "#211B20",
+      "toolbar_field_focus": "#211B20",
+      "toolbar_field_text_focus": "#F9EDE3",
+      "toolbar_field_border_focus": "#F4A9BD",
+      "toolbar_field_highlight": "#613644",
+      "toolbar_field_highlight_text": "#F9EDE3",
+      "icons": "#F9EDE3",
+      "icons_attention": "#F4A9BD",
+      "button_background_hover": "#292126",
+      "button_background_active": "#613644",
+      "popup": "#211B20",
+      "popup_text": "#F9EDE3",
+      "popup_border": "#211B20",
+      "popup_highlight": "#613644",
+      "popup_highlight_text": "#F9EDE3",
+      "sidebar": "#292126",
+      "sidebar_text": "#F9EDE3",
+      "sidebar_border": "#292126",
+      "sidebar_highlight": "#613644",
+      "sidebar_highlight_text": "#F9EDE3",
+      "ntp_background": "#292126",
+      "ntp_card_background": "#382B31",
+      "ntp_text": "#F9EDE3"
+    },
+    "properties": {
+      "color_scheme": "dark",
+      "content_color_scheme": "system"
+    }
+  }
+}

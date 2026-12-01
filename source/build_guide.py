@@ -7,7 +7,7 @@ import re
 
 source = Path(__file__).resolve().parent
 guide = source.parent / 'docs/스타일-가이드.html'
-values = {name: json.loads((source / f'{name}.json').read_text()) for name in ('design', 'palettes')}
+values = {name: json.loads((source / f'{name}.json').read_text()) for name in ('design', 'palettes', 'dark-palettes')}
 tag = '<script type="application/json" id="tokens">'
 data = json.dumps(values, ensure_ascii=False, separators=(',', ':')).replace('<', '\\u003c')
 updated, count = re.subn(re.escape(tag) + r'.*?</script>', lambda _: tag + data + '</script>',
