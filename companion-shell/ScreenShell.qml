@@ -29,12 +29,15 @@ Scope {
     property bool pairingRequested: false
     property bool windowStateModule: false
     required property var shellFocus
+    required property var shellTimer
     readonly property bool liveExpanded: windowState.item ? windowState.item.expanded === true : false
     readonly property bool liveFullscreen: liveExpanded && windowState.item.fullscreen === true
     // While a shell surface on any output holds keyboard focus, no task is active.
     // Keep the last app state so the bar does not change shape under an open sheet.
     property bool expandedWindow: false
     property bool fullscreenWindow: false
+    property string activeAppId: ""
+    readonly property var activeEntry: activeAppId ? (Artwork.AppIcons.entries[activeAppId] || null) : null
     readonly property bool shellFocused: page !== "" || overlay.visible || dockKeyboardGrant || (dockKeyboard && dockShown)
     readonly property bool shellHeld: shellFocus.count > 0
     property bool countedFocus: false
@@ -42,8 +45,42 @@ Scope {
         if (shellHeld || releaseHold.running) return;
         expandedWindow = liveExpanded;
         fullscreenWindow = liveFullscreen;
+        activeAppId = liveAppId;
     }
+    readonly property string liveAppId: windowState.item && windowState.item.activeAppId ? windowState.item.activeAppId : ""
+    onLiveAppIdChanged: syncWindowState()
     onLiveExpandedChanged: syncWindowState()
+
+    // Island sources. Each loads on its own so a missing service only hides its part.
+    Loader { id: mediaState; source: Qt.resolvedUrl("MediaState.qml") }
+    Loader { id: volumeState; source: Qt.resolvedUrl("VolumeState.qml") }
+    property int shownLevel: -1
+    property string islandNotice: ""
+    property bool levelArmed: false
+    Timer { interval: 2500; running: true; onTriggered: scene.levelArmed = true }
+    Timer { id: levelRest; interval: 1600; onTriggered: scene.shownLevel = -1 }
+    Timer { id: noticeRest; interval: 2600; onTriggered: scene.islandNotice = "" }
+    function showNotice(text) { islandNotice = text; noticeRest.restart(); }
+    Connections {
+        target: volumeState.item
+        ignoreUnknownSignals: true
+        function onPercentChanged() { scene.flashLevel(); }
+        function onMutedChanged() { scene.flashLevel(); }
+    }
+    function flashLevel() {
+        // Skip the first reading at start, and readings while the control center shows the bar itself.
+        if (!levelArmed || page === "controls" || !volumeState.item || volumeState.item.percent < 0) return;
+        shownLevel = volumeState.item.percent;
+        levelRest.restart();
+    }
+    Connections {
+        target: battery.item
+        ignoreUnknownSignals: true
+        function onPluggedChanged() {
+            if (scene.levelArmed && battery.item.present)
+                scene.showNotice(battery.item.plugged ? "충전 중 · " + battery.item.percent + "%" : "배터리 사용 · " + battery.item.percent + "%");
+        }
+    }
     onLiveFullscreenChanged: syncWindowState()
     onShellFocusedChanged: {
         if (shellFocused === countedFocus) return;
@@ -169,6 +206,9 @@ Scope {
             scene.openPage("windows");
         }
         function closePage(): void { if (!scene.notificationBusy) scene.page = ""; }
+        function startTimer(minutes: int): void { if (minutes > 0 && minutes <= 180) scene.shellTimer.start(minutes); }
+        function cancelTimer(): void { scene.shellTimer.cancel(); }
+        function toggleIsland(): void { if (island.hasTimer || island.hasMedia) island.expanded = !island.expanded; }
     }
 
     function openPage(name) {
@@ -403,12 +443,146 @@ Scope {
         WlrLayershell.layer: WlrLayer.Bottom
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
     }
+    // The flat bar behind the chips while a window is maximized. It sits one layer below them.
+    PanelWindow {
+        screen: scene.targetScreen
+        visible: scene.flatClock
+        anchors { top: true; left: true; right: true }
+        implicitHeight: 32
+        color: scene.panelColor
+        mask: Region {}
+        exclusionMode: ExclusionMode.Ignore
+        WlrLayershell.namespace: "marshmallow-bar"
+        WlrLayershell.layer: WlrLayer.Top
+        WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+    }
+    // Left chip: the app in front. A tap lists the open windows.
+    PanelWindow {
+        id: lead
+        screen: scene.targetScreen
+        visible: !scene.fullscreenWindow
+        anchors.top: true
+        anchors.left: true
+        margins.left: scene.flatClock ? 0 : 2
+        implicitWidth: leadButton.implicitWidth + 2 * leadShadow.padding
+        implicitHeight: scene.flatClock ? leadBody.height : 32 + 2 * leadShadow.padding
+        color: "transparent"
+        mask: Region {
+            Region { item: leadBody; radius: leadBody.radius }
+            Region {
+                x: leadBody.x + leadBody.radius
+                y: scene.flatClock ? leadBody.height : leadButton.y
+                width: leadBody.width - 2 * leadBody.radius
+                height: leadButton.height - leadBody.height
+            }
+        }
+        property Region materialRegion: Region { item: leadBody; radius: leadBody.radius }
+        BackgroundEffect.blurRegion: scene.blurAvailable && !scene.flatClock ? materialRegion : null
+        exclusionMode: ExclusionMode.Ignore
+        WlrLayershell.namespace: "marshmallow-lead"
+        WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+        WlrLayershell.layer: WlrLayer.Overlay
+        Rectangle {
+            id: leadBody
+            x: scene.flatClock ? 8 : leadShadow.padding
+            y: scene.flatClock ? 0 : leadShadow.padding
+            width: parent.width - 2 * leadShadow.padding
+            height: 32
+            radius: Math.min(scene.theme.radius, width / 2, height / 2)
+            antialiasing: radius > 0
+            color: leadButton.down ? scene.theme.pressed : leadButton.hovered ? scene.theme.hover
+                 : scene.flatClock ? "transparent" : scene.panelColor
+            SurfaceShadow {
+                id: leadShadow
+                dark: scene.theme.isDark
+                visible: !scene.flatClock
+                cornerRadius: leadBody.radius
+                depth: leadButton.down ? 0.25 : 0.55
+            }
+            RowLayout {
+                id: leadRow
+                anchors.centerIn: parent
+                spacing: 8
+                Image {
+                    visible: scene.activeEntry !== null
+                    Layout.preferredWidth: 18
+                    Layout.preferredHeight: 18
+                    sourceSize: Qt.size(32, 32)
+                    fillMode: Image.PreserveAspectFit
+                    source: scene.activeEntry ? Artwork.AppIcons.source(scene.activeEntry, "", "application-x-executable") : ""
+                }
+                ShellGlyph {
+                    visible: scene.activeEntry === null
+                    theme: scene.theme
+                    source: Fluent.urlFor("user-home")
+                    Layout.preferredWidth: 16
+                    Layout.preferredHeight: 16
+                }
+                Text {
+                    Layout.maximumWidth: 220
+                    text: scene.activeEntry ? scene.activeEntry.name : "바탕 화면"
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    font.family: scene.theme.fontFamily
+                    font.pixelSize: 14
+                    font.weight: Font.Bold
+                    font.variableAxes: scene.theme.fontAxes(Font.Bold)
+                    color: scene.theme.ink
+                }
+            }
+        }
+        QQC.AbstractButton {
+            id: leadButton
+            x: leadBody.x
+            y: scene.flatClock ? 0 : leadBody.y + leadBody.height - height
+            implicitWidth: Math.max(Design.touchTarget + 24, leadRow.implicitWidth + 28)
+            width: implicitWidth
+            height: scene.flatClock ? leadBody.height : Design.touchTarget
+            Accessible.name: "열린 창 보기, " + (scene.activeEntry ? scene.activeEntry.name : "바탕 화면")
+            hoverEnabled: true
+            contentItem: null
+            background: null
+            onClicked: scene.openPage("windows")
+        }
+    }
+    // Centre: the island for a timer, music, or a level that just changed.
+    PanelWindow {
+        id: islandWindow
+        screen: scene.targetScreen
+        visible: !scene.fullscreenWindow && (island.active || island.body.opacity > 0)
+        anchors.top: true
+        margins.top: scene.flatClock ? 0 : islandShadowPad
+        readonly property int islandShadowPad: 22
+        implicitWidth: island.width + 2 * islandShadowPad
+        implicitHeight: island.height + islandShadowPad
+        color: "transparent"
+        mask: Region {
+            x: Math.round(island.x + island.body.x); y: island.y
+            width: island.active ? island.body.width : 0
+            height: island.active ? island.body.height : 0
+            radius: island.body.radius
+        }
+        exclusionMode: ExclusionMode.Ignore
+        WlrLayershell.namespace: "marshmallow-island"
+        WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+        WlrLayershell.layer: WlrLayer.Overlay
+        Island {
+            id: island
+            x: islandWindow.islandShadowPad
+            y: 0
+            theme: scene.theme
+            timer: scene.shellTimer
+            media: mediaState.item
+            level: scene.shownLevel
+            levelMuted: volumeState.item ? volumeState.item.muted === true : false
+            notice: scene.islandNotice
+        }
+    }
     PanelWindow {
         id: top
         screen: scene.targetScreen
         anchors.top: true
         anchors.right: true
-        anchors.left: scene.flatClock
         margins.top: 0
         margins.right: scene.flatClock ? 0 : 2
         implicitWidth: status.implicitWidth + 2 * statusShadow.padding
@@ -431,7 +605,7 @@ Scope {
             }
         }
         property Region materialRegion: Region { item: statusBody; radius: statusBody.radius }
-        BackgroundEffect.blurRegion: scene.blurAvailable ? materialRegion : null
+        BackgroundEffect.blurRegion: scene.blurAvailable && !scene.flatClock ? materialRegion : null
         exclusionMode: ExclusionMode.Ignore
         WlrLayershell.namespace: "marshmallow-status"
         // Let a press finish opening Controls before keyboard focus leaves the app.
@@ -439,14 +613,15 @@ Scope {
         WlrLayershell.layer: WlrLayer.Overlay
         Rectangle {
             id: statusBody
-            x: scene.flatClock ? 0 : statusShadow.padding
+            // On the flat bar the chip keeps its place and only loses its own surface and shadow.
+            x: scene.flatClock ? parent.width - width - 8 : statusShadow.padding
             y: scene.flatClock ? 0 : statusShadow.padding
-            width: scene.flatClock ? parent.width : parent.width - 2 * statusShadow.padding
+            width: parent.width - 2 * statusShadow.padding
             height: 32
-            radius: scene.flatClock ? 0 : Math.min(scene.theme.radius, width / 2, height / 2)
+            radius: Math.min(scene.theme.radius, width / 2, height / 2)
             antialiasing: radius > 0
-            color: !scene.flatClock && (status.visualFocus || status.down) ? scene.theme.pressed
-                   : !scene.flatClock && status.hovered ? scene.theme.hover : scene.panelColor
+            color: status.visualFocus || status.down ? scene.theme.pressed
+                   : status.hovered ? scene.theme.hover : scene.flatClock ? "transparent" : scene.panelColor
             SurfaceShadow {
                 id: statusShadow
                 dark: scene.theme.isDark
@@ -454,14 +629,9 @@ Scope {
                 cornerRadius: statusBody.radius
                 depth: status.down ? 0.25 : 0.55
             }
-            Rectangle {
-                x: status.x; y: 0; width: status.width; height: parent.height
-                visible: scene.flatClock && (status.visualFocus || status.down || status.hovered)
-                color: status.visualFocus || status.down ? scene.theme.pressed : scene.theme.hover
-            }
             RowLayout {
                 id: statusRow
-                x: status.x - statusBody.x + (status.width - width) / 2
+                x: (parent.width - width) / 2
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 12
                 Text {
@@ -514,7 +684,7 @@ Scope {
         }
         QQC.AbstractButton {
             id: status
-            x: scene.flatClock ? parent.width - width - 8 : statusBody.x
+            x: statusBody.x
             y: scene.flatClock ? 0 : statusBody.y + statusBody.height - height
             implicitWidth: Math.max(Design.touchTarget + 32, statusRow.implicitWidth + 28)
             width: implicitWidth
@@ -649,13 +819,30 @@ Scope {
                                 sourceSize: Qt.size(64, 64)
                                 fillMode: Image.PreserveAspectFit
                                 source: Artwork.AppIcons.source(pinned.modelData.entry, "", "application-x-executable")
+                                scale: pinned.down && scene.theme.travel > 0 ? 0.88 : 1
+                                Behavior on scale {
+                                    enabled: scene.theme.motionEnabled
+                                    NumberAnimation {
+                                        duration: scene.theme.duration(pinned.down ? Design.pressMs : Design.releaseMs)
+                                        easing.type: pinned.down ? Easing.OutCubic : Easing.OutBack
+                                        easing.overshoot: 2
+                                    }
+                                }
                             }
                             Rectangle {
-                                visible: pinned.modelData.running !== ""
                                 anchors.horizontalCenter: parent.horizontalCenter
                                 anchors.bottom: parent.bottom
                                 anchors.bottomMargin: 1
-                                width: 14
+                                opacity: pinned.modelData.running !== "" ? 1 : 0
+                                width: pinned.modelData.running !== "" ? 14 : 4
+                                Behavior on width {
+                                    enabled: scene.theme.motionEnabled
+                                    NumberAnimation { duration: scene.theme.duration(220); easing.type: Easing.OutBack }
+                                }
+                                Behavior on opacity {
+                                    enabled: scene.theme.motionEnabled
+                                    NumberAnimation { duration: scene.theme.duration(160) }
+                                }
                                 height: 4
                                 radius: 2
                                 color: scene.theme.berry

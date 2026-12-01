@@ -96,6 +96,21 @@ Item {
             boundsBehavior: Flickable.StopAtBounds
             model: windowModel
             ScrollBar.vertical: ScrollBar {}
+            readonly property bool moving: page.theme.motionEnabled && page.theme.travel > 0
+            add: Transition {
+                enabled: page.theme.motionEnabled
+                NumberAnimation { property: "opacity"; from: 0; to: 1; duration: page.theme.duration(180) }
+                NumberAnimation { property: "scale"; from: list.moving ? 0.92 : 1; to: 1; duration: page.theme.duration(220); easing.type: Easing.OutBack }
+            }
+            remove: Transition {
+                enabled: page.theme.motionEnabled
+                NumberAnimation { property: "opacity"; to: 0; duration: page.theme.duration(140) }
+                NumberAnimation { property: "scale"; to: list.moving ? 0.92 : 1; duration: page.theme.duration(140); easing.type: Easing.OutCubic }
+            }
+            displaced: Transition {
+                enabled: list.moving
+                NumberAnimation { properties: "x,y"; duration: page.theme.duration(240); easing.type: Easing.OutCubic }
+            }
             delegate: Item {
                 id: card
                 required property int index

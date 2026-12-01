@@ -16,6 +16,24 @@ Rectangle {
     Accessible.role: Accessible.Grouping
     Accessible.name: label
 
+    readonly property int chosenIndex: {
+        for (let i = 0; i < options.length; ++i) if (options[i][0] === current) return i;
+        return -1;
+    }
+    readonly property real slot: width / Math.max(1, options.length)
+    Rectangle {
+        visible: track.chosenIndex >= 0
+        x: Math.max(0, track.chosenIndex) * track.slot + 4
+        y: 4
+        width: track.slot - 8
+        height: track.height - 8
+        radius: height / 2
+        color: track.theme.tint
+        Behavior on x {
+            enabled: track.theme.motionEnabled && track.theme.travel > 0
+            NumberAnimation { duration: track.theme.duration(220); easing.type: Easing.OutCubic }
+        }
+    }
     Row {
         anchors.fill: parent
         Repeater {
@@ -38,7 +56,7 @@ Rectangle {
                         anchors.margins: 4
                         radius: height / 2
                         color: option.visualFocus || option.down ? track.theme.pressed
-                             : option.on ? track.theme.tint : option.hovered ? track.theme.hover : "transparent"
+                             : option.hovered && !option.on ? track.theme.hover : "transparent"
                     }
                 }
                 contentItem: Text {

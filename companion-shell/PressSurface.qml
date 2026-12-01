@@ -26,6 +26,11 @@ Rectangle {
     antialiasing: true
     color: keyboardFocus || pressed ? theme.pressed : selected ? theme.tint : hovered ? theme.hover : baseColor
     transform: Translate { x: surface.contentOffsetX; y: surface.contentOffset }
+    // Press and hover change colour quickly on the way in and ease back out.
+    Behavior on color {
+        enabled: surface.theme.motionEnabled
+        ColorAnimation { duration: surface.theme.duration(surface.pressed ? 60 : 160) }
+    }
     PointerPull {
         id: pull
         control: surface.parent

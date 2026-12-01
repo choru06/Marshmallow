@@ -29,17 +29,41 @@ Slider {
             settled(amount);
         }
     }
-    onPressedChanged: if (!pressed) commit()
-    onMoved: if (!pressed) commit()
+    onPressedChanged: if (!pressed) { whileDragging.stop(); commit(); }
+    // Apply the level while the finger is still down, a few times a second.
+    onMoved: pressed ? whileDragging.start() : commit()
+    Timer { id: whileDragging; interval: 140; onTriggered: bar.commit() }
 
     background: Rectangle {
         radius: height / 2
         color: bar.theme.card
         Rectangle {
+            id: fill
             height: parent.height
             width: Math.max(parent.height, bar.visualPosition * parent.width)
             radius: height / 2
             color: bar.visualFocus || bar.pressed ? bar.theme.pressed : bar.theme.tint
+            Behavior on width {
+                enabled: bar.theme.motionEnabled && !bar.pressed
+                NumberAnimation { duration: bar.theme.duration(160); easing.type: Easing.OutCubic }
+            }
+            Behavior on color {
+                enabled: bar.theme.motionEnabled
+                ColorAnimation { duration: bar.theme.duration(120) }
+            }
+        }
+        // The grip marks the end of the fill, so the bar reads as something to drag.
+        Rectangle {
+            x: fill.width - width - 9
+            anchors.verticalCenter: parent.verticalCenter
+            width: 4
+            height: bar.pressed ? 26 : 20
+            radius: 2
+            color: bar.theme.berry
+            Behavior on height {
+                enabled: bar.theme.motionEnabled
+                NumberAnimation { duration: bar.theme.duration(120); easing.type: Easing.OutCubic }
+            }
         }
         ShellGlyph {
             id: glyph

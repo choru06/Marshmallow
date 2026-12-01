@@ -42,6 +42,16 @@ Item {
             radius: 20
             color: tile.down || tile.visualFocus ? controls.theme.pressed : tile.on ? controls.theme.berry
                  : tile.hovered ? controls.theme.hover : controls.theme.card
+            Behavior on color {
+                enabled: controls.theme.motionEnabled
+                ColorAnimation { duration: controls.theme.duration(tile.down ? 60 : 200) }
+            }
+            // A tile dips a little under the finger.
+            scale: tile.down && controls.theme.travel > 0 ? 0.97 : 1
+            Behavior on scale {
+                enabled: controls.theme.motionEnabled
+                NumberAnimation { duration: controls.theme.duration(tile.down ? 90 : 260); easing.type: tile.down ? Easing.OutCubic : Easing.OutBack }
+            }
         }
         contentItem: RowLayout {
             spacing: 12
@@ -194,6 +204,76 @@ Item {
                 Layout.fillWidth: true
                 visible: status === Loader.Ready && item.present === true
                 Component.onCompleted: setSource(Qt.resolvedUrl("MediaCard.qml"), {theme: controls.theme})
+            }
+
+            // Timer: a few common lengths. Once started it lives in the island at the top.
+            Rectangle {
+                id: timerCard
+                readonly property var timer: controls.stateModel.shellTimer
+                readonly property bool counting: !!timer && timer.running
+                Layout.fillWidth: true
+                implicitHeight: 64
+                radius: 20
+                color: controls.theme.card
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 16
+                    anchors.rightMargin: 8
+                    spacing: 4
+                    ShellGlyph {
+                        theme: controls.theme
+                        tone: controls.theme.berry
+                        source: Fluent.urlFor("timer")
+                        Layout.preferredWidth: 22
+                        Layout.preferredHeight: 22
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 10
+                        text: timerCard.counting
+                            ? Math.floor(timerCard.timer.remaining / 60) + ":" + String(timerCard.timer.remaining % 60).padStart(2, "0")
+                            : "타이머"
+                        font.family: controls.theme.fontFamily
+                        font.variableAxes: controls.theme.fontAxes(timerCard.counting ? Font.Bold : Font.Normal)
+                        font.weight: timerCard.counting ? Font.Bold : Font.Normal
+                        font.pixelSize: timerCard.counting ? 20 : controls.theme.typeScale.body
+                        color: controls.theme.ink
+                    }
+                    Repeater {
+                        model: [1, 3, 5, 10]
+                        TouchButton {
+                            required property int modelData
+                            visible: !timerCard.counting
+                            theme: controls.theme
+                            Layout.preferredWidth: 52
+                            curve: 24
+                            plain: true
+                            accent: true
+                            text: modelData + "분"
+                            label: modelData + "분 타이머 시작"
+                            onClicked: timerCard.timer.start(modelData)
+                        }
+                    }
+                    TouchButton {
+                        visible: timerCard.counting
+                        theme: controls.theme
+                        curve: 24
+                        plain: true
+                        accent: true
+                        text: "+1분"
+                        label: "타이머 1분 더하기"
+                        onClicked: timerCard.timer.add(1)
+                    }
+                    TouchButton {
+                        visible: timerCard.counting
+                        theme: controls.theme
+                        Layout.preferredWidth: 48
+                        curve: 24
+                        symbol: "window-close"
+                        label: "타이머 끄기"
+                        onClicked: timerCard.timer.cancel()
+                    }
+                }
             }
 
             Group {
