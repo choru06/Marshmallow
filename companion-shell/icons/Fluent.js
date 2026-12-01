@@ -1,0 +1,20 @@
+.pragma library
+
+var aliases = {
+    "view-grid": "apps", "view-app-grid": "apps", "application-menu": "apps",
+    "preferences-system-windows": "windows", "window-duplicate": "windows",
+    "preferences-system": "settings", "configure": "settings",
+    "edit-find": "search", "system-search": "search",
+    "view-split-left-right": "columns", "view-split-top-bottom": "columns",
+    "view-grid-symbolic": "grid", "view-restore": "restore", "edit-undo": "restore",
+    "go-previous": "restore", "window-close": "dismiss",
+    "audio-volume-high": "speaker", "input-keyboard": "keyboard",
+    "preferences-desktop-color": "palette", "video-display-brightness": "sun"
+};
+var names = ["apps", "windows", "search", "settings", "swap", "columns", "grid",
+             "speaker", "sun", "dismiss", "restore", "keyboard", "palette", "list"];
+
+function urlFor(id) {
+    var name = aliases[id] || id;
+    return names.indexOf(name) >= 0 ? Qt.resolvedUrl(name + ".svg") : "";
+}

@@ -1,0 +1,29 @@
+name: 오류 보고 / Bug report
+description: 재현할 수 있는 문제를 알려 주세요. / Report a reproducible problem.
+body:
+  - type: input
+    id: environment
+    attributes:
+      label: 실행 환경 / Environment
+      description: Marshmallow·Plasma 버전, 배포판 및 세션을 적어 주세요. / Include Marshmallow and Plasma versions, Linux distribution and session type.
+      placeholder: Marshmallow 0.1.0 · Plasma 6.x · Fedora KDE · Wayland
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 재현 절차 / Steps to reproduce
+      description: 선택한 색상, 실행한 명령 또는 누른 항목을 순서대로 적어 주세요. / List the colour variant and the commands or taps in order.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 예상 동작과 실제 결과 / Expected and actual behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: device
+    attributes:
+      label: 기기 정보 또는 캡처 / Device details or screenshot
+      description: 화면·입력 문제라면 방향, 배율, 입력 방식도 적어 주세요. 첨부 전 개인 경로와 창 제목을 가려 주세요. / For display or input issues, include orientation, scale and input method. Redact personal paths and window titles from attachments.

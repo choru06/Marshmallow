@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: MIT
+import QtCore
+import QtQuick
+import Quickshell
+import Quickshell.Io
+
+Scope {
+    // Only read the selected app's small local files, once the user chooses to
+    // style a launch. Clearing the path also discards the previous file's text.
+    FileView {
+        id: file
+        preload: false
+        blockLoading: true
+        printErrors: false
+    }
+
+    function readFile(path: string): string {
+        file.path = path;
+        const text = file.text();
+        file.path = "";
+        return text;
+    }
+
+    function usesNativeExec(text: string, expectedExec: string): bool {
+        const keys = Object.create(null);
+        let main = false;
+        for (const raw of text.split("\n")) {
+            const line = raw.trim();
+            if (line.startsWith("[")) {
+                main = line === "[Desktop Entry]";
+                continue;
+            }
+            if (!main || line.startsWith("#")) continue;
+            const separator = line.indexOf("=");
+            if (separator > 0)
+                keys[line.slice(0, separator).trim()] = line.slice(separator + 1).trim();
+        }
+        return keys.Type === "Application" && keys.Exec === expectedExec
+                && (!keys.DBusActivatable || keys.DBusActivatable === "false")
+                && !keys["X-DBUS-StartupType"] && !keys["X-Flatpak"] && !keys["X-SnapInstanceName"]
+                && keys["X-KDE-SubstituteUID"] !== "true" && keys.PrefersNonDefaultGPU !== "true";
+    }
+
+    function isBaseCommand(name: string, argv: var, execLine: string): bool {
+        // No file or URL is passed when the drawer opens an app. Quickshell
+        // already removes these standalone placeholders from its argv.
+        if (argv.length !== 1 || (argv[0] !== name && argv[0] !== "/usr/bin/" + name))
+            return false;
+        const raw = execLine.trim().split(/ +/);
+        return raw[0] === argv[0] && (raw.length === 1 || (raw.length === 2 && /^%[fFuU]$/.test(raw[1])));
+    }
+
+    function styledCommand(entry: DesktopEntry, flavour: string): var {
+        const id = /^org\.kde\.(dolphin|gwenview|okular|konsole)$/.exec(entry.id);
+        if (!id || entry.runInTerminal || !["Strawberry", "Cream", "Lavender", "Mint"].includes(flavour))
+            return null;
+        if (!isBaseCommand(id[1], entry.command, entry.execString))
+            return null;
+        const nativePath = "/usr/bin/" + id[1];
+        if (StandardPaths.findExecutable(entry.command[0]).toString() !== "file://" + nativePath)
+            return null;
+
+        // Quickshell does not expose DBusActivatable. Inspect the highest-
+        // priority desktop file and keep personal overrides on their own route.
+        const filename = entry.id + ".desktop";
+        const source = StandardPaths.locate(StandardPaths.ApplicationsLocation, filename).toString();
+        if (source !== "file:///usr/share/applications/" + filename)
+            return null;
+        if (!usesNativeExec(readFile(source), entry.execString))
+            return null;
+
+        const runner = Quickshell.shellPath("../apps/run_app.py");
+        const style = Quickshell.shellPath("../apps/styles/" + flavour + ".qss");
+        if (!readFile(runner) || !readFile(style) || !StandardPaths.findExecutable("/usr/bin/python3").toString())
+            return null;
+        return ["/usr/bin/python3", runner, "--flavour", flavour, "--run", "--", nativePath];
+    }
+
+    function launch(entry: var, enabled: bool, flavour: string): void {
+        if (!entry) return;
+        const command = enabled && entry instanceof DesktopEntry ? styledCommand(entry, flavour) : null;
+        if (command)
+            Quickshell.execDetached({command: command, workingDirectory: entry.workingDirectory});
+        else
+            entry.execute();
+    }
+}

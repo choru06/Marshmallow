@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <!-- SPDX-License-Identifier: MIT · Marshmallow contributors -->
+  <title>앱 메뉴</title>
+  <g opacity="0.06" transform="translate(0 3)"><path d="M7 34C6 22 11 11 22 9C32 6 44 7 51 16C57 24 59 38 53 47C48 55 29 57 18 52C10 49 7 44 7 34Z" fill="#49372E"/></g><g opacity="0.12" transform="translate(0 2)"><path d="M7 34C6 22 11 11 22 9C32 6 44 7 51 16C57 24 59 38 53 47C48 55 29 57 18 52C10 49 7 44 7 34Z" fill="#49372E"/></g>
+  <path d="M7 34C6 22 11 11 22 9C32 6 44 7 51 16C57 24 59 38 53 47C48 55 29 57 18 52C10 49 7 44 7 34Z" fill="#f5d8b7"/>
+  <path d="M10 40C14 47 22 50 33 50Q47 50 53 42Q51 54 34 54Q15 56 10 45Z" fill="#e7c5a1"/>
+  <path d="M15 22Q17 16 24 14" fill="none" stroke="#FFFBF3" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="18" cy="37" r="3.4" fill="#d6a4af"/>
+  <circle cx="46" cy="36" r="3.4" fill="#d6a4af"/>
+  <circle cx="23" cy="31" r="2.6" fill="#49372E"/>
+  <circle cx="40" cy="30" r="2.6" fill="#49372E"/>
+  <path d="M28 37Q32 42 36 36" fill="none" stroke="#49372E" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

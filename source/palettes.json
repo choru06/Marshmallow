@@ -1,0 +1,6 @@
+{
+  "Cream":      {"ko":"크림", "window":"#FAF2E6", "view":"#FFFBF3", "card":"#FFF7E8", "tint":"#F5DAAD", "accent":"#86522C", "ink":"#49372E", "muted":"#776456"},
+  "Strawberry": {"ko":"딸기우유", "window":"#FAEDF0", "view":"#FFF8F8", "card":"#FFF0F0", "tint":"#F5D1D8", "accent":"#934358", "ink":"#493239", "muted":"#7B5D66"},
+  "Lavender":   {"ko":"라벤더", "window":"#F1EDF8", "view":"#FBF8FF", "card":"#F5F0FF", "tint":"#E1D7F3", "accent":"#66518B", "ink":"#3F364C", "muted":"#70637D"},
+  "Mint":       {"ko":"민트", "window":"#EAF4EE", "view":"#F7FCF8", "card":"#EEF8F1", "tint":"#CDE8D8", "accent":"#376D5A", "ink":"#30473C", "muted":"#576F61"}
+}

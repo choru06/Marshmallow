@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="300" viewBox="0 0 640 300">
+  <style id="current-color-scheme" type="text/css">.ColorScheme-Background { color:#FAEDF0; }
+.ColorScheme-ButtonBackground { color:#FFF0F0; }
+.ColorScheme-ViewBackground { color:#FFF8F8; }
+.ColorScheme-Highlight { color:#F5D1D8; }
+.ColorScheme-ButtonFocus { color:#934358; }
+.ColorScheme-ButtonText { color:#493239; }</style>
+  <g id="horizontal-slider-handle" transform="translate(0 0)">
+    <rect width="48" height="48" fill="#000" fill-opacity="0" />
+    <circle cx="24.0" cy="24.0" r="16.0" class="ColorScheme-ButtonBackground" fill="currentColor" />
+  </g>
+  <g id="horizontal-slider-shadow" transform="translate(58 0)">
+    <rect width="48" height="48" fill="#000" fill-opacity="0" />
+    <circle cx="24.0" cy="26.0" r="19.75" fill="#493239" fill-opacity="0.0144" />
+    <circle cx="24.0" cy="26.0" r="18.5" fill="#493239" fill-opacity="0.0228" />
+    <circle cx="24.0" cy="26.0" r="17.25" fill="#493239" fill-opacity="0.0324" />
+    <circle cx="24.0" cy="26.0" r="16.0" fill="#493239" fill-opacity="0.0504" />
+  </g>
+  <g id="horizontal-slider-hover" transform="translate(116 0)">
+    <rect width="48" height="48" fill="#000" fill-opacity="0" />
+    <circle cx="24.0" cy="24.0" r="16.0" class="ColorScheme-Highlight" fill="currentColor" fill-opacity="0.5" />
+  </g>
+  <g id="horizontal-slider-focus" transform="translate(174 0)">
+    <rect width="48" height="48" fill="#000" fill-opacity="0" />
+    <circle cx="24.0" cy="24.0" r="18.0" class="ColorScheme-ButtonFocus" fill="none" stroke="currentColor" stroke-width="2" />
+  </g>
+  <g id="vertical-slider-handle" transform="translate(232 0)">
+    <rect width="48" height="48" fill="#000" fill-opacity="0" />
+    <circle cx="24.0" cy="24.0" r="16.0" class="ColorScheme-ButtonBackground" fill="currentColor" />
+  </g>
+  <g id="vertical-slider-shadow" transform="translate(290 0)">
+    <rect width="48" height="48" fill="#000" fill-opacity="0" />
+    <circle cx="24.0" cy="26.0" r="19.75" fill="#493239" fill-opacity="0.0144" />
+    <circle cx="24.0" cy="26.0" r="18.5" fill="#493239" fill-opacity="0.0228" />
+    <circle cx="24.0" cy="26.0" r="17.25" fill="#493239" fill-opacity="0.0324" />
+    <circle cx="24.0" cy="26.0" r="16.0" fill="#493239" fill-opacity="0.0504" />
+  </g>
+  <g id="vertical-slider-hover" transform="translate(348 0)">
+    <rect width="48" height="48" fill="#000" fill-opacity="0" />
+    <circle cx="24.0" cy="24.0" r="16.0" class="ColorScheme-Highlight" fill="currentColor" fill-opacity="0.5" />
+  </g>
+  <g id="vertical-slider-focus" transform="translate(406 0)">
+    <rect width="48" height="48" fill="#000" fill-opacity="0" />
+    <circle cx="24.0" cy="24.0" r="18.0" class="ColorScheme-ButtonFocus" fill="none" stroke="currentColor" stroke-width="2" />
+  </g>
+  <g id="groove-topleft" transform="translate(10 140) scale(1 1)">
+    <path d="M0 3 c 0,-1.3128 0,-2.04538 0.47731,-2.52269 c 0.47731,-0.47731 1.20989,-0.47731 2.52269,-0.47731 V3 Z" class="ColorScheme-Highlight" fill="currentColor" />
+  </g>
+  <g id="groove-topright" transform="translate(24 140) scale(-1 1)">
+    <path d="M0 3 c 0,-1.3128 0,-2.04538 0.47731,-2.52269 c 0.47731,-0.47731 1.20989,-0.47731 2.52269,-0.47731 V3 Z" class="ColorScheme-Highlight" fill="currentColor" />
+  </g>
+  <g id="groove-bottomleft" transform="translate(10 154) scale(1 -1)">
+    <path d="M0 3 c 0,-1.3128 0,-2.04538 0.47731,-2.52269 c 0.47731,-0.47731 1.20989,-0.47731 2.52269,-0.47731 V3 Z" class="ColorScheme-Highlight" fill="currentColor" />
+  </g>
+  <g id="groove-bottomright" transform="translate(24 154) scale(-1 -1)">
+    <path d="M0 3 c 0,-1.3128 0,-2.04538 0.47731,-2.52269 c 0.47731,-0.47731 1.20989,-0.47731 2.52269,-0.47731 V3 Z" class="ColorScheme-Highlight" fill="currentColor" />
+  </g>
+  <rect id="groove-top" x="13" y="140" width="8" height="3" class="ColorScheme-Highlight" fill="currentColor" />
+  <rect id="groove-bottom" x="13" y="151" width="8" height="3" class="ColorScheme-Highlight" fill="currentColor" />
+  <rect id="groove-left" x="10" y="143" width="3" height="8" class="ColorScheme-Highlight" fill="currentColor" />
+  <rect id="groove-right" x="21" y="143" width="3" height="8" class="ColorScheme-Highlight" fill="currentColor" />
+  <rect id="groove-center" x="13" y="143" width="8" height="8" class="ColorScheme-Highlight" fill="currentColor" />
+  <g id="groove-highlight-topleft" transform="translate(80 140) scale(1 1)">
+    <path d="M0 3 c 0,-1.3128 0,-2.04538 0.47731,-2.52269 c 0.47731,-0.47731 1.20989,-0.47731 2.52269,-0.47731 V3 Z" class="ColorScheme-ButtonFocus" fill="currentColor" />
+  </g>
+  <g id="groove-highlight-topright" transform="translate(94 140) scale(-1 1)">
+    <path d="M0 3 c 0,-1.3128 0,-2.04538 0.47731,-2.52269 c 0.47731,-0.47731 1.20989,-0.47731 2.52269,-0.47731 V3 Z" class="ColorScheme-ButtonFocus" fill="currentColor" />
+  </g>
+  <g id="groove-highlight-bottomleft" transform="translate(80 154) scale(1 -1)">
+    <path d="M0 3 c 0,-1.3128 0,-2.04538 0.47731,-2.52269 c 0.47731,-0.47731 1.20989,-0.47731 2.52269,-0.47731 V3 Z" class="ColorScheme-ButtonFocus" fill="currentColor" />
+  </g>
+  <g id="groove-highlight-bottomright" transform="translate(94 154) scale(-1 -1)">
+    <path d="M0 3 c 0,-1.3128 0,-2.04538 0.47731,-2.52269 c 0.47731,-0.47731 1.20989,-0.47731 2.52269,-0.47731 V3 Z" class="ColorScheme-ButtonFocus" fill="currentColor" />
+  </g>
+  <rect id="groove-highlight-top" x="83" y="140" width="8" height="3" class="ColorScheme-ButtonFocus" fill="currentColor" />
+  <rect id="groove-highlight-bottom" x="83" y="151" width="8" height="3" class="ColorScheme-ButtonFocus" fill="currentColor" />
+  <rect id="groove-highlight-left" x="80" y="143" width="3" height="8" class="ColorScheme-ButtonFocus" fill="currentColor" />
+  <rect id="groove-highlight-right" x="91" y="143" width="3" height="8" class="ColorScheme-ButtonFocus" fill="currentColor" />
+  <rect id="groove-highlight-center" x="83" y="143" width="8" height="8" class="ColorScheme-ButtonFocus" fill="currentColor" />
+  <rect id="hint-handle-size" x="160" y="140" width="48" height="48" fill="#f39" />
+</svg>

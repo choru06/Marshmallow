@@ -1,0 +1,322 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="360" height="180" viewBox="0 0 360 180">
+  <style id="current-color-scheme" type="text/css">.ColorScheme-Background {color:#FAEDF0;} .ColorScheme-ViewBackground {color:#FFF8F8;} .ColorScheme-ButtonBackground {color:#FFF0F0;} .ColorScheme-ButtonText {color:#493239;} .ColorScheme-Text {color:#493239;} .ColorScheme-Highlight {color:#F5D1D8;} .ColorScheme-ButtonFocus {color:#934358;}</style>
+  <defs>
+    <linearGradient id="left-falloff" gradientUnits="userSpaceOnUse" x1="19" y1="0" x2="0" y2="0">
+      <stop offset="0" stop-color="#4A3A40" stop-opacity="0.2057" />
+      <stop offset="0.46" stop-color="#4A3A40" stop-opacity="0.2014" />
+      <stop offset="0.6" stop-color="#4A3A40" stop-opacity="0.15" />
+      <stop offset="0.7" stop-color="#4A3A40" stop-opacity="0.0943" />
+      <stop offset="0.78" stop-color="#4A3A40" stop-opacity="0.0523" />
+      <stop offset="0.86" stop-color="#4A3A40" stop-opacity="0.0231" />
+      <stop offset="0.94" stop-color="#4A3A40" stop-opacity="0.006" />
+      <stop offset="1" stop-color="#4A3A40" stop-opacity="0.0" />
+    </linearGradient>
+    <linearGradient id="top-falloff" gradientUnits="userSpaceOnUse" x1="0" y1="17" x2="0" y2="0">
+      <stop offset="0" stop-color="#4A3A40" stop-opacity="0.2057" />
+      <stop offset="0.46" stop-color="#4A3A40" stop-opacity="0.2014" />
+      <stop offset="0.6" stop-color="#4A3A40" stop-opacity="0.15" />
+      <stop offset="0.7" stop-color="#4A3A40" stop-opacity="0.0943" />
+      <stop offset="0.78" stop-color="#4A3A40" stop-opacity="0.0523" />
+      <stop offset="0.86" stop-color="#4A3A40" stop-opacity="0.0231" />
+      <stop offset="0.94" stop-color="#4A3A40" stop-opacity="0.006" />
+      <stop offset="1" stop-color="#4A3A40" stop-opacity="0.0" />
+    </linearGradient>
+    <linearGradient id="right-falloff" gradientUnits="userSpaceOnUse" x1="19" y1="0" x2="0" y2="0">
+      <stop offset="0" stop-color="#4A3A40" stop-opacity="0.2057" />
+      <stop offset="0.46" stop-color="#4A3A40" stop-opacity="0.2014" />
+      <stop offset="0.6" stop-color="#4A3A40" stop-opacity="0.15" />
+      <stop offset="0.7" stop-color="#4A3A40" stop-opacity="0.0943" />
+      <stop offset="0.78" stop-color="#4A3A40" stop-opacity="0.0523" />
+      <stop offset="0.86" stop-color="#4A3A40" stop-opacity="0.0231" />
+      <stop offset="0.94" stop-color="#4A3A40" stop-opacity="0.006" />
+      <stop offset="1" stop-color="#4A3A40" stop-opacity="0.0" />
+    </linearGradient>
+    <linearGradient id="bottom-falloff" gradientUnits="userSpaceOnUse" x1="0" y1="21" x2="0" y2="0">
+      <stop offset="0" stop-color="#4A3A40" stop-opacity="0.2057" />
+      <stop offset="0.46" stop-color="#4A3A40" stop-opacity="0.2014" />
+      <stop offset="0.6" stop-color="#4A3A40" stop-opacity="0.15" />
+      <stop offset="0.7" stop-color="#4A3A40" stop-opacity="0.0943" />
+      <stop offset="0.78" stop-color="#4A3A40" stop-opacity="0.0523" />
+      <stop offset="0.86" stop-color="#4A3A40" stop-opacity="0.0231" />
+      <stop offset="0.94" stop-color="#4A3A40" stop-opacity="0.006" />
+      <stop offset="1" stop-color="#4A3A40" stop-opacity="0.0" />
+    </linearGradient>
+    <mask id="curve-alpha-3-1" x="0" y="0" width="19" height="17" maskUnits="userSpaceOnUse" maskContentUnits="userSpaceOnUse">
+      <g fill="#ffffff" fill-rule="evenodd">
+        <path d="M 0.37255,17 c 0,-7.29333 0,-11.36321 2.96369,-14.01494 c 2.96369,-2.65173 7.51238,-2.65173 15.66376,-2.65173 V 17 Z M 3.00000,17 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 17 Z" fill-opacity="0.003922" />
+        <path d="M 1.30342,17 c 0,-7.0016 0,-10.90869 2.81559,-13.45434 c 2.81559,-2.54566 7.13697,-2.54566 14.88099,-2.54566 V 17 Z M 3.00000,17 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 17 Z" fill-opacity="0.007874" />
+        <path d="M 1.99885,17 c 0,-7.0016 0,-10.90869 2.70494,-13.45434 c 2.70494,-2.54566 6.8565,-2.54566 14.29621,-2.54566 V 17 Z M 3.00000,17 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 17 Z" fill-opacity="0.007937" />
+        <path d="M 2.68016,17 c 0,-7.0016 0,-10.90869 2.59654,-13.45434 c 2.59654,-2.54566 6.58173,-2.54566 13.72329,-2.54566 V 17 Z M 3.00000,17 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 17 Z" fill-opacity="0.008" />
+      </g>
+    </mask>
+    <path id="shadow-curve-3-1" d="M 0.00000,17 c 0,-7.4392 0,-11.59048 3.02297,-14.29524 c 3.02297,-2.70476 7.66263,-2.70476 15.97703,-2.70476 V 17 Z M 3.00000,17 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 17 Z" fill="#4A3A40" fill-rule="evenodd" mask="url(#curve-alpha-3-1)" />
+    <mask id="curve-alpha-3-5" x="0" y="0" width="19" height="21" maskUnits="userSpaceOnUse" maskContentUnits="userSpaceOnUse">
+      <g fill="#ffffff" fill-rule="evenodd">
+        <path d="M 0.37255,21 c 0,-9.00941 0,-14.03691 2.96369,-17.31257 c 2.96369,-3.27566 7.51238,-3.27566 15.66376,-3.27566 V 21 Z M 3.00000,21 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 21 Z" fill-opacity="0.003922" />
+        <path d="M 1.30342,21 c 0,-8.55918 0,-13.33544 2.81559,-16.44741 c 2.81559,-3.11197 7.13697,-3.11197 14.88099,-3.11197 V 21 Z M 3.00000,21 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 21 Z" fill-opacity="0.007874" />
+        <path d="M 1.99885,21 c 0,-8.22283 0,-12.8114 2.70494,-15.80107 c 2.70494,-2.98967 6.8565,-2.98967 14.29621,-2.98967 V 21 Z M 3.00000,21 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 21 Z" fill-opacity="0.007937" />
+        <path d="M 2.68016,21 c 0,-7.8933 0,-12.29799 2.59654,-15.16785 c 2.59654,-2.86987 6.58173,-2.86987 13.72329,-2.86987 V 21 Z M 3.00000,21 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 21 Z" fill-opacity="0.008" />
+        <path d="M 3.00000,21 c 0,-7.69545 0,-11.98972 2.54566,-14.78765 c 2.54566,-2.79793 6.45274,-2.79793 13.45434,-2.79793 V 21 Z M 3.00000,21 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 21 Z" fill-opacity="0.008065" />
+        <path d="M 3.00000,21 c 0,-7.4976 0,-11.68146 2.54566,-14.40746 c 2.54566,-2.72599 6.45274,-2.72599 13.45434,-2.72599 V 21 Z M 3.00000,21 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 21 Z" fill-opacity="0.00813" />
+        <path d="M 3.00000,21 c 0,-7.29974 0,-11.3732 2.54566,-14.02726 c 2.54566,-2.65406 6.45274,-2.65406 13.45434,-2.65406 V 21 Z M 3.00000,21 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 21 Z" fill-opacity="0.008197" />
+        <path d="M 3.00000,21 c 0,-7.12209 0,-11.09642 2.54566,-13.68588 c 2.54566,-2.58947 6.45274,-2.58947 13.45434,-2.58947 V 21 Z M 3.00000,21 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 21 Z" fill-opacity="0.008264" />
+      </g>
+    </mask>
+    <path id="shadow-curve-3-5" d="M 0.00000,21 c 0,-9.1896 0,-14.31765 3.02297,-17.65882 c 3.02297,-3.34118 7.66263,-3.34118 15.97703,-3.34118 V 21 Z M 3.00000,21 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 21 Z" fill="#4A3A40" fill-rule="evenodd" mask="url(#curve-alpha-3-5)" />
+  </defs>
+  <rect id="hint-stretch-borders" x="0" y="0" width="1" height="1" fill="none" />
+  <g id="normal-topleft" transform="translate(3,3) scale(1,1)">
+    <path d="M 0.00000,16 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 16 Z" class="ColorScheme-ButtonBackground" fill="currentColor" fill-opacity="1" />
+  </g>
+  <g id="normal-topright" transform="translate(51,3) scale(-1,1)">
+    <path d="M 0.00000,16 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 16 Z" class="ColorScheme-ButtonBackground" fill="currentColor" fill-opacity="1" />
+  </g>
+  <g id="normal-bottomleft" transform="translate(3,51) scale(1,-1)">
+    <path d="M 0.00000,16 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 16 Z" class="ColorScheme-ButtonBackground" fill="currentColor" fill-opacity="1" />
+  </g>
+  <g id="normal-bottomright" transform="translate(51,51) scale(-1,-1)">
+    <path d="M 0.00000,16 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 16 Z" class="ColorScheme-ButtonBackground" fill="currentColor" fill-opacity="1" />
+  </g>
+  <g id="normal-left" transform="translate(3,19) scale(1,1)">
+    <rect x="0" y="0" width="16" height="16" class="ColorScheme-ButtonBackground" fill="currentColor" fill-opacity="1" />
+  </g>
+  <g id="normal-right" transform="translate(51,19) scale(-1,1)">
+    <rect x="0" y="0" width="16" height="16" class="ColorScheme-ButtonBackground" fill="currentColor" fill-opacity="1" />
+  </g>
+  <g id="normal-top" transform="translate(19,3) scale(1,1)">
+    <rect x="0" y="0" width="16" height="16" class="ColorScheme-ButtonBackground" fill="currentColor" fill-opacity="1" />
+  </g>
+  <g id="normal-bottom" transform="translate(19,51) scale(1,-1)">
+    <rect x="0" y="0" width="16" height="16" class="ColorScheme-ButtonBackground" fill="currentColor" fill-opacity="1" />
+  </g>
+  <rect id="normal-center" x="19" y="19" width="16" height="16" class="ColorScheme-ButtonBackground" fill="currentColor" fill-opacity="1" />
+  <rect id="normal-hint-left-margin" x="3" y="66" width="16" height="1" fill="#dd4090" />
+  <rect id="normal-hint-top-margin" x="21" y="66" width="1" height="16" fill="#dd4090" />
+  <rect id="normal-hint-right-margin" x="24" y="66" width="16" height="1" fill="#dd4090" />
+  <rect id="normal-hint-bottom-margin" x="42" y="66" width="1" height="16" fill="#dd4090" />
+  <g id="pressed-topleft" transform="translate(93,3) scale(1,1)">
+    <path d="M 0.00000,16 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 16 Z" class="ColorScheme-Highlight" fill="currentColor" fill-opacity="1" />
+  </g>
+  <g id="pressed-topright" transform="translate(141,3) scale(-1,1)">
+    <path d="M 0.00000,16 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 16 Z" class="ColorScheme-Highlight" fill="currentColor" fill-opacity="1" />
+  </g>
+  <g id="pressed-bottomleft" transform="translate(93,51) scale(1,-1)">
+    <path d="M 0.00000,16 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 16 Z" class="ColorScheme-Highlight" fill="currentColor" fill-opacity="1" />
+  </g>
+  <g id="pressed-bottomright" transform="translate(141,51) scale(-1,-1)">
+    <path d="M 0.00000,16 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 16 Z" class="ColorScheme-Highlight" fill="currentColor" fill-opacity="1" />
+  </g>
+  <g id="pressed-left" transform="translate(93,19) scale(1,1)">
+    <rect width="16" height="16" fill="none" />
+    <rect x="0" y="0" width="16" height="16" class="ColorScheme-Highlight" fill="currentColor" fill-opacity="1" />
+  </g>
+  <g id="pressed-right" transform="translate(141,19) scale(-1,1)">
+    <rect width="16" height="16" fill="none" />
+    <rect x="0" y="0" width="16" height="16" class="ColorScheme-Highlight" fill="currentColor" fill-opacity="1" />
+  </g>
+  <g id="pressed-top" transform="translate(109,3) scale(1,1)">
+    <rect width="16" height="16" fill="none" />
+    <rect x="0" y="0" width="16" height="16" class="ColorScheme-Highlight" fill="currentColor" fill-opacity="1" />
+  </g>
+  <g id="pressed-bottom" transform="translate(109,51) scale(1,-1)">
+    <rect width="16" height="16" fill="none" />
+    <rect x="0" y="0" width="16" height="16" class="ColorScheme-Highlight" fill="currentColor" fill-opacity="1" />
+    <rect x="2.0" y="2" width="12" height="3" class="ColorScheme-ButtonFocus" fill="currentColor" fill-opacity="1" />
+  </g>
+  <rect id="pressed-center" x="109" y="19" width="16" height="16" class="ColorScheme-Highlight" fill="currentColor" fill-opacity="1" />
+  <rect id="pressed-hint-left-margin" x="93" y="66" width="16" height="1" fill="#dd4090" />
+  <rect id="pressed-hint-top-margin" x="111" y="66" width="1" height="16" fill="#dd4090" />
+  <rect id="pressed-hint-right-margin" x="114" y="66" width="16" height="1" fill="#dd4090" />
+  <rect id="pressed-hint-bottom-margin" x="132" y="66" width="1" height="16" fill="#dd4090" />
+  <g id="hover-topleft" transform="translate(183,3) scale(1,1)">
+    <path d="M 0.00000,16 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 16 Z" class="ColorScheme-ButtonFocus" fill="currentColor" fill-opacity="0.11" />
+  </g>
+  <g id="hover-topright" transform="translate(231,3) scale(-1,1)">
+    <path d="M 0.00000,16 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 16 Z" class="ColorScheme-ButtonFocus" fill="currentColor" fill-opacity="0.11" />
+  </g>
+  <g id="hover-bottomleft" transform="translate(183,51) scale(1,-1)">
+    <path d="M 0.00000,16 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 16 Z" class="ColorScheme-ButtonFocus" fill="currentColor" fill-opacity="0.11" />
+  </g>
+  <g id="hover-bottomright" transform="translate(231,51) scale(-1,-1)">
+    <path d="M 0.00000,16 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 16 Z" class="ColorScheme-ButtonFocus" fill="currentColor" fill-opacity="0.11" />
+  </g>
+  <g id="hover-left" transform="translate(183,19) scale(1,1)">
+    <rect x="0" y="0" width="16" height="16" class="ColorScheme-ButtonFocus" fill="currentColor" fill-opacity="0.11" />
+  </g>
+  <g id="hover-right" transform="translate(231,19) scale(-1,1)">
+    <rect x="0" y="0" width="16" height="16" class="ColorScheme-ButtonFocus" fill="currentColor" fill-opacity="0.11" />
+  </g>
+  <g id="hover-top" transform="translate(199,3) scale(1,1)">
+    <rect x="0" y="0" width="16" height="16" class="ColorScheme-ButtonFocus" fill="currentColor" fill-opacity="0.11" />
+  </g>
+  <g id="hover-bottom" transform="translate(199,51) scale(1,-1)">
+    <rect x="0" y="0" width="16" height="16" class="ColorScheme-ButtonFocus" fill="currentColor" fill-opacity="0.11" />
+  </g>
+  <rect id="hover-center" x="199" y="19" width="16" height="16" class="ColorScheme-ButtonFocus" fill="currentColor" fill-opacity="0.11" />
+  <rect id="hover-hint-left-margin" x="183" y="66" width="0.001" height="1" fill="#dd4090" />
+  <rect id="hover-hint-top-margin" x="185.001" y="66" width="1" height="0.001" fill="#dd4090" />
+  <rect id="hover-hint-right-margin" x="188.001" y="66" width="0.001" height="1" fill="#dd4090" />
+  <rect id="hover-hint-bottom-margin" x="190.002" y="66" width="1" height="0.001" fill="#dd4090" />
+  <g id="focus-topleft" transform="translate(273,3) scale(1,1)">
+    <path d="M 0.00000,16 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 16 Z M 2.00000,16 c 0,-6.1264 0,-9.5451 2.22745,-11.77255 c 2.22745,-2.22745 5.64615,-2.22745 11.77255,-2.22745 V 16 Z" fill-rule="evenodd" class="ColorScheme-ButtonFocus" fill="currentColor" fill-opacity="1" />
+  </g>
+  <g id="focus-topright" transform="translate(321,3) scale(-1,1)">
+    <path d="M 0.00000,16 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 16 Z M 2.00000,16 c 0,-6.1264 0,-9.5451 2.22745,-11.77255 c 2.22745,-2.22745 5.64615,-2.22745 11.77255,-2.22745 V 16 Z" fill-rule="evenodd" class="ColorScheme-ButtonFocus" fill="currentColor" fill-opacity="1" />
+  </g>
+  <g id="focus-bottomleft" transform="translate(273,51) scale(1,-1)">
+    <path d="M 0.00000,16 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 16 Z M 2.00000,16 c 0,-6.1264 0,-9.5451 2.22745,-11.77255 c 2.22745,-2.22745 5.64615,-2.22745 11.77255,-2.22745 V 16 Z" fill-rule="evenodd" class="ColorScheme-ButtonFocus" fill="currentColor" fill-opacity="1" />
+  </g>
+  <g id="focus-bottomright" transform="translate(321,51) scale(-1,-1)">
+    <path d="M 0.00000,16 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 16 Z M 2.00000,16 c 0,-6.1264 0,-9.5451 2.22745,-11.77255 c 2.22745,-2.22745 5.64615,-2.22745 11.77255,-2.22745 V 16 Z" fill-rule="evenodd" class="ColorScheme-ButtonFocus" fill="currentColor" fill-opacity="1" />
+  </g>
+  <g id="focus-left" transform="translate(273,19) scale(1,1)">
+    <rect width="16" height="16" fill="none" />
+    <rect x="0" y="0" width="2" height="16" class="ColorScheme-ButtonFocus" fill="currentColor" fill-opacity="1" />
+  </g>
+  <g id="focus-right" transform="translate(321,19) scale(-1,1)">
+    <rect width="16" height="16" fill="none" />
+    <rect x="0" y="0" width="2" height="16" class="ColorScheme-ButtonFocus" fill="currentColor" fill-opacity="1" />
+  </g>
+  <g id="focus-top" transform="translate(289,3) scale(1,1)">
+    <rect width="16" height="16" fill="none" />
+    <rect x="0" y="0" width="16" height="2" class="ColorScheme-ButtonFocus" fill="currentColor" fill-opacity="1" />
+  </g>
+  <g id="focus-bottom" transform="translate(289,51) scale(1,-1)">
+    <rect width="16" height="16" fill="none" />
+    <rect x="0" y="0" width="16" height="2" class="ColorScheme-ButtonFocus" fill="currentColor" fill-opacity="1" />
+  </g>
+  <rect id="focus-center" x="289" y="19" width="16" height="16" fill="none" />
+  <rect id="focus-hint-left-margin" x="273" y="66" width="2" height="1" fill="#dd4090" />
+  <rect id="focus-hint-top-margin" x="277" y="66" width="1" height="2" fill="#dd4090" />
+  <rect id="focus-hint-right-margin" x="280" y="66" width="2" height="1" fill="#dd4090" />
+  <rect id="focus-hint-bottom-margin" x="284" y="66" width="1" height="2" fill="#dd4090" />
+  <g id="toolbutton-focus-topleft" transform="translate(3,93) scale(1,1)">
+    <path d="M 0.00000,16 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 16 Z M 2.00000,16 c 0,-6.1264 0,-9.5451 2.22745,-11.77255 c 2.22745,-2.22745 5.64615,-2.22745 11.77255,-2.22745 V 16 Z" fill-rule="evenodd" class="ColorScheme-ButtonFocus" fill="currentColor" fill-opacity="1" />
+  </g>
+  <g id="toolbutton-focus-topright" transform="translate(51,93) scale(-1,1)">
+    <path d="M 0.00000,16 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 16 Z M 2.00000,16 c 0,-6.1264 0,-9.5451 2.22745,-11.77255 c 2.22745,-2.22745 5.64615,-2.22745 11.77255,-2.22745 V 16 Z" fill-rule="evenodd" class="ColorScheme-ButtonFocus" fill="currentColor" fill-opacity="1" />
+  </g>
+  <g id="toolbutton-focus-bottomleft" transform="translate(3,141) scale(1,-1)">
+    <path d="M 0.00000,16 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 16 Z M 2.00000,16 c 0,-6.1264 0,-9.5451 2.22745,-11.77255 c 2.22745,-2.22745 5.64615,-2.22745 11.77255,-2.22745 V 16 Z" fill-rule="evenodd" class="ColorScheme-ButtonFocus" fill="currentColor" fill-opacity="1" />
+  </g>
+  <g id="toolbutton-focus-bottomright" transform="translate(51,141) scale(-1,-1)">
+    <path d="M 0.00000,16 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 16 Z M 2.00000,16 c 0,-6.1264 0,-9.5451 2.22745,-11.77255 c 2.22745,-2.22745 5.64615,-2.22745 11.77255,-2.22745 V 16 Z" fill-rule="evenodd" class="ColorScheme-ButtonFocus" fill="currentColor" fill-opacity="1" />
+  </g>
+  <g id="toolbutton-focus-left" transform="translate(3,109) scale(1,1)">
+    <rect width="16" height="16" fill="none" />
+    <rect x="0" y="0" width="2" height="16" class="ColorScheme-ButtonFocus" fill="currentColor" fill-opacity="1" />
+  </g>
+  <g id="toolbutton-focus-right" transform="translate(51,109) scale(-1,1)">
+    <rect width="16" height="16" fill="none" />
+    <rect x="0" y="0" width="2" height="16" class="ColorScheme-ButtonFocus" fill="currentColor" fill-opacity="1" />
+  </g>
+  <g id="toolbutton-focus-top" transform="translate(19,93) scale(1,1)">
+    <rect width="16" height="16" fill="none" />
+    <rect x="0" y="0" width="16" height="2" class="ColorScheme-ButtonFocus" fill="currentColor" fill-opacity="1" />
+  </g>
+  <g id="toolbutton-focus-bottom" transform="translate(19,141) scale(1,-1)">
+    <rect width="16" height="16" fill="none" />
+    <rect x="0" y="0" width="16" height="2" class="ColorScheme-ButtonFocus" fill="currentColor" fill-opacity="1" />
+  </g>
+  <rect id="toolbutton-focus-center" x="19" y="109" width="16" height="16" fill="none" />
+  <rect id="toolbutton-focus-hint-left-margin" x="3" y="156" width="2" height="1" fill="#dd4090" />
+  <rect id="toolbutton-focus-hint-top-margin" x="7" y="156" width="1" height="2" fill="#dd4090" />
+  <rect id="toolbutton-focus-hint-right-margin" x="10" y="156" width="2" height="1" fill="#dd4090" />
+  <rect id="toolbutton-focus-hint-bottom-margin" x="14" y="156" width="1" height="2" fill="#dd4090" />
+  <g id="toolbutton-pressed-topleft" transform="translate(93,93) scale(1,1)">
+    <path d="M 0.00000,16 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 16 Z" class="ColorScheme-Highlight" fill="currentColor" fill-opacity="1" />
+  </g>
+  <g id="toolbutton-pressed-topright" transform="translate(141,93) scale(-1,1)">
+    <path d="M 0.00000,16 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 16 Z" class="ColorScheme-Highlight" fill="currentColor" fill-opacity="1" />
+  </g>
+  <g id="toolbutton-pressed-bottomleft" transform="translate(93,141) scale(1,-1)">
+    <path d="M 0.00000,16 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 16 Z" class="ColorScheme-Highlight" fill="currentColor" fill-opacity="1" />
+  </g>
+  <g id="toolbutton-pressed-bottomright" transform="translate(141,141) scale(-1,-1)">
+    <path d="M 0.00000,16 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 16 Z" class="ColorScheme-Highlight" fill="currentColor" fill-opacity="1" />
+  </g>
+  <g id="toolbutton-pressed-left" transform="translate(93,109) scale(1,1)">
+    <rect width="16" height="16" fill="none" />
+    <rect x="0" y="0" width="16" height="16" class="ColorScheme-Highlight" fill="currentColor" fill-opacity="1" />
+  </g>
+  <g id="toolbutton-pressed-right" transform="translate(141,109) scale(-1,1)">
+    <rect width="16" height="16" fill="none" />
+    <rect x="0" y="0" width="16" height="16" class="ColorScheme-Highlight" fill="currentColor" fill-opacity="1" />
+  </g>
+  <g id="toolbutton-pressed-top" transform="translate(109,93) scale(1,1)">
+    <rect width="16" height="16" fill="none" />
+    <rect x="0" y="0" width="16" height="16" class="ColorScheme-Highlight" fill="currentColor" fill-opacity="1" />
+  </g>
+  <g id="toolbutton-pressed-bottom" transform="translate(109,141) scale(1,-1)">
+    <rect width="16" height="16" fill="none" />
+    <rect x="0" y="0" width="16" height="16" class="ColorScheme-Highlight" fill="currentColor" fill-opacity="1" />
+    <rect x="2.0" y="2" width="12" height="3" class="ColorScheme-ButtonFocus" fill="currentColor" fill-opacity="1" />
+  </g>
+  <rect id="toolbutton-pressed-center" x="109" y="109" width="16" height="16" class="ColorScheme-Highlight" fill="currentColor" fill-opacity="1" />
+  <rect id="toolbutton-pressed-hint-left-margin" x="93" y="156" width="16" height="1" fill="#dd4090" />
+  <rect id="toolbutton-pressed-hint-top-margin" x="111" y="156" width="1" height="16" fill="#dd4090" />
+  <rect id="toolbutton-pressed-hint-right-margin" x="114" y="156" width="16" height="1" fill="#dd4090" />
+  <rect id="toolbutton-pressed-hint-bottom-margin" x="132" y="156" width="1" height="16" fill="#dd4090" />
+  <g id="shadow-topleft" transform="translate(183,93) scale(1,1)">
+    <rect width="19" height="17" fill="none" />
+    <use xlink:href="#shadow-curve-3-1" />
+  </g>
+  <g id="shadow-topright" transform="translate(237,93) scale(-1,1)">
+    <rect width="19" height="17" fill="none" />
+    <use xlink:href="#shadow-curve-3-1" />
+  </g>
+  <g id="shadow-bottomleft" transform="translate(183,147) scale(1,-1)">
+    <rect width="19" height="21" fill="none" />
+    <use xlink:href="#shadow-curve-3-5" />
+  </g>
+  <g id="shadow-bottomright" transform="translate(237,147) scale(-1,-1)">
+    <rect width="19" height="21" fill="none" />
+    <use xlink:href="#shadow-curve-3-5" />
+  </g>
+  <g id="shadow-left" transform="translate(183,110) scale(1,1)">
+    <rect width="19" height="16" fill="none" />
+    <rect width="3" height="16" fill="url(#left-falloff)" />
+  </g>
+  <g id="shadow-right" transform="translate(237,110) scale(-1,1)">
+    <rect width="19" height="16" fill="none" />
+    <rect width="3" height="16" fill="url(#right-falloff)" />
+  </g>
+  <g id="shadow-top" transform="translate(202,93) scale(1,1)">
+    <rect width="16" height="17" fill="none" />
+    <rect width="16" height="1" fill="url(#top-falloff)" />
+  </g>
+  <g id="shadow-bottom" transform="translate(202,147) scale(1,-1)">
+    <rect width="16" height="21" fill="none" />
+    <rect width="16" height="5" fill="url(#bottom-falloff)" />
+  </g>
+  <rect id="shadow-center" x="202" y="110" width="16" height="16" fill="none" />
+  <rect id="shadow-hint-left-margin" x="183" y="156" width="3" height="1" fill="#dd4090" />
+  <rect id="shadow-hint-top-margin" x="188" y="156" width="1" height="1" fill="#dd4090" />
+  <rect id="shadow-hint-right-margin" x="191" y="156" width="3" height="1" fill="#dd4090" />
+  <rect id="shadow-hint-bottom-margin" x="196" y="156" width="1" height="5" fill="#dd4090" />
+  <g id="mask-normal-topleft" transform="translate(273,93) scale(1,1)">
+    <path d="M 0.00000,16 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 16 Z" fill="#000000" />
+  </g>
+  <g id="mask-normal-topright" transform="translate(321,93) scale(-1,1)">
+    <path d="M 0.00000,16 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 16 Z" fill="#000000" />
+  </g>
+  <g id="mask-normal-bottomleft" transform="translate(273,141) scale(1,-1)">
+    <path d="M 0.00000,16 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 16 Z" fill="#000000" />
+  </g>
+  <g id="mask-normal-bottomright" transform="translate(321,141) scale(-1,-1)">
+    <path d="M 0.00000,16 c 0,-7.0016 0,-10.90869 2.54566,-13.45434 c 2.54566,-2.54566 6.45274,-2.54566 13.45434,-2.54566 V 16 Z" fill="#000000" />
+  </g>
+  <g id="mask-normal-left" transform="translate(273,109) scale(1,1)">
+    <rect x="0" y="0" width="16" height="16" fill="#000000" />
+  </g>
+  <g id="mask-normal-right" transform="translate(321,109) scale(-1,1)">
+    <rect x="0" y="0" width="16" height="16" fill="#000000" />
+  </g>
+  <g id="mask-normal-top" transform="translate(289,93) scale(1,1)">
+    <rect x="0" y="0" width="16" height="16" fill="#000000" />
+  </g>
+  <g id="mask-normal-bottom" transform="translate(289,141) scale(1,-1)">
+    <rect x="0" y="0" width="16" height="16" fill="#000000" />
+  </g>
+  <rect id="mask-normal-center" x="289" y="109" width="16" height="16" fill="#000000" />
+</svg>

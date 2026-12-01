@@ -1,0 +1,115 @@
+name: 네이티브 패키지 검사 / Native package checks
+
+"on": [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: 디자인 생성물 일치 / Generated design
+        run: python3 source/build_design.py --check
+
+      - name: 설치와 제거 / Install and remove
+        shell: bash
+        run: |
+          set -euo pipefail
+          profile=$(mktemp -d "$RUNNER_TEMP/marshmallow.XXXXXXXX")
+          trap 'rm -rf -- "$profile"' EXIT
+          user_profile="$profile/user"
+          share="$user_profile/share"
+          mkdir -p "$user_profile/home" "$user_profile/tmp"
+          system_units=(
+            kwin/tabbox/org.marshmallow.switcher
+            plasma/wallpapers/org.marshmallow.lockscreen
+          )
+          run_python() {
+            env -i PATH="$PATH" LC_ALL=C.UTF-8 HOME="$user_profile/home" \
+              TMPDIR="$user_profile/tmp" XDG_DATA_HOME="$share" \
+              XDG_CONFIG_HOME="$user_profile/config" XDG_CACHE_HOME="$user_profile/cache" \
+              XDG_STATE_HOME="$user_profile/state" python3 -B "$@"
+          }
+          profile_state() {
+            find "$user_profile" -printf '%P\t%y\t%i\t%m\t%s\t%T@\t%C@\0' | LC_ALL=C sort -z
+          }
+          check_preview() {
+            local action=$1 unit
+            profile_state > "$profile/before"
+            run_python manage.py "$action" | tee "$profile/plan"
+            profile_state > "$profile/after"
+            if ! cmp -s "$profile/before" "$profile/after"; then
+              echo "$action preview changed the user profile" >&2
+              return 1
+            fi
+            for unit in "${system_units[@]}"; do
+              if ! awk -v unit="$unit" 'NF == 2 && $2 == unit { n++ } END { exit (n != 1) }' "$profile/plan"; then
+                echo "$action preview must list $unit once" >&2
+                return 1
+              fi
+            done
+          }
+
+          run_python tests/verify.py
+          check_preview install
+          test ! -e "$share"
+          run_python manage.py install --apply
+          diff -qr --exclude='.marshmallow-*.receipt.json' data "$share"
+          for unit in "${system_units[@]}"; do
+            test -d "$share/$unit"
+          done
+          printf '%s\n' 'unmanaged file' > "$profile/expected.txt"
+          cp "$profile/expected.txt" "$share/keep.txt"
+          check_preview remove
+          run_python manage.py remove --apply
+          cmp "$profile/expected.txt" "$share/keep.txt"
+          for unit in "${system_units[@]}"; do
+            test ! -e "$share/$unit"
+          done
+          test -z "$(find "$share" ! -type d ! -path "$share/keep.txt" -print -quit)"
+
+      - name: 이미지·글꼴·메타데이터 / Images, fonts and metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          find . -name .git -prune -o -type f \( -iname '*.png' -o -iname '*.svg' -o -iname '*.json' \) -print0 |
+            while IFS= read -r -d '' path; do
+              case "${path,,}" in
+                *.png) expected=image/png ;;
+                *.svg) expected=image/svg+xml ;;
+                *.json)
+                  if ! python3 -I -m json.tool "$path" > /dev/null; then
+                    echo "Invalid JSON in $path" >&2
+                    exit 1
+                  fi
+                  continue
+                  ;;
+              esac
+              actual=$(file --brief --mime-type -- "$path")
+              if [[ "$actual" != "$expected" ]]; then
+                echo "$path expected $expected, found $actual" >&2
+                exit 1
+              fi
+            done
+
+          for required in typography/SUIT-Variable.ttf typography/rounded/NanumSquareRound{R,B}.ttf; do
+            if [[ ! -f "$required" ]]; then
+              echo "Missing font $required" >&2
+              exit 1
+            fi
+          done
+          find typography -type f -iname '*.ttf' -print0 |
+            while IFS= read -r -d '' font; do
+              kind=$(file --brief -- "$font")
+              if [[ "$kind" != 'TrueType Font data'* ]]; then
+                echo "Invalid TrueType font in $font" >&2
+                exit 1
+              fi
+            done

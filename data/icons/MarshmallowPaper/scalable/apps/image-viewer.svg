@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <!-- SPDX-License-Identifier: MIT · Marshmallow contributors -->
+  <title>사진 뷰어</title>
+  <g opacity="0.06" transform="translate(0 3)"><path d="M11 16L41 10Q46 9 47 14L53 38Q54 43 49 44L19 51Q14 52 13 47L7 23Q6 18 11 16Z" fill="#3F364C"/></g><g opacity="0.12" transform="translate(0 2)"><path d="M11 16L41 10Q46 9 47 14L53 38Q54 43 49 44L19 51Q14 52 13 47L7 23Q6 18 11 16Z" fill="#3F364C"/></g>
+  <path d="M11 16L41 10Q46 9 47 14L53 38Q54 43 49 44L19 51Q14 52 13 47L7 23Q6 18 11 16Z" fill="#b8abd1"/>
+  <g opacity="0.06" transform="translate(0 3)"><path d="M29 17H41A16 16 0 0 1 57 33V38A16 16 0 0 1 41 54H29A16 16 0 0 1 13 38V33A16 16 0 0 1 29 17Z" fill="#30473C"/></g><g opacity="0.12" transform="translate(0 2)"><path d="M29 17H41A16 16 0 0 1 57 33V38A16 16 0 0 1 41 54H29A16 16 0 0 1 13 38V33A16 16 0 0 1 29 17Z" fill="#30473C"/></g>
+  <path d="M29 17H41A16 16 0 0 1 57 33V38A16 16 0 0 1 41 54H29A16 16 0 0 1 13 38V33A16 16 0 0 1 29 17Z" fill="#EEF8F1"/>
+  <path d="M29.5 21H40.5A12.5 12.5 0 0 1 53 33.5V33.5A12.5 12.5 0 0 1 40.5 46H29.5A12.5 12.5 0 0 1 17 33.5V33.5A12.5 12.5 0 0 1 29.5 21Z" fill="#b8d7c6"/>
+  <circle cx="42" cy="27" r="3.9" fill="#FFFBF3"/>
+  <path d="M18 39L25 29Q26 28 27 29L36 41L42 35Q43 34 44 35L50 40Q47 46 40.5 46H29.5Q21 46 18 39Z" fill="#376D5A"/>
+</svg>

@@ -1,0 +1,14 @@
+{
+  "KPlugin": {
+    "Id": "org.marshmallow.cream.wallpaper",
+    "Name": "Marshmallow Cream",
+    "Name[ko]": "마시멜로 크림",
+    "Authors": [
+      {
+        "Name": "Marshmallow Theme Project"
+      }
+    ],
+    "License": "CC0-1.0",
+    "Version": "0.1.0"
+  }
+}

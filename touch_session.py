@@ -1,0 +1,415 @@
+#!/usr/bin/python3 -B
+# SPDX-License-Identifier: MIT
+"""Install the optional Marshmallow touch session in the current user's XDG directories."""
+
+import argparse
+from contextlib import ExitStack, contextmanager
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import sys
+import tempfile
+import uuid
+
+sys.dont_write_bytecode = True
+from manage import fingerprint, identity, move_new
+
+SOURCE = Path(__file__).resolve().parent
+VERSION = "0.1.0"
+PRODUCT = "marshmallow-touch"
+FLAVOURS = ("Strawberry", "Cream", "Lavender", "Mint")
+FONT_FILES = ("NanumSquareRoundR.ttf", "NanumSquareRoundB.ttf", "LICENSE-NanumSquareRound.txt")
+BUNDLE_FILES = (
+    "companion-shell", "apps/run_app.py", "apps/styles", "typography/SUIT-Variable.ttf",
+    "typography/OFL-SUIT.txt", *("typography/rounded/" + name for name in FONT_FILES),
+    "LICENSE", "THIRD_PARTY.md", "touch_session.py", "manage.py", "docs/TOUCH-SESSION.ko.md",
+)
+RECEIPT = f".{VERSION}.touch-receipt.json"
+JOURNAL = f".{VERSION}.touch-transaction.json"
+OPTIONS = {"autostart", "desktop-font", "gtk3"}
+
+
+def json_bytes(value):
+    return (json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode("utf-8")
+
+
+def present(path):
+    return os.path.lexists(path)
+
+
+def desktop_entry(start):
+    # Exec has two escaping layers, desktop-string unescaping and quoted argv parsing.
+    value = str(start)
+    if any(c in value for c in "\r\n\t"):
+        raise ValueError("자동 시작 파일 경로에 탭이나 줄바꿈을 사용할 수 없습니다.")
+    value = "".join("\\" + c if c in '\\"$`' else c for c in value).replace("%", "%%")
+    quoted = '"' + value.replace("\\", "\\\\") + '"'
+    return ("[Desktop Entry]\nType=Application\nName=Marshmallow Touch\nName[ko]=마시멜로 터치\n"
+            f"Exec=/bin/sh {quoted} --run\nOnlyShowIn=KDE;\nTerminal=false\n"
+            "Icon=org.marshmallow.launcher\n").encode("utf-8")
+
+
+def source_contents(path):
+    if path.is_symlink() or not path.is_dir():
+        return fingerprint(path)
+    return {p.name: source_contents(p) for p in sorted(path.iterdir())
+            if p.name != "__pycache__" and p.suffix not in {".pyc", ".pyo"}}
+
+
+class Layout:
+    def __init__(self, data, config):
+        self.data, self.config = data, config
+        self.base = data / PRODUCT
+        self.bundle = self.base / VERSION
+        self.autostart = config / "autostart/org.marshmallow.touch.desktop"
+        self.fonts = data / "fonts/MarshmallowRounded"
+        self.receipt = self.base / RECEIPT
+        self.journal = self.base / JOURNAL
+        self.start = self.bundle / "companion-shell/start.sh"
+        self.targets = {"bundle": self.bundle, "desktop-font": self.fonts,
+                        "autostart": self.autostart, "receipt": self.receipt}
+        for flavour in FLAVOURS:
+            self.targets["gtk3-" + flavour] = data / f"themes/Marshmallow-{flavour}"
+
+
+def content_item(payload):
+    if isinstance(payload, bytes):
+        return hashlib.sha256(payload).hexdigest()
+    if isinstance(payload, Path):
+        return source_contents(payload)
+    result = {}
+    for relative, path in payload.items():
+        dst = result
+        pieces = Path(relative).parts
+        for part in pieces[:-1]:
+            dst = dst.setdefault(part, {})
+        dst[pieces[-1]] = source_contents(path)
+    return result
+
+
+def signature(path):
+    """Track the permission bits as well as file names and contents."""
+    modes = {".": path.lstat().st_mode & 0o7777}
+    contents = fingerprint(path)
+    if isinstance(contents, dict):
+        for child in path.rglob("*"):
+            modes[child.relative_to(path).as_posix()] = child.lstat().st_mode & 0o7777
+    return {"identity": identity(path), "contents": contents, "modes": modes}
+
+
+def sources(layout, requested):
+    result = {"bundle": {name: SOURCE / name for name in BUNDLE_FILES}}
+    if "desktop-font" in requested:
+        result["desktop-font"] = {name: SOURCE / "typography/rounded" / name for name in FONT_FILES}
+    if "gtk3" in requested:
+        for flavour in FLAVOURS:
+            result["gtk3-" + flavour] = SOURCE / "apps/gtk3/themes" / ("Marshmallow-" + flavour)
+    if "autostart" in requested:
+        result["autostart"] = desktop_entry(layout.start)
+    return result
+
+
+def copy_payload(payload, dest):
+    if isinstance(payload, bytes):
+        dest.write_bytes(payload)
+    elif isinstance(payload, dict):
+        dest.mkdir()
+        for relative, source in payload.items():
+            child = dest / relative
+            child.parent.mkdir(parents=True, exist_ok=True)
+            copy_payload(source, child)
+    elif payload.is_dir():
+        shutil.copytree(payload, dest, symlinks=True, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"))
+    else:
+        shutil.copy2(payload, dest, follow_symlinks=False)
+
+
+def check_parent(path):
+    for directory in reversed(path.parents):
+        if present(directory) and (directory.is_symlink() or not directory.is_dir()):
+            raise ValueError(f"대상 경로의 디렉터리를 확인하세요. {directory}")
+
+
+def load_receipt(layout):
+    if not present(layout.receipt):
+        return {}, None
+    if layout.receipt.is_symlink() or not layout.receipt.is_file():
+        raise ValueError(f"설치 기록이 일반 파일이 아닙니다. {layout.receipt}")
+    raw = layout.receipt.read_bytes()
+    record = json.loads(raw)
+    if (not isinstance(record, dict) or record.get("format") != "marshmallow-touch-1"
+            or record.get("version") != VERSION or record.get("config") != str(layout.config)
+            or not isinstance(record.get("units"), dict)):
+        raise ValueError(f"설치 기록이 이 경로와 일치하지 않습니다. {layout.receipt}")
+    units = record["units"]
+    if ("bundle" not in units or set(units) - (layout.targets.keys() - {"receipt"})
+            or any(not isinstance(item, dict) or set(item) != {"identity", "contents", "modes"}
+                   for item in units.values())):
+        raise ValueError(f"예상하지 않은 설치 기록입니다. {layout.receipt}")
+    for key, item in units.items():
+        path = layout.targets[key]
+        check_parent(path)
+        verify_item(path, item)
+    return units, raw
+
+
+def plan(layout, action, flags):
+    units, old_receipt = load_receipt(layout)
+    if action == "remove":
+        return {}, [key for key in reversed(layout.targets) if key in units], units, old_receipt
+    added = {}
+    for key, payload in sources(layout, flags).items():
+        path = layout.targets[key]
+        check_parent(path)
+        content = content_item(payload)
+        if key in units:
+            if content != units[key]["contents"]:
+                raise ValueError(f"배포 원본이 설치된 베타와 다릅니다. 기존 버전을 먼저 제거하세요. {path}")
+            continue
+        if present(path):
+            raise ValueError(f"같은 이름의 사용자 파일을 보존합니다. {path}")
+        added[key] = (payload, content)
+    return added, [], units, old_receipt
+
+
+def store_for(layout, target, token):
+    # Stage each unit beside its destination, including on separately mounted XDG trees.
+    return layout.targets[target].parent / (".marshmallow-touch-" + token)
+
+
+def verify_item(path, item):
+    if signature(path) != item:
+        raise ValueError(f"내용, 권한 또는 파일 식별 정보가 변경됐습니다. {path}")
+
+
+def stage_item(source, dest, item):
+    verify_item(source, item)
+    move_new(source, dest)
+    try:
+        verify_item(dest, item)
+    except BaseException:
+        move_new(dest, source)
+        raise
+
+
+def remaining(path, item, subpath="."):
+    """A committed cleanup can resume after some children have already been removed."""
+    info = path.lstat()
+    if info.st_mode & 0o7777 != item["modes"].get(subpath):
+        raise ValueError(f"임시 파일의 권한이 변경됐습니다. {path}")
+    expected = item["contents"]
+    if isinstance(expected, dict):
+        if path.is_symlink() or not path.is_dir():
+            raise ValueError(f"복구 디렉터리 종류가 변경됐습니다. {path}")
+        for child in path.iterdir():
+            if child.name not in expected:
+                raise ValueError(f"추가된 사용자 파일을 보존합니다. {child}")
+            child_rel = child.name if subpath == "." else subpath + "/" + child.name
+            yield from remaining(child, {"contents": expected[child.name], "modes": item["modes"]}, child_rel)
+    elif fingerprint(path) != expected:
+        raise ValueError(f"변경된 임시 파일을 보존합니다. {path}")
+    yield path, identity(path)
+
+
+def recover(layout):
+    mark = layout.journal
+    if not present(mark):
+        return
+    if mark.is_symlink() or not mark.is_file():
+        raise ValueError(f"확인할 수 없는 복구 기록입니다. {mark}")
+    record = json.loads(mark.read_bytes())
+    if (not isinstance(record, dict) or record.get("format") != "marshmallow-touch-transaction-1"
+            or record.get("config") != str(layout.config) or record.get("base") != identity(layout.base)
+            or not re.fullmatch(r"[0-9a-f]{32}", str(record.get("token", "")))
+            or not isinstance(record.get("steps"), list) or not isinstance(record.get("stores"), dict)
+            or not isinstance(record.get("committed"), bool)):
+        raise ValueError(f"복구 기록이 이 설치와 일치하지 않습니다. {mark}")
+    token, steps = record["token"], record["steps"]
+    for step in steps:
+        if (not isinstance(step, dict) or step.get("key") not in layout.targets
+                or step.get("direction") not in ("add", "remove") or "item" not in step):
+            raise ValueError(f"알 수 없는 변경이 기록되어 있습니다. {mark}")
+    stores = {store_for(layout, s["key"], token) for s in steps}
+    if set(record["stores"]) != {str(p) for p in stores}:
+        raise ValueError(f"임시 경로를 검증할 수 없습니다. {mark}")
+    for store in stores:
+        check_parent(store)
+        if present(store) and (store.is_symlink() or not store.is_dir()
+                               or identity(store) != record["stores"][str(store)]):
+            raise ValueError(f"다른 임시 디렉터리가 생겼습니다. 보존합니다. {store}")
+    for store in stores:
+        allowed = {str(i) for i, s in enumerate(steps) if store_for(layout, s["key"], token) == store}
+        if present(store) and any(p.name not in allowed for p in store.iterdir()):
+            raise ValueError(f"임시 디렉터리 안에 별도 파일이 있습니다. {store}")
+    for i in reversed(range(len(steps))):
+        step = steps[i]
+        key, item = step["key"], step["item"]
+        target = layout.targets[key]
+        saved = store_for(layout, key, token) / str(i)
+        check_parent(target)
+        if not record["committed"]:
+            if step["direction"] == "add" and not present(saved):
+                stage_item(target, saved, item)
+            elif step["direction"] == "remove" and present(saved):
+                stage_item(saved, target, item)
+    if not record["committed"]:
+        # Recovery has finished; cleanup below is independently retryable.
+        record["committed"] = True
+        publish_update(mark, record)
+    for i, step in enumerate(steps):
+        saved = store_for(layout, step["key"], token) / str(i)
+        if not present(saved):
+            continue
+        item = step["item"]
+        if identity(saved) != item["identity"]:
+            raise ValueError(f"다른 파일이 임시 경로에 있습니다. 보존합니다. {saved}")
+        for entry, original in list(remaining(saved, item)):
+            if identity(entry) != original:
+                raise ValueError(f"삭제 전에 파일이 바뀌었습니다. {entry}")
+            if entry.is_dir():
+                entry.rmdir()
+            else:
+                entry.unlink()
+    for store in stores:
+        if present(store):
+            store.rmdir()
+    mark.unlink()
+
+
+def publish_update(path, record):
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".touch-marker-", delete=False) as handle:
+        new = Path(handle.name)
+        handle.write(json_bytes(record))
+    try:
+        os.replace(new, path)
+    finally:
+        new.unlink(missing_ok=True)
+
+
+def transact(layout, added, removed, current, old_receipt):
+    token = uuid.uuid4().hex
+    stores, steps = {}, []
+    units = dict(current)
+    if old_receipt is not None:
+        previous = signature(layout.receipt)
+        if previous["contents"] != content_item(old_receipt):
+            raise ValueError(f"실행 중 설치 기록이 변경됐습니다. {layout.receipt}")
+    specs = [(k, "remove") for k in removed] + [(k, "add") for k in added]
+    if old_receipt is not None:
+        specs.append(("receipt", "remove"))
+    if added:
+        specs.append(("receipt", "add"))
+    published = False
+    try:
+        for i, (key, direction) in enumerate(specs):
+            destination = layout.targets[key]
+            check_parent(destination)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            store = store_for(layout, key, token)
+            if store not in stores:
+                store.mkdir(mode=0o700)
+                stores[store] = identity(store)
+            saved = store / str(i)
+            if direction == "remove":
+                item = previous if key == "receipt" else units.pop(key)
+                verify_item(destination, item)
+            else:
+                if key == "receipt":
+                    payload = json_bytes({"format": "marshmallow-touch-1", "version": VERSION,
+                                          "config": str(layout.config), "units": units})
+                    contents = content_item(payload)
+                else:
+                    payload, contents = added[key]
+                copy_payload(payload, saved)
+                item = signature(saved)
+                if item["contents"] != contents:
+                    raise ValueError(f"복사 중 원본이 바뀌었습니다. {destination}")
+                if key != "receipt":
+                    units[key] = item
+            steps.append({"key": key, "direction": direction, "item": item})
+        record = {"format": "marshmallow-touch-transaction-1", "token": token,
+                  "base": identity(layout.base), "config": str(layout.config), "steps": steps,
+                  "stores": {str(p): original for p, original in stores.items()}, "committed": False}
+        draft = store_for(layout, "receipt", token) / "new-journal"
+        draft.write_bytes(json_bytes(record))
+        move_new(draft, layout.journal)
+        published = True
+        for i, step in enumerate(steps):
+            key = step["key"]
+            target, saved = layout.targets[key], store_for(layout, key, token) / str(i)
+            check_parent(target)
+            source, dest = (saved, target) if step["direction"] == "add" else (target, saved)
+            stage_item(source, dest, step["item"])
+        record["committed"] = True
+        publish_update(layout.journal, record)
+    finally:
+        if published:
+            recover(layout)
+        else:
+            for store, original in stores.items():
+                if identity(store) == original:
+                    shutil.rmtree(store)
+
+
+@contextmanager
+def locks(layout, apply):
+    with ExitStack() as stack:
+        # These existing XDG roots coordinate separate invocations, even when data/config coincide.
+        roots = {layout.data, layout.config}
+        for root in sorted(roots):
+            if root.is_dir():
+                fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+                stack.callback(os.close, fd)
+                fcntl.flock(fd, fcntl.LOCK_EX if apply else fcntl.LOCK_SH)
+        yield
+
+
+def run():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("action", choices=("install", "remove"))
+    parser.add_argument("--apply", action="store_true", help="실제 설치 또는 제거")
+    parser.add_argument("--autostart", action="store_true", help="KDE 로그인 자동 시작 설치")
+    parser.add_argument("--desktop-font", action="store_true", help="나눔스퀘어라운드 사용자 글꼴 설치")
+    parser.add_argument("--gtk3", action="store_true", help="GTK 3 사용자 테마 네 가지 설치")
+    parser.add_argument("--data-home", type=Path, default=Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share"))
+    parser.add_argument("--config-home", type=Path, default=Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"))
+    args = parser.parse_args()
+    if not args.data_home.is_absolute() or not args.config_home.is_absolute():
+        parser.error("XDG 경로에는 절대 경로를 사용하세요.")
+    flags = {f for f in OPTIONS if getattr(args, f.replace("-", "_"))}
+    if args.action == "remove" and flags:
+        parser.error("remove는 이 버전에서 설치한 옵션을 설치 기록에 따라 함께 제거합니다.")
+    layout = Layout(args.data_home.resolve(), args.config_home.resolve())
+    if args.apply and args.action == "install":
+        layout.data.mkdir(parents=True, exist_ok=True)
+        if args.autostart:
+            layout.config.mkdir(parents=True, exist_ok=True)
+    with locks(layout, args.apply):
+        check_parent(layout.receipt)
+        if present(layout.journal):
+            if not args.apply:
+                raise ValueError(f"중단된 변경이 있습니다. --apply로 복구할 수 있습니다. {layout.journal}")
+            recover(layout)
+        added, removed, current, previous = plan(layout, args.action, flags)
+        print("셸 실행 명령", shlex.join([str(layout.start), "--run"]))
+        for key in added or removed:
+            print("추가" if added else "제거", layout.targets[key])
+        if not added and not removed:
+            print("변경할 설치 항목이 없습니다.")
+        elif args.apply:
+            transact(layout, added, removed, current, previous)
+            print("설치를 완료했습니다." if added else "제거를 완료했습니다.")
+        else:
+            print("미리보기입니다. 실행하려면 --apply를 추가하세요.")
+
+
+if __name__ == "__main__":
+    try:
+        run()
+    except (OSError, ValueError) as error:
+        sys.exit(f"중단했습니다. {error}")

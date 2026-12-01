@@ -1,0 +1,94 @@
+{
+  "manifest_version": 3,
+  "name": "마시멜로 · 민트",
+  "version": "0.1.0",
+  "theme": {
+    "colors": {
+      "frame": [
+        205,
+        232,
+        216
+      ],
+      "frame_inactive": [
+        234,
+        244,
+        238
+      ],
+      "background_tab": [
+        205,
+        232,
+        216
+      ],
+      "background_tab_inactive": [
+        234,
+        244,
+        238
+      ],
+      "tab_background_text": [
+        48,
+        71,
+        60
+      ],
+      "tab_background_text_inactive": [
+        48,
+        71,
+        60
+      ],
+      "tab_text": [
+        48,
+        71,
+        60
+      ],
+      "toolbar": [
+        238,
+        248,
+        241
+      ],
+      "toolbar_text": [
+        48,
+        71,
+        60
+      ],
+      "toolbar_button_icon": [
+        55,
+        109,
+        90
+      ],
+      "bookmark_text": [
+        48,
+        71,
+        60
+      ],
+      "omnibox_background": [
+        247,
+        252,
+        248
+      ],
+      "omnibox_text": [
+        48,
+        71,
+        60
+      ],
+      "ntp_background": [
+        234,
+        244,
+        238
+      ],
+      "ntp_text": [
+        48,
+        71,
+        60
+      ],
+      "ntp_link": [
+        55,
+        109,
+        90
+      ],
+      "ntp_header": [
+        87,
+        111,
+        97
+      ]
+    }
+  }
+}

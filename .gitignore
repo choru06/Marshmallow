@@ -1,0 +1,23 @@
+# Python과 편집기 / Python and editors
+__pycache__/
+*.py[cod]
+.venv/
+*~
+*.swp
+.DS_Store
+
+# 로컬 시험, 백업 및 배포본 / Local tests, backups and release archives
+/work/
+/build/
+/dist/
+/backups/
+/*-backup/
+/App-Styles.png
+*.log
+*.bak
+*.orig
+.marshmallow-stage-*/
+.marshmallow-work-*/
+.marshmallow-*.receipt.json
+/marshmallow-*.tar.*
+/marshmallow-*.zip

@@ -1,0 +1,17 @@
+{
+  "KPlugin": {
+    "Id": "org.marshmallow.mint",
+    "Name": "Marshmallow · Mint",
+    "Name[ko]": "마시멜로 · 민트",
+    "Description": "Pastel Plasma style, mint colors and matching wallpaper.",
+    "Version": "0.1.0",
+    "License": "MIT",
+    "Authors": [
+      {
+        "Name": "Marshmallow"
+      }
+    ]
+  },
+  "KPackageStructure": "Plasma/LookAndFeel",
+  "X-Plasma-APIVersion": "2"
+}

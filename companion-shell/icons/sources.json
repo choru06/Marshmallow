@@ -1,0 +1,63 @@
+{
+  "repository": "https://github.com/microsoft/fluentui-system-icons",
+  "commit": "a3de63245b4fa49c30e20d9838593a105affe774",
+  "license": "MIT",
+  "files": {
+    "apps": {
+      "file": "assets/Apps/SVG/ic_fluent_apps_24_filled.svg",
+      "sha256": "2f129b85454551f6e62525b34a19f113956a71ed4d278a897a1df51ca222ce9c"
+    },
+    "windows": {
+      "file": "assets/Window Multiple/SVG/ic_fluent_window_multiple_24_filled.svg",
+      "sha256": "2e5e03ec70b34d59e733645c71642af1e9156852f86335cb023cce40fb7caa14"
+    },
+    "search": {
+      "file": "assets/Search/SVG/ic_fluent_search_24_filled.svg",
+      "sha256": "782aa2c35fdf8c41dd70dff553cc44c94b058874c65385bbbbb9253b0e3bf406"
+    },
+    "settings": {
+      "file": "assets/Settings/SVG/ic_fluent_settings_24_filled.svg",
+      "sha256": "c19ff922990add433c3d5ddc2fb9843b3e4d31c1074ef05295d46c4ec8f23c83"
+    },
+    "swap": {
+      "file": "assets/Arrow Swap/SVG/ic_fluent_arrow_swap_24_filled.svg",
+      "sha256": "5cf50183a3f371ea37d8f1a16139343c38351433636f21b8572b3dd951a413b2"
+    },
+    "columns": {
+      "file": "assets/Panel Left/SVG/ic_fluent_panel_left_24_filled.svg",
+      "sha256": "40145c436a177ae9c3039560d396fe9564beeb0d6043e18eaf01d2429a484f8b"
+    },
+    "grid": {
+      "file": "assets/Grid/SVG/ic_fluent_grid_24_filled.svg",
+      "sha256": "ca423fb466fa08a32a38ad28ab689bd25d3809b70cdecb719bdf0c052bc843dd"
+    },
+    "speaker": {
+      "file": "assets/Speaker 2/SVG/ic_fluent_speaker_2_24_filled.svg",
+      "sha256": "f4239a7939ab77b97c4d4a8ddcd8900c484a69aa5404107568dbf83aa6435dfc"
+    },
+    "sun": {
+      "file": "assets/Weather Sunny/SVG/ic_fluent_weather_sunny_24_filled.svg",
+      "sha256": "d58a1af18efa11077d82f16515ad8dfc56b9744a65703ee3474c80e9692a32d7"
+    },
+    "dismiss": {
+      "file": "assets/Dismiss/SVG/ic_fluent_dismiss_24_filled.svg",
+      "sha256": "059bf86157a83cf26ab0f009d8aaadc15cf0b4c8132fe34ad3a009f00e01febf"
+    },
+    "restore": {
+      "file": "assets/Arrow Undo/SVG/ic_fluent_arrow_undo_24_filled.svg",
+      "sha256": "a559921d3cac8e83ef29bf29ac91f62e4ad7fb4d99c3ae0f094d6f0aa5456bb8"
+    },
+    "keyboard": {
+      "file": "assets/Keyboard/SVG/ic_fluent_keyboard_24_filled.svg",
+      "sha256": "3d16a704a14f049c981e549b87e7facfeaf6f3a752013d10f8a8fe3c285f8e14"
+    },
+    "palette": {
+      "file": "assets/Color/SVG/ic_fluent_color_24_filled.svg",
+      "sha256": "74b94db37bfe7fc10018cfe84158ff284ff04fc59f9515b8525d78cc0a111889"
+    },
+    "list": {
+      "file": "assets/Apps List/SVG/ic_fluent_apps_list_24_filled.svg",
+      "sha256": "ca66c39d0c2d84d723886232bedd394c171b536247f8a8270c4024540f81d25d"
+    }
+  }
+}

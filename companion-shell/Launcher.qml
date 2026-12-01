@@ -1,0 +1,230 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import Quickshell
+import "app-launch" as AppLaunch
+
+ColumnLayout {
+    id: library
+    required property var stateModel
+    readonly property var theme: stateModel.theme
+    property string category: ""
+    readonly property var categories: [
+        ["", "전체"], ["Office", "사무"], ["Graphics", "그래픽"],
+        ["AudioVideo", "미디어"], ["Network", "인터넷"], ["Development", "개발"],
+        ["Game", "게임"], ["Utility", "도구"], ["Settings", "설정"]
+    ]
+    readonly property var entries: {
+        const query = search.text.trim().toLocaleLowerCase();
+        return Array.from(DesktopEntries.applications.values).filter(entry => {
+            if (!entry || entry.noDisplay || (category && !entry.categories.includes(category))) return false;
+            return !query || [entry.name, entry.genericName, entry.id, ...entry.keywords]
+                .join(" ").toLocaleLowerCase().includes(query);
+        }).sort((a, b) => a.name.localeCompare(b.name));
+    }
+    AppLaunch.AppLauncher { id: appLauncher }
+    function launch(entry) {
+        if (!entry) return;
+        appLauncher.launch(entry, theme.styleApps, theme.flavour);
+        stateModel.page = "";
+    }
+    function focusEntry(index) {
+        if (grid.count === 0) return;
+        const next = Math.min(grid.count - 1, Math.max(0, index));
+        grid.currentIndex = next;
+        grid.positionViewAtIndex(next, GridView.Contain);
+        Qt.callLater(() => {
+            const item = grid.itemAtIndex(next);
+            if (item) item.focusButton();
+        });
+    }
+    spacing: 16
+
+    Shortcut {
+        sequence: StandardKey.Find
+        onActivated: search.forceActiveFocus(Qt.ShortcutFocusReason)
+    }
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: 8
+        TextField {
+            id: search
+            Layout.fillWidth: true
+            Layout.preferredHeight: 56
+            leftPadding: 53
+            rightPadding: 16
+            placeholderText: "앱 검색"
+            Accessible.name: "앱 검색"
+            Accessible.description: "앱 이름이나 키워드를 입력하세요."
+            font.family: library.theme.fontFamily
+            font.variableAxes: library.theme.fontAxes(Font.Normal)
+            font.pixelSize: library.theme.typeScale.body
+            color: library.theme.ink
+            placeholderTextColor: library.theme.secondary
+            selectByMouse: true
+            background: PressSurface {
+                theme: library.theme
+                keyboardFocus: search.activeFocus && (search.focusReason === Qt.TabFocusReason
+                    || search.focusReason === Qt.BacktabFocusReason || search.focusReason === Qt.ShortcutFocusReason)
+                hovered: search.hovered
+            }
+            Image {
+                x: 18
+                anchors.verticalCenter: parent.verticalCenter
+                width: 22
+                height: 22
+                source: Qt.resolvedUrl("icons/search.svg")
+                sourceSize: Qt.size(22, 22)
+                fillMode: Image.PreserveAspectFit
+            }
+            Component.onCompleted: forceActiveFocus(Qt.OtherFocusReason)
+            Keys.onDownPressed: library.focusEntry(0)
+            onAccepted: if (!inputMethodComposing && library.entries.length) library.launch(library.entries[0])
+        }
+        TouchButton {
+            theme: library.theme
+            visible: search.text.length > 0
+            text: "지우기"
+            label: "검색어 지우기"
+            onClicked: { search.clear(); search.forceActiveFocus(Qt.OtherFocusReason); }
+        }
+    }
+    Flickable {
+        id: filterStrip
+        Layout.fillWidth: true
+        Layout.preferredHeight: 58
+        contentWidth: filters.implicitWidth
+        contentHeight: height
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        Row {
+            id: filters
+            y: 2
+            spacing: 8
+            Repeater {
+                model: library.categories
+                TouchButton {
+                    required property var modelData
+                    theme: library.theme
+                    text: modelData[1]
+                    accent: modelData[0] === library.category
+                    Accessible.checkable: true
+                    Accessible.checked: accent
+                    filled: false
+                    onActiveFocusChanged: if (activeFocus) {
+                        if (x < filterStrip.contentX) filterStrip.contentX = x;
+                        else if (x + width > filterStrip.contentX + filterStrip.width)
+                            filterStrip.contentX = x + width - filterStrip.width;
+                    }
+                    onClicked: library.category = modelData[0]
+                }
+            }
+        }
+    }
+    Item {
+        id: gridFrame
+        Layout.fillWidth: true
+        Layout.fillHeight: true
+        GridView {
+            id: grid
+            x: -4
+            width: gridFrame.width + 8
+            height: gridFrame.height
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            readonly property int columns: Math.max(1, Math.floor(gridFrame.width / 142))
+            cellWidth: Math.floor(width / columns)
+            readonly property int remainder: Math.round(width - columns * cellWidth)
+            cellHeight: 118
+            model: library.entries
+            onModelChanged: positionViewAtBeginning()
+            ScrollBar.vertical: ScrollBar {
+                parent: gridFrame
+                x: gridFrame.width + 8
+                height: gridFrame.height
+                width: 6
+                interactive: false
+            }
+            delegate: Item {
+                id: cell
+                required property int index
+                required property var modelData
+                readonly property int column: index % grid.columns
+                readonly property int leftAdjust: Math.floor(column * grid.remainder / grid.columns)
+                readonly property int rightAdjust: Math.floor((column + 1) * grid.remainder / grid.columns)
+                width: grid.cellWidth + rightAdjust
+                height: grid.cellHeight
+                function focusButton() { tile.forceActiveFocus(Qt.TabFocusReason); }
+                Button {
+                    id: tile
+                    anchors.fill: parent
+                    anchors.margins: 4
+                    anchors.leftMargin: 4 + cell.leftAdjust
+                    padding: 8
+                    focusPolicy: Qt.StrongFocus
+                    activeFocusOnTab: cell.GridView.isCurrentItem
+                    Accessible.name: cell.modelData ? cell.modelData.name : ""
+                    Keys.onLeftPressed: library.focusEntry(cell.index - 1)
+                    Keys.onRightPressed: library.focusEntry(cell.index + 1)
+                    Keys.onUpPressed: {
+                        if (cell.index < grid.columns) search.forceActiveFocus(Qt.TabFocusReason);
+                        else library.focusEntry(cell.index - grid.columns);
+                    }
+                    Keys.onDownPressed: library.focusEntry(cell.index + grid.columns)
+                    onClicked: library.launch(cell.modelData)
+                    background: PressSurface {
+                        id: tileSurface
+                        theme: library.theme
+                        pressed: tile.down
+                        hovered: tile.hovered
+                        keyboardFocus: tile.visualFocus
+                    }
+                    contentItem: Item {
+                        transform: Translate { y: tileSurface.contentOffset }
+                        Image {
+                            id: appIcon
+                            x: Math.round((parent.width - width) / 2)
+                            y: 6
+                            width: 40
+                            height: 40
+                            sourceSize: Qt.size(48, 48)
+                            source: cell.modelData ? Quickshell.iconPath(cell.modelData.icon || "application-x-executable", "application-x-executable") : ""
+                            fillMode: Image.PreserveAspectFit
+                        }
+                        Text {
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: appIcon.bottom
+                            anchors.topMargin: 8
+                            horizontalAlignment: Text.AlignHCenter
+                            text: cell.modelData ? cell.modelData.name : ""
+                            textFormat: Text.PlainText
+                            color: tileSurface.foreground
+                            font.family: library.theme.fontFamily
+                            font.variableAxes: library.theme.fontAxes(Font.Medium)
+                            font.pixelSize: library.theme.typeScale.control
+                            font.weight: Font.Medium
+                            elide: Text.ElideRight
+                            maximumLineCount: 2
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                }
+            }
+            Text {
+                anchors.centerIn: parent
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                visible: grid.count === 0
+                text: search.text.trim() ? "검색 결과가 없습니다." : "이 분류에 표시할 앱이 없습니다."
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                color: library.theme.secondary
+                font.family: library.theme.fontFamily
+                font.variableAxes: library.theme.fontAxes(Font.Normal)
+                font.pixelSize: library.theme.typeScale.body
+            }
+        }
+    }
+}

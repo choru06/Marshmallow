@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <!-- SPDX-License-Identifier: MIT · Marshmallow contributors -->
+  <title>홈</title>
+  <g opacity="0.06" transform="translate(0 3)"><path d="M14 28L32 12L50 28V49Q50 54 45 54H19Q14 54 14 49Z" fill="#49372E"/></g><g opacity="0.12" transform="translate(0 2)"><path d="M14 28L32 12L50 28V49Q50 54 45 54H19Q14 54 14 49Z" fill="#49372E"/></g>
+  <path d="M14 28L32 12L50 28V49Q50 54 45 54H19Q14 54 14 49Z" fill="#F5DAAD"/>
+  <path d="M5 31Q12 28 20 21L30 12Q32 10 34 12L44 21Q52 28 59 31L55 35Q46 34 32 23Q18 34 9 35Z" fill="#376D5A"/>
+  <path d="M25 54V43Q25 36 32 36Q39 36 39 43V54Z" fill="#b68c63"/>
+  <rect x="30.5" y="40" width="3" height="14" rx="1.5" fill="#a0714a"/>
+</svg>

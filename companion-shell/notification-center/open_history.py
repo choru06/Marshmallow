@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Open the existing Plasma notification widget without accessing its history."""
+import configparser
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+APPLET = "org.kde.plasma.notifications"
+PLASMA = "org.kde.plasmashell"
+ACCEL = "org.kde.kglobalaccel"
+COMPONENT = "org.kde.kglobalaccel.Component"
+
+
+def notification_widget_ids():
+    config_home = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    config = configparser.RawConfigParser(interpolation=None, strict=False)
+    try:
+        config.read(config_home / "plasma-org.kde.plasma.desktop-appletsrc", encoding="utf-8")
+    except (OSError, UnicodeError, configparser.Error):
+        return []
+    ids = []
+    for section in config.sections():
+        match = re.fullmatch(r"Containments\]\[\d+(?:\]\[Applets\]\[\d+)*\]\[Applets\]\[(\d+)", section)
+        if match and config.get(section, "plugin", fallback="") == APPLET:
+            ids.append(match[1])
+    return ids
+
+
+def shortcut(bus):
+    import dbus
+    if not bus.name_has_owner(ACCEL):
+        return False
+    try:
+        instance = bus.get_object(ACCEL, "/component/plasmashell", introspect=False)
+        names = set(instance.get_dbus_method("shortcutNames", COMPONENT)(timeout=1.5))
+        for name in ["show notification history", "Show Notification History",
+                     *("activate widget " + str(i) for i in notification_widget_ids())]:
+            if name in names:
+                instance.get_dbus_method("invokeShortcut", COMPONENT)(name, signature="s", timeout=1.5)
+                return True
+    except dbus.DBusException:
+        pass
+    return False
+
+
+def applet_labels():
+    # A panel's locale can differ from the launcher's. Use the localized names
+    # of this exact plugin as installed by Plasma. No translated button guessing.
+    labels = {"Notifications"}
+    roots = os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share"
+    for root in roots.split(":"):
+        if not root:
+            continue
+        item = Path(root) / "plasma/plasmoids" / APPLET / "metadata.json"
+        if item.is_file():
+            return labels | names_from_metadata(item.read_text(encoding="utf-8"))
+    for tool in [shutil.which("qtplugininfo6"), "/usr/lib/qt6/bin/qtplugininfo", "/usr/lib64/qt6/bin/qtplugininfo"]:
+        if not tool or not os.access(tool, os.X_OK):
+            continue
+        libs = [Path("/usr/lib/qt6/plugins"), *Path("/usr/lib").glob("*-linux-gnu/qt6/plugins"),
+                Path("/usr/lib64/qt6/plugins")]
+        for folder in libs:
+            module = folder / "plasma/applets" / (APPLET + ".so")
+            if module.is_file():
+                result = subprocess.run([tool, "--full-json", str(module)], text=True, capture_output=True, timeout=1.5)
+                if result.returncode == 0:
+                    return labels | names_from_metadata(result.stdout)
+    return labels
+
+
+def names_from_metadata(source):
+    metadata = json.loads(source)
+    plugin = metadata.get("MetaData", metadata).get("KPlugin", {})
+    return {value for key, value in plugin.items()
+            if (key == "Name" or key.startswith("Name[")) and isinstance(value, str)}
+
+
+def press_notification_button(Atspi, application, labels):
+    from gi.repository import GLib
+    # Qt exposes the visible tray and its hidden-items grid as separate windows.
+    # Read names only on native tray button controls. Notification rows and
+    # the full popup representation are outside the traversal.
+    windows = [application.get_child_at_index(i) for i in range(application.get_child_count())]
+    for frame_id in ("QApplication.PanelView", "QApplication.popupWindow"):
+        for window in windows:
+            if not window or window.get_accessible_id() != frame_id:
+                continue
+            stack = [(window, 0)]
+            scanned = 0
+            while stack and scanned < 256:
+                item, depth = stack.pop()
+                if not item or depth > 6:
+                    continue
+                scanned += 1
+                try:
+                    identity = item.get_accessible_id() or ""
+                    hidden_grid = ".HiddenItemsView_" in identity
+                    if depth and frame_id.endswith(".popupWindow") and not hidden_grid:
+                        continue
+                    native_button = identity.rsplit(".", 1)[-1]
+                    if item.get_role() == Atspi.Role.BUTTON and (
+                            native_button.startswith("QQuickFocusScope") or native_button == "expandApplet"):
+                        if item.get_name() in labels:
+                            action = item.get_action_iface()
+                            if action:
+                                for i in range(action.get_n_actions()):
+                                    if action.get_action_name(i).casefold() == "press" and action.do_action(i):
+                                        return True
+                    stack.extend((item.get_child_at_index(i), depth + 1)
+                                 for i in reversed(range(item.get_child_count())))
+                except GLib.Error:
+                    # Tray items can move between the visible and hidden grids.
+                    continue
+    return False
+
+
+def open_existing():
+    import dbus
+    bus = dbus.SessionBus()
+    try:
+        owner = bus.get_name_owner(PLASMA)
+        if owner != bus.get_name_owner("org.freedesktop.Notifications"):
+            return 2
+    except dbus.DBusException:
+        return 2
+    if shortcut(bus):
+        return 0
+
+    import gi
+    gi.require_version("Atspi", "2.0")
+    from gi.repository import Atspi
+    from gi.repository import GLib
+    Atspi.set_timeout(500, 900)
+    daemon = bus.get_object("org.freedesktop.DBus", "/org/freedesktop/DBus", introspect=False)
+    pid = daemon.get_dbus_method("GetConnectionUnixProcessID", "org.freedesktop.DBus")(owner, timeout=1)
+    labels = applet_labels()
+    desktop = Atspi.get_desktop(0)
+    deadline = time.monotonic() + 2.5
+    while time.monotonic() < deadline:
+        for i in range(desktop.get_child_count()):
+            app = desktop.get_child_at_index(i)
+            try:
+                if app and app.get_process_id() == pid and press_notification_button(Atspi, app, labels):
+                    return 0
+            except GLib.Error:
+                continue
+        time.sleep(.12)
+    return 3
+
+
+if __name__ == "__main__":
+    signal.alarm(7)
+    try:
+        sys.exit(open_existing())
+    except Exception:
+        # Send a localized message from the UI, without logging any bus payload.
+        sys.exit(1)
