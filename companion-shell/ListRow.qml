@@ -33,7 +33,12 @@ Button {
             anchors.fill: parent
             anchors.margins: 4
             radius: 12
-            color: row.visualFocus || row.down ? row.theme.pressed : row.hovered ? row.theme.hover : "transparent"
+            color: row.visualFocus || row.down ? row.theme.pressed : row.hovered ? row.theme.hover
+                 : Qt.rgba(row.theme.hover.r, row.theme.hover.g, row.theme.hover.b, 0)
+            Behavior on color {
+                enabled: row.theme.motionEnabled
+                ColorAnimation { duration: row.theme.duration(row.down ? 60 : 160) }
+            }
         }
         Rectangle {
             visible: row.divider
@@ -108,6 +113,10 @@ Button {
             Layout.preferredHeight: 32
             radius: height / 2
             color: row.current ? row.theme.berry : row.theme.secondary
+            Behavior on color {
+                enabled: row.theme.motionEnabled
+                ColorAnimation { duration: row.theme.duration(160) }
+            }
             Rectangle {
                 objectName: row.objectName + "Knob"
                 y: 4
@@ -118,7 +127,11 @@ Button {
                 color: row.theme.paper
                 Behavior on x {
                     enabled: row.theme.motionEnabled
-                    NumberAnimation { duration: row.theme.duration(120); easing.type: Easing.OutCubic }
+                    NumberAnimation {
+                        duration: row.theme.duration(200)
+                        easing.type: row.theme.travel > 0 ? Easing.OutBack : Easing.OutCubic
+                        easing.overshoot: 1.4
+                    }
                 }
             }
         }

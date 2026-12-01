@@ -12,6 +12,7 @@ QtObject {
     property bool expanded: false
     property bool fullscreen: false
     property var appIds: []
+    property string activeAppId: ""
 
     readonly property TaskManager.TasksModel tasks: TaskManager.TasksModel {
         groupMode: TaskManager.TasksModel.GroupDisabled
@@ -40,6 +41,7 @@ QtObject {
             expanded = false
             fullscreen = false
             activeScreen = Qt.rect(0, 0, 0, 0)
+            activeAppId = ""
             return
         }
         const index = tasks.activeTask
@@ -50,6 +52,7 @@ QtObject {
         activeScreen = bounds && bounds.width > 0 && bounds.height > 0 ? bounds : Qt.rect(0, 0, 0, 0)
         expanded = Boolean(isLarge && tasks.data(index, role.IsActive) && !tasks.data(index, role.IsMinimized))
         fullscreen = Boolean(expanded && full)
+        activeAppId = String(tasks.data(index, role.AppId) || "").replace(/\.desktop$/, "").toLowerCase()
     }
 
     function appIdAt(row) {

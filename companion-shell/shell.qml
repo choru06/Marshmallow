@@ -21,6 +21,33 @@ ShellRoot {
         }
     }
     QtObject { id: focusHold; property int count: 0 }
+    // One countdown for the whole shell, shown in every screen's island.
+    Scope {
+        id: countdown
+        property double endsAt: 0
+        property int remaining: 0
+        property bool finished: false
+        readonly property bool running: endsAt > 0
+        function start(minutes: int): void {
+            finished = false;
+            endsAt = Date.now() + minutes * 60000;
+            tick();
+        }
+        function add(minutes: int): void { if (running) { endsAt += minutes * 60000; tick(); } }
+        function cancel(): void { endsAt = 0; remaining = 0; finished = false; }
+        function tick(): void {
+            if (endsAt <= 0) return;
+            const left = Math.ceil((endsAt - Date.now()) / 1000);
+            if (left > 0) { remaining = left; return; }
+            endsAt = 0;
+            remaining = 0;
+            finished = true;
+            Quickshell.execDetached(["notify-send", "-a", "마시멜로 터치", "-i", "org.marshmallow.launcher", "타이머가 끝났습니다"]);
+            clearFinished.restart();
+        }
+        Timer { interval: 500; running: countdown.running; repeat: true; onTriggered: countdown.tick() }
+        Timer { id: clearFinished; interval: 10000; onTriggered: countdown.finished = false }
+    }
     SystemClock { id: minuteClock; precision: SystemClock.Minutes }
     Variants {
         model: Quickshell.screens
@@ -31,6 +58,7 @@ ShellRoot {
             blurAvailable: palette.material === "translucent" && blurMonitor.available
             clock: minuteClock
             shellFocus: focusHold
+            shellTimer: countdown
         }
     }
 }

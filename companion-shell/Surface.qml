@@ -22,6 +22,10 @@ FocusScope {
     readonly property int shadowPadding: panelShadow.item ? panelShadow.item.padding : 0
     readonly property bool operationBusy: shown === "windows" && pageLoader.item ? pageLoader.item.operationBusy === true : false
 
+    // True once the opening motion has finished, so later size changes can animate.
+    property bool settled: false
+    onRevealChanged: if (reveal >= 1) settled = true; else if (reveal <= 0) settled = false
+    onShownChanged: if (settled) pageFade.restart()
     function closePage() {
         if (!operationBusy) stateModel.page = "";
     }
@@ -49,6 +53,18 @@ FocusScope {
         radius: view.panelRadius
         antialiasing: radius > 0
         color: view.full ? "transparent" : view.stateModel.panelColor
+        // A sheet grows out of the edge it belongs to: the status chip or the dock.
+        transformOrigin: view.quick ? Item.TopRight : Item.Bottom
+        scale: view.full || view.theme.travel === 0 ? 1 : 0.94 + 0.06 * Math.min(1.04, view.reveal)
+        // Moving between the control center and its settings resizes the same sheet.
+        Behavior on width {
+            enabled: view.settled && view.theme.motionEnabled && view.theme.travel > 0
+            NumberAnimation { duration: view.theme.duration(260); easing.type: Easing.OutCubic }
+        }
+        Behavior on height {
+            enabled: view.settled && view.theme.motionEnabled && view.theme.travel > 0
+            NumberAnimation { duration: view.theme.duration(260); easing.type: Easing.OutCubic }
+        }
         Loader {
             id: panelShadow
             anchors.fill: parent
@@ -120,6 +136,15 @@ FocusScope {
                 id: pageLoader
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                NumberAnimation {
+                    id: pageFade
+                    target: pageLoader
+                    property: "opacity"
+                    from: view.theme.fades ? 0 : 1
+                    to: 1
+                    duration: view.theme.duration(220)
+                    easing.type: Easing.OutCubic
+                }
                 sourceComponent: view.full ? appsPage : view.shown === "controls" ? controlsPage
                                : view.wide ? appearancePage : windowsPage
                 Component { id: appsPage; Launcher { stateModel: view.stateModel } }
