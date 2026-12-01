@@ -13,6 +13,7 @@ Scope {
     property bool styleApps: false
     property bool dockAutoHide: true
     property var pinnedApps: defaultPinned
+    property var recentApps: []
     readonly property var defaultPinned: ["org.kde.dolphin", "firefox", "org.kde.konsole", "org.kde.kate", "systemsettings"]
     property string fontChoice: "rounded"
     property bool useSystemFont: false
@@ -160,6 +161,9 @@ Scope {
             pinnedApps: Array.isArray(data.pinnedApps)
                 ? data.pinnedApps.filter(id => typeof id === "string" && /^[\w.-]{1,120}$/.test(id)).slice(0, 8)
                 : defaultPinned,
+            recentApps: Array.isArray(data.recentApps)
+                ? data.recentApps.filter(id => typeof id === "string" && /^[\w.-]{1,120}$/.test(id)).slice(0, 7)
+                : [],
             fontChoice: font,
             useSystemFont: font === "system",
             animationsEnabled: flag(data.animationsEnabled, scale > 0),

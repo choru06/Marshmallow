@@ -16,6 +16,7 @@ UUID = r"[\da-fA-F]{8}-[\da-fA-F]{4}-[\da-fA-F]{4}-[\da-fA-F]{4}-[\da-fA-F]{12}"
 WINDOW_ID = re.compile(rf"0_(?:\{{{UUID}\}}|{UUID})")
 SHORTCUTS = ("Overview", "Grid View", "Edit Tiles")
 SHELL_DIR = Path(__file__).resolve().parent
+SESSION = {"lock": "", "logout": "promptLogout", "reboot": "promptReboot", "shutdown": "promptShutDown"}
 
 
 class WindowClosedError(ValueError):
@@ -159,7 +160,11 @@ def capabilities():
     window_state_module = all((SHELL_DIR / file).is_file() for file in (
         "ClockWindowState.qml", "window-state/ActiveWindowState.qml"))
     home = next((name for name in ("Show Desktop", "Overview") if name in shortcuts), "")
-    return {"shortcuts": [name for name in SHORTCUTS if name in shortcuts], "homeAction": home,
+    session = [name for name, ready in (
+        ("lock", bool(shutil.which("loginctl"))),
+        *((name, any(os.path.isfile(os.path.join(root, "dbus-1/services/org.kde.LogoutPrompt.service")) for root in roots))
+          for name in ("logout", "reboot", "shutdown"))) if ready]
+    return {"shortcuts": [name for name in SHORTCUTS if name in shortcuts], "homeAction": home, "session": session,
             "modules": modules, "pairing": pairing_available(), "notifications": notification_module,
             "windowState": window_state_module}
 
@@ -201,6 +206,19 @@ def main(args):
         if not any(window["id"] == args[1] for window in windows()):
             raise WindowClosedError()
         return dbus("org.kde.KWin", "/WindowsRunner", "org.kde.krunner1", "Run", "ss", args[1], "")
+    if len(args) == 2 and args[0] == "close" and WINDOW_ID.fullmatch(args[1]):
+        if not any(window["id"] == args[1] for window in windows()):
+            raise WindowClosedError()
+        # The runner encodes its action in the ID prefix: 0 activates, 1 asks the window to close.
+        return dbus("org.kde.KWin", "/WindowsRunner", "org.kde.krunner1", "Run", "ss", "1_" + args[1][2:], "")
+    if len(args) == 2 and args[0] == "session" and args[1] in SESSION:
+        if args[1] == "lock":
+            output(["loginctl", "lock-session"])
+        else:
+            # KDE shows its own confirmation screen. Nothing ends without the user's answer there.
+            output(["busctl", "--user", "call", "org.kde.LogoutPrompt", "/LogoutPrompt",
+                    "org.kde.LogoutPrompt", SESSION[args[1]]])
+        return None
     if len(args) == 2 and args[0] == "shortcut" and args[1] in SHORTCUTS:
         return dbus("org.kde.kglobalaccel", "/component/kwin", "org.kde.kglobalaccel.Component", "invokeShortcut", "s", args[1])
     if len(args) == 2 and args[0] == "sound" and args[1] in ("up", "down", "mute"):
