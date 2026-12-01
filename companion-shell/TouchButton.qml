@@ -19,7 +19,8 @@ Button {
     property int iconSize: 21
     property string label: text
 
-    implicitHeight: Math.max(Design.touchTarget, 50)
+    property int baseHeight: 50
+    implicitHeight: Math.max(Design.touchTarget - 4, baseHeight)
     implicitWidth: Math.max(Design.touchTarget, contentRow.implicitWidth + 28)
     leftPadding: 10
     rightPadding: 10

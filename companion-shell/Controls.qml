@@ -127,7 +127,7 @@ Item {
 
             GridLayout {
                 Layout.fillWidth: true
-                visible: controls.wifi !== null || controls.bluetooth !== null || controls.dnd !== null || controls.sound !== null
+                visible: controls.wifi !== null || controls.bluetooth !== null || controls.dnd !== null || controls.sound !== null || !!controls.stateModel.notify
                 columns: width >= 300 ? 2 : 1
                 columnSpacing: 8
                 rowSpacing: 8
@@ -151,12 +151,14 @@ Item {
                 }
                 ToggleTile {
                     objectName: "dndToggle"
-                    visible: controls.dnd !== null
+                    // With the shell's own notifications this is a shell setting. Otherwise it is Plasma's.
+                    visible: !!controls.stateModel.notify || controls.dnd !== null
                     text: "방해 금지"
                     symbol: "moon"
-                    on: !!controls.dnd && controls.dnd.enabled === true
+                    on: controls.stateModel.quiet === true
                     status: on ? "알림 숨김" : "꺼짐"
-                    onClicked: controls.stateModel.runAction("dnd", on ? "off" : "on")
+                    onClicked: controls.stateModel.notify ? controls.theme.setOption("doNotDisturb", !on)
+                                                          : controls.stateModel.runAction("dnd", on ? "off" : "on")
                 }
                 ToggleTile {
                     objectName: "muteToggle"
@@ -283,8 +285,11 @@ Item {
                     theme: controls.theme
                     text: "알림"
                     symbol: "notifications"
-                    enabled: typeof controls.stateModel.openNotifications === "function" && !controls.stateModel.notificationBusy
-                    onClicked: controls.stateModel.openNotifications()
+                    note: controls.stateModel.notify ? (controls.stateModel.notify.count > 0 ? controls.stateModel.notify.count + "개" : "없음") : ""
+                    enabled: !!controls.stateModel.notify
+                             || (typeof controls.stateModel.openNotifications === "function" && !controls.stateModel.notificationBusy)
+                    onClicked: controls.stateModel.notify ? controls.stateModel.openPage("notifications")
+                                                          : controls.stateModel.openNotifications()
                 }
                 Repeater {
                     model: [["kcm_kscreen", "디스플레이", "display"], ["kcm_networkmanagement", "네트워크", "wifi"],

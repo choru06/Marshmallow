@@ -136,9 +136,53 @@ def dnd():
         return {"enabled": False}
 
 
+def notifier():
+    """Who answers org.freedesktop.Notifications: "shell", "plasma", another name, or ""."""
+    comm = re.search(r"^Comm=(.*)$", quiet(["busctl", "--user", "--auto-start=no", "status",
+                                             "org.freedesktop.Notifications"]), re.MULTILINE)
+    name = comm[1].strip() if comm else ""
+    return {"qs": "shell", "quickshell": "shell", "plasmashell": "plasma"}.get(name, name)
+
+
+# Plasma only claims the notification service while one of its notification widgets is loaded.
+# The shell adds such a widget to a panel-free desktop, so handing over means removing those.
+DROP_PLASMA_WIDGETS = """
+var removed = 0;
+desktops().forEach(function (desktop) {
+    desktop.widgets("org.kde.plasma.notifications").forEach(function (widget) { widget.remove(); removed += 1; });
+});
+print(removed + " " + panels().length);
+"""
+
+
+def switch_notifier(target):
+    if target == "plasma":
+        helper = SHELL_DIR / "notification-center/open_history.py"
+        if helper.is_file():
+            subprocess.run([sys.executable, str(helper), "--ensure"], capture_output=True, timeout=15)
+        return
+    if notifier() != "plasma":
+        return
+    output(["busctl", "--user", "--auto-start=no", "call", "org.kde.plasmashell", "/PlasmaShell",
+            "org.kde.PlasmaShell", "evaluateScript", "s", DROP_PLASMA_WIDGETS])
+    # A running plasmashell keeps the service it already claimed. Restarting it lets the
+    # waiting shell take over. Without the widget it does not claim the service again.
+    if quiet(["systemctl", "--user", "is-active", "plasma-plasmashell.service"]).strip() == "active":
+        subprocess.run(["systemctl", "--user", "restart", "plasma-plasmashell.service"],
+                       capture_output=True, timeout=30)
+
+
+def shell_notifications():
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "marshmallow-touch.json"
+    try:
+        return json.loads(config.read_text(encoding="utf-8")).get("shellNotifications") is True
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def status():
     return {"sound": volume(), "brightness": brightness(), "wifi": wifi(), "bluetooth": bluetooth(),
-            "dnd": dnd()}
+            "dnd": dnd(), "notifier": notifier()}
 
 
 def percent(text):
@@ -186,6 +230,14 @@ def pairing_available():
 
 def main(args):
     if args == ["prepare-notifications"]:
+        if shell_notifications():
+            # Make sure a Plasma widget left from before does not take the service back.
+            if notifier() in ("plasma", ""):
+                try:
+                    switch_notifier("shell")
+                except (OSError, subprocess.SubprocessError):
+                    pass
+            return None
         helper = SHELL_DIR / "notification-center/open_history.py"
         if helper.is_file() and (SHELL_DIR.parent / "native-notifications/desktop_history.py").is_file():
             subprocess.run([sys.executable, str(helper), "--ensure"], capture_output=True, timeout=15, check=True)
@@ -236,6 +288,9 @@ def main(args):
         return status()
     if len(args) == 2 and args[0] == "wifi" and args[1] in ("on", "off"):
         output(["nmcli", "radio", "wifi", args[1]])
+        return status()
+    if len(args) == 2 and args[0] == "notifier" and args[1] in ("shell", "plasma"):
+        switch_notifier(args[1])
         return status()
     if len(args) == 2 and args[0] == "dnd" and args[1] in ("on", "off"):
         if args[1] == "on":

@@ -69,3 +69,17 @@ python3 tests/notifications/native_toast.py "$evidence_dir/shell" --layout shell
 기본 시험은 패널 0개와 데스크톱 알림 위젯 1개에서 서비스 소유자, 버튼의 화면 내 배치, 동작·닫기 신호와 배경 복원을 검사합니다. `--layout shell`은 위젯이 없는 프로필에서 실제 동반 셸을 시작해 기본 서비스를 준비하고 시계 → 알림 센터 → 이력의 앱 동작을 확인합니다. `shell-result.json`과 `shell-history.png`가 그 결과입니다. 기존 컴팩트 패널의 잘림을 비교하려면 `--layout panels --position CloseToWidget`을 사용합니다. [가상 KWin 시험](../tests/notifications/native_toast.py) · [화면 색·모서리·그림자 검사](../tests/notifications/check_render.py)
 
 두 시험 알림과 메뉴 경로는 agy의 Gemini 4 Neon High에서 실제 문구를 검수했습니다. [한국어 문구 기록](한국어-문구.md)
+
+## 셸이 직접 그리는 알림
+
+**모양과 움직임 → 알림을 셸에서 표시**를 켜면 셸이 `org.freedesktop.Notifications`를 맡아 팝업과 알림 목록을 직접 그립니다. 선택값은 `marshmallow-touch.json`의 `shellNotifications`입니다.
+
+Plasma는 자기 알림 위젯이 하나라도 있을 때만 이 서비스를 잡고, 한번 잡으면 실행 중에는 놓지 않습니다. 그래서 전환할 때 셸은 다음 순서로 진행합니다.
+
+1. 바탕 화면에 있는 Plasma 알림 위젯을 뺍니다. 패널 없는 세션에서 셸이 준비해 둔 그 위젯입니다.
+2. `plasma-plasmashell.service`를 한 번 다시 시작합니다. 바탕 화면이 잠깐 다시 그려집니다.
+3. 기다리던 셸이 서비스를 넘겨받습니다. 위젯이 없으므로 Plasma는 다음 로그인에도 서비스를 잡지 않습니다.
+
+패널의 시스템 트레이에 알림 항목이 있는 세션에서는 Plasma가 계속 서비스를 잡습니다. 시스템 트레이 설정에서 **알림** 항목을 끈 뒤 다시 로그인하세요. 스위치를 끄면 셸이 서비스를 놓고 Plasma 알림 위젯을 다시 준비합니다.
+
+격리된 Plasma 6.8.3 세션에서 위젯 제거 → plasmashell 재시작 → 셸이 서비스 소유, 그리고 위젯 없이 재시작한 plasmashell이 서비스를 잡지 않는 것을 확인했습니다. 팝업 세 개(동작 버튼 포함, 긴급 포함)와 알림 화면은 가상 KWin 출력에서 캡처로 확인했습니다. 인라인 답장, 알림 속 링크, 진행률 알림은 지원하지 않습니다.

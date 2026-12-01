@@ -30,6 +30,9 @@ Scope {
     property bool windowStateModule: false
     required property var shellFocus
     required property var shellTimer
+    // The shell's notification service, or null while Plasma serves notifications.
+    property var notify: null
+    property bool firstScreen: true
     readonly property bool liveExpanded: windowState.item ? windowState.item.expanded === true : false
     readonly property bool liveFullscreen: liveExpanded && windowState.item.fullscreen === true
     // While a shell surface on any output holds keyboard focus, no task is active.
@@ -100,7 +103,9 @@ Scope {
     // Volume, brightness and radios, read while the control center is open.
     property var device: null
     readonly property var sound: device ? device.sound : null
-    readonly property var deviceVerbs: ["sound", "volume", "brightness", "wifi", "bluetooth", "dnd"]
+    readonly property bool quiet: notify ? theme.doNotDisturb === true
+                                         : !!device && !!device.dnd && device.dnd.enabled === true
+    readonly property var deviceVerbs: ["notifier", "sound", "volume", "brightness", "wifi", "bluetooth", "dnd"]
     readonly property var runningIds: windowState.item && windowState.item.appIds ? windowState.item.appIds : []
     // Pinned apps first, then other apps that have a window open.
     readonly property var pinnedEntries: {
@@ -201,6 +206,7 @@ Scope {
         function showApps(): void { scene.openPage("apps"); }
         function showWindows(): void { scene.openPage("windows"); }
         function showAppearance(): void { scene.openPage("appearance"); }
+        function showNotifications(): void { scene.openPage(scene.notify ? "notifications" : "controls"); }
         function showPairing(): void {
             scene.pairingRequested = scene.pairingVerified;
             scene.openPage("windows");
@@ -545,6 +551,67 @@ Scope {
             onClicked: scene.openPage("windows")
         }
     }
+    // Notification popups, stacked under the status chip on the first screen.
+    PanelWindow {
+        id: toasts
+        readonly property var notes: scene.firstScreen && scene.notify ? scene.notify.popups : []
+        readonly property int pad: 22
+        screen: scene.targetScreen
+        // Popups also show over a fullscreen app. Do not disturb is the way to silence them.
+        visible: notes.length > 0
+        anchors.top: true
+        anchors.right: true
+        margins.top: 56
+        margins.right: 2
+        implicitWidth: Math.min(380, scene.targetScreen.width - 16) + 2 * pad
+        implicitHeight: toastColumn.implicitHeight + 2 * pad
+        color: "transparent"
+        mask: Region { item: toastColumn }
+        exclusionMode: ExclusionMode.Ignore
+        WlrLayershell.namespace: "marshmallow-toasts"
+        WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+        WlrLayershell.layer: WlrLayer.Overlay
+        Column {
+            id: toastColumn
+            x: toasts.pad
+            y: toasts.pad
+            width: parent.width - 2 * toasts.pad
+            spacing: 10
+            Repeater {
+                model: toasts.notes
+                ToastCard {
+                    id: toast
+                    required property var modelData
+                    width: toastColumn.width
+                    theme: scene.theme
+                    center: scene.notify
+                    note: modelData
+                    floating: true
+                    onCloseRequested: modelData.dismiss()
+                    onActivated: scene.notify.dismissPopup(modelData)
+                    // Popups leave on their own. The notification stays in the list.
+                    Timer {
+                        interval: toast.note.expireTimeout > 0 ? Math.max(2000, toast.note.expireTimeout * 1000) : 5000
+                        running: !toast.critical
+                        onTriggered: scene.notify.dismissPopup(toast.modelData)
+                    }
+                    Connections {
+                        target: toast.modelData
+                        function onClosed() { scene.notify.dismissPopup(toast.modelData); }
+                    }
+                    readonly property bool moving: scene.theme.motionEnabled && scene.theme.travel > 0
+                    opacity: 0
+                    transform: Translate { id: slide; x: toast.moving ? 36 : 0 }
+                    Component.onCompleted: arrive.start()
+                    ParallelAnimation {
+                        id: arrive
+                        NumberAnimation { target: toast; property: "opacity"; to: 1; duration: scene.theme.fades ? scene.theme.duration(200) : 0 }
+                        NumberAnimation { target: slide; property: "x"; to: 0; duration: scene.theme.duration(Design.openMs); easing.type: Easing.OutBack; easing.overshoot: Design.overshoot }
+                    }
+                }
+            }
+        }
+    }
     // Centre: the island for a timer, music, or a level that just changed.
     PanelWindow {
         id: islandWindow
@@ -648,8 +715,27 @@ Scope {
                     Layout.preferredWidth: 17
                     Layout.preferredHeight: 17
                 }
+                RowLayout {
+                    visible: !!scene.notify && scene.notify.count > 0
+                    spacing: 3
+                    ShellGlyph {
+                        theme: scene.theme
+                        tone: scene.theme.berry
+                        source: Fluent.urlFor("notifications")
+                        Layout.preferredWidth: 16
+                        Layout.preferredHeight: 16
+                    }
+                    Text {
+                        text: scene.notify ? scene.notify.count : ""
+                        font.family: scene.theme.fontFamily
+                        font.pixelSize: 13
+                        font.weight: Font.Bold
+                        font.variableAxes: scene.theme.fontAxes(Font.Bold)
+                        color: scene.theme.berry
+                    }
+                }
                 ShellGlyph {
-                    visible: !!scene.device && !!scene.device.dnd && scene.device.dnd.enabled === true
+                    visible: scene.quiet
                     theme: scene.theme
                     source: Fluent.urlFor("moon")
                     Layout.preferredWidth: 16

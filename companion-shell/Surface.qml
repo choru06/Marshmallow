@@ -10,7 +10,8 @@ FocusScope {
     property real reveal: 1
     readonly property string shown: stateModel.displayedPage
     readonly property bool full: shown === "apps"
-    readonly property bool quick: shown === "controls" || shown === "appearance"
+    readonly property bool quick: shown === "controls" || shown === "appearance" || shown === "notifications"
+    readonly property bool sub: wide || shown === "notifications"
     readonly property bool wide: shown === "appearance"
     readonly property real motionOffset: (1 - reveal) * theme.travel * (full ? 1.5 : 1)
                                         * Math.min(1, theme.motionStrength) * (quick ? -1 : 1)
@@ -85,7 +86,7 @@ FocusScope {
                 spacing: 8
                 Layout.fillWidth: true
                 TouchButton {
-                    visible: view.wide
+                    visible: view.sub
                     theme: view.theme
                     Layout.preferredWidth: 48
                     Layout.leftMargin: -8
@@ -97,12 +98,12 @@ FocusScope {
                 }
                 ColumnLayout {
                     Layout.fillWidth: true
-                    Layout.leftMargin: view.wide ? 0 : 4
+                    Layout.leftMargin: view.sub ? 0 : 4
                     spacing: 6
                     Text {
                         Layout.fillWidth: true
                         text: view.shown === "controls" ? Qt.formatTime(view.stateModel.clock.date, "HH:mm")
-                            : view.wide ? "모양과 움직임" : "열린 창"
+                            : view.wide ? "모양과 움직임" : view.shown === "notifications" ? "알림" : "열린 창"
                         color: view.theme.ink
                         elide: Text.ElideRight
                         font.family: view.theme.fontFamily
@@ -146,10 +147,11 @@ FocusScope {
                     easing.type: Easing.OutCubic
                 }
                 sourceComponent: view.full ? appsPage : view.shown === "controls" ? controlsPage
-                               : view.wide ? appearancePage : windowsPage
+                               : view.wide ? appearancePage : view.shown === "notifications" ? notificationsPage : windowsPage
                 Component { id: appsPage; Launcher { stateModel: view.stateModel } }
                 Component { id: controlsPage; Controls { stateModel: view.stateModel } }
                 Component { id: windowsPage; Windows { stateModel: view.stateModel } }
+                Component { id: notificationsPage; Notifications { stateModel: view.stateModel } }
                 Component {
                     id: appearancePage
                     Item {
@@ -168,6 +170,10 @@ FocusScope {
                                 width: appearanceScroll.width
                                 theme: view.theme
                                 blurAvailable: view.stateModel.blurAvailable === true
+                                onSwitchNotifier: toShell => {
+                                    view.theme.setOption("shellNotifications", toShell);
+                                    view.stateModel.runAction("notifier", toShell ? "shell" : "plasma");
+                                }
                             }
                         }
                     }
