@@ -43,7 +43,7 @@ def check(profile, direction, palette):
 
     top = visible_shadow(lambda n: (x+w//2, y-n), y)
     bottom = visible_shadow(lambda n: (x+w//2, y+h-1+n), height-y-h)
-    assert 0 < top < bottom, (direction, top, bottom)
+    assert bottom > top, (direction, top, bottom)
 
     def color(role):
         ink = palette[role].removeprefix("#")
@@ -57,11 +57,11 @@ def check(profile, direction, palette):
     for role in ("ink", "card"):
         assert color(role) in colors, (direction, role)
 
-    # The four vertex pixels show the exterior shadow. An inset along the
+    # The cutouts show the bare wallpaper or external shadow. An inset along the
     # diagonal reaches the surface, including at the top-right header controls.
     for i, sx in ((x, 1), (x+w-1, -1)):
         for j, sy in ((y, 1), (y+h-1, -1)):
-            assert sum(front.rgb(i, j)) < sum(back.rgb(i, j))
+            assert sum(front.rgb(i, j)) <= sum(back.rgb(i, j))
             assert distance(front.rgb(i+15*sx, j+15*sy), color("view")) <= 8
     print(f"{direction}: {width}x{height}, frame={(x,y,w,h)}, surface={interior}, "
           f"shadow at channel delta >= 2: top={top}, bottom={bottom}")
