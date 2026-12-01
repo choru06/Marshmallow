@@ -8,6 +8,7 @@ GridLayout {
     id: settings
     required property var theme
     property bool blurAvailable: false
+    signal switchNotifier(bool toShell)
     readonly property bool moving: theme.animationsEnabled && !theme.reducedMotion
     columns: width >= 620 ? 2 : 1
     columnSpacing: 28
@@ -232,6 +233,15 @@ GridLayout {
                     text: "독 자동 숨기기"
                     current: settings.theme.dockAutoHide
                     onClicked: settings.theme.setOption("dockAutoHide", !current)
+                }
+                ListRow {
+                    objectName: "shellNotificationsToggle"
+                    theme: settings.theme
+                    toggle: true
+                    text: "알림을 셸에서 표시"
+                    note: "Plasma 알림 위젯을 대신합니다"
+                    current: settings.theme.shellNotifications
+                    onClicked: settings.switchNotifier(!current)
                 }
                 ListRow {
                     objectName: "styleAppsToggle"

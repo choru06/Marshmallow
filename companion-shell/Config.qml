@@ -14,6 +14,9 @@ Scope {
     property bool dockAutoHide: true
     property var pinnedApps: defaultPinned
     property var recentApps: []
+    // The shell draws notifications itself instead of handing them to Plasma.
+    property bool shellNotifications: false
+    property bool doNotDisturb: false
     readonly property var defaultPinned: ["org.kde.dolphin", "firefox", "org.kde.konsole", "org.kde.kate", "systemsettings"]
     property string fontChoice: "rounded"
     property bool useSystemFont: false
@@ -158,6 +161,8 @@ Scope {
             opacityPercent: Math.round(bounded(data.opacityPercent, 90, 82, 96)),
             styleApps: flag(data.styleApps, false),
             dockAutoHide: flag(data.dockAutoHide, true),
+            shellNotifications: flag(data.shellNotifications, false),
+            doNotDisturb: flag(data.doNotDisturb, false),
             pinnedApps: Array.isArray(data.pinnedApps)
                 ? data.pinnedApps.filter(id => typeof id === "string" && /^[\w.-]{1,120}$/.test(id)).slice(0, 8)
                 : defaultPinned,

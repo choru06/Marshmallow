@@ -48,6 +48,17 @@ ShellRoot {
         Timer { interval: 500; running: countdown.running; repeat: true; onTriggered: countdown.tick() }
         Timer { id: clearFinished; interval: 10000; onTriggered: countdown.finished = false }
     }
+    Loader {
+        id: notifyCenter
+        active: palette.shellNotifications
+        source: Quickshell.shellPath("NotifyCenter.qml")
+        Binding {
+            target: notifyCenter.item
+            property: "quiet"
+            value: palette.doNotDisturb
+            when: notifyCenter.item !== null
+        }
+    }
     SystemClock { id: minuteClock; precision: SystemClock.Minutes }
     Variants {
         model: Quickshell.screens
@@ -59,6 +70,8 @@ ShellRoot {
             clock: minuteClock
             shellFocus: focusHold
             shellTimer: countdown
+            notify: notifyCenter.item
+            firstScreen: Quickshell.screens.length > 0 && modelData.name === Quickshell.screens[0].name
         }
     }
 }
