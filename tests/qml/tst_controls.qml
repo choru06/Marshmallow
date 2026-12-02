@@ -75,6 +75,9 @@ Item {
             compare(countdown.running, true);
             compare(countdown.focus, true);
             compare(countdown.total, 2400);
+            compare(findChild(controls, "timerHeading").text, "집중 · 40:00", "same clock format as the island");
+            compare(controls.clock(299), "04:59");
+            compare(controls.clock(3723), "1:02:03");
             activate("timerPause");
             compare(countdown.paused, true);
             activate("timerPause");

@@ -25,6 +25,12 @@ Item {
     // Cards follow the roundness setting like every Group on this sheet.
     readonly property real cardRadius: typeof theme.surfaceRoundness === "number" ? theme.surfaceRoundness : theme.radius
 
+    // The same "04:57" / "1:02:03" the island and the desktop timer show.
+    function clock(seconds) {
+        const total = Number.isFinite(seconds) ? Math.max(0, Math.ceil(seconds)) : 0;
+        const h = Math.floor(total / 3600), m = Math.floor(total % 3600 / 60), s = total % 60;
+        return (h > 0 ? h + ":" : "") + (m < 10 ? "0" : "") + m + ":" + (s < 10 ? "0" : "") + s;
+    }
     // A radio that is on carries the accent colour. One that is off stays quiet.
     component ToggleTile: Button {
         id: tile
@@ -318,8 +324,9 @@ Item {
                         }
                         Text {
                             Layout.fillWidth: true
+                            objectName: "timerHeading"
                             text: timerCard.finished ? "타이머가 끝났습니다" : timerCard.counting
-                                ? (timerCard.timer.focus ? "집중 · " : "") + Math.floor(timerCard.timer.remaining / 60) + ":" + String(timerCard.timer.remaining % 60).padStart(2, "0")
+                                ? (timerCard.timer.focus ? "집중 · " : "") + controls.clock(timerCard.timer.remaining)
                                 : "타이머와 집중"
                             textFormat: Text.PlainText
                             elide: Text.ElideRight
