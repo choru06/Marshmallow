@@ -19,7 +19,9 @@ jobs:
           persist-credentials: false
 
       - name: 디자인 생성물 일치 / Generated design
-        run: python3 source/build_design.py --check
+        run: |
+          python3 source/build_design.py --check
+          python3 -B tests/test_build_design.py
 
       - name: 보안과 입력 회귀 검사 / Security and input regressions
         run: |

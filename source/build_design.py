@@ -30,6 +30,17 @@ def weather_mirror():
     return files
 
 
+def generated(path):
+    """Only files this script wrote are managed; a qmldir, asset or editor file is left alone."""
+    if not path.is_file() or path.is_symlink():
+        return False
+    try:
+        head = path.read_text(encoding="utf-8")[:4096]
+    except (OSError, UnicodeError):
+        return False
+    return MIRROR_NOTE in head
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="compare without writing")
@@ -53,15 +64,16 @@ def main():
     if args.check:
         if not target.is_file() or target.read_text(encoding="utf-8") != content:
             parser.exit(1, "companion-shell/design.js differs from source/design.json\n")
-        present = {p.name for p in WEATHER_MIRROR.iterdir()} if WEATHER_MIRROR.is_dir() else set()
-        if present != set(mirror) or any((WEATHER_MIRROR / name).read_text(encoding="utf-8") != text
+        present = {p.name for p in WEATHER_MIRROR.iterdir() if generated(p)} if WEATHER_MIRROR.is_dir() else set()
+        if present != set(mirror) or any(not (WEATHER_MIRROR / name).is_file()
+                                         or (WEATHER_MIRROR / name).read_text(encoding="utf-8") != text
                                          for name, text in mirror.items()):
             parser.exit(1, "companion-shell/weather differs from the wallpaper package's weather scene\n")
     else:
         target.write_text(content, encoding="utf-8")
         WEATHER_MIRROR.mkdir(exist_ok=True)
         for stale in WEATHER_MIRROR.iterdir():
-            if stale.name not in mirror:
+            if stale.name not in mirror and generated(stale):
                 stale.unlink()
         for name, text in mirror.items():
             (WEATHER_MIRROR / name).write_text(text, encoding="utf-8")
