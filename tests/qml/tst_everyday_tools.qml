@@ -62,6 +62,18 @@ Item {
             }
             return true;
         }
+        function toolPage(item) {
+            while (item && item.scroller === undefined) item = item.parent;
+            verify(item !== null, "Control belongs to a scrollable tool page");
+            return item;
+        }
+        function settleLayout() {
+            verify(waitForPolish(widget.Window.window));
+            // Request a frame explicitly so queued focus/layout callbacks have
+            // completed before asserting that a manual scroll did not move.
+            widget.Window.window.update();
+            verify(waitForRendering(widget));
+        }
         function selectColorMode(index) {
             const mode = child("colorMode");
             mode.forceActiveFocus(Qt.TabFocusReason);
@@ -270,6 +282,66 @@ Item {
             verify(copy.activeFocus);
             keyClick(Qt.Key_Space);
             compare(Quickshell.clipboardText, "#7B0025");
+        }
+        function test_color_touch_scroll_survives_rotation_until_the_field_is_edited() {
+            create(toolsComponent, {width: 400, height: 400});
+            click(child("toolTab_color"));
+            const field = child("colorForeground"), scroll = toolPage(field).scroller;
+            field.forceActiveFocus(Qt.MouseFocusReason);
+            settleLayout();
+            const touch = touchEvent(scroll);
+            touch.press(0, scroll, scroll.width - 3, scroll.height - 6).commit();
+            for (let y = scroll.height - 36; y > 15; y -= 30) {
+                touch.move(0, scroll, scroll.width - 3, y).commit();
+                wait(15); // Gesture samples, not a layout delay.
+            }
+            touch.release(0, scroll, scroll.width - 3, 15).commit();
+            tryVerify(() => scroll.contentY > 80);
+            scroll.cancelFlick(); // Isolate rotation from any remaining inertia.
+            verify(field.activeFocus);
+            const before = scroll.contentY;
+            widget.width = 240;
+            settleLayout();
+            fuzzyCompare(scroll.contentY, before, 1);
+            verify(!fullyVisible(field), "A stale mouse focus does not override the view the user chose");
+            keyClick(Qt.Key_End);
+            keyClick(Qt.Key_Backspace);
+            tryVerify(() => fullyVisible(field), 1000, "Editing the still-focused field resumes tracking");
+            compare(field.text, "#49323");
+        }
+        function test_color_wheel_scroll_survives_resize_until_tab_navigation() {
+            create(toolsComponent, {width: 400, height: 400});
+            click(child("toolTab_color"));
+            const field = child("colorForeground"), scroll = toolPage(field).scroller;
+            field.forceActiveFocus(Qt.MouseFocusReason);
+            settleLayout();
+            mouseWheel(scroll, scroll.width - 3, scroll.height / 2, 0, -960, Qt.NoButton);
+            tryVerify(() => scroll.contentY > 200);
+            scroll.cancelFlick();
+            const before = scroll.contentY;
+            widget.width = 240;
+            widget.height = 300;
+            settleLayout();
+            fuzzyCompare(scroll.contentY, before, 1);
+            keyClick(Qt.Key_Tab);
+            const next = child("colorOpacity");
+            tryCompare(next, "activeFocus", true);
+            tryVerify(() => fullyVisible(next), 1000, "Tab resumes following the newly focused control");
+        }
+        function test_unit_choice_arrow_resumes_tracking_after_manual_scroll() {
+            create(toolsComponent, {width: 400, height: 300});
+            const choice = child("unitFrom"), scroll = toolPage(choice).scroller;
+            choice.forceActiveFocus(Qt.MouseFocusReason);
+            settleLayout();
+            const before = scroll.contentY;
+            mouseWheel(scroll, scroll.width - 3, scroll.height / 2, 0, -960, Qt.NoButton);
+            tryVerify(() => scroll.contentY > before + 50);
+            scroll.cancelFlick();
+            verify(choice.activeFocus);
+            verify(!fullyVisible(choice));
+            keyClick(Qt.Key_Down);
+            compare(choice.currentValue, "cm");
+            tryVerify(() => fullyVisible(choice), 1000, "Choosing a unit with an arrow key resumes tracking");
         }
         function test_tabs_roving_keys_and_inputs_survive_switches() {
             create(toolsComponent);

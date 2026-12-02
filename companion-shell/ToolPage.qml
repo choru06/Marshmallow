@@ -9,14 +9,20 @@ Item {
     id: page
     default property alias contentData: contents.data
     readonly property alias scroller: scroll
+    property bool followFocus: true
     implicitHeight: Math.min(600, contents.implicitHeight)
-    function revealFocusedItem() {
+    function focusedDescendant() {
         const window = page.Window.window;
         const item = window ? window.activeFocusItem : null;
-        if (!item || !item.visible || scroll.height <= 0) return;
+        if (!item || !item.visible) return null;
         let ancestor = item;
         while (ancestor && ancestor !== contents) ancestor = ancestor.parent;
-        if (!ancestor) return;
+        return ancestor ? item : null;
+    }
+    function revealFocusedItem() {
+        if (!followFocus || scroll.height <= 0) return;
+        const item = focusedDescendant();
+        if (!item) return;
         const p = item.mapToItem(contents, 0, 0);
         let position = scroll.contentY;
         if (p.y < position) position = p.y - 6;
@@ -26,10 +32,26 @@ Item {
     }
     function revealAfterLayout() {
         // Result visibility and wrapped labels can change geometry after focus
-        // moves. Coalesce updates, then use the layout's final coordinates.
-        Qt.callLater(page.revealFocusedItem);
+        // moves. Coalesce updates in an owned timer so closing the page also
+        // cancels pending work instead of calling into a destroyed QML context.
+        focusUpdate.restart();
+    }
+    function resumeFollowingFocus() {
+        if (!focusedDescendant()) return;
+        // A new focus or an edit is explicit navigation, including while a
+        // touch flick is settling. A resize alone does not restore stale focus.
+        scroll.cancelFlick();
+        followFocus = true;
+        revealFocusedItem();
+        revealAfterLayout();
     }
     data: [
+        Timer {
+            id: focusUpdate
+            interval: 0
+            repeat: false
+            onTriggered: page.revealFocusedItem()
+        },
         Flickable {
             id: scroll
             anchors.fill: parent
@@ -38,6 +60,10 @@ Item {
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             flickableDirection: Flickable.VerticalFlick
+            // Direct contentY updates used above do not start movement. Touch
+            // drags, kinetic scrolling and wheel input do, so preserve the view
+            // the user chose until they navigate or edit a control again.
+            onMovementStarted: page.followFocus = false
             onContentHeightChanged: page.revealAfterLayout()
             onHeightChanged: page.revealAfterLayout()
             onWidthChanged: page.revealAfterLayout()
@@ -51,9 +77,18 @@ Item {
         Connections {
             target: page.Window.window
             function onActiveFocusItemChanged() {
-                page.revealFocusedItem();
-                page.revealAfterLayout();
+                page.resumeFollowingFocus();
             }
+        },
+        Connections {
+            target: page.Window.window ? page.Window.window.activeFocusItem : null
+            ignoreUnknownSignals: true
+            // A focused field can remain focused after the user scrolls away.
+            // Listen to user edits/actions, not programmatic text changes.
+            function onPressed() { page.resumeFollowingFocus(); }
+            function onTextEdited() { page.resumeFollowingFocus(); }
+            function onActivated() { page.resumeFollowingFocus(); }
+            function onClicked() { page.resumeFollowingFocus(); }
         }
     ]
 }

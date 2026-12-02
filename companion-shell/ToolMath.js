@@ -44,6 +44,9 @@ function number(text) {
     // A comma is a thousands separator, never a decimal separator. Reject 1,2.
     if (!/^[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d{1,3})?$/.test(s)) return null;
     var n = Number(s.replace(/,/g, ""));
+    // A nonzero decimal must not silently become zero through underflow.
+    // Inspect only the mantissa: 0e-999 and -0.000e999 are still valid zeroes.
+    if (n === 0 && /[1-9]/.test(s.split(/[eE]/)[0])) return null;
     return Number.isFinite(n) && Math.abs(n) <= 1e12 ? n : null;
 }
 
@@ -54,17 +57,26 @@ function format(n) {
 
 function convert(text, categoryId, fromId, toId) {
     var value = number(text);
-    if (value === null) return failure("숫자를 입력하세요. 절댓값은 1조 이하여야 합니다.");
+    if (value === null) return failure("표현 가능한 숫자를 입력하세요. 절댓값은 1조 이하여야 하며, 0이 아닌 너무 작은 값은 지원하지 않습니다.");
     var category = categories.find(function(c) { return c.id === categoryId; });
     if (!category) return failure("변환할 종류를 선택하세요.");
     var from = category.units.find(function(u) { return u.id === fromId; });
     var to = category.units.find(function(u) { return u.id === toId; });
     if (!from || !to) return failure("같은 종류의 단위를 선택하세요.");
-    var base = (value + (from.offset || 0)) * from.scale;
-    if (categoryId === "temperature" && base < 0) return failure("절대 영도보다 낮은 온도는 변환할 수 없습니다.");
-    var result = base / to.scale - (to.offset || 0);
-    // Avoid tiny cancellation errors at a known zero (e.g. 32°F → 0°C).
-    if (categoryId === "temperature" && Math.abs(result) < 1e-12) result = 0;
+    var result;
+    if (categoryId === "temperature") {
+        var base = (value + (from.offset || 0)) * from.scale;
+        if (base < 0) return failure("절대 영도보다 낮은 온도는 변환할 수 없습니다.");
+        result = from.id === to.id ? value : base / to.scale - (to.offset || 0);
+        // Correct cancellation at this known zero without erasing every small
+        // temperature, including a legitimate 1e-13 K → K identity conversion.
+        if (from.id === "F" && to.id === "C" && value === 32) result = 0;
+    } else {
+        // Apply the ratio once: converting via the base unit can underflow even
+        // when the final result is representable (e.g. 5e-324 mm → mm).
+        result = value * (from.scale / to.scale);
+        if (value !== 0 && result === 0) return failure("결과가 표현 가능한 숫자 범위보다 작습니다.");
+    }
     if (!Number.isFinite(result)) return failure("결과가 계산 가능한 범위를 벗어났습니다.");
     return {ok: true, value: result, text: format(result), unit: to.id};
 }
@@ -89,7 +101,7 @@ function resize(widthText, heightText, targetText, axis) {
 
 function percent(baseText, amountText, mode) {
     var base = number(baseText), amount = number(amountText);
-    if (base === null || amount === null) return failure("두 칸에 유효한 숫자를 입력하세요.");
+    if (base === null || amount === null) return failure("두 칸에 표현 가능한 숫자를 입력하세요. 0이 아닌 너무 작은 값은 지원하지 않습니다.");
     var value;
     if (mode === "part") value = base * amount / 100;
     else if (mode === "change") {
@@ -100,6 +112,9 @@ function percent(baseText, amountText, mode) {
         value = base * (1 - amount / 100);
     } else return failure("계산 방식을 선택하세요.");
     if (!Number.isFinite(value)) return failure("결과가 계산 가능한 범위를 벗어났습니다.");
+    var nonzero = mode === "part" ? base !== 0 && amount !== 0
+        : mode === "change" ? amount !== base : base !== 0 && amount !== 100;
+    if (nonzero && value === 0) return failure("결과가 표현 가능한 숫자 범위보다 작습니다.");
     return {ok: true, value: value, text: format(value), suffix: mode === "change" ? "%" : ""};
 }
 
