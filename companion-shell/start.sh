@@ -40,6 +40,10 @@ for file in shell.qml ScreenShell.qml Surface.qml SurfaceShadow.qml Corner.qml C
             weather/VideoWallpaper.qml weather/WallpaperMedia.js \
             ../apps/__init__.py ../apps/lab/__init__.py ../apps/lab/cli.py ../apps/lab/catalog.py ../apps/lab/file_io.py \
             ../apps/lab/icon_renderer.py ../apps/lab/manager.py ../apps/lab/storage.py ../apps/lab/theme_adapter.py \
+            ../apps/run_app.py ../apps/gtk3/gtk.css.in ../source/palettes.json ../source/dark-palettes.json \
+            ../apps/styles/Strawberry.qss ../apps/styles/StrawberryDark.qss ../apps/styles/Cream.qss ../apps/styles/CreamDark.qss \
+            ../apps/styles/Lavender.qss ../apps/styles/LavenderDark.qss ../apps/styles/Mint.qss ../apps/styles/MintDark.qss \
+            ../native-notifications/desktop_history.py \
             icons/apps.svg icons/home.svg icons/windows.svg icons/settings.svg icons/search.svg icons/bell.svg \
             icons/wifi.svg icons/bluetooth.svg icons/next.svg icons/back.svg icons/display.svg icons/battery.svg icons/moon.svg icons/pin.svg icons/lock.svg icons/logout.svg \
             icons/restart.svg icons/power.svg icons/play.svg icons/pause.svg icons/skip-next.svg icons/skip-back.svg icons/timer.svg icons/camera.svg icons/edit.svg icons/help.svg \

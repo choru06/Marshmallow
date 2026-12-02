@@ -30,12 +30,15 @@ INTEGRATION_FILES = frozenset("""
     ClockWindowState.qml window-state/ActiveWindowState.qml
     window-state/ActiveWindowMonitor.qml window-state/qmldir
     PairingPanel.qml pairing/backend/pairctl.py pairing/backend/windowpair.js
+    ../native-notifications/desktop_history.py
 """.split())
 FILE_GROUPS = (
     ("shell", "셸 핵심 파일", None),
     ("motion", "모션 파일", lambda name: name.startswith("Motion") or name == "motion.js"),
     ("tools", "빠른 도구 파일", lambda name: name in TOOL_FILES),
     ("capture", "화면 캡처 파일", lambda name: name in CAPTURE_FILES),
+    ("app-styles", "앱 테마 파일", lambda name: name.startswith(("../apps/styles/", "../apps/gtk3/", "../source/"))
+     or name == "../apps/run_app.py"),
     ("app-lab", "앱 꾸미기 실험실 파일", lambda name: name.startswith(("AppLab", "../apps/"))),
     ("weather", "날씨 파일", lambda name: name.startswith(("weather/", "Weather"))),
     ("integration", "KDE 연결 파일", lambda name: name in INTEGRATION_FILES),

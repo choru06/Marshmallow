@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -162,6 +163,53 @@ class NotificationIntegrationTests(unittest.TestCase):
         self.assertEqual(invoke.call_args.args[0], "activate widget 7")
 
 
+def required_files():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("doctor_manifest", SHELL / "doctor.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    names = module.required_files(SHELL)
+    assert names, "start.sh file list is unreadable"
+    return names
+
+
+def bundled(relative):
+    """Whether touch_session.BUNDLE_FILES installs this repository path."""
+    import sys
+    sys.path.insert(0, str(ROOT))
+    import touch_session
+    return any(relative == entry or relative.startswith(entry + "/") for entry in touch_session.BUNDLE_FILES)
+
+
+class BundleManifestTests(unittest.TestCase):
+    """start.sh's list is the runtime manifest; the installer must ship all of it."""
+
+    def repository_path(self, name):
+        return (SHELL / name).resolve().relative_to(ROOT.resolve()).as_posix()
+
+    def test_every_required_file_exists_and_is_installed(self):
+        for name in required_files():
+            with self.subTest(name=name):
+                self.assertTrue((SHELL / name).is_file())
+                self.assertTrue(bundled(self.repository_path(name)), "missing from touch_session.BUNDLE_FILES")
+
+    def test_files_the_runtime_opens_are_required_and_installed(self):
+        names = set(required_files())
+        referenced = set()
+        for qml in SHELL.rglob("*.qml"):
+            referenced.update(re.findall(r'shellPath\("([^"]+)"\)', qml.read_text(encoding="utf-8")))
+        # Python helpers that reach outside companion-shell.
+        referenced.update({"../native-notifications/desktop_history.py", "../source/palettes.json",
+                           "../source/dark-palettes.json", "../apps/gtk3/gtk.css.in", "../apps/run_app.py",
+                           *(f"../apps/styles/{flavour}{dark}.qss" for flavour in
+                             ("Strawberry", "Cream", "Lavender", "Mint") for dark in ("", "Dark"))})
+        self.assertIn("../apps/lab/cli.py", referenced)
+        for name in sorted(referenced):
+            with self.subTest(name=name):
+                self.assertIn(name, names, "add it to start.sh's file list")
+                self.assertTrue(bundled(self.repository_path(name)))
+
+
 class StartupPreflightTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -169,14 +217,12 @@ class StartupPreflightTests(unittest.TestCase):
         work = Path(self.temp.name)
         self.shell = work / "companion-shell"
         shutil.copytree(SHELL, self.shell)
-        # The installed bundle also carries the app lab next to companion-shell;
-        # fonts stay absent on purpose.
-        for relative in ("apps/__init__.py", "apps/lab"):
-            source, target = ROOT / relative, work / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            if source.is_dir():
-                shutil.copytree(source, target, ignore=shutil.ignore_patterns("__pycache__"))
-            else:
+        # The installed bundle also carries files next to companion-shell; copy
+        # exactly the ones start.sh requires. Fonts stay absent on purpose.
+        for name in required_files():
+            if name.startswith("../"):
+                source, target = SHELL / name, self.shell / name
+                target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source, target)
         binaries = work / "bin"
         binaries.mkdir()
