@@ -5,17 +5,27 @@ name: 네이티브 패키지 검사 / Native package checks
 permissions:
   contents: read
 
+concurrency:
+  group: native-checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   check:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
 
       - name: 디자인 생성물 일치 / Generated design
         run: python3 source/build_design.py --check
+
+      - name: 보안과 입력 회귀 검사 / Security and input regressions
+        run: |
+          python3 -B tests/test_security.py
+          python3 -B tests/test_system_surfaces.py
+          node --test tests/test_*.js
 
       - name: 설치와 제거 / Install and remove
         shell: bash
@@ -114,8 +124,16 @@ jobs:
               fi
             done
 
-      - name: 셸 부품과 화면 / Shell components and sheets
-        # Both scripts skip themselves where Qt's test runner, Quickshell or KWin is missing.
+      - name: Qt 6 부품과 접근성 / Qt 6 components and accessibility
+        # Require actual Qt execution; an absent desktop runtime must not turn this gate green.
         run: |
-          python3 -B tests/shell_components.py
+          python3 -m venv "$RUNNER_TEMP/marshmallow-qt"
+          "$RUNNER_TEMP/marshmallow-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1
+          find companion-shell -name '*.qml' -print0 | xargs -0 "$RUNNER_TEMP/marshmallow-qt/bin/pyside6-qmlformat" --ignore-settings > /dev/null
+          "$RUNNER_TEMP/marshmallow-qt/bin/python" -B tests/shell_components.py --require-runtime
+          "$RUNNER_TEMP/marshmallow-qt/bin/python" -B tests/test_memo_input.py --require-runtime
+
+      - name: 가상 KWin 셸 화면 / Virtual KWin shell sheets
+        # This integration test explicitly reports a skip without Quickshell/KWin.
+        run: |
           python3 -B tests/shell_smoke.py

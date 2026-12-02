@@ -8,6 +8,16 @@ From the repository root on Linux, run the checks below. They install and remove
 
 ```sh
 python3 -B tests/verify.py
+python3 -B tests/test_security.py
+python3 -B tests/test_system_surfaces.py
+node --test tests/test_*.js
+```
+
+셸 UI를 바꿀 때에는 Qt 6 Quick Test 또는 PySide6가 필요합니다. CI는 PySide6-Essentials 6.12.1을 별도 환경에 설치하고 다음 검사를 필수로 실행합니다. `--require-runtime`은 런타임이 없을 때 검사를 통과시키지 않습니다.
+
+```sh
+python3 -B tests/shell_components.py --require-runtime
+python3 -B tests/test_memo_input.py --require-runtime
 ```
 
 설치 목록을 직접 확인하려면 임시 데이터 경로를 지정하세요. / To inspect the planned files and try the installer yourself, use a temporary data directory.
