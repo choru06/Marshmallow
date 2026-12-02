@@ -10,11 +10,24 @@ Item {
     readonly property var theme: stateModel.theme
     implicitHeight: 300
     property bool saveFailed: false
+    // Set once the sheet starts closing; the text then stops following the
+    // saved memo so a hand-merged syllable is never shown or saved twice.
+    property bool closing: false
     Connections {
         target: page.theme
         ignoreUnknownSignals: true
         function onOptionsSaveFailed() { page.saveFailed = true; }
         function onOptionsSaved(snapshot) { page.saveFailed = false; }
+    }
+    Connections {
+        target: page.stateModel
+        ignoreUnknownSignals: true
+        // Closing starts here, while the text area still has the keyboard:
+        // the syllable being composed is handed over before the sheet goes.
+        function onPageChanged() {
+            if (page.stateModel.page !== "memo") note.store(true);
+            else page.closing = false;
+        }
     }
 
     ColumnLayout {
@@ -33,7 +46,11 @@ Item {
                     objectName: "memoText"
                     readonly property int limit: 2000
                     property bool trimming: false
-                    text: page.theme.memo
+                    Binding on text {
+                        value: page.theme.memo
+                        when: !page.closing
+                        restoreMode: Binding.RestoreNone
+                    }
                     placeholderText: "메모"
                     placeholderTextColor: page.theme.secondary
                     wrapMode: TextEdit.Wrap
@@ -63,6 +80,28 @@ Item {
                         limitText();
                         if (text !== page.theme.memo) save.restart();
                     }
+                    function limited(value) {
+                        if (value.length <= limit) return value;
+                        let end = limit;
+                        const last = value.charCodeAt(end - 1);
+                        if (last >= 0xd800 && last <= 0xdbff) end--;
+                        return value.slice(0, end);
+                    }
+                    // The committed text with the syllable still being composed
+                    // (pre-edit) put in at the cursor, where it is shown.
+                    function composedText() {
+                        if (!inputMethodComposing || preeditText === "") return text;
+                        const at = Math.max(0, Math.min(cursorPosition, text.length));
+                        return text.slice(0, at) + preeditText + text.slice(at);
+                    }
+                    function commitComposition() {
+                        // Input methods (fcitx5, ibus, Wayland text-input) commit
+                        // the pre-edit into the focused field when asked to.
+                        if (inputMethodComposing && activeFocus) Qt.inputMethod.commit();
+                    }
+                    // The window losing the keyboard ends composing, too.
+                    readonly property bool windowActive: Window.active
+                    onWindowActiveChanged: if (!windowActive) commitComposition()
                     function limitText() {
                         if (text.length <= limit) return;
                         let end = limit;
@@ -75,11 +114,22 @@ Item {
                     }
                     function store(closing) {
                         save.stop();
-                        // Preedit is separate from TextArea.text. On close, preserve the
-                        // committed text even when a new Korean syllable is still composing.
+                        if (closing) commitComposition();
+                        // Pre-edit is separate from TextArea.text. While typing, wait
+                        // for the syllable; on close, keep it: the input method may
+                        // not commit to a sheet that is going away.
                         if (inputMethodComposing && !closing) return;
-                        if (!inputMethodComposing) limitText();
-                        if (text !== page.theme.memo) page.theme.setOption("memo", text);
+                        let value = text;
+                        if (inputMethodComposing) {
+                            // Only the first closing save merges by hand.
+                            if (page.closing) return;
+                            value = limited(composedText());
+                        } else {
+                            limitText();
+                            value = text;
+                        }
+                        if (closing) page.closing = true;
+                        if (value !== page.theme.memo) page.theme.setOption("memo", value);
                     }
                     Component.onDestruction: store(true)
                 }

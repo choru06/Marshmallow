@@ -9,6 +9,9 @@ ColumnLayout {
     readonly property alias state: tasks
     property string pendingAdd: ""
     property string submittedDraft: ""
+    // The committed part of the field when it was submitted; the input method
+    // may drop or commit the hand-added syllable while the field is read-only.
+    property string submittedBase: ""
     property string submissionMessage: ""
     // The last deleted task, offered back for a few seconds.
     property var undoItem: null
@@ -22,13 +25,24 @@ ColumnLayout {
     Timer { id: undoWindow; interval: 6000; onTriggered: { widget.undoItem = null; widget.undoIndex = -1; } }
     TasksState { id: tasks; theme: widget.theme }
 
+    // The draft as shown: committed text plus a syllable still being composed.
+    function draftText() {
+        if (!entry.inputMethodComposing || entry.preeditText === "") return entry.text;
+        const at = Math.max(0, Math.min(entry.cursorPosition, entry.text.length));
+        return entry.text.slice(0, at) + entry.preeditText + entry.text.slice(at);
+    }
     function submit() {
         if (pendingAdd) return;
-        const draft = entry.text;
+        // Tapping "추가" does not move the keyboard focus, so the input method
+        // may still hold the last Korean syllable. Commit it first, and if it
+        // stays composing, add what is shown rather than drop the syllable.
+        if (entry.inputMethodComposing && entry.activeFocus) Qt.inputMethod.commit();
+        const draft = draftText().slice(0, tasks.textLimit);
         const id = tasks.add(draft);
         if (!id) return;
         pendingAdd = id;
         submittedDraft = draft;
+        submittedBase = entry.text;
         submissionMessage = "";
         // A synchronous FileView can already have saved when add() returns.
         Qt.callLater(widget.resolveSubmission);
@@ -36,15 +50,18 @@ ColumnLayout {
     function resolveSubmission() {
         if (!pendingAdd) return;
         if (tasks.savedItems.some(item => item.id === pendingAdd)) {
-            if (entry.text === submittedDraft) entry.clear();
+            // Clear only what was submitted; clear() also cancels a pre-edit.
+            if (draftText().slice(0, tasks.textLimit) === submittedDraft || entry.text === submittedBase) entry.clear();
             pendingAdd = "";
             submittedDraft = "";
+            submittedBase = "";
         } else if (!tasks.saving) {
             // Keep the original draft if saving fails; a queued row is not yet
             // a durable task, and the user must be able to retry without retyping.
             submissionMessage = "할 일을 저장하지 못했습니다. 입력한 내용을 보관했습니다.";
             pendingAdd = "";
             submittedDraft = "";
+            submittedBase = "";
         }
     }
     function undoRemove() {
@@ -118,7 +135,7 @@ ColumnLayout {
             baseHeight: 50
             text: "추가"
             strong: true
-            enabled: tasks.writable && !widget.pendingAdd && entry.text.trim() !== "" && tasks.items.length < tasks.limit
+            enabled: tasks.writable && !widget.pendingAdd && widget.draftText().trim() !== "" && tasks.items.length < tasks.limit
             onClicked: widget.submit()
         }
     }

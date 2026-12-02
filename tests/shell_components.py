@@ -77,6 +77,21 @@ def prepare_component(suite, work):
     return destination, QML_TESTS / "stubs"
 
 
+def virtual_keyboard_available(env):
+    folders = []
+    for tool in ("qtpaths6", "qtpaths"):
+        path = shutil.which(tool) or (f"/usr/lib/qt6/bin/{tool}" if Path(f"/usr/lib/qt6/bin/{tool}").exists() else None)
+        if path:
+            for query in ("QT_INSTALL_PLUGINS", "QT_INSTALL_QML"):
+                result = subprocess.run([path, "--query", query], env=env, capture_output=True, text=True)
+                folders.append(Path(result.stdout.strip()))
+            break
+    folders += [Path("/usr/lib/qt6/plugins"), Path("/usr/lib/qt6/qml"), Path("/usr/lib64/qt6/plugins"), Path("/usr/lib64/qt6/qml")]
+    plugin = any((folder / "platforminputcontexts/libqtvirtualkeyboardplugin.so").exists() for folder in folders)
+    module = any((folder / "QtQuick/VirtualKeyboard/qmldir").exists() for folder in folders)
+    return plugin and module
+
+
 def run_suite(command, suite, env):
     with tempfile.TemporaryDirectory(prefix="mm-qml-") as folder:
         work = Path(folder)
@@ -90,6 +105,12 @@ def run_suite(command, suite, env):
             source, imports = suite, prepare_imports(work / "imports")
         else:
             source, imports = prepare_component(suite, work)
+        if re.search(r"^import QtQuick\.VirtualKeyboard\b", text, re.M):
+            # Real pre-edit (input-method composition) events, without a keyboard window.
+            if not virtual_keyboard_available(env):
+                print(f"[{suite.stem[4:]}]\nSKIP: Qt Virtual Keyboard is not installed")
+                return True
+            env = dict(env, QT_IM_MODULE="qtvirtualkeyboard", QT_VIRTUALKEYBOARD_DESKTOP_DISABLE="1")
         try:
             result = subprocess.run([*command, "-input", str(source), "-import", str(imports)],
                                     env=env, cwd=work, capture_output=True, text=True, timeout=120)

@@ -91,16 +91,16 @@ class MemoInputTests(unittest.TestCase):
         self.app.processEvents()
         return self.window.property("savedMemo")
 
-    def test_close_during_preedit_preserves_unsaved_committed_text(self):
+    def test_close_during_preedit_keeps_the_composing_syllable(self):
         self.compose_after("이미 입력한 메모 ")
-        self.assertEqual(self.close_memo(), "이미 입력한 메모 ")
+        self.assertEqual(self.close_memo(), "이미 입력한 메모 가")
 
     def test_elapsed_save_timer_during_preedit_does_not_lose_text_on_close(self):
         self.compose_after("저장할 메모 ")
         QTest.qWait(850)  # Memo's debounce is 700 ms.
         self.assertTrue(self.note.property("inputMethodComposing"))
         self.assertEqual(self.window.property("savedMemo"), "", "regular save waits for composition")
-        self.assertEqual(self.close_memo(), "저장할 메모 ")
+        self.assertEqual(self.close_memo(), "저장할 메모 가")
 
     def test_committing_korean_preedit_before_close_saves_complete_text(self):
         self.compose_after("메모 ")
