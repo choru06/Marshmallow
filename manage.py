@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sys
 import tempfile
@@ -73,6 +74,22 @@ def fingerprint(path):
     raise ValueError(f"파일 유형이 다르거나 파일이 없습니다: {path}")
 
 
+def valid_identity(value):
+    return (isinstance(value, list) and len(value) == 2
+            and all(type(number) is int and number >= 0 for number in value))
+
+
+def valid_fingerprint(value, depth=0):
+    """Reject malformed recovery data before moving or removing any payload."""
+    if isinstance(value, str):
+        return re.fullmatch(r"[0-9a-f]{64}", value) is not None
+    if not isinstance(value, dict) or depth > 128:
+        return False
+    return all(isinstance(name, str) and name not in ("", ".", "..") and "/" not in name
+               and "\0" not in name and valid_fingerprint(contents, depth + 1)
+               for name, contents in value.items())
+
+
 def move_new(src, dst):
     # Linux renameat2 atomically reserves the destination without replacing it.
     rename = ctypes.CDLL(None, use_errno=True).renameat2
@@ -88,7 +105,9 @@ def load_receipt(root):
     if not path.exists():
         return None
     record = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(record, dict) or record.get("version") != VERSION or not isinstance(record.get("units"), dict):
+    if (not isinstance(record, dict) or record.get("version") != VERSION
+            or not isinstance(record.get("units"), dict)
+            or not all(valid_fingerprint(value) for value in record["units"].values())):
         raise ValueError("설치 기록을 읽을 수 없습니다.")
     return record
 
@@ -174,7 +193,8 @@ def read_journal(root, stage, name):
         raise ValueError(f"이 위치의 작업 기록을 확인할 수 없습니다: {stage}")
     paths = recorded_units(set(journal["items"]) - {RECEIPT}) + [Path(RECEIPT)]
     for item in journal["items"].values():
-        if not isinstance(item, dict) or set(item) != {"identity", "contents"}:
+        if (not isinstance(item, dict) or set(item) != {"identity", "contents"}
+                or not valid_identity(item["identity"]) or not valid_fingerprint(item["contents"])):
             raise ValueError(f"잘못된 복구 기록입니다: {stage}")
     return journal, paths
 
