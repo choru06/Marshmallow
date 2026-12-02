@@ -392,6 +392,26 @@ Item {
             compare(notificationCenter.list.length, 5);
         }
 
+        function test_clear_all_asks_before_removing_history() {
+            notificationCenter.list = [root.note(1), root.note(2)];
+            const history = createTemporaryObject(historyComponent, root);
+            verify(history !== null);
+            waitForRendering(history);
+            const clear = findChild(history, "notificationClearAll");
+            verify(clear.visible);
+            mouseClick(clear);
+            compare(notificationCenter.list.length, 2, "the first tap only asks");
+            verify(clear.armed);
+            verify(clear.text.indexOf("2개") >= 0);
+            mouseClick(clear);
+            compare(notificationCenter.list.length, 0, "the second tap clears");
+            notificationCenter.list = [root.note(1)];
+            tryCompare(clear, "visible", true);
+            compare(clear.armed, false, "the question does not carry over");
+            mouseClick(clear);
+            tryCompare(clear, "armed", false, 5000, "an unanswered question expires");
+            compare(notificationCenter.list.length, 1);
+        }
         function test_history_horizontal_swipe_dismisses_only_its_note() {
             notificationCenter.list = [root.note(1), root.note(2), root.note(3)];
             const history = createTemporaryObject(historyComponent, root);

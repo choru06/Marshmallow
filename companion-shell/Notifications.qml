@@ -59,12 +59,24 @@ Item {
                 font.pixelSize: page.theme.typeScale.body
             }
         }
+        // Clearing cannot be undone, so the first tap only asks.
         TouchButton {
+            id: clearButton
+            objectName: "notificationClearAll"
+            property bool armed: false
             theme: page.theme
             Layout.fillWidth: true
             visible: list.count > 0
-            text: "모두 지우기"
-            onClicked: page.center.clearAll()
+            strong: armed
+            text: armed ? list.count + "개 모두 지우기" : "모두 지우기"
+            label: armed ? text + ", 한 번 더 누르면 지웁니다" : text
+            onVisibleChanged: armed = false
+            onClicked: {
+                if (!armed) { armed = true; disarm.restart(); return; }
+                armed = false;
+                page.center.clearAll();
+            }
+            Timer { id: disarm; interval: 4000; onTriggered: clearButton.armed = false }
         }
     }
 }
