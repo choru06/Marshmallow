@@ -232,7 +232,13 @@ class StartupPreflightTests(unittest.TestCase):
         runtime.mkdir(mode=0o700)
         listener = socket.socket(socket.AF_UNIX)
         self.addCleanup(listener.close)
-        listener.bind(str(runtime / "wayland-0"))
+        # Bind relative to the folder: a long TMPDIR exceeds the 108-byte socket path limit.
+        previous = os.getcwd()
+        os.chdir(runtime)
+        try:
+            listener.bind("wayland-0")
+        finally:
+            os.chdir(previous)
         dump = Path(self.temp.name) / "qs-environment"
         qs = Path(self.env["PATH"].split(os.pathsep)[0]) / "qs"
         qs.write_text(f"#!/bin/sh\nprintf '%s' \"${{QT_QPA_PLATFORM-unset}}\" > '{dump}'\n", encoding="utf-8")
