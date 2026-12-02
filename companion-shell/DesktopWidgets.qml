@@ -25,7 +25,7 @@ PanelWindow {
     margins.bottom: 88
     margins.left: 8
     margins.right: 8
-    implicitWidth: Math.max(1, Math.min(theme.widgetSize === "compact" ? 332 : 392, shell.targetScreen.width - 16))
+    implicitWidth: Math.max(1, Math.min(theme.widgetSize === "compact" ? 332 : 400, shell.targetScreen.width - 16))
     implicitHeight: Math.max(1, Math.min(board.implicitHeight + 2 * pad, shell.targetScreen.height - 152))
     color: "transparent"
     mask: Region { item: viewport }

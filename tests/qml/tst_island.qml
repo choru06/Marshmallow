@@ -25,6 +25,8 @@ Item {
         property bool islandShowNotices: true
         property int islandWidth: 360
         property int islandAutoCollapseSeconds: 6
+        property string mediaArtworkMode: "local"
+        property int mediaSeekStep: 10
         function fontAxes(weight) { return {}; }
         function duration(ms) { return ms; }
     }
@@ -49,11 +51,16 @@ Item {
         property string identity: "테스트 재생기"
         property string trackTitle: "긴 곡 제목과 한글 표시를 확인합니다"
         property string trackArtist: "마시멜로"
+        property string trackAlbum: "작은 하루"
+        property string trackArtUrl: ""
+        property int uniqueId: 1
         property int playbackState: MprisPlaybackState.Playing
         readonly property bool isPlaying: playbackState === MprisPlaybackState.Playing
         property bool canTogglePlaying: true
         property bool canGoNext: true
         property bool canGoPrevious: true
+        property bool canSeek: true
+        property bool canRaise: true
         property bool positionSupported: true
         property bool lengthSupported: true
         property real length: 240
@@ -61,9 +68,12 @@ Item {
         property int toggles: 0
         property int nextCalls: 0
         property int previousCalls: 0
+        property int raiseCalls: 0
         function togglePlaying() { toggles += 1; playbackState = isPlaying ? MprisPlaybackState.Paused : MprisPlaybackState.Playing; }
         function next() { nextCalls += 1; }
         function previous() { previousCalls += 1; }
+        function seek(seconds) { position += seconds; }
+        function raise() { raiseCalls += 1; }
     }
     Player { id: first; dbusName: "org.mpris.MediaPlayer2.first" }
     Player { id: second; dbusName: "org.mpris.MediaPlayer2.second"; identity: "다른 재생기" }
@@ -91,9 +101,16 @@ Item {
             first.canTogglePlaying = true;
             first.canGoPrevious = true;
             first.canGoNext = true;
+            first.canSeek = true;
+            first.canRaise = true;
+            first.position = 30;
+            first.uniqueId = 1;
+            theme.mediaSeekStep = 10;
+            theme.mediaArtworkMode = "local";
             first.toggles = 0;
             first.nextCalls = 0;
             first.previousCalls = 0;
+            first.raiseCalls = 0;
             island.notice = "";
             island.level = -1;
             island.availableWidth = 480;
@@ -147,15 +164,101 @@ Item {
             first.canGoPrevious = false;
             first.canGoNext = false;
             first.canTogglePlaying = false;
+            first.canSeek = false;
+            first.canRaise = false;
             Mpris.players.values = [first];
             island.expand();
             wait(20);
-            for (const name of ["islandMediaPrevious", "islandMediaToggle", "islandMediaNext"])
+            for (const name of ["islandMediaPrevious", "islandMediaToggle", "islandMediaNext",
+                               "islandMediaSeekBack", "islandMediaSeekForward", "mediaSeekSlider"])
                 compare(findChild(island, name).enabled, false);
+            compare(findChild(island, "islandPlayerOpen").visible, false);
             media.previous(); media.next(); media.toggle();
             compare(first.previousCalls, 0); compare(first.nextCalls, 0); compare(first.toggles, 0);
             first.playbackState = MprisPlaybackState.Stopped;
             compare(island.hasMedia, false);
+        }
+        function test_media_shortcuts_and_narrow_controls() {
+            Mpris.players.values = [first];
+            island.availableWidth = 260;
+            island.expand();
+            wait(30);
+            for (const name of ["islandMediaPrevious", "islandMediaToggle", "islandMediaNext",
+                               "islandMediaSeekBack", "islandMediaSeekForward"]) {
+                const button = findChild(island, name);
+                const point = button.mapToItem(island, 0, 0);
+                verify(button.width >= 48 && button.height >= 48, name + " touch target");
+                verify(point.x >= 0 && point.x + button.width <= island.width + 1, name + " fits narrow island");
+            }
+            const back = findChild(island, "islandMediaSeekBack");
+            const toggle = findChild(island, "islandMediaToggle");
+            verify(back.mapToItem(island, 0, 0).y > toggle.mapToItem(island, 0, 0).y,
+                "seek steps wrap below transport controls on narrow screens");
+            mouseClick(back);
+            compare(first.position, 20);
+            mouseClick(findChild(island, "islandPlayerOpen"));
+            compare(first.raiseCalls, 1);
+            // Reopening the compact island focuses the pane, even after a child
+            // control held focus in the previous expanded session.
+            island.collapse();
+            mouseClick(findChild(island, "islandExpand"));
+            keyClick(Qt.Key_Right);
+            compare(first.position, 30);
+            keyClick(Qt.Key_Left, Qt.ControlModifier);
+            keyClick(Qt.Key_Right, Qt.ControlModifier);
+            compare(first.previousCalls, 1);
+            compare(first.nextCalls, 1);
+            keyClick(Qt.Key_Space);
+            compare(first.toggles, 1);
+            compare(media.paused, true);
+            toggle.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            compare(first.toggles, 2, "Space on the play button is not also handled by the pane");
+            theme.mediaArtworkMode = "off";
+            compare(findChild(island, "islandArtwork").visible, false);
+            compare(findChild(island, "islandMediaAlbum").text, first.trackAlbum);
+        }
+        function test_opening_media_focuses_shortcuts_without_toggling_data() {
+            return [{tag: "pointer", method: "pointer"}, {tag: "enter", method: "enter"},
+                    {tag: "space", method: "space"}];
+        }
+        function test_opening_media_focuses_shortcuts_without_toggling(data) {
+            Mpris.players.values = [first];
+            const compact = findChild(island, "islandExpand");
+            if (data.method === "pointer") mouseClick(compact);
+            else {
+                compact.forceActiveFocus(Qt.TabFocusReason);
+                keyClick(data.method === "enter" ? Qt.Key_Return : Qt.Key_Space);
+            }
+            compare(island.expanded, true);
+            compare(first.toggles, 0, "opening the island does not also pause the player");
+            keyClick(Qt.Key_Space);
+            compare(first.toggles, 1, "the freshly opened island receives its playback shortcut");
+            const slider = findChild(island, "mediaSeekSlider");
+            slider.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Right);
+            compare(first.position, 40, "the focused slider handles the arrow once");
+            compare(first.toggles, 1);
+        }
+        function test_touch_seek_keeps_island_open_and_close_cancels_edit() {
+            Mpris.players.values = [first];
+            theme.islandAutoCollapseSeconds = 1;
+            island.expand();
+            wait(20);
+            mouseMove(root, 620, 780);
+            const slider = findChild(island, "mediaSeekSlider");
+            const seek = findChild(island, "islandMediaSeek");
+            const touch = touchEvent(slider);
+            touch.press(0, slider, slider.width * 0.2, slider.height / 2).commit();
+            touch.move(0, slider, slider.width * 0.7, slider.height / 2).commit();
+            tryCompare(seek, "editing", true);
+            wait(1150);
+            compare(island.expanded, true, "a held touch seek cannot be collapsed by inactivity");
+            compare(first.position, 30, "preview stays local until release");
+            island.collapse();
+            touch.release(0, slider, slider.width * 0.7, slider.height / 2).commit();
+            compare(first.position, 30, "closing during a gesture cancels the pending seek");
+            compare(seek.editing, false);
         }
         function test_activity_priority_and_feedback_keep_expanded_controls() {
             openTimer();

@@ -71,8 +71,31 @@ TestCase {
         compare(config.flavour, "Mint");
         compare(config.islandWidth, 420);
     }
+    function test_saved_snapshot_does_not_roll_the_optimistic_task_list_back() {
+        const values = [{id: "first", text: "저장할 할 일", done: false}];
+        config.setOption("tasks", values);
+        const seen = [];
+        const observe = () => seen.push(config.editingOptions.tasks.length);
+        config.editingOptionsChanged.connect(observe);
+        try {
+            store.finishSave();
+            compare(config.tasks.length, 1);
+            verify(seen.every(count => count === 1), "saving must not expose the previous empty task model");
+            config.setOption("tasks", values.concat([{id: "second", text: "이어 적은 할 일", done: false}]));
+            config.setOption("flavour", "Mint");
+            const newest = config.editingOptions.tasks;
+            store.finishSave();
+            verify(config.editingOptions.tasks === newest, "committing an earlier write preserves queued task identity");
+            tryCompare(store, "writeCount", 3);
+            store.finishSave();
+            verify(config.editingOptions.tasks === newest);
+        } finally {
+            config.editingOptionsChanged.disconnect(observe);
+        }
+    }
     function test_presets_preserve_private_state_and_profile_names() {
-        config.applyOptions(config.normalized({memo: "보관할 메모", pinnedApps: ["my.app"], doNotDisturb: true, shellNotifications: true}));
+        config.applyOptions(config.normalized({memo: "보관할 메모", tasks: [{id: "private", text: "보관할 할 일", done: true}],
+            pinnedApps: ["my.app"], doNotDisturb: true, shellNotifications: true}));
         verify(config.saveProfile("작업용"));
         store.finishSave();
         compare(config.customProfiles.length, 1);
@@ -84,12 +107,17 @@ TestCase {
         compare(config.pinnedApps[0], "my.app");
         compare(config.doNotDisturb, true);
         compare(config.shellNotifications, true);
+        compare(config.tasks[0].text, "보관할 할 일");
+        compare(JSON.parse(config.exportCustomization()).settings.tasks, undefined);
         config.applyProfile("작업용");
         store.finishSave();
         compare(config.flavour, "Strawberry");
         config.removeProfile("작업용");
         store.finishSave();
         compare(config.customProfiles.length, 0);
+        config.resetCustomization();
+        store.finishSave();
+        compare(config.tasks[0].done, true, "resetting appearance preserves private tasks");
     }
     function test_bad_import_does_not_write_or_change_choices() {
         verify(!config.importCustomization("null"));
@@ -113,7 +141,7 @@ TestCase {
         verify(!config.setOptions(null));
         verify(!config.setOptions([]));
         compare(store.writeCount, 0);
-        compare(config.schemaVersion, 2);
+        compare(config.schemaVersion, 3);
     }
     function test_two_rapid_toggles_return_to_original_choice() {
         verify(config.toggleOption("islandEnabled"));
@@ -207,7 +235,7 @@ TestCase {
         store.finishSave();
         tryCompare(store, "writeCount", 2);
         store.finishSave();
-        compare(config.widgetOrder.join(","), "clock,timer,media,memo");
+        compare(config.widgetOrder.join(","), "clock,timer,media,memo,calendar,tasks");
         compare(config.widgetEnabled.join(","), "timer,media");
     }
     function test_customization_sections_have_touch_and_keyboard_navigation() {
@@ -237,7 +265,7 @@ TestCase {
         verify(config.widgetEnabled.indexOf("memo") >= 0);
         mouseClick(up, up.width / 2, up.height / 2);
         store.finishSave();
-        compare(config.widgetOrder.join(","), "clock,timer,media,memo");
+        compare(config.widgetOrder.join(","), "clock,timer,media,memo,calendar,tasks");
     }
     function test_named_profile_can_be_saved_from_keyboard() {
         appearance.selectedSection = "profiles";

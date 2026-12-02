@@ -4,6 +4,7 @@ import Quickshell
 import Quickshell.Io
 import "design.js" as Design
 import "SettingsSchema.js" as SettingsSchema
+import "AppearanceColors.js" as AppearanceColors
 
 Scope {
     id: config
@@ -13,6 +14,9 @@ Scope {
     property int nightEndHour: 7
     property string material: "milk"
     property int opacityPercent: 90
+    property string accentMode: "palette"
+    property string customAccent: "#934358"
+    property int surfaceRadius: 16
     property bool styleApps: false
     property bool dockAutoHide: true
     property var pinnedApps: defaultPinned
@@ -22,12 +26,18 @@ Scope {
     property bool doNotDisturb: false
     // Shared by the widget board, control center, and dynamic island.
     property bool desktopWidget: true
-    property var widgetOrder: ["clock", "timer", "memo", "media"]
+    property var widgetOrder: ["clock", "timer", "memo", "media", "calendar", "tasks"]
     property var widgetEnabled: ["clock", "timer"]
     property string widgetPosition: "top-left"
     property string widgetSize: "comfortable"
     property string widgetClockFormat: "24h"
     property bool widgetShowMascot: true
+    property string calendarWeekStart: "system"
+    property bool tasksShowCompleted: true
+    // Personal task text never belongs to an exported appearance profile.
+    property var tasks: []
+    property string mediaArtworkMode: "local"
+    property int mediaSeekStep: 10
     property int focusMinutes: 25
     property int breakMinutes: 5
     property bool islandEnabled: true
@@ -37,7 +47,7 @@ Scope {
     property bool islandShowNotices: true
     property int islandAutoCollapseSeconds: 6
     property int islandWidth: 360
-    property int schemaVersion: 2
+    property int schemaVersion: 3
     property var customProfiles: []
     property string memo: ""
     property bool tipsSeen: false
@@ -55,11 +65,13 @@ Scope {
     property int edgeRadius: Design.displayRadius
     property color edgeColor: "#100e10"
     property string settingsMessage: ""
+    signal optionsSaved(var snapshot)
+    signal optionsSaveFailed()
 
     // Reduced motion keeps fades and shadow changes but removes every positional movement.
     readonly property bool motionEnabled: animationsEnabled
     readonly property real travel: motionEnabled && !reducedMotion ? Math.max(0, Math.min(24, motionDistance)) : 0
-    readonly property int radius: Design.radius
+    readonly property int radius: surfaceRadius
     readonly property int touchTarget: Design.touchTarget
     readonly property int pressMs: Design.pressMs
     readonly property int releaseMs: Design.releaseMs
@@ -130,8 +142,12 @@ Scope {
     readonly property color card: palette.card
     readonly property color ink: palette.ink
     readonly property color secondary: material === "translucent" ? Qt.tint(palette.secondary, Qt.rgba(ink.r, ink.g, ink.b, 0.65)) : palette.secondary
-    readonly property color tint: palette.tint
-    readonly property color berry: material === "translucent" ? Qt.tint(palette.berry, Qt.rgba(ink.r, ink.g, ink.b, 0.57)) : palette.berry
+    readonly property var customColors: AppearanceColors.paletteAccent(customAccent, palette)
+    readonly property color tint: accentMode === "custom" ? customColors.tint : palette.tint
+    // Custom accents are adjusted against the opaque palette surfaces. Retain
+    // that result instead of tinting it again when translucent material is used.
+    readonly property color berry: accentMode === "custom" ? customColors.accent
+        : material === "translucent" ? Qt.tint(palette.berry, Qt.rgba(ink.r, ink.g, ink.b, 0.57)) : palette.berry
     readonly property color stroke: Qt.tint(paper, Qt.rgba(berry.r, berry.g, berry.b, 0.24))
     readonly property color hover: Qt.tint(paper, Qt.rgba(berry.r, berry.g, berry.b, 0.08))
     readonly property color pressed: Qt.tint(tint, Qt.rgba(berry.r, berry.g, berry.b, 0.15))
@@ -168,13 +184,18 @@ Scope {
             config.pendingOptions = null;
             config.queuedOptions = null;
             config.settingsMessage = "설정을 저장하지 못했습니다. 설정 폴더의 쓰기 권한을 확인하세요.";
+            config.optionsSaveFailed();
         }
         onSaved: {
             // Commit precisely the snapshot that finished, never a newer pending edit.
             const saved = config.pendingOptions;
-            config.pendingOptions = null;
             config.applyOptions(saved);
+            // Keep the pending snapshot until committed values are installed.
+            // Clearing it first briefly rolls optimistic models back to the
+            // old task list and destroys their focused delegates on every save.
+            config.pendingOptions = null;
             config.settingsMessage = config.pendingMessage;
+            config.optionsSaved(saved);
             if (config.queuedOptions) Qt.callLater(config.flushOptions);
         }
     }
@@ -184,6 +205,7 @@ Scope {
     property string pendingMessage: ""
     property string queuedMessage: ""
     property bool settingsWritable: true
+    readonly property bool optionsSaving: pendingOptions !== null || queuedOptions !== null
     // Controls show the newest requested choices while surfaces keep the last
     // successfully saved appearance. This also lets a quick edit be reversed.
     readonly property var editingOptions: currentOptions()
@@ -191,7 +213,9 @@ Scope {
         {key: "clock", name: "시계와 오늘", note: "시각·날짜와 마시멜로"},
         {key: "timer", name: "타이머와 집중", note: "시작·일시 정지·쉬는 시간"},
         {key: "memo", name: "메모", note: "저장한 메모의 첫 줄"},
-        {key: "media", name: "음악", note: "재생 중이거나 멈춘 미디어"}
+        {key: "media", name: "음악", note: "재생 중이거나 멈춘 미디어"},
+        {key: "calendar", name: "월간 달력", note: "월 이동·오늘·날짜 선택"},
+        {key: "tasks", name: "할 일", note: "추가·완료·목록 정리"}
     ]
     function normalized(data) {
         return SettingsSchema.normalize(data, {travel: Design.travel, displayRadius: Design.displayRadius});

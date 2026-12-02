@@ -18,7 +18,7 @@ SHELL = ROOT / "companion-shell/shell.qml"
 PAGES = (("showControls", "controls"), ("showCalendar", "controls"), ("showAppearance", "appearance"),
          ("showWidgets", "appearance"), ("showIslandSettings", "appearance"), ("showProfiles", "appearance"),
          ("showApps", "apps"), ("showWindows", "windows"), ("showNotifications", "notifications"),
-         ("showMemo", "memo"), ("showTips", "tips"), ("showDock", ""))
+         ("showMemo", "memo"), ("showTasks", "tasks"), ("showTips", "tips"), ("showDock", ""))
 
 
 def main():
