@@ -164,13 +164,29 @@ function sizeIssue(w, target, provenHints) {
     return null;
 }
 
-function findPair(ids, windows) {
-    if (ids.length !== 2 || ids[0] === ids[1] || !ids.every(id => idPattern.test(id)))
+function findWindows(ids, windows) {
+    if (!Array.isArray(ids) || !ids.length || ids.length > 2 || new Set(ids).size !== ids.length ||
+            !ids.every(id => idPattern.test(id)))
         reject("invalid-id", "목록에 표시된 서로 다른 창 두 개를 선택하세요.");
     const pair = ids.map(id => windows.find(w => !w.deleted && idOf(w) === id));
     if (!pair.every(Boolean))
         reject("closed", "선택한 창이 닫혔습니다. 창 목록을 다시 열어 주세요.");
     return pair;
+}
+
+function findPair(ids, windows) {
+    if (!Array.isArray(ids) || ids.length !== 2)
+        reject("invalid-id", "목록에 표시된 서로 다른 창 두 개를 선택하세요.");
+    return findWindows(ids, windows);
+}
+
+function liveIds(ids, windows) {
+    return ids.filter(id => windows.some(w => !w.deleted && idOf(w) === id));
+}
+
+function recoveryStatus(ids) {
+    const remaining = liveIds(ids, workspace.windowList());
+    return { expired: remaining.length === 0, liveIds: remaining };
 }
 
 function validate(pair, s, targets, measuredHints) {
@@ -184,9 +200,20 @@ function validate(pair, s, targets, measuredHints) {
 
 function list(request) {
     const s = scope();
-    const ratio = request.ratio || (request.active && request.active.ratio) || "1:1";
-    const slots = slotsFor(s, ratio, false);
     const windows = workspace.windowList();
+    const remaining = request.active ? liveIds(request.active.ids, windows) : [];
+    const expired = !!request.active && remaining.length === 0;
+    let observed = null;
+    if (request.active && remaining.length === 2 && request.active.scope.output === s.output &&
+            request.active.scope.desktop === s.desktop && equal(request.active.scope.area, s.area)) {
+        try {
+            observed = observedLayout(findPair(request.active.ids, windows), s);
+        } catch (_) {
+            // Invalid transient geometry must not hide the surviving recovery controls.
+        }
+    }
+    const ratio = (observed && observed.ratio) || request.ratio || (request.active && request.active.ratio) || "1:1";
+    const slots = slotsFor(s, ratio, false);
     const parents = visibleParents(windows);
     const rows = [];
     for (const w of windows) {
@@ -197,30 +224,37 @@ function list(request) {
                                !w.moveable && !w.resizeable && !w.transient;
         if (w.deleted || !w.normalWindow || desktopSurface || !idPattern.test(id))
             continue;
-        let issue = ineligible(w, s, parents);
-        const issues = slots.map(slot => issue || sizeIssue(w, slot));
-        const fits = issues.map(item => !item);
-        if (!fits.some(Boolean))
-            issue = issues[0];
+        let issue;
+        let fits = [false, false];
+        let geometry = null;
+        // An unmapped/closing client can temporarily have no valid frame or size
+        // hints. Keep the other windows selectable while explaining this row.
+        try {
+            issue = ineligible(w, s, parents);
+            const issues = slots.map(slot => issue || sizeIssue(w, slot));
+            fits = issues.map(item => !item);
+            if (!fits.some(Boolean))
+                issue = issues[0];
+            geometry = rect(w.frameGeometry);
+        } catch (problem) {
+            const detail = failure(problem);
+            issue = [detail.code, detail.message];
+            fits = [false, false];
+        }
         rows.push({
             id: id, title: String(w.caption || w.resourceClass || "이름 없는 창"),
             output: w.output ? String(w.output.name) : "",
             desktop: w.desktops.length === 1 ? String(w.desktops[0].id) : "",
             eligible: !issue, fits: fits, reason: issue ? issue[1] : "", code: issue ? issue[0] : "",
-            geometry: rect(w.frameGeometry)
+            geometry: geometry
         });
-    }
-    const expired = !!request.active && !request.active.ids.every(id => windows.some(w => !w.deleted && idOf(w) === id));
-    let observed = null;
-    if (request.active && !expired && request.active.scope.output === s.output &&
-            request.active.scope.desktop === s.desktop && equal(request.active.scope.area, s.area)) {
-        observed = observedLayout(findPair(request.active.ids, windows), s);
     }
     finish({
         ok: true, capability: true, scope: s, output: s.output, desktop: s.desktop,
         orientation: orientation(s), selectionRatio: ratio, area: s.area, windows: rows,
-        expired: expired, observedLayout: observed,
-        message: expired ? "이전 두 창 중 하나가 닫혀 복원 기록을 해제했습니다." : ""
+        expired: expired, observedLayout: observed, liveIds: remaining,
+        message: expired ? "이전 두 창이 닫혀 복원 기록을 해제했습니다."
+                 : request.active && remaining.length === 1 ? "한 창이 닫혔습니다. 남은 창을 원래 배치로 복원할 수 있습니다." : ""
     });
 }
 
@@ -234,7 +268,7 @@ function waitForFrames(ids, expected, callback) {
     timer.timeout.connect(function () {
         let issue = null;
         try {
-            const pair = findPair(ids, workspace.windowList());
+            const pair = findWindows(ids, workspace.windowList());
             matches = pair.every((w, i) => equal(rect(w.frameGeometry), expected[i])) ? matches + 1 : 0;
         } catch (problem) {
             issue = failure(problem);
@@ -263,34 +297,37 @@ function change(request, saved, expected, previous, layout) {
     try {
         const current = scope();
         sameScope(saved.scope, current, !isRestore);
-        pair = findPair(saved.ids, workspace.windowList());
+        pair = findWindows(saved.ids, workspace.windowList());
         validate(pair, current, expected, originalHints);
         if (!pair.every((w, i) => equal(rect(w.frameGeometry), previous[i])))
             reject("moved", "선택한 창의 위치가 달라졌습니다. 창 목록을 새로 열어 주세요.");
         previousHints = pair.map(sizeHints);
     } catch (problem) {
-        finish(Object.assign(failure(problem), { resetPair: isPair, expired: problem.code === "closed" }));
+        finish(Object.assign(failure(problem), { resetPair: isPair },
+                             problem.code === "closed" ? recoveryStatus(saved.ids) : {}));
         return;
     }
     function rollback(issue) {
         if (issue.code === "closed") {
-            finish(Object.assign(issue, { expired: true }));
+            finish(Object.assign(issue, recoveryStatus(saved.ids)));
             return;
         }
         try {
             const current = scope();
             sameScope(saved.scope, current, !isRestore);
-            const live = findPair(saved.ids, workspace.windowList());
+            const live = findWindows(saved.ids, workspace.windowList());
             validate(live, current, previous, previousHints);
             applyFrames(live, previous);
             waitForFrames(saved.ids, previous, undoIssue => {
                 if (undoIssue)
-                    finish({ ok: false, code: "recovery", message: "원래 프레임을 모두 확인하지 못했습니다. 두 창을 확인한 뒤 복원을 다시 누르세요.", expired: undoIssue.code === "closed" });
+                    finish(Object.assign({ ok: false, code: "recovery", message: "원래 프레임을 모두 확인하지 못했습니다. 두 창을 확인한 뒤 복원을 다시 누르세요." },
+                                         undoIssue.code === "closed" ? recoveryStatus(saved.ids) : {}));
                 else
                     finish(Object.assign(issue, { resetPair: isPair, message: issue.message + " 실행 직전 배치로 돌렸습니다." }));
             });
         } catch (problem) {
-            finish({ ok: false, code: "recovery", message: "창 또는 화면 상태가 달라져 배치를 중단했습니다. 원래 화면에서 복원을 다시 누르세요.", expired: problem.code === "closed" });
+            finish(Object.assign({ ok: false, code: "recovery", message: "창 또는 화면 상태가 달라져 배치를 중단했습니다. 원래 화면에서 복원을 다시 누르세요." },
+                                 problem.code === "closed" ? recoveryStatus(saved.ids) : {}));
         }
     }
     try {
@@ -303,11 +340,12 @@ function change(request, saved, expected, previous, layout) {
             try {
                 const current = scope();
                 sameScope(saved.scope, current, !isRestore);
-                validate(findPair(saved.ids, workspace.windowList()), current, expected, originalHints);
+                validate(findWindows(saved.ids, workspace.windowList()), current, expected, originalHints);
                 const messages = { pair: "두 창을 나란히 배치했습니다.", restore: "두 창을 원래 배치로 돌렸습니다.",
                                    swap: "두 창의 자리를 바꿨습니다.", ratio: "두 칸의 비율을 바꿨습니다." };
                 finish({ ok: true, orientation: orientation(saved.scope), observedLayout: layout,
-                         message: messages[request.action] });
+                         liveIds: saved.ids,
+                         message: isRestore && saved.ids.length === 1 ? "남은 창을 원래 배치로 돌렸습니다." : messages[request.action] });
             } catch (problem) {
                 rollback(failure(problem));
             }
@@ -324,12 +362,21 @@ function execute(request) {
     }
     if (["restore", "ratio", "swap"].includes(request.action)) {
         const entry = request.active;
-        const pair = findPair(entry.ids, workspace.windowList());
-        const previous = pair.map(w => rect(w.frameGeometry));
         if (request.action === "restore") {
-            change(request, entry, entry.before, previous, null);
+            const remaining = liveIds(entry.ids, workspace.windowList());
+            if (!remaining.length)
+                reject("closed", "선택한 창이 닫혔습니다. 창 목록을 다시 열어 주세요.");
+            const positions = remaining.map(id => entry.ids.indexOf(id));
+            const surviving = Object.assign({}, entry, {
+                ids: remaining, before: positions.map(i => entry.before[i]),
+                hints: positions.map(i => entry.hints[i])
+            });
+            const pair = findWindows(remaining, workspace.windowList());
+            change(request, surviving, surviving.before, pair.map(w => rect(w.frameGeometry)), null);
             return;
         }
+        const pair = findPair(entry.ids, workspace.windowList());
+        const previous = pair.map(w => rect(w.frameGeometry));
         const current = scope();
         sameScope(entry.scope, current, true);
         validate(pair, current, previous, pair.map(sizeHints));
@@ -371,7 +418,8 @@ callDBus(service, path, iface, "Take", function (payload) {
     try {
         execute(request);
     } catch (problem) {
-        finish(Object.assign(failure(problem), { expired: problem.code === "closed" }));
+        finish(Object.assign(failure(problem), problem.code === "closed"
+                             ? recoveryStatus(request.active ? request.active.ids : request.ids) : {}));
     }
 });
 
