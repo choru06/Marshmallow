@@ -26,13 +26,15 @@ Button {
     Accessible.role: toggle ? Accessible.CheckBox : Accessible.Button
     Accessible.checkable: toggle
     Accessible.checked: toggle && current
-    Accessible.onToggleAction: row.click()
+    Accessible.onToggleAction: if (row.toggle && row.enabled) row.click()
 
     background: Item {
         Rectangle {
             anchors.fill: parent
             anchors.margins: 4
             radius: 12
+            border.width: row.visualFocus ? 2 : 0
+            border.color: row.theme.berry
             color: row.visualFocus || row.down ? row.theme.pressed : row.hovered ? row.theme.hover
                  : Qt.rgba(row.theme.hover.r, row.theme.hover.g, row.theme.hover.b, 0)
             Behavior on color {
@@ -126,7 +128,7 @@ Button {
                 radius: 12
                 color: row.theme.paper
                 Behavior on x {
-                    enabled: row.theme.motionEnabled
+                    enabled: row.theme.motionEnabled && row.theme.travel > 0
                     NumberAnimation {
                         duration: row.theme.duration(200)
                         easing.type: row.theme.travel > 0 ? Easing.OutBack : Easing.OutCubic

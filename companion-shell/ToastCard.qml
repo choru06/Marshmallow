@@ -19,9 +19,11 @@ Rectangle {
 
     readonly property string icon: center.iconFor(note)
     readonly property bool critical: note.urgency === NotificationUrgency.Critical
+    readonly property bool hovered: pointer.hovered
     implicitHeight: content.implicitHeight + 28
     radius: 20
     color: floating ? theme.paper : theme.card
+    HoverHandler { id: pointer }
 
     Loader {
         anchors.fill: parent
@@ -129,10 +131,10 @@ Rectangle {
             TouchButton {
                 theme: card.theme
                 Layout.alignment: Qt.AlignTop
-                Layout.preferredWidth: 44
-                Layout.preferredHeight: 44
+                Layout.preferredWidth: 48
+                Layout.preferredHeight: 48
                 Layout.topMargin: -6
-                curve: 22
+                curve: 24
                 plain: true
                 iconSize: 16
                 symbol: "window-close"
@@ -154,7 +156,7 @@ Rectangle {
                     Layout.fillWidth: true
                     // On a popup's paper the buttons take the card tone, in the list the paper tone.
                     filled: card.floating
-                    baseHeight: 44
+                    baseHeight: 48
                     text: modelData.text
                     onClicked: {
                         modelData.invoke();

@@ -40,6 +40,7 @@ Item {
         Text {
             Layout.preferredWidth: 78
             text: row.title
+            textFormat: Text.PlainText
             elide: Text.ElideRight
             font.family: row.theme.fontFamily
             font.variableAxes: row.theme.fontAxes(Font.Normal)
@@ -57,10 +58,18 @@ Item {
             snapMode: Slider.SnapAlways
             focusPolicy: Qt.StrongFocus
             Accessible.name: row.title
+            Accessible.description: Number(value.toFixed(2)) + row.unit
             function commit() { if (Math.abs(value - row.value) > 0.0001) row.settled(value); }
             onPressedChanged: if (!pressed) commit()
             onMoved: if (!pressed) commit()
             background: Item {
+                Rectangle {
+                    anchors.fill: parent
+                    radius: 12
+                    color: "transparent"
+                    border.width: slider.visualFocus ? 2 : 0
+                    border.color: row.theme.berry
+                }
                 Rectangle {
                     anchors.verticalCenter: parent.verticalCenter
                     width: parent.width
@@ -90,6 +99,7 @@ Item {
             Layout.preferredWidth: 46
             horizontalAlignment: Text.AlignRight
             text: Number(slider.value.toFixed(2)) + row.unit
+            textFormat: Text.PlainText
             font.family: row.theme.fontFamily
             font.variableAxes: row.theme.fontAxes(Font.Normal)
             font.pixelSize: row.theme.typeScale.caption + 1

@@ -6,6 +6,7 @@ import Quickshell
 import "app-icons" as Artwork
 import "icons/Fluent.js" as Fluent
 import "app-launch" as AppLaunch
+import "LauncherLogic.js" as Logic
 
 ColumnLayout {
     id: library
@@ -17,19 +18,15 @@ ColumnLayout {
         ["AudioVideo", "미디어"], ["Network", "인터넷"], ["Development", "개발"],
         ["Game", "게임"], ["Utility", "도구"], ["Settings", "설정"]
     ]
-    readonly property var entries: {
-        const query = search.text.trim().toLocaleLowerCase();
-        return Array.from(DesktopEntries.applications.values).filter(entry => {
-            if (!entry || entry.noDisplay || (category && !entry.categories.includes(category))) return false;
-            return !query || [entry.name, entry.genericName, entry.id, ...entry.keywords]
-                .join(" ").toLocaleLowerCase().includes(query);
-        }).sort((a, b) => a.name.localeCompare(b.name));
-    }
+    readonly property var searchIndex: Logic.buildIndex(Array.from(DesktopEntries.applications.values))
+    readonly property var entries: Logic.matches(searchIndex, search.text, category)
+    readonly property string categoryName: (categories.find(option => option[0] === category) || categories[0])[1]
     AppLaunch.AppLauncher { id: appLauncher; dark: library.theme.isDark === true }
     // The last few apps opened from here, newest first.
     readonly property var recents: {
-        const apps = Array.from(DesktopEntries.applications.values);
-        return (theme.recentApps || []).map(id => apps.find(entry => entry && entry.id === id && !entry.noDisplay)).filter(Boolean);
+        const lookup = Object.create(null);
+        for (const record of searchIndex) lookup[record.entry.id] = record.entry;
+        return (theme.recentApps || []).map(id => lookup[id]).filter(Boolean);
     }
     readonly property bool browsing: category === "" && search.text.trim() === ""
     // The search field also runs the shell's own actions: "타이머 10", "어둡게", "메모", "캡처".
@@ -65,18 +62,7 @@ ColumnLayout {
         return found;
     }
     // Plain arithmetic typed into the search field is answered in place.
-    readonly property string answer: {
-        const typed = search.text.trim().replace(/×/g, "*").replace(/÷/g, "/").replace(/,/g, "");
-        // Digits, spaces and operators only, so nothing but arithmetic can reach the evaluator.
-        if (!/^[\d\s.+\-*/()%^]{3,60}$/.test(typed) || !/\d\s*[+\-*/%^]\s*[\d(]/.test(typed)) return "";
-        try {
-            const value = Function("\"use strict\"; return (" + typed.replace(/\^/g, "**") + ");")();
-            if (typeof value !== "number" || !Number.isFinite(value)) return "";
-            return String(Math.round(value * 1e10) / 1e10);
-        } catch (_) {
-            return "";
-        }
-    }
+    readonly property string answer: Logic.calculate(search.text)
     function launch(entry) {
         if (!entry) return;
         appLauncher.launch(entry, theme.styleApps, theme.flavour);
@@ -112,7 +98,7 @@ ColumnLayout {
     spacing: 16
 
     Shortcut {
-        sequence: StandardKey.Find
+        sequences: [StandardKey.Find]
         onActivated: search.forceActiveFocus(Qt.ShortcutFocusReason)
     }
     RowLayout {
@@ -120,13 +106,15 @@ ColumnLayout {
         spacing: 8
         TextField {
             id: search
+            objectName: "appSearch"
             Layout.fillWidth: true
             Layout.preferredHeight: 56
             leftPadding: 54
             rightPadding: 20
-            placeholderText: "앱 검색"
+            placeholderText: "앱, 키워드 또는 빠른 동작 검색"
+            maximumLength: 120
             Accessible.name: "앱 검색"
-            Accessible.description: "앱 이름이나 키워드를 입력하세요."
+            Accessible.description: "앱 이름이나 키워드를 입력하세요. 아래 방향키로 검색 결과에 이동합니다."
             font.family: library.theme.fontFamily
             font.variableAxes: library.theme.fontAxes(Font.Normal)
             font.pixelSize: library.theme.typeScale.body
@@ -156,7 +144,12 @@ ColumnLayout {
                     library.stateModel.initialQuery = "";
                 }
             }
-            Keys.onDownPressed: library.focusEntry(0)
+            Keys.onDownPressed: event => {
+                if (inputMethodComposing) { event.accepted = false; return; }
+                if (library.entries.length) library.focusEntry(0);
+                else if (actionRepeater.count) actionRepeater.itemAt(0).forceActiveFocus(Qt.TabFocusReason);
+                else if (sum.visible) sum.forceActiveFocus(Qt.TabFocusReason);
+            }
             onAccepted: {
                 if (inputMethodComposing) return;
                 // An app that matches comes first. With none, Enter runs the first shell action.
@@ -216,6 +209,7 @@ ColumnLayout {
     }
     Button {
         id: sum
+        objectName: "calculatorResult"
         visible: library.answer !== ""
         Layout.fillWidth: true
         implicitHeight: 76
@@ -224,9 +218,11 @@ ColumnLayout {
         focusPolicy: Qt.StrongFocus
         Accessible.name: "계산 결과 " + library.answer + ", 누르면 복사"
         onClicked: {
-            Quickshell.execDetached(["wl-copy", library.answer]);
+            Quickshell.clipboardText = library.answer;
             copied.restart();
         }
+        Keys.onReturnPressed: sum.clicked()
+        Keys.onEnterPressed: sum.clicked()
         Timer { id: copied; interval: 1600 }
         background: PressSurface {
             id: sumFace
@@ -270,6 +266,7 @@ ColumnLayout {
         visible: library.actions.length > 0
         spacing: 6
         Repeater {
+            id: actionRepeater
             model: library.actions
             Button {
                 id: act
@@ -282,6 +279,8 @@ ColumnLayout {
                 Accessible.name: modelData.label
                 Accessible.description: modelData.hint
                 onClicked: modelData.run()
+                Keys.onReturnPressed: modelData.run()
+                Keys.onEnterPressed: modelData.run()
                 background: PressSurface {
                     id: actFace
                     theme: library.theme
@@ -339,59 +338,99 @@ ColumnLayout {
             implicitHeight: 104
             radius: 24
             color: library.theme.card
-            Row {
+            Flickable {
+                id: recentStrip
                 anchors.fill: parent
                 anchors.margins: 8
-                Repeater {
-                    model: library.recents
-                    Button {
-                        id: recent
-                        required property var modelData
-                        width: Math.min(148, Math.floor(parent.width / Math.max(1, library.recents.length)))
-                        height: parent.height
-                        padding: 4
-                        focusPolicy: Qt.StrongFocus
-                        Accessible.name: modelData.name
-                        onClicked: library.launch(modelData)
-                        background: PressSurface {
-                            id: recentFace
-                            theme: library.theme
-                            pressed: recent.down
-                            hovered: recent.hovered
-                            keyboardFocus: recent.visualFocus
-                            baseColor: "transparent"
-                            curve: 16
-                        }
-                        contentItem: Item {
-                            transform: Translate { x: recentFace.contentOffsetX; y: recentFace.contentOffset }
-                            Image {
-                                id: recentIcon
-                                anchors.horizontalCenter: parent.horizontalCenter
-                                y: 4
-                                width: 44
-                                height: 44
-                                sourceSize: Qt.size(64, 64)
-                                fillMode: Image.PreserveAspectFit
-                                source: Artwork.AppIcons.source(recent.modelData, "", "application-x-executable")
+                contentWidth: recentRow.implicitWidth
+                contentHeight: height
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollIndicator.horizontal: ScrollIndicator {}
+                Row {
+                    id: recentRow
+                    height: recentStrip.height
+                    spacing: 4
+                    Repeater {
+                        model: library.recents
+                        Button {
+                            id: recent
+                            required property var modelData
+                            width: Math.max(76, Math.min(148, Math.floor((recentStrip.width
+                                - Math.max(0, library.recents.length - 1) * recentRow.spacing) / Math.max(1, library.recents.length))))
+                            height: parent.height
+                            padding: 4
+                            focusPolicy: Qt.StrongFocus
+                            Accessible.name: modelData.name
+                            onClicked: library.launch(modelData)
+                            Keys.onReturnPressed: library.launch(modelData)
+                            Keys.onEnterPressed: library.launch(modelData)
+                            onActiveFocusChanged: if (activeFocus) {
+                                if (x < recentStrip.contentX) recentStrip.contentX = x;
+                                else if (x + width > recentStrip.contentX + recentStrip.width)
+                                    recentStrip.contentX = x + width - recentStrip.width;
                             }
-                            Text {
-                                anchors.left: parent.left
-                                anchors.right: parent.right
-                                anchors.top: recentIcon.bottom
-                                anchors.topMargin: 6
-                                horizontalAlignment: Text.AlignHCenter
-                                text: recent.modelData.name
-                                textFormat: Text.PlainText
-                                elide: Text.ElideRight
-                                color: recentFace.foreground
-                                font.family: library.theme.fontFamily
-                                font.variableAxes: library.theme.fontAxes(Font.Normal)
-                                font.pixelSize: library.theme.typeScale.caption + 1
+                            background: PressSurface {
+                                id: recentFace
+                                theme: library.theme
+                                pressed: recent.down
+                                hovered: recent.hovered
+                                keyboardFocus: recent.visualFocus
+                                baseColor: "transparent"
+                                curve: 16
+                            }
+                            contentItem: Item {
+                                transform: Translate { x: recentFace.contentOffsetX; y: recentFace.contentOffset }
+                                Image {
+                                    id: recentIcon
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    y: 4
+                                    width: 44
+                                    height: 44
+                                    sourceSize: Qt.size(64, 64)
+                                    asynchronous: true
+                                    fillMode: Image.PreserveAspectFit
+                                    source: Artwork.AppIcons.source(recent.modelData, "", "application-x-executable")
+                                }
+                                Text {
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.top: recentIcon.bottom
+                                    anchors.topMargin: 6
+                                    horizontalAlignment: Text.AlignHCenter
+                                    text: recent.modelData.name
+                                    textFormat: Text.PlainText
+                                    elide: Text.ElideRight
+                                    color: recentFace.foreground
+                                    font.family: library.theme.fontFamily
+                                    font.variableAxes: library.theme.fontAxes(Font.Normal)
+                                    font.pixelSize: library.theme.typeScale.caption + 1
+                                }
                             }
                         }
                     }
                 }
             }
+        }
+    }
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: 8
+        Text {
+            Layout.fillWidth: true
+            text: library.categoryName + " · " + library.entries.length + "개 앱"
+            color: library.theme.secondary
+            font.family: library.theme.fontFamily
+            font.variableAxes: library.theme.fontAxes(Font.Normal)
+            font.pixelSize: library.theme.typeScale.caption + 1
+            Accessible.role: Accessible.Heading
+        }
+        TouchButton {
+            theme: library.theme
+            visible: library.category !== "" && library.entries.length === 0
+            text: "전체에서 찾기"
+            plain: true
+            onClicked: { library.category = ""; search.forceActiveFocus(Qt.OtherFocusReason); }
         }
     }
     Item {
@@ -400,6 +439,7 @@ ColumnLayout {
         Layout.fillHeight: true
         GridView {
             id: grid
+            objectName: "appGrid"
             x: -4
             width: gridFrame.width + 8
             height: gridFrame.height
@@ -410,7 +450,10 @@ ColumnLayout {
             readonly property int remainder: Math.round(width - columns * cellWidth)
             cellHeight: 136
             model: library.entries
-            onModelChanged: positionViewAtBeginning()
+            onModelChanged: {
+                currentIndex = count > 0 ? 0 : -1;
+                positionViewAtBeginning();
+            }
             ScrollBar.vertical: ScrollBar {
                 parent: gridFrame
                 x: gridFrame.width + 8
@@ -445,6 +488,8 @@ ColumnLayout {
                     }
                     Keys.onDownPressed: library.focusEntry(cell.index + grid.columns)
                     onClicked: library.launch(cell.modelData)
+                    Keys.onReturnPressed: library.launch(cell.modelData)
+                    Keys.onEnterPressed: library.launch(cell.modelData)
                     onPressAndHold: library.togglePin(cell.modelData)
                     Keys.onMenuPressed: library.togglePin(cell.modelData)
                     Accessible.description: library.isPinned(cell.modelData) ? "독에 고정됨" : ""
@@ -484,6 +529,7 @@ ColumnLayout {
                             width: 56
                             height: 56
                             sourceSize: Qt.size(64, 64)
+                            asynchronous: true
                             source: cell.modelData ? Artwork.AppIcons.source(cell.modelData, "", "application-x-executable") : ""
                             fillMode: Image.PreserveAspectFit
                         }
@@ -533,6 +579,7 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.bottomMargin: 12
         horizontalAlignment: Text.AlignHCenter
+        wrapMode: Text.Wrap
         text: "앱을 길게 누르면 독에 고정하거나 뺍니다. 검색창에 \"타이머 10\", \"어둡게\", \"메모\"처럼 써도 됩니다."
         color: library.theme.secondary
         font.family: library.theme.fontFamily

@@ -28,6 +28,12 @@ GridLayout {
         spacing: 10
     }
 
+    ThemePreview {
+        Layout.fillWidth: true
+        Layout.columnSpan: settings.columns
+        theme: settings.theme
+    }
+
     ColumnLayout {
         Layout.fillWidth: true
         Layout.preferredWidth: 1
@@ -57,11 +63,12 @@ GridLayout {
                         Accessible.role: Accessible.RadioButton
                         Accessible.checkable: true
                         Accessible.checked: chosen
+                        Accessible.onToggleAction: if (swatch.enabled) swatch.click()
                         onClicked: settings.theme.setOption("flavour", modelData)
                         background: Rectangle {
                             radius: 20
                             color: swatch.down || swatch.visualFocus ? settings.theme.pressed : swatch.sample.card
-                            border.width: swatch.chosen ? 2 : 0
+                            border.width: swatch.chosen || swatch.visualFocus ? 2 : 0
                             border.color: swatch.sample.berry
                         }
                         contentItem: Item {
@@ -78,6 +85,7 @@ GridLayout {
                                 Text {
                                     anchors.horizontalCenter: parent.horizontalCenter
                                     text: swatch.sample.name
+                                    textFormat: Text.PlainText
                                     color: swatch.sample.ink
                                     font.family: settings.theme.fontFamily
                                     font.variableAxes: settings.theme.fontAxes(swatch.chosen ? Font.Bold : Font.Normal)

@@ -7,12 +7,13 @@ Rectangle {
     property bool pressed: false
     property bool hovered: false
     property bool selected: false
+    property bool strong: false
     property bool keyboardFocus: false
     property bool filled: true
     // Only surfaces that float above the page cast a shadow. Controls inside a sheet stay flat.
     property bool raised: false
     property real curve: theme.radius
-    readonly property color foreground: selected && !pressed && !keyboardFocus ? theme.berry : theme.ink
+    readonly property color foreground: strong ? theme.paper : selected && !pressed && !keyboardFocus ? theme.berry : theme.ink
     property color baseColor: filled ? theme.card : theme.paper
 
     readonly property bool animatePress: theme.motionEnabled && theme.motionStrength > 0
@@ -24,7 +25,10 @@ Rectangle {
     readonly property real contentOffset: (pressDepth + pull.offset.y) * offsetScale
     radius: Math.max(0, Math.min(curve, width / 2, height / 2))
     antialiasing: true
-    color: keyboardFocus || pressed ? theme.pressed : selected ? theme.tint : hovered ? theme.hover : baseColor
+    // Keep emphasized actions on an accent surface in every state. A pale hover
+    // surface would make their pale label and icon disappear.
+    color: strong ? Qt.tint(theme.berry, Qt.rgba(theme.ink.r, theme.ink.g, theme.ink.b, pressed ? 0.16 : hovered ? 0.08 : 0))
+         : keyboardFocus || pressed ? theme.pressed : selected ? theme.tint : hovered ? theme.hover : baseColor
     transform: Translate { x: surface.contentOffsetX; y: surface.contentOffset }
     // Press and hover change colour quickly on the way in and ease back out.
     Behavior on color {
@@ -57,12 +61,11 @@ Rectangle {
     }
     Rectangle {
         visible: surface.keyboardFocus
-        anchors.right: parent.right
-        anchors.top: parent.top
-        anchors.margins: 7
-        width: 7
-        height: 7
-        radius: width / 2
-        color: surface.theme.berry
+        anchors.fill: parent
+        anchors.margins: 3
+        radius: Math.max(0, surface.radius - 3)
+        color: "transparent"
+        border.width: 2
+        border.color: surface.strong ? surface.theme.paper : surface.theme.berry
     }
 }

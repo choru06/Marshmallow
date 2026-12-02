@@ -23,6 +23,7 @@ Slider {
     snapMode: Slider.SnapOnRelease
     focusPolicy: Qt.StrongFocus
     Accessible.name: label
+    Accessible.description: Math.round(value) + "%"
     property int sent: -1
     function commit() {
         const amount = Math.round(value);
@@ -57,7 +58,7 @@ Slider {
             if (!dragging && Math.abs(moved) < 8) return;
             dragging = true;
             bar.held = true;
-            bar.value = Math.max(bar.from, Math.min(bar.to, startValue + moved / width * (bar.to - bar.from)));
+            bar.value = Math.max(bar.from, Math.min(bar.to, startValue + moved / Math.max(1, width) * (bar.to - bar.from)));
             whileDragging.start();
         }
         function finish() {
@@ -82,7 +83,7 @@ Slider {
             radius: height / 2
             color: bar.visualFocus || bar.held ? bar.theme.pressed : bar.theme.tint
             Behavior on width {
-                enabled: bar.theme.motionEnabled && !bar.held
+                enabled: bar.theme.motionEnabled && bar.theme.travel > 0 && !bar.held
                 NumberAnimation { duration: bar.theme.duration(160); easing.type: Easing.OutCubic }
             }
             Behavior on color {
@@ -102,7 +103,7 @@ Slider {
             radius: 2
             color: bar.theme.berry
             Behavior on height {
-                enabled: bar.theme.motionEnabled
+                enabled: bar.theme.motionEnabled && bar.theme.travel > 0
                 NumberAnimation { duration: bar.theme.duration(120); easing.type: Easing.OutCubic }
             }
         }
@@ -121,6 +122,7 @@ Slider {
             x: glyph.x + glyph.width + 10
             anchors.verticalCenter: parent.verticalCenter
             text: bar.label
+            textFormat: Text.PlainText
             font.family: bar.theme.fontFamily
             font.variableAxes: bar.theme.fontAxes(Font.Bold)
             font.weight: Font.Bold
@@ -132,10 +134,19 @@ Slider {
             anchors.rightMargin: 18
             anchors.verticalCenter: parent.verticalCenter
             text: Math.round(bar.value) + "%"
+            textFormat: Text.PlainText
             font.family: bar.theme.fontFamily
             font.variableAxes: bar.theme.fontAxes(Font.Normal)
             font.pixelSize: bar.theme.typeScale.caption + 1
             color: bar.theme.secondary
+        }
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: 2
+            radius: height / 2
+            color: "transparent"
+            border.width: bar.visualFocus ? 2 : 0
+            border.color: bar.theme.berry
         }
     }
     handle: Item {}
