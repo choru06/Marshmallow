@@ -9,7 +9,7 @@ function rejects(body, pattern) { assert.throws(body, pattern); assertions++; }
 
 const defaults = schema.normalize({});
 equal(defaults.schemaVersion, 5);
-equal(defaults.widgetOrder, ["clock", "timer", "memo", "media", "calendar", "tasks"]);
+equal(defaults.widgetOrder, ["clock", "timer", "memo", "media", "calendar", "tasks", "weather"]);
 equal(defaults.widgetEnabled, ["clock", "timer"]);
 equal(defaults.islandAutoCollapseSeconds, 6);
 equal(defaults.accentMode, "palette");
@@ -34,7 +34,7 @@ const hostile = schema.normalize({widgetOrder: ["media", "bad", "media", {}, "me
     islandWidth: Infinity, islandAutoCollapseSeconds: -20, focusMinutes: 600, breakMinutes: 0,
     nightStartHour: 99, nightEndHour: "6", shellNotifications: "yes", memo: "a".repeat(3000),
     pinnedApps: ["valid.app", "valid.app", "bad;command", "../path"], customProfiles: null});
-equal(hostile.widgetOrder, ["media", "memo", "clock", "timer", "calendar", "tasks"]);
+equal(hostile.widgetOrder, ["media", "memo", "clock", "timer", "calendar", "tasks", "weather"]);
 equal(hostile.widgetEnabled, ["memo"]);
 equal(hostile.islandWidth, 360);
 equal(hostile.islandAutoCollapseSeconds, 0);
@@ -48,7 +48,7 @@ equal(hostile.pinnedApps, ["valid.app"]);
 equal(schema.normalize({widgetEnabled: []}).widgetEnabled, []);
 equal(schema.normalize({islandWidth: 999, speed: 0}).islandWidth, 480);
 equal(schema.normalize({schemaVersion: 2, widgetOrder: ["media", "memo", "timer", "clock"]}).widgetOrder,
-    ["media", "memo", "timer", "clock", "calendar", "tasks"]);
+    ["media", "memo", "timer", "clock", "calendar", "tasks", "weather"]);
 equal(schema.normalize({customAccent: "#ABCDEF"}).customAccent, "#ABCDEF");
 equal(schema.normalize({customAccent: "red", accentMode: "invalid", surfaceRadius: 999}).customAccent, "#A34F70");
 equal(schema.normalize({surfaceRadius: 999}).surfaceRadius, 40);
@@ -90,7 +90,7 @@ equal(schema.importProfile(JSON.stringify({format: backup.format, version: 1, se
 equal(schema.importProfile(JSON.stringify({...backup, settings: {customAccent: "#ABCDEF", accentMode: "custom"}})),
     {customAccent: "#ABCDEF", accentMode: "custom", colorMode: "accent", customColorsEnabled: false});
 equal(schema.importProfile(JSON.stringify({...backup, settings: {widgetOrder: ["media", "memo", "timer", "clock"]}})),
-    {widgetOrder: ["media", "memo", "timer", "clock", "calendar", "tasks"]});
+    {widgetOrder: ["media", "memo", "timer", "clock", "calendar", "tasks", "weather"]});
 rejects(() => schema.importProfile("{"), /JSON/);
 for (const value of [null, [], {version: 1, settings: {}}, {...backup, version: 999}, {...backup, settings: []}]) {
     rejects(() => schema.importProfile(JSON.stringify(value)), /버전 1/);

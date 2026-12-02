@@ -104,7 +104,8 @@ equal(personal.accentMode, "custom");
 equal(personal.customAccent, "#3978BA");
 equal(personal.surfaceRoundness, 8);
 equal(personal.tasks, personalV3.tasks);
-equal(personal.widgetOrder, personalV3.widgetOrder);
+// The weather widget is appended to older orders but never enabled.
+equal(personal.widgetOrder, [...personalV3.widgetOrder, "weather"]);
 equal(personal.widgetEnabled, ["tasks", "calendar"]);
 equal(personal.mediaSeekStep, 30);
 equal(personal.mediaArtworkMode, "all");
@@ -134,7 +135,7 @@ equal(importSettings({customAccent: "#aBcDeF"}), {customAccent: "#ABCDEF"}, "a c
 equal(importSettings({surfaceRadius: 10}), {surfaceRadius: 10, surfaceRoundness: 10});
 equal(importSettings({surfaceRoundness: 38}), {surfaceRoundness: 38, surfaceRadius: 38});
 equal(importSettings({widgetOrder: ["media", "memo", "timer", "clock"]}).widgetOrder,
-    ["media", "memo", "timer", "clock", "calendar", "tasks"]);
+    ["media", "memo", "timer", "clock", "calendar", "tasks", "weather"]);
 rejects(() => importSettings({widgetOrder: ["clock"]}));
 rejects(() => importSettings({colorMode: "unknown"}));
 rejects(() => importSettings({colorMode: "palette", customColorsEnabled: true}));

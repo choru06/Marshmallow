@@ -1,0 +1,4 @@
+module QtMultimedia
+MediaPlayer 1.0 MediaPlayer.qml
+AudioOutput 1.0 AudioOutput.qml
+VideoOutput 1.0 VideoOutput.qml

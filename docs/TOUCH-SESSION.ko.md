@@ -27,12 +27,15 @@ python3 touch_session.py install --autostart --desktop-font --gtk3 --apply
 
 기본 파일 점검에는 같은 명령에 `--run` 대신 `--check`를 사용합니다. KDE 셸이나 로그인 세션을 재시작할 필요가 없습니다. 시스템 글꼴, GTK 3 색상 테마, Plasma 전역 테마는 각각 사용자 설정에서 선택합니다.
 
+이 설치에는 앱 아이콘 생성기·앱 실험실·날씨 위젯과 공용 날씨 장면 코드가 포함됩니다. Qt Widgets·GTK 3의 앱별 생성 스타일에는 `--gtk3` 전역 테마 설치 옵션이 필요하지 않습니다. 실제 Plasma 바탕화면·잠금화면 목록에 **마시멜로 날씨·움직이는 배경**을 등록하려면 배포 폴더에서 `python3 manage.py install --apply`도 실행한 뒤 해당 배경 유형을 선택합니다. [날씨 배경 설치와 선택](WEATHER.ko.md)
+
 ## 저장 위치
 
 - 셸과 실행에 쓰이는 앱 스타일, 글꼴, 라이선스, 제거 도구를 `$XDG_DATA_HOME/marshmallow-touch/0.1.0/`에 모읍니다. 기본 데이터 폴더는 `~/.local/share`입니다.
 - 로그인 항목은 `$XDG_CONFIG_HOME/autostart/org.marshmallow.touch.desktop`입니다. 기본 설정 폴더는 `~/.config`입니다.
 - 데스크톱에 등록할 글꼴은 `$XDG_DATA_HOME/fonts/MarshmallowRounded/`, GTK 3 테마는 `$XDG_DATA_HOME/themes/Marshmallow-*/`에 설치합니다.
 - 셸이 사용 중 저장한 취향은 `$XDG_CONFIG_HOME/marshmallow-touch.json`에 있습니다. 이 데이터와 기존 Plasma·GTK·브라우저 설정은 설치 대상에서 제외합니다.
+- 앱 실험실의 적용 아이콘·앱별 프로필은 `$XDG_DATA_HOME/marshmallow/app-lab/`, 미리보기·생성 스타일은 `$XDG_CACHE_HOME/marshmallow/app-lab/`에 있습니다. 개인 데이터이므로 셸 제거 시 보존합니다. 앱별 원복은 실험실 화면에서 할 수 있습니다.
 
 ## 제거와 베타 업데이트
 

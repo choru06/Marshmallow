@@ -118,7 +118,7 @@
 | --- | --- |
 | 패널·아일랜드·알림 | 설정·제어 센터 시트, 앱 서랍 배경, 아일랜드, 셸 알림, 묶음 카드 |
 | 독·상단칩 | 앱 독, 상단의 앱·상태 칩, 독의 설명 카드 |
-| 위젯 | 바탕 화면의 시계·타이머·메모·미디어·달력·할 일 카드 |
+| 위젯 | 바탕 화면의 시계·타이머·메모·미디어·달력·할 일·날씨 카드 |
 | 버튼 | 공통 버튼과 조작 표면 |
 
 각 항목은 **전체 재질 따르기** 또는 14가지 재질 중 하나를 고릅니다. 색·토핑·효과는 함께 쓰고 재질만 부분별로 바뀝니다. **모두 전체 재질로**로 부분 설정을 한 번에 해제할 수 있습니다. 아일랜드의 반전 배경과 강조 버튼의 의미 있는 색은 유지합니다.
@@ -151,7 +151,7 @@
 
 공통 재질은 **독, 상단 칩, 제어 센터·설정 시트, 바탕 화면 위젯, 다이나믹 아일랜드, 셸 알림과 공통 버튼**에 사용합니다. 강한 강조 버튼과 의미가 있는 상태색은 읽기 쉬운 단색을 유지합니다. 재질 무늬와 장식을 위한 반복 애니메이션은 추가하지 않습니다. 기존 눌림·전환 동작은 애니메이션과 움직임 줄이기 설정을 따릅니다.
 
-지원 앱의 스타일은 계속 **딸기우유·크림·라벤더·민트** 기본 팔레트를 사용합니다. 공방에서 고른 직접 색상, 젤리·푸딩 같은 표면, 토핑은 터치 셸에 적용됩니다. Plasma 전역 테마, KDE 창 장식, GTK·Qt 앱과 브라우저의 정적 테마는 각 설치·실행 경로의 기존 적용 범위를 따릅니다.
+기존 **지원 앱에도 테마 사용** 옵션은 딸기우유·크림·라벤더·민트 기본 팔레트를 사용합니다. 별도의 [앱 꾸미기 실험실](APP-LAB.ko.md)에서는 앱 아이콘을 생성하고, 지원하는 Qt Widgets·GTK 3 앱의 팔레트·강조색·밝기·모서리를 앱별로 저장합니다. 젤리·푸딩 같은 표면, 토핑과 두 겹 효과는 터치 셸의 적용 범위입니다. Plasma 전역 테마, KDE 창 장식과 브라우저의 정적 테마는 각 설치·실행 경로의 적용 범위를 따릅니다.
 
 ## 구현과 변경 기반
 
@@ -161,7 +161,7 @@
 - [`SettingsSchema.js`](../companion-shell/SettingsSchema.js)는 새 선택의 종류·범위·색상 형식을 검사하고 프리셋·JSON 저장에 포함합니다. Config의 저장 중 변경 병합과 실패 처리 흐름을 유지합니다.
 - [`ThemeStudio.qml`](../companion-shell/ThemeStudio.qml), [`ThemeRecipeCard.qml`](../companion-shell/ThemeRecipeCard.qml), [`ThemePreview.qml`](../companion-shell/ThemePreview.qml)은 목록과 실제 재질 미리보기, 직접 조합 입력을 제공합니다. [`ThemeEffectsSettings.qml`](../companion-shell/ThemeEffectsSettings.qml)과 [`ThemeRoleSettings.qml`](../companion-shell/ThemeRoleSettings.qml)은 효과와 부분별 재질 선택을 담당합니다. 일반 설정을 바꾸어도 기존 갤러리 카드는 유지합니다.
 
-테마 공방은 [PR #4](https://github.com/choru06/Marshmallow/pull/4)에서 시작했습니다. 이 문서는 다른 개인화·제스처·사용성 변경과 함께 검토하는 통합 후보의 설정과 적용 범위를 설명합니다. 원래 PR에서 얻은 검증 결과와 통합 후보에서 다시 실행한 결과는 구분합니다. 최신 실행 결과는 저장소의 [검증 기록](../VERIFICATION.md)을 확인하세요.
+테마 공방은 [PR #4](https://github.com/choru06/Marshmallow/pull/4)에서 시작했습니다. 이 문서는 다른 개인화·제스처·사용성 변경과 함께 검토하는 통합 후보의 설정과 적용 범위를 설명합니다. 원래 PR에서 얻은 검증 결과와 통합 후보에서 다시 실행한 결과는 구분합니다. 최신 실행 결과는 저장소의 [검증 기록](../VERIFICATION.md)을 확인하세요. 이후 PR #4는 `67f0773`에서 [PR #2](https://github.com/choru06/Marshmallow/pull/2)의 `9ddf5fb`에 있는 앱 실험실·날씨·움직이는 배경을 통합했고, 통합 후보도 이 변경분을 반영합니다. 강조색 입력은 공방의 세 가지 색 모드로 모으고, 기존 `accentMode`와 `surfaceRadius` 설정도 이어서 읽습니다. 앱 실험실 보강의 재현 사례·수정 근거는 [코드 리뷰 기록](APP-LAB-REVIEW.ko.md)에 있습니다.
 
 ## 검증과 화면 재현
 
@@ -181,6 +181,8 @@
 
 당시 Qt 검사는 24개 테마를 낮·밤에서 렌더하고, 서로 다른 재질·토핑·효과의 실제 픽셀과 중앙 색 보존, 효과 합성·강도 0·해제, 강조 버튼의 마우스·키보드 상태, 짧은 긴급 알림, 사용자 색 입력, 프리셋·JSON 왕복, 300×240 화면의 키보드 스크롤을 확인합니다. 부분별 재질 선택창과 미리보기, 즐겨찾기 클릭 격리·포커스 복귀, 갤러리 카드 유지, 셔플의 개인 설정 보존, 네 가지 버튼 반응의 움직임 해제 조건도 검사합니다.
 
+이후 PR #4의 `67f0773`(앱 실험실·날씨·배경 통합)에서 보고한 기록은 20개 suite **279 passed / 0 failed / 0 skipped**, 설정 스키마 **287개 단언**(당시 스키마 4), 레시피·조합·왕복·색 대비 **20,221개 단언**, 앱 실험실 Python 아이콘 **26개**·테마 **14개**·저장·요청 **27개**, 설치된 앱 실험실 통합 **1개**, 배경 패키지 **3개** 통과입니다. 이것도 PR의 과거 기록이며 통합 후보의 결과는 [검증 기록](../VERIFICATION.md)에 있습니다.
+
 당시 저장 경합 검사는 테마 A 저장 중 B 선택과 되돌리기, 되돌리기 저장 실패와 재시도, 초기화·가져오기·프리셋 적용 실패 후 기존 되돌리기 보존, 이전 저장이 새 되돌리기 기록을 지우지 않는지까지 확인합니다. 첫 Canvas 그림이 나온 뒤 기준 이미지를 잡아, 장식을 끈 결과가 원래 이미지와 완전히 같은지도 비교합니다.
 
 저장소 루트에서 실행합니다.
@@ -192,6 +194,11 @@ node tests/test_theme_catalog.js
 python3 -B tests/shell_components.py --require-runtime
 python3 -B tests/verify.py
 python3 -B tests/test_system_surfaces.py
+python3 -B tests/test_app_lab.py
+python3 -B tests/test_lab_icons.py
+python3 -B tests/test_lab_themes.py
+python3 -B tests/test_lab_install.py
+python3 -B tests/test_wallpaper_manifest.py
 python3 source/build_design.py --check
 python3 tests/render_themes.py
 ```
