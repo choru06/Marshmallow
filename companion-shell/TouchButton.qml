@@ -20,7 +20,7 @@ Button {
     property string label: text
 
     property int baseHeight: 50
-    implicitHeight: Math.max(Design.touchTarget - 4, baseHeight)
+    implicitHeight: Math.max(Design.touchTarget, baseHeight)
     implicitWidth: Math.max(Design.touchTarget, contentRow.implicitWidth + 28)
     leftPadding: 10
     rightPadding: 10
@@ -34,6 +34,7 @@ Button {
         pressed: control.down
         hovered: control.hovered
         selected: control.accent
+        strong: control.strong
         keyboardFocus: control.visualFocus
         filled: control.filled
         raised: control.raised
@@ -50,7 +51,7 @@ Button {
             spacing: 8
             ShellGlyph {
                 theme: control.theme
-                tone: control.strong && !control.down && !control.visualFocus ? control.theme.paper : control.theme.ink
+                tone: buttonSurface.foreground
                 monochrome: !!Fluent.urlFor(control.symbol) || control.symbol === "notifications"
                 visible: control.symbol !== ""
                 source: visible ? (Fluent.urlFor(control.symbol) || Quickshell.iconPath(control.symbol, "application-x-executable")) : ""
@@ -67,8 +68,7 @@ Button {
                 font.pixelSize: Design.typeScale.control
                 font.weight: Font.DemiBold
                 elide: Text.ElideRight
-                color: control.strong && !control.down && !control.visualFocus ? control.theme.paper
-                     : control.plain && !control.accent && !control.down && !control.visualFocus ? control.theme.secondary
+                color: !control.strong && control.plain && !control.accent && !control.down && !control.visualFocus ? control.theme.secondary
                      : buttonSurface.foreground
             }
         }

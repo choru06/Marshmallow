@@ -14,7 +14,7 @@ ShellRoot {
         id: blurMonitor
         property bool available: false
         command: ["python3", Quickshell.shellPath("blur-capability.py")]
-        running: palette.material === "translucent"
+        running: palette.usesBackdropBlur
         onRunningChanged: if (!running) available = false
         stdout: SplitParser {
             onRead: line => blurMonitor.available = line.trim() === "1"
@@ -48,7 +48,7 @@ ShellRoot {
             required property var modelData
             targetScreen: modelData
             theme: palette
-            blurAvailable: palette.material === "translucent" && blurMonitor.available
+            blurAvailable: palette.usesBackdropBlur && blurMonitor.available
             clock: minuteClock
             shellFocus: focusHold
             shellTimer: countdown

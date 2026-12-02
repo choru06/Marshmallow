@@ -41,6 +41,15 @@ GridLayout {
         onChosen: value => settings.selectedSection = value
     }
 
+    ThemeStudio {
+        visible: settings.selectedSection === "appearance"
+        theme: settings.theme
+        blurAvailable: settings.blurAvailable
+        Layout.fillWidth: true
+        Layout.columnSpan: settings.columns
+        onOpenProfiles: settings.selectedSection = "profiles"
+    }
+
     ColumnLayout {
         visible: settings.selectedSection === "appearance"
         Layout.fillWidth: true
@@ -48,62 +57,6 @@ GridLayout {
         Layout.alignment: Qt.AlignTop
         spacing: 20
 
-        Section {
-            Caption { text: "색상" }
-            GridLayout {
-                Layout.fillWidth: true
-                columns: width >= 320 ? 4 : 2
-                columnSpacing: 8
-                rowSpacing: 8
-                Repeater {
-                    model: settings.theme.flavours
-                    Button {
-                        id: swatch
-                        required property string modelData
-                        readonly property var sample: settings.theme.palettes[modelData]
-                        readonly property bool chosen: settings.options.flavour === modelData
-                        objectName: "colour" + modelData
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: 1
-                        implicitHeight: 96
-                        focusPolicy: Qt.StrongFocus
-                        Accessible.name: sample.name
-                        Accessible.role: Accessible.RadioButton
-                        Accessible.checkable: true
-                        Accessible.checked: chosen
-                        onClicked: settings.theme.setOption("flavour", modelData)
-                        background: Rectangle {
-                            radius: 20
-                            color: swatch.down || swatch.visualFocus ? settings.theme.pressed : swatch.sample.card
-                            border.width: swatch.chosen ? 2 : 0
-                            border.color: swatch.sample.berry
-                        }
-                        contentItem: Item {
-                            Column {
-                                anchors.centerIn: parent
-                                spacing: 10
-                                Item {
-                                    anchors.horizontalCenter: parent.horizontalCenter
-                                    width: 46
-                                    height: 28
-                                    Rectangle { width: 28; height: 28; radius: 14; color: swatch.sample.tint }
-                                    Rectangle { x: 18; width: 28; height: 28; radius: 14; color: swatch.sample.berry }
-                                }
-                                Text {
-                                    anchors.horizontalCenter: parent.horizontalCenter
-                                    text: swatch.sample.name
-                                    color: swatch.sample.ink
-                                    font.family: settings.theme.fontFamily
-                                    font.variableAxes: settings.theme.fontAxes(swatch.chosen ? Font.Bold : Font.Normal)
-                                    font.weight: swatch.chosen ? Font.Bold : Font.Normal
-                                    font.pixelSize: settings.theme.typeScale.caption + 1
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
         Section {
             Caption { text: "화면 모드" }
             Segmented {
@@ -152,39 +105,6 @@ GridLayout {
             Caption {
                 visible: settings.theme.requestedDark && !settings.theme.isDark
                 text: "어두운 색상 파일을 읽을 수 없어 밝은 색상을 사용합니다."
-                wrapMode: Text.Wrap
-            }
-        }
-        Section {
-            Caption { text: "표면 재질" }
-            Segmented {
-                objectName: "material"
-                theme: settings.theme
-                Layout.fillWidth: true
-                label: "표면 재질"
-                options: [["milk", "우유빛"], ["wallpaper", "배경빛"], ["translucent", "반투명"]]
-                current: settings.options.material
-                onChosen: value => settings.theme.setOption("material", value)
-            }
-            Group {
-                theme: settings.theme
-                visible: settings.options.material === "translucent"
-                AdjustRow {
-                    theme: settings.theme
-                    title: "불투명도"
-                    keyName: "opacityPercent"
-                    value: settings.options.opacityPercent
-                    minimum: 82
-                    maximum: 96
-                    increment: 2
-                    unit: "%"
-                    divider: false
-                    onSettled: amount => settings.theme.setOption("opacityPercent", amount)
-                }
-            }
-            Caption {
-                visible: settings.options.material === "translucent" && !settings.blurAvailable
-                text: "이 화면에서는 배경빛으로 표시합니다."
                 wrapMode: Text.Wrap
             }
         }

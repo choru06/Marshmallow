@@ -12,15 +12,16 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from qml_fixtures import prepare_imports
 
 ROOT = Path(__file__).resolve().parents[1]
 SHELL = ROOT / "companion-shell"
 PARTS = ("Segmented.qml", "ListRow.qml", "AdjustRow.qml", "LevelBar.qml", "TouchButton.qml", "PressSurface.qml",
-         "PointerPull.qml", "SurfaceShadow.qml", "ShellGlyph.qml", "Mascot.qml", "Island.qml", "MediaState.qml",
+         "PointerPull.qml", "SurfaceShadow.qml", "MaterialSurface.qml", "MaterialDecoration.qml", "ShellGlyph.qml", "Mascot.qml", "Island.qml", "MediaState.qml",
          "TimerState.qml", "WidgetBoard.qml", "design.js")
 COMPONENT_SUITES = ("tst_components.qml", "tst_island.qml", "tst_widgets.qml")
 SETTINGS_SUITES = ("tst_settings.qml", "tst_timer_persistence.qml", "tst_controls.qml", "tst_focus_scroll.qml",
-                  "tst_island_theme.qml")
+                  "tst_island_theme.qml", "tst_themes.qml")
 
 
 def runner_command():
@@ -72,9 +73,10 @@ def main():
             shutil.copy2(ROOT / "tests/qml" / name, work / name)
             failed |= run_suite(runner, work / name, [ROOT / "tests/qml/stubs"], work, env) != 0
         # These tests deliberately control FileView completion, including failures.
+        settings_imports = prepare_imports(work / "settings-imports")
         for name in SETTINGS_SUITES:
             failed |= run_suite(runner, ROOT / "tests/qml" / name,
-                                [ROOT / "tests/qml/stubs", ROOT / "tests/qml/settings-stubs"], work, env) != 0
+                                [settings_imports], work, env) != 0
     return int(failed)
 
 

@@ -137,6 +137,8 @@ jobs:
           sudo apt-get install --no-install-recommends -y libegl1
           python -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1
       - name: 설정 스키마와 가져오기 / Settings schema and imports
-        run: node tests/test_settings_schema.js
+        run: |
+          node tests/test_settings_schema.js
+          node tests/test_theme_catalog.js
       - name: 포인터·키보드·저장 경합 / Pointer, keyboard and persistence
         run: python -B tests/shell_components.py --require-runtime

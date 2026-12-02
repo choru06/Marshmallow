@@ -4,6 +4,7 @@ import Quickshell
 import Quickshell.Io
 import "design.js" as Design
 import "SettingsSchema.js" as SettingsSchema
+import "ThemeCatalog.js" as ThemeCatalog
 
 Scope {
     id: config
@@ -13,6 +14,15 @@ Scope {
     property int nightEndHour: 7
     property string material: "milk"
     property int opacityPercent: 90
+    property string decoration: "none"
+    property int surfaceRoundness: 24
+    property int glossStrength: 60
+    property int textureStrength: 45
+    property int decorationStrength: 40
+    property int shadowStrength: 55
+    property bool customColorsEnabled: false
+    property string customAccent: "#A34F70"
+    property string customTint: "#F5CEDB"
     property bool styleApps: false
     property bool dockAutoHide: true
     property var pinnedApps: defaultPinned
@@ -37,7 +47,7 @@ Scope {
     property bool islandShowNotices: true
     property int islandAutoCollapseSeconds: 6
     property int islandWidth: 360
-    property int schemaVersion: 2
+    property int schemaVersion: 3
     property var customProfiles: []
     property string memo: ""
     property bool tipsSeen: false
@@ -59,7 +69,7 @@ Scope {
     // Reduced motion keeps fades and shadow changes but removes every positional movement.
     readonly property bool motionEnabled: animationsEnabled
     readonly property real travel: motionEnabled && !reducedMotion ? Math.max(0, Math.min(24, motionDistance)) : 0
-    readonly property int radius: Design.radius
+    readonly property int radius: surfaceRoundness
     readonly property int touchTarget: Design.touchTarget
     readonly property int pressMs: Design.pressMs
     readonly property int releaseMs: Design.releaseMs
@@ -115,23 +125,26 @@ Scope {
                                           || (appearanceMode === "system" && Application.styleHints.colorScheme === Qt.ColorScheme.Dark)
     readonly property bool isDark: requestedDark && darkPalettes !== null
     readonly property var palettes: isDark ? darkPalettes : lightPalettes
-    readonly property var palette: palettes[flavour] || palettes.Strawberry
+    readonly property var palette: ThemeCatalog.resolvePalette(palettes[flavour] || palettes.Strawberry,
+        {customColorsEnabled: customColorsEnabled, customAccent: customAccent, customTint: customTint,
+         material: material, opacityPercent: opacityPercent}, isDark)
     readonly property color paper: palette.paper
     readonly property color wallpaper: palette.wallpaper
     // Day uses the wallpaper’s middle foreground band, night uses the native dark window tone.
     readonly property color wallpaperTint: Qt.tint(paper, Qt.rgba(wallpaper.r, wallpaper.g, wallpaper.b, 0.32))
+    readonly property color materialBodyColor: ThemeCatalog.surfaceTone(palette, material)
     readonly property real translucentOpacity: opacityPercent / 100
+    readonly property bool usesBackdropBlur: material === "translucent" || material === "glass"
     function surfaceColor(blurAvailable) {
-        if (material === "milk") return paper;
-        if (material === "translucent" && blurAvailable)
-            return Qt.rgba(wallpaperTint.r, wallpaperTint.g, wallpaperTint.b, translucentOpacity);
-        return wallpaperTint;
+        if (usesBackdropBlur && blurAvailable)
+            return Qt.rgba(materialBodyColor.r, materialBodyColor.g, materialBodyColor.b, translucentOpacity);
+        return materialBodyColor;
     }
     readonly property color card: palette.card
     readonly property color ink: palette.ink
-    readonly property color secondary: material === "translucent" ? Qt.tint(palette.secondary, Qt.rgba(ink.r, ink.g, ink.b, 0.65)) : palette.secondary
+    readonly property color secondary: !customColorsEnabled && (material === "translucent" || material === "glass") ? Qt.tint(palette.secondary, Qt.rgba(ink.r, ink.g, ink.b, 0.65)) : palette.secondary
     readonly property color tint: palette.tint
-    readonly property color berry: material === "translucent" ? Qt.tint(palette.berry, Qt.rgba(ink.r, ink.g, ink.b, 0.57)) : palette.berry
+    readonly property color berry: !customColorsEnabled && (material === "translucent" || material === "glass") ? Qt.tint(palette.berry, Qt.rgba(ink.r, ink.g, ink.b, 0.57)) : palette.berry
     readonly property color stroke: Qt.tint(paper, Qt.rgba(berry.r, berry.g, berry.b, 0.24))
     readonly property color hover: Qt.tint(paper, Qt.rgba(berry.r, berry.g, berry.b, 0.08))
     readonly property color pressed: Qt.tint(tint, Qt.rgba(berry.r, berry.g, berry.b, 0.15))
@@ -187,6 +200,10 @@ Scope {
     // Controls show the newest requested choices while surfaces keep the last
     // successfully saved appearance. This also lets a quick edit be reversed.
     readonly property var editingOptions: currentOptions()
+    readonly property var themeRecipes: ThemeCatalog.recipes
+    readonly property var materialCatalog: ThemeCatalog.materials
+    readonly property var decorationCatalog: ThemeCatalog.decorations
+    readonly property string activeThemeRecipe: ThemeCatalog.matchRecipe(editingOptions)
     readonly property var widgetCatalog: [
         {key: "clock", name: "시계와 오늘", note: "시각·날짜와 마시멜로"},
         {key: "timer", name: "타이머와 집중", note: "시작·일시 정지·쉬는 시간"},
@@ -250,6 +267,10 @@ Scope {
     function applyPreset(id) {
         const values = SettingsSchema.preset(id);
         return values ? setOptions(values, "프리셋을 적용했습니다.") : false;
+    }
+    function applyThemeRecipe(id) {
+        const values = ThemeCatalog.recipe(id);
+        return values ? setOptions(values, "테마를 적용했습니다. 재질과 장식을 자유롭게 조합해 보세요.") : false;
     }
     function saveProfile(name) {
         name = typeof name === "string" ? name.trim().slice(0, 32) : "";
