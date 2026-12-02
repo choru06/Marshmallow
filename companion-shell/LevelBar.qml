@@ -6,6 +6,20 @@ import "icons/Fluent.js" as Fluent
 Slider {
     id: bar
     required property var theme
+    property bool snappingMotion: false
+    MotionStyle {
+        id: motion
+        theme: bar.theme
+        channel: "controls"
+        onSignatureChanged: {
+            if (!gripBar) return;
+            bar.snappingMotion = true;
+            fill.width = Qt.binding(() => fill.targetWidth);
+            fill.color = Qt.binding(() => fill.targetColor);
+            gripBar.height = Qt.binding(() => gripBar.targetHeight);
+            bar.snappingMotion = false;
+        }
+    }
     property string label: ""
     property string symbol: ""
     // The reported level. The handle follows it except while a finger holds it.
@@ -77,33 +91,43 @@ Slider {
         color: bar.theme.card
         Rectangle {
             id: fill
+            objectName: "levelFill"
             height: parent.height
-            width: Math.max(parent.height, bar.visualPosition * parent.width)
+            readonly property real targetWidth: Math.max(parent.height, bar.visualPosition * parent.width)
+            width: targetWidth
             radius: height / 2
-            color: bar.visualFocus || bar.held ? bar.theme.pressed : bar.theme.tint
+            readonly property color targetColor: bar.visualFocus || bar.held ? bar.theme.pressed : bar.theme.tint
+            color: targetColor
             Behavior on width {
-                enabled: bar.theme.motionEnabled && !bar.held
-                NumberAnimation { duration: bar.theme.duration(160); easing.type: Easing.OutCubic }
+                enabled: motion.spatial && !bar.held && !bar.snappingMotion
+                NumberAnimation {
+                    id: fillSizeMotion
+                    duration: motion.duration("settle")
+                    easing.type: motion.easing("fade")
+                    easing.bezierCurve: motion.bezierCurve("fade")
+                }
             }
             Behavior on color {
-                enabled: bar.theme.motionEnabled
-                ColorAnimation { duration: bar.theme.duration(120) }
+                enabled: motion.enabled && !bar.snappingMotion
+                ColorAnimation { id: fillColorMotion; duration: motion.duration("fade") }
             }
         }
         // The grip marks the end of the fill, so the bar reads as something to drag.
         // At a very low level it would sit on the label, so it waits until the fill has passed it.
         Rectangle {
+            id: gripBar
             objectName: "grip"
             visible: fill.width >= caption.x + caption.width + 22
             x: fill.width - width - 9
             anchors.verticalCenter: parent.verticalCenter
             width: 4
-            height: bar.held ? 26 : 20
+            readonly property real targetHeight: bar.held ? 26 : 20
+            height: targetHeight
             radius: 2
             color: bar.theme.berry
             Behavior on height {
-                enabled: bar.theme.motionEnabled
-                NumberAnimation { duration: bar.theme.duration(120); easing.type: Easing.OutCubic }
+                enabled: motion.spatial && !bar.snappingMotion
+                NumberAnimation { id: gripSizeMotion; duration: motion.duration("press"); easing.type: motion.easing("press"); easing.bezierCurve: motion.bezierCurve("press") }
             }
         }
         ShellGlyph {

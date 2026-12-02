@@ -9,6 +9,7 @@ Item {
     id: controls
     required property var stateModel
     readonly property var theme: stateModel.theme
+    MotionStyle { id: motion; theme: controls.theme; channel: "controls" }
     readonly property var device: stateModel.device
     readonly property var sound: device ? device.sound : null
     readonly property var wifi: device ? device.wifi : null
@@ -39,18 +40,39 @@ Item {
         Accessible.onToggleAction: tile.click()
         readonly property bool lit: on && !down && !visualFocus
         background: Rectangle {
+            id: tileFace
+            property bool snappingMotion: false
             radius: 20
-            color: tile.down || tile.visualFocus ? controls.theme.pressed : tile.on ? controls.theme.berry
+            readonly property color targetColor: tile.down || tile.visualFocus ? controls.theme.pressed : tile.on ? controls.theme.berry
                  : tile.hovered ? controls.theme.hover : controls.theme.card
+            color: targetColor
             Behavior on color {
-                enabled: controls.theme.motionEnabled
-                ColorAnimation { duration: controls.theme.duration(tile.down ? 60 : 200) }
+                id: tileColorBehavior
+                enabled: motion.enabled && !tileFace.snappingMotion
+                ColorAnimation { id: tileColorMotion; duration: motion.duration(Qt.colorEqual(tileColorBehavior.targetValue, controls.theme.pressed) ? "press" : "fade") }
             }
             // A tile dips a little under the finger.
-            scale: tile.down && controls.theme.travel > 0 ? 0.97 : 1
+            readonly property real targetScale: tile.down ? motion.pressedScale : 1
+            scale: targetScale
             Behavior on scale {
-                enabled: controls.theme.motionEnabled
-                NumberAnimation { duration: controls.theme.duration(tile.down ? 90 : 260); easing.type: tile.down ? Easing.OutCubic : Easing.OutBack }
+                id: tileScaleBehavior
+                enabled: motion.spatial && !tileFace.snappingMotion
+                NumberAnimation {
+                    id: tileScaleMotion
+                    duration: motion.duration(tileScaleBehavior.targetValue < 1 ? "press" : "release")
+                    easing.type: motion.easing(tileScaleBehavior.targetValue < 1 ? "press" : "release")
+                    easing.bezierCurve: motion.bezierCurve(tileScaleBehavior.targetValue < 1 ? "press" : "release")
+                    easing.overshoot: motion.overshoot
+                }
+            }
+            Connections {
+                target: motion
+                function onSignatureChanged() {
+                    tileFace.snappingMotion = true;
+                    tileFace.scale = Qt.binding(() => tileFace.targetScale);
+                    tileFace.color = Qt.binding(() => tileFace.targetColor);
+                    tileFace.snappingMotion = false;
+                }
             }
         }
         contentItem: RowLayout {

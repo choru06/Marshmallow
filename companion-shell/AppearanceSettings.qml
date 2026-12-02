@@ -9,6 +9,7 @@ GridLayout {
     required property var theme
     property bool blurAvailable: false
     signal switchNotifier(bool toShell)
+    signal openMotionSettings()
     readonly property bool moving: theme.animationsEnabled && !theme.reducedMotion
     columns: width >= 620 ? 2 : 1
     columnSpacing: 28
@@ -170,6 +171,14 @@ GridLayout {
             Group {
                 theme: settings.theme
                 ListRow {
+                    objectName: "openMotionSettings"
+                    theme: settings.theme
+                    text: "디저트 모션 스튜디오"
+                    note: "움직임 스타일·디저트 질감·나만의 레시피"
+                    symbol: "preferences-desktop-color"
+                    onClicked: settings.openMotionSettings()
+                }
+                ListRow {
                     objectName: "animationsToggle"
                     theme: settings.theme
                     toggle: true
@@ -186,44 +195,8 @@ GridLayout {
                     note: "이동과 반동 없이 페이드만 남깁니다"
                     enabled: settings.theme.animationsEnabled
                     current: settings.theme.reducedMotion
-                    onClicked: settings.theme.setOption("reducedMotion", !current)
-                }
-                AdjustRow {
-                    theme: settings.theme
-                    enabled: settings.theme.animationsEnabled
-                    title: "속도"
-                    keyName: "speed"
-                    value: settings.theme.speed
-                    minimum: 0.5
-                    maximum: 2
-                    increment: 0.25
-                    unit: "배"
-                    onSettled: amount => settings.theme.setOption("speed", amount)
-                }
-                AdjustRow {
-                    theme: settings.theme
-                    enabled: settings.moving
-                    title: "눌림 강도"
-                    keyName: "motionStrength"
-                    value: settings.theme.motionStrength
-                    minimum: 0
-                    maximum: 2
-                    increment: 0.25
-                    unit: "배"
-                    onSettled: amount => settings.theme.setOption("motionStrength", amount)
-                }
-                AdjustRow {
-                    theme: settings.theme
-                    enabled: settings.moving
-                    title: "이동 거리"
-                    keyName: "motionDistance"
-                    value: settings.theme.motionDistance
-                    minimum: 0
-                    maximum: 24
-                    increment: 4
-                    unit: "px"
                     divider: false
-                    onSettled: amount => settings.theme.setOption("motionDistance", amount)
+                    onClicked: settings.theme.setOption("reducedMotion", !current)
                 }
             }
         }

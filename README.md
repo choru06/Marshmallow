@@ -52,6 +52,18 @@ python3 touch_session.py install --autostart --desktop-font --gtk3 --apply
 
 기본 서체는 끝이 살짝 둥근 **나눔스퀘어라운드**입니다. 터치 셸 안에서 SUIT와 시스템 서체도 고를 수 있습니다. 독과 창의 크기는 논리 픽셀 기준이라 화면 배율을 따릅니다. [한글 작은 글씨 비교](typography/rounded/README.ko.md) · [서체 세 가지 비교](typography/README.ko.md)
 
+## 디저트 모션 스튜디오
+
+**제어 센터 → 모양과 움직임 → 디저트 모션 스튜디오**에서 움직임을 조합합니다. 마시멜로 기본 리듬과 Apple·Material·One UI·Fluent에서 영감을 받은 리듬에 **마시멜로·푸딩·젤리·캐러멜·마카롱·소르베·수플레·모찌**의 질감을 더할 수 있습니다. 40개 조합에 속도, 탄성, 감쇠, 늘어남, 눌림, 이동 거리와 영역별 시간을 조절하고 나만의 레시피 4개를 저장합니다.
+
+패널·버튼·독 견본에서 바로 비교하고 같은 설정을 셸 전반에 적용합니다. 움직임 줄이기와 애니메이션 끄기는 선택한 레시피보다 우선합니다. [조합·조절·구현 안내](docs/MOTION-RECIPES.ko.md)
+
+![네 가지 리듬과 디저트를 실제 QML 견본에서 비교](art/Motion-Recipes.gif)
+
+[스튜디오 화면](art/Motion-Studio.png) · [8가지 디저트](art/Motion-Desserts.png) · [세부 조절](art/Motion-Tuning.png) · [320px 화면](art/Motion-Studio-Compact.png)
+
+격리된 설정으로 실행한 실제 QML 미리보기입니다. GIF는 비교를 위해 반복되며, 셸의 미리보기는 직접 재생할 때만 움직입니다.
+
 ## 앱 안쪽까지
 
 | 화면 | 적용 범위 |

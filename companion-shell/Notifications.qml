@@ -24,14 +24,8 @@ Item {
             spacing: 8
             boundsBehavior: Flickable.StopAtBounds
             flickableDirection: Flickable.VerticalFlick
-            // Only displaced rows animate: the dragged card stays under the finger.
-            displaced: Transition {
-                NumberAnimation {
-                    properties: "y"
-                    duration: page.theme.motionEnabled && page.theme.reducedMotion !== true && page.theme.travel > 0 ? page.theme.duration(220) : 0
-                    easing.type: Easing.OutCubic
-                }
-            }
+            // Layout remains at its final coordinates. ToastCard animates only its
+            // painted surface when a sibling moves, so input never follows a tween.
             model: page.notes
             ScrollIndicator.vertical: ScrollIndicator {}
             delegate: ToastCard {

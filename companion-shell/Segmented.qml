@@ -9,6 +9,18 @@ Rectangle {
     property var current
     property string label: ""
     signal chosen(var value)
+    property bool snappingMotion: false
+    MotionStyle {
+        id: motion
+        theme: track.theme
+        channel: "controls"
+        onSignatureChanged: {
+            if (!indicator) return;
+            track.snappingMotion = true;
+            indicator.x = Qt.binding(() => indicator.targetX);
+            track.snappingMotion = false;
+        }
+    }
 
     implicitHeight: 48
     radius: height / 2
@@ -22,16 +34,25 @@ Rectangle {
     }
     readonly property real slot: width / Math.max(1, options.length)
     Rectangle {
+        id: indicator
+        objectName: "segmentedIndicator"
         visible: track.chosenIndex >= 0
-        x: Math.max(0, track.chosenIndex) * track.slot + 4
+        readonly property real targetX: Math.max(0, track.chosenIndex) * track.slot + 4
+        x: targetX
         y: 4
         width: track.slot - 8
         height: track.height - 8
         radius: height / 2
         color: track.theme.tint
         Behavior on x {
-            enabled: track.theme.motionEnabled && track.theme.travel > 0
-            NumberAnimation { duration: track.theme.duration(220); easing.type: Easing.OutCubic }
+            enabled: motion.spatial && !track.snappingMotion
+            NumberAnimation {
+                id: indicatorMotion
+                duration: motion.duration("settle")
+                easing.type: motion.easing("settle")
+                easing.bezierCurve: motion.bezierCurve("settle")
+                easing.overshoot: motion.overshoot
+            }
         }
     }
     Row {
