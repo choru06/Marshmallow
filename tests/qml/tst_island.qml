@@ -234,9 +234,14 @@ Item {
                 touch.move(0, scroll, scroll.width / 2, scroll.height - 12 - step * 40).commit();
                 wait(20);
             }
-            touch.release(0, scroll).commit();
+            touch.release(0, scroll, scroll.width / 2, scroll.height - 12 - 5 * 40).commit();
             tryVerify(() => scroll.contentY > 0, 1000, "touch drag scrolls the activity list");
+            tryCompare(scroll, "moving", false, 3000, "touch flick settles before the wheel gesture");
             mouseWheel(scroll, scroll.width / 2, scroll.height / 2, 0, -720);
+            verify(waitForRendering(scroll), "wheel gesture reaches a rendered frame");
+            // A button can already be visible while the list is still coasting.
+            // Flickable consumes the first click during motion to stop the list.
+            tryCompare(scroll, "moving", false, 3000, "wheel scrolling settles before clicking the media button");
             const toggle = findChild(island, "islandMediaToggle");
             tryVerify(() => {
                 const point = toggle.mapToItem(scroll, 0, 0);
