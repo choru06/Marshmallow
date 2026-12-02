@@ -47,7 +47,10 @@ def screenshot_folder():
             pictures = result.stdout.strip()
         except (OSError, subprocess.SubprocessError):
             pass
-    base = Path(pictures) if pictures and Path(pictures).is_absolute() else Path.home() / "Pictures"
+    # xdg-user-dir prints $HOME for a Pictures entry that user-dirs.dirs lacks;
+    # Qt and Spectacle use ~/Pictures then, not ~/Screenshots.
+    unset = not pictures or not Path(pictures).is_absolute() or Path(pictures) == Path.home()
+    base = Path.home() / "Pictures" if unset else Path(pictures)
     return (base / "Screenshots").resolve()
 
 

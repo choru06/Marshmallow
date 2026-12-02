@@ -65,6 +65,12 @@ def journal_units(keys):
     return [rel for rel in UNITS if str(rel) in paths]
 
 
+def xdg_home(name, default):
+    """The XDG spec and Qt ignore a relative value and use the default, and so do we."""
+    value = os.environ.get(name)
+    return Path(value) if value and Path(value).is_absolute() else Path.home() / default
+
+
 BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 
 
@@ -453,7 +459,7 @@ def run():
     parser.add_argument("action", choices=("install", "remove"))
     parser.add_argument("--apply", action="store_true", help="표시한 변경을 실제로 수행")
     parser.add_argument("--data-home", type=Path,
-                        default=Path(os.getenv("XDG_DATA_HOME") or Path.home() / ".local/share"))
+                        default=xdg_home("XDG_DATA_HOME", ".local/share"))
     args = parser.parse_args()
     if not args.data_home.is_absolute():
         parser.error("--data-home에는 절대 경로가 필요합니다.")

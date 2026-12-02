@@ -19,7 +19,7 @@ import uuid
 
 sys.dont_write_bytecode = True
 from manage import (boot_id, fingerprint, flush_to_disk, identity, move_new, same_boot, same_identity,
-                    sync_directory, valid_fingerprint, valid_identity, write_synced)
+                    sync_directory, valid_fingerprint, valid_identity, write_synced, xdg_home)
 
 SOURCE = Path(__file__).resolve().parent
 VERSION = "0.1.0"
@@ -779,8 +779,8 @@ def run():
     parser.add_argument("--gtk3", action="store_true", help="GTK 3 사용자 테마 네 가지 설치")
     parser.add_argument("--discard-damaged-journal", action="store_true",
                         help="recover --apply 전용: 비어 있거나 손상된 복구 기록을 옆에 보관하고 임시 폴더는 남김")
-    parser.add_argument("--data-home", type=Path, default=Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share"))
-    parser.add_argument("--config-home", type=Path, default=Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"))
+    parser.add_argument("--data-home", type=Path, default=xdg_home("XDG_DATA_HOME", ".local/share"))
+    parser.add_argument("--config-home", type=Path, default=xdg_home("XDG_CONFIG_HOME", ".config"))
     args = parser.parse_args()
     if not args.data_home.is_absolute() or not args.config_home.is_absolute():
         parser.error("XDG 경로에는 절대 경로를 사용하세요.")

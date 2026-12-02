@@ -101,6 +101,15 @@ class TouchUpdateTests(unittest.TestCase):
         self.cli("recover", "--apply")
         self.assertFalse(self.profile.exists())
 
+    def test_relative_xdg_values_fall_back_like_qt_instead_of_stopping(self):
+        self.install()
+        self.env.update(XDG_DATA_HOME="relative/data", XDG_CONFIG_HOME="relative/config")
+        result = self.cli("status")
+        self.assertIn("설치되지 않음", result.stdout)
+        self.env.update(HOME=str(self.root / "elsewhere"))
+        self.assertIn("설치되지 않음", self.cli("status").stdout)
+        self.cli("status", "--data-home", "relative", code=2)
+
     def test_installed_status_needs_no_distribution_even_with_all_options(self):
         self.install("--autostart", "--desktop-font", "--gtk3")
         shutil.rmtree(self.source)
