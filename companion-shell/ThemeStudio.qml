@@ -10,10 +10,30 @@ ColumnLayout {
     property bool blurAvailable: false
     readonly property var options: theme.editingOptions
     property string mode: "recipes"
+    property string recipeFilter: "all"
+    property int galleryLimit: 8
+    readonly property var galleryCategories: [{id: "all", name: "모두"}]
+        .concat(theme.categoryCatalog).concat([{id: "favorites", name: "♥ 즐겨찾기"}])
+    // Stable scalar dependencies avoid rebuilding every recipe card on a slider
+    // edit or on the pending -> saved transition of an unrelated setting.
+    readonly property string favoriteThemeKey: (options.favoriteThemes || []).join("|")
+    readonly property var filteredRecipes: {
+        if (recipeFilter === "all") return theme.themeRecipes;
+        if (recipeFilter === "favorites") {
+            const favorites = favoriteThemeKey.split("|");
+            return theme.themeRecipes.filter(recipe => favorites.indexOf(recipe.id) >= 0);
+        }
+        return theme.themeRecipes.filter(recipe => recipe.category === recipeFilter);
+    }
+    readonly property var displayedRecipes: filteredRecipes.length > galleryLimit ? filteredRecipes.slice(0, galleryLimit) : filteredRecipes
+    readonly property bool saving: !!theme.pendingOptions || !!theme.queuedOptions
+    readonly property bool hasTranslucentSurface: [options.material].concat(Object.values(options.surfaceMaterials || {}))
+        .some(material => material === "glass" || material === "translucent")
     signal openProfiles()
     property string observedAccent: ""
     property string observedTint: ""
     spacing: 18
+    onRecipeFilterChanged: galleryLimit = 8
 
     function catalogueName(catalogue, value) {
         for (const item of catalogue) if (item.id === value) return item.name;
@@ -39,6 +59,11 @@ ColumnLayout {
     function applyColors() {
         if (!accentField.acceptableInput || !tintField.acceptableInput) return;
         theme.setOptions({customAccent: accentField.text, customTint: tintField.text, customColorsEnabled: true});
+    }
+    function focusCurrentFilter() {
+        const index = galleryCategories.findIndex(category => category.id === recipeFilter);
+        const button = filterRepeater.itemAt(index);
+        if (button) button.forceActiveFocus(Qt.TabFocusReason);
     }
 
     component Caption: Text {
@@ -128,7 +153,7 @@ ColumnLayout {
                     text: studio.catalogueName(studio.theme.materialCatalog, studio.options.material)
                           + " · " + studio.catalogueName(studio.theme.decorationCatalog, studio.options.decoration)
                 }
-                Caption { text: "마음에 드는 테마에서 시작해 색과 촉감을 하나씩 섞어 보세요." }
+                Caption { text: "마음에 드는 테마에서 시작해 색, 촉감, 반짝임을 하나씩 섞어 보세요." }
                 TouchButton {
                     objectName: "saveThemeCombination"
                     theme: studio.theme
@@ -139,6 +164,49 @@ ColumnLayout {
                 }
             }
         }
+    }
+
+    GridLayout {
+        id: surpriseActions
+        Layout.fillWidth: true
+        columns: width >= 540 ? 3 : width >= 260 ? 2 : 1
+        columnSpacing: 8
+        rowSpacing: 8
+        TouchButton {
+            objectName: "shuffleTheme"
+            theme: studio.theme
+            Layout.fillWidth: true
+            Layout.preferredWidth: 1
+            text: "깜짝 조합 뽑기"
+            label: "색과 재질, 토핑, 효과를 무작위로 조합하기"
+            onClicked: if (studio.theme.shuffleTheme(false)) studio.syncColorFields(true)
+        }
+        TouchButton {
+            objectName: "shuffleThemeKeepColors"
+            theme: studio.theme
+            Layout.fillWidth: true
+            Layout.preferredWidth: 1
+            text: "색 유지하고 섞기"
+            label: "현재 색을 유지하고 재질, 토핑, 효과를 무작위로 조합하기"
+            onClicked: if (studio.theme.shuffleTheme(true)) studio.syncColorFields(true)
+        }
+        TouchButton {
+            objectName: "undoTheme"
+            theme: studio.theme
+            Layout.fillWidth: true
+            Layout.preferredWidth: 1
+            Layout.columnSpan: surpriseActions.columns === 2 ? 2 : 1
+            text: "직전 조합 되돌리기"
+            enabled: studio.theme.canUndoTheme === true
+            onClicked: if (studio.theme.undoThemeChange()) studio.syncColorFields(true)
+        }
+    }
+    Caption {
+        objectName: "themeSaveStatus"
+        visible: studio.saving || studio.theme.settingsMessage !== ""
+        text: studio.saving ? "미리 보는 조합을 저장하고 있어요. 저장이 끝나면 화면에도 적용됩니다."
+                            : studio.theme.settingsMessage
+        Accessible.name: text
     }
 
     Segmented {
@@ -155,24 +223,88 @@ ColumnLayout {
         visible: studio.mode === "recipes"
         Layout.fillWidth: true
         spacing: 12
-        Caption { text: "푸딩의 캐러멜층부터 유리의 반사광까지. 고른 테마는 언제든 다시 조합할 수 있습니다." }
+        Caption { text: "디저트 가게, 포근한 방, 작은 공방까지. 좋아하는 테마에는 하트를 남겨 보세요." }
+        GridLayout {
+            objectName: "recipeFilter"
+            Layout.fillWidth: true
+            columns: width >= 600 ? 6 : 3
+            columnSpacing: 6
+            rowSpacing: 6
+            Repeater {
+                id: filterRepeater
+                model: studio.galleryCategories
+                Button {
+                    id: category
+                    required property var modelData
+                    readonly property bool selected: studio.recipeFilter === modelData.id
+                    objectName: "recipeFilter_" + modelData.id
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    implicitHeight: 48
+                    padding: 6
+                    focusPolicy: Qt.StrongFocus
+                    Accessible.role: Accessible.RadioButton
+                    Accessible.name: modelData.name + " 테마"
+                    Accessible.checkable: true
+                    Accessible.checked: selected
+                    onClicked: studio.recipeFilter = modelData.id
+                    background: Rectangle {
+                        radius: 16
+                        color: category.down ? studio.theme.pressed
+                            : category.selected ? studio.theme.tint : category.hovered ? studio.theme.hover : studio.theme.card
+                        border.width: category.visualFocus ? 2 : 1
+                        border.color: category.selected || category.visualFocus ? studio.theme.berry : studio.theme.stroke
+                    }
+                    contentItem: Text {
+                        text: category.modelData.name
+                        textFormat: Text.PlainText
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                        elide: Text.ElideRight
+                        font.family: studio.theme.fontFamily
+                        font.pixelSize: 13
+                        color: studio.theme.ink
+                    }
+                }
+            }
+        }
+        Caption {
+            objectName: "themeGalleryCount"
+            text: studio.filteredRecipes.length > 0
+                ? studio.filteredRecipes.length + "가지 중 " + studio.displayedRecipes.length + "가지"
+                : "아직 남겨 둔 테마가 없어요. 테마 카드의 하트로 모아 보세요."
+        }
         GridLayout {
             Layout.fillWidth: true
-            columns: width >= 630 ? 3 : width >= 260 ? 2 : 1
+            columns: width >= 630 ? 3 : width >= 360 ? 2 : 1
             columnSpacing: 10
             rowSpacing: 10
             Repeater {
-                model: studio.theme.themeRecipes
+                model: studio.displayedRecipes
                 ThemeRecipeCard {
                     required property var modelData
                     theme: studio.theme
                     recipe: modelData
                     chosen: studio.theme.activeThemeRecipe === modelData.id
+                    favorite: (studio.options.favoriteThemes || []).indexOf(modelData.id) >= 0
                     Layout.fillWidth: true
                     Layout.preferredWidth: 1
                     onClicked: { studio.theme.applyThemeRecipe(modelData.id); studio.syncColorFields(true); }
+                    onFavoriteRequested: {
+                        const removingVisible = studio.recipeFilter === "favorites" && favorite;
+                        studio.theme.toggleFavoriteTheme(modelData.id);
+                        if (removingVisible) Qt.callLater(studio.focusCurrentFilter);
+                    }
                 }
             }
+        }
+        TouchButton {
+            objectName: "moreThemes"
+            visible: studio.filteredRecipes.length > studio.displayedRecipes.length
+            theme: studio.theme
+            Layout.fillWidth: true
+            text: "테마 더 보기 · " + (studio.filteredRecipes.length - studio.displayedRecipes.length) + "가지 남음"
+            onClicked: studio.galleryLimit += 8
         }
     }
 
@@ -340,6 +472,7 @@ ColumnLayout {
                                 theme: livePreview.sampleTheme
                                 materialOverride: materialButton.modelData.id
                                 decorationOverride: "none"
+                                effectLayersOverride: []
                                 color: livePreview.colorForMaterial(materialButton.modelData.id)
                                 radius: 16
                                 Layout.fillWidth: true
@@ -372,7 +505,7 @@ ColumnLayout {
             }
             Group {
                 theme: studio.theme
-                visible: studio.options.material === "translucent" || studio.options.material === "glass"
+                visible: studio.hasTranslucentSurface
                 AdjustRow {
                     theme: studio.theme
                     title: "불투명도"
@@ -387,7 +520,7 @@ ColumnLayout {
                 }
             }
             Caption {
-                visible: (studio.options.material === "translucent" || studio.options.material === "glass") && !studio.blurAvailable
+                visible: studio.hasTranslucentSurface && !studio.blurAvailable
                 text: "배경 흐림을 지원하지 않는 화면에서는 불투명한 표면으로 표시합니다. 유리의 반사광은 유지됩니다."
             }
         }
@@ -405,7 +538,8 @@ ColumnLayout {
                         id: decorationButton
                         required property var modelData
                         readonly property bool chosen: studio.options.decoration === modelData.id
-                        readonly property string mark: ({none: "—", sparkles: "✦", pearls: "●", sprinkles: "╱", hearts: "♥"})[modelData.id] || "✦"
+                        readonly property string mark: ({none: "—", sparkles: "✦", pearls: "●", sprinkles: "╱", hearts: "♥",
+                            bows: "🎀", flowers: "✿", moons: "☾", cherries: "🍒", paws: "🐾"})[modelData.id] || "✦"
                         objectName: "decoration_" + modelData.id
                         Layout.fillWidth: true
                         Layout.preferredWidth: 1
@@ -466,8 +600,15 @@ ColumnLayout {
             }
         }
 
+        ThemeEffectsSettings {
+            theme: studio.theme
+            previewTheme: livePreview.sampleTheme
+            Layout.fillWidth: true
+            Layout.alignment: Qt.AlignTop
+        }
+
         Section {
-            Heading { text: "4. 촉감 다듬기" }
+            Heading { text: "5. 촉감 다듬기" }
             Group {
                 theme: studio.theme
                 AdjustRow {
@@ -517,6 +658,11 @@ ColumnLayout {
                 }
             }
             Caption { text: "부드러운 볼륨, 얇은 유리, 보송한 종이를 취향에 맞게 조절하세요." }
+        }
+        ThemeRoleSettings {
+            theme: studio.theme
+            Layout.fillWidth: true
+            Layout.alignment: Qt.AlignTop
         }
     }
 }

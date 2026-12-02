@@ -131,6 +131,22 @@ GridLayout {
 
         Section {
             Caption { text: "움직임" }
+            Segmented {
+                objectName: "pressResponse"
+                theme: settings.theme
+                Layout.fillWidth: true
+                label: "누를 때의 반응"
+                options: [["classic", "기본"], ["squish", "말랑"], ["lift", "둥실"], ["tilt", "갸웃"]]
+                current: settings.options.pressResponse
+                onChosen: value => settings.theme.setOption("pressResponse", value)
+            }
+            Caption {
+                text: !settings.moving || settings.options.motionDistance === 0 || settings.options.motionStrength === 0
+                    ? "움직임을 줄였을 때는 위치와 모양이 움직이지 않습니다. 고른 반응은 기억해 두어요."
+                    : "버튼을 누를 때 살짝 말랑해지거나 떠오르거나 고개를 기울여요. 테마를 바꿔도 이 선택은 유지됩니다."
+                wrapMode: Text.Wrap
+                Accessible.role: Accessible.StaticText
+            }
             Group {
                 theme: settings.theme
                 ListRow {

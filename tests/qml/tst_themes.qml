@@ -132,7 +132,8 @@ Item {
             config.applyOptions(config.normalized({animationsEnabled: false, glossStrength: 100, textureStrength: 100, decoration: "none"}));
             const surface = createTemporaryObject(specimenComponent, root, {color: "#F5D8E3", radius: 28});
             const images = [];
-            for (const material of ["milk", "pudding", "glass", "jelly", "marshmallow", "porcelain", "paper"]) {
+            for (const material of ["milk", "pudding", "glass", "jelly", "marshmallow", "porcelain", "paper",
+                                    "honey", "sorbet", "knit", "sticker", "pearl"]) {
                 surface.materialOverride = material;
                 verify(waitForRendering(surface));
                 wait(20);
@@ -153,7 +154,7 @@ Item {
                       "the jelly rim is painted before capturing the undecorated baseline");
             const plain = grabImage(surface);
             const images = [];
-            for (const decoration of ["sparkles", "pearls", "sprinkles", "hearts"]) {
+            for (const decoration of ["sparkles", "pearls", "sprinkles", "hearts", "bows", "flowers", "moons", "cherries", "paws"]) {
                 surface.decorationOverride = decoration;
                 verify(waitForRendering(surface));
                 wait(20);
@@ -254,6 +255,7 @@ Item {
         function test_narrow_keyboard_scroll_reaches_every_recipe_and_mixer_action() {
             scroll.width = 300;
             scroll.height = 240;
+            studio.galleryLimit = Catalog.recipes.length;
             wait(20);
             for (const recipe of Catalog.recipes) {
                 const card = focusControl("themeRecipe_" + recipe.id);
@@ -264,7 +266,10 @@ Item {
             }
             studio.mode = "mix";
             wait(20);
-            for (const name of ["customAccentField", "applyCustomColors", "material_marshmallow", "decoration_sprinkles", "shadowStrengthSlider"]) {
+            focusControl("effect_prism");
+            keyClick(Qt.Key_Space);
+            for (const name of ["customAccentField", "applyCustomColors", "material_marshmallow", "decoration_sprinkles",
+                                "effect_prism", "effectStrengthSlider", "surfaceMaterial_panel", "surfaceMaterial_control", "shadowStrengthSlider"]) {
                 const control = focusControl(name);
                 const point = control.mapToItem(scroll, 0, 0);
                 verify(point.x >= -1 && point.x + control.width <= scroll.width + 1, name + " fits narrow viewport");

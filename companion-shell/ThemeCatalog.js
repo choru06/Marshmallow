@@ -12,56 +12,131 @@ var materials = [
     {id: "jelly", name: "젤리", note: "탱글한 윤기와 도톰한 가장자리"},
     {id: "marshmallow", name: "마시멜로", note: "보송하고 폭신한 구름 표면"},
     {id: "porcelain", name: "도자기", note: "부드러운 유약과 섬세한 테두리"},
-    {id: "paper", name: "종이", note: "작은 종이결과 다정한 편지지"}
+    {id: "paper", name: "종이", note: "작은 종이결과 다정한 편지지"},
+    {id: "honey", name: "꿀", note: "봉긋한 꿀방울과 달콤한 윤기"},
+    {id: "sorbet", name: "셔벗", note: "사르르 녹는 얼음 알갱이"},
+    {id: "knit", name: "뜨개", note: "포근한 실 고리와 작은 코"},
+    {id: "sticker", name: "스티커", note: "도톰한 종이 테두리와 들뜬 귀퉁이"},
+    {id: "pearl", name: "진주", note: "조개빛으로 은은하게 빛나는 표면"}
 ];
 var decorations = [
     {id: "none", name: "없음", note: "재질만 담백하게"},
     {id: "sparkles", name: "반짝별", note: "작은 별빛을 톡톡"},
     {id: "pearls", name: "진주알", note: "동글동글 맺힌 빛방울"},
     {id: "sprinkles", name: "스프링클", note: "알록달록 작은 축하"},
-    {id: "hearts", name: "하트", note: "사랑스러운 마음 한 스푼"}
+    {id: "hearts", name: "하트", note: "사랑스러운 마음 한 스푼"},
+    {id: "bows", name: "리본", note: "작은 선물처럼 살포시 묶어요"},
+    {id: "flowers", name: "꽃송이", note: "동글동글 피어난 작은 꽃"},
+    {id: "moons", name: "초승달", note: "포근한 밤을 담은 달 조각"},
+    {id: "cherries", name: "체리", note: "새콤달콤한 체리 한 쌍"},
+    {id: "paws", name: "발바닥", note: "귀여운 발자국을 콕콕"}
 ];
+var effects = [
+    {id: "prism", name: "프리즘", note: "무지갯빛 조각을 살짝 얹어요"},
+    {id: "aurora", name: "오로라", note: "몽글몽글 번지는 파스텔 빛"},
+    {id: "sugar", name: "설탕가루", note: "반짝이는 설탕을 사르르"},
+    {id: "bubbles", name: "비눗방울", note: "투명한 방울이 동글동글"},
+    {id: "stitches", name: "바느질", note: "가장자리에 다정한 한 땀"},
+    {id: "foil", name: "금박", note: "작은 금빛 조각을 톡톡"}
+];
+var categories = [
+    {id: "dessert", name: "디저트 가게"}, {id: "dreamy", name: "꿈꾸는 빛"},
+    {id: "cozy", name: "포근한 방"}, {id: "craft", name: "작은 공방"}
+];
+var surfaceRoles = ["panel", "dock", "widget", "control"];
 var appearanceKeys = ["flavour", "material", "opacityPercent", "decoration", "surfaceRoundness",
     "glossStrength", "textureStrength", "decorationStrength", "shadowStrength",
-    "customColorsEnabled", "customAccent", "customTint"];
+    "customColorsEnabled", "customAccent", "customTint", "effectLayers", "effectStrength", "surfaceMaterials"];
 
-function look(flavour, material, decoration, roundness, gloss, texture, ornaments, shadow, accent, tint) {
+function inheritedMaterials() {
+    return {panel: "inherit", dock: "inherit", widget: "inherit", control: "inherit"};
+}
+function look(flavour, material, decoration, roundness, gloss, texture, ornaments, shadow, accent, tint, layers, strength) {
     return {flavour: flavour, material: material, opacityPercent: 90, decoration: decoration,
         surfaceRoundness: roundness, glossStrength: gloss, textureStrength: texture,
         decorationStrength: ornaments, shadowStrength: shadow, customColorsEnabled: true,
-        customAccent: accent, customTint: tint};
+        customAccent: accent, customTint: tint, effectLayers: layers ? layers.slice() : [],
+        effectStrength: typeof strength === "number" ? strength : 55, surfaceMaterials: inheritedMaterials()};
 }
 var recipes = [
-    {id: "custard-pudding", name: "커스터드 푸딩", note: "바닐라 크림 위 캐러멜 한 숟갈",
+    {id: "custard-pudding", category: "dessert", name: "커스터드 푸딩", note: "바닐라 크림 위 캐러멜 한 숟갈",
         settings: look("Cream", "pudding", "pearls", 32, 64, 66, 30, 66, "#986026", "#F8D993")},
-    {id: "strawberry-pudding", name: "딸기 푸딩", note: "딸기 시럽과 사랑스러운 하트",
+    {id: "strawberry-pudding", category: "dessert", name: "딸기 푸딩", note: "딸기 시럽과 사랑스러운 하트",
         settings: look("Strawberry", "pudding", "hearts", 32, 60, 58, 38, 62, "#AC4569", "#F8B9CC")},
-    {id: "soda-glass", name: "소다 유리", note: "맑은 소다에 동글동글 빛방울",
+    {id: "soda-glass", category: "dreamy", name: "소다 유리", note: "맑은 소다에 동글동글 빛방울",
         settings: look("Mint", "glass", "pearls", 24, 90, 32, 48, 45, "#287E9A", "#B8EAF4")},
-    {id: "aurora-glass", name: "오로라 유리", note: "보랏빛 유리컵에 반짝별",
+    {id: "aurora-glass", category: "dreamy", name: "오로라 유리", note: "보랏빛 유리컵에 반짝별",
         settings: look("Lavender", "glass", "sparkles", 26, 86, 50, 50, 48, "#7851A9", "#DCC9F4")},
-    {id: "grape-jelly", name: "포도 젤리", note: "탱글탱글 보랏빛 과즙",
+    {id: "grape-jelly", category: "dessert", name: "포도 젤리", note: "탱글탱글 보랏빛 과즙",
         settings: look("Lavender", "jelly", "pearls", 36, 88, 58, 34, 72, "#85479B", "#DDB0EA")},
-    {id: "strawberry-gummy", name: "딸기 구미", note: "쫀득한 딸기 젤리에 하트 톡",
+    {id: "strawberry-gummy", category: "dessert", name: "딸기 구미", note: "쫀득한 딸기 젤리에 하트 톡",
         settings: look("Strawberry", "jelly", "hearts", 36, 82, 60, 42, 68, "#BC4168", "#F4AFC7")},
-    {id: "cloud-marshmallow", name: "구름 마시멜로", note: "뽀얀 구름 위에 작은 별",
+    {id: "cloud-marshmallow", category: "cozy", name: "구름 마시멜로", note: "뽀얀 구름 위에 작은 별",
         settings: look("Lavender", "marshmallow", "sparkles", 40, 24, 72, 32, 62, "#727DA5", "#DEE5FA")},
-    {id: "cocoa-marshmallow", name: "코코아 마시멜로", note: "따뜻한 코코아와 폭신한 한 입",
+    {id: "cocoa-marshmallow", category: "cozy", name: "코코아 마시멜로", note: "따뜻한 코코아와 폭신한 한 입",
         settings: look("Cream", "marshmallow", "hearts", 36, 18, 68, 28, 64, "#8F6054", "#EACBBB")},
-    {id: "rose-porcelain", name: "장미 도자기", note: "장미빛 찻잔과 작은 진주",
+    {id: "rose-porcelain", category: "craft", name: "장미 도자기", note: "장미빛 찻잔과 작은 진주",
         settings: look("Strawberry", "porcelain", "pearls", 22, 72, 34, 25, 42, "#A44D72", "#F0CBDD")},
-    {id: "mint-porcelain", name: "민트 도자기", note: "민트빛 유약에 별빛 한 점",
+    {id: "mint-porcelain", category: "craft", name: "민트 도자기", note: "민트빛 유약에 별빛 한 점",
         settings: look("Mint", "porcelain", "sparkles", 22, 68, 38, 28, 44, "#397D70", "#C1E9DB")},
-    {id: "confetti-paper", name: "색종이 파티", note: "종이결 위 알록달록 축하 조각",
+    {id: "confetti-paper", category: "craft", name: "색종이 파티", note: "종이결 위 알록달록 축하 조각",
         settings: look("Cream", "paper", "sprinkles", 16, 10, 70, 70, 35, "#AA6553", "#F7D5BC")},
-    {id: "lavender-paper", name: "라벤더 편지지", note: "다정한 편지에 하트를 붙여요",
-        settings: look("Lavender", "paper", "hearts", 18, 8, 62, 35, 32, "#7E5AA1", "#DED2EF")}
+    {id: "lavender-paper", category: "craft", name: "라벤더 편지지", note: "다정한 편지에 하트를 붙여요",
+        settings: look("Lavender", "paper", "hearts", 18, 8, 62, 35, 32, "#7E5AA1", "#DED2EF")},
+    {id: "honey-toast", category: "dessert", name: "꿀토스트", note: "따끈한 토스트에 꿀 한 바퀴",
+        settings: look("Cream", "honey", "flowers", 30, 82, 55, 34, 64, "#956020", "#F4CF79", ["foil"], 42)},
+    {id: "lemon-honey", category: "dessert", name: "레몬꿀", note: "상큼한 레몬빛 꿀방울",
+        settings: look("Cream", "honey", "pearls", 32, 86, 48, 36, 58, "#8A7323", "#F2E99B", ["bubbles"], 48)},
+    {id: "peach-sorbet", category: "dessert", name: "복숭아셔벗", note: "복숭아 얼음에 설탕 눈이 사르르",
+        settings: look("Strawberry", "sorbet", "flowers", 36, 24, 72, 38, 48, "#AF5A62", "#F8C4B7", ["sugar"], 58)},
+    {id: "mint-ice", category: "dessert", name: "민트빙수", note: "시원한 민트 얼음과 무지개 조각",
+        settings: look("Mint", "sorbet", "sparkles", 34, 28, 76, 34, 46, "#397C77", "#BDEBDE", ["sugar", "prism"], 44)},
+    {id: "vanilla-knit", category: "cozy", name: "바닐라뜨개", note: "바닐라 우유처럼 포근한 담요",
+        settings: look("Cream", "knit", "paws", 30, 8, 76, 32, 50, "#8A6956", "#F0DDC4", ["stitches"], 62)},
+    {id: "lilac-knit", category: "cozy", name: "라일락뜨개", note: "라일락 실로 묶은 작은 리본",
+        settings: look("Lavender", "knit", "bows", 32, 12, 72, 34, 48, "#816197", "#DECBEA", ["stitches", "sugar"], 40)},
+    {id: "ribbon-sticker", category: "craft", name: "리본스티커", note: "다이어리에 붙인 분홍 선물",
+        settings: look("Strawberry", "sticker", "bows", 22, 32, 42, 52, 56, "#AD4E7D", "#F2C2DB", ["foil"], 38)},
+    {id: "cherry-sticker", category: "craft", name: "체리스티커", note: "체리 스티커와 반짝이는 한 페이지",
+        settings: look("Strawberry", "sticker", "cherries", 20, 38, 48, 56, 52, "#AC4F5B", "#F5C9C7", ["prism"], 38)},
+    {id: "moon-pearl", category: "dreamy", name: "달빛진주", note: "작은 조개에 담긴 은은한 달빛",
+        settings: look("Lavender", "pearl", "moons", 30, 78, 38, 40, 48, "#716395", "#DDD7EF", ["aurora"], 44)},
+    {id: "rainbow-pearl", category: "dreamy", name: "무지개진주", note: "진주 표면을 감싸는 일곱 빛깔",
+        settings: look("Mint", "pearl", "pearls", 28, 86, 44, 38, 50, "#637FA1", "#D3E9ED", ["prism", "foil"], 46)},
+    {id: "galaxy-glass", category: "dreamy", name: "은하수유리", note: "맑은 유리 안에 작은 밤하늘",
+        settings: look("Lavender", "glass", "moons", 28, 92, 42, 46, 52, "#7456A5", "#D9C9F0", ["aurora", "prism"], 54)},
+    {id: "sugar-jelly", category: "dessert", name: "설탕젤리", note: "탱글한 젤리에 반짝 설탕옷",
+        settings: look("Strawberry", "jelly", "cherries", 38, 86, 58, 36, 66, "#AB4978", "#F1B8D8", ["sugar", "bubbles"], 52)}
 ];
 
+function copy(value) {
+    if (Array.isArray(value)) return value.map(copy);
+    if (value !== null && typeof value === "object") {
+        var result = {};
+        Object.keys(value).forEach(function (key) { result[key] = copy(value[key]); });
+        return result;
+    }
+    return value;
+}
+function appearance(options) {
+    var result = {};
+    appearanceKeys.forEach(function (key) {
+        if (options && Object.prototype.hasOwnProperty.call(options, key)) result[key] = copy(options[key]);
+    });
+    return result;
+}
 function recipe(id) {
     for (var i = 0; i < recipes.length; ++i)
-        if (recipes[i].id === id) return Object.assign({}, recipes[i].settings);
+        if (recipes[i].id === id) return copy(recipes[i].settings);
     return null;
+}
+function sameValue(a, b) {
+    if (a === b) return true;
+    if (a === null || b === null || typeof a !== "object" || typeof b !== "object" || Array.isArray(a) !== Array.isArray(b)) return false;
+    var keys = Object.keys(a);
+    return keys.length === Object.keys(b).length && keys.every(function (key) {
+        return Object.prototype.hasOwnProperty.call(b, key) && sameValue(a[key], b[key]);
+    });
 }
 function matchRecipe(options) {
     if (!options || typeof options !== "object") return "";
@@ -71,11 +146,54 @@ function matchRecipe(options) {
             if (!expected.customColorsEnabled && (key === "customAccent" || key === "customTint")) return true;
             if (key === "customAccent" || key === "customTint")
                 return typeof options[key] === "string" && options[key].toUpperCase() === expected[key].toUpperCase();
-            return options[key] === expected[key];
+            return sameValue(options[key], expected[key]);
         });
         if (same) return recipes[i].id;
     }
     return "";
+}
+function effectiveMaterial(options, role) {
+    options = options || {};
+    var overrides = options.surfaceMaterials;
+    var candidate = surfaceRoles.indexOf(role) >= 0 && overrides && typeof overrides === "object" ? overrides[role] : "inherit";
+    if (candidate !== "inherit" && materials.some(function (entry) { return entry.id === candidate; })) return candidate;
+    return materials.some(function (entry) { return entry.id === options.material; }) ? options.material : "milk";
+}
+function isTranslucent(material) { return material === "glass" || material === "translucent"; }
+// A seeded generator makes surprises reproducible in tests and shareable as a
+// saved recipe. Palette and material recipes stay within one visual family.
+function surprise(options, seed, keepColors) {
+    var seedText = String(seed === undefined ? 0 : seed), state = 2166136261;
+    for (var i = 0; i < seedText.length; ++i) state = Math.imul(state ^ seedText.charCodeAt(i), 16777619) >>> 0;
+    function random() { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state / 4294967296; }
+    function pick(values) { return values[Math.floor(random() * values.length)]; }
+    var colourRecipe = pick(recipes);
+    var family = recipes.filter(function (entry) { return entry.category === colourRecipe.category; });
+    var materialRecipe = pick(family);
+    var result = recipe(materialRecipe.id);
+    ["flavour", "customColorsEnabled", "customAccent", "customTint"].forEach(function (key) { result[key] = colourRecipe.settings[key]; });
+    result.decoration = pick([colourRecipe.settings.decoration, materialRecipe.settings.decoration, "none"]);
+    var layerPools = {
+        honey: ["sugar", "bubbles", "foil"], sorbet: ["sugar", "bubbles", "prism"], knit: ["stitches", "sugar"],
+        sticker: ["foil", "prism", "sugar"], pearl: ["prism", "aurora", "foil"], paper: ["stitches", "foil", "sugar"],
+        marshmallow: ["sugar", "stitches", "bubbles"], glass: ["prism", "aurora", "bubbles"],
+        pudding: ["sugar", "foil", "bubbles"], jelly: ["bubbles", "sugar", "prism"], porcelain: ["foil", "prism", "aurora"]
+    };
+    var pool = (layerPools[result.material] || ["prism", "sugar", "bubbles"]).slice();
+    var amount = random();
+    var count = amount < 0.15 ? 0 : amount < 0.7 ? 1 : 2;
+    result.effectLayers = [];
+    for (var layer = 0; layer < count; ++layer) {
+        var chosen = Math.floor(random() * pool.length);
+        result.effectLayers.push(pool.splice(chosen, 1)[0]);
+    }
+    result.effectStrength = 40 + Math.floor(random() * 31);
+    if (keepColors && options) {
+        ["flavour", "customColorsEnabled", "customAccent", "customTint"].forEach(function (key) {
+            if (Object.prototype.hasOwnProperty.call(options, key)) result[key] = options[key];
+        });
+    }
+    return result;
 }
 function validHex(value) {
     return typeof value === "string" && value.length === 7 && /^#[0-9A-Fa-f]{6}$/.test(value);
@@ -120,20 +238,26 @@ function surfaceTone(palette, material) {
         return mix(palette.paper, palette.wallpaper, 0.32);
     if (material === "jelly") return mix(palette.paper, palette.tint, 0.28);
     if (material === "pudding") return mix(palette.paper, palette.tint, 0.10);
+    if (material === "honey") return mix(palette.paper, palette.tint, 0.20);
+    if (material === "sorbet") return mix(palette.paper, palette.tint, 0.18);
+    if (material === "knit") return mix(palette.paper, palette.tint, 0.06);
+    if (material === "sticker") return mix(palette.paper, palette.tint, 0.04);
+    if (material === "pearl") return mix(palette.paper, palette.tint, 0.08);
     return palette.paper;
 }
 // Text can appear on cards, highlighted controls, and the wallpaper-tinted
 // panel. For translucent panels, check both worst-case desktop extremes.
 function textBackgrounds(palette, options) {
     var panel = mix(palette.paper, palette.wallpaper, 0.32);
-    var body = surfaceTone(palette, options ? options.material : "milk");
-    var backgrounds = [palette.paper, palette.card, palette.tint, panel, body,
+    var backgrounds = [palette.paper, palette.card, palette.tint, panel,
         mix(palette.paper, palette.berry, 0.08), mix(palette.tint, palette.berry, 0.15)];
-    if (options && (options.material === "glass" || options.material === "translucent")) {
-        var opacity = typeof options.opacityPercent === "number" ? Math.max(82, Math.min(96, options.opacityPercent)) / 100 : 0.9;
-        backgrounds.push(mix("#000000", body, opacity), mix("#FFFFFF", body, opacity));
-    }
-    return backgrounds;
+    var opacity = options && typeof options.opacityPercent === "number" ? Math.max(82, Math.min(96, options.opacityPercent)) / 100 : 0.9;
+    [undefined].concat(surfaceRoles).forEach(function (role) {
+        var material = effectiveMaterial(options, role), body = surfaceTone(palette, material);
+        backgrounds.push(body);
+        if (isTranslucent(material)) backgrounds.push(mix("#000000", body, opacity), mix("#FFFFFF", body, opacity));
+    });
+    return backgrounds.filter(function (colour, index) { return backgrounds.indexOf(colour) === index; });
 }
 function resolvePalette(base, options, dark) {
     var result = Object.assign({}, base);

@@ -1,0 +1,371 @@
+// SPDX-License-Identifier: MIT
+import QtQuick
+import QtTest
+import "../../companion-shell" as Shell
+import "../../companion-shell/ThemeCatalog.js" as Catalog
+
+Item {
+    id: root
+    width: 840
+    height: 840
+    Component {
+        id: workspaceComponent
+        Item {
+            width: 820
+            height: 820
+            property alias theme: config
+            property alias appearance: appearance
+            property alias viewport: viewport
+            Shell.Config { id: config }
+            Shell.FocusScrollView {
+                id: viewport
+                width: 800
+                height: 800
+                Shell.AppearanceSettings {
+                    id: appearance
+                    width: viewport.availableWidth
+                    theme: config
+                }
+            }
+        }
+    }
+    Component {
+        id: surfaceComponent
+        Shell.MaterialSurface { x: 20; y: 20; z: 100; width: 260; height: 150; color: "#F5D8E3"; radius: 28 }
+    }
+    Component {
+        id: buttonComponent
+        Shell.TouchButton { x: 20; y: 20; z: 100; width: 200; text: "말랑한 버튼" }
+    }
+    TestCase {
+        id: test
+        name: "PlayfulThemeLab"
+        when: windowShown
+        property var workspace
+        property var config
+        property var studio
+        property var store
+        property var specimens: []
+        function init() {
+            failOnWarning(/.*/);
+            workspace = createTemporaryObject(workspaceComponent, root);
+            verify(workspace !== null);
+            config = workspace.theme;
+            studio = findChild(workspace.appearance, "themeStudio");
+            store = findChild(config, "settingsStore");
+            config.pendingOptions = null;
+            config.queuedOptions = null;
+            config.applyOptions(config.normalized({appearanceMode: "light", animationsEnabled: false, reducedMotion: true}));
+            store.writeCount = 0;
+            specimens = [];
+            wait(10);
+        }
+        function cleanup() {
+            // The separately captured specimens reference workspace's Config.
+            // Dispose of them before QtTest tears down that temporary workspace.
+            for (const item of specimens) item.destroy();
+            specimens = [];
+            wait(0);
+        }
+        function specimen(component, properties) {
+            const item = createTemporaryObject(component, root, properties);
+            verify(item !== null);
+            specimens.push(item);
+            return item;
+        }
+        function flush() {
+            for (let i = 0; i < 4 && (config.pendingOptions || config.queuedOptions); i++) {
+                if (config.pendingOptions) store.finishSave();
+                wait(0);
+            }
+            compare(config.pendingOptions, null);
+            compare(config.queuedOptions, null);
+        }
+        function control(name) {
+            const item = findChild(workspace.appearance, name);
+            verify(item !== null, name + " exists");
+            return item;
+        }
+        function activate(name) {
+            const item = control(name);
+            verify(item.width >= 48 && item.height >= 48, name + " has a touch target");
+            item.forceActiveFocus(Qt.TabFocusReason);
+            wait(20);
+            keyClick(Qt.Key_Space);
+            return item;
+        }
+        function test_effects_are_distinct_composable_and_clear_cached_paint() {
+            const surface = specimen(surfaceComponent, {
+                theme: config, materialOverride: "milk", decorationOverride: "none",
+                effectLayersOverride: [], effectStrengthOverride: 100});
+            verify(waitForRendering(surface));
+            wait(30);
+            const plain = grabImage(surface);
+            const images = [];
+            for (const effect of ["prism", "aurora", "sugar", "bubbles", "stitches", "foil"]) {
+                surface.effectLayersOverride = [effect];
+                tryVerify(() => !grabImage(surface).equals(plain), 1000, effect + " is visibly painted");
+                const painted = grabImage(surface);
+                fuzzyCompare(painted.pixel(130, 75), "#F5D8E3", 0.005, "effects leave the text bed untouched");
+                for (const previous of images) verify(!painted.equals(previous), effect + " has its own pattern");
+                images.push(painted);
+            }
+            surface.effectLayersOverride = ["prism", "bubbles"];
+            wait(30);
+            const layered = grabImage(surface);
+            verify(!layered.equals(images[0]) && !layered.equals(images[3]), "both selected layers are visible");
+            surface.effectStrengthOverride = 0;
+            tryVerify(() => grabImage(surface).equals(plain), 1000, "zero strength removes all effect pixels");
+            surface.effectStrengthOverride = 100;
+            surface.effectLayersOverride = [];
+            tryVerify(() => grabImage(surface).equals(plain), 1000, "removing layers also removes their cached paint");
+        }
+        function test_roles_resolve_independently_and_keep_solid_fallbacks() {
+            config.applyOptions(config.normalized({material: "pudding", surfaceMaterials: {
+                panel: "glass", dock: "jelly", widget: "knit", control: "sticker"}}));
+            compare(config.usesBackdropBlur, true);
+            const expected = {panel: "glass", dock: "jelly", widget: "knit", control: "sticker"};
+            for (const role of Object.keys(expected)) {
+                const surface = specimen(surfaceComponent, {theme: config, surfaceRole: role});
+                compare(surface.finish, expected[role]);
+                compare(config.surfaceColor(false, role).a, 1);
+            }
+            fuzzyCompare(config.surfaceColor(true, "panel").a, 0.90, 0.005);
+            compare(config.surfaceColor(true, "dock").a, 1);
+            const forced = specimen(surfaceComponent, {
+                theme: config, surfaceRole: "widget", materialOverride: "honey"});
+            compare(forced.finish, "honey");
+            verify(config.setSurfaceMaterial("panel", "inherit"));
+            verify(config.setSurfaceMaterial("dock", "glass"));
+            flush();
+            compare(config.usesBackdropBlur, true, "an independently glass dock starts blur monitoring");
+            compare(config.surfaceColor(true, "panel").a, 1);
+            fuzzyCompare(config.surfaceColor(true, "dock").a, 0.90, 0.005);
+            verify(config.setSurfaceMaterial("dock", "inherit"));
+            flush();
+            compare(config.usesBackdropBlur, false);
+        }
+        function test_role_selectors_update_the_live_preview_with_keyboard_input() {
+            studio.mode = "mix";
+            workspace.viewport.width = 300;
+            workspace.viewport.height = 240;
+            wait(20);
+            const panel = control("surfaceMaterial_panel");
+            panel.forceActiveFocus(Qt.TabFocusReason);
+            wait(20);
+            const point = panel.mapToItem(workspace.viewport, 0, 0);
+            verify(panel.width >= 48 && panel.height >= 48);
+            verify(point.x >= 0 && point.x + panel.width <= 301);
+            verify(point.y >= 0 && point.y + panel.height <= 241);
+            keyClick(Qt.Key_Space);
+            tryCompare(panel.popup, "visible", true);
+            verify(panel.popup.height <= 300);
+            keyClick(Qt.Key_End);
+            keyClick(Qt.Key_Return);
+            compare(config.editingOptions.surfaceMaterials.panel, "pearl");
+            compare(config.surfaceMaterials.panel, "inherit");
+            const preview = control("liveThemePreview");
+            compare(findChild(preview, "previewPanel").finish, "pearl");
+            flush();
+            compare(config.surfaceMaterials.panel, "pearl");
+            const dock = control("surfaceMaterial_dock");
+            dock.forceActiveFocus(Qt.TabFocusReason);
+            wait(20);
+            keyClick(Qt.Key_Space);
+            tryCompare(dock.popup, "visible", true);
+            keyClick(Qt.Key_Home);
+            for (let i = 0; i < 5; i++) keyClick(Qt.Key_Down);
+            keyClick(Qt.Key_Return);
+            compare(config.editingOptions.surfaceMaterials.dock, "glass");
+            flush();
+            compare(findChild(preview, "previewDock").finish, "glass");
+        }
+        function test_effect_controls_limit_two_and_allow_replacement() {
+            studio.mode = "mix";
+            activate("effect_prism");
+            activate("effect_sugar");
+            compare(config.editingOptions.effectLayers.join(","), "prism,sugar");
+            compare(control("effect_foil").enabled, false, "a third effect is visibly unavailable");
+            activate("effect_prism");
+            compare(control("effect_foil").enabled, true);
+            activate("effect_foil");
+            compare(config.editingOptions.effectLayers.join(","), "sugar,foil");
+            flush();
+            compare(config.effectLayers.join(","), "sugar,foil");
+        }
+        function test_favorite_is_separate_from_recipe_selection_and_private_to_exports() {
+            const initialMaterial = config.material;
+            const favorite = control("favoriteTheme_custard-pudding");
+            favorite.forceActiveFocus(Qt.TabFocusReason);
+            wait(20);
+            mouseClick(favorite, favorite.width / 2, favorite.height / 2);
+            compare(config.editingOptions.favoriteThemes.join(","), "custard-pudding");
+            compare(config.editingOptions.material, initialMaterial);
+            compare(config.activeThemeRecipe, "");
+            flush();
+            studio.recipeFilter = "favorites";
+            wait(20);
+            compare(studio.filteredRecipes.length, 1);
+            compare(studio.filteredRecipes[0].id, "custard-pudding");
+            activate("themeRecipe_custard-pudding");
+            flush();
+            compare(config.material, "pudding");
+            compare(config.favoriteThemes.join(","), "custard-pudding");
+            const backup = JSON.parse(config.exportCustomization());
+            verify(!Object.prototype.hasOwnProperty.call(backup.settings, "favoriteThemes"));
+            activate("favoriteTheme_custard-pudding");
+            flush();
+            compare(studio.filteredRecipes.length, 0);
+            verify(control("recipeFilter_favorites").activeFocus, "removing the focused card keeps keyboard focus in the gallery");
+        }
+        function test_unrelated_edits_keep_recipe_cards_in_place() {
+            const original = control("themeRecipe_custard-pudding");
+            config.setOption("memo", "메모 편집"); flush();
+            compare(control("themeRecipe_custard-pudding"), original);
+            config.setOption("glossStrength", 95); flush();
+            compare(control("themeRecipe_custard-pudding"), original);
+            config.toggleFavoriteTheme("custard-pudding"); flush();
+            compare(control("themeRecipe_custard-pudding"), original);
+        }
+        function test_gallery_filters_and_more_keep_the_gallery_bounded() {
+            compare(studio.filteredRecipes.length, 24);
+            compare(studio.displayedRecipes.length, 8);
+            const more = control("moreThemes");
+            more.forceActiveFocus(Qt.TabFocusReason);
+            wait(20);
+            keyClick(Qt.Key_Space);
+            compare(studio.displayedRecipes.length, 16);
+            studio.recipeFilter = "cozy";
+            wait(20);
+            verify(studio.filteredRecipes.length > 0 && studio.filteredRecipes.length < 24);
+            for (const recipe of studio.filteredRecipes) compare(recipe.category, "cozy");
+            compare(studio.galleryLimit, 8);
+            studio.recipeFilter = "favorites";
+            wait(20);
+            compare(studio.displayedRecipes.length, 0);
+        }
+        function test_shuffle_preserves_private_choices_and_kept_colors() {
+            config.applyOptions(config.normalized({flavour: "Mint", customColorsEnabled: true,
+                customAccent: "#126755", customTint: "#B9F1DB", memo: "나만의 메모", pinnedApps: ["my.app"],
+                widgetEnabled: ["memo"], islandWidth: 420, appearanceMode: "dark", fontChoice: "system",
+                pressResponse: "tilt", reducedMotion: true, animationsEnabled: false}));
+            activate("shuffleThemeKeepColors");
+            verify(config.canUndoTheme);
+            compare(config.editingOptions.flavour, "Mint");
+            compare(config.editingOptions.customAccent, "#126755");
+            compare(config.editingOptions.customTint, "#B9F1DB");
+            compare(config.editingOptions.customColorsEnabled, true);
+            flush();
+            compare(config.memo, "나만의 메모");
+            compare(config.pinnedApps[0], "my.app");
+            compare(config.widgetEnabled.join(","), "memo");
+            compare(config.islandWidth, 420);
+            compare(config.appearanceMode, "dark");
+            compare(config.fontChoice, "system");
+            compare(config.pressResponse, "tilt");
+            compare(config.reducedMotion, true);
+            compare(config.animationsEnabled, false);
+        }
+        function test_theme_undo_can_retry_after_a_failed_write() {
+            config.applyThemeRecipe("custard-pudding"); flush();
+            config.applyThemeRecipe("moon-pearl"); flush();
+            compare(config.material, "pearl");
+            verify(config.canUndoTheme);
+            activate("undoTheme");
+            compare(config.editingOptions.material, "pudding");
+            compare(config.canUndoTheme, false, "the pending undo cannot be double submitted");
+            store.failSave();
+            compare(config.material, "pearl");
+            compare(config.canUndoTheme, true, "a failed write retains the restore target");
+            activate("undoTheme"); flush();
+            compare(config.material, "pudding");
+            compare(config.canUndoTheme, false);
+        }
+        function test_undo_behind_a_pending_recipe_restores_the_latest_previous_look() {
+            config.applyThemeRecipe("custard-pudding");
+            config.applyThemeRecipe("moon-pearl");
+            verify(config.undoThemeChange());
+            compare(config.editingOptions.material, "pudding");
+            flush();
+            compare(config.material, "pudding");
+            compare(config.activeThemeRecipe, "custard-pudding");
+            compare(config.canUndoTheme, false);
+        }
+        function test_failed_replacement_preserves_the_existing_theme_undo_data() {
+            return [{tag: "reset"}, {tag: "import"}, {tag: "profile"}];
+        }
+        function test_failed_replacement_preserves_the_existing_theme_undo(data) {
+            config.saveProfile("처음 모습"); flush();
+            config.applyThemeRecipe("custard-pudding"); flush();
+            config.applyThemeRecipe("moon-pearl"); flush();
+            if (data.tag === "reset") verify(config.resetCustomization());
+            else if (data.tag === "profile") verify(config.applyProfile("처음 모습"));
+            else verify(config.importCustomization(JSON.stringify({format: "marshmallow-customization", version: 1,
+                settings: Catalog.recipe("mint-ice")})));
+            compare(config.canUndoTheme, false, "a pending replacement cannot race with another restore");
+            store.failSave();
+            compare(config.material, "pearl");
+            verify(config.canUndoTheme, "failed replacement keeps the prior saved undo target");
+            verify(config.undoThemeChange()); flush();
+            compare(config.material, "pudding");
+        }
+        function test_saved_replacement_consumes_only_its_own_undo_generation() {
+            config.applyThemeRecipe("custard-pudding"); flush();
+            config.applyThemeRecipe("moon-pearl"); flush();
+            config.resetCustomization(); flush();
+            compare(config.canUndoTheme, false);
+            config.applyThemeRecipe("honey-toast"); flush();
+            config.resetCustomization();
+            config.applyThemeRecipe("mint-ice");
+            store.finishSave();
+            verify(config.canUndoTheme, "the old reset cannot clear the later recipe's restore target");
+            flush();
+            compare(config.material, "sorbet");
+            verify(config.undoThemeChange()); flush();
+            compare(config.material, "milk");
+        }
+        function test_extended_profile_roundtrip_is_deep_and_excludes_favorites() {
+            config.applyOptions(config.normalized({surfaceMaterials: {panel: "pearl", dock: "glass", widget: "knit", control: "jelly"},
+                effectLayers: ["aurora", "foil"], effectStrength: 75, pressResponse: "squish", favoriteThemes: ["moon-pearl"]}));
+            verify(config.saveProfile("달빛 놀이")); flush();
+            const exported = config.exportCustomization();
+            config.setSurfaceMaterial("dock", "honey");
+            config.setOption("effectLayers", ["sugar"]); flush();
+            compare(config.customProfiles[0].settings.surfaceMaterials.dock, "glass");
+            compare(config.customProfiles[0].settings.effectLayers.join(","), "aurora,foil");
+            verify(config.importCustomization(exported)); flush();
+            compare(config.surfaceMaterials.dock, "glass");
+            compare(config.effectLayers.join(","), "aurora,foil");
+            compare(config.effectStrength, 75);
+            compare(config.pressResponse, "squish");
+            compare(config.favoriteThemes.join(","), "moon-pearl");
+        }
+        function test_press_responses_respect_every_motion_off_switch() {
+            const button = specimen(buttonComponent, {theme: config});
+            verify(button !== null);
+            const surface = button.background;
+            for (const response of ["classic", "squish", "lift", "tilt"]) {
+                config.applyOptions(config.normalized({pressResponse: response, animationsEnabled: true,
+                    reducedMotion: false, motionStrength: 1, motionDistance: 16}));
+                mousePress(button, 100, 24);
+                tryVerify(() => surface.effectivePressure > 0.99, 1000);
+                if (response === "squish") verify(surface.responseScaleX > 1 && surface.responseScaleY < 1);
+                if (response === "lift") verify(surface.responseLift < 0);
+                if (response === "tilt") verify(Math.abs(surface.responseRotation) > 0);
+                mouseRelease(button, 100, 24);
+                for (const off of [{reducedMotion: true}, {animationsEnabled: false}, {motionStrength: 0}, {motionDistance: 0}]) {
+                    config.applyOptions(config.normalized(Object.assign({pressResponse: response, animationsEnabled: true,
+                        reducedMotion: false, motionStrength: 1, motionDistance: 16}, off)));
+                    mousePress(button, 100, 24);
+                    compare(surface.responseScaleX, 1);
+                    compare(surface.responseScaleY, 1);
+                    compare(surface.responseRotation, 0);
+                    compare(surface.responseLift, 0);
+                    compare(surface.contentOffsetX, 0);
+                    compare(surface.contentOffset, 0);
+                    mouseRelease(button, 100, 24);
+                }
+            }
+        }
+    }
+}

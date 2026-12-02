@@ -113,7 +113,7 @@ TestCase {
         verify(!config.setOptions(null));
         verify(!config.setOptions([]));
         compare(store.writeCount, 0);
-        compare(config.schemaVersion, 3);
+        compare(config.schemaVersion, 4);
     }
     function test_two_rapid_toggles_return_to_original_choice() {
         verify(config.toggleOption("islandEnabled"));

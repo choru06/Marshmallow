@@ -31,12 +31,15 @@ FocusScope {
     component Frame: MaterialSurface {
         id: frame
         theme: board.theme
+        surfaceRole: "widget"
         property string title: ""
         property string symbol: ""
         default property alias contents: body.data
         implicitHeight: body.implicitHeight + 28
         radius: typeof board.theme.surfaceRoundness === "number" ? board.theme.surfaceRoundness : 24
-        color: board.shell.panelColor
+        // DesktopWidgets has no compositor blur region; keep its text bed opaque.
+        color: typeof board.theme.surfaceColor === "function"
+               ? board.theme.surfaceColor(false, "widget") : board.shell.panelColor
         border.color: board.theme.stroke
         border.width: 1
         ColumnLayout {

@@ -23,6 +23,10 @@ Scope {
     property bool customColorsEnabled: false
     property string customAccent: "#A34F70"
     property string customTint: "#F5CEDB"
+    property var effectLayers: []
+    property int effectStrength: 55
+    property var surfaceMaterials: ({panel: "inherit", dock: "inherit", widget: "inherit", control: "inherit"})
+    property var favoriteThemes: []
     property bool styleApps: false
     property bool dockAutoHide: true
     property var pinnedApps: defaultPinned
@@ -47,7 +51,7 @@ Scope {
     property bool islandShowNotices: true
     property int islandAutoCollapseSeconds: 6
     property int islandWidth: 360
-    property int schemaVersion: 3
+    property int schemaVersion: 4
     property var customProfiles: []
     property string memo: ""
     property bool tipsSeen: false
@@ -56,6 +60,7 @@ Scope {
     property bool useSystemFont: false
     property bool animationsEnabled: true
     property bool reducedMotion: false
+    property string pressResponse: "classic"
     property real motionStrength: 1
     property real speed: 1
     property real animationScale: 1 / speed
@@ -127,24 +132,30 @@ Scope {
     readonly property var palettes: isDark ? darkPalettes : lightPalettes
     readonly property var palette: ThemeCatalog.resolvePalette(palettes[flavour] || palettes.Strawberry,
         {customColorsEnabled: customColorsEnabled, customAccent: customAccent, customTint: customTint,
-         material: material, opacityPercent: opacityPercent}, isDark)
+         material: material, opacityPercent: opacityPercent, surfaceMaterials: surfaceMaterials}, isDark)
     readonly property color paper: palette.paper
     readonly property color wallpaper: palette.wallpaper
     // Day uses the wallpaper’s middle foreground band, night uses the native dark window tone.
     readonly property color wallpaperTint: Qt.tint(paper, Qt.rgba(wallpaper.r, wallpaper.g, wallpaper.b, 0.32))
     readonly property color materialBodyColor: ThemeCatalog.surfaceTone(palette, material)
     readonly property real translucentOpacity: opacityPercent / 100
-    readonly property bool usesBackdropBlur: material === "translucent" || material === "glass"
-    function surfaceColor(blurAvailable) {
-        if (usesBackdropBlur && blurAvailable)
-            return Qt.rgba(materialBodyColor.r, materialBodyColor.g, materialBodyColor.b, translucentOpacity);
-        return materialBodyColor;
+    readonly property var materialOptions: ({material: material, surfaceMaterials: surfaceMaterials})
+    // Only panel and dock own native blur regions. Their overrides can enable
+    // the compositor monitor even when the overall theme uses an opaque material.
+    readonly property bool usesBackdropBlur: ThemeCatalog.isTranslucent(ThemeCatalog.effectiveMaterial(materialOptions, "panel"))
+        || ThemeCatalog.isTranslucent(ThemeCatalog.effectiveMaterial(materialOptions, "dock"))
+    readonly property bool glassInk: [undefined].concat(ThemeCatalog.surfaceRoles).some(role => ThemeCatalog.isTranslucent(ThemeCatalog.effectiveMaterial(materialOptions, role)))
+    function surfaceColor(blurAvailable, role) {
+        const selected = ThemeCatalog.effectiveMaterial(materialOptions, role);
+        const body = ThemeCatalog.rgb(ThemeCatalog.surfaceTone(palette, selected));
+        return Qt.rgba(body[0] / 255, body[1] / 255, body[2] / 255,
+            ThemeCatalog.isTranslucent(selected) && blurAvailable ? translucentOpacity : 1);
     }
     readonly property color card: palette.card
     readonly property color ink: palette.ink
-    readonly property color secondary: !customColorsEnabled && (material === "translucent" || material === "glass") ? Qt.tint(palette.secondary, Qt.rgba(ink.r, ink.g, ink.b, 0.65)) : palette.secondary
+    readonly property color secondary: !customColorsEnabled && glassInk ? Qt.tint(palette.secondary, Qt.rgba(ink.r, ink.g, ink.b, 0.65)) : palette.secondary
     readonly property color tint: palette.tint
-    readonly property color berry: !customColorsEnabled && (material === "translucent" || material === "glass") ? Qt.tint(palette.berry, Qt.rgba(ink.r, ink.g, ink.b, 0.57)) : palette.berry
+    readonly property color berry: !customColorsEnabled && glassInk ? Qt.tint(palette.berry, Qt.rgba(ink.r, ink.g, ink.b, 0.57)) : palette.berry
     readonly property color stroke: Qt.tint(paper, Qt.rgba(berry.r, berry.g, berry.b, 0.24))
     readonly property color hover: Qt.tint(paper, Qt.rgba(berry.r, berry.g, berry.b, 0.08))
     readonly property color pressed: Qt.tint(tint, Qt.rgba(berry.r, berry.g, berry.b, 0.15))
@@ -180,13 +191,24 @@ Scope {
         onSaveFailed: {
             config.pendingOptions = null;
             config.queuedOptions = null;
+            config.pendingUndoGeneration = 0;
+            config.queuedUndoGeneration = 0;
+            config.pendingMessage = "";
+            config.queuedMessage = "";
             config.settingsMessage = "설정을 저장하지 못했습니다. 설정 폴더의 쓰기 권한을 확인하세요.";
         }
         onSaved: {
             // Commit precisely the snapshot that finished, never a newer pending edit.
             const saved = config.pendingOptions;
+            const undoGeneration = config.pendingUndoGeneration;
             config.pendingOptions = null;
+            config.pendingUndoGeneration = 0;
             config.applyOptions(saved);
+            // An undo or full customization replacement consumes only the
+            // history attached to that successful write. Older completions must
+            // not clear the history of a newer recipe still in the queue.
+            if (undoGeneration > 0 && undoGeneration === config.themeUndoGeneration)
+                config.themeUndoOptions = null;
             config.settingsMessage = config.pendingMessage;
             if (config.queuedOptions) Qt.callLater(config.flushOptions);
         }
@@ -197,12 +219,22 @@ Scope {
     property string pendingMessage: ""
     property string queuedMessage: ""
     property bool settingsWritable: true
+    property var themeUndoOptions: null
+    property int themeUndoGeneration: 0
+    // A nonzero marker consumes that generation after a successful undo or
+    // replacement. Failed writes retain the snapshot and become retryable.
+    property int pendingUndoGeneration: 0
+    property int queuedUndoGeneration: 0
+    readonly property bool canUndoTheme: settingsWritable && themeUndoOptions !== null
+        && pendingUndoGeneration !== themeUndoGeneration && queuedUndoGeneration !== themeUndoGeneration
     // Controls show the newest requested choices while surfaces keep the last
     // successfully saved appearance. This also lets a quick edit be reversed.
     readonly property var editingOptions: currentOptions()
     readonly property var themeRecipes: ThemeCatalog.recipes
     readonly property var materialCatalog: ThemeCatalog.materials
     readonly property var decorationCatalog: ThemeCatalog.decorations
+    readonly property var effectCatalog: ThemeCatalog.effects
+    readonly property var categoryCatalog: ThemeCatalog.categories
     readonly property string activeThemeRecipe: ThemeCatalog.matchRecipe(editingOptions)
     readonly property var widgetCatalog: [
         {key: "clock", name: "시계와 오늘", note: "시각·날짜와 마시멜로"},
@@ -215,30 +247,33 @@ Scope {
     }
     function applyOptions(values) {
         if (values) {
-            for (const key of Object.keys(values)) config[key] = values[key];
+            for (const key of Object.keys(values)) config[key] = SettingsSchema.clone(values[key]);
         }
     }
     function currentOptions() {
         const source = queuedOptions || pendingOptions;
-        if (source) return Object.assign({}, source);
+        if (source) return SettingsSchema.clone(source);
         const options = {};
-        for (const name of Object.keys(normalized({}))) options[name] = config[name];
+        for (const name of Object.keys(normalized({}))) options[name] = SettingsSchema.clone(config[name]);
         return options;
     }
     function flushOptions() {
         if (pendingOptions || !queuedOptions) return;
         pendingOptions = queuedOptions;
         pendingMessage = queuedMessage;
+        pendingUndoGeneration = queuedUndoGeneration;
         queuedOptions = null;
         queuedMessage = "";
+        queuedUndoGeneration = 0;
         store.setText(JSON.stringify(pendingOptions, null, 2) + "\n");
     }
-    function setOptions(values, message) {
+    function setOptions(values, message, undoGeneration) {
         if (!settingsWritable) {
             settingsMessage = "더 새로운 버전의 설정 파일입니다. 해당 버전의 셸에서 변경해 주세요.";
             return false;
         }
         if (!SettingsSchema.isObject(values)) return false;
+        const inheritedUndo = queuedOptions ? queuedUndoGeneration : pendingOptions ? pendingUndoGeneration : 0;
         const options = currentOptions();
         let recognized = false;
         for (const key of Object.keys(values)) {
@@ -252,6 +287,7 @@ Scope {
             options.fontChoice = values.useSystemFont === true ? "system" : "suit";
         queuedOptions = normalized(options);
         queuedMessage = message || "";
+        queuedUndoGeneration = typeof undoGeneration === "number" ? undoGeneration : inheritedUndo;
         flushOptions();
         return true;
     }
@@ -266,11 +302,50 @@ Scope {
     }
     function applyPreset(id) {
         const values = SettingsSchema.preset(id);
-        return values ? setOptions(values, "프리셋을 적용했습니다.") : false;
+        return values ? replaceCustomization(values, "프리셋을 적용했습니다.") : false;
     }
     function applyThemeRecipe(id) {
         const values = ThemeCatalog.recipe(id);
-        return values ? setOptions(values, "테마를 적용했습니다. 재질과 장식을 자유롭게 조합해 보세요.") : false;
+        return values ? changeTheme(values, "테마를 적용했습니다. 재질과 장식을 자유롭게 조합해 보세요.") : false;
+    }
+    function changeTheme(values, message) {
+        if (!settingsWritable) return setOptions(values, message);
+        themeUndoOptions = ThemeCatalog.appearance(currentOptions());
+        themeUndoGeneration += 1;
+        return setOptions(values, message, 0);
+    }
+    function shuffleTheme(keepColors) {
+        const values = ThemeCatalog.surprise(currentOptions(), Math.floor(Math.random() * 4294967296), keepColors === true);
+        return changeTheme(values, keepColors ? "색상은 그대로, 새로운 재질과 장식을 골랐습니다." : "새로운 조합을 골랐습니다. 마음에 들면 프리셋으로 저장해 보세요.");
+    }
+    function undoThemeChange() {
+        if (!canUndoTheme) return false;
+        return setOptions(themeUndoOptions, "이전 테마 조합으로 돌아왔습니다.", themeUndoGeneration);
+    }
+    function clearThemeUndo() {
+        themeUndoGeneration += 1;
+        themeUndoOptions = null;
+    }
+    function replaceCustomization(values, message) {
+        // Keep the previous theme available until this replacement is durable.
+        // If another recipe is chosen meanwhile, its newer generation survives.
+        return setOptions(values, message, themeUndoOptions !== null ? themeUndoGeneration : 0);
+    }
+    function setSurfaceMaterial(role, id) {
+        if (SettingsSchema.surfaceRoles.indexOf(role) < 0 || (id !== "inherit" && SettingsSchema.materialIds.indexOf(id) < 0)) return false;
+        const overrides = SettingsSchema.clone(currentOptions().surfaceMaterials);
+        overrides[role] = id;
+        return setOptions({surfaceMaterials: overrides});
+    }
+    function toggleFavoriteTheme(id) {
+        if (!ThemeCatalog.recipe(id)) return false;
+        const favorites = currentOptions().favoriteThemes;
+        const exists = favorites.indexOf(id) >= 0;
+        if (!exists && favorites.length >= 32) {
+            settingsMessage = "즐겨찾기는 32개까지 담을 수 있습니다.";
+            return false;
+        }
+        return setOptions({favoriteThemes: exists ? favorites.filter(value => value !== id) : favorites.concat([id])});
     }
     function saveProfile(name) {
         name = typeof name === "string" ? name.trim().slice(0, 32) : "";
@@ -287,7 +362,7 @@ Scope {
     }
     function applyProfile(name) {
         const found = currentOptions().customProfiles.find(p => p.name === name);
-        return found ? setOptions(found.settings, "프리셋을 적용했습니다.") : false;
+        return found ? replaceCustomization(found.settings, "프리셋을 적용했습니다.") : false;
     }
     function removeProfile(name) {
         return setOptions({customProfiles: currentOptions().customProfiles.filter(p => p.name !== name)}, "프리셋을 삭제했습니다.");
@@ -296,14 +371,14 @@ Scope {
     function importCustomization(text) {
         try {
             const values = SettingsSchema.importProfile(text, {travel: Design.travel, displayRadius: Design.displayRadius});
-            return setOptions(values, "가져온 설정을 적용했습니다.");
+            return replaceCustomization(values, "가져온 설정을 적용했습니다.");
         } catch (error) {
             settingsMessage = error.message;
             return false;
         }
     }
     function resetCustomization() {
-        return setOptions(SettingsSchema.profile(normalized({})), "모양·위젯·아일랜드를 기본값으로 되돌렸습니다.");
+        return replaceCustomization(SettingsSchema.profile(normalized({})), "모양·위젯·아일랜드를 기본값으로 되돌렸습니다.");
     }
     function widgetName(key) {
         const found = widgetCatalog.find(item => item.key === key);
@@ -330,7 +405,11 @@ Scope {
                 const data = JSON.parse(raw);
                 if (data === null || typeof data !== "object" || Array.isArray(data))
                     throw new Error("Invalid settings");
-                if (typeof data.schemaVersion === "number" && data.schemaVersion > SettingsSchema.schemaVersion) {
+                if (Object.prototype.hasOwnProperty.call(data, "schemaVersion")
+                    && (typeof data.schemaVersion !== "number" || !Number.isInteger(data.schemaVersion) || data.schemaVersion < 0)) {
+                    settingsWritable = false;
+                    settingsMessage = "설정 파일의 버전 정보를 확인할 수 없습니다. 파일을 확인해 주세요.";
+                } else if (typeof data.schemaVersion === "number" && data.schemaVersion > SettingsSchema.schemaVersion) {
                     settingsWritable = false;
                     settingsMessage = "더 새로운 버전의 설정 파일입니다. 기본 모양으로 실행합니다.";
                 } else {

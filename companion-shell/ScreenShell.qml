@@ -16,7 +16,10 @@ Scope {
     required property var theme
     required property var clock
     property bool blurAvailable: false
-    readonly property color panelColor: theme.surfaceColor(blurAvailable)
+    readonly property bool panelBlurAvailable: blurAvailable && theme.surfaceColor(true, "panel").a < 1
+    readonly property bool dockBlurAvailable: blurAvailable && theme.surfaceColor(true, "dock").a < 1
+    readonly property color panelColor: theme.surfaceColor(panelBlurAvailable, "panel")
+    readonly property color dockColor: theme.surfaceColor(dockBlurAvailable, "dock")
     property string page: ""
     property string appearanceSection: "appearance"
     property string displayedPage: ""
@@ -542,7 +545,7 @@ Scope {
         visible: scene.flatClock
         anchors { top: true; left: true; right: true }
         implicitHeight: 32
-        color: scene.panelColor
+        color: scene.theme.surfaceColor(false, "dock")
         mask: Region {}
         exclusionMode: ExclusionMode.Ignore
         WlrLayershell.namespace: "marshmallow-bar"
@@ -570,7 +573,7 @@ Scope {
             }
         }
         property Region materialRegion: Region { item: leadBody; radius: leadBody.radius }
-        BackgroundEffect.blurRegion: scene.blurAvailable && !scene.flatClock ? materialRegion : null
+        BackgroundEffect.blurRegion: scene.dockBlurAvailable && !scene.flatClock ? materialRegion : null
         exclusionMode: ExclusionMode.Ignore
         WlrLayershell.namespace: "marshmallow-lead"
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
@@ -578,6 +581,7 @@ Scope {
         MaterialSurface {
             id: leadBody
             theme: scene.theme
+            surfaceRole: "dock"
             decorative: false
             preserveContentColor: scene.flatClock
             x: scene.flatClock ? 8 : leadShadow.padding
@@ -587,7 +591,7 @@ Scope {
             radius: Math.min(scene.theme.radius, width / 2, height / 2)
             antialiasing: radius > 0
             color: leadButton.down ? scene.theme.pressed : leadButton.hovered ? scene.theme.hover
-                 : scene.flatClock ? "transparent" : scene.panelColor
+                 : scene.flatClock ? "transparent" : scene.dockColor
             SurfaceShadow {
                 id: leadShadow
                 theme: scene.theme
@@ -714,7 +718,7 @@ Scope {
             }
         }
         property Region materialRegion: Region { item: statusBody; radius: statusBody.radius }
-        BackgroundEffect.blurRegion: scene.blurAvailable && !scene.flatClock ? materialRegion : null
+        BackgroundEffect.blurRegion: scene.dockBlurAvailable && !scene.flatClock ? materialRegion : null
         exclusionMode: ExclusionMode.Ignore
         WlrLayershell.namespace: "marshmallow-status"
         // Let a press finish opening Controls before keyboard focus leaves the app.
@@ -723,6 +727,7 @@ Scope {
         MaterialSurface {
             id: statusBody
             theme: scene.theme
+            surfaceRole: "dock"
             decorative: false
             preserveContentColor: scene.flatClock
             // On the flat bar the chip keeps its place and only loses its own surface and shadow.
@@ -733,7 +738,7 @@ Scope {
             radius: Math.min(scene.theme.radius, width / 2, height / 2)
             antialiasing: radius > 0
             color: status.visualFocus || status.down ? scene.theme.pressed
-                   : status.hovered ? scene.theme.hover : scene.flatClock ? "transparent" : scene.panelColor
+                   : status.hovered ? scene.theme.hover : scene.flatClock ? "transparent" : scene.dockColor
             SurfaceShadow {
                 id: statusShadow
                 theme: scene.theme
@@ -898,7 +903,7 @@ Scope {
             }
             Region { item: edgeArea }
         }
-        BackgroundEffect.blurRegion: scene.blurAvailable && scene.dockShown ? dockHit : null
+        BackgroundEffect.blurRegion: scene.dockBlurAvailable && scene.dockShown ? dockHit : null
         exclusionMode: ExclusionMode.Ignore
         WlrLayershell.namespace: "marshmallow-dock"
         WlrLayershell.keyboardFocus: scene.dockKeyboardGrant ? WlrKeyboardFocus.Exclusive
@@ -907,13 +912,14 @@ Scope {
         MaterialSurface {
             id: dockBody
             theme: scene.theme
+            surfaceRole: "dock"
             x: dockShadow.padding
             y: parent.height - dock.baseHeight + dockShadow.padding + (1 - dock.reveal) * scene.theme.travel * Math.min(1, scene.theme.motionStrength)
             width: parent.width - 2 * dockShadow.padding
             height: dock.baseHeight - 2 * dockShadow.padding
             radius: Math.min(typeof scene.theme.surfaceRoundness === "number" ? scene.theme.surfaceRoundness + 8 : height / 2, width / 2, height / 2)
             antialiasing: radius > 0
-            color: scene.panelColor
+            color: scene.dockColor
             visible: scene.dockShown || (scene.theme.motionEnabled && dock.reveal > 0)
             enabled: scene.dockShown
             opacity: scene.theme.motionEnabled && scene.theme.fades ? Math.max(0, Math.min(1, dock.reveal)) : 1
@@ -1082,6 +1088,7 @@ Scope {
         MaterialSurface {
             id: bubble
             theme: scene.theme
+            surfaceRole: "dock"
             decorative: false
             readonly property bool pinnedApp: !!dock.bubbleRow && dock.bubbleRow.pinned === true
             readonly property real anchorX: dock.bubbleItem ? dock.bubbleItem.mapToItem(dockBody.parent, dock.bubbleItem.width / 2, 0).x : parent.width / 2
@@ -1230,7 +1237,7 @@ Scope {
                 radius: overlayMask.sheet ? overlayMask.sheet.panelRadius : 0
             }
         }
-        BackgroundEffect.blurRegion: scene.blurAvailable && overlayMask.sheet ? sheetHit : null
+        BackgroundEffect.blurRegion: scene.panelBlurAvailable && overlayMask.sheet ? sheetHit : null
         exclusionMode: ExclusionMode.Ignore
         WlrLayershell.namespace: "marshmallow-surface"
         WlrLayershell.layer: WlrLayer.Overlay
