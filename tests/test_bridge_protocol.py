@@ -108,6 +108,62 @@ class BridgeProtocolTests(unittest.TestCase):
                 bridge.switch_notifier("shell")
             self.assertTrue(run.call_args.kwargs["check"])
 
+    def notifier_switch(self, script_reply, *, startup, active="active\n"):
+        with patch.object(bridge, "notifier", return_value="plasma"), \
+                patch.object(bridge, "output", return_value=script_reply) as call, \
+                patch.object(bridge, "quiet", return_value=active), \
+                patch.object(bridge.subprocess, "run") as run:
+            try:
+                bridge.switch_notifier("shell", startup=startup)
+                error = None
+            except bridge.BridgeError as err:
+                error = err
+        self.assertIn("evaluateScript", call.call_args.args[0])
+        return run, error
+
+    def test_startup_restarts_plasma_only_when_a_widget_was_removed(self):
+        for reply in ('s "0 1"\n', 's "0 0"\n', "", 'unexpected'):
+            with self.subTest(reply=reply):
+                run, error = self.notifier_switch(reply, startup=True)
+                run.assert_not_called()
+                self.assertIsNone(error)
+        run, error = self.notifier_switch('s "1 0"\n', startup=True)
+        self.assertEqual(run.call_args.args[0], ["systemctl", "--user", "restart", "plasma-plasmashell.service"])
+        run, error = self.notifier_switch('s "1 0"\n', startup=True, active="inactive\n")
+        run.assert_not_called()
+        self.assertIsNone(error)
+
+    def test_switch_names_the_panel_tray_instead_of_a_useless_restart(self):
+        run, error = self.notifier_switch('s "0 1"\n', startup=False)
+        run.assert_not_called()
+        self.assertEqual(error.code, "plasma-panel")
+        self.assertIn("시스템 트레이", error.message)
+        # Without panels a restart releases a service kept from an earlier removal.
+        run, error = self.notifier_switch('s "0 0"\n', startup=False)
+        self.assertIsNone(error)
+        run.assert_called_once()
+
+    def test_switch_outside_systemd_reports_instead_of_a_silent_no_op(self):
+        run, error = self.notifier_switch('s "1 0"\n', startup=False, active="inactive\n")
+        run.assert_not_called()
+        self.assertEqual(error.code, "plasma-not-systemd")
+
+    def test_bridge_errors_reach_the_shell_as_json(self):
+        script = (f"import runpy, sys; sys.argv = [{str(ROOT / 'companion-shell/bridge.py')!r}, 'notifier', 'shell'];"
+                  "import subprocess; real = subprocess.run\n"
+                  "def fake(args, **kw):\n"
+                  "    class R: stdout = 'Comm=plasmashell\\n' if 'status' in args else 's \"0 2\"\\n'\n"
+                  "    return R()\n"
+                  "subprocess.run = fake\n"
+                  "runpy.run_path(sys.argv[0], run_name='__main__')")
+        import sys as _sys
+        result = subprocess.run([_sys.executable, "-B", "-c", script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        reply = json.loads(result.stdout)
+        self.assertEqual(reply["error"], "plasma-panel")
+        self.assertFalse(reply["ok"])
+        self.assertIn("시스템 트레이", reply["message"])
+
 
 if __name__ == "__main__":
     unittest.main()

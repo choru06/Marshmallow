@@ -21,8 +21,16 @@ SHELL_DIR = Path(__file__).resolve().parent
 SESSION = {"lock": "", "logout": "promptLogout", "reboot": "promptReboot", "shutdown": "promptShutDown"}
 
 
-class WindowClosedError(ValueError):
-    pass
+class BridgeError(ValueError):
+    """A failure the shell can explain: a stable code plus a user-facing message."""
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code, self.message = code, message
+
+
+class WindowClosedError(BridgeError):
+    def __init__(self):
+        super().__init__("window-closed", "선택한 창이 닫혔습니다. 다른 창을 고르세요.")
 
 
 def output(args):
@@ -182,7 +190,13 @@ print(removed + " " + panels().length);
 """
 
 
-def switch_notifier(target):
+def dropped_widgets(reply):
+    """(removed, panels) from the script's printed line, or (None, None) when unreadable."""
+    counts = re.search(r"(\d+) (\d+)", reply or "")
+    return (int(counts[1]), int(counts[2])) if counts else (None, None)
+
+
+def switch_notifier(target, *, startup=False):
     if target == "plasma":
         helper = SHELL_DIR / "notification-center/open_history.py"
         if not helper.is_file():
@@ -191,13 +205,28 @@ def switch_notifier(target):
         return
     if notifier() != "plasma":
         return
-    output(["busctl", "--user", "--auto-start=no", "call", "org.kde.plasmashell", "/PlasmaShell",
-            "org.kde.PlasmaShell", "evaluateScript", "s", DROP_PLASMA_WIDGETS])
+    removed, panels = dropped_widgets(output([
+        "busctl", "--user", "--auto-start=no", "call", "org.kde.plasmashell", "/PlasmaShell",
+        "org.kde.PlasmaShell", "evaluateScript", "s", DROP_PLASMA_WIDGETS]))
     # A running plasmashell keeps the service it already claimed. Restarting it lets the
     # waiting shell take over. Without the widget it does not claim the service again.
-    if quiet(["systemctl", "--user", "is-active", "plasma-plasmashell.service"]).strip() == "active":
-        subprocess.run(["systemctl", "--user", "restart", "plasma-plasmashell.service"],
-                       capture_output=True, timeout=30, check=True)
+    # A panel's system tray hosts its own notifications applet, which the script cannot
+    # reach: restarting then only flashes the desktop and Plasma claims the service again.
+    if startup:
+        # Every shell start runs this. Restart only when a widget was actually removed.
+        if not removed:
+            return
+    elif removed == 0 and panels:
+        raise BridgeError("plasma-panel", "Plasma 패널의 시스템 트레이가 알림을 표시하고 있습니다. "
+                                          "시스템 트레이 설정에서 '알림' 항목을 끄거나 패널을 지운 뒤 다시 시도하세요.")
+    if quiet(["systemctl", "--user", "is-active", "plasma-plasmashell.service"]).strip() != "active":
+        if startup:
+            return
+        # plasmashell runs outside systemd (systemdBoot off, or restarted by hand).
+        raise BridgeError("plasma-not-systemd", "Plasma를 다시 시작해야 셸 알림으로 바뀝니다. "
+                                                "로그아웃했다가 다시 로그인한 뒤 다시 시도하세요.")
+    subprocess.run(["systemctl", "--user", "restart", "plasma-plasmashell.service"],
+                   capture_output=True, timeout=30, check=True)
 
 
 def shell_notifications():
@@ -299,8 +328,8 @@ def main(args):
             # Make sure a Plasma widget left from before does not take the service back.
             if notifier() in ("plasma", ""):
                 try:
-                    switch_notifier("shell")
-                except (OSError, subprocess.SubprocessError):
+                    switch_notifier("shell", startup=True)
+                except (OSError, ValueError, subprocess.SubprocessError):
                     pass
             return None
         helper = SHELL_DIR / "notification-center/open_history.py"
@@ -380,9 +409,8 @@ def main(args):
 if __name__ == "__main__":
     try:
         print(json.dumps({"ok": True, "value": main(sys.argv[1:])}, ensure_ascii=False))
-    except WindowClosedError:
-        print(json.dumps({"ok": False, "error": "window-closed",
-                          "message": "선택한 창이 닫혔습니다. 다른 창을 고르세요."}, ensure_ascii=False))
+    except BridgeError as err:
+        print(json.dumps({"ok": False, "error": err.code, "message": err.message}, ensure_ascii=False))
         sys.exit(1)
     except (ValueError, IndexError, KeyError, OSError, subprocess.SubprocessError) as err:
         print(json.dumps({"ok": False, "error": type(err).__name__}))
