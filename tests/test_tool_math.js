@@ -21,6 +21,14 @@ test("invalid and out-of-range input never becomes zero or executable code", () 
     for (const value of ["", " ", "1,2", "1 000", "1,0000", "0x20", "Infinity", "NaN", "2+3", "1;process.exit()", "1e13", null, {}, []])
         assert.equal(math.number(value), null, String(value));
 });
+test("nonzero decimal underflow is rejected while written and representable zero boundaries remain valid", () => {
+    for (const value of ["1e-999", "-1e-999", "1e-324", "0.0001e-999", "−１e-９９９"])
+        assert.equal(math.number(value), null, value);
+    for (const value of ["0e-999", "0.000e999", "-0e-999", "0,000.000e-999"])
+        assert.ok(math.number(value) === 0, value);
+    assert.equal(math.number("5e-324"), Number.MIN_VALUE);
+    assert.equal(math.number("-5e-324"), -Number.MIN_VALUE);
+});
 test("known metric, imperial, angle and mass conversions", () => {
     for (const [input, kind, from, to, expected] of [
         [1, "length", "in", "mm", 25.4], [3, "length", "ft", "in", 36], [-2, "length", "m", "cm", -200],
@@ -61,6 +69,24 @@ test("extreme valid unit outputs remain finite and copyable", () => {
     assert.equal(value.ok, true); assert.equal(value.text, "1000000000000000000");
     assert.equal(math.format(-0), "0");
 });
+test("small unit conversions preserve representable values and report unrepresentable nonzero results", () => {
+    assert.equal(math.convert("1e-999", "length", "m", "m").ok, false);
+    assert.equal(math.convert("-1e-999", "temperature", "K", "K").ok, false);
+    assert.equal(math.convert("0e-999", "length", "m", "m").value, 0);
+    assert.equal(math.convert("5e-324", "length", "mm", "mm").value, Number.MIN_VALUE);
+    assert.equal(math.convert("1e-320", "length", "mm", "km").ok, false);
+    assert.equal(math.convert("-1e-320", "length", "mm", "km").ok, false);
+    assert.equal(math.convert("1e-300", "length", "mm", "km").value, 1e-306);
+    for (const unit of ["C", "F", "K"]) {
+        assert.equal(math.convert("1e-13", "temperature", unit, unit).value, 1e-13);
+        assert.equal(math.convert("5e-324", "temperature", unit, unit).value, Number.MIN_VALUE);
+        assert.equal(math.convert(0, "temperature", unit, unit).value, 0);
+    }
+    assert.equal(math.convert(32, "temperature", "F", "C").value, 0);
+    assert.equal(math.convert(273.15, "temperature", "K", "C").value, 0);
+    assert.equal(math.convert(-273.15, "temperature", "C", "K").value, 0);
+    assert.equal(math.convert(-459.67, "temperature", "F", "K").value, 0);
+});
 test("landscape and portrait resizing maintains the selected reference axis", () => {
     const width = math.resize(1920, 1080, 1280, "width");
     assert.equal(width.text, "1280 × 720"); assert.equal(width.ratio, "16:9"); assert.equal(width.rounded, false);
@@ -88,6 +114,17 @@ test("percent rejects undefined baselines, invalid discounts and overflow", () =
     for (const args of [[0, 10, "change"], [-100, 10, "change"], [100, 101, "discount"], [100, -1, "discount"],
         [-1, 10, "discount"], ["1e-308", "1e12", "change"], [1, 2, "unknown"]])
         assert.equal(math.percent(...args).ok, false);
+});
+test("percent underflow cannot masquerade as a true zero result", () => {
+    assert.equal(math.percent("1e-999", 25, "part").ok, false);
+    assert.equal(math.percent("5e-324", 1, "part").ok, false);
+    assert.equal(math.percent("-5e-324", 1, "part").ok, false);
+    assert.equal(math.percent("5e-324", 50, "discount").ok, false);
+    assert.equal(math.percent("5e-324", 100, "part").value, Number.MIN_VALUE);
+    assert.ok(math.percent("1e-300", "1e-20", "part").value > 0);
+    for (const args of [["0e-999", 25, "part"], [100, 0, "part"], [100, 100, "change"],
+        [100, 100, "discount"], ["5e-324", 100, "discount"], [0, 25, "discount"]])
+        assert.equal(math.percent(...args).value, 0);
 });
 test("three/six digit HEX and RGB normalize without accepting alpha or markup", () => {
     assert.equal(math.color("#aBc").hex, "#AABBCC");
