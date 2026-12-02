@@ -26,11 +26,26 @@ Scope {
     property var sessionActions: []
     property bool captureReady: false
     property bool calendarOpen: false
-    // Take the picture once the sheet has left the screen.
-    Timer { id: captureDelay; interval: 520; onTriggered: scene.runAction("capture", "") }
+    property var captureTool: null
+    property string toolTab: "units"
+    function openTools(tab) {
+        if (["units", "ratio", "color", "date"].includes(tab)) toolTab = tab;
+        openPage("tools");
+    }
     function captureScreen() {
-        page = "";
-        captureDelay.restart();
+        if (captureTool) captureTool.start("full", 0, false);
+    }
+    Connections {
+        target: scene.captureTool
+        function onHideRequested() {
+            scene.page = "";
+            scene.dismissDock();
+            dock.hideBubble();
+            island.expanded = false;
+        }
+        function onCompleted(result) {
+            scene.showNotice(scene.captureTool.errorMessage || scene.captureTool.statusText);
+        }
     }
     property var windows: []
     property bool pairingVerified: false
@@ -243,6 +258,8 @@ Scope {
         function showAppearance(): void { scene.openPage("appearance"); }
         function showMemo(): void { scene.openPage("memo"); }
         function showTips(): void { scene.openPage("tips"); }
+        function showTools(): void { scene.openTools("units"); }
+        function showCapture(): void { scene.openPage("capture"); }
         function showCalendar(): void { scene.openPage("controls"); scene.calendarOpen = true; }
         function showNotifications(): void { scene.openPage(scene.notify ? "notifications" : "controls"); }
         function showPairing(): void {
@@ -388,6 +405,7 @@ Scope {
                     scene.modules = result.value.modules;
                     scene.sessionActions = result.value.session || [];
                     scene.captureReady = result.value.capture === true;
+                    if (scene.captureTool) scene.captureTool.available = scene.captureReady;
                     scene.pairingVerified = result.value.pairing === true;
                     scene.windowStateModule = result.value.windowState === true;
                     scene.notificationModule = result.value.notifications === true;

@@ -1,0 +1,270 @@
+// SPDX-License-Identifier: MIT
+pragma ComponentBehavior: Bound
+import QtQuick
+import Quickshell
+import Quickshell.Io
+
+// Share one instance between screens. Closing a panel never destroys a capture.
+Scope {
+    id: capture
+    property bool available: false
+    property string mode: "full"
+    property int delaySeconds: 0
+    property bool includePointer: false
+    property string phase: "idle"
+    readonly property bool busy: phase !== "idle"
+    property int remainingSeconds: 0
+    property string statusText: "전체 화면이나 필요한 부분만 저장할 수 있습니다."
+    property string errorMessage: ""
+    property var lastCapture: null
+    property bool opening: false
+    readonly property string helper: Quickshell.shellPath("capture.py")
+    property double scheduledAt: 0
+    property bool cancelRequested: false
+    property bool timedOut: false
+    property int serial: 0
+    signal hideRequested()
+    signal completed(var result)
+
+    function start(selectedMode, seconds, pointer) {
+        if (busy || opening) return false;
+        if (!available) {
+            errorMessage = "Spectacle을 설치한 뒤 다시 시도하세요.";
+            return false;
+        }
+        if (!["full", "region", "window"].includes(selectedMode)
+                || ![0, 3, 5].includes(seconds) || typeof pointer !== "boolean") {
+            errorMessage = "캡처 설정을 다시 선택하세요.";
+            return false;
+        }
+        mode = selectedMode;
+        delaySeconds = seconds;
+        includePointer = pointer;
+        errorMessage = "";
+        cancelRequested = false;
+        timedOut = false;
+        serial += 1;
+        phase = "waiting";
+        statusText = seconds ? "잠시 후 캡처합니다. 원하는 창과 화면을 준비하세요." : "캡처할 화면을 준비하고 있습니다.";
+        scheduledAt = Date.now() + seconds * 1000;
+        remainingSeconds = seconds;
+        hideRequested();
+        if (seconds === 0) prepareCapture(false);
+        else {
+            countdown.interval = seconds * 1000;
+            countdown.start();
+        }
+        return true;
+    }
+
+    function prepareCapture(hideAgain) {
+        if (phase !== "waiting") return;
+        phase = "settling";
+        remainingSeconds = 0;
+        statusText = "캡처할 화면을 준비하고 있습니다.";
+        // The user may reopen a panel during the countdown to cancel it. Hide
+        // surfaces again before the final settle, without racing their animation.
+        if (hideAgain) hideRequested();
+        settle.restart();
+    }
+
+    function beginCapture() {
+        if (phase !== "settling") return;
+        phase = "capturing";
+        remainingSeconds = 0;
+        statusText = mode === "region" ? "영역을 고른 뒤 Enter를 누르세요. Esc로 취소할 수 있습니다."
+                                       : "화면을 저장하고 있습니다.";
+        worker.reply = "";
+        worker.outputDone = false;
+        worker.exitDone = false;
+        worker.ticket = serial;
+        worker.command = ["python3", helper, "capture", mode, includePointer ? "true" : "false"];
+        worker.running = true;
+        launchCheck.restart();
+        deadline.restart();
+    }
+
+    function cancel() {
+        if (!busy || phase === "cancelling") return false;
+        if (phase === "waiting" || phase === "settling") {
+            countdown.stop();
+            settle.stop();
+            phase = "idle";
+            remainingSeconds = 0;
+            statusText = "캡처를 취소했습니다.";
+            completed({ok: false, cancelled: true});
+        } else {
+            cancelRequested = true;
+            phase = "cancelling";
+            statusText = "캡처를 취소하고 있습니다.";
+            if (worker.running) worker.signal(15);
+            else finish(worker.ticket, -1, 0);
+            if (busy) cancellation.restart();
+        }
+        return true;
+    }
+
+    function decode(reply, exitCode, exitStatus) {
+        let result = null;
+        try { result = JSON.parse(reply); } catch (_) {}
+        const valid = result && typeof result === "object" && !Array.isArray(result)
+                      && typeof result.ok === "boolean";
+        if (exitStatus !== 0 || (exitCode !== 0 && (!valid || result.ok)))
+            return {ok: false, error: "process-exit", message: "캡처 도구를 실행하지 못했습니다. 다시 시도하세요."};
+        return valid ? result : {ok: false, error: "invalid-response", message: "캡처 결과를 확인하지 못했습니다."};
+    }
+
+    function validImage(value) {
+        return value && typeof value === "object" && !Array.isArray(value)
+            && typeof value.file === "string" && /^marshmallow-\d{8}-\d{6}-[a-zA-Z0-9_-]+\.png$/.test(value.file)
+            && typeof value.folder === "string" && value.folder.startsWith("/")
+            && value.path === value.folder + "/" + value.file
+            && typeof value.url === "string" && value.url.startsWith("file:///");
+    }
+
+    function finish(ticket, exitCode, exitStatus) {
+        if (!busy || phase === "waiting" || phase === "settling" || ticket !== serial) return;
+        launchCheck.stop(); deadline.stop(); cancellation.stop();
+        let result = decode(worker.reply, exitCode, exitStatus);
+        if (timedOut)
+            result = {ok: false, error: "timeout", message: "캡처 시간이 초과되었습니다. 다시 시도하세요."};
+        else if (result.ok && !validImage(result.value))
+            result = {ok: false, error: "invalid-response", message: "저장된 파일 경로를 확인하지 못했습니다."};
+        else if (cancelRequested && !result.ok)
+            result = {ok: false, cancelled: true};
+        phase = "idle";
+        remainingSeconds = 0;
+        if (result.ok) {
+            lastCapture = result.value;
+            statusText = "화면을 저장했습니다. 아래에서 열거나 경로를 복사하세요.";
+            errorMessage = "";
+        } else if (result.cancelled === true) {
+            statusText = "캡처를 취소했습니다.";
+            errorMessage = "";
+        } else {
+            statusText = lastCapture ? "이전 캡처는 그대로 보관합니다." : "설정을 확인한 뒤 다시 캡처할 수 있습니다.";
+            errorMessage = result.message || "캡처하지 못했습니다. 다시 시도하세요.";
+        }
+        completed(result);
+    }
+
+    function maybeFinish(ticket) {
+        if (worker.outputDone && worker.exitDone)
+            finish(ticket, worker.exitCode, worker.exitStatus);
+    }
+
+    function openLast(kind) {
+        if (busy || opening || opener.running || !lastCapture || !["file", "folder"].includes(kind)) return false;
+        errorMessage = "";
+        opening = true;
+        opener.reply = "";
+        opener.outputDone = false;
+        opener.exitDone = false;
+        opener.command = ["python3", helper, "open", kind, lastCapture.file];
+        opener.running = true;
+        openLaunchCheck.restart();
+        openDeadline.restart();
+        return true;
+    }
+    function openLastFile() { return openLast("file"); }
+    function openLastFolder() { return openLast("folder"); }
+    function copyLastPath() {
+        if (!lastCapture) return false;
+        Quickshell.clipboardText = lastCapture.path;
+        statusText = "캡처 파일 경로를 복사했습니다.";
+        return true;
+    }
+    function finishOpen(exitCode, exitStatus) {
+        if (!opening) return;
+        openLaunchCheck.stop(); openDeadline.stop();
+        const result = decode(opener.reply, exitCode, exitStatus);
+        opening = false;
+        if (!result.ok) errorMessage = result.message || "파일을 열지 못했습니다.";
+    }
+
+    Timer { id: countdown; objectName: "captureCountdown"; onTriggered: capture.prepareCapture(true) }
+    // The sheet needs time to leave and return focus, even for a zero delay.
+    Timer { id: settle; objectName: "captureSettle"; interval: 650; onTriggered: capture.beginCapture() }
+    Timer {
+        interval: 100; repeat: true; running: capture.phase === "waiting"
+        onTriggered: capture.remainingSeconds = Math.max(0, Math.ceil((capture.scheduledAt - Date.now()) / 1000))
+    }
+    Process {
+        id: worker
+        objectName: "captureWorker"
+        property string reply: ""
+        property int ticket: 0
+        property bool outputDone: false
+        property bool exitDone: false
+        property int exitCode: -1
+        property int exitStatus: -1
+        stdout: StdioCollector {
+            onStreamFinished: {
+                worker.reply = text;
+                worker.outputDone = true;
+                capture.maybeFinish(worker.ticket);
+            }
+        }
+        onExited: (exitCode, exitStatus) => {
+            worker.exitCode = exitCode;
+            worker.exitStatus = exitStatus;
+            worker.exitDone = true;
+            const done = ticket;
+            Qt.callLater(() => capture.maybeFinish(done));
+        }
+    }
+    Timer {
+        id: launchCheck; objectName: "captureLaunchCheck"; interval: 1000
+        onTriggered: if (capture.busy && !worker.running) capture.finish(worker.ticket, -1, 0)
+    }
+    Timer {
+        id: deadline; objectName: "captureDeadline"; interval: 125000
+        onTriggered: {
+            capture.timedOut = true;
+            capture.cancel();
+        }
+    }
+    Timer {
+        id: cancellation; objectName: "captureCancellation"; interval: 4000
+        onTriggered: {
+            if (worker.running) worker.signal(9);
+            else capture.finish(worker.ticket, -1, 0);
+        }
+    }
+    Process {
+        id: opener; objectName: "captureOpener"
+        property string reply: ""
+        property bool outputDone: false
+        property bool exitDone: false
+        property int exitCode: -1
+        property int exitStatus: -1
+        stdout: StdioCollector {
+            onStreamFinished: {
+                opener.reply = text;
+                opener.outputDone = true;
+                if (opener.exitDone) capture.finishOpen(opener.exitCode, opener.exitStatus);
+            }
+        }
+        onExited: (exitCode, exitStatus) => {
+            opener.exitCode = exitCode;
+            opener.exitStatus = exitStatus;
+            opener.exitDone = true;
+            Qt.callLater(() => { if (opener.outputDone) capture.finishOpen(exitCode, exitStatus); });
+        }
+    }
+    Timer {
+        id: openLaunchCheck; objectName: "captureOpenLaunchCheck"; interval: 1000
+        onTriggered: if (capture.opening && !opener.running) capture.finishOpen(-1, 0)
+    }
+    Timer {
+        id: openDeadline; objectName: "captureOpenDeadline"; interval: 12000
+        onTriggered: {
+            if (opener.running) opener.signal(9);
+            capture.finishOpen(-1, 0);
+        }
+    }
+    Component.onDestruction: {
+        if (worker.running) worker.signal(15);
+        if (opener.running) opener.signal(15);
+    }
+}

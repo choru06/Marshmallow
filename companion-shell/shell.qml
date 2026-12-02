@@ -77,6 +77,7 @@ ShellRoot {
         }
     }
     SystemClock { id: minuteClock; precision: SystemClock.Minutes }
+    CaptureState { id: sharedCapture }
     Variants {
         model: Quickshell.screens
         ScreenShell {
@@ -89,6 +90,7 @@ ShellRoot {
             shellTimer: countdown
             notify: notifyCenter.item
             firstScreen: Quickshell.screens.length > 0 && modelData.name === Quickshell.screens[0].name
+            captureTool: sharedCapture
         }
     }
 }

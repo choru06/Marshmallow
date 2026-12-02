@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Screenshot helper contracts; no real screen or personal files are accessed."""
+import base64
+import importlib.util
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+SPEC = importlib.util.spec_from_file_location("capture", ROOT / "companion-shell/capture.py")
+capture = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(capture)
+PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jWZkAAAAASUVORK5CYII=")
+
+
+class CaptureTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="mm-capture-")
+        self.addCleanup(self.temp.cleanup)
+        self.folder = Path(self.temp.name) / "한글 사진" / "Screenshots"
+        self.patch(capture, "screenshot_folder", return_value=self.folder)
+        self.patch(capture.shutil, "which", side_effect=lambda name: "/usr/bin/" + name)
+        self.patch(capture, "CANCEL_REQUESTED", False)
+        self.commands = []
+        self.process = Mock(pid=4321)
+        self.process.wait.return_value = 0
+        self.process.poll.return_value = 0
+
+    def patch(self, target, name, *args, **kwargs):
+        patcher = patch.object(target, name, *args, **kwargs)
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    def fake_capture(self, command, **kwargs):
+        self.commands.append((command, kwargs))
+        Path(command[-1]).write_bytes(PNG)
+        return self.process
+
+    def install_process(self, effect=None):
+        return self.patch(capture.subprocess, "Popen", side_effect=effect or self.fake_capture)
+
+    def test_modes_pointer_and_private_unique_results(self):
+        self.install_process()
+        files = []
+        for mode, flag in capture.MODES.items():
+            value = capture.capture(mode, "true")
+            command, options = self.commands[-1]
+            self.assertIn(flag, command)
+            self.assertIn("--pointer", command)
+            self.assertIn("--new-instance", command)
+            self.assertTrue(options["start_new_session"])
+            self.assertEqual(value["url"], Path(value["path"]).as_uri())
+            self.assertEqual(Path(value["path"]).stat().st_mode & 0o777, 0o600)
+            files.append(value["file"])
+        self.assertEqual(len(set(files)), 3)
+
+    def test_pointer_off_is_absent_from_arguments(self):
+        self.install_process()
+        capture.capture("full", "false")
+        self.assertNotIn("--pointer", self.commands[0][0])
+
+    def test_invalid_options_have_no_side_effects(self):
+        process = self.install_process()
+        for args in (("full;shutdown", "false"), ("full", "yes"), ("region", "1"), ("", "false")):
+            with self.subTest(args=args), self.assertRaises(capture.CaptureError):
+                capture.capture(*args)
+        process.assert_not_called()
+        self.assertFalse(self.folder.exists())
+
+    def test_unknown_cli_arguments_do_not_capture(self):
+        process = self.install_process()
+        for args in ([], ["capture"], ["capture", "full", "false", "extra"], ["delete", "/tmp/file"]):
+            with self.assertRaises(capture.CaptureError):
+                capture.main(args)
+        process.assert_not_called()
+
+    def test_unavailable_tool_does_not_create_folder(self):
+        capture.shutil.which.side_effect = lambda _: None
+        with self.assertRaisesRegex(capture.CaptureError, "Spectacle"):
+            capture.capture("full", "false")
+        self.assertFalse(self.folder.exists())
+
+    def test_existing_result_is_preserved_after_failed_capture(self):
+        self.folder.mkdir(parents=True)
+        old = self.folder / "keep.png"
+        old.write_bytes(PNG)
+        self.install_process()
+        self.process.wait.return_value = 1
+        with self.assertRaises(capture.CaptureError):
+            capture.capture("full", "false")
+        self.assertEqual(list(self.folder.iterdir()), [old])
+        self.assertEqual(old.read_bytes(), PNG)
+
+    def test_region_escape_cleans_empty_reservation(self):
+        self.install_process(lambda command, **kwargs: self.process)
+        with self.assertRaises(capture.CaptureCancelled):
+            capture.capture("region", "false")
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+    def test_empty_fullscreen_is_a_failure(self):
+        self.install_process(lambda command, **kwargs: self.process)
+        with self.assertRaises(capture.CaptureError):
+            capture.capture("full", "false")
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+    def test_corrupt_image_is_not_a_success(self):
+        def corrupt(command, **kwargs):
+            Path(command[-1]).write_bytes(b"not an image" * 8)
+            return self.process
+        self.install_process(corrupt)
+        with self.assertRaises(capture.CaptureError):
+            capture.capture("window", "false")
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+    def test_replaced_symlink_is_removed_without_changing_destination(self):
+        outside = Path(self.temp.name) / "keep.txt"
+        outside.write_text("unchanged")
+        def replace(command, **kwargs):
+            target = Path(command[-1])
+            target.unlink()
+            target.symlink_to(outside)
+            return self.process
+        self.install_process(replace)
+        with self.assertRaises(OSError):
+            capture.capture("full", "false")
+        self.assertEqual(outside.read_text(), "unchanged")
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+    def test_timeout_stops_only_own_process_group_and_cleans_file(self):
+        self.install_process(lambda command, **kwargs: self.process)
+        self.process.wait.side_effect = [subprocess.TimeoutExpired("spectacle", 0.2), 0]
+        self.process.poll.return_value = None
+        self.patch(capture.time, "monotonic", side_effect=[0, 0, 121])
+        kill = self.patch(capture.os, "killpg")
+        with self.assertRaisesRegex(capture.CaptureError, "2분"):
+            capture.capture("region", "false")
+        kill.assert_called_once_with(4321, signal.SIGTERM)
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+    def test_cancel_before_launch_allocates_nothing(self):
+        capture.CANCEL_REQUESTED = True
+        process = self.install_process()
+        with self.assertRaises(capture.CaptureCancelled):
+            capture.capture("full", "false")
+        process.assert_not_called()
+        self.assertFalse(self.folder.exists())
+
+    def make_result(self):
+        self.folder.mkdir(parents=True, exist_ok=True)
+        target = self.folder / "marshmallow-20261202-123456-Ab_123.png"
+        target.write_bytes(PNG)
+        return target
+
+    def test_open_result_uses_validated_uri_and_preserves_spaces(self):
+        target = self.make_result()
+        run = self.patch(capture.subprocess, "run")
+        for kind, expected in (("file", target), ("folder", target.parent)):
+            capture.open_result(kind, target.name)
+            self.assertEqual(run.call_args.args[0], ["/usr/bin/xdg-open", expected.as_uri()])
+
+    def test_open_rejects_paths_missing_files_and_symlinks(self):
+        target = self.make_result()
+        run = self.patch(capture.subprocess, "run")
+        for name in ("../" + target.name, str(target), "other.png", "marshmallow-20261202-123456-missing.png"):
+            with self.assertRaises(capture.CaptureError):
+                capture.open_result("file", name)
+        target.unlink()
+        target.symlink_to(Path(self.temp.name) / "outside.png")
+        with self.assertRaises(capture.CaptureError):
+            capture.open_result("file", target.name)
+        run.assert_not_called()
+
+    def test_open_command_failure_is_reported(self):
+        target = self.make_result()
+        self.patch(capture.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "xdg-open"))
+        with self.assertRaisesRegex(capture.CaptureError, "열지 못했습니다"):
+            capture.open_result("folder", target.name)
+
+    def test_folder_still_opens_after_the_image_is_removed(self):
+        target = self.make_result()
+        target.unlink()
+        run = self.patch(capture.subprocess, "run")
+        capture.open_result("folder", target.name)
+        self.assertEqual(run.call_args.args[0], ["/usr/bin/xdg-open", target.parent.as_uri()])
+        with self.assertRaises(capture.CaptureError):
+            capture.open_result("file", target.name)
+
+
+class ProcessCancellationTest(unittest.TestCase):
+    def test_sigterm_reaps_spectacle_and_removes_reservation(self):
+        """Run real helper + disposable child, then deliver a real SIGTERM."""
+        with tempfile.TemporaryDirectory(prefix="mm-capture-process-") as temp:
+            root = Path(temp)
+            binary = root / "bin"
+            binary.mkdir()
+            pictures = root / "한글 사진"
+            pictures.mkdir()
+            marker = root / "child.pid"
+            xdg = binary / "xdg-user-dir"
+            xdg.write_text("#!/usr/bin/python3\nprint(" + repr(str(pictures)) + ")\n")
+            fake = binary / "spectacle"
+            fake.write_text("#!/usr/bin/python3\nimport os,time\nfrom pathlib import Path\nPath(" + repr(str(marker))
+                            + ").write_text(str(os.getpid()))\ntime.sleep(30)\n")
+            xdg.chmod(0o700)
+            fake.chmod(0o700)
+            env = dict(os.environ, PATH=str(binary) + os.pathsep + os.environ.get("PATH", ""))
+            process = subprocess.Popen([sys.executable, str(ROOT / "companion-shell/capture.py"), "capture", "region", "false"],
+                                       env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                expires = time.monotonic() + 5
+                while not marker.exists() and time.monotonic() < expires:
+                    time.sleep(0.02)
+                self.assertTrue(marker.exists(), "fake Spectacle did not start")
+                process.send_signal(signal.SIGTERM)
+                stdout, stderr = process.communicate(timeout=5)
+                self.assertEqual(stderr, "")
+                self.assertEqual(process.returncode, 0)
+                self.assertTrue(json.loads(stdout)["cancelled"])
+                self.assertEqual(list((pictures / "Screenshots").iterdir()), [])
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(int(marker.read_text()), 0)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=5)
+
+
+if __name__ == "__main__":
+    unittest.main()
