@@ -6,6 +6,7 @@ import Quickshell.Io
 ShellRoot {
     id: root
     Config { id: palette }
+    DeviceState { id: devices }
     Process {
         command: ["python3", Quickshell.shellPath("bridge.py"), "prepare-notifications"]
         running: true
@@ -87,6 +88,7 @@ ShellRoot {
             clock: minuteClock
             shellFocus: focusHold
             shellTimer: countdown
+            deviceState: devices
             notify: notifyCenter.item
             firstScreen: Quickshell.screens.length > 0 && modelData.name === Quickshell.screens[0].name
         }
