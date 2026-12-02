@@ -1,0 +1,355 @@
+"""Exercise touch-session updates with disposable distributions and XDG roots."""
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+import touch_session as session
+
+
+class TouchUpdateTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="marshmallow-update-")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.source = self.root / "새 배포 폴더"
+        self.source.mkdir()
+        self.profile = self.root / "사용자 프로필"
+        self.layout = session.Layout(self.profile / "데이터", self.profile / "별도 설정")
+        self.env = {
+            "PATH": os.defpath, "LC_ALL": "C.UTF-8", "HOME": str(self.profile),
+            "XDG_DATA_HOME": str(self.layout.data), "XDG_CONFIG_HOME": str(self.layout.config),
+            "PYTHONDONTWRITEBYTECODE": "1",
+        }
+        # Small realistic payload trees keep fault-injection tests independent of
+        # fonts, a running desktop, and the developer's installed session.
+        fixture = {
+            "companion-shell/start.sh": "#!/bin/sh\necho fixture\n",
+            "companion-shell/Fixture.qml": "import QtQuick\nItem {}\n",
+            "native-notifications/helper.py": "# fixture\n",
+            "apps/styles/Strawberry.qss": "QWidget { color: pink; }\n",
+        }
+        for name in session.BUNDLE_FILES:
+            if name not in {"companion-shell", "native-notifications", "apps/styles", "touch_session.py", "manage.py"}:
+                fixture[name] = "fixture: " + name + "\n"
+        for flavour in session.FLAVOURS:
+            fixture[f"apps/gtk3/themes/Marshmallow-{flavour}/gtk-3.0/gtk.css"] = flavour + "\n"
+        for name, value in fixture.items():
+            self.write_source(name, value)
+        for name in ("touch_session.py", "manage.py"):
+            shutil.copy2(ROOT / name, self.source / name)
+        (self.source / "companion-shell/start.sh").chmod(0o755)
+        patcher = mock.patch.object(session, "SOURCE", self.source)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def write_source(self, name, value):
+        path = self.source / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(value, encoding="utf-8")
+        return path
+
+    def cli(self, *args, code=0):
+        result = subprocess.run([sys.executable, "-B", str(self.source / "touch_session.py"), *args],
+                                capture_output=True, text=True, env=self.env)
+        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        return result
+
+    def snapshot(self, *, metadata=True):
+        result = {}
+        if not self.profile.exists():
+            return result
+        for path in [self.profile, *sorted(self.profile.rglob("*"))]:
+            info = path.lstat()
+            kind = stat.S_IFMT(info.st_mode)
+            content = os.readlink(path) if path.is_symlink() else path.read_bytes() if path.is_file() else None
+            data = (kind, stat.S_IMODE(info.st_mode), content)
+            if metadata:
+                data += (info.st_ino, info.st_mtime_ns, info.st_ctime_ns)
+            result[str(path.relative_to(self.profile))] = data
+        return result
+
+    def install(self, *options):
+        self.cli("install", *options, "--apply")
+
+    def receipt(self):
+        return json.loads(self.layout.receipt.read_bytes())
+
+    def assert_no_journal(self):
+        self.assertFalse(self.layout.journal.exists())
+        self.assertFalse(list(self.profile.rglob(".marshmallow-touch-*")))
+
+    def update_plan(self):
+        return session.plan(self.layout, "update", set())
+
+    def test_status_and_update_without_installation_do_not_create_profile(self):
+        output = self.cli("status").stdout
+        self.assertIn("설치되지 않음", output)
+        self.cli("update", code=1)
+        self.cli("update", "--apply", code=1)
+        self.assertFalse(self.profile.exists())
+
+    def test_status_noop_and_update_preview_leave_every_file_untouched(self):
+        self.install("--autostart", "--desktop-font", "--gtk3")
+        before = self.snapshot()
+        status = self.cli("status").stdout
+        self.assertIn("자동 시작", status)
+        self.assertIn("사용자 글꼴", status)
+        self.assertIn("현재 배포 원본과 같습니다", status)
+        self.cli("update")
+        self.cli("update", "--apply")
+        self.assertEqual(self.snapshot(), before)
+        self.write_source("companion-shell/NewTool.qml", "import QtQuick\nItem {}\n")
+        status = self.cli("status").stdout
+        self.assertIn("업데이트 가능 " + str(self.layout.bundle), status)
+        preview = self.cli("update").stdout
+        self.assertIn("갱신 " + str(self.layout.bundle), preview)
+        self.assertNotIn("갱신 " + str(self.layout.fonts), preview)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_updates_only_changed_units_and_preserves_options_and_private_config(self):
+        self.install("--autostart", "--desktop-font", "--gtk3")
+        settings = self.layout.config / "marshmallow-touch.json"
+        settings.write_bytes(b'{"memo":"keep me", "future":true}\n')
+        old_settings = settings.read_bytes()
+        old_options = set(self.receipt()["units"])
+        untouched = {key: session.signature(self.layout.targets[key])
+                     for key in old_options if key not in {"bundle", "gtk3-Mint"}}
+        self.write_source("companion-shell/Calendar.qml", "import QtQuick\nItem { width: 100 }\n")
+        self.write_source("companion-shell/CaptureLogic.js", "function ready() { return true; }\n")
+        self.write_source("companion-shell/capture.py", "# new helper\n")
+        self.write_source("apps/gtk3/themes/Marshmallow-Mint/gtk-3.0/gtk.css", "mint update\n")
+        added, removed, _, _ = self.update_plan()
+        self.assertEqual(set(added), {"bundle", "gtk3-Mint"})
+        self.assertEqual(set(removed), set(added))
+        self.cli("update", "--apply")
+        self.assertEqual(set(self.receipt()["units"]), old_options)
+        self.assertEqual(settings.read_bytes(), old_settings)
+        for key, signature in untouched.items():
+            self.assertEqual(session.signature(self.layout.targets[key]), signature, key)
+        for name in ("Calendar.qml", "CaptureLogic.js", "capture.py"):
+            self.assertEqual((self.layout.bundle / "companion-shell" / name).read_bytes(),
+                             (self.source / "companion-shell" / name).read_bytes())
+        self.cli("status")
+        self.assert_no_journal()
+        self.cli("remove", "--apply")
+        self.assertFalse(self.layout.bundle.exists())
+        self.assertEqual(settings.read_bytes(), old_settings)
+
+    def test_update_does_not_enable_optional_units(self):
+        self.install()
+        self.write_source("companion-shell/Fixture.qml", "import QtQuick\nItem { height: 20 }\n")
+        self.cli("update", "--apply")
+        self.assertEqual(set(self.receipt()["units"]), {"bundle"})
+        self.assertFalse(self.layout.autostart.exists())
+        self.assertFalse(self.layout.fonts.exists())
+        self.assertFalse((self.layout.data / "themes").exists())
+        self.cli("install", "--autostart", "--apply")
+        self.assertEqual(set(self.receipt()["units"]), {"bundle", "autostart"})
+
+    def test_update_does_not_require_uninstalled_optional_payloads(self):
+        self.install()
+        shutil.rmtree(self.source / "apps/gtk3")
+        self.write_source("companion-shell/Fixture.qml", "next\n")
+        # An uninstalled autostart entry must not be generated or validated.
+        with mock.patch.object(session, "desktop_entry", side_effect=AssertionError("not installed")):
+            added, removed, units, raw = self.update_plan()
+            self.assertEqual(set(added), {"bundle"})
+            session.transact(self.layout, added, removed, units, raw)
+        self.cli("status")
+
+    def test_previous_bundle_manifest_can_gain_new_document(self):
+        previous_files = tuple(name for name in session.BUNDLE_FILES if name != "docs/UPDATES.ko.md")
+        with mock.patch.object(session, "BUNDLE_FILES", previous_files):
+            added, removed, units, raw = session.plan(self.layout, "install", set())
+            session.transact(self.layout, added, removed, units, raw)
+        self.assertFalse((self.layout.bundle / "docs/UPDATES.ko.md").exists())
+        self.cli("update", "--apply")
+        self.assertTrue((self.layout.bundle / "docs/UPDATES.ko.md").is_file())
+        self.cli("status")
+
+    def test_partial_legacy_optional_set_stays_partial(self):
+        self.install("--gtk3")
+        record = self.receipt()
+        for flavour in session.FLAVOURS:
+            if flavour != "Mint":
+                key = "gtk3-" + flavour
+                del record["units"][key]
+                shutil.rmtree(self.layout.targets[key])
+        self.layout.receipt.write_bytes(session.json_bytes(record))
+        self.write_source("apps/gtk3/themes/Marshmallow-Mint/gtk-3.0/gtk.css", "next mint\n")
+        self.cli("update", "--apply")
+        self.assertEqual(set(self.receipt()["units"]), {"bundle", "gtk3-Mint"})
+        self.assertFalse(self.layout.targets["gtk3-Cream"].exists())
+
+    def test_option_flags_and_apply_status_are_rejected_before_writes(self):
+        for action in ("update", "status"):
+            for flag in ("--autostart", "--desktop-font", "--gtk3"):
+                with self.subTest(action=action, flag=flag):
+                    self.cli(action, flag, code=2)
+        self.cli("status", "--apply", code=2)
+        self.assertFalse(self.profile.exists())
+
+    def test_install_points_changed_distribution_to_update(self):
+        self.install()
+        self.write_source("companion-shell/Fixture.qml", "changed\n")
+        before = self.snapshot()
+        result = self.cli("install", "--apply", code=1)
+        self.assertIn("update", result.stderr)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_edited_missing_symlink_or_permission_changed_installation_is_preserved(self):
+        self.install()
+        target = self.layout.bundle / "companion-shell/Fixture.qml"
+        original = target.read_bytes()
+        mode = target.stat().st_mode & 0o7777
+        self.write_source("companion-shell/Fixture.qml", "new distribution\n")
+        for change in ("edit", "missing", "symlink", "permissions", "extra"):
+            with self.subTest(change=change):
+                extra = self.layout.bundle / "personal.txt"
+                if change == "edit": target.write_bytes(b"personal edit\n")
+                elif change == "missing": target.unlink()
+                elif change == "symlink":
+                    target.unlink()
+                    target.symlink_to(self.source / "companion-shell/Fixture.qml")
+                elif change == "permissions": target.chmod(mode ^ 0o100)
+                else: extra.write_bytes(b"personal notes\n")
+                before = self.snapshot()
+                self.cli("status", code=1)
+                self.cli("update", "--apply", code=1)
+                self.assertEqual(self.snapshot(), before)
+                if target.is_symlink(): target.unlink()
+                target.write_bytes(original)
+                target.chmod(mode)
+                extra.unlink(missing_ok=True)
+
+    def test_missing_or_linked_source_does_not_touch_installed_copy(self):
+        self.install()
+        source = self.source / "source/dark-palettes.json"
+        original = source.read_bytes()
+        source.unlink()
+        before = self.snapshot()
+        self.cli("update", "--apply", code=1)
+        self.assertEqual(self.snapshot(), before)
+        source.symlink_to(self.source / "LICENSE")
+        self.cli("update", "--apply", code=1)
+        self.assertEqual(self.snapshot(), before)
+        source.unlink()
+        source.write_bytes(original)
+
+    def test_copy_failure_keeps_previous_payload_and_receipt(self):
+        self.install("--desktop-font")
+        self.write_source("companion-shell/Fixture.qml", "changed\n")
+        before = self.snapshot(metadata=False)
+        added, removed, units, raw = self.update_plan()
+        original = session.copy_payload
+        def fail_copy(payload, destination):
+            if destination.name == "companion-shell":
+                original(payload, destination)
+                raise OSError("simulated disk full")
+            return original(payload, destination)
+        with mock.patch.object(session, "copy_payload", side_effect=fail_copy):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                session.transact(self.layout, added, removed, units, raw)
+        self.assertEqual(self.snapshot(metadata=False), before)
+        self.assert_no_journal()
+
+    def test_move_failure_rolls_back_replaced_payload_and_receipt(self):
+        self.install("--gtk3")
+        self.write_source("companion-shell/Fixture.qml", "changed\n")
+        self.write_source("apps/gtk3/themes/Marshmallow-Mint/gtk-3.0/gtk.css", "changed mint\n")
+        before = self.snapshot(metadata=False)
+        added, removed, units, raw = self.update_plan()
+        original = session.move_new
+        failed = False
+        def fail_move(source, destination):
+            nonlocal failed
+            if destination == self.layout.targets["gtk3-Mint"] and not failed:
+                failed = True
+                raise OSError("simulated move failure")
+            return original(source, destination)
+        with mock.patch.object(session, "move_new", side_effect=fail_move):
+            with self.assertRaisesRegex(OSError, "move failure"):
+                session.transact(self.layout, added, removed, units, raw)
+        self.assertTrue(failed)
+        self.assertEqual(self.snapshot(metadata=False), before)
+        self.assert_no_journal()
+        self.cli("update", "--apply")
+
+    def interrupt_update(self, boundary):
+        script = """
+import os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import touch_session as session
+layout = session.Layout(Path(os.environ['XDG_DATA_HOME']), Path(os.environ['XDG_CONFIG_HOME']))
+boundary = sys.argv[2]
+real_move = session.move_new
+def move(source, destination):
+    real_move(source, destination)
+    if ((boundary == 'remove' and source == layout.bundle)
+        or (boundary == 'add' and destination == layout.bundle)
+        or (boundary == 'receipt' and destination == layout.receipt)):
+        os._exit(73)
+session.move_new = move
+real_publish = session.publish_update
+def publish(path, record):
+    real_publish(path, record)
+    if boundary == 'commit' and record['committed']:
+        os._exit(73)
+session.publish_update = publish
+sys.argv = ['touch_session.py', 'update', '--apply']
+session.run()
+"""
+        result = subprocess.run([sys.executable, "-B", "-c", script, str(self.source), boundary],
+                                env=self.env, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 73, result.stdout + result.stderr)
+
+    def test_interrupted_update_is_readonly_until_applied_and_resumes(self):
+        self.install("--autostart", "--desktop-font", "--gtk3")
+        settings = self.layout.config / "marshmallow-touch.json"
+        settings.write_text('{"memo":"소중한 메모"}\n', encoding="utf-8")
+        private = settings.read_bytes()
+        for boundary in ("remove", "add", "receipt", "commit"):
+            with self.subTest(boundary=boundary):
+                self.write_source("companion-shell/Fixture.qml", boundary + "\n")
+                self.interrupt_update(boundary)
+                self.assertTrue(self.layout.journal.exists())
+                before = self.snapshot()
+                self.cli("status", code=1)
+                self.cli("update", code=1)
+                self.assertEqual(self.snapshot(), before)
+                self.cli("update", "--apply")
+                self.assertEqual((self.layout.bundle / "companion-shell/Fixture.qml").read_text(), boundary + "\n")
+                self.assertEqual(settings.read_bytes(), private)
+                self.assert_no_journal()
+                self.cli("status")
+
+    def test_recovery_keeps_new_user_collision_and_journal(self):
+        self.install()
+        self.write_source("companion-shell/Fixture.qml", "next\n")
+        self.interrupt_update("remove")
+        self.layout.bundle.mkdir()
+        collision = self.layout.bundle / "personal.txt"
+        collision.write_bytes(b"keep collision\n")
+        before = self.snapshot()
+        self.cli("update", "--apply", code=1)
+        self.assertEqual(self.snapshot(), before)
+        self.assertTrue(self.layout.journal.exists())
+        self.assertEqual(collision.read_bytes(), b"keep collision\n")
+        collision.unlink()
+        self.layout.bundle.rmdir()
+        self.cli("update", "--apply")
+        self.assert_no_journal()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

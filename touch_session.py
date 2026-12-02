@@ -1,6 +1,6 @@
 #!/usr/bin/python3 -B
 # SPDX-License-Identifier: MIT
-"""Install the optional Marshmallow touch session in the current user's XDG directories."""
+"""Inspect, install, update or remove the optional Marshmallow touch session."""
 
 import argparse
 from contextlib import ExitStack, contextmanager
@@ -27,11 +27,13 @@ FONT_FILES = ("NanumSquareRoundR.ttf", "NanumSquareRoundB.ttf", "LICENSE-NanumSq
 BUNDLE_FILES = (
     "companion-shell", "native-notifications", "source/dark-palettes.json", "apps/run_app.py", "apps/styles", "typography/SUIT-Variable.ttf",
     "typography/OFL-SUIT.txt", *("typography/rounded/" + name for name in FONT_FILES),
-    "LICENSE", "THIRD_PARTY.md", "touch_session.py", "manage.py", "docs/TOUCH-SESSION.ko.md",
+    "LICENSE", "THIRD_PARTY.md", "touch_session.py", "manage.py", "docs/TOUCH-SESSION.ko.md", "docs/UPDATES.ko.md",
 )
 RECEIPT = f".{VERSION}.touch-receipt.json"
 JOURNAL = f".{VERSION}.touch-transaction.json"
 OPTIONS = {"autostart", "desktop-font", "gtk3"}
+UNIT_LABELS = {"bundle": "터치 셸", "autostart": "자동 시작", "desktop-font": "사용자 글꼴",
+               **{"gtk3-" + flavour: "GTK 3 · " + flavour for flavour in FLAVOURS}}
 
 
 def json_bytes(value):
@@ -173,6 +175,24 @@ def plan(layout, action, flags):
     units, old_receipt = load_receipt(layout)
     if action == "remove":
         return {}, [key for key in reversed(layout.targets) if key in units], units, old_receipt
+    if action in ("update", "status"):
+        if not units:
+            if action == "update":
+                raise ValueError("이 버전의 설치 기록이 없습니다. 먼저 install로 설치하세요.")
+            return {}, [], units, old_receipt
+        # The receipt is authoritative: update exactly the installed units, even
+        # when an older receipt has only part of the optional GTK theme set.
+        installed_options = {key for key in ("autostart", "desktop-font") if key in units}
+        if any(key.startswith("gtk3-") for key in units):
+            installed_options.add("gtk3")
+        changed = {}
+        for key, payload in sources(layout, installed_options).items():
+            if key not in units:
+                continue
+            content = content_item(payload)
+            if content != units[key]["contents"]:
+                changed[key] = (payload, content)
+        return changed, list(changed), units, old_receipt
     added = {}
     for key, payload in sources(layout, flags).items():
         path = layout.targets[key]
@@ -180,7 +200,7 @@ def plan(layout, action, flags):
         content = content_item(payload)
         if key in units:
             if content != units[key]["contents"]:
-                raise ValueError(f"배포 원본이 설치된 베타와 다릅니다. 기존 버전을 먼저 제거하세요. {path}")
+                raise ValueError(f"배포 원본이 설치된 베타와 다릅니다. 새 배포 폴더에서 update로 갱신하세요. {path}")
             continue
         if present(path):
             raise ValueError(f"같은 이름의 사용자 파일을 보존합니다. {path}")
@@ -387,8 +407,8 @@ def locks(layout, apply):
 
 def run():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("action", choices=("install", "remove"))
-    parser.add_argument("--apply", action="store_true", help="실제 설치 또는 제거")
+    parser.add_argument("action", choices=("install", "update", "status", "remove"))
+    parser.add_argument("--apply", action="store_true", help="실제 설치, 업데이트 또는 제거")
     parser.add_argument("--autostart", action="store_true", help="KDE 로그인 자동 시작 설치")
     parser.add_argument("--desktop-font", action="store_true", help="나눔스퀘어라운드 사용자 글꼴 설치")
     parser.add_argument("--gtk3", action="store_true", help="GTK 3 사용자 테마 네 가지 설치")
@@ -400,6 +420,10 @@ def run():
     flags = {f for f in OPTIONS if getattr(args, f.replace("-", "_"))}
     if args.action == "remove" and flags:
         parser.error("remove는 이 버전에서 설치한 옵션을 설치 기록에 따라 함께 제거합니다.")
+    if args.action in ("update", "status") and flags:
+        parser.error("update와 status는 설치 기록의 옵션을 그대로 사용합니다. 옵션 추가는 install을 사용하세요.")
+    if args.action == "status" and args.apply:
+        parser.error("status는 읽기 전용입니다. --apply 없이 실행하세요.")
     layout = Layout(args.data_home.resolve(), args.config_home.resolve())
     if args.apply and args.action == "install":
         layout.data.mkdir(parents=True, exist_ok=True)
@@ -409,17 +433,30 @@ def run():
         check_parent(layout.receipt)
         if present(layout.journal):
             if not args.apply:
-                raise ValueError(f"중단된 변경이 있습니다. --apply로 복구할 수 있습니다. {layout.journal}")
+                raise ValueError(f"중단된 변경이 있습니다. install/update/remove --apply로 복구할 수 있습니다. {layout.journal}")
             recover(layout)
         added, removed, current, previous = plan(layout, args.action, flags)
+        if args.action == "status":
+            print("설치 상태:", "설치됨" if current else "설치되지 않음")
+            print("대상 버전:", VERSION)
+            if current:
+                print("설치 항목:", ", ".join(UNIT_LABELS[key] for key in layout.targets if key in current))
+                print("설치 파일: 기록과 내용·권한이 일치합니다.")
+                print("셸 실행 명령", shlex.join([str(layout.start), "--run"]))
+                for key in added:
+                    print("업데이트 가능", layout.targets[key])
+                if not added:
+                    print("현재 배포 원본과 같습니다.")
+            return
         print("셸 실행 명령", shlex.join([str(layout.start), "--run"]))
         for key in added or removed:
-            print("추가" if added else "제거", layout.targets[key])
+            verb = "갱신" if args.action == "update" else "추가" if added else "제거"
+            print(verb, layout.targets[key])
         if not added and not removed:
             print("변경할 설치 항목이 없습니다.")
         elif args.apply:
             transact(layout, added, removed, current, previous)
-            print("설치를 완료했습니다." if added else "제거를 완료했습니다.")
+            print("업데이트를 완료했습니다." if args.action == "update" else "설치를 완료했습니다." if added else "제거를 완료했습니다.")
         else:
             print("미리보기입니다. 실행하려면 --apply를 추가하세요.")
 
