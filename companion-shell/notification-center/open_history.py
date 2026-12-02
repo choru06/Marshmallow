@@ -35,16 +35,24 @@ def notification_widget_ids():
 
 def shortcut(bus):
     import dbus
-    if not bus.name_has_owner(ACCEL):
-        return False
     try:
+        if not bus.name_has_owner(ACCEL):
+            return False
         instance = bus.get_object(ACCEL, "/component/plasmashell", introspect=False)
-        names = set(instance.get_dbus_method("shortcutNames", COMPONENT)(timeout=1.5))
+        names = instance.get_dbus_method("shortcutNames", COMPONENT)(timeout=1.5)
+        if not isinstance(names, (list, tuple)):
+            return False
+        names = {name for name in names if isinstance(name, str)}
         for name in ["show notification history", "Show Notification History",
                      *("activate widget " + str(i) for i in notification_widget_ids())]:
             if name in names:
-                instance.get_dbus_method("invokeShortcut", COMPONENT)(name, signature="s", timeout=1.5)
-                return True
+                try:
+                    instance.get_dbus_method("invokeShortcut", COMPONENT)(name, signature="s", timeout=1.5)
+                    return True
+                except dbus.DBusException:
+                    # A widget or a shortcut can disappear after the names were
+                    # read. Try the remaining registered notification actions.
+                    continue
     except dbus.DBusException:
         pass
     return False
@@ -54,13 +62,17 @@ def applet_labels():
     # A panel's locale can differ from the launcher's. Use the localized names
     # of this exact plugin as installed by Plasma. No translated button guessing.
     labels = {"Notifications"}
-    roots = os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share"
-    for root in roots.split(":"):
-        if not root:
+    data_home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+    roots = [data_home, *(Path(root) for root in
+             (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":") if root)]
+    for root in dict.fromkeys(root for root in roots if root.is_absolute()):
+        item = root / "plasma/plasmoids" / APPLET / "metadata.json"
+        try:
+            names = names_from_metadata(item.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError):
             continue
-        item = Path(root) / "plasma/plasmoids" / APPLET / "metadata.json"
-        if item.is_file():
-            return labels | names_from_metadata(item.read_text(encoding="utf-8"))
+        if names:
+            return labels | names
     for tool in [shutil.which("qtplugininfo6"), "/usr/lib/qt6/bin/qtplugininfo", "/usr/lib64/qt6/bin/qtplugininfo"]:
         if not tool or not os.access(tool, os.X_OK):
             continue
@@ -69,17 +81,33 @@ def applet_labels():
         for folder in libs:
             module = folder / "plasma/applets" / (APPLET + ".so")
             if module.is_file():
-                result = subprocess.run([tool, "--full-json", str(module)], text=True, capture_output=True, timeout=1.5)
+                try:
+                    result = subprocess.run([tool, "--full-json", str(module)], text=True,
+                                            encoding="utf-8", errors="replace", capture_output=True, timeout=1.5)
+                except (OSError, subprocess.SubprocessError):
+                    continue
                 if result.returncode == 0:
-                    return labels | names_from_metadata(result.stdout)
+                    names = names_from_metadata(result.stdout)
+                    if names:
+                        return labels | names
     return labels
 
 
 def names_from_metadata(source):
-    metadata = json.loads(source)
-    plugin = metadata.get("MetaData", metadata).get("KPlugin", {})
+    try:
+        metadata = json.loads(source)
+    except (TypeError, ValueError):
+        return set()
+    if not isinstance(metadata, dict):
+        return set()
+    metadata = metadata.get("MetaData", metadata)
+    if not isinstance(metadata, dict):
+        return set()
+    plugin = metadata.get("KPlugin", {})
+    if not isinstance(plugin, dict):
+        return set()
     return {value for key, value in plugin.items()
-            if (key == "Name" or key.startswith("Name[")) and isinstance(value, str)}
+            if (key == "Name" or key.startswith("Name[")) and isinstance(value, str) and value}
 
 
 def press_notification_button(Atspi, application, labels):
@@ -136,7 +164,9 @@ def open_existing(prepare=False):
             if str(count).strip() == "0":
                 command = [sys.executable, str(helper)] + (["--ensure"] if prepare else [])
                 result = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=9)
-                return 0 if result.returncode == 0 else 3
+                # Match NotificationCenter.qml's service/widget/communication
+                # messages instead of blaming every failure on a missing widget.
+                return result.returncode if result.returncode in (0, 1, 2, 3) else 1
         if prepare:
             return 0
         if owner != bus.get_name_owner("org.freedesktop.Notifications"):

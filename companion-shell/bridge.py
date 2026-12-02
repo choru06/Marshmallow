@@ -30,7 +30,12 @@ def output(args):
 def dbus(service, path, interface, method, *args):
     reply = output(["busctl", "--user", "--auto-start=no", "--json=short", "call",
                     service, path, interface, method, *args])
-    return json.loads(reply)["data"][0] if reply.strip() else None
+    if not reply.strip():
+        return None
+    envelope = json.loads(reply)
+    if not isinstance(envelope, dict) or not isinstance(envelope.get("data"), list):
+        raise ValueError("Invalid D-Bus reply")
+    return envelope["data"][0] if envelope["data"] else None
 
 
 def window_app_id(window_id):
@@ -41,8 +46,10 @@ def window_app_id(window_id):
                       "s", window_id.removeprefix("0_"))
     except (OSError, ValueError, subprocess.SubprocessError):
         return ""
+    if not isinstance(fields, dict):
+        return ""
     for key in ("desktopFile", "resourceClass", "resourceName"):
-        field = (fields or {}).get(key, {})
+        field = fields.get(key, {})
         value = field.get("data") if isinstance(field, dict) else field
         if isinstance(value, str) and value:
             return Path(value).name.removesuffix(".desktop")
@@ -55,8 +62,20 @@ def windows():
     for query in dict.fromkeys([local, "window", "창"]):
         matches = dbus("org.kde.KWin", "/WindowsRunner", "org.kde.krunner1", "Match", "s", query)
         # KWin also returns layer surfaces here. They have neither an app icon nor a caption.
-        result = [{"id": row[0], "title": row[1], "icon": row[2]} for row in matches
-                  if WINDOW_ID.fullmatch(row[0]) and (row[1].strip() or row[2].strip())]
+        if not isinstance(matches, list):
+            raise ValueError("Invalid window list")
+        result, seen = [], set()
+        for row in matches:
+            # A window can disappear while KWin assembles its result. One
+            # incomplete row must not hide the other windows or crash the CLI.
+            if (not isinstance(row, (list, tuple)) or len(row) < 3
+                    or not all(isinstance(field, str) for field in row[:3])):
+                continue
+            ident, title, icon = row[:3]
+            if not WINDOW_ID.fullmatch(ident) or ident in seen or not (title.strip() or icon.strip()):
+                continue
+            seen.add(ident)
+            result.append({"id": ident, "title": title, "icon": icon})
         if result:
             for row in result:
                 if not row["icon"]:
@@ -158,8 +177,9 @@ print(removed + " " + panels().length);
 def switch_notifier(target):
     if target == "plasma":
         helper = SHELL_DIR / "notification-center/open_history.py"
-        if helper.is_file():
-            subprocess.run([sys.executable, str(helper), "--ensure"], capture_output=True, timeout=15)
+        if not helper.is_file():
+            raise ValueError("Notification helper unavailable")
+        subprocess.run([sys.executable, str(helper), "--ensure"], capture_output=True, timeout=15, check=True)
         return
     if notifier() != "plasma":
         return
@@ -169,7 +189,7 @@ def switch_notifier(target):
     # waiting shell take over. Without the widget it does not claim the service again.
     if quiet(["systemctl", "--user", "is-active", "plasma-plasmashell.service"]).strip() == "active":
         subprocess.run(["systemctl", "--user", "restart", "plasma-plasmashell.service"],
-                       capture_output=True, timeout=30)
+                       capture_output=True, timeout=30, check=True)
 
 
 def shell_notifications():
@@ -191,10 +211,17 @@ def percent(text):
     return int(text)
 
 
+def shortcut_names():
+    names = dbus("org.kde.kglobalaccel", "/component/kwin", "org.kde.kglobalaccel.Component", "shortcutNames")
+    if not isinstance(names, list):
+        raise ValueError("Invalid shortcut list")
+    return [name for name in names if isinstance(name, str)]
+
+
 def capabilities():
     try:
-        shortcuts = dbus("org.kde.kglobalaccel", "/component/kwin", "org.kde.kglobalaccel.Component", "shortcutNames")
-    except (OSError, subprocess.SubprocessError):
+        shortcuts = shortcut_names()
+    except (OSError, ValueError, subprocess.SubprocessError):
         shortcuts = []
     roots = os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share").split(":")
     modules = [mod for mod in ("kcm_kscreen", "kcm_pulseaudio", "kcm_networkmanagement", "kcm_bluetooth")
@@ -253,7 +280,7 @@ def main(args):
         # What the status chip shows between visits to the control center. Much cheaper than status().
         return {"wifi": wifi(), "dnd": dnd()}
     if args == ["home", ""]:
-        names = dbus("org.kde.kglobalaccel", "/component/kwin", "org.kde.kglobalaccel.Component", "shortcutNames")
+        names = shortcut_names()
         home = next((name for name in ("Show Desktop", "Overview") if name in names), "")
         if not home:
             raise ValueError("Desktop action unavailable")

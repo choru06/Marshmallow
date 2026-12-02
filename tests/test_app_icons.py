@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Resolve actual temporary app icons, including XDG and desktop-file variants."""
+import importlib.util
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("app_originals", ROOT / "companion-shell/app-icons/originals.py")
+icons = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(icons)
+SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"/>'
+
+
+class OriginalIconTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.home = Path(self.temp.name)
+        self.user = self.home / "user-share"
+        self.system = self.home / "system-share"
+        for target, value in [("data_dirs", lambda: [self.user, self.system])]:
+            patcher = patch.object(icons, target, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        home = patch.object(Path, "home", return_value=self.home)
+        home.start()
+        self.addCleanup(home.stop)
+
+    def image(self, path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(SVG, encoding="utf-8")
+        return path
+
+    def desktop(self, name, content):
+        path = self.user / "applications" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+        return path
+
+    def index(self, root, text):
+        path = root / "icons/hicolor/index.theme"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def test_escaped_space_backslash_and_korean_path(self):
+        image = self.image(self.home / "한글 name\\logo.svg")
+        escaped = str(self.home) + r"/한글\sname\\logo.svg"
+        self.desktop("escaped.desktop", "[Desktop Entry]\nType=Application\nIcon=" + escaped + "\n")
+        self.assertEqual(icons.original_icons()[str(image)], image.as_uri())
+
+    def test_escaped_control_characters_in_local_filename(self):
+        image = self.image(self.home / "tab\tline\nreturn\r.svg")
+        self.desktop("control.desktop", "[Desktop Entry]\nIcon=" + str(self.home)
+                     + r"/tab\tline\nreturn\r.svg" + "\n")
+        self.assertEqual(icons.original_icons()[str(image)], image.as_uri())
+
+    def test_all_localized_icons_are_cached_but_actions_are_not(self):
+        default = self.image(self.home / "default.svg")
+        korean = self.image(self.home / "한국어.svg")
+        action = self.image(self.home / "action.svg")
+        self.desktop("localized.desktop", f"[Desktop Entry]\nIcon={default}\nIcon[ko_KR]={korean}\n"
+                     f"[Desktop Action New]\nIcon={action}\n")
+        result = icons.original_icons()
+        self.assertEqual(result[str(default)], default.as_uri())
+        self.assertEqual(result[str(korean)], korean.as_uri())
+        self.assertNotIn(str(action), result)
+
+    def test_percent_encoded_local_uri_is_preserved(self):
+        image = self.image(self.home / "name with space.svg")
+        self.desktop("uri.desktop", f"[Desktop Entry]\nIcon={image.as_uri()}\n")
+        self.assertEqual(icons.original_icons()[image.as_uri()], image.as_uri())
+
+    def test_declared_directory_names_and_scaled_assets(self):
+        self.index(self.system, """[Icon Theme]
+Directories=brand/vectors,brand/large,brand/small
+ScaledDirectories=brand/hidpi
+[brand/vectors]
+Size=64
+Type=Scalable
+Context=Applications
+[brand/large]
+Size=128
+Type=Fixed
+Context=Applications
+[brand/small]
+Size=16
+Context=Applications
+[brand/hidpi]
+Size=32
+Scale=2
+Context=Applications
+""")
+        theme = self.system / "icons/hicolor"
+        vector = self.image(theme / "brand/vectors/vector.svg")
+        hidpi = self.image(theme / "brand/hidpi/raster.svg")
+        self.image(theme / "brand/large/raster.svg")
+        self.image(theme / "brand/small/raster.svg")
+        result = icons.original_icons()
+        self.assertEqual(result["vector"], vector.as_uri())
+        self.assertEqual(result["raster"], hidpi.as_uri())
+
+    def test_system_index_applies_to_user_override_directory(self):
+        self.index(self.system, "[Icon Theme]\nDirectories=brand/apps\n[brand/apps]\nSize=64\nContext=Applications\n")
+        user_icon = self.image(self.user / "icons/hicolor/brand/apps/editor.svg")
+        self.image(self.system / "icons/hicolor/brand/apps/editor.svg")
+        self.assertEqual(icons.original_icons()["editor"], user_icon.as_uri())
+
+    def test_first_index_governs_all_roots(self):
+        self.index(self.user, "[Icon Theme]\nDirectories=preferred/apps\n[preferred/apps]\nSize=64\n")
+        self.index(self.system, "[Icon Theme]\nDirectories=other/apps\n[other/apps]\nSize=64\n")
+        expected = self.image(self.system / "icons/hicolor/preferred/apps/editor.svg")
+        ignored = self.image(self.system / "icons/hicolor/other/apps/unlisted.svg")
+        result = icons.original_icons()
+        self.assertEqual(result["editor"], expected.as_uri())
+        self.assertNotIn(ignored.stem, result)
+
+    def test_invalid_and_outside_directories_are_ignored(self):
+        outside = self.image(self.home / "outside/foreign.svg")
+        self.index(self.system, f"""[Icon Theme]
+Directories=../escape,{outside.parent},negative,actions,valid/apps
+[../escape]
+Size=64
+[{outside.parent}]
+Size=64
+[negative]
+Size=32
+Scale=-2
+[actions]
+Size=64
+Context=Actions
+[valid/apps]
+Size=64
+Context=Applications
+""")
+        theme = self.system / "icons/hicolor"
+        self.image(theme.parent / "escape/escape.svg")
+        self.image(theme / "negative/negative.svg")
+        self.image(theme / "actions/action.svg")
+        expected = self.image(theme / "valid/apps/editor.svg")
+        self.assertEqual(icons.original_icons(), {"editor": expected.as_uri()})
+
+    def test_partial_hicolor_without_index_keeps_conventional_layout(self):
+        small = self.image(self.user / "icons/hicolor/16x16/apps/editor.svg")
+        expected = self.image(self.user / "icons/hicolor/32x32@2/apps/editor.svg")
+        self.assertNotEqual(small.as_uri(), expected.as_uri())
+        self.assertEqual(icons.original_icons()["editor"], expected.as_uri())
+
+    def test_corrupt_index_falls_back_to_conventional_layout(self):
+        self.index(self.user, "not an ini file")
+        expected = self.image(self.user / "icons/hicolor/scalable/apps/editor.svg")
+        self.assertEqual(icons.original_icons()["editor"], expected.as_uri())
+
+    def test_unreadable_icon_does_not_discard_its_neighbors(self):
+        folder = self.user / "icons/hicolor/scalable/apps"
+        broken = self.image(folder / "broken.svg")
+        good = self.image(folder / "good.svg")
+        is_file = Path.is_file
+
+        def readable(path):
+            if path == broken:
+                raise PermissionError("unreadable icon")
+            return is_file(path)
+
+        with patch.object(Path, "is_file", readable):
+            self.assertEqual(icons.original_icons(), {"good": good.as_uri()})
+
+    def test_bad_desktop_file_does_not_discard_other_apps(self):
+        good = self.image(self.home / "good.svg")
+        bad = self.desktop("bad.desktop", "")
+        bad.write_bytes(b"[Desktop Entry]\nIcon=\xff\n")
+        self.desktop("nested/good.desktop", f"[Desktop Entry]\nIcon={good}\n")
+        self.assertEqual(icons.original_icons(), {str(good): good.as_uri()})
+
+
+if __name__ == "__main__":
+    unittest.main()
