@@ -19,6 +19,9 @@ jobs:
           python-version: '3.12'
       - name: Qt QuickTest 런타임 / Qt QuickTest runtime
         run: |
+          # Qt Quick links EGL even with the offscreen software backend.
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libegl1
           python -m pip install --only-binary=:all: PySide6-Essentials==6.12.1
       - name: 실제 Qt 터치·마우스·키보드 입력 / Qt touch, mouse and keyboard events
         run: python -B tests/shell_components.py --require-runtime
