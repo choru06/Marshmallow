@@ -95,7 +95,9 @@ Item {
             compare(network.requests.length, 1, "unsaved permission does not request weather");
             store.failSave();
             compare(config.weatherEnabled, false);
-            verify(findChild(settings, "weatherSettingsStatus").text.includes("저장하지 못했습니다"));
+            // The sheet footer shows settingsMessage; the page no longer repeats it.
+            verify(config.settingsMessage.includes("저장하지 못했습니다"));
+            compare(findChild(settings, "weatherSettingsStatus"), null);
             activate("weatherLocation_1835848");
             store.finishSave();
             wait(30);
