@@ -206,7 +206,7 @@ ColumnLayout {
             }
             GridLayout {
                 Layout.fillWidth: true
-                columns: width >= 440 ? 4 : 3
+                columns: width >= 320 ? 4 : 3
                 columnSpacing: 8
                 rowSpacing: 8
                 Repeater {

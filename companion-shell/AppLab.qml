@@ -89,7 +89,9 @@ ColumnLayout {
     }
     Rectangle {
         Layout.fillWidth: true
-        implicitHeight: page.matches.length ? Math.min(4, page.matches.length) * 64 + 8 : 76
+        objectName: "appLabListFrame"
+        // Before an app is chosen the list is the whole task; give it room.
+        implicitHeight: page.matches.length ? Math.min(page.selected ? 4 : 8, page.matches.length) * 64 + 8 : 76
         radius: page.theme.radius
         color: page.theme.card
         ListView {
@@ -177,7 +179,9 @@ ColumnLayout {
                         }
                         Text {
                             Layout.fillWidth: true
-                            text: appRow.modelData.id
+                            // The desktop id is noise for people; show what kind of app it is.
+                            visible: text !== "" && text !== appRow.modelData.name
+                            text: appRow.modelData.genericName || ""
                             textFormat: Text.PlainText
                             elide: Text.ElideRight
                             color: page.theme.secondary

@@ -88,6 +88,24 @@ Item {
             helper.reply(detail());
             wait(30);
         }
+        function test_list_gets_room_until_an_app_is_chosen_and_shows_kinds_not_ids() {
+            const entries = [];
+            for (let index = 0; index < 10; index++) entries.push(app("example.paint" + (index || "")));
+            lab.apps = entries;
+            wait(20);
+            const frame = findChild(page, "appLabListFrame");
+            compare(frame.implicitHeight, 8 * 64 + 8, "eight apps are visible before choosing");
+            const row = findChild(page, "appLabApp_example.paint1");
+            const texts = [];
+            (function collect(item) {
+                if (typeof item.text === "string" && item.visible) texts.push(item.text);
+                for (const child of item.children) collect(child);
+            })(row.contentItem);
+            verify(texts.indexOf("한글 앱") >= 0, "the kind of app is shown");
+            verify(texts.indexOf("example.paint1") < 0, "the desktop id is not shown");
+            choose();
+            compare(frame.implicitHeight, 4 * 64 + 8, "the list makes room for the editor once an app is chosen");
+        }
         function test_app_ids_do_not_inherit_unrelated_drafts() {
             lab.apps = [app("constructor")];
             verify(lab.selectApp("constructor"));
