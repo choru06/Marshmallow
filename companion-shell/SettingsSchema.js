@@ -3,18 +3,20 @@
 // Shared by Config.qml and the headless migration/backup tests. Keep this module pure.
 var schemaVersion = 4;
 var profileVersion = 1;
-var widgetIds = ["clock", "timer", "memo", "media"];
+var legacyWidgetIds = ["clock", "timer", "memo", "media"];
+var widgetIds = ["clock", "timer", "memo", "media", "calendar", "tasks"];
 var materialIds = ["milk", "wallpaper", "translucent", "pudding", "glass", "jelly", "marshmallow", "porcelain", "paper", "honey", "sorbet", "knit", "sticker", "pearl"];
 var decorationIds = ["none", "sparkles", "pearls", "sprinkles", "hearts", "bows", "flowers", "moons", "cherries", "paws"];
 var effectIds = ["prism", "aurora", "sugar", "bubbles", "stitches", "foil"];
 var surfaceRoles = ["panel", "dock", "widget", "control"];
 var profileKeys = [
     "flavour", "appearanceMode", "nightStartHour", "nightEndHour", "material", "opacityPercent",
-    "decoration", "surfaceRoundness", "glossStrength", "textureStrength", "decorationStrength", "shadowStrength",
-    "customColorsEnabled", "customAccent", "customTint", "effectLayers", "effectStrength", "surfaceMaterials",
+    "decoration", "surfaceRoundness", "surfaceRadius", "glossStrength", "textureStrength", "decorationStrength", "shadowStrength",
+    "accentMode", "customColorsEnabled", "customAccent", "customTint", "effectLayers", "effectStrength", "surfaceMaterials",
     "styleApps", "dockAutoHide", "fontChoice", "animationsEnabled", "reducedMotion", "pressResponse", "motionStrength",
     "speed", "motionDistance", "roundedEdges", "edgeRadius", "fades", "desktopWidget", "widgetOrder",
     "widgetEnabled", "widgetPosition", "widgetSize", "widgetClockFormat", "widgetShowMascot",
+    "calendarWeekStart", "tasksShowCompleted", "mediaArtworkMode", "mediaSeekStep",
     "focusMinutes", "breakMinutes", "islandEnabled", "islandShowMedia", "islandShowTimer",
     "islandShowVolume", "islandShowNotices", "islandAutoCollapseSeconds", "islandWidth"
 ];
@@ -78,6 +80,20 @@ function favoriteIds(values) {
             && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id) && values.indexOf(id) === index;
     }).slice(0, 32) : [];
 }
+function normalizeTasks(values) {
+    if (!Array.isArray(values)) return [];
+    var result = [], ids = [];
+    for (var index = 0; index < values.length && result.length < 100; index++) {
+        var item = values[index];
+        if (!isObject(item) || typeof item.id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(item.id)
+            || ids.indexOf(item.id) >= 0 || typeof item.text !== "string") continue;
+        var text = item.text.trim().slice(0, 160);
+        if (!text) continue;
+        result.push({id: item.id, text: text, done: flag(item.done, false)});
+        ids.push(item.id);
+    }
+    return result;
+}
 function isNightHour(hour, start, end) {
     if (start === end) return false;
     return start > end ? hour >= start || hour < end : hour >= start && hour < end;
@@ -91,6 +107,9 @@ function normalize(data, design) {
                       typeof data.useSystemFont === "boolean" ? (data.useSystemFont ? "system" : "suit") : "rounded");
     var order = Array.isArray(data.widgetOrder) ? unique(data.widgetOrder, widgetIds) : widgetIds.slice();
     order = order.concat(widgetIds.filter(function (id) { return order.indexOf(id) < 0; }));
+    // surfaceRadius was the planner release's spelling of the same setting.
+    // Accept its 8px minimum and always persist both names with one value.
+    var roundness = Math.round(bounded(own(data, "surfaceRoundness") ? data.surfaceRoundness : data.surfaceRadius, 24, 8, 40));
     var result = {
         schemaVersion: schemaVersion,
         flavour: choice(data.flavour, ["Strawberry", "Cream", "Lavender", "Mint"], "Strawberry"),
@@ -100,11 +119,13 @@ function normalize(data, design) {
         material: choice(data.material, materialIds, "milk"),
         opacityPercent: Math.round(bounded(data.opacityPercent, 90, 82, 96)),
         decoration: choice(data.decoration, decorationIds, "none"),
-        surfaceRoundness: Math.round(bounded(data.surfaceRoundness, 24, 12, 40)),
+        surfaceRoundness: roundness,
+        surfaceRadius: roundness,
         glossStrength: Math.round(bounded(data.glossStrength, 60, 0, 100)),
         textureStrength: Math.round(bounded(data.textureStrength, 45, 0, 100)),
         decorationStrength: Math.round(bounded(data.decorationStrength, 40, 0, 100)),
         shadowStrength: Math.round(bounded(data.shadowStrength, 55, 0, 100)),
+        accentMode: choice(data.accentMode, ["palette", "custom"], "palette"),
         customColorsEnabled: flag(data.customColorsEnabled, false),
         customAccent: colour(data.customAccent, "#A34F70"),
         customTint: colour(data.customTint, "#F5CEDB"),
@@ -123,6 +144,11 @@ function normalize(data, design) {
         widgetSize: choice(data.widgetSize, ["compact", "comfortable"], "comfortable"),
         widgetClockFormat: choice(data.widgetClockFormat, ["24h", "12h"], "24h"),
         widgetShowMascot: flag(data.widgetShowMascot, true),
+        calendarWeekStart: choice(data.calendarWeekStart, ["system", "monday", "sunday"], "system"),
+        tasksShowCompleted: flag(data.tasksShowCompleted, true),
+        tasks: normalizeTasks(data.tasks),
+        mediaArtworkMode: choice(data.mediaArtworkMode, ["off", "local", "all"], "local"),
+        mediaSeekStep: Math.round(bounded(data.mediaSeekStep, 10, 5, 60)),
         focusMinutes: Math.round(bounded(data.focusMinutes, 25, 5, 120)),
         breakMinutes: Math.round(bounded(data.breakMinutes, 5, 1, 30)),
         islandEnabled: flag(data.islandEnabled, true),
@@ -185,32 +211,51 @@ function importProfile(text, design) {
     var keys = Object.keys(data.settings);
     if (keys.length === 0) throw new Error("가져올 설정이 비어 있습니다.");
     var clean = profile(normalize(data.settings, design));
+    var imported = {};
     keys.forEach(function (key) {
         if (profileKeys.indexOf(key) < 0) throw new Error("지원하지 않는 설정이 있습니다: " + key);
         var supplied = data.settings[key];
+        // Complete four-widget profiles remain valid, with the two new widgets
+        // appended. Arbitrary partial and duplicate orders still fail.
+        var legacyOrder = key === "widgetOrder" && Array.isArray(supplied)
+            && supplied.length === legacyWidgetIds.length
+            && unique(supplied, legacyWidgetIds).length === legacyWidgetIds.length;
         if ((key === "customAccent" || key === "customTint") && typeof supplied === "string") supplied = supplied.toUpperCase();
-        if (!sameValue(supplied, clean[key]))
+        if (!legacyOrder && !sameValue(supplied, clean[key]))
             throw new Error("설정값이나 범위를 확인해 주세요: " + key);
+        imported[key] = clone(clean[key]);
     });
-    // A partial profile updates only supplied fields, preserving every other choice.
-    var imported = {};
-    keys.forEach(function (key) { imported[key] = clone(clean[key]); });
+    // A legacy radius updates its canonical alias too, including when callers
+    // merge the imported values into already normalized settings. Conflicting
+    // supplied aliases were rejected by the strict comparisons above.
+    if (own(imported, "surfaceRadius") || own(imported, "surfaceRoundness")) {
+        imported.surfaceRoundness = clean.surfaceRoundness;
+        imported.surfaceRadius = clean.surfaceRadius;
+    }
+    // Otherwise a partial profile changes only supplied fields.
     return imported;
 }
 function preset(id) {
     var presets = {
-        soft: {flavour: "Strawberry", appearanceMode: "system", material: "milk", fontChoice: "rounded",
+        soft: {flavour: "Strawberry", accentMode: "palette", customColorsEnabled: false, appearanceMode: "system", material: "milk", fontChoice: "rounded",
                animationsEnabled: true, reducedMotion: false, speed: 1, motionStrength: 1, motionDistance: 12,
                desktopWidget: true, widgetEnabled: ["clock", "timer"], widgetSize: "comfortable", islandEnabled: true},
-        focus: {flavour: "Mint", appearanceMode: "system", material: "milk", dockAutoHide: true,
+        focus: {flavour: "Mint", accentMode: "palette", customColorsEnabled: false, appearanceMode: "system", material: "milk", dockAutoHide: true,
                 animationsEnabled: true, reducedMotion: true, desktopWidget: true, widgetEnabled: ["timer", "memo"],
-                widgetOrder: ["timer", "memo", "clock", "media"], islandEnabled: true, islandShowTimer: true},
-        evening: {flavour: "Lavender", appearanceMode: "evening", material: "milk", nightStartHour: 19, nightEndHour: 7,
+                widgetOrder: ["timer", "memo", "clock", "media", "calendar", "tasks"], islandEnabled: true, islandShowTimer: true},
+        evening: {flavour: "Lavender", accentMode: "palette", customColorsEnabled: false, appearanceMode: "evening", material: "milk", nightStartHour: 19, nightEndHour: 7,
                   fontChoice: "rounded", animationsEnabled: true, reducedMotion: true, desktopWidget: true,
                   widgetEnabled: ["clock", "media"], islandEnabled: true, islandShowMedia: true},
-        minimal: {flavour: "Cream", appearanceMode: "system", material: "milk", dockAutoHide: true,
+        minimal: {flavour: "Cream", accentMode: "palette", customColorsEnabled: false, appearanceMode: "system", material: "milk", dockAutoHide: true,
                   reducedMotion: true, desktopWidget: true, widgetEnabled: ["clock"], widgetSize: "compact",
-                  widgetShowMascot: false, islandEnabled: true, islandWidth: 300, islandAutoCollapseSeconds: 3}
+                  widgetShowMascot: false, islandEnabled: true, islandWidth: 300, islandAutoCollapseSeconds: 3},
+        planner: {flavour: "Mint", accentMode: "palette", customColorsEnabled: false, appearanceMode: "system", material: "milk", desktopWidget: true,
+                  widgetEnabled: ["calendar", "tasks", "clock"], widgetOrder: ["calendar", "tasks", "clock", "timer", "memo", "media"],
+                  widgetSize: "comfortable", calendarWeekStart: "monday", tasksShowCompleted: false, islandEnabled: true},
+        listening: {flavour: "Lavender", accentMode: "palette", customColorsEnabled: false, appearanceMode: "system", material: "milk", desktopWidget: true,
+                    widgetEnabled: ["media", "clock"], widgetOrder: ["media", "clock", "timer", "memo", "calendar", "tasks"],
+                    widgetSize: "comfortable", islandEnabled: true, islandShowMedia: true, islandWidth: 420,
+                    islandAutoCollapseSeconds: 0, mediaArtworkMode: "local", mediaSeekStep: 10}
     };
     return own(presets, id) ? presets[id] : null;
 }

@@ -10,16 +10,18 @@ FocusScope {
     property real reveal: 1
     readonly property string shown: stateModel.displayedPage
     readonly property bool full: shown === "apps"
-    readonly property bool quick: shown === "controls" || shown === "appearance" || shown === "notifications" || shown === "memo" || shown === "tips"
-    readonly property bool sub: wide || shown === "notifications" || shown === "memo" || shown === "tips"
+    readonly property bool quick: shown === "controls" || shown === "appearance" || shown === "notifications" || shown === "memo" || shown === "tasks" || shown === "tips"
+    readonly property bool sub: wide || shown === "notifications" || shown === "memo" || shown === "tasks" || shown === "tips"
     readonly property bool wide: shown === "appearance"
     readonly property real motionOffset: (1 - reveal) * theme.travel * (full ? 1.5 : 1)
                                         * Math.min(1, theme.motionStrength) * (quick ? -1 : 1)
     readonly property int inset: width < 560 ? 8 : 12
     readonly property int pad: full ? (width < 580 ? 16 : 40) : width < 560 ? 16 : 20
     readonly property rect panelBounds: Qt.rect(panel.x, panel.y, panel.width, panel.height)
-    // A sheet holds 16–20px cards at a 20px inset, so its own corner is larger.
-    readonly property int panelRadius: full ? 0 : Math.min(theme.surfaceRoundness !== undefined ? theme.surfaceRoundness + 12 : 28, panel.width / 2, panel.height / 2)
+    // Keep the outer sheet softer than the personalized card/button corners.
+    readonly property int panelRadius: full ? 0 : Math.min(
+        (typeof theme.surfaceRoundness === "number" ? theme.surfaceRoundness : theme.radius) + 12,
+        panel.width / 2, panel.height / 2)
     readonly property int shadowPadding: panelShadow.item ? panelShadow.item.padding : 0
     readonly property bool operationBusy: shown === "windows" && pageLoader.item ? pageLoader.item.operationBusy === true : false
 
@@ -108,7 +110,7 @@ FocusScope {
                     Text {
                         Layout.fillWidth: true
                         text: view.shown === "controls" ? Qt.formatTime(view.stateModel.clock.date, "HH:mm")
-                            : view.wide ? "모양과 움직임" : view.shown === "notifications" ? "알림" : view.shown === "memo" ? "메모" : view.shown === "tips" ? "쓰는 법" : "열린 창"
+                            : view.wide ? "모양과 움직임" : view.shown === "notifications" ? "알림" : view.shown === "memo" ? "메모" : view.shown === "tasks" ? "할 일" : view.shown === "tips" ? "쓰는 법" : "열린 창"
                         color: view.theme.ink
                         elide: Text.ElideRight
                         font.family: view.theme.fontFamily
@@ -170,13 +172,24 @@ FocusScope {
                 }
                 sourceComponent: view.full ? appsPage : view.shown === "controls" ? controlsPage
                                : view.wide ? appearancePage : view.shown === "notifications" ? notificationsPage
-                               : view.shown === "memo" ? memoPage : view.shown === "tips" ? tipsPage : windowsPage
+                               : view.shown === "memo" ? memoPage : view.shown === "tasks" ? tasksPage : view.shown === "tips" ? tipsPage : windowsPage
                 Component { id: appsPage; Launcher { stateModel: view.stateModel } }
                 Component { id: controlsPage; Controls { stateModel: view.stateModel } }
                 Component { id: windowsPage; Windows { stateModel: view.stateModel } }
                 Component { id: notificationsPage; Notifications { stateModel: view.stateModel } }
                 Component { id: memoPage; Memo { stateModel: view.stateModel } }
                 Component { id: tipsPage; Tips { stateModel: view.stateModel } }
+                Component {
+                    id: tasksPage
+                    Item {
+                        implicitHeight: tasks.implicitHeight
+                        FocusScrollView {
+                            id: tasksScroll
+                            anchors.fill: parent
+                            TasksWidget { id: tasks; width: tasksScroll.availableWidth; theme: view.theme }
+                        }
+                    }
+                }
                 Component {
                     id: appearancePage
                     Item {

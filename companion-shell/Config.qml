@@ -16,11 +16,14 @@ Scope {
     property int opacityPercent: 90
     property string decoration: "none"
     property int surfaceRoundness: 24
+    // Compatibility spelling used by the accent editor, with one live value.
+    property alias surfaceRadius: config.surfaceRoundness
     property int glossStrength: 60
     property int textureStrength: 45
     property int decorationStrength: 40
     property int shadowStrength: 55
     property bool customColorsEnabled: false
+    property string accentMode: "palette"
     property string customAccent: "#A34F70"
     property string customTint: "#F5CEDB"
     property var effectLayers: []
@@ -36,12 +39,18 @@ Scope {
     property bool doNotDisturb: false
     // Shared by the widget board, control center, and dynamic island.
     property bool desktopWidget: true
-    property var widgetOrder: ["clock", "timer", "memo", "media"]
+    property var widgetOrder: ["clock", "timer", "memo", "media", "calendar", "tasks"]
     property var widgetEnabled: ["clock", "timer"]
     property string widgetPosition: "top-left"
     property string widgetSize: "comfortable"
     property string widgetClockFormat: "24h"
     property bool widgetShowMascot: true
+    property string calendarWeekStart: "system"
+    property bool tasksShowCompleted: true
+    // Personal task text never belongs to an exported appearance profile.
+    property var tasks: Object.freeze([])
+    property string mediaArtworkMode: "local"
+    property int mediaSeekStep: 10
     property int focusMinutes: 25
     property int breakMinutes: 5
     property bool islandEnabled: true
@@ -70,6 +79,8 @@ Scope {
     property int edgeRadius: Design.displayRadius
     property color edgeColor: "#100e10"
     property string settingsMessage: ""
+    signal optionsSaved(var snapshot)
+    signal optionsSaveFailed()
 
     // Reduced motion keeps fades and shadow changes but removes every positional movement.
     readonly property bool motionEnabled: animationsEnabled
@@ -131,7 +142,7 @@ Scope {
     readonly property bool isDark: requestedDark && darkPalettes !== null
     readonly property var palettes: isDark ? darkPalettes : lightPalettes
     readonly property var palette: ThemeCatalog.resolvePalette(palettes[flavour] || palettes.Strawberry,
-        {customColorsEnabled: customColorsEnabled, customAccent: customAccent, customTint: customTint,
+        {accentMode: accentMode, customColorsEnabled: customColorsEnabled, customAccent: customAccent, customTint: customTint,
          material: material, opacityPercent: opacityPercent, surfaceMaterials: surfaceMaterials}, isDark)
     readonly property color paper: palette.paper
     readonly property color wallpaper: palette.wallpaper
@@ -153,9 +164,9 @@ Scope {
     }
     readonly property color card: palette.card
     readonly property color ink: palette.ink
-    readonly property color secondary: !customColorsEnabled && glassInk ? Qt.tint(palette.secondary, Qt.rgba(ink.r, ink.g, ink.b, 0.65)) : palette.secondary
+    readonly property color secondary: !customColorsEnabled && accentMode !== "custom" && glassInk ? Qt.tint(palette.secondary, Qt.rgba(ink.r, ink.g, ink.b, 0.65)) : palette.secondary
     readonly property color tint: palette.tint
-    readonly property color berry: !customColorsEnabled && glassInk ? Qt.tint(palette.berry, Qt.rgba(ink.r, ink.g, ink.b, 0.57)) : palette.berry
+    readonly property color berry: !customColorsEnabled && accentMode !== "custom" && glassInk ? Qt.tint(palette.berry, Qt.rgba(ink.r, ink.g, ink.b, 0.57)) : palette.berry
     readonly property color stroke: Qt.tint(paper, Qt.rgba(berry.r, berry.g, berry.b, 0.24))
     readonly property color hover: Qt.tint(paper, Qt.rgba(berry.r, berry.g, berry.b, 0.08))
     readonly property color pressed: Qt.tint(tint, Qt.rgba(berry.r, berry.g, berry.b, 0.15))
@@ -196,20 +207,24 @@ Scope {
             config.pendingMessage = "";
             config.queuedMessage = "";
             config.settingsMessage = "설정을 저장하지 못했습니다. 설정 폴더의 쓰기 권한을 확인하세요.";
+            config.optionsSaveFailed();
         }
         onSaved: {
             // Commit precisely the snapshot that finished, never a newer pending edit.
             const saved = config.pendingOptions;
             const undoGeneration = config.pendingUndoGeneration;
+            // Keep the optimistic task model in place while installing saved
+            // values so completing a write does not destroy its focused editor.
+            config.applyOptions(saved);
             config.pendingOptions = null;
             config.pendingUndoGeneration = 0;
-            config.applyOptions(saved);
             // An undo or full customization replacement consumes only the
             // history attached to that successful write. Older completions must
             // not clear the history of a newer recipe still in the queue.
             if (undoGeneration > 0 && undoGeneration === config.themeUndoGeneration)
                 config.themeUndoOptions = null;
             config.settingsMessage = config.pendingMessage;
+            config.optionsSaved(saved);
             if (config.queuedOptions) Qt.callLater(config.flushOptions);
         }
     }
@@ -227,6 +242,7 @@ Scope {
     property int queuedUndoGeneration: 0
     readonly property bool canUndoTheme: settingsWritable && themeUndoOptions !== null
         && pendingUndoGeneration !== themeUndoGeneration && queuedUndoGeneration !== themeUndoGeneration
+    readonly property bool optionsSaving: pendingOptions !== null || queuedOptions !== null
     // Controls show the newest requested choices while surfaces keep the last
     // successfully saved appearance. This also lets a quick edit be reversed.
     readonly property var editingOptions: currentOptions()
@@ -240,21 +256,38 @@ Scope {
         {key: "clock", name: "시계와 오늘", note: "시각·날짜와 마시멜로"},
         {key: "timer", name: "타이머와 집중", note: "시작·일시 정지·쉬는 시간"},
         {key: "memo", name: "메모", note: "저장한 메모의 첫 줄"},
-        {key: "media", name: "음악", note: "재생 중이거나 멈춘 미디어"}
+        {key: "media", name: "음악", note: "재생 중이거나 멈춘 미디어"},
+        {key: "calendar", name: "월간 달력", note: "월 이동·오늘·날짜 선택"},
+        {key: "tasks", name: "할 일", note: "추가·완료·목록 정리"}
     ]
     function normalized(data) {
         return SettingsSchema.normalize(data, {travel: Design.travel, displayRadius: Design.displayRadius});
     }
+    function immutableTasks(values) {
+        // Task views use the array as their delegate model. Share this one
+        // immutable snapshot through queued, pending and committed states;
+        // task operations create a replacement with map/filter/concat.
+        for (const item of values) Object.freeze(item);
+        return Object.freeze(values);
+    }
     function applyOptions(values) {
         if (values) {
-            for (const key of Object.keys(values)) config[key] = SettingsSchema.clone(values[key]);
+            for (const key of Object.keys(values)) {
+                config[key] = key === "tasks"
+                    ? immutableTasks(values === pendingOptions ? values.tasks : SettingsSchema.clone(values.tasks))
+                    : SettingsSchema.clone(values[key]);
+            }
         }
     }
     function currentOptions() {
         const source = queuedOptions || pendingOptions;
-        if (source) return SettingsSchema.clone(source);
+        if (source) {
+            const requested = SettingsSchema.clone(source);
+            requested.tasks = source.tasks;
+            return requested;
+        }
         const options = {};
-        for (const name of Object.keys(normalized({}))) options[name] = SettingsSchema.clone(config[name]);
+        for (const name of Object.keys(normalized({}))) options[name] = name === "tasks" ? config.tasks : SettingsSchema.clone(config[name]);
         return options;
     }
     function flushOptions() {
@@ -285,7 +318,15 @@ Scope {
         if (!recognized) return false;
         if (Object.prototype.hasOwnProperty.call(values, "useSystemFont") && !Object.prototype.hasOwnProperty.call(values, "fontChoice"))
             options.fontChoice = values.useSystemFont === true ? "system" : "suit";
-        queuedOptions = normalized(options);
+        if (Object.prototype.hasOwnProperty.call(values, "surfaceRadius") && !Object.prototype.hasOwnProperty.call(values, "surfaceRoundness"))
+            options.surfaceRoundness = values.surfaceRadius;
+        // Legacy accent edits/profiles select accent-only mode. An explicit
+        // full-colour flag in newer recipes or profiles always takes priority.
+        if (Object.prototype.hasOwnProperty.call(values, "accentMode") && !Object.prototype.hasOwnProperty.call(values, "customColorsEnabled"))
+            options.customColorsEnabled = false;
+        const next = normalized(options);
+        next.tasks = immutableTasks(next.tasks);
+        queuedOptions = next;
         queuedMessage = message || "";
         queuedUndoGeneration = typeof undoGeneration === "number" ? undoGeneration : inheritedUndo;
         flushOptions();

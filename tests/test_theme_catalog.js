@@ -44,12 +44,14 @@ equal(catalog.matchRecipe(null), "");
 
 const personalized = schema.normalize({appearanceMode: "dark", nightStartHour: 22, nightEndHour: 6,
     reducedMotion: true, animationsEnabled: false, fontChoice: "system", motionStrength: 0, speed: 0.5,
-    widgetEnabled: ["memo", "media"], widgetOrder: ["media", "memo", "timer", "clock"],
+    widgetEnabled: ["memo", "media", "calendar", "tasks"], widgetOrder: ["tasks", "calendar", "media", "memo", "timer", "clock"],
+    calendarWeekStart: "sunday", tasksShowCompleted: false, mediaArtworkMode: "off", mediaSeekStep: 30,
+    tasks: [{id: "private-task", text: "보관할 작업", done: true}], accentMode: "custom",
     islandEnabled: false, islandWidth: 420, focusMinutes: 50, shellNotifications: true,
     memo: "개인 메모", pinnedApps: ["private.app"], recentApps: ["recent.app"], pressResponse: "tilt",
     favoriteThemes: ["moon-pearl", "honey-toast"], effectLayers: ["sugar", "foil"],
     surfaceMaterials: {panel: "glass", dock: "sticker", widget: "knit", control: "honey"}});
-const privateKeys = ["memo", "pinnedApps", "recentApps", "shellNotifications", "doNotDisturb", "tipsSeen", "favoriteThemes"];
+const privateKeys = ["memo", "tasks", "pinnedApps", "recentApps", "shellNotifications", "doNotDisturb", "tipsSeen", "favoriteThemes"];
 const nativeFlavours = ["Strawberry", "Cream", "Lavender", "Mint"];
 const uniqueIds = new Set();
 for (const entry of catalog.recipes) {
@@ -76,6 +78,8 @@ for (const entry of catalog.recipes) {
         "object insertion order does not change a matching recipe");
     equal(catalog.matchRecipe({...normalized, surfaceMaterials: {...plain(normalized.surfaceMaterials), panel: "honey"}}), "");
     equal(settings.surfaceMaterials, {panel: "inherit", dock: "inherit", widget: "inherit", control: "inherit"}, "a whole recipe clears role overrides");
+    equal(settings.surfaceRadius, settings.surfaceRoundness, "the compatibility radius has the same value");
+    equal(settings.accentMode, "palette", "a whole recipe selects its own full colour mode");
     const originalLayers = plain(settings.effectLayers);
     settings.glossStrength = -999;
     settings.effectLayers.push("foil");
@@ -121,7 +125,7 @@ for (let seed = 0; seed < 128; ++seed) {
         if (!catalog.appearanceKeys.includes(key)) equal(merged[key], plain(personalized[key]), "shuffle preserves " + key);
     }
     const kept = catalog.surprise(personalized, seed, true);
-    for (const key of ["flavour", "customColorsEnabled", "customAccent", "customTint"]) equal(kept[key], personalized[key], "keep colours preserves " + key);
+    for (const key of ["flavour", "accentMode", "customColorsEnabled", "customAccent", "customTint"]) equal(kept[key], personalized[key], "keep colours preserves " + key);
     surpriseSignatures.add(JSON.stringify(mixed));
     surpriseMaterials.add(mixed.material);
     mixed.effectLayers.forEach(layer => surpriseLayers.add(layer));
@@ -208,5 +212,26 @@ for (const dark of [false, true]) {
         }
     }
     equal(JSON.stringify(base), before, "resolver does not mutate the original native palette");
+    // Accent-only keeps the native backgrounds, derives a matching tint, and
+    // remains readable with every actual material body and glass extreme.
+    for (const flavour of nativeFlavours) {
+        const native = nativePalette(flavour, dark);
+        for (const accent of ["#000000", "#FFFFFF", "#FFFF00", "#00FFFF", "#FF0000", "#0000FF", "#00FF00", "#777777", "#934358"]) {
+            const options = {accentMode: "custom", customColorsEnabled: false, customAccent: accent, customTint: "#123456",
+                material: "honey", opacityPercent: 82, surfaceMaterials: {panel: "glass", dock: "pearl", widget: "sorbet", control: "jelly"}};
+            const resolved = catalog.resolvePalette(native, options, dark);
+            for (const key of ["paper", "card", "wallpaper"]) equal(resolved[key], native[key], "accent-only preserves native " + key);
+            equal(resolved.tint, catalog.mix(native.paper, accent, catalog.luminance(native.paper) < 0.35 ? 0.20 : 0.16));
+            for (const background of catalog.textBackgrounds(resolved, options)) {
+                for (const foreground of ["ink", "secondary", "berry"]) {
+                    check(catalog.contrast(resolved[foreground], background) >= 4.5,
+                        `accent-only ${flavour} ${dark ? "night" : "day"}: ${accent}, ${foreground} on ${background}`);
+                }
+            }
+            const full = {...options, customColorsEnabled: true};
+            equal(catalog.resolvePalette(native, full, dark), plain(catalog.resolvePalette(native, {...full, accentMode: "palette"}, dark)),
+                "full custom colour mode takes priority over accent-only selection");
+        }
+    }
 }
 console.log(`PASS theme catalog: ${catalog.recipes.length} recipes; ${assertions} composition, round-trip, privacy and colour assertions`);

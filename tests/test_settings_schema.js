@@ -24,9 +24,17 @@ equal(defaults.effectStrength, 55);
 equal(defaults.surfaceMaterials, {panel: "inherit", dock: "inherit", widget: "inherit", control: "inherit"});
 equal(defaults.pressResponse, "classic");
 equal(defaults.favoriteThemes, []);
-equal(defaults.widgetOrder, ["clock", "timer", "memo", "media"]);
+equal(defaults.widgetOrder, ["clock", "timer", "memo", "media", "calendar", "tasks"]);
 equal(defaults.widgetEnabled, ["clock", "timer"]);
 equal(defaults.islandAutoCollapseSeconds, 6);
+equal(defaults.accentMode, "palette");
+equal(defaults.customAccent, "#A34F70");
+equal(defaults.surfaceRadius, 24);
+equal(defaults.mediaArtworkMode, "local");
+equal(defaults.mediaSeekStep, 10);
+equal(defaults.calendarWeekStart, "system");
+equal(defaults.tasksShowCompleted, true);
+equal(defaults.tasks, []);
 equal(schema.normalize(null), plain(defaults));
 equal(schema.normalize([]), plain(defaults));
 
@@ -57,12 +65,34 @@ for (const key of Object.keys(previousLook)) {
 equal(versionThree.effectLayers, []);
 equal(versionThree.surfaceMaterials, plain(defaults.surfaceMaterials));
 equal(versionThree.pressResponse, "classic");
+const plannerThree = schema.normalize({schemaVersion: 3, accentMode: "custom", customAccent: "#abcdef", surfaceRadius: 8,
+    widgetEnabled: ["calendar", "tasks", "media"], widgetOrder: ["tasks", "calendar", "media", "clock", "timer", "memo"],
+    calendarWeekStart: "monday", tasksShowCompleted: false, tasks: [{id: "keep", text: "보관할 작업", done: true}],
+    mediaArtworkMode: "all", mediaSeekStep: 30});
+equal(plannerThree.schemaVersion, 4);
+equal(plannerThree.accentMode, "custom");
+equal(plannerThree.customColorsEnabled, false);
+equal(plannerThree.customAccent, "#ABCDEF");
+equal(plannerThree.surfaceRoundness, 8);
+equal(plannerThree.surfaceRadius, 8);
+equal(plannerThree.widgetEnabled, ["calendar", "tasks", "media"]);
+equal(plannerThree.widgetOrder, ["tasks", "calendar", "media", "clock", "timer", "memo"]);
+equal(plannerThree.calendarWeekStart, "monday");
+equal(plannerThree.tasksShowCompleted, false);
+equal(plannerThree.tasks, [{id: "keep", text: "보관할 작업", done: true}]);
+equal(plannerThree.mediaArtworkMode, "all");
+equal(plannerThree.mediaSeekStep, 30);
+for (const radius of [8, 16, 28, 40]) {
+    equal(schema.normalize({surfaceRadius: radius}).surfaceRoundness, radius);
+    equal(schema.normalize({surfaceRoundness: radius}).surfaceRadius, radius);
+}
+equal(schema.normalize({surfaceRoundness: 38, surfaceRadius: 16}).surfaceRadius, 38);
 
 const hostile = schema.normalize({widgetOrder: ["media", "bad", "media", {}, "memo"], widgetEnabled: ["memo", "memo", "bad"],
     islandWidth: Infinity, islandAutoCollapseSeconds: -20, focusMinutes: 600, breakMinutes: 0,
     nightStartHour: 99, nightEndHour: "6", shellNotifications: "yes", memo: "a".repeat(3000),
     pinnedApps: ["valid.app", "valid.app", "bad;command", "../path"], customProfiles: null});
-equal(hostile.widgetOrder, ["media", "memo", "clock", "timer"]);
+equal(hostile.widgetOrder, ["media", "memo", "clock", "timer", "calendar", "tasks"]);
 equal(hostile.widgetEnabled, ["memo"]);
 equal(hostile.islandWidth, 360);
 equal(hostile.islandAutoCollapseSeconds, 0);
@@ -105,6 +135,27 @@ equal(schema.normalize({surfaceMaterials: {panel: "pearl"}}).surfaceMaterials,
     {panel: "pearl", dock: "inherit", widget: "inherit", control: "inherit"});
 equal(schema.normalize({favoriteThemes: Array.from({length: 40}, (_, i) => "theme-" + i)}).favoriteThemes.length, 32);
 for (const response of ["classic", "squish", "lift", "tilt"]) equal(schema.normalize({pressResponse: response}).pressResponse, response);
+equal(schema.normalize({schemaVersion: 2, widgetOrder: ["media", "memo", "timer", "clock"]}).widgetOrder,
+    ["media", "memo", "timer", "clock", "calendar", "tasks"]);
+equal(schema.normalize({customAccent: "#ABCDEF"}).customAccent, "#ABCDEF");
+equal(schema.normalize({customAccent: "red", accentMode: "invalid", surfaceRadius: 999}).customAccent, "#A34F70");
+equal(schema.normalize({surfaceRadius: 999}).surfaceRadius, 40);
+equal(schema.normalize({surfaceRadius: -2}).surfaceRadius, 8);
+equal(schema.normalize({mediaSeekStep: 900, mediaArtworkMode: "remote"}).mediaSeekStep, 60);
+equal(schema.normalize({mediaSeekStep: 0}).mediaSeekStep, 5);
+equal(schema.normalize({mediaArtworkMode: "remote"}).mediaArtworkMode, "local");
+equal(schema.normalize({calendarWeekStart: "friday"}).calendarWeekStart, "system");
+
+const taskData = [null, {id: "first", text: "  할 일 <b>그대로</b>  ", done: true, secret: "omit"},
+    {id: "first", text: "duplicate"}, {id: "../bad", text: "bad"}, {id: "blank", text: "  "},
+    {id: "long", text: "가".repeat(200), done: "true"}, {id: "__proto__", text: "ordinary bounded id"}];
+equal(schema.normalize({tasks: taskData}).tasks, [
+    {id: "first", text: "할 일 <b>그대로</b>", done: true},
+    {id: "long", text: "가".repeat(160), done: false},
+    {id: "__proto__", text: "ordinary bounded id", done: false}
+]);
+equal(schema.normalize({tasks: {id: "bad"}}).tasks, []);
+equal(schema.normalize({tasks: Array.from({length: 120}, (_, i) => ({id: "task_" + i, text: "할 일 " + i}))}).tasks.length, 100);
 
 equal(schema.isNightHour(23, 19, 7), true);
 equal(schema.isNightHour(6, 19, 7), true);
@@ -116,27 +167,41 @@ equal(schema.isNightHour(12, 7, 7), false);
 
 const current = schema.normalize({flavour: "Mint", memo: "private", recentApps: ["private.app"], pinnedApps: ["secret.app"],
     doNotDisturb: true, shellNotifications: true, tipsSeen: true, favoriteThemes: ["moon-pearl"],
-    pressResponse: "tilt", widgetOrder: ["memo", "clock", "timer", "media"]});
+    pressResponse: "tilt", tasks: [{id: "private", text: "개인 작업"}], widgetOrder: ["memo", "clock", "timer", "media"]});
 const backup = JSON.parse(schema.exportProfile(current));
 equal(backup.format, "marshmallow-customization");
-for (const key of ["memo", "recentApps", "pinnedApps", "doNotDisturb", "shellNotifications", "tipsSeen", "customProfiles", "favoriteThemes"]) {
+for (const key of ["memo", "tasks", "recentApps", "pinnedApps", "doNotDisturb", "shellNotifications", "tipsSeen", "customProfiles", "favoriteThemes"]) {
     equal(Object.hasOwn(backup.settings, key), false);
 }
 equal(schema.importProfile(JSON.stringify(backup)), backup.settings);
 equal(schema.importProfile(JSON.stringify({format: backup.format, version: 1, settings: {flavour: "Cream"}})), {flavour: "Cream"});
 equal(schema.importProfile(JSON.stringify({...backup, settings: {customAccent: "#aBcDeF", customTint: "#f1e2d3"}})),
     {customAccent: "#ABCDEF", customTint: "#F1E2D3"});
+equal(schema.importProfile(JSON.stringify({...backup, settings: {customAccent: "#ABCDEF", accentMode: "custom"}})),
+    {customAccent: "#ABCDEF", accentMode: "custom"});
+equal(schema.importProfile(JSON.stringify({...backup, settings: {widgetOrder: ["media", "memo", "timer", "clock"]}})),
+    {widgetOrder: ["media", "memo", "timer", "clock", "calendar", "tasks"]});
+for (const values of [{surfaceRadius: 8}, {surfaceRoundness: 8}, {surfaceRadius: 8, surfaceRoundness: 8}]) {
+    const imported = schema.importProfile(JSON.stringify({...backup, settings: values}));
+    equal(imported, {surfaceRadius: 8, surfaceRoundness: 8});
+    equal(schema.normalize({...current, ...imported}).surfaceRoundness, 8);
+}
+rejects(() => schema.importProfile(JSON.stringify({...backup, settings: {surfaceRadius: 16, surfaceRoundness: 28}})), /설정|범위/);
+rejects(() => schema.importProfile(JSON.stringify({...backup, settings: {widgetOrder: ["clock", "clock", "memo", "media"]}})), /설정|범위/);
+rejects(() => schema.importProfile(JSON.stringify({...backup, settings: {widgetOrder: ["clock", "timer", "memo", "calendar"]}})), /설정|범위/);
 rejects(() => schema.importProfile("{"), /JSON/);
 for (const value of [null, [], {version: 1, settings: {}}, {...backup, version: 999}, {...backup, settings: []},
     {...backup, version: "1"}, {...backup, extra: "unknown"}]) {
     rejects(() => schema.importProfile(JSON.stringify(value)), /버전 1/);
 }
 for (const values of [{}, {memo: "do not import"}, {islandWidth: 900}, {islandEnabled: "false"},
-    {widgetOrder: ["clock"]}, {widgetEnabled: ["clock", "clock"]}, {nightStartHour: 1.5}, {flavour: null}]) {
+    {widgetOrder: ["clock"]}, {widgetEnabled: ["clock", "clock"]}, {nightStartHour: 1.5}, {flavour: null},
+    {tasks: [{id: "private", text: "do not import"}]}, {customAccent: "#abc"}, {customAccent: "#gg0000"},
+    {surfaceRadius: 2}, {mediaArtworkMode: "remote"}, {mediaSeekStep: 2}, {calendarWeekStart: "friday"}]) {
     rejects(() => schema.importProfile(JSON.stringify({...backup, settings: values})), /설정|범위/);
 }
 rejects(() => schema.importProfile(" ".repeat(65537)), /64KB/);
-for (const values of [{material: "unknown"}, {decoration: "unknown"}, {surfaceRoundness: 11}, {surfaceRoundness: 40.5},
+for (const values of [{material: "unknown"}, {decoration: "unknown"}, {surfaceRoundness: 7}, {surfaceRoundness: 40.5},
     {glossStrength: 101}, {textureStrength: -1}, {decorationStrength: "20"}, {shadowStrength: null},
     {customColorsEnabled: "true"}, {customAccent: "red"}, {customAccent: "#123"}, {customTint: "#12345678"},
     {customTint: "#123456\n"}, {customTint: null}, {customAccent: ["#112233"]}]) {
@@ -165,6 +230,7 @@ const afterPartial = schema.normalize({...current, ...importedLayers, ...oldPart
 equal(afterPartial.effectLayers, ["aurora", "foil"]);
 equal(afterPartial.pressResponse, "squish");
 equal(afterPartial.favoriteThemes, ["moon-pearl"]);
+equal(afterPartial.tasks, plain(current.tasks));
 
 const customLook = schema.normalize({...current, material: "jelly", decoration: "hearts", surfaceRoundness: 36,
     glossStrength: 84, textureStrength: 62, decorationStrength: 31, shadowStrength: 72,
@@ -199,13 +265,18 @@ const presets = schema.normalize({customProfiles: [{name: "  집중  ", settings
 equal(presets.customProfiles.length, 2);
 equal(presets.customProfiles[0].name, "집중");
 equal(Object.hasOwn(presets.customProfiles[0].settings, "memo"), false);
+equal(Object.hasOwn(presets.customProfiles[0].settings, "tasks"), false);
 equal(Object.hasOwn(presets.customProfiles[1].settings, "customProfiles"), false);
 equal(schema.normalize({customProfiles: Array.from({length: 20}, (_, i) => ({name: String(i), settings: {}}))}).customProfiles.length, 8);
-for (const id of ["soft", "focus", "evening", "minimal"]) {
+for (const id of ["soft", "focus", "evening", "minimal", "planner", "listening"]) {
     const preset = schema.preset(id);
     assert(preset && Object.keys(preset).length >= 8); assertions++;
     equal(schema.importProfile(JSON.stringify({...backup, settings: preset})), plain(preset));
+    equal(preset.accentMode, "palette");
+    equal(preset.customColorsEnabled, false);
 }
+equal(schema.preset("planner").widgetEnabled, ["calendar", "tasks", "clock"]);
+equal(schema.preset("listening").mediaArtworkMode, "local");
 equal(schema.preset("__proto__"), null);
 equal(schema.preset("unknown"), null);
 console.log(`PASS settings schema: ${assertions} migration, validation, privacy, schedule, and preset assertions`);

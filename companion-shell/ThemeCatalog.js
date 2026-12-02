@@ -44,18 +44,18 @@ var categories = [
     {id: "cozy", name: "포근한 방"}, {id: "craft", name: "작은 공방"}
 ];
 var surfaceRoles = ["panel", "dock", "widget", "control"];
-var appearanceKeys = ["flavour", "material", "opacityPercent", "decoration", "surfaceRoundness",
+var appearanceKeys = ["flavour", "material", "opacityPercent", "decoration", "surfaceRoundness", "surfaceRadius",
     "glossStrength", "textureStrength", "decorationStrength", "shadowStrength",
-    "customColorsEnabled", "customAccent", "customTint", "effectLayers", "effectStrength", "surfaceMaterials"];
+    "accentMode", "customColorsEnabled", "customAccent", "customTint", "effectLayers", "effectStrength", "surfaceMaterials"];
 
 function inheritedMaterials() {
     return {panel: "inherit", dock: "inherit", widget: "inherit", control: "inherit"};
 }
 function look(flavour, material, decoration, roundness, gloss, texture, ornaments, shadow, accent, tint, layers, strength) {
     return {flavour: flavour, material: material, opacityPercent: 90, decoration: decoration,
-        surfaceRoundness: roundness, glossStrength: gloss, textureStrength: texture,
+        surfaceRoundness: roundness, surfaceRadius: roundness, glossStrength: gloss, textureStrength: texture,
         decorationStrength: ornaments, shadowStrength: shadow, customColorsEnabled: true,
-        customAccent: accent, customTint: tint, effectLayers: layers ? layers.slice() : [],
+        accentMode: "palette", customAccent: accent, customTint: tint, effectLayers: layers ? layers.slice() : [],
         effectStrength: typeof strength === "number" ? strength : 55, surfaceMaterials: inheritedMaterials()};
 }
 var recipes = [
@@ -171,7 +171,7 @@ function surprise(options, seed, keepColors) {
     var family = recipes.filter(function (entry) { return entry.category === colourRecipe.category; });
     var materialRecipe = pick(family);
     var result = recipe(materialRecipe.id);
-    ["flavour", "customColorsEnabled", "customAccent", "customTint"].forEach(function (key) { result[key] = colourRecipe.settings[key]; });
+    ["flavour", "accentMode", "customColorsEnabled", "customAccent", "customTint"].forEach(function (key) { result[key] = colourRecipe.settings[key]; });
     result.decoration = pick([colourRecipe.settings.decoration, materialRecipe.settings.decoration, "none"]);
     var layerPools = {
         honey: ["sugar", "bubbles", "foil"], sorbet: ["sugar", "bubbles", "prism"], knit: ["stitches", "sugar"],
@@ -189,7 +189,7 @@ function surprise(options, seed, keepColors) {
     }
     result.effectStrength = 40 + Math.floor(random() * 31);
     if (keepColors && options) {
-        ["flavour", "customColorsEnabled", "customAccent", "customTint"].forEach(function (key) {
+        ["flavour", "accentMode", "customColorsEnabled", "customAccent", "customTint"].forEach(function (key) {
             if (Object.prototype.hasOwnProperty.call(options, key)) result[key] = options[key];
         });
     }
@@ -261,15 +261,22 @@ function textBackgrounds(palette, options) {
 }
 function resolvePalette(base, options, dark) {
     var result = Object.assign({}, base);
-    if (!options || options.customColorsEnabled !== true) return result;
+    if (!options || (options.customColorsEnabled !== true && options.accentMode !== "custom")) return result;
     var accent = validHex(options.customAccent) ? options.customAccent.toUpperCase() : "#A34F70";
     var tint = validHex(options.customTint) ? options.customTint.toUpperCase() : "#F5CEDB";
-    // Keep backgrounds inside the light/dark tonal family even for black,
-    // white, or saturated custom colours. This keeps all combinations readable.
-    result.paper = mix(dark ? "#18141D" : "#FFFFFF", tint, dark ? 0.07 : 0.06);
-    result.card = mix(dark ? "#241D2B" : "#FFFFFF", tint, dark ? 0.09 : 0.14);
-    result.tint = mix(dark ? "#302637" : "#FFFFFF", tint, dark ? 0.14 : 0.26);
-    result.wallpaper = mix(dark ? "#211A28" : "#FFFFFF", tint, dark ? 0.10 : 0.34);
+    if (options.customColorsEnabled === true) {
+        // Full custom colours keep backgrounds inside the light/dark family,
+        // including for black, white, or saturated user tints.
+        result.paper = mix(dark ? "#18141D" : "#FFFFFF", tint, dark ? 0.07 : 0.06);
+        result.card = mix(dark ? "#241D2B" : "#FFFFFF", tint, dark ? 0.09 : 0.14);
+        result.tint = mix(dark ? "#302637" : "#FFFFFF", tint, dark ? 0.14 : 0.26);
+        result.wallpaper = mix(dark ? "#211A28" : "#FFFFFF", tint, dark ? 0.10 : 0.34);
+    } else {
+        // The planner release's accent-only mode preserves native surfaces and
+        // derives its selected-item tint from the accent (AppearanceColors.js).
+        // The shared contrast pass below also covers role overrides and glass.
+        result.tint = mix(result.paper, accent, luminance(result.paper) < 0.35 ? 0.20 : 0.16);
+    }
     // Pressed backgrounds include the accent, so evaluate them for each shade.
     var target = dark ? "#FFFFFF" : "#000000";
     for (var step = 0; step <= 100; ++step) {

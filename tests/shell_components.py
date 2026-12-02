@@ -18,10 +18,11 @@ ROOT = Path(__file__).resolve().parents[1]
 SHELL = ROOT / "companion-shell"
 PARTS = ("Segmented.qml", "ListRow.qml", "AdjustRow.qml", "LevelBar.qml", "TouchButton.qml", "PressSurface.qml",
          "PointerPull.qml", "SurfaceShadow.qml", "MaterialSurface.qml", "MaterialDecoration.qml", "ShellGlyph.qml", "Mascot.qml", "Island.qml", "MediaState.qml",
-         "TimerState.qml", "WidgetBoard.qml", "design.js")
-COMPONENT_SUITES = ("tst_components.qml", "tst_island.qml", "tst_widgets.qml")
+         "TimerState.qml", "WidgetBoard.qml", "CalendarWidget.qml", "TasksWidget.qml", "TasksState.qml",
+         "MediaCard.qml", "MediaArtwork.qml", "MediaSeekBar.qml", "design.js")
+COMPONENT_SUITES = ("tst_components.qml", "tst_island.qml", "tst_widgets.qml", "tst_media.qml")
 SETTINGS_SUITES = ("tst_settings.qml", "tst_timer_persistence.qml", "tst_controls.qml", "tst_focus_scroll.qml",
-                  "tst_island_theme.qml", "tst_themes.qml", "tst_theme_lab.qml")
+                  "tst_island_theme.qml", "tst_appearance.qml", "tst_planner_widgets.qml", "tst_themes.qml", "tst_theme_lab.qml")
 
 
 def runner_command():
@@ -48,12 +49,15 @@ def run_suite(runner, test, imports, cwd, env):
     output = result.stdout + result.stderr
     lines = [line for line in output.splitlines()
              if line.startswith(("PASS", "FAIL", "Totals", "   Loc", "   Actual", "   Expected", "QWARN", "  "))]
+    # Qt can emit a final binding warning after QtTest has detached its message
+    # handler. Those file:/qrc: diagnostics do not carry the usual QWARN prefix.
+    warnings = any(line.startswith(("QWARN", "file:", "qrc:")) for line in output.splitlines())
     print(test.name + ":")
     # Import errors and missing shared libraries occur before QtTest can print a
     # summary. Keep the complete traceback instead of retaining only its frames.
-    print(output[-4000:] if "Totals:" not in output else "\n".join(lines[-45:]))
+    print(output[-8000:] if "Totals:" not in output or result.returncode or warnings else "\n".join(lines[-45:]))
     # Loading and binding warnings are regressions, even when QtTest exits with zero.
-    return result.returncode or (1 if "Totals:" not in output or any(line.startswith("QWARN") for line in lines) else 0)
+    return result.returncode or (1 if "Totals:" not in output or warnings else 0)
 
 
 def main():

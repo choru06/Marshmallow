@@ -78,7 +78,8 @@ Item {
             return control;
         }
         function test_recipe_ui_keeps_pending_preview_and_private_choices() {
-            config.applyOptions(config.normalized({memo: "개인 메모", widgetEnabled: ["memo"], islandWidth: 420,
+            config.applyOptions(config.normalized({memo: "개인 메모", widgetEnabled: ["memo", "tasks"], islandWidth: 420,
+                tasks: [{id: "kept", text: "테마를 바꿔도 남길 할 일", done: false}], calendarWeekStart: "sunday", mediaSeekStep: 25,
                 appearanceMode: "dark", reducedMotion: true, animationsEnabled: false, motionStrength: 0}));
             verify(config.isDark, "real source/dark-palettes.json is loaded through the fixture");
             const card = focusControl("themeRecipe_grape-jelly");
@@ -90,7 +91,10 @@ Item {
             flush();
             compare(config.material, "jelly");
             compare(config.memo, "개인 메모");
-            compare(config.widgetEnabled.join(","), "memo");
+            compare(config.widgetEnabled.join(","), "memo,tasks");
+            compare(config.tasks[0].text, "테마를 바꿔도 남길 할 일");
+            compare(config.calendarWeekStart, "sunday");
+            compare(config.mediaSeekStep, 25);
             compare(config.islandWidth, 420);
             compare(config.appearanceMode, "dark");
             compare(config.reducedMotion, true);

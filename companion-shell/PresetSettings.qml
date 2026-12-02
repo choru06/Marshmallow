@@ -47,7 +47,7 @@ ColumnLayout {
     Caption { text: "빠르게 시작하기"; Accessible.role: Accessible.Heading }
     GridLayout {
         Layout.fillWidth: true
-        columns: width >= 560 ? 4 : 2
+        columns: width >= 560 ? 3 : 2
         columnSpacing: 8
         rowSpacing: 8
         Repeater {
@@ -55,7 +55,9 @@ ColumnLayout {
                 {key: "soft", name: "포근하게", note: "딸기우유 · 부드러운 움직임", colour: "Strawberry"},
                 {key: "focus", name: "집중하기", note: "민트 · 타이머와 메모", colour: "Mint"},
                 {key: "evening", name: "편안한 저녁", note: "라벤더 · 자동 밤 모드", colour: "Lavender"},
-                {key: "minimal", name: "간결하게", note: "크림 · 작은 시계", colour: "Cream"}
+                {key: "minimal", name: "간결하게", note: "크림 · 작은 시계", colour: "Cream"},
+                {key: "planner", name: "하루 계획", note: "민트 · 달력과 할 일", colour: "Mint"},
+                {key: "listening", name: "음악 감상", note: "라벤더 · 넓은 미디어 조작", colour: "Lavender"}
             ]
             Button {
                 id: presetButton
@@ -157,7 +159,7 @@ ColumnLayout {
         }
     }
     Caption { text: "설정 옮기기"; Accessible.role: Accessible.Heading }
-    Caption { text: "내보낸 JSON을 복사해 보관하거나 다른 기기에 붙여 넣으세요. 메모 내용과 앱 사용 이력은 포함하지 않습니다." }
+    Caption { text: "내보낸 JSON을 복사해 보관하거나 다른 기기에 붙여 넣으세요. 메모·할 일 내용과 앱 사용 이력은 포함하지 않습니다." }
     Flow {
         Layout.fillWidth: true
         spacing: 8
