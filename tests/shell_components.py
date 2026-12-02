@@ -48,7 +48,9 @@ def run_suite(runner, test, imports, cwd, env):
     lines = [line for line in output.splitlines()
              if line.startswith(("PASS", "FAIL", "Totals", "   Loc", "   Actual", "   Expected", "QWARN", "  "))]
     print(test.name + ":")
-    print("\n".join(lines[-45:]) or output[-4000:])
+    # Import errors and missing shared libraries occur before QtTest can print a
+    # summary. Keep the complete traceback instead of retaining only its frames.
+    print(output[-4000:] if "Totals:" not in output else "\n".join(lines[-45:]))
     # Loading and binding warnings are regressions, even when QtTest exits with zero.
     return result.returncode or (1 if "Totals:" not in output or any(line.startswith("QWARN") for line in lines) else 0)
 
