@@ -16,6 +16,9 @@ done
 for file in shell.qml ScreenShell.qml Surface.qml SurfaceShadow.qml Corner.qml Controls.qml \
             AppearanceSettings.qml Launcher.qml Windows.qml TouchButton.qml PointerPull.qml ShellGlyph.qml PressSurface.qml Config.qml \
             Segmented.qml Group.qml ListRow.qml LevelBar.qml AdjustRow.qml BatteryState.qml MediaCard.qml MediaState.qml VolumeState.qml Island.qml NotifyCenter.qml ToastCard.qml Notifications.qml Mascot.qml Memo.qml Tips.qml ToastStack.qml TodayCard.qml \
+            ToolsPanel.qml ToolPage.qml ToolLabel.qml ToolField.qml ToolChoice.qml ToolResult.qml \
+            ToolMath.js UnitTool.qml RatioTool.qml ColorTool.qml CivilDate.js DateCalculator.qml \
+            CaptureState.qml CapturePanel.qml capture.py \
             bridge.py blur-capability.py design.js app-launch/AppLauncher.qml app-launch/qmldir icons/Fluent.js \
             app-icons/AppIcons.qml app-icons/qmldir app-icons/originals.py \
             icons/apps.svg icons/home.svg icons/windows.svg icons/settings.svg icons/search.svg icons/bell.svg \

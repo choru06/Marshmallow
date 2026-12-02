@@ -471,9 +471,17 @@ Item {
                     theme: controls.theme
                     visible: controls.stateModel.captureReady === true
                     text: "화면 캡처"
-                    note: "사진 폴더에 저장"
+                    note: "영역·창·지연 촬영"
                     symbol: "camera"
-                    onClicked: controls.stateModel.captureScreen()
+                    onClicked: controls.stateModel.openPage("capture")
+                }
+                ListRow {
+                    objectName: "openTools"
+                    theme: controls.theme
+                    text: "빠른 도구"
+                    note: "단위·비율·색상·날짜"
+                    symbol: "configure"
+                    onClicked: controls.stateModel.openPage("tools")
                 }
                 ListRow {
                     objectName: "appearanceTab"

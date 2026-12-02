@@ -10,9 +10,9 @@ FocusScope {
     property real reveal: 1
     readonly property string shown: stateModel.displayedPage
     readonly property bool full: shown === "apps"
-    readonly property bool quick: shown === "controls" || shown === "appearance" || shown === "notifications" || shown === "memo" || shown === "tips"
-    readonly property bool sub: wide || shown === "notifications" || shown === "memo" || shown === "tips"
-    readonly property bool wide: shown === "appearance"
+    readonly property bool quick: shown === "controls" || shown === "appearance" || shown === "notifications" || shown === "memo" || shown === "tips" || shown === "tools" || shown === "capture"
+    readonly property bool sub: wide || shown === "notifications" || shown === "memo" || shown === "tips" || shown === "tools" || shown === "capture"
+    readonly property bool wide: shown === "appearance" || shown === "tools"
     readonly property real motionOffset: (1 - reveal) * theme.travel * (full ? 1.5 : 1)
                                         * Math.min(1, theme.motionStrength) * (quick ? -1 : 1)
     readonly property int inset: width < 560 ? 8 : 12
@@ -103,7 +103,7 @@ FocusScope {
                     Text {
                         Layout.fillWidth: true
                         text: view.shown === "controls" ? Qt.formatTime(view.stateModel.clock.date, "HH:mm")
-                            : view.wide ? "모양과 움직임" : view.shown === "notifications" ? "알림" : view.shown === "memo" ? "메모" : view.shown === "tips" ? "쓰는 법" : "열린 창"
+                            : view.shown === "appearance" ? "모양과 움직임" : view.shown === "tools" ? "빠른 도구" : view.shown === "capture" ? "화면 캡처" : view.shown === "notifications" ? "알림" : view.shown === "memo" ? "메모" : view.shown === "tips" ? "쓰는 법" : "열린 창"
                         color: view.theme.ink
                         elide: Text.ElideRight
                         font.family: view.theme.fontFamily
@@ -164,7 +164,8 @@ FocusScope {
                     easing.type: Easing.OutCubic
                 }
                 sourceComponent: view.full ? appsPage : view.shown === "controls" ? controlsPage
-                               : view.wide ? appearancePage : view.shown === "notifications" ? notificationsPage
+                               : view.shown === "appearance" ? appearancePage : view.shown === "tools" ? toolsPage
+                               : view.shown === "capture" ? capturePage : view.shown === "notifications" ? notificationsPage
                                : view.shown === "memo" ? memoPage : view.shown === "tips" ? tipsPage : windowsPage
                 Component { id: appsPage; Launcher { stateModel: view.stateModel } }
                 Component { id: controlsPage; Controls { stateModel: view.stateModel } }
@@ -172,6 +173,8 @@ FocusScope {
                 Component { id: notificationsPage; Notifications { stateModel: view.stateModel } }
                 Component { id: memoPage; Memo { stateModel: view.stateModel } }
                 Component { id: tipsPage; Tips { stateModel: view.stateModel } }
+                Component { id: toolsPage; ToolsPanel { stateModel: view.stateModel } }
+                Component { id: capturePage; CapturePanel { theme: view.theme; captureState: view.stateModel.captureTool } }
                 Component {
                     id: appearancePage
                     Item {

@@ -54,7 +54,11 @@ ColumnLayout {
         offer(["달력", "calendar"], "달력 보기", "", "configure", () => { s.openPage("controls"); s.calendarOpen = true; });
         offer(["열린", "창", "window"], "열린 창 보기", "", "preferences-system-windows", () => s.openPage("windows"));
         if (s.notify) offer(["알림", "notification"], "알림 보기", "", "notifications", () => s.openPage("notifications"));
-        if (s.captureReady) offer(["캡처", "스크린샷", "화면", "capture", "screenshot"], "화면 캡처", "사진 폴더에 저장", "camera", () => s.captureScreen());
+        if (s.captureReady) offer(["캡처", "스크린샷", "화면", "capture", "screenshot"], "캡처 도구 열기", "영역·창·지연 촬영", "camera", () => s.openPage("capture"));
+        offer(["도구", "tools", "단위", "변환", "unit", "convert"], "단위 변환", "길이·각도·질량·온도·용량", "configure", () => s.openTools("units"));
+        offer(["비율", "크기", "퍼센트", "백분율", "ratio", "resize", "percent"], "비율과 백분율 계산", "크기를 비율대로 바꿉니다", "configure", () => s.openTools("ratio"));
+        offer(["색상코드", "색상 코드", "대비", "hex", "rgb", "color"], "색상 코드와 대비", "HEX·RGB·HSL", "preferences-desktop-color", () => s.openTools("color"));
+        offer(["날짜", "디데이", "date", "d-day"], "날짜 계산", "두 날짜의 차이·며칠 뒤 날짜", "configure", () => s.openTools("date"));
         offer(["어둡게", "다크", "dark"], "어둡게 표시", "화면 모드", "moon", () => { theme.setOption("appearanceMode", "dark"); s.page = ""; });
         offer(["밝게", "라이트", "light"], "밝게 표시", "화면 모드", "video-display-brightness", () => { theme.setOption("appearanceMode", "light"); s.page = ""; });
         for (const name of theme.flavours) {
