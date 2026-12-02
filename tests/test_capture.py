@@ -161,14 +161,15 @@ class CaptureTests(unittest.TestCase):
 
     def test_open_result_uses_validated_uri_and_preserves_spaces(self):
         target = self.make_result()
-        run = self.patch(capture.subprocess, "run")
+        spawn = self.patch(capture, "spawn_opener", return_value=4321)
+        self.patch(capture.os, "waitpid", return_value=(4321, 0))
         for kind, expected in (("file", target), ("folder", target.parent)):
             capture.open_result(kind, target.name)
-            self.assertEqual(run.call_args.args[0], ["/usr/bin/xdg-open", expected.as_uri()])
+            self.assertEqual(spawn.call_args.args[0], ["/usr/bin/xdg-open", expected.as_uri()])
 
     def test_open_rejects_paths_missing_files_and_symlinks(self):
         target = self.make_result()
-        run = self.patch(capture.subprocess, "run")
+        spawn = self.patch(capture, "spawn_opener")
         for name in ("../" + target.name, str(target), "other.png", "marshmallow-20261202-123456-missing.png"):
             with self.assertRaises(capture.CaptureError):
                 capture.open_result("file", name)
@@ -176,20 +177,80 @@ class CaptureTests(unittest.TestCase):
         target.symlink_to(Path(self.temp.name) / "outside.png")
         with self.assertRaises(capture.CaptureError):
             capture.open_result("file", target.name)
-        run.assert_not_called()
+        spawn.assert_not_called()
 
     def test_open_command_failure_is_reported(self):
         target = self.make_result()
-        self.patch(capture.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "xdg-open"))
+        self.patch(capture, "spawn_opener", return_value=4321)
+        self.patch(capture.os, "waitpid", return_value=(4321, 4 << 8))
         with self.assertRaisesRegex(capture.CaptureError, "열지 못했습니다"):
             capture.open_result("folder", target.name)
+
+    def test_opener_spawn_failure_is_reported(self):
+        target = self.make_result()
+        self.patch(capture, "spawn_opener", side_effect=OSError("cannot launch"))
+        with self.assertRaisesRegex(capture.CaptureError, "열지 못했습니다"):
+            capture.open_result("file", target.name)
+
+    def test_long_running_opener_is_detached_and_never_killed_on_handoff(self):
+        target = self.make_result()
+        marker = Path(self.temp.name) / "opener.json"
+        executable = Path(self.temp.name) / "xdg-open"
+        executable.write_text("#!/usr/bin/python3\nimport json,os,time\nfrom pathlib import Path\n"
+                              "Path(" + repr(str(marker)) + ").write_text(json.dumps({"
+                              "'pid':os.getpid(),'sid':os.getsid(0),"
+                              "'streams':[os.readlink('/proc/self/fd/'+str(fd)) for fd in (0,1,2)]}))\n"
+                              "print('viewer output is not helper JSON',flush=True)\ntime.sleep(30)\n")
+        executable.chmod(0o700)
+        capture.shutil.which.side_effect = lambda _name: str(executable)
+        spawn = capture.spawn_opener
+        children = []
+
+        def remember_child(*args, **kwargs):
+            pid = spawn(*args, **kwargs)
+            children.append(pid)
+            return pid
+
+        self.patch(capture, "spawn_opener", side_effect=remember_child)
+        try:
+            started = time.monotonic()
+            self.assertIsNone(capture.open_result("file", target.name))
+            self.assertLess(time.monotonic() - started, 2, "handoff must not wait for the viewer to exit")
+            expires = time.monotonic() + 2
+            while not marker.exists() and time.monotonic() < expires:
+                time.sleep(0.02)
+            self.assertTrue(marker.exists(), "test opener did not start")
+            data = json.loads(marker.read_text())
+            self.assertEqual(data["sid"], data["pid"])
+            self.assertNotEqual(data["sid"], os.getsid(0))
+            self.assertEqual(data["streams"], [os.devnull] * 3)
+            os.kill(data["pid"], 0)  # Still alive after open_result has returned.
+            self.assertEqual(target.read_bytes(), PNG)
+        finally:
+            # Only the disposable viewer from this test is terminated here.
+            for pid in children:
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                os.waitpid(pid, 0)
+
+    def test_real_opener_immediate_failure_is_reported(self):
+        target = self.make_result()
+        executable = Path(self.temp.name) / "xdg-open"
+        executable.write_text("#!/usr/bin/python3\nraise SystemExit(4)\n")
+        executable.chmod(0o700)
+        capture.shutil.which.side_effect = lambda _name: str(executable)
+        with self.assertRaisesRegex(capture.CaptureError, "열지 못했습니다"):
+            capture.open_result("file", target.name)
 
     def test_folder_still_opens_after_the_image_is_removed(self):
         target = self.make_result()
         target.unlink()
-        run = self.patch(capture.subprocess, "run")
+        spawn = self.patch(capture, "spawn_opener", return_value=4321)
+        self.patch(capture.os, "waitpid", return_value=(4321, 0))
         capture.open_result("folder", target.name)
-        self.assertEqual(run.call_args.args[0], ["/usr/bin/xdg-open", target.parent.as_uri()])
+        self.assertEqual(spawn.call_args.args[0], ["/usr/bin/xdg-open", target.parent.as_uri()])
         with self.assertRaises(capture.CaptureError):
             capture.open_result("file", target.name)
 

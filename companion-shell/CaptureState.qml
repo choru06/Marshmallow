@@ -130,7 +130,9 @@ Scope {
             phase = "cancelling";
             statusText = "캡처를 취소하고 있습니다.";
             if (worker.running) worker.signal(15);
-            else finish(worker.ticket, -1, 0);
+            // running can already be false while the final stdout chunk is
+            // still queued. Preserve a successful file from that interval.
+            else maybeFinish(worker.ticket);
             if (busy) cancellation.restart();
         }
         return true;
@@ -156,7 +158,7 @@ Scope {
 
     function finish(ticket, exitCode, exitStatus) {
         if (!busy || phase === "waiting" || phase === "settling" || ticket !== serial) return;
-        launchCheck.stop(); deadline.stop(); cancellation.stop();
+        launchCheck.stop(); deadline.stop(); cancellation.stop(); resultDrain.stop();
         let result = decode(worker.reply, exitCode, exitStatus);
         if (timedOut)
             result = {ok: false, error: "timeout", message: "캡처 시간이 초과되었습니다. 다시 시도하세요."};
@@ -215,7 +217,8 @@ Scope {
         openLaunchCheck.stop(); openDeadline.stop();
         const result = decode(opener.reply, exitCode, exitStatus);
         opening = false;
-        if (!result.ok) errorMessage = result.message || "파일을 열지 못했습니다.";
+        if (result.ok) statusText = "열기 요청을 전달했습니다.";
+        else errorMessage = result.message || "파일을 열지 못했습니다.";
     }
 
     Timer { id: countdown; objectName: "captureCountdown"; onTriggered: capture.prepareCapture(true) }
@@ -256,16 +259,34 @@ Scope {
             worker.exitStatus = exitStatus;
             worker.exitDone = true;
             const done = ticket;
+            if (capture.busy && done === capture.serial) {
+                // Process lifetime has ended; only the bounded stdout drain
+                // remains. A process timeout must not discard its saved file.
+                launchCheck.stop(); deadline.stop(); cancellation.stop();
+                if (!outputDone) {
+                    resultDrain.ticket = done;
+                    resultDrain.restart();
+                }
+            }
             Qt.callLater(() => capture.maybeFinish(done));
         }
     }
     Timer {
         id: launchCheck; objectName: "captureLaunchCheck"; interval: 1000
-        onTriggered: if (capture.busy && !worker.running) capture.finish(worker.ticket, -1, 0)
+        onTriggered: if (capture.busy && !worker.running && !worker.exitDone) capture.finish(worker.ticket, -1, 0)
+    }
+    Timer {
+        id: resultDrain; objectName: "captureResultDrain"; interval: 2000
+        property int ticket: 0
+        onTriggered: {
+            if (capture.busy && ticket === capture.serial && worker.exitDone)
+                capture.finish(ticket, worker.exitCode, worker.exitStatus);
+        }
     }
     Timer {
         id: deadline; objectName: "captureDeadline"; interval: 125000
         onTriggered: {
+            if (!capture.busy || worker.ticket !== capture.serial || worker.exitDone) return;
             capture.timedOut = true;
             capture.cancel();
         }
@@ -273,7 +294,9 @@ Scope {
     Timer {
         id: cancellation; objectName: "captureCancellation"; interval: 4000
         onTriggered: {
+            if (capture.phase !== "cancelling" || worker.ticket !== capture.serial) return;
             if (worker.running) worker.signal(9);
+            else if (worker.exitDone) capture.maybeFinish(worker.ticket);
             else capture.finish(worker.ticket, -1, 0);
         }
     }
@@ -295,12 +318,13 @@ Scope {
             opener.exitCode = exitCode;
             opener.exitStatus = exitStatus;
             opener.exitDone = true;
+            openLaunchCheck.stop();
             Qt.callLater(() => { if (opener.outputDone) capture.finishOpen(exitCode, exitStatus); });
         }
     }
     Timer {
         id: openLaunchCheck; objectName: "captureOpenLaunchCheck"; interval: 1000
-        onTriggered: if (capture.opening && !opener.running) capture.finishOpen(-1, 0)
+        onTriggered: if (capture.opening && !opener.running && !opener.exitDone) capture.finishOpen(-1, 0)
     }
     Timer {
         id: openDeadline; objectName: "captureOpenDeadline"; interval: 12000
