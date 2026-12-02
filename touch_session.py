@@ -17,7 +17,7 @@ import tempfile
 import uuid
 
 sys.dont_write_bytecode = True
-from manage import fingerprint, identity, move_new
+from manage import fingerprint, identity, move_new, valid_fingerprint, valid_identity
 
 SOURCE = Path(__file__).resolve().parent
 VERSION = "0.1.0"
@@ -107,6 +107,23 @@ def recorded(item):
     return {"contents": item["contents"], "modes": item["modes"]}
 
 
+def valid_item(item, *, transaction=False):
+    """Validate every recorded file and mode before recovery changes the disk."""
+    if (not isinstance(item, dict) or set(item) - {"identity"} != {"contents", "modes"}
+            or not valid_fingerprint(item["contents"]) or not isinstance(item["modes"], dict)
+            or ((transaction or "identity" in item) and not valid_identity(item.get("identity")))):
+        return False
+
+    def paths(contents, prefix="."):
+        yield prefix
+        if isinstance(contents, dict):
+            for name, child in contents.items():
+                yield from paths(child, name if prefix == "." else prefix + "/" + name)
+
+    return (set(item["modes"]) == set(paths(item["contents"]))
+            and all(type(mode) is int and 0 <= mode <= 0o7777 for mode in item["modes"].values()))
+
+
 def verify_installed(path, item):
     if recorded(signature(path)) != recorded(item):
         raise ValueError(f"설치 이후 내용이나 권한이 변경됐습니다. {path}")
@@ -159,8 +176,7 @@ def load_receipt(layout):
     units = record["units"]
     if ("bundle" not in units or set(units) - (layout.targets.keys() - {"receipt"})
             # Receipts written before this change also carry an "identity" entry, which is ignored.
-            or any(not isinstance(item, dict) or set(item) - {"identity"} != {"contents", "modes"}
-                   for item in units.values())):
+            or any(not valid_item(item) for item in units.values())):
         raise ValueError(f"예상하지 않은 설치 기록입니다. {layout.receipt}")
     for key, item in units.items():
         path = layout.targets[key]
@@ -236,17 +252,26 @@ def recover(layout):
     record = json.loads(mark.read_bytes())
     if (not isinstance(record, dict) or record.get("format") != "marshmallow-touch-transaction-1"
             or record.get("config") != str(layout.config) or record.get("base") != identity(layout.base)
-            or not re.fullmatch(r"[0-9a-f]{32}", str(record.get("token", "")))
+            or not isinstance(record.get("token"), str)
+            or not re.fullmatch(r"[0-9a-f]{32}", record["token"])
             or not isinstance(record.get("steps"), list) or not isinstance(record.get("stores"), dict)
             or not isinstance(record.get("committed"), bool)):
         raise ValueError(f"복구 기록이 이 설치와 일치하지 않습니다. {mark}")
     token, steps = record["token"], record["steps"]
+    operations = set()
     for step in steps:
-        if (not isinstance(step, dict) or step.get("key") not in layout.targets
-                or step.get("direction") not in ("add", "remove") or "item" not in step):
+        if (not isinstance(step, dict) or not isinstance(step.get("key"), str)
+                or step["key"] not in layout.targets
+                or step.get("direction") not in ("add", "remove")
+                or not valid_item(step.get("item"), transaction=True)):
             raise ValueError(f"알 수 없는 변경이 기록되어 있습니다. {mark}")
+        operation = (step["key"], step["direction"])
+        if operation in operations:
+            raise ValueError(f"중복된 변경이 기록되어 있습니다. {mark}")
+        operations.add(operation)
     stores = {store_for(layout, s["key"], token) for s in steps}
-    if set(record["stores"]) != {str(p) for p in stores}:
+    if (set(record["stores"]) != {str(p) for p in stores}
+            or not all(valid_identity(value) for value in record["stores"].values())):
         raise ValueError(f"임시 경로를 검증할 수 없습니다. {mark}")
     for store in stores:
         check_parent(store)

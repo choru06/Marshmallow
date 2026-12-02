@@ -1,0 +1,255 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+// A local month calendar. Only the selected date joins the Tab order; arrow
+// keys move by day/week and Page Up/Down move by month (Shift moves by year).
+FocusScope {
+    id: calendar
+    required property var theme
+    property date today: new Date()
+    property var locale: Qt.locale()
+    property date selectedDate: dateAtNoon(today.getFullYear(), today.getMonth(), today.getDate())
+    property bool followingToday: true
+    readonly property int year: selectedDate.getFullYear()
+    readonly property int month: selectedDate.getMonth()
+    readonly property int firstWeekday: theme.calendarWeekStart === "monday" ? 1
+        : theme.calendarWeekStart === "sunday" ? 0 : locale.firstDayOfWeek % 7
+    readonly property date firstOfMonth: dateAtNoon(year, month, 1)
+    readonly property int leadingDays: (firstOfMonth.getDay() - firstWeekday + 7) % 7
+    readonly property date firstCell: dateAtNoon(year, month, 1 - leadingDays)
+    readonly property int selectedIndex: leadingDays + selectedDate.getDate() - 1
+    readonly property alias gridViewport: dates
+    implicitHeight: layout.implicitHeight
+    signal dateSelected(date value)
+
+    function dateAtNoon(year, month, day) {
+        const result = new Date(0);
+        result.setFullYear(year, month, day);
+        result.setHours(12, 0, 0, 0);
+        return result;
+    }
+    function sameDate(a, b) {
+        return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+    }
+    function dateLabel(value) { return locale.toString(value, locale.dateFormat(Locale.LongFormat)); }
+    function cellDate(index) { return dateAtNoon(firstCell.getFullYear(), firstCell.getMonth(), firstCell.getDate() + index); }
+    function dayHasFocus() {
+        if (!dayCells) return false;
+        for (let index = 0; index < dayCells.count; index++) {
+            const day = dayCells.itemAt(index);
+            if (day && day.activeFocus) return true;
+        }
+        return false;
+    }
+    function revealSelected(focusDate) {
+        if (!dayCells || !dates) return;
+        const day = dayCells.itemAt(selectedIndex);
+        if (!day) return;
+        const left = day.x;
+        let next = dates.contentX;
+        if (left < next) next = left;
+        else if (left + day.width > next + dates.width) next = left + day.width - dates.width;
+        dates.contentX = Math.max(0, Math.min(Math.max(0, dates.contentWidth - dates.width), next));
+        if (focusDate) day.forceActiveFocus(Qt.TabFocusReason);
+    }
+    function select(value, focusDate) {
+        if (!(value instanceof Date) || !Number.isFinite(value.getTime()) || value.getFullYear() < 1 || value.getFullYear() > 9999) return false;
+        followingToday = false;
+        selectedDate = dateAtNoon(value.getFullYear(), value.getMonth(), value.getDate());
+        dateSelected(selectedDate);
+        Qt.callLater(() => calendar.revealSelected(focusDate === true));
+        return true;
+    }
+    function moveMonth(amount, focusDate) {
+        const first = dateAtNoon(year, month + amount, 1);
+        const lastDay = dateAtNoon(first.getFullYear(), first.getMonth() + 1, 0).getDate();
+        return select(dateAtNoon(first.getFullYear(), first.getMonth(), Math.min(selectedDate.getDate(), lastDay)), focusDate);
+    }
+    function showToday() {
+        const focusDate = dayHasFocus();
+        select(today, focusDate);
+        followingToday = true;
+    }
+    function moveDay(amount) { select(dateAtNoon(year, month, selectedDate.getDate() + amount), true); }
+    function handleDateKey(event) {
+        if (event.key === Qt.Key_Left) moveDay(-1);
+        else if (event.key === Qt.Key_Right) moveDay(1);
+        else if (event.key === Qt.Key_Up) moveDay(-7);
+        else if (event.key === Qt.Key_Down) moveDay(7);
+        else if (event.key === Qt.Key_Home) moveDay(-((selectedDate.getDay() - firstWeekday + 7) % 7));
+        else if (event.key === Qt.Key_End) moveDay(6 - ((selectedDate.getDay() - firstWeekday + 7) % 7));
+        else if (event.key === Qt.Key_PageUp) moveMonth(event.modifiers & Qt.ShiftModifier ? -12 : -1, true);
+        else if (event.key === Qt.Key_PageDown) moveMonth(event.modifiers & Qt.ShiftModifier ? 12 : 1, true);
+        else return;
+        event.accepted = true;
+    }
+    onTodayChanged: if (followingToday) showToday()
+    onFirstWeekdayChanged: {
+        const focusDate = dayHasFocus();
+        Qt.callLater(() => calendar.revealSelected(focusDate));
+    }
+    Component.onCompleted: Qt.callLater(() => calendar.revealSelected(false))
+
+    ColumnLayout {
+        id: layout
+        width: calendar.width
+        spacing: 8
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 6
+            TouchButton {
+                objectName: "calendarPrevious"
+                theme: calendar.theme
+                Layout.preferredWidth: 48
+                baseHeight: 48
+                plain: true
+                symbol: "go-previous"
+                label: "이전 달"
+                enabled: calendar.year > 1 || calendar.month > 0
+                onClicked: calendar.moveMonth(-1, false)
+            }
+            Text {
+                objectName: "calendarMonth"
+                Layout.fillWidth: true
+                text: calendar.locale.toString(calendar.firstOfMonth, "yyyy · MMMM")
+                textFormat: Text.PlainText
+                horizontalAlignment: Text.AlignHCenter
+                elide: Text.ElideRight
+                color: calendar.theme.ink
+                font.family: calendar.theme.fontFamily
+                font.pixelSize: calendar.theme.typeScale.body + 1
+                font.weight: Font.Bold
+                Accessible.role: Accessible.Heading
+            }
+            TouchButton {
+                objectName: "calendarNext"
+                theme: calendar.theme
+                Layout.preferredWidth: 48
+                baseHeight: 48
+                plain: true
+                symbol: "next"
+                label: "다음 달"
+                enabled: calendar.year < 9999 || calendar.month < 11
+                onClicked: calendar.moveMonth(1, false)
+            }
+        }
+        Flickable {
+            id: dates
+            objectName: "calendarDates"
+            Layout.fillWidth: true
+            Layout.preferredHeight: 24 + 6 * 48 + (contentWidth > width ? 10 : 0)
+            contentWidth: Math.max(7 * 48, width)
+            contentHeight: height
+            clip: true
+            activeFocusOnTab: true
+            flickableDirection: Flickable.HorizontalFlick
+            boundsBehavior: Flickable.StopAtBounds
+            Accessible.name: "달력 날짜, 방향키로 이동하고 Page Up과 Page Down으로 월을 바꿉니다"
+            onActiveFocusChanged: if (activeFocus) Qt.callLater(() => calendar.revealSelected(true))
+            Keys.onPressed: event => calendar.handleDateKey(event)
+            onWidthChanged: Qt.callLater(() => calendar.revealSelected(false))
+            ScrollBar.horizontal: ScrollBar { policy: ScrollBar.AsNeeded }
+            Row {
+                width: dates.contentWidth
+                height: 24
+                Repeater {
+                    model: 7
+                    Text {
+                        required property int index
+                        readonly property int weekday: (calendar.firstWeekday + index) % 7
+                        width: dates.contentWidth / 7
+                        height: 24
+                        text: calendar.locale.standaloneDayName(weekday || 7, Locale.ShortFormat)
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                        elide: Text.ElideRight
+                        color: calendar.theme.secondary
+                        font.family: calendar.theme.fontFamily
+                        font.pixelSize: calendar.theme.typeScale.caption
+                    }
+                }
+            }
+            Grid {
+                id: grid
+                y: 24
+                columns: 7
+                spacing: 0
+                Repeater {
+                    id: dayCells
+                    model: 42
+                    Button {
+                        id: day
+                        required property int index
+                        readonly property date value: calendar.cellDate(index)
+                        readonly property bool selected: calendar.sameDate(value, calendar.selectedDate)
+                        readonly property bool currentDay: calendar.sameDate(value, calendar.today)
+                        readonly property bool inMonth: value.getMonth() === calendar.month
+                        objectName: "calendarDay_" + index
+                        width: dates.contentWidth / 7
+                        height: 48
+                        // The Flickable owns the grid's single Tab stop and
+                        // forwards it here. Changing the selected day never
+                        // removes Tab focus from a currently focused button.
+                        focusPolicy: Qt.ClickFocus
+                        enabled: value.getFullYear() >= 1 && value.getFullYear() <= 9999
+                        Accessible.role: Accessible.RadioButton
+                        Accessible.name: calendar.dateLabel(value) + (currentDay ? ", 오늘" : "")
+                        Accessible.checkable: true
+                        Accessible.checked: selected
+                        onClicked: calendar.select(value, true)
+                        onActiveFocusChanged: if (activeFocus) Qt.callLater(() => calendar.revealSelected(false))
+                        Keys.onPressed: event => calendar.handleDateKey(event)
+                        background: Rectangle {
+                            anchors.fill: parent
+                            anchors.margins: 2
+                            radius: Math.min(14, calendar.theme.radius)
+                            color: day.selected ? calendar.theme.berry : day.down || day.visualFocus ? calendar.theme.pressed : "transparent"
+                            border.width: day.currentDay || day.visualFocus ? 2 : 0
+                            border.color: day.selected ? calendar.theme.paper : calendar.theme.berry
+                        }
+                        contentItem: Text {
+                            text: day.value.getDate()
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                            color: day.selected ? calendar.theme.paper : day.inMonth ? calendar.theme.ink : calendar.theme.secondary
+                            opacity: day.inMonth || day.selected ? 1 : 0.65
+                            font.family: calendar.theme.fontFamily
+                            font.pixelSize: calendar.theme.typeScale.control
+                            font.weight: day.selected || day.currentDay ? Font.Bold : Font.Normal
+                        }
+                    }
+                }
+            }
+        }
+        Text {
+            Layout.fillWidth: true
+            visible: dates.contentWidth > dates.width + 1
+            text: "좌우로 밀어 한 주를 모두 볼 수 있습니다."
+            wrapMode: Text.Wrap
+            color: calendar.theme.secondary
+            font.family: calendar.theme.fontFamily
+            font.pixelSize: calendar.theme.typeScale.caption
+        }
+        Text {
+            objectName: "calendarSelectedDate"
+            Layout.fillWidth: true
+            text: calendar.dateLabel(calendar.selectedDate)
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            color: calendar.theme.secondary
+            font.family: calendar.theme.fontFamily
+            font.pixelSize: calendar.theme.typeScale.caption + 1
+        }
+        TouchButton {
+            objectName: "calendarToday"
+            theme: calendar.theme
+            Layout.fillWidth: true
+            baseHeight: 48
+            plain: true
+            text: "오늘로 돌아가기"
+            onClicked: calendar.showToday()
+        }
+    }
+}

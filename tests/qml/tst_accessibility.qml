@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: MIT
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import QtTest
+import "shell" as Shell
+import "TestPalettes.js" as Palettes
+
+Item {
+    id: root
+    width: 480
+    height: 640
+
+    QtObject {
+        id: theme
+        property color card: "#fff0f0"
+        property color paper: "#fff8f8"
+        property color tint: "#f5d1d8"
+        property color pressed: "#eec4cc"
+        property color hover: "#fbe9ec"
+        property color berry: "#934358"
+        property color secondary: "#7b5d66"
+        property color ink: "#493239"
+        property bool isDark: false
+        property bool motionEnabled: false
+        property real motionStrength: 1
+        property real travel: 0
+        property int radius: 16
+        property string fontFamily: "sans"
+        property var typeScale: ({caption: 13, control: 15, body: 16})
+        function fontAxes(weight) { return {}; }
+        function duration(ms) { return motionEnabled ? ms : 0; }
+    }
+
+    Column {
+        width: 400
+        spacing: 12
+        Shell.Segmented {
+            id: choices
+            width: 400
+            theme: theme
+            label: "화면 모드"
+            options: [["light", "낮"], ["dark", "밤"], ["system", "시스템"]]
+            current: "light"
+            onChosen: value => current = value
+        }
+        Shell.ListRow {
+            id: toggleRow
+            objectName: "motion"
+            width: 400
+            theme: theme
+            toggle: true
+            text: "움직임 줄이기"
+            onClicked: current = !current
+        }
+        Shell.LevelBar {
+            id: level
+            width: 400
+            theme: theme
+            label: "음량"
+            symbol: "speaker"
+            level: 20
+        }
+        Shell.TouchButton {
+            id: strongButton
+            theme: theme
+            strong: true
+            hoverEnabled: true
+            text: "두 창 나란히"
+        }
+        RowLayout {
+            width: 200
+            Shell.TouchButton {
+                id: compactButton
+                theme: theme
+                Layout.preferredWidth: 44
+                baseHeight: 44
+                symbol: "go-previous"
+                label: "이전 달"
+            }
+            Item { Layout.fillWidth: true }
+        }
+    }
+
+    TestCase {
+        name: "ShellAccessibility"
+        when: windowShown
+
+        function init() {
+            theme.motionEnabled = false;
+            theme.travel = 0;
+            setPalette(Palettes.light.Strawberry, false);
+            choices.current = "light";
+            toggleRow.current = false;
+            toggleRow.enabled = true;
+            level.level = 20;
+            root.forceActiveFocus(Qt.OtherFocusReason);
+            mouseMove(root, root.width - 2, root.height - 2);
+        }
+
+        function setPalette(palette, dark) {
+            theme.isDark = dark;
+            theme.paper = palette.view;
+            theme.card = palette.card;
+            theme.tint = palette.tint;
+            theme.berry = palette.accent;
+            theme.ink = palette.ink;
+            theme.secondary = palette.muted;
+            theme.hover = Qt.tint(theme.paper, Qt.rgba(theme.berry.r, theme.berry.g, theme.berry.b, 0.08));
+            theme.pressed = Qt.tint(theme.tint, Qt.rgba(theme.berry.r, theme.berry.g, theme.berry.b, 0.15));
+        }
+
+        function luminance(color) {
+            function linear(channel) {
+                return channel <= 0.04045 ? channel / 12.92 : Math.pow((channel + 0.055) / 1.055, 2.4);
+            }
+            return 0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b);
+        }
+
+        function verifyLabelContrast() {
+            const foreground = luminance(strongButton.background.foreground);
+            const background = luminance(strongButton.background.color);
+            const ratio = (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05);
+            verify(ratio >= 4.5, "emphasized action label contrast: " + ratio);
+        }
+
+        function test_strong_action_remains_readable_with_pointer_and_keyboard_data() {
+            const cases = [];
+            for (const name of Object.keys(Palettes.light)) {
+                cases.push({tag: name, palette: Palettes.light[name], dark: false});
+                cases.push({tag: name + "Dark", palette: Palettes.dark[name], dark: true});
+            }
+            return cases;
+        }
+
+        function test_strong_action_remains_readable_with_pointer_and_keyboard(data) {
+            setPalette(data.palette, data.dark);
+            verifyLabelContrast();
+            mouseMove(strongButton, strongButton.width / 2, strongButton.height / 2);
+            tryCompare(strongButton, "hovered", true);
+            verifyLabelContrast();
+            mousePress(strongButton);
+            verifyLabelContrast();
+            mouseRelease(strongButton);
+            root.forceActiveFocus(Qt.OtherFocusReason);
+            strongButton.forceActiveFocus(Qt.TabFocusReason);
+            tryCompare(strongButton, "visualFocus", true);
+            verifyLabelContrast();
+            // Check the painted focus outline, not merely an internal focus flag.
+            const image = grabImage(strongButton);
+            fuzzyCompare(image.pixel(Math.floor(strongButton.width / 2), 4), theme.paper, 0.02);
+        }
+
+        function test_compact_buttons_keep_a_48_pixel_touch_target() {
+            verify(compactButton.width >= 48, "layout cannot shrink the touch width");
+            verify(compactButton.height >= 48, "compact styling cannot shrink the touch height");
+        }
+
+        function test_radio_group_arrows_home_end_and_tab() {
+            mouseClick(choices, choices.width / 6, choices.height / 2);
+            keyClick(Qt.Key_Right);
+            compare(choices.current, "dark");
+            keyClick(Qt.Key_End);
+            compare(choices.current, "system");
+            keyClick(Qt.Key_Right);
+            compare(choices.current, "light", "arrows wrap within the group");
+            keyClick(Qt.Key_Left);
+            compare(choices.current, "system");
+            keyClick(Qt.Key_Home);
+            compare(choices.current, "light");
+            keyClick(Qt.Key_Tab);
+            tryCompare(toggleRow, "activeFocus", true, 1000);
+            keyClick(Qt.Key_Space);
+            compare(toggleRow.current, true, "Tab leaves the group in one step");
+        }
+
+        function test_disabled_toggle_cannot_be_activated_by_assistive_action() {
+            toggleRow.enabled = false;
+            toggleRow.Accessible.toggleAction();
+            compare(toggleRow.current, false);
+            toggleRow.enabled = true;
+            toggleRow.Accessible.toggleAction();
+            compare(toggleRow.current, true);
+        }
+
+        function test_external_selection_moves_focus_and_keeps_one_tab_stop() {
+            failOnWarning(/.?/);
+            choices.chooseIndex(2);
+            compare(root.Window.activeFocusItem.Accessible.name, "시스템");
+            choices.current = "light";
+            compare(root.Window.activeFocusItem.Accessible.name, "낮");
+            keyClick(Qt.Key_Tab);
+            tryCompare(toggleRow, "activeFocus", true);
+        }
+
+        function test_reduced_motion_updates_positions_without_interpolation() {
+            theme.motionEnabled = true;
+            theme.travel = 0;
+            const knob = findChild(toggleRow, "motionKnob");
+            verify(knob !== null);
+            toggleRow.current = true;
+            compare(knob.x, 24, "toggle jumps directly to the new state");
+            level.level = 80;
+            const grip = findChild(level, "grip");
+            verify(grip !== null);
+            compare(grip.x, 307, "level reaches its new position without sliding");
+            level.held = true;
+            compare(grip.height, 26, "grip size updates without a positional animation");
+            level.held = false;
+        }
+
+        function test_level_supports_keyboard_and_spoken_value() {
+            level.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Right);
+            compare(level.value, 25);
+            compare(level.Accessible.name, "음량");
+            compare(level.Accessible.description, "25%");
+            keyClick(Qt.Key_Left);
+            compare(level.value, 20);
+        }
+    }
+}

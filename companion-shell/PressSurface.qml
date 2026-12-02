@@ -1,48 +1,112 @@
 import QtQuick
-import "design.js" as Design
 
-Rectangle {
+MaterialSurface {
     id: surface
-    required property var theme
     property bool pressed: false
     property bool hovered: false
     property bool selected: false
     property bool keyboardFocus: false
     property bool filled: true
+    property bool strong: false
     // Only surfaces that float above the page cast a shadow. Controls inside a sheet stay flat.
     property bool raised: false
     property real curve: theme.radius
-    readonly property color foreground: selected && !pressed && !keyboardFocus ? theme.berry : theme.ink
+    readonly property color foreground: strong ? theme.paper : selected && !pressed && !keyboardFocus ? theme.berry : theme.ink
     property color baseColor: filled ? theme.card : theme.paper
+    surfaceRole: "control"
+    decorative: false
+    preserveContentColor: strong || keyboardFocus || pressed || baseColor.a === 0
+    property bool snappingMotion: false
+    readonly property color targetColor: strong ? theme.berry : keyboardFocus || pressed ? theme.pressed
+        : selected ? theme.tint : hovered ? theme.hover : baseColor
+    MotionStyle {
+        id: motion
+        theme: surface.theme
+        channel: "controls"
+        onSignatureChanged: {
+            if (!pull) return;
+            surface.snappingMotion = true;
+            surface.pressure = Qt.binding(() => surface.targetPressure);
+            surface.hoverPresence = Qt.binding(() => surface.targetHoverPresence);
+            surface.color = Qt.binding(() => surface.targetColor);
+            surface.snappingMotion = false;
+        }
+    }
 
-    readonly property bool animatePress: theme.motionEnabled && theme.motionStrength > 0
-    property real pressure: animatePress && pressed ? 1 : 0
-    readonly property real effectivePressure: pull.suppressed ? 0 : pressure
-    readonly property real pressDepth: animatePress ? effectivePressure * Math.min(3, theme.travel * theme.motionStrength / 8) : 0
-    readonly property real offsetScale: 4 / Math.max(4, Math.hypot(pull.offset.x, pressDepth + pull.offset.y))
-    readonly property real contentOffsetX: pull.offset.x * offsetScale
-    readonly property real contentOffset: (pressDepth + pull.offset.y) * offsetScale
+    readonly property bool animatePress: motion.spatial
+    readonly property real targetPressure: animatePress && pressed ? 1 : 0
+    readonly property real targetHoverPresence: animatePress && hovered && !pressed ? 1 : 0
+    property real pressure: targetPressure
+    property real hoverPresence: targetHoverPresence
+    readonly property real effectivePressure: !animatePress || pull.suppressed ? 0 : pressure
+    readonly property string responseMode: ["squish", "lift", "tilt"].includes(theme.pressResponse) ? theme.pressResponse : "classic"
+    // A response chooses the shape; the motion recipe supplies its timing and
+    // amount. Keeping one deformation prevents stacking two squash effects.
+    readonly property real responseAmount: animatePress && !pull.suppressed
+        ? Math.min(1.5, motion.stretch / 0.035) : 0
+    readonly property real responsePressure: Math.max(0, Math.min(1, effectivePressure))
+    readonly property real responseHover: Math.max(0, Math.min(1, hoverPresence))
+    readonly property real responseScaleX: responseMode === "squish"
+        ? 1 + responseAmount * (0.035 * responsePressure + 0.006 * responseHover)
+        : responseMode === "lift" ? 1 + responseAmount * (0.012 * responseHover - 0.014 * responsePressure)
+        : responseMode === "classic" && animatePress ? 1 + effectivePressure * motion.stretch * 0.30 : 1
+    readonly property real responseScaleY: responseMode === "squish"
+        ? 1 + responseAmount * (-0.065 * responsePressure + 0.006 * responseHover)
+        : responseMode === "classic" && animatePress ? 1 - effectivePressure * motion.stretch : responseScaleX
+    readonly property real responseRotation: responseMode === "tilt"
+        ? responseAmount * (0.7 * responseHover - 1.5 * responsePressure) : 0
+    readonly property real responseLift: responseMode === "lift"
+        ? -responseAmount * (2 * responseHover + 0.9 * responsePressure) : 0
+    readonly property real pressDepth: animatePress ? effectivePressure * motion.pressDepth : 0
+    readonly property real offsetScale: 6 / Math.max(6, Math.hypot(pull.offset.x, pressDepth + pull.offset.y + responseLift))
+    readonly property real contentOffsetX: animatePress ? pull.offset.x * offsetScale : 0
+    readonly property real contentOffset: animatePress ? (pressDepth + pull.offset.y + responseLift) * offsetScale : 0
     radius: Math.max(0, Math.min(curve, width / 2, height / 2))
     antialiasing: true
-    color: keyboardFocus || pressed ? theme.pressed : selected ? theme.tint : hovered ? theme.hover : baseColor
-    transform: Translate { x: surface.contentOffsetX; y: surface.contentOffset }
+    color: targetColor
+    // Only the painted surface deforms. The parent owns the fixed input plane;
+    // callers use the translation outputs to keep their text aligned.
+    transform: [
+        Translate { x: surface.contentOffsetX; y: surface.contentOffset },
+        Scale {
+            origin.x: surface.width / 2; origin.y: surface.height / 2
+            xScale: surface.responseScaleX; yScale: surface.responseScaleY
+        },
+        Rotation {
+            origin.x: surface.width / 2; origin.y: surface.height / 2
+            angle: surface.responseRotation
+        }
+    ]
     // Press and hover change colour quickly on the way in and ease back out.
     Behavior on color {
-        enabled: surface.theme.motionEnabled
-        ColorAnimation { duration: surface.theme.duration(surface.pressed ? 60 : 160) }
+        id: colorBehavior
+        enabled: motion.enabled && !surface.snappingMotion
+        ColorAnimation { id: colorAnimation; duration: motion.duration(Qt.colorEqual(colorBehavior.targetValue, surface.theme.pressed) ? "press" : "fade") }
     }
     PointerPull {
         id: pull
+        objectName: "pressPointerPull"
         control: surface.parent
         theme: surface.theme
         pressed: surface.pressed
     }
     Behavior on pressure {
-        enabled: surface.animatePress
+        id: pressureBehavior
+        enabled: surface.animatePress && !surface.snappingMotion
         NumberAnimation {
-            duration: surface.theme.duration(surface.pressed ? Design.pressMs : Design.releaseMs)
-            easing.type: surface.pressed ? Easing.OutCubic : Easing.OutBack
-            easing.overshoot: Design.overshoot * surface.theme.motionStrength
+            id: pressureAnimation
+            duration: motion.duration(pressureBehavior.targetValue > 0 ? "press" : "release")
+            easing.type: motion.easing(pressureBehavior.targetValue > 0 ? "press" : "release")
+            easing.bezierCurve: motion.bezierCurve(pressureBehavior.targetValue > 0 ? "press" : "release")
+            easing.overshoot: motion.overshoot
+        }
+    }
+    Behavior on hoverPresence {
+        enabled: surface.animatePress && !surface.snappingMotion
+        NumberAnimation {
+            duration: motion.duration(surface.hovered ? "press" : "release")
+            easing.type: motion.easing(surface.hovered ? "press" : "release")
+            easing.bezierCurve: motion.bezierCurve(surface.hovered ? "press" : "release")
         }
     }
     Loader {
@@ -50,6 +114,7 @@ Rectangle {
         active: surface.raised
         z: -1
         sourceComponent: SurfaceShadow {
+            theme: surface.theme
             dark: surface.theme.isDark === true
             cornerRadius: surface.radius
             depth: surface.animatePress ? 0.55 - 0.30 * surface.effectivePressure : surface.pressed ? 0.25 : 0.55
@@ -57,12 +122,13 @@ Rectangle {
     }
     Rectangle {
         visible: surface.keyboardFocus
-        anchors.right: parent.right
-        anchors.top: parent.top
-        anchors.margins: 7
-        width: 7
-        height: 7
-        radius: width / 2
-        color: surface.theme.berry
+        anchors.fill: parent
+        // An inset contrasting ring stays visible on an emphasized action even
+        // when its parent clips at the button edge. Quiet controls use an outer ring.
+        anchors.margins: surface.strong ? 3 : -3
+        radius: surface.strong ? Math.max(0, surface.radius - 3) : surface.radius + 3
+        color: "transparent"
+        border.width: 2
+        border.color: surface.strong ? surface.theme.paper : surface.theme.berry
     }
 }

@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 
 UUID = r"[\da-fA-F]{8}-[\da-fA-F]{4}-[\da-fA-F]{4}-[\da-fA-F]{4}-[\da-fA-F]{12}"
@@ -24,13 +25,21 @@ class WindowClosedError(ValueError):
 
 
 def output(args):
-    return subprocess.run(args, capture_output=True, text=True, timeout=4, check=True).stdout
+    # Device CLIs translate status words in the desktop locale. Their output is
+    # a protocol here; retain UTF-8 for SSIDs/window titles, but stable C labels.
+    return subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          env={**os.environ, "LC_ALL": "C"}, timeout=4, check=True).stdout
 
 
 def dbus(service, path, interface, method, *args):
     reply = output(["busctl", "--user", "--auto-start=no", "--json=short", "call",
                     service, path, interface, method, *args])
-    return json.loads(reply)["data"][0] if reply.strip() else None
+    if not reply.strip():
+        return None
+    envelope = json.loads(reply)
+    if not isinstance(envelope, dict) or not isinstance(envelope.get("data"), list):
+        raise ValueError("Invalid D-Bus reply")
+    return envelope["data"][0] if envelope["data"] else None
 
 
 def window_app_id(window_id):
@@ -41,8 +50,10 @@ def window_app_id(window_id):
                       "s", window_id.removeprefix("0_"))
     except (OSError, ValueError, subprocess.SubprocessError):
         return ""
+    if not isinstance(fields, dict):
+        return ""
     for key in ("desktopFile", "resourceClass", "resourceName"):
-        field = (fields or {}).get(key, {})
+        field = fields.get(key, {})
         value = field.get("data") if isinstance(field, dict) else field
         if isinstance(value, str) and value:
             return Path(value).name.removesuffix(".desktop")
@@ -55,8 +66,20 @@ def windows():
     for query in dict.fromkeys([local, "window", "창"]):
         matches = dbus("org.kde.KWin", "/WindowsRunner", "org.kde.krunner1", "Match", "s", query)
         # KWin also returns layer surfaces here. They have neither an app icon nor a caption.
-        result = [{"id": row[0], "title": row[1], "icon": row[2]} for row in matches
-                  if WINDOW_ID.fullmatch(row[0]) and (row[1].strip() or row[2].strip())]
+        if not isinstance(matches, list):
+            raise ValueError("Invalid window list")
+        result, seen = [], set()
+        for row in matches:
+            # A window can disappear while KWin assembles its result. One
+            # incomplete row must not hide the other windows or crash the CLI.
+            if (not isinstance(row, (list, tuple)) or len(row) < 3
+                    or not all(isinstance(field, str) for field in row[:3])):
+                continue
+            ident, title, icon = row[:3]
+            if not WINDOW_ID.fullmatch(ident) or ident in seen or not (title.strip() or icon.strip()):
+                continue
+            seen.add(ident)
+            result.append({"id": ident, "title": title, "icon": icon})
         if result:
             for row in result:
                 if not row["icon"]:
@@ -72,7 +95,7 @@ def volume():
         status = output(["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"])
         amount = re.search(r"Volume:\s*([0-9.]+)", status)
         return {"value": round(float(amount[1]) * 100), "muted": "[MUTED]" in status} if amount else None
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, ValueError, OverflowError, subprocess.SubprocessError):
         return None
 
 
@@ -107,7 +130,7 @@ def wifi():
         kind, _, rest = line.partition(":")
         state, _, connection = rest.partition(":")
         if kind == "wifi" and state == "connected":
-            name = connection.replace("\\:", ":")
+            name = re.sub(r"\\([\\:])", r"\1", connection)
             break
     return {"enabled": radio == "enabled", "name": name}
 
@@ -129,10 +152,13 @@ def dnd():
     until = quiet(["kreadconfig6", *DND]).strip()
     try:
         # KConfig writes a date as "year,month,day,hour,minute,second".
-        parts = [int(float(part)) for part in until.split(",")]
-        moment = datetime(*parts[:6]) if len(parts) >= 6 else datetime.fromisoformat(until)
-        return {"enabled": moment > datetime.now()}
-    except (ValueError, TypeError):
+        if "," in until:
+            parts = [int(float(part)) for part in until.split(",")]
+            moment = datetime(*parts[:6])
+        else:
+            moment = datetime.fromisoformat(until)
+        return {"enabled": moment > datetime.now(moment.tzinfo)}
+    except (ValueError, TypeError, OverflowError):
         return {"enabled": False}
 
 
@@ -158,8 +184,9 @@ print(removed + " " + panels().length);
 def switch_notifier(target):
     if target == "plasma":
         helper = SHELL_DIR / "notification-center/open_history.py"
-        if helper.is_file():
-            subprocess.run([sys.executable, str(helper), "--ensure"], capture_output=True, timeout=15)
+        if not helper.is_file():
+            raise ValueError("Notification helper unavailable")
+        subprocess.run([sys.executable, str(helper), "--ensure"], capture_output=True, timeout=15, check=True)
         return
     if notifier() != "plasma":
         return
@@ -169,7 +196,7 @@ def switch_notifier(target):
     # waiting shell take over. Without the widget it does not claim the service again.
     if quiet(["systemctl", "--user", "is-active", "plasma-plasmashell.service"]).strip() == "active":
         subprocess.run(["systemctl", "--user", "restart", "plasma-plasmashell.service"],
-                       capture_output=True, timeout=30)
+                       capture_output=True, timeout=30, check=True)
 
 
 def shell_notifications():
@@ -185,16 +212,46 @@ def status():
             "dnd": dnd(), "notifier": notifier()}
 
 
+def capture():
+    if not shutil.which("spectacle"):
+        raise ValueError("Capture tool unavailable")
+    pictures = quiet(["xdg-user-dir", "PICTURES"]).strip() if shutil.which("xdg-user-dir") else ""
+    folder = Path(pictures if pictures and Path(pictures).is_absolute() else Path.home() / "Pictures") / "Screenshots"
+    folder.mkdir(parents=True, exist_ok=True)
+    # Reserve a private, unique file before invoking Spectacle. Two quick taps
+    # must not replace a previous capture or follow a predictable target symlink.
+    fd, name = tempfile.mkstemp(prefix=datetime.now().strftime("marshmallow-%Y%m%d-%H%M%S-"),
+                                suffix=".png", dir=folder)
+    os.close(fd)
+    target = Path(name)
+    try:
+        subprocess.run(["spectacle", "--background", "--nonotify", "--fullscreen", "--output", str(target)],
+                       capture_output=True, timeout=20, check=True)
+        if target.is_symlink() or not target.is_file() or target.stat().st_size == 0:
+            raise ValueError("Capture failed")
+        return {"file": target.name}
+    except BaseException:
+        target.unlink(missing_ok=True)
+        raise
+
+
 def percent(text):
     if not re.fullmatch(r"\d{1,3}", text) or int(text) > 100:
         raise ValueError("Level out of range")
     return int(text)
 
 
+def shortcut_names():
+    names = dbus("org.kde.kglobalaccel", "/component/kwin", "org.kde.kglobalaccel.Component", "shortcutNames")
+    if not isinstance(names, list):
+        raise ValueError("Invalid shortcut list")
+    return [name for name in names if isinstance(name, str)]
+
+
 def capabilities():
     try:
-        shortcuts = dbus("org.kde.kglobalaccel", "/component/kwin", "org.kde.kglobalaccel.Component", "shortcutNames")
-    except (OSError, subprocess.SubprocessError):
+        shortcuts = shortcut_names()
+    except (OSError, ValueError, subprocess.SubprocessError):
         shortcuts = []
     roots = os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share").split(":")
     modules = [mod for mod in ("kcm_kscreen", "kcm_pulseaudio", "kcm_networkmanagement", "kcm_bluetooth")
@@ -253,7 +310,7 @@ def main(args):
         # What the status chip shows between visits to the control center. Much cheaper than status().
         return {"wifi": wifi(), "dnd": dnd()}
     if args == ["home", ""]:
-        names = dbus("org.kde.kglobalaccel", "/component/kwin", "org.kde.kglobalaccel.Component", "shortcutNames")
+        names = shortcut_names()
         home = next((name for name in ("Show Desktop", "Overview") if name in names), "")
         if not home:
             raise ValueError("Desktop action unavailable")
@@ -293,18 +350,8 @@ def main(args):
     if len(args) == 2 and args[0] == "wifi" and args[1] in ("on", "off"):
         output(["nmcli", "radio", "wifi", args[1]])
         return status()
-    if args[:1] == ["capture"]:
-        if not shutil.which("spectacle"):
-            raise ValueError("Capture tool unavailable")
-        pictures = quiet(["xdg-user-dir", "PICTURES"]).strip() if shutil.which("xdg-user-dir") else ""
-        folder = Path(pictures if pictures and Path(pictures).is_absolute() else Path.home() / "Pictures") / "Screenshots"
-        folder.mkdir(parents=True, exist_ok=True)
-        target = folder / datetime.now().strftime("marshmallow-%Y%m%d-%H%M%S.png")
-        subprocess.run(["spectacle", "--background", "--nonotify", "--fullscreen", "--output", str(target)],
-                       capture_output=True, timeout=20, check=True)
-        if not target.is_file():
-            raise ValueError("Capture failed")
-        return {"file": target.name}
+    if args in (["capture"], ["capture", ""]):
+        return capture()
     if len(args) == 2 and args[0] == "notifier" and args[1] in ("shell", "plasma"):
         switch_notifier(args[1])
         return status()

@@ -1,0 +1,269 @@
+"""Exercise the real shared device service with deterministic process results.
+
+Requires PySide6. Only Quickshell's Scope, Process and stdout collector are stubs;
+the production DeviceState.qml, Qt bindings, timers and queued calls run unchanged.
+"""
+import copy
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("QT_QUICK_BACKEND", "software")
+
+from PySide6.QtCore import QObject, QMetaObject, Q_ARG, Q_RETURN_ARG, QUrl, QEvent, QCoreApplication, qInstallMessageHandler
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQml import QQmlComponent, QQmlEngine
+from PySide6.QtTest import QTest
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = QGuiApplication.instance() or QGuiApplication([])
+FULL = {"wifi": {"enabled": True, "name": "Example network"}, "dnd": {"enabled": False},
+        "bluetooth": {"enabled": True}, "notifier": "Plasma", "brightness": 42,
+        "sound": {"value": 38, "muted": False}}
+
+
+def value(obj, name):
+    result = obj.property(name)
+    return result.toVariant() if hasattr(result, "toVariant") else result
+
+
+def call(obj, method, *args):
+    result = QMetaObject.invokeMethod(obj, method, Q_RETURN_ARG("QVariant"),
+                                     *[Q_ARG("QVariant", arg) for arg in args])
+    return result.toVariant() if hasattr(result, "toVariant") else result
+
+
+class DeviceStateTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="marshmallow-device-state-")
+        self.addCleanup(temporary.cleanup)
+        imports = Path(temporary.name)
+        quickshell = imports / "Quickshell"
+        io = quickshell / "Io"
+        io.mkdir(parents=True)
+        (quickshell / "qmldir").write_text("module Quickshell\nsingleton Quickshell 1.0 Quickshell.qml\nScope 1.0 Scope.qml\n")
+        (quickshell / "Quickshell.qml").write_text(
+            'pragma Singleton\nimport QtQml\nQtObject { function shellPath(path) { return "/fixture/" + path; } }\n')
+        (quickshell / "Scope.qml").write_text(
+            'import QtQml\nQtObject { default property list<QtObject> data }\n')
+        (io / "qmldir").write_text("module Quickshell.Io\nProcess 1.0 Process.qml\nStdioCollector 1.0 StdioCollector.qml\n")
+        (io / "StdioCollector.qml").write_text(
+            'import QtQml\nQtObject { property string text: ""; signal streamFinished() }\n')
+        (io / "Process.qml").write_text('''import QtQml
+QtObject {
+    property var command: []
+    property bool running: false
+    property QtObject stdout
+    property int starts: 0
+    property int stops: 0
+    property var commands: []
+    signal exited(int code, int status)
+    onRunningChanged: if (running) {
+        starts++;
+        commands = commands.concat([command.slice()]);
+    }
+    function complete(payload, code, status) {
+        stdout.text = payload;
+        stdout.streamFinished();
+        running = false;
+        exited(code, status);
+    }
+    function signal(number) {
+        stops++;
+        running = false;
+        exited(137, 1);
+    }
+}
+''')
+        self.warnings = []
+        previous = qInstallMessageHandler(lambda kind, context, message: self.warnings.append(message))
+        self.addCleanup(lambda: qInstallMessageHandler(previous))
+        self.engine = QQmlEngine()
+        self.engine.addImportPath(str(imports))
+        self.component = QQmlComponent(self.engine, QUrl.fromLocalFile(str(ROOT / "companion-shell/DeviceState.qml")))
+        self.assertEqual(self.component.status(), QQmlComponent.Ready,
+                         "\n".join(error.toString() for error in self.component.errors()))
+        self.state = self.component.create()
+        self.assertIsNotNone(self.state)
+        self.transport = self.state.findChild(QObject, "deviceReader")
+        self.assertIsNotNone(self.transport)
+        self.reader = self.transport.findChild(QObject, "bridgeWorker")
+        self.assertIsNotNone(self.reader)
+        self.owners = [QObject(), QObject(), QObject()]
+        QTest.qWait(10)
+        self.assertEqual(self.reader.property("starts"), 1)
+        self.assertEqual(value(self.reader, "command"), ["python3", "/fixture/bridge.py", "status"])
+
+    def tearDown(self):
+        self.state.deleteLater()
+        self.component.deleteLater()
+        self.engine.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        self.assertEqual(self.warnings, [])
+
+    def complete(self, snapshot=None, *, code=0, status=0, raw=None, ok=True):
+        payload = raw if raw is not None else json.dumps({"ok": ok, "value": snapshot})
+        call(self.reader, "complete", payload, code, status)
+        QTest.qWait(10)
+
+    def initialize(self):
+        self.complete(FULL)
+        self.assertEqual(value(self.state, "value"), FULL)
+        self.assertEqual(self.state.property("activeRead"), 0)
+
+    def test_many_screens_share_one_reader_and_coalesce_refreshes(self):
+        for owner in self.owners:
+            call(self.state, "watch", owner, True)
+        call(self.state, "watch", self.owners[0], True)
+        self.assertEqual(len(value(self.state, "viewers")), 3)
+        self.assertEqual(self.reader.property("starts"), 1)
+        self.assertFalse(self.state.property("pendingFull"))
+        self.complete(FULL)
+        self.assertEqual(self.reader.property("starts"), 1)
+        self.assertFalse(self.reader.property("running"))
+        for owner in self.owners:
+            call(self.state, "forget", owner)
+        self.assertFalse(self.state.property("detailed"))
+
+    def test_full_request_queued_during_glance_is_preserved(self):
+        self.initialize()
+        call(self.state, "refresh", False)
+        self.assertEqual(value(self.reader, "command")[-1], "glance")
+        call(self.state, "refresh", True)
+        call(self.state, "refresh", False)
+        self.complete({"wifi": {"enabled": False, "name": ""}, "dnd": {"enabled": True}})
+        self.assertEqual(value(self.reader, "command")[-1], "status")
+        self.assertEqual(value(self.state, "value")["sound"], FULL["sound"])
+        self.assertEqual(self.reader.property("starts"), 3)
+        self.complete(FULL)
+        self.assertFalse(self.state.property("pending"))
+
+    def test_mutation_invalidates_old_read_and_publishes_latest_action(self):
+        self.initialize()
+        call(self.state, "refresh", True)
+        token = call(self.state, "beginMutation", self.owners[0])
+        self.assertGreater(token, 0)
+        newer = copy.deepcopy(FULL)
+        newer["sound"]["value"] = 79
+        call(self.state, "finishMutation", token, {"ok": True, "value": newer})
+        self.assertEqual(value(self.state, "value"), newer)
+        self.complete(FULL)
+        self.assertEqual(value(self.state, "value"), newer)
+        self.assertEqual(self.state.property("activeRead"), 0)
+        self.assertFalse(self.state.property("stale"))
+
+    def test_read_completion_during_mutation_cannot_overwrite_state(self):
+        self.initialize()
+        call(self.state, "refresh", False)
+        token = call(self.state, "beginMutation", self.owners[0])
+        self.complete({"wifi": None, "dnd": None})
+        self.assertEqual(value(self.state, "value"), FULL)
+        self.assertTrue(self.state.property("mutationBusy"))
+        newer = copy.deepcopy(FULL)
+        newer["brightness"] = 80
+        call(self.state, "finishMutation", token, {"ok": True, "value": newer})
+        self.assertEqual(value(self.state, "value"), newer)
+
+    def test_failure_keeps_controls_and_a_later_read_recovers(self):
+        self.initialize()
+        call(self.state, "refresh", True)
+        self.complete(None, code=1, raw="helper failed")
+        self.assertEqual(value(self.state, "value"), FULL)
+        self.assertTrue(self.state.property("stale"))
+        self.assertTrue(self.state.property("message"))
+        call(self.state, "refresh", True)
+        recovered = copy.deepcopy(FULL)
+        recovered["brightness"] = 60
+        self.complete(recovered)
+        self.assertEqual(value(self.state, "value"), recovered)
+        self.assertFalse(self.state.property("stale"))
+        self.assertEqual(self.state.property("message"), "")
+
+    def test_mutations_are_serialized_and_stale_tokens_are_ignored(self):
+        self.initialize()
+        token = call(self.state, "beginMutation", self.owners[0])
+        self.assertEqual(call(self.state, "beginMutation", self.owners[1]), 0)
+        call(self.state, "finishMutation", token + 100, {"ok": True, "value": FULL})
+        self.assertEqual(self.state.property("mutationToken"), token)
+        call(self.state, "finishMutation", token, {"ok": True, "value": FULL})
+        next_token = call(self.state, "beginMutation", self.owners[1])
+        self.assertGreater(next_token, token)
+        call(self.state, "finishMutation", token, None)
+        self.assertEqual(self.state.property("mutationToken"), next_token)
+
+    def test_disconnected_owner_releases_its_write_and_queues_full_recovery(self):
+        self.initialize()
+        call(self.state, "watch", self.owners[0], True)
+        token = call(self.state, "beginMutation", self.owners[0])
+        call(self.state, "forget", self.owners[0])
+        self.assertFalse(self.state.property("mutationBusy"))
+        self.assertFalse(self.state.property("detailed"))
+        self.assertTrue(self.state.property("pendingFull"))
+        self.assertTrue(self.state.property("stale"))
+        self.complete(FULL)  # Already-running read belongs to the previous generation.
+        self.assertEqual(value(self.reader, "command")[-1], "status")
+        self.complete(FULL)
+        self.assertFalse(self.state.property("stale"))
+        self.assertEqual(value(self.state, "value"), FULL)
+        call(self.state, "finishMutation", token, None)
+        self.assertFalse(self.state.property("mutationBusy"))
+
+    def test_failed_mutation_retains_snapshot_until_full_refresh_succeeds(self):
+        self.initialize()
+        token = call(self.state, "beginMutation", self.owners[0])
+        call(self.state, "finishMutation", token, {"ok": False})
+        QTest.qWait(10)
+        self.assertEqual(value(self.state, "value"), FULL)
+        self.assertTrue(self.state.property("stale"))
+        self.assertEqual(value(self.reader, "command")[-1], "status")
+        self.complete(FULL)
+        self.assertFalse(self.state.property("stale"))
+
+    def test_invalid_full_payloads_preserve_previous_snapshot(self):
+        self.initialize()
+        invalid = [None, [], {}, {**FULL, "wifi": {"enabled": True}},
+                   {**FULL, "brightness": -1}, {**FULL, "brightness": 101},
+                   {**FULL, "sound": {"value": "38", "muted": False}},
+                   {**FULL, "dnd": {"enabled": "yes"}}]
+        for payload in invalid:
+            with self.subTest(payload=payload):
+                call(self.state, "refresh", True)
+                self.complete(payload)
+                self.assertEqual(value(self.state, "value"), FULL)
+                self.assertTrue(self.state.property("stale"))
+
+    def test_partial_read_cannot_corrupt_full_only_fields(self):
+        self.initialize()
+        call(self.state, "refresh", False)
+        self.complete({"wifi": {"enabled": False, "name": ""}, "dnd": {"enabled": True},
+                       "sound": "corrupted", "brightness": -5, "bluetooth": "corrupted"})
+        snapshot = value(self.state, "value")
+        self.assertEqual(snapshot["sound"], FULL["sound"])
+        self.assertEqual(snapshot["brightness"], FULL["brightness"])
+        self.assertEqual(snapshot["bluetooth"], FULL["bluetooth"])
+
+    def test_invalid_partial_payload_preserves_previous_snapshot(self):
+        self.initialize()
+        for payload in ({"wifi": None}, {"wifi": "bad", "dnd": None},
+                        {"wifi": None, "dnd": {"enabled": 1}}):
+            with self.subTest(payload=payload):
+                call(self.state, "refresh", False)
+                self.complete(payload)
+                self.assertEqual(value(self.state, "value"), FULL)
+                self.assertTrue(self.state.property("stale"))
+
+    def test_abnormal_exit_is_not_accepted_as_fresh_state(self):
+        self.initialize()
+        call(self.state, "refresh", True)
+        changed = copy.deepcopy(FULL)
+        changed["brightness"] = 5
+        self.complete(changed, code=0, status=1)
+        self.assertEqual(value(self.state, "value"), FULL)
+        self.assertTrue(self.state.property("stale"))
+
+
+if __name__ == "__main__":
+    unittest.main()

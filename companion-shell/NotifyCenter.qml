@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell
 import Quickshell.Services.Notifications
+import "NotificationPolicy.js" as Policy
 
 // The shell's own notification service. It only receives anything while no other
 // service holds org.freedesktop.Notifications, and takes over when that one leaves.
@@ -8,11 +9,21 @@ Scope {
     id: center
     // Do not disturb: keep notifications in the list but show no popup, except critical ones.
     property bool quiet: false
-    readonly property var list: server.trackedNotifications.values.slice().reverse()
+    readonly property var tracked: server.trackedNotifications.values.slice()
+    readonly property var list: tracked.filter(note => !note.transient).reverse()
     readonly property int count: list.length
+    readonly property int historyLimit: 100
     property var popups: []
     // When each notification arrived, by its ID.
     property var arrived: ({})
+    onTrackedChanged: Qt.callLater(pruneHistory)
+    function pruneHistory() {
+        const live = server.trackedNotifications.values.slice();
+        popups = popups.filter(note => live.includes(note));
+        for (const note of Policy.expiredHistory(live, popups, historyLimit, NotificationUrgency.Critical))
+            note.expire();
+        arrived = Policy.retainedTimes(server.trackedNotifications.values, arrived);
+    }
     function age(note, now) {
         const since = arrived[note.id];
         if (!since) return "";
@@ -23,8 +34,13 @@ Scope {
         return Math.floor(minutes / (24 * 60)) + "일 전";
     }
 
-    function dismissPopup(note) {
+    function forgetPopup(note) {
         if (popups.indexOf(note) >= 0) popups = popups.filter(item => item !== note);
+        Qt.callLater(pruneHistory);
+    }
+    function dismissPopup(note) {
+        forgetPopup(note);
+        if (note && note.tracked && server.trackedNotifications.values.includes(note) && note.transient) note.expire();
     }
     function clearAll() {
         popups = [];
@@ -35,11 +51,15 @@ Scope {
             .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, "\"").replace(/&apos;/g, "'").replace(/&amp;/g, "&");
     }
     function iconFor(note) {
-        if (note.image) return note.image;
-        const name = note.appIcon || "";
-        if (name.startsWith("/")) return "file://" + name;
-        if (name.startsWith("file:")) return name;
-        return name ? Quickshell.iconPath(name, true) : "";
+        for (const value of [note.image, note.appIcon, note.desktopEntry]) {
+            const local = Policy.safeImageSource(value);
+            if (local) return local;
+            if (Policy.isIconName(value)) {
+                const icon = Quickshell.iconPath(value, true);
+                if (icon) return icon;
+            }
+        }
+        return "";
     }
 
     NotificationServer {
@@ -54,8 +74,17 @@ Scope {
             const times = Object.assign({}, center.arrived);
             times[note.id] = Date.now();
             center.arrived = times;
-            if (!center.quiet || note.urgency === NotificationUrgency.Critical)
+            if (!center.quiet || note.urgency === NotificationUrgency.Critical) {
+                const previous = center.popups;
                 center.popups = [note].concat(center.popups.filter(item => item !== note)).slice(0, 4);
+                for (const old of previous) {
+                    if (!center.popups.includes(old) && server.trackedNotifications.values.includes(old) && old.transient)
+                        old.expire();
+                }
+            } else if (note.transient) {
+                note.expire();
+            }
+            Qt.callLater(center.pruneHistory);
         }
     }
 }

@@ -1,0 +1,383 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Layouts
+
+// The board also works off screen, independently of the Wayland window around it.
+FocusScope {
+    id: board
+    required property var shell
+    property var media: null
+    readonly property var theme: shell.theme
+    readonly property var timer: shell.shellTimer
+    readonly property bool compact: theme.widgetSize === "compact"
+    readonly property var widgetIds: theme.widgetOrder.filter(id => theme.widgetEnabled.includes(id))
+    implicitHeight: stack.implicitHeight
+
+    function clock(seconds) {
+        const value = Math.max(0, Math.ceil(seconds));
+        return String(Math.floor(value / 60)).padStart(2, "0") + ":" + String(value % 60).padStart(2, "0");
+    }
+    function open(page) { shell.openPage(page); }
+
+    component Label: Text {
+        Layout.fillWidth: true
+        textFormat: Text.PlainText
+        color: board.theme.ink
+        font.family: board.theme.fontFamily
+        font.variableAxes: board.theme.fontAxes(Font.Normal)
+        font.pixelSize: board.theme.typeScale.body
+        elide: Text.ElideRight
+    }
+    component Frame: MaterialSurface {
+        id: frame
+        theme: board.theme
+        surfaceRole: "widget"
+        property string title: ""
+        property string symbol: ""
+        default property alias contents: body.data
+        implicitHeight: body.implicitHeight + 28
+        radius: typeof board.theme.surfaceRoundness === "number" ? board.theme.surfaceRoundness : 24
+        // DesktopWidgets has no compositor blur region; keep its text bed opaque.
+        color: typeof board.theme.surfaceColor === "function"
+               ? board.theme.surfaceColor(false, "widget") : board.shell.panelColor
+        border.color: board.theme.stroke
+        border.width: 1
+        ColumnLayout {
+            id: body
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: 14
+            spacing: 10
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Label {
+                    text: frame.title
+                    font.weight: Font.Bold
+                    font.variableAxes: board.theme.fontAxes(Font.Bold)
+                    font.pixelSize: board.theme.typeScale.control
+                    color: board.theme.secondary
+                    Accessible.role: Accessible.Heading
+                }
+                TouchButton {
+                    theme: board.theme
+                    objectName: "widgetSettings"
+                    Layout.preferredWidth: 48
+                    baseHeight: 48
+                    plain: true
+                    curve: 24
+                    symbol: "configure"
+                    label: frame.title + " 위젯 설정"
+                    onClicked: {
+                        if (typeof board.shell.openCustomization === "function") board.shell.openCustomization("widgets");
+                        else board.open("appearance");
+                    }
+                }
+            }
+        }
+    }
+
+    Column {
+        id: stack
+        width: parent.width
+        spacing: 12
+        Repeater {
+            model: board.widgetIds
+            Loader {
+                required property string modelData
+                width: stack.width
+                objectName: "widget-" + modelData
+                sourceComponent: modelData === "clock" ? clockCard
+                               : modelData === "timer" ? timerCard
+                               : modelData === "memo" ? memoCard
+                               : modelData === "calendar" ? calendarCard
+                               : modelData === "tasks" ? tasksCard : mediaCard
+            }
+        }
+    }
+
+    Component {
+        id: calendarCard
+        Frame {
+            title: "달력"
+            CalendarWidget {
+                Layout.fillWidth: true
+                theme: board.theme
+                today: board.shell.clock.date
+            }
+        }
+    }
+    Component {
+        id: tasksCard
+        Frame {
+            title: "할 일"
+            TasksWidget {
+                Layout.fillWidth: true
+                theme: board.theme
+            }
+        }
+    }
+
+    Component {
+        id: clockCard
+        Frame {
+            title: "오늘"
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 12
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    Label {
+                        objectName: "widgetTime"
+                        text: Qt.locale("ko_KR").toString(board.shell.clock.date, board.theme.widgetClockFormat === "12h" ? "AP h:mm" : "HH:mm")
+                        font.pixelSize: board.compact || board.theme.widgetClockFormat === "12h" ? 36 : 48
+                        font.weight: Font.Bold
+                        font.variableAxes: board.theme.fontAxes(Font.Bold)
+                    }
+                    Label {
+                        text: Qt.locale("ko_KR").toString(board.shell.clock.date, "M월 d일 dddd")
+                        font.pixelSize: board.theme.typeScale.control
+                    }
+                }
+                Mascot {
+                    visible: board.theme.widgetShowMascot
+                    theme: board.theme
+                    mood: board.shell.mood
+                    Layout.alignment: Qt.AlignVCenter
+                }
+            }
+            Label {
+                objectName: "widgetClockMemo"
+                visible: text !== "" && !board.theme.widgetEnabled.includes("memo")
+                text: board.theme.memo.trim().split("\n")[0]
+                color: board.theme.berry
+                font.pixelSize: board.theme.typeScale.control
+                font.weight: Font.Bold
+                font.variableAxes: board.theme.fontAxes(Font.Bold)
+            }
+            Label {
+                text: board.timer.finished ? "타이머가 끝났어요"
+                    : board.timer.active ? (board.timer.focus ? "집중 · " : "타이머 · ") + board.clock(board.timer.remaining) + (board.timer.paused ? " · 일시 정지" : "")
+                    : board.shell.quiet ? "방해 금지 중이에요"
+                    : board.shell.noteCount > 0 ? "새 알림 " + board.shell.noteCount + "개" : board.shell.greeting
+                color: board.theme.secondary
+                font.pixelSize: board.theme.typeScale.caption + 1
+            }
+            TouchButton {
+                theme: board.theme
+                Layout.fillWidth: true
+                baseHeight: 48
+                plain: true
+                text: "달력 열기"
+                onClicked: { board.shell.calendarOpen = true; board.open("controls"); }
+            }
+        }
+    }
+    Component {
+        id: timerCard
+        Frame {
+            title: board.timer.focus ? "집중" : board.timer.finished && board.timer.lastWasFocus ? "집중 완료" : "타이머"
+            RowLayout {
+                Layout.fillWidth: true
+                Label {
+                    objectName: "widgetTimerReadout"
+                    text: board.timer.finished ? "끝났습니다" : board.timer.active ? board.clock(board.timer.remaining) : "잠깐 집중해 볼까요?"
+                    font.pixelSize: board.timer.active ? 38 : 21
+                    font.weight: Font.Bold
+                    font.variableAxes: board.theme.fontAxes(Font.Bold)
+                }
+                Label {
+                    visible: board.timer.paused
+                    Layout.fillWidth: false
+                    text: "일시 정지"
+                    color: board.theme.secondary
+                    font.pixelSize: board.theme.typeScale.caption
+                }
+            }
+            Rectangle {
+                visible: board.timer.active || board.timer.finished
+                Layout.fillWidth: true
+                implicitHeight: 6
+                radius: 3
+                color: board.theme.tint
+                Rectangle {
+                    width: parent.width * board.timer.progress
+                    height: parent.height
+                    radius: 3
+                    color: board.theme.berry
+                }
+                Accessible.role: Accessible.ProgressBar
+                Accessible.name: "타이머 진행률 " + Math.round(board.timer.progress * 100) + "%"
+            }
+            RowLayout {
+                visible: board.timer.active
+                Layout.fillWidth: true
+                spacing: 6
+                TouchButton {
+                    objectName: "widgetTimerPause"
+                    theme: board.theme
+                    Layout.fillWidth: true
+                    baseHeight: 48
+                    strong: true
+                    symbol: board.timer.paused ? "play" : "pause"
+                    text: board.timer.paused ? "계속" : "일시 정지"
+                    label: board.timer.paused ? "타이머 계속" : "타이머 일시 정지"
+                    onClicked: board.timer.togglePause()
+                }
+                TouchButton {
+                    theme: board.theme
+                    Layout.preferredWidth: 66
+                    baseHeight: 48
+                    plain: true
+                    text: "+1분"
+                    label: "타이머 1분 더하기"
+                    enabled: board.timer.total < 180 * 60
+                    onClicked: board.timer.add(1)
+                }
+                TouchButton {
+                    theme: board.theme
+                    Layout.preferredWidth: 48
+                    baseHeight: 48
+                    plain: true
+                    symbol: "window-close"
+                    label: "타이머 취소"
+                    onClicked: board.timer.cancel()
+                }
+            }
+            RowLayout {
+                visible: board.timer.finished
+                Layout.fillWidth: true
+                spacing: 6
+                TouchButton {
+                    objectName: "widgetTimerBreak"
+                    theme: board.theme
+                    Layout.fillWidth: true
+                    baseHeight: 48
+                    strong: true
+                    text: "휴식 " + board.theme.breakMinutes + "분"
+                    onClicked: board.timer.startBreak()
+                }
+                TouchButton {
+                    theme: board.theme
+                    Layout.preferredWidth: 72
+                    baseHeight: 48
+                    plain: true
+                    text: "확인"
+                    label: "타이머 완료 확인"
+                    onClicked: board.timer.cancel()
+                }
+            }
+            RowLayout {
+                visible: !board.timer.active && !board.timer.finished
+                Layout.fillWidth: true
+                spacing: 6
+                Repeater {
+                    model: [5, 10]
+                    TouchButton {
+                        required property int modelData
+                        theme: board.theme
+                        Layout.preferredWidth: 58
+                        baseHeight: 48
+                        plain: true
+                        text: modelData + "분"
+                        label: modelData + "분 타이머 시작"
+                        onClicked: board.timer.start(modelData)
+                    }
+                }
+                TouchButton {
+                    objectName: "widgetTimerFocus"
+                    theme: board.theme
+                    Layout.fillWidth: true
+                    baseHeight: 48
+                    strong: true
+                    text: "집중 " + board.theme.focusMinutes + "분"
+                    label: board.theme.focusMinutes + "분 집중 시작"
+                    onClicked: board.timer.startFocus()
+                }
+            }
+        }
+    }
+    Component {
+        id: memoCard
+        Frame {
+            title: "메모"
+            Label {
+                objectName: "widgetMemoPreview"
+                text: board.theme.memo.trim() || "기억하고 싶은 내용을 적어 두세요."
+                color: board.theme.memo.trim() ? board.theme.ink : board.theme.secondary
+                wrapMode: Text.Wrap
+                maximumLineCount: board.compact ? 3 : 5
+            }
+            Label {
+                text: board.theme.memo.length + " / 2000자"
+                color: board.theme.secondary
+                font.pixelSize: board.theme.typeScale.caption
+            }
+            TouchButton {
+                objectName: "widgetMemoEdit"
+                theme: board.theme
+                Layout.fillWidth: true
+                baseHeight: 48
+                plain: true
+                symbol: "edit"
+                text: "메모 편집"
+                onClicked: board.open("memo")
+            }
+        }
+    }
+    Component {
+        id: mediaCard
+        Frame {
+            title: "미디어"
+            Label {
+                text: board.media && board.media.present ? board.media.title : "음악을 재생해 보세요"
+                font.weight: Font.Bold
+                font.variableAxes: board.theme.fontAxes(Font.Bold)
+            }
+            Label {
+                text: board.media && board.media.present ? (board.media.artist || (board.media.playing ? "재생 중" : "일시 정지")) : "앱에서 재생을 시작하면 여기에 표시됩니다."
+                wrapMode: Text.Wrap
+                maximumLineCount: 2
+                color: board.theme.secondary
+                font.pixelSize: board.theme.typeScale.caption + 1
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                TouchButton {
+                    theme: board.theme
+                    Layout.fillWidth: true
+                    baseHeight: 48
+                    plain: true
+                    symbol: "skip-back"
+                    label: "이전 곡"
+                    enabled: !!board.media && board.media.canPrevious
+                    onClicked: board.media.previous()
+                }
+                TouchButton {
+                    objectName: "widgetMediaToggle"
+                    theme: board.theme
+                    Layout.fillWidth: true
+                    baseHeight: 48
+                    strong: true
+                    symbol: board.media && board.media.playing ? "pause" : "play"
+                    label: board.media && board.media.playing ? "일시 정지" : "재생"
+                    enabled: !!board.media && board.media.canToggle
+                    onClicked: board.media.toggle()
+                }
+                TouchButton {
+                    theme: board.theme
+                    Layout.fillWidth: true
+                    baseHeight: 48
+                    plain: true
+                    symbol: "skip-next"
+                    label: "다음 곡"
+                    enabled: !!board.media && board.media.canNext
+                    onClicked: board.media.next()
+                }
+            }
+        }
+    }
+}
