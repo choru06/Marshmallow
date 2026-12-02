@@ -39,7 +39,9 @@ Python 3만 있으면 점검을 시작할 수 있습니다. 첫 번째 문제에
 
 점검은 설정·설치 파일을 변경하거나 셸·KDE 서비스를 시작하지 않습니다. D-Bus에는 활성화를 끈 `NameHasOwner`만 요청하고, 요청별 응답 시간은 제한합니다. 보고서는 고정된 기능 이름과 상태, 배포본 내부의 상대 파일명만 담으며 사용자 이름·개인 경로·환경변수 값·창 제목·네트워크 이름·원시 오류 출력을 담지 않습니다. 자동 전송하지 않으며, `--json` 출력을 필요한 곳에 직접 공유할 수 있습니다.
 
-설치 기록과 설치 파일의 정확한 일치 여부는 설치 폴더의 `touch_session.py status`로 확인하세요. 새 배포본과 비교하려면 새 배포 폴더에서 `touch_session.py status --details`를 실행합니다.
+설치 기록과 설치 파일의 정확한 일치 여부는 설치 번들 루트의 `python3 touch_session.py status`로 확인하세요. 배포 폴더가 없어도 GTK 테마를 포함한 모든 설치 항목을 검증하며, 새 배포본과 비교하지 않았다고 안내합니다. 새 배포본과 비교하려면 새 배포 폴더에서 `python3 touch_session.py status --details`를 실행합니다. 설치된 번들에서 `update`를 실행하면 새 배포 폴더를 사용하라는 안내로 중단합니다.
+
+설치 파일이 변경됐다면 추가·수정·제거·권한 변경 상대 경로를 최대 8개까지 표시하고 보존합니다. 중단된 작업은 새 배포 폴더에서 `python3 touch_session.py recover`로 미리보고, `--apply`를 붙여 그 작업만 복구할 수 있습니다. 제거 중단으로 설치된 도구가 없어져도 새 배포본에서 복구할 수 있습니다. [설치 상태와 복구 안내](../docs/UPDATES.ko.md)
 
 근거: [D-Bus NameHasOwner](https://dbus.freedesktop.org/doc/dbus-specification.html#bus-messages-name-has-owner), [busctl 옵션](https://www.freedesktop.org/software/systemd/man/latest/busctl.html). 자동 검사: `python3 -B tests/test_doctor.py`(저장소 루트).
 

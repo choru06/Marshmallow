@@ -1,6 +1,6 @@
 #!/usr/bin/python3 -B
 # SPDX-License-Identifier: MIT
-"""Inspect, install, update or remove the optional Marshmallow touch session."""
+"""Inspect, install, update, remove or recover the optional Marshmallow touch session."""
 
 import argparse
 from contextlib import ExitStack, contextmanager
@@ -136,16 +136,25 @@ def changes_between(before, after):
     }
 
 
-def print_changes(before, after, details):
+def format_changes(before, after, details, *, limit=None):
     labels = {"add": "추가", "modify": "수정", "remove": "제거", "permission": "권한"}
     changes = changes_between(before, after)
-    print("  변경 내역:", " · ".join(f"{labels[kind]} {len(paths)}" for kind, paths in changes.items()))
+    lines = ["  변경 내역: " + " · ".join(f"{labels[kind]} {len(paths)}" for kind, paths in changes.items())]
     if details:
+        entries = []
         for kind, paths in changes.items():
             for path in paths:
                 suffix = (f" ({before['modes'][path]:04o} → {after['modes'][path]:04o})"
                           if kind == "permission" else "")
-                print(f"    {labels[kind]} {json.dumps(path, ensure_ascii=False)}{suffix}")
+                entries.append(f"    {labels[kind]} {json.dumps(path, ensure_ascii=False)}{suffix}")
+        lines.extend(entries if limit is None else entries[:limit])
+        if limit is not None and len(entries) > limit:
+            lines.append(f"    그 밖의 변경 {len(entries) - limit}개")
+    return "\n".join(lines)
+
+
+def print_changes(before, after, details):
+    print(format_changes(before, after, details))
 
 
 def signature(path):
@@ -164,8 +173,34 @@ def recorded(item):
 
 
 def verify_installed(path, item):
-    if recorded(signature(path)) != recorded(item):
-        raise ValueError(f"설치 이후 내용이나 권한이 변경됐습니다. {path}")
+    actual = recorded(signature(path))
+    if actual != recorded(item):
+        message = f"설치 이후 내용이나 권한이 변경됐습니다. {path}"
+        try:
+            message += "\n" + format_changes(item, actual, True, limit=8)
+        except (AttributeError, KeyError, TypeError, ValueError):
+            # A damaged receipt must still fail closed when its optional
+            # diagnostic details cannot be formatted.
+            message += "\n설치 기록의 파일 목록이나 권한 정보를 표시할 수 없습니다."
+        raise ValueError(message + "\n개인 수정본과 설치 기록을 별도 보관한 뒤 원래 상태로 복원하고 다시 실행하세요.")
+
+
+class ConfigurationMismatch(ValueError):
+    pass
+
+
+def check_configuration(layout, record, path):
+    config = record.get("config")
+    if isinstance(config, str) and Path(config).is_absolute() and config != str(layout.config):
+        raise ConfigurationMismatch(f"설치 당시 설정 경로와 다릅니다. {path}\n"
+                                    "기존 --data-home을 유지하고 다음 설정 경로로 다시 실행하세요: "
+                                    + shlex.join(["--config-home", config]))
+
+
+def require_distribution(layout):
+    if SOURCE == layout.bundle:
+        raise ValueError("설치된 번들을 업데이트 원본으로 사용할 수 없습니다. "
+                         "새로 받은 배포 폴더에서 python3 touch_session.py update를 실행하세요.")
 
 
 def sources(layout, requested):
@@ -208,6 +243,8 @@ def load_receipt(layout):
         raise ValueError(f"설치 기록이 일반 파일이 아닙니다. {layout.receipt}")
     raw = layout.receipt.read_bytes()
     record = json.loads(raw)
+    if isinstance(record, dict) and record.get("format") == "marshmallow-touch-1":
+        check_configuration(layout, record, layout.receipt)
     if (not isinstance(record, dict) or record.get("format") != "marshmallow-touch-1"
             or record.get("version") != VERSION or record.get("config") != str(layout.config)
             or not isinstance(record.get("units"), dict)):
@@ -226,6 +263,8 @@ def load_receipt(layout):
 
 
 def plan(layout, action, flags):
+    if action == "update":
+        require_distribution(layout)
     units, old_receipt = load_receipt(layout)
     if action == "remove":
         return {}, [key for key in reversed(layout.targets) if key in units], units, old_receipt
@@ -233,6 +272,10 @@ def plan(layout, action, flags):
         if not units:
             if action == "update":
                 raise ValueError("이 버전의 설치 기록이 없습니다. 먼저 install로 설치하세요.")
+            return {}, [], units, old_receipt
+        if action == "status" and SOURCE == layout.bundle:
+            # The installed bundle intentionally omits optional GTK source trees.
+            # Its receipt can still validate every installed unit on its own.
             return {}, [], units, old_receipt
         # The receipt is authoritative: update exactly the installed units, even
         # when an older receipt has only part of the optional GTK theme set.
@@ -301,13 +344,15 @@ def remaining(path, item, subpath="."):
     yield path, identity(path)
 
 
-def recover(layout):
+def recover(layout, *, apply=True):
     mark = layout.journal
     if not present(mark):
         return
     if mark.is_symlink() or not mark.is_file():
         raise ValueError(f"확인할 수 없는 복구 기록입니다. {mark}")
     record = json.loads(mark.read_bytes())
+    if isinstance(record, dict) and record.get("format") == "marshmallow-touch-transaction-1":
+        check_configuration(layout, record, mark)
     if (not isinstance(record, dict) or record.get("format") != "marshmallow-touch-transaction-1"
             or record.get("config") != str(layout.config) or record.get("base") != identity(layout.base)
             or not re.fullmatch(r"[0-9a-f]{32}", str(record.get("token", "")))
@@ -331,6 +376,8 @@ def recover(layout):
         allowed = {str(i) for i, s in enumerate(steps) if store_for(layout, s["key"], token) == store}
         if present(store) and any(p.name not in allowed for p in store.iterdir()):
             raise ValueError(f"임시 디렉터리 안에 별도 파일이 있습니다. {store}")
+    if not apply:
+        return record
     for i in reversed(range(len(steps))):
         step = steps[i]
         key, item = step["key"], step["item"]
@@ -459,10 +506,31 @@ def locks(layout, apply):
         yield
 
 
+def recovery_hint(layout):
+    command = shlex.join(["python3", "touch_session.py", "recover", "--apply",
+                          "--data-home", str(layout.data), "--config-home", str(layout.config)])
+    return ("설치된 도구가 이동됐을 수 있습니다. 새로 받은 배포 폴더에서 중단 작업만 복구하세요:\n  "
+            + command)
+
+
+@contextmanager
+def recovery_guidance(layout):
+    try:
+        yield
+    except ConfigurationMismatch:
+        # This error already identifies the recorded config root. Do not append
+        # a retry command containing the caller's mismatched config root.
+        raise
+    except (OSError, ValueError) as error:
+        if present(layout.journal):
+            raise ValueError(str(error) + "\n" + recovery_hint(layout)) from None
+        raise
+
+
 def run():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("action", choices=("install", "update", "status", "remove"))
-    parser.add_argument("--apply", action="store_true", help="실제 설치, 업데이트 또는 제거")
+    parser.add_argument("action", choices=("install", "update", "status", "remove", "recover"))
+    parser.add_argument("--apply", action="store_true", help="실제 설치, 업데이트, 제거 또는 중단 작업 복구")
     parser.add_argument("--details", action="store_true", help="status/update의 추가·수정·제거·권한 변경 경로 표시")
     parser.add_argument("--autostart", action="store_true", help="KDE 로그인 자동 시작 설치")
     parser.add_argument("--desktop-font", action="store_true", help="나눔스퀘어라운드 사용자 글꼴 설치")
@@ -475,6 +543,8 @@ def run():
     flags = {f for f in OPTIONS if getattr(args, f.replace("-", "_"))}
     if args.action == "remove" and flags:
         parser.error("remove는 이 버전에서 설치한 옵션을 설치 기록에 따라 함께 제거합니다.")
+    if args.action == "recover" and flags:
+        parser.error("recover는 중단된 작업만 복구합니다. 설치 옵션을 받지 않습니다.")
     if args.action in ("update", "status") and flags:
         parser.error("update와 status는 설치 기록의 옵션을 그대로 사용합니다. 옵션 추가는 install을 사용하세요.")
     if args.action == "status" and args.apply:
@@ -482,15 +552,34 @@ def run():
     if args.details and args.action not in ("status", "update"):
         parser.error("--details는 status와 update의 변경 내역을 보여줍니다.")
     layout = Layout(args.data_home.resolve(), args.config_home.resolve())
+    if args.action == "update":
+        # Reject a self-update before even recovering a pending transaction.
+        require_distribution(layout)
     if args.apply and args.action == "install":
         layout.data.mkdir(parents=True, exist_ok=True)
         if args.autostart:
             layout.config.mkdir(parents=True, exist_ok=True)
-    with locks(layout, args.apply):
+    with recovery_guidance(layout), locks(layout, args.apply):
         check_parent(layout.receipt)
+        if args.action == "recover":
+            record = recover(layout, apply=False)
+            if record is None:
+                print("복구할 중단 작업이 없습니다.")
+                return
+            print("복구 기록", layout.journal)
+            print("완료된 작업의 임시 파일을 정리합니다." if record["committed"]
+                  else "중단된 작업 이전의 설치 상태로 되돌립니다.")
+            print("새 설치·업데이트·제거를 시작하지 않습니다.")
+            if args.apply:
+                recover(layout)
+                print("중단 작업의 복구를 완료했습니다.")
+            else:
+                print("미리보기입니다. 복구만 적용하려면 recover --apply를 실행하세요.")
+            return
         if present(layout.journal):
             if not args.apply:
-                raise ValueError(f"중단된 변경이 있습니다. install/update/remove --apply로 복구할 수 있습니다. {layout.journal}")
+                recover(layout, apply=False)
+                raise ValueError(f"중단된 변경이 있습니다. {layout.journal}")
             recover(layout)
         added, removed, current, previous = plan(layout, args.action, flags)
         if args.action == "status":
@@ -503,7 +592,10 @@ def run():
                 for key in added:
                     print("업데이트 가능", layout.targets[key])
                     print_changes(current[key], added[key][1], args.details)
-                if not added:
+                if SOURCE == layout.bundle:
+                    print("설치된 번들의 파일만 검증했습니다. 새 배포본과 비교하지 않았습니다.")
+                    print("새로 받은 배포 폴더에서 python3 touch_session.py status --details로 비교하세요.")
+                elif not added:
                     print("현재 배포 원본과 같습니다.")
                 elif not args.details:
                     print("변경 경로는 --details로 확인할 수 있습니다.")
