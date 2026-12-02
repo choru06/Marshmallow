@@ -103,6 +103,45 @@ test("HSL handles achromatic and primary colors", () => {
     assert.equal(math.color("#0f0").hslText, "hsl(120, 100%, 50%)");
     assert.equal(math.color("#00f").hslText, "hsl(240, 100%, 50%)");
 });
+test("editable HSL supports hue wrapping, decimal channels and achromatic endpoints", () => {
+    for (const [h, s, l, expected] of [
+        [0, 100, 50, "#FF0000"], [60, 100, 50, "#FFFF00"], [120, 100, 50, "#00FF00"],
+        [180, 100, 50, "#00FFFF"], [240, 100, 50, "#0000FF"], [300, 100, 50, "#FF00FF"],
+        [-120, 100, 50, "#0000FF"], [720, 100, 50, "#FF0000"], [480, 100, 50, "#00FF00"],
+        [240, 50, 25, "#202060"], [60.5, 100, 50, "#FDFF00"], [42, 0, 50, "#808080"],
+        [120, 100, 0, "#000000"], [120, 100, 100, "#FFFFFF"], ["−１２０", "１００", "５０", "#0000FF"]])
+        assert.equal(math.hslColor(h, s, l).hex, expected);
+});
+test("HSL rejects incomplete or out-of-range input instead of silently clamping", () => {
+    for (const values of [["", 50, 50], [null, 50, 50], ["NaN", 50, 50], ["1e13", 50, 50],
+        [0, -1, 50], [0, 100.1, 50], [0, "", 50], [0, 50, -1], [0, 50, 100.1], [0, 50, Infinity]])
+        assert.equal(math.hslColor(...values), null);
+});
+test("numeric and copied HSL both preserve the original 8-bit color across conversions", () => {
+    const sample = math.color("#123456");
+    assert.equal(sample.hslText, "hsl(210, 65.385%, 20.392%)");
+    assert.ok(!Number.isInteger(sample.hsl[1]) && !Number.isInteger(sample.hsl[2]));
+    // Uneven samples cover near-black/white, grey and neighboring 8-bit values.
+    const channels = [0, 1, 17, 42, 63, 85, 127, 128, 170, 211, 254, 255];
+    for (const r of channels) for (const g of channels) for (const b of channels) {
+        const original = math.rgbColor(r, g, b);
+        assert.equal(math.hslColor(...original.hsl).hex, original.hex);
+        const copied = original.hslText.match(/^hsl\(([^,]+), ([^%]+)%, ([^%]+)%\)$/);
+        assert.ok(copied);
+        assert.equal(math.hslColor(...copied.slice(1)).hex, original.hex, original.hslText);
+    }
+});
+test("RGBA explicitly includes percentage opacity without changing the source RGB", () => {
+    assert.equal(math.rgba("#493239", "25.5").text, "rgba(73, 50, 57, 0.255)");
+    assert.equal(math.rgba("#123456", 0).text, "rgba(18, 52, 86, 0)");
+    assert.equal(math.rgba("#123456", 100).text, "rgba(18, 52, 86, 1)");
+    for (const value of ["", -1, 100.1, "50%", "Infinity", null, undefined]) {
+        assert.equal(math.rgba("#123456", value).ok, false);
+        if (value !== undefined) assert.equal(math.contrast("#123456", "#fff", value).ok, false);
+    }
+    assert.equal(math.rgba("#12345678", 50).ok, false);
+    assert.equal(math.contrast("#123456", "#fff8", 50).ok, false);
+});
 test("contrast is symmetric with exact black/white and identical endpoints", () => {
     assert.equal(math.contrast("#000", "#fff").value, 21);
     assert.equal(math.contrast("#fff", "#000").value, 21);
@@ -115,5 +154,30 @@ test("AA classification never rounds a failing result up to 4.5", () => {
     const border = math.contrast("#777", "#fff");
     assert.ok(border.value < 4.5); assert.equal(border.aa, false); assert.equal(border.large, true);
     assert.equal(math.contrast("#767676", "#fff").aa, true);
+});
+test("opacity composes on the background before luminance without rounding its channels", () => {
+    const clear = math.contrast("#123456", "#fedcba", 0);
+    assert.equal(clear.value, 1); assert.equal(clear.compositeHex, "#FEDCBA");
+    const opaque = math.contrast("#123456", "#fedcba", 100);
+    assert.equal(opaque.value, math.contrast("#123456", "#fedcba").value);
+    assert.equal(opaque.compositeHex, "#123456");
+    const halfBlack = math.contrast("#000", "#fff", 50);
+    near(halfBlack.value, 3.976653024912438);
+    assert.equal(halfBlack.compositeRgb.join(","), "127.5,127.5,127.5");
+    assert.equal(halfBlack.compositeHex, "#808080");
+    assert.notEqual(halfBlack.value, math.contrast(halfBlack.compositeHex, "#fff").value);
+    const tint = math.contrast("#0f0", "#00f", 25);
+    assert.equal(tint.compositeRgb.join(","), "0,63.75,191.25");
+    assert.equal(tint.compositeHex, "#0040BF");
+});
+test("rounded contrast boundaries disclose why the displayed target still fails", () => {
+    for (const [hex, threshold, classification, display] of [
+        ["#0BA980", 3, "large", "3.00:1"], ["#008580", 4.5, "aa", "4.50:1"], ["#0C6080", 7, "aaa", "7.00:1"]]) {
+        const result = math.contrast(hex, "#fff");
+        assert.equal(result.text, display); assert.equal(result[classification], false);
+        assert.equal(result.roundedBoundary, threshold);
+    }
+    assert.equal(math.contrast("#777", "#fff").roundedBoundary, 0);
+    assert.equal(math.contrast("#000", "#fff").roundedBoundary, 0);
 });
 console.log(`${count} calculation cases passed`);

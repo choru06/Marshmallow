@@ -12,7 +12,7 @@ import tempfile
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
-from PySide6.QtCore import QUrl, QtMsgType, qInstallMessageHandler, qVersion
+from PySide6.QtCore import QObject, QMetaObject, QUrl, Qt, Q_ARG, QtMsgType, qInstallMessageHandler, qVersion
 from PySide6.QtGui import QFontDatabase, QGuiApplication
 from PySide6.QtQuick import QQuickView
 from PySide6.QtTest import QTest
@@ -44,7 +44,8 @@ def main():
             scenes = [
                 ("Everyday-Units.png", "units", 440, 850, False),
                 ("Everyday-Ratio.png", "ratio", 440, 1180, False),
-                ("Everyday-Color.png", "color", 440, 940, True),
+                ("Everyday-Color.png", "color", 440, 1160, True),
+                ("Everyday-Color-HSL.png", "color", 440, 1340, False),
                 ("Everyday-Date.png", "date", 440, 900, False),
                 ("Everyday-Capture.png", "capture", 420, 600, False),
                 ("Everyday-Narrow.png", "units", 300, 380, True),
@@ -60,6 +61,15 @@ def main():
                 view.resize(width, height)
                 view.show()
                 QTest.qWait(150)
+                if name == "Everyday-Color-HSL.png":
+                    root = view.rootObject()
+                    root.findChild(QObject, "colorForeground").setProperty("text", "#6C3B91")
+                    root.findChild(QObject, "colorOpacity").setProperty("text", "72")
+                    mode = root.findChild(QObject, "colorMode")
+                    mode.setProperty("currentIndex", 2)
+                    if not QMetaObject.invokeMethod(mode, "activated", Qt.DirectConnection, Q_ARG(int, 2)):
+                        raise RuntimeError("Could not select HSL input")
+                    QTest.qWait(100)
                 image = view.grabWindow()
                 if image.isNull() or not image.save(str(args.output_dir / name)):
                     raise RuntimeError(f"Could not save {name}")
