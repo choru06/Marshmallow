@@ -12,6 +12,7 @@ Scope {
     property int opacityPercent: 90
     property bool styleApps: false
     property bool dockAutoHide: true
+    property bool touchGesturesEnabled: true
     property var pinnedApps: defaultPinned
     property var recentApps: []
     // The shell draws notifications itself instead of handing them to Plasma.
@@ -169,6 +170,7 @@ Scope {
             opacityPercent: Math.round(bounded(data.opacityPercent, 90, 82, 96)),
             styleApps: flag(data.styleApps, false),
             dockAutoHide: flag(data.dockAutoHide, true),
+            touchGesturesEnabled: flag(data.touchGesturesEnabled, true),
             shellNotifications: flag(data.shellNotifications, false),
             doNotDisturb: flag(data.doNotDisturb, false),
             desktopWidget: flag(data.desktopWidget, true),

@@ -17,6 +17,40 @@ ColumnLayout {
         ["AudioVideo", "미디어"], ["Network", "인터넷"], ["Development", "개발"],
         ["Game", "게임"], ["Utility", "도구"], ["Settings", "설정"]
     ]
+    readonly property int categoryIndex: Math.max(0, categories.findIndex(item => item[0] === category))
+    property var menuEntry: null
+    property var menuSource: null
+    property bool menuByKeyboard: false
+    // A context menu anchored to the previous orientation must not cover a new tile.
+    onWidthChanged: if (appMenu) appMenu.close()
+    onHeightChanged: if (appMenu) appMenu.close()
+
+    function chooseCategory(index, direction) {
+        if (index < 0 || index >= categories.length || index === categoryIndex) return;
+        appMenu.close();
+        categoryEnter.stop();
+        category = categories[index][0];
+        gridFrame.settleOffset = theme.travel > 0 ? direction * Math.min(18, theme.travel) : 0;
+        categoryEnter.restart();
+        Qt.callLater(() => {
+            const chip = categoryButtons.itemAt(index);
+            if (!chip) return;
+            filterStrip.contentX = Math.max(0, Math.min(filterStrip.contentWidth - filterStrip.width,
+                chip.x < filterStrip.contentX ? chip.x : chip.x + chip.width > filterStrip.contentX + filterStrip.width
+                ? chip.x + chip.width - filterStrip.width : filterStrip.contentX));
+        });
+    }
+    function openAppMenu(entry, source, keyboard) {
+        if (!entry) return;
+        menuEntry = entry;
+        menuSource = source;
+        menuByKeyboard = keyboard === true;
+        const point = source.mapToItem(library, source.width / 2, source.height);
+        appMenu.x = Math.max(0, Math.min(width - appMenu.width, point.x - appMenu.width / 2));
+        appMenu.y = Math.max(0, Math.min(height - appMenu.height, point.y + 8));
+        appMenu.open();
+        if (menuByKeyboard) Qt.callLater(() => appMenu.currentIndex = 1);
+    }
     readonly property var entries: {
         const query = search.text.trim().toLocaleLowerCase();
         return Array.from(DesktopEntries.applications.values).filter(entry => {
@@ -96,7 +130,10 @@ ColumnLayout {
         const at = pins.indexOf(entry.id);
         if (at >= 0) pins.splice(at, 1);
         else if (pins.length < 8) pins.push(entry.id);
-        else return;
+        else {
+            stateModel.actionMessage = "독에는 앱을 여덟 개까지 고정할 수 있습니다.";
+            return;
+        }
         theme.setOption("pinnedApps", pins);
     }
     function focusEntry(index) {
@@ -111,8 +148,119 @@ ColumnLayout {
     }
     spacing: 16
 
+    ParallelAnimation {
+        id: categoryEnter
+        NumberAnimation {
+            target: gridFrame
+            property: "settleOffset"
+            to: 0
+            duration: library.theme.duration(200)
+            easing.type: Easing.OutCubic
+        }
+        NumberAnimation {
+            target: gridFrame
+            property: "opacity"
+            from: library.theme.fades ? 0.72 : 1
+            to: 1
+            duration: library.theme.duration(160)
+            easing.type: Easing.OutCubic
+        }
+    }
+    Connections {
+        target: library.theme
+        function onTravelChanged() {
+            if (library.theme.travel === 0) {
+                // Grouped animations must be stopped through their owner.
+                categoryEnter.stop();
+                gridFrame.settleOffset = 0;
+                gridFrame.opacity = 1;
+            }
+        }
+        function onMotionEnabledChanged() {
+            if (!library.theme.motionEnabled) {
+                categoryEnter.stop();
+                gridFrame.settleOffset = 0;
+                gridFrame.opacity = 1;
+            }
+        }
+    }
+
+    component AppMenuItem: MenuItem {
+        id: actionItem
+        implicitHeight: 52
+        leftPadding: 16
+        rightPadding: 16
+        font.family: library.theme.fontFamily
+        font.variableAxes: library.theme.fontAxes(Font.Normal)
+        font.pixelSize: library.theme.typeScale.control
+        background: Rectangle {
+            radius: 12
+            color: actionItem.down || actionItem.highlighted ? library.theme.pressed : "transparent"
+        }
+        contentItem: Text {
+            text: actionItem.text
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            verticalAlignment: Text.AlignVCenter
+            font: actionItem.font
+            color: actionItem.enabled ? library.theme.ink : library.theme.secondary
+        }
+    }
+    Menu {
+        id: appMenu
+        objectName: "appContextMenu"
+        parent: library
+        popupType: Popup.Item
+        width: Math.min(280, library.width)
+        padding: 8
+        modal: true
+        dim: false
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        background: Rectangle {
+            radius: 20
+            color: library.theme.paper
+            border.width: 1
+            border.color: library.theme.stroke
+            SurfaceShadow { anchors.fill: parent; z: -1; dark: library.theme.isDark; cornerRadius: 20 }
+        }
+        enter: Transition {
+            NumberAnimation {
+                property: "opacity"
+                from: library.theme.fades ? 0 : 1
+                to: 1
+                duration: library.theme.duration(140)
+                easing.type: Easing.OutCubic
+            }
+        }
+        exit: Transition {
+            NumberAnimation { property: "opacity"; to: library.theme.fades ? 0 : 1; duration: library.theme.duration(100) }
+        }
+        onClosed: {
+            if (library.menuByKeyboard && library.menuSource)
+                library.menuSource.forceActiveFocus(Qt.PopupFocusReason);
+            library.menuSource = null;
+        }
+        AppMenuItem {
+            enabled: false
+            text: library.menuEntry ? library.menuEntry.name : ""
+            Accessible.role: Accessible.Heading
+        }
+        AppMenuItem {
+            objectName: "openAppAction"
+            text: "앱 열기"
+            onTriggered: library.launch(library.menuEntry)
+        }
+        AppMenuItem {
+            objectName: "pinAppAction"
+            text: library.isPinned(library.menuEntry) ? "독에서 빼기"
+                : (library.theme.pinnedApps || []).length >= 8 ? "독이 가득 찼습니다 (8/8)" : "독에 고정"
+            enabled: library.isPinned(library.menuEntry) || (library.theme.pinnedApps || []).length < 8
+            onTriggered: library.togglePin(library.menuEntry)
+        }
+    }
+
     Shortcut {
-        sequence: StandardKey.Find
+        sequences: [StandardKey.Find]
         onActivated: search.forceActiveFocus(Qt.ShortcutFocusReason)
     }
     RowLayout {
@@ -120,6 +268,7 @@ ColumnLayout {
         spacing: 8
         TextField {
             id: search
+            objectName: "appSearch"
             Layout.fillWidth: true
             Layout.preferredHeight: 56
             leftPadding: 54
@@ -157,6 +306,7 @@ ColumnLayout {
                 }
             }
             Keys.onDownPressed: library.focusEntry(0)
+            onTextChanged: appMenu.close()
             onAccepted: {
                 if (inputMethodComposing) return;
                 // An app that matches comes first. With none, Enter runs the first shell action.
@@ -183,6 +333,7 @@ ColumnLayout {
     }
     Flickable {
         id: filterStrip
+        objectName: "categoryStrip"
         Layout.fillWidth: true
         Layout.preferredHeight: 58
         contentWidth: filters.implicitWidth
@@ -194,9 +345,12 @@ ColumnLayout {
             y: 2
             spacing: 4
             Repeater {
+                id: categoryButtons
                 model: library.categories
                 TouchButton {
                     required property var modelData
+                    required property int index
+                    objectName: "category-" + index
                     theme: library.theme
                     text: modelData[1]
                     accent: modelData[0] === library.category
@@ -209,7 +363,7 @@ ColumnLayout {
                         else if (x + width > filterStrip.contentX + filterStrip.width)
                             filterStrip.contentX = x + width - filterStrip.width;
                     }
-                    onClicked: library.category = modelData[0]
+                    onClicked: library.chooseCategory(index, index > library.categoryIndex ? 1 : -1)
                 }
             }
         }
@@ -339,54 +493,82 @@ ColumnLayout {
             implicitHeight: 104
             radius: 24
             color: library.theme.card
-            Row {
+            Flickable {
+                id: recentScroll
+                objectName: "recentAppsScroll"
                 anchors.fill: parent
                 anchors.margins: 8
-                Repeater {
-                    model: library.recents
-                    Button {
-                        id: recent
-                        required property var modelData
-                        width: Math.min(148, Math.floor(parent.width / Math.max(1, library.recents.length)))
-                        height: parent.height
-                        padding: 4
-                        focusPolicy: Qt.StrongFocus
-                        Accessible.name: modelData.name
-                        onClicked: library.launch(modelData)
-                        background: PressSurface {
-                            id: recentFace
-                            theme: library.theme
-                            pressed: recent.down
-                            hovered: recent.hovered
-                            keyboardFocus: recent.visualFocus
-                            baseColor: "transparent"
-                            curve: 16
-                        }
-                        contentItem: Item {
-                            transform: Translate { x: recentFace.contentOffsetX; y: recentFace.contentOffset }
-                            Image {
-                                id: recentIcon
-                                anchors.horizontalCenter: parent.horizontalCenter
-                                y: 4
-                                width: 44
-                                height: 44
-                                sourceSize: Qt.size(64, 64)
-                                fillMode: Image.PreserveAspectFit
-                                source: Artwork.AppIcons.source(recent.modelData, "", "application-x-executable")
+                contentWidth: recentRow.implicitWidth
+                contentHeight: height
+                flickableDirection: Flickable.HorizontalFlick
+                boundsBehavior: Flickable.StopAtBounds
+                clip: true
+                ScrollIndicator.horizontal: ScrollIndicator {}
+                Row {
+                    id: recentRow
+                    height: recentScroll.height
+                    Repeater {
+                        model: library.recents
+                        Button {
+                            id: recent
+                            required property var modelData
+                            required property int index
+                            objectName: "recentApp-" + index
+                            width: Math.max(88, Math.min(148, Math.floor(recentScroll.width / Math.max(1, library.recents.length))))
+                            height: parent.height
+                            padding: 4
+                            focusPolicy: Qt.StrongFocus
+                            Accessible.name: modelData.name
+                            Accessible.description: "길게 누르면 앱 메뉴를 엽니다."
+                            onClicked: library.launch(modelData)
+                            onPressAndHold: library.openAppMenu(modelData, recent, false)
+                            Keys.onMenuPressed: library.openAppMenu(modelData, recent, true)
+                            Keys.onPressed: event => {
+                                if (event.key === Qt.Key_F10 && (event.modifiers & Qt.ShiftModifier)) {
+                                    library.openAppMenu(modelData, recent, true);
+                                    event.accepted = true;
+                                }
                             }
-                            Text {
-                                anchors.left: parent.left
-                                anchors.right: parent.right
-                                anchors.top: recentIcon.bottom
-                                anchors.topMargin: 6
-                                horizontalAlignment: Text.AlignHCenter
-                                text: recent.modelData.name
-                                textFormat: Text.PlainText
-                                elide: Text.ElideRight
-                                color: recentFace.foreground
-                                font.family: library.theme.fontFamily
-                                font.variableAxes: library.theme.fontAxes(Font.Normal)
-                                font.pixelSize: library.theme.typeScale.caption + 1
+                            onActiveFocusChanged: if (activeFocus) {
+                                if (x < recentScroll.contentX) recentScroll.contentX = x;
+                                else if (x + width > recentScroll.contentX + recentScroll.width)
+                                    recentScroll.contentX = x + width - recentScroll.width;
+                            }
+                            background: PressSurface {
+                                id: recentFace
+                                theme: library.theme
+                                pressed: recent.down
+                                hovered: recent.hovered
+                                keyboardFocus: recent.visualFocus
+                                baseColor: "transparent"
+                                curve: 16
+                            }
+                            contentItem: Item {
+                                transform: Translate { x: recentFace.contentOffsetX; y: recentFace.contentOffset }
+                                Image {
+                                    id: recentIcon
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    y: 4
+                                    width: 44
+                                    height: 44
+                                    sourceSize: Qt.size(64, 64)
+                                    fillMode: Image.PreserveAspectFit
+                                    source: Artwork.AppIcons.source(recent.modelData, "", "application-x-executable")
+                                }
+                                Text {
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.top: recentIcon.bottom
+                                    anchors.topMargin: 6
+                                    horizontalAlignment: Text.AlignHCenter
+                                    text: recent.modelData.name
+                                    textFormat: Text.PlainText
+                                    elide: Text.ElideRight
+                                    color: recentFace.foreground
+                                    font.family: library.theme.fontFamily
+                                    font.variableAxes: library.theme.fontAxes(Font.Normal)
+                                    font.pixelSize: library.theme.typeScale.caption + 1
+                                }
                             }
                         }
                     }
@@ -396,15 +578,39 @@ ColumnLayout {
     }
     Item {
         id: gridFrame
+        objectName: "appGridFrame"
         Layout.fillWidth: true
         Layout.fillHeight: true
+        property real settleOffset: 0
+        SwipeGesture {
+            id: categorySwipe
+            objectName: "categorySwipe"
+            anchors.fill: parent
+            z: 1
+            axis: Qt.Horizontal
+            enabled: library.theme.touchGesturesEnabled !== false && !appMenu.visible
+            commitDistance: Math.min(120, Math.max(64, width * 0.16))
+            onCommitted: direction => library.chooseCategory(library.categoryIndex + (direction < 0 ? 1 : -1), direction < 0 ? 1 : -1)
+        }
         GridView {
             id: grid
+            objectName: "appGrid"
             x: -4
             width: gridFrame.width + 8
             height: gridFrame.height
             clip: true
+            transform: [
+                Translate { x: library.theme.travel > 0 ? gridFrame.settleOffset : 0 },
+                Translate {
+                    x: library.theme.travel > 0 ? Math.max(-28, Math.min(28, categorySwipe.translation * 0.25)) : 0
+                    Behavior on x {
+                        enabled: !categorySwipe.active && library.theme.motionEnabled && library.theme.travel > 0
+                        NumberAnimation { duration: library.theme.duration(180); easing.type: Easing.OutCubic }
+                    }
+                }
+            ]
             boundsBehavior: Flickable.StopAtBounds
+            flickableDirection: Flickable.VerticalFlick
             readonly property int columns: Math.max(1, Math.floor(gridFrame.width / 148))
             cellWidth: Math.floor(width / columns)
             readonly property int remainder: Math.round(width - columns * cellWidth)
@@ -430,6 +636,7 @@ ColumnLayout {
                 function focusButton() { tile.forceActiveFocus(Qt.TabFocusReason); }
                 Button {
                     id: tile
+                    objectName: "appTile-" + cell.index
                     anchors.fill: parent
                     anchors.margins: 4
                     anchors.leftMargin: 4 + cell.leftAdjust
@@ -445,9 +652,19 @@ ColumnLayout {
                     }
                     Keys.onDownPressed: library.focusEntry(cell.index + grid.columns)
                     onClicked: library.launch(cell.modelData)
-                    onPressAndHold: library.togglePin(cell.modelData)
-                    Keys.onMenuPressed: library.togglePin(cell.modelData)
-                    Accessible.description: library.isPinned(cell.modelData) ? "독에 고정됨" : ""
+                    onPressAndHold: library.openAppMenu(cell.modelData, tile, false)
+                    Keys.onMenuPressed: library.openAppMenu(cell.modelData, tile, true)
+                    Keys.onPressed: event => {
+                        if (event.key === Qt.Key_F10 && (event.modifiers & Qt.ShiftModifier)) {
+                            library.openAppMenu(cell.modelData, tile, true);
+                            event.accepted = true;
+                        }
+                    }
+                    Accessible.description: (library.isPinned(cell.modelData) ? "독에 고정됨. " : "") + "길게 누르거나 메뉴 버튼을 눌러 앱 메뉴를 엽니다."
+                    TapHandler {
+                        acceptedButtons: Qt.RightButton
+                        onTapped: library.openAppMenu(cell.modelData, tile, false)
+                    }
                     background: PressSurface {
                         id: tileSurface
                         theme: library.theme
@@ -479,7 +696,7 @@ ColumnLayout {
                         }
                         Image {
                             id: appIcon
-                            x: Math.round((parent.width - width) / 2)
+                            x: Math.round((parent.width - width) / 2) - 8
                             y: 8
                             width: 56
                             height: 56
@@ -503,6 +720,35 @@ ColumnLayout {
                             elide: Text.ElideRight
                             maximumLineCount: 2
                             wrapMode: Text.Wrap
+                        }
+                    }
+                    Button {
+                        id: options
+                        objectName: "appOptions-" + cell.index
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        width: 48
+                        height: 48
+                        focusPolicy: Qt.StrongFocus
+                        activeFocusOnTab: cell.GridView.isCurrentItem
+                        Accessible.name: (cell.modelData ? cell.modelData.name : "앱") + " 메뉴"
+                        onClicked: library.openAppMenu(cell.modelData, options, options.visualFocus)
+                        background: PressSurface {
+                            theme: library.theme
+                            pressed: options.down
+                            hovered: options.hovered
+                            keyboardFocus: options.visualFocus
+                            baseColor: "transparent"
+                            curve: 24
+                        }
+                        contentItem: Text {
+                            text: "⋯"
+                            color: library.theme.secondary
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                            font.family: library.theme.fontFamily
+                            font.pixelSize: 24
+                            Accessible.ignored: true
                         }
                     }
                 }
@@ -533,7 +779,9 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.bottomMargin: 12
         horizontalAlignment: Text.AlignHCenter
-        text: "앱을 길게 누르면 독에 고정하거나 뺍니다. 검색창에 \"타이머 10\", \"어둡게\", \"메모\"처럼 써도 됩니다."
+        text: (library.theme.touchGesturesEnabled === false ? "위의 분류 버튼으로 앱을 찾습니다. " : "앱 목록을 좌우로 밀어 분류를 바꿉니다. ")
+            + "앱을 길게 누르거나 ⋯를 누르면 메뉴가 열립니다."
+        wrapMode: Text.Wrap
         color: library.theme.secondary
         font.family: library.theme.fontFamily
         font.variableAxes: library.theme.fontAxes(Font.Normal)

@@ -175,8 +175,20 @@ Scope {
     property bool dockPending: false
     property bool dockPendingKeyboard: false
     property bool dockTouch: false
+    readonly property bool gesturesEnabled: theme.touchGesturesEnabled !== false
+    function cancelShellGestures() {
+        if (edgeSwipe) edgeSwipe.cancel();
+        if (dockSwipe) dockSwipe.cancel();
+        if (leadSwipe) leadSwipe.cancel();
+        if (statusSwipe) statusSwipe.cancel();
+    }
+    Connections {
+        target: scene.targetScreen
+        function onWidthChanged() { scene.cancelShellGestures(); }
+        function onHeightChanged() { scene.cancelShellGestures(); }
+    }
     readonly property bool dockShown: !dockAutomatic || (dockRequested && page === "")
-    readonly property bool dockProtected: dock.bubbleMenu || dockKeyboardGrant || edgePress.pressed || dockPress.active || dockApps.down || dockHome.down || dockWindows.down
+    readonly property bool dockProtected: dock.bubbleMenu || dockKeyboardGrant || edgePress.pressed || edgeSwipe.pressed || dockSwipe.pressed || dockPress.active || dockApps.down || dockHome.down || dockWindows.down
                                         || (dockKeyboard && (dockApps.visualFocus || dockHome.visualFocus || dockWindows.visualFocus))
                                         || (!dockTouch && (edgeHover.hovered || dockHover.hovered))
     function revealDock(keyboard, touch) {
@@ -564,7 +576,7 @@ Scope {
             height: 32
             radius: Math.min(scene.theme.radius, width / 2, height / 2)
             antialiasing: radius > 0
-            color: leadButton.down ? scene.theme.pressed : leadButton.hovered ? scene.theme.hover
+            color: leadButton.down || leadSwipe.active ? scene.theme.pressed : leadButton.hovered ? scene.theme.hover
                  : scene.flatClock ? "transparent" : scene.panelColor
             SurfaceShadow {
                 id: leadShadow
@@ -572,6 +584,15 @@ Scope {
                 visible: !scene.flatClock
                 cornerRadius: leadBody.radius
                 depth: leadButton.down ? 0.25 : 0.55
+            }
+            Rectangle {
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: parent.bottom
+                width: (parent.width - 2 * parent.radius) * leadSwipe.progress
+                height: 3
+                radius: 1.5
+                visible: leadSwipe.active
+                color: scene.theme.berry
             }
             RowLayout {
                 id: leadRow
@@ -617,6 +638,17 @@ Scope {
             contentItem: null
             background: null
             onClicked: scene.openPage("windows")
+            SwipeGesture {
+                id: leadSwipe
+                anchors.fill: parent
+                z: 1
+                enabled: scene.gesturesEnabled && scene.page === ""
+                axis: Qt.Vertical
+                direction: 1
+                commitDistance: 48
+                minimumFlickDistance: 24
+                onCommitted: scene.openPage("windows")
+            }
         }
     }
     ToastStack { shell: scene }
@@ -695,8 +727,17 @@ Scope {
             height: 32
             radius: Math.min(scene.theme.radius, width / 2, height / 2)
             antialiasing: radius > 0
-            color: status.visualFocus || status.down ? scene.theme.pressed
+            color: status.visualFocus || status.down || statusSwipe.active ? scene.theme.pressed
                    : status.hovered ? scene.theme.hover : scene.flatClock ? "transparent" : scene.panelColor
+            Rectangle {
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: parent.bottom
+                width: (parent.width - 2 * parent.radius) * statusSwipe.progress
+                height: 3
+                radius: 1.5
+                visible: statusSwipe.active
+                color: scene.theme.berry
+            }
             SurfaceShadow {
                 id: statusShadow
                 dark: scene.theme.isDark
@@ -793,12 +834,23 @@ Scope {
             contentItem: null
             background: null
             onClicked: scene.openPage("controls")
+            SwipeGesture {
+                id: statusSwipe
+                anchors.fill: parent
+                z: 1
+                enabled: scene.gesturesEnabled && scene.page === ""
+                axis: Qt.Vertical
+                direction: 1
+                commitDistance: 48
+                minimumFlickDistance: 24
+                onCommitted: scene.openPage("controls")
+            }
         }
     }
     PanelWindow {
         id: dock
         readonly property int contentInset: 8
-        readonly property int buttonSize: 56
+        readonly property int buttonSize: scene.targetScreen.width < 600 ? 48 : 56
         readonly property int baseHeight: dockRow.implicitHeight + 2 * (contentInset + dockShadow.padding)
         // A small label above a dock icon. A long press turns it into a menu for that app.
         property string bubbleText: ""
@@ -830,8 +882,14 @@ Scope {
             target: scene
             function onDockShownChanged() { if (!scene.dockShown) dock.hideBubble(); }
         }
-        property real reveal: scene.dockShown ? 1 : 0
+        property real reveal: scene.dockShown ? 1 : edgeSwipe.active ? Math.min(1, Math.max(0, -edgeSwipe.translation) / 64) : 0
+        property real swipeOffset: scene.theme.travel > 0 && scene.dockShown ? Math.max(-88, Math.min(64, dockSwipe.translation)) : 0
+        Behavior on swipeOffset {
+            enabled: !dockSwipe.active && scene.theme.motionEnabled && scene.theme.travel > 0
+            NumberAnimation { duration: scene.theme.duration(220); easing.type: Easing.OutCubic }
+        }
         Behavior on reveal {
+            enabled: !edgeSwipe.active
             NumberAnimation {
                 duration: scene.theme.duration(scene.dockShown ? Design.openMs : Design.closeMs)
                 easing.type: scene.dockShown ? Easing.OutBack : Easing.OutCubic
@@ -840,9 +898,10 @@ Scope {
         }
         screen: scene.targetScreen
         anchors.bottom: true
-        implicitWidth: dockRow.implicitWidth + 2 * (contentInset + dockShadow.padding)
-        // The window grows upwards while a label or menu is showing. The dock itself does not move.
-        implicitHeight: baseHeight + (bubbleShown ? bubble.height + 12 : 0)
+        implicitWidth: Math.min(scene.targetScreen.width, dockRow.implicitWidth + 2 * (contentInset + dockShadow.padding))
+        // Reserve drag headroom before the press, keeping native scene coordinates
+        // stable while the dock follows a finger. Transparent space passes through.
+        implicitHeight: baseHeight + Math.max(96, bubbleShown ? bubble.height + 12 : 0)
         color: "transparent"
         mask: Region {
             Region {
@@ -869,13 +928,13 @@ Scope {
         Rectangle {
             id: dockBody
             x: dockShadow.padding
-            y: parent.height - dock.baseHeight + dockShadow.padding + (1 - dock.reveal) * scene.theme.travel * Math.min(1, scene.theme.motionStrength)
+            y: parent.height - dock.baseHeight + dockShadow.padding + (1 - dock.reveal) * scene.theme.travel * Math.min(1, scene.theme.motionStrength) + dock.swipeOffset
             width: parent.width - 2 * dockShadow.padding
             height: dock.baseHeight - 2 * dockShadow.padding
             radius: Math.min(width / 2, height / 2)
             antialiasing: radius > 0
             color: scene.panelColor
-            visible: scene.dockShown || (scene.theme.motionEnabled && dock.reveal > 0)
+            visible: scene.dockShown || edgeSwipe.active || (scene.theme.motionEnabled && dock.reveal > 0)
             enabled: scene.dockShown
             opacity: scene.theme.motionEnabled && scene.theme.fades ? Math.max(0, Math.min(1, dock.reveal)) : 1
             HoverHandler {
@@ -895,12 +954,30 @@ Scope {
                 }
             }
             Keys.onEscapePressed: scene.dismissDock()
-            // Pushing the dock upwards opens the app library.
-            DragHandler {
-                target: null
-                xAxis.enabled: false
-                dragThreshold: 12
-                onActiveTranslationChanged: if (active && activeTranslation.y < -28) scene.openPage("apps")
+            // Commit on release; pulling back or losing the grab cancels safely.
+            SwipeGesture {
+                id: dockSwipe
+                anchors.fill: parent
+                z: 1
+                enabled: scene.gesturesEnabled && scene.dockShown && !dock.bubbleMenu
+                axis: Qt.Vertical
+                direction: scene.dockAutomatic ? 0 : -1
+                // A downward pull must finish before the finger leaves the display.
+                commitDistance: translation > 0 ? 40 : 64
+                minimumFlickDistance: 28
+                onCommitted: direction => {
+                    if (direction < 0) scene.openPage("apps");
+                    else scene.dismissDock();
+                }
+            }
+            Rectangle {
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: 2
+                width: 36 + 28 * dockSwipe.progress
+                height: 3
+                radius: 1.5
+                color: scene.theme.berry
+                visible: dockSwipe.active
             }
             SurfaceShadow { id: dockShadow; dark: scene.theme.isDark; cornerRadius: dockBody.radius }
             RowLayout {
@@ -932,68 +1009,96 @@ Scope {
                     Layout.rightMargin: 8
                     color: scene.theme.tint
                 }
-                Repeater {
-                    model: scene.pinnedEntries
-                    QQC.Button {
-                        id: pinned
-                        required property var modelData
-                        Layout.preferredWidth: dock.buttonSize
-                        Layout.preferredHeight: dock.buttonSize
-                        padding: 0
-                        focusPolicy: Qt.StrongFocus
-                        Accessible.name: modelData.entry.name + (modelData.running ? ", 실행 중" : "")
-                        Keys.onReturnPressed: scene.launchPinned(modelData)
-                        Keys.onEnterPressed: scene.launchPinned(modelData)
-                        Keys.onMenuPressed: dock.showBubble(modelData.entry.name, pinned, modelData, "key")
-                        onClicked: dock.bubbleMenu ? dock.hideBubble() : scene.launchPinned(modelData)
-                        onPressAndHold: dock.showBubble(modelData.entry.name, pinned, modelData, true)
-                        onHoveredChanged: hovered ? dock.showBubble(modelData.entry.name, pinned, modelData, false) : dock.leaveBubble(pinned)
-                        onVisualFocusChanged: visualFocus ? dock.showBubble(modelData.entry.name, pinned, modelData, false) : dock.leaveBubble(pinned)
-                        background: PressSurface {
-                            id: pinnedFace
-                            theme: scene.theme
-                            pressed: pinned.down
-                            hovered: pinned.hovered
-                            keyboardFocus: pinned.visualFocus
-                            baseColor: "transparent"
-                            curve: 18
-                        }
-                        contentItem: Item {
-                            transform: Translate { x: pinnedFace.contentOffsetX; y: pinnedFace.contentOffset }
-                            Image {
-                                anchors.centerIn: parent
-                                width: 44
-                                height: 44
-                                sourceSize: Qt.size(64, 64)
-                                fillMode: Image.PreserveAspectFit
-                                source: Artwork.AppIcons.source(pinned.modelData.entry, "", "application-x-executable")
-                                scale: pinned.down && scene.theme.travel > 0 ? 0.88 : 1
-                                Behavior on scale {
-                                    enabled: scene.theme.motionEnabled
-                                    NumberAnimation {
-                                        duration: scene.theme.duration(pinned.down ? Design.pressMs : Design.releaseMs)
-                                        easing.type: pinned.down ? Easing.OutCubic : Easing.OutBack
-                                        easing.overshoot: 2
+                Flickable {
+                    id: pinnedScroll
+                    visible: scene.pinnedEntries.length > 0
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: visible ? dock.buttonSize : 0
+                    Layout.preferredWidth: pinnedRow.implicitWidth
+                    Layout.preferredHeight: dock.buttonSize
+                    contentWidth: pinnedRow.implicitWidth
+                    contentHeight: height
+                    clip: true
+                    interactive: contentWidth > width
+                    flickableDirection: Flickable.HorizontalFlick
+                    boundsBehavior: Flickable.StopAtBounds
+                    onMovementStarted: dock.hideBubble()
+                    QQC.ScrollIndicator.horizontal: QQC.ScrollIndicator {}
+                    RowLayout {
+                        id: pinnedRow
+                        height: pinnedScroll.height
+                        width: implicitWidth
+                        spacing: 4
+                        Repeater {
+                            model: scene.pinnedEntries
+                            QQC.Button {
+                                id: pinned
+                                required property var modelData
+                                Layout.preferredWidth: dock.buttonSize
+                                Layout.preferredHeight: dock.buttonSize
+                                padding: 0
+                                focusPolicy: Qt.StrongFocus
+                                Accessible.name: modelData.entry.name + (modelData.running ? ", 실행 중" : "")
+                                Keys.onReturnPressed: scene.launchPinned(modelData)
+                                Keys.onEnterPressed: scene.launchPinned(modelData)
+                                Keys.onMenuPressed: dock.showBubble(modelData.entry.name, pinned, modelData, "key")
+                                onClicked: dock.bubbleMenu ? dock.hideBubble() : scene.launchPinned(modelData)
+                                onPressAndHold: dock.showBubble(modelData.entry.name, pinned, modelData, true)
+                                onHoveredChanged: hovered ? dock.showBubble(modelData.entry.name, pinned, modelData, false) : dock.leaveBubble(pinned)
+                                onVisualFocusChanged: {
+                                    if (visualFocus) {
+                                        pinnedScroll.contentX = Math.max(0, Math.min(pinnedScroll.contentWidth - pinnedScroll.width,
+                                            Math.max(x + width - pinnedScroll.width, Math.min(pinnedScroll.contentX, x))));
+                                        dock.showBubble(modelData.entry.name, pinned, modelData, false);
+                                    } else dock.leaveBubble(pinned);
+                                }
+                                background: PressSurface {
+                                    id: pinnedFace
+                                    theme: scene.theme
+                                    pressed: pinned.down
+                                    hovered: pinned.hovered
+                                    keyboardFocus: pinned.visualFocus
+                                    baseColor: "transparent"
+                                    curve: 18
+                                }
+                                contentItem: Item {
+                                    transform: Translate { x: pinnedFace.contentOffsetX; y: pinnedFace.contentOffset }
+                                    Image {
+                                        anchors.centerIn: parent
+                                        width: 44
+                                        height: 44
+                                        sourceSize: Qt.size(64, 64)
+                                        fillMode: Image.PreserveAspectFit
+                                        source: Artwork.AppIcons.source(pinned.modelData.entry, "", "application-x-executable")
+                                        scale: pinned.down && scene.theme.travel > 0 ? 0.88 : 1
+                                        Behavior on scale {
+                                            enabled: scene.theme.motionEnabled
+                                            NumberAnimation {
+                                                duration: scene.theme.duration(pinned.down ? Design.pressMs : Design.releaseMs)
+                                                easing.type: pinned.down ? Easing.OutCubic : Easing.OutBack
+                                                easing.overshoot: 2
+                                            }
+                                        }
+                                    }
+                                    Rectangle {
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        anchors.bottom: parent.bottom
+                                        anchors.bottomMargin: 1
+                                        opacity: pinned.modelData.running !== "" ? 1 : 0
+                                        width: pinned.modelData.running !== "" ? 14 : 4
+                                        Behavior on width {
+                                            enabled: scene.theme.motionEnabled
+                                            NumberAnimation { duration: scene.theme.duration(220); easing.type: Easing.OutBack }
+                                        }
+                                        Behavior on opacity {
+                                            enabled: scene.theme.motionEnabled
+                                            NumberAnimation { duration: scene.theme.duration(160) }
+                                        }
+                                        height: 4
+                                        radius: 2
+                                        color: scene.theme.berry
                                     }
                                 }
-                            }
-                            Rectangle {
-                                anchors.horizontalCenter: parent.horizontalCenter
-                                anchors.bottom: parent.bottom
-                                anchors.bottomMargin: 1
-                                opacity: pinned.modelData.running !== "" ? 1 : 0
-                                width: pinned.modelData.running !== "" ? 14 : 4
-                                Behavior on width {
-                                    enabled: scene.theme.motionEnabled
-                                    NumberAnimation { duration: scene.theme.duration(220); easing.type: Easing.OutBack }
-                                }
-                                Behavior on opacity {
-                                    enabled: scene.theme.motionEnabled
-                                    NumberAnimation { duration: scene.theme.duration(160) }
-                                }
-                                height: 4
-                                radius: 2
-                                color: scene.theme.berry
                             }
                         }
                     }
@@ -1048,7 +1153,7 @@ Scope {
             visible: dock.bubbleShown
             x: Math.max(4, Math.min(parent.width - width - 4, anchorX - width / 2))
             y: dockBody.y - height - 10
-            width: bubbleColumn.implicitWidth + 24
+            width: Math.min(parent.width - 8, Math.max(bubbleTitle.implicitWidth, bubbleActions.implicitWidth) + 24)
             height: bubbleColumn.implicitHeight + (dock.bubbleMenu ? 20 : 14)
             radius: dock.bubbleMenu ? 18 : height / 2
             color: scene.theme.isDark ? scene.theme.card : scene.theme.ink
@@ -1061,9 +1166,14 @@ Scope {
             Column {
                 id: bubbleColumn
                 anchors.centerIn: parent
+                width: parent.width - 24
                 spacing: 8
                 Text {
+                    id: bubbleTitle
                     anchors.horizontalCenter: parent.horizontalCenter
+                    width: parent.width
+                    elide: Text.ElideRight
+                    horizontalAlignment: Text.AlignHCenter
                     text: dock.bubbleText
                     textFormat: Text.PlainText
                     color: bubble.text
@@ -1073,6 +1183,7 @@ Scope {
                     font.pixelSize: 14
                 }
                 Row {
+                    id: bubbleActions
                     visible: dock.bubbleMenu
                     anchors.horizontalCenter: parent.horizontalCenter
                     spacing: 6
@@ -1081,7 +1192,7 @@ Scope {
                         QQC.Button {
                             id: choice
                             required property var modelData
-                            implicitHeight: 44
+                            implicitHeight: 48
                             leftPadding: 14
                             rightPadding: 14
                             required property int index
@@ -1122,14 +1233,15 @@ Scope {
         }
         Item {
             id: edgeArea
-            width: scene.dockAutomatic && scene.page === "" ? Math.min(80, parent.width) : 0
-            height: width > 0 ? 8 : 0
+            // Only the centre grip captures input. The sides still reach the app.
+            width: scene.dockAutomatic && scene.page === "" && !scene.dockShown ? Math.min(144, parent.width) : 0
+            height: width > 0 ? 48 : 0
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.bottom: parent.bottom
             Rectangle {
                 anchors.centerIn: parent
                 width: Math.min(40, parent.width)
-                height: 3
+                height: 5
                 radius: height / 2
                 visible: !scene.dockShown && edgeArea.width > 0
                 color: scene.theme.secondary
@@ -1138,18 +1250,29 @@ Scope {
             HoverHandler {
                 id: edgeHover
                 acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-                onHoveredChanged: if (hovered) scene.revealDock(false, false)
+                // Touch can synthesize hover before its press has been delivered.
+                // Let the pointer handlers settle before deciding this was a mouse.
+                onHoveredChanged: if (hovered) Qt.callLater(() => {
+                    if (edgeHover.hovered && !edgeSwipe.pressed && !edgePress.pressed)
+                        scene.revealDock(false, false);
+                })
             }
             TapHandler {
                 id: edgePress
                 gesturePolicy: TapHandler.DragThreshold
                 onTapped: (point) => scene.revealDock(false, point.device.type === PointerDevice.TouchScreen)
             }
-            DragHandler {
-                target: null
-                xAxis.enabled: false
+            SwipeGesture {
+                id: edgeSwipe
+                anchors.fill: parent
+                z: 1
+                enabled: scene.gesturesEnabled
+                axis: Qt.Vertical
+                direction: -1
                 dragThreshold: 8
-                onActiveTranslationChanged: if (active && activeTranslation.y < -8) scene.revealDock(false, true)
+                commitDistance: 32
+                minimumFlickDistance: 16
+                onCommitted: scene.revealDock(false, true)
             }
         }
     }

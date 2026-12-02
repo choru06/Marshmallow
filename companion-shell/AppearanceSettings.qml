@@ -228,6 +228,26 @@ GridLayout {
             }
         }
         Section {
+            Caption { text: "터치" }
+            Group {
+                theme: settings.theme
+                ListRow {
+                    objectName: "touchGesturesToggle"
+                    theme: settings.theme
+                    toggle: true
+                    text: "스와이프 제스처"
+                    note: "독·패널·앱 분류·알림을 밀어서 조작합니다"
+                    current: settings.theme.touchGesturesEnabled
+                    divider: false
+                    onClicked: settings.theme.setOption("touchGesturesEnabled", !current)
+                }
+            }
+            Caption {
+                text: "움직임을 줄여도 제스처는 사용할 수 있습니다. 모든 동작은 버튼으로도 할 수 있습니다."
+                wrapMode: Text.Wrap
+            }
+        }
+        Section {
             Caption { text: "화면" }
             Group {
                 theme: settings.theme

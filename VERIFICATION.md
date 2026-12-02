@@ -2,6 +2,34 @@
 
 2026-12-01, KDE Plasma 6.8.3·Qt 6.12.1·Wayland. 설치 시험과 실제 셸 시험에는 임시 사용자 프로필을 사용했습니다. 시험용 KWin은 독립 D-Bus와 가상 출력을 사용했습니다.
 
+## 2026-12-02 태블릿 제스처 업데이트
+
+이번 변경은 **PySide6 / Qt 6.12.1, offscreen 플랫폼, software 렌더러**에서 확인했습니다. 아래 네이티브 기록과 다른 실행 환경이며, 실제 Quickshell·KWin 통합 또는 물리 태블릿 검사를 새로 수행한 결과는 아닙니다.
+
+| 검사 | 결과 |
+| --- | --- |
+| 기존 컴포넌트 | 9 passed |
+| 독의 실제 QML 하위 트리 | 14 passed |
+| 공통 스와이프 인식기 | 16 passed |
+| 앱 보관함 | 16 passed |
+| 알림 | 14 passed |
+| 패널·손잡이 | 16 passed |
+| Qt Quick 합계 | **85 passed, 0 failed, 0 skipped**, QML 경고 없음 |
+| `python3 -B tests/verify.py` | **15개 통과** |
+| `python3 source/build_design.py --check` | 통과 |
+| `git diff --check` | 통과 |
+| `python3 -B tests/shell_smoke.py` | `qs` 실행기가 없어 건너뜀 |
+
+Qt의 85건에는 각 suite의 초기화·정리 12건이 포함됩니다. 실제 테스트 함수는 73개입니다. 실제 Qt `touchEvent` 시퀀스로 손가락 입력을 보내고, 마우스·키보드도 함께 검사했습니다. 좁은 손잡이를 첫 이동부터 벗어나는 입력, 두 손가락 취소, 방향 반전, 멈춘 뒤 놓기, 세로 스크롤과의 구분, 드래그 후 잘못된 탭 실행, 회전·설정 변경·작업 중 취소를 포함합니다.
+
+독 검사는 매번 `ScreenShell.qml`의 실제 하위 트리와 상태 함수를 추출해 사용합니다. 네이티브 창·레이어·입력 마스크 선언과 외부 서비스는 시험 대역으로 대체하므로, 실제 compositor의 입력 전달과 키보드 포커스는 이 검사로 보장하지 않습니다. Surface 검사는 내부 페이지를 대역으로 바꾸고 실제 패널·손잡이·제스처를 사용합니다. 앱 보관함과 알림은 각각 실제 컴포넌트에 격리된 앱 목록·알림 데이터를 공급합니다.
+
+![가상 Qt 화면의 앱 보관함과 작업 메뉴](art/Tablet-Apps-Menu.png)
+
+[800×1280 세로 화면](art/Tablet-Apps-Portrait.png)도 렌더링해 한글·앱 메뉴·48px 옵션 버튼·분류·최근 앱 배치를 확인했습니다. 이 두 이미지는 샘플 앱 목록을 사용하는 실제 QML 렌더이며, 물리 기기나 현재 사용자의 실행 중 앱을 촬영한 것은 아닙니다.
+
+별도 CI 작업은 `PySide6-Essentials==6.12.1`을 설치하고 `tests/shell_components.py --require-runtime`을 실행합니다. 런타임이나 실제 테스트 결과가 없으면 실패합니다. [조작 안내와 실기기 확인 항목](docs/TABLET-GESTURES.ko.md)
+
 ## 네이티브 화면
 
 12월 1일 밤부터 2일 새벽까지 KDE Plasma·KWin 6.8.3, Qt 6.12.1, KSvg 6.32에서 가상 출력을 검사했습니다. 각 Wayland 세션에는 전용 KWin, 별도 HOME·XDG·D-Bus, 짧은 런타임 경로를 사용했습니다.

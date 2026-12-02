@@ -17,11 +17,21 @@ Item {
         spacing: 12
         ListView {
             id: list
+            objectName: "notificationHistory"
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
             spacing: 8
             boundsBehavior: Flickable.StopAtBounds
+            flickableDirection: Flickable.VerticalFlick
+            // Only displaced rows animate: the dragged card stays under the finger.
+            displaced: Transition {
+                NumberAnimation {
+                    properties: "y"
+                    duration: page.theme.motionEnabled && page.theme.reducedMotion !== true && page.theme.travel > 0 ? page.theme.duration(220) : 0
+                    easing.type: Easing.OutCubic
+                }
+            }
             model: page.notes
             ScrollIndicator.vertical: ScrollIndicator {}
             delegate: ToastCard {
@@ -32,6 +42,7 @@ Item {
                 note: modelData
                 when: page.center.age(modelData, page.stateModel.clock.date)
                 onCloseRequested: modelData.dismiss()
+                onSwiped: modelData.dismiss()
                 onActivated: page.stateModel.page = ""
             }
             Mascot {

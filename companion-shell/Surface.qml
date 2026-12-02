@@ -22,20 +22,137 @@ FocusScope {
     readonly property int panelRadius: full ? 0 : Math.min(28, panel.width / 2, panel.height / 2)
     readonly property int shadowPadding: panelShadow.item ? panelShadow.item.padding : 0
     readonly property bool operationBusy: shown === "windows" && pageLoader.item ? pageLoader.item.operationBusy === true : false
+    readonly property bool gesturesEnabled: theme.touchGesturesEnabled !== false && !operationBusy
+    readonly property bool positionalMotion: theme.motionEnabled && theme.reducedMotion !== true && theme.travel > 0
+    readonly property var dismissGesture: quick ? lowerGrip.gesture : upperGrip.gesture
+    readonly property bool dragging: dismissGesture.active || backSwipe.active
+    property bool gestureClosing: false
+    property real closingOffset: 0
+    property real restingX: 0
+    property real restingY: 0
+    property real gestureBaseX: 0
+    property real gestureBaseY: 0
+    // Live input bypasses animations. Only a released/canceled position rebounds.
+    readonly property real dragY: positionalMotion ? (gestureClosing ? closingOffset
+        : dismissGesture.active ? gestureBaseY + dismissGesture.translation : restingY) : 0
+    readonly property real dragX: positionalMotion ? (backSwipe.active
+        ? Math.max(0, Math.min(panel.width * 0.35, gestureBaseX + backSwipe.translation)) : restingX) : 0
+    property real pageOffset: 0
+    function returnVertical() {
+        if (gestureClosing) return;
+        if (!positionalMotion) restingY = 0;
+        else verticalRebound.restart();
+    }
+    function returnHorizontal() {
+        if (!positionalMotion) restingX = 0;
+        else horizontalRebound.restart();
+    }
+    NumberAnimation {
+        id: verticalRebound
+        target: view
+        property: "restingY"
+        to: 0
+        duration: view.positionalMotion ? view.theme.duration(220) : 0
+        easing.type: Easing.OutCubic
+    }
+    NumberAnimation {
+        id: horizontalRebound
+        target: view
+        property: "restingX"
+        to: 0
+        duration: view.positionalMotion ? view.theme.duration(220) : 0
+        easing.type: Easing.OutCubic
+    }
+    Connections {
+        target: view.dismissGesture
+        function onPressedChanged() {
+            if (view.dismissGesture.pressed) {
+                verticalRebound.stop();
+                view.gestureBaseY = view.restingY;
+            } else Qt.callLater(() => {
+                if (!view.dismissGesture.pressed && !view.dismissGesture.active) view.returnVertical();
+            });
+        }
+        function onActiveChanged() {
+            if (view.dismissGesture.active) verticalRebound.stop();
+            else view.restingY = view.gestureBaseY + view.dismissGesture.translation;
+        }
+        function onCanceled() { view.returnVertical(); }
+    }
+    Connections {
+        target: backSwipe
+        function onPressedChanged() {
+            if (backSwipe.pressed) {
+                horizontalRebound.stop();
+                view.gestureBaseX = view.restingX;
+            } else Qt.callLater(() => {
+                if (!backSwipe.pressed && !backSwipe.active) view.returnHorizontal();
+            });
+        }
+        function onActiveChanged() {
+            if (backSwipe.active) horizontalRebound.stop();
+            else view.restingX = Math.max(0, Math.min(panel.width * 0.35, view.gestureBaseX + backSwipe.translation));
+        }
+        function onCanceled() { view.returnHorizontal(); }
+    }
+    function cancelGestures() {
+        if (upperGrip) upperGrip.gesture.cancel();
+        if (lowerGrip) lowerGrip.gesture.cancel();
+        if (backSwipe) backSwipe.cancel();
+        gestureClosing = false;
+        closingOffset = 0;
+        verticalRebound.stop();
+        horizontalRebound.stop();
+        restingX = 0;
+        restingY = 0;
+        gestureBaseX = 0;
+        gestureBaseY = 0;
+    }
+    function dismissFromGrip() {
+        if (operationBusy) return;
+        closingOffset = gestureBaseY + dismissGesture.translation;
+        gestureClosing = true;
+        closePage();
+    }
+    function goBack() {
+        if (sub && !operationBusy) stateModel.openPage("controls");
+    }
+    // Rotation, interruption and a new page never complete an old gesture.
+    onWidthChanged: cancelGestures()
+    onHeightChanged: cancelGestures()
+    Connections {
+        target: view.stateModel
+        function onPageChanged() { if (view.stateModel.page !== "") view.cancelGestures(); }
+    }
 
     // True once the opening motion has finished, so later size changes can animate.
     property bool settled: false
+    Component.onCompleted: settled = reveal >= 1
     onRevealChanged: if (reveal >= 1) settled = true; else if (reveal <= 0) settled = false
-    onShownChanged: if (settled) pageFade.restart()
+    onShownChanged: {
+        cancelGestures();
+        if (settled) {
+            pageFade.restart();
+            pageSlide.restart();
+        }
+    }
     function closePage() {
         if (!operationBusy) stateModel.page = "";
     }
     focus: true
     Keys.onEscapePressed: closePage()
+    Keys.onBackPressed: sub ? goBack() : closePage()
+    Keys.onPressed: event => {
+        if (event.key === Qt.Key_Left && (event.modifiers & Qt.AltModifier) && view.sub) {
+            view.goBack();
+            event.accepted = true;
+        }
+    }
     Rectangle {
         anchors.fill: parent
         color: view.full ? view.theme.paper : "#3d493239"
-        transform: Translate { y: view.full ? view.motionOffset : 0 }
+        opacity: view.full ? 1 : 1 - 0.45 * Math.min(1, Math.abs(view.dragY) / 160)
+        transform: Translate { y: view.full ? view.motionOffset + view.dragY : 0 }
         radius: view.theme.roundedEdges ? view.theme.edgeRadius : 0
         antialiasing: radius > 0
         MouseArea { anchors.fill: parent; onClicked: view.closePage() }
@@ -43,9 +160,9 @@ FocusScope {
     Rectangle {
         id: panel
         readonly property int available: Math.max(1, view.height - 2 * view.inset)
-        x: view.quick ? view.width - width - view.inset : Math.round((view.width - width) / 2)
+        x: (view.quick ? view.width - width - view.inset : Math.round((view.width - width) / 2)) + view.dragX
         y: (view.full ? 0 : view.quick ? view.inset : view.height - height - view.inset)
-           + view.motionOffset
+           + view.motionOffset + view.dragY
         width: view.full ? Math.min(1120, view.width)
              : Math.min(view.wide ? 780 : view.quick ? 400 : 760, Math.max(1, view.width - 2 * view.inset))
         // Sheets are as tall as their contents, up to the screen.
@@ -80,6 +197,21 @@ FocusScope {
             anchors.margins: view.pad
             spacing: 16
 
+            SheetHandle {
+                id: upperGrip
+                objectName: "sheetBottomGrip"
+                theme: view.theme
+                feedbackOffset: Qt.point(view.dragX / panel.scale, view.dragY / panel.scale)
+                direction: 1
+                visible: !view.quick && view.theme.touchGesturesEnabled !== false
+                enabled: view.gesturesEnabled
+                Layout.alignment: Qt.AlignHCenter
+                Layout.preferredHeight: 48
+                Layout.topMargin: -8
+                Layout.bottomMargin: -12
+                onDismissed: view.dismissFromGrip()
+            }
+
             // The control center is titled by the time, the other sheets by their name.
             RowLayout {
                 visible: !view.full
@@ -96,50 +228,70 @@ FocusScope {
                     label: "제어 센터로 돌아가기"
                     onClicked: view.stateModel.openPage("controls")
                 }
-                ColumnLayout {
+                Item {
+                    id: titleArea
                     Layout.fillWidth: true
                     Layout.leftMargin: view.sub ? 0 : 4
-                    spacing: 6
-                    Text {
-                        Layout.fillWidth: true
-                        text: view.shown === "controls" ? Qt.formatTime(view.stateModel.clock.date, "HH:mm")
-                            : view.wide ? "모양과 움직임" : view.shown === "notifications" ? "알림" : view.shown === "memo" ? "메모" : view.shown === "tips" ? "쓰는 법" : "열린 창"
-                        color: view.theme.ink
-                        elide: Text.ElideRight
-                        font.family: view.theme.fontFamily
-                        font.variableAxes: view.theme.fontAxes(Font.Bold)
-                        font.pixelSize: view.shown === "controls" ? 40 : 24
-                        font.weight: Font.Bold
-                        Accessible.role: Accessible.Heading
+                    implicitHeight: Math.max(48, titleColumn.implicitHeight)
+                    SwipeGesture {
+                        id: backSwipe
+                        objectName: "sheetBackGesture"
+                        anchors.fill: parent
+                        z: 1
+                        // The invisible input plane stays at rest while the panel follows the finger.
+                        transform: Translate { x: -view.dragX / panel.scale; y: -view.dragY / panel.scale }
+                        enabled: view.gesturesEnabled && view.sub
+                        axis: Qt.Horizontal
+                        direction: 1
+                        commitDistance: Math.min(100, panel.width * 0.25)
+                        onCommitted: view.goBack()
                     }
-                    Button {
-                        id: dateButton
-                        visible: view.shown === "controls"
-                        Layout.leftMargin: -10
-                        Layout.topMargin: -6
-                        leftPadding: 10
-                        rightPadding: 10
-                        implicitHeight: 36
-                        focusPolicy: Qt.StrongFocus
-                        text: Qt.locale("ko_KR").toString(view.stateModel.clock.date, "M월 d일 dddd")
-                        Accessible.name: text + ", 달력 " + (view.stateModel.calendarOpen ? "접기" : "펼치기")
-                        onClicked: view.stateModel.calendarOpen = !view.stateModel.calendarOpen
-                        background: Rectangle {
-                            radius: height / 2
-                            color: dateButton.down || dateButton.visualFocus ? view.theme.pressed
-                                 : view.stateModel.calendarOpen ? view.theme.tint : dateButton.hovered ? view.theme.hover : "transparent"
-                        }
-                        contentItem: Text {
-                            text: dateButton.text
-                            verticalAlignment: Text.AlignVCenter
-                            color: view.stateModel.calendarOpen ? view.theme.berry : view.theme.secondary
+                    ColumnLayout {
+                        id: titleColumn
+                        anchors.fill: parent
+                        spacing: 6
+                        Text {
+                            Layout.fillWidth: true
+                            text: view.shown === "controls" ? Qt.formatTime(view.stateModel.clock.date, "HH:mm")
+                                : view.wide ? "모양과 움직임" : view.shown === "notifications" ? "알림" : view.shown === "memo" ? "메모" : view.shown === "tips" ? "쓰는 법" : "열린 창"
+                            color: view.theme.ink
+                            elide: Text.ElideRight
                             font.family: view.theme.fontFamily
-                            font.variableAxes: view.theme.fontAxes(Font.Normal)
-                            font.pixelSize: view.theme.typeScale.control
+                            font.variableAxes: view.theme.fontAxes(Font.Bold)
+                            font.pixelSize: view.shown === "controls" ? 40 : 24
+                            font.weight: Font.Bold
+                            Accessible.role: Accessible.Heading
+                        }
+                        Button {
+                            id: dateButton
+                            visible: view.shown === "controls"
+                            Layout.leftMargin: -10
+                            Layout.topMargin: -6
+                            leftPadding: 10
+                            rightPadding: 10
+                            implicitHeight: 48
+                            focusPolicy: Qt.StrongFocus
+                            text: Qt.locale("ko_KR").toString(view.stateModel.clock.date, "M월 d일 dddd")
+                            Accessible.name: text + ", 달력 " + (view.stateModel.calendarOpen ? "접기" : "펼치기")
+                            onClicked: view.stateModel.calendarOpen = !view.stateModel.calendarOpen
+                            background: Rectangle {
+                                radius: height / 2
+                                color: dateButton.down || dateButton.visualFocus ? view.theme.pressed
+                                     : view.stateModel.calendarOpen ? view.theme.tint : dateButton.hovered ? view.theme.hover : "transparent"
+                            }
+                            contentItem: Text {
+                                text: dateButton.text
+                                verticalAlignment: Text.AlignVCenter
+                                color: view.stateModel.calendarOpen ? view.theme.berry : view.theme.secondary
+                                font.family: view.theme.fontFamily
+                                font.variableAxes: view.theme.fontAxes(Font.Normal)
+                                font.pixelSize: view.theme.typeScale.control
+                            }
                         }
                     }
                 }
                 TouchButton {
+                    objectName: "sheetCloseButton"
                     theme: view.theme
                     Layout.preferredWidth: 48
                     Layout.alignment: Qt.AlignTop
@@ -154,12 +306,22 @@ FocusScope {
                 id: pageLoader
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                transform: Translate { x: view.positionalMotion ? view.pageOffset : 0 }
                 NumberAnimation {
                     id: pageFade
                     target: pageLoader
                     property: "opacity"
                     from: view.theme.fades ? 0 : 1
                     to: 1
+                    duration: view.theme.duration(220)
+                    easing.type: Easing.OutCubic
+                }
+                NumberAnimation {
+                    id: pageSlide
+                    target: view
+                    property: "pageOffset"
+                    from: view.positionalMotion ? view.theme.travel * (view.shown === "controls" ? -2 : 2) : 0
+                    to: 0
                     duration: view.theme.duration(220)
                     easing.type: Easing.OutCubic
                 }
@@ -208,6 +370,20 @@ FocusScope {
                 font.variableAxes: view.theme.fontAxes(Font.Normal)
                 font.pixelSize: view.theme.typeScale.control
                 wrapMode: Text.Wrap
+            }
+            SheetHandle {
+                id: lowerGrip
+                objectName: "sheetTopGrip"
+                theme: view.theme
+                feedbackOffset: Qt.point(view.dragX / panel.scale, view.dragY / panel.scale)
+                direction: -1
+                visible: view.quick && view.theme.touchGesturesEnabled !== false
+                enabled: view.gesturesEnabled
+                Layout.alignment: Qt.AlignHCenter
+                Layout.preferredHeight: 48
+                Layout.topMargin: -12
+                Layout.bottomMargin: -8
+                onDismissed: view.dismissFromGrip()
             }
         }
     }
