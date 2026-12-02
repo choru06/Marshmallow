@@ -18,16 +18,19 @@ for file in shell.qml ScreenShell.qml Surface.qml SurfaceShadow.qml Corner.qml C
             Segmented.qml Group.qml ListRow.qml LevelBar.qml AdjustRow.qml BatteryState.qml MediaCard.qml MediaState.qml VolumeState.qml Island.qml NotifyCenter.qml ToastCard.qml Notifications.qml Mascot.qml Memo.qml Tips.qml ToastStack.qml TodayCard.qml \
             bridge.py blur-capability.py design.js app-launch/AppLauncher.qml app-launch/qmldir icons/Fluent.js \
             app-icons/AppIcons.qml app-icons/qmldir app-icons/originals.py \
+            BridgeProcess.qml DeviceState.qml PairingPanel.qml ClockWindowState.qml window-state/ActiveWindowState.qml window-state/ActiveWindowMonitor.qml window-state/qmldir \
+            NotificationAction.qml notification-center/NotificationCenter.qml notification-center/qmldir notification-center/open_history.py \
+            pairing/backend/pairctl.py pairing/backend/windowpair.js \
             icons/apps.svg icons/home.svg icons/windows.svg icons/settings.svg icons/search.svg icons/bell.svg \
             icons/wifi.svg icons/bluetooth.svg icons/next.svg icons/back.svg icons/display.svg icons/battery.svg icons/moon.svg icons/pin.svg icons/lock.svg icons/logout.svg \
             icons/restart.svg icons/power.svg icons/play.svg icons/pause.svg icons/skip-next.svg icons/skip-back.svg icons/timer.svg icons/camera.svg icons/edit.svg icons/help.svg; do
-    [ -r "$base/$file" ] || { echo "배포 파일을 읽을 수 없습니다: $file" >&2; exit 1; }
+    [ -f "$base/$file" ] && [ -r "$base/$file" ] || { echo "배포 파일을 읽을 수 없습니다: $file" >&2; exit 1; }
 done
 
 if [ "$mode" != "--run" ]; then
     qs --version
     for font in rounded/NanumSquareRoundR.ttf rounded/NanumSquareRoundB.ttf SUIT-Variable.ttf; do
-        [ -r "$base/../typography/$font" ] || echo "글꼴을 읽을 수 없어 대체 글꼴을 사용합니다: $font" >&2
+        [ -f "$base/../typography/$font" ] && [ -r "$base/../typography/$font" ] || echo "글꼴을 읽을 수 없어 대체 글꼴을 사용합니다: $font" >&2
     done
     python3 "$base/bridge.py" capabilities | python3 -c '
 import json, sys

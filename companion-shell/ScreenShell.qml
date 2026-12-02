@@ -19,7 +19,10 @@ Scope {
     readonly property color panelColor: theme.surfaceColor(blurAvailable)
     property string page: ""
     property string displayedPage: ""
-    onPageChanged: if (page !== "") displayedPage = page
+    onPageChanged: {
+        if (page !== "") displayedPage = page;
+        if (deviceState) deviceState.watch(scene, page === "controls" || page === "appearance");
+    }
     property var shortcuts: []
     property string homeAction: ""
     property var modules: []
@@ -39,6 +42,7 @@ Scope {
     property bool windowStateModule: false
     required property var shellFocus
     required property var shellTimer
+    required property var deviceState
     // The shell's notification service, or null while Plasma serves notifications.
     property var notify: null
     property bool firstScreen: true
@@ -107,7 +111,7 @@ Scope {
         }
         function onPluggedChanged() {
             if (scene.levelArmed && battery.item.present)
-                scene.showNotice(battery.item.plugged ? "충전 중 · " + battery.item.percent + "%" : "배터리 사용 · " + battery.item.percent + "%");
+                scene.showNotice(battery.item.plugged ? "전원 연결 · " + battery.item.percent + "%" : "배터리 사용 · " + battery.item.percent + "%");
         }
     }
     onLiveFullscreenChanged: syncWindowState()
@@ -120,14 +124,18 @@ Scope {
     onShellHeldChanged: if (!shellHeld) releaseHold.restart()
     Timer { id: releaseHold; interval: 250; onTriggered: scene.syncWindowState() }
     Component.onCompleted: syncWindowState()
-    Component.onDestruction: if (countedFocus) shellFocus.count -= 1
+    Component.onDestruction: {
+        if (countedFocus) shellFocus.count -= 1;
+        if (deviceState) deviceState.forget(scene);
+    }
     // A fullscreen app keeps its whole surface. Only the floating clock chip stays above it.
     readonly property bool flatClock: expandedWindow && !fullscreenWindow
     property bool notificationModule: false
     property string notificationPhase: "idle"
     readonly property bool notificationBusy: notificationPhase !== "idle"
     // Volume, brightness and radios, read while the control center is open.
-    property var device: null
+    readonly property var device: deviceState.value
+    readonly property string deviceMessage: deviceState.message
     readonly property var sound: device ? device.sound : null
     readonly property bool quiet: notify ? theme.doNotDisturb === true
                                          : !!device && !!device.dnd && device.dnd.enabled === true
@@ -265,7 +273,6 @@ Scope {
         page = name;
         actionMessage = "";
         if (name === "windows") refreshWindows();
-        if (name === "controls" || name === "appearance") readSound.running = true;
         if (name !== "controls") calendarOpen = false;
     }
     Timer { id: closeRefresh; interval: 450; onTriggered: scene.refreshWindows() }
@@ -274,21 +281,32 @@ Scope {
     }
     property var actionQueue: []
     function runAction(verb, arg) {
-        if (action.running) {
+        if (action.running || actionQueue.length > 0 || (deviceVerbs.includes(verb) && deviceState.mutationBusy)) {
             // Keep taps made while the helper is busy, such as repeated volume steps.
             if (actionQueue.length < 8) actionQueue = actionQueue.concat([[verb, arg]]);
+            Qt.callLater(nextAction);
             return;
         }
+        startAction(verb, arg);
+    }
+    function startAction(verb, arg) {
         actionMessage = "";
         action.verb = verb;
-        action.command = ["python3", helper, verb, arg];
-        action.running = true;
+        action.mutationToken = deviceVerbs.includes(verb) ? deviceState.beginMutation(scene) : 0;
+        action.start(["python3", helper, verb, arg]);
     }
     function nextAction() {
         if (action.running || actionQueue.length === 0) return;
         const next = actionQueue[0];
+        if (deviceVerbs.includes(next[0]) && deviceState.mutationBusy) return;
         actionQueue = actionQueue.slice(1);
-        runAction(next[0], next[1]);
+        startAction(next[0], next[1]);
+    }
+    Connections {
+        target: scene.deviceState
+        function onMutationBusyChanged() {
+            if (!scene.deviceState.mutationBusy) Qt.callLater(scene.nextAction);
+        }
     }
     function parse(text) {
         try { return JSON.parse(text); } catch (_) { return {ok: false}; }
@@ -409,55 +427,32 @@ Scope {
         }
     }
     Timer { interval: 3500; running: scene.page === "windows"; repeat: true; onTriggered: scene.refreshWindows() }
-    Process {
-        id: readSound
-        // A full reading while the control center is open and once at start. Otherwise only
-        // what the status chip shows, so the minute-by-minute check stays light.
-        readonly property bool full: scene.device === null || scene.page === "controls" || scene.page === "appearance"
-        property bool wasFull: true
-        command: ["python3", scene.helper, full ? "status" : "glance"]
-        onRunningChanged: if (running) wasFull = full
-        stdout: StdioCollector {
-            onStreamFinished: {
-                const result = scene.parse(text);
-                if (!result.ok) scene.device = null;
-                else scene.device = readSound.wasFull ? result.value : Object.assign({}, scene.device || {}, result.value);
-            }
-        }
-    }
-    // Fast while the control center is open, slow otherwise for the status chip.
-    Timer {
-        interval: scene.page === "controls" ? 4000 : 60000
-        running: true
-        repeat: true
-        triggeredOnStart: true
-        onTriggered: if (!action.running) readSound.running = true
-    }
-    Process {
+    BridgeProcess {
         id: action
         property string verb: ""
-        onExited: Qt.callLater(scene.nextAction)
-        stdout: StdioCollector {
-            onStreamFinished: {
-                const result = scene.parse(text);
-                if (!result.ok) {
-                    scene.actionQueue = [];
-                    scene.actionMessage = result.message || "실행하지 못했습니다. 다시 시도하세요.";
-                    if (action.verb === "activate" || action.verb === "close") scene.refreshWindows();
-                } else if (scene.deviceVerbs.includes(action.verb)) {
-                    scene.device = result.value;
-                } else if (action.verb === "capture") {
-                    scene.showNotice("화면을 저장했습니다");
-                } else if (action.verb === "close") {
-                    // The window needs a moment to go, or to ask about unsaved work.
-                    closeRefresh.restart();
-                } else {
-                    // The sheet closes, so taps queued behind this action no longer apply.
-                    scene.actionQueue = [];
-                    scene.page = "";
-                }
-                Qt.callLater(scene.nextAction);
+        property int mutationToken: 0
+        onFinished: result => {
+            if (mutationToken) {
+                scene.deviceState.finishMutation(mutationToken, result);
+                mutationToken = 0;
             }
+            if (!result.ok) {
+                scene.actionQueue = [];
+                scene.actionMessage = result.message || "실행하지 못했습니다. 다시 시도하세요.";
+                if (verb === "activate" || verb === "close") scene.refreshWindows();
+            } else if (scene.deviceVerbs.includes(verb)) {
+                // DeviceState publishes this result on every output.
+            } else if (verb === "capture") {
+                scene.showNotice("화면을 저장했습니다");
+            } else if (verb === "close") {
+                // The window needs a moment to go, or to ask about unsaved work.
+                closeRefresh.restart();
+            } else {
+                // The sheet closes, so taps queued behind this action no longer apply.
+                scene.actionQueue = [];
+                scene.page = "";
+            }
+            Qt.callLater(scene.nextAction);
         }
     }
 

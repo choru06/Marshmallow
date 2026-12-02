@@ -202,7 +202,7 @@ FocusScope {
             Text {
                 Layout.fillWidth: true
                 visible: text !== "" && !view.full
-                text: view.stateModel.actionMessage || view.theme.settingsMessage
+                text: view.stateModel.actionMessage || view.theme.settingsMessage || view.stateModel.deviceMessage || ""
                 color: view.theme.berry
                 font.family: view.theme.fontFamily
                 font.variableAxes: view.theme.fontAxes(Font.Normal)
