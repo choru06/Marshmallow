@@ -42,7 +42,7 @@ const personalized = schema.normalize({appearanceMode: "dark", nightStartHour: 2
     memo: "개인 메모", pinnedApps: ["private.app"], recentApps: ["recent.app"], pressResponse: "tilt",
     favoriteThemes: ["moon-pearl", "honey-toast"], effectLayers: ["sugar", "foil"],
     surfaceMaterials: {panel: "glass", dock: "sticker", widget: "knit", control: "honey"}});
-const privateKeys = ["memo", "pinnedApps", "recentApps", "shellNotifications", "doNotDisturb", "tipsSeen", "favoriteThemes"];
+const privateKeys = ["memo", "pinnedApps", "recentApps", "shellNotifications", "doNotDisturb", "tipsSeen", "startHintShown", "favoriteThemes"];
 const nativeFlavours = ["Strawberry", "Cream", "Lavender", "Mint"];
 const uniqueIds = new Set();
 for (const entry of catalog.recipes) {

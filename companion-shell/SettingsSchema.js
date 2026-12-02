@@ -238,6 +238,8 @@ function normalize(data, design) {
         islandWidth: Math.round(bounded(data.islandWidth, 360, 280, 480)),
         memo: memoText(data.memo),
         tipsSeen: flag(data.tipsSeen, false),
+        // The first-start hint is shown once; private like tipsSeen, never in a profile.
+        startHintShown: flag(data.startHintShown, false),
         pinnedApps: appIds(data.pinnedApps, ["org.kde.dolphin", "firefox", "org.kde.konsole", "org.kde.kate", "systemsettings"], 8),
         recentApps: appIds(data.recentApps, [], 7),
         fontChoice: font,

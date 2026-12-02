@@ -76,7 +76,7 @@ def prepare_dock_fixture(source_path: Path, destination: Path) -> None:
     begin = source.index("    readonly property bool dockPinned:")
     end = source.index("    IpcHandler {", begin)
     state = source[begin:end]
-    methods = "\n".join(function(source, name) for name in ("openPage", "refreshWindows", "launchPinned", "togglePinned"))
+    methods = "\n".join(function(source, name) for name in ("openPage", "retireStartHint", "refreshWindows", "launchPinned", "togglePinned"))
     destination.write_text('''import QtQuick
 import QtQuick.Controls as QQC
 import QtQuick.Layouts

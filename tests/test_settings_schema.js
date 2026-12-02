@@ -109,11 +109,20 @@ equal(schema.isNightHour(18, 9, 17), false);
 equal(schema.isNightHour(12, 7, 7), false);
 
 const current = schema.normalize({flavour: "Mint", memo: "private", recentApps: ["private.app"], pinnedApps: ["secret.app"],
-    doNotDisturb: true, shellNotifications: true, tipsSeen: true, favoriteThemes: ["moon-pearl"],
+    doNotDisturb: true, shellNotifications: true, tipsSeen: true, startHintShown: true, favoriteThemes: ["moon-pearl"],
     pressResponse: "tilt", widgetOrder: ["memo", "clock", "timer", "media"]});
+// The first-start hint is remembered once shown: default not shown, kept on
+// load, only an exact true counts, and a profile can never carry or set it.
+equal(schema.normalize({}).startHintShown, false);
+equal(current.startHintShown, true);
+equal(schema.normalize({schemaVersion: 5, startHintShown: "yes"}).startHintShown, false);
+equal(schema.normalize({schemaVersion: 5, tipsSeen: true}).startHintShown, false, "tips seen and hint shown stay separate");
+equal(schema.profileKeys.includes("startHintShown"), false);
+assert.throws(() => schema.importProfile(JSON.stringify({format: "marshmallow-customization", version: 1,
+    settings: {startHintShown: true}})), /지원하지 않는 설정/);
 const backup = JSON.parse(schema.exportProfile(current));
 equal(backup.format, "marshmallow-customization");
-for (const key of ["memo", "tasks", "recentApps", "pinnedApps", "doNotDisturb", "shellNotifications", "tipsSeen", "customProfiles", "favoriteThemes",
+for (const key of ["memo", "tasks", "recentApps", "pinnedApps", "doNotDisturb", "shellNotifications", "tipsSeen", "startHintShown", "customProfiles", "favoriteThemes",
                   "weatherEnabled", "weatherLocationName", "weatherLatitude", "weatherLongitude"]) {
     equal(Object.hasOwn(backup.settings, key), false);
 }

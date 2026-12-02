@@ -74,6 +74,7 @@ Scope {
     property var customProfiles: []
     property string memo: ""
     property bool tipsSeen: false
+    property bool startHintShown: false
     // Runtime only, never saved: screen name -> desktop widgets that did not fit there.
     property var widgetOverflow: ({})
     readonly property var defaultPinned: ["org.kde.dolphin", "firefox", "org.kde.konsole", "org.kde.kate", "systemsettings"]

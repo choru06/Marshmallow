@@ -36,6 +36,7 @@ Item {
         property bool styleApps: false
         property string flavour: "Strawberry"
         property bool tipsSeen: true
+        property bool startHintShown: false
         property string material: "milk"
         property string decoration: "none"
         property var effectLayers: []
@@ -108,11 +109,13 @@ Item {
             wait(0);
         }
         function test_opening_a_page_retires_the_first_start_hint() {
+            testTheme.startHintShown = false;
             scene.islandNotice = "오른쪽 위 시계 → 처음 쓰는 법에서 시작해 보세요";
             scene.firstNoticeTimer.restart();
             scene.openPage("controls");
             compare(scene.islandNotice, "");
             compare(scene.firstNoticeTimer.running, false);
+            compare(testTheme.startHintShown, true, "the hint is remembered and never returns on a later start");
             scene.page = "";
             scene.islandNotice = "화면을 저장했습니다";
             scene.openPage("apps");

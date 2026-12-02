@@ -160,13 +160,17 @@ Scope {
         onTriggered: {
             scene.levelArmed = true;
             // Once, on the very first start: point to where the gestures are explained.
-            if (scene.firstScreen && !scene.theme.tipsSeen) {
+            // It is remembered as shown when it leaves, so later starts stay quiet.
+            if (scene.firstScreen && !scene.theme.tipsSeen && scene.theme.startHintShown !== true) {
                 scene.islandNotice = "오른쪽 위 시계 → 처음 쓰는 법에서 시작해 보세요";
                 firstNotice.restart();
             }
         }
     }
-    Timer { id: firstNotice; interval: 9000; onTriggered: scene.islandNotice = "" }
+    Timer { id: firstNotice; interval: 9000; onTriggered: { scene.islandNotice = ""; scene.retireStartHint(); } }
+    function retireStartHint() {
+        if (theme.startHintShown !== true && typeof theme.setOption === "function") theme.setOption("startHintShown", true);
+    }
     Timer { id: levelRest; interval: 1600; onTriggered: scene.shownLevel = -1 }
     // A notice with an action stays long enough to reach it, and while the
     // island is open to read it.
@@ -179,7 +183,7 @@ Scope {
         }
     }
     function showNotice(text, noticeAction) {
-        firstNotice.stop();
+        if (firstNotice.running) { firstNotice.stop(); retireStartHint(); }
         // Only an empty notice clears its action, so this order keeps it.
         islandNoticeAction = noticeAction && typeof noticeAction.run === "function" ? noticeAction : null;
         islandNotice = text;
@@ -407,6 +411,7 @@ Scope {
         page = name;
         // The first-start hint has done its job once anything is opened.
         if (firstNotice.running) { firstNotice.stop(); islandNotice = ""; }
+        retireStartHint();
         if (name === "tips" && !theme.tipsSeen) theme.setOption("tipsSeen", true);
         actionMessage = "";
         if (name === "windows") refreshWindows();
