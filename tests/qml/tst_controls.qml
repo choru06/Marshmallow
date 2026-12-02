@@ -9,11 +9,13 @@ Item {
     height: 780
     Shell.Config { id: config }
     Shell.TimerState { id: countdown; theme: config }
+    Shell.MediaState { id: sharedMedia }
     QtObject { id: clock; property date date: new Date(2026, 11, 2, 18, 30) }
     QtObject {
         id: scene
         property var theme: config
         property var shellTimer: countdown
+        property var shellMedia: sharedMedia
         property var clock: clock
         property var device: null
         property var modules: []
@@ -37,12 +39,14 @@ Item {
         stateModel: scene
     }
     TestCase {
-        name: "ControlCenterTimer"
+        name: "ControlCenterActions"
         when: windowShown
         function init() {
             countdown.cancel();
             config.applyOptions(config.normalized({focusMinutes: 40, breakMinutes: 7, animationsEnabled: false}));
             controls.height = 740;
+            scene.calendarOpen = false;
+            scene.page = "controls";
             wait(20);
         }
         function cleanup() { countdown.cancel(); }
@@ -109,6 +113,28 @@ Item {
             verify(point.y >= 0 && point.y <= controls.height, "focused timer action is scrolled into view");
             keyClick(Qt.Key_Space);
             compare(countdown.active, false);
+        }
+        function test_calendar_navigation_and_today_use_the_shared_component() {
+            scene.calendarOpen = true;
+            tryVerify(() => findChild(controls, "controlCalendar") !== null);
+            const calendar = findChild(controls, "controlCalendar");
+            compare(calendar.month, 11);
+            activate("calendarNext");
+            compare(calendar.month, 0);
+            compare(calendar.year, 2027);
+            activate("calendarToday");
+            compare(calendar.month, 11);
+            compare(calendar.selectedDate.getDate(), 2);
+        }
+        function test_tasks_can_open_when_desktop_widgets_are_disabled() {
+            config.desktopWidget = false;
+            activate("openTasks");
+            compare(scene.page, "tasks");
+        }
+        function test_media_card_receives_the_screens_selected_player_state() {
+            const loader = findChild(controls, "controlMediaLoader");
+            tryVerify(() => loader !== null && loader.item !== null);
+            compare(loader.item.media, sharedMedia);
         }
     }
 }

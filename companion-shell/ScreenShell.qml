@@ -67,10 +67,12 @@ Scope {
 
     // Island sources. Each loads on its own so a missing service only hides its part.
     Loader { id: mediaState; source: Qt.resolvedUrl("MediaState.qml") }
+    readonly property var shellMedia: mediaState.item
     Binding {
         target: mediaState.item
         property: "trackProgress"
-        value: island.expanded && islandWindow.visible && island.hasMedia
+        value: (island.expanded && islandWindow.visible && island.hasMedia)
+            || (scene.page === "controls" && overlay.visible)
         when: mediaState.item !== null
     }
     Loader { id: volumeState; source: Qt.resolvedUrl("VolumeState.qml") }
@@ -253,6 +255,7 @@ Scope {
         function showIslandSettings(): void { scene.openCustomization("island"); }
         function showProfiles(): void { scene.openCustomization("profiles"); }
         function showMemo(): void { scene.openPage("memo"); }
+        function showTasks(): void { scene.openPage("tasks"); }
         function showTips(): void { scene.openPage("tips"); }
         function showCalendar(): void { scene.openPage("controls"); scene.calendarOpen = true; }
         function showNotifications(): void { scene.openPage(scene.notify ? "notifications" : "controls"); }

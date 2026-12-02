@@ -48,6 +48,8 @@ FocusScope {
         Number.isFinite(theme.islandWidth) ? Math.max(280, Math.min(480, theme.islandWidth)) : 360))
     readonly property int autoCollapseMs: (Number.isFinite(theme.islandAutoCollapseSeconds)
         ? Math.max(0, Math.min(30, theme.islandAutoCollapseSeconds)) : 6) * 1000
+    readonly property int seekStep: Number.isFinite(theme.mediaSeekStep)
+        ? Math.max(5, Math.min(60, theme.mediaSeekStep)) : 10
     readonly property bool moving: theme.motionEnabled && theme.travel > 0
     readonly property color ground: theme.isDark ? theme.card : theme.ink
     readonly property color text: theme.isDark ? theme.ink : theme.paper
@@ -63,12 +65,33 @@ FocusScope {
     height: Math.max(pill.height, targetHeight)
     Accessible.role: Accessible.Pane
     Accessible.name: "다이나믹 아일랜드"
+    Accessible.description: "Space: 재생 또는 일시 정지. 좌우 화살표: " + seekStep
+        + "초 이동. Ctrl과 좌우 화살표: 이전 또는 다음 곡. Esc: 접기."
     Keys.onEscapePressed: event => { collapse(); event.accepted = true; }
     Keys.onPressed: event => {
-        if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
-            if (!expanded) { expand(); event.accepted = true; }
-        }
         restartRest();
+        if (!expanded && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space)) {
+            expand();
+            event.accepted = true;
+            return;
+        }
+        // Focused buttons and the seek slider keep their own key behavior.
+        // Shortcuts apply only to the island itself, never another window.
+        if (!expanded || !hasMedia || island.Window.activeFocusItem !== island) return;
+        if (event.key === Qt.Key_Space && event.modifiers === Qt.NoModifier) {
+            if (!event.isAutoRepeat && media.canToggle === true) media.toggle();
+            event.accepted = true;
+        } else if (event.key === Qt.Key_Left || event.key === Qt.Key_Right) {
+            const forward = event.key === Qt.Key_Right;
+            if (event.modifiers === Qt.ControlModifier) {
+                if (forward && media.canNext === true) media.next();
+                else if (!forward && media.canPrevious === true) media.previous();
+                event.accepted = true;
+            } else if (event.modifiers === Qt.NoModifier && media.canSeek === true) {
+                media.seekBy(forward ? seekStep : -seekStep, media.trackKey);
+                event.accepted = true;
+            }
+        }
     }
 
     function clock(seconds) {
@@ -80,7 +103,8 @@ FocusScope {
     function collapse() { expanded = false; pinned = false; }
     function toggleExpanded() { if (expanded) collapse(); else expand(); }
     function restartRest() {
-        if (expanded && !pinned && autoCollapseMs > 0 && !pointer.hovered) rest.restart();
+        if (expanded && !pinned && autoCollapseMs > 0 && !pointer.hovered
+            && !mediaSeek.editing && !activityScroll.moving) rest.restart();
         else rest.stop();
     }
     function revealControl(control) {
@@ -97,7 +121,14 @@ FocusScope {
     onActiveChanged: if (!active) collapse()
     onExpandedChanged: {
         if (!expanded) pinned = false;
-        else activityScroll.contentY = 0;
+        else {
+            activityScroll.contentY = 0;
+            // ScrollView is a focus scope. Clear the old child focus before
+            // focusing the pane so opening it actually enables its shortcuts.
+            compactButton.focus = false;
+            activityView.focus = false;
+            forceActiveFocus(Qt.PopupFocusReason);
+        }
         restartRest();
     }
     onPinnedChanged: restartRest()
@@ -153,6 +184,17 @@ FocusScope {
                 theme: island.theme
                 tone: round.solid ? island.ground : island.text
                 source: Fluent.urlFor(round.symbol)
+                visible: round.symbol !== ""
+            }
+            Label {
+                anchors.fill: parent
+                visible: round.symbol === ""
+                text: round.text
+                textWeight: Font.DemiBold
+                font.pixelSize: 12
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+                color: round.solid ? island.ground : island.text
             }
         }
     }
@@ -463,22 +505,63 @@ FocusScope {
                             spacing: 10
                             RowLayout {
                                 Layout.fillWidth: true
-                                spacing: 8
+                                spacing: 12
+                                MediaArtwork {
+                                    objectName: "islandArtwork"
+                                    theme: island.theme
+                                    artworkUrl: island.media ? (island.media.artworkUrl || "") : ""
+                                    title: island.media ? island.media.title : ""
+                                    active: island.expanded && island.hasMedia && island.visible
+                                    foreground: island.text
+                                    visible: mode !== "off"
+                                    Layout.preferredWidth: activities.width < 280 ? 56 : 64
+                                    Layout.preferredHeight: Layout.preferredWidth
+                                    Layout.alignment: Qt.AlignTop
+                                }
                                 ColumnLayout {
                                     Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
                                     spacing: 4
                                     Label {
+                                        id: trackTitle
+                                        objectName: "islandMediaTitle"
                                         Layout.fillWidth: true
                                         text: island.media ? island.media.title : ""
                                         textWeight: Font.Bold
                                         font.pixelSize: 15
+                                        wrapMode: Text.Wrap
+                                        maximumLineCount: 2
+                                        Accessible.role: Accessible.StaticText
+                                        ToolTip.visible: titlePointer.hovered && truncated
+                                        ToolTip.text: text
+                                        ToolTip.delay: 600
+                                        HoverHandler { id: titlePointer }
                                     }
                                     Label {
                                         Layout.fillWidth: true
-                                        text: island.media ? (island.media.artist || island.media.identity || "미디어") : ""
+                                        text: island.media ? (island.media.artist || "아티스트 정보 없음") : ""
                                         color: island.faint
                                         font.pixelSize: 13
                                     }
+                                    Label {
+                                        objectName: "islandMediaAlbum"
+                                        Layout.fillWidth: true
+                                        visible: text !== ""
+                                        text: island.media ? (island.media.album || "") : ""
+                                        color: island.faint
+                                        font.pixelSize: 13
+                                    }
+                                }
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: island.media ? (island.media.playing ? "재생 중 · " : "일시 정지 · ")
+                                        + (island.media.identity || "미디어") : ""
+                                    color: island.faint
+                                    font.pixelSize: 12
                                 }
                                 RoundButton {
                                     objectName: "islandPlayerNext"
@@ -487,27 +570,36 @@ FocusScope {
                                     Accessible.name: "다른 플레이어 선택"
                                     onClicked: island.media.cyclePlayer()
                                 }
+                                RoundButton {
+                                    objectName: "islandPlayerOpen"
+                                    visible: !!island.media && island.media.canRaise === true
+                                    symbol: "apps"
+                                    Accessible.name: (island.media ? island.media.identity : "재생기") + " 열기"
+                                    onClicked: island.media.raisePlayer()
+                                }
                             }
-                            ColumnLayout {
+                            MediaSeekBar {
+                                id: mediaSeek
+                                objectName: "islandMediaSeek"
                                 visible: !!island.media && island.media.duration > 0 && island.media.positionSupported === true
                                 Layout.fillWidth: true
-                                spacing: 5
-                                ProgressTrack {
-                                    Layout.fillWidth: true
-                                    progress: island.media && island.media.duration > 0 ? island.media.position / island.media.duration : 0
-                                }
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    Label { text: island.clock(island.media ? island.media.position : 0); color: island.faint; font.pixelSize: 12 }
-                                    Item { Layout.fillWidth: true }
-                                    Label { text: island.clock(island.media ? island.media.duration : 0); color: island.faint; font.pixelSize: 12 }
-                                }
+                                theme: island.theme
+                                media: island.media
+                                foreground: island.text
+                                secondary: island.faint
+                                onInteracted: island.restartRest()
+                                onControlFocused: control => island.revealControl(control)
                             }
-                            RowLayout {
+                            GridLayout {
+                                readonly property bool narrow: activities.width < 272
                                 Layout.alignment: Qt.AlignHCenter
-                                spacing: 12
+                                columns: narrow ? 3 : 5
+                                columnSpacing: 8
+                                rowSpacing: 8
                                 RoundButton {
                                     objectName: "islandMediaPrevious"
+                                    Layout.row: 0
+                                    Layout.column: parent.narrow ? 0 : 1
                                     symbol: "skip-back"
                                     enabled: !!island.media && island.media.canPrevious === true
                                     Accessible.name: "이전 곡"
@@ -515,6 +607,8 @@ FocusScope {
                                 }
                                 RoundButton {
                                     objectName: "islandMediaToggle"
+                                    Layout.row: 0
+                                    Layout.column: parent.narrow ? 1 : 2
                                     symbol: island.media && island.media.playing ? "pause" : "play"
                                     solid: true
                                     enabled: !!island.media && island.media.canToggle === true
@@ -523,10 +617,30 @@ FocusScope {
                                 }
                                 RoundButton {
                                     objectName: "islandMediaNext"
+                                    Layout.row: 0
+                                    Layout.column: parent.narrow ? 2 : 3
                                     symbol: "skip-next"
                                     enabled: !!island.media && island.media.canNext === true
                                     Accessible.name: "다음 곡"
                                     onClicked: island.media.next()
+                                }
+                                RoundButton {
+                                    objectName: "islandMediaSeekBack"
+                                    Layout.row: parent.narrow ? 1 : 0
+                                    Layout.column: 0
+                                    text: "−" + island.seekStep + "초"
+                                    enabled: !!island.media && island.media.canSeek === true
+                                    Accessible.name: island.seekStep + "초 뒤로 이동"
+                                    onClicked: island.media.seekBy(-island.seekStep, island.media.trackKey)
+                                }
+                                RoundButton {
+                                    objectName: "islandMediaSeekForward"
+                                    Layout.row: parent.narrow ? 1 : 0
+                                    Layout.column: parent.narrow ? 2 : 4
+                                    text: "+" + island.seekStep + "초"
+                                    enabled: !!island.media && island.media.canSeek === true
+                                    Accessible.name: island.seekStep + "초 앞으로 이동"
+                                    onClicked: island.media.seekBy(island.seekStep, island.media.trackKey)
                                 }
                             }
                         }

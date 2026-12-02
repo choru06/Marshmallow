@@ -17,10 +17,11 @@ ROOT = Path(__file__).resolve().parents[1]
 SHELL = ROOT / "companion-shell"
 PARTS = ("Segmented.qml", "ListRow.qml", "AdjustRow.qml", "LevelBar.qml", "TouchButton.qml", "PressSurface.qml",
          "PointerPull.qml", "SurfaceShadow.qml", "ShellGlyph.qml", "Mascot.qml", "Island.qml", "MediaState.qml",
-         "TimerState.qml", "WidgetBoard.qml", "design.js")
-COMPONENT_SUITES = ("tst_components.qml", "tst_island.qml", "tst_widgets.qml")
+         "TimerState.qml", "WidgetBoard.qml", "CalendarWidget.qml", "TasksWidget.qml", "TasksState.qml",
+         "MediaCard.qml", "MediaArtwork.qml", "MediaSeekBar.qml", "design.js")
+COMPONENT_SUITES = ("tst_components.qml", "tst_island.qml", "tst_widgets.qml", "tst_media.qml")
 SETTINGS_SUITES = ("tst_settings.qml", "tst_timer_persistence.qml", "tst_controls.qml", "tst_focus_scroll.qml",
-                  "tst_island_theme.qml")
+                  "tst_island_theme.qml", "tst_appearance.qml", "tst_planner_widgets.qml")
 
 
 def runner_command():

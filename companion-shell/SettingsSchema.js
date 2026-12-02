@@ -1,14 +1,17 @@
 .pragma library
 
 // Shared by Config.qml and the headless migration/backup tests. Keep this module pure.
-var schemaVersion = 2;
+var schemaVersion = 3;
 var profileVersion = 1;
-var widgetIds = ["clock", "timer", "memo", "media"];
+var legacyWidgetIds = ["clock", "timer", "memo", "media"];
+var widgetIds = ["clock", "timer", "memo", "media", "calendar", "tasks"];
 var profileKeys = [
     "flavour", "appearanceMode", "nightStartHour", "nightEndHour", "material", "opacityPercent",
+    "accentMode", "customAccent", "surfaceRadius",
     "styleApps", "dockAutoHide", "fontChoice", "animationsEnabled", "reducedMotion", "motionStrength",
     "speed", "motionDistance", "roundedEdges", "edgeRadius", "fades", "desktopWidget", "widgetOrder",
     "widgetEnabled", "widgetPosition", "widgetSize", "widgetClockFormat", "widgetShowMascot",
+    "calendarWeekStart", "tasksShowCompleted", "mediaArtworkMode", "mediaSeekStep",
     "focusMinutes", "breakMinutes", "islandEnabled", "islandShowMedia", "islandShowTimer",
     "islandShowVolume", "islandShowNotices", "islandAutoCollapseSeconds", "islandWidth"
 ];
@@ -38,6 +41,20 @@ function appIds(values, fallback, limit) {
         return typeof id === "string" && /^[\w.-]{1,120}$/.test(id) && values.indexOf(id) === index;
     }).slice(0, limit) : fallback.slice();
 }
+function normalizeTasks(values) {
+    if (!Array.isArray(values)) return [];
+    var result = [], ids = [];
+    for (var index = 0; index < values.length && result.length < 100; index++) {
+        var item = values[index];
+        if (!isObject(item) || typeof item.id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(item.id)
+            || ids.indexOf(item.id) >= 0 || typeof item.text !== "string") continue;
+        var text = item.text.trim().slice(0, 160);
+        if (!text) continue;
+        result.push({id: item.id, text: text, done: flag(item.done, false)});
+        ids.push(item.id);
+    }
+    return result;
+}
 function isNightHour(hour, start, end) {
     if (start === end) return false;
     return start > end ? hour >= start || hour < end : hour >= start && hour < end;
@@ -59,6 +76,10 @@ function normalize(data, design) {
         nightEndHour: Math.round(bounded(data.nightEndHour, 7, 0, 23)),
         material: choice(data.material, ["milk", "wallpaper", "translucent"], "milk"),
         opacityPercent: Math.round(bounded(data.opacityPercent, 90, 82, 96)),
+        accentMode: choice(data.accentMode, ["palette", "custom"], "palette"),
+        customAccent: typeof data.customAccent === "string" && /^#[0-9a-f]{6}$/i.test(data.customAccent)
+            ? data.customAccent.toLowerCase() : "#934358",
+        surfaceRadius: Math.round(bounded(data.surfaceRadius, 16, 8, 28)),
         styleApps: flag(data.styleApps, false),
         dockAutoHide: flag(data.dockAutoHide, true),
         shellNotifications: flag(data.shellNotifications, false),
@@ -70,6 +91,11 @@ function normalize(data, design) {
         widgetSize: choice(data.widgetSize, ["compact", "comfortable"], "comfortable"),
         widgetClockFormat: choice(data.widgetClockFormat, ["24h", "12h"], "24h"),
         widgetShowMascot: flag(data.widgetShowMascot, true),
+        calendarWeekStart: choice(data.calendarWeekStart, ["system", "monday", "sunday"], "system"),
+        tasksShowCompleted: flag(data.tasksShowCompleted, true),
+        tasks: normalizeTasks(data.tasks),
+        mediaArtworkMode: choice(data.mediaArtworkMode, ["off", "local", "all"], "local"),
+        mediaSeekStep: Math.round(bounded(data.mediaSeekStep, 10, 5, 60)),
         focusMinutes: Math.round(bounded(data.focusMinutes, 25, 5, 120)),
         breakMinutes: Math.round(bounded(data.breakMinutes, 5, 1, 30)),
         islandEnabled: flag(data.islandEnabled, true),
@@ -130,28 +156,44 @@ function importProfile(text, design) {
     var keys = Object.keys(data.settings);
     if (keys.length === 0) throw new Error("가져올 설정이 비어 있습니다.");
     var clean = profile(normalize(data.settings, design));
+    var imported = {};
     keys.forEach(function (key) {
         if (profileKeys.indexOf(key) < 0) throw new Error("지원하지 않는 설정이 있습니다: " + key);
-        if (JSON.stringify(data.settings[key]) !== JSON.stringify(clean[key]))
+        var supplied = data.settings[key];
+        // Version 1 exports from the four-widget shell remain valid. Append new
+        // widgets after the old complete order; arbitrary partial orders still fail.
+        var legacyOrder = key === "widgetOrder" && Array.isArray(supplied)
+            && supplied.length === legacyWidgetIds.length
+            && unique(supplied, legacyWidgetIds).length === legacyWidgetIds.length;
+        if (key === "customAccent" && typeof supplied === "string") supplied = supplied.toLowerCase();
+        if (!legacyOrder && JSON.stringify(supplied) !== JSON.stringify(clean[key]))
             throw new Error("설정값이나 범위를 확인해 주세요: " + key);
+        imported[key] = clean[key];
     });
     // A partial profile updates only supplied fields, preserving every other choice.
-    return profile(data.settings);
+    return imported;
 }
 function preset(id) {
     var presets = {
-        soft: {flavour: "Strawberry", appearanceMode: "system", material: "milk", fontChoice: "rounded",
+        soft: {flavour: "Strawberry", accentMode: "palette", appearanceMode: "system", material: "milk", fontChoice: "rounded",
                animationsEnabled: true, reducedMotion: false, speed: 1, motionStrength: 1, motionDistance: 12,
                desktopWidget: true, widgetEnabled: ["clock", "timer"], widgetSize: "comfortable", islandEnabled: true},
-        focus: {flavour: "Mint", appearanceMode: "system", material: "milk", dockAutoHide: true,
+        focus: {flavour: "Mint", accentMode: "palette", appearanceMode: "system", material: "milk", dockAutoHide: true,
                 animationsEnabled: true, reducedMotion: true, desktopWidget: true, widgetEnabled: ["timer", "memo"],
-                widgetOrder: ["timer", "memo", "clock", "media"], islandEnabled: true, islandShowTimer: true},
-        evening: {flavour: "Lavender", appearanceMode: "evening", material: "milk", nightStartHour: 19, nightEndHour: 7,
+                widgetOrder: ["timer", "memo", "clock", "media", "calendar", "tasks"], islandEnabled: true, islandShowTimer: true},
+        evening: {flavour: "Lavender", accentMode: "palette", appearanceMode: "evening", material: "milk", nightStartHour: 19, nightEndHour: 7,
                   fontChoice: "rounded", animationsEnabled: true, reducedMotion: true, desktopWidget: true,
                   widgetEnabled: ["clock", "media"], islandEnabled: true, islandShowMedia: true},
-        minimal: {flavour: "Cream", appearanceMode: "system", material: "milk", dockAutoHide: true,
+        minimal: {flavour: "Cream", accentMode: "palette", appearanceMode: "system", material: "milk", dockAutoHide: true,
                   reducedMotion: true, desktopWidget: true, widgetEnabled: ["clock"], widgetSize: "compact",
-                  widgetShowMascot: false, islandEnabled: true, islandWidth: 300, islandAutoCollapseSeconds: 3}
+                  widgetShowMascot: false, islandEnabled: true, islandWidth: 300, islandAutoCollapseSeconds: 3},
+        planner: {flavour: "Mint", accentMode: "palette", appearanceMode: "system", material: "milk", desktopWidget: true,
+                  widgetEnabled: ["calendar", "tasks", "clock"], widgetOrder: ["calendar", "tasks", "clock", "timer", "memo", "media"],
+                  widgetSize: "comfortable", calendarWeekStart: "monday", tasksShowCompleted: false, islandEnabled: true},
+        listening: {flavour: "Lavender", accentMode: "palette", appearanceMode: "system", material: "milk", desktopWidget: true,
+                    widgetEnabled: ["media", "clock"], widgetOrder: ["media", "clock", "timer", "memo", "calendar", "tasks"],
+                    widgetSize: "comfortable", islandEnabled: true, islandShowMedia: true, islandWidth: 420,
+                    islandAutoCollapseSeconds: 0, mediaArtworkMode: "local", mediaSeekStep: 10}
     };
     return own(presets, id) ? presets[id] : null;
 }

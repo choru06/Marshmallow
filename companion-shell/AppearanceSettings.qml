@@ -324,6 +324,12 @@ GridLayout {
             }
         }
     }
+    AccentSettings {
+        visible: settings.selectedSection === "appearance"
+        theme: settings.theme
+        Layout.fillWidth: true
+        Layout.columnSpan: settings.columns
+    }
     WidgetSettings {
         visible: settings.selectedSection === "widgets"
         theme: settings.theme

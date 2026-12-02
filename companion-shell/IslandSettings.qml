@@ -102,4 +102,58 @@ ColumnLayout {
             }
         }
     }
+    ColumnLayout {
+        Layout.fillWidth: true
+        spacing: 10
+        Text {
+            text: "미디어 정보와 탐색"
+            font.family: settings.theme.fontFamily
+            font.variableAxes: settings.theme.fontAxes(Font.Bold)
+            font.weight: Font.Bold
+            font.pixelSize: settings.theme.typeScale.control
+            color: settings.theme.ink
+        }
+        Segmented {
+            objectName: "mediaArtworkModeChoice"
+            Layout.fillWidth: true
+            theme: settings.theme
+            label: "앨범 표지 표시"
+            current: settings.options.mediaArtworkMode
+            options: [["off", "표지 끄기"], ["local", "로컬 표지"], ["all", "온라인 포함"]]
+            onChosen: value => settings.theme.setOption("mediaArtworkMode", value)
+        }
+        Text {
+            Layout.fillWidth: true
+            text: "로컬 표지는 기기에 저장된 이미지만 표시합니다. 온라인 포함을 선택하면 표지 제공 서버에 이미지 요청을 보냅니다. 제어 센터에도 같은 설정이 적용됩니다."
+            wrapMode: Text.Wrap
+            font.family: settings.theme.fontFamily
+            font.variableAxes: settings.theme.fontAxes(Font.Normal)
+            font.pixelSize: settings.theme.typeScale.caption + 1
+            color: settings.theme.secondary
+        }
+        Group {
+            theme: settings.theme
+            AdjustRow {
+                theme: settings.theme
+                title: "앞뒤로 이동하는 간격"
+                keyName: "mediaSeekStep"
+                value: settings.options.mediaSeekStep
+                minimum: 5
+                maximum: 60
+                increment: 5
+                unit: "초"
+                divider: false
+                onSettled: amount => settings.theme.setOption("mediaSeekStep", amount)
+            }
+        }
+        Text {
+            Layout.fillWidth: true
+            text: "아일랜드에 초점이 있을 때 Space로 재생·일시 정지, ←·→로 앞뒤 이동, Ctrl+←·→로 이전·다음 곡을 선택할 수 있습니다."
+            wrapMode: Text.Wrap
+            font.family: settings.theme.fontFamily
+            font.variableAxes: settings.theme.fontAxes(Font.Normal)
+            font.pixelSize: settings.theme.typeScale.caption + 1
+            color: settings.theme.secondary
+        }
+    }
 }

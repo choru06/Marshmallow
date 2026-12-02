@@ -116,8 +116,26 @@ ColumnLayout {
                 current: settings.options.widgetClockFormat
                 onChosen: value => settings.theme.setOption("widgetClockFormat", value)
             }
+            Caption { text: "달력의 첫 요일"; Accessible.role: Accessible.Heading }
+            Segmented {
+                objectName: "calendarWeekStart"
+                theme: settings.theme
+                Layout.fillWidth: true
+                label: "달력의 첫 요일"
+                options: [["system", "시스템"], ["monday", "월요일"], ["sunday", "일요일"]]
+                current: settings.options.calendarWeekStart
+                onChosen: value => settings.theme.setOption("calendarWeekStart", value)
+            }
             Group {
                 theme: settings.theme
+                ListRow {
+                    objectName: "tasksShowCompleted"
+                    theme: settings.theme
+                    text: "완료한 할 일 표시"
+                    toggle: true
+                    current: settings.options.tasksShowCompleted
+                    onClicked: settings.theme.toggleOption("tasksShowCompleted")
+                }
                 ListRow {
                     theme: settings.theme
                     text: "마시멜로 표시"

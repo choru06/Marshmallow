@@ -8,7 +8,7 @@ Rectangle {
     default property alias rows: column.data
     Layout.fillWidth: true
     implicitHeight: column.implicitHeight
-    radius: 16
+    radius: theme.radius
     color: theme.card
     ColumnLayout {
         id: column
