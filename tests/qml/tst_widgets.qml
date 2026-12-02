@@ -89,6 +89,17 @@ Item {
             media: media
         }
     }
+    // The desktop board: a fixed area between the top bar and the dock.
+    Shell.WidgetBoard {
+        id: fitBoard
+        x: 2000
+        visible: false
+        shell: scene
+        media: media
+        width: implicitWidth
+        fitWidth: 0
+        fitHeight: 0
+    }
     SignalSpy { id: completion; target: countdown; signalName: "completed" }
 
     TestCase {
@@ -343,6 +354,101 @@ Item {
             verify(point.y >= 0 && point.y <= viewport.height, "last card stays reachable by scrolling");
             mouseClick(toggle);
             compare(media.toggles, 1);
+        }
+    }
+    TestCase {
+        name: "DesktopWidgetFit"
+        when: windowShown
+        readonly property var four: ["clock", "timer", "memo", "media"]
+        function init() {
+            countdown.cancel();
+            theme.widgetOrder = ["clock", "timer", "memo", "media"];
+            theme.widgetEnabled = four;
+            theme.widgetSize = "comfortable";
+            theme.memo = "첫 줄\n둘째 줄\n셋째 줄\n넷째 줄\n다섯째 줄";
+            media.present = true;
+            fitBoard.alignBottom = false;
+        }
+        function cleanup() { fitBoard.fitWidth = 0; fitBoard.fitHeight = 0; theme.memo = ""; }
+        function settle() {
+            // Two passes: a compaction re-measures the cards once.
+            for (let i = 0; i < 4; i++) wait(30);
+        }
+        function card(id) { return findChild(fitBoard, "widget-" + id); }
+        function cardHeight(id) { return card(id).item.implicitHeight; }
+        function assertWhole() {
+            for (const id of fitBoard.widgetIds) {
+                const item = card(id);
+                if (!item.visible) continue;
+                verify(item.y >= 0 && item.y + cardHeight(id) <= fitBoard.fitHeight + 0.5,
+                       id + " is drawn whole: " + item.y + "+" + cardHeight(id) + " <= " + fitBoard.fitHeight);
+                verify(item.x + item.width <= fitBoard.fitWidth + 0.5, id + " stays inside the width");
+                compare(fitBoard.implicitHeight <= fitBoard.fitHeight + 0.5, true);
+            }
+        }
+        function test_room_to_spare_keeps_one_comfortable_column() {
+            fitBoard.fitWidth = 1200;
+            fitBoard.fitHeight = 2000;
+            settle();
+            compare(fitBoard.compact, false);
+            compare(fitBoard.columnCount, 1);
+            compare(fitBoard.columnWidth, 368);
+            compare(fitBoard.shownIds.join(), four.join());
+            compare(fitBoard.omittedIds.length, 0);
+            assertWhole();
+        }
+        function test_short_wide_area_flows_into_more_columns_in_order() {
+            fitBoard.fitWidth = 1600;
+            fitBoard.fitHeight = 320;
+            settle();
+            compare(fitBoard.compact, false, "columns are used before cards shrink: "
+                    + four.map(id => id + "=" + cardHeight(id)).join(" "));
+            verify(fitBoard.columnCount > 1);
+            compare(fitBoard.omittedIds.length, 0);
+            assertWhole();
+            // The user's order reads down each column, then across.
+            const ids = fitBoard.shownIds.slice().sort((a, b) => card(a).x - card(b).x || card(a).y - card(b).y);
+            compare(ids.join(), four.join());
+            compare(fitBoard.implicitWidth, fitBoard.columnCount * 368 + (fitBoard.columnCount - 1) * 12);
+        }
+        function test_no_room_compacts_then_leaves_out_whole_cards_from_the_end() {
+            fitBoard.fitWidth = 380;
+            fitBoard.fitHeight = 420;
+            settle();
+            compare(fitBoard.compact, true, "cards compact when the chosen size cannot hold them");
+            compare(fitBoard.columnWidth, 300);
+            verify(fitBoard.omittedIds.length > 0);
+            const kept = four.slice(0, four.length - fitBoard.omittedIds.length);
+            compare(fitBoard.shownIds.join(), kept.join(), "the last cards in the order are left out first");
+            for (const id of fitBoard.omittedIds) compare(card(id).visible, false);
+            assertWhole();
+            // Room again: everything returns at the chosen size.
+            fitBoard.fitHeight = 2000;
+            settle();
+            compare(fitBoard.omittedIds.length, 0);
+            compare(fitBoard.compact, false);
+        }
+        function test_bottom_placement_hangs_columns_from_the_bottom() {
+            fitBoard.alignBottom = true;
+            fitBoard.fitWidth = 1200;
+            fitBoard.fitHeight = 320;
+            settle();
+            for (const id of fitBoard.shownIds) {
+                const item = card(id);
+                const last = fitBoard.shownIds.filter(other => card(other).x === item.x)
+                    .every(other => card(other).y + cardHeight(other) <= item.y + cardHeight(id) + 0.5);
+                if (last) compare(Math.round(item.y + cardHeight(id)), Math.round(fitBoard.implicitHeight));
+            }
+            assertWhole();
+        }
+        function test_chosen_compact_size_is_kept() {
+            theme.widgetSize = "compact";
+            fitBoard.fitWidth = 1200;
+            fitBoard.fitHeight = 2000;
+            settle();
+            compare(fitBoard.compact, true);
+            compare(fitBoard.autoCompact, false);
+            compare(fitBoard.columnWidth, 300);
         }
     }
 }

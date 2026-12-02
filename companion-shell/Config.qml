@@ -74,6 +74,8 @@ Scope {
     property var customProfiles: []
     property string memo: ""
     property bool tipsSeen: false
+    // Runtime only, never saved: screen name -> desktop widgets that did not fit there.
+    property var widgetOverflow: ({})
     readonly property var defaultPinned: ["org.kde.dolphin", "firefox", "org.kde.konsole", "org.kde.kate", "systemsettings"]
     property string fontChoice: "rounded"
     property bool useSystemFont: false
@@ -515,6 +517,12 @@ Scope {
     }
     function resetCustomization() {
         return replaceCustomization(SettingsSchema.profile(normalized({})), "모양·위젯·아일랜드를 기본값으로 되돌렸습니다.");
+    }
+    function reportWidgetOverflow(screen, ids) {
+        const next = Object.assign({}, widgetOverflow);
+        if (Array.isArray(ids) && ids.length > 0) next[screen] = ids.slice();
+        else delete next[screen];
+        if (JSON.stringify(next) !== JSON.stringify(widgetOverflow)) widgetOverflow = next;
     }
     function widgetName(key) {
         const found = widgetCatalog.find(item => item.key === key);

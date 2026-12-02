@@ -202,6 +202,26 @@ Item {
             wait(20);
             compare(control("widgetBoardChoices").enabled, true);
         }
+        function test_widgets_left_out_for_lack_of_room_are_named() {
+            workspace.appearance.selectedSection = "widgets";
+            config.applyOptions(config.normalized({desktopWidget: true, widgetEnabled: ["clock", "tasks", "weather"]}));
+            wait(20);
+            compare(control("widgetOverflowNote").visible, false);
+            // Reported by a screen's desktop board; runtime only, never saved.
+            config.reportWidgetOverflow("DP-1", ["weather", "tasks"]);
+            wait(20);
+            const note = control("widgetOverflowNote");
+            compare(note.visible, true);
+            // Named in the user's order, which is also the order they come back in.
+            verify(note.text.indexOf("할 일, 날씨") >= 0, note.text);
+            compare(control("widgetToggle_weather").note, "자리 없음");
+            compare(control("widgetToggle_clock").note, "");
+            verify(!("widgetOverflow" in config.currentOptions()), "the overflow is not a setting");
+            config.reportWidgetOverflow("DP-1", []);
+            wait(20);
+            compare(control("widgetOverflowNote").visible, false);
+            compare(control("widgetToggle_weather").note, "");
+        }
         function test_widget_rows_survive_unrelated_edits() {
             workspace.appearance.selectedSection = "widgets";
             wait(20);

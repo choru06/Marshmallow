@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Controls
 import Quickshell
 import Quickshell.Wayland
 
@@ -25,8 +24,10 @@ PanelWindow {
     margins.bottom: 88
     margins.left: 8
     margins.right: 8
-    implicitWidth: Math.max(1, Math.min(theme.widgetSize === "compact" ? 332 : 400, shell.targetScreen.width - 16))
-    implicitHeight: Math.max(1, Math.min(board.implicitHeight + 2 * pad, shell.targetScreen.height - 152))
+    // The cards always fit between the top bar and the dock: more columns when
+    // there is room, compact cards when there is not, whole cards left out last.
+    implicitWidth: Math.max(1, board.implicitWidth + 2 * pad)
+    implicitHeight: Math.max(1, board.implicitHeight + 2 * pad)
     color: "transparent"
     mask: Region { item: viewport }
     exclusionMode: ExclusionMode.Ignore
@@ -34,15 +35,29 @@ PanelWindow {
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.OnDemand
     WlrLayershell.layer: WlrLayer.Bottom
 
-    FocusScrollView {
+    Item {
         id: viewport
-        anchors.fill: parent
-        anchors.margins: desktop.pad
+        x: desktop.pad
+        y: desktop.pad
+        width: board.implicitWidth
+        height: board.implicitHeight
         WidgetBoard {
             id: board
-            width: viewport.availableWidth
+            width: viewport.width
+            fitWidth: Math.max(0, desktop.shell.targetScreen.width - desktop.margins.left - desktop.margins.right - 2 * desktop.pad)
+            fitHeight: Math.max(0, desktop.shell.targetScreen.height - desktop.margins.top - desktop.margins.bottom - 2 * desktop.pad)
+            alignBottom: desktop.bottomSide
             shell: desktop.shell
             media: desktop.media
         }
     }
+    // Settings name the cards this screen had to leave out.
+    readonly property var omitted: theme.desktopWidget ? board.omittedIds : []
+    readonly property string screenKey: shell.targetScreen ? String(shell.targetScreen.name) : ""
+    function reportOverflow(ids) {
+        if (typeof theme.reportWidgetOverflow === "function") theme.reportWidgetOverflow(screenKey, ids);
+    }
+    onOmittedChanged: reportOverflow(omitted)
+    Component.onCompleted: reportOverflow(omitted)
+    Component.onDestruction: reportOverflow([])
 }

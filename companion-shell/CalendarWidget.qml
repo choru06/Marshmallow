@@ -22,7 +22,8 @@ FocusScope {
     readonly property int selectedIndex: leadingDays + selectedDate.getDate() - 1
     readonly property alias gridViewport: dates
     // 7 × 44 px fits the control centre at 1280×800; wider panels stretch cells.
-    readonly property int minimumCell: 44
+    // Narrow desktop cards may lower this so all seven days fit without scrolling.
+    property int minimumCell: 44
     implicitHeight: layout.implicitHeight
     signal dateSelected(date value)
 

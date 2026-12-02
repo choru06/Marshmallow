@@ -13,6 +13,11 @@ ColumnLayout {
     // The last deleted task, offered back for a few seconds.
     property var undoItem: null
     property int undoIndex: -1
+    // 0 lists every task; a desktop card shows the first few and links to the page.
+    property int rowLimit: 0
+    readonly property var shownItems: rowLimit > 0 ? tasks.visibleItems.slice(0, rowLimit) : tasks.visibleItems
+    readonly property int moreCount: tasks.visibleItems.length - shownItems.length
+    signal showAllRequested()
     spacing: 10
     Timer { id: undoWindow; interval: 6000; onTriggered: { widget.undoItem = null; widget.undoIndex = -1; } }
     TasksState { id: tasks; theme: widget.theme }
@@ -142,7 +147,7 @@ ColumnLayout {
     }
     Repeater {
         id: rows
-        model: tasks.visibleItems
+        model: widget.shownItems
         RowLayout {
             id: taskRow
             required property var modelData
@@ -218,6 +223,16 @@ ColumnLayout {
                 onClicked: widget.changeTask(taskRow.taskId, true)
             }
         }
+    }
+    TouchButton {
+        objectName: "tasksMore"
+        theme: widget.theme
+        Layout.fillWidth: true
+        visible: widget.moreCount > 0
+        baseHeight: 48
+        plain: true
+        text: "할 일 " + widget.moreCount + "개 더 보기"
+        onClicked: widget.showAllRequested()
     }
     Text {
         visible: tasks.visibleItems.length === 0

@@ -7,6 +7,14 @@ ColumnLayout {
     id: settings
     required property var theme
     readonly property var options: theme.editingOptions
+    // Cards a screen could not fit whole (reported by the desktop board, never saved).
+    readonly property var omitted: {
+        const overflow = theme.widgetOverflow || {};
+        const ids = [];
+        for (const key of Object.keys(overflow))
+            for (const id of overflow[key]) if (!ids.includes(id)) ids.push(id);
+        return options.widgetOrder.filter(id => ids.includes(id));
+    }
     spacing: 16
 
     component Caption: Text {
@@ -51,6 +59,7 @@ ColumnLayout {
                     text: settings.theme.widgetName(widgetRow.modelData)
                     toggle: true
                     current: settings.options.widgetEnabled.indexOf(widgetRow.modelData) >= 0
+                    note: settings.omitted.includes(widgetRow.modelData) ? "자리 없음" : ""
                     divider: false
                     onClicked: settings.theme.toggleWidget(widgetRow.modelData)
                 }
@@ -76,6 +85,13 @@ ColumnLayout {
                 }
             }
         }
+    }
+    Caption {
+        objectName: "widgetOverflowNote"
+        visible: settings.options.desktopWidget && settings.omitted.length > 0
+        text: "화면에 자리가 모자라 " + settings.omitted.map(id => settings.theme.widgetName(id)).join(", ")
+            + " 위젯을 표시하지 못했습니다. 목록의 아래쪽 위젯부터 빠집니다. 순서를 바꾸거나 일부를 끄세요."
+        color: settings.theme.berry
     }
     Caption {
         visible: settings.options.desktopWidget && settings.options.widgetEnabled.length === 0

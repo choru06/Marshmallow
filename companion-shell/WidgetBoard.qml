@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
+import "WidgetLayout.js" as WidgetLayout
 
 // The board also works off screen, independently of the Wayland window around it.
 FocusScope {
@@ -9,9 +10,101 @@ FocusScope {
     property var media: null
     readonly property var theme: shell.theme
     readonly property var timer: shell.shellTimer
-    readonly property bool compact: theme.widgetSize === "compact"
+    // The space the board may use. Without it (0), the board is one column of
+    // its own width that grows downwards, as inside a scrolling page.
+    property real fitWidth: 0
+    property real fitHeight: 0
+    // Columns hang from the bottom edge when the board sits at the bottom.
+    property bool alignBottom: false
+    readonly property bool fitting: fitWidth > 0 && fitHeight > 0
+    readonly property bool userCompact: theme.widgetSize === "compact"
+    // Cards compact themselves when the chosen size cannot hold every card.
+    property bool autoCompact: false
+    readonly property bool compact: userCompact || autoCompact
     readonly property var widgetIds: theme.widgetOrder.filter(id => theme.widgetEnabled.includes(id))
-    implicitHeight: stack.implicitHeight
+    readonly property int gap: 12
+    readonly property int comfortableColumn: 368
+    readonly property int compactColumn: 300
+    // Only used while fitting; otherwise each card takes the board's width.
+    readonly property real columnWidth: fitting ? Math.max(1, Math.min(fitWidth, compact ? compactColumn : comfortableColumn)) : 0
+    property int columnCount: 1
+    // Enabled cards that are drawn, and those left out because they cannot fit whole.
+    property var shownIds: widgetIds
+    property var omittedIds: []
+    property var placements: ({})
+    property real boardHeight: 0
+    property bool layoutPending: false
+    // Last measured heights per card in each size; a compacted board decides
+    // with the comfortable heights so it cannot flip back and forth.
+    property var comfortableHeights: ({})
+    property var compactHeights: ({})
+    implicitWidth: fitting ? columnCount * columnWidth + (columnCount - 1) * gap : 0
+    implicitHeight: boardHeight
+
+    function scheduleLayout() {
+        if (layoutPending) return;
+        layoutPending = true;
+        Qt.callLater(relayout);
+    }
+    function measuredHeights() {
+        const heights = {};
+        for (let index = 0; index < cards.count; index++) {
+            const card = cards.itemAt(index);
+            if (card && card.item) heights[card.modelData] = card.item.implicitHeight;
+        }
+        return heights;
+    }
+    function relayout() {
+        layoutPending = false;
+        const ids = widgetIds;
+        const measured = measuredHeights();
+        const cache = Object.assign({}, compact ? compactHeights : comfortableHeights, measured);
+        if (compact) compactHeights = cache; else comfortableHeights = cache;
+        if (fitting && !userCompact) {
+            const full = {};
+            for (const id of ids) full[id] = comfortableHeights[id] !== undefined ? comfortableHeights[id] : (measured[id] || 0);
+            const roomy = WidgetLayout.fit(ids, full, fitHeight,
+                WidgetLayout.maxColumns(fitWidth, Math.min(fitWidth, comfortableColumn), gap), gap);
+            const needed = roomy.omitted.length > 0;
+            if (needed !== autoCompact) {
+                autoCompact = needed;
+                // Measure again once the cards have taken their new size.
+                scheduleLayout();
+            }
+        } else if (autoCompact) {
+            autoCompact = false;
+            scheduleLayout();
+        }
+        const result = fitting
+            ? WidgetLayout.fit(ids, measured, fitHeight, WidgetLayout.maxColumns(fitWidth, columnWidth, gap), gap)
+            : WidgetLayout.fit(ids, measured, Infinity, 1, gap);
+        const columnHeights = [];
+        for (const id of result.shown) {
+            const bottom = result.positions[id].y + (measured[id] || 0);
+            const column = result.positions[id].column;
+            columnHeights[column] = Math.max(columnHeights[column] || 0, bottom);
+        }
+        const next = {};
+        for (const id of result.shown) {
+            const place = result.positions[id];
+            next[id] = {
+                x: place.column * (columnWidth + gap),
+                y: place.y + (alignBottom ? result.height - columnHeights[place.column] : 0)
+            };
+        }
+        placements = next;
+        columnCount = result.columns;
+        boardHeight = result.height;
+        if (shownIds.join() !== result.shown.join()) shownIds = result.shown;
+        if (omittedIds.join() !== result.omitted.join()) omittedIds = result.omitted;
+    }
+    onWidgetIdsChanged: scheduleLayout()
+    onFitWidthChanged: scheduleLayout()
+    onFitHeightChanged: scheduleLayout()
+    onAlignBottomChanged: scheduleLayout()
+    onColumnWidthChanged: scheduleLayout()
+    onUserCompactChanged: scheduleLayout()
+    Component.onCompleted: scheduleLayout()
 
     function clock(seconds) {
         const value = Math.max(0, Math.ceil(seconds));
@@ -37,9 +130,10 @@ FocusScope {
         property string widgetId: ""
         // One settings entry for the whole board, on its first card, instead
         // of the same gear repeated on every card.
-        readonly property bool showSettings: board.widgetIds.length > 0 && board.widgetIds[0] === widgetId
+        readonly property bool showSettings: board.shownIds.length > 0 && board.shownIds[0] === widgetId
         default property alias contents: body.data
-        implicitHeight: body.implicitHeight + 28
+        readonly property int inset: board.compact ? 12 : 14
+        implicitHeight: body.implicitHeight + 2 * inset
         radius: typeof board.theme.surfaceRoundness === "number" ? board.theme.surfaceRoundness : 24
         // DesktopWidgets has no compositor blur region; keep its text bed opaque.
         color: typeof board.theme.surfaceColor === "function"
@@ -51,8 +145,8 @@ FocusScope {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
-            anchors.margins: 14
-            spacing: 10
+            anchors.margins: frame.inset
+            spacing: board.compact ? 8 : 10
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 8
@@ -83,16 +177,28 @@ FocusScope {
         }
     }
 
-    Column {
+    Item {
         id: stack
-        width: parent.width
-        spacing: 12
+        width: board.fitting ? board.implicitWidth : parent.width
+        height: board.boardHeight
         Repeater {
+            id: cards
             model: board.widgetIds
             Loader {
+                id: card
                 required property string modelData
-                width: stack.width
+                readonly property var place: board.placements[modelData] || null
+                // A card that cannot fit whole is left out, never drawn cut off.
+                visible: place !== null
+                x: place ? place.x : 0
+                y: place ? place.y : 0
+                width: board.fitting ? board.columnWidth : stack.width
                 objectName: "widget-" + modelData
+                onLoaded: board.scheduleLayout()
+                Connections {
+                    target: card.item
+                    function onImplicitHeightChanged() { board.scheduleLayout(); }
+                }
                 sourceComponent: modelData === "clock" ? clockCard
                                : modelData === "timer" ? timerCard
                                : modelData === "memo" ? memoCard
@@ -125,6 +231,8 @@ FocusScope {
                 Layout.fillWidth: true
                 theme: board.theme
                 today: board.shell.clock.date
+                // A compact column (300px) still shows the whole week.
+                minimumCell: board.compact ? 38 : 44
             }
         }
     }
@@ -136,6 +244,9 @@ FocusScope {
             TasksWidget {
                 Layout.fillWidth: true
                 theme: board.theme
+                // On the desktop the card keeps a bounded height; the page lists all.
+                rowLimit: board.fitting ? (board.compact ? 3 : 5) : 0
+                onShowAllRequested: board.open("tasks")
             }
         }
     }
