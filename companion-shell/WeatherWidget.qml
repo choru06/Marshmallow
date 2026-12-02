@@ -15,6 +15,9 @@ ColumnLayout {
     readonly property bool configured: !!weather && weather.enabled && weather.locationValid
     signal configureRequested()
     spacing: compact ? 8 : 12
+    // Coming back into view (for example after waking the laptop) catches up
+    // at once when the reading is due; refreshIfDue() never adds requests.
+    onVisibleChanged: if (visible && weather && typeof weather.refreshIfDue === "function") weather.refreshIfDue()
 
     RowLayout {
         objectName: "weatherReadingRow"
@@ -109,7 +112,8 @@ ColumnLayout {
         objectName: "weatherStatus"
         Layout.fillWidth: true
         visible: text !== ""
-        text: widget.weather && widget.weather.error ? (widget.reading ? "이전 날씨 · " : "") + widget.weather.error
+        text: widget.weather && widget.weather.loading && widget.reading ? "날씨를 새로 받는 중…"
+            : widget.weather && widget.weather.error ? (widget.reading ? "이전 날씨 · " : "") + widget.weather.error
             : widget.weather && widget.weather.stale ? "이전 날씨입니다. 새로 고쳐 주세요."
             : widget.reading ? "예보 기준 " + Qt.formatDateTime(new Date(widget.reading.updatedAt), "M/d HH:mm") : ""
         textFormat: Text.PlainText

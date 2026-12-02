@@ -133,6 +133,64 @@ TestCase {
         verify(!object.weather.enabled);
         compare(object.weather.data, null);
     }
+    function shellFile(name) { return Qt.resolvedUrl("../fixtures/shell-settings/" + name + "/marshmallow-touch.json"); }
+    function test_weather_scene_follows_the_shell_settings_file_read_only() {
+        const object = view({Mode: "weather", WeatherSource: "manual", ManualScene: "rain", Intensity: 0.8});
+        const scene = findChild(object, "nativeWallpaperScene");
+        const shell = findChild(object, "wallpaperShellSettings");
+        verify(!shell.watching, "no settings file unless the host passes one");
+        compare(scene.scene, "rain");
+        object.shellSettingsUrl = shellFile("follow");
+        tryCompare(scene, "scene", "snow");
+        compare(scene.amount, 0.3);
+        verify(!scene.clockRunning, "the shell's weather motion switch is off");
+        compare(Object.keys(shell.values).sort().join(","),
+                "animationsEnabled,reducedMotion,weatherAnimations,weatherIntensity,weatherSceneMode",
+                "only scene choices are kept; memo and location are dropped");
+        verify(!object.weather.enabled, "the shell's location never enables wallpaper requests");
+        object.configuration = {Mode: "weather", WeatherSource: "manual", ManualScene: "rain", Intensity: 0.8, FollowShell: false};
+        compare(scene.scene, "rain");
+        compare(scene.amount, 0.8);
+        verify(scene.clockRunning);
+        verify(!shell.watching, "opting out stops the watcher");
+        object.configuration = {Mode: "artwork"};
+        verify(!shell.watching, "only the weather mode watches the file");
+        wait(30);
+        compare(network.requests.length, 0);
+    }
+    function test_shell_live_choice_needs_the_wallpapers_own_consent_and_location() {
+        const object = view({Mode: "weather", WeatherSource: "manual", ManualScene: "fog", Intensity: 0.5});
+        const scene = findChild(object, "nativeWallpaperScene");
+        object.shellSettingsUrl = shellFile("live");
+        tryVerify(() => object.shellValues.weatherSceneMode === "live");
+        compare(scene.scene, "fog", "without its own location the wallpaper keeps its own scene");
+        compare(scene.amount, 0.9);
+        verify(scene.reducedMotion, "the shell's reduced motion only ever adds stillness");
+        wait(30);
+        compare(network.requests.length, 0);
+        object.configuration = {Mode: "weather", WeatherSource: "manual", ManualScene: "fog", WeatherEnabled: true,
+            LocationName: "서울", Latitude: 37.56, Longitude: 126.97};
+        tryVerify(() => network.requests.length === 1);
+        network.respond(0, forecast(61, true));
+        compare(scene.scene, "rain");
+    }
+    function test_missing_newer_or_invalid_shell_values_fall_back_to_the_plugin() {
+        const object = view({Mode: "weather", WeatherSource: "manual", ManualScene: "clear", Intensity: 0.4, Animated: false});
+        const scene = findChild(object, "nativeWallpaperScene");
+        const shell = findChild(object, "wallpaperShellSettings");
+        for (const name of ["missing", "newer", "invalid"]) {
+            object.shellSettingsUrl = shellFile("follow");
+            tryCompare(scene, "scene", "snow");
+            object.shellSettingsUrl = shellFile(name);
+            tryCompare(scene, "scene", "clear", 5000, name);
+            compare(Object.keys(shell.values).length, 0, name);
+            compare(scene.amount, 0.4, name);
+            verify(!scene.clockRunning, name);
+        }
+        compare(shell.parse("x".repeat(shell.maxBytes + 1)), ({}));
+        compare(Object.keys(shell.parse("{not json")).length, 0);
+        compare(shell.parse('{"weatherIntensity": 55}').weatherIntensity, 55, "an unversioned file still contributes valid keys");
+    }
     function luminance(color) {
         function linear(value) { return value <= 0.04045 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4); }
         return 0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b);

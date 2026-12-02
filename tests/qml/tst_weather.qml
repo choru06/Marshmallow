@@ -71,8 +71,9 @@ Item {
             scroll.width = 780;
             scroll.height = 860;
             findChild(settings, "weatherLocationSearch").text = "";
-            // Scene try-out controls are a second level (preview only).
-            settings.sceneTryOpen = true;
+            findChild(weather, "weatherWakeRetry").stop();
+            weather.wakeRetry = -1;
+            findChild(settings, "weatherSettingsWidget").visible = true;
             wait(30);
         }
         function activate(name) {
@@ -239,15 +240,88 @@ Item {
             const point = target.mapToItem(scroll, 0, 0);
             verify(point.y >= 0 && point.y + target.height <= scroll.height, "last action stays reachable");
         }
-        function test_scene_tryout_is_a_second_level_and_labelled_preview_only() {
-            settings.sceneTryOpen = false;
-            wait(30);
-            verify(!findChild(settings, "weatherSceneChoices").visible);
-            activate("weatherSceneTryToggle");
+        function test_scene_controls_are_ordinary_and_say_what_follows_them() {
+            compare(findChild(settings, "weatherSceneTryToggle"), null);
             verify(findChild(settings, "weatherSceneChoices").visible);
+            verify(findChild(settings, "weatherAnimationsToggle").visible);
             activate("weatherMode_rain");
             compare(config.editingOptions.weatherSceneMode, "rain");
             store.finishSave();
+            const reach = findChild(settings, "weatherSceneReach").text;
+            verify(reach.includes("바탕화면") && reach.includes("잠금화면") && reach.includes("현재 날씨"));
+            verify(!reach.includes("미리보기 전용"));
+        }
+        function suspend(hours) {
+            // A suspend stops Qt's monotonic timers but not the wall clock.
+            const gap = hours * 60 * 60 * 1000;
+            weather.lastTickAt -= gap;
+            weather.lastAttemptAt -= gap;
+            weather.data = Object.assign({}, weather.data, {fetchedAt: weather.data.fetchedAt - gap});
+        }
+        function test_wake_refreshes_the_due_reading_and_retries_while_the_network_returns() {
+            selectSaved();
+            network.respond(0, forecast(0, 12));
+            weather.tick();
+            compare(network.requests.length, 1, "an ordinary minute is not due");
+            suspend(2);
+            verify(weather.stale);
+            weather.tick();
+            compare(network.requests.length, 2, "the first tick after waking refreshes");
+            compare(findChild(settings, "weatherStatus").text, "날씨를 새로 받는 중…");
+            network.respond(1, {error: true}, 503);
+            const retry = findChild(weather, "weatherWakeRetry");
+            verify(retry.running, "a failure right after waking is retried soon");
+            compare(retry.interval, 20000);
+            retry.stop();
+            retry.triggered();
+            compare(network.requests.length, 3);
+            network.respond(2, forecast(3, 10));
+            verify(!weather.stale);
+            compare(weather.data.temperature, 10);
+            verify(!retry.running);
+            weather.tick();
+            compare(network.requests.length, 3, "back to the 30-minute cadence");
+        }
+        function test_wake_retries_are_bounded_and_need_consent_and_location() {
+            selectSaved();
+            network.respond(0, forecast(0, 12));
+            suspend(1);
+            weather.tick();
+            const retry = findChild(weather, "weatherWakeRetry");
+            const delays = [20000, 60000, 180000];
+            for (let index = 0; index < delays.length; index++) {
+                network.respond(network.requests.length - 1, {error: true}, 503);
+                verify(retry.running);
+                compare(retry.interval, delays[index]);
+                retry.stop();
+                retry.triggered();
+            }
+            compare(network.requests.length, 5);
+            network.respond(4, {error: true}, 503);
+            verify(!retry.running, "after three quick retries only the 30-minute cadence remains");
+            compare(weather.data.temperature, 12, "the old reading is kept and marked");
+            verify(findChild(settings, "weatherStatus").text.startsWith("이전 날씨"));
+            weather.tick();
+            compare(network.requests.length, 5);
+            config.weatherEnabled = false;
+            weather.lastAttemptAt -= 2 * 60 * 60 * 1000;
+            weather.lastTickAt -= 2 * 60 * 60 * 1000;
+            weather.tick();
+            verify(!weather.refreshIfDue());
+            compare(network.requests.length, 5, "no request without weather enabled");
+        }
+        function test_widget_coming_into_view_catches_up_only_when_due() {
+            selectSaved();
+            network.respond(0, forecast(0, 12));
+            const widget = findChild(settings, "weatherSettingsWidget");
+            widget.visible = false;
+            widget.visible = true;
+            compare(network.requests.length, 1, "a fresh reading is not refetched");
+            widget.visible = false;
+            suspend(1);
+            widget.visible = true;
+            compare(network.requests.length, 2);
+            network.respond(1, forecast(0, 9));
         }
         function test_native_settings_and_attribution_have_explicit_touch_actions() {
             activate("weatherOpenLockScreen");

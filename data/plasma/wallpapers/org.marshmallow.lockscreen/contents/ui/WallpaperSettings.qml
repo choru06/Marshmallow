@@ -7,8 +7,9 @@ import "Palettes.js" as Palettes
 import "weather" as Weather
 import "weather/WeatherLogic.js" as WeatherLogic
 
-// cfg_ properties are the native Plasma wallpaper KConfig contract. This view
-// deliberately has no dependency on the companion shell's separate settings.
+// cfg_ properties are the native Plasma wallpaper KConfig contract. The only
+// link to the touch shell is FollowShell: the live view then reads the shell's
+// scene choices read-only (ShellSettings.qml); this form never touches them.
 Controls.ScrollView {
     id: form
     clip: true
@@ -25,6 +26,7 @@ Controls.ScrollView {
     property bool cfg_WeatherEnabled: false
     property string cfg_WeatherSource: "manual"
     property string cfg_ManualScene: "clear"
+    property bool cfg_FollowShell: true
     property bool cfg_ManualDay: true
     property string cfg_LocationName: ""
     property real cfg_Latitude: 91
@@ -40,6 +42,7 @@ Controls.ScrollView {
     property bool cfg_WeatherEnabledDefault: false
     property string cfg_WeatherSourceDefault: "manual"
     property string cfg_ManualSceneDefault: "clear"
+    property bool cfg_FollowShellDefault: true
     property bool cfg_ManualDayDefault: true
     property string cfg_LocationNameDefault: ""
     property real cfg_LatitudeDefault: 91
@@ -163,8 +166,8 @@ Controls.ScrollView {
             wrapMode: Text.WordWrap
         }
         Detail {
-            text: form.tr("이 창에서 적용하면 현재 바탕화면 또는 잠금화면의 배경이 바뀝니다. 셸 위젯의 날씨 설정과는 별도로 저장됩니다.",
-                          "Apply here to change this desktop or lock-screen wallpaper. These options are saved separately from the shell's weather widget.")
+            text: form.tr("이 창에서 적용하면 현재 바탕화면 또는 잠금화면의 배경이 바뀝니다. 여기 설정은 셸과 별도로 저장됩니다.",
+                          "Apply here to change this desktop or lock-screen wallpaper. These options are saved separately from the shell.")
         }
         FieldLabel { text: form.tr("배경 모드", "Wallpaper mode") }
         Combo {
@@ -229,6 +232,21 @@ Controls.ScrollView {
                           "The preview uses the manual scene. After applying, live weather and day/night follow the selected location.")
         }
 
+        Check {
+            objectName: "wallpaperFollowShell"
+            visible: form.weatherMode
+            text: form.tr("터치 셸의 날씨 장면 따르기", "Follow the touch shell's weather scene")
+            checked: form.cfg_FollowShell
+            onToggled: form.cfg_FollowShell = checked
+        }
+        Detail {
+            objectName: "wallpaperFollowShellDetail"
+            visible: form.weatherMode
+            text: form.cfg_FollowShell
+                ? form.tr("셸의 ‘날씨와 배경’에서 고른 장면·날씨 움직임·장면 강도를 씁니다. 셸에서 고른 ‘현재 날씨’는 아래에서 이 배경의 지역과 날씨 요청을 허용했을 때만 따릅니다. 셸 설정이 없으면 아래 값을 씁니다.",
+                          "Uses the scene, weather motion and intensity chosen in the shell's Weather page. The shell's “current weather” is followed only when this wallpaper has its own location and weather permission below. Without shell settings the values below apply.")
+                : form.tr("아래 장면·움직임·강도만 씁니다.", "Only the scene, motion and intensity below are used.")
+        }
         FieldLabel { visible: form.weatherMode; text: form.tr("장면 선택", "Scene source") }
         Combo {
             objectName: "wallpaperWeatherSource"

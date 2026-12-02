@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 5,
+  "animationsEnabled": true,
+  "reducedMotion": false,
+  "weatherEnabled": true,
+  "weatherLocationName": "예시 지역",
+  "weatherLatitude": 37.566,
+  "weatherLongitude": 126.978,
+  "weatherSceneMode": "snow",
+  "weatherAnimations": false,
+  "weatherIntensity": 30,
+  "memo": "예시 메모"
+}
