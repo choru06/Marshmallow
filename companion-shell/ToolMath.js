@@ -50,6 +50,12 @@ function number(text) {
     return Number.isFinite(n) && Math.abs(n) <= 1e12 ? n : null;
 }
 
+// Short, specific messages: what is wrong with this input, not the whole grammar.
+function numberError(text) {
+    if (String(text === undefined || text === null ? "" : text).trim() === "") return "값을 입력하세요.";
+    return "숫자를 확인하세요. 절댓값 1조까지 계산합니다.";
+}
+
 function format(n) {
     if (!Number.isFinite(n)) return "";
     return String(Number(n.toPrecision(12)));
@@ -57,7 +63,7 @@ function format(n) {
 
 function convert(text, categoryId, fromId, toId) {
     var value = number(text);
-    if (value === null) return failure("표현 가능한 숫자를 입력하세요. 절댓값은 1조 이하여야 하며, 0이 아닌 너무 작은 값은 지원하지 않습니다.");
+    if (value === null) return failure(numberError(text));
     var category = categories.find(function(c) { return c.id === categoryId; });
     if (!category) return failure("변환할 종류를 선택하세요.");
     var from = category.units.find(function(u) { return u.id === fromId; });
@@ -96,12 +102,14 @@ function resize(widthText, heightText, targetText, axis) {
     return {ok: true, width: w, height: h, text: w + " × " + h,
             ratio: width / divisor + ":" + height / divisor,
             exact: format(exact), rounded: Math.abs(exact - rounded) > 1e-9,
-            scale: format(target / (axis === "width" ? width : height) * 100)};
+            // A display percentage: 66.67%, not 66.6666666667%.
+            scale: format(Math.round(target / (axis === "width" ? width : height) * 10000) / 100)};
 }
 
 function percent(baseText, amountText, mode) {
     var base = number(baseText), amount = number(amountText);
-    if (base === null || amount === null) return failure("두 칸에 표현 가능한 숫자를 입력하세요. 0이 아닌 너무 작은 값은 지원하지 않습니다.");
+    if (base === null) return failure(numberError(baseText));
+    if (amount === null) return failure(numberError(amountText));
     var value;
     if (mode === "part") value = base * amount / 100;
     else if (mode === "change") {

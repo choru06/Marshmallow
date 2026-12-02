@@ -217,4 +217,15 @@ test("rounded contrast boundaries disclose why the displayed target still fails"
     assert.equal(math.contrast("#777", "#fff").roundedBoundary, 0);
     assert.equal(math.contrast("#000", "#fff").roundedBoundary, 0);
 });
+test("resize reports a readable scale percentage", () => {
+    assert.equal(math.resize("1920", "1080", "1280", "width").scale, "66.67");
+    assert.equal(math.resize("100", "100", "250", "width").scale, "250");
+});
+test("input errors name the actual problem in one short sentence", () => {
+    assert.equal(math.convert("", "length", "m", "cm").error, "값을 입력하세요.");
+    assert.equal(math.convert("  ", "length", "m", "cm").error, "값을 입력하세요.");
+    assert.ok(math.convert("abc", "length", "m", "cm").error.startsWith("숫자를 확인하세요."));
+    assert.equal(math.percent("", "10", "part").error, "값을 입력하세요.");
+    assert.ok(math.percent("10", "x", "part").error.startsWith("숫자를 확인하세요."));
+});
 console.log(`${count} calculation cases passed`);

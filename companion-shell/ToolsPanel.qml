@@ -18,7 +18,7 @@ ColumnLayout {
     function copy(text) {
         if (!text) return;
         Quickshell.clipboardText = text;
-        copyMessage = "복사했습니다";
+        copyMessage = "복사함 · " + (text.length > 40 ? text.slice(0, 39) + "…" : text);
         copied.restart();
     }
     onCurrentToolChanged: {
@@ -74,8 +74,12 @@ ColumnLayout {
         DateCalculator { theme: tools.theme; today: tools.stateModel.clock.date; onCopyRequested: text => tools.copy(text) }
     }
     ToolLabel {
+        objectName: "toolsCopyMessage"
         theme: tools.theme
         visible: tools.height >= 220
-        text: tools.copyMessage || "모든 계산은 기기 안에서 처리합니다."
+        text: tools.copyMessage
+        elide: Text.ElideRight
+        maximumLineCount: 1
+        Accessible.role: Accessible.AlertMessage
     }
 }
