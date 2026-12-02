@@ -57,8 +57,9 @@ class TouchUpdateTests(unittest.TestCase):
         path.write_text(value, encoding="utf-8")
         return path
 
-    def cli(self, *args, code=0, umask=-1):
-        result = subprocess.run([sys.executable, "-B", str(self.source / "touch_session.py"), *args],
+    def cli(self, *args, code=0, umask=-1, installed=False):
+        directory = self.layout.bundle if installed else self.source
+        result = subprocess.run([sys.executable, "-B", str(directory / "touch_session.py"), *args],
                                 capture_output=True, text=True, env=self.env, umask=umask)
         self.assertEqual(result.returncode, code, result.stdout + result.stderr)
         return result
@@ -95,7 +96,38 @@ class TouchUpdateTests(unittest.TestCase):
         self.assertIn("설치되지 않음", output)
         self.cli("update", code=1)
         self.cli("update", "--apply", code=1)
+        self.assertIn("복구할 중단 작업이 없습니다", self.cli("recover").stdout)
+        self.cli("recover", "--apply")
         self.assertFalse(self.profile.exists())
+
+    def test_installed_status_needs_no_distribution_even_with_all_options(self):
+        self.install("--autostart", "--desktop-font", "--gtk3")
+        shutil.rmtree(self.source)
+        before = self.snapshot()
+        result = self.cli("status", "--details", installed=True)
+        self.assertIn("설치 파일: 기록과 내용·권한이 일치합니다", result.stdout)
+        self.assertIn("새 배포본과 비교하지 않았습니다", result.stdout)
+        self.assertNotIn("현재 배포 원본과 같습니다", result.stdout)
+        self.assertIn("GTK 3 · Mint", result.stdout)
+        for options in ((), ("--apply",)):
+            result = self.cli("update", *options, installed=True, code=1)
+            self.assertIn("새로 받은 배포 폴더", result.stderr)
+            self.assertNotIn("파일이 없습니다", result.stderr)
+        self.assertEqual(self.snapshot(), before)
+        self.cli("remove", "--apply", installed=True)
+        self.assertFalse(self.layout.bundle.exists())
+        self.assert_no_journal()
+
+    def test_self_update_rejection_does_not_recover_a_pending_update(self):
+        self.install()
+        self.write_source("companion-shell/Fixture.qml", "new distribution\n")
+        self.interrupt_update("add")
+        before = self.snapshot()
+        self.assertIn("새로 받은 배포 폴더", self.cli("update", "--apply", installed=True, code=1).stderr)
+        self.assertEqual(self.snapshot(), before)
+        self.cli("recover", "--apply")
+        self.assertEqual((self.layout.bundle / "companion-shell/Fixture.qml").read_text(), "import QtQuick\nItem {}\n")
+        self.assert_no_journal()
 
     def test_status_noop_and_update_preview_leave_every_file_untouched(self):
         self.install("--autostart", "--desktop-font", "--gtk3")
@@ -306,12 +338,12 @@ class TouchUpdateTests(unittest.TestCase):
         self.assertFalse(self.layout.targets["gtk3-Cream"].exists())
 
     def test_option_flags_and_apply_status_are_rejected_before_writes(self):
-        for action in ("update", "status"):
+        for action in ("update", "status", "recover"):
             for flag in ("--autostart", "--desktop-font", "--gtk3"):
                 with self.subTest(action=action, flag=flag):
                     self.cli(action, flag, code=2)
         self.cli("status", "--apply", code=2)
-        for action in ("install", "remove"):
+        for action in ("install", "remove", "recover"):
             self.cli(action, "--details", "--apply", code=2)
         self.assertFalse(self.profile.exists())
 
@@ -340,13 +372,66 @@ class TouchUpdateTests(unittest.TestCase):
                 elif change == "permissions": target.chmod(mode ^ 0o100)
                 else: extra.write_bytes(b"personal notes\n")
                 before = self.snapshot()
-                self.cli("status", code=1)
-                self.cli("update", "--apply", code=1)
+                expected = {
+                    "edit": '수정 "companion-shell/Fixture.qml"',
+                    "missing": '제거 "companion-shell/Fixture.qml"',
+                    "symlink": "Fixture.qml",
+                    "permissions": '권한 "companion-shell/Fixture.qml"',
+                    "extra": '추가 "personal.txt"',
+                }[change]
+                for arguments in (("status", "--details"), ("update", "--apply"), ("remove", "--apply")):
+                    self.assertIn(expected, self.cli(*arguments, code=1).stderr)
                 self.assertEqual(self.snapshot(), before)
                 if target.is_symlink(): target.unlink()
                 target.write_bytes(original)
                 target.chmod(mode)
                 extra.unlink(missing_ok=True)
+
+    def test_installed_drift_report_limits_details_and_preserves_every_file(self):
+        self.install()
+        for index in range(12):
+            (self.layout.bundle / f"personal-{index:02}.txt").write_text("keep me\n")
+        before = self.snapshot()
+        result = self.cli("status", "--details", installed=True, code=1)
+        self.assertIn("추가 12", result.stderr)
+        self.assertIn('추가 "personal-07.txt"', result.stderr)
+        self.assertNotIn("personal-08.txt", result.stderr)
+        self.assertIn("그 밖의 변경 4개", result.stderr)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_malformed_receipt_mode_details_still_stop_cleanly_without_writes(self):
+        self.install()
+        for modes in ({}, [], {".": "invalid"}):
+            with self.subTest(modes=modes):
+                record = self.receipt()
+                record["units"]["bundle"]["modes"] = modes
+                self.layout.receipt.write_bytes(session.json_bytes(record))
+                before = self.snapshot()
+                for arguments in (("status", "--details"), ("update", "--apply"), ("remove", "--apply")):
+                    result = self.cli(*arguments, code=1)
+                    self.assertIn("중단했습니다", result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
+                self.assertEqual(self.snapshot(), before)
+
+    def test_config_mismatch_names_recorded_root_without_writes(self):
+        self.install("--autostart")
+        wrong_config = str(self.root / "different settings")
+        before = self.snapshot()
+        result = self.cli("status", "--config-home", wrong_config, code=1)
+        self.assertIn("설치 당시 설정 경로", result.stderr)
+        self.assertIn("--config-home", result.stderr)
+        self.assertIn(str(self.layout.config), result.stderr)
+        self.assertEqual(self.snapshot(), before)
+        self.write_source("companion-shell/Fixture.qml", "next\n")
+        self.interrupt_update("remove")
+        before = self.snapshot()
+        for arguments in (("status",), ("recover",), ("recover", "--apply")):
+            result = self.cli(*arguments, "--config-home", wrong_config, code=1)
+            self.assertIn(str(self.layout.config), result.stderr)
+            self.assertNotIn(wrong_config, result.stderr)
+        self.assertEqual(self.snapshot(), before)
+        self.cli("recover", "--apply")
+        self.assert_no_journal()
 
     def test_missing_or_linked_source_does_not_touch_installed_copy(self):
         self.install()
@@ -401,7 +486,7 @@ class TouchUpdateTests(unittest.TestCase):
         self.assert_no_journal()
         self.cli("update", "--apply")
 
-    def interrupt_update(self, boundary):
+    def interrupt_update(self, boundary, *, action="update", installed=False):
         script = """
 import os, sys
 from pathlib import Path
@@ -409,12 +494,13 @@ sys.path.insert(0, sys.argv[1])
 import touch_session as session
 layout = session.Layout(Path(os.environ['XDG_DATA_HOME']), Path(os.environ['XDG_CONFIG_HOME']))
 boundary = sys.argv[2]
+action = sys.argv[3]
 real_move = session.move_new
 def move(source, destination):
     real_move(source, destination)
     if ((boundary == 'remove' and source == layout.bundle)
         or (boundary == 'add' and destination == layout.bundle)
-        or (boundary == 'receipt' and destination == layout.receipt)):
+        or (boundary == 'receipt' and (source if action == 'remove' else destination) == layout.receipt)):
         os._exit(73)
 session.move_new = move
 real_publish = session.publish_update
@@ -423,12 +509,86 @@ def publish(path, record):
     if boundary == 'commit' and record['committed']:
         os._exit(73)
 session.publish_update = publish
-sys.argv = ['touch_session.py', 'update', '--apply']
+sys.argv = ['touch_session.py', action, '--apply']
 session.run()
 """
-        result = subprocess.run([sys.executable, "-B", "-c", script, str(self.source), boundary],
+        directory = self.layout.bundle if installed else self.source
+        result = subprocess.run([sys.executable, "-B", "-c", script, str(directory), boundary, action],
                                 env=self.env, text=True, capture_output=True)
         self.assertEqual(result.returncode, 73, result.stdout + result.stderr)
+
+    def test_recover_only_rolls_back_uncommitted_update_without_applying_new_source(self):
+        self.install("--autostart", "--desktop-font", "--gtk3")
+        old = self.snapshot(metadata=False)
+        for boundary in ("remove", "add", "receipt"):
+            with self.subTest(boundary=boundary):
+                self.write_source("companion-shell/Fixture.qml", boundary + "\n")
+                self.interrupt_update(boundary)
+                interrupted = self.snapshot()
+                preview = self.cli("recover").stdout
+                self.assertIn("이전의 설치 상태로 되돌립니다", preview)
+                self.assertIn("미리보기", preview)
+                pending = self.cli("status", code=1).stderr
+                self.assertIn("새로 받은 배포 폴더", pending)
+                self.assertIn("touch_session.py recover --apply", pending)
+                self.assertIn(str(self.layout.data), pending)
+                self.assertIn(str(self.layout.config), pending)
+                self.assertEqual(self.snapshot(), interrupted)
+                self.cli("recover", "--apply")
+                self.assertEqual(self.snapshot(metadata=False), old)
+                self.assertIn("업데이트 가능", self.cli("status").stdout)
+                self.assert_no_journal()
+
+    def test_recover_only_cleans_committed_update_without_rolling_it_back(self):
+        self.install()
+        self.write_source("companion-shell/Fixture.qml", "committed update\n")
+        self.interrupt_update("commit")
+        installed = session.signature(self.layout.bundle)
+        receipt = self.layout.receipt.read_bytes()
+        before = self.snapshot()
+        self.assertIn("완료된 작업의 임시 파일을 정리합니다", self.cli("recover").stdout)
+        self.assertEqual(self.snapshot(), before)
+        self.cli("recover", "--apply")
+        self.assertEqual(session.signature(self.layout.bundle), installed)
+        self.assertEqual(self.layout.receipt.read_bytes(), receipt)
+        self.assert_no_journal()
+
+    def test_interrupted_installed_remover_recovers_from_external_distribution_only(self):
+        self.install("--autostart", "--desktop-font", "--gtk3")
+        before = self.snapshot(metadata=False)
+        self.interrupt_update("remove", action="remove", installed=True)
+        self.assertFalse((self.layout.bundle / "touch_session.py").exists())
+        # Recovery is self-contained in the journal, independent of release payloads.
+        shutil.rmtree(self.source / "companion-shell")
+        shutil.rmtree(self.source / "apps/gtk3")
+        interrupted = self.snapshot()
+        self.assertIn("이전의 설치 상태로 되돌립니다", self.cli("recover").stdout)
+        self.assertEqual(self.snapshot(), interrupted)
+        self.cli("recover", "--apply")
+        self.assertEqual(self.snapshot(metadata=False), before)
+        self.assertIn("새 배포본과 비교하지 않았습니다", self.cli("status", installed=True).stdout)
+        self.assert_no_journal()
+
+    def test_recovery_at_remove_receipt_and_commit_boundaries_keeps_private_settings(self):
+        self.install("--autostart", "--desktop-font", "--gtk3")
+        settings = self.layout.config / "marshmallow-touch.json"
+        settings.write_text('{"memo":"keep me"}\n')
+        original = self.snapshot(metadata=False)
+        for boundary in ("receipt", "commit"):
+            with self.subTest(boundary=boundary):
+                self.interrupt_update(boundary, action="remove", installed=True)
+                self.assertFalse((self.layout.bundle / "touch_session.py").exists())
+                before = self.snapshot()
+                preview = self.cli("recover").stdout
+                self.assertIn("임시 파일을 정리합니다" if boundary == "commit" else "이전의 설치 상태로 되돌립니다", preview)
+                self.assertEqual(self.snapshot(), before)
+                self.cli("recover", "--apply")
+                if boundary == "receipt":
+                    self.assertEqual(self.snapshot(metadata=False), original)
+                else:
+                    self.assertFalse(any(path.exists() for path in self.layout.targets.values()))
+                self.assertEqual(settings.read_text(), '{"memo":"keep me"}\n')
+                self.assert_no_journal()
 
     def test_interrupted_update_is_readonly_until_applied_and_resumes(self):
         self.install("--autostart", "--desktop-font", "--gtk3")
@@ -458,7 +618,8 @@ session.run()
         collision = self.layout.bundle / "personal.txt"
         collision.write_bytes(b"keep collision\n")
         before = self.snapshot()
-        self.cli("update", "--apply", code=1)
+        for action in ("recover", "update"):
+            self.cli(action, "--apply", code=1)
         self.assertEqual(self.snapshot(), before)
         self.assertTrue(self.layout.journal.exists())
         self.assertEqual(collision.read_bytes(), b"keep collision\n")
