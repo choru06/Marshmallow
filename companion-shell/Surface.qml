@@ -169,6 +169,9 @@ FocusScope {
         cancelGestures();
         if (settled) {
             pageFade.restart();
+            // Set here: this handler can run before a binding on the animation
+            // has seen the new page, which reversed the slide's direction.
+            pageSlide.from = positionalMotion ? motion.travel * (shown === "controls" || shown === "appearance" ? -2 : 2) : 0;
             pageSlide.restart();
         }
     }
@@ -379,7 +382,6 @@ FocusScope {
                     id: pageSlide
                     target: view
                     property: "pageOffset"
-                    from: view.positionalMotion ? motion.travel * (view.shown === "controls" || view.shown === "appearance" ? -2 : 2) : 0
                     to: 0
                     duration: motion.duration("settle")
                     easing.type: motion.easing("settle")

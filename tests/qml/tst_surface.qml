@@ -224,6 +224,17 @@ Item {
             keyClick(Qt.Key_Escape);
             compare(state.page, "");
         }
+        function test_page_slide_comes_from_the_side_of_the_new_page() {
+            state.openPage("controls");
+            tryCompare(surface, "settled", true, 2000);
+            wait(400);
+            state.openPage("notifications");
+            verify(surface.pageOffset > 0, "a sub page slides in from the right: " + surface.pageOffset);
+            wait(400);
+            state.openPage("controls");
+            verify(surface.pageOffset < 0, "returning slides in from the left: " + surface.pageOffset);
+            wait(400);
+        }
         function test_motion_studio_has_its_own_back_destination() {
             state.openPage("motion");
             waitForRendering(surface);
