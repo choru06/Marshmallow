@@ -74,11 +74,16 @@ def main():
             output = result.stdout + result.stderr
             lines = [line for line in output.splitlines()
                      if line.startswith(("PASS", "FAIL", "Totals", "   Loc", "   Actual", "   Expected", "QWARN", "  "))]
-            print(f"[{name}]")
-            print("\n".join(lines) or output[-3000:])
             # Some system qmltestrunner wrappers exit successfully without
             # executing anything. Such a run must not be reported as a pass.
             ran_tests = any(line.startswith("Totals:") for line in output.splitlines())
+            print(f"[{name}]")
+            if result.returncode != 0 or not ran_tests:
+                # Startup/import errors often live outside Qt's test output
+                # format. Preserve the complete traceback and loader message.
+                print(output.rstrip() or "Qt Quick Test returned no output.")
+            else:
+                print("\n".join(lines))
             if not ran_tests:
                 print("실패: Qt Quick Test 실행 결과를 확인할 수 없습니다.")
             failed = failed or result.returncode != 0 or not ran_tests
