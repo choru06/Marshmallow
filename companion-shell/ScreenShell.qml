@@ -105,15 +105,19 @@ Scope {
                                         || desktopWidgets.keyboardActive || dockKeyboardGrant || (dockKeyboard && dockShown)
     readonly property bool shellHeld: shellFocus.count > 0
     property bool countedFocus: false
+    // KWin's report does not depend on focus, so it is never held back.
+    readonly property bool liveSteady: windowState.item ? windowState.item.focusIndependent === true : false
     function syncWindowState() {
-        if (shellHeld || releaseHold.running) return;
+        const held = shellHeld || releaseHold.running;
+        if (held && !liveSteady) return;
         expandedWindow = liveExpanded;
         fullscreenWindow = liveFullscreen;
-        activeAppId = liveAppId;
+        if (!held) activeAppId = liveAppId;
     }
     readonly property string liveAppId: windowState.item && windowState.item.activeAppId ? windowState.item.activeAppId : ""
     onLiveAppIdChanged: syncWindowState()
     onLiveExpandedChanged: syncWindowState()
+    onLiveSteadyChanged: syncWindowState()
 
     // Island sources. Each loads on its own so a missing service only hides its part.
     Loader { id: mediaState; source: Qt.resolvedUrl("MediaState.qml") }
@@ -340,6 +344,14 @@ Scope {
         function closePage(): void { if (!scene.notificationBusy) scene.page = ""; }
         // For checks: the open page, and whether its sheet has actually been built.
         function pageState(): string { return scene.page + ":" + (content.item ? "ready" : "empty"); }
+        // For checks: the window state this screen follows, and where it came from.
+        function windowReport(): string {
+            const live = windowState.item;
+            return JSON.stringify({screen: scene.targetScreen.name, source: live ? live.source : "none",
+                                   maximized: scene.expandedWindow, fullscreen: scene.fullscreenWindow,
+                                   flatBar: scene.flatClock, showingDesktop: live ? live.report.showingDesktop : false,
+                                   windows: live ? live.report.windows : -1});
+        }
         function startTimer(minutes: int): void { if (minutes > 0 && minutes <= 180) scene.shellTimer.start(minutes); }
         function cancelTimer(): void { scene.shellTimer.cancel(); }
         function pauseTimer(): void { scene.shellTimer.pause(); }

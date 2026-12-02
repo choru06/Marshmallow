@@ -1,2 +1,3 @@
 singleton ActiveWindowMonitor 1.0 ActiveWindowMonitor.qml
+singleton KWinWindowFeed 1.0 KWinWindowFeed.qml
 ActiveWindowState 1.0 ActiveWindowState.qml

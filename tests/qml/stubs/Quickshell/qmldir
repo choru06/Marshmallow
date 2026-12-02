@@ -3,3 +3,4 @@ singleton Quickshell 1.0 Quickshell.qml
 singleton DesktopEntries 1.0 DesktopEntries.qml
 Scope 1.0 Scope.qml
 SystemClock 1.0 SystemClock.qml
+ShellScreen 1.0 ShellScreen.qml

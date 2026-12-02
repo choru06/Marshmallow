@@ -300,6 +300,18 @@ def run(request):
                                 "org.kde.kwin.Script")
         script.run(timeout=3)
 
+        def nudge():
+            # KWin numbers scripts by how many are loaded, so after another script was
+            # unloaded this number can name an older one. start() runs every idle script.
+            if not claimed:
+                try:
+                    scripting.start(timeout=3)
+                except dbus.DBusException:
+                    pass
+            return False
+
+        GLib.timeout_add(1000, nudge)
+
         def timeout():
             loop.quit()
             return False
