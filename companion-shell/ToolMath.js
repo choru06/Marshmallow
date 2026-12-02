@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: MIT
+// Offline calculations shared by the touch tools and their regression tests.
+.pragma library
+
+var categories = [
+    {id: "length", label: "길이", units: [
+        {id: "mm", label: "mm · 밀리미터", scale: 0.001},
+        {id: "cm", label: "cm · 센티미터", scale: 0.01},
+        {id: "m", label: "m · 미터", scale: 1},
+        {id: "km", label: "km · 킬로미터", scale: 1000},
+        {id: "in", label: "in · 인치", scale: 0.0254},
+        {id: "ft", label: "ft · 피트", scale: 0.3048}
+    ]},
+    {id: "angle", label: "각도", units: [
+        {id: "deg", label: "° · 도", scale: Math.PI / 180},
+        {id: "rad", label: "rad · 라디안", scale: 1},
+        {id: "turn", label: "회전", scale: 2 * Math.PI}
+    ]},
+    {id: "mass", label: "질량", units: [
+        {id: "g", label: "g · 그램", scale: 0.001},
+        {id: "kg", label: "kg · 킬로그램", scale: 1},
+        {id: "oz", label: "oz · 온스", scale: 0.028349523125},
+        {id: "lb", label: "lb · 파운드", scale: 0.45359237}
+    ]},
+    {id: "temperature", label: "온도", units: [
+        {id: "C", label: "°C · 섭씨", scale: 1, offset: 273.15},
+        {id: "F", label: "°F · 화씨", scale: 5 / 9, offset: 459.67},
+        {id: "K", label: "K · 켈빈", scale: 1, offset: 0}
+    ]},
+    {id: "data", label: "데이터 용량", units: [
+        {id: "B", label: "B · 바이트", scale: 1},
+        {id: "MB", label: "MB · 1000² B", scale: 1000000},
+        {id: "GB", label: "GB · 1000³ B", scale: 1000000000},
+        {id: "MiB", label: "MiB · 1024² B", scale: 1048576},
+        {id: "GiB", label: "GiB · 1024³ B", scale: 1073741824}
+    ]}
+];
+
+function failure(message) { return {ok: false, error: message}; }
+
+function number(text) {
+    if (typeof text !== "string" && typeof text !== "number") return null;
+    var s = String(text).normalize("NFKC").trim().replace(/−/g, "-");
+    // A comma is a thousands separator, never a decimal separator. Reject 1,2.
+    if (!/^[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d{1,3})?$/.test(s)) return null;
+    var n = Number(s.replace(/,/g, ""));
+    return Number.isFinite(n) && Math.abs(n) <= 1e12 ? n : null;
+}
+
+function format(n) {
+    if (!Number.isFinite(n)) return "";
+    return String(Number(n.toPrecision(12)));
+}
+
+function convert(text, categoryId, fromId, toId) {
+    var value = number(text);
+    if (value === null) return failure("숫자를 입력하세요. 절댓값은 1조 이하여야 합니다.");
+    var category = categories.find(function(c) { return c.id === categoryId; });
+    if (!category) return failure("변환할 종류를 선택하세요.");
+    var from = category.units.find(function(u) { return u.id === fromId; });
+    var to = category.units.find(function(u) { return u.id === toId; });
+    if (!from || !to) return failure("같은 종류의 단위를 선택하세요.");
+    var base = (value + (from.offset || 0)) * from.scale;
+    if (categoryId === "temperature" && base < 0) return failure("절대 영도보다 낮은 온도는 변환할 수 없습니다.");
+    var result = base / to.scale - (to.offset || 0);
+    // Avoid tiny cancellation errors at a known zero (e.g. 32°F → 0°C).
+    if (categoryId === "temperature" && Math.abs(result) < 1e-12) result = 0;
+    if (!Number.isFinite(result)) return failure("결과가 계산 가능한 범위를 벗어났습니다.");
+    return {ok: true, value: result, text: format(result), unit: to.id};
+}
+
+function gcd(a, b) { while (b) { var rest = a % b; a = b; b = rest; } return a; }
+
+function resize(widthText, heightText, targetText, axis) {
+    var width = number(widthText), height = number(heightText), target = number(targetText);
+    if (![width, height, target].every(function(n) { return n !== null && Number.isInteger(n) && n >= 1 && n <= 10000000; }))
+        return failure("크기는 1~10,000,000 사이의 정수로 입력하세요.");
+    if (axis !== "width" && axis !== "height") return failure("기준 축을 선택하세요.");
+    var exact = axis === "width" ? target * height / width : target * width / height;
+    if (exact < 0.5 || exact > 10000000) return failure("계산된 크기가 1~10,000,000 px 범위를 벗어납니다.");
+    var rounded = Math.round(exact);
+    var w = axis === "width" ? target : rounded, h = axis === "height" ? target : rounded;
+    var divisor = gcd(width, height);
+    return {ok: true, width: w, height: h, text: w + " × " + h,
+            ratio: width / divisor + ":" + height / divisor,
+            exact: format(exact), rounded: Math.abs(exact - rounded) > 1e-9,
+            scale: format(target / (axis === "width" ? width : height) * 100)};
+}
+
+function percent(baseText, amountText, mode) {
+    var base = number(baseText), amount = number(amountText);
+    if (base === null || amount === null) return failure("두 칸에 유효한 숫자를 입력하세요.");
+    var value;
+    if (mode === "part") value = base * amount / 100;
+    else if (mode === "change") {
+        if (base <= 0) return failure("증감률의 이전 값은 0보다 커야 합니다.");
+        value = (amount - base) / base * 100;
+    } else if (mode === "discount") {
+        if (base < 0 || amount < 0 || amount > 100) return failure("원래 값은 0 이상, 할인율은 0~100%로 입력하세요.");
+        value = base * (1 - amount / 100);
+    } else return failure("계산 방식을 선택하세요.");
+    if (!Number.isFinite(value)) return failure("결과가 계산 가능한 범위를 벗어났습니다.");
+    return {ok: true, value: value, text: format(value), suffix: mode === "change" ? "%" : ""};
+}
+
+function color(text) {
+    if (typeof text !== "string") return null;
+    var hex = text.trim().replace(/^#/, "");
+    if (/^[0-9a-f]{3}$/i.test(hex)) hex = hex.split("").map(function(c) { return c + c; }).join("");
+    if (!/^[0-9a-f]{6}$/i.test(hex)) return null;
+    var rgb = [0, 2, 4].map(function(at) { return parseInt(hex.slice(at, at + 2), 16); });
+    var r = rgb[0] / 255, g = rgb[1] / 255, b = rgb[2] / 255;
+    var high = Math.max(r, g, b), low = Math.min(r, g, b), delta = high - low;
+    var lightness = (high + low) / 2, hue = 0, saturation = 0;
+    if (delta) {
+        saturation = delta / (1 - Math.abs(2 * lightness - 1));
+        hue = high === r ? ((g - b) / delta) % 6 : high === g ? (b - r) / delta + 2 : (r - g) / delta + 4;
+        hue = (hue * 60 + 360) % 360;
+    }
+    return {hex: "#" + hex.toUpperCase(), rgb: rgb,
+            rgbText: "rgb(" + rgb.join(", ") + ")",
+            hslText: "hsl(" + (Math.round(hue) % 360) + ", " + Math.round(saturation * 100) + "%, " + Math.round(lightness * 100) + "%)"};
+}
+
+function rgbColor(r, g, b) {
+    var values = [r, g, b].map(number);
+    if (!values.every(function(n) { return n !== null && Number.isInteger(n) && n >= 0 && n <= 255; })) return null;
+    return color(values.map(function(n) { return n.toString(16).padStart(2, "0"); }).join(""));
+}
+
+function luminance(rgb) {
+    var linear = rgb.map(function(n) {
+        var s = n / 255;
+        return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+}
+
+function contrast(front, back) {
+    var a = color(front), b = color(back);
+    if (!a || !b) return failure("색은 #RGB 또는 #RRGGBB 형식으로 입력하세요.");
+    var l1 = luminance(a.rgb), l2 = luminance(b.rgb);
+    var ratio = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    // Classification uses the full value, never the rounded display value.
+    return {ok: true, value: ratio, text: ratio.toFixed(2) + ":1", aa: ratio >= 4.5, large: ratio >= 3, aaa: ratio >= 7};
+}
