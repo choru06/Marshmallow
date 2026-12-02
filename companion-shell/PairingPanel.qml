@@ -295,10 +295,10 @@ ColumnLayout {
                     if (panel.busy) return session.pending === "list" ? "열린 창을 확인하고 있습니다…"
                                         : session.pending === "restore" ? "원래 배치로 복원하고 있습니다…" : "창 배치를 적용하고 있습니다…";
                     if (session.message) return session.message;
-                    if (session.canRestore) return "두 창의 자리와 비율을 바꾸거나 원래 배치로 복원할 수 있습니다.";
+                    if (session.canRestore) return "두 창을 나란히 놓았습니다.";
                     if (!session.listed) return "같은 화면과 데스크톱에서 배치할 창 두 개를 고르세요.";
                     if (!session.windows.length) return "현재 선택할 창이 없습니다. 앱 창을 연 뒤 새로고침하세요.";
-                    if (session.selected.length === 2) return "순서를 바꾸려면 선택한 창을 다시 누르세요.";
+                    if (session.selected.length === 2) return "두 창을 골랐습니다. 나란히 배치를 누르세요.";
                     if (session.portrait) return session.selected.length ? "아래쪽에 놓을 창을 고르세요." : "위쪽에 놓을 창부터 고르세요.";
                     return session.selected.length ? "오른쪽에 놓을 창을 고르세요." : "왼쪽에 놓을 창부터 고르세요.";
                 }
@@ -401,7 +401,7 @@ ColumnLayout {
                 font.family: panel.textFamily
                 font.pixelSize: Design.typeScale.caption
                 wrapMode: Text.Wrap
-                text: "최대화·전체 화면 창은 일반 크기로 돌려놓으세요. 칸이 창의 최소 크기보다 크거나 같아야 합니다."
+                text: "최대화한 창은 먼저 일반 크기로 돌려 주세요."
             }
         }
 
