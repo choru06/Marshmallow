@@ -2,7 +2,6 @@
 """Read installed desktop entries without changing or executing them."""
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
-import configparser
 import importlib.util
 import os
 import re
@@ -47,16 +46,35 @@ def localized(keys, key, env):
     return decode_string(keys.get(key, ""))
 
 
+def desktop_entry_keys(text):
+    """The [Desktop Entry] group with Desktop Entry semantics, not INI semantics.
+
+    KConfig and GLib accept a repeated key (the last one wins) and have no
+    continuation lines, so generated Wine/Steam/AppImage entries stay readable.
+    Returns None when the group is missing."""
+    keys, group, found = {}, None, False
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            group = line[1:-1]
+            found = found or group == "Desktop Entry"
+            continue
+        if group != "Desktop Entry":
+            continue
+        key, separator, value = line.partition("=")
+        if separator and key.strip():
+            keys[key.strip()] = value.strip()
+    return keys if found else None
+
+
 def read_desktop(path, app_id, env):
     if not APP_ID.fullmatch(app_id):
         return None
-    parser = configparser.ConfigParser(interpolation=None, strict=True, delimiters=("=",),
-                                     inline_comment_prefixes=None, empty_lines_in_values=False)
-    parser.optionxform = str
-    parser.read_string(read_regular(path, MAX_DESKTOP_BYTES, follow_symlinks=True).decode("utf-8"))
-    if not parser.has_section("Desktop Entry"):
+    keys = desktop_entry_keys(read_regular(path, MAX_DESKTOP_BYTES, follow_symlinks=True).decode("utf-8"))
+    if keys is None:
         return None
-    keys = dict(parser.items("Desktop Entry"))
     if keys.get("Type") != "Application" or keys.get("Hidden", "false").lower() == "true" \
             or keys.get("NoDisplay", "false").lower() == "true":
         return None
@@ -95,7 +113,7 @@ def applications(environment=None):
             seen.add(identifier)
             try:
                 entry = read_desktop(path, identifier, env)
-            except (OSError, UnicodeError, ValueError, configparser.Error):
+            except (OSError, UnicodeError, ValueError):
                 continue
             if entry is not None:
                 entries[identifier] = entry

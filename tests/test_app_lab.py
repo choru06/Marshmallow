@@ -79,6 +79,21 @@ class AppLabTests(unittest.TestCase):
         self.assertFalse({"hidden", "foreign", "private", "missing"}.intersection(entries))
         self.assertEqual(entries["paint"]["rawExec"], "lab-fixture %F")
 
+    def test_desktop_entry_semantics_not_ini_semantics(self):
+        # Generated Wine/Steam/AppImage entries repeat keys; KConfig and GLib keep the last.
+        self.write_entry("wine", "Name=Wine App\nKeywords=one;\nExec=lab-fixture\nKeywords=two;")
+        self.write_entry("indented", "Name=Indented\nComment=First line\n  Exec=lab-fixture\n"
+                         "[Desktop Action New]\nName=New Window\nExec=other")
+        self.write_entry("grouped", "Name=Grouped\nExec=lab-fixture\n[Desktop Action A]\nName=A\n"
+                         "[Desktop Action A]\nName=B\n[Desktop Entry]\nComment=again")
+        entries = catalog.applications(self.env)
+        self.assertEqual(entries["wine"]["keys"]["Keywords"], "two;")
+        self.assertEqual(entries["indented"]["keys"]["Comment"], "First line")
+        self.assertEqual(entries["indented"]["rawExec"], "lab-fixture")
+        self.assertEqual(entries["indented"]["name"], "Indented")
+        self.assertEqual(entries["grouped"]["keys"]["Comment"], "again")
+        self.assertIsNone(catalog.desktop_entry_keys("[Desktop Action A]\nName=A\n"))
+
     def test_non_regular_desktop_entry_does_not_stall_catalog_or_original_icon_scan(self):
         path = self.root / "share/applications/broken.desktop"
         os.mkfifo(path)
