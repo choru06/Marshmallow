@@ -29,20 +29,25 @@ def find_runner(env):
     candidates.append([sys.executable, "-c",
                        "import sys; from PySide6.QtQuickTest import QUICK_TEST_MAIN; "
                        "sys.exit(QUICK_TEST_MAIN('Marshmallow', sys.argv))"])
+    failures = []
     with tempfile.TemporaryDirectory(prefix="mm-qml-probe-") as folder:
         probe = Path(folder) / "tst_runtime.qml"
         probe.write_text('import QtQuick\nimport QtTest\n'
                          'TestCase { name: "RuntimeProbe"; function test_runtime() { verify(true); } }\n',
                          encoding="utf-8")
         for command in candidates:
+            label = command[0] if len(command) == 1 else f"{command[0]} (PySide6.QtQuickTest)"
             try:
                 result = subprocess.run([*command, "-input", str(probe)], env=env,
                                         text=True, capture_output=True, timeout=15)
-            except (OSError, subprocess.TimeoutExpired):
+            except (OSError, subprocess.TimeoutExpired) as error:
+                failures.append(f"{label}: {error}")
                 continue
             output = result.stdout + result.stderr
             if result.returncode == 0 and re.search(r"Using QtTest library 6\.", output) and "Totals:" in output:
                 return command
+            failures.append(f"{label} (exit {result.returncode}):\n{output.strip()[-2000:]}")
+    print("Qt 6 runtime probe diagnostics:\n" + "\n".join(failures), file=sys.stderr)
     return None
 
 

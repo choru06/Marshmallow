@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
 
@@ -127,6 +127,9 @@ jobs:
       - name: Qt 6 부품과 접근성 / Qt 6 components and accessibility
         # Require actual Qt execution; an absent desktop runtime must not turn this gate green.
         run: |
+          # The wheel links to GL/EGL even with the offscreen software renderer.
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libgl1 libegl1
           python3 -m venv "$RUNNER_TEMP/marshmallow-qt"
           "$RUNNER_TEMP/marshmallow-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1
           find companion-shell -name '*.qml' -print0 | xargs -0 "$RUNNER_TEMP/marshmallow-qt/bin/pyside6-qmlformat" --ignore-settings > /dev/null
