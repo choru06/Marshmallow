@@ -71,6 +71,8 @@ Item {
             scroll.width = 780;
             scroll.height = 860;
             findChild(settings, "weatherLocationSearch").text = "";
+            // Scene try-out controls are a second level (preview only).
+            settings.sceneTryOpen = true;
             wait(30);
         }
         function activate(name) {
@@ -97,7 +99,9 @@ Item {
             compare(network.requests.length, 1, "unsaved permission does not request weather");
             store.failSave();
             compare(config.weatherEnabled, false);
-            verify(findChild(settings, "weatherSettingsStatus").text.includes("저장하지 못했습니다"));
+            // The sheet footer shows settingsMessage; the page no longer repeats it.
+            verify(config.settingsMessage.includes("저장하지 못했습니다"));
+            compare(findChild(settings, "weatherSettingsStatus"), null);
             activate("weatherLocation_1835848");
             store.finishSave();
             wait(30);
@@ -234,6 +238,16 @@ Item {
             wait(30);
             const point = target.mapToItem(scroll, 0, 0);
             verify(point.y >= 0 && point.y + target.height <= scroll.height, "last action stays reachable");
+        }
+        function test_scene_tryout_is_a_second_level_and_labelled_preview_only() {
+            settings.sceneTryOpen = false;
+            wait(30);
+            verify(!findChild(settings, "weatherSceneChoices").visible);
+            activate("weatherSceneTryToggle");
+            verify(findChild(settings, "weatherSceneChoices").visible);
+            activate("weatherMode_rain");
+            compare(config.editingOptions.weatherSceneMode, "rain");
+            store.finishSave();
         }
         function test_native_settings_and_attribution_have_explicit_touch_actions() {
             activate("weatherOpenLockScreen");

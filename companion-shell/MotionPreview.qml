@@ -146,7 +146,7 @@ Item {
             objectName: "motionPreviewStage"
             Layout.fillWidth: true
             implicitHeight: preview.compact ? 168 : 216
-            radius: 24
+            radius: Math.max(4, Math.min(preview.theme.radius, 24))
             color: preview.theme.tint
             clip: true
             Accessible.role: Accessible.Grouping
@@ -168,15 +168,6 @@ Item {
                 y: -height * 0.6
                 color: preview.theme.paper
                 opacity: 0.32
-            }
-            Text {
-                anchors.left: parent.left
-                anchors.top: parent.top
-                anchors.margins: 16
-                text: "한 입 미리보기"
-                color: preview.theme.secondary
-                font.family: preview.theme.fontFamily
-                font.pixelSize: preview.theme.typeScale.caption
             }
             Item {
                 id: animatedSample
@@ -259,7 +250,7 @@ Item {
                     raised: true
                 }
                 contentItem: Text {
-                    text: "폭신하게 눌러보세요"
+                    text: "눌러 보기"
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
                     color: preview.theme.ink
@@ -290,12 +281,13 @@ Item {
             }
         }
         Text {
+            objectName: "motionPreviewState"
             Layout.fillWidth: true
-            text: !motion.enabled ? "애니메이션이 꺼져 있어 즉시 바뀝니다."
-                : preview.theme.reducedMotion ? "움직임 줄이기를 반영한 견본입니다."
-                : !motion.spatial ? (motion.fade ? "위치 이동 없이 페이드로 확인합니다." : "이동과 페이드 없이 즉시 바뀝니다.")
-                : preview.mode === "press" ? "버튼을 누르고 살짝 끌어 반응을 확인하세요."
-                : "실제 셸과 같은 설정으로 움직입니다."
+            visible: text !== ""
+            text: !motion.enabled ? "애니메이션이 꺼져 있어 바로 바뀝니다."
+                : preview.theme.reducedMotion ? "움직임 줄이기가 켜져 있습니다."
+                : !motion.spatial ? (motion.fade ? "이동 없이 페이드만 보입니다." : "이동과 페이드 없이 바로 바뀝니다.")
+                : ""
             wrapMode: Text.Wrap
             color: preview.theme.secondary
             font.family: preview.theme.fontFamily

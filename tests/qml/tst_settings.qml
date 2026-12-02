@@ -215,12 +215,15 @@ TestCase {
         compare(config.flavour, "Mint");
         const presets = findChild(appearance, "presetSettings");
         compare(JSON.parse(presets.previousSettings).settings.flavour, "Strawberry");
+        presets.backupOpen = true;
+        waitForRendering(appearance);
         const transfer = findChild(appearance, "customizationJson");
         transfer.text = "{";
         mouseClick(findChild(appearance, "importCustomization"));
         verify(config.settingsMessage.indexOf("JSON") >= 0, "the invalid import action was handled");
         compare(store.writeCount, 1);
         compare(JSON.parse(presets.previousSettings).settings.flavour, "Strawberry");
+        waitForRendering(appearance);
         mouseClick(findChild(appearance, "undoCustomization"));
         store.finishSave();
         compare(config.flavour, "Strawberry");
@@ -235,6 +238,8 @@ TestCase {
         const presets = findChild(appearance, "presetSettings");
         const previous = presets.previousSettings;
         const undo = findChild(appearance, "undoCustomization");
+        // The undo bar appears above the presets once the change is saved.
+        waitForRendering(appearance);
         verify(undo.enabled);
         mouseClick(undo);
         compare(store.writeCount, 2);

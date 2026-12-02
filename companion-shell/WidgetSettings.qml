@@ -23,17 +23,19 @@ ColumnLayout {
             objectName: "desktopWidgetToggle"
             theme: settings.theme
             text: "바탕 화면 위젯"
-            note: "필요한 카드를 고르고 표시 순서를 바꿉니다"
             toggle: true
             current: settings.options.desktopWidget
             divider: false
             onClicked: settings.theme.toggleOption("desktopWidget")
         }
     }
-    Caption { text: "표시할 위젯과 순서"; Accessible.role: Accessible.Heading }
+    Caption { text: "표시할 위젯과 순서"; Accessible.role: Accessible.Heading; enabled: settings.options.desktopWidget; opacity: enabled ? 1 : 0.48 }
+    // The list, place, size, clock style and mascot only affect the desktop board.
     ColumnLayout {
+        objectName: "widgetBoardChoices"
         Layout.fillWidth: true
         spacing: 8
+        enabled: settings.options.desktopWidget
         Repeater {
             model: settings.options.widgetOrder
             RowLayout {
@@ -76,8 +78,9 @@ ColumnLayout {
         }
     }
     Caption {
-        visible: settings.options.widgetEnabled.length === 0
-        text: "선택한 위젯이 없습니다. 위 목록에서 하나 이상 켜 주세요."
+        visible: settings.options.desktopWidget && settings.options.widgetEnabled.length === 0
+        text: "켜진 위젯이 없어 바탕 화면에 아무것도 표시되지 않습니다."
+        color: settings.theme.berry
     }
     GridLayout {
         Layout.fillWidth: true
@@ -89,6 +92,12 @@ ColumnLayout {
             Layout.preferredWidth: 1
             Layout.alignment: Qt.AlignTop
             spacing: 10
+            ColumnLayout {
+                objectName: "widgetBoardLayout"
+                Layout.fillWidth: true
+                spacing: 10
+                enabled: settings.options.desktopWidget
+                opacity: enabled ? 1 : 0.48
             Caption { text: "위치"; Accessible.role: Accessible.Heading }
             Segmented {
                 theme: settings.theme
@@ -116,6 +125,19 @@ ColumnLayout {
                 current: settings.options.widgetClockFormat
                 onChosen: value => settings.theme.setOption("widgetClockFormat", value)
             }
+            Group {
+                theme: settings.theme
+                ListRow {
+                    objectName: "widgetMascotToggle"
+                    theme: settings.theme
+                    text: "마시멜로 표시"
+                    toggle: true
+                    current: settings.options.widgetShowMascot
+                    divider: false
+                    onClicked: settings.theme.toggleOption("widgetShowMascot")
+                }
+            }
+            }
             Caption { text: "달력의 첫 요일"; Accessible.role: Accessible.Heading }
             Segmented {
                 objectName: "calendarWeekStart"
@@ -134,15 +156,8 @@ ColumnLayout {
                     text: "완료한 할 일 표시"
                     toggle: true
                     current: settings.options.tasksShowCompleted
-                    onClicked: settings.theme.toggleOption("tasksShowCompleted")
-                }
-                ListRow {
-                    theme: settings.theme
-                    text: "마시멜로 표시"
-                    toggle: true
-                    current: settings.options.widgetShowMascot
                     divider: false
-                    onClicked: settings.theme.toggleOption("widgetShowMascot")
+                    onClicked: settings.theme.toggleOption("tasksShowCompleted")
                 }
             }
         }
@@ -178,7 +193,7 @@ ColumnLayout {
                     onSettled: amount => settings.theme.setOption("breakMinutes", amount)
                 }
             }
-            Caption { text: "다음에 시작하는 타이머부터 적용합니다. 진행 중인 시간은 그대로 유지됩니다." }
+            Caption { text: "다음 타이머부터 적용됩니다." }
         }
     }
 }

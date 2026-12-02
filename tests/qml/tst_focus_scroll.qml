@@ -121,6 +121,8 @@ Item {
             const name = findChild(appearance, "profileName");
             tabTo(name);
             tryVerify(() => visibleIn(name, appearanceScroll), 1000, "profile name is visible in 300x240 viewport");
+            // Backup is a secondary level; open it before tabbing into the JSON editor.
+            findChild(appearance, "presetSettings").backupOpen = true;
             const json = findChild(appearance, "customizationJson");
             tabTo(json);
             tryVerify(() => visibleIn(json, appearanceScroll), 1000, "JSON input is visible in 300x240 viewport");

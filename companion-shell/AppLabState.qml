@@ -35,7 +35,7 @@ QtObject {
     readonly property bool previewsStale: previews.length > 0 && previewSignature !== iconSignature(profileDraft, theme.isDark)
     readonly property bool canApplyIcon: profileColorsValid && !previewsStale
         && previews.some(item => item.style === iconStyle && item.available === true && item.token)
-    readonly property string profileHint: detail ? detail.reason || "지원하는 앱을 새로 실행할 때 별도의 색상과 밝기를 사용합니다." : "앱 지원 정보를 읽고 있습니다."
+    readonly property string profileHint: detail ? detail.reason || "" : "앱 지원 정보를 읽고 있습니다."
     readonly property bool profileDirty: profileValid && (profileDraft.engine === "original" ? hasProfile : JSON.stringify(profilePayload()) !== JSON.stringify(savedProfile))
     readonly property string busyMessage: !inFlight ? "" : ({
         list: "설치한 앱을 읽고 있습니다…", detail: "앱 지원 정보를 확인하고 있습니다…",

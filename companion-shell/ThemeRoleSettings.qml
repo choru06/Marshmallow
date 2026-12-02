@@ -6,14 +6,15 @@ import QtQuick.Window
 
 ColumnLayout {
     id: settings
+    Layout.preferredWidth: 1
     required property var theme
     readonly property var options: theme.editingOptions
-    readonly property var materialChoices: [{id: "inherit", name: "전체 재질 따르기"}].concat(theme.materialCatalog)
+    readonly property var materialChoices: [{id: "inherit", name: "전체와 같게"}].concat(theme.materialCatalog)
     spacing: 10
 
     Text {
         Layout.fillWidth: true
-        text: "6. 부위마다 다른 촉감"
+        text: "부위별 재질"
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
         font.family: settings.theme.fontFamily
@@ -22,15 +23,6 @@ ColumnLayout {
         font.pixelSize: 17
         color: settings.theme.ink
         Accessible.role: Accessible.Heading
-    }
-    Text {
-        Layout.fillWidth: true
-        text: "유리 패널에 푸딩 버튼을 얹어 볼까요? 색과 효과는 함께 쓰고, 재질만 따로 고를 수 있어요."
-        textFormat: Text.PlainText
-        wrapMode: Text.Wrap
-        font.family: settings.theme.fontFamily
-        font.pixelSize: settings.theme.typeScale.caption + 1
-        color: settings.theme.secondary
     }
     Repeater {
         model: [
@@ -89,7 +81,7 @@ ColumnLayout {
                     color: settings.theme.berry
                 }
                 background: Rectangle {
-                    radius: 15
+                    radius: Math.max(4, Math.min(settings.theme.radius, 15))
                     color: choice.down ? settings.theme.pressed : choice.hovered ? settings.theme.hover : settings.theme.card
                     border.width: choice.visualFocus || choice.popup.visible ? 2 : 1
                     border.color: choice.visualFocus || choice.popup.visible ? settings.theme.berry : settings.theme.stroke
@@ -148,7 +140,7 @@ ColumnLayout {
         objectName: "resetSurfaceMaterials"
         theme: settings.theme
         Layout.fillWidth: true
-        text: "모두 전체 재질로"
+        text: "모두 전체와 같게"
         label: "모든 부위가 전체 재질을 따르도록 되돌리기"
         enabled: {
             const overrides = settings.options.surfaceMaterials || {};

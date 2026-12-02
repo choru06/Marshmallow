@@ -13,6 +13,10 @@ ColumnLayout {
     readonly property var options: theme.editingOptions
     readonly property var modes: [["live", "현재 날씨"], ["clear", "맑음"], ["cloudy", "흐림"], ["rain", "비"], ["snow", "눈"], ["storm", "뇌우"], ["fog", "안개"]]
     signal openLockScreenSettings()
+    // weatherSceneMode/Animations/Intensity only drive this preview; the
+    // wallpaper and lock screen read their own plugin settings. Keep the
+    // try-out controls one level down and say where the real choice lives.
+    property bool sceneTryOpen: false
     signal openWallpaperSettings()
     spacing: 16
 
@@ -42,9 +46,6 @@ ColumnLayout {
         font.pixelSize: settings.theme.typeScale.body + 1
         Accessible.role: Accessible.Heading
     }
-    Caption {
-        text: "지역을 검색하면 입력한 이름을 Open-Meteo에 보냅니다. 검색 결과를 선택하면 날씨가 켜지고, 선택한 좌표로 30분마다 기상 모델 자료를 확인합니다."
-    }
     GridLayout {
         Layout.fillWidth: true
         columns: width >= 620 ? 2 : 1
@@ -55,7 +56,7 @@ ColumnLayout {
             Layout.preferredWidth: 1
             Layout.alignment: Qt.AlignTop
             spacing: 12
-            Heading { text: "날씨 지역" }
+            Heading { text: "지역" }
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 8
@@ -92,6 +93,11 @@ ColumnLayout {
                     enabled: search.text.trim().length >= 2
                     onClicked: settings.weather.search(search.text)
                 }
+            }
+            Caption {
+                objectName: "weatherSearchPrivacy"
+                visible: !settings.weather.searching && !settings.weather.searchError && settings.weather.results.length === 0
+                text: "검색어는 Open-Meteo로 전송됩니다."
             }
             Caption {
                 objectName: "weatherSearchStatus"
@@ -138,7 +144,8 @@ ColumnLayout {
                 }
             }
             Caption {
-                text: settings.theme.weatherLocationName ? "저장한 지역 · " + settings.theme.weatherLocationName : "아직 선택한 지역이 없습니다."
+                objectName: "weatherSavedLocation"
+                text: settings.options.weatherLocationName ? "저장한 지역 · " + settings.options.weatherLocationName : "선택한 지역이 없습니다."
             }
             Group {
                 theme: settings.theme
@@ -170,14 +177,6 @@ ColumnLayout {
                 enabled: !!settings.options.weatherLocationName
                 onClicked: settings.theme.setOptions({weatherEnabled: false, weatherLocationName: "", weatherLatitude: 0, weatherLongitude: 0}, "저장한 날씨 지역을 지웠습니다.")
             }
-            Caption { text: "지역과 날씨 사용 여부는 외형 프리셋에 포함되지 않습니다. 지역 검색 자료: GeoNames · Open-Meteo." }
-            Caption {
-                objectName: "weatherSettingsStatus"
-                text: settings.theme.settingsMessage
-                visible: text !== ""
-                color: settings.theme.berry
-                Accessible.role: Accessible.AlertMessage
-            }
         }
         ColumnLayout {
             Layout.fillWidth: true
@@ -185,28 +184,6 @@ ColumnLayout {
             Layout.alignment: Qt.AlignTop
             spacing: 12
             Heading { text: "날씨 장면" }
-            Caption {
-                text: "이 화면은 위젯과 셸의 장면 미리보기를 설정합니다. 바탕화면과 잠금화면에서는 ‘마시멜로 날씨·움직이는 배경’ 플러그인을 선택한 뒤 지역과 장면을 각각 설정합니다."
-            }
-            Flow {
-                Layout.fillWidth: true
-                spacing: 8
-                TouchButton {
-                    objectName: "weatherOpenWallpaper"
-                    theme: settings.theme
-                    baseHeight: 48
-                    text: "바탕화면 설정"
-                    onClicked: settings.openWallpaperSettings()
-                }
-                TouchButton {
-                    objectName: "weatherOpenLockScreen"
-                    theme: settings.theme
-                    baseHeight: 48
-                    text: "잠금화면 설정"
-                    onClicked: settings.openLockScreenSettings()
-                }
-            }
-            Caption { text: "바탕화면 설정이 열리지 않으면 바탕화면을 오른쪽 클릭해 배경 설정을 여세요." }
             Rectangle {
                 Layout.fillWidth: true
                 implicitHeight: 184
@@ -228,12 +205,23 @@ ColumnLayout {
             }
             Caption {
                 text: settings.options.weatherSceneMode === "live"
-                    ? settings.weather.data ? "현재 날씨 · " + WeatherLogic.conditionLabel(settings.weather.data.code) : "지역의 날씨를 읽으면 장면이 바뀝니다. 지금은 맑은 장면 미리보기입니다."
-                    : "선택한 장면의 미리보기입니다. 실제 날씨 수치는 바뀌지 않습니다."
+                    ? settings.weather.data ? "현재 날씨 · " + WeatherLogic.conditionLabel(settings.weather.data.code) : "날씨를 읽기 전에는 맑은 장면입니다."
+                    : "미리보기 전용 장면입니다. 기온과 예보는 실제 날씨입니다."
+            }
+            TouchButton {
+                objectName: "weatherSceneTryToggle"
+                theme: settings.theme
+                Layout.fillWidth: true
+                text: settings.sceneTryOpen ? "장면 미리보기 닫기" : "다른 장면 미리보기"
+                Accessible.checkable: true
+                Accessible.checked: settings.sceneTryOpen
+                onClicked: settings.sceneTryOpen = !settings.sceneTryOpen
             }
             GridLayout {
+                objectName: "weatherSceneChoices"
+                visible: settings.sceneTryOpen
                 Layout.fillWidth: true
-                columns: width >= 440 ? 4 : 3
+                columns: width >= 320 ? 4 : 3
                 columnSpacing: 8
                 rowSpacing: 8
                 Repeater {
@@ -273,6 +261,7 @@ ColumnLayout {
             }
             Group {
                 theme: settings.theme
+                visible: settings.sceneTryOpen
                 ListRow {
                     objectName: "weatherAnimationsToggle"
                     theme: settings.theme
@@ -302,13 +291,35 @@ ColumnLayout {
                 compact: true
                 onConfigureRequested: search.forceActiveFocus(Qt.TabFocusReason)
             }
+            Caption {
+                text: "바탕화면과 잠금화면의 날씨 장면은 각 설정의 ‘마시멜로 날씨’ 배경에서 고릅니다."
+            }
+            Flow {
+                Layout.fillWidth: true
+                spacing: 8
+                TouchButton {
+                    objectName: "weatherOpenWallpaper"
+                    theme: settings.theme
+                    baseHeight: 48
+                    text: "바탕화면 설정"
+                    onClicked: settings.openWallpaperSettings()
+                }
+                TouchButton {
+                    objectName: "weatherOpenLockScreen"
+                    theme: settings.theme
+                    baseHeight: 48
+                    text: "잠금화면 설정"
+                    onClicked: settings.openLockScreenSettings()
+                }
+            }
         }
     }
     TouchButton {
         objectName: "weatherProviderLink"
         theme: settings.theme
         baseHeight: 48
-        text: "날씨 자료 · Open-Meteo"
+        Layout.fillWidth: true
+        text: "자료: Open-Meteo · GeoNames"
         label: "Open-Meteo 날씨 제공자 웹사이트 열기"
         plain: true
         onClicked: Qt.openUrlExternally("https://open-meteo.com/")

@@ -6,6 +6,7 @@ import QtQuick.Layouts
 // Independent finish layers: the base material and toppings stay editable.
 ColumnLayout {
     id: settings
+    Layout.preferredWidth: 1
     required property var theme
     required property var previewTheme
     readonly property var options: theme.editingOptions
@@ -20,7 +21,7 @@ ColumnLayout {
 
     Text {
         Layout.fillWidth: true
-        text: "4. 반짝이는 마법"
+        text: "효과"
         textFormat: Text.PlainText
         font.family: settings.theme.fontFamily
         font.variableAxes: settings.theme.fontAxes(Font.Bold)
@@ -33,8 +34,8 @@ ColumnLayout {
         objectName: "effectLayerStatus"
         Layout.fillWidth: true
         text: settings.layers.length === 2
-            ? "두 겹을 골랐어요. 다른 효과를 넣으려면 하나를 먼저 꺼 주세요."
-            : "재질 위에 효과를 두 겹까지 얹어 보세요. 지금 " + settings.layers.length + " / 2겹"
+            ? "두 개까지 고를 수 있습니다. 다른 효과를 넣으려면 하나를 끄세요."
+            : "두 개까지 겹칠 수 있습니다."
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
         font.family: settings.theme.fontFamily
@@ -70,7 +71,7 @@ ColumnLayout {
                 ToolTip.delay: 700
                 ToolTip.text: modelData.note
                 background: Rectangle {
-                    radius: 18
+                    radius: Math.max(4, Math.min(settings.theme.radius, 18))
                     color: effect.down ? settings.theme.pressed : effect.hovered ? settings.theme.hover : settings.theme.card
                     border.width: effect.selected || effect.visualFocus ? 2 : 1
                     border.color: effect.selected || effect.visualFocus ? settings.theme.berry : settings.theme.stroke
@@ -84,12 +85,13 @@ ColumnLayout {
                         effectLayersOverride: [effect.modelData.id]
                         effectStrengthOverride: 85
                         color: settings.previewTheme.paper
-                        radius: 14
+                        radius: Math.max(4, Math.min(settings.theme.radius, 14))
                         Layout.fillWidth: true
                         Layout.preferredHeight: 48
                         Text {
                             anchors.centerIn: parent
-                            text: effect.selected ? "✓" : "✧"
+                            visible: effect.selected
+                            text: "✓"
                             color: settings.previewTheme.berry
                             font.pixelSize: 18
                         }
@@ -123,14 +125,5 @@ ColumnLayout {
             divider: false
             onSettled: amount => settings.theme.setOption("effectStrength", amount)
         }
-    }
-    Text {
-        Layout.fillWidth: true
-        text: "효과는 가장자리에 은은하게 놓입니다. 계속 움직이지 않아 편안하게 감상할 수 있어요."
-        textFormat: Text.PlainText
-        wrapMode: Text.Wrap
-        font.family: settings.theme.fontFamily
-        font.pixelSize: settings.theme.typeScale.caption + 1
-        color: settings.theme.secondary
     }
 }

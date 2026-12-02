@@ -83,18 +83,9 @@ ColumnLayout {
             }
             Text {
                 Layout.fillWidth: true
-                text: settings.options.islandAutoCollapseSeconds === 0
-                    ? "직접 접을 때까지 열린 상태를 유지합니다."
-                    : "아무 조작이 없으면 " + settings.options.islandAutoCollapseSeconds + "초 뒤 접힙니다. 고정하면 계속 열어 둡니다."
+                visible: settings.options.islandAutoCollapseSeconds === 0
+                text: "0초: 직접 접을 때까지 열어 둡니다."
                 textFormat: Text.PlainText
-                wrapMode: Text.Wrap
-                font.family: settings.theme.fontFamily
-                font.pixelSize: settings.theme.typeScale.caption + 1
-                color: settings.theme.secondary
-            }
-            Text {
-                Layout.fillWidth: true
-                text: "아일랜드를 숨겨도 음악과 타이머는 계속 동작합니다."
                 wrapMode: Text.Wrap
                 font.family: settings.theme.fontFamily
                 font.pixelSize: settings.theme.typeScale.caption + 1
@@ -106,7 +97,7 @@ ColumnLayout {
         Layout.fillWidth: true
         spacing: 10
         Text {
-            text: "미디어 정보와 탐색"
+            text: "음악"
             font.family: settings.theme.fontFamily
             font.variableAxes: settings.theme.fontAxes(Font.Bold)
             font.weight: Font.Bold
@@ -119,12 +110,14 @@ ColumnLayout {
             theme: settings.theme
             label: "앨범 표지 표시"
             current: settings.options.mediaArtworkMode
-            options: [["off", "표지 끄기"], ["local", "로컬 표지"], ["all", "온라인 포함"]]
+            options: [["off", "표지 끄기"], ["local", "기기 표지만"], ["all", "온라인 포함"]]
             onChosen: value => settings.theme.setOption("mediaArtworkMode", value)
         }
         Text {
             Layout.fillWidth: true
-            text: "로컬 표지는 기기에 저장된 이미지만 표시합니다. 온라인 포함을 선택하면 표지 제공 서버에 이미지 요청을 보냅니다. 제어 센터에도 같은 설정이 적용됩니다."
+            objectName: "mediaArtworkNote"
+            visible: settings.options.mediaArtworkMode === "all"
+            text: "앨범 표지를 표지 제공 서버에서 받아옵니다."
             wrapMode: Text.Wrap
             font.family: settings.theme.fontFamily
             font.variableAxes: settings.theme.fontAxes(Font.Normal)
@@ -135,7 +128,7 @@ ColumnLayout {
             theme: settings.theme
             AdjustRow {
                 theme: settings.theme
-                title: "앞뒤로 이동하는 간격"
+                title: "건너뛰기"
                 keyName: "mediaSeekStep"
                 value: settings.options.mediaSeekStep
                 minimum: 5
@@ -145,15 +138,6 @@ ColumnLayout {
                 divider: false
                 onSettled: amount => settings.theme.setOption("mediaSeekStep", amount)
             }
-        }
-        Text {
-            Layout.fillWidth: true
-            text: "아일랜드에 초점이 있을 때 Space로 재생·일시 정지, ←·→로 앞뒤 이동, Ctrl+←·→로 이전·다음 곡을 선택할 수 있습니다."
-            wrapMode: Text.Wrap
-            font.family: settings.theme.fontFamily
-            font.variableAxes: settings.theme.fontAxes(Font.Normal)
-            font.pixelSize: settings.theme.typeScale.caption + 1
-            color: settings.theme.secondary
         }
     }
 }

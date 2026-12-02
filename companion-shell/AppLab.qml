@@ -47,9 +47,6 @@ ColumnLayout {
         font.pixelSize: page.theme.typeScale.control
         Accessible.role: page.lab.isError ? Accessible.AlertMessage : Accessible.StaticText
     }
-    Caption {
-        text: "앱 아이콘을 이 테마에 맞춰 만들고, 지원하는 앱의 외형을 따로 설정합니다. 원래 설치 파일은 그대로 두며 언제든 원래대로 돌릴 수 있습니다."
-    }
     RowLayout {
         Layout.fillWidth: true
         spacing: 8
@@ -92,7 +89,9 @@ ColumnLayout {
     }
     Rectangle {
         Layout.fillWidth: true
-        implicitHeight: page.matches.length ? Math.min(4, page.matches.length) * 64 + 8 : 76
+        objectName: "appLabListFrame"
+        // Before an app is chosen the list is the whole task; give it room.
+        implicitHeight: page.matches.length ? Math.min(page.selected ? 4 : 8, page.matches.length) * 64 + 8 : 76
         radius: page.theme.radius
         color: page.theme.card
         ListView {
@@ -180,20 +179,15 @@ ColumnLayout {
                         }
                         Text {
                             Layout.fillWidth: true
-                            text: appRow.modelData.id
+                            // The desktop id is noise for people; show what kind of app it is.
+                            visible: text !== "" && text !== appRow.modelData.name
+                            text: appRow.modelData.genericName || ""
                             textFormat: Text.PlainText
                             elide: Text.ElideRight
                             color: page.theme.secondary
                             font.family: page.theme.fontFamily
                             font.pixelSize: page.theme.typeScale.caption
                         }
-                    }
-                    Text {
-                        visible: page.lab.selectedId === appRow.modelData.id
-                        text: "선택됨"
-                        color: page.theme.berry
-                        font.family: page.theme.fontFamily
-                        font.pixelSize: page.theme.typeScale.caption
                     }
                 }
             }
@@ -213,14 +207,14 @@ ColumnLayout {
     }
     Caption {
         visible: !page.selected
-        text: "먼저 위 목록에서 꾸밀 앱을 선택하세요."
+        text: "앱을 고르면 아이콘과 외형을 바꿀 수 있습니다. 원래 파일은 그대로 두며 언제든 되돌릴 수 있습니다."
     }
     Status { objectName: "appLabMessage"; operations: ["", "list", "detail"] }
     ColumnLayout {
         visible: page.selected !== null
         Layout.fillWidth: true
         spacing: 16
-        Heading { text: page.selected ? page.selected.name + " 꾸미기" : "" }
+        Heading { text: page.selected ? page.selected.name : ""; font.pixelSize: page.theme.typeScale.body + 5 }
         GridLayout {
             Layout.fillWidth: true
             columns: width >= 620 ? 2 : 1
@@ -231,13 +225,12 @@ ColumnLayout {
                 Layout.preferredWidth: 1
                 Layout.alignment: Qt.AlignTop
                 spacing: 12
-                Heading { text: "테마 아이콘 만들기" }
-                Caption { text: "선택한 색상과 모서리로 세 가지 아이콘을 기기에서 만듭니다. 외부 서비스나 API 키가 필요하지 않습니다." }
+                Heading { text: "아이콘" }
                 TouchButton {
                     objectName: "appLabPreview"
                     theme: page.theme
                     Layout.fillWidth: true
-                    text: page.lab.previews.length ? "미리보기 다시 만들기" : "세 가지 미리보기 만들기"
+                    text: page.lab.previews.length ? "다시 만들기" : "테마 아이콘 만들기"
                     enabled: !!page.selected && !page.lab.busy && page.lab.profileColorsValid
                     onClicked: page.lab.previewIcons()
                 }
@@ -266,7 +259,7 @@ ColumnLayout {
                             onClicked: page.lab.iconStyle = modelData.style
                             background: Rectangle {
                                 color: preview.down || preview.visualFocus ? page.theme.pressed : page.theme.card
-                                radius: page.theme.radius
+                                radius: Math.min(page.theme.radius, 24)
                                 border.width: page.lab.iconStyle === preview.modelData.style || preview.visualFocus ? 2 : 0
                                 border.color: page.theme.berry
                             }
@@ -312,7 +305,8 @@ ColumnLayout {
                     TouchButton {
                         objectName: "appLabApplyIcon"
                         theme: page.theme
-                        text: "선택한 아이콘 적용"
+                        text: "적용"
+                        label: "선택한 아이콘 적용"
                         strong: true
                         enabled: !page.lab.busy && page.lab.canApplyIcon
                         onClicked: page.lab.applyIcon(page.lab.iconStyle)
@@ -326,12 +320,14 @@ ColumnLayout {
                     }
                 }
                 Caption {
-                    text: page.lab.hasIconOverride ? "이 앱에 만든 아이콘을 사용 중입니다." : "앱이 제공한 원래 아이콘을 사용 중입니다."
+                    objectName: "appLabIconState"
+                    text: page.lab.hasIconOverride ? "사용 중: 만든 아이콘" : "사용 중: 원래 아이콘"
                 }
                 Caption {
                     objectName: "appLabStalePreview"
                     visible: page.lab.previewsStale
-                    text: "색상·밝기·모서리가 바뀌어 이전 조합의 미리보기를 보고 있습니다. 다시 만든 뒤 적용해 주세요."
+                    text: "색이나 모서리가 바뀌었습니다. 다시 만든 뒤 적용하세요."
+                    color: page.theme.berry
                 }
                 Status { objectName: "appLabIconMessage"; operations: ["preview-icons", "apply-icon", "reset-icon"] }
             }
@@ -340,9 +336,8 @@ ColumnLayout {
                 Layout.preferredWidth: 1
                 Layout.alignment: Qt.AlignTop
                 spacing: 12
-                Heading { text: "색상과 앱 실행 · 실험실" }
-                Caption { text: "아래 색상은 다음 아이콘 생성과 테마 실행에 사용합니다. 저장한 실행 설정은 이 셸에서 앱을 다음에 열 때 사용됩니다." }
-                Caption { text: page.lab.profileHint || "지원하는 앱을 새로 실행할 때 별도의 색상과 밝기를 사용합니다." }
+                Heading { text: "색과 실행 방식" }
+                Caption { visible: text !== ""; text: page.lab.profileHint }
                 Segmented {
                     objectName: "appLabEngine"
                     theme: page.theme
@@ -422,14 +417,14 @@ ColumnLayout {
                         onSettled: value => page.lab.changeProfile("radius", value)
                     }
                 }
-                Caption { text: "작은 컨트롤과 아이콘은 크기에 맞춰 둥글기를 조절합니다." }
                 Flow {
                     Layout.fillWidth: true
                     spacing: 8
                     TouchButton {
                         objectName: "appLabSaveProfile"
                         theme: page.theme
-                        text: "앱 설정 저장"
+                        text: "저장"
+                        label: "이 앱의 외형 저장. 다음에 열 때 적용됩니다."
                         strong: true
                         enabled: !page.lab.busy && page.lab.profileSupported && page.lab.profileDirty
                         onClicked: page.lab.saveProfile()
@@ -450,10 +445,8 @@ ColumnLayout {
                     }
                 }
                 Caption {
-                    text: "저장은 앱을 실행하지 않습니다. 실행 중인 앱이 새 창을 대신 열면 기존 외형을 이어받을 수 있습니다."
-                }
-                Caption {
-                    text: page.lab.hasProfile ? "이 앱의 실행 설정이 저장되어 있습니다." : "이 앱에 따로 저장한 실행 설정이 없습니다."
+                    objectName: "appLabProfileState"
+                    text: page.lab.hasProfile ? "다음 실행부터 저장한 외형을 씁니다." : "저장한 외형 없음 · 기본 실행"
                 }
                 Status { objectName: "appLabProfileMessage"; operations: ["save-profile", "reset-profile", "launch"] }
             }
