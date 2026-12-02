@@ -176,19 +176,19 @@ FocusScope {
                     id: appearancePage
                     Item {
                         implicitHeight: appearance.implicitHeight
-                        Flickable {
+                        FocusScrollView {
                             id: appearanceScroll
                             anchors.fill: parent
-                            contentWidth: width
                             contentHeight: appearance.implicitHeight
-                            clip: contentHeight > height
-                            boundsBehavior: Flickable.StopAtBounds
-                            flickableDirection: Flickable.VerticalFlick
-                            ScrollIndicator.vertical: ScrollIndicator {}
                             AppearanceSettings {
                                 id: appearance
-                                width: appearanceScroll.width
+                                width: appearanceScroll.availableWidth
                                 theme: view.theme
+                                selectedSection: view.stateModel.appearanceSection
+                                onSelectedSectionChanged: {
+                                    view.stateModel.appearanceSection = selectedSection;
+                                    appearanceScroll.scrollToTop();
+                                }
                                 blurAvailable: view.stateModel.blurAvailable === true
                                 onSwitchNotifier: toShell => {
                                     view.theme.setOption("shellNotifications", toShell);

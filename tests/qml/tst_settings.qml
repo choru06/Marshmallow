@@ -1,0 +1,254 @@
+import QtQuick
+import QtTest
+import "../../companion-shell" as Shell
+
+TestCase {
+    id: test
+    name: "SettingsPersistence"
+    when: windowShown
+    width: 800
+    height: 1100
+    visible: true
+
+    Shell.Config { id: config }
+    Shell.AppearanceSettings {
+        id: appearance
+        visible: false
+        width: test.width
+        theme: config
+    }
+    readonly property var store: findChild(config, "settingsStore")
+    function init() {
+        config.pendingOptions = null;
+        config.queuedOptions = null;
+        config.settingsWritable = true;
+        config.applyOptions(config.normalized({}));
+        config.settingsMessage = "";
+        store.writeCount = 0;
+        store.persistedText = "";
+        appearance.visible = false;
+        appearance.selectedSection = "appearance";
+    }
+    function test_batch_is_atomic_and_applied_only_after_success() {
+        verify(config.setOptions({flavour: "Mint", islandWidth: 420, widgetEnabled: ["memo"]}));
+        compare(store.writeCount, 1);
+        compare(config.flavour, "Strawberry");
+        compare(config.islandWidth, 360);
+        store.finishSave();
+        compare(config.flavour, "Mint");
+        compare(config.islandWidth, 420);
+        compare(config.widgetEnabled.join(","), "memo");
+    }
+    function test_rapid_edits_preserve_prior_pending_choices() {
+        config.setOption("flavour", "Mint");
+        config.setOption("islandWidth", 400);
+        config.setOption("fontChoice", "system");
+        compare(store.writeCount, 1);
+        store.finishSave();
+        compare(config.flavour, "Mint");
+        compare(config.islandWidth, 360);
+        tryCompare(store, "writeCount", 2);
+        store.finishSave();
+        compare(config.flavour, "Mint");
+        compare(config.islandWidth, 400);
+        compare(config.fontChoice, "system");
+        compare(config.useSystemFont, true);
+        compare(JSON.parse(store.persistedText).islandWidth, 400);
+    }
+    function test_failed_write_keeps_last_saved_state() {
+        config.setOption("flavour", "Mint");
+        store.finishSave();
+        config.setOption("flavour", "Cream");
+        config.setOption("islandWidth", 440);
+        store.failSave();
+        compare(config.flavour, "Mint");
+        compare(config.islandWidth, 360);
+        compare(config.pendingOptions, null);
+        compare(config.queuedOptions, null);
+        verify(config.settingsMessage.indexOf("저장하지 못했습니다") >= 0);
+        config.setOption("islandWidth", 420);
+        store.finishSave();
+        compare(config.flavour, "Mint");
+        compare(config.islandWidth, 420);
+    }
+    function test_presets_preserve_private_state_and_profile_names() {
+        config.applyOptions(config.normalized({memo: "보관할 메모", pinnedApps: ["my.app"], doNotDisturb: true, shellNotifications: true}));
+        verify(config.saveProfile("작업용"));
+        store.finishSave();
+        compare(config.customProfiles.length, 1);
+        verify(!config.saveProfile(" 작업용 "));
+        config.applyPreset("focus");
+        store.finishSave();
+        compare(config.flavour, "Mint");
+        compare(config.memo, "보관할 메모");
+        compare(config.pinnedApps[0], "my.app");
+        compare(config.doNotDisturb, true);
+        compare(config.shellNotifications, true);
+        config.applyProfile("작업용");
+        store.finishSave();
+        compare(config.flavour, "Strawberry");
+        config.removeProfile("작업용");
+        store.finishSave();
+        compare(config.customProfiles.length, 0);
+    }
+    function test_bad_import_does_not_write_or_change_choices() {
+        verify(!config.importCustomization("null"));
+        verify(!config.importCustomization('{"format":"marshmallow-customization","version":1,"settings":{"islandWidth":999}}'));
+        compare(store.writeCount, 0);
+        compare(config.islandWidth, 360);
+        verify(config.importCustomization('{"format":"marshmallow-customization","version":1,"settings":{"islandWidth":420}}'));
+        compare(store.writeCount, 1);
+        store.finishSave();
+        compare(config.islandWidth, 420);
+    }
+    function test_future_schema_is_not_overwritten() {
+        config.settingsWritable = false;
+        verify(!config.setOption("flavour", "Mint"));
+        compare(store.writeCount, 0);
+        compare(config.flavour, "Strawberry");
+    }
+    function test_unknown_keys_and_invalid_batches_are_not_written() {
+        verify(!config.setOption("unrecognized", true));
+        verify(!config.setOption("schemaVersion", 999));
+        verify(!config.setOptions(null));
+        verify(!config.setOptions([]));
+        compare(store.writeCount, 0);
+        compare(config.schemaVersion, 2);
+    }
+    function test_two_rapid_toggles_return_to_original_choice() {
+        verify(config.toggleOption("islandEnabled"));
+        verify(config.toggleOption("islandEnabled"));
+        store.finishSave();
+        compare(config.islandEnabled, false);
+        tryCompare(store, "writeCount", 2);
+        store.finishSave();
+        compare(config.islandEnabled, true);
+    }
+    function test_rapid_material_choices_can_return_before_save_finishes() {
+        appearance.visible = true;
+        waitForRendering(appearance);
+        const material = findChild(appearance, "material");
+        mouseClick(material, material.width / 2, material.height / 2);
+        compare(material.current, "wallpaper", "controls show the requested choice");
+        compare(config.material, "milk", "surfaces stay at the saved choice");
+        mouseClick(material, material.width / 6, material.height / 2);
+        compare(material.current, "milk");
+        compare(config.currentOptions().material, "milk");
+        store.finishSave();
+        tryCompare(store, "writeCount", 2);
+        store.finishSave();
+        compare(config.material, "milk");
+    }
+    function test_slider_right_then_left_can_return_before_save_finishes() {
+        config.applyOptions(config.normalized({appearanceMode: "evening", animationsEnabled: false}));
+        appearance.visible = true;
+        waitForRendering(appearance);
+        const slider = findChild(appearance, "nightStartHourSlider");
+        slider.forceActiveFocus(Qt.TabFocusReason);
+        keyClick(Qt.Key_Right);
+        compare(slider.value, 20);
+        compare(config.nightStartHour, 19);
+        compare(config.editingOptions.nightStartHour, 20);
+        keyClick(Qt.Key_Left);
+        compare(slider.value, 19);
+        compare(config.editingOptions.nightStartHour, 19);
+        store.finishSave();
+        tryCompare(store, "writeCount", 2);
+        store.finishSave();
+        compare(config.nightStartHour, 19);
+    }
+    function test_failed_import_preserves_previous_successful_undo() {
+        appearance.selectedSection = "profiles";
+        appearance.visible = true;
+        waitForRendering(appearance);
+        mouseClick(findChild(appearance, "preset_focus"));
+        store.finishSave();
+        compare(config.flavour, "Mint");
+        const presets = findChild(appearance, "presetSettings");
+        compare(JSON.parse(presets.previousSettings).settings.flavour, "Strawberry");
+        const transfer = findChild(appearance, "customizationJson");
+        transfer.text = "{";
+        mouseClick(findChild(appearance, "importCustomization"));
+        verify(config.settingsMessage.indexOf("JSON") >= 0, "the invalid import action was handled");
+        compare(store.writeCount, 1);
+        compare(JSON.parse(presets.previousSettings).settings.flavour, "Strawberry");
+        mouseClick(findChild(appearance, "undoCustomization"));
+        store.finishSave();
+        compare(config.flavour, "Strawberry");
+    }
+    function test_undo_can_retry_after_a_failed_save() {
+        appearance.selectedSection = "profiles";
+        appearance.visible = true;
+        waitForRendering(appearance);
+        mouseClick(findChild(appearance, "preset_focus"));
+        store.finishSave();
+        compare(config.flavour, "Mint");
+        const presets = findChild(appearance, "presetSettings");
+        const previous = presets.previousSettings;
+        const undo = findChild(appearance, "undoCustomization");
+        verify(undo.enabled);
+        mouseClick(undo);
+        compare(store.writeCount, 2);
+        compare(undo.enabled, false, "a pending undo is not submitted twice");
+        store.failSave();
+        compare(config.flavour, "Mint");
+        compare(presets.previousSettings, previous, "the restore target survives a write failure");
+        verify(undo.enabled, "failed undo can be retried");
+        mouseClick(undo);
+        compare(store.writeCount, 3);
+        store.finishSave();
+        compare(config.flavour, "Strawberry");
+        compare(undo.enabled, false, "successful undo no longer needs another write");
+    }
+    function test_widget_order_and_selection_preserve_rapid_operations() {
+        config.moveWidget("media", -1);
+        config.toggleWidget("media");
+        config.toggleWidget("clock");
+        store.finishSave();
+        tryCompare(store, "writeCount", 2);
+        store.finishSave();
+        compare(config.widgetOrder.join(","), "clock,timer,media,memo");
+        compare(config.widgetEnabled.join(","), "timer,media");
+    }
+    function test_customization_sections_have_touch_and_keyboard_navigation() {
+        appearance.visible = true;
+        waitForRendering(appearance);
+        const tabs = findChild(appearance, "customizationSections");
+        verify(tabs.height >= 48);
+        mouseClick(tabs, tabs.width * 5 / 8, tabs.height / 2);
+        compare(appearance.selectedSection, "island");
+        const enabled = findChild(appearance, "islandEnabledToggle");
+        verify(enabled.height >= 48);
+        enabled.forceActiveFocus();
+        keyClick(Qt.Key_Space);
+        store.finishSave();
+        compare(config.islandEnabled, false);
+    }
+    function test_widget_toggles_and_reorder_buttons() {
+        appearance.selectedSection = "widgets";
+        appearance.visible = true;
+        waitForRendering(appearance);
+        const toggle = findChild(appearance, "widgetToggle_memo");
+        const up = findChild(appearance, "widgetUp_media");
+        verify(toggle.height >= 48);
+        verify(up.width >= 48 && up.height >= 48);
+        mouseClick(toggle, toggle.width / 2, toggle.height / 2);
+        store.finishSave();
+        verify(config.widgetEnabled.indexOf("memo") >= 0);
+        mouseClick(up, up.width / 2, up.height / 2);
+        store.finishSave();
+        compare(config.widgetOrder.join(","), "clock,timer,media,memo");
+    }
+    function test_named_profile_can_be_saved_from_keyboard() {
+        appearance.selectedSection = "profiles";
+        appearance.visible = true;
+        waitForRendering(appearance);
+        const name = findChild(appearance, "profileName");
+        name.forceActiveFocus();
+        name.text = "키보드 프리셋";
+        keyClick(Qt.Key_Return);
+        store.finishSave();
+        compare(config.customProfiles.length, 1);
+        compare(config.customProfiles[0].name, "키보드 프리셋");
+    }
+}

@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Exercise single shell components with real pointer events, off screen.
+"""Exercise shell components with real Qt Quick pointer and keyboard events.
 
-The components are copied next to the test with a small stand-in for the shell runtime,
-then run with Qt's own test runner. Nothing is shown and no session is needed."""
+Service stand-ins keep these checks independent of the caller's desktop. Qt 6's
+native runner or PySide6 can run them; CI requires a runtime instead of skipping.
+"""
 from pathlib import Path
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -14,32 +16,64 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 SHELL = ROOT / "companion-shell"
 PARTS = ("Segmented.qml", "ListRow.qml", "AdjustRow.qml", "LevelBar.qml", "TouchButton.qml", "PressSurface.qml",
-         "PointerPull.qml", "SurfaceShadow.qml", "ShellGlyph.qml", "Mascot.qml", "Island.qml", "design.js")
+         "PointerPull.qml", "SurfaceShadow.qml", "ShellGlyph.qml", "Mascot.qml", "Island.qml", "MediaState.qml",
+         "TimerState.qml", "WidgetBoard.qml", "design.js")
+COMPONENT_SUITES = ("tst_components.qml", "tst_island.qml", "tst_widgets.qml")
+SETTINGS_SUITES = ("tst_settings.qml", "tst_timer_persistence.qml", "tst_controls.qml", "tst_focus_scroll.qml",
+                  "tst_island_theme.qml")
+
+
+def runner_command():
+    # Use the pinned Python Qt runtime in CI even if an older system Qt is installed.
+    try:
+        available = importlib.util.find_spec("PySide6.QtQuickTest") is not None
+    except (ModuleNotFoundError, ImportError):
+        available = False
+    if available:
+        return [sys.executable, "-c", "import sys; from PySide6.QtQuickTest import QUICK_TEST_MAIN; "
+                "sys.exit(QUICK_TEST_MAIN('Marshmallow', sys.argv))"]
+    # A bare qmltestrunner on PATH can be a Qt 5 wrapper whose executable is absent.
+    for path in ("/usr/lib/qt6/bin/qmltestrunner", "/usr/lib64/qt6/bin/qmltestrunner",
+                 shutil.which("qmltestrunner6")):
+        if path and os.access(path, os.X_OK):
+            return [path]
+    return None
+
+
+def run_suite(runner, test, imports, cwd, env):
+    import_args = [value for path in imports for value in ("-import", str(path))]
+    result = subprocess.run([*runner, "-input", str(test), *import_args],
+                            env=env, cwd=cwd, text=True, capture_output=True, timeout=120)
+    output = result.stdout + result.stderr
+    lines = [line for line in output.splitlines()
+             if line.startswith(("PASS", "FAIL", "Totals", "   Loc", "   Actual", "   Expected", "QWARN", "  "))]
+    print(test.name + ":")
+    print("\n".join(lines[-45:]) or output[-4000:])
+    # Loading and binding warnings are regressions, even when QtTest exits with zero.
+    return result.returncode or (1 if "Totals:" not in output or any(line.startswith("QWARN") for line in lines) else 0)
 
 
 def main():
-    # Prefer Qt 6's own runner. A bare qmltestrunner on PATH can be a wrapper that prints nothing.
-    runner = next((path for path in ("/usr/lib/qt6/bin/qmltestrunner", "/usr/lib64/qt6/bin/qmltestrunner",
-                                     shutil.which("qmltestrunner6"), shutil.which("qmltestrunner"))
-                   if path and os.access(path, os.X_OK)), None)
+    runner = runner_command()
     if not runner:
-        print("건너뜀: qmltestrunner를 찾을 수 없습니다.")
-        return 0
+        print("건너뜀: Qt 6 qmltestrunner 또는 PySide6.QtQuickTest를 찾을 수 없습니다.")
+        return 1 if "--require-runtime" in sys.argv else 0
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software")
+    failed = False
     with tempfile.TemporaryDirectory(prefix="mm-qml-") as folder:
         work = Path(folder)
-        (work / "shell/icons").mkdir(parents=True)
+        (work / "shell").mkdir()
         for name in PARTS:
             shutil.copy2(SHELL / name, work / "shell" / name)
-        shutil.copy2(SHELL / "icons/Fluent.js", work / "shell/icons/Fluent.js")
-        shutil.copy2(ROOT / "tests/qml/tst_components.qml", work / "tst_components.qml")
-        env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software")
-        result = subprocess.run([runner, "-input", str(work / "tst_components.qml"),
-                                 "-import", str(ROOT / "tests/qml/stubs")],
-                                env=env, cwd=work, text=True, capture_output=True, timeout=120)
-        lines = [line for line in (result.stdout + result.stderr).splitlines()
-                 if line.startswith(("PASS", "FAIL", "Totals", "   Loc", "   Actual", "   Expected", "QWARN", "  "))]
-        print("\n".join(lines[-40:]) or (result.stdout + result.stderr)[-3000:])
-        return result.returncode
+        shutil.copytree(SHELL / "icons", work / "shell/icons")
+        for name in COMPONENT_SUITES:
+            shutil.copy2(ROOT / "tests/qml" / name, work / name)
+            failed |= run_suite(runner, work / name, [ROOT / "tests/qml/stubs"], work, env) != 0
+        # These tests deliberately control FileView completion, including failures.
+        for name in SETTINGS_SUITES:
+            failed |= run_suite(runner, ROOT / "tests/qml" / name,
+                                [ROOT / "tests/qml/stubs", ROOT / "tests/qml/settings-stubs"], work, env) != 0
+    return int(failed)
 
 
 if __name__ == "__main__":
