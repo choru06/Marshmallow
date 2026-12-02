@@ -132,7 +132,10 @@ jobs:
         with:
           node-version: '22'
       - name: Qt Quick 테스트 런타임 / Qt Quick test runtime
-        run: python -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libegl1
+          python -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1
       - name: 설정 스키마와 가져오기 / Settings schema and imports
         run: node tests/test_settings_schema.js
       - name: 포인터·키보드·저장 경합 / Pointer, keyboard and persistence
