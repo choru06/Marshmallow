@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 
 UUID = r"[\da-fA-F]{8}-[\da-fA-F]{4}-[\da-fA-F]{4}-[\da-fA-F]{4}-[\da-fA-F]{12}"
@@ -24,7 +25,10 @@ class WindowClosedError(ValueError):
 
 
 def output(args):
-    return subprocess.run(args, capture_output=True, text=True, timeout=4, check=True).stdout
+    # Device CLIs translate status words in the desktop locale. Their output is
+    # a protocol here; retain UTF-8 for SSIDs/window titles, but stable C labels.
+    return subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          env={**os.environ, "LC_ALL": "C"}, timeout=4, check=True).stdout
 
 
 def dbus(service, path, interface, method, *args):
@@ -72,7 +76,7 @@ def volume():
         status = output(["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"])
         amount = re.search(r"Volume:\s*([0-9.]+)", status)
         return {"value": round(float(amount[1]) * 100), "muted": "[MUTED]" in status} if amount else None
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, ValueError, OverflowError, subprocess.SubprocessError):
         return None
 
 
@@ -107,7 +111,7 @@ def wifi():
         kind, _, rest = line.partition(":")
         state, _, connection = rest.partition(":")
         if kind == "wifi" and state == "connected":
-            name = connection.replace("\\:", ":")
+            name = re.sub(r"\\([\\:])", r"\1", connection)
             break
     return {"enabled": radio == "enabled", "name": name}
 
@@ -129,10 +133,13 @@ def dnd():
     until = quiet(["kreadconfig6", *DND]).strip()
     try:
         # KConfig writes a date as "year,month,day,hour,minute,second".
-        parts = [int(float(part)) for part in until.split(",")]
-        moment = datetime(*parts[:6]) if len(parts) >= 6 else datetime.fromisoformat(until)
-        return {"enabled": moment > datetime.now()}
-    except (ValueError, TypeError):
+        if "," in until:
+            parts = [int(float(part)) for part in until.split(",")]
+            moment = datetime(*parts[:6])
+        else:
+            moment = datetime.fromisoformat(until)
+        return {"enabled": moment > datetime.now(moment.tzinfo)}
+    except (ValueError, TypeError, OverflowError):
         return {"enabled": False}
 
 
@@ -183,6 +190,29 @@ def shell_notifications():
 def status():
     return {"sound": volume(), "brightness": brightness(), "wifi": wifi(), "bluetooth": bluetooth(),
             "dnd": dnd(), "notifier": notifier()}
+
+
+def capture():
+    if not shutil.which("spectacle"):
+        raise ValueError("Capture tool unavailable")
+    pictures = quiet(["xdg-user-dir", "PICTURES"]).strip() if shutil.which("xdg-user-dir") else ""
+    folder = Path(pictures if pictures and Path(pictures).is_absolute() else Path.home() / "Pictures") / "Screenshots"
+    folder.mkdir(parents=True, exist_ok=True)
+    # Reserve a private, unique file before invoking Spectacle. Two quick taps
+    # must not replace a previous capture or follow a predictable target symlink.
+    fd, name = tempfile.mkstemp(prefix=datetime.now().strftime("marshmallow-%Y%m%d-%H%M%S-"),
+                                suffix=".png", dir=folder)
+    os.close(fd)
+    target = Path(name)
+    try:
+        subprocess.run(["spectacle", "--background", "--nonotify", "--fullscreen", "--output", str(target)],
+                       capture_output=True, timeout=20, check=True)
+        if target.is_symlink() or not target.is_file() or target.stat().st_size == 0:
+            raise ValueError("Capture failed")
+        return {"file": target.name}
+    except BaseException:
+        target.unlink(missing_ok=True)
+        raise
 
 
 def percent(text):
@@ -293,18 +323,8 @@ def main(args):
     if len(args) == 2 and args[0] == "wifi" and args[1] in ("on", "off"):
         output(["nmcli", "radio", "wifi", args[1]])
         return status()
-    if args[:1] == ["capture"]:
-        if not shutil.which("spectacle"):
-            raise ValueError("Capture tool unavailable")
-        pictures = quiet(["xdg-user-dir", "PICTURES"]).strip() if shutil.which("xdg-user-dir") else ""
-        folder = Path(pictures if pictures and Path(pictures).is_absolute() else Path.home() / "Pictures") / "Screenshots"
-        folder.mkdir(parents=True, exist_ok=True)
-        target = folder / datetime.now().strftime("marshmallow-%Y%m%d-%H%M%S.png")
-        subprocess.run(["spectacle", "--background", "--nonotify", "--fullscreen", "--output", str(target)],
-                       capture_output=True, timeout=20, check=True)
-        if not target.is_file():
-            raise ValueError("Capture failed")
-        return {"file": target.name}
+    if args in (["capture"], ["capture", ""]):
+        return capture()
     if len(args) == 2 and args[0] == "notifier" and args[1] in ("shell", "plasma"):
         switch_notifier(args[1])
         return status()
