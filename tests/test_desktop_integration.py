@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Check desktop integration failures without contacting the user's session bus."""
+import contextlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import types
+import unittest
+from unittest.mock import Mock, patch
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SHELL = ROOT / "companion-shell"
+
+
+class BusError(Exception):
+    def get_dbus_name(self):
+        return "org.freedesktop.DBus.Error.NoReply"
+
+
+def load_module(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class NotificationIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        self.dbus = types.SimpleNamespace(DBusException=BusError, SessionBus=Mock())
+        self.modules = patch.dict(sys.modules, {"dbus": self.dbus})
+        self.modules.start()
+        self.addCleanup(self.modules.stop)
+        self.history = load_module("open_history_test", SHELL / "notification-center/open_history.py")
+        self.desktop = load_module("desktop_history_test", ROOT / "native-notifications/desktop_history.py")
+
+    def native_bus(self, result):
+        bus = Mock()
+        bus.get_name_owner.side_effect = lambda name: ":1.20" if name == self.desktop.ACCEL else ":1.10"
+        evaluate = Mock(return_value=result)
+        invoke = Mock()
+        methods = {"evaluateScript": evaluate,
+                   "shortcutNames": Mock(return_value=["activate widget 7"]),
+                   "invokeShortcut": invoke}
+        proxy = Mock()
+        proxy.get_dbus_method.side_effect = lambda name, interface: methods[name]
+        bus.get_object.return_value = proxy
+        return bus, evaluate, invoke
+
+    def test_valid_widget_preparation_does_not_toggle(self):
+        bus, _, invoke = self.native_bus('{"status":"ready","id":7}')
+        self.assertEqual(self.desktop.prepare_or_open(bus, prepare_only=True), 7)
+        invoke.assert_not_called()
+        self.assertEqual(self.desktop.prepare_or_open(bus), 7)
+        invoke.assert_called_once_with("activate widget 7", signature="s", timeout=2)
+
+    def test_malformed_widget_response_is_a_controlled_failure(self):
+        responses = ["{", "null", "[]", "true", "7", '{"status":"ready"}',
+                     *[json.dumps({"status": "ready", "id": value}) for value in (False, 0, -1, "7", [])]]
+        for response in responses:
+            with self.subTest(response=response):
+                bus, _, invoke = self.native_bus(response)
+                with self.assertRaises(self.desktop.Unavailable):
+                    self.desktop.prepare_or_open(bus)
+                invoke.assert_not_called()
+
+    def test_foreign_notification_service_is_not_used(self):
+        bus, evaluate, invoke = self.native_bus('{"status":"ready","id":7}')
+        bus.get_name_owner.side_effect = lambda name: ":1.99" if name == self.desktop.NOTIFICATIONS else ":1.10"
+        with self.assertRaises(self.desktop.ServiceUnavailable):
+            self.desktop.prepare_or_open(bus)
+        evaluate.assert_not_called()
+        invoke.assert_not_called()
+
+    def test_service_replacement_during_preparation_is_detected(self):
+        bus, _, invoke = self.native_bus('{"status":"ready","id":7}')
+        bus.get_name_owner.side_effect = [":1.10", ":1.10", ":1.99", ":1.10"]
+        with self.assertRaises(self.desktop.ServiceUnavailable):
+            self.desktop.prepare_or_open(bus)
+        invoke.assert_not_called()
+
+    def test_invalid_shortcut_list_never_invokes_an_action(self):
+        bus, _, invoke = self.native_bus('{"status":"ready","id":7}')
+        proxy = bus.get_object.return_value
+        evaluate = Mock(return_value='{"status":"ready","id":7}')
+        proxy.get_dbus_method.side_effect = lambda name, interface: {
+            "evaluateScript": evaluate, "shortcutNames": Mock(return_value="activate widget 7"),
+            "invokeShortcut": invoke}[name]
+        with patch.object(self.desktop.time, "monotonic", side_effect=[0, 0, 4]), \
+                patch.object(self.desktop.time, "sleep"), self.assertRaises(self.desktop.Unavailable):
+            self.desktop.prepare_or_open(bus)
+        invoke.assert_not_called()
+
+    def test_cli_distinguishes_service_widget_and_communication_errors(self):
+        for error, expected in [(self.desktop.ServiceUnavailable("service"), 2),
+                                (self.desktop.Unavailable("widget"), 3), (BusError(), 1)]:
+            with self.subTest(code=expected), patch.object(sys, "argv", ["desktop_history.py"]), \
+                    patch.object(self.desktop, "prepare_or_open", side_effect=error), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(self.desktop.main(), expected)
+
+    def test_panel_free_helper_exit_codes_reach_the_ui(self):
+        bus = Mock()
+        bus.get_name_owner.return_value = ":1.10"
+        bus.get_object.return_value.get_dbus_method.return_value.return_value = "0"
+        self.dbus.SessionBus.return_value = bus
+        for code, expected in [(0, 0), (1, 1), (2, 2), (3, 3), (-9, 1)]:
+            with self.subTest(code=code), patch.object(self.history.subprocess, "run",
+                    return_value=types.SimpleNamespace(returncode=code)):
+                self.assertEqual(self.history.open_existing(), expected)
+
+    def test_invalid_metadata_keeps_fallback_available(self):
+        for source in ("{", "null", "[]", '{"MetaData":[]}', '{"KPlugin":null}',
+                       '{"KPlugin":{"Name":false,"Name[ko]":""}}'):
+            with self.subTest(source=source):
+                self.assertEqual(self.history.names_from_metadata(source), set())
+        self.assertEqual(self.history.names_from_metadata(
+            '{"MetaData":{"KPlugin":{"Name":"Notifications","Name[ko]":"알림"}}}'),
+            {"Notifications", "알림"})
+
+    def test_corrupt_metadata_falls_back_to_next_data_directory(self):
+        with tempfile.TemporaryDirectory() as folder:
+            roots = [Path(folder) / "user", Path(folder) / "system"]
+            for root, content in zip(roots, ["{", '{"KPlugin":{"Name[ko]":"알림"}}']):
+                metadata = root / "plasma/plasmoids" / self.history.APPLET / "metadata.json"
+                metadata.parent.mkdir(parents=True)
+                metadata.write_text(content, encoding="utf-8")
+            with patch.dict(os.environ, {"XDG_DATA_HOME": str(roots[0]), "XDG_DATA_DIRS": str(roots[1])}):
+                self.assertEqual(self.history.applet_labels(), {"Notifications", "알림"})
+
+    def test_plugin_probe_timeout_tries_another_available_module(self):
+        with patch.object(Path, "read_text", side_effect=OSError()), \
+                patch.object(Path, "is_file", return_value=True), patch.object(Path, "glob", return_value=[]), \
+                patch.object(self.history.shutil, "which", return_value="/probe"), \
+                patch.object(self.history.os, "access", return_value=True), \
+                patch.object(self.history.subprocess, "run", side_effect=[
+                    subprocess.TimeoutExpired("probe", 1.5),
+                    types.SimpleNamespace(returncode=0, stdout='{"KPlugin":{"Name[ko]":"알림"}}')]) as probe:
+            self.assertEqual(self.history.applet_labels(), {"Notifications", "알림"})
+            self.assertEqual(probe.call_count, 2)
+
+    def test_accelerator_failure_allows_accessibility_fallback(self):
+        bus = Mock()
+        bus.name_has_owner.side_effect = BusError()
+        self.assertFalse(self.history.shortcut(bus))
+
+    def test_stale_shortcut_does_not_hide_a_valid_widget_action(self):
+        bus = Mock()
+        invoke = Mock(side_effect=[BusError(), None])
+        names = Mock(return_value=["show notification history", "activate widget 7"])
+        bus.get_object.return_value.get_dbus_method.side_effect = lambda name, interface: \
+            names if name == "shortcutNames" else invoke
+        with patch.object(self.history, "notification_widget_ids", return_value=["7"]):
+            self.assertTrue(self.history.shortcut(bus))
+        self.assertEqual(invoke.call_args.args[0], "activate widget 7")
+
+
+class StartupPreflightTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        work = Path(self.temp.name)
+        self.shell = work / "companion-shell"
+        shutil.copytree(SHELL, self.shell)
+        binaries = work / "bin"
+        binaries.mkdir()
+        for name, content in {
+            "qs": "#!/bin/sh\n[ \"$1\" = --version ]\n",
+            "busctl": "#!/bin/sh\nexit 0\n",
+            "python3": "#!" + sys.executable + "\nimport json\nprint(json.dumps({\"ok\":True,\"value\":{\"shortcuts\":[],\"modules\":[],\"notifications\":False,\"pairing\":False}}))\n",
+        }.items():
+            tool = binaries / name
+            tool.write_text(content, encoding="utf-8")
+            tool.chmod(0o755)
+        self.env = dict(os.environ, PATH=str(binaries) + os.pathsep + os.defpath)
+
+    def check(self):
+        return subprocess.run(["/bin/sh", str(self.shell / "start.sh"), "--check"],
+                              env=self.env, text=True, capture_output=True, timeout=10)
+
+    def test_optional_fonts_and_unavailable_device_features_do_not_block_start(self):
+        result = self.check()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("대체 글꼴", result.stderr)
+        self.assertIn("점검 완료", result.stdout)
+
+    def test_missing_runtime_modules_are_reported_before_launch(self):
+        for relative in ("BridgeProcess.qml", "DeviceState.qml", "PairingPanel.qml", "ClockWindowState.qml", "NotificationAction.qml",
+                         "window-state/ActiveWindowMonitor.qml", "window-state/qmldir",
+                         "notification-center/NotificationCenter.qml", "notification-center/qmldir",
+                         "pairing/backend/windowpair.js"):
+            with self.subTest(path=relative):
+                target = self.shell / relative
+                original = target.read_bytes()
+                target.unlink()
+                try:
+                    result = self.check()
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn(relative, result.stderr)
+                    self.assertNotIn("점검 완료", result.stdout)
+                finally:
+                    target.write_bytes(original)
+
+    def test_directory_cannot_stand_in_for_runtime_file(self):
+        target = self.shell / "ScreenShell.qml"
+        target.unlink()
+        target.mkdir()
+        result = self.check()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("ScreenShell.qml", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

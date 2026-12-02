@@ -3,6 +3,7 @@
 """Index application-provided icons once for the drawer and window list."""
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
+import configparser
 import json
 import os
 import re
@@ -18,9 +19,57 @@ def data_dirs():
     return list(dict.fromkeys(p for p in paths if p.is_absolute()))
 
 
-def icon_dirs(theme):
+def declared_dirs(theme):
+    """Read hicolor's directory layout; directory names need not encode a size."""
+    index = configparser.RawConfigParser(interpolation=None, strict=False)
+    try:
+        with (theme / "index.theme").open(encoding="utf-8") as source:
+            index.read_file(source)
+        if not index.has_option("Icon Theme", "Directories"):
+            return None
+        names = (index.get("Icon Theme", "Directories", fallback="") + ","
+                 + index.get("Icon Theme", "ScaledDirectories", fallback="")).split(",")
+    except (OSError, UnicodeError, configparser.Error):
+        return None
+    ranked = []
+    for name in dict.fromkeys(name.strip() for name in names if name.strip()):
+        relative = Path(name)
+        if relative.is_absolute() or ".." in relative.parts or not index.has_section(name):
+            continue
+        # Retain application originals, rather than substituting a MIME/action
+        # icon with the same name. Context is optional in the theme format.
+        if index.get(name, "Context", fallback="") not in ("", "Applications"):
+            continue
+        try:
+            size = index.getint(name, "Size")
+            scale = index.getint(name, "Scale", fallback=1)
+        except (ValueError, configparser.Error):
+            continue
+        if size <= 0 or scale <= 0:
+            continue
+        kind = index.get(name, "Type", fallback="Threshold")
+        if "symbolic" in relative.parts:
+            rank = (3, 0)
+        elif kind == "Scalable":
+            rank = (0, 0)
+        elif kind in ("Fixed", "Threshold"):
+            pixels = size * scale
+            rank = (1, pixels - 64) if pixels >= 64 else (2, 64 - pixels)
+        else:
+            continue
+        ranked.append((rank, relative))
+    return sorted(ranked)
+
+
+def icon_dirs(theme, declared=None):
     # Scalable artwork and a 64px asset are suitable for both shell sizes.
     # Prefer downscaling at high DPI. Symbolic artwork is a final fallback.
+    if declared is None:
+        declared = declared_dirs(theme)
+    if declared is not None:
+        return [theme / relative for _, relative in declared]
+    # Partial user/Flatpak hicolor installations can omit index.theme. Keep the
+    # conventional layout usable when no readable declaration is installed.
     try:
         folders = list(theme.iterdir())
     except OSError:
@@ -48,39 +97,66 @@ def collect(folder, icons):
     except OSError:
         return
     for path in files:
-        if path.suffix.lower() not in {".svg", ".svgz", ".png", ".xpm"} or not path.is_file():
+        if path.suffix.lower() not in {".svg", ".svgz", ".png", ".xpm"}:
             continue
-        url = path.as_uri()
+        try:
+            if not path.is_file():
+                continue
+            url = path.as_uri()
+        except (OSError, ValueError):
+            continue
         icons.setdefault(path.stem, url)
+
+
+def desktop_icon_names(desktop):
+    """Cache all locale variants; DesktopEntries selects the active locale."""
+    escapes = {"s": " ", "n": "\n", "t": "\t", "r": "\r", "\\": "\\"}
+    with desktop.open(encoding="utf-8") as entry:
+        main = False
+        for raw_line in entry:
+            line = raw_line.strip()
+            if line.startswith("["):
+                main = line == "[Desktop Entry]"
+                continue
+            if not main or line.startswith("#"):
+                continue
+            key, separator, value = line.partition("=")
+            if separator and re.fullmatch(r"Icon(?:\[[^\]]+\])?", key.strip()):
+                yield re.sub(r"\\([sntr\\])", lambda match: escapes[match[1]], value.strip())
+
+
+def desktop_files(folder):
+    # A disappearing or unreadable subdirectory must not discard other apps.
+    for parent, folders, files in os.walk(folder):
+        folders.sort()
+        for filename in sorted(files):
+            if filename.endswith(".desktop"):
+                yield Path(parent) / filename
 
 
 def original_icons():
     data = data_dirs()
     themes = [Path.home() / ".icons/hicolor", *(root / "icons/hicolor" for root in data)]
+    themes = list(dict.fromkeys(themes))
+    # A theme may span XDG roots. Its first readable index governs the layout
+    # in all roots, including user overrides without their own index.theme.
+    declared = next((layout for theme in themes if (layout := declared_dirs(theme)) is not None), None)
     icons = {}
-    for theme in dict.fromkeys(themes):
-        for folder in icon_dirs(theme):
+    for theme in themes:
+        for folder in icon_dirs(theme, declared):
             collect(folder, icons)
     for root in data:
         collect(root / "pixmaps", icons)
     # Direct Icon=/path and file:///path entries need their original paths
     # even outside XDG icon directories. Cache the local-file check as well.
     for root in data:
-        for desktop in (root / "applications").rglob("*.desktop"):
+        for desktop in desktop_files(root / "applications"):
             try:
-                with desktop.open(encoding="utf-8") as entry:
-                    main = False
-                    for raw_line in entry:
-                        line = raw_line.strip()
-                        if line.startswith("["):
-                            main = line == "[Desktop Entry]"
-                        elif main and line.startswith("Icon="):
-                            name = line[5:].strip()
-                            if name.startswith(("/", "file:///")):
-                                path = Path(unquote(urlsplit(name).path)) if name.startswith("file:///") else Path(name)
-                                if path.is_file():
-                                    icons[name] = path.as_uri()
-                            break
+                for name in desktop_icon_names(desktop):
+                    if name.startswith(("/", "file:///")):
+                        path = Path(unquote(urlsplit(name).path)) if name.startswith("file:///") else Path(name)
+                        if path.is_file():
+                            icons[name] = path.as_uri()
             except (OSError, UnicodeError, ValueError):
                 continue
     return icons
