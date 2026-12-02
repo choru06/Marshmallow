@@ -23,6 +23,7 @@ MODES = {"full": "--fullscreen", "region": "--region", "window": "--activewindow
 FILENAME = re.compile(r"marshmallow-\d{8}-\d{6}-[a-zA-Z0-9_-]+\.png\Z")
 PNG = b"\x89PNG\r\n\x1a\n"
 CAPTURE_TIMEOUT = 120  # A region selection waits for the user's confirmation.
+OPEN_HANDOFF_GRACE = 0.3  # Observe immediate errors, not the viewer's lifetime.
 CANCEL_REQUESTED = False
 
 
@@ -140,6 +141,30 @@ def capture(mode, pointer):
                 target.unlink(missing_ok=True)
 
 
+def spawn_opener(command):
+    """Hand an opener to its own session without owning its application lifetime.
+
+    This command-line helper is single-threaded. fork/setsid also works with
+    Python builds whose posix_spawn does not expose the setsid extension.
+    """
+    child = os.fork()
+    if child == 0:
+        try:
+            os.setsid()
+            stream = os.open(os.devnull, os.O_RDWR)
+            for descriptor in (0, 1, 2):
+                os.dup2(stream, descriptor)
+                os.set_inheritable(descriptor, True)
+            if stream > 2:
+                os.close(stream)
+            signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+            os.execv(command[0], command)
+        except BaseException:
+            # Never unwind into the caller or emit a second helper JSON reply.
+            os._exit(127)
+    return child
+
+
 def open_result(kind, filename):
     if kind not in ("file", "folder") or not FILENAME.fullmatch(filename):
         raise CaptureError("invalid-file", "캡처 결과를 다시 선택하세요.")
@@ -156,10 +181,24 @@ def open_result(kind, filename):
         raise CaptureError("open-unavailable", "파일을 열려면 xdg-open이 필요합니다. 경로를 복사해 주세요.")
     destination = target if kind == "file" else target.parent
     try:
-        subprocess.run([opener, destination.as_uri()], stdin=subprocess.DEVNULL,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8, check=True)
-    except (OSError, subprocess.SubprocessError) as error:
+        # xdg-open may stay alive for as long as the application it launches.
+        # Transfer this explicit request to an independent session and release
+        # every pipe before replying, so leaving the shell does not close it.
+        child = spawn_opener([opener, destination.as_uri()])
+        expires = time.monotonic() + OPEN_HANDOFF_GRACE
+        while True:
+            finished, status = os.waitpid(child, os.WNOHANG)
+            if finished:
+                if os.waitstatus_to_exitcode(status) != 0:
+                    raise OSError("The desktop opener rejected the request")
+                break
+            remaining = expires - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(0.02, remaining))
+    except OSError as error:
         raise CaptureError("open-failed", "열지 못했습니다. 경로를 복사해 파일 관리자에서 열어 주세요.") from error
+    # Success means that the request was handed off, not that a viewer finished.
     return None
 
 
