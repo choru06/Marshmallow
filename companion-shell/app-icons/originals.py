@@ -6,12 +6,16 @@ from urllib.parse import unquote, urlsplit
 import json
 import os
 import re
+import stat
 
 
-def data_dirs():
-    home = Path.home()
-    data_home = Path(os.environ.get("XDG_DATA_HOME") or home / ".local/share")
-    system = os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share"
+def data_dirs(environment=None):
+    env = os.environ if environment is None else environment
+    home = Path(env.get("HOME") or Path.home())
+    data_home = Path(env.get("XDG_DATA_HOME") or home / ".local/share")
+    if not data_home.is_absolute():
+        data_home = home / ".local/share"
+    system = env.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share"
     paths = [data_home, *(Path(p) for p in system.split(":") if p),
              data_home / "flatpak/exports/share", home / ".local/share/flatpak/exports/share",
              Path("/var/lib/flatpak/exports/share")]
@@ -54,9 +58,11 @@ def collect(folder, icons):
         icons.setdefault(path.stem, url)
 
 
-def original_icons():
-    data = data_dirs()
-    themes = [Path.home() / ".icons/hicolor", *(root / "icons/hicolor" for root in data)]
+def original_icons(environment=None):
+    env = os.environ if environment is None else environment
+    home = Path(env.get("HOME") or Path.home())
+    data = data_dirs(env)
+    themes = [home / ".icons/hicolor", *(root / "icons/hicolor" for root in data)]
     icons = {}
     for theme in dict.fromkeys(themes):
         for folder in icon_dirs(theme):
@@ -68,9 +74,18 @@ def original_icons():
     for root in data:
         for desktop in (root / "applications").rglob("*.desktop"):
             try:
-                with desktop.open(encoding="utf-8") as entry:
+                # A malformed desktop entry must not block the entire icon
+                # scan. Inspect the opened descriptor and bound the read too.
+                descriptor = os.open(desktop, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+                with os.fdopen(descriptor, "rb") as entry:
+                    info = os.fstat(entry.fileno())
+                    if not stat.S_ISREG(info.st_mode) or info.st_size > 128 * 1024:
+                        continue
+                    content = entry.read(128 * 1024 + 1)
+                    if len(content) > 128 * 1024:
+                        continue
                     main = False
-                    for raw_line in entry:
+                    for raw_line in content.decode("utf-8").splitlines():
                         line = raw_line.strip()
                         if line.startswith("["):
                             main = line == "[Desktop Entry]"

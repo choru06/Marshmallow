@@ -2,13 +2,13 @@
   "KPackageStructure": "Plasma/Wallpaper",
   "KPlugin": {
     "Id": "org.marshmallow.lockscreen",
-    "Name": "Marshmallow Lock Screen",
-    "Name[ko]": "마시멜로 잠금 배경",
-    "Description": "Marshmallow illustrations for landscape and portrait screens",
-    "Description[ko]": "화면 방향에 맞춰 마시멜로 그림을 보여 줍니다.",
+    "Name": "Marshmallow Living Wallpaper",
+    "Name[ko]": "마시멜로 날씨·움직이는 배경",
+    "Description": "Illustrations, opt-in weather scenes and local animations for desktop and lock screen",
+    "Description[ko]": "바탕화면과 잠금화면을 위한 그림, 선택형 날씨 장면과 로컬 애니메이션입니다.",
     "Authors": [{"Name": "Marshmallow Theme Project"}],
     "Icon": "preferences-desktop-wallpaper",
-    "Version": "0.1.0",
+    "Version": "0.2.0",
     "License": "MIT"
   },
   "X-KDE-ParentApp": "org.kde.plasmashell"

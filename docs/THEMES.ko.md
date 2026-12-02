@@ -116,7 +116,7 @@
 | --- | --- |
 | 패널·아일랜드·알림 | 설정·제어 센터 시트, 앱 서랍 배경, 아일랜드, 셸 알림, 묶음 카드 |
 | 독·상단칩 | 앱 독, 상단의 앱·상태 칩, 독의 설명 카드 |
-| 위젯 | 바탕 화면의 시계·타이머·메모·미디어·달력·할 일 카드 |
+| 위젯 | 바탕 화면의 시계·타이머·메모·미디어·달력·할 일·날씨 카드 |
 | 버튼 | 공통 버튼과 조작 표면 |
 
 각 항목은 **전체 재질 따르기** 또는 14가지 재질 중 하나를 고릅니다. 색·토핑·효과는 함께 쓰고 재질만 부분별로 바뀝니다. **모두 전체 재질로**로 부분 설정을 한 번에 해제할 수 있습니다. 아일랜드의 반전 배경과 강조 버튼의 의미 있는 색은 유지합니다.
@@ -149,7 +149,7 @@
 
 공통 재질은 **독, 상단 칩, 제어 센터·설정 시트, 바탕 화면 위젯, 다이나믹 아일랜드, 셸 알림과 공통 버튼**에 사용합니다. 강한 강조 버튼과 의미가 있는 상태색은 읽기 쉬운 단색을 유지합니다. 재질 무늬와 장식을 위한 반복 애니메이션은 추가하지 않습니다. 기존 눌림·전환 동작은 애니메이션과 움직임 줄이기 설정을 따릅니다.
 
-지원 앱의 스타일은 계속 **딸기우유·크림·라벤더·민트** 기본 팔레트를 사용합니다. 공방에서 고른 직접 색상, 젤리·푸딩 같은 표면, 토핑은 터치 셸에 적용됩니다. Plasma 전역 테마, KDE 창 장식, GTK·Qt 앱과 브라우저의 정적 테마는 각 설치·실행 경로의 기존 적용 범위를 따릅니다.
+기존 **지원 앱에도 테마 사용** 옵션은 딸기우유·크림·라벤더·민트 기본 팔레트를 사용합니다. 별도의 [앱 꾸미기 실험실](APP-LAB.ko.md)에서는 앱 아이콘을 생성하고, 지원하는 Qt Widgets·GTK 3 앱의 팔레트·강조색·밝기·모서리를 앱별로 저장합니다. 젤리·푸딩 같은 표면, 토핑과 두 겹 효과는 터치 셸의 적용 범위입니다. Plasma 전역 테마, KDE 창 장식과 브라우저의 정적 테마는 각 설치·실행 경로의 적용 범위를 따릅니다.
 
 ## 구현과 변경 기반
 
@@ -159,7 +159,7 @@
 - [`SettingsSchema.js`](../companion-shell/SettingsSchema.js)는 새 선택의 종류·범위·색상 형식을 검사하고 프리셋·JSON 저장에 포함합니다. Config의 저장 중 변경 병합과 실패 처리 흐름을 유지합니다.
 - [`ThemeStudio.qml`](../companion-shell/ThemeStudio.qml), [`ThemeRecipeCard.qml`](../companion-shell/ThemeRecipeCard.qml), [`ThemePreview.qml`](../companion-shell/ThemePreview.qml)은 목록과 실제 재질 미리보기, 직접 조합 입력을 제공합니다. [`ThemeEffectsSettings.qml`](../companion-shell/ThemeEffectsSettings.qml)과 [`ThemeRoleSettings.qml`](../companion-shell/ThemeRoleSettings.qml)은 효과와 부분별 재질 선택을 담당합니다. 일반 설정을 바꾸어도 기존 갤러리 카드는 유지합니다.
 
-이 변경은 커스터마이징·위젯·아일랜드를 추가한 [PR #2](https://github.com/choru06/Marshmallow/pull/2)의 `codex/customization-widgets-island-20261202` 브랜치 위에서 작성했습니다. 작업 중 추가된 `da5faa1`의 강조색 미리보기·달력·할 일·미디어 조작도 통합했습니다. 강조색 입력은 공방의 세 가지 색 모드로 모으고, 기존 `accentMode`와 `surfaceRadius` 설정도 이어서 읽습니다. 새 PR의 기준도 이 브랜치로 잡아 테마 변경분을 검토할 수 있게 합니다. [PR #1](https://github.com/choru06/Marshmallow/pull/1)과 [PR #3](https://github.com/choru06/Marshmallow/pull/3) 전체를 병합하지 않았습니다. PR #1에서 다룬 강조 버튼 대비와 키보드 초점 문제를 참고해, 이번 변경에는 강조 버튼의 상태별 색 유지와 선명한 전체 초점 테두리를 포함합니다.
+이 변경은 커스터마이징·위젯·아일랜드를 추가한 [PR #2](https://github.com/choru06/Marshmallow/pull/2)의 `codex/customization-widgets-island-20261202` 브랜치 위에서 작성했습니다. `da5faa1`의 강조색·달력·할 일·미디어 조작에 이어, `9ddf5fb`의 앱 실험실·날씨·배경까지 통합했습니다. 강조색 입력은 공방의 세 가지 색 모드로 모으고, 기존 `accentMode`와 `surfaceRadius` 설정도 이어서 읽습니다. 앱 실험실은 아이콘 생성·검증·저장·실행과 실제 Qt 조작을 리뷰해 안정성을 보강했습니다. 새 PR의 기준도 이 브랜치로 잡아 변경분을 검토할 수 있게 합니다. [PR #1](https://github.com/choru06/Marshmallow/pull/1)과 [PR #3](https://github.com/choru06/Marshmallow/pull/3) 전체를 병합하지 않았습니다. PR #1에서 다룬 강조 버튼 대비와 키보드 초점 문제를 참고해, 이번 변경에는 강조 버튼의 상태별 색 유지와 선명한 전체 초점 테두리를 포함합니다.
 
 ## 검증과 화면 재현
 
@@ -167,15 +167,18 @@
 
 | 검사 | 결과 |
 | --- | --- |
-| Qt 6.12.1 offscreen·software | 13개 suite, **204 passed / 0 failed / 0 skipped**, QML 경고 없음. Qt 집계에는 초기화·정리가 포함됩니다. |
-| 설정 스키마 | **264개 단언 통과** |
-| 레시피·조합·왕복·색 대비 | **19,005개 단언 통과**, 24개 레시피 포함 |
+| Qt 6.12.1 offscreen·software | 20개 suite, **279 passed / 0 failed / 0 skipped**, QML 경고 없음. Qt 집계에는 초기화·정리가 포함됩니다. |
+| 설정 스키마 | **287개 단언 통과** |
+| 레시피·조합·왕복·색 대비 | **20,221개 단언 통과**, 24개 레시피 포함 |
+| 앱 실험실 Python | 아이콘 **26개**, 테마 **14개**, 저장·요청 **27개** 통과 |
 | 설치·기존 생성물 | `tests/verify.py` **15개 통과** |
 | 시스템 표면·사용자 설정 보존 | **2개 통과** |
-| 터치 셸 배포 | 테마·강조색·달력·할 일·미디어 런타임 파일 16개가 원본 그대로 설치·제거되고 사용자 설정 파일이 보존됨 |
-| 실제 QML 렌더링 | 테마 갤러리·공방·색 비교·효과 예시 이미지 7장 생성 성공, QML 경고 없음 |
-| 디자인 생성물·QML 구문·셸 구문·diff 공백 | 통과. 셸 QML 56개 구문 검사 포함 |
+| 설치된 앱 실험실 | **1개 통합 검사 통과**. 설치 복사본의 CLI·실행 인수·QSS·제거와 개인 데이터 보존 확인 |
+| 배경 패키지 | **3개 통과** |
+| 디자인 생성물·diff 공백 | 통과 |
 | 전체 Quickshell smoke | `qs`가 없어 건너뜀 |
+
+앱 실험실·날씨·배경을 통합한 최종 결과입니다. 기존 테마 확장에서 생성한 갤러리·공방·색 비교·효과 이미지 7장은 같은 QML 렌더 도구로 재현할 수 있습니다. 이번 앱 실험실 보강의 재현 사례·수정 근거는 [코드 리뷰 기록](APP-LAB-REVIEW.ko.md)에 있습니다.
 
 Qt 검사는 24개 테마를 낮·밤에서 렌더하고, 서로 다른 재질·토핑·효과의 실제 픽셀과 중앙 색 보존, 효과 합성·강도 0·해제, 강조 버튼의 마우스·키보드 상태, 짧은 긴급 알림, 사용자 색 입력, 프리셋·JSON 왕복, 300×240 화면의 키보드 스크롤을 확인합니다. 부분별 재질 선택창과 미리보기, 즐겨찾기 클릭 격리·포커스 복귀, 갤러리 카드 유지, 셔플의 개인 설정 보존, 네 가지 버튼 반응의 움직임 해제 조건도 검사합니다.
 
@@ -189,6 +192,11 @@ node tests/test_theme_catalog.js
 python3 -B tests/shell_components.py --require-runtime
 python3 -B tests/verify.py
 python3 -B tests/test_system_surfaces.py
+python3 -B tests/test_app_lab.py
+python3 -B tests/test_lab_icons.py
+python3 -B tests/test_lab_themes.py
+python3 -B tests/test_lab_install.py
+python3 -B tests/test_wallpaper_manifest.py
 python3 source/build_design.py --check
 python3 tests/render_themes.py
 ```

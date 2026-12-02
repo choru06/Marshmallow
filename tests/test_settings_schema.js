@@ -24,7 +24,7 @@ equal(defaults.effectStrength, 55);
 equal(defaults.surfaceMaterials, {panel: "inherit", dock: "inherit", widget: "inherit", control: "inherit"});
 equal(defaults.pressResponse, "classic");
 equal(defaults.favoriteThemes, []);
-equal(defaults.widgetOrder, ["clock", "timer", "memo", "media", "calendar", "tasks"]);
+equal(defaults.widgetOrder, ["clock", "timer", "memo", "media", "calendar", "tasks", "weather"]);
 equal(defaults.widgetEnabled, ["clock", "timer"]);
 equal(defaults.islandAutoCollapseSeconds, 6);
 equal(defaults.accentMode, "palette");
@@ -76,7 +76,7 @@ equal(plannerThree.customAccent, "#ABCDEF");
 equal(plannerThree.surfaceRoundness, 8);
 equal(plannerThree.surfaceRadius, 8);
 equal(plannerThree.widgetEnabled, ["calendar", "tasks", "media"]);
-equal(plannerThree.widgetOrder, ["tasks", "calendar", "media", "clock", "timer", "memo"]);
+equal(plannerThree.widgetOrder, ["tasks", "calendar", "media", "clock", "timer", "memo", "weather"]);
 equal(plannerThree.calendarWeekStart, "monday");
 equal(plannerThree.tasksShowCompleted, false);
 equal(plannerThree.tasks, [{id: "keep", text: "보관할 작업", done: true}]);
@@ -92,7 +92,7 @@ const hostile = schema.normalize({widgetOrder: ["media", "bad", "media", {}, "me
     islandWidth: Infinity, islandAutoCollapseSeconds: -20, focusMinutes: 600, breakMinutes: 0,
     nightStartHour: 99, nightEndHour: "6", shellNotifications: "yes", memo: "a".repeat(3000),
     pinnedApps: ["valid.app", "valid.app", "bad;command", "../path"], customProfiles: null});
-equal(hostile.widgetOrder, ["media", "memo", "clock", "timer", "calendar", "tasks"]);
+equal(hostile.widgetOrder, ["media", "memo", "clock", "timer", "calendar", "tasks", "weather"]);
 equal(hostile.widgetEnabled, ["memo"]);
 equal(hostile.islandWidth, 360);
 equal(hostile.islandAutoCollapseSeconds, 0);
@@ -136,7 +136,7 @@ equal(schema.normalize({surfaceMaterials: {panel: "pearl"}}).surfaceMaterials,
 equal(schema.normalize({favoriteThemes: Array.from({length: 40}, (_, i) => "theme-" + i)}).favoriteThemes.length, 32);
 for (const response of ["classic", "squish", "lift", "tilt"]) equal(schema.normalize({pressResponse: response}).pressResponse, response);
 equal(schema.normalize({schemaVersion: 2, widgetOrder: ["media", "memo", "timer", "clock"]}).widgetOrder,
-    ["media", "memo", "timer", "clock", "calendar", "tasks"]);
+    ["media", "memo", "timer", "clock", "calendar", "tasks", "weather"]);
 equal(schema.normalize({customAccent: "#ABCDEF"}).customAccent, "#ABCDEF");
 equal(schema.normalize({customAccent: "red", accentMode: "invalid", surfaceRadius: 999}).customAccent, "#A34F70");
 equal(schema.normalize({surfaceRadius: 999}).surfaceRadius, 40);
@@ -170,7 +170,8 @@ const current = schema.normalize({flavour: "Mint", memo: "private", recentApps: 
     pressResponse: "tilt", tasks: [{id: "private", text: "개인 작업"}], widgetOrder: ["memo", "clock", "timer", "media"]});
 const backup = JSON.parse(schema.exportProfile(current));
 equal(backup.format, "marshmallow-customization");
-for (const key of ["memo", "tasks", "recentApps", "pinnedApps", "doNotDisturb", "shellNotifications", "tipsSeen", "customProfiles", "favoriteThemes"]) {
+for (const key of ["memo", "tasks", "recentApps", "pinnedApps", "doNotDisturb", "shellNotifications", "tipsSeen", "customProfiles", "favoriteThemes",
+                  "weatherEnabled", "weatherLocationName", "weatherLatitude", "weatherLongitude"]) {
     equal(Object.hasOwn(backup.settings, key), false);
 }
 equal(schema.importProfile(JSON.stringify(backup)), backup.settings);
@@ -180,7 +181,7 @@ equal(schema.importProfile(JSON.stringify({...backup, settings: {customAccent: "
 equal(schema.importProfile(JSON.stringify({...backup, settings: {customAccent: "#ABCDEF", accentMode: "custom"}})),
     {customAccent: "#ABCDEF", accentMode: "custom"});
 equal(schema.importProfile(JSON.stringify({...backup, settings: {widgetOrder: ["media", "memo", "timer", "clock"]}})),
-    {widgetOrder: ["media", "memo", "timer", "clock", "calendar", "tasks"]});
+    {widgetOrder: ["media", "memo", "timer", "clock", "calendar", "tasks", "weather"]});
 for (const values of [{surfaceRadius: 8}, {surfaceRoundness: 8}, {surfaceRadius: 8, surfaceRoundness: 8}]) {
     const imported = schema.importProfile(JSON.stringify({...backup, settings: values}));
     equal(imported, {surfaceRadius: 8, surfaceRoundness: 8});
@@ -189,6 +190,20 @@ for (const values of [{surfaceRadius: 8}, {surfaceRoundness: 8}, {surfaceRadius:
 rejects(() => schema.importProfile(JSON.stringify({...backup, settings: {surfaceRadius: 16, surfaceRoundness: 28}})), /설정|범위/);
 rejects(() => schema.importProfile(JSON.stringify({...backup, settings: {widgetOrder: ["clock", "clock", "memo", "media"]}})), /설정|범위/);
 rejects(() => schema.importProfile(JSON.stringify({...backup, settings: {widgetOrder: ["clock", "timer", "memo", "calendar"]}})), /설정|범위/);
+equal(schema.importProfile(JSON.stringify({...backup, settings: {widgetOrder: ["tasks", "calendar", "clock", "timer", "memo", "media"]}})),
+    {widgetOrder: ["tasks", "calendar", "clock", "timer", "memo", "media", "weather"]});
+equal(defaults.weatherEnabled, false);
+equal(schema.normalize({weatherEnabled: true}).weatherEnabled, false);
+const located = {weatherEnabled: true, weatherLocationName: "서울", weatherLatitude: 37.57, weatherLongitude: 126.98};
+equal(schema.normalize(located).weatherEnabled, true);
+equal(schema.normalize({...located, weatherLatitude: 100}).weatherLocationName, "");
+equal(schema.normalize({...located, weatherLongitude: NaN}).weatherEnabled, false);
+equal(schema.normalize({...located, weatherLocationName: "도시\n이름"}).weatherEnabled, false);
+equal(schema.normalize({weatherSceneMode: "snow", weatherIntensity: 500, weatherUnits: "kelvin"}).weatherIntensity, 100);
+equal(schema.normalize({weatherSceneMode: "snow"}).weatherSceneMode, "snow");
+equal(schema.normalize({weatherUnits: "kelvin"}).weatherUnits, "celsius");
+for (const key of ["weatherEnabled", "weatherLocationName", "weatherLatitude", "weatherLongitude"])
+    equal(Object.hasOwn(JSON.parse(schema.exportProfile(schema.normalize(located))).settings, key), false);
 rejects(() => schema.importProfile("{"), /JSON/);
 for (const value of [null, [], {version: 1, settings: {}}, {...backup, version: 999}, {...backup, settings: []},
     {...backup, version: "1"}, {...backup, extra: "unknown"}]) {
@@ -197,7 +212,8 @@ for (const value of [null, [], {version: 1, settings: {}}, {...backup, version: 
 for (const values of [{}, {memo: "do not import"}, {islandWidth: 900}, {islandEnabled: "false"},
     {widgetOrder: ["clock"]}, {widgetEnabled: ["clock", "clock"]}, {nightStartHour: 1.5}, {flavour: null},
     {tasks: [{id: "private", text: "do not import"}]}, {customAccent: "#abc"}, {customAccent: "#gg0000"},
-    {surfaceRadius: 2}, {mediaArtworkMode: "remote"}, {mediaSeekStep: 2}, {calendarWeekStart: "friday"}]) {
+    {surfaceRadius: 2}, {mediaArtworkMode: "remote"}, {mediaSeekStep: 2}, {calendarWeekStart: "friday"},
+    {weatherEnabled: true}, {weatherLatitude: 37}, {weatherIntensity: 101}, {weatherSceneMode: "tornado"}, {weatherUnits: "kelvin"}]) {
     rejects(() => schema.importProfile(JSON.stringify({...backup, settings: values})), /설정|범위/);
 }
 rejects(() => schema.importProfile(" ".repeat(65537)), /64KB/);

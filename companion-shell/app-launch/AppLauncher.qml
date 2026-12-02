@@ -3,9 +3,40 @@ import QtCore
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import "../app-icons" as Artwork
 
 Scope {
+    id: launcher
     property bool dark: false
+    property var queuedProfiles: []
+    property int launchToken: 0
+    property bool profileBusy: false
+    signal launchFailed(string message)
+    Loader {
+        id: profileTransport
+        source: Qt.resolvedUrl("../AppLabTransport.qml")
+        onLoaded: launcher.flushProfiles()
+    }
+    Connections {
+        target: profileTransport.item
+        function onAvailableChanged() {
+            if (profileTransport.item.available) Qt.callLater(launcher.flushProfiles);
+        }
+        function onCompleted(token, result) {
+            launcher.profileBusy = false;
+            if (!result || result.ok !== true)
+                launcher.launchFailed(result && result.message || "앱을 열지 못했습니다. 실험실에서 실행 설정을 확인해 주세요.");
+            launcher.flushProfiles();
+        }
+    }
+    function flushProfiles() {
+        if (profileBusy || !profileTransport.item || queuedProfiles.length === 0) return;
+        const request = queuedProfiles[0];
+        if (profileTransport.item.run(++launchToken, request)) {
+            queuedProfiles = queuedProfiles.slice(1);
+            profileBusy = true;
+        }
+    }
     // Only read the selected app's small local files, once the user chooses to
     // style a launch. Clearing the path also discards the previous file's text.
     FileView {
@@ -81,6 +112,17 @@ Scope {
 
     function launch(entry: var, enabled: bool, flavour: string): void {
         if (!entry) return;
+        const savedId = Object.prototype.hasOwnProperty.call(Artwork.AppIcons.profiles, entry.id)
+            ? Artwork.AppIcons.profiles[entry.id] : "";
+        if (savedId) {
+            if (queuedProfiles.length >= 8) {
+                launchFailed("앱 실행 요청이 많습니다. 잠시 후 다시 눌러 주세요.");
+                return;
+            }
+            queuedProfiles = queuedProfiles.concat([{op: "launch", appId: savedId, dark: dark}]);
+            flushProfiles();
+            return;
+        }
         const command = enabled && entry instanceof DesktopEntry ? styledCommand(entry, flavour) : null;
         if (command)
             Quickshell.execDetached({command: command, workingDirectory: entry.workingDirectory});

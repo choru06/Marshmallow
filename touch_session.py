@@ -25,7 +25,9 @@ PRODUCT = "marshmallow-touch"
 FLAVOURS = ("Strawberry", "Cream", "Lavender", "Mint")
 FONT_FILES = ("NanumSquareRoundR.ttf", "NanumSquareRoundB.ttf", "LICENSE-NanumSquareRound.txt")
 BUNDLE_FILES = (
-    "companion-shell", "native-notifications", "source/dark-palettes.json", "apps/run_app.py", "apps/styles", "typography/SUIT-Variable.ttf",
+    "companion-shell", "native-notifications", "source/dark-palettes.json", "source/palettes.json",
+    "apps/__init__.py", "apps/run_app.py", "apps/styles", "apps/lab", "apps/gtk3/gtk.css.in",
+    "data/plasma/wallpapers/org.marshmallow.lockscreen/contents/ui/weather", "typography/SUIT-Variable.ttf",
     "typography/OFL-SUIT.txt", *("typography/rounded/" + name for name in FONT_FILES),
     "LICENSE", "THIRD_PARTY.md", "touch_session.py", "manage.py", "docs/TOUCH-SESSION.ko.md",
 )

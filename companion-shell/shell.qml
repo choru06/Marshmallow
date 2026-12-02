@@ -2,10 +2,25 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import "app-icons" as Artwork
+import "../data/plasma/wallpapers/org.marshmallow.lockscreen/contents/ui/weather" as Weather
 
 ShellRoot {
     id: root
     Config { id: palette }
+    AppLabState {
+        id: appLaboratory
+        theme: palette
+        onConfigurationChanged: Artwork.AppIcons.refreshOverrides()
+    }
+    Weather.WeatherProvider {
+        id: currentWeather
+        enabled: palette.weatherEnabled
+        latitude: palette.weatherLatitude
+        longitude: palette.weatherLongitude
+        locationName: palette.weatherLocationName
+        units: palette.weatherUnits
+    }
     Process {
         command: ["python3", Quickshell.shellPath("bridge.py"), "prepare-notifications"]
         running: true
@@ -52,6 +67,8 @@ ShellRoot {
             clock: minuteClock
             shellFocus: focusHold
             shellTimer: countdown
+            appLab: appLaboratory
+            weather: currentWeather
             notify: notifyCenter.item
             firstScreen: Quickshell.screens.length > 0 && modelData.name === Quickshell.screens[0].name
         }

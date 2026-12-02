@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: MIT
+import QtQuick
+import QtTest
+import Quickshell
+import "../../companion-shell/app-icons" as Artwork
+import "../../companion-shell/app-launch" as Launch
+
+Item {
+    width: 300
+    height: 300
+    DesktopEntry { id: paint }
+    DesktopEntry { id: other }
+    Launch.AppLauncher { id: launcher }
+    SignalSpy { id: failed; target: launcher; signalName: "launchFailed" }
+    TestCase {
+        name: "AppLabIntegration"
+        when: windowShown
+        function init() {
+            paint.id = "example.Paint";
+            paint.icon = "fixture-icon";
+            paint.startupClass = "paint-window";
+            paint.executions = 0;
+            other.id = "example.Other";
+            other.icon = "fixture-icon";
+            other.executions = 0;
+            DesktopEntries.applications.values = [paint, other];
+            Artwork.AppIcons.originals = {"fixture-icon": "file:///original.svg"};
+            Artwork.AppIcons.overrides = {};
+            Artwork.AppIcons.profiles = {};
+            launcher.queuedProfiles = [];
+            launcher.profileBusy = false;
+            launcher.dark = false;
+            failed.clear();
+        }
+        function process() { return findChild(launcher, "appLabProcess"); }
+        function finish(result) {
+            const helper = process();
+            verify(helper !== null);
+            helper.running = false;
+            helper.stdout.text = JSON.stringify(result);
+            helper.stdout.streamFinished();
+            helper.exited(result.ok ? 0 : 1, 0);
+            wait(10);
+        }
+        function test_overrides_use_app_identity_not_shared_original_icon() {
+            Artwork.AppIcons.overrides = {"example.Paint": "file:///generated.svg"};
+            compare(Artwork.AppIcons.source(paint, "", "apps"), "file:///generated.svg");
+            compare(Artwork.AppIcons.source(other, "", "apps"), "file:///original.svg");
+            compare(Artwork.AppIcons.windowSource({appId: "example.Paint.desktop"}), "file:///generated.svg");
+            compare(Artwork.AppIcons.windowSource({appId: "paint-window"}), "file:///generated.svg");
+            Artwork.AppIcons.overrides = {};
+            compare(Artwork.AppIcons.source(paint, "", "apps"), "file:///original.svg");
+        }
+        function test_original_launch_stays_on_desktop_entry_route() {
+            launcher.launch(paint, false, "Mint");
+            compare(paint.executions, 1);
+            compare(launcher.queuedProfiles.length, 0);
+        }
+        function test_object_property_names_are_not_saved_profiles() {
+            paint.id = "constructor";
+            launcher.launch(paint, false, "Mint");
+            compare(paint.executions, 1);
+            compare(launcher.queuedProfiles.length, 0);
+        }
+        function test_saved_profiles_are_serialized_with_original_casing_and_current_dark_mode() {
+            tryVerify(() => process() !== null);
+            Artwork.AppIcons.profiles = {"example.Paint": "example.Paint", "example.Other": "example.Other"};
+            launcher.dark = true;
+            launcher.launch(paint, true, "Mint");
+            launcher.launch(other, false, "Cream");
+            const request = JSON.parse(process().command[3]);
+            compare(request.op, "launch");
+            compare(request.appId, "example.Paint");
+            compare(request.dark, true);
+            compare(request.profile, undefined, "normal launches use the backend's saved profile");
+            compare(launcher.queuedProfiles.length, 1);
+            compare(paint.executions, 0);
+            finish({ok: true});
+            compare(JSON.parse(process().command[3]).appId, "example.Other");
+            finish({ok: true});
+            compare(launcher.profileBusy, false);
+            compare(launcher.queuedProfiles.length, 0);
+        }
+        function test_failed_saved_launch_is_reported_without_falling_back_or_double_launching() {
+            Artwork.AppIcons.profiles = {"example.Paint": "example.Paint"};
+            launcher.launch(paint, false, "Mint");
+            finish({ok: false, message: "실행 설정을 원복해 주세요."});
+            compare(failed.count, 1);
+            compare(failed.signalArguments[0][0], "실행 설정을 원복해 주세요.");
+            compare(paint.executions, 0);
+        }
+        function test_case_distinct_desktop_ids_cannot_launch_or_theme_each_other() {
+            other.id = "example.paint";
+            Artwork.AppIcons.profiles = {"example.Paint": "example.Paint"};
+            Artwork.AppIcons.overrides = {"example.Paint": "file:///generated.svg"};
+            launcher.launch(other, false, "Mint");
+            compare(other.executions, 1);
+            compare(paint.executions, 0);
+            compare(Artwork.AppIcons.source(other, "", "apps"), "file:///original.svg");
+            compare(Artwork.AppIcons.entries["example.paint"], null, "ambiguous folded IDs do not resolve to an arbitrary app");
+            compare(Artwork.AppIcons.windowSource({appId: "example.Paint.desktop"}), "file:///generated.svg");
+            compare(Artwork.AppIcons.windowSource({appId: "example.paint.desktop"}), "file:///original.svg");
+        }
+    }
+}

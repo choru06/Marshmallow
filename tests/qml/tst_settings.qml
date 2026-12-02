@@ -237,7 +237,7 @@ TestCase {
         store.finishSave();
         tryCompare(store, "writeCount", 2);
         store.finishSave();
-        compare(config.widgetOrder.join(","), "clock,timer,media,memo,calendar,tasks");
+        compare(config.widgetOrder.join(","), "clock,timer,media,memo,calendar,tasks,weather");
         compare(config.widgetEnabled.join(","), "timer,media");
     }
     function test_customization_sections_have_touch_and_keyboard_navigation() {
@@ -267,7 +267,7 @@ TestCase {
         verify(config.widgetEnabled.indexOf("memo") >= 0);
         mouseClick(up, up.width / 2, up.height / 2);
         store.finishSave();
-        compare(config.widgetOrder.join(","), "clock,timer,media,memo,calendar,tasks");
+        compare(config.widgetOrder.join(","), "clock,timer,media,memo,calendar,tasks,weather");
     }
     function test_named_profile_can_be_saved_from_keyboard() {
         appearance.selectedSection = "profiles";

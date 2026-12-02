@@ -19,10 +19,13 @@ SHELL = ROOT / "companion-shell"
 PARTS = ("Segmented.qml", "ListRow.qml", "AdjustRow.qml", "LevelBar.qml", "TouchButton.qml", "PressSurface.qml",
          "PointerPull.qml", "SurfaceShadow.qml", "MaterialSurface.qml", "MaterialDecoration.qml", "ShellGlyph.qml", "Mascot.qml", "Island.qml", "MediaState.qml",
          "TimerState.qml", "WidgetBoard.qml", "CalendarWidget.qml", "TasksWidget.qml", "TasksState.qml",
-         "MediaCard.qml", "MediaArtwork.qml", "MediaSeekBar.qml", "design.js")
+         "MediaCard.qml", "MediaArtwork.qml", "MediaSeekBar.qml", "WeatherWidget.qml", "design.js")
 COMPONENT_SUITES = ("tst_components.qml", "tst_island.qml", "tst_widgets.qml", "tst_media.qml")
 SETTINGS_SUITES = ("tst_settings.qml", "tst_timer_persistence.qml", "tst_controls.qml", "tst_focus_scroll.qml",
-                  "tst_island_theme.qml", "tst_appearance.qml", "tst_planner_widgets.qml", "tst_themes.qml", "tst_theme_lab.qml")
+                  "tst_island_theme.qml", "tst_appearance.qml", "tst_planner_widgets.qml",
+                  "tst_themes.qml", "tst_theme_lab.qml", "tst_app_lab.qml", "tst_app_lab_transport.qml", "tst_lab_integration.qml",
+                  "tst_weather.qml", "tst_weather_scene.qml", "tst_wallpaper.qml")
+VIDEO_SUITES = ("tst_wallpaper_video.qml",)
 
 
 def runner_command():
@@ -73,6 +76,8 @@ def main():
         for name in PARTS:
             shutil.copy2(SHELL / name, work / "shell" / name)
         shutil.copytree(SHELL / "icons", work / "shell/icons")
+        weather = Path("data/plasma/wallpapers/org.marshmallow.lockscreen/contents/ui/weather")
+        shutil.copytree(ROOT / weather, work / weather)
         for name in COMPONENT_SUITES:
             shutil.copy2(ROOT / "tests/qml" / name, work / name)
             failed |= run_suite(runner, work / name, [ROOT / "tests/qml/stubs"], work, env) != 0
@@ -81,6 +86,11 @@ def main():
         for name in SETTINGS_SUITES:
             failed |= run_suite(runner, ROOT / "tests/qml" / name,
                                 [settings_imports], work, env) != 0
+        # Use deterministic multimedia state stand-ins only in the video suite.
+        # Weather, GIFs and the settings UI run with the real Qt Quick types.
+        for name in VIDEO_SUITES:
+            failed |= run_suite(runner, ROOT / "tests/qml" / name,
+                                [ROOT / "tests/qml/video-stubs"], work, env) != 0
     return int(failed)
 
 

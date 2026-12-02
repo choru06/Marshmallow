@@ -39,7 +39,7 @@ Scope {
     property bool doNotDisturb: false
     // Shared by the widget board, control center, and dynamic island.
     property bool desktopWidget: true
-    property var widgetOrder: ["clock", "timer", "memo", "media", "calendar", "tasks"]
+    property var widgetOrder: ["clock", "timer", "memo", "media", "calendar", "tasks", "weather"]
     property var widgetEnabled: ["clock", "timer"]
     property string widgetPosition: "top-left"
     property string widgetSize: "comfortable"
@@ -51,6 +51,14 @@ Scope {
     property var tasks: Object.freeze([])
     property string mediaArtworkMode: "local"
     property int mediaSeekStep: 10
+    property bool weatherEnabled: false
+    property string weatherLocationName: ""
+    property real weatherLatitude: 0
+    property real weatherLongitude: 0
+    property string weatherUnits: "celsius"
+    property string weatherSceneMode: "live"
+    property bool weatherAnimations: true
+    property int weatherIntensity: 60
     property int focusMinutes: 25
     property int breakMinutes: 5
     property bool islandEnabled: true
@@ -258,7 +266,8 @@ Scope {
         {key: "memo", name: "메모", note: "저장한 메모의 첫 줄"},
         {key: "media", name: "음악", note: "재생 중이거나 멈춘 미디어"},
         {key: "calendar", name: "월간 달력", note: "월 이동·오늘·날짜 선택"},
-        {key: "tasks", name: "할 일", note: "추가·완료·목록 정리"}
+        {key: "tasks", name: "할 일", note: "추가·완료·목록 정리"},
+        {key: "weather", name: "날씨", note: "지역 날씨·체감 온도·비와 눈"}
     ]
     function normalized(data) {
         return SettingsSchema.normalize(data, {travel: Design.travel, displayRadius: Design.displayRadius});

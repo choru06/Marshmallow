@@ -485,6 +485,22 @@ Item {
                     onClicked: controls.stateModel.openPage("appearance")
                 }
                 ListRow {
+                    objectName: "openAppLab"
+                    theme: controls.theme
+                    text: "앱 꾸미기 실험실"
+                    note: "아이콘 생성 · 앱별 테마"
+                    symbol: "preferences-desktop-color"
+                    onClicked: controls.stateModel.openPage("app-lab")
+                }
+                ListRow {
+                    objectName: "openWeather"
+                    theme: controls.theme
+                    text: "날씨와 배경"
+                    note: controls.theme.weatherLocationName || "비 · 눈 · 햇빛"
+                    symbol: "video-display-brightness"
+                    onClicked: controls.stateModel.openPage("weather")
+                }
+                ListRow {
                     objectName: "openTips"
                     theme: controls.theme
                     text: "쓰는 법"
