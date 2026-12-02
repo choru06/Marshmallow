@@ -136,7 +136,7 @@ Item {
             mouseClick(button);
             compare(pressed.count, 1);
             button.enabled = true;
-            verify(button.height >= 44 && button.width >= 44, "touch target");
+            verify(button.height >= 48 && button.width >= 48, "touch target");
         }
 
         function test_mascot_moods() {

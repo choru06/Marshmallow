@@ -1,0 +1,55 @@
+name: Runtime recovery and integration
+
+"on": [push, pull_request]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runtime-recovery-${{ github.event.pull_request.head.ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  services:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Protocols, recovery records, desktop integration and original icons
+        run: |
+          python3 -B tests/test_bridge_protocol.py
+          python3 -B tests/test_pairing_state.py
+          node tests/test_pairing_recovery.js
+          python3 -B tests/test_desktop_integration.py
+          python3 -B tests/test_app_icons.py
+          sh -n companion-shell/start.sh
+          git diff --check
+
+  qml-state:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install Qt runtime
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libgl1 libegl1
+          python3 -m venv "$RUNNER_TEMP/marshmallow-recovery-qt"
+          "$RUNNER_TEMP/marshmallow-recovery-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1
+      - name: Production QML state machines and signal ordering
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          qt_python="$RUNNER_TEMP/marshmallow-recovery-qt/bin/python"
+          "$qt_python" -B tests/test_window_state.py --require-runtime
+          "$qt_python" -B tests/test_battery_state.py --require-runtime
+          "$qt_python" -B tests/test_pairing_panel.py
+          "$qt_python" -B tests/test_device_state.py
+          "$qt_python" -B tests/test_bridge_process.py --require-runtime
+          "$qt_python" -B tests/test_screen_actions.py
+          find companion-shell -name '*.qml' -print0 | xargs -0 "$RUNNER_TEMP/marshmallow-recovery-qt/bin/pyside6-qmlformat" --ignore-settings > /dev/null

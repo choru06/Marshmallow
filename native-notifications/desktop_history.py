@@ -66,6 +66,10 @@ class Unavailable(Exception):
     pass
 
 
+class ServiceUnavailable(Unavailable):
+    pass
+
+
 def owner(bus, name):
     try:
         return str(bus.get_name_owner(name))
@@ -78,16 +82,21 @@ def owner(bus, name):
 def prepare_or_open(bus, *, prepare_only=False, in_transition=False):
     shell_owner = owner(bus, PLASMA)
     if not shell_owner or owner(bus, NOTIFICATIONS) not in (None, shell_owner):
-        raise Unavailable("기본 Plasma 알림 서비스를 사용할 수 없습니다.")
+        raise ServiceUnavailable("기본 Plasma 알림 서비스를 사용할 수 없습니다.")
     shell = bus.get_object(shell_owner, "/PlasmaShell", introspect=False)
     evaluate = shell.get_dbus_method("evaluateScript", "org.kde.PlasmaShell")
     script = PREPARE_WIDGET.replace("ALLOW_PANELS", "true" if in_transition else "false")
-    result = json.loads(str(evaluate(script, signature="s", timeout=4)))
+    try:
+        result = json.loads(str(evaluate(script, signature="s", timeout=4)))
+    except (TypeError, ValueError):
+        raise Unavailable("현재 바탕 화면에서 알림 위젯을 준비할 수 없습니다.") from None
+    if not isinstance(result, dict):
+        raise Unavailable("현재 바탕 화면에서 알림 위젯을 준비할 수 없습니다.")
     if result.get("status") == "panels":
         raise Unavailable("패널이 있는 세션에서는 기존 알림 위젯을 이용하세요.")
     if result.get("status") == "locked":
         raise Unavailable("잠긴 바탕 화면에는 알림 위젯을 추가할 수 없습니다.")
-    if result.get("status") != "ready" or type(result.get("id")) is not int:
+    if result.get("status") != "ready" or type(result.get("id")) is not int or result["id"] <= 0:
         raise Unavailable("현재 바탕 화면에서 알림 위젯을 준비할 수 없습니다.")
 
     widget_id = result["id"]
@@ -96,7 +105,7 @@ def prepare_or_open(bus, *, prepare_only=False, in_transition=False):
     while time.monotonic() < deadline:
         current_owner = owner(bus, NOTIFICATIONS)
         if owner(bus, PLASMA) != shell_owner or current_owner not in (None, shell_owner):
-            raise Unavailable("Plasma 알림 서비스가 변경되어 다시 시도해야 합니다.")
+            raise ServiceUnavailable("Plasma 알림 서비스가 변경되어 다시 시도해야 합니다.")
         accel_owner = owner(bus, ACCEL)
         if current_owner and accel_owner:
             control = bus.get_object(accel_owner, "/component/plasmashell", introspect=False)
@@ -111,7 +120,7 @@ def prepare_or_open(bus, *, prepare_only=False, in_transition=False):
                 ):
                     raise
             else:
-                if action in names:
+                if isinstance(names, (list, tuple)) and action in names:
                     if not prepare_only:
                         control.get_dbus_method("invokeShortcut", COMPONENT)(action, signature="s", timeout=2)
                     return widget_id
@@ -129,9 +138,12 @@ def main():
     try:
         widget_id = prepare_or_open(dbus.SessionBus(), prepare_only=args.ensure or args.prepare_transition,
                                     in_transition=args.prepare_transition)
-    except Unavailable as error:
+    except ServiceUnavailable as error:
         print(error, file=sys.stderr)
         return 2
+    except Unavailable as error:
+        print(error, file=sys.stderr)
+        return 3
     except (dbus.DBusException, ValueError, TypeError):
         print("Plasma 바탕 화면과 통신할 수 없습니다.", file=sys.stderr)
         return 1

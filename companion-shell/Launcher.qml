@@ -6,30 +6,124 @@ import Quickshell
 import "app-icons" as Artwork
 import "icons/Fluent.js" as Fluent
 import "app-launch" as AppLaunch
+import "LauncherLogic.js" as Logic
 
 ColumnLayout {
     id: library
     required property var stateModel
     readonly property var theme: stateModel.theme
+    property bool motionReady: false
+    readonly property bool enteringSpatial: launcherMotion.spatial
+        && (launcherMotion.entryX !== 0 || launcherMotion.entryY !== 0 || launcherMotion.entryScale !== 1)
+    property int appearanceEpoch: 0
+    signal settleAppearances()
+    onSettleAppearances: appearanceEpoch++
+    MotionStyle {
+        id: launcherMotion
+        theme: library.theme
+        channel: "launcher"
+        onSignatureChanged: if (library.motionReady) library.finishMotion()
+    }
+    Component.onCompleted: {
+        motionReady = true;
+        queueAppearance();
+    }
+    function queueAppearance() {
+        const requested = appearanceEpoch;
+        Qt.callLater(() => { if (requested === appearanceEpoch) beginAppearance(); });
+    }
+    function finishMotion() {
+        categoryEnter.stop();
+        categoryFade.stop();
+        gestureRebound.stop();
+        menuArrival.stop();
+        gridFrame.settleOffset = 0;
+        gridFrame.settleY = 0;
+        gridFrame.settleScale = 1;
+        gridFrame.restingDrag = 0;
+        gridFrame.opacity = 1;
+        appMenu.opacity = 1;
+        settleAppearances();
+    }
+    function beginAppearance() {
+        settleAppearances();
+        if ((!enteringSpatial && !launcherMotion.fade) || grid.moving || categorySwipe.pressed || appMenu.visible) return;
+        grid.forceLayout();
+        // Only items already visible take part; scrolling never queues animations.
+        const first = Math.max(0, Math.floor(grid.contentY / grid.cellHeight) * grid.columns);
+        const limit = Math.min(grid.count, first + Math.ceil(grid.height / grid.cellHeight) * grid.columns);
+        for (let index = first; index < limit && index < first + 12; ++index) {
+            const item = grid.itemAtIndex(index);
+            if (item && item.y + item.height > grid.contentY && item.y < grid.contentY + grid.height)
+                item.appear(index - first);
+        }
+    }
+    function returnCategoryDrag() {
+        gestureRebound.stop();
+        if (launcherMotion.spatial) gestureRebound.restart();
+        else gridFrame.restingDrag = 0;
+    }
     property string category: ""
     readonly property var categories: [
         ["", "전체"], ["Office", "사무"], ["Graphics", "그래픽"],
         ["AudioVideo", "미디어"], ["Network", "인터넷"], ["Development", "개발"],
         ["Game", "게임"], ["Utility", "도구"], ["Settings", "설정"]
     ]
-    readonly property var entries: {
-        const query = search.text.trim().toLocaleLowerCase();
-        return Array.from(DesktopEntries.applications.values).filter(entry => {
-            if (!entry || entry.noDisplay || (category && !entry.categories.includes(category))) return false;
-            return !query || [entry.name, entry.genericName, entry.id, ...entry.keywords]
-                .join(" ").toLocaleLowerCase().includes(query);
-        }).sort((a, b) => a.name.localeCompare(b.name));
+    readonly property var searchIndex: Logic.buildIndex(Array.from(DesktopEntries.applications.values))
+    readonly property var entries: Logic.matches(searchIndex, search.text, category)
+    readonly property string categoryName: (categories.find(option => option[0] === category) || categories[0])[1]
+    readonly property int categoryIndex: Math.max(0, categories.findIndex(item => item[0] === category))
+    property var menuEntry: null
+    property var menuSource: null
+    property bool menuByKeyboard: false
+    // A context menu anchored to the previous orientation must not cover a new tile.
+    onWidthChanged: if (appMenu) appMenu.close()
+    onHeightChanged: if (appMenu) appMenu.close()
+
+    function chooseCategory(index, direction) {
+        if (index < 0 || index >= categories.length || index === categoryIndex) {
+            returnCategoryDrag();
+            return;
+        }
+        appMenu.close();
+        finishMotion();
+        category = categories[index][0];
+        if (enteringSpatial) {
+            gridFrame.settleOffset = direction * launcherMotion.entryX;
+            gridFrame.settleY = launcherMotion.entryY;
+            gridFrame.settleScale = launcherMotion.entryScale;
+            categoryEnter.restart();
+        }
+        if (launcherMotion.fade) {
+            gridFrame.opacity = 1 - (1 - launcherMotion.entryOpacity) * 0.25;
+            categoryFade.restart();
+        }
+        queueAppearance();
+        Qt.callLater(() => {
+            const chip = categoryButtons.itemAt(index);
+            if (!chip) return;
+            filterStrip.contentX = Math.max(0, Math.min(filterStrip.contentWidth - filterStrip.width,
+                chip.x < filterStrip.contentX ? chip.x : chip.x + chip.width > filterStrip.contentX + filterStrip.width
+                ? chip.x + chip.width - filterStrip.width : filterStrip.contentX));
+        });
+    }
+    function openAppMenu(entry, source, keyboard) {
+        if (!entry) return;
+        menuEntry = entry;
+        menuSource = source;
+        menuByKeyboard = keyboard === true;
+        const point = source.mapToItem(library, source.width / 2, source.height);
+        appMenu.x = Math.max(0, Math.min(width - appMenu.width, point.x - appMenu.width / 2));
+        appMenu.y = Math.max(0, Math.min(height - appMenu.height, point.y + 8));
+        appMenu.open();
+        if (menuByKeyboard) Qt.callLater(() => appMenu.currentIndex = 1);
     }
     AppLaunch.AppLauncher { id: appLauncher; dark: library.theme.isDark === true }
     // The last few apps opened from here, newest first.
     readonly property var recents: {
-        const apps = Array.from(DesktopEntries.applications.values);
-        return (theme.recentApps || []).map(id => apps.find(entry => entry && entry.id === id && !entry.noDisplay)).filter(Boolean);
+        const lookup = Object.create(null);
+        for (const record of searchIndex) lookup[record.entry.id] = record.entry;
+        return (theme.recentApps || []).map(id => lookup[id]).filter(Boolean);
     }
     readonly property bool browsing: category === "" && search.text.trim() === ""
     // The search field also runs the shell's own actions: "타이머 10", "어둡게", "메모", "캡처".
@@ -47,10 +141,19 @@ ColumnLayout {
             found.push({label: minutes[1] + "분 타이머 시작", hint: "타이머", symbol: "timer",
                         run: () => { s.shellTimer.start(Number(minutes[1])); s.page = ""; }});
         if (!minutes) offer(["타이머", "timer"], "5분 타이머 시작", "타이머", "timer", () => { s.shellTimer.start(5); s.page = ""; });
-        offer(["집중", "focus"], "25분 집중 시작", "알림 팝업을 숨깁니다", "moon", () => { s.shellTimer.startFocus(25); s.page = ""; });
+        offer(["집중", "focus"], theme.focusMinutes + "분 집중 시작",
+              theme.shellNotifications ? "알림 팝업을 숨깁니다" : "설정한 집중 시간", "moon",
+              () => { s.shellTimer.startFocus(); s.page = ""; });
+        offer(["휴식", "break"], theme.breakMinutes + "분 휴식 시작", "", "timer",
+              () => { s.shellTimer.startBreak(); s.page = ""; });
+        offer(["위젯", "widget"], "위젯 꾸미기", "종류·순서·위치", "configure", () => s.openCustomization("widgets"));
+        offer(["아일랜드", "island"], "아일랜드 설정", "표시할 활동과 자동 접기", "timer", () => s.openCustomization("island"));
+        offer(["프리셋", "preset"], "프리셋 열기", "저장·가져오기·내보내기", "preferences-desktop-color", () => s.openCustomization("profiles"));
         offer(["메모", "memo", "note"], "메모 열기", "", "edit", () => s.openPage("memo"));
+        offer(["할 일", "할일", "todo", "task"], "할 일 열기", "추가·완료·목록 정리", "edit", () => s.openPage("tasks"));
         offer(["제어", "설정", "control"], "제어 센터 열기", "", "configure", () => s.openPage("controls"));
-        offer(["모양", "테마", "색", "theme"], "모양과 움직임 열기", "", "preferences-desktop-color", () => s.openPage("appearance"));
+        offer(["모양", "테마", "색", "theme"], "모양 열기", "", "preferences-desktop-color", () => s.openPage("appearance"));
+        offer(["모션", "움직임", "디저트", "motion"], "디저트 모션 열기", "눌림과 움직임을 조절합니다", "preferences-desktop-color", () => s.openPage("motion"));
         offer(["달력", "calendar"], "달력 보기", "", "configure", () => { s.openPage("controls"); s.calendarOpen = true; });
         offer(["열린", "창", "window"], "열린 창 보기", "", "preferences-system-windows", () => s.openPage("windows"));
         if (s.notify) offer(["알림", "notification"], "알림 보기", "", "notifications", () => s.openPage("notifications"));
@@ -60,23 +163,12 @@ ColumnLayout {
         for (const name of theme.flavours) {
             const korean = theme.lightPalettes[name].name;
             offer([korean, name.toLocaleLowerCase()], korean + " 색으로 바꾸기", "색상", "preferences-desktop-color",
-                  () => { theme.setOption("flavour", name); s.page = ""; });
+                  () => { theme.setOptions({flavour: name, accentMode: "palette"}); s.page = ""; });
         }
         return found;
     }
     // Plain arithmetic typed into the search field is answered in place.
-    readonly property string answer: {
-        const typed = search.text.trim().replace(/×/g, "*").replace(/÷/g, "/").replace(/,/g, "");
-        // Digits, spaces and operators only, so nothing but arithmetic can reach the evaluator.
-        if (!/^[\d\s.+\-*/()%^]{3,60}$/.test(typed) || !/\d\s*[+\-*/%^]\s*[\d(]/.test(typed)) return "";
-        try {
-            const value = Function("\"use strict\"; return (" + typed.replace(/\^/g, "**") + ");")();
-            if (typeof value !== "number" || !Number.isFinite(value)) return "";
-            return String(Math.round(value * 1e10) / 1e10);
-        } catch (_) {
-            return "";
-        }
-    }
+    readonly property string answer: Logic.calculate(search.text)
     function launch(entry) {
         if (!entry) return;
         appLauncher.launch(entry, theme.styleApps, theme.flavour);
@@ -96,7 +188,10 @@ ColumnLayout {
         const at = pins.indexOf(entry.id);
         if (at >= 0) pins.splice(at, 1);
         else if (pins.length < 8) pins.push(entry.id);
-        else return;
+        else {
+            stateModel.actionMessage = "독에는 앱을 여덟 개까지 고정할 수 있습니다.";
+            return;
+        }
         theme.setOption("pinnedApps", pins);
     }
     function focusEntry(index) {
@@ -111,8 +206,125 @@ ColumnLayout {
     }
     spacing: 16
 
+    ParallelAnimation {
+        id: categoryEnter
+        NumberAnimation {
+            target: gridFrame
+            properties: "settleOffset,settleY"
+            to: 0
+            duration: launcherMotion.duration("enter")
+            easing.type: launcherMotion.easing("enter")
+            easing.bezierCurve: launcherMotion.bezierCurve("enter")
+            easing.overshoot: launcherMotion.overshoot
+        }
+        NumberAnimation {
+            target: gridFrame
+            property: "settleScale"
+            to: 1
+            duration: launcherMotion.duration("enter")
+            easing.type: launcherMotion.easing("enter")
+            easing.bezierCurve: launcherMotion.bezierCurve("enter")
+            easing.overshoot: launcherMotion.overshoot
+        }
+    }
+    NumberAnimation {
+        id: categoryFade
+        target: gridFrame
+        property: "opacity"
+        to: 1
+        duration: launcherMotion.duration("fade")
+    }
+    NumberAnimation {
+        id: gestureRebound
+        target: gridFrame
+        property: "restingDrag"
+        to: 0
+        duration: launcherMotion.duration("settle")
+        easing.type: launcherMotion.easing("settle")
+        easing.bezierCurve: launcherMotion.bezierCurve("settle")
+        easing.overshoot: launcherMotion.overshoot
+    }
+    NumberAnimation {
+        id: menuArrival
+        target: appMenu
+        property: "opacity"
+        to: 1
+        duration: launcherMotion.duration("fade")
+    }
+
+    component AppMenuItem: MenuItem {
+        id: actionItem
+        implicitHeight: 52
+        leftPadding: 16
+        rightPadding: 16
+        font.family: library.theme.fontFamily
+        font.variableAxes: library.theme.fontAxes(Font.Normal)
+        font.pixelSize: library.theme.typeScale.control
+        background: Rectangle {
+            radius: 12
+            color: actionItem.down || actionItem.highlighted ? library.theme.pressed : "transparent"
+        }
+        contentItem: Text {
+            text: actionItem.text
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            verticalAlignment: Text.AlignVCenter
+            font: actionItem.font
+            color: actionItem.enabled ? library.theme.ink : library.theme.secondary
+        }
+    }
+    Menu {
+        id: appMenu
+        objectName: "appContextMenu"
+        parent: library
+        popupType: Popup.Item
+        width: Math.min(280, library.width)
+        padding: 8
+        modal: true
+        dim: false
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        background: Rectangle {
+            radius: 20
+            color: library.theme.paper
+            border.width: 1
+            border.color: library.theme.stroke
+            SurfaceShadow { anchors.fill: parent; z: -1; dark: library.theme.isDark; cornerRadius: 20 }
+        }
+        // A standalone arrival can be settled immediately when preferences change.
+        enter: Transition {}
+        exit: Transition {}
+        onAboutToShow: {
+            library.settleAppearances();
+            appMenu.opacity = launcherMotion.entryOpacity;
+            if (launcherMotion.fade) menuArrival.restart();
+        }
+        onAboutToHide: { menuArrival.stop(); appMenu.opacity = 1; }
+        onClosed: {
+            if (library.menuByKeyboard && library.menuSource)
+                library.menuSource.forceActiveFocus(Qt.PopupFocusReason);
+            library.menuSource = null;
+        }
+        AppMenuItem {
+            enabled: false
+            text: library.menuEntry ? library.menuEntry.name : ""
+            Accessible.role: Accessible.Heading
+        }
+        AppMenuItem {
+            objectName: "openAppAction"
+            text: "앱 열기"
+            onTriggered: library.launch(library.menuEntry)
+        }
+        AppMenuItem {
+            objectName: "pinAppAction"
+            text: library.isPinned(library.menuEntry) ? "독에서 빼기"
+                : (library.theme.pinnedApps || []).length >= 8 ? "독이 가득 찼습니다 (8/8)" : "독에 고정"
+            enabled: library.isPinned(library.menuEntry) || (library.theme.pinnedApps || []).length < 8
+            onTriggered: library.togglePin(library.menuEntry)
+        }
+    }
+
     Shortcut {
-        sequence: StandardKey.Find
+        sequences: [StandardKey.Find]
         onActivated: search.forceActiveFocus(Qt.ShortcutFocusReason)
     }
     RowLayout {
@@ -120,13 +332,15 @@ ColumnLayout {
         spacing: 8
         TextField {
             id: search
+            objectName: "appSearch"
             Layout.fillWidth: true
             Layout.preferredHeight: 56
             leftPadding: 54
             rightPadding: 20
-            placeholderText: "앱 검색"
+            placeholderText: "앱, 키워드 또는 빠른 동작 검색"
+            maximumLength: 120
             Accessible.name: "앱 검색"
-            Accessible.description: "앱 이름이나 키워드를 입력하세요."
+            Accessible.description: "앱 이름이나 키워드를 입력하세요. 아래 방향키로 검색 결과에 이동합니다."
             font.family: library.theme.fontFamily
             font.variableAxes: library.theme.fontAxes(Font.Normal)
             font.pixelSize: library.theme.typeScale.body
@@ -156,7 +370,13 @@ ColumnLayout {
                     library.stateModel.initialQuery = "";
                 }
             }
-            Keys.onDownPressed: library.focusEntry(0)
+            Keys.onDownPressed: event => {
+                if (inputMethodComposing) { event.accepted = false; return; }
+                if (library.entries.length) library.focusEntry(0);
+                else if (actionRepeater.count) actionRepeater.itemAt(0).forceActiveFocus(Qt.TabFocusReason);
+                else if (sum.visible) sum.forceActiveFocus(Qt.TabFocusReason);
+            }
+            onTextChanged: { appMenu.close(); library.settleAppearances(); }
             onAccepted: {
                 if (inputMethodComposing) return;
                 // An app that matches comes first. With none, Enter runs the first shell action.
@@ -183,6 +403,7 @@ ColumnLayout {
     }
     Flickable {
         id: filterStrip
+        objectName: "categoryStrip"
         Layout.fillWidth: true
         Layout.preferredHeight: 58
         contentWidth: filters.implicitWidth
@@ -194,9 +415,12 @@ ColumnLayout {
             y: 2
             spacing: 4
             Repeater {
+                id: categoryButtons
                 model: library.categories
                 TouchButton {
                     required property var modelData
+                    required property int index
+                    objectName: "category-" + index
                     theme: library.theme
                     text: modelData[1]
                     accent: modelData[0] === library.category
@@ -209,13 +433,14 @@ ColumnLayout {
                         else if (x + width > filterStrip.contentX + filterStrip.width)
                             filterStrip.contentX = x + width - filterStrip.width;
                     }
-                    onClicked: library.category = modelData[0]
+                    onClicked: library.chooseCategory(index, index > library.categoryIndex ? 1 : -1)
                 }
             }
         }
     }
     Button {
         id: sum
+        objectName: "calculatorResult"
         visible: library.answer !== ""
         Layout.fillWidth: true
         implicitHeight: 76
@@ -224,9 +449,11 @@ ColumnLayout {
         focusPolicy: Qt.StrongFocus
         Accessible.name: "계산 결과 " + library.answer + ", 누르면 복사"
         onClicked: {
-            Quickshell.execDetached(["wl-copy", library.answer]);
+            Quickshell.clipboardText = library.answer;
             copied.restart();
         }
+        Keys.onReturnPressed: sum.clicked()
+        Keys.onEnterPressed: sum.clicked()
         Timer { id: copied; interval: 1600 }
         background: PressSurface {
             id: sumFace
@@ -270,6 +497,7 @@ ColumnLayout {
         visible: library.actions.length > 0
         spacing: 6
         Repeater {
+            id: actionRepeater
             model: library.actions
             Button {
                 id: act
@@ -282,6 +510,8 @@ ColumnLayout {
                 Accessible.name: modelData.label
                 Accessible.description: modelData.hint
                 onClicked: modelData.run()
+                Keys.onReturnPressed: modelData.run()
+                Keys.onEnterPressed: modelData.run()
                 background: PressSurface {
                     id: actFace
                     theme: library.theme
@@ -339,54 +569,86 @@ ColumnLayout {
             implicitHeight: 104
             radius: 24
             color: library.theme.card
-            Row {
+            Flickable {
+                id: recentScroll
+                objectName: "recentAppsScroll"
                 anchors.fill: parent
                 anchors.margins: 8
-                Repeater {
-                    model: library.recents
-                    Button {
-                        id: recent
-                        required property var modelData
-                        width: Math.min(148, Math.floor(parent.width / Math.max(1, library.recents.length)))
-                        height: parent.height
-                        padding: 4
-                        focusPolicy: Qt.StrongFocus
-                        Accessible.name: modelData.name
-                        onClicked: library.launch(modelData)
-                        background: PressSurface {
-                            id: recentFace
-                            theme: library.theme
-                            pressed: recent.down
-                            hovered: recent.hovered
-                            keyboardFocus: recent.visualFocus
-                            baseColor: "transparent"
-                            curve: 16
-                        }
-                        contentItem: Item {
-                            transform: Translate { x: recentFace.contentOffsetX; y: recentFace.contentOffset }
-                            Image {
-                                id: recentIcon
-                                anchors.horizontalCenter: parent.horizontalCenter
-                                y: 4
-                                width: 44
-                                height: 44
-                                sourceSize: Qt.size(64, 64)
-                                fillMode: Image.PreserveAspectFit
-                                source: Artwork.AppIcons.source(recent.modelData, "", "application-x-executable")
+                contentWidth: recentRow.implicitWidth
+                contentHeight: height
+                flickableDirection: Flickable.HorizontalFlick
+                boundsBehavior: Flickable.StopAtBounds
+                clip: true
+                ScrollIndicator.horizontal: ScrollIndicator {}
+                Row {
+                    id: recentRow
+                    height: recentScroll.height
+                    spacing: 4
+                    Repeater {
+                        model: library.recents
+                        Button {
+                            id: recent
+                            required property var modelData
+                            required property int index
+                            objectName: "recentApp-" + index
+                            width: Math.max(88, Math.min(148, Math.floor(recentScroll.width / Math.max(1, library.recents.length))))
+                            height: parent.height
+                            padding: 4
+                            focusPolicy: Qt.StrongFocus
+                            Accessible.name: modelData.name
+                            Accessible.description: "길게 누르면 앱 메뉴를 엽니다."
+                            onClicked: library.launch(modelData)
+                            onPressAndHold: library.openAppMenu(modelData, recent, false)
+                            Keys.onMenuPressed: library.openAppMenu(modelData, recent, true)
+                            Keys.onPressed: event => {
+                                if (event.key === Qt.Key_F10 && (event.modifiers & Qt.ShiftModifier)) {
+                                    library.openAppMenu(modelData, recent, true);
+                                    event.accepted = true;
+                                }
                             }
-                            Text {
-                                anchors.left: parent.left
-                                anchors.right: parent.right
-                                anchors.top: recentIcon.bottom
-                                anchors.topMargin: 6
-                                horizontalAlignment: Text.AlignHCenter
-                                text: recent.modelData.name
-                                textFormat: Text.PlainText
-                                elide: Text.ElideRight
-                                color: recentFace.foreground
-                                font.family: library.theme.fontFamily
-                                font.variableAxes: library.theme.fontAxes(Font.Normal)
-                                font.pixelSize: library.theme.typeScale.caption + 1
+                            onActiveFocusChanged: if (activeFocus) {
+                                if (x < recentScroll.contentX) recentScroll.contentX = x;
+                                else if (x + width > recentScroll.contentX + recentScroll.width)
+                                    recentScroll.contentX = x + width - recentScroll.width;
+                            }
+                            Keys.onReturnPressed: library.launch(modelData)
+                            Keys.onEnterPressed: library.launch(modelData)
+                            background: PressSurface {
+                                id: recentFace
+                                theme: library.theme
+                                pressed: recent.down
+                                hovered: recent.hovered
+                                keyboardFocus: recent.visualFocus
+                                baseColor: "transparent"
+                                curve: 16
+                            }
+                            contentItem: Item {
+                                transform: Translate { x: recentFace.contentOffsetX; y: recentFace.contentOffset }
+                                Image {
+                                    id: recentIcon
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    y: 4
+                                    width: 44
+                                    height: 44
+                                    sourceSize: Qt.size(64, 64)
+                                    asynchronous: true
+                                    fillMode: Image.PreserveAspectFit
+                                    source: Artwork.AppIcons.source(recent.modelData, "", "application-x-executable")
+                                }
+                                Text {
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.top: recentIcon.bottom
+                                    anchors.topMargin: 6
+                                    horizontalAlignment: Text.AlignHCenter
+                                    text: recent.modelData.name
+                                    textFormat: Text.PlainText
+                                    elide: Text.ElideRight
+                                    color: recentFace.foreground
+                                    font.family: library.theme.fontFamily
+                                    font.variableAxes: library.theme.fontAxes(Font.Normal)
+                                    font.pixelSize: library.theme.typeScale.caption + 1
+                                }
                             }
                         }
                     }
@@ -394,23 +656,82 @@ ColumnLayout {
             }
         }
     }
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: 8
+        Text {
+            Layout.fillWidth: true
+            text: library.categoryName + " · " + library.entries.length + "개 앱"
+            color: library.theme.secondary
+            font.family: library.theme.fontFamily
+            font.variableAxes: library.theme.fontAxes(Font.Normal)
+            font.pixelSize: library.theme.typeScale.caption + 1
+            Accessible.role: Accessible.Heading
+        }
+        TouchButton {
+            theme: library.theme
+            visible: library.category !== "" && library.entries.length === 0
+            text: "전체에서 찾기"
+            plain: true
+            onClicked: { library.category = ""; search.forceActiveFocus(Qt.OtherFocusReason); }
+        }
+    }
     Item {
         id: gridFrame
+        objectName: "appGridFrame"
         Layout.fillWidth: true
         Layout.fillHeight: true
+        property real settleOffset: 0
+        property real settleY: 0
+        property real settleScale: 1
+        property real restingDrag: 0
+        property real initialDrag: 0
+        readonly property real dragOffset: !launcherMotion.spatial ? 0 : categorySwipe.active
+            ? initialDrag + Math.max(-28, Math.min(28, categorySwipe.translation * 0.25)) : restingDrag
+        SwipeGesture {
+            id: categorySwipe
+            objectName: "categorySwipe"
+            anchors.fill: parent
+            z: 1
+            axis: Qt.Horizontal
+            enabled: library.theme.touchGesturesEnabled !== false && !appMenu.visible
+            commitDistance: Math.min(120, Math.max(64, width * 0.16))
+            onPressedChanged: {
+                if (pressed) {
+                    const continuation = gridFrame.dragOffset;
+                    library.finishMotion();
+                    gridFrame.initialDrag = continuation;
+                    gridFrame.restingDrag = continuation;
+                } else if (!active) Qt.callLater(() => { if (!categorySwipe.pressed) library.returnCategoryDrag(); });
+            }
+            onActiveChanged: if (!active)
+                gridFrame.restingDrag = gridFrame.initialDrag + Math.max(-28, Math.min(28, translation * 0.25))
+            onCanceled: library.returnCategoryDrag()
+            onCommitted: direction => library.chooseCategory(library.categoryIndex + (direction < 0 ? 1 : -1), direction < 0 ? 1 : -1)
+        }
         GridView {
             id: grid
+            objectName: "appGrid"
             x: -4
             width: gridFrame.width + 8
             height: gridFrame.height
             clip: true
+            transform: [
+                Translate { x: gridFrame.settleOffset + gridFrame.dragOffset; y: gridFrame.settleY },
+                Scale { origin.x: grid.width / 2; origin.y: 0; xScale: gridFrame.settleScale; yScale: gridFrame.settleScale }
+            ]
+            onMovementStarted: library.settleAppearances()
             boundsBehavior: Flickable.StopAtBounds
+            flickableDirection: Flickable.VerticalFlick
             readonly property int columns: Math.max(1, Math.floor(gridFrame.width / 148))
             cellWidth: Math.floor(width / columns)
             readonly property int remainder: Math.round(width - columns * cellWidth)
             cellHeight: 136
             model: library.entries
-            onModelChanged: positionViewAtBeginning()
+            onModelChanged: {
+                currentIndex = count > 0 ? 0 : -1;
+                positionViewAtBeginning();
+            }
             ScrollBar.vertical: ScrollBar {
                 parent: gridFrame
                 x: gridFrame.width + 8
@@ -427,9 +748,44 @@ ColumnLayout {
                 readonly property int rightAdjust: Math.floor((column + 1) * grid.remainder / grid.columns)
                 width: grid.cellWidth + rightAdjust
                 height: grid.cellHeight
-                function focusButton() { tile.forceActiveFocus(Qt.TabFocusReason); }
+                property real appearance: 1
+                property real appearanceOpacity: 1
+                property int appearanceDelay: 0
+                readonly property bool appearing: tileArrival.running
+                function finishAppearance() { tileArrival.stop(); appearance = 1; appearanceOpacity = 1; }
+                function appear(order) {
+                    finishAppearance();
+                    appearanceDelay = launcherMotion.stagger(order);
+                    appearance = library.enteringSpatial ? 0 : 1;
+                    appearanceOpacity = launcherMotion.entryOpacity;
+                    tileArrival.restart();
+                }
+                function focusButton() { finishAppearance(); tile.forceActiveFocus(Qt.TabFocusReason); }
+                Connections { target: library; function onSettleAppearances() { cell.finishAppearance(); } }
+                SequentialAnimation {
+                    id: tileArrival
+                    PauseAnimation { duration: cell.appearanceDelay }
+                    ParallelAnimation {
+                        NumberAnimation {
+                            target: cell
+                            property: "appearance"
+                            to: 1
+                            duration: library.enteringSpatial ? launcherMotion.duration("enter") : 0
+                            easing.type: launcherMotion.easing("enter")
+                            easing.bezierCurve: launcherMotion.bezierCurve("enter")
+                            easing.overshoot: launcherMotion.overshoot
+                        }
+                        NumberAnimation {
+                            target: cell
+                            property: "appearanceOpacity"
+                            to: 1
+                            duration: launcherMotion.fade ? launcherMotion.duration("fade") : 0
+                        }
+                    }
+                }
                 Button {
                     id: tile
+                    objectName: "appTile-" + cell.index
                     anchors.fill: parent
                     anchors.margins: 4
                     anchors.leftMargin: 4 + cell.leftAdjust
@@ -444,10 +800,23 @@ ColumnLayout {
                         else library.focusEntry(cell.index - grid.columns);
                     }
                     Keys.onDownPressed: library.focusEntry(cell.index + grid.columns)
+                    onPressed: library.settleAppearances()
                     onClicked: library.launch(cell.modelData)
-                    onPressAndHold: library.togglePin(cell.modelData)
-                    Keys.onMenuPressed: library.togglePin(cell.modelData)
-                    Accessible.description: library.isPinned(cell.modelData) ? "독에 고정됨" : ""
+                    onPressAndHold: library.openAppMenu(cell.modelData, tile, false)
+                    Keys.onMenuPressed: library.openAppMenu(cell.modelData, tile, true)
+                    Keys.onPressed: event => {
+                        if (event.key === Qt.Key_F10 && (event.modifiers & Qt.ShiftModifier)) {
+                            library.openAppMenu(cell.modelData, tile, true);
+                            event.accepted = true;
+                        }
+                    }
+                    Accessible.description: (library.isPinned(cell.modelData) ? "독에 고정됨. " : "") + "길게 누르거나 메뉴 버튼을 눌러 앱 메뉴를 엽니다."
+                    TapHandler {
+                        acceptedButtons: Qt.RightButton
+                        onTapped: library.openAppMenu(cell.modelData, tile, false)
+                    }
+                    Keys.onReturnPressed: library.launch(cell.modelData)
+                    Keys.onEnterPressed: library.launch(cell.modelData)
                     background: PressSurface {
                         id: tileSurface
                         theme: library.theme
@@ -458,7 +827,12 @@ ColumnLayout {
                         curve: 20
                     }
                     contentItem: Item {
-                        transform: Translate { x: tileSurface.contentOffsetX; y: tileSurface.contentOffset }
+                        // Text keeps its shape; the icon alone carries the dessert's stretch.
+                        opacity: cell.appearanceOpacity
+                        transform: Translate {
+                            x: tileSurface.contentOffsetX + (1 - cell.appearance) * Math.min(8, launcherMotion.entryX * 0.4)
+                            y: tileSurface.contentOffset + (1 - cell.appearance) * Math.min(8, launcherMotion.entryY * 0.6)
+                        }
                         Rectangle {
                             visible: library.isPinned(cell.modelData)
                             x: appIcon.x + appIcon.width - 10
@@ -479,11 +853,18 @@ ColumnLayout {
                         }
                         Image {
                             id: appIcon
-                            x: Math.round((parent.width - width) / 2)
+                            transform: Scale {
+                                origin.x: appIcon.width / 2
+                                origin.y: appIcon.height
+                                xScale: library.enteringSpatial ? 1 + (1 - cell.appearance) * launcherMotion.stretch * 0.35 : 1
+                                yScale: library.enteringSpatial ? 1 - (1 - cell.appearance) * launcherMotion.stretch : 1
+                            }
+                            x: Math.round((parent.width - width) / 2) - 8
                             y: 8
                             width: 56
                             height: 56
                             sourceSize: Qt.size(64, 64)
+                            asynchronous: true
                             source: cell.modelData ? Artwork.AppIcons.source(cell.modelData, "", "application-x-executable") : ""
                             fillMode: Image.PreserveAspectFit
                         }
@@ -503,6 +884,36 @@ ColumnLayout {
                             elide: Text.ElideRight
                             maximumLineCount: 2
                             wrapMode: Text.Wrap
+                        }
+                    }
+                    Button {
+                        id: options
+                        objectName: "appOptions-" + cell.index
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        width: 48
+                        height: 48
+                        focusPolicy: Qt.StrongFocus
+                        activeFocusOnTab: cell.GridView.isCurrentItem
+                        Accessible.name: (cell.modelData ? cell.modelData.name : "앱") + " 메뉴"
+                        onPressed: library.settleAppearances()
+                        onClicked: library.openAppMenu(cell.modelData, options, options.visualFocus)
+                        background: PressSurface {
+                            theme: library.theme
+                            pressed: options.down
+                            hovered: options.hovered
+                            keyboardFocus: options.visualFocus
+                            baseColor: "transparent"
+                            curve: 24
+                        }
+                        contentItem: Text {
+                            text: "⋯"
+                            color: library.theme.secondary
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                            font.family: library.theme.fontFamily
+                            font.pixelSize: 24
+                            Accessible.ignored: true
                         }
                     }
                 }
@@ -533,7 +944,9 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.bottomMargin: 12
         horizontalAlignment: Text.AlignHCenter
-        text: "앱을 길게 누르면 독에 고정하거나 뺍니다. 검색창에 \"타이머 10\", \"어둡게\", \"메모\"처럼 써도 됩니다."
+        text: (library.theme.touchGesturesEnabled === false ? "위의 분류 버튼으로 앱을 찾습니다. " : "앱 목록을 좌우로 밀어 분류를 바꿉니다. ")
+            + "앱을 길게 누르거나 ⋯를 누르면 메뉴가 열립니다."
+        wrapMode: Text.Wrap
         color: library.theme.secondary
         font.family: library.theme.fontFamily
         font.variableAxes: library.theme.fontAxes(Font.Normal)

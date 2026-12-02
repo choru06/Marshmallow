@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Installer orchestration and read-only checks in temporary user profiles."""
+
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+import start_here as welcome
+
+
+class StartHereTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="marshmallow start ")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.source = self.root / "theme source with spaces"
+        self.source.mkdir()
+        (self.source / "data").mkdir()
+        (self.source / "manage.py").write_text("", encoding="utf-8")
+        (self.source / "touch_session.py").write_text("", encoding="utf-8")
+        (self.source / "companion-shell").mkdir()
+        (self.source / "companion-shell/start.sh").write_text("", encoding="utf-8")
+        self.env = dict(os.environ, HOME=str(self.root / "user home"),
+                        XDG_DATA_HOME=str(self.root / "data with spaces"),
+                        XDG_CONFIG_HOME=str(self.root / "config with spaces"),
+                        XDG_CURRENT_DESKTOP="KDE", WAYLAND_DISPLAY="", PATH="")
+        self.version_runner = Mock(return_value=subprocess.CompletedProcess([], 0, "plasmashell 6.8.3\n", ""))
+
+    def report(self, **kwargs):
+        options = dict(root=self.source, env=self.env, platform="linux",
+                       which=lambda name: "/bin/" + name, runner=self.version_runner,
+                       gui_available=False)
+        options.update(kwargs)
+        return welcome.inspect_environment(**options)
+
+    def test_read_only_check_never_creates_user_folders(self):
+        report = self.report()
+        self.assertTrue(report.theme_ready)
+        self.assertFalse(report.gui_available)
+        self.assertFalse(report.touch_ready)
+        self.assertFalse(Path(self.env["HOME"]).exists())
+        self.assertFalse(Path(self.env["XDG_DATA_HOME"]).exists())
+        self.assertFalse(Path(self.env["XDG_CONFIG_HOME"]).exists())
+
+    def test_missing_plasma_or_wrong_major_blocks_theme(self):
+        self.assertFalse(self.report(which=lambda _: None).theme_ready)
+        self.version_runner.return_value = subprocess.CompletedProcess([], 0, "plasmashell 5.27.12\n", "")
+        self.assertFalse(self.report().theme_ready)
+
+    def test_missing_gui_does_not_block_standard_library_check(self):
+        result = subprocess.run([sys.executable, "-B", str(ROOT / "start_here.py"), "--check", "--json"],
+                                env=self.env, capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("checks", json.loads(result.stdout))
+        self.assertFalse(Path(self.env["HOME"]).exists())
+
+    def test_touch_requires_socket_metadata_and_both_commands(self):
+        runtime = self.root / "runtime"
+        runtime.mkdir()
+        (runtime / "wayland-0").touch()
+        self.env.update(XDG_RUNTIME_DIR=str(runtime), WAYLAND_DISPLAY="wayland-0")
+        self.assertFalse(self.report().touch_ready)
+        # The runner can prohibit AF_UNIX sockets. Simulate only the socket
+        # metadata; the regular-file case above must still be rejected.
+        with patch("start_here.stat.S_ISSOCK", return_value=True):
+            self.assertTrue(self.report().touch_ready)
+            for missing in ("qs", "python3", "busctl"):
+                with self.subTest(missing=missing):
+                    self.assertFalse(self.report(which=lambda name: None if name == missing else "/bin/" + name).touch_ready)
+            self.env["XDG_CURRENT_DESKTOP"] = "GNOME"
+            self.env["KDE_FULL_SESSION"] = "false"
+            self.assertFalse(self.report().touch_ready)
+
+    def test_invalid_xdg_paths_block_without_writing(self):
+        self.env["XDG_DATA_HOME"] = "relative-path"
+        self.assertFalse(self.report().theme_ready)
+        with self.assertRaisesRegex(ValueError, "절대 경로"):
+            welcome.build_plan("theme-install", root=self.source, env=self.env)
+
+    def test_failed_dry_run_never_applies(self):
+        runner = Mock(return_value=subprocess.CompletedProcess([], 1, "사용자가 바꾼 파일이 있어요."))
+        plan = welcome.build_plan("theme-install", root=self.source, env=self.env)
+        result = welcome.run_plan(plan, apply=True, runner=runner, env=self.env)
+        self.assertFalse(result.ok)
+        self.assertFalse(result.applied)
+        self.assertEqual(result.phase, "preview")
+        self.assertEqual(runner.call_count, 1)
+        self.assertNotIn("--apply", runner.call_args.args[0])
+
+    def test_apply_gets_fresh_preview_and_propagates_failure(self):
+        runner = Mock(side_effect=[subprocess.CompletedProcess([], 0, "미리보기"),
+                                   subprocess.CompletedProcess([], 1, "복구 자료 위치")])
+        plan = welcome.build_plan("theme-install", root=self.source, env=self.env)
+        result = welcome.run_plan(plan, apply=True, runner=runner, env=self.env)
+        self.assertFalse(result.ok)
+        self.assertEqual(result.phase, "apply")
+        self.assertIn("복구", result.output)
+        self.assertEqual(runner.call_count, 2)
+        self.assertNotIn("--apply", runner.call_args_list[0].args[0])
+        self.assertEqual(runner.call_args_list[1].args[0][-1], "--apply")
+
+    def test_paths_with_spaces_work_and_receipt_is_read_again(self):
+        (self.source / "manage.py").write_text(
+            "import argparse\nfrom pathlib import Path\n"
+            "p=argparse.ArgumentParser(); p.add_argument('action'); p.add_argument('--data-home'); p.add_argument('--apply', action='store_true'); a=p.parse_args()\n"
+            "if a.apply:\n p=Path(a.data_home); p.mkdir(parents=True); (p/'.marshmallow-0.1.0.receipt.json').write_text('{}')\n"
+            "print(a.data_home)\n", encoding="utf-8")
+        self.assertFalse(self.report().theme_recorded)
+        plan = welcome.build_plan("theme-install", root=self.source, env=self.env)
+        result = welcome.run_plan(plan, apply=True, env=self.env)
+        self.assertTrue(result.ok, result.output)
+        self.assertTrue(result.applied)
+        self.assertIn(self.env["XDG_DATA_HOME"], result.output)
+        self.assertTrue(self.report().theme_recorded)
+
+    def test_autostart_is_opt_in(self):
+        plan = welcome.build_plan("touch-install", root=self.source, env=self.env)
+        self.assertNotIn("--autostart", plan.command)
+        self.assertNotIn("--desktop-font", plan.command)
+        self.assertNotIn("--gtk3", plan.command)
+        enabled = welcome.build_plan("touch-install", root=self.source, env=self.env, autostart=True)
+        self.assertIn("--autostart", enabled.command)
+
+    def test_removal_needs_acknowledgement_and_remains_receipt_based(self):
+        runner = Mock(return_value=subprocess.CompletedProcess([], 0, "제거 미리보기"))
+        plan = welcome.build_plan("theme-remove", root=self.source, env=self.env)
+        result = welcome.run_plan(plan, apply=True, runner=runner)
+        self.assertFalse(result.ok)
+        self.assertEqual(result.phase, "confirmation")
+        runner.assert_not_called()
+        result = welcome.run_plan(plan, apply=True, confirmed_removal=True, runner=runner)
+        self.assertTrue(result.ok)
+        self.assertEqual(runner.call_count, 2)
+        self.assertIn("remove", plan.command)
+        self.assertIn("먼저 다른 테마", plan.summary)
+
+    def test_settings_fallback_is_explicit(self):
+        self.assertIsNone(welcome.settings_command(lambda _: None))
+        self.assertEqual(welcome.settings_command(lambda _: "/bin/kcmshell6"), ["/bin/kcmshell6", "kcm_lookandfeel"])
+
+    def test_desktop_launcher_uses_its_actual_location(self):
+        # The Python bootstrap receives %k as one argument, never as shell text.
+        desktop = self.source / "start-here.desktop"
+        desktop.write_text((ROOT / "start-here.desktop").read_text(encoding="utf-8"), encoding="utf-8")
+        (self.source / "start_here.py").write_text("print('correct adjacent script')\n", encoding="utf-8")
+        line = next(line[5:] for line in desktop.read_text().splitlines() if line.startswith("Exec="))
+        argv = shlex.split(line)
+        argv[0] = sys.executable
+        for location in (str(desktop), desktop.as_uri()):
+            result = subprocess.run([location if arg == "%k" else arg for arg in argv],
+                                    cwd=self.root, capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("correct adjacent script", result.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

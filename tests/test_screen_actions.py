@@ -1,0 +1,362 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Run ScreenShell's actual dispatch and completion code against shared state.
+
+The fixture structurally extracts the production action functions, BridgeProcess
+block, device-state connection, page subscription and destruction handler. It
+loads unchanged DeviceState.qml, BridgeProcess.qml and ActionQueue.js. Only Quickshell's process
+transport and unused screen UI are substituted; this does not test Wayland layers.
+"""
+import copy
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import tempfile
+import unittest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("QT_QUICK_BACKEND", "software")
+
+from PySide6.QtCore import (QObject, QMetaObject, Q_ARG, Q_RETURN_ARG, QUrl,
+                           QEvent, QCoreApplication, qInstallMessageHandler)
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQml import QQmlComponent, QQmlEngine
+from PySide6.QtTest import QTest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = QGuiApplication.instance() or QGuiApplication([])
+FULL = {"wifi": {"enabled": True, "name": "Example network"}, "dnd": {"enabled": False},
+        "bluetooth": {"enabled": True}, "notifier": "Plasma", "brightness": 42,
+        "sound": {"value": 38, "muted": False}}
+
+
+def value(obj, name):
+    result = obj.property(name)
+    return result.toVariant() if hasattr(result, "toVariant") else result
+
+
+def call(obj, method, *args):
+    result = QMetaObject.invokeMethod(obj, method, Q_RETURN_ARG("QVariant"),
+                                     *[Q_ARG("QVariant", arg) for arg in args])
+    return result.toVariant() if hasattr(result, "toVariant") else result
+
+
+def block(source, pattern):
+    """Extract a balanced source block, ignoring quoted strings and comments."""
+    matches = list(re.finditer(pattern, source, re.MULTILINE))
+    if len(matches) != 1:
+        raise AssertionError(f"Expected one production block: {pattern}")
+    start = matches[0].start()
+    opening = source.index("{", matches[0].start())
+    depth = 0
+    quote = None
+    comment = None
+    index = opening
+    while index < len(source):
+        char = source[index]
+        pair = source[index:index + 2]
+        if comment == "line":
+            if char == "\n":
+                comment = None
+        elif comment == "block":
+            if pair == "*/":
+                comment = None
+                index += 1
+        elif quote:
+            if char == "\\":
+                index += 1
+            elif char == quote:
+                quote = None
+        elif pair in ("//", "/*"):
+            comment = "line" if pair == "//" else "block"
+            index += 1
+        elif char in ("'", '"', "`"):
+            quote = char
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return source[start:index + 1]
+        index += 1
+    raise AssertionError(f"Unclosed production block: {pattern}")
+
+
+def screen_fixture(source):
+    queue_import = re.findall(r'^import "ActionQueue\.js" as ActionQueue$', source, re.MULTILINE)
+    if len(queue_import) != 1:
+        raise AssertionError("Expected the production ActionQueue import")
+    parts = [block(source, r"^    function " + name + r"\([^\n]*\) \{")
+             for name in ("runAction", "startAction", "nextAction")]
+    parts.extend([
+        block(source, r"^    BridgeProcess \{\n        id: action\b"),
+        block(source, r"^    Connections \{\n        target: scene\.deviceState\b"),
+        block(source, r"^    onPageChanged: \{"),
+        block(source, r"^    Component\.onDestruction: \{"),
+    ])
+    declarations = []
+    for name in ("deviceVerbs", "actionQueue", "actionMessage", "capturePending"):
+        matches = re.findall(r"^    (?:readonly )?property [^\n]*\b" + name + r": [^\n]+", source, re.MULTILINE)
+        if len(matches) != 1:
+            raise AssertionError(f"Expected one production property: {name}")
+        declarations.extend(matches)
+    return "\n".join(queue_import) + "\n" + """import QtQuick
+import Quickshell
+Scope {
+    id: scene
+    required property var deviceState
+    property string helper: "/fixture/bridge.py"
+    property string page: ""
+    property string displayedPage: ""
+    property bool countedFocus: false
+    property QtObject shellFocus: QtObject { property int count: 0 }
+    property int windowRefreshes: 0
+    property var notices: []
+    property QtObject actionBridge: action
+    function refreshWindows() { windowRefreshes++; }
+    function showNotice(text) { notices = notices.concat([text]); }
+    Timer { id: closeRefresh; interval: 450; onTriggered: scene.refreshWindows() }
+""" + "\n".join(declarations + parts) + "\n}\n"
+
+
+class ScreenActionTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="mm-screen-actions-")
+        self.addCleanup(temporary.cleanup)
+        work = Path(temporary.name)
+        quickshell = work / "Quickshell"
+        io = quickshell / "Io"
+        io.mkdir(parents=True)
+        (quickshell / "qmldir").write_text("module Quickshell\nsingleton Quickshell 1.0 Quickshell.qml\nScope 1.0 Scope.qml\n")
+        (quickshell / "Quickshell.qml").write_text(
+            'pragma Singleton\nimport QtQml\nQtObject { function shellPath(path) { return "/fixture/" + path; } }\n')
+        (quickshell / "Scope.qml").write_text(
+            'import QtQml\nQtObject { default property list<QtObject> data }\n')
+        (io / "qmldir").write_text("module Quickshell.Io\nProcess 1.0 Process.qml\nStdioCollector 1.0 StdioCollector.qml\n")
+        (io / "StdioCollector.qml").write_text(
+            'import QtQml\nQtObject { property string text: ""; signal streamFinished() }\n')
+        (io / "Process.qml").write_text("""import QtQml
+QtObject {
+    property var command: []
+    property bool running: false
+    property QtObject stdout
+    property int starts: 0
+    property var commands: []
+    signal exited(int code, int status)
+    onRunningChanged: if (running) {
+        starts++;
+        commands = commands.concat([command.slice()]);
+    }
+    function output(payload) { stdout.text = payload; stdout.streamFinished(); }
+    function finish(code, status) { running = false; exited(code, status); }
+    function complete(payload, code, status) { output(payload); finish(code, status); }
+    function signal(number) { finish(128 + number, 1); }
+}
+""")
+        for name in ("DeviceState.qml", "BridgeProcess.qml", "ActionQueue.js"):
+            shutil.copy2(ROOT / "companion-shell" / name, work / name)
+        source = (ROOT / "companion-shell/ScreenShell.qml").read_text(encoding="utf-8")
+        (work / "ActionScreen.qml").write_text(screen_fixture(source), encoding="utf-8")
+        (work / "Harness.qml").write_text("""import QtQml
+QtObject {
+    id: harness
+    property QtObject shared: DeviceState {}
+    property QtObject first: ActionScreen { deviceState: harness.shared }
+    property QtObject second: ActionScreen { deviceState: harness.shared }
+}
+""", encoding="utf-8")
+        self.warnings = []
+        previous = qInstallMessageHandler(lambda kind, context, message: self.warnings.append(message))
+        self.addCleanup(lambda: qInstallMessageHandler(previous))
+        self.engine = QQmlEngine()
+        self.engine.addImportPath(str(work))
+        self.component = QQmlComponent(self.engine, QUrl.fromLocalFile(str(work / "Harness.qml")))
+        self.assertEqual(self.component.status(), QQmlComponent.Ready,
+                         "\n".join(error.toString() for error in self.component.errors()))
+        self.harness = self.component.create()
+        self.assertIsNotNone(self.harness)
+        self.state = self.harness.property("shared")
+        self.a = self.harness.property("first")
+        self.b = self.harness.property("second")
+        self.action_a = self.a.property("actionBridge")
+        self.action_b = self.b.property("actionBridge")
+        self.worker_a = self.action_a.findChild(QObject, "bridgeWorker")
+        self.worker_b = self.action_b.findChild(QObject, "bridgeWorker")
+        self.reader_transport = self.state.findChild(QObject, "deviceReader")
+        reader = self.reader_transport.findChild(QObject, "bridgeWorker")
+        QTest.qWait(10)
+        self.assertTrue(reader.property("running"))
+        self.complete(reader, {"ok": True, "value": FULL})
+        self.assertFalse(self.state.property("mutationBusy"))
+
+    def tearDown(self):
+        # Destroy screens first, while their shared service still exists.
+        for screen in (self.a, self.b):
+            if screen is not None:
+                screen.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        self.harness.deleteLater()
+        self.component.deleteLater()
+        self.engine.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        self.assertEqual(self.warnings, [], "QML emitted warnings")
+
+    def complete(self, worker, result, code=0, status=0):
+        call(worker, "complete", json.dumps(result), code, status)
+        QTest.qWait(10)
+
+    def command(self, worker):
+        return value(worker, "command")[2:]
+
+    def test_queued_volume_keeps_priority_over_later_capture(self):
+        call(self.a, "runAction", "brightness", "80")
+        call(self.b, "runAction", "volume", "65")
+        call(self.b, "runAction", "capture", "")
+        QTest.qWait(10)
+        self.assertEqual(self.worker_a.property("starts"), 1)
+        self.assertEqual(self.worker_b.property("starts"), 0)
+        self.assertEqual(value(self.b, "actionQueue"), [["volume", "65"], ["capture", ""]])
+        changed = copy.deepcopy(FULL)
+        changed["brightness"] = 80
+        self.complete(self.worker_a, {"ok": True, "value": changed})
+        self.assertEqual(self.command(self.worker_b), ["volume", "65"])
+        self.assertTrue(self.state.property("mutationBusy"))
+        self.assertEqual(self.worker_b.property("starts"), 1)
+        changed["sound"]["value"] = 65
+        self.complete(self.worker_b, {"ok": True, "value": changed})
+        self.assertEqual(self.command(self.worker_b), ["capture", ""])
+        self.assertFalse(self.state.property("mutationBusy"))
+        self.assertEqual(self.worker_b.property("starts"), 2)
+        self.complete(self.worker_b, {"ok": True, "value": "/fixture/screenshot.png"})
+        self.assertEqual(len(value(self.b, "notices")), 1)
+        self.assertEqual(value(self.b, "actionQueue"), [])
+        self.assertEqual(value(self.state, "value"), changed)
+
+    def test_shared_busy_coalesces_only_consecutive_absolute_levels(self):
+        call(self.a, "runAction", "brightness", "80")
+        for volume in ("10", "20", "35"):
+            call(self.b, "runAction", "volume", volume)
+        call(self.b, "runAction", "capture", "")
+        for volume in ("45", "60"):
+            call(self.b, "runAction", "volume", volume)
+        QTest.qWait(10)
+        # The other output owns the mutation lease: coalescing must work while
+        # this output has not started a helper, without crossing a user action.
+        self.assertTrue(self.state.property("mutationBusy"))
+        self.assertEqual(self.worker_b.property("starts"), 0)
+        self.assertEqual(value(self.b, "actionQueue"),
+                         [["volume", "35"], ["capture", ""], ["volume", "60"]])
+
+        changed = copy.deepcopy(FULL)
+        changed["brightness"] = 80
+        self.complete(self.worker_a, {"ok": True, "value": changed})
+        self.assertEqual(self.command(self.worker_b), ["volume", "35"])
+        self.assertTrue(self.state.property("mutationBusy"))
+        self.assertEqual(value(self.b, "actionQueue"), [["capture", ""], ["volume", "60"]])
+        changed["sound"]["value"] = 35
+        self.complete(self.worker_b, {"ok": True, "value": changed})
+        self.assertEqual(self.command(self.worker_b), ["capture", ""])
+        self.assertFalse(self.state.property("mutationBusy"))
+        self.complete(self.worker_b, {"ok": True, "value": "/fixture/screenshot.png"})
+        self.assertEqual(self.command(self.worker_b), ["volume", "60"])
+        self.assertTrue(self.state.property("mutationBusy"))
+        changed["sound"]["value"] = 60
+        self.complete(self.worker_b, {"ok": True, "value": changed})
+        self.assertFalse(self.state.property("mutationBusy"))
+        self.assertEqual(value(self.b, "actionQueue"), [])
+        self.assertEqual(self.worker_b.property("starts"), 3)
+        self.assertEqual(value(self.state, "value"), changed)
+
+    def test_full_queue_keeps_lease_and_allows_latest_level_to_replace_tail(self):
+        call(self.a, "runAction", "brightness", "80")
+        for _ in range(7):
+            call(self.b, "runAction", "sound", "toggle")
+        call(self.b, "runAction", "volume", "30")
+        call(self.b, "runAction", "volume", "65")
+        queued = [["sound", "toggle"]] * 7 + [["volume", "65"]]
+        self.assertEqual(value(self.b, "actionQueue"), queued)
+        token = self.state.property("mutationToken")
+        call(self.b, "runAction", "capture", "")
+        QTest.qWait(10)
+        self.assertEqual(value(self.b, "actionQueue"), queued)
+        self.assertIn("앞선 작업", self.b.property("actionMessage"))
+        self.assertEqual(self.worker_b.property("starts"), 0)
+        self.assertTrue(self.state.property("mutationBusy"))
+        self.assertEqual(self.state.property("mutationToken"), token)
+        changed = copy.deepcopy(FULL)
+        changed["brightness"] = 80
+        self.complete(self.worker_a, {"ok": True, "value": changed})
+        self.assertEqual(self.command(self.worker_b), ["sound", "toggle"])
+        self.assertEqual(self.worker_b.property("starts"), 1)
+        self.assertEqual(value(self.b, "actionQueue"), queued[1:])
+
+    def test_stdout_alone_does_not_release_the_write_or_start_the_next_screen(self):
+        call(self.a, "runAction", "volume", "72")
+        call(self.b, "runAction", "brightness", "50")
+        token = self.state.property("mutationToken")
+        newer = copy.deepcopy(FULL)
+        newer["sound"]["value"] = 72
+        call(self.worker_a, "output", json.dumps({"ok": True, "value": newer}))
+        QTest.qWait(10)
+        self.assertEqual(self.state.property("mutationToken"), token)
+        self.assertTrue(self.state.property("mutationBusy"))
+        self.assertEqual(value(self.state, "value"), FULL)
+        self.assertEqual(self.worker_b.property("starts"), 0)
+        call(self.worker_a, "finish", 0, 0)
+        QTest.qWait(10)
+        self.assertEqual(value(self.state, "value"), newer)
+        self.assertEqual(self.command(self.worker_b), ["brightness", "50"])
+        self.assertGreater(self.state.property("mutationToken"), token)
+
+    def test_failure_clears_its_queue_and_releases_other_screen(self):
+        call(self.a, "runAction", "volume", "72")
+        call(self.a, "runAction", "capture", "")
+        call(self.b, "runAction", "brightness", "50")
+        self.complete(self.worker_a, {"ok": False, "message": "Device unavailable"}, code=1)
+        self.assertEqual(value(self.a, "actionQueue"), [])
+        self.assertEqual(self.a.property("actionMessage"), "Device unavailable")
+        self.assertEqual(self.worker_a.property("starts"), 1)
+        self.assertEqual(self.command(self.worker_b), ["brightness", "50"])
+        self.assertEqual(self.worker_b.property("starts"), 1)
+        self.assertEqual(value(self.state, "value"), FULL)
+        recovered = copy.deepcopy(FULL)
+        recovered["brightness"] = 50
+        self.complete(self.worker_b, {"ok": True, "value": recovered})
+        self.assertFalse(self.state.property("mutationBusy"))
+        self.assertFalse(self.state.property("stale"))
+
+    def test_destroyed_screen_releases_its_mutation_for_another_output(self):
+        self.a.setProperty("page", "controls")
+        call(self.a, "runAction", "volume", "72")
+        call(self.b, "runAction", "brightness", "50")
+        token = self.state.property("mutationToken")
+        self.assertEqual(len(value(self.state, "viewers")), 1)
+        self.a.deleteLater()
+        self.a = None
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        QTest.qWait(10)
+        self.assertEqual(len(value(self.state, "viewers")), 0)
+        self.assertEqual(self.worker_b.property("starts"), 1)
+        self.assertEqual(self.command(self.worker_b), ["brightness", "50"])
+        self.assertGreater(self.state.property("mutationToken"), token)
+
+    def test_forgotten_owners_late_reply_cannot_release_the_next_lease(self):
+        call(self.a, "runAction", "volume", "72")
+        call(self.b, "runAction", "brightness", "50")
+        call(self.state, "forget", self.a)
+        QTest.qWait(10)
+        token = self.state.property("mutationToken")
+        self.assertEqual(self.command(self.worker_b), ["brightness", "50"])
+        late = copy.deepcopy(FULL)
+        late["sound"]["value"] = 72
+        self.complete(self.worker_a, {"ok": True, "value": late})
+        self.assertTrue(self.state.property("mutationBusy"))
+        self.assertEqual(self.state.property("mutationToken"), token)
+        self.assertEqual(value(self.state, "value"), FULL)
+
+
+if __name__ == "__main__":
+    unittest.main()

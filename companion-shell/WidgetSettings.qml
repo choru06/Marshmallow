@@ -1,0 +1,184 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+ColumnLayout {
+    id: settings
+    required property var theme
+    readonly property var options: theme.editingOptions
+    spacing: 16
+
+    component Caption: Text {
+        Layout.fillWidth: true
+        textFormat: Text.PlainText
+        wrapMode: Text.Wrap
+        font.family: settings.theme.fontFamily
+        font.pixelSize: settings.theme.typeScale.caption + 1
+        color: settings.theme.secondary
+    }
+    Group {
+        theme: settings.theme
+        ListRow {
+            objectName: "desktopWidgetToggle"
+            theme: settings.theme
+            text: "바탕 화면 위젯"
+            note: "필요한 카드를 고르고 표시 순서를 바꿉니다"
+            toggle: true
+            current: settings.options.desktopWidget
+            divider: false
+            onClicked: settings.theme.toggleOption("desktopWidget")
+        }
+    }
+    Caption { text: "표시할 위젯과 순서"; Accessible.role: Accessible.Heading }
+    ColumnLayout {
+        Layout.fillWidth: true
+        spacing: 8
+        Repeater {
+            model: settings.options.widgetOrder
+            RowLayout {
+                id: widgetRow
+                required property string modelData
+                required property int index
+                Layout.fillWidth: true
+                spacing: 6
+                ListRow {
+                    objectName: "widgetToggle_" + widgetRow.modelData
+                    theme: settings.theme
+                    Layout.fillWidth: true
+                    text: settings.theme.widgetName(widgetRow.modelData)
+                    toggle: true
+                    current: settings.options.widgetEnabled.indexOf(widgetRow.modelData) >= 0
+                    divider: false
+                    onClicked: settings.theme.toggleWidget(widgetRow.modelData)
+                }
+                TouchButton {
+                    theme: settings.theme
+                    objectName: "widgetUp_" + widgetRow.modelData
+                    text: "↑"
+                    label: settings.theme.widgetName(widgetRow.modelData) + " 위로 이동"
+                    Layout.preferredWidth: 48
+                    implicitWidth: 48
+                    enabled: widgetRow.index > 0
+                    onClicked: settings.theme.moveWidget(widgetRow.modelData, -1)
+                }
+                TouchButton {
+                    theme: settings.theme
+                    objectName: "widgetDown_" + widgetRow.modelData
+                    text: "↓"
+                    label: settings.theme.widgetName(widgetRow.modelData) + " 아래로 이동"
+                    Layout.preferredWidth: 48
+                    implicitWidth: 48
+                    enabled: widgetRow.index < settings.options.widgetOrder.length - 1
+                    onClicked: settings.theme.moveWidget(widgetRow.modelData, 1)
+                }
+            }
+        }
+    }
+    Caption {
+        visible: settings.options.widgetEnabled.length === 0
+        text: "선택한 위젯이 없습니다. 위 목록에서 하나 이상 켜 주세요."
+    }
+    GridLayout {
+        Layout.fillWidth: true
+        columns: width >= 620 ? 2 : 1
+        columnSpacing: 28
+        rowSpacing: 16
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.preferredWidth: 1
+            Layout.alignment: Qt.AlignTop
+            spacing: 10
+            Caption { text: "위치"; Accessible.role: Accessible.Heading }
+            Segmented {
+                theme: settings.theme
+                Layout.fillWidth: true
+                label: "위젯 위치"
+                options: [["top-left", "왼쪽 위"], ["top-right", "오른쪽 위"], ["bottom-left", "왼쪽 아래"], ["bottom-right", "오른쪽 아래"]]
+                current: settings.options.widgetPosition
+                onChosen: value => settings.theme.setOption("widgetPosition", value)
+            }
+            Caption { text: "카드 크기"; Accessible.role: Accessible.Heading }
+            Segmented {
+                theme: settings.theme
+                Layout.fillWidth: true
+                label: "위젯 크기"
+                options: [["compact", "작게"], ["comfortable", "여유롭게"]]
+                current: settings.options.widgetSize
+                onChosen: value => settings.theme.setOption("widgetSize", value)
+            }
+            Caption { text: "시각 표시"; Accessible.role: Accessible.Heading }
+            Segmented {
+                theme: settings.theme
+                Layout.fillWidth: true
+                label: "시각 표시"
+                options: [["24h", "24시간"], ["12h", "12시간"]]
+                current: settings.options.widgetClockFormat
+                onChosen: value => settings.theme.setOption("widgetClockFormat", value)
+            }
+            Caption { text: "달력의 첫 요일"; Accessible.role: Accessible.Heading }
+            Segmented {
+                objectName: "calendarWeekStart"
+                theme: settings.theme
+                Layout.fillWidth: true
+                label: "달력의 첫 요일"
+                options: [["system", "시스템"], ["monday", "월요일"], ["sunday", "일요일"]]
+                current: settings.options.calendarWeekStart
+                onChosen: value => settings.theme.setOption("calendarWeekStart", value)
+            }
+            Group {
+                theme: settings.theme
+                ListRow {
+                    objectName: "tasksShowCompleted"
+                    theme: settings.theme
+                    text: "완료한 할 일 표시"
+                    toggle: true
+                    current: settings.options.tasksShowCompleted
+                    onClicked: settings.theme.toggleOption("tasksShowCompleted")
+                }
+                ListRow {
+                    theme: settings.theme
+                    text: "마시멜로 표시"
+                    toggle: true
+                    current: settings.options.widgetShowMascot
+                    divider: false
+                    onClicked: settings.theme.toggleOption("widgetShowMascot")
+                }
+            }
+        }
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.preferredWidth: 1
+            Layout.alignment: Qt.AlignTop
+            spacing: 10
+            Caption { text: "집중과 쉬는 시간"; Accessible.role: Accessible.Heading }
+            Group {
+                theme: settings.theme
+                AdjustRow {
+                    theme: settings.theme
+                    title: "집중 시간"
+                    keyName: "focusMinutes"
+                    value: settings.options.focusMinutes
+                    minimum: 5
+                    maximum: 120
+                    increment: 5
+                    unit: "분"
+                    onSettled: amount => settings.theme.setOption("focusMinutes", amount)
+                }
+                AdjustRow {
+                    theme: settings.theme
+                    title: "쉬는 시간"
+                    keyName: "breakMinutes"
+                    value: settings.options.breakMinutes
+                    minimum: 1
+                    maximum: 30
+                    increment: 1
+                    unit: "분"
+                    divider: false
+                    onSettled: amount => settings.theme.setOption("breakMinutes", amount)
+                }
+            }
+            Caption { text: "다음에 시작하는 타이머부터 적용합니다. 진행 중인 시간은 그대로 유지됩니다." }
+        }
+    }
+}
