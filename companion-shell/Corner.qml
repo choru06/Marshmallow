@@ -19,7 +19,7 @@ PanelWindow {
     exclusionMode: ExclusionMode.Ignore
     mask: Region {}
     WlrLayershell.layer: WlrLayer.Overlay
-    WlrLayershell.namespace: "marshmallow-corner"
+    WlrLayershell.namespace: "dock"
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
     Canvas {
         anchors.fill: parent

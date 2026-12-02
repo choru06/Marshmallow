@@ -30,7 +30,8 @@ PanelWindow {
     color: "transparent"
     mask: Region { item: viewport }
     exclusionMode: ExclusionMode.Ignore
-    WlrLayershell.namespace: "marshmallow-widgets"
+    // Desktop content: KWin keeps a "desktop" surface while Show Desktop hides the windows.
+    WlrLayershell.namespace: "desktop"
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.OnDemand
     WlrLayershell.layer: WlrLayer.Bottom
 

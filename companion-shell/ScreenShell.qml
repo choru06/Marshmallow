@@ -579,7 +579,9 @@ Scope {
         exclusiveZone: 32
         color: "transparent"
         mask: Region {}
-        WlrLayershell.namespace: "marshmallow-workarea"
+        // KWin types a layer surface by its namespace; any name it does not know is a normal
+        // window that Show Desktop hides. "dock" keeps every shell surface on screen.
+        WlrLayershell.namespace: "dock"
         WlrLayershell.layer: WlrLayer.Bottom
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
     }
@@ -593,7 +595,7 @@ Scope {
         exclusiveZone: dock.baseHeight - dockShadow.padding
         color: "transparent"
         mask: Region {}
-        WlrLayershell.namespace: "marshmallow-dockarea"
+        WlrLayershell.namespace: "dock"
         WlrLayershell.layer: WlrLayer.Bottom
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
     }
@@ -623,7 +625,7 @@ Scope {
         color: scene.theme.surfaceColor(false, "dock")
         mask: Region {}
         exclusionMode: ExclusionMode.Ignore
-        WlrLayershell.namespace: "marshmallow-bar"
+        WlrLayershell.namespace: "dock"
         WlrLayershell.layer: WlrLayer.Top
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
     }
@@ -650,7 +652,7 @@ Scope {
         property Region materialRegion: Region { item: leadBody; radius: leadBody.radius }
         BackgroundEffect.blurRegion: scene.dockBlurAvailable && !scene.flatClock ? materialRegion : null
         exclusionMode: ExclusionMode.Ignore
-        WlrLayershell.namespace: "marshmallow-lead"
+        WlrLayershell.namespace: "dock"
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
         WlrLayershell.layer: WlrLayer.Overlay
         MaterialSurface {
@@ -765,7 +767,7 @@ Scope {
             radius: island.body.radius
         }
         exclusionMode: ExclusionMode.Ignore
-        WlrLayershell.namespace: "marshmallow-island"
+        WlrLayershell.namespace: "dock"
         // Passive notices never take keys. An explicitly opened island accepts
         // compositor-granted focus and releases it as soon as it closes or hides.
         WlrLayershell.keyboardFocus: island.expanded && island.presentationVisible
@@ -819,7 +821,7 @@ Scope {
         property Region materialRegion: Region { item: statusBody; radius: statusBody.radius }
         BackgroundEffect.blurRegion: scene.dockBlurAvailable && !scene.flatClock ? materialRegion : null
         exclusionMode: ExclusionMode.Ignore
-        WlrLayershell.namespace: "marshmallow-status"
+        WlrLayershell.namespace: "dock"
         // Let a press finish opening Controls before keyboard focus leaves the app.
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
         WlrLayershell.layer: WlrLayer.Overlay
@@ -1047,7 +1049,7 @@ Scope {
         }
         BackgroundEffect.blurRegion: scene.dockBlurAvailable && scene.dockShown ? dockHit : null
         exclusionMode: ExclusionMode.Ignore
-        WlrLayershell.namespace: "marshmallow-dock"
+        WlrLayershell.namespace: "dock"
         WlrLayershell.keyboardFocus: scene.dockKeyboardGrant ? WlrKeyboardFocus.Exclusive
                                      : scene.dockKeyboard && scene.dockShown ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
         WlrLayershell.layer: WlrLayer.Overlay
@@ -1484,7 +1486,7 @@ Scope {
         }
         BackgroundEffect.blurRegion: scene.panelBlurAvailable && overlayMask.sheet ? sheetHit : null
         exclusionMode: ExclusionMode.Ignore
-        WlrLayershell.namespace: "marshmallow-surface"
+        WlrLayershell.namespace: "dock"
         WlrLayershell.layer: WlrLayer.Overlay
         WlrLayershell.keyboardFocus: scene.page !== "" ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
         Loader {
