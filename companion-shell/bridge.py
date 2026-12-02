@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Read KDE session data. All state-changing commands originate from a UI gesture."""
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 import gettext
 import importlib.util
@@ -208,8 +209,14 @@ def shell_notifications():
 
 
 def status():
-    return {"sound": volume(), "brightness": brightness(), "wifi": wifi(), "bluetooth": bluetooth(),
-            "dnd": dnd(), "notifier": notifier()}
+    # Each probe is a separate CLI with its own 4 s limit. bluetoothctl waits
+    # for a missing bluetoothd and nmcli for a stopped NetworkManager, so run
+    # them side by side: one slow tool no longer stalls the others in turn.
+    probes = {"sound": volume, "brightness": brightness, "wifi": wifi, "bluetooth": bluetooth,
+              "dnd": dnd, "notifier": notifier}
+    with ThreadPoolExecutor(max_workers=len(probes)) as pool:
+        futures = {key: pool.submit(probe) for key, probe in probes.items()}
+        return {key: future.result() for key, future in futures.items()}
 
 
 def capture():
@@ -379,4 +386,7 @@ if __name__ == "__main__":
         sys.exit(1)
     except (ValueError, IndexError, KeyError, OSError, subprocess.SubprocessError) as err:
         print(json.dumps({"ok": False, "error": type(err).__name__}))
+        sys.exit(1)
+    except Exception:  # noqa: BLE001 - the shell must always receive one JSON reply
+        print(json.dumps({"ok": False, "error": "internal"}))
         sys.exit(1)
