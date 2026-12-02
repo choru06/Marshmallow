@@ -10,10 +10,10 @@
 | --- | --- | --- |
 | 단위 | `단위`, `변환`, `unit` | 길이·각도·질량·온도·데이터 용량 변환 |
 | 비율 | `비율`, `크기`, `퍼센트` | 비율을 유지한 가로·세로 크기와 백분율 계산 |
-| 색상 | `색상 코드`, `대비`, `hex`, `rgb` | HEX·RGB 입력, HEX/RGB/HSL 복사, 글자 대비 확인 |
+| 색상 | `색상 코드`, `대비`, `hex`, `rgb` | HEX·RGB·HSL 입력, 불투명도·합성색·글자 대비 계산, 코드 복사 |
 | 날짜 | `날짜`, `디데이`, `date` | 두 날짜의 차이, 기준 날짜에서 며칠 뒤·전 계산 |
 
-탭을 바꿔도 같은 도구 화면을 열어 둔 동안에는 입력값이 유지됩니다. 페이지를 닫으면 입력값은 저장하지 않습니다. 결과는 **복사 버튼을 직접 누를 때만** 시스템 클립보드에 씁니다. 다른 앱의 클립보드 내용은 읽지 않습니다. 탭 사이에는 방향키·Home·End, 입력과 버튼 사이에는 Tab을 사용합니다. 좁거나 낮은 화면은 본문을 스크롤하며, 키보드 초점도 보이는 위치로 따라갑니다.
+탭을 바꿔도 같은 도구 화면을 열어 둔 동안에는 입력값이 유지됩니다. 페이지를 닫으면 입력값은 저장하지 않습니다. 결과는 **복사 버튼을 직접 누를 때만** 시스템 클립보드에 씁니다. 다른 앱의 클립보드 내용은 읽지 않습니다. 탭 사이에는 방향키·Home·End, 입력과 버튼 사이에는 Tab을 사용합니다. 좁거나 낮은 화면은 본문을 스크롤하며, 키보드 초점도 보이는 위치로 따라갑니다. 입력 오류가 해소돼 결과가 다시 나타나거나 화면 크기가 바뀌어도 배치 후 초점 위치를 다시 맞춥니다.
 
 ### 단위
 
@@ -45,11 +45,21 @@
 
 ### 색상 코드와 대비
 
-글자 색은 `#RGB`·`#RRGGBB` 또는 0~255의 RGB 세 값으로 입력합니다. 입력 방식을 바꿀 때 현재 유효한 색을 이어 사용합니다. 배경 색과 조합한 실제 견본, HEX·RGB·정수로 반올림한 HSL, 대비 비율을 보여 줍니다.
+글자 색은 `#RGB`·`#RRGGBB`, 0~255의 RGB 세 값, HSL로 입력합니다. H는 각도로 입력하며 360°마다 반복합니다. S·L은 0~100%입니다. 입력 방식을 바꿀 때 현재 유효한 색을 이어 사용하고, 잘못된 입력을 예전에 쓰던 정상 색으로 바꾸지 않습니다.
 
-대비는 불투명 sRGB 두 색의 상대 휘도로 계산합니다. 일반 글자 AA 4.5:1, 큰 글자 AA 3:1, 일반 글자 AAA 7:1을 각각 표시하며, 판정에는 반올림 전 값을 씁니다. 큰 글자는 일반 18pt 또는 굵은 14pt 이상을 뜻합니다. 이는 두 색의 계산 결과이며 화면 전체의 접근성 인증을 뜻하지 않습니다. 투명도·배경 사진·HDR·다른 색 공간을 합성하는 기능은 없습니다.
+공유 색 표현은 8비트 sRGB입니다. HSL 모드 전환에는 내부 숫자 채널을 사용하며, 표시·복사용 HSL만 소수 셋째 자리까지 반올림합니다. 예를 들어 `#123456`을 HSL로 바꿨다가 돌아와도 같은 RGB를 유지합니다.
 
-기준: [W3C WCAG 2.2 대비 설명](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html), [상대 휘도 정의](https://www.w3.org/TR/WCAG22/#dfn-relative-luminance).
+**글자 불투명도**는 0~100%이며, 불투명한 배경 HEX 색 위에 글자를 합성한 결과의 상대 휘도로 대비를 계산합니다. 검정 글자·흰 배경·불투명도 50%는 대비 약 `3.98:1`, 표시용 합성색은 `#808080`입니다. 계산에는 반올림 전 소수 채널을 사용하고, 미리보기와 합성 HEX만 8비트로 반올림하므로 표시용 HEX를 다시 계산하면 미세하게 달라질 수 있습니다.
+
+| 복사 | 담는 내용 |
+| --- | --- |
+| HEX·RGB·HSL | 원본 불투명 색 코드 |
+| RGBA | 원본 RGB와 글자 불투명도. 배경 색은 포함하지 않음 |
+| 합성 HEX | 현재 배경 위에 합성한 결과를 8비트로 반올림한 색 |
+
+일반 글자 AA 4.5:1, 큰 글자 AA 3:1, 일반 글자 AAA 7:1을 각각 표시하며 판정에는 반올림 전 대비를 씁니다. `#008580`과 흰색처럼 실제 대비가 `4.499954…`인 경우 표시값은 `4.50:1`이지만 일반 글자 AA는 미달입니다. 이런 경계에서는 반올림 안내를 함께 보여 줍니다. 큰 글자는 일반 18pt 또는 굵은 14pt 이상을 뜻합니다. 이는 두 색의 계산 결과이며 화면 전체의 접근성 인증을 뜻하지 않습니다. 배경 사진·HDR·다른 색 공간은 다루지 않습니다.
+
+기준: [W3C WCAG 2.2 대비 설명](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html), [상대 휘도 정의](https://www.w3.org/TR/WCAG22/#dfn-relative-luminance), [HSL 변환](https://www.w3.org/TR/css-color-4/#hsl-to-rgb), [알파 합성](https://www.w3.org/TR/compositing-1/#simplealphacompositing).
 
 ### 날짜
 
@@ -73,7 +83,9 @@
 | 바로 / 3초 / 5초 | 선택한 시간을 기다린 뒤 셸 시트를 접고 촬영 |
 | 마우스 포인터 | 포함 여부를 선택 |
 
-시작하면 셸 시트와 펼친 메뉴·아일랜드를 접습니다. 3초·5초 대기 중 취소하려고 패널을 다시 열어도, 촬영 직전에 다시 접고 포커스가 돌아갈 650ms를 기다립니다. waiting·settling 단계도 취소할 수 있습니다. 고정 독·상단 칩·바탕 위젯·다른 앱과 알림은 현재 화면의 일부로 남습니다. 실제 활성 창 선택과 Wayland 포커스는 아래 실세션 확인 범위입니다.
+시작하면 셸 시트와 펼친 메뉴·아일랜드를 접습니다. 3초·5초 대기 중 취소하려고 패널을 다시 열어도 촬영 직전에 다시 접습니다. 모든 출력에서 시트·자동 숨김 독의 전환과 아일랜드 접기가 끝나고 셸의 키보드 포커스가 돌아왔는지 확인한 뒤, 준비된 상태를 64ms 유지하면 촬영합니다. 고정된 650ms를 기다리는 방식에서 바꿨으므로 느린 모션을 선택해도 실제 닫기가 끝날 때까지 기다립니다.
+
+마지막 준비 중 패널을 다시 열면 안정화 대기를 중단하며, 다시 닫힌 뒤 재개합니다. 출력 추가·제거도 준비 상태에 반영합니다. 10초 안에 화면이 준비되지 않으면 촬영하지 않고 오류를 표시하며 취소·재시도가 가능합니다. waiting·settling 단계도 취소할 수 있습니다. 고정 독·상단 칩·바탕 위젯·다른 앱과 알림은 현재 화면의 일부로 남습니다. 실제 활성 창 선택과 Wayland 포커스는 아래 실세션 확인 범위입니다.
 
 사진 폴더 아래 `Screenshots`에 `marshmallow-날짜-시각-고유값.png`로 저장합니다. 성공한 최근 결과에서 **이미지 열기·저장 폴더 열기·파일 경로 복사**를 사용할 수 있습니다. 지난 이미지를 지웠어도 저장 폴더는 열 수 있습니다. 파일·폴더 열기에는 `xdg-open`이 필요하며 없으면 경로 복사를 안내합니다.
 
@@ -89,11 +101,19 @@ KDE 근거: [Spectacle 사용법](https://docs.kde.org/stable_kf6/en/spectacle/s
 
 ```sh
 python3 touch_session.py status
-python3 touch_session.py update
+python3 touch_session.py update --details
 python3 touch_session.py update --apply
 ```
 
-기존 자동 시작·글꼴·GTK 옵션과 개인 설정을 보존하면서 같은 `0.1.0` 베타의 새 배포로 갱신합니다. 실제 변경 전에 셸을 종료하고 **새 배포 폴더**에서 실행하세요. `status`와 `update` 미리보기는 파일을 쓰지 않으며, 같은 배포본이면 `--apply`도 receipt를 다시 쓰지 않습니다. 사용자가 바꾼 설치 파일·권한·추가 파일은 덮어쓰지 않습니다. 중단 시 기존 transaction 기록으로 복구합니다. [옵션·복구 상세](UPDATES.ko.md)
+기존 자동 시작·글꼴·GTK 옵션과 개인 설정을 보존하면서 같은 `0.1.0` 베타의 새 배포로 갱신합니다. 소스의 내용뿐 아니라 파일·디렉터리 권한만 바뀐 경우도 반영합니다. 변경 항목별 추가·수정·제거·권한 건수를 표시하고 `--details`로 상대 경로와 권한 전후를 볼 수 있습니다.
+
+실제 변경 전에 셸을 종료하고 **새 배포 폴더**에서 실행하세요. `status`와 `update` 미리보기는 파일을 쓰지 않으며, 같은 배포본이면 `--apply`도 receipt를 다시 쓰지 않습니다. 사용자가 바꾼 설치 파일·권한·추가 파일은 덮어쓰지 않습니다. 중단 시 기존 transaction 기록으로 복구합니다. [옵션·복구 상세](UPDATES.ko.md)
+
+## 실행 환경 점검
+
+`sh companion-shell/start.sh --doctor`로 Python 버전·필수 명령·현재 Wayland/KDE 연결·배포 파일·선택 기능의 준비 상태를 한 번에 확인합니다. `qs`나 `busctl`이 없어도 Python으로 실행하며, 누락 항목마다 다음 조치를 보여 줍니다. 설정이나 서비스를 변경하지 않고 사용자 이름·개인 경로·환경변수 값·창 제목·네트워크 이름을 보고서에 담지 않습니다.
+
+`python3 -B companion-shell/doctor.py --json`은 같은 내용을 구조화된 보고서로 출력합니다. 파일을 자동 저장하거나 전송하지 않습니다. 필수 항목 오류는 종료 코드 1, 필수 전제 조건 충족은 0입니다. 실제 장치 조작·Qt 로딩 여부를 판정하는 명령은 아닙니다. [환경 점검 상세](../companion-shell/README.ko.md#환경-점검)
 
 ## 실제 QML 미리보기
 
@@ -103,7 +123,7 @@ python3 touch_session.py update --apply
 | --- | --- | --- |
 | ![단위](../art/Everyday-Units.png) | ![비율](../art/Everyday-Ratio.png) | ![색상](../art/Everyday-Color.png) |
 
-[날짜 계산](../art/Everyday-Date.png) · [캡처 도구](../art/Everyday-Capture.png) · [300px 좁은 화면](../art/Everyday-Narrow.png)
+[HSL·불투명도 계산](../art/Everyday-Color-HSL.png) · [날짜 계산](../art/Everyday-Date.png) · [캡처 도구](../art/Everyday-Capture.png) · [300px 좁은 화면](../art/Everyday-Narrow.png)
 
 재현: `python3 -B tests/render_everyday.py`
 
@@ -111,20 +131,21 @@ python3 touch_session.py update --apply
 
 | 검사 | 로컬 결과 |
 | --- | --- |
-| 단위·비율·백분율·색상, `node tests/test_tool_math.js` | 17개 계산 사례 통과 |
+| 단위·비율·백분율·색상, `node tests/test_tool_math.js` | 23개 계산 사례 통과, HSL 왕복 1,728개 RGB 표본 포함 |
 | 날짜, `node tests/test_date_math.js` | 79 assertions 통과, UTC·뉴욕·서울에서도 확인 |
-| 도구·Surface·Controls, `python3 -B tests/test_everyday_ui.py` | Qt 11 passed, 경고 0 |
+| 도구·Surface·Controls, `python3 -B tests/test_everyday_ui.py` | Qt 16 passed, 경고 0 |
 | 날짜 입력, `python3 -B tests/test_date_ui.py` | Qt 8 passed, 경고 0 |
-| 캡처 상태·입력, `python3 -B tests/test_capture_qml.py --require-runtime` | 실제 Qt 24개 통과, 경고 0 |
+| 캡처 상태·입력, `python3 -B tests/test_capture_qml.py --require-runtime` | 실제 Qt 33개 통과, 경고 0 |
 | 캡처 helper, `python3 -B tests/test_capture.py` | 17개 통과 |
-| 설치 갱신·중단 복구, `python3 -B tests/test_touch_update.py` | 15개 통과 |
+| 설치 갱신·중단 복구, `python3 -B tests/test_touch_update.py` | 22개 통과 |
+| 환경 점검, `python3 -B tests/test_doctor.py` | 14개 통과 |
 | 기존 설치·생성물, `python3 -B tests/verify.py` | 15개 통과 |
 | 기존 시스템 표면, `python3 -B tests/test_system_surfaces.py` | 2개 통과 |
 | 기존 부품 suite를 PySide6으로 실행 | Qt 9 passed, 경고 0 |
-| 생산 QML 구문 | 53개 파일 통과 |
-| 실제 main 배포 설치 → 새 배포 update → no-op → 제거 | 설치 항목 7개 보존, 런타임 파일 113개 원본 일치, 개인 설정 보존 |
+| 생산 QML 구문 | 54개 파일 통과 |
+| 실제 main 배포 설치 → 새 배포 update → no-op → 제거 | 설치 항목 7개 보존, 런타임 파일 115개 내용·권한 일치, 개인 설정 보존, 설치된 doctor의 배포 파일 검사 통과 |
 
-새 Qt 검사 합계는 43입니다. 도구·날짜 suite의 초기화·정리 4개를 포함하므로 실제 검사 함수는 39개입니다. 실제 Qt 마우스·키보드·초점·레이아웃을 실행하며, 캡처 프로세스와 시스템 클립보드·외부 페이지는 테스트 대역으로 분리합니다. 캡처 helper 검사는 별도 helper와 가짜 Spectacle 자식을 실제로 시작하고 SIGTERM 뒤 정리도 확인합니다. 설치 검사는 임시 프로필에서 파일 이동 네 지점의 강제 중단과 재개, 실패 rollback, 수정 파일 보존을 확인합니다.
+새 Qt 검사 합계는 57입니다. 도구·날짜 suite의 초기화·정리 4개를 포함하므로 실제 검사 함수는 53개입니다. 실제 Qt 마우스·키보드·초점·레이아웃을 실행하며, 캡처 프로세스와 시스템 클립보드·외부 페이지는 테스트 대역으로 분리합니다. 색상 입력은 300×140의 낮은 화면에서 모든 입력·복사 버튼에 Tab으로 도달하며, 결과 재등장·폭/높이 변경 뒤에도 초점이 스크롤 영역 안에 유지되는 것을 확인했습니다. 캡처 helper 검사는 별도 helper와 가짜 Spectacle 자식을 실제로 시작하고 SIGTERM 뒤 정리도 확인합니다. 설치 검사는 임시 프로필에서 파일 이동 네 지점의 강제 중단과 재개, 실패 rollback, 수정 파일 보존을 확인합니다.
 
 새 `.github/workflows/everyday-tools.yml`은 필수 Qt 런타임과 위 새 검사를 실행합니다. 런타임이 없으면 새 Qt 검사를 건너뛰지 않고 실패합니다.
 
@@ -132,16 +153,26 @@ python3 touch_session.py update --apply
 
 ## 기존 PR과 함께 검토할 때
 
-확인한 실제 head는 #1 `5b21b5b`, #2 `da5faa1`, #3 `f6f431c`, #4 `a6dbfd9`, #5 `fe396a2`입니다. #4는 #2의 이전 head 위에 쌓인 테마 PR입니다. 검토 도중 #2에 월간 달력이 추가되어 이번 달력 화면 구현을 제외했습니다. 날짜 계산기는 기존 달력과 다른 계산 기능입니다.
+확인한 실제 head는 #1 `5b21b5b`, #2 `da5faa1`, #3 `9ae403a`, #4 `79b9cf2`, #5 `fe396a2`입니다. #4는 #2의 이전 head 위에 쌓인 테마 PR입니다. 검토 도중 #2에 월간 달력이 추가되어 이번 달력 화면 구현을 제외했습니다. 날짜 계산기는 기존 달력과 다른 계산 기능입니다.
 
-7개 통합 파일을 `main`/이번 변경/각 PR head의 3-way로 비교했습니다. 35개 조합 중 33개는 텍스트 자동 병합되며, 양쪽에서 실제로 변경된 24개 조합 중 22개가 자동 병합됩니다. 이는 개별 파일 비교이며, 모든 PR을 동시에 합쳐 실행했다는 뜻은 아닙니다.
+7개 통합 파일을 `main`/이번 변경/각 PR head의 3-way로 비교했습니다. 35개 조합 중 31개는 텍스트 자동 병합되며, 자동 병합 결과의 QML·셸·Python 구문 검사도 통과했습니다. 나머지 4개 파일 조합에는 총 10개 충돌 구간이 있습니다. 이는 개별 파일 비교이며, 모든 PR을 동시에 합쳐 실행했다는 뜻은 아닙니다.
 
 | PR | 비교 결과 | 함께 유지할 부분 |
 | --- | --- | --- |
 | #1 | 7개 모두 자동 병합 | 기존 검색·접근성·복구 검증 |
 | #2 | `Surface.qml` 3곳 충돌 | `tasks`와 `tools`·`capture` 조건·제목·Loader를 모두 유지 |
-| #3 | `Surface.qml` 1곳 충돌 | `titleArea`·`SwipeGesture`·`titleColumn` 구조 안에 새 제목 분기 유지 |
-| #4 | 7개 모두 자동 병합 | 재질·토핑·테마 설정 |
+| #3 | `ScreenShell.qml` 2곳, `Surface.qml` 4곳, `start.sh` 1곳 충돌 | 공유 캡처 준비 흐름, 제스처 헤더, 모션·도구·캡처 라우팅과 파일 목록 통합 |
+| #4 | 7개 모두 자동 병합 | 재질·토핑·테마 설정. 최신 #2의 할 일 분기는 별도 유지 |
 | #5 | 7개 모두 자동 병합 | 공유 `DeviceState`와 공유 `CaptureState` 모두 유지 |
 
-특히 #2와 합칠 때 넓은 도구 화면을 모양 화면으로 오인하지 않도록, 모양 제목·Loader 선택은 `shown === "appearance"`로 판정해야 합니다. `wide`는 패널 폭에만 사용합니다. `tasksPage`, `toolsPage`, `capturePage`를 모두 보존하세요. #3의 제목 영역 전체를 이전 ColumnLayout으로 덮어쓰면 뒤로 가기 제스처가 사라지므로 기존 제스처 구조를 유지하고 내부 제목만 합칩니다.
+특히 #2와 합칠 때 넓은 도구 화면을 모양 화면으로 오인하지 않도록, 모양 제목·Loader 선택은 `shown === "appearance"`로 판정해야 합니다. `wide`는 패널 폭에만 사용합니다. `tasksPage`, `toolsPage`, `capturePage`를 모두 보존하세요.
+
+### PR #3 모션 스튜디오와 합칠 때
+
+- `ScreenShell.qml`의 공유 `captureTool`, `CaptureSurface`, 숨김·완료 연결을 유지합니다. 이전 `capturePending`·`captureDelay` 경로는 제거합니다. 충돌 표시 바깥인 `onPageChanged`의 `capturePending = false`, `overlay.onVisibleChanged`의 `capturePending`·`captureDelay.restart()` 참조도 함께 제거해야 합니다. `MotionStyle`과 제스처 코드는 유지합니다.
+- `Surface.qml`은 `titleArea`·`SwipeGesture`·`titleColumn` 구조를 유지하고 그 안의 제목에 `tools`·`capture`를 명시합니다. 내부의 `view.wide ? "모양과 움직임"` 분기도 페이지 이름 기준으로 바꿔야 빠른 도구의 제목이 맞습니다. `motion`·`tools`·`capture`의 플래그·Loader·컴포넌트와 모션 페이지 `backPage`를 모두 유지합니다.
+- `start.sh`의 파일 목록은 두 변경의 합집합입니다. 도구·날짜·캡처와 `CaptureSurface.qml`에 더해 `motion.js`·`gesture.js`를 포함하고, 주변에 병합되는 `MotionSettings.qml`·`MotionPreview.qml`·`MotionStyle.qml`·`SwipeGesture.qml`·`SheetHandle.qml`과 `--doctor` 진입점을 유지합니다.
+
+PR #3의 One UI·캐러멜·패널 전환 2×·속도 0.5× 조합은 닫기에 약 1.14초를 사용합니다. 새 캡처는 해당 시간 상수에 의존하지 않고 실제 전환과 포커스 준비를 확인합니다. Qt 회귀 검사에서는 1.1초짜리 닫기, 마지막 준비 중 재열림, 출력 추가·제거, 취소·준비 시간 초과를 확인했습니다.
+
+PR #4의 자동 병합 결과에 최신 #2의 `tasks`가 포함된 것은 아닙니다. 최종 결합 시 이 분기도 유지해야 합니다. PR #5와의 결과에는 `DeviceState`와 `CaptureState`가 하나씩 있고, 각 `ScreenShell`에 두 공유 상태가 모두 전달됩니다.

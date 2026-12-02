@@ -37,10 +37,11 @@ jobs:
           TZ=America/New_York node tests/test_date_math.js
           TZ=Asia/Seoul node tests/test_date_math.js
 
-      - name: 캡처·설치 복구 / Capture and transactional updates
+      - name: 캡처·설치 복구·환경 점검 / Capture, updates and diagnostics
         run: |
           python -B tests/test_capture.py
           python -B tests/test_touch_update.py
+          python -B tests/test_doctor.py
 
       - name: 실제 Qt 입력과 상태 / Real Qt input and state
         run: |
