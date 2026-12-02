@@ -24,6 +24,22 @@ function parseIso(text) {
     return valid(value) ? value : null;
 }
 
+// What people type on a touch keyboard: year first, any of - . / or 년월일,
+// with or without zero padding ("2026. 12. 3.", "2026/12/3", "20261203").
+// Day-first or month-first text stays rejected because it is ambiguous.
+function parseInput(text) {
+    if (typeof text !== "string") return null;
+    var trimmed = text.normalize("NFKC").trim();
+    var strict = parseIso(trimmed);
+    if (strict) return strict;
+    var match = /^(\d{4})\s*[-./]\s*(\d{1,2})\s*[-./]\s*(\d{1,2})\s*\.?$/.exec(trimmed)
+        || /^(\d{4})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일?$/.exec(trimmed)
+        || /^(\d{4})(\d{2})(\d{2})$/.exec(trimmed);
+    if (!match) return null;
+    var value = {year: Number(match[1]), month: Number(match[2]), day: Number(match[3])};
+    return valid(value) ? value : null;
+}
+
 function formatIso(value) {
     if (!valid(value)) return "";
     return String(value.year).padStart(4, "0") + "-" + String(value.month).padStart(2, "0")

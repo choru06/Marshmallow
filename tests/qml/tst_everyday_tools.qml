@@ -96,6 +96,25 @@ Item {
             compare(findChild(result, "copyResult").visible, false);
             compare(Quickshell.clipboardText, "2.54");
         }
+        function test_copy_feedback_empty_input_and_discount_labels() {
+            create(toolsComponent);
+            typeInto("unitAmount", "25.4");
+            click(findChild(child("unitResult"), "copyResult"));
+            compare(child("toolsCopyMessage").text, "복사함 · 2.54", "copy feedback names what was copied");
+            child("unitAmount").text = "";
+            compare(child("unitResult").valid, false);
+            compare(child("unitResult").error, "값을 입력하세요.");
+            click(child("toolTab_ratio"));
+            compare(child("toolsCopyMessage").text, "");
+            const mode = child("percentMode");
+            mode.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down); keyClick(Qt.Key_Down);
+            compare(mode.currentValue, "discount");
+            compare(child("percentBase").label, "원래 값");
+            compare(child("percentAmount").label, "할인율 (%)");
+            typeInto("percentBase", "200"); typeInto("percentAmount", "25");
+            compare(child("percentResult").value, "150");
+        }
         function test_choices_work_with_real_keyboard() {
             create(toolsComponent);
             const category = child("unitCategory");
@@ -219,7 +238,7 @@ Item {
             const notice = child("colorRoundingNotice");
             compare(notice.visible, true);
             verify(notice.text.includes("4.5:1 미만"));
-            verify(child("colorContrastLevels").text.includes("일반 글자 AA (4.5:1): 미달"));
+            verify(child("colorContrastLevels").text.includes("일반 글자 AA 미달"));
             typeInto("colorOpacity", "50");
             compare(notice.visible, false);
             typeInto("colorForeground", "oops");

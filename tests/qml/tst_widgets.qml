@@ -283,6 +283,28 @@ Item {
             mouseClick(settings);
             compare(scene.openedPage, "appearance");
         }
+        function test_board_has_one_settings_entry_and_states_instead_of_filler() {
+            theme.widgetEnabled = ["clock", "timer", "memo", "media"];
+            wait(20);
+            let gears = 0;
+            for (const id of board.widgetIds) {
+                const card = findChild(board, "widget-" + id);
+                const gear = findChild(card, "widgetSettings");
+                if (gear && gear.visible) gears++;
+            }
+            compare(gears, 1, "one widget settings entry for the whole board");
+            compare(findChild(findChild(board, "widget-clock"), "widgetSettings").visible, true);
+            compare(findChild(board, "widgetClockStatus").visible, false, "no greeting filler when nothing is happening");
+            compare(findChild(board, "widgetTimerReadout").visible, false, "an idle timer has no slogan");
+            compare(findChild(board, "widgetMemoPreview").visible, false);
+            compare(findChild(board, "widgetMemoEdit").text, "메모 쓰기");
+            theme.memo = "우유 사기";
+            compare(findChild(board, "widgetMemoEdit").text, "편집");
+            compare(findChild(board, "widgetOpenCalendar").visible, true);
+            countdown.start(5);
+            compare(findChild(board, "widgetClockStatus").visible, true);
+            compare(findChild(board, "widgetTimerReadout").visible, true);
+        }
         function test_completed_focus_can_start_the_configured_break() {
             theme.widgetEnabled = ["timer"];
             countdown.startFocus(5);

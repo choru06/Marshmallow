@@ -36,20 +36,17 @@ ToolPage {
         mode = next;
     }
 
-    ToolLabel { theme: tool.theme; heading: true; text: "색상 코드와 글자 대비" }
     ToolChoice {
         objectName: "colorMode"
         theme: tool.theme
         label: "글자 색 입력 방식"
-        model: [{id: "hex", label: "HEX로 입력"}, {id: "rgb", label: "RGB로 입력"}, {id: "hsl", label: "HSL로 입력"}]
+        model: [{id: "hex", label: "HEX"}, {id: "rgb", label: "RGB"}, {id: "hsl", label: "HSL"}]
         currentIndex: tool.mode === "hex" ? 0 : tool.mode === "rgb" ? 1 : 2
         onActivated: index => tool.switchMode(["hex", "rgb", "hsl"][index])
     }
     ToolLabel {
         theme: tool.theme
-        text: tool.mode === "hex" ? "글자 색 · #RGB 또는 #RRGGBB"
-            : tool.mode === "rgb" ? "글자 색 · R / G / B (각 0~255)"
-            : "글자 색 · H는 각도, S·L은 %\n색상 각도는 360°마다 반복합니다."
+        text: tool.mode === "hex" ? "글자 색 · #RRGGBB" : tool.mode === "rgb" ? "글자 색 · R G B (0~255)" : "글자 색 · H° S% L%"
     }
     ToolField {
         id: frontHex
@@ -65,52 +62,51 @@ ToolPage {
         Layout.fillWidth: true
         visible: tool.mode === "rgb"
         spacing: 8
-        ToolField { id: red; objectName: "colorRed"; theme: tool.theme; label: "빨강 R"; text: "73"; inputMethodHints: Qt.ImhDigitsOnly }
-        ToolField { id: green; objectName: "colorGreen"; theme: tool.theme; label: "초록 G"; text: "50"; inputMethodHints: Qt.ImhDigitsOnly }
-        ToolField { id: blue; objectName: "colorBlue"; theme: tool.theme; label: "파랑 B"; text: "57"; inputMethodHints: Qt.ImhDigitsOnly }
+        ToolField { id: red; objectName: "colorRed"; theme: tool.theme; label: "빨강 R"; placeholderText: "R"; text: "73"; inputMethodHints: Qt.ImhDigitsOnly }
+        ToolField { id: green; objectName: "colorGreen"; theme: tool.theme; label: "초록 G"; placeholderText: "G"; text: "50"; inputMethodHints: Qt.ImhDigitsOnly }
+        ToolField { id: blue; objectName: "colorBlue"; theme: tool.theme; label: "파랑 B"; placeholderText: "B"; text: "57"; inputMethodHints: Qt.ImhDigitsOnly }
     }
-    ColumnLayout {
+    RowLayout {
         Layout.fillWidth: true
         visible: tool.mode === "hsl"
         spacing: 8
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 8
-            ToolLabel { theme: tool.theme; text: "H · 색상"; Layout.fillWidth: false; Layout.preferredWidth: 76 }
-            ToolField { id: hue; objectName: "colorHue"; theme: tool.theme; label: "H 색상 각도"; inputMethodHints: Qt.ImhFormattedNumbersOnly }
-        }
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 8
-            ToolLabel { theme: tool.theme; text: "S · 채도"; Layout.fillWidth: false; Layout.preferredWidth: 76 }
-            ToolField { id: saturation; objectName: "colorSaturation"; theme: tool.theme; label: "S 채도 퍼센트"; inputMethodHints: Qt.ImhFormattedNumbersOnly }
-        }
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 8
-            ToolLabel { theme: tool.theme; text: "L · 명도"; Layout.fillWidth: false; Layout.preferredWidth: 76 }
-            ToolField { id: lightness; objectName: "colorLightness"; theme: tool.theme; label: "L 명도 퍼센트"; inputMethodHints: Qt.ImhFormattedNumbersOnly }
-        }
+        ToolField { id: hue; objectName: "colorHue"; theme: tool.theme; label: "H 색상 각도"; placeholderText: "H°"; inputMethodHints: Qt.ImhFormattedNumbersOnly }
+        ToolField { id: saturation; objectName: "colorSaturation"; theme: tool.theme; label: "S 채도 퍼센트"; placeholderText: "S%"; inputMethodHints: Qt.ImhFormattedNumbersOnly }
+        ToolField { id: lightness; objectName: "colorLightness"; theme: tool.theme; label: "L 명도 퍼센트"; placeholderText: "L%"; inputMethodHints: Qt.ImhFormattedNumbersOnly }
     }
-    ToolLabel { theme: tool.theme; text: "글자 불투명도 · 0~100%\n0%는 투명, 100%는 불투명합니다." }
-    ToolField {
-        id: opacityField
-        objectName: "colorOpacity"
-        theme: tool.theme
-        label: "글자 불투명도 퍼센트"
-        text: "100"
-        maximumLength: 24
-        inputMethodHints: Qt.ImhFormattedNumbersOnly
-    }
-    ToolLabel { theme: tool.theme; text: "배경 색 · #RGB 또는 #RRGGBB" }
-    ToolField {
-        id: backHex
-        objectName: "colorBackground"
-        theme: tool.theme
-        label: "배경 색 HEX"
-        text: "#FFF8F8"
-        maximumLength: 16
-        inputMethodHints: Qt.ImhNoPredictiveText
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: 8
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.preferredWidth: 1
+            spacing: 6
+            ToolLabel { theme: tool.theme; text: "불투명도 %" }
+            ToolField {
+                id: opacityField
+                objectName: "colorOpacity"
+                theme: tool.theme
+                label: "글자 불투명도 퍼센트"
+                text: "100"
+                maximumLength: 24
+                inputMethodHints: Qt.ImhFormattedNumbersOnly
+            }
+        }
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.preferredWidth: 2
+            spacing: 6
+            ToolLabel { theme: tool.theme; text: "배경 색" }
+            ToolField {
+                id: backHex
+                objectName: "colorBackground"
+                theme: tool.theme
+                label: "배경 색 HEX"
+                text: "#FFF8F8"
+                maximumLength: 16
+                inputMethodHints: Qt.ImhNoPredictiveText
+            }
+        }
     }
     Rectangle {
         objectName: "colorPreview"
@@ -125,7 +121,7 @@ ToolPage {
             objectName: "colorPreviewText"
             anchors.fill: parent
             anchors.margins: 20
-            text: "마시멜로 Aa 123\n선택한 두 색의 미리보기"
+            text: "가나다 Aa 123"
             wrapMode: Text.Wrap
             // Qt Text quantizes its alpha channel. Preview the already-composed
             // 8-bit swatch so it agrees with the displayed/copyable result color.
@@ -134,6 +130,7 @@ ToolPage {
             font.variableAxes: tool.theme.fontAxes(Font.Bold)
             font.weight: Font.Bold
             font.pixelSize: 23
+            Accessible.ignored: true
         }
     }
     ToolLabel {
@@ -146,33 +143,30 @@ ToolPage {
         objectName: "colorContrastLevels"
         theme: tool.theme
         visible: tool.result.ok
-        text: tool.result.ok ? "일반 글자 AA (4.5:1): " + (tool.result.aa ? "충족" : "미달")
-            + "\n큰 글자 AA (3:1): " + (tool.result.large ? "충족" : "미달")
-            + "\n일반 글자 AAA (7:1): " + (tool.result.aaa ? "충족" : "미달") : ""
+        text: tool.result.ok ? "일반 글자 AA " + (tool.result.aa ? "충족" : "미달")
+            + " · 큰 글자 AA " + (tool.result.large ? "충족" : "미달")
+            + " · AAA " + (tool.result.aaa ? "충족" : "미달") : ""
     }
     ToolLabel {
         objectName: "colorRoundingNotice"
         theme: tool.theme
         visible: tool.result.ok && tool.result.roundedBoundary > 0
-        text: visible ? "표시값은 소수 둘째 자리로 반올림합니다. 실제 대비는 " + tool.result.roundedBoundary + ":1 미만이므로 이 기준에 미달합니다." : ""
+        text: visible ? "반올림 전 대비는 " + tool.result.roundedBoundary + ":1 미만이라 미달입니다." : ""
     }
     ToolLabel {
         objectName: "colorComposite"
         theme: tool.theme
-        visible: tool.result.ok
-        text: tool.result.ok ? "배경에 합성한 글자 색 · " + tool.result.compositeHex + "\n합성색 코드는 8비트로 반올림해 표시합니다." : ""
-    }
-    ToolLabel {
-        theme: tool.theme
-        heading: true
-        text: "원본 색 코드 · 불투명"
+        visible: tool.result.ok && tool.rgba.ok && tool.rgba.alpha < 1
+        text: visible ? "배경에 겹친 색 " + tool.result.compositeHex : ""
     }
     ToolLabel {
         objectName: "colorSourceCodes"
         theme: tool.theme
         visible: !!tool.foreground
-        text: tool.foreground ? tool.foreground.hex + "\n" + tool.foreground.rgbText + "\n" + tool.foreground.hslText : ""
+        text: tool.foreground ? tool.foreground.hex + "\n" + tool.foreground.rgbText + "\n" + tool.foreground.hslText
+            + (tool.rgba.ok && tool.rgba.alpha < 1 ? "\n" + tool.rgba.text : "") : ""
     }
+    ToolLabel { theme: tool.theme; text: "복사" }
     Flow {
         Layout.fillWidth: true
         spacing: 6
@@ -183,26 +177,16 @@ ToolPage {
                 objectName: "copyColor" + modelData
                 theme: tool.theme
                 enabled: !!tool.foreground
-                text: modelData + " 복사"
+                text: modelData
                 label: "원본 불투명 색 " + modelData + " 코드 복사"
                 onClicked: tool.copyRequested(modelData === "HEX" ? tool.foreground.hex : modelData === "RGB" ? tool.foreground.rgbText : tool.foreground.hslText)
             }
         }
-    }
-    ToolLabel {
-        objectName: "colorRgbaCode"
-        theme: tool.theme
-        text: "HEX·RGB·HSL에는 불투명도가 포함되지 않습니다."
-            + (tool.rgba.ok ? "\n불투명도 포함 · " + tool.rgba.text : "")
-    }
-    Flow {
-        Layout.fillWidth: true
-        spacing: 6
         TouchButton {
             objectName: "copyColorRGBA"
             theme: tool.theme
             enabled: tool.rgba.ok
-            text: "RGBA 복사"
+            text: "RGBA"
             label: "글자 불투명도를 포함한 RGBA 코드 복사"
             onClicked: tool.copyRequested(tool.rgba.text)
         }
@@ -210,13 +194,9 @@ ToolPage {
             objectName: "copyColorComposite"
             theme: tool.theme
             enabled: tool.result.ok
-            text: "합성 HEX 복사"
+            text: "겹친 색"
             label: "배경에 합성한 글자 색 HEX 복사"
             onClicked: tool.copyRequested(tool.result.compositeHex)
         }
-    }
-    ToolLabel {
-        theme: tool.theme
-        text: "원본 색은 8비트 sRGB로 변환합니다. HSL 표시는 소수 셋째 자리로 반올림합니다. 불투명 배경에 글자 색을 합성한 뒤 대비를 계산하며, 판정에는 반올림 전 값을 씁니다. 큰 글자는 일반 18pt 또는 굵은 14pt 이상입니다."
     }
 }

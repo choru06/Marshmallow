@@ -9,6 +9,13 @@ Item {
     required property var stateModel
     readonly property var theme: stateModel.theme
     implicitHeight: 300
+    property bool saveFailed: false
+    Connections {
+        target: page.theme
+        ignoreUnknownSignals: true
+        function onOptionsSaveFailed() { page.saveFailed = true; }
+        function onOptionsSaved(snapshot) { page.saveFailed = false; }
+    }
 
     ColumnLayout {
         anchors.fill: parent
@@ -27,7 +34,7 @@ Item {
                     readonly property int limit: 2000
                     property bool trimming: false
                     text: page.theme.memo
-                    placeholderText: "여기에 적어 두세요. 첫 줄은 바탕 화면 카드에도 보입니다."
+                    placeholderText: "메모"
                     placeholderTextColor: page.theme.secondary
                     wrapMode: TextEdit.Wrap
                     textFormat: TextEdit.PlainText
@@ -44,7 +51,7 @@ Item {
                     bottomPadding: 10
                     background: null
                     Accessible.name: "메모"
-                    Accessible.description: "최대 2000자. 입력을 멈추면 자동으로 저장합니다."
+                    Accessible.description: "최대 2000자. 자동으로 저장합니다."
                     Component.onCompleted: forceActiveFocus(Qt.OtherFocusReason)
                     // Saved a moment after typing stops, and when the sheet closes.
                     onTextChanged: {
@@ -84,9 +91,12 @@ Item {
             Layout.rightMargin: 4
             spacing: 12
             Text {
+                objectName: "memoStatus"
                 Layout.fillWidth: true
-                text: page.theme.settingsMessage || (note.text.length >= note.limit
-                    ? "메모는 최대 2000자까지 저장합니다." : "입력을 멈추면 자동으로 저장합니다.")
+                // Real save state only; another page's settings message never shows here.
+                text: page.saveFailed ? (page.theme.settingsMessage || "메모를 저장하지 못했습니다.")
+                    : save.running || page.theme.optionsSaving === true ? "저장 중…"
+                    : note.text !== "" && note.text === page.theme.memo ? "저장됨" : ""
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
                 color: page.theme.secondary
@@ -95,6 +105,8 @@ Item {
                 font.pixelSize: page.theme.typeScale.caption
             }
             Text {
+                objectName: "memoCount"
+                visible: note.text.length >= note.limit - 200
                 text: note.text.length + " / " + note.limit
                 color: note.text.length >= note.limit ? page.theme.berry : page.theme.secondary
                 font.family: page.theme.fontFamily

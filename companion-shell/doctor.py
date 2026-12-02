@@ -78,7 +78,6 @@ OPTIONAL_TOOLS = (
     ("open", "캡처 결과 열기", ("xdg-open",), "xdg-utils를 확인하세요. 파일 경로 복사는 계속 사용할 수 있습니다."),
     ("lock", "화면 잠금", ("loginctl",), "systemd의 loginctl이 필요합니다."),
     ("timer", "타이머 시스템 알림", ("notify-send",), "libnotify의 notify-send가 필요합니다."),
-    ("search-copy", "앱 검색 계산 결과 복사", ("wl-copy",), "wl-clipboard가 필요합니다. 빠른 도구는 Quickshell 클립보드를 씁니다."),
 )
 SERVICES = (
     ("kwin", "KWin 세션", "org.kde.KWin", True),

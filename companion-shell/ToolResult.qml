@@ -40,7 +40,7 @@ Rectangle {
             visible: result.valid
             enabled: result.valid && result.copyValue !== ""
             Layout.fillWidth: true
-            text: "결과 복사"
+            text: "복사"
             label: "계산 결과 복사"
             onClicked: result.copyRequested(result.copyValue)
         }

@@ -90,8 +90,12 @@ Item {
             tryCompare(grid, "count", 1);
             compare(launcher.entries[0].id, "firefox");
             launcher.category = "Utility";
-            tryCompare(grid, "count", 0);
+            tryCompare(grid, "count", 1, 5000, "typing searches every app, not only the chosen chip");
+            compare(findChild(launcher, "category-0").accent, true, "the chips show that search spans all apps");
+            search.text = "";
+            tryVerify(() => launcher.entries.every(entry => Array.from(entry.categories || []).includes("Utility")));
             launcher.category = "";
+            search.text = "ＦＩＲＥＦＯＸ";
             tryCompare(grid, "count", 1);
             tryCompare(grid, "currentIndex", 0);
         }
@@ -125,6 +129,18 @@ Item {
                 verify(grid.height > 100);
                 compare(search.width + search.x <= launcher.width, true);
             }
+        }
+        function test_single_letters_do_not_flood_quick_actions() {
+            for (const letter of ["c", "d", "m", "w"]) {
+                search.text = letter;
+                compare(launcher.actions.length, 0, "one letter offers no shell actions: " + letter);
+            }
+            search.text = "da";
+            verify(launcher.actions.some(action => action.label === "어둡게 표시"));
+            search.text = "타이머 10";
+            compare(launcher.actions[0].label, "10분 타이머 시작");
+            search.text = "눈";
+            verify(launcher.actions.some(action => action.label === "날씨와 배경"), "a whole one-syllable word still matches");
         }
         function test_down_arrow_reaches_action_only_results() {
             search.text = "메모";

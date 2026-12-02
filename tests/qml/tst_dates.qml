@@ -83,6 +83,18 @@ Item {
         }
         function cleanup() { widget = null; }
 
+        function test_touch_keyboard_date_forms_are_accepted_and_normalized() {
+            create(dateComponent);
+            replaceText(child("dateStart"), "2024. 2. 28.");
+            replaceText(child("dateEnd"), "20240301");
+            compare(widget.difference, 2);
+            compare(child("dateStartError").visible, false);
+            child("dateEnd").forceActiveFocus(Qt.OtherFocusReason);
+            compare(child("dateStart").text, "2024-02-28", "finishing an edit shows the canonical date");
+            replaceText(child("dateStart"), "02/28/2024");
+            compare(widget.startDate, null);
+            compare(child("dateStartError").visible, true);
+        }
         function test_date_fields_real_input_and_swap() {
             create(dateComponent);
             replaceText(child("dateStart"), "2024-02-28");

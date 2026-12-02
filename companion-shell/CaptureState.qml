@@ -14,7 +14,7 @@ Scope {
     property string phase: "idle"
     readonly property bool busy: phase !== "idle"
     property int remainingSeconds: 0
-    property string statusText: "전체 화면이나 필요한 부분만 저장할 수 있습니다."
+    property string statusText: ""
     property string errorMessage: ""
     property var lastCapture: null
     property bool opening: false
@@ -95,7 +95,7 @@ Scope {
         timedOut = false;
         serial += 1;
         phase = "waiting";
-        statusText = seconds ? "잠시 후 캡처합니다. 원하는 창과 화면을 준비하세요." : "캡처할 화면을 준비하고 있습니다.";
+        statusText = seconds ? seconds + "초 뒤에 캡처합니다." : "캡처를 준비하고 있습니다.";
         scheduledAt = Date.now() + seconds * 1000;
         remainingSeconds = seconds;
         hideRequested();
@@ -116,7 +116,7 @@ Scope {
         }
         phase = "settling";
         remainingSeconds = 0;
-        statusText = "캡처할 화면을 준비하고 있습니다.";
+        statusText = "캡처를 준비하고 있습니다.";
         // The user may reopen a panel during the countdown to cancel it. Hide
         // surfaces again before the final settle, without racing their animation.
         if (hideAgain) hideRequested();
@@ -130,8 +130,7 @@ Scope {
         preparationDeadline.stop();
         phase = "capturing";
         remainingSeconds = 0;
-        statusText = mode === "region" ? "영역을 고른 뒤 Enter를 누르세요. Esc로 취소할 수 있습니다."
-                                       : "화면을 저장하고 있습니다.";
+        statusText = mode === "region" ? "영역을 고른 뒤 Enter. 취소는 Esc." : "저장하고 있습니다.";
         worker.reply = "";
         worker.outputDone = false;
         worker.exitDone = false;
@@ -198,13 +197,14 @@ Scope {
         remainingSeconds = 0;
         if (result.ok) {
             lastCapture = result.value;
-            statusText = "화면을 저장했습니다. 아래에서 열거나 경로를 복사하세요.";
+            // Also the toast text after the panel has closed: no "아래에서".
+            statusText = "스크린샷을 저장했습니다 · " + result.value.file;
             errorMessage = "";
         } else if (result.cancelled === true) {
             statusText = "캡처를 취소했습니다.";
             errorMessage = "";
         } else {
-            statusText = lastCapture ? "이전 캡처는 그대로 보관합니다." : "설정을 확인한 뒤 다시 캡처할 수 있습니다.";
+            statusText = "";
             errorMessage = result.message || "캡처하지 못했습니다. 다시 시도하세요.";
         }
         completed(result);
@@ -233,7 +233,7 @@ Scope {
     function copyLastPath() {
         if (!lastCapture) return false;
         Quickshell.clipboardText = lastCapture.path;
-        statusText = "캡처 파일 경로를 복사했습니다.";
+        statusText = "경로를 복사했습니다.";
         return true;
     }
     function finishOpen(exitCode, exitStatus) {

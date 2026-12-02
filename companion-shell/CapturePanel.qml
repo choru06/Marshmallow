@@ -56,17 +56,18 @@ Item {
             id: content
             width: scroller.width
             spacing: 12
-            Heading { text: "필요한 만큼 담기" }
             Caption {
-                text: panel.captureState.available ? "캡처를 시작하면 이 화면을 닫고 사진 폴더의 Screenshots에 저장합니다."
-                                                   : "이 기능에는 Spectacle이 필요합니다. 설치 후 셸을 다시 열어 주세요."
+                objectName: "captureUnavailable"
+                visible: !panel.captureState.available
+                text: "Spectacle이 없어 캡처할 수 없습니다. 설치한 뒤 셸을 다시 여세요."
+                color: panel.theme.ink
             }
-            Heading { text: "캡처 범위"; font.pixelSize: panel.theme.typeScale.control }
+            Caption { text: "범위" }
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 8
                 Repeater {
-                    model: [["full", "전체"], ["region", "영역"], ["window", "활성 창"]]
+                    model: [["full", "전체 화면"], ["region", "영역"], ["window", "현재 창"]]
                     TouchButton {
                         required property var modelData
                         objectName: "captureMode_" + modelData[0]
@@ -87,11 +88,11 @@ Item {
                 }
             }
             Caption {
-                text: panel.captureState.mode === "region" ? "Spectacle에서 영역을 고르고 Enter를 누르세요. Esc로 취소합니다. 선택은 최대 2분 동안 기다립니다."
-                    : panel.captureState.mode === "window" ? "촬영 순간 맨 앞의 창을 담습니다. 3초 또는 5초를 고르면 다른 창으로 옮길 수 있습니다."
-                    : "연결된 모든 화면을 한 장으로 저장합니다."
+                objectName: "captureModeHint"
+                visible: panel.captureState.mode === "region"
+                text: "영역을 끌어 고른 뒤 Enter. 취소는 Esc."
             }
-            Heading { text: "기다리는 시간"; font.pixelSize: panel.theme.typeScale.control }
+            Caption { text: "지연" }
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 8
@@ -102,6 +103,7 @@ Item {
                         objectName: "captureDelay_" + modelData[0]
                         theme: panel.theme
                         text: modelData[1]
+                        label: modelData[0] ? modelData[1] + " 뒤 캡처" : "바로 캡처"
                         Layout.fillWidth: true
                         Layout.preferredWidth: 1
                         Layout.minimumWidth: 48
@@ -120,7 +122,9 @@ Item {
                 theme: panel.theme
                 Layout.fillWidth: true
                 baseHeight: 50
-                text: panel.captureState.includePointer ? "마우스 포인터 포함 · 켜짐" : "마우스 포인터 포함 · 꺼짐"
+                plain: !panel.captureState.includePointer
+                text: panel.captureState.includePointer ? "✓ 마우스 포인터 포함" : "마우스 포인터 포함"
+                label: "마우스 포인터 포함"
                 accent: panel.captureState.includePointer
                 enabled: !panel.captureState.busy && !panel.captureState.opening
                 Accessible.role: Accessible.CheckBox
@@ -133,11 +137,12 @@ Item {
                 objectName: "captureStart"
                 theme: panel.theme
                 Layout.fillWidth: true
-                baseHeight: 52
+                baseHeight: 56
                 symbol: "camera"
                 text: panel.captureState.busy ? (panel.captureState.remainingSeconds > 0
-                      ? panel.captureState.remainingSeconds + "초 뒤 캡처" : "캡처 중") : "캡처 시작"
-                accent: true
+                      ? panel.captureState.remainingSeconds + "초 뒤 캡처" : "캡처 중") : "캡처"
+                label: panel.captureState.busy ? text : "캡처 시작"
+                strong: true
                 enabled: panel.captureState.available && !panel.captureState.busy && !panel.captureState.opening
                 onClicked: panel.captureState.start(panel.captureState.mode, panel.captureState.delaySeconds, panel.captureState.includePointer)
             }
@@ -153,6 +158,7 @@ Item {
             }
             Caption {
                 objectName: "captureStatus"
+                visible: text !== ""
                 text: panel.captureState.statusText
                 Accessible.role: Accessible.StaticText
                 Accessible.name: text
@@ -181,24 +187,30 @@ Item {
                         text: panel.captureState.lastCapture ? panel.captureState.lastCapture.file : ""
                         wrapMode: Text.WrapAnywhere
                     }
-                    Repeater {
-                        model: [["file", "이미지 열기"], ["folder", "저장 폴더 열기"], ["copy", "파일 경로 복사"]]
-                        TouchButton {
-                            required property var modelData
-                            objectName: "captureResult_" + modelData[0]
-                            theme: panel.theme
-                            text: modelData[1]
-                            Layout.fillWidth: true
-                            baseHeight: 50
-                            enabled: !panel.captureState.busy && !panel.captureState.opening
-                            onClicked: {
-                                if (modelData[0] === "file") panel.captureState.openLastFile();
-                                else if (modelData[0] === "folder") panel.captureState.openLastFolder();
-                                else panel.captureState.copyLastPath();
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Repeater {
+                            model: [["file", "열기"], ["folder", "폴더"], ["copy", "경로 복사"]]
+                            TouchButton {
+                                required property var modelData
+                                objectName: "captureResult_" + modelData[0]
+                                theme: panel.theme
+                                text: modelData[1]
+                                label: modelData[0] === "file" ? "최근 캡처 열기" : modelData[0] === "folder" ? "저장 폴더 열기" : "파일 경로 복사"
+                                Layout.fillWidth: true
+                                Layout.preferredWidth: 1
+                                Layout.minimumWidth: 48
+                                baseHeight: 50
+                                enabled: !panel.captureState.busy && !panel.captureState.opening
+                                onClicked: {
+                                    if (modelData[0] === "file") panel.captureState.openLastFile();
+                                    else if (modelData[0] === "folder") panel.captureState.openLastFolder();
+                                    else panel.captureState.copyLastPath();
+                                }
                             }
                         }
                     }
-                    Caption { text: "최근 결과는 셸을 켜 둔 동안만 표시합니다. 저장된 이미지는 종료 후에도 남습니다." }
                 }
             }
         }

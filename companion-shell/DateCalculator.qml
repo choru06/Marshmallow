@@ -9,8 +9,8 @@ ToolPage {
     id: calculator
     required property var theme
     property date today: new Date()
-    readonly property var startDate: CivilDate.parseIso(startField.text)
-    readonly property var endDate: CivilDate.parseIso(endField.text)
+    readonly property var startDate: CivilDate.parseInput(startField.text)
+    readonly property var endDate: CivilDate.parseInput(endField.text)
     readonly property var difference: CivilDate.difference(startDate, endDate)
     readonly property bool weekdaysOnly: countingMode.currentIndex === 1
     readonly property var periodCount: weekdaysOnly ? CivilDate.weekdaysBetween(startDate, endDate) : difference
@@ -54,7 +54,12 @@ ToolPage {
             color: calculator.theme.card
             radius: 14
             border.width: parent.activeFocus ? 2 : 1
-            border.color: parent.activeFocus ? calculator.theme.berry : calculator.theme.tint
+            border.color: parent.activeFocus ? calculator.theme.berry : calculator.theme.stroke
+        }
+        // Accept "2026.12.3" while typing; show the canonical form once done.
+        onEditingFinished: {
+            const parsed = CivilDate.parseInput(text);
+            if (parsed && CivilDate.formatIso(parsed) !== text) text = CivilDate.formatIso(parsed);
         }
     }
 
@@ -72,11 +77,9 @@ ToolPage {
         Caption {
             objectName: "dateWeekdayNotice"
             visible: calculator.weekdaysOnly
-            text: "토·일은 제외하고 공휴일은 포함합니다.\n기간의 평일 수는 양 끝 날짜를 포함해 셉니다."
+            text: "토·일만 뺍니다. 공휴일은 포함하고, 양 끝 날짜도 셉니다."
         }
-        Heading { text: calculator.weekdaysOnly ? "기간에 포함된 평일" : "날짜 사이의 일수" }
-        Caption { text: "날짜는 YYYY-MM-DD로 입력하세요. 0001년부터 9999년까지 계산합니다." }
-        Heading { text: "기준 날짜" }
+        Caption { text: "기준 날짜" }
         RowLayout {
             Layout.fillWidth: true
             spacing: 8
@@ -100,10 +103,10 @@ ToolPage {
         Caption {
             objectName: "dateStartError"
             visible: !calculator.startDate
-            text: "기준 날짜를 확인해 주세요. 예: 2026-12-02"
+            text: "날짜를 확인하세요. 예: 2026-12-02"
             color: calculator.theme.berry
         }
-        Heading { text: "비교 날짜" }
+        Caption { text: "비교 날짜" }
         RowLayout {
             Layout.fillWidth: true
             spacing: 8
@@ -131,7 +134,7 @@ ToolPage {
         Caption {
             objectName: "dateEndError"
             visible: !calculator.endDate
-            text: "비교 날짜를 확인해 주세요. 예: 2026-12-09"
+            text: "날짜를 확인하세요. 예: 2026-12-09"
             color: calculator.theme.berry
         }
         Rectangle {
@@ -148,16 +151,12 @@ ToolPage {
                 spacing: 8
                 Heading {
                     objectName: "dateDifferenceResult"
-                    text: calculator.periodCount === null ? "날짜를 확인해 주세요"
+                    font.pixelSize: 24
+                    text: calculator.periodCount === null ? "날짜를 확인하세요"
                           : calculator.weekdaysOnly ? "평일 " + Math.abs(calculator.periodCount) + "일"
                               + (calculator.periodCount < 0 ? " · 역순" : "")
                           : calculator.difference === 0 ? "같은 날짜 · 0일"
                           : Math.abs(calculator.difference) + (calculator.difference > 0 ? "일 뒤" : "일 전")
-                }
-                Caption {
-                    text: calculator.weekdaysOnly
-                        ? "같은 평일은 1일, 같은 주말은 0일입니다. 비교 날짜가 이전이면 음수로 복사합니다."
-                        : "같은 날짜는 0일입니다. 이전 날짜의 일수는 음수로 복사합니다."
                 }
                 TouchButton {
                     objectName: "dateCopyDifference"
@@ -170,12 +169,7 @@ ToolPage {
                 }
             }
         }
-        Heading { Layout.topMargin: 8; text: calculator.weekdaysOnly ? "평일로 이동한 날짜" : "며칠 뒤·전 날짜" }
-        Caption {
-            text: calculator.weekdaysOnly
-                ? "기준 날짜는 세지 않고 월~금만 더하거나 뺍니다. 0은 기준 날짜를 그대로 유지합니다."
-                : "위 기준 날짜에서 더하거나 뺍니다. 음수는 이전 날짜입니다."
-        }
+        Heading { Layout.topMargin: 8; text: calculator.weekdaysOnly ? "기준 날짜에서 평일 더하기" : "기준 날짜에서 더하기" }
         RowLayout {
             Layout.fillWidth: true
             spacing: 8
@@ -200,9 +194,9 @@ ToolPage {
         Caption {
             objectName: "dateOffsetError"
             visible: !calculator.shiftedDate
-            text: !calculator.startDate ? "기준 날짜를 먼저 확인해 주세요."
-                : calculator.offset === null ? "일수는 부호를 포함한 정수로 입력해 주세요."
-                : "계산 결과가 0001년부터 9999년까지의 범위를 벗어납니다."
+            text: !calculator.startDate ? "기준 날짜를 먼저 확인하세요."
+                : calculator.offset === null ? "일수는 정수로 입력하세요. 빼려면 −를 붙이세요."
+                : "0001년~9999년 범위를 벗어납니다."
             color: calculator.theme.berry
         }
         Rectangle {
@@ -219,14 +213,14 @@ ToolPage {
                 spacing: 8
                 Heading {
                     objectName: "dateOffsetResult"
-                    text: calculator.shiftedDate ? CivilDate.fullLabel(calculator.shiftedDate) : "날짜와 일수를 확인해 주세요"
+                    font.pixelSize: 24
+                    text: calculator.shiftedDate ? CivilDate.fullLabel(calculator.shiftedDate) : "날짜와 일수를 확인하세요"
                 }
-                Caption { text: CivilDate.formatIso(calculator.shiftedDate); visible: text.length > 0 }
                 TouchButton {
                     objectName: "dateCopyResult"
                     theme: calculator.theme
                     Layout.fillWidth: true
-                    text: "계산한 날짜 복사"
+                    text: "날짜 복사"
                     enabled: calculator.shiftedDate !== null
                     onClicked: calculator.copyRequested(CivilDate.formatIso(calculator.shiftedDate))
                 }
