@@ -56,6 +56,61 @@ def recorded_units(keys):
     raise ValueError("설치 기록과 패키지 경로가 일치하지 않습니다.")
 
 
+def journal_units(keys):
+    """A transaction can move part of a receipt; keep the packaged order for rollback."""
+    paths = set(keys)
+    if not paths <= {str(rel) for rel in UNITS}:
+        raise ValueError("설치 기록과 패키지 경로가 일치하지 않습니다.")
+    # Earlier unit lists are prefixes of UNITS, so this order matches every receipt.
+    return [rel for rel in UNITS if str(rel) in paths]
+
+
+BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
+
+
+def boot_id():
+    try:
+        value = BOOT_ID.read_text(encoding="ascii").strip()
+    except (OSError, UnicodeError):
+        return None
+    return value if re.fullmatch(r"[0-9a-f-]{36}", value) else None
+
+
+def same_boot(record):
+    current = boot_id()
+    return current is not None and record.get("boot") == current
+
+
+def same_identity(actual, expected, strict):
+    """Btrfs, dm and NVMe device numbers can change across reboots; inode numbers persist.
+
+    Recovery after a power loss is a reboot, so a journal from an earlier boot
+    (or one written before boots were recorded) pins only the inode."""
+    return actual == expected if strict else actual[1] == expected[1]
+
+
+def sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def write_synced(path, data):
+    """Create a new file whose contents reach the disk before it is published."""
+    with open(path, "xb") as handle:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
+def flush_to_disk():
+    # Staged payloads span several XDG trees; one barrier makes every copy and
+    # rename durable before the journal that describes them is published.
+    os.sync()
+
+
 def check_parents(root, rel):
     for parent in reversed(rel.parents):
         path = root / parent
@@ -112,27 +167,49 @@ def load_receipt(root):
     return record
 
 
+def unit_state(path, expected):
+    """None when an installed unit matches its receipt, else "missing" or "modified"."""
+    if not os.path.lexists(path):
+        return "missing"
+    try:
+        return None if fingerprint(path) == expected else "modified"
+    except ValueError:  # A symlink or special file now occupies the unit.
+        return "modified"
+
+
 def inspect(root, action):
+    """Plan a change: {"action", "record", "units" to move, "missing", "kept"} or None.
+
+    System Settings deletes packages with its own Uninstall buttons and the Colors
+    page saves edits in place. Neither may lock the remaining units forever."""
     record = load_receipt(root)
     paths = recorded_units(record["units"]) if record else UNITS
     for rel in paths:
         check_parents(root, rel)
     if record:
-        for rel in paths:
-            if fingerprint(root / rel) != record["units"][str(rel)]:
-                raise ValueError(f"설치 이후 변경된 파일이 있습니다: {root / rel}")
+        states = {rel: unit_state(root / rel, record["units"][str(rel)]) for rel in paths}
+        missing = [rel for rel in paths if states[rel] == "missing"]
+        kept = [rel for rel in paths if states[rel] == "modified"]
         if action == "install":
             same = paths == UNITS and all(fingerprint(DATA / rel) == record["units"][str(rel)] for rel in paths)
             if not same:
                 raise ValueError("설치 원본이 지난 설치와 다릅니다. 설치된 버전을 먼저 제거하세요.")
-            return None
-        return record
+            if kept:
+                raise ValueError("설치 이후 변경된 항목을 보존합니다: " + ", ".join(str(root / rel) for rel in kept)
+                                 + "\n변경한 항목을 남기고 나머지를 제거하려면 remove --apply를 실행하세요.")
+            if not missing:
+                return None
+            # Restore only what the user deleted; the receipt already describes it.
+            return {"action": "repair", "record": record, "units": missing, "missing": [], "kept": []}
+        return {"action": "remove", "record": record, "missing": missing, "kept": kept,
+                "units": [rel for rel in paths if states[rel] is None]}
     if action == "remove":
         return None
     for rel in UNITS:
         if os.path.lexists(root / rel):
             raise ValueError(f"같은 이름의 기존 항목이 있습니다: {root / rel}")
-    return {"version": VERSION, "units": {str(p): fingerprint(DATA / p) for p in UNITS}}
+    return {"action": "install", "record": {"version": VERSION, "units": {str(p): fingerprint(DATA / p) for p in UNITS}},
+            "units": list(UNITS), "missing": [], "kept": []}
 
 
 def identity(path):
@@ -144,30 +221,35 @@ def slot(stage, index, rel):
     return stage / f"{index:02d}-{rel.name}"
 
 
-def check_item(path, item):
-    if identity(path) != item["identity"] or fingerprint(path) != item["contents"]:
+def check_item(path, item, strict=True):
+    if not same_identity(identity(path), item["identity"], strict) or fingerprint(path) != item["contents"]:
         raise ValueError(f"작업 도중 항목이 변경되었습니다: {path}")
 
 
-def prepare(root, action, record, work):
+def transaction_paths(action, units):
+    # A repair restores deleted units under the unchanged receipt.
+    return list(units) + ([] if action == "repair" else [Path(RECEIPT)])
+
+
+def prepare(root, action, record, work, units):
     receipt = Path(RECEIPT)
-    paths = recorded_units(record["units"]) + [receipt]
+    paths = transaction_paths(action, units)
     contents = dict(record["units"])
     if action == "install":
         raw = (json.dumps(record, indent=2) + "\n").encode("utf-8")
     else:
         raw = (root / receipt).read_bytes()
         if json.loads(raw) != record:
-            raise ValueError("제거 도중 설치 기록이 변경되었습니다.")
+            raise ValueError("작업 도중 설치 기록이 변경되었습니다.")
     contents[RECEIPT] = hashlib.sha256(raw).hexdigest()
 
     items = {}
     for i, rel in enumerate(paths):
         src = root / rel
-        if action == "install":
+        if action != "remove":
             src = slot(work, i, rel)
             if rel == receipt:
-                src.write_bytes(raw)
+                write_synced(src, raw)
             elif (DATA / rel).is_dir():
                 shutil.copytree(DATA / rel, src, symlinks=True)
             else:
@@ -177,7 +259,10 @@ def prepare(root, action, record, work):
         items[str(rel)] = item
     journal = {"format": "marshmallow-transaction-1", "root": identity(root), "stage": identity(work),
                "action": action, "items": items}
-    (work / JOURNAL).write_text(json.dumps(journal), encoding="utf-8")
+    boot = boot_id()
+    if boot:
+        journal["boot"] = boot
+    write_synced(work / JOURNAL, json.dumps(journal).encode("utf-8"))
     return journal
 
 
@@ -185,17 +270,29 @@ def read_journal(root, stage, name):
     marker = stage / name
     if stage.is_symlink() or not stage.is_dir() or marker.is_symlink() or not marker.is_file():
         raise ValueError(f"복구 기록을 확인할 수 없습니다: {stage}")
-    journal = json.loads(marker.read_bytes())
+    try:
+        journal = json.loads(marker.read_bytes())
+    except ValueError:
+        raise ValueError(f"작업 기록이 비어 있거나 손상됐습니다. 전원이 갑자기 꺼졌을 수 있습니다: {marker}\n"
+                         "어느 단계에서 멈췄는지 알 수 없어 파일을 옮기지 않았습니다. 같은 폴더의 "
+                         "번호가 붙은 항목이 설치 원본 또는 이전 설치본입니다. 내용을 확인해 보관한 뒤 "
+                         "이 폴더를 다른 곳으로 옮기고 다시 실행하세요.") from None
+    strict = isinstance(journal, dict) and same_boot(journal)
     if (not isinstance(journal, dict) or journal.get("format") != "marshmallow-transaction-1"
-            or journal.get("root") != identity(root) or journal.get("stage") != identity(stage)
-            or journal.get("action") not in ("install", "remove")
-            or not isinstance(journal.get("items"), dict) or RECEIPT not in journal["items"]):
+            or not valid_identity(journal.get("root")) or not valid_identity(journal.get("stage"))
+            or not same_identity(identity(root), journal["root"], strict)
+            or not same_identity(identity(stage), journal["stage"], strict)
+            or journal.get("action") not in ("install", "remove", "repair")
+            or not isinstance(journal.get("boot", ""), str)
+            or not isinstance(journal.get("items"), dict)
+            or (RECEIPT in journal["items"]) == (journal["action"] == "repair")):
         raise ValueError(f"이 위치의 작업 기록을 확인할 수 없습니다: {stage}")
-    paths = recorded_units(set(journal["items"]) - {RECEIPT}) + [Path(RECEIPT)]
+    paths = transaction_paths(journal["action"], journal_units(set(journal["items"]) - {RECEIPT}))
     for item in journal["items"].values():
         if (not isinstance(item, dict) or set(item) != {"identity", "contents"}
                 or not valid_identity(item["identity"]) or not valid_fingerprint(item["contents"])):
             raise ValueError(f"잘못된 복구 기록입니다: {stage}")
+    journal["strict"] = strict
     return journal, paths
 
 
@@ -224,7 +321,7 @@ def cleanup_finished(work):
     for rel, saved in zip(paths, slots):
         if os.path.lexists(saved):
             item = journal["items"][str(rel)]
-            if identity(saved) != item["identity"]:
+            if not same_identity(identity(saved), item["identity"], journal["strict"]):
                 raise ValueError(f"보존할 별도 항목이 있습니다: {saved}")
             entries.extend(remaining_files(saved, item["contents"]))
     for path, original in entries:
@@ -240,7 +337,10 @@ def cleanup_finished(work):
 
 def retire(stage):
     # Mark completion atomically; keep the journal until the payload is gone.
+    # Every move must be on disk before the marker says the work is done.
+    flush_to_disk()
     move_new(stage / JOURNAL, stage / FINISHED)
+    sync_directory(stage)
     finish_retirement(stage)
 
 
@@ -264,43 +364,45 @@ def rollback(root, stage):
         item = journal["items"][str(rel)]
         check_parents(root, rel)
         if os.path.lexists(saved):
-            check_item(saved, item)
+            check_item(saved, item, journal["strict"])
             if journal["action"] == "remove":
                 if os.path.lexists(installed):
                     raise ValueError(f"복구 경로에 다른 항목이 있습니다: {installed}")
                 moves.append((saved, installed, item))
-        elif journal["action"] == "install":
-            check_item(installed, item)
+        elif journal["action"] != "remove":
+            check_item(installed, item, journal["strict"])
             moves.append((installed, saved, item))
         elif not os.path.lexists(installed):
             raise ValueError(f"복구에 필요한 항목이 없습니다: {installed}")
     for src, dst, item in reversed(moves):
         move_new(src, dst)
         try:
-            check_item(dst, item)
+            check_item(dst, item, journal["strict"])
         except (OSError, ValueError):
             move_new(dst, src)
             raise
     retire(stage)
 
 
-def change(root, action, record):
+def change(root, action, record, units):
     work = Path(tempfile.mkdtemp(prefix=WORK_PREFIX, dir=root))
     stage = root / (STAGE_PREFIX + work.name[len(WORK_PREFIX):])
     try:
-        journal = prepare(root, action, record, work)
+        journal = prepare(root, action, record, work, units)
+        flush_to_disk()
         move_new(work, stage)
+        sync_directory(root)
     except BaseException:
         shutil.rmtree(work)
         raise
 
     created = []
-    paths = recorded_units(record["units"]) + [Path(RECEIPT)]
+    paths = transaction_paths(action, units)
     try:
         for i, rel in enumerate(paths):
             check_parents(root, rel)
             src, dst = slot(stage, i, rel), root / rel
-            if action == "install":
+            if action != "remove":
                 for parent in reversed(rel.parents):
                     path = root / parent
                     if not path.exists():
@@ -335,6 +437,17 @@ def change(root, action, record):
     retire(stage)
 
 
+def unpublished_work(work):
+    """A work folder without FINISHED was never moved to its stage name: it holds copies only."""
+    if (not re.fullmatch(re.escape(WORK_PREFIX) + r"[a-z0-9_]{8}", work.name) or work.is_symlink()
+            or not work.is_dir()):
+        return False
+    info = work.lstat()
+    if info.st_uid != os.getuid() or info.st_mode & 0o7777 != 0o700:
+        return False
+    return all(entry.name == JOURNAL or re.fullmatch(r"\d{2}-.+", entry.name) for entry in work.iterdir())
+
+
 def run():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("install", "remove"))
@@ -360,6 +473,9 @@ def run():
                             cleanup_finished(work)
                         except (OSError, ValueError) as err:
                             print(f"보존한 작업 폴더: {work} ({err})", file=sys.stderr)
+                    elif not os.path.lexists(work / FINISHED) and unpublished_work(work):
+                        # Killed while copying, before the journal was published.
+                        shutil.rmtree(work)
             pending = sorted(root.glob(STAGE_PREFIX + "*"))
             if len(pending) > 1:
                 raise ValueError(f"여러 복구 폴더를 확인하세요: {pending}")
@@ -370,14 +486,19 @@ def run():
                     rollback(root, pending[0])
                 except (OSError, ValueError) as err:
                     raise ValueError(f"{err} 복구 자료 위치: {pending[0]}") from err
-        record = inspect(root, args.action)
-        if record is None:
+        plan = inspect(root, args.action)
+        if plan is None:
             print("이미 설치되어 있습니다." if args.action == "install" else "이 버전의 설치 기록이 없습니다.")
             return
-        for rel in recorded_units(record["units"]):
-            print(("추가" if args.action == "install" else "제거"), rel)
+        for rel in plan["missing"]:
+            print("이미 없음", rel)
+        for rel in plan["kept"]:
+            print("보존", rel, "(설치 이후 변경됨. 제거하지 않고 사용자 파일로 남깁니다.)")
+        verb = {"install": "추가", "repair": "다시 설치", "remove": "제거"}[plan["action"]]
+        for rel in plan["units"]:
+            print(verb, rel)
         if args.apply:
-            change(root, args.action, record)
+            change(root, plan["action"], plan["record"], plan["units"])
             print("완료했습니다.")
         else:
             print("미리보기입니다. 변경하려면 --apply를 추가하세요.")

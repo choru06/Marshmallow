@@ -13,11 +13,18 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import xml.etree.ElementTree as ET
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data"
+sys.path.insert(0, str(ROOT))
+import manage  # noqa: E402
+
+
+def manage_units():
+    return manage.UNITS
 FLAVOURS = ("Strawberry", "Cream", "Lavender", "Mint")
 SYSTEM_RESOURCES = ("kwin/tabbox/org.marshmallow.switcher",
                     "plasma/wallpapers/org.marshmallow.lockscreen")
@@ -269,16 +276,6 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(hashlib.sha256(src.read_bytes()).digest(),
                              hashlib.sha256(installed.read_bytes()).digest(), src)
         color = share / "color-schemes/MarshmallowMint.colors"
-        original = color.read_bytes()
-        color.write_bytes(b"local edit")
-        self.manage("remove", "--apply", code=1)
-        self.assertEqual(color.read_bytes(), b"local edit")
-        color.write_bytes(original)
-        extra = share / "plasma/desktoptheme/org.marshmallow.soft/notes"
-        extra.write_text("personal")
-        self.manage("remove", "--apply", code=1)
-        self.assertTrue(extra.exists())
-        extra.unlink()
         preview = self.manage("remove").stdout.splitlines()
         removing = [line.removeprefix("제거 ") for line in preview if line.startswith("제거 ")]
         self.assertEqual(installing, removing)
@@ -303,6 +300,155 @@ class ReleaseTests(unittest.TestCase):
         self.manage("install", "--apply", code=1)
         self.assertTrue(color.is_symlink())
         self.assertFalse((self.profile / "config").exists())
+
+    def test_remove_and_install_survive_units_changed_in_system_settings(self):
+        # System Settings deletes a package with its own Uninstall button, and
+        # the Colors page saves an edited scheme in place.
+        self.manage("install", "--apply")
+        share = self.share
+        deleted = share / "color-schemes/MarshmallowCream.colors"
+        deleted.unlink()
+        shutil.rmtree(share / "plasma/look-and-feel/org.marshmallow.lavender")
+        preview = self.manage("install").stdout.splitlines()
+        self.assertIn("다시 설치 color-schemes/MarshmallowCream.colors", preview)
+        self.assertIn("다시 설치 plasma/look-and-feel/org.marshmallow.lavender", preview)
+        self.assertFalse(deleted.exists())
+        self.manage("install", "--apply")
+        self.assertEqual(deleted.read_bytes(), (DATA / "color-schemes/MarshmallowCream.colors").read_bytes())
+        self.assertTrue((share / "plasma/look-and-feel/org.marshmallow.lavender/metadata.json").is_file())
+        self.assertIn("이미 설치되어 있습니다.", self.manage("install", "--apply").stdout)
+        self.assertFalse(list(share.glob(".marshmallow-[sw]*")))
+
+        edited = share / "color-schemes/MarshmallowMint.colors"
+        edited.write_bytes(edited.read_bytes() + b"\n[General]\nName=My Mint\n")
+        extra = share / "plasma/desktoptheme/org.marshmallow.soft/notes"
+        extra.write_text("personal")
+        deleted.unlink()
+        result = self.manage("install", "--apply", code=1)
+        self.assertIn(str(edited), result.stderr)
+        self.assertIn("remove --apply", result.stderr)
+        before = edited.read_bytes()
+        preview = self.manage("remove").stdout.splitlines()
+        self.assertIn("이미 없음 color-schemes/MarshmallowCream.colors", preview)
+        self.assertTrue(any(line.startswith("보존 color-schemes/MarshmallowMint.colors") for line in preview))
+        self.assertTrue(any(line.startswith("보존 plasma/desktoptheme/org.marshmallow.soft") for line in preview))
+        self.assertNotIn("제거 color-schemes/MarshmallowMint.colors", preview)
+        self.manage("remove", "--apply")
+        self.assertEqual(edited.read_bytes(), before)
+        self.assertEqual(extra.read_text(), "personal")
+        self.assertFalse((share / "aurorae/themes/MarshmallowTouch").exists())
+        self.assertFalse(list(share.glob("*.receipt.json")))
+        self.assertFalse(list(share.glob(".marshmallow-[sw]*")))
+        self.assertIn("이 버전의 설치 기록이 없습니다.", self.manage("remove", "--apply").stdout)
+
+    def test_interrupted_remove_of_part_of_a_receipt_rolls_back(self):
+        self.manage("install", "--apply")
+        first = self.share / manage_units()[0]
+        shutil.rmtree(self.share / manage_units()[1])
+        self.interrupt("remove")
+        self.assertFalse(first.exists())
+        self.manage("install", code=1)
+        self.manage("install", "--apply")
+        self.assertTrue(first.is_dir())
+        self.assertTrue((self.share / manage_units()[1]).is_dir())
+
+    def test_journal_survives_a_reboot_that_renumbers_the_device(self):
+        # Btrfs subvolumes get an anonymous device number in mount order.
+        self.interrupt("install")
+        stage, = self.share.glob(".marshmallow-stage-*")
+        journal_path = stage / "transaction.json"
+        journal = json.loads(journal_path.read_text())
+        self.assertIn("boot", journal)
+        def shift(value):
+            return [value[0] + 7, value[1]]
+        journal["root"], journal["stage"] = shift(journal["root"]), shift(journal["stage"])
+        for item in journal["items"].values():
+            item["identity"] = shift(item["identity"])
+        journal_path.write_text(json.dumps(journal))
+        # The same boot still pins the device number.
+        self.manage("install", "--apply", code=1)
+        self.assertTrue(stage.exists())
+        journal["boot"] = "00000000-0000-0000-0000-000000000000"
+        journal_path.write_text(json.dumps(journal))
+        self.manage("install", "--apply")
+        self.assertFalse(stage.exists())
+        self.assertTrue(list(self.share.glob("*.receipt.json")))
+        # Journals written before boots were recorded pin the inode only.
+        self.interrupt("remove")
+        stage, = self.share.glob(".marshmallow-stage-*")
+        journal_path = stage / "transaction.json"
+        journal = json.loads(journal_path.read_text())
+        del journal["boot"]
+        journal["root"] = shift(journal["root"])
+        journal_path.write_text(json.dumps(journal))
+        self.manage("remove", "--apply")
+        self.assertFalse(list(self.share.glob(".marshmallow-[sw]*")))
+        # An inode mismatch is still refused.
+        self.interrupt("install")
+        stage, = self.share.glob(".marshmallow-stage-*")
+        journal_path = stage / "transaction.json"
+        journal = json.loads(journal_path.read_text())
+        journal["boot"] = "00000000-0000-0000-0000-000000000000"
+        journal["stage"] = [journal["stage"][0], journal["stage"][1] + 1]
+        journal_path.write_text(json.dumps(journal))
+        self.manage("install", "--apply", code=1)
+        self.assertTrue(stage.exists())
+
+    def test_empty_journal_is_reported_without_moving_files(self):
+        self.interrupt("install")
+        stage, = self.share.glob(".marshmallow-stage-*")
+        (stage / "transaction.json").write_bytes(b"")
+        before = sorted(str(p) for p in self.share.rglob("*"))
+        result = self.manage("install", "--apply", code=1)
+        self.assertIn("비어 있거나 손상", result.stderr)
+        self.assertNotIn("Expecting value", result.stderr)
+        self.assertEqual(sorted(str(p) for p in self.share.rglob("*")), before)
+
+    def test_copy_interrupted_before_the_journal_leaves_no_orphan(self):
+        self.inject_move("install", """
+real_copy = manage.shutil.copytree
+calls = 0
+def copytree(*args, **kwargs):
+    global calls
+    calls += isinstance(args[0], Path)  # Not copytree's own recursion
+    result = real_copy(*args, **kwargs)
+    if calls == 2 and isinstance(args[0], Path):
+        os._exit(75)
+    return result
+manage.shutil.copytree = copytree
+move = real
+""", 75)
+        work, = self.share.glob(".marshmallow-work-*")
+        self.assertFalse((work / "transaction.json").exists())
+        personal = self.share / ".marshmallow-work-personal"
+        personal.mkdir(mode=0o700)
+        (personal / "notes").write_text("keep")
+        self.manage("install", "--apply")
+        self.assertFalse(work.exists())
+        self.assertEqual((personal / "notes").read_text(), "keep")
+
+    def test_metadata_reaches_the_disk_before_it_is_published(self):
+        events = []
+        real_fsync, real_sync, real_move = os.fsync, os.sync, manage.move_new
+        def fsync(fd):
+            events.append(("fsync", os.readlink(f"/proc/self/fd/{fd}")))
+            return real_fsync(fd)
+        def move(src, dst):
+            events.append(("move", str(src), str(dst)))
+            return real_move(src, dst)
+        with mock.patch.object(manage.os, "fsync", side_effect=fsync), \
+                mock.patch.object(manage.os, "sync", side_effect=lambda: events.append(("sync",))), \
+                mock.patch.object(manage, "move_new", side_effect=move):
+            self.share.mkdir()
+            plan = manage.inspect(self.share, "install")
+            manage.change(self.share, "install", plan["record"], plan["units"])
+        published = next(i for i, e in enumerate(events) if e[0] == "move" and ".marshmallow-stage-" in e[2]
+                         and ".marshmallow-work-" in e[1])
+        self.assertIn(("sync",), events[:published])
+        self.assertTrue(any(e[0] == "fsync" and e[1].endswith("transaction.json") for e in events[:published]))
+        self.assertTrue(any(e[0] == "fsync" and e[1].endswith(manage.RECEIPT) for e in events[:published]))
+        finished = next(i for i, e in enumerate(events) if e[0] == "move" and e[2].endswith("finished.json"))
+        self.assertEqual(events[finished - 1], ("sync",))
 
     def inject_move(self, action, callback, code):
         self.python("-c", """
