@@ -21,6 +21,8 @@ FocusScope {
     readonly property date firstCell: dateAtNoon(year, month, 1 - leadingDays)
     readonly property int selectedIndex: leadingDays + selectedDate.getDate() - 1
     readonly property alias gridViewport: dates
+    // 7 × 44 px fits the control centre at 1280×800; wider panels stretch cells.
+    readonly property int minimumCell: 44
     implicitHeight: layout.implicitHeight
     signal dateSelected(date value)
 
@@ -140,7 +142,7 @@ FocusScope {
             objectName: "calendarDates"
             Layout.fillWidth: true
             Layout.preferredHeight: 24 + 6 * 48 + (contentWidth > width ? 10 : 0)
-            contentWidth: Math.max(7 * 48, width)
+            contentWidth: Math.max(7 * calendar.minimumCell, width)
             contentHeight: height
             clip: true
             activeFocusOnTab: true
@@ -223,33 +225,32 @@ FocusScope {
                 }
             }
         }
-        Text {
+        RowLayout {
+            objectName: "calendarSelectionRow"
+            // Today is already shown everywhere; name a date only once one is picked.
+            visible: !calendar.sameDate(calendar.selectedDate, calendar.today)
             Layout.fillWidth: true
-            visible: dates.contentWidth > dates.width + 1
-            text: "좌우로 밀어 한 주를 모두 볼 수 있습니다."
-            wrapMode: Text.Wrap
-            color: calendar.theme.secondary
-            font.family: calendar.theme.fontFamily
-            font.pixelSize: calendar.theme.typeScale.caption
-        }
-        Text {
-            objectName: "calendarSelectedDate"
-            Layout.fillWidth: true
-            text: calendar.dateLabel(calendar.selectedDate)
-            textFormat: Text.PlainText
-            wrapMode: Text.Wrap
-            color: calendar.theme.secondary
-            font.family: calendar.theme.fontFamily
-            font.pixelSize: calendar.theme.typeScale.caption + 1
-        }
-        TouchButton {
-            objectName: "calendarToday"
-            theme: calendar.theme
-            Layout.fillWidth: true
-            baseHeight: 48
-            plain: true
-            text: "오늘로 돌아가기"
-            onClicked: calendar.showToday()
+            Layout.minimumHeight: 48
+            spacing: 8
+            Text {
+                objectName: "calendarSelectedDate"
+                Layout.fillWidth: true
+                text: calendar.dateLabel(calendar.selectedDate)
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                color: calendar.theme.secondary
+                font.family: calendar.theme.fontFamily
+                font.pixelSize: calendar.theme.typeScale.caption + 1
+            }
+            TouchButton {
+                objectName: "calendarToday"
+                theme: calendar.theme
+                baseHeight: 48
+                plain: true
+                text: "오늘"
+                label: "오늘로 돌아가기"
+                onClicked: calendar.showToday()
+            }
         }
     }
 }
