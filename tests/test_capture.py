@@ -319,6 +319,24 @@ class ScreenWiringTests(unittest.TestCase):
         self.assertNotIn("capturePending", self.source)
         self.assertNotIn("captureDelay", self.source)
 
+    def test_saved_capture_notice_offers_to_open_the_file_on_every_output(self):
+        start = self.source.index("function onCompleted(")
+        handler = self.source[start:self.source.index("function onOpeningChanged(", start)]
+        # The success notice carries a one-tap action that opens the saved file.
+        self.assertIn("result.ok === true && tool.lastCapture", handler)
+        self.assertIn('label: "열기"', handler)
+        self.assertIn("tool.openLastFile()", handler)
+        # Each output's island gets the action and reports a tap back.
+        island = self.source[self.source.index("        Island {\n            id: island"):]
+        island = island[:island.index("\n        }\n")]
+        self.assertIn("noticeAction: scene.islandNoticeAction ? scene.islandNoticeAction.label", island)
+        self.assertIn("onNoticeActionTriggered: scene.runNoticeAction()", island)
+        # Opening from one output withdraws the offer on the others; a failure is shown.
+        opening = self.source[self.source.index("function onOpeningChanged()"):]
+        opening = opening[:opening.index("\n        }\n")]
+        self.assertIn('scene.islandNoticeAction.kind === "capture"', opening)
+        self.assertIn("scene.showNotice(tool.errorMessage)", opening)
+
 
 if __name__ == "__main__":
     unittest.main()

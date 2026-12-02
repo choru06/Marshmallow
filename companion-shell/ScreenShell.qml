@@ -76,7 +76,28 @@ Scope {
             island.collapse();
         }
         function onCompleted(result) {
-            scene.showNotice(scene.captureTool.errorMessage || scene.captureTool.statusText);
+            const tool = scene.captureTool;
+            if (result && result.ok === true && tool.lastCapture) {
+                // Every screen shows the result; any one of them opens the file.
+                scene.showNotice(tool.statusText, {
+                    kind: "capture", label: "열기", name: "저장한 스크린샷 열기",
+                    run: () => {
+                        scene.captureOpenPending = tool.openLastFile();
+                        if (!scene.captureOpenPending)
+                            scene.showNotice("지금은 파일을 열 수 없습니다. 캡처 패널에서 다시 시도하세요.");
+                    }
+                });
+            } else scene.showNotice(tool.errorMessage || tool.statusText);
+        }
+        function onOpeningChanged() {
+            const tool = scene.captureTool;
+            if (tool.opening) {
+                // Opened from one screen: the same offer leaves the others.
+                if (scene.islandNoticeAction && scene.islandNoticeAction.kind === "capture") scene.islandNotice = "";
+            } else if (scene.captureOpenPending) {
+                scene.captureOpenPending = false;
+                if (tool.errorMessage) scene.showNotice(tool.errorMessage);
+            }
         }
     }
     property var windows: []
@@ -128,6 +149,10 @@ Scope {
     Loader { id: volumeState; source: Qt.resolvedUrl("VolumeState.qml") }
     property int shownLevel: -1
     property string islandNotice: ""
+    // Optional single action for the notice: {kind, label, name, run}.
+    property var islandNoticeAction: null
+    property bool captureOpenPending: false
+    onIslandNoticeChanged: if (islandNotice === "") islandNoticeAction = null
     property bool levelArmed: false
     Timer {
         interval: 2500
@@ -143,8 +168,29 @@ Scope {
     }
     Timer { id: firstNotice; interval: 9000; onTriggered: scene.islandNotice = "" }
     Timer { id: levelRest; interval: 1600; onTriggered: scene.shownLevel = -1 }
-    Timer { id: noticeRest; interval: 2600; onTriggered: scene.islandNotice = "" }
-    function showNotice(text) { firstNotice.stop(); islandNotice = text; noticeRest.restart(); }
+    // A notice with an action stays long enough to reach it, and while the
+    // island is open to read it.
+    Timer {
+        id: noticeRest
+        interval: scene.islandNoticeAction ? 6000 : 2600
+        onTriggered: {
+            if (scene.islandNoticeAction && island.expanded) restart();
+            else scene.islandNotice = "";
+        }
+    }
+    function showNotice(text, noticeAction) {
+        firstNotice.stop();
+        // Only an empty notice clears its action, so this order keeps it.
+        islandNoticeAction = noticeAction && typeof noticeAction.run === "function" ? noticeAction : null;
+        islandNotice = text;
+        noticeRest.restart();
+    }
+    function runNoticeAction() {
+        const chosen = islandNoticeAction;
+        islandNotice = "";
+        island.collapse();
+        if (chosen) chosen.run();
+    }
     Connections {
         target: volumeState.item
         ignoreUnknownSignals: true
@@ -787,6 +833,9 @@ Scope {
             level: scene.shownLevel
             levelMuted: volumeState.item ? volumeState.item.muted === true : false
             notice: scene.islandNotice
+            noticeAction: scene.islandNoticeAction ? scene.islandNoticeAction.label : ""
+            noticeActionName: scene.islandNoticeAction ? scene.islandNoticeAction.name || "" : ""
+            onNoticeActionTriggered: scene.runNoticeAction()
             onExpandedChanged: if (expanded) island.requestControlsFocus()
         }
     }

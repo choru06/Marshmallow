@@ -18,6 +18,10 @@ FocusScope {
     readonly property bool keyboardFocused: expanded && presentationVisible && Window.active
     property var media: null
     property string notice: ""
+    // One optional action for the notice, such as "열기" after a capture.
+    property string noticeAction: ""
+    property string noticeActionName: ""
+    signal noticeActionTriggered()
     property string lastNotice: ""
     property int level: -1
     property bool levelMuted: false
@@ -34,6 +38,9 @@ FocusScope {
         && (media.present === true || media.playing === true || media.paused === true)
     readonly property bool hasLevel: theme.islandShowVolume !== false && level >= 0
     readonly property bool hasNotice: theme.islandShowNotices !== false && notice !== ""
+    readonly property bool hasNoticeAction: hasNotice && noticeAction !== ""
+    readonly property bool compactAction: !expanded && primaryKind === "notice" && hasNoticeAction
+    readonly property real compactActionWidth: compactAction ? actionMetrics.width + 32 + 8 : 0
     readonly property bool active: theme.islandEnabled !== false && (hasTimer || hasMedia || hasLevel || hasNotice)
     readonly property bool canExpand: active
     readonly property int activityCount: (hasTimer ? 1 : 0) + (hasMedia ? 1 : 0)
@@ -81,7 +88,7 @@ FocusScope {
     readonly property color text: theme.isDark ? theme.ink : theme.paper
     readonly property color faint: Qt.rgba(text.r, text.g, text.b, 0.74)
     readonly property real targetWidth: expanded ? widthLimit : Math.min(widthLimit,
-        primaryKind === "volume" ? 240 : Math.max(104, compactMetrics.width + 68 + (otherActivities > 0 ? 32 : 0)))
+        primaryKind === "volume" ? 240 : Math.max(104, compactMetrics.width + 68 + (otherActivities > 0 ? 32 : 0) + compactActionWidth))
     readonly property real expandedHeight: openHeader.implicitHeight + 14 + activities.implicitHeight + 28
     readonly property real targetHeight: Math.min(Math.max(0, availableHeight),
         expanded ? expandedHeight : Math.max(32, compactHeight))
@@ -261,6 +268,17 @@ FocusScope {
     onAutoCollapseMsChanged: restartRest()
     Timer { id: rest; interval: island.autoCollapseMs; onTriggered: island.collapse() }
     HoverHandler { id: pointer; onHoveredChanged: island.restartRest() }
+    TextMetrics {
+        id: actionMetrics
+        text: island.noticeAction
+        font.family: island.theme.fontFamily
+        font.pixelSize: 14
+        font.weight: Font.DemiBold
+    }
+    function runNoticeAction() {
+        if (!hasNoticeAction) return;
+        noticeActionTriggered();
+    }
     TextMetrics {
         id: compactMetrics
         text: island.compactLabel
@@ -506,8 +524,9 @@ FocusScope {
         }
         RowLayout {
             id: closed
-            anchors.centerIn: parent
-            width: Math.max(0, parent.width - 28)
+            anchors.verticalCenter: parent.verticalCenter
+            x: 14
+            width: Math.max(0, parent.width - 28 - island.compactActionWidth)
             spacing: 8
             opacity: island.expanded ? 0 : 1 - island.contentMix
             visible: opacity > 0
@@ -540,6 +559,30 @@ FocusScope {
             }
         }
 
+        // The notice's single action sits at the end of the folded pill, so
+        // one tap does it without opening the island first.
+        Button {
+            id: noticeCompactButton
+            objectName: "islandNoticeActionCompact"
+            visible: island.compactAction
+            anchors.right: parent.right
+            anchors.rightMargin: Math.max(4, Math.min(8, (pill.height - height) / 2))
+            anchors.verticalCenter: parent.verticalCenter
+            implicitWidth: actionMetrics.width + 32
+            implicitHeight: Math.max(24, Math.min(40, pill.height - 8))
+            focusPolicy: Qt.StrongFocus
+            Accessible.name: island.noticeActionName || island.noticeAction
+            onClicked: island.runNoticeAction()
+            background: ActionSurface { id: compactActionSurface; control: noticeCompactButton; solid: true }
+            contentItem: Label {
+                transform: Translate { y: compactActionSurface.contentOffset }
+                text: island.noticeAction
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+                textWeight: Font.DemiBold
+                color: island.ground
+            }
+        }
         Item {
             id: open
             anchors.top: parent.top
@@ -616,6 +659,28 @@ FocusScope {
                                 wrapMode: Text.Wrap
                                 maximumLineCount: 4
                                 Accessible.role: Accessible.StaticText
+                            }
+                            Button {
+                                id: noticeActionButton
+                                objectName: "islandNoticeAction"
+                                visible: island.hasNoticeAction
+                                Layout.alignment: Qt.AlignRight
+                                implicitHeight: 48
+                                implicitWidth: Math.max(76, actionMetrics.width + 40)
+                                focusPolicy: Qt.StrongFocus
+                                Accessible.name: island.noticeActionName || island.noticeAction
+                                onPressed: island.restartRest()
+                                onActiveFocusChanged: if (activeFocus) { island.restartRest(); island.revealControl(noticeActionButton); }
+                                onClicked: island.runNoticeAction()
+                                background: ActionSurface { id: noticeActionSurface; control: noticeActionButton; solid: true }
+                                contentItem: Label {
+                                    transform: Translate { y: noticeActionSurface.contentOffset }
+                                    text: island.noticeAction
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                    textWeight: Font.DemiBold
+                                    color: island.ground
+                                }
                             }
                         }
                         RowLayout {

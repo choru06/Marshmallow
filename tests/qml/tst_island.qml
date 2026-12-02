@@ -83,6 +83,7 @@ Item {
     Player { id: second; dbusName: "org.mpris.MediaPlayer2.second"; identity: "다른 재생기" }
     Shell.MediaState { id: media }
     Shell.Island { id: island; theme: theme; timer: countdown; media: media; x: 16; y: 16 }
+    SignalSpy { id: noticeActions; target: island; signalName: "noticeActionTriggered" }
     QtObject {
         id: hostedTimer
         property bool running: false
@@ -134,6 +135,9 @@ Item {
             first.previousCalls = 0;
             first.raiseCalls = 0;
             island.notice = "";
+            island.noticeAction = "";
+            island.noticeActionName = "";
+            noticeActions.clear();
             island.level = -1;
             island.availableWidth = 480;
             island.availableHeight = 640;
@@ -321,6 +325,40 @@ Item {
             theme.islandEnabled = false;
             compare(island.active, false);
             compare(island.expanded, false);
+        }
+        function test_notice_offers_one_tap_action_folded_and_open() {
+            island.notice = "스크린샷을 저장했습니다 · marshmallow-20261203-101500-full.png";
+            wait(20);
+            compare(findChild(island, "islandNoticeActionCompact").visible, false, "plain notices have no action");
+            const plainWidth = island.targetWidth;
+            island.noticeAction = "열기";
+            island.noticeActionName = "저장한 스크린샷 열기";
+            wait(20);
+            const folded = findChild(island, "islandNoticeActionCompact");
+            compare(folded.visible, true);
+            compare(folded.Accessible.name, "저장한 스크린샷 열기");
+            verify(island.targetWidth >= plainWidth, "room is kept for the action");
+            const inside = folded.mapToItem(island.body, 0, 0);
+            verify(inside.x >= 0 && inside.x + folded.width <= island.body.width + 0.5, "the action sits inside the pill");
+            verify(folded.height >= 24);
+            mouseClick(folded);
+            compare(noticeActions.count, 1, "one tap runs the action");
+            compare(island.expanded, false, "the action does not just open the island");
+            // Opened, the notice shows a full-size action under its text.
+            mouseClick(findChild(island, "islandExpand"), 10, 10);
+            tryCompare(island, "expanded", true);
+            compare(findChild(island, "islandNoticeActionCompact").visible, false);
+            const open = findChild(island, "islandNoticeAction");
+            compare(open.visible, true);
+            verify(open.width >= 48 && open.height >= 48);
+            mouseClick(open);
+            compare(noticeActions.count, 2);
+            // Hidden notices never offer an action.
+            island.collapse();
+            theme.islandShowNotices = false;
+            wait(20);
+            compare(island.hasNoticeAction, false);
+            compare(findChild(island, "islandNoticeActionCompact").visible, false);
         }
         function test_narrow_long_notice_and_reduced_motion() {
             island.availableWidth = 260;
