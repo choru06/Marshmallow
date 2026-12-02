@@ -5,17 +5,28 @@ name: 네이티브 패키지 검사 / Native package checks
 permissions:
   contents: read
 
+concurrency:
+  group: native-checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   check:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
 
       - name: 디자인 생성물 일치 / Generated design
         run: python3 source/build_design.py --check
+
+      - name: 보안과 입력 회귀 검사 / Security and input regressions
+        run: |
+          python3 -B tests/test_security.py
+          python3 -B tests/test_system_surfaces.py
+          python3 -B tests/test_start_here.py
+          node --test tests/test_*.js
 
       - name: 설치와 제거 / Install and remove
         shell: bash
@@ -114,8 +125,36 @@ jobs:
               fi
             done
 
-      - name: 셸 부품과 화면 / Shell components and sheets
-        # Both scripts skip themselves where Qt's test runner, Quickshell or KWin is missing.
+      - name: 네이티브 셸 화면 / Native shell sheets
+        # Requires Quickshell and KWin; component coverage runs in the dedicated job below.
+        run: python3 -B tests/shell_smoke.py
+
+  shell-components:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Qt Quick 테스트 런타임 / Qt Quick test runtime
         run: |
-          python3 -B tests/shell_components.py
-          python3 -B tests/shell_smoke.py
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libgl1 libegl1
+          python -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1
+      - name: 포인터·키보드·저장 경합 / Pointer, keyboard and persistence
+        run: python -B tests/shell_components.py --require-runtime
+      - name: 한글 입력과 시작 화면 / Korean input and welcome window
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          python -B tests/test_memo_input.py --require-runtime
+          python -B tests/test_start_here_ui.py
+      - name: QML 구문 / QML syntax
+        run: find companion-shell -name '*.qml' -print0 | xargs -0 pyside6-qmlformat --ignore-settings > /dev/null

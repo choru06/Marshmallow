@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: MIT
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+ColumnLayout {
+    id: progress
+    required property var theme
+    property var media: null
+    property color foreground: theme.ink
+    property color secondary: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.72)
+    readonly property bool seekable: !!media && media.canSetPosition === true
+    readonly property real duration: media && Number.isFinite(media.duration) ? Math.max(0, media.duration) : 0
+    readonly property real playhead: media && Number.isFinite(media.position)
+        ? Math.max(0, Math.min(duration, media.position)) : 0
+    readonly property int seekStep: Number.isFinite(theme.mediaSeekStep)
+        ? Math.max(5, Math.min(60, theme.mediaSeekStep)) : 10
+    readonly property string currentTrackKey: media && media.trackKey ? media.trackKey : ""
+    readonly property real previewPosition: editing && !invalidated ? draftPosition : playhead
+    readonly property alias slider: seek
+    property bool editing: false
+    property bool invalidated: false
+    property bool movedDuringEdit: false
+    property real draftPosition: 0
+    property string gestureTrack: ""
+    property var gestureMedia: null
+    signal interacted()
+    signal controlFocused(var control)
+    spacing: 0
+
+    function clock(seconds) {
+        const total = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0;
+        const h = Math.floor(total / 3600), m = Math.floor(total % 3600 / 60), s = total % 60;
+        return (h ? h + ":" : "") + (m < 10 ? "0" : "") + m + ":" + (s < 10 ? "0" : "") + s;
+    }
+    function beginEdit() {
+        if (editing) return;
+        gestureMedia = media;
+        gestureTrack = currentTrackKey;
+        draftPosition = seek.value;
+        movedDuringEdit = false;
+        invalidated = false;
+        editing = true;
+        interacted();
+    }
+    function finishEdit() {
+        if (!editing) return;
+        const commit = !invalidated && movedDuringEdit && seekable && enabled && visible
+            && gestureMedia === media && gestureTrack === currentTrackKey;
+        const destination = draftPosition;
+        const key = gestureTrack;
+        editing = false;
+        movedDuringEdit = false;
+        if (commit && typeof media.seekTo === "function") media.seekTo(destination, key);
+        interacted();
+    }
+    onCurrentTrackKeyChanged: if (editing) invalidated = true
+    onMediaChanged: if (editing) invalidated = true
+    onSeekableChanged: if (editing && !seekable) invalidated = true
+    onVisibleChanged: if (!visible && editing) invalidated = true
+    onEnabledChanged: if (!enabled && editing) invalidated = true
+
+    Slider {
+        id: seek
+        objectName: "mediaSeekSlider"
+        Layout.fillWidth: true
+        implicitHeight: 48
+        leftPadding: 10
+        rightPadding: 10
+        topPadding: 0
+        bottomPadding: 0
+        from: 0
+        to: Math.max(1, progress.duration)
+        stepSize: progress.seekStep
+        snapMode: Slider.NoSnap
+        live: true
+        enabled: progress.seekable
+        focusPolicy: Qt.StrongFocus
+        Accessible.name: "재생 위치"
+        Accessible.description: enabled ? "왼쪽과 오른쪽 화살표로 " + progress.seekStep + "초 이동"
+            : "이 플레이어는 재생 위치 이동을 지원하지 않습니다"
+        Binding {
+            target: seek
+            property: "value"
+            value: progress.playhead
+            when: !seek.pressed
+            restoreMode: Binding.RestoreNone
+        }
+        onPressedChanged: {
+            if (pressed) progress.beginEdit();
+            else progress.finishEdit();
+        }
+        onMoved: {
+            progress.beginEdit();
+            progress.draftPosition = value;
+            progress.movedDuringEdit = true;
+            if (!pressed) progress.finishEdit();
+        }
+        onActiveFocusChanged: if (activeFocus) {
+            progress.interacted();
+            progress.controlFocused(seek);
+        }
+        background: Rectangle {
+            x: seek.leftPadding
+            y: (seek.height - height) / 2
+            width: seek.availableWidth
+            height: 4
+            radius: 2
+            color: Qt.rgba(progress.foreground.r, progress.foreground.g, progress.foreground.b, 0.20)
+            Rectangle {
+                width: seek.position * parent.width
+                height: parent.height
+                radius: parent.radius
+                color: progress.foreground
+                opacity: seek.enabled ? 1 : 0.6
+            }
+        }
+        handle: Rectangle {
+            x: seek.leftPadding + seek.visualPosition * (seek.availableWidth - width)
+            y: (seek.height - height) / 2
+            width: 20
+            height: 20
+            radius: width / 2
+            visible: seek.enabled
+            color: progress.foreground
+            border.width: seek.visualFocus ? 3 : 0
+            border.color: progress.theme.card
+        }
+    }
+    RowLayout {
+        Layout.fillWidth: true
+        Text {
+            objectName: "mediaPositionLabel"
+            text: progress.clock(progress.previewPosition)
+            textFormat: Text.PlainText
+            color: progress.secondary
+            font.family: progress.theme.fontFamily
+            font.variableAxes: progress.theme.fontAxes(Font.Normal)
+            font.pixelSize: 12
+        }
+        Item { Layout.fillWidth: true }
+        Text {
+            text: progress.clock(progress.duration)
+            textFormat: Text.PlainText
+            color: progress.secondary
+            font.family: progress.theme.fontFamily
+            font.variableAxes: progress.theme.fontAxes(Font.Normal)
+            font.pixelSize: 12
+        }
+    }
+}

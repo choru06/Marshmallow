@@ -1,43 +1,103 @@
+// SPDX-License-Identifier: MIT
+pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Layouts
-import Quickshell.Services.Mpris
 
-// What is playing, with the three transport buttons. Loaded on its own so a session
-// without MPRIS still gets the rest of the control center.
+// The control center and island can share one selected player. A standalone
+// card still works when its host cannot provide a MediaState.
 Rectangle {
     id: card
     required property var theme
-    readonly property var player: {
-        const list = Mpris.players.values;
-        return list.find(p => p.isPlaying) || list.find(p => p.trackTitle) || null;
-    }
-    readonly property bool present: player !== null
-    implicitHeight: 76
+    property var media: null
+    readonly property var playback: media || localMedia
+    readonly property var player: playback.player || null
+    readonly property bool present: playback.present === true
+    readonly property int seekStep: Number.isFinite(theme.mediaSeekStep)
+        ? Math.max(5, Math.min(60, theme.mediaSeekStep)) : 10
+    implicitHeight: content.implicitHeight + 28
     radius: 20
     color: theme.card
 
-    RowLayout {
-        anchors.fill: parent
-        anchors.leftMargin: 16
-        anchors.rightMargin: 8
-        spacing: 4
-        ColumnLayout {
+    MediaState {
+        id: localMedia
+        trackProgress: !card.media && card.visible
+    }
+    ColumnLayout {
+        id: content
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.margins: 14
+        spacing: 10
+        RowLayout {
             Layout.fillWidth: true
-            spacing: 3
-            Text {
-                Layout.fillWidth: true
-                text: card.player ? (card.player.trackTitle || card.player.identity || "재생 중") : ""
-                textFormat: Text.PlainText
-                elide: Text.ElideRight
-                font.family: card.theme.fontFamily
-                font.variableAxes: card.theme.fontAxes(Font.Bold)
-                font.weight: Font.Bold
-                font.pixelSize: card.theme.typeScale.control
-                color: card.theme.ink
+            spacing: 12
+            MediaArtwork {
+                objectName: "mediaCardArtwork"
+                theme: card.theme
+                artworkUrl: card.playback.artworkUrl || ""
+                title: card.playback.title || ""
+                active: card.visible && card.present
+                visible: mode !== "off"
+                Layout.preferredWidth: content.width < 280 ? 56 : 64
+                Layout.preferredHeight: Layout.preferredWidth
+                Layout.alignment: Qt.AlignTop
             }
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                spacing: 4
+                Text {
+                    objectName: "mediaCardTitle"
+                    Layout.fillWidth: true
+                    text: card.playback.title || "재생 중인 미디어 없음"
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 2
+                    font.family: card.theme.fontFamily
+                    font.variableAxes: card.theme.fontAxes(Font.Bold)
+                    font.weight: Font.Bold
+                    font.pixelSize: card.theme.typeScale.control
+                    color: card.theme.ink
+                    Accessible.role: Accessible.StaticText
+                    ToolTip.visible: titlePointer.hovered && truncated
+                    ToolTip.text: text
+                    ToolTip.delay: 600
+                    HoverHandler { id: titlePointer }
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: card.playback.artist || "아티스트 정보 없음"
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    font.family: card.theme.fontFamily
+                    font.variableAxes: card.theme.fontAxes(Font.Normal)
+                    font.pixelSize: card.theme.typeScale.caption
+                    color: card.theme.secondary
+                }
+                Text {
+                    objectName: "mediaCardAlbum"
+                    Layout.fillWidth: true
+                    visible: text !== ""
+                    text: card.playback.album || ""
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    font.family: card.theme.fontFamily
+                    font.variableAxes: card.theme.fontAxes(Font.Normal)
+                    font.pixelSize: card.theme.typeScale.caption
+                    color: card.theme.secondary
+                }
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
             Text {
                 Layout.fillWidth: true
-                text: card.player ? (card.player.trackArtist || card.player.identity || "") : ""
+                text: card.present ? (card.playback.playing ? "재생 중 · " : "일시 정지 · ")
+                    + card.playback.identity : "미디어를 재생하면 여기에 표시됩니다"
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
                 font.family: card.theme.fontFamily
@@ -45,36 +105,118 @@ Rectangle {
                 font.pixelSize: card.theme.typeScale.caption
                 color: card.theme.secondary
             }
+            TouchButton {
+                objectName: "mediaCardPlayerNext"
+                visible: card.playback.playerCount > 1
+                theme: card.theme
+                Layout.preferredWidth: 48
+                baseHeight: 48
+                curve: 24
+                plain: true
+                symbol: "swap"
+                label: "다른 플레이어 선택"
+                onClicked: card.playback.cyclePlayer()
+            }
+            TouchButton {
+                objectName: "mediaCardPlayerOpen"
+                visible: card.playback.canRaise === true
+                theme: card.theme
+                Layout.preferredWidth: 48
+                baseHeight: 48
+                curve: 24
+                plain: true
+                symbol: "apps"
+                label: card.playback.identity + " 열기"
+                onClicked: card.playback.raisePlayer()
+            }
         }
-        TouchButton {
+        MediaSeekBar {
+            objectName: "mediaCardSeek"
             theme: card.theme
-            Layout.preferredWidth: 48
-            curve: 24
-            plain: true
-            symbol: "skip-back"
-            label: "이전 곡"
-            enabled: !!card.player && card.player.canGoPrevious
-            onClicked: card.player.previous()
+            media: card.playback
+            Layout.fillWidth: true
+            visible: card.playback.duration > 0 && card.playback.positionSupported === true
         }
-        TouchButton {
-            theme: card.theme
-            Layout.preferredWidth: 48
-            curve: 24
-            strong: true
-            symbol: card.player && card.player.isPlaying ? "pause" : "play"
-            label: card.player && card.player.isPlaying ? "일시 정지" : "재생"
-            enabled: !!card.player && card.player.canTogglePlaying
-            onClicked: card.player.togglePlaying()
-        }
-        TouchButton {
-            theme: card.theme
-            Layout.preferredWidth: 48
-            curve: 24
-            plain: true
-            symbol: "skip-next"
-            label: "다음 곡"
-            enabled: !!card.player && card.player.canGoNext
-            onClicked: card.player.next()
+        GridLayout {
+            readonly property bool narrow: content.width < 272
+            Layout.alignment: Qt.AlignHCenter
+            columns: narrow ? 3 : 5
+            columnSpacing: 8
+            rowSpacing: 8
+            TouchButton {
+                objectName: "mediaCardPrevious"
+                theme: card.theme
+                Layout.row: 0
+                Layout.column: parent.narrow ? 0 : 1
+                Layout.preferredWidth: 48
+                baseHeight: 48
+                curve: 24
+                plain: true
+                symbol: "skip-back"
+                label: "이전 곡"
+                enabled: card.playback.canPrevious === true
+                onClicked: card.playback.previous()
+            }
+            TouchButton {
+                objectName: "mediaCardToggle"
+                theme: card.theme
+                Layout.row: 0
+                Layout.column: parent.narrow ? 1 : 2
+                Layout.preferredWidth: 48
+                baseHeight: 48
+                curve: 24
+                strong: true
+                symbol: card.playback.playing ? "pause" : "play"
+                label: card.playback.playing ? "일시 정지" : "재생"
+                enabled: card.playback.canToggle === true
+                onClicked: card.playback.toggle()
+            }
+            TouchButton {
+                objectName: "mediaCardNext"
+                theme: card.theme
+                Layout.row: 0
+                Layout.column: parent.narrow ? 2 : 3
+                Layout.preferredWidth: 48
+                baseHeight: 48
+                curve: 24
+                plain: true
+                symbol: "skip-next"
+                label: "다음 곡"
+                enabled: card.playback.canNext === true
+                onClicked: card.playback.next()
+            }
+            TouchButton {
+                objectName: "mediaCardSeekBack"
+                theme: card.theme
+                Layout.row: parent.narrow ? 1 : 0
+                Layout.column: 0
+                Layout.preferredWidth: 48
+                baseHeight: 48
+                leftPadding: 0
+                rightPadding: 0
+                curve: 24
+                plain: true
+                text: "−" + card.seekStep + "초"
+                label: card.seekStep + "초 뒤로 이동"
+                enabled: card.playback.canSeek === true
+                onClicked: card.playback.seekBy(-card.seekStep, card.playback.trackKey)
+            }
+            TouchButton {
+                objectName: "mediaCardSeekForward"
+                theme: card.theme
+                Layout.row: parent.narrow ? 1 : 0
+                Layout.column: parent.narrow ? 2 : 4
+                Layout.preferredWidth: 48
+                baseHeight: 48
+                leftPadding: 0
+                rightPadding: 0
+                curve: 24
+                plain: true
+                text: "+" + card.seekStep + "초"
+                label: card.seekStep + "초 앞으로 이동"
+                enabled: card.playback.canSeek === true
+                onClicked: card.playback.seekBy(card.seekStep, card.playback.trackKey)
+            }
         }
     }
 }

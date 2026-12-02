@@ -1,0 +1,251 @@
+.pragma library
+
+// These are original combinations of familiar interaction qualities, not full
+// operating-system recreations. A base supplies timing; a dessert supplies feel.
+var bases = [
+    { id: "house", label: "마시멜로", description: "부드러운 눌림과 짧은 탄성 복귀를 가진 기본 리듬" },
+    { id: "apple", label: "Apple에서 영감", description: "연속적인 감속과 절제된 탄성을 참고한 리듬" },
+    { id: "material", label: "Material에서 영감", description: "빠른 시작과 명확한 도착을 참고한 리듬" },
+    { id: "oneui", label: "One UI에서 영감", description: "여유 있는 전환과 둥근 복귀를 참고한 리듬" },
+    { id: "fluent", label: "Fluent에서 영감", description: "간결한 거리와 빠른 피드백을 참고한 리듬" }
+];
+
+var desserts = [
+    { id: "marshmallow", label: "마시멜로", description: "폭신하게 눌리고 부드럽게 제자리로" },
+    { id: "pudding", label: "푸딩", description: "묵직한 눌림 뒤에 남는 둥근 흔들림" },
+    { id: "jelly", label: "젤리", description: "가벼운 늘어남과 선명한 탄성" },
+    { id: "caramel", label: "캐러멜", description: "천천히 흐르고 길게 감속하는 질감" },
+    { id: "macaron", label: "마카롱", description: "작고 또렷한 눌림과 짧은 마무리" },
+    { id: "sorbet", label: "소르베", description: "가볍게 미끄러지고 빠르게 멈추는 질감" },
+    { id: "souffle", label: "수플레", description: "공기처럼 떠오르는 느긋한 움직임" },
+    { id: "mochi", label: "모찌", description: "쫀득한 눌림과 길게 이어지는 복귀" }
+];
+
+var controls = [
+    { key: "speed", label: "전체 속도", description: "높을수록 모든 전환이 빨라집니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "전체" },
+    { key: "motionStrength", label: "움직임 세기", description: "이동, 눌림, 늘어남의 크기를 함께 조절합니다.", min: 0, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "전체" },
+    { key: "motionDistance", label: "이동 거리", description: "패널과 카드가 들어오는 기본 거리입니다.", min: 0, max: 48, step: 2, defaultValue: 12, unit: "px", group: "전체" },
+    { key: "elasticity", label: "탄성", description: "도착점 너머로 되튀는 크기입니다.", min: 0, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "질감" },
+    { key: "damping", label: "감쇠", description: "높을수록 흔들림이 작고 빠르게 가라앉습니다.", min: 0, max: 1, step: 0.05, defaultValue: 0.35, unit: "", group: "질감" },
+    { key: "stretch", label: "늘어남", description: "눌림과 진입 중 크기 변형을 조절합니다.", min: 0, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "질감" },
+    { key: "pressDepth", label: "눌림 깊이", description: "컨트롤을 누를 때 내려가는 깊이입니다.", min: 0, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "질감" },
+    { key: "follow", label: "손끝 따라오기", description: "누른 컨트롤 안에서 내용이 손끝을 따르는 양입니다.", min: 0, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "질감" },
+    { key: "opacity", label: "페이드 세기", description: "낮을수록 투명도 변화가 작아집니다.", min: 0, max: 1, step: 0.05, defaultValue: 1, unit: "", group: "전환" },
+    { key: "stagger", label: "차례로 나타나기", description: "앱 카드 사이의 간격입니다. 전체 대기는 180ms 이하입니다.", min: 0, max: 60, step: 5, defaultValue: 18, unit: "ms", group: "전환" },
+    { key: "controlsFactor", label: "컨트롤 전환 시간", description: "버튼, 선택 표시와 슬라이더의 전환 시간입니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "영역별" },
+    { key: "dockFactor", label: "독 전환 시간", description: "독의 표시와 숨김 전환 시간입니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "영역별" },
+    { key: "sheetFactor", label: "패널 전환 시간", description: "패널과 내부 페이지의 전환 시간입니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "영역별" },
+    { key: "launcherFactor", label: "앱 목록 전환 시간", description: "카테고리, 앱 카드와 메뉴의 전환 시간입니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "영역별" },
+    { key: "notificationsFactor", label: "알림 전환 시간", description: "알림의 진입, 복귀와 닫기 시간입니다. 표시 시간은 바뀌지 않습니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "영역별" },
+    { key: "ambientFactor", label: "섬·마스코트 전환 시간", description: "섬과 마스코트의 전환 및 장식 동작 주기입니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "영역별" }
+];
+
+var choices = [
+    { key: "curve", label: "움직임 곡선", options: [
+        { id: "auto", label: "조합에 맞게" }, { id: "smooth", label: "부드럽게" },
+        { id: "spring", label: "탄성 있게" }, { id: "snappy", label: "또렷하게" }
+    ] },
+    { key: "entryStyle", label: "나타나는 방식", options: [
+        { id: "auto", label: "조합에 맞게" }, { id: "rise", label: "떠오르기" },
+        { id: "slide", label: "옆에서" }, { id: "zoom", label: "커지기" }, { id: "fade", label: "페이드만" }
+    ] },
+    { key: "exitStyle", label: "사라지는 방식", options: [
+        { id: "auto", label: "조합에 맞게" }, { id: "sink", label: "내려가기" },
+        { id: "slide", label: "옆으로" }, { id: "shrink", label: "작아지기" }, { id: "fade", label: "페이드만" }
+    ] }
+];
+
+var baseRecipes = {
+    house: { times: [90, 280, 320, 180, 220, 160, 1900], bounce: 0.75, travel: 1, press: 1, follow: 1, scale: 1, ambient: 1, stagger: 1, curve: [0.22, 0.7, 0.28, 1] },
+    apple: { times: [85, 330, 380, 220, 310, 180, 2300], bounce: 0.6, travel: 0.9, press: 0.8, follow: 0.9, scale: 0.85, ambient: 0.7, stagger: 0.8, curve: [0.2, 0.82, 0.28, 1] },
+    material: { times: [80, 240, 340, 170, 240, 150, 2100], bounce: 0.3, travel: 1.15, press: 0.8, follow: 0.65, scale: 0.75, ambient: 0.75, stagger: 1.15, curve: [0.18, 0, 0.08, 1] },
+    // Samsung's published basic interpolator is the starting point; dessert
+    // overshoot and all durations remain our own adjustable interpretation.
+    // https://developer.samsung.com/one-ui/motion/basic.html
+    oneui: { times: [100, 360, 400, 230, 320, 190, 2400], bounce: 0.8, travel: 1.05, press: 1.1, follow: 1, scale: 1.1, ambient: 0.9, stagger: 1.1, curve: [0.22, 0.25, 0, 1] },
+    fluent: { times: [70, 220, 260, 150, 200, 130, 2200], bounce: 0.15, travel: 0.75, press: 0.65, follow: 0.5, scale: 0.55, ambient: 0.5, stagger: 0.65, curve: [0.16, 0.9, 0.3, 1] }
+};
+
+var dessertRecipes = {
+    marshmallow: { time: 1, release: 1, bounce: 1, travel: 1, press: 1, follow: 1, scale: 1, ambient: 1, stagger: 1, entry: "rise", exit: "sink" },
+    pudding: { time: 1.12, release: 1.12, bounce: 1.4, travel: 0.9, press: 1.2, follow: 0.75, scale: 1.25, ambient: 1.1, stagger: 1.05, entry: "zoom", exit: "shrink" },
+    jelly: { time: 0.92, release: 1.05, bounce: 1.85, travel: 1.1, press: 1.25, follow: 1.25, scale: 1.7, ambient: 1.4, stagger: 0.85, entry: "zoom", exit: "shrink" },
+    caramel: { time: 1.24, release: 1.15, bounce: 0.25, travel: 0.95, press: 0.85, follow: 0.8, scale: 0.55, ambient: 0.55, stagger: 1.25, entry: "slide", exit: "slide" },
+    macaron: { time: 0.82, release: 0.9, bounce: 0.45, travel: 0.8, press: 0.8, follow: 0.55, scale: 0.65, ambient: 0.45, stagger: 0.7, entry: "zoom", exit: "shrink" },
+    sorbet: { time: 0.76, release: 0.85, bounce: 0.1, travel: 0.7, press: 0.6, follow: 0.45, scale: 0.3, ambient: 0.3, stagger: 0.55, entry: "slide", exit: "slide" },
+    souffle: { time: 1.18, release: 1.1, bounce: 0.65, travel: 1.3, press: 0.65, follow: 0.9, scale: 0.8, ambient: 1.2, stagger: 1.2, entry: "rise", exit: "sink" },
+    mochi: { time: 1.08, release: 1.32, bounce: 1.1, travel: 0.85, press: 1.4, follow: 1.3, scale: 1.5, ambient: 0.85, stagger: 1.1, entry: "rise", exit: "shrink" }
+};
+
+var roles = ["press", "release", "enter", "exit", "settle", "fade", "ambient"];
+var channels = ["controls", "dock", "sheet", "launcher", "notifications", "ambient"];
+
+function record(value) {
+    return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function bounded(value, fallback, low, high) {
+    return typeof value === "number" && Number.isFinite(value) ? Math.max(low, Math.min(high, value)) : fallback;
+}
+
+function known(list, id, fallback) {
+    return list.some(function(item) { return item.id === id; }) ? id : fallback;
+}
+
+function definition(key) {
+    return controls.find(function(item) { return item.key === key; });
+}
+
+function normalizeOverrides(input) {
+    var result = {};
+    if (!record(input)) return result;
+    controls.forEach(function(item) {
+        // These three remain top-level for compatibility with existing files.
+        if (["speed", "motionStrength", "motionDistance"].indexOf(item.key) !== -1) return;
+        var value = bounded(input[item.key], item.defaultValue, item.min, item.max);
+        if (value !== item.defaultValue) result[item.key] = value;
+    });
+    choices.forEach(function(item) {
+        var value = known(item.options, input[item.key], "auto");
+        if (value !== "auto") result[item.key] = value;
+    });
+    if (input.ambientEnabled === false) result.ambientEnabled = false;
+    return result;
+}
+
+function value(settings, key) {
+    settings = settings || {};
+    var item = definition(key);
+    if (item) {
+        var candidate = ["speed", "motionStrength", "motionDistance"].indexOf(key) !== -1
+                ? settings[key] : (record(settings.motionOverrides) ? settings.motionOverrides[key] : undefined);
+        if (key === "motionDistance" && candidate === undefined) candidate = settings.travel;
+        return bounded(candidate, item.defaultValue, item.min, item.max);
+    }
+    var custom = record(settings.motionOverrides) ? settings.motionOverrides : {};
+    if (key === "ambientEnabled") return custom.ambientEnabled !== false;
+    var choice = choices.find(function(item) { return item.key === key; });
+    return choice ? known(choice.options, custom[key], "auto") : undefined;
+}
+
+function recipe(settings, name) {
+    settings = record(settings) ? settings : {};
+    return {
+        name: typeof name === "string" ? name.trim().slice(0, 40) : "",
+        motionBase: known(bases, settings.motionBase, "house"),
+        motionDessert: known(desserts, settings.motionDessert, "marshmallow"),
+        motionOverrides: normalizeOverrides(settings.motionOverrides),
+        speed: value(settings, "speed"),
+        motionStrength: value(settings, "motionStrength"),
+        motionDistance: value(settings, "motionDistance")
+    };
+}
+
+function normalizeRecipes(input) {
+    var result = [];
+    if (!Array.isArray(input)) return result;
+    input.forEach(function(item) {
+        if (!record(item)) return;
+        var next = recipe(item, item.name);
+        if (!next.name) return;
+        var existing = result.findIndex(function(saved) { return saved.name === next.name; });
+        if (existing >= 0) result[existing] = next;
+        else if (result.length < 4) result.push(next);
+    });
+    return result;
+}
+
+function normalize(settings) {
+    settings = record(settings) ? settings : {};
+    return {
+        motionSchema: 1,
+        motionBase: known(bases, settings.motionBase, "house"),
+        motionDessert: known(desserts, settings.motionDessert, "marshmallow"),
+        motionOverrides: normalizeOverrides(settings.motionOverrides),
+        motionRecipes: normalizeRecipes(settings.motionRecipes)
+    };
+}
+
+function customized(settings) {
+    return value(settings, "speed") !== 1 || value(settings, "motionStrength") !== 1
+            || value(settings, "motionDistance") !== 12
+            || Object.keys(normalizeOverrides(settings && settings.motionOverrides)).length > 0;
+}
+
+function normalizeChannel(channel) {
+    if (channel === "island" || channel === "mascot") return "ambient";
+    return channels.indexOf(channel) >= 0 ? channel : "controls";
+}
+
+function resolve(settings, channel) {
+    settings = settings || {};
+    channel = normalizeChannel(channel);
+    var baseId = known(bases, settings.motionBase, "house");
+    var dessertId = known(desserts, settings.motionDessert, "marshmallow");
+    var base = baseRecipes[baseId];
+    var dessert = dessertRecipes[dessertId];
+    var enabled = settings.animationsEnabled !== false && settings.motionEnabled !== false;
+    var reduced = settings.reducedMotion === true;
+    var strength = value(settings, "motionStrength");
+    var distance = value(settings, "motionDistance");
+    // Legacy themes use travel=0 to turn off geometry without disabling fades.
+    var spatial = enabled && !reduced && strength > 0 && distance > 0;
+    var travel = spatial ? Math.min(64, distance * strength * base.travel * dessert.travel) : 0;
+    var stretch = spatial ? Math.min(0.16, 0.035 * strength * value(settings, "stretch") * base.scale * dessert.scale) : 0;
+    var damping = value(settings, "damping");
+    var elasticity = value(settings, "elasticity");
+    var overshoot = spatial ? Math.min(3, base.bounce * dessert.bounce * elasticity * strength * (1 - 0.8 * damping)) : 0;
+    var opacity = value(settings, "opacity");
+    var fade = enabled && settings.fades !== false && opacity > 0;
+    var entryStyle = value(settings, "entryStyle");
+    var exitStyle = value(settings, "exitStyle");
+    if (entryStyle === "auto") entryStyle = channel === "notifications" && dessertId === "marshmallow" ? "slide" : dessert.entry;
+    if (exitStyle === "auto") exitStyle = dessert.exit;
+    var factor = value(settings, channel + "Factor");
+    var durations = {};
+    roles.forEach(function(role, index) {
+        var settling = role === "release" || role === "settle";
+        var length = base.times[index] * dessert.time * factor;
+        if (settling) length *= dessert.release * (1 + (1 - damping) * elasticity * 0.22);
+        durations[role] = length;
+    });
+    var curves = {};
+    var choice = value(settings, "curve");
+    roles.forEach(function(role) {
+        // All curves use BezierSpline. Qt's bezierCurve setter changes the
+        // easing type itself, so mixing OutBack with a bezierCurve binding would
+        // silently erase the requested spring. Linear x controls make these
+        // cubic and back polynomials exact; snappy/sine are bounded approximations.
+        if (role === "ambient") curves[role] = { type: "sine", points: [0.37, 0, 0.63, 1, 1, 1] };
+        else if (role === "fade" || !spatial) curves[role] = { type: "cubic", points: [1 / 3, 1, 2 / 3, 1, 1, 1] };
+        else if (choice === "smooth") curves[role] = { type: "cubic", points: [1 / 3, 1, 2 / 3, 1, 1, 1] };
+        else if (choice === "snappy") curves[role] = { type: "quint", points: [0.16, 1, 0.3, 1, 1, 1] };
+        else if (choice === "spring" && role !== "press" && role !== "exit") curves[role] = { type: "back", points: [1 / 3, 1 + overshoot / 3, 2 / 3, 1, 1, 1] };
+        else if (role === "press") curves[role] = { type: "bezier", points: [0.2, 0, 0.4, 1, 1, 1] };
+        else if (role === "exit") curves[role] = { type: "bezier", points: [0.4, 0, 0.8, 1, 1, 1] };
+        else curves[role] = { type: "bezier", points: [base.curve[0], base.curve[1], base.curve[2], base.curve[3] + overshoot * 0.22, 1, 1] };
+    });
+    var entryMoves = spatial && (entryStyle === "rise" || entryStyle === "slide");
+    var exitMoves = spatial && (exitStyle === "sink" || exitStyle === "slide");
+    return {
+        base: baseId, dessert: dessertId, channel: channel,
+        enabled: enabled, reduced: reduced, spatial: spatial,
+        ambient: spatial && value(settings, "ambientEnabled"), fade: fade,
+        speed: value(settings, "speed"), travel: travel, stretch: stretch,
+        pressDepth: spatial ? Math.min(6, travel / 8 * value(settings, "pressDepth") * base.press * dessert.press) : 0,
+        follow: spatial ? Math.min(6, travel / 3 * value(settings, "follow") * base.follow * dessert.follow) : 0,
+        pressedScale: 1 - stretch,
+        entryStyle: entryStyle, exitStyle: exitStyle,
+        entryScale: spatial && entryStyle !== "fade" ? 1 - Math.min(0.24, stretch * (entryStyle === "zoom" ? 2.2 : 0.65)) : 1,
+        exitScale: spatial && exitStyle !== "fade" ? 1 - Math.min(0.24, stretch * (exitStyle === "shrink" ? 2 : 0.4)) : 1,
+        entryX: entryMoves && entryStyle === "slide" ? travel * 1.6 : 0,
+        entryY: entryMoves && entryStyle === "rise" ? travel : 0,
+        exitX: exitMoves && exitStyle === "slide" ? travel * 1.6 : 0,
+        exitY: exitMoves && exitStyle === "sink" ? travel : 0,
+        entryOpacity: fade ? 1 - opacity : 1, exitOpacity: fade ? 1 - opacity : 1,
+        overshoot: overshoot,
+        ambientAmplitude: spatial && value(settings, "ambientEnabled") ? Math.min(0.08, 0.03 * strength * base.ambient * dessert.ambient) : 0,
+        staggerMs: spatial ? value(settings, "stagger") * base.stagger * dessert.stagger : 0,
+        durations: durations, curves: curves
+    };
+}

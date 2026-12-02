@@ -1,0 +1,219 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+ColumnLayout {
+    id: widget
+    required property var theme
+    readonly property alias state: tasks
+    property string pendingAdd: ""
+    property string submittedDraft: ""
+    property string submissionMessage: ""
+    spacing: 10
+    TasksState { id: tasks; theme: widget.theme }
+
+    function submit() {
+        if (pendingAdd) return;
+        const draft = entry.text;
+        const id = tasks.add(draft);
+        if (!id) return;
+        pendingAdd = id;
+        submittedDraft = draft;
+        submissionMessage = "";
+        // A synchronous FileView can already have saved when add() returns.
+        Qt.callLater(widget.resolveSubmission);
+    }
+    function resolveSubmission() {
+        if (!pendingAdd) return;
+        if (tasks.savedItems.some(item => item.id === pendingAdd)) {
+            if (entry.text === submittedDraft) entry.clear();
+            pendingAdd = "";
+            submittedDraft = "";
+        } else if (!tasks.saving) {
+            // Keep the original draft if saving fails; a queued row is not yet
+            // a durable task, and the user must be able to retry without retyping.
+            submissionMessage = "할 일을 저장하지 못했습니다. 입력한 내용을 보관했습니다.";
+            pendingAdd = "";
+            submittedDraft = "";
+        }
+    }
+    function focusTask(id) {
+        for (let index = 0; index < rows.count; index++) {
+            const row = rows.itemAt(index);
+            if (row && row.taskId === id) { row.focusAction(); return; }
+        }
+        entry.forceActiveFocus(Qt.TabFocusReason);
+    }
+    function changeTask(id, remove) {
+        const visible = tasks.visibleItems;
+        const at = visible.findIndex(item => item.id === id);
+        const next = visible[at + 1] || visible[at - 1];
+        const accepted = remove ? tasks.remove(id) : tasks.toggle(id);
+        if (accepted) Qt.callLater(() => widget.focusTask(!remove && tasks.showCompleted ? id : next ? next.id : ""));
+    }
+    Connections {
+        target: widget.theme
+        ignoreUnknownSignals: true
+        function onOptionsSaved(snapshot) { widget.resolveSubmission(); }
+        function onOptionsSaveFailed() { widget.resolveSubmission(); }
+    }
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: 8
+        TextField {
+            id: entry
+            objectName: "taskEntry"
+            Layout.fillWidth: true
+            implicitHeight: 50
+            maximumLength: tasks.textLimit
+            readOnly: widget.pendingAdd !== "" || !tasks.writable
+            placeholderText: "새 할 일"
+            Accessible.name: "새 할 일, 최대 160자"
+            selectByMouse: true
+            color: widget.theme.ink
+            placeholderTextColor: widget.theme.secondary
+            selectionColor: widget.theme.berry
+            selectedTextColor: widget.theme.paper
+            font.family: widget.theme.fontFamily
+            font.pixelSize: widget.theme.typeScale.control
+            leftPadding: 12
+            rightPadding: 12
+            onAccepted: widget.submit()
+            onTextEdited: widget.submissionMessage = ""
+            background: Rectangle {
+                radius: Math.min(14, widget.theme.radius)
+                color: widget.theme.card
+                border.width: entry.activeFocus ? 2 : 1
+                border.color: entry.activeFocus ? widget.theme.berry : widget.theme.stroke
+            }
+        }
+        TouchButton {
+            objectName: "taskAdd"
+            theme: widget.theme
+            baseHeight: 50
+            text: "추가"
+            strong: true
+            enabled: tasks.writable && !widget.pendingAdd && entry.text.trim() !== "" && tasks.items.length < tasks.limit
+            onClicked: widget.submit()
+        }
+    }
+    Text {
+        Layout.fillWidth: true
+        text: "남은 " + tasks.remainingCount + "개 · 완료 " + tasks.completedCount + "개"
+        textFormat: Text.PlainText
+        color: widget.theme.secondary
+        font.family: widget.theme.fontFamily
+        font.pixelSize: widget.theme.typeScale.caption + 1
+        Accessible.role: Accessible.StaticText
+    }
+    Segmented {
+        objectName: "tasksFilter"
+        theme: widget.theme
+        Layout.fillWidth: true
+        label: "할 일 표시"
+        options: [[false, "진행 중"], [true, "전체"]]
+        current: tasks.showCompleted
+        enabled: tasks.writable
+        onChosen: value => widget.theme.setOption("tasksShowCompleted", value)
+    }
+    Repeater {
+        id: rows
+        model: tasks.visibleItems
+        RowLayout {
+            id: taskRow
+            required property var modelData
+            readonly property string taskId: modelData.id
+            objectName: "taskRow_" + taskId
+            Layout.fillWidth: true
+            spacing: 6
+            function focusAction() { complete.forceActiveFocus(Qt.TabFocusReason); }
+            Button {
+                id: complete
+                objectName: "taskToggle_" + taskRow.taskId
+                Layout.fillWidth: true
+                implicitHeight: Math.max(50, taskText.implicitHeight + 16)
+                leftPadding: 10
+                rightPadding: 10
+                focusPolicy: Qt.StrongFocus
+                enabled: tasks.writable
+                Accessible.role: Accessible.CheckBox
+                Accessible.name: taskRow.modelData.text
+                Accessible.checkable: true
+                Accessible.checked: taskRow.modelData.done
+                Accessible.onToggleAction: complete.click()
+                onClicked: widget.changeTask(taskRow.taskId, false)
+                background: PressSurface {
+                    theme: widget.theme
+                    pressed: complete.down
+                    hovered: complete.hovered
+                    keyboardFocus: complete.visualFocus
+                    baseColor: widget.theme.card
+                    curve: Math.min(16, widget.theme.radius)
+                }
+                contentItem: RowLayout {
+                    spacing: 8
+                    Rectangle {
+                        Layout.preferredWidth: 24
+                        Layout.preferredHeight: 24
+                        radius: 7
+                        color: taskRow.modelData.done ? widget.theme.berry : "transparent"
+                        border.width: taskRow.modelData.done ? 0 : 2
+                        border.color: widget.theme.secondary
+                        Text {
+                            anchors.centerIn: parent
+                            text: "✓"
+                            visible: taskRow.modelData.done
+                            color: widget.theme.paper
+                            font.pixelSize: 16
+                            Accessible.ignored: true
+                        }
+                    }
+                    Text {
+                        id: taskText
+                        Layout.fillWidth: true
+                        text: taskRow.modelData.text
+                        textFormat: Text.PlainText
+                        color: taskRow.modelData.done ? widget.theme.secondary : widget.theme.ink
+                        font.family: widget.theme.fontFamily
+                        font.pixelSize: widget.theme.typeScale.control
+                        font.strikeout: taskRow.modelData.done
+                        wrapMode: Text.Wrap
+                    }
+                }
+            }
+            TouchButton {
+                objectName: "taskDelete_" + taskRow.taskId
+                theme: widget.theme
+                Layout.preferredWidth: 48
+                Layout.alignment: Qt.AlignTop
+                baseHeight: 50
+                plain: true
+                enabled: tasks.writable
+                symbol: "window-close"
+                label: taskRow.modelData.text + " 삭제"
+                onClicked: widget.changeTask(taskRow.taskId, true)
+            }
+        }
+    }
+    Text {
+        visible: tasks.visibleItems.length === 0
+        Layout.fillWidth: true
+        text: tasks.items.length === 0 ? "오늘 할 일을 하나 적어 보세요." : "남은 할 일이 없습니다."
+        wrapMode: Text.Wrap
+        color: widget.theme.secondary
+        font.family: widget.theme.fontFamily
+        font.pixelSize: widget.theme.typeScale.control
+    }
+    Text {
+        Layout.fillWidth: true
+        visible: text !== ""
+        text: widget.pendingAdd ? "저장 중…" : widget.submissionMessage || tasks.message || widget.theme.settingsMessage || ""
+        textFormat: Text.PlainText
+        wrapMode: Text.Wrap
+        color: widget.theme.berry
+        font.family: widget.theme.fontFamily
+        font.pixelSize: widget.theme.typeScale.caption + 1
+        Accessible.role: Accessible.AlertMessage
+    }
+}

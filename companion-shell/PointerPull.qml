@@ -8,8 +8,9 @@ Item {
     required property var theme
     required property bool pressed
     readonly property var hostWindow: control ? control.Window.window : null
-    readonly property real limit: Math.min(4, theme.travel * theme.motionStrength / 3)
-    readonly property bool available: control && control.enabled && control.visible && theme.motionEnabled && limit > 0
+    MotionStyle { id: motion; theme: pull.theme; channel: "controls"; onSignatureChanged: if (rebound) pull.reset() }
+    readonly property real limit: Math.min(6, motion.follow)
+    readonly property bool available: control && control.enabled && control.visible && motion.spatial && limit > 0
     readonly property point offset: Qt.point(displacement.x * fraction, displacement.y * fraction)
     property point displacement: Qt.point(0, 0)
     property real fraction: 1
@@ -89,9 +90,10 @@ Item {
         property: "fraction"
         from: 1
         to: 0
-        duration: pull.theme.duration(Design.releaseMs)
-        easing.type: Easing.OutBack
-        easing.overshoot: Design.overshoot * pull.theme.motionStrength
+        duration: motion.duration("release")
+        easing.type: motion.easing("release")
+        easing.bezierCurve: motion.bezierCurve("release")
+        easing.overshoot: motion.overshoot
         onFinished: pull.reset()
     }
 }

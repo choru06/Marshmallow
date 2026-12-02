@@ -1,0 +1,399 @@
+// SPDX-License-Identifier: MIT
+import QtQuick
+import QtTest
+import Quickshell
+import "shell" as Shell
+
+Item {
+    id: root
+    width: 800
+    height: 800
+
+    QtObject {
+        id: testTheme
+        property color card: "#fff0f0"
+        property color paper: "#fff8f8"
+        property color tint: "#f5d1d8"
+        property color pressed: "#eec4cc"
+        property color hover: "#fbe9ec"
+        property color berry: "#934358"
+        property color secondary: "#7b5d66"
+        property color ink: "#493239"
+        property color stroke: "#d4b4bd"
+        property bool isDark: false
+        property bool motionEnabled: false
+        property bool fades: false
+        property bool reducedMotion: false
+        property string motionBase: "house"
+        property string motionDessert: "marshmallow"
+        property var motionOverrides: ({})
+        property real motionStrength: 1
+        property real travel: 0
+        property int radius: 16
+        property string fontFamily: "sans"
+        property var typeScale: ({caption: 13, control: 15, body: 16})
+        property var recentApps: []
+        property var pinnedApps: []
+        property bool styleApps: false
+        property bool touchGesturesEnabled: true
+        property string flavour: "Strawberry"
+        property var flavours: []
+        function fontAxes(weight) { return {}; }
+        function duration(ms) { return motionEnabled ? ms : 0; }
+        function setOption(name, value) { testTheme[name] = value; }
+    }
+    QtObject {
+        id: scene
+        property var theme: testTheme
+        property string page: "apps"
+        property string initialQuery: ""
+        property string actionMessage: ""
+        property var notify: null
+        property bool captureReady: false
+        function openPage(next) { page = next; }
+    }
+    Component {
+        id: launcherComponent
+        Shell.Launcher { anchors.fill: parent; anchors.margins: 16; stateModel: scene }
+    }
+
+    TestCase {
+        name: "LauncherTouch"
+        when: windowShown
+        property var launcher: null
+
+        function catalog() {
+            const result = [];
+            for (let i = 0; i < 40; ++i)
+                result.push({id: "test.app" + i, name: (i < 10 ? "0" : "") + i + " 앱",
+                    genericName: "", keywords: [], categories: [i % 2 ? "Graphics" : "Office"], noDisplay: false});
+            return result;
+        }
+        function init() {
+            root.width = 800;
+            root.height = 800;
+            testTheme.pinnedApps = [];
+            testTheme.recentApps = [];
+            testTheme.motionEnabled = false;
+            testTheme.reducedMotion = false;
+            testTheme.motionBase = "house";
+            testTheme.motionDessert = "marshmallow";
+            testTheme.motionOverrides = ({});
+            testTheme.travel = 0;
+            testTheme.fades = false;
+            testTheme.touchGesturesEnabled = true;
+            scene.page = "apps";
+            DesktopEntries.applications = {values: catalog()};
+            launcher = createTemporaryObject(launcherComponent, root);
+            verify(launcher !== null);
+            waitForRendering(launcher);
+        }
+        function cleanup() {
+            if (launcher) launcher.destroy();
+            launcher = null;
+            wait(0);
+        }
+        function part(name) {
+            const found = findChild(launcher, name);
+            verify(found !== null, name + " exists");
+            return found;
+        }
+        function drag(item, x, y, dx, dy) {
+            mousePress(item, x, y);
+            for (let step = 1; step <= 8; ++step)
+                mouseMove(item, x + dx * step / 8, y + dy * step / 8, 24);
+            mouseRelease(item, x + dx, y + dy);
+            wait(0);
+        }
+        function touchDrag(item, x, y, dx, dy) {
+            const finger = touchEvent(item);
+            finger.press(0, item, x, y).commit();
+            for (let step = 1; step <= 8; ++step) {
+                finger.move(0, item, x + dx * step / 8, y + dy * step / 8).commit();
+                wait(24);
+            }
+            finger.release(0, item, x + dx, y + dy).commit();
+            wait(0);
+        }
+        function test_tap_launches_but_options_only_opens_menu() {
+            mouseClick(part("appOptions-0"));
+            tryCompare(part("appContextMenu"), "opened", true);
+            compare(scene.page, "apps");
+            compare(testTheme.pinnedApps.length, 0);
+            keyClick(Qt.Key_Escape);
+            tryCompare(part("appContextMenu"), "visible", false);
+            mouseClick(part("appTile-0"), 35, 55);
+            compare(scene.page, "");
+            compare(testTheme.recentApps[0], "test.app0");
+        }
+        function test_long_press_requires_an_explicit_pin_action() {
+            const tile = part("appTile-0");
+            mousePress(tile, 35, 55);
+            tryCompare(part("appContextMenu"), "opened", true, 1500);
+            mouseRelease(tile, 35, 55);
+            compare(testTheme.pinnedApps.length, 0, "holding never mutates the dock");
+            compare(scene.page, "apps", "holding never launches an app");
+            mouseClick(part("pinAppAction"));
+            compare(testTheme.pinnedApps[0], "test.app0");
+        }
+        function test_touch_hold_opens_the_same_menu_without_launching() {
+            const tile = part("appTile-0");
+            const finger = touchEvent(tile);
+            finger.press(0, tile, 35, 55).commit();
+            tryCompare(part("appContextMenu"), "opened", true, 1500);
+            finger.release(0, tile, 35, 55).commit();
+            compare(scene.page, "apps");
+            compare(testTheme.pinnedApps.length, 0);
+            const pin = part("pinAppAction");
+            const tap = touchEvent(pin);
+            tap.press(0, pin, pin.width / 2, pin.height / 2).commit();
+            tap.release(0, pin, pin.width / 2, pin.height / 2).commit();
+            compare(testTheme.pinnedApps[0], "test.app0");
+        }
+        function test_keyboard_menu_restores_focus_and_honors_pin_limit() {
+            const tile = part("appTile-0");
+            tile.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_F10, Qt.ShiftModifier);
+            tryCompare(part("appContextMenu"), "opened", true);
+            keyClick(Qt.Key_Escape);
+            tryCompare(tile, "activeFocus", true);
+            testTheme.pinnedApps = ["a", "b", "c", "d", "e", "f", "g", "h"];
+            keyClick(Qt.Key_Menu);
+            tryCompare(part("appContextMenu"), "opened", true);
+            compare(part("pinAppAction").enabled, false);
+            compare(scene.page, "apps");
+        }
+        function test_horizontal_swipe_changes_category_without_launching() {
+            const frame = part("appGridFrame");
+            drag(frame, frame.width * 0.7, 100, -180, 6);
+            compare(launcher.category, "Office");
+            compare(scene.page, "apps");
+            compare(testTheme.pinnedApps.length, 0);
+            drag(frame, frame.width * 0.35, 100, 180, 6);
+            compare(launcher.category, "");
+            drag(frame, frame.width * 0.35, 100, 180, 6);
+            compare(launcher.category, "", "first category does not wrap");
+        }
+        function test_vertical_scroll_does_not_change_category_or_open_menu() {
+            const grid = part("appGrid");
+            drag(grid, grid.width * 0.45, 240, 5, -180);
+            compare(launcher.category, "");
+            verify(grid.contentY > 20, "grid scrolls vertically");
+            compare(part("appContextMenu").visible, false);
+            compare(scene.page, "apps");
+        }
+        function test_touch_swipe_and_scroll_keep_distinct_intents() {
+            root.height = 640;
+            waitForRendering(launcher);
+            const frame = part("appGridFrame");
+            touchDrag(frame, frame.width * 0.7, 100, -180, 4);
+            compare(launcher.category, "Office");
+            compare(scene.page, "apps");
+            const grid = part("appGrid");
+            touchDrag(grid, grid.width * 0.45, 240, 4, -180);
+            compare(launcher.category, "Office");
+            verify(grid.contentY > 20, "a finger can still scroll apps vertically");
+            compare(part("appContextMenu").visible, false);
+        }
+        function test_category_chips_follow_a_swipe_to_the_last_category() {
+            root.width = 360;
+            waitForRendering(launcher);
+            launcher.chooseCategory(8, 1);
+            wait(0);
+            compare(launcher.category, "Settings");
+            const strip = part("categoryStrip");
+            const last = part("category-8");
+            verify(strip.contentX > 0, "the chosen chip is scrolled into view");
+            verify(last.x - strip.contentX >= 0 && last.x + last.width - strip.contentX <= strip.width + 1);
+            const frame = part("appGridFrame");
+            touchDrag(frame, frame.width * 0.7, 100, -180, 0);
+            compare(launcher.category, "Settings", "last category does not wrap");
+        }
+        function test_turning_off_gestures_cancels_a_drag_and_preserves_menus() {
+            const frame = part("appGridFrame");
+            const finger = touchEvent(frame);
+            const x = frame.width * 0.7;
+            finger.press(0, frame, x, 100).commit();
+            finger.move(0, frame, x - 40, 100).commit();
+            finger.move(0, frame, x - 100, 100).commit();
+            testTheme.touchGesturesEnabled = false;
+            finger.release(0, frame, x - 180, 100).commit();
+            compare(launcher.category, "");
+            compare(part("categorySwipe").translation, 0);
+            mouseClick(part("appOptions-0"));
+            tryCompare(part("appContextMenu"), "opened", true, 1000);
+        }
+        function test_search_drag_does_not_change_category() {
+            const search = part("appSearch");
+            search.text = "example selection";
+            drag(search, 180, 28, -90, 0);
+            compare(launcher.category, "");
+        }
+        function test_reduced_motion_keeps_category_swipes_functional() {
+            testTheme.motionEnabled = true;
+            testTheme.travel = 0;
+            const frame = part("appGridFrame");
+            drag(frame, frame.width * 0.7, 100, -180, 0);
+            compare(launcher.category, "Office");
+            compare(frame.settleOffset, 0);
+        }
+        function test_reduced_motion_interrupts_the_category_slide() {
+            testTheme.motionEnabled = true;
+            testTheme.travel = 12;
+            launcher.chooseCategory(1, 1);
+            const frame = part("appGridFrame");
+            testTheme.travel = 0;
+            compare(frame.settleOffset, 0);
+            wait(50);
+            compare(frame.settleOffset, 0, "the grouped animation cannot resume writing the offset");
+            testTheme.motionEnabled = false;
+            compare(frame.opacity, 1);
+        }
+        function test_motion_quick_actions_open_the_recipe_page() {
+            const search = part("appSearch");
+            for (const query of ["모션", "움직임", "디저트", "motion"]) {
+                scene.page = "apps";
+                search.text = query;
+                compare(launcher.actions.length, 1);
+                launcher.actions[0].run();
+                compare(scene.page, "motion");
+            }
+        }
+        function test_stagger_is_bounded_to_visible_items_and_stops_on_setting_change() {
+            testTheme.motionEnabled = true;
+            testTheme.fades = true;
+            testTheme.travel = 12;
+            testTheme.motionOverrides = ({stagger: 60});
+            const grid = part("appGrid");
+            launcher.beginAppearance();
+            let animated = 0;
+            for (let index = 0; index < grid.count; ++index) {
+                const cell = grid.itemAtIndex(index);
+                if (!cell) continue;
+                if (cell.appearing) {
+                    animated++;
+                    verify(cell.y < grid.contentY + grid.height && cell.y + cell.height > grid.contentY);
+                    verify(cell.appearanceDelay <= 180, "stagger has a fixed total wait bound");
+                }
+            }
+            verify(animated > 1 && animated <= 12, "only a small visible batch animates");
+            testTheme.reducedMotion = true;
+            for (let index = 0; index < grid.count; ++index) {
+                const cell = grid.itemAtIndex(index);
+                if (!cell) continue;
+                compare(cell.appearing, false);
+                compare(cell.appearance, 1);
+                compare(cell.appearanceOpacity, 1);
+            }
+            wait(250);
+            compare(grid.itemAtIndex(0).appearance, 1, "a queued stagger cannot resume after reduction");
+        }
+        function test_search_settles_arrivals_before_keyboard_launch() {
+            testTheme.motionEnabled = true;
+            testTheme.fades = true;
+            testTheme.travel = 12;
+            testTheme.motionOverrides = ({stagger: 60});
+            launcher.beginAppearance();
+            const search = part("appSearch");
+            const grid = part("appGrid");
+            verify(grid.itemAtIndex(0).appearing);
+            search.text = "00 앱";
+            tryCompare(grid, "count", 1);
+            waitForRendering(launcher);
+            const cell = grid.itemAtIndex(0);
+            compare(cell.appearing, false);
+            compare(cell.appearance, 1);
+            compare(cell.appearanceOpacity, 1);
+            search.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            tryVerify(() => part("appTile-0").activeFocus);
+            keyClick(Qt.Key_Return);
+            compare(scene.page, "");
+            compare(testTheme.recentApps[0], "test.app0");
+        }
+        function test_fade_only_entry_does_not_move_or_stretch_the_grid() {
+            testTheme.motionEnabled = true;
+            testTheme.fades = true;
+            testTheme.travel = 12;
+            testTheme.motionOverrides = ({entryStyle: "fade"});
+            launcher.chooseCategory(1, 1);
+            const frame = part("appGridFrame");
+            const grid = part("appGrid");
+            compare(launcher.enteringSpatial, false);
+            compare(frame.settleOffset, 0);
+            compare(frame.settleY, 0);
+            compare(frame.settleScale, 1);
+            wait(0);
+            compare(grid.itemAtIndex(0).appearance, 1);
+            tryCompare(grid.itemAtIndex(0), "appearanceOpacity", 1, 500);
+        }
+        function test_touch_settles_appearance_and_category_preview_tracks_immediately() {
+            testTheme.motionEnabled = true;
+            testTheme.travel = 12;
+            testTheme.motionDessert = "jelly";
+            launcher.beginAppearance();
+            const frame = part("appGridFrame");
+            const grid = part("appGrid");
+            const finger = touchEvent(frame);
+            finger.press(0, frame, 280, 100).commit();
+            compare(grid.itemAtIndex(0).appearing, false);
+            finger.move(0, frame, 240, 100).commit();
+            wait(100);
+            finger.move(0, frame, 200, 100).commit();
+            wait(100);
+            verify(Math.abs(frame.dragOffset + 20) < 1, "live drag has no animation lag");
+            finger.release(0, frame, 200, 100).commit();
+            tryCompare(frame, "dragOffset", 0, 1000);
+            compare(launcher.category, "");
+            compare(scene.page, "apps");
+        }
+        function test_recipe_change_settles_category_and_visible_menu() {
+            testTheme.motionEnabled = true;
+            testTheme.travel = 12;
+            testTheme.fades = true;
+            testTheme.motionOverrides = ({entryStyle: "zoom"});
+            launcher.chooseCategory(1, 1);
+            const frame = part("appGridFrame");
+            verify(frame.settleScale < 1);
+            testTheme.motionDessert = "caramel";
+            compare(frame.settleScale, 1);
+            compare(frame.settleOffset, 0);
+            compare(frame.settleY, 0);
+            compare(frame.opacity, 1);
+            mouseClick(part("appOptions-0"));
+            const menu = part("appContextMenu");
+            tryCompare(menu, "opened", true);
+            testTheme.motionEnabled = false;
+            compare(menu.opacity, 1);
+            wait(300);
+            compare(menu.opacity, 1);
+        }
+        function test_compact_recents_keep_touch_targets_and_scroll() {
+            root.width = 360;
+            testTheme.recentApps = ["test.app0", "test.app1", "test.app2", "test.app3", "test.app4", "test.app5", "test.app6"];
+            waitForRendering(launcher);
+            const recent = part("recentAppsScroll");
+            verify(recent.contentWidth > recent.width, "recents can scroll instead of shrinking");
+            for (let i = 0; i < 7; ++i)
+                verify(part("recentApp-" + i).width >= 88, "recent apps retain a generous target");
+            const options = part("appOptions-0");
+            verify(options.width >= 48 && options.height >= 48);
+        }
+        function test_compact_context_menu_stays_inside_the_launcher() {
+            root.width = 360;
+            root.height = 480;
+            waitForRendering(launcher);
+            launcher.focusEntry(39);
+            tryVerify(() => findChild(launcher, "appOptions-39") !== null);
+            mouseClick(part("appOptions-39"));
+            const menu = part("appContextMenu");
+            tryCompare(menu, "opened", true);
+            verify(menu.x >= 0 && menu.x + menu.width <= launcher.width, "menu fits horizontally");
+            verify(menu.y >= 0 && menu.y + menu.height <= launcher.height, "menu fits vertically");
+            verify(part("pinAppAction").height >= 48);
+            root.width = 480;
+            root.height = 360;
+            tryCompare(menu, "visible", false, 1000, "rotation dismisses the old menu anchor");
+        }
+    }
+}

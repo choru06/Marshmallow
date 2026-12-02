@@ -1,0 +1,256 @@
+// SPDX-License-Identifier: MIT
+import QtQuick
+import QtQuick.Controls
+import QtTest
+import "shell" as Shell
+import "shell/gesture.js" as Gesture
+
+Item {
+    id: root
+    width: 520
+    height: 800
+    property var terminal: null
+
+    Item {
+        id: area
+        width: 480
+        height: 200
+        Button { id: button; anchors.fill: parent; text: "누르거나 옆으로 밀기" }
+        Shell.SwipeGesture {
+            id: swipe
+            anchors.fill: parent
+            z: 1
+            axis: Qt.Horizontal
+            onCommitted: direction => root.terminal = {direction: direction, active: active, translation: translation, progress: progress}
+            onCanceled: root.terminal = {direction: 0, active: active, translation: translation, progress: progress}
+        }
+    }
+    Item {
+        id: viewport
+        y: 240
+        width: 480
+        height: 400
+        Flickable {
+            id: list
+            anchors.fill: parent
+            contentWidth: width
+            contentHeight: 1600
+            boundsBehavior: Flickable.StopAtBounds
+            flickableDirection: Flickable.VerticalFlick
+            Rectangle { width: list.width; height: list.contentHeight; color: "#fff0f0" }
+        }
+        Shell.SwipeGesture { id: listSwipe; anchors.fill: parent; z: 1; axis: Qt.Horizontal }
+    }
+    SignalSpy { id: committed; target: swipe; signalName: "committed" }
+    SignalSpy { id: canceled; target: swipe; signalName: "canceled" }
+    SignalSpy { id: clicked; target: button; signalName: "clicked" }
+    SignalSpy { id: listCommitted; target: listSwipe; signalName: "committed" }
+
+    TestCase {
+        name: "SwipeGestures"
+        when: windowShown
+
+        function init() {
+            swipe.enabled = true;
+            swipe.visible = true;
+            swipe.axis = Qt.Horizontal;
+            swipe.direction = 0;
+            area.width = 480;
+            area.height = 200;
+            list.cancelFlick();
+            list.contentY = 0;
+            root.terminal = null;
+            committed.clear();
+            canceled.clear();
+            clicked.clear();
+            listCommitted.clear();
+        }
+        function dragTo(x) {
+            mousePress(area, 100, 80);
+            mouseMove(area, 125, 80, 30, Qt.LeftButton);
+            mouseMove(area, x, 80, 30, Qt.LeftButton);
+        }
+        function test_tap_and_small_jitter_remain_a_button_click() {
+            mouseClick(area, 100, 80);
+            compare(clicked.count, 1);
+            mousePress(area, 100, 80);
+            mouseMove(area, 103, 82, 30, Qt.LeftButton);
+            mouseRelease(area, 103, 82);
+            compare(clicked.count, 2);
+            compare(committed.count, 0);
+        }
+        function test_distance_commits_once_on_release_without_click() {
+            dragTo(220);
+            verify(swipe.pressed && swipe.active);
+            compare(committed.count, 0, "crossing the threshold while held does not execute");
+            verify(swipe.translation >= 110);
+            wait(160);
+            mouseRelease(area, 220, 80);
+            compare(committed.count, 1);
+            compare(committed.signalArguments[0][0], 1);
+            compare(clicked.count, 0);
+            compare(root.terminal.active, false);
+            verify(root.terminal.translation >= 110, "the release handler can capture the final offset");
+            compare(root.terminal.progress, 1);
+            compare(swipe.translation, 0);
+            compare(swipe.pressed, false);
+        }
+        function test_short_held_drag_cancels_and_stale_velocity_does_not_fling() {
+            dragTo(140);
+            verify(swipe.active);
+            wait(180);
+            mouseRelease(area, 140, 80);
+            compare(committed.count, 0);
+            compare(canceled.count, 1);
+            compare(clicked.count, 0);
+            verify(root.terminal.translation > 0 && root.terminal.translation < swipe.commitDistance);
+            compare(swipe.translation, 0);
+        }
+        function test_short_fast_finger_flick_completes_on_release() {
+            const touch = touchEvent(area);
+            touch.press(0, area, 100, 80).commit();
+            wait(20);
+            touch.move(0, area, 125, 80).commit();
+            wait(20);
+            touch.move(0, area, 165, 80).commit();
+            wait(20);
+            verify(swipe.active);
+            verify(swipe.translation < swipe.commitDistance, "distance alone cannot complete this gesture");
+            touch.release(0, area, 165, 80).commit();
+            compare(committed.count, 1);
+            compare(clicked.count, 0);
+        }
+        function test_touch_keeps_tracking_after_leaving_a_narrow_handle() {
+            area.height = 48;
+            swipe.axis = Qt.Vertical;
+            swipe.direction = 1;
+            const touch = touchEvent(area);
+            touch.press(0, area, 100, 24).commit();
+            wait(20);
+            touch.move(0, area, 100, 64).commit();
+            wait(20);
+            touch.move(0, area, 100, 144).commit();
+            wait(20);
+            verify(swipe.active, "a finger leaving a 48px handle still owns the drag");
+            verify(swipe.translation >= 110);
+            touch.release(0, area, 100, 144).commit();
+            compare(committed.count, 1);
+            compare(clicked.count, 0);
+        }
+        function test_returning_towards_start_cancels() {
+            dragTo(230);
+            mouseMove(area, 120, 80, 50, Qt.LeftButton);
+            wait(160);
+            mouseRelease(area, 120, 80);
+            compare(committed.count, 0);
+            compare(canceled.count, 1);
+            compare(clicked.count, 0);
+        }
+        function test_wrong_direction_stays_rejected_until_next_press() {
+            swipe.direction = -1;
+            dragTo(230);
+            mouseMove(area, 20, 80, 30, Qt.LeftButton);
+            mouseRelease(area, 20, 80);
+            compare(committed.count, 0, "changing direction after rejection cannot revive a gesture");
+            mousePress(area, 220, 80);
+            mouseMove(area, 190, 80, 30, Qt.LeftButton);
+            mouseMove(area, 80, 80, 50, Qt.LeftButton);
+            wait(160);
+            mouseRelease(area, 80, 80);
+            compare(committed.count, 1);
+            compare(committed.signalArguments[0][0], -1);
+        }
+        function test_orthogonal_touch_scroll_keeps_the_list() {
+            const touch = touchEvent(viewport);
+            touch.press(0, viewport, 200, 320).commit();
+            wait(20);
+            touch.move(0, viewport, 204, 280).commit();
+            wait(20);
+            touch.move(0, viewport, 208, 200).commit();
+            wait(20);
+            touch.move(0, viewport, 210, 100).commit();
+            wait(20);
+            touch.release(0, viewport, 210, 100).commit();
+            tryVerify(() => list.contentY > 50);
+            compare(listCommitted.count, 0);
+            compare(listSwipe.translation, 0);
+        }
+        function test_disable_during_drag_never_commits_and_recovers() {
+            dragTo(230);
+            verify(swipe.active);
+            swipe.enabled = false;
+            compare(swipe.active, false);
+            compare(canceled.count, 1);
+            mouseRelease(area, 230, 80);
+            compare(committed.count, 0);
+            swipe.enabled = true;
+            dragTo(240);
+            wait(160);
+            mouseRelease(area, 240, 80);
+            compare(committed.count, 1);
+        }
+        function test_idle_cancel_or_disable_does_not_block_the_next_touch() {
+            swipe.cancel();
+            swipe.enabled = false;
+            swipe.enabled = true;
+            compare(swipe.rejected, false);
+            const touch = touchEvent(area);
+            touch.press(0, area, 100, 80).commit();
+            wait(20);
+            touch.move(0, area, 140, 80).commit();
+            wait(20);
+            touch.move(0, area, 230, 80).commit();
+            wait(20);
+            verify(swipe.active);
+            touch.release(0, area, 230, 80).commit();
+            compare(committed.count, 1);
+        }
+        function test_resize_cancels_an_active_drag() {
+            dragTo(230);
+            verify(swipe.active);
+            area.width = 440;
+            compare(swipe.active, false);
+            mouseRelease(area, 230, 80);
+            compare(committed.count, 0);
+            compare(canceled.count, 1);
+        }
+        function test_second_finger_cancels_and_does_not_click() {
+            const touch = touchEvent(area);
+            touch.press(0, area, 100, 80).commit();
+            wait(20);
+            touch.move(0, area, 140, 80).commit();
+            wait(20);
+            touch.move(0, area, 230, 80).commit();
+            wait(20);
+            verify(swipe.active);
+            touch.stationary(0).press(1, area, 180, 130).commit();
+            wait(20);
+            compare(swipe.active, false);
+            touch.release(0, area, 230, 80).release(1, area, 180, 130).commit();
+            compare(committed.count, 0);
+            compare(canceled.count, 1);
+            compare(clicked.count, 0);
+        }
+        function test_touch_swipe_never_activates_button_on_release() {
+            const touch = touchEvent(area);
+            touch.press(0, area, 100, 80).commit();
+            tryCompare(swipe, "pressed", true);
+            touch.move(0, area, 135, 80).commit();
+            wait(20);
+            touch.move(0, area, 240, 80).commit();
+            wait(160);
+            touch.release(0, area, 240, 80).commit();
+            compare(committed.count, 1);
+            compare(clicked.count, 0);
+            compare(swipe.pressed, false);
+        }
+        function test_flick_policy_uses_direction_and_minimum_travel() {
+            compare(Gesture.commitDirection(40, 900, 0, 88, 28, 650), 1, "a deliberate short flick completes");
+            compare(Gesture.commitDirection(-40, -900, 0, 88, 28, 650), -1);
+            compare(Gesture.commitDirection(10, 2000, 0, 88, 28, 650), 0, "jitter cannot become a flick");
+            compare(Gesture.commitDirection(40, 0, 0, 88, 28, 650), 0, "a stopped short drag snaps back");
+            compare(Gesture.commitDirection(120, -900, 0, 88, 28, 650), 0, "a strong reversal cancels");
+            compare(Gesture.commitDirection(-120, 0, 1, 88, 28, 650), 0, "a forbidden direction cannot commit");
+        }
+    }
+}

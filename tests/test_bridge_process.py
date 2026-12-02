@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Exercise the production JSON request state machine with Qt signals and timers.
+
+Only the external Quickshell Process is replaced. EOF, exit, failed startup and
+kill acknowledgement are delivered separately to reproduce transport races.
+"""
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("QT_QUICK_BACKEND", "software")
+
+try:
+    from PySide6.QtCore import QObject, QCoreApplication, QEvent, QMetaObject, QUrl, Q_ARG, Q_RETURN_ARG, qInstallMessageHandler
+    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtQml import QQmlComponent, QQmlEngine
+    from PySide6.QtTest import QTest
+except ImportError:
+    if "--require-runtime" in sys.argv:
+        raise SystemExit("PySide6 is required for bridge-process tests")
+    print("SKIP: PySide6 is unavailable; use --require-runtime in CI")
+    raise SystemExit(0)
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = QGuiApplication.instance() or QGuiApplication([])
+
+
+def variant(value):
+    return value.toVariant() if hasattr(value, "toVariant") else value
+
+
+def call(obj, method, *args):
+    # Production callers pass JavaScript arrays. A Python list in QVariant is a
+    # Qt sequence wrapper, for which Array.isArray correctly returns false.
+    engine = QQmlEngine.contextForObject(obj).engine()
+    args = [engine.evaluate(json.dumps(arg)) if isinstance(arg, (list, dict)) else arg for arg in args]
+    return variant(QMetaObject.invokeMethod(obj, method, Q_RETURN_ARG("QVariant"),
+                   *[Q_ARG("QVariant", arg) for arg in args]))
+
+
+class BridgeProcessTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="mm-bridge-process-")
+        self.addCleanup(self.temp.cleanup)
+        imports = Path(self.temp.name)
+        quickshell = imports / "Quickshell"
+        io = quickshell / "Io"
+        io.mkdir(parents=True)
+        (quickshell / "qmldir").write_text("module Quickshell\nScope 1.0 Scope.qml\n")
+        (quickshell / "Scope.qml").write_text("import QtQml\nQtObject { default property list<QtObject> data }\n")
+        (io / "qmldir").write_text("module Quickshell.Io\nProcess 1.0 Process.qml\nStdioCollector 1.0 StdioCollector.qml\n")
+        (io / "StdioCollector.qml").write_text(
+            'import QtQml\nQtObject { property string text: ""; signal streamFinished() }\n')
+        (io / "Process.qml").write_text('''import QtQml
+QtObject {
+    property var command: []
+    property bool running: false
+    property bool failStart: false
+    property QtObject stdout
+    property int starts: 0
+    property var kills: []
+    signal started()
+    signal exited(int code, int status)
+    onRunningChanged: if (running) {
+        starts++;
+        if (failStart) running = false;
+        else started();
+    }
+    function output(payload) {
+        stdout.text = payload;
+        stdout.streamFinished();
+    }
+    function finish(code, status) {
+        running = false;
+        exited(code, status);
+    }
+    function complete(payload, code, status) {
+        output(payload);
+        finish(code, status);
+    }
+    function exitBeforeOutput(payload, code, status) {
+        finish(code, status);
+        output(payload);
+    }
+    function signal(number) { kills = kills.concat([number]); }
+}
+''')
+        self.warnings = []
+        previous = qInstallMessageHandler(lambda kind, context, text: self.warnings.append(text))
+        self.addCleanup(lambda: qInstallMessageHandler(previous))
+        self.engine = QQmlEngine()
+        self.engine.addImportPath(str(imports))
+        self.component = QQmlComponent(self.engine, QUrl.fromLocalFile(str(ROOT / "companion-shell/BridgeProcess.qml")))
+        self.assertEqual(self.component.status(), QQmlComponent.Ready,
+                         "\n".join(error.toString() for error in self.component.errors()))
+        self.request = self.component.create()
+        self.assertIsNotNone(self.request)
+        self.worker = self.request.findChild(QObject, "bridgeWorker")
+        self.assertIsNotNone(self.worker)
+        self.results = []
+        self.running_at_finish = []
+        self.request.finished.connect(self.record)
+
+    def tearDown(self):
+        self.request.deleteLater()
+        self.component.deleteLater()
+        self.engine.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        self.assertEqual(self.warnings, [])
+
+    def record(self, result):
+        self.results.append(variant(result))
+        self.running_at_finish.append(self.request.property("running"))
+
+    def start(self, command=None):
+        command = ["bridge-fixture", "status"] if command is None else command
+        self.assertTrue(call(self.request, "start", command))
+        self.assertTrue(self.request.property("running"))
+
+    def finish(self, payload, code=0, status=0):
+        call(self.worker, "complete", payload, code, status)
+        QTest.qWait(10)
+
+    def test_valid_reply_finishes_after_releasing_busy_state(self):
+        self.start()
+        expected = {"ok": True, "value": {"wifi": None}}
+        self.finish(json.dumps(expected))
+        self.assertEqual(self.results, [expected])
+        self.assertEqual(self.running_at_finish, [False])
+        self.assertFalse(self.request.property("running"))
+
+    def test_stdout_eof_does_not_finish_a_running_process(self):
+        self.start()
+        call(self.worker, "output", '{"ok":true,"value":1}')
+        QTest.qWait(30)
+        self.assertEqual(self.results, [])
+        self.assertTrue(self.request.property("running"))
+        self.assertFalse(call(self.request, "start", ["another-request"]))
+        call(self.worker, "finish", 0, 0)
+        QTest.qWait(10)
+        self.assertEqual(self.results, [{"ok": True, "value": 1}])
+
+    def test_exit_signal_before_stream_callback_keeps_reply(self):
+        self.start()
+        call(self.worker, "exitBeforeOutput", '{"ok":true,"value":2}', 0, 0)
+        QTest.qWait(10)
+        self.assertEqual(self.results, [{"ok": True, "value": 2}])
+
+    def test_malformed_scalar_array_and_missing_ok_are_rejected(self):
+        for payload in ("", "{", "null", "true", "42", '"ok"', "[]", "{}", '{"ok":1}', '{"ok":"true"}'):
+            with self.subTest(payload=payload):
+                self.start()
+                self.finish(payload)
+                self.assertEqual(self.results[-1], {"ok": False, "error": "invalid-response"})
+
+    def test_ok_reply_cannot_hide_nonzero_exit_or_crash(self):
+        for code, status in ((1, 0), (0, 1), (9, 1)):
+            with self.subTest(code=code, status=status):
+                self.start()
+                self.finish('{"ok":true,"value":1}', code, status)
+                self.assertEqual(self.results[-1], {"ok": False, "error": "process-exit"})
+
+    def test_normal_bridge_error_preserves_specific_message(self):
+        expected = {"ok": False, "error": "window-closed", "message": "창이 닫혔습니다."}
+        for code in (0, 1):
+            with self.subTest(code=code):
+                self.start()
+                self.finish(json.dumps(expected), code, 0)
+                self.assertEqual(self.results[-1], expected)
+
+    def test_failed_start_releases_request_without_exit_signal(self):
+        self.worker.setProperty("failStart", True)
+        self.start()
+        self.assertFalse(self.worker.property("running"))
+        self.assertFalse(call(self.request, "start", ["while-starting"]))
+        QTest.qWait(1150)
+        self.assertEqual(self.results, [{"ok": False, "error": "process-exit"}])
+        self.assertFalse(self.request.property("running"))
+        self.worker.setProperty("failStart", False)
+        self.start()
+        self.finish('{"ok":true}')
+        self.assertTrue(self.results[-1]["ok"])
+
+    def test_deadline_waits_for_killed_process_exit_and_reports_timeout(self):
+        self.request.setProperty("timeoutMs", 30)
+        self.start()
+        call(self.worker, "output", '{"ok":true}')
+        QTest.qWait(80)
+        self.assertEqual(variant(self.worker.property("kills")), [9])
+        self.assertEqual(self.results, [])
+        self.assertTrue(self.request.property("running"))
+        call(self.worker, "finish", 9, 1)
+        QTest.qWait(10)
+        self.assertEqual(self.results, [{"ok": False, "error": "timeout"}])
+        self.assertFalse(self.request.property("running"))
+        self.request.setProperty("timeoutMs", 45000)
+        self.start()
+        self.finish('{"ok":true}')
+        self.assertTrue(self.results[-1]["ok"])
+
+    def test_next_request_never_reuses_previous_stdout(self):
+        self.start()
+        self.finish('{"ok":true,"value":"old"}')
+        self.start()
+        call(self.worker, "finish", 0, 0)
+        QTest.qWait(10)
+        self.assertEqual(self.results, [{"ok": True, "value": "old"},
+                                        {"ok": False, "error": "invalid-response"}])
+
+    def test_duplicate_and_stale_completions_are_ignored(self):
+        self.start()
+        ticket = self.worker.property("ticket")
+        call(self.worker, "complete", '{"ok":true,"value":1}', 0, 0)
+        call(self.worker, "finish", 0, 0)
+        QTest.qWait(10)
+        self.assertEqual(len(self.results), 1)
+        self.start()
+        call(self.request, "complete", ticket, 0, 0)
+        self.assertEqual(len(self.results), 1)
+        self.assertTrue(self.request.property("running"))
+        self.finish('{"ok":true,"value":2}')
+        self.assertEqual(self.results[-1], {"ok": True, "value": 2})
+
+    def test_busy_start_does_not_replace_command_or_add_another_process(self):
+        self.start(["first", "argument"])
+        self.assertFalse(call(self.request, "start", ["second"]))
+        self.assertEqual(self.worker.property("starts"), 1)
+        self.assertEqual(variant(self.worker.property("command")), ["first", "argument"])
+        self.finish('{"ok":true}')
+
+    def test_invalid_commands_do_not_acquire_busy_state(self):
+        for command in ([], "echo not-an-array", {}, None):
+            with self.subTest(command=command):
+                self.assertFalse(call(self.request, "start", command))
+                self.assertFalse(self.request.property("running"))
+        self.assertEqual(self.worker.property("starts"), 0)
+
+
+if __name__ == "__main__":
+    unittest.main(argv=[arg for arg in sys.argv if arg != "--require-runtime"])

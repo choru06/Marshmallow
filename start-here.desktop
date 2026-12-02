@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Marshmallow — Start Here
+Name[ko]=마시멜로 시작하기
+Comment=Check your computer and prepare the Marshmallow theme
+Comment[ko]=환경을 확인하고 마시멜로 테마를 준비해요
+Exec=python3 -B -c "import os,pathlib,sys,urllib.parse; k=sys.argv[1]; u=urllib.parse.urlparse(k); p=urllib.parse.unquote(u.path) if u.scheme=='file' else k; f=str(pathlib.Path(p).resolve().with_name('start_here.py')); os.execv(sys.executable,[sys.executable,'-B',f])" %k
+Icon=preferences-desktop-theme
+Terminal=false
+Categories=Settings;DesktopSettings;

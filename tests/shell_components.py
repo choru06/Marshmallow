@@ -1,45 +1,130 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Exercise single shell components with real pointer events, off screen.
-
-The components are copied next to the test with a small stand-in for the shell runtime,
-then run with Qt's own test runner. Nothing is shown and no session is needed."""
+"""Run every QML suite with real Qt input and isolated native-service fixtures."""
 from pathlib import Path
+import argparse
+import importlib.util
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+from qml_fixtures import prepare_imports
 
 ROOT = Path(__file__).resolve().parents[1]
 SHELL = ROOT / "companion-shell"
-PARTS = ("Segmented.qml", "ListRow.qml", "AdjustRow.qml", "LevelBar.qml", "TouchButton.qml", "PressSurface.qml",
-         "PointerPull.qml", "SurfaceShadow.qml", "ShellGlyph.qml", "Mascot.qml", "Island.qml", "design.js")
+QML_TESTS = ROOT / "tests/qml"
+
+
+def runner_command(env):
+    """Probe Qt 6, rejecting empty qtchooser wrappers and missing shared libraries."""
+    commands = []
+    try:
+        if importlib.util.find_spec("PySide6.QtQuickTest"):
+            commands.append([sys.executable, str(ROOT / "tests/qml_runner.py")])
+    except (ModuleNotFoundError, ImportError):
+        pass
+    paths = ("/usr/lib/qt6/bin/qmltestrunner", "/usr/lib64/qt6/bin/qmltestrunner",
+             shutil.which("qmltestrunner6"), shutil.which("qmltestrunner"))
+    commands.extend([[p] for p in dict.fromkeys(paths) if p and os.access(p, os.X_OK)])
+    diagnostics = []
+    with tempfile.TemporaryDirectory(prefix="mm-qt-probe-") as folder:
+        probe = Path(folder) / "tst_runtime.qml"
+        probe.write_text('import QtQuick\nimport QtTest\n'
+                         'TestCase { name: "RuntimeProbe"; function test_runtime() { verify(true); } }\n')
+        for command in commands:
+            try:
+                result = subprocess.run([*command, "-input", str(probe)], env=env,
+                                        capture_output=True, text=True, timeout=20)
+            except (OSError, subprocess.TimeoutExpired) as error:
+                diagnostics.append(f"{command[0]}: {error}")
+                continue
+            output = result.stdout + result.stderr
+            if result.returncode == 0 and re.search(r"Using QtTest library 6\.", output) and "Totals:" in output:
+                return command
+            diagnostics.append(f"{command[0]} (exit {result.returncode}):\n{output[-2000:]}")
+    if diagnostics:
+        print("Qt 6 runtime probe diagnostics:\n" + "\n".join(diagnostics), file=sys.stderr)
+    return None
+
+
+def prepare_component(suite, work):
+    name = suite.stem[4:]
+    shutil.copytree(SHELL, work / "shell")
+    fixtures = QML_TESTS / (name + "-stubs")
+    if name == "launcher_search":
+        fixtures = QML_TESTS / "launcher"
+    if fixtures.is_dir():
+        shutil.copytree(fixtures, work / "shell", dirs_exist_ok=True)
+    if name == "dock":
+        from dock_fixture import prepare_dock_fixture
+        prepare_dock_fixture(SHELL / "ScreenShell.qml", work / "shell/DockFixture.qml")
+    for helper in QML_TESTS.glob("*.qml"):
+        if not helper.name.startswith("tst_"):
+            shutil.copy2(helper, work / helper.name)
+    palettes = ".pragma library\n"
+    for key, filename in (("light", "palettes.json"), ("dark", "dark-palettes.json")):
+        values = json.loads((ROOT / "source" / filename).read_text())
+        palettes += f"var {key} = {json.dumps(values, ensure_ascii=False)};\n"
+    (work / "TestPalettes.js").write_text(palettes, encoding="utf-8")
+    destination = work / suite.name
+    shutil.copy2(suite, destination)
+    return destination, QML_TESTS / "stubs"
+
+
+def run_suite(command, suite, env):
+    with tempfile.TemporaryDirectory(prefix="mm-qml-") as folder:
+        work = Path(folder)
+        # Keep storage suites' production imports and delayed FileView completion.
+        if 'import "../../companion-shell' in suite.read_text():
+            source, imports = suite, prepare_imports(work / "imports")
+        else:
+            source, imports = prepare_component(suite, work)
+        try:
+            result = subprocess.run([*command, "-input", str(source), "-import", str(imports)],
+                                    env=env, cwd=work, capture_output=True, text=True, timeout=120)
+        except subprocess.TimeoutExpired as error:
+            print(f"[{suite.stem[4:]}]\nFAIL: suite exceeded 120 seconds\n{error}")
+            return False
+        output = result.stdout + result.stderr
+        ran_tests = "Totals:" in output
+        warnings = any(line.startswith(("QWARN", "file:", "qrc:")) for line in output.splitlines())
+        passed = result.returncode == 0 and ran_tests and not warnings
+        print(f"[{suite.stem[4:]}]")
+        if passed:
+            print("\n".join(line for line in output.splitlines() if line.startswith(("PASS", "Totals:"))))
+        else:
+            print(output.rstrip() or "Qt Quick Test returned no output.")
+            if warnings:
+                print("FAIL: QML warnings are regressions even when QtTest reports a pass.")
+            if not ran_tests:
+                print("FAIL: Qt Quick Test did not execute a suite.")
+        return passed
 
 
 def main():
-    # Prefer Qt 6's own runner. A bare qmltestrunner on PATH can be a wrapper that prints nothing.
-    runner = next((path for path in ("/usr/lib/qt6/bin/qmltestrunner", "/usr/lib64/qt6/bin/qmltestrunner",
-                                     shutil.which("qmltestrunner6"), shutil.which("qmltestrunner"))
-                   if path and os.access(path, os.X_OK)), None)
-    if not runner:
-        print("건너뜀: qmltestrunner를 찾을 수 없습니다.")
-        return 0
-    with tempfile.TemporaryDirectory(prefix="mm-qml-") as folder:
-        work = Path(folder)
-        (work / "shell/icons").mkdir(parents=True)
-        for name in PARTS:
-            shutil.copy2(SHELL / name, work / "shell" / name)
-        shutil.copy2(SHELL / "icons/Fluent.js", work / "shell/icons/Fluent.js")
-        shutil.copy2(ROOT / "tests/qml/tst_components.qml", work / "tst_components.qml")
-        env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software")
-        result = subprocess.run([runner, "-input", str(work / "tst_components.qml"),
-                                 "-import", str(ROOT / "tests/qml/stubs")],
-                                env=env, cwd=work, text=True, capture_output=True, timeout=120)
-        lines = [line for line in (result.stdout + result.stderr).splitlines()
-                 if line.startswith(("PASS", "FAIL", "Totals", "   Loc", "   Actual", "   Expected", "QWARN", "  "))]
-        print("\n".join(lines[-40:]) or (result.stdout + result.stderr)[-3000:])
-        return result.returncode
+    suites = sorted(QML_TESTS.glob("tst_*.qml"))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--suite", action="append", choices=[p.stem[4:] for p in suites],
+                        help="Run a named suite; repeat to select several.")
+    parser.add_argument("--require-runtime", action="store_true",
+                        help="Fail instead of skipping when a working Qt 6 runtime is unavailable.")
+    args = parser.parse_args()
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software")
+    command = runner_command(env)
+    if not command:
+        print("실패: Qt 6 테스트 런타임을 찾을 수 없습니다." if args.require_runtime
+              else "건너뜀: Qt 6 테스트 런타임을 찾을 수 없습니다.")
+        return int(args.require_runtime)
+    selected = [suite for suite in suites if not args.suite or suite.stem[4:] in args.suite]
+    if not selected:
+        print("FAIL: no QML suites were discovered.")
+        return 1
+    results = [run_suite(command, suite, env) for suite in selected]
+    print(f"Suites: {sum(results)} passed, {len(results) - sum(results)} failed, {len(results)} discovered")
+    return int(not all(results))
 
 
 if __name__ == "__main__":

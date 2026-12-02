@@ -8,7 +8,21 @@ From the repository root on Linux, run the checks below. They install and remove
 
 ```sh
 python3 -B tests/verify.py
+python3 -B tests/test_security.py
+python3 -B tests/test_system_surfaces.py
+python3 -B tests/test_start_here.py
+node --test tests/test_*.js
 ```
+
+셸 UI를 바꿀 때에는 Qt 6 Quick Test 또는 PySide6가 필요합니다. CI는 PySide6-Essentials 6.12.1을 별도 환경에 설치하고 다음 검사를 필수로 실행합니다. 오프스크린 소프트웨어 렌더링도 Qt가 연결하는 시스템 GL/EGL 라이브러리가 필요하며, Ubuntu에서는 `libgl1 libegl1`을 설치합니다. `--require-runtime`은 런타임이 없을 때 검사를 통과시키지 않고 실행 진단을 출력합니다.
+
+```sh
+python3 -B tests/shell_components.py --require-runtime
+python3 -B tests/test_memo_input.py --require-runtime
+QT_QPA_PLATFORM=offscreen python3 -B tests/test_start_here_ui.py
+```
+
+`shell_components.py`는 `tests/qml/tst_*.qml` 전체를 자동으로 찾습니다. 서로 다른 PR에서 같은 이름으로 만든 검사는 의도를 보존해 별도 파일로 남겨 주세요. 특정 회귀를 수정하는 동안에는 `--suite 이름`으로 좁혀 실행할 수 있으며, 최종 통합 후보에서는 전체 검사를 실행합니다. 런타임 탐색 실패, 실행된 테스트가 없음, QML 경고는 CI 실패로 처리합니다. Node 검사도 `tests/test_*.js` 전체를 실행해 기존 개인화·새 재질·설정 이전 검사가 함께 남도록 합니다.
 
 설치 목록을 직접 확인하려면 임시 데이터 경로를 지정하세요. / To inspect the planned files and try the installer yourself, use a temporary data directory.
 
@@ -28,3 +42,18 @@ python3 -B tests/verify.py
 - 변경 이유와 재현 절차, 검사 결과를 적어 주세요. / Describe the reason for the change, steps to reproduce and check results.
 - 화면·입력 변경은 한글 표시, 가로·세로 배치, 주요 터치 영역(최소 48×48 논리 px), 움직임 줄이기 중 확인한 항목을 적어 주세요. 실기기와 가상 화면을 구분해 주세요. / For UI changes, report which checks you ran for Korean text, both orientations, primary touch targets (at least 48×48 logical px) and reduced motion. Identify the physical device or virtual display used.
 - 공유할 캡처와 로그에서 사용자 이름, 개인 경로, 창 제목을 가려 주세요. / Redact usernames, personal paths and window titles from screenshots and logs.
+
+## 셸 개인화 검사 / Shell personalization checks
+
+커스터마이징·위젯·아일랜드를 바꿨다면 아래 검사도 실행하세요. Node는 순수 설정 스키마를, Qt Quick Test는 실제 QML과 포인터·키보드·합성 터치를 검사합니다. 서비스와 저장 경합은 테스트 대역을 사용합니다.
+
+```sh
+node --test tests/test_*.js
+python3 -B tests/shell_components.py --require-runtime
+```
+
+Qt 6 qmltestrunner가 없으면 별도 Python 가상 환경에 `PySide6-Essentials==6.12.1`을 설치할 수 있습니다. `--require-runtime`은 실행 환경이 없을 때 실패하게 하며 CI에서도 사용합니다. 기본 설치·제거 검사는 계속 Python 표준 라이브러리만 필요합니다.
+
+새 화면의 사용법과 실제로 확인한 범위는 [개인화 안내](docs/PERSONALIZATION.ko.md)에 기록합니다. Quickshell·KWin이 있는 환경에서는 `python3 -B tests/shell_smoke.py`도 실행하고, 네이티브 세션 검사를 하지 못했다면 PR에 명시하세요.
+
+새 검증 기록은 [통합 검토 기록](docs/INTEGRATION-REVIEW.ko.md)의 실행 환경과 범위를 따라 작성하세요. 모의 서비스가 있는 Qt 검사, 가상 Wayland 세션, 물리 기기 검사를 구분하고 실행하지 않은 검사를 통과 수에 포함하지 않습니다.

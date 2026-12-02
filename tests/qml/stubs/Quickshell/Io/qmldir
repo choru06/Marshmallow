@@ -1,2 +1,4 @@
 module Quickshell.Io
 FileView 1.0 FileView.qml
+singleton FileViewError 1.0 FileViewError.qml
+singleton TestFileStore 1.0 TestFileStore.qml

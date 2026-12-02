@@ -7,9 +7,13 @@ import QtQuick.Layouts
 GridLayout {
     id: settings
     required property var theme
+    readonly property var options: theme.editingOptions
     property bool blurAvailable: false
     signal switchNotifier(bool toShell)
-    readonly property bool moving: theme.animationsEnabled && !theme.reducedMotion
+    property var notificationState: null
+    readonly property bool moving: options.animationsEnabled && !options.reducedMotion
+    property string selectedSection: "appearance"
+    signal openMotionSettings()
     columns: width >= 620 ? 2 : 1
     columnSpacing: 28
     rowSpacing: 20
@@ -28,68 +32,44 @@ GridLayout {
         spacing: 10
     }
 
+    Segmented {
+        objectName: "customizationSections"
+        theme: settings.theme
+        Layout.fillWidth: true
+        Layout.columnSpan: settings.columns
+        label: "꾸미기 영역"
+        options: [["appearance", "모양"], ["widgets", "위젯"], ["island", "아일랜드"], ["profiles", "프리셋"]]
+        current: settings.selectedSection
+        onChosen: value => settings.selectedSection = value
+    }
+
+    Caption {
+        objectName: "customizationSectionHelp"
+        Layout.columnSpan: settings.columns
+        wrapMode: Text.Wrap
+        text: settings.selectedSection === "appearance" ? "완성된 테마로 시작하고, 직접 조합은 원할 때 열어 보세요."
+            : settings.selectedSection === "widgets" ? "위젯은 바탕 화면에 놓는 시계·달력·할 일 같은 카드입니다."
+            : settings.selectedSection === "island" ? "아일랜드는 화면 위쪽에서 타이머·음악처럼 진행 중인 일을 보여 줍니다."
+            : "프리셋은 이름을 붙여 저장한 꾸밈입니다. 모양과 위젯·아일랜드 구성을 함께 불러옵니다."
+        Accessible.role: Accessible.StaticText
+    }
+
+    ThemeStudio {
+        visible: settings.selectedSection === "appearance"
+        theme: settings.theme
+        blurAvailable: settings.blurAvailable
+        Layout.fillWidth: true
+        Layout.columnSpan: settings.columns
+        onOpenProfiles: settings.selectedSection = "profiles"
+    }
+
     ColumnLayout {
+        visible: settings.selectedSection === "appearance"
         Layout.fillWidth: true
         Layout.preferredWidth: 1
         Layout.alignment: Qt.AlignTop
         spacing: 20
 
-        Section {
-            Caption { text: "색상" }
-            GridLayout {
-                Layout.fillWidth: true
-                columns: width >= 320 ? 4 : 2
-                columnSpacing: 8
-                rowSpacing: 8
-                Repeater {
-                    model: settings.theme.flavours
-                    Button {
-                        id: swatch
-                        required property string modelData
-                        readonly property var sample: settings.theme.palettes[modelData]
-                        readonly property bool chosen: settings.theme.flavour === modelData
-                        objectName: "colour" + modelData
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: 1
-                        implicitHeight: 96
-                        focusPolicy: Qt.StrongFocus
-                        Accessible.name: sample.name
-                        Accessible.role: Accessible.RadioButton
-                        Accessible.checkable: true
-                        Accessible.checked: chosen
-                        onClicked: settings.theme.setOption("flavour", modelData)
-                        background: Rectangle {
-                            radius: 20
-                            color: swatch.down || swatch.visualFocus ? settings.theme.pressed : swatch.sample.card
-                            border.width: swatch.chosen ? 2 : 0
-                            border.color: swatch.sample.berry
-                        }
-                        contentItem: Item {
-                            Column {
-                                anchors.centerIn: parent
-                                spacing: 10
-                                Item {
-                                    anchors.horizontalCenter: parent.horizontalCenter
-                                    width: 46
-                                    height: 28
-                                    Rectangle { width: 28; height: 28; radius: 14; color: swatch.sample.tint }
-                                    Rectangle { x: 18; width: 28; height: 28; radius: 14; color: swatch.sample.berry }
-                                }
-                                Text {
-                                    anchors.horizontalCenter: parent.horizontalCenter
-                                    text: swatch.sample.name
-                                    color: swatch.sample.ink
-                                    font.family: settings.theme.fontFamily
-                                    font.variableAxes: settings.theme.fontAxes(swatch.chosen ? Font.Bold : Font.Normal)
-                                    font.weight: swatch.chosen ? Font.Bold : Font.Normal
-                                    font.pixelSize: settings.theme.typeScale.caption + 1
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
         Section {
             Caption { text: "화면 모드" }
             Segmented {
@@ -98,50 +78,46 @@ GridLayout {
                 Layout.fillWidth: true
                 label: "화면 모드"
                 options: [["system", "시스템"], ["light", "밝게"], ["dark", "어둡게"], ["evening", "저녁에"]]
-                current: settings.theme.appearanceMode
+                current: settings.options.appearanceMode
                 onChosen: value => settings.theme.setOption("appearanceMode", value)
             }
             Caption {
-                visible: settings.theme.appearanceMode === "evening"
-                text: "저녁 7시부터 아침 7시까지 어둡게 표시합니다."
+                visible: settings.options.appearanceMode === "evening"
+                text: settings.options.nightStartHour === settings.options.nightEndHour
+                    ? "시작과 끝이 같으면 자동으로 어두워지지 않습니다."
+                    : settings.options.nightStartHour + "시부터 " + settings.options.nightEndHour + "시까지 어둡게 표시합니다."
                 wrapMode: Text.Wrap
+            }
+            Group {
+                theme: settings.theme
+                visible: settings.options.appearanceMode === "evening"
+                AdjustRow {
+                    theme: settings.theme
+                    title: "시작 시각"
+                    keyName: "nightStartHour"
+                    value: settings.options.nightStartHour
+                    minimum: 0
+                    maximum: 23
+                    increment: 1
+                    unit: "시"
+                    onSettled: amount => settings.theme.setOption("nightStartHour", amount)
+                }
+                AdjustRow {
+                    theme: settings.theme
+                    title: "끝 시각"
+                    keyName: "nightEndHour"
+                    value: settings.options.nightEndHour
+                    minimum: 0
+                    maximum: 23
+                    increment: 1
+                    unit: "시"
+                    divider: false
+                    onSettled: amount => settings.theme.setOption("nightEndHour", amount)
+                }
             }
             Caption {
                 visible: settings.theme.requestedDark && !settings.theme.isDark
                 text: "어두운 색상 파일을 읽을 수 없어 밝은 색상을 사용합니다."
-                wrapMode: Text.Wrap
-            }
-        }
-        Section {
-            Caption { text: "표면 재질" }
-            Segmented {
-                objectName: "material"
-                theme: settings.theme
-                Layout.fillWidth: true
-                label: "표면 재질"
-                options: [["milk", "우유빛"], ["wallpaper", "배경빛"], ["translucent", "반투명"]]
-                current: settings.theme.material
-                onChosen: value => settings.theme.setOption("material", value)
-            }
-            Group {
-                theme: settings.theme
-                visible: settings.theme.material === "translucent"
-                AdjustRow {
-                    theme: settings.theme
-                    title: "불투명도"
-                    keyName: "opacityPercent"
-                    value: settings.theme.opacityPercent
-                    minimum: 82
-                    maximum: 96
-                    increment: 2
-                    unit: "%"
-                    divider: false
-                    onSettled: amount => settings.theme.setOption("opacityPercent", amount)
-                }
-            }
-            Caption {
-                visible: settings.theme.material === "translucent" && !settings.blurAvailable
-                text: "이 화면에서는 배경빛으로 표시합니다."
                 wrapMode: Text.Wrap
             }
         }
@@ -153,13 +129,14 @@ GridLayout {
                 Layout.fillWidth: true
                 label: "글꼴"
                 options: [["rounded", "둥근 글꼴"], ["suit", "SUIT"], ["system", "시스템"]]
-                current: settings.theme.fontChoice
+                current: settings.options.fontChoice
                 onChosen: value => settings.theme.setOption("fontChoice", value)
             }
         }
     }
 
     ColumnLayout {
+        visible: settings.selectedSection === "appearance"
         Layout.fillWidth: true
         Layout.preferredWidth: 1
         Layout.alignment: Qt.AlignTop
@@ -167,16 +144,44 @@ GridLayout {
 
         Section {
             Caption { text: "움직임" }
+            Segmented {
+                objectName: "pressResponse"
+                theme: settings.theme
+                Layout.fillWidth: true
+                label: "누를 때의 반응"
+                options: [["classic", "기본"], ["squish", "말랑"], ["lift", "둥실"], ["tilt", "갸웃"]]
+                current: settings.options.pressResponse
+                onChosen: value => settings.theme.setOption("pressResponse", value)
+            }
+            Caption {
+                text: !settings.moving || settings.options.motionDistance === 0 || settings.options.motionStrength === 0
+                    ? "움직임을 줄였을 때는 위치와 모양이 움직이지 않습니다. 고른 반응은 기억해 두어요."
+                    : "버튼을 누를 때 살짝 말랑해지거나 떠오르거나 고개를 기울여요. 테마를 바꿔도 이 선택은 유지됩니다."
+                wrapMode: Text.Wrap
+                Accessible.role: Accessible.StaticText
+            }
+            InteractionPreview {
+                theme: settings.theme
+                Layout.fillWidth: true
+            }
             Group {
                 theme: settings.theme
+                ListRow {
+                    objectName: "openMotionSettings"
+                    theme: settings.theme
+                    text: "디저트 모션 스튜디오"
+                    note: "움직임 스타일·디저트 질감·나만의 레시피"
+                    symbol: "preferences-desktop-color"
+                    onClicked: settings.openMotionSettings()
+                }
                 ListRow {
                     objectName: "animationsToggle"
                     theme: settings.theme
                     toggle: true
                     text: "애니메이션"
                     note: "끄면 모든 전환이 바로 끝납니다"
-                    current: settings.theme.animationsEnabled
-                    onClicked: settings.theme.setOption("animationsEnabled", !current)
+                    current: settings.options.animationsEnabled
+                    onClicked: settings.theme.toggleOption("animationsEnabled")
                 }
                 ListRow {
                     objectName: "reducedMotionToggle"
@@ -184,47 +189,31 @@ GridLayout {
                     toggle: true
                     text: "움직임 줄이기"
                     note: "이동과 반동 없이 페이드만 남깁니다"
-                    enabled: settings.theme.animationsEnabled
-                    current: settings.theme.reducedMotion
-                    onClicked: settings.theme.setOption("reducedMotion", !current)
-                }
-                AdjustRow {
-                    theme: settings.theme
-                    enabled: settings.theme.animationsEnabled
-                    title: "속도"
-                    keyName: "speed"
-                    value: settings.theme.speed
-                    minimum: 0.5
-                    maximum: 2
-                    increment: 0.25
-                    unit: "배"
-                    onSettled: amount => settings.theme.setOption("speed", amount)
-                }
-                AdjustRow {
-                    theme: settings.theme
-                    enabled: settings.moving
-                    title: "눌림 강도"
-                    keyName: "motionStrength"
-                    value: settings.theme.motionStrength
-                    minimum: 0
-                    maximum: 2
-                    increment: 0.25
-                    unit: "배"
-                    onSettled: amount => settings.theme.setOption("motionStrength", amount)
-                }
-                AdjustRow {
-                    theme: settings.theme
-                    enabled: settings.moving
-                    title: "이동 거리"
-                    keyName: "motionDistance"
-                    value: settings.theme.motionDistance
-                    minimum: 0
-                    maximum: 24
-                    increment: 4
-                    unit: "px"
+                    enabled: settings.options.animationsEnabled
+                    current: settings.options.reducedMotion
                     divider: false
-                    onSettled: amount => settings.theme.setOption("motionDistance", amount)
+                    onClicked: settings.theme.toggleOption("reducedMotion")
                 }
+            }
+        }
+        Section {
+            Caption { text: "터치" }
+            Group {
+                theme: settings.theme
+                ListRow {
+                    objectName: "touchGesturesToggle"
+                    theme: settings.theme
+                    toggle: true
+                    text: "스와이프 제스처"
+                    note: "독·패널·앱 분류·알림을 밀어서 조작합니다"
+                    current: settings.theme.touchGesturesEnabled
+                    divider: false
+                    onClicked: settings.theme.setOption("touchGesturesEnabled", !current)
+                }
+            }
+            Caption {
+                text: "움직임을 줄여도 제스처는 사용할 수 있습니다. 모든 동작은 버튼으로도 할 수 있습니다."
+                wrapMode: Text.Wrap
             }
         }
         Section {
@@ -236,49 +225,51 @@ GridLayout {
                     theme: settings.theme
                     toggle: true
                     text: "독 자동 숨기기"
-                    current: settings.theme.dockAutoHide
-                    onClicked: settings.theme.setOption("dockAutoHide", !current)
-                }
-                ListRow {
-                    objectName: "desktopWidgetToggle"
-                    theme: settings.theme
-                    toggle: true
-                    text: "바탕 화면 카드"
-                    note: "시각과 마시멜로를 바탕 화면에 둡니다"
-                    current: settings.theme.desktopWidget
-                    onClicked: settings.theme.setOption("desktopWidget", !current)
+                    current: settings.options.dockAutoHide
+                    onClicked: settings.theme.toggleOption("dockAutoHide")
                 }
                 ListRow {
                     objectName: "shellNotificationsToggle"
                     theme: settings.theme
                     toggle: true
                     text: "알림을 셸에서 표시"
-                    note: "Plasma 알림 위젯을 대신합니다"
-                    current: settings.theme.shellNotifications
+                    note: settings.notificationState && settings.notificationState.message
+                        ? settings.notificationState.message : "Plasma 알림 위젯을 대신합니다"
+                    current: settings.notificationState ? settings.notificationState.shellEnabled : settings.options.shellNotifications
+                    enabled: !settings.notificationState || (!settings.notificationState.busy && !settings.notificationState.preparing)
                     onClicked: settings.switchNotifier(!current)
+                }
+                TouchButton {
+                    objectName: "retryNotificationRestore"
+                    theme: settings.theme
+                    width: parent.width
+                    visible: !!settings.notificationState && settings.notificationState.recoveryNeeded
+                    enabled: visible && !settings.notificationState.busy
+                    text: "이전 알림 방식 복구 다시 시도"
+                    onClicked: settings.notificationState.retryRestore()
                 }
                 ListRow {
                     objectName: "styleAppsToggle"
                     theme: settings.theme
                     toggle: true
                     text: "지원 앱에도 테마 사용"
-                    current: settings.theme.styleApps
-                    onClicked: settings.theme.setOption("styleApps", !current)
+                    current: settings.options.styleApps
+                    onClicked: settings.theme.toggleOption("styleApps")
                 }
                 ListRow {
                     objectName: "roundedEdgesToggle"
                     theme: settings.theme
                     toggle: true
                     text: "화면 모서리 둥글게"
-                    current: settings.theme.roundedEdges
-                    onClicked: settings.theme.setOption("roundedEdges", !current)
+                    current: settings.options.roundedEdges
+                    onClicked: settings.theme.toggleOption("roundedEdges")
                 }
                 AdjustRow {
                     theme: settings.theme
-                    enabled: settings.theme.roundedEdges
+                    enabled: settings.options.roundedEdges
                     title: "모서리 반경"
                     keyName: "edgeRadius"
-                    value: settings.theme.edgeRadius
+                    value: settings.options.edgeRadius
                     minimum: 0
                     maximum: 48
                     increment: 4
@@ -289,4 +280,23 @@ GridLayout {
             }
         }
     }
+    WidgetSettings {
+        visible: settings.selectedSection === "widgets"
+        theme: settings.theme
+        Layout.fillWidth: true
+        Layout.columnSpan: settings.columns
+    }
+    IslandSettings {
+        visible: settings.selectedSection === "island"
+        theme: settings.theme
+        Layout.fillWidth: true
+        Layout.columnSpan: settings.columns
+    }
+    PresetSettings {
+        visible: settings.selectedSection === "profiles"
+        theme: settings.theme
+        Layout.fillWidth: true
+        Layout.columnSpan: settings.columns
+    }
+
 }

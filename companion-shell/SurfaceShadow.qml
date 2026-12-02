@@ -5,7 +5,9 @@ import "design.js" as Design
 Canvas {
     id: shadow
     required property real cornerRadius
+    property var theme: null
     property real depth: 1
+    property real strength: theme && typeof theme.shadowStrength === "number" ? Math.max(0, Math.min(100, theme.shadowStrength)) / 100 : 1
     property bool dark: false
     readonly property color tone: dark ? "#09060a" : "#51313c"
     // Keep the surrounding layer geometry steady during a press animation.
@@ -17,6 +19,7 @@ Canvas {
     z: -1
     onCornerRadiusChanged: requestPaint()
     onDepthChanged: requestPaint()
+    onStrengthChanged: requestPaint()
     onToneChanged: requestPaint()
     onWidthChanged: requestPaint()
     onHeightChanged: requestPaint()
@@ -46,7 +49,7 @@ Canvas {
         }
         const blur = low.blur + (high.blur - low.blur) * t;
         const offset = low.y + (high.y - low.y) * t;
-        const opacity = low.opacity + (high.opacity - low.opacity) * t;
+        const opacity = (low.opacity + (high.opacity - low.opacity) * t) * Math.max(0, Math.min(1, strength));
         // Start the penumbra below the top edge so the upper face stays clear.
         const shade = p.createLinearGradient(0, padding, 0, padding + Math.max(1, bodyHeight));
         shade.addColorStop(0, Qt.rgba(tone.r, tone.g, tone.b, 0));
