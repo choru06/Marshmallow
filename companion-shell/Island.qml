@@ -197,6 +197,7 @@ FocusScope {
     MaterialSurface {
         id: pill
         theme: island.theme
+        surfaceRole: "panel"
         decorative: island.expanded
         anchors.horizontalCenter: parent.horizontalCenter
         width: island.targetWidth

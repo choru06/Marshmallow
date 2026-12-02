@@ -8,6 +8,7 @@ import "icons/Fluent.js" as Fluent
 // One notification, as a popup or as a row in the list.
 MaterialSurface {
     id: card
+    surfaceRole: "panel"
     required property var center
     required property var note
     property bool floating: false

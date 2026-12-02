@@ -21,7 +21,7 @@ PARTS = ("Segmented.qml", "ListRow.qml", "AdjustRow.qml", "LevelBar.qml", "Touch
          "TimerState.qml", "WidgetBoard.qml", "design.js")
 COMPONENT_SUITES = ("tst_components.qml", "tst_island.qml", "tst_widgets.qml")
 SETTINGS_SUITES = ("tst_settings.qml", "tst_timer_persistence.qml", "tst_controls.qml", "tst_focus_scroll.qml",
-                  "tst_island_theme.qml", "tst_themes.qml")
+                  "tst_island_theme.qml", "tst_themes.qml", "tst_theme_lab.qml")
 
 
 def runner_command():

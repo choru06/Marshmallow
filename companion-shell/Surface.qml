@@ -35,8 +35,9 @@ FocusScope {
     MaterialSurface {
         anchors.fill: parent
         theme: view.theme
+        surfaceRole: "panel"
         preserveContentColor: !view.full
-        color: view.full ? view.theme.paper : "#3d493239"
+        color: view.full ? view.theme.surfaceColor(false, "panel") : "#3d493239"
         transform: Translate { y: view.full ? view.motionOffset : 0 }
         radius: view.theme.roundedEdges ? view.theme.edgeRadius : 0
         antialiasing: radius > 0
@@ -45,6 +46,7 @@ FocusScope {
     MaterialSurface {
         id: panel
         theme: view.theme
+        surfaceRole: "panel"
         readonly property int available: Math.max(1, view.height - 2 * view.inset)
         x: view.quick ? view.width - width - view.inset : Math.round((view.width - width) / 2)
         y: (view.full ? 0 : view.quick ? view.inset : view.height - height - view.inset)

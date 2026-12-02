@@ -16,6 +16,7 @@ Item {
     }
     readonly property var samplePalette: ThemeCatalog.resolvePalette(basePalette, values, dark)
     function colorForMaterial(material) { return ThemeCatalog.surfaceTone(samplePalette, material); }
+    function materialForRole(role) { return ThemeCatalog.effectiveMaterial(values, role); }
     readonly property alias sampleTheme: sample
     implicitWidth: 264
     implicitHeight: compact ? 116 : 172
@@ -29,10 +30,12 @@ Item {
         readonly property color card: preview.samplePalette.card
         readonly property color tint: preview.samplePalette.tint
         readonly property bool customColorsEnabled: preview.values.customColorsEnabled === true
-        readonly property color berry: !customColorsEnabled && (material === "translucent" || material === "glass")
+        readonly property bool glassInk: [undefined].concat(ThemeCatalog.surfaceRoles)
+            .some(role => ThemeCatalog.isTranslucent(preview.materialForRole(role)))
+        readonly property color berry: !customColorsEnabled && glassInk
             ? Qt.tint(preview.samplePalette.berry, Qt.rgba(ink.r, ink.g, ink.b, 0.57)) : preview.samplePalette.berry
         readonly property color ink: preview.samplePalette.ink
-        readonly property color secondary: !customColorsEnabled && (material === "translucent" || material === "glass")
+        readonly property color secondary: !customColorsEnabled && glassInk
             ? Qt.tint(preview.samplePalette.secondary, Qt.rgba(ink.r, ink.g, ink.b, 0.65)) : preview.samplePalette.secondary
         readonly property color wallpaper: preview.samplePalette.wallpaper
         readonly property color stroke: Qt.tint(paper, Qt.rgba(berry.r, berry.g, berry.b, 0.24))
@@ -40,6 +43,10 @@ Item {
         readonly property color pressed: Qt.tint(tint, Qt.rgba(berry.r, berry.g, berry.b, 0.15))
         readonly property string material: preview.values.material || "milk"
         readonly property string decoration: preview.values.decoration || "none"
+        readonly property var surfaceMaterials: preview.values.surfaceMaterials || {}
+        readonly property var effectLayers: preview.values.effectLayers || []
+        readonly property int effectStrength: preview.values.effectStrength === undefined ? 55 : preview.values.effectStrength
+        readonly property string pressResponse: preview.values.pressResponse || "classic"
         readonly property int surfaceRoundness: preview.values.surfaceRoundness === undefined ? 24 : preview.values.surfaceRoundness
         readonly property int radius: surfaceRoundness
         readonly property int glossStrength: preview.values.glossStrength === undefined ? 60 : preview.values.glossStrength
@@ -54,7 +61,9 @@ Item {
         readonly property string fontFamily: preview.theme.fontFamily
         function duration(ms) { return 0; }
         function fontAxes(weight) { return preview.theme.fontAxes(weight); }
-        function surfaceColor(blurAvailable) { return preview.colorForMaterial(material); }
+        function materialForRole(role) { return preview.materialForRole(role); }
+        // Preview samples use the same opaque fallback as a surface without blur.
+        function surfaceColor(blurAvailable, role) { return preview.colorForMaterial(preview.materialForRole(role)); }
     }
 
     Rectangle {
@@ -82,13 +91,15 @@ Item {
     }
     MaterialSurface {
         id: specimen
+        objectName: "previewPanel"
         x: preview.compact ? 11 : 16
         y: preview.compact ? 14 : 24
         width: parent.width - 2 * x
         height: preview.compact ? 76 : 94
         theme: sample
+        surfaceRole: "panel"
         radius: Math.min(sample.surfaceRoundness, height / 2)
-        color: sample.surfaceColor(false)
+        color: sample.surfaceColor(false, "panel")
         SurfaceShadow {
             objectName: "previewSurfaceShadow"
             theme: sample
@@ -98,7 +109,7 @@ Item {
         Text {
             x: preview.compact ? 12 : 16
             y: preview.compact ? 11 : 15
-            width: parent.width - (preview.compact ? 54 : 88)
+            width: parent.width - (preview.compact ? 61 : 91)
             text: preview.compact ? "09:41" : "포근한 하루"
             color: sample.ink
             font.family: preview.theme.fontFamily
@@ -107,43 +118,49 @@ Item {
             font.pixelSize: preview.compact ? 15 : 19
             elide: Text.ElideRight
         }
-        Rectangle {
+        MaterialSurface {
+            objectName: "previewControl"
             x: preview.compact ? 12 : 16
-            y: preview.compact ? 35 : 47
-            width: preview.compact ? parent.width * 0.32 : Math.min(98, parent.width * 0.44)
-            height: preview.compact ? 5 : 8
-            radius: height / 2
-            color: sample.tint
-        }
-        Rectangle {
-            visible: !preview.compact
-            x: 16
-            y: 62
-            width: Math.min(66, parent.width * 0.30)
-            height: 6
-            radius: 3
-            color: sample.tint
+            y: preview.compact ? 40 : 52
+            width: preview.compact ? Math.min(54, parent.width * 0.38) : Math.min(94, parent.width * 0.43)
+            height: preview.compact ? 23 : 28
+            theme: sample
+            surfaceRole: "control"
+            decorative: false
+            radius: Math.min(sample.surfaceRoundness, height / 2)
+            color: sample.surfaceColor(false, "control")
+            border.width: 1
+            border.color: sample.stroke
+            Text {
+                anchors.centerIn: parent
+                text: preview.compact ? "♥" : "좋아요  ♥"
+                color: sample.berry
+                font.family: preview.theme.fontFamily
+                font.pixelSize: preview.compact ? 10 : 11
+            }
         }
         // A tiny, static face lets the recipe read as a friendly object at a glance.
-        Item {
+        MaterialSurface {
+            id: widgetSpecimen
+            objectName: "previewWidget"
             anchors.right: parent.right
-            anchors.rightMargin: preview.compact ? 12 : 18
+            anchors.rightMargin: preview.compact ? 10 : 14
             anchors.verticalCenter: parent.verticalCenter
-            width: preview.compact ? 29 : 48
-            height: preview.compact ? 25 : 42
-            Rectangle {
-                anchors.fill: parent
-                radius: height * 0.42
-                color: sample.tint
-                border.width: 1
-                border.color: Qt.rgba(sample.berry.r, sample.berry.g, sample.berry.b, 0.22)
-            }
+            width: preview.compact ? 32 : 50
+            height: preview.compact ? 32 : 46
+            theme: sample
+            surfaceRole: "widget"
+            decorative: false
+            radius: height * 0.36
+            color: sample.surfaceColor(false, "widget")
+            border.width: 1
+            border.color: sample.stroke
             Repeater {
                 model: [0.32, 0.68]
                 Rectangle {
                     required property real modelData
-                    x: parent.width * modelData - width / 2
-                    y: parent.height * 0.4
+                    x: widgetSpecimen.width * modelData - width / 2
+                    y: widgetSpecimen.height * 0.4
                     width: preview.compact ? 3 : 4
                     height: preview.compact ? 4 : 5
                     radius: width / 2
@@ -162,12 +179,14 @@ Item {
     }
     MaterialSurface {
         id: dockSpecimen
+        objectName: "previewDock"
         x: parent.width * 0.25
         y: parent.height - height - (preview.compact ? 8 : 12)
         width: parent.width * 0.5
         height: preview.compact ? 14 : 28
         theme: sample
-        color: sample.surfaceColor(false)
+        surfaceRole: "dock"
+        color: sample.surfaceColor(false, "dock")
         radius: height / 2
         decorative: false
         SurfaceShadow {

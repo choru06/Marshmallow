@@ -1,14 +1,18 @@
 .pragma library
 
 // Shared by Config.qml and the headless migration/backup tests. Keep this module pure.
-var schemaVersion = 3;
+var schemaVersion = 4;
 var profileVersion = 1;
 var widgetIds = ["clock", "timer", "memo", "media"];
+var materialIds = ["milk", "wallpaper", "translucent", "pudding", "glass", "jelly", "marshmallow", "porcelain", "paper", "honey", "sorbet", "knit", "sticker", "pearl"];
+var decorationIds = ["none", "sparkles", "pearls", "sprinkles", "hearts", "bows", "flowers", "moons", "cherries", "paws"];
+var effectIds = ["prism", "aurora", "sugar", "bubbles", "stitches", "foil"];
+var surfaceRoles = ["panel", "dock", "widget", "control"];
 var profileKeys = [
     "flavour", "appearanceMode", "nightStartHour", "nightEndHour", "material", "opacityPercent",
     "decoration", "surfaceRoundness", "glossStrength", "textureStrength", "decorationStrength", "shadowStrength",
-    "customColorsEnabled", "customAccent", "customTint",
-    "styleApps", "dockAutoHide", "fontChoice", "animationsEnabled", "reducedMotion", "motionStrength",
+    "customColorsEnabled", "customAccent", "customTint", "effectLayers", "effectStrength", "surfaceMaterials",
+    "styleApps", "dockAutoHide", "fontChoice", "animationsEnabled", "reducedMotion", "pressResponse", "motionStrength",
     "speed", "motionDistance", "roundedEdges", "edgeRadius", "fades", "desktopWidget", "widgetOrder",
     "widgetEnabled", "widgetPosition", "widgetSize", "widgetClockFormat", "widgetShowMascot",
     "focusMinutes", "breakMinutes", "islandEnabled", "islandShowMedia", "islandShowTimer",
@@ -20,6 +24,24 @@ function isObject(value) {
 }
 function own(object, key) {
     return Object.prototype.hasOwnProperty.call(object, key);
+}
+function clone(value) {
+    if (Array.isArray(value)) return value.map(clone);
+    if (!isObject(value)) return value;
+    var result = {};
+    Object.keys(value).forEach(function (key) {
+        // Define an own property even for JSON keys such as __proto__.
+        Object.defineProperty(result, key, {value: clone(value[key]), enumerable: true, writable: true, configurable: true});
+    });
+    return result;
+}
+function sameValue(a, b) {
+    if (a === b) return true;
+    if (a === null || b === null || typeof a !== "object" || typeof b !== "object" || Array.isArray(a) !== Array.isArray(b)) return false;
+    var keys = Object.keys(a);
+    return keys.length === Object.keys(b).length && keys.every(function (key) {
+        return own(b, key) && sameValue(a[key], b[key]);
+    });
 }
 function bounded(value, fallback, low, high) {
     return typeof value === "number" && Number.isFinite(value) ? Math.max(low, Math.min(high, value)) : fallback;
@@ -43,6 +65,19 @@ function appIds(values, fallback, limit) {
         return typeof id === "string" && /^[\w.-]{1,120}$/.test(id) && values.indexOf(id) === index;
     }).slice(0, limit) : fallback.slice();
 }
+function surfaceOverrides(value) {
+    var result = {};
+    surfaceRoles.forEach(function (role) {
+        result[role] = isObject(value) && own(value, role) ? choice(value[role], ["inherit"].concat(materialIds), "inherit") : "inherit";
+    });
+    return result;
+}
+function favoriteIds(values) {
+    return Array.isArray(values) ? values.filter(function (id, index) {
+        return typeof id === "string" && id.length <= 80 && id.trim() === id
+            && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id) && values.indexOf(id) === index;
+    }).slice(0, 32) : [];
+}
 function isNightHour(hour, start, end) {
     if (start === end) return false;
     return start > end ? hour >= start || hour < end : hour >= start && hour < end;
@@ -62,9 +97,9 @@ function normalize(data, design) {
         appearanceMode: choice(data.appearanceMode, ["system", "light", "dark", "evening"], "system"),
         nightStartHour: Math.round(bounded(data.nightStartHour, 19, 0, 23)),
         nightEndHour: Math.round(bounded(data.nightEndHour, 7, 0, 23)),
-        material: choice(data.material, ["milk", "wallpaper", "translucent", "pudding", "glass", "jelly", "marshmallow", "porcelain", "paper"], "milk"),
+        material: choice(data.material, materialIds, "milk"),
         opacityPercent: Math.round(bounded(data.opacityPercent, 90, 82, 96)),
-        decoration: choice(data.decoration, ["none", "sparkles", "pearls", "sprinkles", "hearts"], "none"),
+        decoration: choice(data.decoration, decorationIds, "none"),
         surfaceRoundness: Math.round(bounded(data.surfaceRoundness, 24, 12, 40)),
         glossStrength: Math.round(bounded(data.glossStrength, 60, 0, 100)),
         textureStrength: Math.round(bounded(data.textureStrength, 45, 0, 100)),
@@ -73,6 +108,10 @@ function normalize(data, design) {
         customColorsEnabled: flag(data.customColorsEnabled, false),
         customAccent: colour(data.customAccent, "#A34F70"),
         customTint: colour(data.customTint, "#F5CEDB"),
+        effectLayers: Array.isArray(data.effectLayers) ? unique(data.effectLayers, effectIds).slice(0, 2) : [],
+        effectStrength: Math.round(bounded(data.effectStrength, 55, 0, 100)),
+        surfaceMaterials: surfaceOverrides(data.surfaceMaterials),
+        favoriteThemes: favoriteIds(data.favoriteThemes),
         styleApps: flag(data.styleApps, false),
         dockAutoHide: flag(data.dockAutoHide, true),
         shellNotifications: flag(data.shellNotifications, false),
@@ -101,6 +140,7 @@ function normalize(data, design) {
         useSystemFont: font === "system",
         animationsEnabled: flag(data.animationsEnabled, scale > 0),
         reducedMotion: flag(data.reducedMotion, false),
+        pressResponse: choice(data.pressResponse, ["classic", "squish", "lift", "tilt"], "classic"),
         motionStrength: bounded(data.motionStrength, 1, 0, 2),
         speed: bounded(data.speed, scale > 0 ? Math.min(2, 1 / scale) : 1, 0.5, 2),
         motionDistance: Math.round(bounded(data.motionDistance, design.travel, 0, 24)),
@@ -114,7 +154,7 @@ function normalize(data, design) {
 function profile(values) {
     var result = {};
     profileKeys.forEach(function (key) {
-        if (own(values, key)) result[key] = Array.isArray(values[key]) ? values[key].slice() : values[key];
+        if (own(values, key)) result[key] = clone(values[key]);
     });
     return result;
 }
@@ -139,7 +179,8 @@ function importProfile(text, design) {
     if (typeof text !== "string" || text.length > 65536) throw new Error("설정은 64KB 이하의 JSON으로 가져와 주세요.");
     var data;
     try { data = JSON.parse(text); } catch (_) { throw new Error("JSON 형식을 확인해 주세요. 설정은 바뀌지 않았습니다."); }
-    if (!isObject(data) || data.format !== "marshmallow-customization" || data.version !== profileVersion || !isObject(data.settings))
+    if (!isObject(data) || data.format !== "marshmallow-customization" || data.version !== profileVersion || !isObject(data.settings)
+        || Object.keys(data).some(function (key) { return ["format", "version", "settings"].indexOf(key) < 0; }))
         throw new Error("마시멜로에서 내보낸 버전 1 설정을 붙여 넣어 주세요.");
     var keys = Object.keys(data.settings);
     if (keys.length === 0) throw new Error("가져올 설정이 비어 있습니다.");
@@ -148,12 +189,12 @@ function importProfile(text, design) {
         if (profileKeys.indexOf(key) < 0) throw new Error("지원하지 않는 설정이 있습니다: " + key);
         var supplied = data.settings[key];
         if ((key === "customAccent" || key === "customTint") && typeof supplied === "string") supplied = supplied.toUpperCase();
-        if (JSON.stringify(supplied) !== JSON.stringify(clean[key]))
+        if (!sameValue(supplied, clean[key]))
             throw new Error("설정값이나 범위를 확인해 주세요: " + key);
     });
     // A partial profile updates only supplied fields, preserving every other choice.
     var imported = {};
-    keys.forEach(function (key) { imported[key] = clean[key]; });
+    keys.forEach(function (key) { imported[key] = clone(clean[key]); });
     return imported;
 }
 function preset(id) {

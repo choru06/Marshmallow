@@ -35,10 +35,12 @@ def main():
     qInstallMessageHandler(message)
     app = QGuiApplication(sys.argv[:1])
     scenes = [
-        ("Material-Themes-Light.png", 1080, 1250, False, "gallery"),
-        ("Material-Themes-Dark.png", 1080, 1250, True, "gallery"),
+        ("Material-Themes-Light.png", 1080, 2250, False, "gallery"),
+        ("Material-Themes-Dark.png", 1080, 2250, True, "gallery"),
         ("Theme-Mixer.png", 940, 1500, False, "mix"),
         ("Theme-Mixer-Narrow.png", 390, 900, False, "mix"),
+        ("Theme-Effects-Light.png", 1080, 1020, False, "effects"),
+        ("Theme-Effects-Dark.png", 1080, 1020, True, "effects"),
     ]
     with tempfile.TemporaryDirectory(prefix="mm-theme-preview-") as folder:
         imports = prepare_imports(Path(folder) / "imports")
@@ -47,7 +49,8 @@ def main():
             view.engine().addImportPath(str(imports))
             view.setResizeMode(QQuickView.SizeRootObjectToView)
             view.setInitialProperties({"night": night, "mode": mode, "width": width, "height": height})
-            view.setSource(QUrl.fromLocalFile(str(ROOT / "tests/qml/ThemeShowcase.qml")))
+            scene = "ThemeEffectsShowcase.qml" if mode == "effects" else "ThemeShowcase.qml"
+            view.setSource(QUrl.fromLocalFile(str(ROOT / "tests/qml" / scene)))
             if view.status() == QQuickView.Error:
                 raise RuntimeError("Theme preview could not load")
             view.resize(width, height)

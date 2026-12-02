@@ -4,6 +4,7 @@ import QtQuick.Layouts
 // Rows that belong together share one quiet card and are separated by a hairline.
 MaterialSurface {
     id: group
+    surfaceRole: "panel"
     default property alias rows: column.data
     Layout.fillWidth: true
     implicitHeight: column.implicitHeight
