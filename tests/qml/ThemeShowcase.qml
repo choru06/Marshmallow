@@ -40,7 +40,8 @@ Rectangle {
                 }
                 Text {
                     Layout.fillWidth: true
-                    text: showcase.mode === "gallery" ? (showcase.night ? "밤에도 사랑스럽게" : "오늘은 어떤 촉감일까요?") : "나만의 테마를 섞어요"
+                    text: showcase.mode === "gallery" ? (showcase.night ? "밤에도 사랑스럽게" : "오늘은 어떤 촉감일까요?")
+                        : showcase.mode === "colors" ? "내 색을 낮과 밤에 미리 봐요" : "나만의 테마를 섞어요"
                     color: config.ink
                     font.family: config.fontFamily
                     font.variableAxes: config.fontAxes(Font.Bold)
@@ -50,7 +51,9 @@ Rectangle {
                 }
                 Text {
                     Layout.fillWidth: true
-                    text: showcase.mode === "gallery" ? "24가지 테마 · 14가지 재질 · 6가지 효과를 내 마음대로" : "색상 + 재질 + 토핑 + 효과 두 겹 + 부분마다 다른 촉감"
+                    text: showcase.mode === "gallery" ? "24가지 테마 · 14가지 재질 · 6가지 효과를 내 마음대로"
+                        : showcase.mode === "colors" ? "기본색 · 강조색만 · 강조+바탕 / 적용하기 전에 밝음·어두움 비교"
+                        : "색상 + 재질 + 토핑 + 효과 두 겹 + 부분마다 다른 촉감"
                     color: config.secondary
                     font.family: config.fontFamily
                     font.pixelSize: 14
@@ -120,6 +123,7 @@ Rectangle {
                     theme: config
                     width: viewport.availableWidth
                     mode: "mix"
+                    colorComparisonOpen: showcase.mode === "colors"
                     blurAvailable: false
                 }
             }

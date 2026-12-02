@@ -90,7 +90,31 @@ FocusScope {
                 objectName: "widget-" + modelData
                 sourceComponent: modelData === "clock" ? clockCard
                                : modelData === "timer" ? timerCard
-                               : modelData === "memo" ? memoCard : mediaCard
+                               : modelData === "memo" ? memoCard
+                               : modelData === "calendar" ? calendarCard
+                               : modelData === "tasks" ? tasksCard : mediaCard
+            }
+        }
+    }
+
+    Component {
+        id: calendarCard
+        Frame {
+            title: "달력"
+            CalendarWidget {
+                Layout.fillWidth: true
+                theme: board.theme
+                today: board.shell.clock.date
+            }
+        }
+    }
+    Component {
+        id: tasksCard
+        Frame {
+            title: "할 일"
+            TasksWidget {
+                Layout.fillWidth: true
+                theme: board.theme
             }
         }
     }

@@ -131,92 +131,18 @@ Item {
                 active: controls.stateModel.calendarOpen === true
                 visible: active
                 sourceComponent: Rectangle {
-                    id: calendar
-                    property date shown: new Date()
-                    readonly property date today: controls.stateModel.clock.date
-                    function step(months) { shown = new Date(shown.getFullYear(), shown.getMonth() + months, 1); }
-                    Layout.fillWidth: true
-                    implicitHeight: calendarColumn.implicitHeight + 28
-                    radius: 20
+                    implicitHeight: calendar.implicitHeight + 28
+                    radius: controls.theme.radius + 4
                     color: controls.theme.card
-                    ColumnLayout {
-                        id: calendarColumn
-                        anchors.fill: parent
+                    CalendarWidget {
+                        id: calendar
+                        objectName: "controlCalendar"
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
                         anchors.margins: 14
-                        spacing: 6
-                        RowLayout {
-                            Layout.fillWidth: true
-                            Text {
-                                Layout.fillWidth: true
-                                Layout.leftMargin: 6
-                                text: calendar.shown.getFullYear() + "년 " + (calendar.shown.getMonth() + 1) + "월"
-                                font.family: controls.theme.fontFamily
-                                font.variableAxes: controls.theme.fontAxes(Font.Bold)
-                                font.weight: Font.Bold
-                                font.pixelSize: controls.theme.typeScale.body
-                                color: controls.theme.ink
-                            }
-                            TouchButton { theme: controls.theme; Layout.preferredWidth: 44; baseHeight: 44; curve: 22; plain: true; iconSize: 18; symbol: "go-previous"; label: "이전 달"; onClicked: calendar.step(-1) }
-                            TouchButton { theme: controls.theme; Layout.preferredWidth: 44; baseHeight: 44; curve: 22; plain: true; iconSize: 18; symbol: "next"; label: "다음 달"; onClicked: calendar.step(1) }
-                        }
-                        // Drawn with plain items. Qt's month grid stalls the layout while it has no width.
-                        GridLayout {
-                            Layout.fillWidth: true
-                            columns: 7
-                            columnSpacing: 0
-                            rowSpacing: 0
-                            Repeater {
-                                model: ["일", "월", "화", "수", "목", "금", "토"]
-                                Text {
-                                    required property string modelData
-                                    Layout.fillWidth: true
-                                    Layout.preferredWidth: 1
-                                    Layout.preferredHeight: 28
-                                    text: modelData
-                                    horizontalAlignment: Text.AlignHCenter
-                                    verticalAlignment: Text.AlignVCenter
-                                    font.family: controls.theme.fontFamily
-                                    font.pixelSize: controls.theme.typeScale.caption
-                                    color: controls.theme.secondary
-                                }
-                            }
-                            Repeater {
-                                // Six weeks starting on the Sunday on or before the first of the month.
-                                model: 42
-                                Item {
-                                    id: day
-                                    required property int index
-                                    readonly property date when: {
-                                        const first = new Date(calendar.shown.getFullYear(), calendar.shown.getMonth(), 1);
-                                        return new Date(first.getFullYear(), first.getMonth(), 1 - first.getDay() + index);
-                                    }
-                                    readonly property bool isToday: when.getDate() === calendar.today.getDate()
-                                        && when.getMonth() === calendar.today.getMonth() && when.getFullYear() === calendar.today.getFullYear()
-                                    readonly property bool inMonth: when.getMonth() === calendar.shown.getMonth()
-                                    Layout.fillWidth: true
-                                    Layout.preferredWidth: 1
-                                    Layout.preferredHeight: 36
-                                    Rectangle {
-                                        anchors.centerIn: parent
-                                        width: 32
-                                        height: 32
-                                        radius: 16
-                                        visible: day.isToday
-                                        color: controls.theme.berry
-                                    }
-                                    Text {
-                                        anchors.centerIn: parent
-                                        text: day.when.getDate()
-                                        opacity: day.inMonth ? 1 : 0.38
-                                        font.family: controls.theme.fontFamily
-                                        font.variableAxes: controls.theme.fontAxes(day.isToday ? Font.Bold : Font.Normal)
-                                        font.weight: day.isToday ? Font.Bold : Font.Normal
-                                        font.pixelSize: controls.theme.typeScale.caption + 1
-                                        color: day.isToday ? controls.theme.paper : controls.theme.ink
-                                    }
-                                }
-                            }
-                        }
+                        theme: controls.theme
+                        today: controls.stateModel.clock.date
                     }
                 }
             }
@@ -299,9 +225,16 @@ Item {
 
             Loader {
                 id: media
+                objectName: "controlMediaLoader"
                 Layout.fillWidth: true
                 visible: status === Loader.Ready && item.present === true
                 Component.onCompleted: setSource(Qt.resolvedUrl("MediaCard.qml"), {theme: controls.theme})
+                Binding {
+                    target: media.item
+                    property: "media"
+                    value: controls.stateModel.shellMedia || null
+                    when: media.item !== null
+                }
             }
 
             // The same timer is available in the widget board and the island.
@@ -525,6 +458,14 @@ Item {
                     note: controls.theme.memo.trim().split("\n")[0].slice(0, 18)
                     symbol: "edit"
                     onClicked: controls.stateModel.openPage("memo")
+                }
+                ListRow {
+                    objectName: "openTasks"
+                    theme: controls.theme
+                    text: "할 일"
+                    note: (controls.theme.tasks || []).filter(task => !task.done).length + "개 남음"
+                    symbol: "edit"
+                    onClicked: controls.stateModel.openPage("tasks")
                 }
                 ListRow {
                     objectName: "captureScreen"

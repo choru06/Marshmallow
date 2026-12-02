@@ -247,7 +247,9 @@ Item {
         function test_shuffle_preserves_private_choices_and_kept_colors() {
             config.applyOptions(config.normalized({flavour: "Mint", customColorsEnabled: true,
                 customAccent: "#126755", customTint: "#B9F1DB", memo: "나만의 메모", pinnedApps: ["my.app"],
-                widgetEnabled: ["memo"], islandWidth: 420, appearanceMode: "dark", fontChoice: "system",
+                widgetEnabled: ["memo", "calendar", "tasks"], tasks: [{id: "keep-me", text: "저장할 할 일", done: true}],
+                calendarWeekStart: "monday", tasksShowCompleted: false, mediaArtworkMode: "off", mediaSeekStep: 30,
+                islandWidth: 420, appearanceMode: "dark", fontChoice: "system",
                 pressResponse: "tilt", reducedMotion: true, animationsEnabled: false}));
             activate("shuffleThemeKeepColors");
             verify(config.canUndoTheme);
@@ -258,7 +260,13 @@ Item {
             flush();
             compare(config.memo, "나만의 메모");
             compare(config.pinnedApps[0], "my.app");
-            compare(config.widgetEnabled.join(","), "memo");
+            compare(config.widgetEnabled.join(","), "memo,calendar,tasks");
+            compare(config.tasks[0].text, "저장할 할 일");
+            compare(config.tasks[0].done, true);
+            compare(config.calendarWeekStart, "monday");
+            compare(config.tasksShowCompleted, false);
+            compare(config.mediaArtworkMode, "off");
+            compare(config.mediaSeekStep, 30);
             compare(config.islandWidth, 420);
             compare(config.appearanceMode, "dark");
             compare(config.fontChoice, "system");
@@ -326,9 +334,11 @@ Item {
         }
         function test_extended_profile_roundtrip_is_deep_and_excludes_favorites() {
             config.applyOptions(config.normalized({surfaceMaterials: {panel: "pearl", dock: "glass", widget: "knit", control: "jelly"},
-                effectLayers: ["aurora", "foil"], effectStrength: 75, pressResponse: "squish", favoriteThemes: ["moon-pearl"]}));
+                effectLayers: ["aurora", "foil"], effectStrength: 75, pressResponse: "squish", favoriteThemes: ["moon-pearl"],
+                tasks: [{id: "private", text: "개인 할 일", done: false}], calendarWeekStart: "monday", mediaSeekStep: 30}));
             verify(config.saveProfile("달빛 놀이")); flush();
             const exported = config.exportCustomization();
+            verify(!Object.prototype.hasOwnProperty.call(JSON.parse(exported).settings, "tasks"));
             config.setSurfaceMaterial("dock", "honey");
             config.setOption("effectLayers", ["sugar"]); flush();
             compare(config.customProfiles[0].settings.surfaceMaterials.dock, "glass");
@@ -339,6 +349,9 @@ Item {
             compare(config.effectStrength, 75);
             compare(config.pressResponse, "squish");
             compare(config.favoriteThemes.join(","), "moon-pearl");
+            compare(config.tasks[0].text, "개인 할 일");
+            compare(config.calendarWeekStart, "monday");
+            compare(config.mediaSeekStep, 30);
         }
         function test_press_responses_respect_every_motion_off_switch() {
             const button = specimen(buttonComponent, {theme: config});

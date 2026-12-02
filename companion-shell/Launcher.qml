@@ -56,6 +56,7 @@ ColumnLayout {
         offer(["아일랜드", "island"], "아일랜드 설정", "표시할 활동과 자동 접기", "timer", () => s.openCustomization("island"));
         offer(["프리셋", "preset"], "프리셋 열기", "저장·가져오기·내보내기", "preferences-desktop-color", () => s.openCustomization("profiles"));
         offer(["메모", "memo", "note"], "메모 열기", "", "edit", () => s.openPage("memo"));
+        offer(["할 일", "할일", "todo", "task"], "할 일 열기", "추가·완료·목록 정리", "edit", () => s.openPage("tasks"));
         offer(["제어", "설정", "control"], "제어 센터 열기", "", "configure", () => s.openPage("controls"));
         offer(["모양", "테마", "색", "theme"], "모양과 움직임 열기", "", "preferences-desktop-color", () => s.openPage("appearance"));
         offer(["달력", "calendar"], "달력 보기", "", "configure", () => { s.openPage("controls"); s.calendarOpen = true; });
@@ -67,7 +68,7 @@ ColumnLayout {
         for (const name of theme.flavours) {
             const korean = theme.lightPalettes[name].name;
             offer([korean, name.toLocaleLowerCase()], korean + " 색으로 바꾸기", "색상", "preferences-desktop-color",
-                  () => { theme.setOption("flavour", name); s.page = ""; });
+                  () => { theme.setOptions({flavour: name, accentMode: "palette"}); s.page = ""; });
         }
         return found;
     }

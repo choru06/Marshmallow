@@ -30,12 +30,13 @@ Item {
         readonly property color card: preview.samplePalette.card
         readonly property color tint: preview.samplePalette.tint
         readonly property bool customColorsEnabled: preview.values.customColorsEnabled === true
+        readonly property string accentMode: preview.values.accentMode || "palette"
         readonly property bool glassInk: [undefined].concat(ThemeCatalog.surfaceRoles)
             .some(role => ThemeCatalog.isTranslucent(preview.materialForRole(role)))
-        readonly property color berry: !customColorsEnabled && glassInk
+        readonly property color berry: !customColorsEnabled && accentMode !== "custom" && glassInk
             ? Qt.tint(preview.samplePalette.berry, Qt.rgba(ink.r, ink.g, ink.b, 0.57)) : preview.samplePalette.berry
         readonly property color ink: preview.samplePalette.ink
-        readonly property color secondary: !customColorsEnabled && glassInk
+        readonly property color secondary: !customColorsEnabled && accentMode !== "custom" && glassInk
             ? Qt.tint(preview.samplePalette.secondary, Qt.rgba(ink.r, ink.g, ink.b, 0.65)) : preview.samplePalette.secondary
         readonly property color wallpaper: preview.samplePalette.wallpaper
         readonly property color stroke: Qt.tint(paper, Qt.rgba(berry.r, berry.g, berry.b, 0.24))

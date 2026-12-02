@@ -39,6 +39,7 @@ def main():
         ("Material-Themes-Dark.png", 1080, 2250, True, "gallery"),
         ("Theme-Mixer.png", 940, 1500, False, "mix"),
         ("Theme-Mixer-Narrow.png", 390, 900, False, "mix"),
+        ("Customization-Accent.png", 940, 1500, False, "colors"),
         ("Theme-Effects-Light.png", 1080, 1020, False, "effects"),
         ("Theme-Effects-Dark.png", 1080, 1020, True, "effects"),
     ]
