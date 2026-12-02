@@ -76,6 +76,36 @@ class BridgeProtocolTests(unittest.TestCase):
                 self.assertEqual(capabilities["homeAction"], "")
                 self.assertIn("notifications", capabilities)
 
+    def test_unanswered_probes_are_pending_not_absent(self):
+        busy = subprocess.CalledProcessError(1, ["busctl"])
+        for failure, pending in ((busy, ["shortcuts"]), (subprocess.TimeoutExpired(["busctl"], 4), ["shortcuts"]),
+                                 (ValueError("Invalid shortcut list"), [])):
+            with self.subTest(failure=type(failure).__name__), \
+                    patch.object(bridge, "shortcut_names", side_effect=failure), \
+                    patch.object(bridge, "pairing_available", return_value=False), \
+                    patch.object(bridge.shutil, "which", return_value=None):
+                capabilities = bridge.capabilities()
+                self.assertEqual(capabilities["shortcuts"], [])
+                self.assertEqual(capabilities["pending"], pending)
+        with patch.object(bridge, "shortcut_names", return_value=["Overview"]), \
+                patch.object(bridge, "pairing_available", return_value=None), \
+                patch.object(bridge.shutil, "which", return_value=None):
+            capabilities = bridge.capabilities()
+            self.assertIs(capabilities["pairing"], False)
+            self.assertEqual(capabilities["pending"], ["pairing"])
+
+    def test_pairing_probe_distinguishes_a_silent_kwin(self):
+        with patch.dict(bridge.os.environ, {"WAYLAND_DISPLAY": "wayland-0", "DBUS_SESSION_BUS_ADDRESS": "unix:x"}), \
+                patch.object(bridge.importlib.util, "find_spec", return_value=object()):
+            for failure, expected in ((subprocess.CalledProcessError(1, ["busctl"]), None),
+                                      (subprocess.TimeoutExpired(["busctl"], 4), None),
+                                      (FileNotFoundError("busctl"), False)):
+                with self.subTest(failure=type(failure).__name__), \
+                        patch.object(bridge, "output", side_effect=failure):
+                    self.assertIs(bridge.pairing_available(), expected)
+            with patch.object(bridge, "output", return_value=".loadScript\n.unloadScript\n"):
+                self.assertIs(bridge.pairing_available(), True)
+
     def test_home_never_invokes_a_shortcut_from_a_string_reply(self):
         with patch.object(bridge, "dbus", return_value="Show Desktop") as call:
             with self.assertRaises(ValueError):

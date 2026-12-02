@@ -285,9 +285,16 @@ def shortcut_names():
 
 
 def capabilities():
+    # At login this can run before kglobalaccel or KWin's scripting answer on the bus.
+    # "pending" lists probes that could not be answered yet, as opposed to a feature
+    # that is absent, so the shell can ask again instead of hiding it for the session.
+    pending = []
     try:
         shortcuts = shortcut_names()
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError):
+        shortcuts = []
+        pending.append("shortcuts")
+    except ValueError:
         shortcuts = []
     roots = os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share").split(":")
     modules = [mod for mod in ("kcm_kscreen", "kcm_pulseaudio", "kcm_networkmanagement", "kcm_bluetooth")
@@ -301,13 +308,17 @@ def capabilities():
         ("lock", bool(shutil.which("loginctl"))),
         *((name, any(os.path.isfile(os.path.join(root, "dbus-1/services/org.kde.LogoutPrompt.service")) for root in roots))
           for name in ("logout", "reboot", "shutdown"))) if ready]
+    pairing = pairing_available()
+    if pairing is None:
+        pending.append("pairing")
     return {"shortcuts": [name for name in SHORTCUTS if name in shortcuts], "homeAction": home, "session": session,
             "capture": bool(shutil.which("spectacle")),
-            "modules": modules, "pairing": pairing_available(), "notifications": notification_module,
-            "windowState": window_state_module}
+            "modules": modules, "pairing": pairing is True, "notifications": notification_module,
+            "windowState": window_state_module, "pending": pending}
 
 
 def pairing_available():
+    """True or False, or None while KWin's scripting service does not answer yet."""
     files = ("PairingPanel.qml", "pairing/backend/pairctl.py", "pairing/backend/windowpair.js")
     if not (os.environ.get("WAYLAND_DISPLAY") and os.environ.get("DBUS_SESSION_BUS_ADDRESS")
             and all((SHELL_DIR / path).is_file() for path in files)
@@ -318,6 +329,8 @@ def pairing_available():
         methods = output(["busctl", "--user", "--auto-start=no", "introspect",
                           "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting"])
         return ".loadScript" in methods and ".unloadScript" in methods
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        return None
     except (OSError, subprocess.SubprocessError):
         return False
 
