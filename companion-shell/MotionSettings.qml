@@ -9,6 +9,11 @@ Item {
     id: studio
     required property var theme
     implicitHeight: 860
+    readonly property bool wideLayout: width >= 760 && height >= 480
+    property bool compactPreviewOpen: false
+    property real adjustmentPosition: 0
+    property var requestedRecipe: null
+    readonly property int existingRecipeIndex: theme.motionRecipes.findIndex(recipe => recipe.name === recipeName.text.trim())
     readonly property bool spatial: theme.animationsEnabled && !theme.reducedMotion
     readonly property var currentBase: Recipes.bases.find(item => item.id === theme.motionBase) || Recipes.bases[0]
     readonly property var currentDessert: Recipes.desserts.find(item => item.id === theme.motionDessert) || Recipes.desserts[0]
@@ -28,6 +33,41 @@ Item {
     function formatValue(value, unit) {
         return Number(Number(value).toFixed(2)) + (unit || "");
     }
+    function showPreview() {
+        if (!wideLayout) {
+            adjustmentPosition = scroll.contentY;
+            compactPreviewOpen = true;
+            previewScroll.contentY = 0;
+        }
+        Qt.callLater(() => preview.replay());
+    }
+    function returnToAdjustments() {
+        compactPreviewOpen = false;
+        Qt.callLater(() => {
+            scroll.contentY = Math.max(0, Math.min(adjustmentPosition, scroll.contentHeight - scroll.height));
+        });
+    }
+    function recipeMatches(recipe) {
+        const current = Recipes.recipe(theme, "");
+        const saved = Recipes.recipe(recipe, "");
+        return JSON.stringify(current) === JSON.stringify(saved);
+    }
+    function loadRecipe(index) {
+        const saved = theme.motionRecipes[index];
+        if (!saved) return;
+        requestedRecipe = {name: saved.name, previousText: recipeName.text};
+        if (!theme.applyMotionRecipe(index)) requestedRecipe = null;
+        else Qt.callLater(finishRecipeLoad);
+    }
+    function finishRecipeLoad() {
+        if (!requestedRecipe || theme.savingSettings) return;
+        // A later write can be queued behind the load. Wait for the whole
+        // request to finish, and never replace a name the user has since typed.
+        if (!theme.settingsMessage && recipeName.text === requestedRecipe.previousText)
+            recipeName.text = requestedRecipe.name;
+        requestedRecipe = null;
+    }
+    onWideLayoutChanged: if (wideLayout) compactPreviewOpen = false
     function revealKeyboardFocus() {
         const focused = studio.Window.window ? studio.Window.window.activeFocusItem : null;
         if (!focused || ![Qt.TabFocusReason, Qt.BacktabFocusReason, Qt.ShortcutFocusReason].includes(focused.focusReason)) return;
@@ -45,6 +85,12 @@ Item {
         target: studio.Window.window
         function onActiveFocusItemChanged() { Qt.callLater(studio.revealKeyboardFocus); }
     }
+    Connections {
+        target: studio.theme
+        function onSettingsCommitted() { Qt.callLater(studio.finishRecipeLoad); }
+        function onSettingsSaveFailed() { Qt.callLater(studio.finishRecipeLoad); }
+        function onSavingSettingsChanged() { if (!studio.theme.savingSettings) Qt.callLater(studio.finishRecipeLoad); }
+    }
 
     component Caption: Text {
         Layout.fillWidth: true
@@ -60,6 +106,55 @@ Item {
         font.pixelSize: 20
         font.weight: Font.Bold
         Accessible.role: Accessible.Heading
+    }
+    component RecipeHeading: ColumnLayout {
+        Layout.fillWidth: true
+        spacing: 8
+        Text {
+            Layout.fillWidth: true
+            text: studio.currentBase.label + " × " + studio.currentDessert.label
+            wrapMode: Text.Wrap
+            color: studio.theme.berry
+            font.family: studio.theme.fontFamily
+            font.pixelSize: 24
+            font.weight: Font.Bold
+            Accessible.role: Accessible.Heading
+        }
+        Caption { text: "기본 리듬과 디저트 질감을 섞어보세요. 바꾼 값은 자동으로 저장됩니다." }
+        Caption { visible: studio.theme.motionCustomized; text: "직접 맞춘 세부 값이 함께 적용됩니다." }
+    }
+    component HistoryButton: TouchButton {
+        id: history
+        property bool forward: false
+        readonly property PressSurface face: background as PressSurface
+        theme: studio.theme
+        Layout.preferredWidth: studio.wideLayout ? 136 : 48
+        implicitWidth: studio.wideLayout ? 136 : 48
+        label: forward ? "움직임 변경 다시 적용" : "움직임 변경 되돌리기"
+        Accessible.description: "보관함과 접근성 설정은 유지합니다."
+        contentItem: Item {
+            transform: Translate { x: history.face ? history.face.contentOffsetX : 0; y: history.face ? history.face.contentOffset : 0 }
+            RowLayout {
+                anchors.centerIn: parent
+                spacing: 8
+                ShellGlyph {
+                    id: historyGlyph
+                    theme: studio.theme
+                    source: Qt.resolvedUrl("icons/restore.svg")
+                    Layout.preferredWidth: 20
+                    Layout.preferredHeight: 20
+                    transform: Scale { origin.x: historyGlyph.width / 2; xScale: history.forward ? -1 : 1 }
+                }
+                Text {
+                    visible: studio.wideLayout
+                    text: history.forward ? "다시 적용" : "되돌리기"
+                    color: studio.theme.ink
+                    font.family: studio.theme.fontFamily
+                    font.pixelSize: studio.theme.typeScale.control
+                    font.weight: Font.DemiBold
+                }
+            }
+        }
     }
     component ChoiceCard: Button {
         id: card
@@ -145,20 +240,34 @@ Item {
         required property var definition
         readonly property real selectedValue: studio.theme.motionValue(definition.key)
         property bool ready: false
+        property bool awaitingSave: false
         Layout.fillWidth: true
         spacing: 0
         opacity: enabled ? 1 : 0.48
         enabled: studio.theme.animationsEnabled && (!studio.positionControl(definition.key) || studio.spatial)
-        onSelectedValueChanged: if (ready && !slider.pressed) slider.value = selectedValue
+        onSelectedValueChanged: if (ready && !slider.pressed && !awaitingSave) slider.value = selectedValue
         Component.onCompleted: { slider.value = selectedValue; ready = true; }
+        function reconcile() {
+            if (!ready || slider.pressed || studio.theme.savingSettings) return;
+            awaitingSave = false;
+            slider.value = selectedValue;
+        }
         function commit() {
             if (!ready) return;
             const requested = slider.value;
-            if (Math.abs(requested - selectedValue) > 0.0001)
-                studio.theme.setMotionOption(definition.key, requested);
-            // Show the last accepted value if a file write failed. Later saved
-            // settings notify selectedValue and update the handle normally.
-            Qt.callLater(() => { if (!slider.pressed) slider.value = row.selectedValue; });
+            // A second adjustment can intentionally return to the old accepted
+            // value while the first write is still pending. Queue that too.
+            if (awaitingSave || Math.abs(requested - selectedValue) > 0.0001) {
+                awaitingSave = true;
+                if (!studio.theme.setMotionOption(definition.key, requested)) awaitingSave = false;
+            }
+            Qt.callLater(reconcile);
+        }
+        Connections {
+            target: studio.theme
+            function onSettingsCommitted() { Qt.callLater(row.reconcile); }
+            function onSettingsSaveFailed() { Qt.callLater(row.reconcile); }
+            function onSavingSettingsChanged() { if (!studio.theme.savingSettings) Qt.callLater(row.reconcile); }
         }
         RowLayout {
             Layout.fillWidth: true
@@ -241,312 +350,373 @@ Item {
         }
     }
 
-    Flickable {
-        id: scroll
-        objectName: "motionSettingsScroll"
-        anchors.fill: parent
-        contentWidth: width
-        contentHeight: body.implicitHeight + 12
-        clip: true
-        boundsBehavior: Flickable.StopAtBounds
-        flickableDirection: Flickable.VerticalFlick
-        ScrollIndicator.vertical: ScrollIndicator {}
-        ColumnLayout {
-            id: body
-            width: scroll.width
-            spacing: 24
+    RowLayout {
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.bottom: historyBar.top
+        anchors.bottomMargin: 10
+        spacing: 20
+        Flickable {
+            id: previewScroll
+            objectName: "motionPreviewScroll"
+            visible: studio.wideLayout || studio.compactPreviewOpen
+            Layout.fillHeight: true
+            Layout.fillWidth: !studio.wideLayout
+            Layout.preferredWidth: studio.wideLayout ? Math.min(320, studio.width * 0.36) : -1
+            contentWidth: width
+            contentHeight: previewColumn.implicitHeight + 12
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            flickableDirection: Flickable.VerticalFlick
+            ScrollIndicator.vertical: ScrollIndicator {}
             ColumnLayout {
-                Layout.fillWidth: true
-                spacing: 8
-                Text {
-                    Layout.fillWidth: true
-                    text: studio.currentBase.label + " × " + studio.currentDessert.label
-                    wrapMode: Text.Wrap
-                    color: studio.theme.berry
-                    font.family: studio.theme.fontFamily
-                    font.pixelSize: 24
-                    font.weight: Font.Bold
-                    Accessible.role: Accessible.Heading
-                }
-                Caption { text: "기본 리듬에 디저트 질감을 더해 나만의 움직임을 만드세요. 바꾼 값은 자동으로 저장됩니다." }
-                Caption { visible: studio.theme.motionCustomized; text: "직접 맞춘 세부 값이 함께 적용되고 있습니다." }
-            }
-            MotionPreview {
-                id: preview
-                objectName: "motionPreview"
-                theme: studio.theme
-                Layout.fillWidth: true
-            }
-            Group {
-                theme: studio.theme
-                ListRow {
-                    objectName: "studioAnimationsToggle"
+                id: previewColumn
+                width: previewScroll.width
+                spacing: 16
+                RecipeHeading {}
+                MotionPreview {
+                    id: preview
+                    objectName: "motionPreview"
                     theme: studio.theme
-                    toggle: true
-                    text: "애니메이션"
-                    note: "끄면 즉시 바뀝니다. 고른 레시피는 보관됩니다."
-                    current: studio.theme.animationsEnabled
-                    onClicked: studio.theme.setOption("animationsEnabled", !current)
-                }
-                ListRow {
-                    objectName: "studioReducedMotionToggle"
-                    theme: studio.theme
-                    toggle: true
-                    text: "움직임 줄이기"
-                    note: "이동과 반동을 줄여도 제스처는 그대로 쓸 수 있습니다."
-                    current: studio.theme.reducedMotion
-                    divider: false
-                    onClicked: studio.theme.setOption("reducedMotion", !current)
+                    compact: previewScroll.height < 540
+                    Layout.fillWidth: true
                 }
             }
+        }
+        Flickable {
+            id: scroll
+            objectName: "motionSettingsScroll"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: studio.wideLayout || !studio.compactPreviewOpen
+            contentWidth: width
+            contentHeight: body.implicitHeight + 12
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            flickableDirection: Flickable.VerticalFlick
+            ScrollIndicator.vertical: ScrollIndicator {}
             ColumnLayout {
-                Layout.fillWidth: true
-                spacing: 10
-                Heading { text: "1. 기본 리듬" }
-                Caption { text: "각 플랫폼의 움직임에서 영감을 받은 시작점입니다." }
-                GridLayout {
-                    Layout.fillWidth: true
-                    columns: width >= 760 ? 5 : width >= 470 ? 3 : 2
-                    columnSpacing: 8
-                    rowSpacing: 8
-                    Repeater {
-                        model: Recipes.bases
-                        ChoiceCard {
-                            required property var modelData
-                            choice: modelData
-                            objectName: "motionBase-" + choice.id
-                            selected: studio.theme.motionBase === choice.id
-                            onClicked: studio.theme.applyStyle(choice.id)
-                        }
-                    }
-                }
-            }
-            ColumnLayout {
-                objectName: "motionDessertSection"
-                Layout.fillWidth: true
-                spacing: 10
-                Heading { text: "2. 디저트 질감" }
-                Caption { text: "폭신함, 탄성, 여운을 더합니다. 기본 리듬과 자유롭게 섞어보세요." }
-                GridLayout {
-                    Layout.fillWidth: true
-                    columns: width >= 600 ? 4 : 2
-                    columnSpacing: 8
-                    rowSpacing: 8
-                    Repeater {
-                        model: Recipes.desserts
-                        ChoiceCard {
-                            required property var modelData
-                            choice: modelData
-                            objectName: "motionDessert-" + choice.id
-                            selected: studio.theme.motionDessert === choice.id
-                            dessert: true
-                            onClicked: studio.theme.applyDessert(choice.id)
-                        }
-                    }
-                }
-            }
-            ColumnLayout {
-                objectName: "motionTuningSection"
-                Layout.fillWidth: true
-                spacing: 12
-                Heading { text: "3. 내 손에 맞추기" }
-                Caption { text: "슬라이더에서 손을 떼면 셸과 견본에 적용됩니다. 움직임 줄이기에서는 이동 관련 값이 보관됩니다." }
-                Repeater {
-                    model: Recipes.choices
-                    ColumnLayout {
-                        id: choiceRow
-                        required property var modelData
-                        Layout.fillWidth: true
-                        spacing: 8
-                        Caption { text: choiceRow.modelData.label; Accessible.role: Accessible.Heading }
-                        GridLayout {
-                            Layout.fillWidth: true
-                            columns: width >= 520 ? choiceRow.modelData.options.length : 2
-                            columnSpacing: 6
-                            rowSpacing: 6
-                            Repeater {
-                                model: choiceRow.modelData.options
-                                TouchButton {
-                                    required property var modelData
-                                    theme: studio.theme
-                                    Layout.fillWidth: true
-                                    Layout.preferredWidth: 1
-                                    objectName: "motionChoice-" + choiceRow.modelData.key + "-" + modelData.id
-                                    text: modelData.label
-                                    accent: studio.theme.motionValue(choiceRow.modelData.key) === modelData.id
-                                    Accessible.role: Accessible.RadioButton
-                                    Accessible.checkable: true
-                                    Accessible.checked: accent
-                                    onClicked: studio.theme.setMotionOption(choiceRow.modelData.key, modelData.id)
-                                }
-                            }
-                        }
-                    }
-                }
-                RowLayout {
-                    objectName: "motionControlGroups"
-                    Layout.fillWidth: true
-                    spacing: 16
-                    Repeater {
-                        // Keep the columns independent: three/five and two/six
-                        // controls make two balanced stacks without empty rows.
-                        model: studio.width >= 720
-                            ? [studio.groups.slice(0, 2), studio.groups.slice(2)] : [studio.groups]
-                        ColumnLayout {
-                            id: controlColumn
-                            required property var modelData
-                            Layout.fillWidth: true
-                            Layout.preferredWidth: 1
-                            Layout.alignment: Qt.AlignTop
-                            spacing: 16
-                            Repeater {
-                                model: controlColumn.modelData
-                                ControlGroup { required property string modelData; groupName: modelData }
-                            }
-                        }
-                    }
-                }
+                id: body
+                width: scroll.width
+                spacing: 24
+                RecipeHeading { visible: !studio.wideLayout }
                 Group {
                     theme: studio.theme
                     ListRow {
-                        objectName: "studioFadesToggle"
+                        objectName: "studioAnimationsToggle"
                         theme: studio.theme
-                        text: "페이드"
-                        note: "나타나고 사라질 때 투명도를 바꿉니다."
                         toggle: true
-                        enabled: studio.theme.animationsEnabled
-                        current: studio.theme.fades
-                        onClicked: studio.theme.setOption("fades", !current)
+                        text: "애니메이션"
+                        note: "끄면 즉시 바뀝니다. 고른 레시피는 보관됩니다."
+                        current: studio.theme.animationsEnabled
+                        onClicked: studio.theme.setOption("animationsEnabled", !current)
                     }
                     ListRow {
-                        objectName: "studioAmbientToggle"
+                        objectName: "studioReducedMotionToggle"
                         theme: studio.theme
-                        text: "작은 생동감"
-                        note: "마스코트와 아일랜드의 은은한 움직임입니다."
                         toggle: true
-                        enabled: studio.spatial
-                        current: studio.theme.motionValue("ambientEnabled")
+                        text: "움직임 줄이기"
+                        note: "이동과 반동을 줄여도 제스처는 그대로 쓸 수 있습니다."
+                        current: studio.theme.reducedMotion
                         divider: false
-                        onClicked: studio.theme.setMotionOption("ambientEnabled", !current)
+                        onClicked: studio.theme.setOption("reducedMotion", !current)
                     }
                 }
-                GridLayout {
+                ColumnLayout {
                     Layout.fillWidth: true
-                    columns: width >= 400 ? 2 : 1
-                    rowSpacing: 8
-                    columnSpacing: 8
-                    TouchButton {
-                        objectName: "motionResetOverrides"
-                        theme: studio.theme
+                    spacing: 10
+                    Heading { text: "1. 기본 리듬" }
+                    Caption { text: "각 플랫폼의 움직임에서 영감을 받은 시작점입니다." }
+                    GridLayout {
                         Layout.fillWidth: true
-                        text: "세부 값 되돌리기"
-                        enabled: studio.theme.motionCustomized
-                        onClicked: studio.theme.resetMotionOverrides()
+                        columns: width >= 760 ? 5 : width >= 470 ? 3 : 2
+                        columnSpacing: 8
+                        rowSpacing: 8
+                        Repeater {
+                            model: Recipes.bases
+                            ChoiceCard {
+                                required property var modelData
+                                choice: modelData
+                                objectName: "motionBase-" + choice.id
+                                selected: studio.theme.motionBase === choice.id
+                                onClicked: studio.theme.applyStyle(choice.id)
+                            }
+                        }
                     }
-                    TouchButton {
-                        objectName: "motionBackToPreview"
-                        theme: studio.theme
+                }
+                ColumnLayout {
+                    objectName: "motionDessertSection"
+                    Layout.fillWidth: true
+                    spacing: 10
+                    Heading { text: "2. 디저트 질감" }
+                    Caption { text: "폭신함, 탄성, 여운을 더합니다. 기본 리듬과 자유롭게 섞어보세요." }
+                    GridLayout {
                         Layout.fillWidth: true
-                        text: "미리보기로 이동"
-                        onClicked: { scroll.contentY = 0; preview.replay(); }
+                        columns: width >= 600 ? 4 : 2
+                        columnSpacing: 8
+                        rowSpacing: 8
+                        Repeater {
+                            model: Recipes.desserts
+                            ChoiceCard {
+                                required property var modelData
+                                choice: modelData
+                                objectName: "motionDessert-" + choice.id
+                                selected: studio.theme.motionDessert === choice.id
+                                dessert: true
+                                onClicked: studio.theme.applyDessert(choice.id)
+                            }
+                        }
                     }
                 }
-            }
-            ColumnLayout {
-                objectName: "motionRecipeSection"
-                Layout.fillWidth: true
-                spacing: 12
-                Heading { text: "나만의 레시피 보관함" }
-                Caption { text: "네 가지까지 보관할 수 있습니다. 같은 이름으로 저장하면 그 레시피를 바꿉니다." }
-                TextField {
-                    id: recipeName
-                    objectName: "motionRecipeName"
+                ColumnLayout {
+                    objectName: "motionTuningSection"
                     Layout.fillWidth: true
-                    implicitHeight: 52
-                    maximumLength: 40
-                    placeholderText: "레시피 이름"
-                    Accessible.name: "저장할 움직임 레시피 이름"
-                    font.family: studio.theme.fontFamily
-                    font.pixelSize: studio.theme.typeScale.control
-                    color: studio.theme.ink
-                    selectByMouse: true
-                    background: Rectangle { radius: 16; color: studio.theme.card; border.width: recipeName.activeFocus ? 2 : 1; border.color: recipeName.activeFocus ? studio.theme.berry : studio.theme.tint }
-                }
-                TouchButton {
-                    objectName: "motionSaveRecipe"
-                    theme: studio.theme
-                    Layout.fillWidth: true
-                    text: "현재 조합 저장 (" + studio.theme.motionRecipes.length + "/4)"
-                    enabled: recipeName.text.trim().length > 0
-                    accent: true
-                    onClicked: studio.theme.saveMotionRecipe(recipeName.text)
-                }
-                GridLayout {
-                    Layout.fillWidth: true
-                    columns: width >= 640 ? 2 : 1
-                    columnSpacing: 12
-                    rowSpacing: 12
+                    spacing: 12
+                    Heading { text: "3. 내 손에 맞추기" }
+                    Caption { text: "슬라이더에서 손을 떼면 셸과 견본에 적용됩니다. 움직임 줄이기에서는 이동 관련 값이 보관됩니다." }
                     Repeater {
-                        model: studio.theme.motionRecipes
-                        Rectangle {
-                            id: saved
+                        model: Recipes.choices
+                        ColumnLayout {
+                            id: choiceRow
                             required property var modelData
-                            required property int index
                             Layout.fillWidth: true
-                            Layout.preferredWidth: 1
-                            implicitHeight: savedContent.implicitHeight + 32
-                            radius: 20
-                            color: studio.theme.card
-                            ColumnLayout {
-                                id: savedContent
-                                anchors.fill: parent
-                                anchors.margins: 16
-                                spacing: 10
-                                Text {
-                                    Layout.fillWidth: true
-                                    text: saved.modelData.name
-                                    textFormat: Text.PlainText
-                                    wrapMode: Text.Wrap
-                                    color: studio.theme.ink
-                                    font.family: studio.theme.fontFamily
-                                    font.pixelSize: studio.theme.typeScale.body
-                                    font.weight: Font.DemiBold
-                                }
-                                Caption { text: studio.recipeLabel(saved.modelData) }
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 8
+                            spacing: 8
+                            Caption { text: choiceRow.modelData.label; Accessible.role: Accessible.Heading }
+                            GridLayout {
+                                Layout.fillWidth: true
+                                columns: width >= 520 ? choiceRow.modelData.options.length : 2
+                                columnSpacing: 6
+                                rowSpacing: 6
+                                Repeater {
+                                    model: choiceRow.modelData.options
                                     TouchButton {
-                                        objectName: "motionApplyRecipe-" + saved.index
+                                        required property var modelData
                                         theme: studio.theme
                                         Layout.fillWidth: true
-                                        text: "불러오기"
-                                        onClicked: studio.theme.applyMotionRecipe(saved.index)
-                                    }
-                                    TouchButton {
-                                        objectName: "motionRemoveRecipe-" + saved.index
-                                        theme: studio.theme
-                                        Layout.fillWidth: true
-                                        text: "지우기"
-                                        plain: true
-                                        onClicked: studio.theme.removeMotionRecipe(saved.index)
+                                        Layout.preferredWidth: 1
+                                        objectName: "motionChoice-" + choiceRow.modelData.key + "-" + modelData.id
+                                        text: modelData.label
+                                        accent: studio.theme.motionValue(choiceRow.modelData.key) === modelData.id
+                                        Accessible.role: Accessible.RadioButton
+                                        Accessible.checkable: true
+                                        Accessible.checked: accent
+                                        onClicked: studio.theme.setMotionOption(choiceRow.modelData.key, modelData.id)
                                     }
                                 }
                             }
                         }
                     }
+                    RowLayout {
+                        id: controlGroups
+                        objectName: "motionControlGroups"
+                        readonly property bool twoColumns: width >= 720
+                        Layout.fillWidth: true
+                        spacing: 16
+                        Repeater {
+                            // Keep the columns independent: three/five and two/six
+                            // controls make two balanced stacks without empty rows.
+                            model: controlGroups.twoColumns
+                                ? [studio.groups.slice(0, 2), studio.groups.slice(2)] : [studio.groups]
+                            ColumnLayout {
+                                id: controlColumn
+                                required property var modelData
+                                Layout.fillWidth: true
+                                Layout.preferredWidth: 1
+                                Layout.alignment: Qt.AlignTop
+                                spacing: 16
+                                Repeater {
+                                    model: controlColumn.modelData
+                                    ControlGroup { required property string modelData; groupName: modelData }
+                                }
+                            }
+                        }
+                    }
+                    Group {
+                        theme: studio.theme
+                        ListRow {
+                            objectName: "studioFadesToggle"
+                            theme: studio.theme
+                            text: "페이드"
+                            note: "나타나고 사라질 때 투명도를 바꿉니다."
+                            toggle: true
+                            enabled: studio.theme.animationsEnabled
+                            current: studio.theme.fades
+                            onClicked: studio.theme.setOption("fades", !current)
+                        }
+                        ListRow {
+                            objectName: "studioAmbientToggle"
+                            theme: studio.theme
+                            text: "작은 생동감"
+                            note: "마스코트와 아일랜드의 은은한 움직임입니다."
+                            toggle: true
+                            enabled: studio.spatial
+                            current: studio.theme.motionValue("ambientEnabled")
+                            divider: false
+                            onClicked: studio.theme.setMotionOption("ambientEnabled", !current)
+                        }
+                    }
+                    GridLayout {
+                        Layout.fillWidth: true
+                        columns: width >= 400 ? 2 : 1
+                        rowSpacing: 8
+                        columnSpacing: 8
+                        TouchButton {
+                            objectName: "motionResetOverrides"
+                            theme: studio.theme
+                            Layout.fillWidth: true
+                            text: "세부 값 되돌리기"
+                            enabled: studio.theme.motionCustomized
+                            onClicked: studio.theme.resetMotionOverrides()
+                        }
+                        TouchButton {
+                            objectName: "motionBackToPreview"
+                            theme: studio.theme
+                            Layout.fillWidth: true
+                            text: "미리보기로 이동"
+                            onClicked: studio.showPreview()
+                        }
+                    }
                 }
-                Caption { visible: studio.theme.motionRecipes.length === 0; text: "마음에 드는 조합을 찾으면 이름을 붙여 보관하세요." }
-                TouchButton {
-                    objectName: "motionResetAll"
-                    theme: studio.theme
+                ColumnLayout {
+                    objectName: "motionRecipeSection"
                     Layout.fillWidth: true
-                    text: "마시멜로 기본 레시피로"
-                    plain: true
-                    onClicked: studio.theme.resetMotion()
+                    spacing: 12
+                    Heading { text: "나만의 레시피 보관함" }
+                    Caption { text: "네 가지까지 보관할 수 있습니다. 같은 이름으로 저장하면 그 레시피를 바꿉니다." }
+                    TextField {
+                        id: recipeName
+                        objectName: "motionRecipeName"
+                        Layout.fillWidth: true
+                        implicitHeight: 52
+                        maximumLength: 40
+                        placeholderText: "레시피 이름"
+                        Accessible.name: "저장할 움직임 레시피 이름"
+                        font.family: studio.theme.fontFamily
+                        font.pixelSize: studio.theme.typeScale.control
+                        color: studio.theme.ink
+                        selectByMouse: true
+                        background: Rectangle { radius: 16; color: studio.theme.card; border.width: recipeName.activeFocus ? 2 : 1; border.color: recipeName.activeFocus ? studio.theme.berry : studio.theme.tint }
+                    }
+                    TouchButton {
+                        objectName: "motionSaveRecipe"
+                        theme: studio.theme
+                        Layout.fillWidth: true
+                        text: studio.existingRecipeIndex >= 0
+                            ? "‘" + recipeName.text.trim() + "’ 변경 저장"
+                            : "새 레시피 저장 (" + studio.theme.motionRecipes.length + "/4)"
+                        enabled: recipeName.text.trim().length > 0 && !studio.theme.savingSettings
+                        accent: true
+                        onClicked: studio.theme.saveMotionRecipe(recipeName.text)
+                    }
+                    Caption {
+                        visible: studio.existingRecipeIndex >= 0
+                        text: "이 이름의 레시피를 현재 조합으로 바꿉니다. 새로 보관하려면 다른 이름을 입력하세요."
+                    }
+                    GridLayout {
+                        Layout.fillWidth: true
+                        columns: width >= 640 ? 2 : 1
+                        columnSpacing: 12
+                        rowSpacing: 12
+                        Repeater {
+                            model: studio.theme.motionRecipes
+                            Rectangle {
+                                id: saved
+                                required property var modelData
+                                required property int index
+                                Layout.fillWidth: true
+                                Layout.preferredWidth: 1
+                                implicitHeight: savedContent.implicitHeight + 32
+                                radius: 20
+                                color: studio.theme.card
+                                border.width: studio.recipeMatches(modelData) ? 2 : 0
+                                border.color: studio.theme.berry
+                                ColumnLayout {
+                                    id: savedContent
+                                    anchors.fill: parent
+                                    anchors.margins: 16
+                                    spacing: 10
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: saved.modelData.name
+                                        textFormat: Text.PlainText
+                                        wrapMode: Text.Wrap
+                                        color: studio.theme.ink
+                                        font.family: studio.theme.fontFamily
+                                        font.pixelSize: studio.theme.typeScale.body
+                                        font.weight: Font.DemiBold
+                                    }
+                                    Caption { text: studio.recipeLabel(saved.modelData) }
+                                    Caption { visible: studio.recipeMatches(saved.modelData); text: "현재 적용된 조합" }
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 8
+                                        TouchButton {
+                                            objectName: "motionApplyRecipe-" + saved.index
+                                            theme: studio.theme
+                                            Layout.fillWidth: true
+                                            text: "불러오기"
+                                            enabled: !studio.theme.savingSettings
+                                            onClicked: studio.loadRecipe(saved.index)
+                                        }
+                                        TouchButton {
+                                            objectName: "motionRemoveRecipe-" + saved.index
+                                            theme: studio.theme
+                                            Layout.fillWidth: true
+                                            text: "지우기"
+                                            plain: true
+                                            enabled: !studio.theme.savingSettings
+                                            onClicked: studio.theme.removeMotionRecipe(saved.index)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Caption { visible: studio.theme.motionRecipes.length === 0; text: "마음에 드는 조합을 찾으면 이름을 붙여 보관하세요." }
+                    TouchButton {
+                        objectName: "motionResetAll"
+                        theme: studio.theme
+                        Layout.fillWidth: true
+                        text: "마시멜로 기본 레시피로"
+                        plain: true
+                        onClicked: studio.theme.resetMotion()
+                    }
+                    Caption { text: "기본 레시피로 돌아가도 보관함, 움직임 줄이기, 색상과 글꼴은 유지됩니다." }
                 }
-                Caption { text: "기본 레시피로 돌아가도 보관함, 움직임 줄이기, 색상과 글꼴은 유지됩니다." }
             }
+        }
+    }
+    RowLayout {
+        id: historyBar
+        objectName: "motionHistoryBar"
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        spacing: 8
+        HistoryButton {
+            objectName: "motionUndo"
+            enabled: studio.theme.canUndoMotion === true
+            onClicked: studio.theme.undoMotion()
+        }
+        HistoryButton {
+            objectName: "motionRedo"
+            forward: true
+            enabled: studio.theme.canRedoMotion === true
+            onClicked: studio.theme.redoMotion()
+        }
+        Caption {
+            visible: studio.wideLayout
+            text: studio.theme.savingSettings ? "저장하는 중…" : "되돌리기는 움직임 설정만 복원합니다."
+            Layout.alignment: Qt.AlignVCenter
+        }
+        TouchButton {
+            objectName: "motionPreviewSwitch"
+            theme: studio.theme
+            visible: !studio.wideLayout
+            Layout.fillWidth: true
+            text: studio.compactPreviewOpen ? "조절로 돌아가기" : "미리보기"
+            onClicked: studio.compactPreviewOpen ? studio.returnToAdjustments() : studio.showPreview()
         }
     }
 }

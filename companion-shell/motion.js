@@ -141,6 +141,14 @@ function recipe(settings, name) {
     };
 }
 
+// The undo history and recipe application deliberately exclude accessibility,
+// colour/font preferences, and the saved recipe library itself.
+function snapshot(settings) {
+    var result = recipe(settings, "");
+    delete result.name;
+    return result;
+}
+
 function normalizeRecipes(input) {
     var result = [];
     if (!Array.isArray(input)) return result;

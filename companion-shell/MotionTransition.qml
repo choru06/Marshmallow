@@ -1,0 +1,129 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+
+// A finite pose transition. Coordinates are animated independently so changing
+// direction never reinterprets a partially completed reveal on another axis.
+Item {
+    id: transition
+    required property var style
+    property bool shown: true
+    property bool tracking: false
+    property real trackProgress: 0
+    property real entryX: style.entryX
+    property real entryY: style.entryY
+    property real exitX: style.exitX
+    property real exitY: style.exitY
+    property real entryScale: style.entryScale
+    property real exitScale: style.exitScale
+    property real poseX: 0
+    property real poseY: 0
+    property real poseScale: 1
+    property real fadeAmount: 1
+    property real reveal: 1
+    property bool initialized: false
+    property bool restingClosed: false
+    readonly property bool running: movement.running || fade.running
+
+    function stop() {
+        movement.stop();
+        fade.stop();
+    }
+    function follow() {
+        stop();
+        restingClosed = false;
+        const progress = Math.max(0, Math.min(1, trackProgress));
+        reveal = progress;
+        poseX = entryX * (1 - progress);
+        poseY = entryY * (1 - progress);
+        poseScale = 1 + (entryScale - 1) * (1 - progress);
+        fadeAmount = style.fade ? style.entryOpacity + (1 - style.entryOpacity) * progress : 1;
+    }
+    function settle() {
+        stop();
+        if (tracking) { follow(); return; }
+        reveal = shown ? 1 : 0;
+        poseX = shown ? 0 : exitX;
+        poseY = shown ? 0 : exitY;
+        poseScale = shown ? 1 : exitScale;
+        fadeAmount = shown || !style.fade ? 1 : style.exitOpacity;
+        restingClosed = !shown;
+    }
+    function moveToTarget(restartEntry) {
+        if (!initialized) return;
+        if (tracking) { follow(); return; }
+        const freshEntry = shown && (restartEntry === true || restingClosed);
+        stop();
+        if (!style.enabled) { settle(); return; }
+        if (freshEntry) {
+            reveal = 0;
+            poseX = entryX;
+            poseY = entryY;
+            poseScale = entryScale;
+            fadeAmount = style.fade ? style.entryOpacity : 1;
+        }
+        restingClosed = false;
+        // Set every target before starting. A shownChanged handler can run
+        // before dependent QML bindings have updated their old role/target.
+        const role = shown ? "enter" : "exit";
+        for (const animation of [progressAnimation, xAnimation, yAnimation, scaleAnimation]) {
+            animation.duration = style.duration(role);
+            animation.easing.bezierCurve = style.bezierCurve(role);
+        }
+        progressAnimation.to = shown ? 1 : 0;
+        xAnimation.to = shown ? 0 : exitX;
+        yAnimation.to = shown ? 0 : exitY;
+        scaleAnimation.to = shown ? 1 : exitScale;
+        fade.to = shown ? 1 : style.exitOpacity;
+        fade.duration = style.duration("fade");
+        fade.easing.bezierCurve = style.bezierCurve("fade");
+        movement.restart();
+        if (style.fade) fade.restart();
+        else fadeAmount = 1;
+    }
+    function replay() { if (shown) moveToTarget(true); }
+    onShownChanged: moveToTarget(false)
+    onTrackingChanged: if (initialized) {
+        if (tracking) follow();
+        else moveToTarget(false);
+    }
+    onTrackProgressChanged: if (initialized && tracking) follow()
+    onRunningChanged: if (!running && !shown && !tracking) restingClosed = true
+    Component.onCompleted: {
+        initialized = true;
+        if (shown) moveToTarget(true);
+        else settle();
+    }
+    Connections {
+        target: transition.style
+        function onSignatureChanged() { if (transition.initialized) transition.settle(); }
+    }
+    ParallelAnimation {
+        id: movement
+        NumberAnimation {
+            id: progressAnimation
+            objectName: "motionRevealAnimation"
+            target: transition; property: "reveal"
+            easing.type: Easing.BezierSpline
+        }
+        NumberAnimation {
+            id: xAnimation
+            target: transition; property: "poseX"
+            easing.type: Easing.BezierSpline
+        }
+        NumberAnimation {
+            id: yAnimation
+            target: transition; property: "poseY"
+            easing.type: Easing.BezierSpline
+        }
+        NumberAnimation {
+            id: scaleAnimation
+            target: transition; property: "poseScale"
+            easing.type: Easing.BezierSpline
+        }
+    }
+    NumberAnimation {
+        id: fade
+        target: transition; property: "fadeAmount"
+        easing.type: Easing.BezierSpline
+    }
+}

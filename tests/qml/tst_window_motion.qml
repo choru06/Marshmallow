@@ -55,12 +55,17 @@ Item {
             verify(found !== null, name);
             return found;
         }
+        function saved() {
+            tryVerify(() => !theme.savingSettings);
+            wait(0);
+        }
         function slowMotion() {
             theme.applyStyle("oneui");
             theme.applyDessert("mochi");
             theme.setMotionOption("speed", 0.5);
             theme.setMotionOption("sheetFactor", 2);
             theme.setMotionOption("entryStyle", "slide");
+            saved();
             wait(20);
         }
         function addWindow(id) {
@@ -86,6 +91,7 @@ Item {
             const position = button.mapToItem(page, 0, 0);
             compare(button.contentItem.scale, 1, "window text is never stretched");
             theme.applyDessert("sorbet");
+            saved();
             atRest(card);
             wait(120);
             atRest(card);
@@ -120,13 +126,16 @@ Item {
             const card = addWindow("e");
             verify(card.animating);
             theme.setOption("reducedMotion", true);
+            saved();
             atRest(card);
             wait(100);
             atRest(card);
             theme.setOption("reducedMotion", false);
+            saved();
             const second = addWindow("f");
             verify(second.animating);
             theme.setOption("animationsEnabled", false);
+            saved();
             atRest(second);
             mouseClick(part("windowActivate-f"), 70, 35);
             compare(windowState.calls[0].argument, "f");
@@ -143,6 +152,7 @@ Item {
             verify(Math.abs(card.offsetX) <= 32 && Math.abs(card.offsetY) <= 32);
             verify(card.offsetX !== 0 || card.offsetY !== 0);
             theme.applyStyle("apple");
+            saved();
             atRest(card);
             wait(120);
             atRest(card);
@@ -192,6 +202,7 @@ Item {
             compare(loader.item.refreshes, 1);
             atRest(part("windowCard-e"));
             theme.setOption("reducedMotion", true);
+            saved();
             compare(page.slide, 1);
             loader.item.busy = true;
             compare(part("windowPairBack").enabled, false);
@@ -200,6 +211,74 @@ Item {
             compare(page.choosingPair, false);
             compare(page.slide, 0);
             tryCompare(loader, "item", null);
+        }
+        function test_pairing_respects_disabled_and_partial_fades() {
+            slowMotion();
+            theme.setOption("fades", false);
+            saved();
+            page.openPairing();
+            const incoming = part("windowPairScene");
+            const outgoing = part("windowListScene");
+            wait(40);
+            verify(page.slide > 0 && page.slide < 1);
+            compare(incoming.opacity, 1);
+            compare(outgoing.visible, false, "two opaque scenes never overlap");
+            compare(incoming.enabled, true);
+            compare(outgoing.enabled, false);
+            page.choosingPair = false;
+            wait(25);
+            compare(outgoing.opacity, 1);
+            compare(incoming.visible, false);
+            theme.setOption("animationsEnabled", false);
+            saved();
+            compare(page.slide, 0);
+            compare(page.pairFade, 0);
+            tryCompare(part("windowPairPanel"), "item", null);
+
+            theme.setOptions({animationsEnabled: true, fades: true});
+            theme.setMotionOption("opacity", 0.25);
+            saved();
+            page.openPairing();
+            verify(incoming.opacity >= 0.75 && incoming.opacity <= 1);
+            wait(50);
+            verify(incoming.opacity >= 0.75 && incoming.opacity <= 1);
+            verify(outgoing.opacity >= 0.75 && outgoing.opacity <= 1);
+            theme.setMotionOption("opacity", 0);
+            saved();
+            compare(incoming.opacity, 1);
+            compare(outgoing.visible, false);
+        }
+        function test_pairing_spring_and_fade_have_independent_progress() {
+            slowMotion();
+            theme.setMotionOption("curve", "spring");
+            theme.setMotionOption("elasticity", 2);
+            theme.setMotionOption("damping", 0);
+            saved();
+            page.openPairing();
+            const scene = part("windowPairScene");
+            let maximum = page.slide;
+            let opacity = scene.opacity;
+            for (let i = 0; i < 55; ++i) {
+                wait(20);
+                maximum = Math.max(maximum, page.slide);
+                verify(scene.opacity >= opacity - 0.001, "spring geometry does not reverse the fade");
+                opacity = scene.opacity;
+            }
+            verify(maximum > 1.01, "the first enter uses the requested spring, not the previous exit curve");
+            tryCompare(page, "slide", 1);
+            compare(page.pairFade, 1);
+            compare(scene.opacity, 1);
+            const back = part("windowPairBack");
+            mouseClick(back);
+            wait(35);
+            verify(page.slide < 1 && page.slide > 0);
+            theme.setOption("reducedMotion", true);
+            saved();
+            compare(page.slide, 0);
+            compare(page.pairFade, 0);
+            wait(100);
+            compare(page.slide, 0);
+            tryCompare(part("windowPairPanel"), "item", null);
         }
     }
 }

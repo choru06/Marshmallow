@@ -225,7 +225,8 @@ TestCase {
         compare(presets.previousSettings, previous, "the restore target survives a write failure");
         verify(undo.enabled, "failed undo can be retried");
         mouseClick(undo);
-        compare(store.writeCount, 3);
+        // The identical retry is written once FileView's failed cache is reloaded.
+        tryCompare(store, "writeCount", 3);
         store.finishSave();
         compare(config.flavour, "Strawberry");
         compare(undo.enabled, false, "successful undo no longer needs another write");

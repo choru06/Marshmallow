@@ -34,9 +34,19 @@ FocusScope {
     readonly property bool wide: shown === "appearance" || shown === "motion" || shown === "app-lab" || shown === "weather"
     readonly property string backPage: shown === "motion" ? "appearance" : "controls"
     readonly property bool closing: stateModel.page === ""
-    readonly property real motionOffset: (1 - reveal) * (closing ? motion.exitY : motion.entryY)
-                                        * (full ? 1.25 : 1) * (quick ? -1 : 1)
-    readonly property real motionOffsetX: (1 - reveal) * (closing ? motion.exitX : motion.entryX)
+    readonly property real motionOffset: sheetTransition.poseY
+    readonly property real motionOffsetX: sheetTransition.poseX
+    readonly property bool presentationAnimating: sheetTransition.running
+    MotionTransition {
+        id: sheetTransition
+        objectName: "sheetMotionTransition"
+        style: motion
+        shown: !view.closing
+        entryY: motion.entryY * (view.full ? 1.25 : 1) * (view.quick ? -1 : 1)
+        exitY: motion.exitY * (view.full ? 1.25 : 1) * (view.quick ? -1 : 1)
+        entryScale: view.full ? 1 : motion.entryScale
+        exitScale: view.full ? 1 : motion.exitScale
+    }
     readonly property int inset: width < 560 ? 8 : 12
     readonly property int pad: full ? (width < 580 ? 16 : 40) : width < 560 ? 16 : 20
     readonly property rect panelBounds: Qt.rect(panel.x, panel.y, panel.width, panel.height)
@@ -206,8 +216,7 @@ FocusScope {
         color: view.full ? "transparent" : view.stateModel.panelColor
         // A sheet grows out of the edge it belongs to: the status chip or the dock.
         transformOrigin: view.quick ? Item.TopRight : Item.Bottom
-        scale: view.full || !motion.spatial ? 1 : Math.min(1.025,
-               1 + ((view.closing ? motion.exitScale : motion.entryScale) - 1) * (1 - view.reveal))
+        scale: view.full || !motion.spatial ? 1 : Math.min(1.025, sheetTransition.poseScale)
         // Moving between the control center and its settings resizes the same sheet.
         Behavior on width {
             enabled: view.settled && motion.spatial && !view.snappingMotion

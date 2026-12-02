@@ -66,9 +66,11 @@ Item {
             wait(10);
         }
         function flush() {
-            if (config.pendingOptions) store.finishSave();
-            wait(0);
-            if (config.pendingOptions) store.finishSave();
+            // An identical retry after a failed write waits for the store reload.
+            for (let turn = 0; turn < 6 && config.savingSettings; turn++) {
+                if (config.pendingOptions) store.finishSave();
+                wait(0);
+            }
         }
         function focusControl(name) {
             const control = findChild(appearance, name);

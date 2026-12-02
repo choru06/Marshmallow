@@ -11,6 +11,7 @@ QtObject {
     property string pendingText: ""
     property string persistedText: ""
     property int writeCount: 0
+    signal loaded()
     signal loadFailed(int error)
     signal saveFailed()
     signal saved()
@@ -18,4 +19,6 @@ QtObject {
     function setText(value) { pendingText = value; writeCount++; }
     function finishSave() { persistedText = pendingText; saved(); }
     function failSave() { saveFailed(); }
+    // Config reloads after a failed write; the persisted text is already current.
+    function reload() { Qt.callLater(loaded); }
 }

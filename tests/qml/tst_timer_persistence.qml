@@ -28,8 +28,10 @@ TestCase {
     }
     function finishBothWrites() {
         store.finishSave();
-        tryCompare(store, "writeCount", 2);
-        store.finishSave();
+        // A queued snapshot whose text equals the saved file is acknowledged
+        // by Config itself: native FileView never signals an identical write.
+        tryVerify(() => store.writeCount === 2 || !config.optionsSaving);
+        if (config.pendingOptions) store.finishSave();
     }
     function test_immediate_cancel_restores_a_quiet_write_still_in_flight() {
         countdown.startFocus();

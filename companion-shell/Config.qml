@@ -91,6 +91,13 @@ Scope {
     property var motionOverrides: ({})
     property var motionRecipes: []
     readonly property bool motionCustomized: Motion.customized(config)
+    // Includes the brief store reload after a failed write; optionsSaving
+    // below keeps its original meaning of "a snapshot awaits the disk".
+    readonly property bool savingSettings: pendingOptions !== null || queuedOptions !== null || recoveringStore
+    readonly property bool canUndoMotion: settingsWritable && !savingSettings && undoMotionStack.length > 0
+    readonly property bool canRedoMotion: settingsWritable && !savingSettings && redoMotionStack.length > 0
+    signal settingsCommitted()
+    signal settingsSaveFailed()
     property bool roundedEdges: true
     property int edgeRadius: Design.displayRadius
     property color edgeColor: "#100e10"
@@ -206,42 +213,38 @@ Scope {
         id: store
         objectName: "settingsStore"
         path: config.settingsPath
-        preload: false
+        preload: true
         blockLoading: true
         blockWrites: true
         atomicWrites: true
         printErrors: false
         onLoadFailed: error => {
-            if (error !== FileViewError.FileNotFound)
+            if (config.recoveringStore) config.finishStoreRecovery();
+            else if (error !== FileViewError.FileNotFound)
                 config.settingsMessage = "설정 파일을 읽을 수 없습니다.";
         }
+        onLoaded: if (config.recoveringStore) config.finishStoreRecovery()
         onSaveFailed: {
+            // FileView caches the attempted text even when the disk write
+            // fails. Reload before retrying, or an identical retry is silently
+            // ignored by native FileView::setText().
+            config.recoveringStore = true;
+            config.failedText = config.pendingText;
             config.pendingOptions = null;
             config.queuedOptions = null;
             config.pendingUndoGeneration = 0;
             config.queuedUndoGeneration = 0;
             config.pendingMessage = "";
             config.queuedMessage = "";
+            config.pendingHistoryAction = "change";
+            config.queuedHistoryAction = "change";
+            config.pendingText = "";
             config.settingsMessage = "설정을 저장하지 못했습니다. 설정 폴더의 쓰기 권한을 확인하세요.";
             config.optionsSaveFailed();
+            config.settingsSaveFailed();
+            Qt.callLater(config.reloadStoreAfterFailure);
         }
-        onSaved: {
-            // Commit precisely the snapshot that finished, never a newer pending edit.
-            const saved = config.pendingOptions;
-            const undoGeneration = config.pendingUndoGeneration;
-            // Keep optimistic task models alive until their saved snapshot is installed.
-            config.applyOptions(saved);
-            config.pendingOptions = null;
-            config.pendingUndoGeneration = 0;
-            // An undo or full customization replacement consumes only the
-            // history attached to that successful write. Older completions must
-            // not clear the history of a newer recipe still in the queue.
-            if (undoGeneration > 0 && undoGeneration === config.themeUndoGeneration)
-                config.themeUndoOptions = null;
-            config.settingsMessage = config.pendingMessage;
-            config.optionsSaved(saved);
-            if (config.queuedOptions) Qt.callLater(config.flushOptions);
-        }
+        onSaved: config.finishSettingsWrite()
     }
 
     property var pendingOptions: null
@@ -249,6 +252,14 @@ Scope {
     property string pendingMessage: ""
     property string queuedMessage: ""
     property bool settingsWritable: true
+    property string pendingText: ""
+    property string pendingHistoryAction: "change"
+    property string queuedHistoryAction: "change"
+    property bool recoveringStore: false
+    property string failedText: ""
+    // Motion undo/redo history lives only in this shell process (20 steps).
+    property var undoMotionStack: []
+    property var redoMotionStack: []
     property var themeUndoOptions: null
     property int themeUndoGeneration: 0
     // A nonzero marker consumes that generation after a successful undo or
@@ -300,21 +311,84 @@ Scope {
     }
     function flushOptions() {
         if (pendingOptions || !queuedOptions) return;
+        const text = JSON.stringify(queuedOptions, null, 2) + "\n";
+        // Until the reload after a failed write finishes, FileView still caches
+        // the failed text. Only an identical retry has to wait for it; any
+        // other text is a real change for FileView and is written at once.
+        if (recoveringStore && text === failedText) return;
         pendingOptions = queuedOptions;
         pendingMessage = queuedMessage;
         pendingUndoGeneration = queuedUndoGeneration;
+        pendingHistoryAction = queuedHistoryAction;
+        pendingText = text;
         queuedOptions = null;
         queuedMessage = "";
         queuedUndoGeneration = 0;
-        store.setText(JSON.stringify(pendingOptions, null, 2) + "\n");
+        queuedHistoryAction = "change";
+        // Native FileView emits NO completion signal for text equal to its
+        // cache. Outside a failure recovery that cache matches the disk, so
+        // such a write is acknowledged here instead of waiting forever.
+        if (!recoveringStore && pendingText === store.text()) finishSettingsWrite();
+        else store.setText(pendingText);
     }
-    function setOptions(values, message, undoGeneration) {
+    function finishSettingsWrite() {
+        if (!pendingOptions) return;
+        // Commit precisely the snapshot that finished, never a newer pending edit.
+        const saved = pendingOptions;
+        const undoGeneration = pendingUndoGeneration;
+        // A successful write also refreshes FileView's cache from the disk.
+        recoveringStore = false;
+        failedText = "";
+        const before = Motion.snapshot(config);
+        const after = Motion.snapshot(saved);
+        if (JSON.stringify(before) !== JSON.stringify(after)) {
+            if (pendingHistoryAction === "undo") {
+                undoMotionStack = undoMotionStack.slice(0, -1);
+                redoMotionStack = redoMotionStack.concat([before]).slice(-20);
+            } else if (pendingHistoryAction === "redo") {
+                redoMotionStack = redoMotionStack.slice(0, -1);
+                undoMotionStack = undoMotionStack.concat([before]).slice(-20);
+            } else {
+                undoMotionStack = undoMotionStack.concat([before]).slice(-20);
+                redoMotionStack = [];
+            }
+        }
+        // Keep optimistic task models alive until their saved snapshot is installed.
+        applyOptions(saved);
+        pendingOptions = null;
+        pendingText = "";
+        pendingUndoGeneration = 0;
+        pendingHistoryAction = "change";
+        // An undo or full customization replacement consumes only the
+        // history attached to that successful write. Older completions must
+        // not clear the history of a newer recipe still in the queue.
+        if (undoGeneration > 0 && undoGeneration === themeUndoGeneration)
+            themeUndoOptions = null;
+        settingsMessage = pendingMessage;
+        optionsSaved(saved);
+        settingsCommitted();
+        // Never start another FileView operation inside its completion callback.
+        if (queuedOptions) Qt.callLater(flushOptions);
+    }
+    function reloadStoreAfterFailure() {
+        // FileView caches the attempted text even when the disk write fails.
+        // Reload before the next write, or an identical retry is silently
+        // ignored by native FileView::setText().
+        if (recoveringStore && !pendingOptions) store.reload();
+    }
+    function finishStoreRecovery() {
+        recoveringStore = false;
+        failedText = "";
+        if (queuedOptions) Qt.callLater(flushOptions);
+    }
+    function setOptions(values, message, undoGeneration, historyAction) {
         if (!settingsWritable) {
             settingsMessage = "더 새로운 버전의 설정 파일입니다. 해당 버전의 셸에서 변경해 주세요.";
             return false;
         }
         if (!SettingsSchema.isObject(values)) return false;
         const inheritedUndo = queuedOptions ? queuedUndoGeneration : pendingOptions ? pendingUndoGeneration : 0;
+        const inheritedAction = queuedOptions ? queuedHistoryAction : pendingOptions ? pendingHistoryAction : "change";
         const previous = currentOptions();
         const options = SettingsSchema.clone(previous);
         values = SettingsSchema.normalizePatch(values);
@@ -331,14 +405,19 @@ Scope {
         const requested = normalized(options);
         // Unrelated appearance writes must not rebuild focused task delegates.
         if (SettingsSchema.sameValue(previous.tasks, requested.tasks)) requested.tasks = previous.tasks;
-        if (!optionsSaving && SettingsSchema.sameValue(previous, requested)) {
+        if (!savingSettings && SettingsSchema.sameValue(previous, requested)) {
             if (undoGeneration > 0 && undoGeneration === themeUndoGeneration) themeUndoOptions = null;
             settingsMessage = message || "";
             return true;
         }
+        // A request that leaves the motion snapshot alone keeps the history
+        // intent (undo/redo) of the write it is composed over.
+        const action = historyAction || (JSON.stringify(Motion.snapshot(previous)) === JSON.stringify(Motion.snapshot(requested))
+                ? inheritedAction : "change");
         queuedOptions = requested;
         queuedMessage = message || "";
         queuedUndoGeneration = typeof undoGeneration === "number" ? undoGeneration : inheritedUndo;
+        queuedHistoryAction = action;
         flushOptions();
         return true;
     }
@@ -508,6 +587,14 @@ Scope {
         return setOptions({motionBase: recipe.motionBase, motionDessert: recipe.motionDessert,
                           motionOverrides: recipe.motionOverrides, speed: recipe.speed,
                           motionStrength: recipe.motionStrength, motionDistance: recipe.motionDistance});
+    }
+    function undoMotion() {
+        if (!canUndoMotion) return false;
+        return setOptions(undoMotionStack[undoMotionStack.length - 1], "", undefined, "undo");
+    }
+    function redoMotion() {
+        if (!canRedoMotion) return false;
+        return setOptions(redoMotionStack[redoMotionStack.length - 1], "", undefined, "redo");
     }
     function removeMotionRecipe(index) {
         const recipes = currentOptions().motionRecipes.slice();
