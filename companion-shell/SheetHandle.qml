@@ -1,0 +1,73 @@
+import QtQuick
+import QtQuick.Controls
+
+// The small painted grip has a full-size target and a keyboard/tap alternative.
+Button {
+    id: handle
+    required property var theme
+    property int direction: 1
+    // Counteract only the painted sheet feedback; the input target stays fixed.
+    property point feedbackOffset: Qt.point(0, 0)
+    property bool pointerMoved: false
+    readonly property bool moving: theme.motionEnabled && theme.reducedMotion !== true && theme.travel > 0
+    readonly property alias gesture: swipe
+    signal dismissed()
+    implicitWidth: 176
+    implicitHeight: 48
+    padding: 0
+    focusPolicy: Qt.StrongFocus
+    Accessible.name: direction > 0 ? "아래로 밀어 닫기" : "위로 밀어 닫기"
+    Accessible.description: "누르거나 Enter 키를 눌러도 닫을 수 있습니다."
+    onClicked: if (!pointerMoved) dismissed()
+    Keys.onPressed: event => { pointerMoved = false; event.accepted = false; }
+    Accessible.onPressAction: dismissed()
+    background: Rectangle {
+        radius: height / 2
+        color: handle.visualFocus || handle.down ? handle.theme.tint : "transparent"
+    }
+    contentItem: Item {
+        Rectangle {
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: swipe.active && handle.moving ? 8 : Math.round((parent.height - height) / 2)
+            width: swipe.active && handle.moving ? 44 + 20 * Math.min(1, swipe.progress) : 44
+            height: 5
+            radius: height / 2
+            color: swipe.active || handle.visualFocus ? handle.theme.berry : handle.theme.secondary
+            opacity: swipe.active || handle.visualFocus ? 1 : 0.5
+        }
+        Text {
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: 4
+            visible: swipe.active
+            text: swipe.progress >= 1 ? "놓아서 닫기" : handle.direction > 0 ? "아래로 밀어 닫기" : "위로 밀어 닫기"
+            color: handle.theme.berry
+            font.family: handle.theme.fontFamily
+            font.pixelSize: handle.theme.typeScale.caption
+        }
+    }
+    ToolTip.visible: hovered && !swipe.active
+    ToolTip.delay: 700
+    ToolTip.text: Accessible.name
+    PointHandler {
+        target: null
+        acceptedButtons: Qt.LeftButton
+        onActiveChanged: if (active) handle.pointerMoved = false
+        onPointChanged: {
+            if (active && Math.hypot(point.scenePosition.x - point.scenePressPosition.x,
+                                     point.scenePosition.y - point.scenePressPosition.y) > 12)
+                handle.pointerMoved = true;
+        }
+    }
+    SwipeGesture {
+        id: swipe
+        anchors.fill: parent
+        z: 1
+        transform: Translate { x: -handle.feedbackOffset.x; y: -handle.feedbackOffset.y }
+        axis: Qt.Vertical
+        direction: handle.direction
+        commitDistance: 88
+        minimumFlickDistance: 32
+        onCommitted: handle.dismissed()
+    }
+}

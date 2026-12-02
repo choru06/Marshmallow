@@ -43,38 +43,27 @@ PanelWindow {
                 floating: true
                 onCloseRequested: modelData.dismiss()
                 onActivated: shell.notify.dismissPopup(modelData)
-                // Popups leave on their own. The notification stays in the list.
-                Timer {
-                    interval: toast.note.expireTimeout > 0 ? Math.max(2000, toast.note.expireTimeout * 1000) : 5000
-                    running: !toast.critical
-                    onTriggered: shell.notify.dismissPopup(toast.modelData)
-                }
+                // A swipe or timeout only hides the popup; its history entry remains.
+                onSwiped: shell.notify.dismissPopup(modelData)
+                onExpired: shell.notify.dismissPopup(modelData)
                 Connections {
                     target: toast.modelData
                     function onClosed() { shell.notify.dismissPopup(toast.modelData); }
                 }
-                // Push a popup sideways to put it away. It stays in the list.
-                DragHandler {
-                    target: toast
-                    yAxis.enabled: false
-                    onActiveChanged: {
-                        if (active) return;
-                        if (Math.abs(toast.x) > 110) shell.notify.dismissPopup(toast.modelData);
-                        else toast.x = 0;
-                    }
-                }
-                Behavior on x {
-                    enabled: shell.theme.motionEnabled
-                    NumberAnimation { duration: shell.theme.duration(220); easing.type: Easing.OutBack }
-                }
-                readonly property bool moving: shell.theme.motionEnabled && shell.theme.travel > 0
                 opacity: 0
                 transform: Translate { id: slide; x: toast.moving ? 36 : 0 }
                 Component.onCompleted: arrive.start()
+                onMovingChanged: {
+                    if (!moving) {
+                        arrive.stop();
+                        slide.x = 0;
+                        opacity = 1;
+                    }
+                }
                 ParallelAnimation {
                     id: arrive
                     NumberAnimation { target: toast; property: "opacity"; to: 1; duration: shell.theme.fades ? shell.theme.duration(200) : 0 }
-                    NumberAnimation { target: slide; property: "x"; to: 0; duration: shell.theme.duration(Design.openMs); easing.type: Easing.OutBack; easing.overshoot: Design.overshoot }
+                    NumberAnimation { target: slide; property: "x"; to: 0; duration: toast.moving ? shell.theme.duration(Design.openMs) : 0; easing.type: Easing.OutBack; easing.overshoot: Design.overshoot }
                 }
             }
         }

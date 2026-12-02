@@ -20,7 +20,7 @@ Button {
     property string label: text
 
     property int baseHeight: 50
-    implicitHeight: Math.max(Design.touchTarget - 4, baseHeight)
+    implicitHeight: Math.max(Design.touchTarget, baseHeight)
     implicitWidth: Math.max(Design.touchTarget, contentRow.implicitWidth + 28)
     leftPadding: 10
     rightPadding: 10

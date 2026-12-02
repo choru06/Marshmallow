@@ -6,6 +6,22 @@ permissions:
   contents: read
 
 jobs:
+  qml:
+    name: 태블릿 입력 회귀 / Tablet input regressions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Qt QuickTest 런타임 / Qt QuickTest runtime
+        run: python -m pip install --only-binary=:all: PySide6-Essentials==6.12.1
+      - name: 실제 Qt 터치·마우스·키보드 입력 / Qt touch, mouse and keyboard events
+        run: python -B tests/shell_components.py --require-runtime
+
   check:
     runs-on: ubuntu-24.04
     timeout-minutes: 5

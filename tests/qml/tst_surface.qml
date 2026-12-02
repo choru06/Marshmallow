@@ -1,0 +1,210 @@
+// SPDX-License-Identifier: MIT
+import QtQuick
+import QtTest
+import "shell" as Shell
+
+Item {
+    id: root
+    width: 1000
+    height: 800
+    QtObject {
+        id: theme
+        property color card: "#fff0f0"
+        property color paper: "#fff8f8"
+        property color tint: "#f5d1d8"
+        property color pressed: "#eec4cc"
+        property color hover: "#fbe9ec"
+        property color berry: "#934358"
+        property color secondary: "#7b5d66"
+        property color ink: "#493239"
+        property bool isDark: false
+        property bool motionEnabled: true
+        property bool reducedMotion: false
+        property bool touchGesturesEnabled: true
+        property bool fades: true
+        property real motionStrength: 1
+        property real travel: motionEnabled && !reducedMotion ? 12 : 0
+        property int radius: 16
+        property int edgeRadius: 16
+        property bool roundedEdges: true
+        property string fontFamily: "sans"
+        property string settingsMessage: ""
+        property var typeScale: ({caption: 13, control: 15, body: 16})
+        function fontAxes(weight) { return {}; }
+        function duration(ms) { return motionEnabled ? Math.min(ms, 60) : 0; }
+    }
+    QtObject { id: clock; property date date: new Date(2026, 11, 2, 10, 30) }
+    QtObject {
+        id: state
+        property var theme: theme
+        property var clock: clock
+        property string page: "controls"
+        property string displayedPage: "controls"
+        property color panelColor: theme.paper
+        property string actionMessage: ""
+        property bool calendarOpen: false
+        property bool blurAvailable: false
+        property bool busy: false
+        function openPage(name) { page = name; displayedPage = name; }
+    }
+    Shell.Surface { id: surface; anchors.fill: parent; stateModel: state }
+
+    Component { id: standaloneHandle; Shell.SheetHandle { x: 30; y: 30 } }
+
+    TestCase {
+        name: "TabletSheets"
+        when: windowShown
+        property var pendingTouch: null
+        function cleanup() {
+            if (pendingTouch) release(pendingTouch);
+            surface.cancelGestures();
+        }
+        function init() {
+            theme.motionEnabled = true;
+            theme.reducedMotion = false;
+            theme.touchGesturesEnabled = true;
+            state.busy = false;
+            root.width = 1000;
+            root.height = 800;
+            state.openPage("controls");
+            surface.cancelGestures();
+            surface.forceActiveFocus();
+            wait(100);
+        }
+        function grip() { return findChild(surface, surface.quick ? "sheetTopGrip" : "sheetBottomGrip"); }
+        function point(item) { return item.mapToItem(root, item.width / 2, item.height / 2); }
+        function begin(item, dx, dy) {
+            const p = point(item);
+            const seq = touchEvent(root);
+            seq.press(0, root, p.x, p.y).commit();
+            wait(20);
+            seq.move(0, root, p.x + dx / 3, p.y + dy / 3).commit();
+            wait(20);
+            seq.move(0, root, p.x + dx, p.y + dy).commit();
+            wait(20);
+            pendingTouch = {sequence: seq, x: p.x + dx, y: p.y + dy};
+            return pendingTouch;
+        }
+        function release(touch) { touch.sequence.release(0, root, touch.x, touch.y).commit(); pendingTouch = null; wait(30); }
+        function test_standalone_handle() {
+            const handle = createTemporaryObject(standaloneHandle, root, {theme: theme});
+            waitForRendering(handle);
+            const touch = begin(handle, 0, 120);
+            verify(handle.gesture.active, "standalone handle active");
+            release(touch);
+        }
+        function test_short_pull_follows_finger_and_returns() {
+            const input = grip().gesture;
+            const initial = point(input);
+            const touch = begin(grip(), 0, -40);
+            verify(surface.dragging);
+            verify(surface.dragY < -20, "sheet follows the finger without animated lag");
+            compare(Math.round(point(input).y), Math.round(initial.y), "input target stays fixed while the painted sheet moves");
+            wait(180); // A held short pull is not a flick.
+            release(touch);
+            compare(state.page, "controls");
+            tryCompare(surface, "dragY", 0);
+        }
+        function test_upward_control_sheet_dismisses_only_on_release() {
+            const touch = begin(grip(), 0, -120);
+            compare(state.page, "controls");
+            release(touch);
+            compare(state.page, "");
+            verify(surface.closingOffset < -80, "release position is preserved during exit");
+        }
+        function test_downward_app_sheet_dismisses() {
+            state.openPage("apps");
+            wait(100);
+            const touch = begin(grip(), 0, 120);
+            compare(state.page, "apps");
+            release(touch);
+            compare(state.page, "");
+        }
+        function test_header_swipe_goes_back_without_closing() {
+            state.openPage("tips");
+            wait(100);
+            const back = findChild(surface, "sheetBackGesture");
+            const touch = begin(back, 125, 0);
+            verify(surface.dragX > 30);
+            release(touch);
+            compare(state.page, "controls");
+        }
+        function test_reduced_motion_keeps_the_gesture() {
+            theme.reducedMotion = true;
+            const touch = begin(grip(), 0, -120);
+            verify(surface.dragging);
+            compare(surface.dragY, 0);
+            release(touch);
+            compare(state.page, "");
+        }
+        function test_motion_disabled_still_dismisses() {
+            theme.motionEnabled = false;
+            const touch = begin(grip(), 0, -120);
+            compare(surface.dragY, 0);
+            release(touch);
+            compare(state.page, "");
+        }
+        function test_rotation_cancels_pending_dismissal() {
+            const touch = begin(grip(), 0, -120);
+            root.width = 800;
+            root.height = 1000;
+            wait(30);
+            release(touch);
+            compare(state.page, "controls");
+            tryCompare(surface, "dragY", 0);
+        }
+        function test_busy_window_operation_cannot_be_dismissed() {
+            state.openPage("windows");
+            state.busy = true;
+            wait(100);
+            verify(surface.operationBusy);
+            const touch = begin(grip(), 0, 120);
+            release(touch);
+            compare(state.page, "windows");
+            keyClick(Qt.Key_Escape);
+            compare(state.page, "windows");
+        }
+        function test_disabling_gestures_cancels_drag_but_keeps_close_button() {
+            const touch = begin(grip(), 0, -120);
+            theme.touchGesturesEnabled = false;
+            release(touch);
+            compare(state.page, "controls");
+            const close = findChild(surface, "sheetCloseButton");
+            verify(close.width >= 48 && close.height >= 48);
+            mouseClick(close);
+            compare(state.page, "");
+        }
+        function test_sideways_handle_drag_is_not_a_close_tap() {
+            const touch = begin(grip(), 36, 0);
+            release(touch);
+            compare(state.page, "controls");
+        }
+        function test_operation_becoming_busy_cancels_a_pending_dismissal() {
+            state.openPage("windows");
+            wait(100);
+            const touch = begin(grip(), 0, 120);
+            verify(surface.dragging);
+            state.busy = true;
+            release(touch);
+            compare(state.page, "windows");
+            tryCompare(surface, "dragY", 0);
+        }
+        function test_page_change_cancels_the_old_gesture() {
+            const touch = begin(grip(), 0, -120);
+            state.openPage("tips");
+            release(touch);
+            compare(state.page, "tips");
+            tryCompare(surface, "dragY", 0);
+        }
+        function test_keyboard_and_grip_tap_alternatives() {
+            mouseClick(grip());
+            compare(state.page, "");
+            state.openPage("tips");
+            surface.forceActiveFocus();
+            keyClick(Qt.Key_Left, Qt.AltModifier);
+            compare(state.page, "controls");
+            keyClick(Qt.Key_Escape);
+            compare(state.page, "");
+        }
+    }
+}
