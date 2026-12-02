@@ -1,11 +1,13 @@
 .pragma library
 
 // Shared by Config.qml and the headless migration/backup tests. Keep this module pure.
-var schemaVersion = 2;
+var schemaVersion = 3;
 var profileVersion = 1;
 var widgetIds = ["clock", "timer", "memo", "media"];
 var profileKeys = [
     "flavour", "appearanceMode", "nightStartHour", "nightEndHour", "material", "opacityPercent",
+    "decoration", "surfaceRoundness", "glossStrength", "textureStrength", "decorationStrength", "shadowStrength",
+    "customColorsEnabled", "customAccent", "customTint",
     "styleApps", "dockAutoHide", "fontChoice", "animationsEnabled", "reducedMotion", "motionStrength",
     "speed", "motionDistance", "roundedEdges", "edgeRadius", "fades", "desktopWidget", "widgetOrder",
     "widgetEnabled", "widgetPosition", "widgetSize", "widgetClockFormat", "widgetShowMascot",
@@ -27,6 +29,9 @@ function flag(value, fallback) {
 }
 function choice(value, values, fallback) {
     return values.indexOf(value) >= 0 ? value : fallback;
+}
+function colour(value, fallback) {
+    return typeof value === "string" && value.length === 7 && /^#[0-9A-Fa-f]{6}$/.test(value) ? value.toUpperCase() : fallback;
 }
 function unique(values, allowed) {
     return values.filter(function (value, index) {
@@ -57,8 +62,17 @@ function normalize(data, design) {
         appearanceMode: choice(data.appearanceMode, ["system", "light", "dark", "evening"], "system"),
         nightStartHour: Math.round(bounded(data.nightStartHour, 19, 0, 23)),
         nightEndHour: Math.round(bounded(data.nightEndHour, 7, 0, 23)),
-        material: choice(data.material, ["milk", "wallpaper", "translucent"], "milk"),
+        material: choice(data.material, ["milk", "wallpaper", "translucent", "pudding", "glass", "jelly", "marshmallow", "porcelain", "paper"], "milk"),
         opacityPercent: Math.round(bounded(data.opacityPercent, 90, 82, 96)),
+        decoration: choice(data.decoration, ["none", "sparkles", "pearls", "sprinkles", "hearts"], "none"),
+        surfaceRoundness: Math.round(bounded(data.surfaceRoundness, 24, 12, 40)),
+        glossStrength: Math.round(bounded(data.glossStrength, 60, 0, 100)),
+        textureStrength: Math.round(bounded(data.textureStrength, 45, 0, 100)),
+        decorationStrength: Math.round(bounded(data.decorationStrength, 40, 0, 100)),
+        shadowStrength: Math.round(bounded(data.shadowStrength, 55, 0, 100)),
+        customColorsEnabled: flag(data.customColorsEnabled, false),
+        customAccent: colour(data.customAccent, "#A34F70"),
+        customTint: colour(data.customTint, "#F5CEDB"),
         styleApps: flag(data.styleApps, false),
         dockAutoHide: flag(data.dockAutoHide, true),
         shellNotifications: flag(data.shellNotifications, false),
@@ -132,11 +146,15 @@ function importProfile(text, design) {
     var clean = profile(normalize(data.settings, design));
     keys.forEach(function (key) {
         if (profileKeys.indexOf(key) < 0) throw new Error("지원하지 않는 설정이 있습니다: " + key);
-        if (JSON.stringify(data.settings[key]) !== JSON.stringify(clean[key]))
+        var supplied = data.settings[key];
+        if ((key === "customAccent" || key === "customTint") && typeof supplied === "string") supplied = supplied.toUpperCase();
+        if (JSON.stringify(supplied) !== JSON.stringify(clean[key]))
             throw new Error("설정값이나 범위를 확인해 주세요: " + key);
     });
     // A partial profile updates only supplied fields, preserving every other choice.
-    return profile(data.settings);
+    var imported = {};
+    keys.forEach(function (key) { imported[key] = clean[key]; });
+    return imported;
 }
 function preset(id) {
     var presets = {

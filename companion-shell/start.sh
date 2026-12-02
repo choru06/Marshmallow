@@ -15,6 +15,7 @@ for tool in qs python3 busctl; do
 done
 for file in shell.qml ScreenShell.qml Surface.qml SurfaceShadow.qml Corner.qml Controls.qml \
             AppearanceSettings.qml Launcher.qml Windows.qml TouchButton.qml PointerPull.qml ShellGlyph.qml PressSurface.qml Config.qml \
+            MaterialSurface.qml MaterialDecoration.qml ThemeStudio.qml ThemeRecipeCard.qml ThemePreview.qml ThemeCatalog.js SettingsSchema.js \
             Segmented.qml Group.qml ListRow.qml LevelBar.qml AdjustRow.qml BatteryState.qml MediaCard.qml MediaState.qml VolumeState.qml Island.qml NotifyCenter.qml ToastCard.qml Notifications.qml Mascot.qml Memo.qml Tips.qml ToastStack.qml TodayCard.qml \
             bridge.py blur-capability.py design.js app-launch/AppLauncher.qml app-launch/qmldir icons/Fluent.js \
             app-icons/AppIcons.qml app-icons/qmldir app-icons/originals.py \

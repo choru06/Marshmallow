@@ -28,13 +28,14 @@ FocusScope {
         font.pixelSize: board.theme.typeScale.body
         elide: Text.ElideRight
     }
-    component Frame: Rectangle {
+    component Frame: MaterialSurface {
         id: frame
+        theme: board.theme
         property string title: ""
         property string symbol: ""
         default property alias contents: body.data
         implicitHeight: body.implicitHeight + 28
-        radius: 24
+        radius: typeof board.theme.surfaceRoundness === "number" ? board.theme.surfaceRoundness : 24
         color: board.shell.panelColor
         border.color: board.theme.stroke
         border.width: 1

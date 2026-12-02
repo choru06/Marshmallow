@@ -14,7 +14,11 @@ function equal(actual, expected) { assert.deepEqual(plain(actual), expected); as
 function rejects(body, pattern) { assert.throws(body, pattern); assertions++; }
 
 const defaults = schema.normalize({});
-equal(defaults.schemaVersion, 2);
+equal(defaults.schemaVersion, 3);
+equal(defaults.material, "milk");
+equal(defaults.decoration, "none");
+equal(defaults.customColorsEnabled, false);
+equal(defaults.surfaceRoundness, 24);
 equal(defaults.widgetOrder, ["clock", "timer", "memo", "media"]);
 equal(defaults.widgetEnabled, ["clock", "timer"]);
 equal(defaults.islandAutoCollapseSeconds, 6);
@@ -27,6 +31,16 @@ equal(legacy.fontChoice, "system");
 equal(legacy.desktopWidget, false);
 equal(legacy.memo, "보관할 메모");
 equal(schema.normalize({animationScale: 2, useSystemFont: false}).speed, 0.5);
+const versionTwo = schema.normalize({schemaVersion: 2, flavour: "Mint", material: "translucent", opacityPercent: 88,
+    reducedMotion: true, widgetEnabled: ["memo"], islandEnabled: false});
+equal(versionTwo.schemaVersion, 3);
+equal(versionTwo.material, "translucent");
+equal(versionTwo.opacityPercent, 88);
+equal(versionTwo.reducedMotion, true);
+equal(versionTwo.widgetEnabled, ["memo"]);
+equal(versionTwo.islandEnabled, false);
+equal(versionTwo.customColorsEnabled, false);
+equal(versionTwo.decoration, "none");
 
 const hostile = schema.normalize({widgetOrder: ["media", "bad", "media", {}, "memo"], widgetEnabled: ["memo", "memo", "bad"],
     islandWidth: Infinity, islandAutoCollapseSeconds: -20, focusMinutes: 600, breakMinutes: 0,
@@ -45,6 +59,19 @@ equal(hostile.memo.length, 2000);
 equal(hostile.pinnedApps, ["valid.app"]);
 equal(schema.normalize({widgetEnabled: []}).widgetEnabled, []);
 equal(schema.normalize({islandWidth: 999, speed: 0}).islandWidth, 480);
+const invalidLook = schema.normalize({material: "unknown", decoration: "confetti", surfaceRoundness: 100,
+    glossStrength: -1, textureStrength: Infinity, decorationStrength: "80", shadowStrength: 140,
+    customColorsEnabled: "true", customAccent: "url(example)", customTint: "#Ff00aA"});
+equal(invalidLook.material, "milk");
+equal(invalidLook.decoration, "none");
+equal(invalidLook.surfaceRoundness, 40);
+equal(invalidLook.glossStrength, 0);
+equal(invalidLook.textureStrength, 45);
+equal(invalidLook.decorationStrength, 40);
+equal(invalidLook.shadowStrength, 100);
+equal(invalidLook.customColorsEnabled, false);
+equal(invalidLook.customAccent, "#A34F70");
+equal(invalidLook.customTint, "#FF00AA");
 
 equal(schema.isNightHour(23, 19, 7), true);
 equal(schema.isNightHour(6, 19, 7), true);
@@ -63,6 +90,8 @@ for (const key of ["memo", "recentApps", "pinnedApps", "doNotDisturb", "shellNot
 }
 equal(schema.importProfile(JSON.stringify(backup)), backup.settings);
 equal(schema.importProfile(JSON.stringify({format: backup.format, version: 1, settings: {flavour: "Cream"}})), {flavour: "Cream"});
+equal(schema.importProfile(JSON.stringify({...backup, settings: {customAccent: "#aBcDeF", customTint: "#f1e2d3"}})),
+    {customAccent: "#ABCDEF", customTint: "#F1E2D3"});
 rejects(() => schema.importProfile("{"), /JSON/);
 for (const value of [null, [], {version: 1, settings: {}}, {...backup, version: 999}, {...backup, settings: []}]) {
     rejects(() => schema.importProfile(JSON.stringify(value)), /버전 1/);
@@ -72,6 +101,20 @@ for (const values of [{}, {memo: "do not import"}, {islandWidth: 900}, {islandEn
     rejects(() => schema.importProfile(JSON.stringify({...backup, settings: values})), /설정|범위/);
 }
 rejects(() => schema.importProfile(" ".repeat(65537)), /64KB/);
+for (const values of [{material: "unknown"}, {decoration: "flowers"}, {surfaceRoundness: 11}, {surfaceRoundness: 40.5},
+    {glossStrength: 101}, {textureStrength: -1}, {decorationStrength: "20"}, {shadowStrength: null},
+    {customColorsEnabled: "true"}, {customAccent: "red"}, {customAccent: "#123"}, {customTint: "#12345678"},
+    {customTint: "#123456\n"}, {customTint: null}, {customAccent: ["#112233"]}]) {
+    rejects(() => schema.importProfile(JSON.stringify({...backup, settings: values})), /설정|범위/);
+}
+
+const customLook = schema.normalize({...current, material: "jelly", decoration: "hearts", surfaceRoundness: 36,
+    glossStrength: 84, textureStrength: 62, decorationStrength: 31, shadowStrength: 72,
+    customColorsEnabled: true, customAccent: "#ac4772", customTint: "#f2b8ce"});
+const customBackup = JSON.parse(schema.exportProfile(customLook));
+equal(schema.importProfile(JSON.stringify(customBackup)), customBackup.settings);
+const savedLook = schema.normalize({customProfiles: [{name: "나만의 젤리", settings: customLook}]}).customProfiles[0];
+equal(savedLook.settings, plain(schema.profile(customLook)));
 
 const presets = schema.normalize({customProfiles: [{name: "  집중  ", settings: current},
     {name: "집중", settings: {}}, {name: "", settings: {}}, {name: "다른 이름", settings: {flavour: "Lavender", customProfiles: [{name: "nested"}]}}]});

@@ -575,8 +575,11 @@ Scope {
         WlrLayershell.namespace: "marshmallow-lead"
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
         WlrLayershell.layer: WlrLayer.Overlay
-        Rectangle {
+        MaterialSurface {
             id: leadBody
+            theme: scene.theme
+            decorative: false
+            preserveContentColor: scene.flatClock
             x: scene.flatClock ? 8 : leadShadow.padding
             y: scene.flatClock ? 0 : leadShadow.padding
             width: parent.width - 2 * leadShadow.padding
@@ -587,6 +590,7 @@ Scope {
                  : scene.flatClock ? "transparent" : scene.panelColor
             SurfaceShadow {
                 id: leadShadow
+                theme: scene.theme
                 dark: scene.theme.isDark
                 visible: !scene.flatClock
                 cornerRadius: leadBody.radius
@@ -716,8 +720,11 @@ Scope {
         // Let a press finish opening Controls before keyboard focus leaves the app.
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
         WlrLayershell.layer: WlrLayer.Overlay
-        Rectangle {
+        MaterialSurface {
             id: statusBody
+            theme: scene.theme
+            decorative: false
+            preserveContentColor: scene.flatClock
             // On the flat bar the chip keeps its place and only loses its own surface and shadow.
             x: scene.flatClock ? parent.width - width - 8 : statusShadow.padding
             y: scene.flatClock ? 0 : statusShadow.padding
@@ -729,6 +736,7 @@ Scope {
                    : status.hovered ? scene.theme.hover : scene.flatClock ? "transparent" : scene.panelColor
             SurfaceShadow {
                 id: statusShadow
+                theme: scene.theme
                 dark: scene.theme.isDark
                 visible: !scene.flatClock
                 cornerRadius: statusBody.radius
@@ -896,13 +904,14 @@ Scope {
         WlrLayershell.keyboardFocus: scene.dockKeyboardGrant ? WlrKeyboardFocus.Exclusive
                                      : scene.dockKeyboard && scene.dockShown ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
         WlrLayershell.layer: WlrLayer.Overlay
-        Rectangle {
+        MaterialSurface {
             id: dockBody
+            theme: scene.theme
             x: dockShadow.padding
             y: parent.height - dock.baseHeight + dockShadow.padding + (1 - dock.reveal) * scene.theme.travel * Math.min(1, scene.theme.motionStrength)
             width: parent.width - 2 * dockShadow.padding
             height: dock.baseHeight - 2 * dockShadow.padding
-            radius: Math.min(width / 2, height / 2)
+            radius: Math.min(typeof scene.theme.surfaceRoundness === "number" ? scene.theme.surfaceRoundness + 8 : height / 2, width / 2, height / 2)
             antialiasing: radius > 0
             color: scene.panelColor
             visible: scene.dockShown || (scene.theme.motionEnabled && dock.reveal > 0)
@@ -932,7 +941,7 @@ Scope {
                 dragThreshold: 12
                 onActiveTranslationChanged: if (active && activeTranslation.y < -28) scene.openPage("apps")
             }
-            SurfaceShadow { id: dockShadow; dark: scene.theme.isDark; cornerRadius: dockBody.radius }
+            SurfaceShadow { id: dockShadow; theme: scene.theme; dark: scene.theme.isDark; cornerRadius: dockBody.radius }
             RowLayout {
                 id: dockRow
                 anchors.fill: parent
@@ -1070,8 +1079,10 @@ Scope {
                 }
             }
         }
-        Rectangle {
+        MaterialSurface {
             id: bubble
+            theme: scene.theme
+            decorative: false
             readonly property bool pinnedApp: !!dock.bubbleRow && dock.bubbleRow.pinned === true
             readonly property real anchorX: dock.bubbleItem ? dock.bubbleItem.mapToItem(dockBody.parent, dock.bubbleItem.width / 2, 0).x : parent.width / 2
             readonly property color text: scene.theme.isDark ? scene.theme.ink : scene.theme.paper

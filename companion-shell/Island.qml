@@ -194,12 +194,14 @@ FocusScope {
         }
     }
 
-    Rectangle {
+    MaterialSurface {
         id: pill
+        theme: island.theme
+        decorative: island.expanded
         anchors.horizontalCenter: parent.horizontalCenter
         width: island.targetWidth
         height: island.targetHeight
-        radius: Math.min(24, height / 2)
+        radius: Math.min(typeof island.theme.surfaceRoundness === "number" ? island.theme.surfaceRoundness : 24, height / 2)
         color: island.ground
         clip: true
         // Reduced motion retains a fade but does not animate size or position.

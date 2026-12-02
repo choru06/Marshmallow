@@ -1,19 +1,21 @@
 import QtQuick
 import "design.js" as Design
 
-Rectangle {
+MaterialSurface {
     id: surface
-    required property var theme
     property bool pressed: false
     property bool hovered: false
     property bool selected: false
     property bool keyboardFocus: false
     property bool filled: true
+    property bool strong: false
     // Only surfaces that float above the page cast a shadow. Controls inside a sheet stay flat.
     property bool raised: false
     property real curve: theme.radius
-    readonly property color foreground: selected && !pressed && !keyboardFocus ? theme.berry : theme.ink
+    readonly property color foreground: strong ? theme.paper : selected && !pressed && !keyboardFocus ? theme.berry : theme.ink
     property color baseColor: filled ? theme.card : theme.paper
+    decorative: false
+    preserveContentColor: strong || keyboardFocus || pressed || baseColor.a === 0
 
     readonly property bool animatePress: theme.motionEnabled && theme.motionStrength > 0
     property real pressure: animatePress && pressed ? 1 : 0
@@ -24,7 +26,7 @@ Rectangle {
     readonly property real contentOffset: (pressDepth + pull.offset.y) * offsetScale
     radius: Math.max(0, Math.min(curve, width / 2, height / 2))
     antialiasing: true
-    color: keyboardFocus || pressed ? theme.pressed : selected ? theme.tint : hovered ? theme.hover : baseColor
+    color: strong ? theme.berry : keyboardFocus || pressed ? theme.pressed : selected ? theme.tint : hovered ? theme.hover : baseColor
     transform: Translate { x: surface.contentOffsetX; y: surface.contentOffset }
     // Press and hover change colour quickly on the way in and ease back out.
     Behavior on color {
@@ -50,6 +52,7 @@ Rectangle {
         active: surface.raised
         z: -1
         sourceComponent: SurfaceShadow {
+            theme: surface.theme
             dark: surface.theme.isDark === true
             cornerRadius: surface.radius
             depth: surface.animatePress ? 0.55 - 0.30 * surface.effectivePressure : surface.pressed ? 0.25 : 0.55
@@ -57,12 +60,11 @@ Rectangle {
     }
     Rectangle {
         visible: surface.keyboardFocus
-        anchors.right: parent.right
-        anchors.top: parent.top
-        anchors.margins: 7
-        width: 7
-        height: 7
-        radius: width / 2
-        color: surface.theme.berry
+        anchors.fill: parent
+        anchors.margins: -3
+        radius: surface.radius + 3
+        color: "transparent"
+        border.width: 2
+        border.color: surface.strong ? surface.theme.ink : surface.theme.berry
     }
 }

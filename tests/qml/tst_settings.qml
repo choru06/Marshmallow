@@ -113,7 +113,7 @@ TestCase {
         verify(!config.setOptions(null));
         verify(!config.setOptions([]));
         compare(store.writeCount, 0);
-        compare(config.schemaVersion, 2);
+        compare(config.schemaVersion, 3);
     }
     function test_two_rapid_toggles_return_to_original_choice() {
         verify(config.toggleOption("islandEnabled"));
@@ -126,13 +126,15 @@ TestCase {
     }
     function test_rapid_material_choices_can_return_before_save_finishes() {
         appearance.visible = true;
+        findChild(appearance, "themeStudio").mode = "mix";
         waitForRendering(appearance);
-        const material = findChild(appearance, "material");
-        mouseClick(material, material.width / 2, material.height / 2);
-        compare(material.current, "wallpaper", "controls show the requested choice");
+        const wallpaper = findChild(appearance, "material_wallpaper");
+        const milk = findChild(appearance, "material_milk");
+        mouseClick(wallpaper, wallpaper.width / 2, wallpaper.height / 2);
+        compare(wallpaper.chosen, true, "controls show the requested choice");
         compare(config.material, "milk", "surfaces stay at the saved choice");
-        mouseClick(material, material.width / 6, material.height / 2);
-        compare(material.current, "milk");
+        mouseClick(milk, milk.width / 2, milk.height / 2);
+        compare(milk.chosen, true);
         compare(config.currentOptions().material, "milk");
         store.finishSave();
         tryCompare(store, "writeCount", 2);

@@ -19,7 +19,7 @@ FocusScope {
     readonly property int pad: full ? (width < 580 ? 16 : 40) : width < 560 ? 16 : 20
     readonly property rect panelBounds: Qt.rect(panel.x, panel.y, panel.width, panel.height)
     // A sheet holds 16–20px cards at a 20px inset, so its own corner is larger.
-    readonly property int panelRadius: full ? 0 : Math.min(28, panel.width / 2, panel.height / 2)
+    readonly property int panelRadius: full ? 0 : Math.min(theme.surfaceRoundness !== undefined ? theme.surfaceRoundness + 12 : 28, panel.width / 2, panel.height / 2)
     readonly property int shadowPadding: panelShadow.item ? panelShadow.item.padding : 0
     readonly property bool operationBusy: shown === "windows" && pageLoader.item ? pageLoader.item.operationBusy === true : false
 
@@ -32,16 +32,19 @@ FocusScope {
     }
     focus: true
     Keys.onEscapePressed: closePage()
-    Rectangle {
+    MaterialSurface {
         anchors.fill: parent
+        theme: view.theme
+        preserveContentColor: !view.full
         color: view.full ? view.theme.paper : "#3d493239"
         transform: Translate { y: view.full ? view.motionOffset : 0 }
         radius: view.theme.roundedEdges ? view.theme.edgeRadius : 0
         antialiasing: radius > 0
         MouseArea { anchors.fill: parent; onClicked: view.closePage() }
     }
-    Rectangle {
+    MaterialSurface {
         id: panel
+        theme: view.theme
         readonly property int available: Math.max(1, view.height - 2 * view.inset)
         x: view.quick ? view.width - width - view.inset : Math.round((view.width - width) / 2)
         y: (view.full ? 0 : view.quick ? view.inset : view.height - height - view.inset)
@@ -71,7 +74,7 @@ FocusScope {
             anchors.fill: parent
             active: !view.full
             z: -1
-            sourceComponent: SurfaceShadow { dark: view.theme.isDark; cornerRadius: view.panelRadius }
+            sourceComponent: SurfaceShadow { theme: view.theme; dark: view.theme.isDark; cornerRadius: view.panelRadius }
         }
         MouseArea { anchors.fill: parent }
         ColumnLayout {

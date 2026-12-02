@@ -6,9 +6,8 @@ import Quickshell.Services.Notifications
 import "icons/Fluent.js" as Fluent
 
 // One notification, as a popup or as a row in the list.
-Rectangle {
+MaterialSurface {
     id: card
-    required property var theme
     required property var center
     required property var note
     property bool floating: false
@@ -20,22 +19,23 @@ Rectangle {
     readonly property string icon: center.iconFor(note)
     readonly property bool critical: note.urgency === NotificationUrgency.Critical
     implicitHeight: content.implicitHeight + 28
-    radius: 20
+    radius: typeof theme.surfaceRoundness === "number" ? theme.surfaceRoundness : 20
     color: floating ? theme.paper : theme.card
 
     Loader {
         anchors.fill: parent
         active: card.floating
         z: -1
-        sourceComponent: SurfaceShadow { dark: card.theme.isDark === true; cornerRadius: card.radius }
+        sourceComponent: SurfaceShadow { theme: card.theme; dark: card.theme.isDark === true; cornerRadius: card.radius }
     }
     // A critical notification carries the accent on its edge instead of a louder surface.
     Rectangle {
+        objectName: "criticalNotificationStripe"
         visible: card.critical
         x: 0
         anchors.verticalCenter: parent.verticalCenter
         width: 4
-        height: parent.height - 2 * card.radius
+        height: Math.max(12, parent.height - 2 * Math.min(card.radius, parent.height / 2 - 6))
         radius: 2
         color: card.theme.berry
     }
