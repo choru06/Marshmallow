@@ -28,6 +28,8 @@ Item {
             verify(config !== null);
             studio = createTemporaryObject(studioComponent, root, {theme: config});
             verify(studio !== null);
+            // Fine tuning is a second level; these tests drive its sliders.
+            studio.tuningOpen = true;
             waitForRendering(studio);
         }
         function cleanup() {
@@ -196,7 +198,25 @@ Item {
             compare(config.motionRecipes.length, 1, "the same name replaces its own slot");
             compare(config.motionRecipes[0].motionDessert, "macaron");
             tap("motionRemoveRecipe-0");
+            compare(config.motionRecipes.length, 1, "one stray tap does not delete a saved recipe");
+            compare(part("motionRemoveRecipe-0").text, "삭제 확인");
+            tap("motionRemoveRecipe-0");
             compare(config.motionRecipes.length, 0);
+        }
+        function test_fine_tuning_is_a_second_level() {
+            studio.tuningOpen = false;
+            waitForRendering(studio);
+            verify(!part("motionControlGroups").visible, "sliders stay folded until asked for");
+            const toggle = part("motionTuningToggle");
+            verify(toggle.width >= 48 && toggle.height >= 48);
+            tap("motionTuningToggle");
+            verify(studio.tuningOpen);
+            verify(part("motion-speed").visible);
+        }
+        function test_choice_cards_are_compact_names() {
+            const card = part("motionBase-house");
+            verify(card.height <= 72, "a rhythm card is a name, not a paragraph (" + card.height + ")");
+            compare(card.Accessible.description.length > 0, true, "the description remains for assistive tech");
         }
         function test_loading_a_recipe_updates_its_edit_name_after_success() {
             config.applyStyle("apple");
