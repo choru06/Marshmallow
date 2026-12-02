@@ -203,6 +203,20 @@ Item {
             tap("motionRemoveRecipe-0");
             compare(config.motionRecipes.length, 0);
         }
+        function test_switch_taps_during_a_pending_write_are_not_lost() {
+            TestFileStore.deferWrites = true;
+            const animations = part("studioAnimationsToggle");
+            show(animations);
+            mouseClick(animations);
+            compare(config.editingOptions.animationsEnabled, false);
+            compare(animations.current, false, "the switch shows the requested state");
+            mouseClick(animations);
+            compare(config.editingOptions.animationsEnabled, true, "a second tap during the write flips it back");
+            TestFileStore.deferWrites = false;
+            while (TestFileStore.pending.length) { TestFileStore.finishOne(); wait(0); }
+            settleSettings();
+            compare(config.animationsEnabled, true);
+        }
         function test_fine_tuning_is_a_second_level() {
             studio.tuningOpen = false;
             waitForRendering(studio);

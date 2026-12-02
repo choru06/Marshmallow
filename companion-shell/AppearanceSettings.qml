@@ -55,7 +55,10 @@ GridLayout {
         blurAvailable: settings.blurAvailable
         Layout.fillWidth: true
         Layout.columnSpan: settings.columns
-        onOpenProfiles: settings.selectedSection = "profiles"
+        onOpenProfiles: {
+            settings.selectedSection = "profiles";
+            Qt.callLater(presets.focusName);
+        }
     }
 
     ColumnLayout {
@@ -148,8 +151,9 @@ GridLayout {
                     toggle: true
                     text: "스와이프 제스처"
                     note: "독·패널·알림을 밀어서 열고 닫기"
-                    current: settings.theme.touchGesturesEnabled
-                    onClicked: settings.theme.setOption("touchGesturesEnabled", !current)
+                    // Read and flip the pending value, so a second tap during a write is not lost.
+                    current: settings.options.touchGesturesEnabled
+                    onClicked: settings.theme.toggleOption("touchGesturesEnabled")
                 }
                 ListRow {
                     objectName: "dockAutoHideToggle"
@@ -225,6 +229,7 @@ GridLayout {
         Layout.columnSpan: settings.columns
     }
     PresetSettings {
+        id: presets
         visible: settings.selectedSection === "profiles"
         theme: settings.theme
         Layout.fillWidth: true

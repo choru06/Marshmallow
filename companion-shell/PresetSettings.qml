@@ -23,6 +23,10 @@ ColumnLayout {
         lastApplied = name || "";
         return true;
     }
+    // "프리셋으로 저장" on the theme card lands here, ready to type a name.
+    function focusName() {
+        if (profileName.enabled) profileName.forceActiveFocus(Qt.OtherFocusReason);
+    }
     function requestDelete(name) {
         if (pendingDelete === name) {
             pendingDelete = "";

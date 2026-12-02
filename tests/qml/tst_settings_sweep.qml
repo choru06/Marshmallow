@@ -202,5 +202,40 @@ Item {
             wait(20);
             compare(control("widgetBoardChoices").enabled, true);
         }
+        function test_widget_rows_survive_unrelated_edits() {
+            workspace.appearance.selectedSection = "widgets";
+            wait(20);
+            const clock = control("widgetToggle_clock");
+            const memo = control("widgetToggle_memo");
+            memo.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            verify(config.editingOptions.widgetEnabled.indexOf("memo") >= 0);
+            flush();
+            compare(control("widgetToggle_clock"), clock, "toggling one widget does not rebuild every row");
+            verify(control("widgetToggle_memo").activeFocus, "the switch keeps keyboard focus");
+            config.setOption("widgetSize", "compact"); flush();
+            compare(control("widgetToggle_clock"), clock);
+            mouseClick(control("widgetDown_clock"));
+            flush();
+            compare(config.widgetOrder[1], "clock", "moving still reorders the rows");
+        }
+        function test_save_as_preset_lands_in_the_name_field() {
+            mouseClick(control("saveThemeCombination"));
+            compare(workspace.appearance.selectedSection, "profiles");
+            tryVerify(() => control("profileName").activeFocus, 1000);
+        }
+        function test_quick_second_tap_on_gesture_switch_is_not_lost() {
+            const toggle = control("touchGesturesToggle");
+            verify(config.touchGesturesEnabled);
+            toggle.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            compare(config.editingOptions.touchGesturesEnabled, false);
+            compare(toggle.current, false, "the switch shows the requested state at once");
+            // Second tap while the first write is still pending.
+            keyClick(Qt.Key_Space);
+            compare(config.editingOptions.touchGesturesEnabled, true, "the second tap flips it back");
+            flush();
+            compare(config.touchGesturesEnabled, true);
+        }
     }
 }

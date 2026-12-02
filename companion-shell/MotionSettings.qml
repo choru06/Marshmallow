@@ -15,6 +15,9 @@ Item {
     property var requestedRecipe: null
     // Fine tuning is a second level; rhythm and texture cover the common choice.
     property bool tuningOpen: false
+    // Switches show and flip the pending value; reading the saved one would
+    // drop a second tap that lands while the first write is still in flight.
+    readonly property var options: theme.editingOptions
     // A saved recipe is removed only on a second tap within a few seconds.
     property int pendingRemoval: -1
     function corner(limit) { return Math.max(4, Math.min(theme.radius, limit)); }
@@ -410,8 +413,8 @@ Item {
                         theme: studio.theme
                         toggle: true
                         text: "애니메이션"
-                        current: studio.theme.animationsEnabled
-                        onClicked: studio.theme.setOption("animationsEnabled", !current)
+                        current: studio.options.animationsEnabled
+                        onClicked: studio.theme.toggleOption("animationsEnabled")
                     }
                     ListRow {
                         objectName: "studioReducedMotionToggle"
@@ -419,9 +422,9 @@ Item {
                         toggle: true
                         text: "움직임 줄이기"
                         note: "이동과 반동 없이 페이드만"
-                        current: studio.theme.reducedMotion
+                        current: studio.options.reducedMotion
                         divider: false
-                        onClicked: studio.theme.setOption("reducedMotion", !current)
+                        onClicked: studio.theme.toggleOption("reducedMotion")
                     }
                 }
                 ColumnLayout {
@@ -554,8 +557,8 @@ Item {
                             note: "나타나고 사라질 때 투명도를 바꿉니다."
                             toggle: true
                             enabled: studio.theme.animationsEnabled
-                            current: studio.theme.fades
-                            onClicked: studio.theme.setOption("fades", !current)
+                            current: studio.options.fades
+                            onClicked: studio.theme.toggleOption("fades")
                         }
                         ListRow {
                             objectName: "studioAmbientToggle"
@@ -564,7 +567,7 @@ Item {
                             note: "마스코트와 아일랜드의 은은한 움직임입니다."
                             toggle: true
                             enabled: studio.spatial
-                            current: studio.theme.motionValue("ambientEnabled")
+                            current: Recipes.value(studio.options, "ambientEnabled") === true
                             divider: false
                             onClicked: studio.theme.setMotionOption("ambientEnabled", !current)
                         }
@@ -609,6 +612,11 @@ Item {
                         font.family: studio.theme.fontFamily
                         font.pixelSize: studio.theme.typeScale.control
                         color: studio.theme.ink
+                        placeholderTextColor: studio.theme.secondary
+                        selectionColor: studio.theme.berry
+                        selectedTextColor: studio.theme.paper
+                        leftPadding: 14
+                        rightPadding: 14
                         selectByMouse: true
                         background: Rectangle { radius: studio.corner(16); color: studio.theme.card; border.width: recipeName.activeFocus ? 2 : 1; border.color: recipeName.activeFocus ? studio.theme.berry : studio.theme.tint }
                     }
