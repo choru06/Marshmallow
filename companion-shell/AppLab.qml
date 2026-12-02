@@ -1,0 +1,450 @@
+// SPDX-License-Identifier: MIT
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+// The lab works on user-owned overrides; its state owns all helper operations.
+ColumnLayout {
+    id: page
+    required property var theme
+    required property var lab
+    readonly property var selected: lab.selectedApp || null
+    readonly property var matches: {
+        const query = search.text.trim().toLocaleLowerCase();
+        return (lab.apps || []).filter(app => !query || [app.name, app.id, app.genericName || ""].join(" ").toLocaleLowerCase().includes(query));
+    }
+    spacing: 16
+
+    component Caption: Text {
+        Layout.fillWidth: true
+        textFormat: Text.PlainText
+        wrapMode: Text.Wrap
+        color: page.theme.secondary
+        font.family: page.theme.fontFamily
+        font.pixelSize: page.theme.typeScale.caption + 1
+    }
+    component Heading: Text {
+        Layout.fillWidth: true
+        textFormat: Text.PlainText
+        wrapMode: Text.Wrap
+        color: page.theme.ink
+        font.family: page.theme.fontFamily
+        font.variableAxes: page.theme.fontAxes(Font.Bold)
+        font.weight: Font.Bold
+        font.pixelSize: page.theme.typeScale.body + 1
+        Accessible.role: Accessible.Heading
+    }
+    component Status: Text {
+        required property var operations
+        Layout.fillWidth: true
+        visible: operations.includes(page.lab.lastOperation) && text !== ""
+        text: page.lab.busy ? page.lab.busyMessage : page.lab.message
+        textFormat: Text.PlainText
+        wrapMode: Text.Wrap
+        color: page.lab.isError ? page.theme.berry : page.theme.secondary
+        font.family: page.theme.fontFamily
+        font.pixelSize: page.theme.typeScale.control
+        Accessible.role: page.lab.isError ? Accessible.AlertMessage : Accessible.StaticText
+    }
+    Caption {
+        text: "앱 아이콘을 이 테마에 맞춰 만들고, 지원하는 앱의 외형을 따로 설정합니다. 원래 설치 파일은 그대로 두며 언제든 원래대로 돌릴 수 있습니다."
+    }
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: 8
+        TextField {
+            id: search
+            objectName: "appLabSearch"
+            Layout.fillWidth: true
+            implicitHeight: 52
+            placeholderText: "꾸밀 앱 검색"
+            Accessible.name: "꾸밀 앱 검색"
+            selectByMouse: true
+            leftPadding: 14
+            rightPadding: 14
+            font.family: page.theme.fontFamily
+            font.pixelSize: page.theme.typeScale.control
+            color: page.theme.ink
+            placeholderTextColor: page.theme.secondary
+            selectionColor: page.theme.berry
+            selectedTextColor: page.theme.paper
+            onTextChanged: appList.currentIndex = 0
+            onAccepted: if (page.matches.length && !page.lab.busy) page.lab.selectApp(page.matches[0].id)
+            Keys.onDownPressed: appList.focusRow(appList.currentIndex)
+            background: Rectangle {
+                radius: page.theme.radius
+                color: page.theme.card
+                border.width: search.activeFocus ? 2 : 0
+                border.color: page.theme.berry
+            }
+        }
+        TouchButton {
+            objectName: "appLabRefresh"
+            theme: page.theme
+            Layout.preferredWidth: 52
+            baseHeight: 52
+            symbol: "restart"
+            label: "설치한 앱 목록 새로 고침"
+            enabled: !page.lab.busy
+            onClicked: page.lab.refresh()
+        }
+    }
+    Rectangle {
+        Layout.fillWidth: true
+        implicitHeight: page.matches.length ? Math.min(4, page.matches.length) * 64 + 8 : 76
+        radius: page.theme.radius
+        color: page.theme.card
+        ListView {
+            id: appList
+            objectName: "appLabList"
+            anchors.fill: parent
+            anchors.margins: 4
+            clip: true
+            model: page.matches
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+            function focusRow(index) {
+                if (!count) return;
+                currentIndex = Math.max(0, Math.min(count - 1, index));
+                positionViewAtIndex(currentIndex, ListView.Contain);
+                Qt.callLater(() => {
+                    const item = itemAtIndex(currentIndex);
+                    if (item) item.forceActiveFocus(Qt.TabFocusReason);
+                });
+            }
+            delegate: Button {
+                id: appRow
+                required property var modelData
+                required property int index
+                objectName: "appLabApp_" + modelData.id
+                width: appList.width
+                height: 64
+                leftPadding: 12
+                rightPadding: 12
+                enabled: !page.lab.busy
+                focusPolicy: Qt.StrongFocus
+                activeFocusOnTab: index === appList.currentIndex
+                Accessible.name: modelData.name
+                Accessible.description: modelData.id
+                Accessible.role: Accessible.RadioButton
+                Accessible.checkable: true
+                Accessible.checked: page.lab.selectedId === modelData.id
+                onClicked: page.lab.selectApp(modelData.id)
+                onActiveFocusChanged: if (activeFocus) {
+                    appList.currentIndex = index;
+                    appList.positionViewAtIndex(index, ListView.Contain);
+                }
+                Keys.onDownPressed: appList.focusRow(index + 1)
+                Keys.onUpPressed: {
+                    if (index === 0) search.forceActiveFocus(Qt.TabFocusReason);
+                    else appList.focusRow(index - 1);
+                }
+                background: PressSurface {
+                    theme: page.theme
+                    baseColor: page.lab.selectedId === appRow.modelData.id ? page.theme.tint : "transparent"
+                    selected: page.lab.selectedId === appRow.modelData.id
+                    keyboardFocus: appRow.visualFocus
+                    pressed: appRow.down
+                    hovered: appRow.hovered
+                    curve: Math.min(page.theme.radius, 20)
+                }
+                contentItem: RowLayout {
+                    spacing: 12
+                    Image {
+                        Layout.preferredWidth: 40
+                        Layout.preferredHeight: 40
+                        source: appRow.modelData.icon || ""
+                        sourceSize: Qt.size(64, 64)
+                        fillMode: Image.PreserveAspectFit
+                        visible: source.toString() !== "" && status !== Image.Error
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        spacing: 4
+                        Text {
+                            Layout.fillWidth: true
+                            text: appRow.modelData.name
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                            color: page.theme.ink
+                            font.family: page.theme.fontFamily
+                            font.pixelSize: page.theme.typeScale.control
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: appRow.modelData.id
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                            color: page.theme.secondary
+                            font.family: page.theme.fontFamily
+                            font.pixelSize: page.theme.typeScale.caption
+                        }
+                    }
+                    Text {
+                        visible: page.lab.selectedId === appRow.modelData.id
+                        text: "선택됨"
+                        color: page.theme.berry
+                        font.family: page.theme.fontFamily
+                        font.pixelSize: page.theme.typeScale.caption
+                    }
+                }
+            }
+        }
+        Text {
+            anchors.centerIn: parent
+            width: parent.width - 24
+            visible: page.matches.length === 0
+            text: page.lab.busy ? "앱 목록을 읽고 있습니다…" : search.text.trim() ? "검색한 앱이 없습니다." : "표시할 앱이 없습니다. 목록을 새로 고쳐 주세요."
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            horizontalAlignment: Text.AlignHCenter
+            color: page.theme.secondary
+            font.family: page.theme.fontFamily
+            font.pixelSize: page.theme.typeScale.control
+        }
+    }
+    Caption {
+        visible: !page.selected
+        text: "먼저 위 목록에서 꾸밀 앱을 선택하세요."
+    }
+    Status { objectName: "appLabMessage"; operations: ["", "list", "detail"] }
+    ColumnLayout {
+        visible: page.selected !== null
+        Layout.fillWidth: true
+        spacing: 16
+        Heading { text: page.selected ? page.selected.name + " 꾸미기" : "" }
+        GridLayout {
+            Layout.fillWidth: true
+            columns: width >= 620 ? 2 : 1
+            columnSpacing: 24
+            rowSpacing: 24
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                Layout.alignment: Qt.AlignTop
+                spacing: 12
+                Heading { text: "테마 아이콘 만들기" }
+                Caption { text: "선택한 색상과 모서리로 세 가지 아이콘을 기기에서 만듭니다. 외부 서비스나 API 키가 필요하지 않습니다." }
+                TouchButton {
+                    objectName: "appLabPreview"
+                    theme: page.theme
+                    Layout.fillWidth: true
+                    text: page.lab.previews.length ? "미리보기 다시 만들기" : "세 가지 미리보기 만들기"
+                    enabled: !!page.selected && !page.lab.busy && page.lab.profileColorsValid
+                    onClicked: page.lab.previewIcons()
+                }
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: 3
+                    columnSpacing: 8
+                    rowSpacing: 8
+                    Repeater {
+                        model: page.lab.previews
+                        Button {
+                            id: preview
+                            required property var modelData
+                            objectName: "appLabIcon_" + modelData.style
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 1
+                            implicitHeight: 144
+                            padding: 8
+                            enabled: !page.lab.busy && modelData.available
+                            focusPolicy: Qt.StrongFocus
+                            Accessible.name: modelData.label + " 아이콘"
+                            Accessible.description: modelData.reason || ""
+                            Accessible.role: Accessible.RadioButton
+                            Accessible.checkable: true
+                            Accessible.checked: page.lab.iconStyle === modelData.style
+                            onClicked: page.lab.iconStyle = modelData.style
+                            background: Rectangle {
+                                color: preview.down || preview.visualFocus ? page.theme.pressed : page.theme.card
+                                radius: page.theme.radius
+                                border.width: page.lab.iconStyle === preview.modelData.style || preview.visualFocus ? 2 : 0
+                                border.color: page.theme.berry
+                            }
+                            contentItem: ColumnLayout {
+                                spacing: 8
+                                Image {
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 88
+                                    source: preview.modelData.url || ""
+                                    visible: preview.modelData.available
+                                    sourceSize: Qt.size(128, 128)
+                                    fillMode: Image.PreserveAspectFit
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: preview.modelData.label
+                                    textFormat: Text.PlainText
+                                    horizontalAlignment: Text.AlignHCenter
+                                    elide: Text.ElideRight
+                                    color: page.theme.ink
+                                    font.family: page.theme.fontFamily
+                                    font.pixelSize: page.theme.typeScale.caption + 1
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    visible: !preview.modelData.available
+                                    text: preview.modelData.reason || "이 앱에서는 만들 수 없습니다."
+                                    textFormat: Text.PlainText
+                                    wrapMode: Text.Wrap
+                                    maximumLineCount: 4
+                                    elide: Text.ElideRight
+                                    color: page.theme.secondary
+                                    font.family: page.theme.fontFamily
+                                    font.pixelSize: page.theme.typeScale.caption
+                                }
+                            }
+                        }
+                    }
+                }
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    TouchButton {
+                        objectName: "appLabApplyIcon"
+                        theme: page.theme
+                        text: "선택한 아이콘 적용"
+                        strong: true
+                        enabled: !page.lab.busy && page.lab.previews.some(item => item.style === page.lab.iconStyle && item.available && item.token)
+                        onClicked: page.lab.applyIcon(page.lab.iconStyle)
+                    }
+                    TouchButton {
+                        objectName: "appLabResetIcon"
+                        theme: page.theme
+                        text: "원래 아이콘으로"
+                        enabled: !page.lab.busy && page.lab.hasIconOverride
+                        onClicked: page.lab.resetIcon()
+                    }
+                }
+                Caption {
+                    text: page.lab.hasIconOverride ? "이 앱에 만든 아이콘을 사용 중입니다." : "앱이 제공한 원래 아이콘을 사용 중입니다."
+                }
+                Status { objectName: "appLabIconMessage"; operations: ["preview-icons", "apply-icon", "reset-icon"] }
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                Layout.alignment: Qt.AlignTop
+                spacing: 12
+                Heading { text: "색상과 앱 실행 · 실험실" }
+                Caption { text: "아래 색상은 다음 아이콘 생성과 테마 실행에 사용합니다. 저장한 실행 설정은 이 셸에서 앱을 다음에 열 때 사용됩니다." }
+                Caption { text: page.lab.profileHint || "지원하는 앱을 새로 실행할 때 별도의 색상과 밝기를 사용합니다." }
+                Segmented {
+                    objectName: "appLabEngine"
+                    theme: page.theme
+                    Layout.fillWidth: true
+                    label: "앱 테마 방식"
+                    options: page.lab.profileEngines
+                    current: page.lab.profileDraft.engine
+                    enabled: !page.lab.busy && page.lab.profileSupported
+                    onChosen: value => page.lab.changeProfile("engine", value)
+                }
+                Segmented {
+                    objectName: "appLabFlavour"
+                    theme: page.theme
+                    Layout.fillWidth: true
+                    label: "앱 색상"
+                    options: page.theme.flavours.map(name => [name, page.theme.lightPalettes[name].name])
+                    current: page.lab.profileDraft.flavour
+                    enabled: !page.lab.busy && !!page.lab.detail
+                    onChosen: value => page.lab.changeProfile("flavour", value)
+                }
+                Segmented {
+                    objectName: "appLabBrightness"
+                    theme: page.theme
+                    Layout.fillWidth: true
+                    label: "앱 밝기"
+                    options: [["follow", "셸에 맞춤"], ["light", "밝게"], ["dark", "어둡게"]]
+                    current: page.lab.profileDraft.appearance
+                    enabled: !page.lab.busy && !!page.lab.detail
+                    onChosen: value => page.lab.changeProfile("appearance", value)
+                }
+                TextField {
+                    id: profileAccent
+                    objectName: "appLabAccent"
+                    Layout.fillWidth: true
+                    implicitHeight: 52
+                    enabled: !page.lab.busy && !!page.lab.detail
+                    text: page.lab.profileDraft.accent
+                    placeholderText: "강조색 #RRGGBB · 비우면 기본색"
+                    Accessible.name: "앱과 아이콘 강조색, 비우면 기본색"
+                    maximumLength: 32
+                    selectByMouse: true
+                    leftPadding: 14
+                    rightPadding: 14
+                    color: page.theme.ink
+                    placeholderTextColor: page.theme.secondary
+                    selectionColor: page.theme.berry
+                    selectedTextColor: page.theme.paper
+                    font.family: page.theme.fontFamily
+                    font.pixelSize: page.theme.typeScale.control
+                    onTextEdited: page.lab.changeProfile("accent", text)
+                    background: Rectangle {
+                        radius: page.theme.radius
+                        color: page.theme.card
+                        border.width: profileAccent.activeFocus ? 2 : 0
+                        border.color: page.theme.berry
+                    }
+                }
+                Caption {
+                    visible: !page.lab.profileColorsValid
+                    text: "강조색은 #과 여섯 자리 16진수로 입력하거나 비워 주세요. 예: #336699"
+                    color: page.theme.berry
+                    Accessible.role: Accessible.AlertMessage
+                }
+                Group {
+                    theme: page.theme
+                    enabled: !page.lab.busy && !!page.lab.detail
+                    AdjustRow {
+                        theme: page.theme
+                        title: "모서리"
+                        keyName: "appLabRadius"
+                        minimum: 8
+                        maximum: 28
+                        increment: 2
+                        value: page.lab.profileDraft.radius
+                        unit: "px"
+                        divider: false
+                        onSettled: value => page.lab.changeProfile("radius", value)
+                    }
+                }
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    TouchButton {
+                        objectName: "appLabSaveProfile"
+                        theme: page.theme
+                        text: "앱 설정 저장"
+                        strong: true
+                        enabled: !page.lab.busy && page.lab.profileSupported && page.lab.profileDirty
+                        onClicked: page.lab.saveProfile()
+                    }
+                    TouchButton {
+                        objectName: "appLabLaunchProfile"
+                        theme: page.theme
+                        text: "이 설정으로 실행"
+                        enabled: !page.lab.busy && page.lab.profileValid
+                        onClicked: page.lab.launchProfile()
+                    }
+                    TouchButton {
+                        objectName: "appLabResetProfile"
+                        theme: page.theme
+                        text: "기본 실행으로"
+                        enabled: !page.lab.busy && page.lab.hasProfile
+                        onClicked: page.lab.resetProfile()
+                    }
+                }
+                Caption {
+                    text: "저장은 앱을 실행하지 않습니다. 실행 중인 앱이 새 창을 대신 열면 기존 외형을 이어받을 수 있습니다."
+                }
+                Caption {
+                    text: page.lab.hasProfile ? "이 앱의 실행 설정이 저장되어 있습니다." : "이 앱에 따로 저장한 실행 설정이 없습니다."
+                }
+                Status { objectName: "appLabProfileMessage"; operations: ["save-profile", "reset-profile", "launch"] }
+            }
+        }
+    }
+}

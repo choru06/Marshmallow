@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: MIT
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Layouts
+import "../data/plasma/wallpapers/org.marshmallow.lockscreen/contents/ui/weather/WeatherLogic.js" as WeatherLogic
+
+ColumnLayout {
+    id: widget
+    required property var theme
+    required property var weather
+    property bool compact: false
+    readonly property var reading: weather && weather.enabled ? weather.data : null
+    readonly property string unit: weather ? weather.units : "celsius"
+    readonly property string scene: reading ? WeatherLogic.sceneForCode(reading.code) : "cloudy"
+    signal configureRequested()
+    spacing: compact ? 8 : 12
+
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: 12
+        Text {
+            Layout.preferredWidth: 52
+            text: widget.scene === "clear" ? widget.reading && !widget.reading.isDay ? "☾" : "☀"
+                : widget.scene === "rain" ? "☂" : widget.scene === "snow" ? "❄"
+                : widget.scene === "storm" ? "ϟ" : widget.scene === "fog" ? "≋" : "☁"
+            horizontalAlignment: Text.AlignHCenter
+            color: widget.theme.berry
+            font.pixelSize: 40
+            Accessible.ignored: true
+        }
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            spacing: 4
+            Text {
+                Layout.fillWidth: true
+                text: widget.weather && widget.weather.locationName ? widget.weather.locationName : "날씨"
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                color: widget.theme.secondary
+                font.family: widget.theme.fontFamily
+                font.pixelSize: widget.theme.typeScale.caption + 1
+            }
+            Text {
+                objectName: "weatherTemperature"
+                Layout.fillWidth: true
+                text: widget.reading ? WeatherLogic.temperatureText(widget.reading.temperature, widget.unit) : "—"
+                color: widget.theme.ink
+                font.family: widget.theme.fontFamily
+                font.variableAxes: widget.theme.fontAxes(Font.Bold)
+                font.weight: Font.Bold
+                font.pixelSize: widget.compact ? 30 : 36
+                Accessible.name: widget.reading ? "기온 " + text : "날씨 정보 없음"
+            }
+        }
+        TouchButton {
+            objectName: "weatherRefresh"
+            theme: widget.theme
+            Layout.preferredWidth: 48
+            baseHeight: 48
+            plain: true
+            symbol: "restart"
+            label: "날씨 새로 고침"
+            enabled: !!widget.weather && widget.weather.enabled && widget.weather.locationValid && !widget.weather.loading
+            onClicked: widget.weather.refresh()
+        }
+    }
+    Text {
+        Layout.fillWidth: true
+        text: widget.reading ? WeatherLogic.conditionLabel(widget.reading.code)
+            : widget.weather && widget.weather.loading ? "날씨를 읽고 있습니다…"
+            : widget.weather && widget.weather.enabled ? "날씨를 가져오면 여기에 표시됩니다." : "지역을 선택하고 날씨를 켜 주세요."
+        textFormat: Text.PlainText
+        wrapMode: Text.Wrap
+        color: widget.theme.ink
+        font.family: widget.theme.fontFamily
+        font.pixelSize: widget.theme.typeScale.control
+    }
+    GridLayout {
+        visible: !!widget.reading && !widget.compact
+        Layout.fillWidth: true
+        columns: width >= 260 ? 2 : 1
+        columnSpacing: 12
+        rowSpacing: 6
+        Repeater {
+            model: widget.reading ? [
+                "체감 " + WeatherLogic.temperatureText(widget.reading.apparent, widget.unit),
+                "바람 " + (widget.reading.wind === null ? "—" : Math.round(widget.reading.wind) + " km/h"),
+                "강수 " + (widget.reading.precipitation === null ? "—" : widget.reading.precipitation.toFixed(1) + " mm"),
+                "눈 " + (widget.reading.snowfall === null ? "—" : widget.reading.snowfall.toFixed(1) + " cm")
+            ] : []
+            Text {
+                required property string modelData
+                Layout.fillWidth: true
+                text: modelData
+                wrapMode: Text.Wrap
+                color: widget.theme.secondary
+                font.family: widget.theme.fontFamily
+                font.pixelSize: widget.theme.typeScale.caption + 1
+            }
+        }
+    }
+    Text {
+        objectName: "weatherStatus"
+        Layout.fillWidth: true
+        visible: text !== ""
+        text: widget.weather && widget.weather.error ? (widget.reading ? "이전 날씨 · " : "") + widget.weather.error
+            : widget.weather && widget.weather.stale ? "이전 날씨입니다. 새로 고쳐 주세요."
+            : widget.reading ? "예보 기준 " + Qt.formatDateTime(new Date(widget.reading.updatedAt), "M/d HH:mm") : ""
+        textFormat: Text.PlainText
+        wrapMode: Text.Wrap
+        color: widget.weather && widget.weather.error ? widget.theme.berry : widget.theme.secondary
+        font.family: widget.theme.fontFamily
+        font.pixelSize: widget.theme.typeScale.caption
+        Accessible.role: widget.weather && widget.weather.error ? Accessible.AlertMessage : Accessible.StaticText
+    }
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: 8
+        Text {
+            Layout.fillWidth: true
+            text: "Open-Meteo\n기상 모델 기반"
+            color: widget.theme.secondary
+            font.family: widget.theme.fontFamily
+            font.pixelSize: widget.theme.typeScale.caption
+        }
+        TouchButton {
+            objectName: "weatherConfigure"
+            theme: widget.theme
+            baseHeight: 48
+            text: "지역 설정"
+            plain: true
+            onClicked: widget.configureRequested()
+        }
+    }
+}

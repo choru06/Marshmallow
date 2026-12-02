@@ -25,7 +25,13 @@ ColumnLayout {
                 .join(" ").toLocaleLowerCase().includes(query);
         }).sort((a, b) => a.name.localeCompare(b.name));
     }
-    AppLaunch.AppLauncher { id: appLauncher; dark: library.theme.isDark === true }
+    AppLaunch.AppLauncher {
+        id: appLauncher
+        dark: library.theme.isDark === true
+        onLaunchFailed: message => {
+            if (typeof library.stateModel.showNotice === "function") library.stateModel.showNotice(message);
+        }
+    }
     // The last few apps opened from here, newest first.
     readonly property var recents: {
         const apps = Array.from(DesktopEntries.applications.values);
@@ -55,6 +61,8 @@ ColumnLayout {
         offer(["위젯", "widget"], "위젯 꾸미기", "종류·순서·위치", "configure", () => s.openCustomization("widgets"));
         offer(["아일랜드", "island"], "아일랜드 설정", "표시할 활동과 자동 접기", "timer", () => s.openCustomization("island"));
         offer(["프리셋", "preset"], "프리셋 열기", "저장·가져오기·내보내기", "preferences-desktop-color", () => s.openCustomization("profiles"));
+        offer(["실험실", "아이콘", "앱 꾸미기", "lab", "icon"], "앱 꾸미기 실험실", "아이콘 생성 · 앱별 테마", "preferences-desktop-color", () => s.openPage("app-lab"));
+        offer(["날씨", "배경", "눈", "비", "weather", "wallpaper"], "날씨와 배경", "날씨 위젯 · 움직이는 배경", "video-display-brightness", () => s.openPage("weather"));
         offer(["메모", "memo", "note"], "메모 열기", "", "edit", () => s.openPage("memo"));
         offer(["할 일", "할일", "todo", "task"], "할 일 열기", "추가·완료·목록 정리", "edit", () => s.openPage("tasks"));
         offer(["제어", "설정", "control"], "제어 센터 열기", "", "configure", () => s.openPage("controls"));

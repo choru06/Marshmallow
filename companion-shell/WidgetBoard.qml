@@ -88,11 +88,24 @@ FocusScope {
                                : modelData === "timer" ? timerCard
                                : modelData === "memo" ? memoCard
                                : modelData === "calendar" ? calendarCard
-                               : modelData === "tasks" ? tasksCard : mediaCard
+                               : modelData === "tasks" ? tasksCard : modelData === "weather" ? weatherCard : mediaCard
             }
         }
     }
 
+    Component {
+        id: weatherCard
+        Frame {
+            title: "날씨"
+            WeatherWidget {
+                Layout.fillWidth: true
+                theme: board.theme
+                weather: board.shell.weather || null
+                compact: board.compact
+                onConfigureRequested: board.open("weather")
+            }
+        }
+    }
     Component {
         id: calendarCard
         Frame {

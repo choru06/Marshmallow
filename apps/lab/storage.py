@@ -1,0 +1,132 @@
+# SPDX-License-Identifier: MIT
+"""Atomic private state; never writes an installed app or icon theme."""
+from contextlib import contextmanager
+from pathlib import Path
+import fcntl
+import hashlib
+import json
+import os
+import re
+import tempfile
+
+from .catalog import xdg_path
+
+
+class LabError(ValueError):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def json_bytes(data):
+    return (json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+
+
+def checked_path(path):
+    # XDG anchors are resolved once by Store. Below that anchor our own folder
+    # names must never redirect reads, mkdir, chmod, or writes through a link.
+    for ancestor in (*reversed(path.parents), path):
+        if ancestor.is_symlink():
+            raise LabError("storage-path", "실험실 저장 경로가 링크로 바뀌었습니다. 기존 파일은 유지했습니다.")
+    return path
+
+
+def private_dir(path):
+    checked_path(path)
+    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if not path.is_dir():
+        raise LabError("storage-path", "실험실 저장 폴더를 사용할 수 없습니다.")
+    path.chmod(0o700)
+    return path
+
+
+def atomic_write(path, data):
+    private_dir(path.parent)
+    if path.is_symlink():
+        raise LabError("storage-path", "실험실 저장 파일을 사용할 수 없습니다.")
+    fd, name = tempfile.mkstemp(prefix=".pending-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(name, path)
+    finally:
+        if os.path.lexists(name):
+            os.unlink(name)
+
+
+class Store:
+    def __init__(self, environment=None):
+        env = os.environ if environment is None else environment
+        home = Path(env.get("HOME") or Path.home())
+        self.root = xdg_path(env, "XDG_DATA_HOME", home / ".local/share").resolve() / "marshmallow/app-lab"
+        self.cache = xdg_path(env, "XDG_CACHE_HOME", home / ".cache").resolve() / "marshmallow/app-lab"
+        self.path = self.root / "state.json"
+
+    @contextmanager
+    def locked(self):
+        private_dir(self.root)
+        lock = self.root / "state.lock"
+        fd = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "a+b") as stream:
+            fcntl.flock(stream, fcntl.LOCK_EX)
+            yield
+
+    def read(self):
+        checked_path(self.path)
+        if not self.path.exists():
+            return {"version": 1, "icons": {}, "profiles": {}}
+        if self.path.is_symlink() or self.path.stat().st_size > 2 * 1024 * 1024:
+            raise LabError("state-invalid", "저장된 실험실 설정을 읽을 수 없습니다. 기존 파일은 유지했습니다.")
+        try:
+            state = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, ValueError) as exc:
+            raise LabError("state-invalid", "저장된 실험실 설정을 읽을 수 없습니다. 기존 파일은 유지했습니다.") from exc
+        if not isinstance(state, dict) or state.get("version") != 1 or type(state.get("version")) is not int:
+            raise LabError("state-version", "다른 버전의 실험실 설정입니다. 파일을 바꾸지 않았습니다.")
+        if any(not isinstance(state.get(key), dict) or len(state[key]) > 4096 for key in ("icons", "profiles")):
+            raise LabError("state-invalid", "저장된 실험실 설정 형식을 확인해 주세요.")
+        return state
+
+    def write(self, state):
+        raw = json_bytes(state)
+        if len(raw) > 2 * 1024 * 1024 or any(len(state[key]) > 4096 for key in ("icons", "profiles")):
+            raise LabError("state-full", "앱 설정 저장 공간이 가득 찼습니다. 사용하지 않는 프로필을 원복해 주세요.")
+        atomic_write(self.path, raw)
+
+    def icon_path(self, token):
+        if not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{64}", token):
+            raise LabError("invalid-token", "아이콘을 다시 미리 본 뒤 적용해 주세요.")
+        return checked_path(self.root / "icons" / (token + ".svg"))
+
+    def collect_icons(self, state):
+        """Only after committing state, remove unused generated hash files."""
+        keep = {record["token"] for record in state["icons"].values()
+                if isinstance(record, dict) and isinstance(record.get("token"), str)}
+        try:
+            folder = checked_path(self.root / "icons")
+            for path in folder.glob("*.svg"):
+                if re.fullmatch(r"[0-9a-f]{64}\.svg", path.name) and path.stem not in keep and not path.is_symlink():
+                    path.unlink()
+        except (OSError, LabError):
+            # A committed setting remains successful if a stale asset cannot be
+            # collected. A subsequent apply/reset retries this bounded cleanup.
+            pass
+
+    def icon_url(self, record):
+        if not isinstance(record, dict):
+            return ""
+        try:
+            path = self.icon_path(record.get("token"))
+            if path.is_symlink() or path.stat().st_size > 4 * 1024 * 1024:
+                return ""
+            if digest(path.read_bytes()) != record.get("sha256"):
+                return ""
+            return path.as_uri()
+        except (OSError, ValueError):
+            return ""
