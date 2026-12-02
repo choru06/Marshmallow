@@ -40,13 +40,32 @@ function rect(value) {
     return copy;
 }
 
-function equal(a, b) {
+function equal(a, b, tolerance) {
     // Keep fractional logical coordinates in the journal, including on exact restore.
-    return keys.every(key => Math.abs(a[key] - b[key]) < 0.001);
+    const limit = tolerance || 0.001;
+    return keys.every(key => Math.abs(a[key] - b[key]) < limit);
 }
 
-function scope() {
-    const output = workspace.activeScreen;
+function gridScale(s) {
+    const value = Number(s && s.scale);
+    return Number.isFinite(value) && value > 0 ? value : 1;
+}
+
+function frameTolerance(s) {
+    // KWin places frames on the output's device-pixel grid: allow half a device pixel.
+    return Math.max(0.001, 0.5 / gridScale(s));
+}
+
+function scope(name) {
+    // The panel names its own output. Touch input does not move KWin's active
+    // screen, which follows the pointer, so it is only the fallback.
+    let output = workspace.activeScreen;
+    if (name) {
+        const outputs = workspace.screens ? Array.from(workspace.screens) : [workspace.activeScreen];
+        output = outputs.find(o => o && String(o.name) === String(name));
+        if (!output)
+            reject("scope", "창 목록을 연 화면을 찾을 수 없습니다. 창 목록을 다시 열어 주세요.");
+    }
     if (!output || typeof workspace.currentDesktopForScreen !== "function")
         reject("api", "출력별 현재 데스크톱을 읽을 수 있는 KWin이 필요합니다.");
     const desktop = workspace.currentDesktopForScreen(output);
@@ -55,7 +74,8 @@ function scope() {
     return {
         output: String(output.name), desktop: String(desktop.id),
         activity: String(workspace.currentActivity || ""), screen: rect(output.geometry),
-        area: rect(workspace.clientArea(KWin.MaximizeArea, output, desktop))
+        area: rect(workspace.clientArea(KWin.MaximizeArea, output, desktop)),
+        scale: gridScale(output)
     };
 }
 
@@ -71,20 +91,27 @@ function orientation(s) {
 }
 
 function slotsFor(s, ratio, swapped) {
-    const a = rect(s.area);
-    const b = rect(s.area);
     if (!ratios.includes(ratio))
         reject("invalid-ratio", "지원하는 비율을 선택하세요.");
     const parts = ratio.split(":").map(Number);
-    const fraction = length => Math.floor(length * parts[0] / (parts[0] + parts[1]));
+    // Every edge sits on the output's device-pixel grid, where KWin will place it.
+    // At 1.5x a 2560 px output is 1706.67 logical px wide; an integer split at 853
+    // would come back as 853.33 and look like a refused geometry.
+    const scale = gridScale(s);
+    const area = rect(s.area);
+    const snap = value => Math.round(value * scale) / scale;
+    const left = snap(area.x), top = snap(area.y);
+    const right = snap(area.x + area.width), bottom = snap(area.y + area.height);
+    const split = (start, end) => Math.floor((start + (end - start) * parts[0] / (parts[0] + parts[1])) * scale + 1e-6) / scale;
+    let a, b;
     if (orientation(s) === "landscape") {
-        a.width = fraction(a.width);
-        b.x += a.width;
-        b.width -= a.width;
+        const edge = split(left, right);
+        a = { x: left, y: top, width: edge - left, height: bottom - top };
+        b = { x: edge, y: top, width: right - edge, height: bottom - top };
     } else {
-        a.height = fraction(a.height);
-        b.y += a.height;
-        b.height -= a.height;
+        const edge = split(top, bottom);
+        a = { x: left, y: top, width: right - left, height: edge - top };
+        b = { x: left, y: edge, width: right - left, height: bottom - edge };
     }
     return swapped ? [rect(b), rect(a)] : [rect(a), rect(b)];
 }
@@ -93,7 +120,7 @@ function observedLayout(pair, s) {
     const current = pair.map(w => rect(w.frameGeometry));
     for (const ratio of ratios) {
         for (const swapped of [false, true]) {
-            if (slotsFor(s, ratio, swapped).every((target, i) => equal(current[i], target)))
+            if (slotsFor(s, ratio, swapped).every((target, i) => equal(current[i], target, frameTolerance(s))))
                 return { ratio: ratio, swapped: swapped };
         }
     }
@@ -199,7 +226,7 @@ function validate(pair, s, targets, measuredHints) {
 }
 
 function list(request) {
-    const s = scope();
+    const s = scope(request.output);
     const windows = workspace.windowList();
     const remaining = request.active ? liveIds(request.active.ids, windows) : [];
     const expired = !!request.active && remaining.length === 0;
@@ -260,7 +287,7 @@ function list(request) {
 
 // Wayland clients acknowledge size changes asynchronously. Observe both frames over
 // successive compositor turns before reporting success or confirming a rollback.
-function waitForFrames(ids, expected, callback) {
+function waitForFrames(ids, expected, s, callback) {
     let ticks = 0;
     let matches = 0;
     timer = new QTimer();
@@ -269,7 +296,7 @@ function waitForFrames(ids, expected, callback) {
         let issue = null;
         try {
             const pair = findWindows(ids, workspace.windowList());
-            matches = pair.every((w, i) => equal(rect(w.frameGeometry), expected[i])) ? matches + 1 : 0;
+            matches = pair.every((w, i) => equal(rect(w.frameGeometry), expected[i], frameTolerance(s))) ? matches + 1 : 0;
         } catch (problem) {
             issue = failure(problem);
         }
@@ -295,7 +322,7 @@ function change(request, saved, expected, previous, layout) {
     let pair;
     let previousHints;
     try {
-        const current = scope();
+        const current = scope(saved.scope.output);
         sameScope(saved.scope, current, !isRestore);
         pair = findWindows(saved.ids, workspace.windowList());
         validate(pair, current, expected, originalHints);
@@ -313,12 +340,12 @@ function change(request, saved, expected, previous, layout) {
             return;
         }
         try {
-            const current = scope();
+            const current = scope(saved.scope.output);
             sameScope(saved.scope, current, !isRestore);
             const live = findWindows(saved.ids, workspace.windowList());
             validate(live, current, previous, previousHints);
             applyFrames(live, previous);
-            waitForFrames(saved.ids, previous, undoIssue => {
+            waitForFrames(saved.ids, previous, saved.scope, undoIssue => {
                 if (undoIssue)
                     finish(Object.assign({ ok: false, code: "recovery", message: "원래 프레임을 모두 확인하지 못했습니다. 두 창을 확인한 뒤 복원을 다시 누르세요." },
                                          undoIssue.code === "closed" ? recoveryStatus(saved.ids) : {}));
@@ -332,13 +359,13 @@ function change(request, saved, expected, previous, layout) {
     }
     try {
         applyFrames(pair, expected);
-        waitForFrames(saved.ids, expected, issue => {
+        waitForFrames(saved.ids, expected, saved.scope, issue => {
             if (issue) {
                 rollback(issue);
                 return;
             }
             try {
-                const current = scope();
+                const current = scope(saved.scope.output);
                 sameScope(saved.scope, current, !isRestore);
                 validate(findWindows(saved.ids, workspace.windowList()), current, expected, originalHints);
                 const messages = { pair: "두 창을 나란히 배치했습니다.", restore: "두 창을 원래 배치로 돌렸습니다.",
@@ -377,7 +404,7 @@ function execute(request) {
         }
         const pair = findPair(entry.ids, workspace.windowList());
         const previous = pair.map(w => rect(w.frameGeometry));
-        const current = scope();
+        const current = scope(entry.scope.output);
         sameScope(entry.scope, current, true);
         validate(pair, current, previous, pair.map(sizeHints));
         // Recover the observed slot order even if a previous helper exited before journaling success.
@@ -393,7 +420,7 @@ function execute(request) {
     }
     if (request.action !== "pair")
         reject("action", "지원하지 않는 창 배치 요청입니다.");
-    const s = scope();
+    const s = scope(request.scope && request.scope.output);
     sameScope(request.scope, s, true);
     const pair = findPair(request.ids, workspace.windowList());
     const layout = { ratio: request.ratio, swapped: false };

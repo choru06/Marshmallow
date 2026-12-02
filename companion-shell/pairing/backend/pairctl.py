@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """One user-initiated KWin request. Prints one JSON object on stdout."""
+import errno
 import hashlib
 import json
 import math
@@ -20,6 +21,9 @@ SCRIPT_PATH = Path(__file__).resolve().with_name("windowpair.js")
 UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 RATIOS = ("1:1", "2:1", "1:2")
 STATE_LIMIT = 1024 * 1024
+STATE_FORMAT = 1
+# KWin output names: "eDP-1", "DP-2", "HDMI-A-1", "Virtual-1", ...
+OUTPUT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,63}")
 
 
 def valid_number(value):
@@ -61,7 +65,9 @@ def validate_active(entry):
 
 
 def validate_state(data):
-    if not (isinstance(data, dict) and isinstance(data.get("owner"), str)
+    # Journals written before the format field existed are format 1.
+    if not (isinstance(data, dict) and data.get("format", STATE_FORMAT) == STATE_FORMAT
+            and isinstance(data.get("owner"), str)
             and valid_ids(data.get("allowed")) and "active" in data):
         raise ValueError("Invalid window-pair journal")
     if data["active"] is not None:
@@ -102,11 +108,41 @@ def read_state(path, owner):
     return validate_state(data) if data["owner"] == owner else empty
 
 
+def open_state(path, owner):
+    """Read the journal, or set an unusable one aside: one bad file must not lock every action.
+
+    Returns (state, path the unusable journal was moved to or None). The old file is kept."""
+    try:
+        return read_state(path, owner), None
+    except (ValueError, OSError) as exc:
+        if isinstance(exc, OSError) and exc.errno != errno.ELOOP:
+            raise
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    for attempt in range(100):
+        aside = path.with_name(f"{path.name}.bad-{stamp}" + (f"-{attempt}" if attempt else ""))
+        try:
+            # A hard link never replaces an existing file; then drop the old name.
+            os.link(path, aside, follow_symlinks=False)
+        except FileExistsError:
+            continue
+        path.unlink()
+        return {"owner": owner, "allowed": [], "active": None}, aside
+    raise ValueError("Cannot set the window-pair journal aside")
+
+
 def error(code, message):
     return {"ok": False, "code": code, "message": message}
 
 
 def parse(args):
+    if args[:1] == ["--output"]:
+        # The panel's own output. Touch input does not move KWin's active (pointer) screen.
+        if len(args) < 3 or args[2] != "list" or not OUTPUT.fullmatch(args[1]):
+            return error("arguments", "--output 화면이름 list [비율] 형식으로 사용하세요.")
+        request = parse(args[2:])
+        if "ok" not in request:
+            request["output"] = args[1]
+        return request
     if args in (["list"], ["restore"], ["swap"]):
         return {"action": args[0]}
     if (len(args) == 2 and args[0] in ("list", "ratio")) or (len(args) == 4 and args[0] == "pair"):
@@ -125,6 +161,7 @@ def parse(args):
 
 
 def write_state(path, data):
+    data["format"] = STATE_FORMAT
     validate_state(data)
     content = json.dumps(data, allow_nan=False, separators=(",", ":"))
     if len(content.encode("utf-8")) > STATE_LIMIT:
@@ -150,7 +187,18 @@ def run(request):
         from gi.repository import GLib
     except ImportError:
         return error("dependencies", "Python의 dbus-python과 PyGObject(GLib)가 필요합니다.")
+    notices = []
+    try:
+        reply = session(request, dbus, DBusGMainLoop, GLib, notices)
+    except dbus.DBusException:
+        # A hardened bus policy (AccessDenied) or a dropped connection, anywhere in the exchange.
+        reply = error("kwin", "현재 세션에서 KWin에 연결할 수 없습니다.")
+    if notices:
+        reply["message"] = " ".join(filter(None, [*notices, reply.get("message", "")]))
+    return reply
 
+
+def session(request, dbus, DBusGMainLoop, GLib, notices):
     runtime = os.environ.get("XDG_RUNTIME_DIR")
     address = os.environ.get("DBUS_SESSION_BUS_ADDRESS")
     if not runtime or not address or not Path(runtime).is_absolute():
@@ -183,7 +231,9 @@ def run(request):
         return error("runtime", "창 배치 정보를 저장할 전용 폴더를 열 수 없습니다.")
     key = hashlib.sha256(session_id.encode()).hexdigest()[:32]
     path = directory / (key + ".json")
-    data = read_state(path, owner)
+    data, set_aside = open_state(path, owner)
+    if set_aside is not None:
+        notices.append(f"읽을 수 없는 이전 창 배치 기록을 따로 보관했습니다: {set_aside.name}")
     active = data.get("active")
     action = request["action"]
     if action == "pair":
@@ -328,7 +378,7 @@ def main(args):
         result = request if "ok" in request else run(request)
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         result = error("storage", "이 세션에서 창의 배치 기록을 열거나 저장할 수 없습니다.")
-    if args[:1] == ["list"]:
+    if request.get("action") == "list" or "list" in args[:3]:
         result.setdefault("capability", False)
     print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
     return 0 if result["ok"] else 1

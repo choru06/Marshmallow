@@ -46,10 +46,10 @@ function execute(request, windows, options = {}) {
     }
     const sandbox = {
         QTimer, KWin: {MaximizeArea: 1}, console: {warn() {}},
-        workspace: {
-            activeScreen: output, currentActivity: "", currentDesktopForScreen: () => desktop,
+        workspace: Object.assign({
+            activeScreen: output, screens: [output], currentActivity: "", currentDesktopForScreen: () => desktop,
             clientArea: () => area, windowList: () => windows
-        },
+        }, options.workspace || {}),
         callDBus(service, object, iface, method, ...args) {
             if (method === "Take") args[0](JSON.stringify({...request, receiver: ":1.100"}));
             else if (method === "Save") { saved = JSON.parse(args[0]); args[1](options.save !== false); }
@@ -181,6 +181,59 @@ test("invalid active geometry still exposes the recovery list", () => {
     assert.equal(reply.expired, false);
     assert.equal(reply.windows[0].eligible, true);
     assert.equal(reply.windows[1].eligible, false);
+});
+
+test("the list uses the panel's output, not the one under the pointer", () => {
+    const other = {name: "Virtual-2", geometry: {x: 1200, y: 0, width: 1200, height: 800}};
+    const otherArea = {x: 1200, y: 32, width: 1200, height: 768};
+    const windows = [window(0, {output: other}), window(1, {output: other}), window(2)];
+    const workspace = {activeScreen: output, screens: [output, other],
+                       clientArea: (_, screen) => screen === other ? otherArea : area};
+    const {reply} = execute({action: "list", output: "Virtual-2"}, windows, {workspace});
+    assert.equal(reply.ok, true);
+    assert.equal(reply.output, "Virtual-2");
+    assert.deepEqual(reply.windows.map(w => w.eligible), [true, true, false]);
+    // Without a name the active screen is still the fallback.
+    assert.deepEqual(execute({action: "list"}, windows, {workspace}).reply.windows.map(w => w.eligible),
+                     [false, false, true]);
+    const gone = execute({action: "list", output: "HDMI-A-1"}, windows, {workspace}).reply;
+    assert.equal(gone.ok, false);
+    assert.equal(gone.code, "scope");
+    // Later actions follow the recorded output even after the pointer moved elsewhere.
+    const record = execute({action: "pair", ids: ids.slice(0, 2), ratio: "1:1",
+                            scope: Object.assign({}, scope, {output: "Virtual-2", screen: other.geometry, area: otherArea})},
+                           windows, {workspace});
+    assert.equal(record.reply.ok, true);
+    assert.equal(execute({action: "restore", active: record.saved}, windows, {workspace}).reply.ok, true);
+});
+
+test("fractional scaling places both slots on the device-pixel grid", () => {
+    // 2560 px at 1.5x: a 1706.67 logical px work area.
+    const scaled = {name: "Virtual-1", scale: 1.5, geometry: {x: 0, y: 0, width: 2560 / 1.5, height: 1600 / 1.5}};
+    const scaledArea = {x: 0, y: 0, width: 2560 / 1.5, height: 1600 / 1.5};
+    const grid = value => Math.round(value * 1.5) / 1.5;
+    const windows = [0, 1].map(i => {
+        const w = window(i, {output: scaled});
+        let frame = {x: grid(30 + i * 320), y: grid(100), width: grid(300), height: grid(200)};
+        Object.defineProperty(w, "frameGeometry", {
+            get: () => frame, set: value => { frame = {x: grid(value.x), y: grid(value.y),
+                                                       width: grid(value.width), height: grid(value.height)}; }});
+        Object.defineProperty(w, "clientGeometry", {get: () => frame});
+        return w;
+    });
+    const workspace = {activeScreen: scaled, screens: [scaled], clientArea: () => scaledArea};
+    const scaledScope = {output: scaled.name, desktop: desktop.id, activity: "", screen: scaled.geometry,
+                         area: scaledArea, scale: 1.5};
+    const originals = windows.map(w => copy(w.frameGeometry));
+    for (const ratio of ["1:1", "2:1", "1:2"]) {
+        const {reply, saved} = execute({action: "pair", ids: ids.slice(0, 2), scope: scaledScope, ratio}, windows, {workspace});
+        assert.equal(reply.ok, true, ratio + ": " + reply.message);
+        const [left, right] = windows.map(w => w.frameGeometry);
+        assert.ok(Math.abs(left.x + left.width - right.x) < 1e-9, "slots must meet without a gap");
+        const restored = execute({action: "restore", active: saved}, windows, {workspace}).reply;
+        assert.equal(restored.ok, true, restored.message);
+        assert.deepEqual(windows.map(w => w.frameGeometry), originals);
+    }
 });
 
 // Run the real QML session functions at their process boundary. This checks the
