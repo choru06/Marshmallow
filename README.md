@@ -27,7 +27,11 @@ sh companion-shell/start.sh --check
 sh companion-shell/start.sh --run
 ```
 
-터치 셸에는 Plasma **Wayland**, **Quickshell**(`qs`), Python 3, systemd의 `busctl`이 필요합니다. 열린 터미널에서 **Ctrl+C**로 끝낼 수 있습니다. 기본 설치와 터치 셸 실행은 별개이며, 설치 도구가 데스크톱을 다시 시작하거나 자동 시작 항목을 만들지 않습니다. [셸 실행·설정](companion-shell/README.ko.md)
+터치 셸에는 Plasma **Wayland**, **Quickshell**(`qs`), Python 3.9 이상, systemd의 `busctl`이 필요합니다. 열린 터미널에서 **Ctrl+C**로 끝낼 수 있습니다. 기본 설치와 터치 셸 실행은 별개이며, 설치 도구가 데스크톱을 다시 시작하거나 자동 시작 항목을 만들지 않습니다. [셸 실행·설정](companion-shell/README.ko.md)
+
+실행이 안 되거나 기기 설정이 보이지 않으면 `sh companion-shell/start.sh --doctor`로
+필수 명령·Wayland/KDE 연결·배포 파일과 선택 기능을 한 번에 점검하세요. `qs`나 `busctl`이
+없어도 Python 3만 있으면 원인과 다음 조치를 확인할 수 있습니다. [환경 점검 안내](companion-shell/README.ko.md#환경-점검)
 
 ### 터치 셸을 계속 사용하려면
 
@@ -38,13 +42,14 @@ python3 touch_session.py install --autostart --desktop-font --gtk3 --apply
 ```
 
 이미 설치한 같은 베타의 새 배포본에서는 `python3 touch_session.py status`로 상태를 보고,
-`python3 touch_session.py update`로 변경 범위를 확인한 뒤 `--apply`를 붙여 갱신합니다.
+`python3 touch_session.py update --details`로 추가·수정·제거·권한 변경 경로를 확인한 뒤 `--apply`를 붙여 갱신합니다.
 기존 자동 시작·글꼴·GTK 선택과 개인 설정을 유지합니다. [업데이트 안내](docs/UPDATES.ko.md)
 
 ### 계산과 캡처를 빠르게
 
 제어 센터의 **빠른 도구**에서 단위 변환, 비율을 유지한 이미지 크기, 백분율, 색상 코드·대비,
-날짜 차이와 며칠 뒤 날짜를 계산하고 결과를 복사할 수 있습니다. 앱 검색창에서 `단위`, `비율`,
+날짜 차이와 며칠 뒤 날짜를 계산하고 결과를 복사할 수 있습니다. 색상은 HEX·RGB·HSL 입력과
+글자 불투명도를 지원하며 RGBA·합성색 복사도 제공합니다. 앱 검색창에서 `단위`, `비율`,
 `색상 코드`, `날짜`로도 엽니다. 계산은 기기 안에서 처리합니다.
 
 **화면 캡처**에는 전체 화면·영역·활성 창, 3초·5초 지연, 마우스 포인터 포함과 취소를 추가했습니다.

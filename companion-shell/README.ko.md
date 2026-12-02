@@ -4,7 +4,7 @@ KDE Plasma 6 Wayland에서 화면 아래 중앙에 포인터를 대거나 짧은
 
 ## 시작과 종료
 
-배포본의 `companion-shell` 폴더에서 실행합니다. `qs`(Quickshell), Python 3, `busctl`이 필요합니다.
+배포본의 `companion-shell` 폴더에서 실행합니다. `qs`(Quickshell), Python 3.9 이상, `busctl`이 필요합니다.
 
 ```sh
 ./start.sh          # 읽기 전용 점검
@@ -16,6 +16,32 @@ KDE Plasma 6 Wayland에서 화면 아래 중앙에 포인터를 대거나 짧은
 ```sh
 qs kill --path "$(pwd -P)/shell.qml"
 ```
+
+## 환경 점검
+
+실행에 필요한 명령이나 일부 기능이 없을 때, 같은 폴더에서 다음 명령을 실행하세요.
+
+```sh
+./start.sh --doctor
+python3 -B doctor.py --json
+```
+
+Python 3만 있으면 점검을 시작할 수 있습니다. 첫 번째 문제에서 멈추지 않고 다음 항목을 함께 보여 줍니다.
+
+| 구분 | 확인하는 내용 |
+| --- | --- |
+| 필수 실행 환경 | `qs`·`busctl` 명령, 현재 Wayland 소켓, 사용자 D-Bus의 KWin 연결 |
+| 배포 파일 | 셸·빠른 도구·캡처·KDE 연결의 핵심 파일과 아이콘, 번들 글꼴의 읽기 가능 여부 |
+| 선택 기능 | 음량·밝기·Wi-Fi·블루투스·방해 금지·설정·캡처·파일 열기·잠금·알림·검색 계산 복사에 필요한 명령 |
+| 창 배치·알림 연결 | 현재 Python의 `dbus`·`gi` 모듈 검색 가능 여부 |
+
+`필수` 항목이 있으면 종료 코드는 1, 필수 전제 조건이 충족되면 0입니다. `선택`은 해당 기능을 준비할 때 확인할 항목이고, `미확인`은 선행 도구가 없어 검사할 수 없다는 뜻입니다. 잘못된 옵션은 종료 코드 2입니다. 명령이 있다는 사실만으로 연결된 장치·권한·Qt 플러그인의 실제 동작을 보장하지 않습니다. `--check`와 실제 셸 실행도 함께 확인하세요.
+
+점검은 설정·설치 파일을 변경하거나 셸·KDE 서비스를 시작하지 않습니다. D-Bus에는 활성화를 끈 `NameHasOwner`만 요청하고, 요청별 응답 시간은 제한합니다. 보고서는 고정된 기능 이름과 상태, 배포본 내부의 상대 파일명만 담으며 사용자 이름·개인 경로·환경변수 값·창 제목·네트워크 이름·원시 오류 출력을 담지 않습니다. 자동 전송하지 않으며, `--json` 출력을 필요한 곳에 직접 공유할 수 있습니다.
+
+설치 기록과 설치 파일의 정확한 일치 여부는 설치 폴더의 `touch_session.py status`로 확인하세요. 새 배포본과 비교하려면 새 배포 폴더에서 `touch_session.py status --details`를 실행합니다.
+
+근거: [D-Bus NameHasOwner](https://dbus.freedesktop.org/doc/dbus-specification.html#bus-messages-name-has-owner), [busctl 옵션](https://www.freedesktop.org/software/systemd/man/latest/busctl.html). 자동 검사: `python3 -B tests/test_doctor.py`(저장소 루트).
 
 ## 손과 키보드로 쓰기
 
