@@ -30,7 +30,7 @@ python3 "${XDG_DATA_HOME:-$HOME/.local/share}/marshmallow-touch/0.1.0/touch_sess
 
 ## 새 배포본으로 갱신
 
-먼저 실행 중인 터치 셸을 종료합니다. 새 배포 폴더에서 첫 명령으로 교체 범위를 확인하고 두 번째 명령으로 적용합니다.
+먼저 실행 중인 터치 셸을 종료합니다. 설치된 셸 묶음에서 실행 중인 `qs`가 있으면 `update --apply`와 `remove --apply`는 PID를 표시하고 아무것도 바꾸지 않은 채 중단합니다. 새 배포 폴더에서 첫 명령으로 교체 범위를 확인하고 두 번째 명령으로 적용합니다.
 
 ```sh
 python3 touch_session.py update --details

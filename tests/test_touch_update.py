@@ -916,6 +916,38 @@ session.run()
         self.assertTrue(events[committed - 1][0] == "fsync")
         self.assert_no_journal()
 
+    def test_update_and_remove_refuse_while_the_installed_shell_runs(self):
+        self.install("--autostart")
+        self.write_source("companion-shell/Fixture.qml", "next\n")
+        proc = self.root / "proc"
+        def process(pid, *argv):
+            (proc / str(pid)).mkdir(parents=True)
+            (proc / str(pid) / "cmdline").write_bytes(b"\0".join(os.fsencode(a) for a in argv) + b"\0")
+        process(100, "/usr/bin/qs", "--no-duplicate", "--path", str(self.layout.bundle / "companion-shell/shell.qml"))
+        process(200, "/usr/bin/kate", str(self.layout.bundle / "companion-shell/shell.qml"))
+        process(300, "/usr/bin/qs", "--path", str(self.source / "companion-shell/shell.qml"))
+        (proc / "self").mkdir()
+        before = self.snapshot()
+        # In-process runs must never fall back to the developer's own XDG directories.
+        roots = ["--data-home", str(self.layout.data), "--config-home", str(self.layout.config)]
+        with mock.patch.object(session, "PROC", proc), mock.patch.dict(os.environ, {
+                "HOME": str(self.profile), "XDG_DATA_HOME": str(self.layout.data),
+                "XDG_CONFIG_HOME": str(self.layout.config)}):
+            self.assertEqual(session.running_shells(self.layout), [100])
+            for action in ("update", "remove"):
+                with self.subTest(action=action), mock.patch.object(sys, "argv", ["touch_session.py", action, "--apply", *roots]):
+                    with self.assertRaisesRegex(ValueError, "PID 100"):
+                        session.run()
+                    self.assertEqual(self.snapshot(), before)
+            # Changes that leave the bundle alone are not blocked.
+            self.write_source("companion-shell/Fixture.qml", "import QtQuick\nItem {}\n")
+            self.layout.autostart.unlink()
+            with mock.patch.object(sys, "argv", ["touch_session.py", "install", "--autostart", "--apply", *roots]):
+                session.run()
+            self.assertTrue(self.layout.autostart.exists())
+        self.write_source("companion-shell/Fixture.qml", "next\n")
+        self.cli("update", "--apply")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

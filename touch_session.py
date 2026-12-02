@@ -728,6 +728,42 @@ def recovery_guidance(layout):
         raise
 
 
+PROC = Path("/proc")
+
+
+def running_shells(layout):
+    """PIDs of Quickshell processes started from the installed bundle."""
+    prefix = str(layout.bundle) + "/"
+    found = []
+    try:
+        entries = list(PROC.iterdir())
+    except OSError:
+        return found
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        try:
+            argv = (entry / "cmdline").read_bytes().split(b"\0")
+        except OSError:
+            continue  # Gone, or another user's process.
+        words = [os.fsdecode(word) for word in argv if word]
+        if words and Path(words[0]).name in ("qs", "quickshell") and any(
+                word.startswith(prefix) for word in words[1:]):
+            found.append(int(entry.name))
+    return sorted(found)
+
+
+def check_shell_stopped(layout, keys):
+    # Quickshell live-reloads its files: replacing the bundle under a running
+    # shell can reload a half-moved tree or mix old QML with new helpers.
+    if "bundle" not in keys:
+        return
+    pids = running_shells(layout)
+    if pids:
+        raise ValueError("설치된 터치 셸이 실행 중입니다 (PID " + ", ".join(map(str, pids)) + "). "
+                         "셸을 종료한 뒤 다시 실행하세요.")
+
+
 def report_kept(kept):
     for path in kept:
         print(f"이 도구가 만든 임시 파일로 확인되지 않아 보존했습니다: {path}", file=sys.stderr)
@@ -854,6 +890,7 @@ def run():
         if not added and not removed and not forget and not (args.action == "remove" and current):
             print("변경할 설치 항목이 없습니다.")
         elif args.apply:
+            check_shell_stopped(layout, set(added) | set(removed))
             transact(layout, added, removed, current, previous, forget)
             print("업데이트를 완료했습니다." if args.action == "update" else "설치를 완료했습니다." if added else "제거를 완료했습니다.")
         else:
