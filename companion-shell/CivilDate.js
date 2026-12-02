@@ -1,0 +1,118 @@
+.pragma library
+// SPDX-License-Identifier: MIT
+// Civil dates only. UTC is a counting scale here, not the user's time zone.
+var dayMilliseconds = 86400000;
+var weekdayNames = ["일요일", "월요일", "화요일", "수요일", "목요일", "금요일", "토요일"];
+
+function daysInMonth(year, month) {
+    if (!Number.isInteger(year) || year < 1 || year > 9999
+            || !Number.isInteger(month) || month < 1 || month > 12) return 0;
+    if (month === 2) return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0) ? 29 : 28;
+    return [4, 6, 9, 11].includes(month) ? 30 : 31;
+}
+
+function valid(value) {
+    return !!value && Number.isInteger(value.day) && value.day >= 1
+        && value.day <= daysInMonth(value.year, value.month);
+}
+
+function parseIso(text) {
+    if (typeof text !== "string") return null;
+    var match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text.trim());
+    if (!match) return null;
+    var value = {year: Number(match[1]), month: Number(match[2]), day: Number(match[3])};
+    return valid(value) ? value : null;
+}
+
+function formatIso(value) {
+    if (!valid(value)) return "";
+    return String(value.year).padStart(4, "0") + "-" + String(value.month).padStart(2, "0")
+        + "-" + String(value.day).padStart(2, "0");
+}
+
+function fromLocalDate(date) {
+    if (!date || typeof date.getFullYear !== "function" || !Number.isFinite(date.getTime())) return null;
+    var value = {year: date.getFullYear(), month: date.getMonth() + 1, day: date.getDate()};
+    return valid(value) ? value : null;
+}
+
+function dayNumber(value) {
+    if (!valid(value)) return null;
+    // Date.UTC(year, ...) treats years 0..99 as 1900..1999. Set the full year explicitly.
+    var date = new Date(0);
+    date.setUTCFullYear(value.year, value.month - 1, value.day);
+    date.setUTCHours(0, 0, 0, 0);
+    return Math.floor(date.getTime() / dayMilliseconds);
+}
+
+function fromDayNumber(number) {
+    if (!Number.isInteger(number)) return null;
+    var date = new Date(number * dayMilliseconds);
+    if (!Number.isFinite(date.getTime())) return null;
+    var value = {year: date.getUTCFullYear(), month: date.getUTCMonth() + 1, day: date.getUTCDate()};
+    return valid(value) ? value : null;
+}
+
+function weekday(value) {
+    var number = dayNumber(value);
+    return number === null ? -1 : weekdayNumber(number);
+}
+
+function fullLabel(value) {
+    return valid(value) ? value.year + "년 " + value.month + "월 " + value.day + "일 " + weekdayNames[weekday(value)] : "";
+}
+
+function difference(from, to) {
+    var first = dayNumber(from), last = dayNumber(to);
+    return first === null || last === null ? null : last - first;
+}
+
+function addDays(value, amount) {
+    var number = dayNumber(value);
+    return number === null || !Number.isInteger(amount) ? null : fromDayNumber(number + amount);
+}
+
+function weekdayNumber(number) {
+    return ((number + 4) % 7 + 7) % 7;
+}
+
+// Inclusive calendar period, like NETWORKDAYS: both endpoints count when
+// Monday–Friday. Swapping endpoints changes the sign; holidays are not known.
+function weekdaysBetween(from, to) {
+    var first = dayNumber(from), last = dayNumber(to);
+    if (first === null || last === null) return null;
+    var start = Math.min(first, last), length = Math.abs(last - first) + 1;
+    var count = Math.floor(length / 7) * 5;
+    for (var i = 0; i < length % 7; i++) {
+        var day = weekdayNumber(start + i);
+        if (day >= 1 && day <= 5) count++;
+    }
+    return count === 0 ? 0 : first > last ? -count : count;
+}
+
+// Move by Monday–Friday dates, excluding the starting date. Zero preserves a
+// weekend date too. Skip full weeks so year-range inputs never loop by day.
+function addWeekdays(value, amount) {
+    var number = dayNumber(value);
+    if (number === null || !Number.isInteger(amount) || Math.abs(amount) > 3652059) return null;
+    if (amount === 0) return fromDayNumber(number);
+    var direction = amount > 0 ? 1 : -1, remaining = Math.abs(amount);
+    while (weekdayNumber(number) === 0 || weekdayNumber(number) === 6) {
+        number += direction;
+        if (weekdayNumber(number) >= 1 && weekdayNumber(number) <= 5) remaining--;
+        if (remaining === 0) return fromDayNumber(number);
+    }
+    number += Math.floor(remaining / 5) * 7 * direction;
+    remaining %= 5;
+    while (remaining > 0) {
+        number += direction;
+        var day = weekdayNumber(number);
+        if (day >= 1 && day <= 5) remaining--;
+    }
+    return fromDayNumber(number);
+}
+
+function parseDays(text) {
+    if (typeof text !== "string" || !/^[+-]?\d{1,7}$/.test(text.trim())) return null;
+    return Number(text.trim());
+}

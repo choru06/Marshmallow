@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: MIT
+import QtQuick
+import QtTest
+import "shell" as Shell
+
+// Two outputs share one CaptureState, as in shell.qml. Each output mirrors
+// ScreenShell's hide handler: a busy window arrangement or notification
+// hand-off keeps its page, and the shared capture must not run over it.
+Item {
+    id: root
+    width: 200
+    height: 200
+    Shell.CaptureState { id: capture; available: true }
+    component Output: QtObject {
+        id: output
+        property string page: ""
+        property bool busy: false
+        property bool actionQueued: false
+        property int hides: 0
+        readonly property QtObject surface: Shell.CaptureSurface {
+            captureState: capture
+            operationBusy: output.busy
+            actionBusy: output.actionQueued
+            panelVisible: output.page !== ""
+        }
+        readonly property QtObject hideConnection: Connections {
+            target: capture
+            function onHideRequested() {
+                output.hides++;
+                if (output.busy) return;
+                output.page = "";
+            }
+        }
+    }
+    Output { id: first }
+    Output { id: second }
+    SignalSpy { id: completed; target: capture; signalName: "completed" }
+    TestCase {
+        name: "CaptureOutputs"
+        when: windowShown
+        function worker() { return findChild(capture, "captureWorker"); }
+        function finishWorker() {
+            const job = worker();
+            if (!job.running) return;
+            job.stdout.text = JSON.stringify({ok: false, cancelled: true});
+            job.stdout.streamFinished();
+            job.running = false;
+            job.exited(0, 0);
+            wait(0);
+        }
+        function init() {
+            if (capture.busy) capture.cancel();
+            finishWorker();
+            tryCompare(capture, "phase", "idle");
+            first.page = "capture";
+            second.page = "";
+            first.busy = false;
+            second.busy = false;
+            first.actionQueued = false;
+            second.actionQueued = false;
+            first.hides = 0;
+            second.hides = 0;
+            capture.errorMessage = "";
+            completed.clear();
+        }
+        function test_both_outputs_register_and_hide_before_capture() {
+            compare(capture.surfaces.length, 2);
+            verify(capture.start("full", 0, false));
+            compare(first.hides, 1);
+            compare(second.hides, 1);
+            compare(first.page, "");
+            tryCompare(capture, "phase", "capturing");
+            compare(worker().command.slice(-3), ["capture", "full", "false"]);
+        }
+        function test_busy_other_output_refuses_without_hiding_any_page() {
+            second.page = "windows";
+            second.busy = true;
+            verify(!capture.start("full", 0, false));
+            compare(capture.phase, "idle");
+            compare(first.hides, 0);
+            compare(second.hides, 0);
+            compare(first.page, "capture", "the requesting page stays open to show the reason");
+            compare(second.page, "windows");
+            verify(capture.errorMessage.length > 0);
+            compare(worker().running, false);
+        }
+        function test_arrangement_started_during_countdown_cancels_the_capture() {
+            verify(capture.start("region", 3, false));
+            compare(capture.phase, "waiting");
+            second.page = "windows";
+            second.busy = true;
+            const countdown = findChild(capture, "captureCountdown");
+            countdown.stop();
+            countdown.triggered();
+            compare(capture.phase, "idle");
+            compare(completed.count, 1);
+            compare(completed.signalArguments[0][0].error, "busy");
+            compare(second.page, "windows", "the busy output keeps its page");
+            compare(second.hides, 1, "only the initial request reached the outputs");
+            compare(worker().running, false);
+        }
+        function test_arrangement_started_while_settling_fails_at_once() {
+            first.actionQueued = true;
+            verify(capture.start("full", 0, false));
+            compare(capture.phase, "settling");
+            second.busy = true;
+            compare(capture.phase, "idle");
+            compare(completed.signalArguments[0][0].error, "busy");
+            compare(worker().running, false);
+        }
+        function test_queued_device_action_runs_before_the_capture() {
+            first.actionQueued = true;
+            verify(capture.start("full", 0, false));
+            compare(capture.phase, "settling");
+            wait(150);
+            compare(capture.phase, "settling", "capture waits for the queued action on its output");
+            compare(worker().running, false);
+            first.actionQueued = false;
+            tryCompare(capture, "phase", "capturing");
+            verify(worker().running);
+        }
+    }
+}

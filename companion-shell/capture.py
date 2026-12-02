@@ -1,0 +1,236 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Capture with Spectacle; only reopen validated images in our screenshot folder.
+
+Every invocation belongs to an explicit shell gesture. No captures or recent-file
+index are persisted by the shell. The collision-safe private reservation follows
+the earlier improvement in Marshmallow PR #1.
+"""
+from datetime import datetime
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+
+MODES = {"full": "--fullscreen", "region": "--region", "window": "--activewindow"}
+FILENAME = re.compile(r"marshmallow-\d{8}-\d{6}-[a-zA-Z0-9_-]+\.png\Z")
+PNG = b"\x89PNG\r\n\x1a\n"
+CAPTURE_TIMEOUT = 120  # A region selection waits for the user's confirmation.
+OPEN_HANDOFF_GRACE = 0.3  # Observe immediate errors, not the viewer's lifetime.
+CANCEL_REQUESTED = False
+
+
+class CaptureError(Exception):
+    def __init__(self, code, message):
+        self.code = code
+        super().__init__(message)
+
+
+class CaptureCancelled(Exception):
+    pass
+
+
+def screenshot_folder():
+    pictures = ""
+    if shutil.which("xdg-user-dir"):
+        try:
+            result = subprocess.run(["xdg-user-dir", "PICTURES"], capture_output=True,
+                                    text=True, encoding="utf-8", errors="replace",
+                                    timeout=4, check=True)
+            pictures = result.stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            pass
+    base = Path(pictures) if pictures and Path(pictures).is_absolute() else Path.home() / "Pictures"
+    return (base / "Screenshots").resolve()
+
+
+def image_info(path):
+    """Read only the PNG header, without following a replacement symlink/FIFO."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_nlink != 1 or info.st_size < 24):
+            raise CaptureError("invalid-image", "저장된 이미지를 확인하지 못했습니다.")
+        header = os.read(fd, 24)
+        if (header[:8] != PNG or header[12:16] != b"IHDR"
+                or not int.from_bytes(header[16:20], "big")
+                or not int.from_bytes(header[20:24], "big")):
+            raise CaptureError("invalid-image", "저장된 이미지가 PNG 형식이 아닙니다.")
+        return info
+    finally:
+        os.close(fd)
+
+
+def stop_child(process):
+    if process is None or process.poll() is not None:
+        return
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+        process.wait(timeout=1)
+    except ProcessLookupError:
+        pass
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.wait(timeout=2)
+
+
+def capture(mode, pointer):
+    # Validate before looking up commands, creating folders, or allocating files.
+    if mode not in MODES or pointer not in ("true", "false"):
+        raise CaptureError("invalid-options", "캡처 범위와 포인터 설정을 다시 선택하세요.")
+    if CANCEL_REQUESTED:
+        raise CaptureCancelled()
+    executable = shutil.which("spectacle")
+    if not executable:
+        raise CaptureError("unavailable", "Spectacle을 설치한 뒤 다시 시도하세요.")
+    folder = screenshot_folder()
+    folder.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(prefix=datetime.now().strftime("marshmallow-%Y%m%d-%H%M%S-"),
+                                suffix=".png", dir=folder)
+    os.close(fd)
+    target = Path(name)
+    process = None
+    keep = False
+    try:
+        # --new-instance keeps this job independent of an already-open Spectacle.
+        # Otherwise a client can forward the request and exit before the file exists.
+        command = [executable, "--new-instance", "--background", "--nonotify", MODES[mode]]
+        if pointer == "true":
+            command.append("--pointer")
+        command.extend(["--output", str(target)])
+        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, start_new_session=True)
+        expires = time.monotonic() + CAPTURE_TIMEOUT
+        while True:
+            if CANCEL_REQUESTED:
+                raise CaptureCancelled()
+            remaining = expires - time.monotonic()
+            if remaining <= 0:
+                raise CaptureError("timeout", "2분 안에 캡처를 마치지 못했습니다. 다시 시도하세요.")
+            try:
+                exit_code = process.wait(timeout=min(0.2, remaining))
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        if exit_code != 0:
+            raise CaptureError("capture-failed", "캡처하지 못했습니다. Spectacle과 화면 연결을 확인하세요.")
+        # Escape in Spectacle's region selector exits normally without an image.
+        if mode == "region" and target.is_file() and not target.is_symlink() and target.stat().st_size == 0:
+            raise CaptureCancelled()
+        image_info(target)
+        # Spectacle may replace the reservation when saving. Keep results private.
+        os.chmod(target, 0o600, follow_symlinks=False)
+        keep = True
+        return {"file": target.name, "path": str(target), "folder": str(folder), "url": target.as_uri()}
+    finally:
+        try:
+            stop_child(process)
+        finally:
+            if not keep:
+                target.unlink(missing_ok=True)
+
+
+def spawn_opener(command):
+    """Hand an opener to its own session without owning its application lifetime.
+
+    This command-line helper is single-threaded. fork/setsid also works with
+    Python builds whose posix_spawn does not expose the setsid extension.
+    """
+    child = os.fork()
+    if child == 0:
+        try:
+            os.setsid()
+            stream = os.open(os.devnull, os.O_RDWR)
+            for descriptor in (0, 1, 2):
+                os.dup2(stream, descriptor)
+                os.set_inheritable(descriptor, True)
+            if stream > 2:
+                os.close(stream)
+            signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+            os.execv(command[0], command)
+        except BaseException:
+            # Never unwind into the caller or emit a second helper JSON reply.
+            os._exit(127)
+    return child
+
+
+def open_result(kind, filename):
+    if kind not in ("file", "folder") or not FILENAME.fullmatch(filename):
+        raise CaptureError("invalid-file", "캡처 결과를 다시 선택하세요.")
+    target = screenshot_folder() / filename
+    if kind == "file":
+        try:
+            image_info(target)
+        except (OSError, CaptureError) as error:
+            raise CaptureError("missing-file", "캡처 파일이 이동되었거나 삭제되었습니다.") from error
+    elif not target.parent.is_dir():
+        raise CaptureError("missing-folder", "캡처 저장 폴더가 이동되었거나 삭제되었습니다.")
+    opener = shutil.which("xdg-open")
+    if not opener:
+        raise CaptureError("open-unavailable", "파일을 열려면 xdg-open이 필요합니다. 경로를 복사해 주세요.")
+    destination = target if kind == "file" else target.parent
+    try:
+        # xdg-open may stay alive for as long as the application it launches.
+        # Transfer this explicit request to an independent session and release
+        # every pipe before replying, so leaving the shell does not close it.
+        child = spawn_opener([opener, destination.as_uri()])
+        expires = time.monotonic() + OPEN_HANDOFF_GRACE
+        while True:
+            finished, status = os.waitpid(child, os.WNOHANG)
+            if finished:
+                if os.waitstatus_to_exitcode(status) != 0:
+                    raise OSError("The desktop opener rejected the request")
+                break
+            remaining = expires - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(0.02, remaining))
+    except OSError as error:
+        raise CaptureError("open-failed", "열지 못했습니다. 경로를 복사해 파일 관리자에서 열어 주세요.") from error
+    # Success means that the request was handed off, not that a viewer finished.
+    return None
+
+
+def main(args):
+    if len(args) == 3 and args[0] == "capture":
+        return capture(args[1], args[2])
+    if len(args) == 3 and args[0] == "open":
+        return open_result(args[1], args[2])
+    raise CaptureError("invalid-options", "알 수 없는 캡처 요청입니다.")
+
+
+def cancel_signal(_signum, _frame):
+    # Never throw between Popen creating a child and returning its handle, or
+    # between allocating the private file and remembering its path for cleanup.
+    global CANCEL_REQUESTED
+    CANCEL_REQUESTED = True
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, cancel_signal)
+    signal.signal(signal.SIGINT, cancel_signal)
+    try:
+        reply = {"ok": True, "value": main(sys.argv[1:])}
+        code = 0
+    except CaptureCancelled:
+        reply = {"ok": False, "cancelled": True, "error": "cancelled", "message": "캡처를 취소했습니다."}
+        code = 0
+    except CaptureError as error:
+        reply = {"ok": False, "error": error.code, "message": str(error)}
+        code = 1
+    except (OSError, ValueError, subprocess.SubprocessError):
+        reply = {"ok": False, "error": "io-error", "message": "저장 폴더와 권한을 확인한 뒤 다시 시도하세요."}
+        code = 1
+    print(json.dumps(reply, ensure_ascii=False), flush=True)
+    sys.exit(code)

@@ -19,7 +19,8 @@ PAGES = (("showControls", "controls"), ("showCalendar", "controls"), ("showAppea
          ("showWidgets", "appearance"), ("showIslandSettings", "appearance"), ("showProfiles", "appearance"),
          ("showApps", "apps"), ("showWindows", "windows"), ("showNotifications", "notifications"),
          ("showMemo", "memo"), ("showTasks", "tasks"), ("showAppLab", "app-lab"),
-         ("showWeather", "weather"), ("showTips", "tips"), ("showDock", ""))
+         ("showWeather", "weather"), ("showTools", "tools"), ("showCapture", "capture"),
+         ("showTips", "tips"), ("showDock", ""))
 
 
 def main():

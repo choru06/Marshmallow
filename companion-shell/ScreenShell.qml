@@ -26,7 +26,7 @@ Scope {
     property string appearanceSection: "appearance"
     property string displayedPage: ""
     onPageChanged: {
-        if (page !== "") { displayedPage = page; capturePending = false; }
+        if (page !== "") displayedPage = page;
         if (deviceState) deviceState.watch(scene, page === "controls" || page === "appearance");
     }
     property var shortcuts: []
@@ -35,20 +35,47 @@ Scope {
     property var sessionActions: []
     property bool captureReady: false
     property bool calendarOpen: false
-    // Wait for the actual closing motion, including slow custom recipes.
-    property bool capturePending: false
-    Timer {
-        id: captureDelay
-        interval: 64
-        onTriggered: if (scene.capturePending && !overlay.visible) {
-            scene.capturePending = false;
-            scene.runAction("capture", "");
-        }
+    property var captureTool: null
+    property string toolTab: "units"
+    function openTools(tab) {
+        if (["units", "ratio", "color", "date"].includes(tab)) toolTab = tab;
+        openPage("tools");
     }
+    // Capture is shared by every output (CaptureState in shell.qml). Each
+    // output reports when its own sheet, dock, island and focus have settled.
     function captureScreen() {
-        capturePending = true;
-        page = "";
-        if (!overlay.visible) captureDelay.restart();
+        if (captureTool) captureTool.start("full", 0, false);
+    }
+    readonly property bool sheetOperationBusy: notificationBusy || (!!content.item && content.item.operationBusy === true)
+    CaptureSurface {
+        captureState: scene.captureTool
+        // A window arrangement or notification hand-off on this output is never
+        // interrupted; CaptureState refuses to start or fails while it runs.
+        operationBusy: scene.sheetOperationBusy
+        // Device changes queued before the capture finish first, in order.
+        actionBusy: action.running || scene.actionQueue.length > 0
+        panelVisible: scene.page !== "" || overlay.visible
+        // The pinned dock is intentionally part of the desktop capture.
+        dockVisible: dock.bubbleShown || (scene.dockAutomatic && (scene.dockShown || dockTransition.running))
+        islandExpanded: island.expanded
+        islandResizing: island.morphing
+        focusHeld: scene.shellHeld
+        focusReturning: releaseHold.running
+    }
+    Connections {
+        target: scene.captureTool
+        function onHideRequested() {
+            // Respect this output's own busy operation instead of clearing its page.
+            if (scene.sheetOperationBusy) return;
+            scene.page = "";
+            scene.dockPending = false;
+            scene.dismissDock();
+            dock.hideBubble();
+            island.collapse();
+        }
+        function onCompleted(result) {
+            scene.showNotice(scene.captureTool.errorMessage || scene.captureTool.statusText);
+        }
     }
     property var windows: []
     property bool pairingVerified: false
@@ -300,6 +327,8 @@ Scope {
         function showAppLab(): void { scene.openPage("app-lab"); }
         function showWeather(): void { scene.openPage("weather"); }
         function showTips(): void { scene.openPage("tips"); }
+        function showTools(): void { scene.openTools("units"); }
+        function showCapture(): void { scene.openPage("capture"); }
         function showCalendar(): void { scene.openPage("controls"); scene.calendarOpen = true; }
         function showNotifications(): void { scene.openPage(scene.notify ? "notifications" : "controls"); }
         function showPairing(): void {
@@ -474,6 +503,7 @@ Scope {
                     scene.modules = result.value.modules;
                     scene.sessionActions = result.value.session || [];
                     scene.captureReady = result.value.capture === true;
+                    if (scene.captureTool) scene.captureTool.available = scene.captureReady;
                     scene.pairingVerified = result.value.pairing === true;
                     scene.windowStateModule = result.value.windowState === true;
                     scene.notificationModule = result.value.notifications === true;
@@ -1416,7 +1446,6 @@ Scope {
         onVisibleChanged: if (!visible) {
             if (scene.notificationPhase === "closing") Qt.callLater(scene.beginNotificationAction);
             if (scene.dockPending) Qt.callLater(scene.finishDockReveal);
-            if (scene.capturePending) captureDelay.restart();
         }
         color: "transparent"
         // Keep the dismissible backdrop while passing the sheet's soft shadow

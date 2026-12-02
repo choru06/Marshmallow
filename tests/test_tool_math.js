@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: MIT
+// No third-party packages: execute the same JS imported by production QML.
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const math = vm.createContext({});
+vm.runInContext(fs.readFileSync(path.join(__dirname, "../companion-shell/ToolMath.js"), "utf8")
+    .replace(/^\.pragma library\s*$/m, ""), math);
+let count = 0;
+function test(name, run) { run(); count++; console.log("PASS " + name); }
+function near(actual, expected, tolerance = 1e-10) {
+    assert.ok(Math.abs(actual - expected) <= tolerance * Math.max(1, Math.abs(expected)), `${actual} != ${expected}`);
+}
+
+test("strict numeric input accepts grouped, full-width, signed and scientific values", () => {
+    for (const [text, value] of [["1,234.5", 1234.5], ["−１２．５", -12.5], [".5", 0.5], ["1e3", 1000], ["0", 0], ["1e12", 1e12]])
+        assert.equal(math.number(text), value);
+});
+test("invalid and out-of-range input never becomes zero or executable code", () => {
+    for (const value of ["", " ", "1,2", "1 000", "1,0000", "0x20", "Infinity", "NaN", "2+3", "1;process.exit()", "1e13", null, {}, []])
+        assert.equal(math.number(value), null, String(value));
+});
+test("nonzero decimal underflow is rejected while written and representable zero boundaries remain valid", () => {
+    for (const value of ["1e-999", "-1e-999", "1e-324", "0.0001e-999", "−１e-９９９"])
+        assert.equal(math.number(value), null, value);
+    for (const value of ["0e-999", "0.000e999", "-0e-999", "0,000.000e-999"])
+        assert.ok(math.number(value) === 0, value);
+    assert.equal(math.number("5e-324"), Number.MIN_VALUE);
+    assert.equal(math.number("-5e-324"), -Number.MIN_VALUE);
+});
+test("known metric, imperial, angle and mass conversions", () => {
+    for (const [input, kind, from, to, expected] of [
+        [1, "length", "in", "mm", 25.4], [3, "length", "ft", "in", 36], [-2, "length", "m", "cm", -200],
+        [180, "angle", "deg", "rad", Math.PI], [1, "angle", "turn", "deg", 360],
+        [1, "mass", "lb", "g", 453.59237], [16, "mass", "oz", "lb", 1]]) {
+        const result = math.convert(input, kind, from, to);
+        assert.equal(result.ok, true); near(result.value, expected);
+    }
+});
+test("temperature offsets, absolute zero and freezing point", () => {
+    near(math.convert(32, "temperature", "F", "C").value, 0);
+    near(math.convert(100, "temperature", "C", "F").value, 212);
+    near(math.convert(-40, "temperature", "C", "F").value, -40);
+    near(math.convert(-273.15, "temperature", "C", "K").value, 0);
+    near(math.convert(-459.67, "temperature", "F", "K").value, 0);
+    for (const [value, unit] of [[-1, "K"], [-273.16, "C"], [-459.68, "F"]])
+        assert.equal(math.convert(value, "temperature", unit, "K").ok, false);
+});
+test("decimal data units differ from binary units", () => {
+    assert.equal(math.convert(1, "data", "GB", "B").value, 1000000000);
+    assert.equal(math.convert(1, "data", "GiB", "B").value, 1073741824);
+    near(math.convert(1, "data", "GB", "MiB").value, 953.67431640625);
+});
+test("every pair in a category converts back to the original value", () => {
+    for (const category of math.categories) for (const from of category.units) for (const to of category.units) {
+        const outward = math.convert(40, category.id, from.id, to.id);
+        assert.equal(outward.ok, true);
+        const back = math.convert(outward.value, category.id, to.id, from.id);
+        assert.equal(back.ok, true); near(back.value, 40);
+    }
+});
+test("unknown or mismatched dimensions fail explicitly", () => {
+    assert.equal(math.convert(1, "length", "m", "kg").ok, false);
+    assert.equal(math.convert(1, "unknown", "m", "cm").ok, false);
+});
+test("extreme valid unit outputs remain finite and copyable", () => {
+    const value = math.convert("1e12", "length", "km", "mm");
+    assert.equal(value.ok, true); assert.equal(value.text, "1000000000000000000");
+    assert.equal(math.format(-0), "0");
+});
+test("small unit conversions preserve representable values and report unrepresentable nonzero results", () => {
+    assert.equal(math.convert("1e-999", "length", "m", "m").ok, false);
+    assert.equal(math.convert("-1e-999", "temperature", "K", "K").ok, false);
+    assert.equal(math.convert("0e-999", "length", "m", "m").value, 0);
+    assert.equal(math.convert("5e-324", "length", "mm", "mm").value, Number.MIN_VALUE);
+    assert.equal(math.convert("1e-320", "length", "mm", "km").ok, false);
+    assert.equal(math.convert("-1e-320", "length", "mm", "km").ok, false);
+    assert.equal(math.convert("1e-300", "length", "mm", "km").value, 1e-306);
+    for (const unit of ["C", "F", "K"]) {
+        assert.equal(math.convert("1e-13", "temperature", unit, unit).value, 1e-13);
+        assert.equal(math.convert("5e-324", "temperature", unit, unit).value, Number.MIN_VALUE);
+        assert.equal(math.convert(0, "temperature", unit, unit).value, 0);
+    }
+    assert.equal(math.convert(32, "temperature", "F", "C").value, 0);
+    assert.equal(math.convert(273.15, "temperature", "K", "C").value, 0);
+    assert.equal(math.convert(-273.15, "temperature", "C", "K").value, 0);
+    assert.equal(math.convert(-459.67, "temperature", "F", "K").value, 0);
+});
+test("landscape and portrait resizing maintains the selected reference axis", () => {
+    const width = math.resize(1920, 1080, 1280, "width");
+    assert.equal(width.text, "1280 × 720"); assert.equal(width.ratio, "16:9"); assert.equal(width.rounded, false);
+    const height = math.resize(9, 16, 1920, "height");
+    assert.equal(height.text, "1080 × 1920");
+});
+test("fractional pixel results are marked and rounded once", () => {
+    const result = math.resize(3, 2, 1000, "width");
+    assert.equal(result.text, "1000 × 667"); assert.equal(result.rounded, true);
+    assert.equal(result.exact, "666.666666667");
+});
+test("invalid ratio, zero result and oversized output cannot be copied", () => {
+    for (const args of [[0, 2, 100, "width"], [3.5, 2, 100, "width"], [1, 2, 0, "height"],
+        [10000000, 1, 1, "width"], [1, 10000000, 10000000, "width"], [1, 1, 10000001, "width"], [1, 1, 10, "depth"]])
+        assert.equal(math.resize(...args).ok, false);
+});
+test("percentage, change and discount are distinct operations", () => {
+    assert.equal(math.percent(200, 25, "part").value, 50);
+    assert.equal(math.percent(200, 250, "change").value, 25);
+    assert.equal(math.percent(200, 150, "change").value, -25);
+    assert.equal(math.percent(200, 25, "discount").value, 150);
+    assert.equal(math.percent(200, 100, "discount").value, 0);
+});
+test("percent rejects undefined baselines, invalid discounts and overflow", () => {
+    for (const args of [[0, 10, "change"], [-100, 10, "change"], [100, 101, "discount"], [100, -1, "discount"],
+        [-1, 10, "discount"], ["1e-308", "1e12", "change"], [1, 2, "unknown"]])
+        assert.equal(math.percent(...args).ok, false);
+});
+test("percent underflow cannot masquerade as a true zero result", () => {
+    assert.equal(math.percent("1e-999", 25, "part").ok, false);
+    assert.equal(math.percent("5e-324", 1, "part").ok, false);
+    assert.equal(math.percent("-5e-324", 1, "part").ok, false);
+    assert.equal(math.percent("5e-324", 50, "discount").ok, false);
+    assert.equal(math.percent("5e-324", 100, "part").value, Number.MIN_VALUE);
+    assert.ok(math.percent("1e-300", "1e-20", "part").value > 0);
+    for (const args of [["0e-999", 25, "part"], [100, 0, "part"], [100, 100, "change"],
+        [100, 100, "discount"], ["5e-324", 100, "discount"], [0, 25, "discount"]])
+        assert.equal(math.percent(...args).value, 0);
+});
+test("three/six digit HEX and RGB normalize without accepting alpha or markup", () => {
+    assert.equal(math.color("#aBc").hex, "#AABBCC");
+    assert.equal(math.rgbColor(73, 50, 57).hex, "#493239");
+    assert.equal(math.color("ffffff").rgbText, "rgb(255, 255, 255)");
+    for (const value of ["#ffff", "#FFFFFFFF", "red", "<red>", "#ggg", null]) assert.equal(math.color(value), null);
+    for (const values of [[-1, 2, 3], [256, 0, 0], [1.5, 2, 3], ["", 1, 2]]) assert.equal(math.rgbColor(...values), null);
+});
+test("HSL handles achromatic and primary colors", () => {
+    assert.equal(math.color("#000").hslText, "hsl(0, 0%, 0%)");
+    assert.equal(math.color("#fff").hslText, "hsl(0, 0%, 100%)");
+    assert.equal(math.color("#f00").hslText, "hsl(0, 100%, 50%)");
+    assert.equal(math.color("#0f0").hslText, "hsl(120, 100%, 50%)");
+    assert.equal(math.color("#00f").hslText, "hsl(240, 100%, 50%)");
+});
+test("editable HSL supports hue wrapping, decimal channels and achromatic endpoints", () => {
+    for (const [h, s, l, expected] of [
+        [0, 100, 50, "#FF0000"], [60, 100, 50, "#FFFF00"], [120, 100, 50, "#00FF00"],
+        [180, 100, 50, "#00FFFF"], [240, 100, 50, "#0000FF"], [300, 100, 50, "#FF00FF"],
+        [-120, 100, 50, "#0000FF"], [720, 100, 50, "#FF0000"], [480, 100, 50, "#00FF00"],
+        [240, 50, 25, "#202060"], [60.5, 100, 50, "#FDFF00"], [42, 0, 50, "#808080"],
+        [120, 100, 0, "#000000"], [120, 100, 100, "#FFFFFF"], ["−１２０", "１００", "５０", "#0000FF"]])
+        assert.equal(math.hslColor(h, s, l).hex, expected);
+});
+test("HSL rejects incomplete or out-of-range input instead of silently clamping", () => {
+    for (const values of [["", 50, 50], [null, 50, 50], ["NaN", 50, 50], ["1e13", 50, 50],
+        [0, -1, 50], [0, 100.1, 50], [0, "", 50], [0, 50, -1], [0, 50, 100.1], [0, 50, Infinity]])
+        assert.equal(math.hslColor(...values), null);
+});
+test("numeric and copied HSL both preserve the original 8-bit color across conversions", () => {
+    const sample = math.color("#123456");
+    assert.equal(sample.hslText, "hsl(210, 65.385%, 20.392%)");
+    assert.ok(!Number.isInteger(sample.hsl[1]) && !Number.isInteger(sample.hsl[2]));
+    // Uneven samples cover near-black/white, grey and neighboring 8-bit values.
+    const channels = [0, 1, 17, 42, 63, 85, 127, 128, 170, 211, 254, 255];
+    for (const r of channels) for (const g of channels) for (const b of channels) {
+        const original = math.rgbColor(r, g, b);
+        assert.equal(math.hslColor(...original.hsl).hex, original.hex);
+        const copied = original.hslText.match(/^hsl\(([^,]+), ([^%]+)%, ([^%]+)%\)$/);
+        assert.ok(copied);
+        assert.equal(math.hslColor(...copied.slice(1)).hex, original.hex, original.hslText);
+    }
+});
+test("RGBA explicitly includes percentage opacity without changing the source RGB", () => {
+    assert.equal(math.rgba("#493239", "25.5").text, "rgba(73, 50, 57, 0.255)");
+    assert.equal(math.rgba("#123456", 0).text, "rgba(18, 52, 86, 0)");
+    assert.equal(math.rgba("#123456", 100).text, "rgba(18, 52, 86, 1)");
+    for (const value of ["", -1, 100.1, "50%", "Infinity", null, undefined]) {
+        assert.equal(math.rgba("#123456", value).ok, false);
+        if (value !== undefined) assert.equal(math.contrast("#123456", "#fff", value).ok, false);
+    }
+    assert.equal(math.rgba("#12345678", 50).ok, false);
+    assert.equal(math.contrast("#123456", "#fff8", 50).ok, false);
+});
+test("contrast is symmetric with exact black/white and identical endpoints", () => {
+    assert.equal(math.contrast("#000", "#fff").value, 21);
+    assert.equal(math.contrast("#fff", "#000").value, 21);
+    assert.equal(math.contrast("#fff", "#fff").value, 1);
+    assert.equal(math.contrast("#000", "#000").aa, false);
+    assert.equal(math.contrast("#000", "#fff").aaa, true);
+    assert.equal(math.contrast("broken", "#fff").ok, false);
+});
+test("AA classification never rounds a failing result up to 4.5", () => {
+    const border = math.contrast("#777", "#fff");
+    assert.ok(border.value < 4.5); assert.equal(border.aa, false); assert.equal(border.large, true);
+    assert.equal(math.contrast("#767676", "#fff").aa, true);
+});
+test("opacity composes on the background before luminance without rounding its channels", () => {
+    const clear = math.contrast("#123456", "#fedcba", 0);
+    assert.equal(clear.value, 1); assert.equal(clear.compositeHex, "#FEDCBA");
+    const opaque = math.contrast("#123456", "#fedcba", 100);
+    assert.equal(opaque.value, math.contrast("#123456", "#fedcba").value);
+    assert.equal(opaque.compositeHex, "#123456");
+    const halfBlack = math.contrast("#000", "#fff", 50);
+    near(halfBlack.value, 3.976653024912438);
+    assert.equal(halfBlack.compositeRgb.join(","), "127.5,127.5,127.5");
+    assert.equal(halfBlack.compositeHex, "#808080");
+    assert.notEqual(halfBlack.value, math.contrast(halfBlack.compositeHex, "#fff").value);
+    const tint = math.contrast("#0f0", "#00f", 25);
+    assert.equal(tint.compositeRgb.join(","), "0,63.75,191.25");
+    assert.equal(tint.compositeHex, "#0040BF");
+});
+test("rounded contrast boundaries disclose why the displayed target still fails", () => {
+    for (const [hex, threshold, classification, display] of [
+        ["#0BA980", 3, "large", "3.00:1"], ["#008580", 4.5, "aa", "4.50:1"], ["#0C6080", 7, "aaa", "7.00:1"]]) {
+        const result = math.contrast(hex, "#fff");
+        assert.equal(result.text, display); assert.equal(result[classification], false);
+        assert.equal(result.roundedBoundary, threshold);
+    }
+    assert.equal(math.contrast("#777", "#fff").roundedBoundary, 0);
+    assert.equal(math.contrast("#000", "#fff").roundedBoundary, 0);
+});
+console.log(`${count} calculation cases passed`);
