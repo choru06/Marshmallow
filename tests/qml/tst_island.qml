@@ -166,6 +166,7 @@ Item {
             const add = findChild(island, "islandAddMinute");
             const cancel = findChild(island, "islandTimerCancel");
             for (const button of [pause, add, cancel]) verify(button.width >= 48 && button.height >= 48);
+            verify(pause.solid && !cancel.solid, "pause leads while the timer runs");
             mouseClick(pause);
             compare(countdown.paused, true);
             compare(island.hasTimer, true, "paused timers remain available");
@@ -173,6 +174,9 @@ Item {
             compare(countdown.remaining, 360);
             mouseClick(pause);
             compare(countdown.running, true);
+            countdown.finished = true;
+            verify(cancel.solid, "clearing a finished timer is the only action left");
+            countdown.finished = false;
             mouseClick(cancel);
             compare(island.active, false);
             compare(island.expanded, false);

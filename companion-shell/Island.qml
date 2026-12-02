@@ -692,13 +692,16 @@ FocusScope {
                                     objectName: "islandTimerPause"
                                     visible: !!island.timer && !island.timer.finished && typeof island.timer.togglePause === "function"
                                     symbol: island.timer && island.timer.paused ? "play" : "pause"
+                                    // Pause leads, as in the control center and the media controls.
+                                    solid: true
                                     Accessible.name: island.timer && island.timer.paused ? "타이머 계속" : "타이머 일시 정지"
                                     onClicked: island.timer.togglePause()
                                 }
                                 RoundButton {
                                     objectName: "islandTimerCancel"
                                     symbol: "dismiss"
-                                    solid: true
+                                    // Cancelling is not the main action unless it is the only one left.
+                                    solid: !!island.timer && island.timer.finished
                                     Accessible.name: island.timer && island.timer.finished ? "타이머 완료 지우기" : "타이머 취소"
                                     onClicked: island.timer.cancel()
                                 }
