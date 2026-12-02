@@ -13,10 +13,9 @@ ColumnLayout {
     readonly property var options: theme.editingOptions
     readonly property var modes: [["live", "현재 날씨"], ["clear", "맑음"], ["cloudy", "흐림"], ["rain", "비"], ["snow", "눈"], ["storm", "뇌우"], ["fog", "안개"]]
     signal openLockScreenSettings()
-    // weatherSceneMode/Animations/Intensity only drive this preview; the
-    // wallpaper and lock screen read their own plugin settings. Keep the
-    // try-out controls one level down and say where the real choice lives.
-    property bool sceneTryOpen: false
+    // weatherSceneMode/Animations/Intensity drive this preview and the
+    // Marshmallow wallpaper in weather mode, which reads them read-only from
+    // the settings file (data/.../contents/ui/ShellSettings.qml).
     signal openWallpaperSettings()
     spacing: 16
 
@@ -206,20 +205,10 @@ ColumnLayout {
             Caption {
                 text: settings.options.weatherSceneMode === "live"
                     ? settings.weather.data ? "현재 날씨 · " + WeatherLogic.conditionLabel(settings.weather.data.code) : "날씨를 읽기 전에는 맑은 장면입니다."
-                    : "미리보기 전용 장면입니다. 기온과 예보는 실제 날씨입니다."
-            }
-            TouchButton {
-                objectName: "weatherSceneTryToggle"
-                theme: settings.theme
-                Layout.fillWidth: true
-                text: settings.sceneTryOpen ? "장면 미리보기 닫기" : "다른 장면 미리보기"
-                Accessible.checkable: true
-                Accessible.checked: settings.sceneTryOpen
-                onClicked: settings.sceneTryOpen = !settings.sceneTryOpen
+                    : "고른 장면을 늘 보여 줍니다. 기온과 예보는 실제 날씨입니다."
             }
             GridLayout {
                 objectName: "weatherSceneChoices"
-                visible: settings.sceneTryOpen
                 Layout.fillWidth: true
                 columns: width >= 320 ? 4 : 3
                 columnSpacing: 8
@@ -261,7 +250,6 @@ ColumnLayout {
             }
             Group {
                 theme: settings.theme
-                visible: settings.sceneTryOpen
                 ListRow {
                     objectName: "weatherAnimationsToggle"
                     theme: settings.theme
@@ -285,6 +273,7 @@ ColumnLayout {
                 }
             }
             WeatherWidget {
+                objectName: "weatherSettingsWidget"
                 theme: settings.theme
                 weather: settings.weather
                 Layout.fillWidth: true
@@ -292,7 +281,8 @@ ColumnLayout {
                 onConfigureRequested: search.forceActiveFocus(Qt.TabFocusReason)
             }
             Caption {
-                text: "바탕화면과 잠금화면의 날씨 장면은 각 설정의 ‘마시멜로 날씨’ 배경에서 고릅니다."
+                objectName: "weatherSceneReach"
+                text: "‘마시멜로 날씨’ 배경을 날씨 장면 모드로 쓰는 바탕화면·잠금화면도 이 장면·움직임·강도를 따릅니다. ‘현재 날씨’는 그 배경에서 지역과 날씨 요청을 허용했을 때만 따릅니다. 배경 종류와 지역은 각 설정에서 고릅니다."
             }
             Flow {
                 Layout.fillWidth: true

@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 5,
+  "animationsEnabled": true,
+  "reducedMotion": true,
+  "weatherSceneMode": "live",
+  "weatherAnimations": true,
+  "weatherIntensity": 90
+}

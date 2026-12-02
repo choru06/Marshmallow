@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import QtQuick
+import QtCore
 import org.kde.kirigami as Kirigami
 import org.kde.plasma.plasmoid
 
@@ -20,6 +21,8 @@ WallpaperItem {
         id: presentation
         anchors.fill: parent
         configuration: root.configuration
+        // Read-only: the touch shell's weather scene choices (see ShellSettings.qml).
+        shellSettingsUrl: StandardPaths.writableLocation(StandardPaths.GenericConfigLocation) + "/marshmallow-touch.json"
         presentationActive: root.presentationActive
         clockColor: Kirigami.Theme.textColor
         systemReducedMotion: Kirigami.Units.longDuration <= 0

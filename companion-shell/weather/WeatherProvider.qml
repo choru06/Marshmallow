@@ -30,6 +30,15 @@ QtObject {
     readonly property string locationKey: locationValid ? latitude.toFixed(5) + "," + longitude.toFixed(5) + ":" + locationName : ""
     readonly property bool stale: data !== null && (error !== "" || clockNow - data.fetchedAt > 60 * 60 * 1000 || clockNow - data.updatedAt > 90 * 60 * 1000)
     property double clockNow: Date.now()
+    // Automatic refresh cadence. QTimer runs on the monotonic clock, which
+    // stops during suspend, so due-ness is judged on the wall clock instead.
+    readonly property int refreshInterval: 30 * 60 * 1000
+    property double lastAttemptAt: 0
+    property double lastTickAt: 0
+    // After a wake the network often reconnects a few seconds later. Only
+    // then a failed refresh is retried a bounded number of times.
+    readonly property var wakeRetryDelays: [20000, 60000, 180000]
+    property int wakeRetry: -1
     property string loadedLocation: ""
     property int forecastToken: 0
     property int searchToken: 0
@@ -81,6 +90,8 @@ QtObject {
         loadedLocation = key;
         loading = true;
         error = "";
+        lastAttemptAt = Date.now();
+        wakeRetryTimer.stop();
         forecastDeadline.restart();
         try {
             const active = get(Logic.forecastUrl(latitude, longitude), (status, body) => {
@@ -93,8 +104,10 @@ QtObject {
                 if (parsed) {
                     weather.data = parsed;
                     weather.error = "";
+                    weather.wakeRetry = -1;
                 } else {
                     weather.error = "날씨를 가져오지 못했습니다. 연결을 확인하고 다시 시도해 주세요.";
+                    weather.retryAfterWake();
                 }
             });
             // A fixture or a cache can complete synchronously during get().
@@ -103,8 +116,38 @@ QtObject {
             loading = false;
             forecastDeadline.stop();
             error = "날씨 서비스에 연결하지 못했습니다.";
+            retryAfterWake();
         }
         return true;
+    }
+    // Automatic refresh: only when enabled with a location, nothing is in
+    // flight and the last attempt (successful or not) is a full interval old.
+    function due(now) {
+        return now - lastAttemptAt >= refreshInterval || now < lastAttemptAt;
+    }
+    function refreshIfDue() {
+        const now = Date.now();
+        clockNow = now;
+        if (!enabled || !locationValid || loading || !due(now)) return false;
+        return refresh();
+    }
+    // Called every minute. A wall-clock gap much longer than the tick means
+    // the device slept (or the clock moved); arm the short wake retries.
+    function tick() {
+        const now = Date.now();
+        const slept = lastTickAt > 0 && (now - lastTickAt > 3 * clockTimer.interval || now < lastTickAt);
+        lastTickAt = now;
+        if (slept) wakeRetry = 0;
+        else if (!wakeRetryTimer.running && !loading) wakeRetry = -1;
+        refreshIfDue();
+    }
+    function retryAfterWake() {
+        if (wakeRetry < 0 || wakeRetry >= wakeRetryDelays.length || !enabled || !locationValid) {
+            wakeRetry = -1;
+            return;
+        }
+        wakeRetryTimer.interval = wakeRetryDelays[wakeRetry++];
+        wakeRetryTimer.restart();
     }
     function search(query) {
         abortSearch();
@@ -142,6 +185,8 @@ QtObject {
         if (!enabled) {
             abortForecast();
             abortSearch();
+            wakeRetryTimer.stop();
+            wakeRetry = -1;
             data = null;
             results = [];
             error = "";
@@ -160,6 +205,7 @@ QtObject {
             if (!weather.loading) return;
             weather.abortForecast();
             weather.error = "날씨 서비스 응답이 늦습니다. 잠시 후 다시 시도해 주세요.";
+            weather.retryAfterWake();
         }
     }
     property QtObject searchTimeout: Timer {
@@ -172,16 +218,20 @@ QtObject {
             weather.searchError = "지역 검색 응답이 늦습니다. 잠시 후 다시 시도해 주세요.";
         }
     }
-    property QtObject refreshTimer: Timer {
-        interval: 30 * 60 * 1000
+    // One cheap minute tick drives both the age display and the 30-minute
+    // cadence, so a resume is noticed within a minute without extra polling.
+    property QtObject clockTimer: Timer {
+        id: clockTimer
+        objectName: "weatherClock"
+        interval: 60000
         running: weather.enabled && weather.locationValid
         repeat: true
-        onTriggered: weather.refresh()
+        onRunningChanged: if (running) weather.lastTickAt = Date.now()
+        onTriggered: weather.tick()
     }
-    property QtObject ageTimer: Timer {
-        interval: 60000
-        running: weather.enabled && weather.data !== null
-        repeat: true
-        onTriggered: weather.clockNow = Date.now()
+    property QtObject wakeRetryTimer: Timer {
+        id: wakeRetryTimer
+        objectName: "weatherWakeRetry"
+        onTriggered: if (weather.enabled && weather.locationValid && !weather.loading) weather.refresh()
     }
 }
