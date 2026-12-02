@@ -21,6 +21,8 @@ PAGES = (("showControls", "controls"), ("showCalendar", "controls"), ("showAppea
          ("showMemo", "memo"), ("showTasks", "tasks"), ("showAppLab", "app-lab"),
          ("showWeather", "weather"), ("showTools", "tools"), ("showCapture", "capture"),
          ("showTips", "tips"), ("showDock", ""))
+# Warnings that always mean a QML mistake rather than a missing host service.
+WARNINGS = ("Binding loop detected", "TypeError", "ReferenceError", "Unable to assign", "is not defined")
 
 
 def main():
@@ -94,8 +96,20 @@ def main():
             if not ready:
                 failures.append(call)
                 break  # a stalled shell answers nothing further
+        if not failures:
+            # Close the last sheet and show and hide the island so their windows
+            # hide after their own animations, where binding loops used to appear.
+            ipc("call", target, "closePage")
+            ipc("call", target, "startTimer", "5")
+            time.sleep(1.5)
+            ipc("call", target, "cancelTimer")
+            time.sleep(1.5)
         log = (work / "qs.log").read_text(errors="replace")
-        errors = [line for line in log.splitlines() if "ERROR" in line and "pipewire" not in line]
+        lines = log.splitlines()
+        errors = [line for line in lines if "ERROR" in line and "pipewire" not in line]
+        # A warning line is followed by its QML location; report both.
+        errors += [line + " " + (lines[n + 1] if n + 1 < len(lines) else "") for n, line in enumerate(lines)
+                   if "WARN" in line and any(text in line for text in WARNINGS)]
         for line in errors[-10:]:
             print(line)
         failures.extend(errors[:1])

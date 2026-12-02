@@ -1442,7 +1442,11 @@ Scope {
         anchors { left: true; right: true; top: true; bottom: true }
         visible: scene.page !== "" || (scene.theme.motionEnabled && content.reveal > 0)
                  || (panelMotion.fade && content.fadeAmount > panelMotion.exitOpacity)
-                 || (!!content.item && content.item.presentationAnimating)
+                 || surfaceAnimating
+        // Mirrors the loaded sheet's own transition. Read through a handler, not a
+        // binding: unloading the sheet when the window hides must not re-enter
+        // this visibility binding.
+        property bool surfaceAnimating: false
         onVisibleChanged: if (!visible) {
             if (scene.notificationPhase === "closing") Qt.callLater(scene.beginNotificationAction);
             if (scene.dockPending) Qt.callLater(scene.finishDockReveal);
@@ -1514,6 +1518,13 @@ Scope {
             opacity: panelMotion.fade ? Math.max(0, Math.min(1, fadeAmount)) : 1
             enabled: scene.page !== ""
             sourceComponent: Surface { stateModel: scene; reveal: content.reveal }
+            onItemChanged: overlay.surfaceAnimating = !!item && item.presentationAnimating
+            Connections {
+                target: content.item
+                function onPresentationAnimatingChanged() {
+                    overlay.surfaceAnimating = content.item.presentationAnimating;
+                }
+            }
         }
     }
 }
