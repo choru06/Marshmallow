@@ -235,6 +235,18 @@ Item {
             verify(surface.pageOffset < 0, "returning slides in from the left: " + surface.pageOffset);
             wait(400);
         }
+        function test_window_pairing_step_has_its_own_title() {
+            state.openPage("windows");
+            tryCompare(surface, "settled", true, 2000);
+            const title = () => findChild(surface, "sheetTitle").text;
+            compare(title(), "열린 창");
+            findChild(surface, "sheetPage").item.choosingPair = true;
+            compare(title(), "두 창 나란히");
+            findChild(surface, "sheetPage").item.choosingPair = false;
+            compare(title(), "열린 창");
+            state.openPage("controls");
+            wait(300);
+        }
         function test_motion_studio_has_its_own_back_destination() {
             state.openPage("motion");
             waitForRendering(surface);

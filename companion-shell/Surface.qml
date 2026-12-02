@@ -53,6 +53,8 @@ FocusScope {
     // A sheet holds 16–20px cards at a 20px inset, so its own corner is larger.
     readonly property int panelRadius: full ? 0 : Math.min(theme.surfaceRoundness !== undefined ? theme.surfaceRoundness + 12 : 28, panel.width / 2, panel.height / 2)
     readonly property int shadowPadding: panelShadow.item ? panelShadow.item.padding : 0
+    // The window sheet's second step names what it does.
+    readonly property bool choosingPair: shown === "windows" && !!pageLoader.item && pageLoader.item.choosingPair === true
     readonly property bool operationBusy: shown === "windows" && pageLoader.item ? pageLoader.item.operationBusy === true : false
     readonly property bool gesturesEnabled: theme.touchGesturesEnabled !== false && !operationBusy
     readonly property bool positionalMotion: motion.spatial
@@ -309,10 +311,12 @@ FocusScope {
                         spacing: 6
                         Text {
                             Layout.fillWidth: true
+                            objectName: "sheetTitle"
                             text: view.shown === "controls" ? Qt.formatTime(view.stateModel.clock.date, "HH:mm")
                                 : view.shown === "motion" ? "디저트 모션 스튜디오" : view.shown === "app-lab" ? "앱 꾸미기 실험실"
                                 : view.shown === "weather" ? "날씨와 배경" : view.shown === "tools" ? "빠른 도구" : view.shown === "capture" ? "화면 캡처"
-                                : view.wide ? "모양과 움직임" : view.shown === "notifications" ? "알림" : view.shown === "memo" ? "메모" : view.shown === "tasks" ? "할 일" : view.shown === "tips" ? "처음 쓰는 법" : "열린 창"
+                                : view.wide ? "모양과 움직임" : view.shown === "notifications" ? "알림" : view.shown === "memo" ? "메모" : view.shown === "tasks" ? "할 일" : view.shown === "tips" ? "처음 쓰는 법"
+                                : view.choosingPair ? "두 창 나란히" : "열린 창"
                             color: view.theme.ink
                             elide: Text.ElideRight
                             font.family: view.theme.fontFamily
@@ -365,6 +369,7 @@ FocusScope {
             }
             Loader {
                 id: pageLoader
+                objectName: "sheetPage"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 transform: Translate { x: view.positionalMotion ? view.pageOffset : 0 }
