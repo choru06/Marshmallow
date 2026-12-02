@@ -14,7 +14,7 @@ Item {
     readonly property var previewValues: Object.assign({appearanceMode: previewAppearanceMode}, recipe.settings)
     signal clicked()
     signal favoriteRequested()
-    implicitHeight: 216
+    implicitHeight: 180
     implicitWidth: 180
 
     Button {
@@ -31,7 +31,7 @@ Item {
         Accessible.checked: card.chosen
         onClicked: card.clicked()
         background: Rectangle {
-            radius: 22
+            radius: Math.max(4, Math.min(card.theme.radius, 22))
             color: applyButton.down ? card.theme.pressed : applyButton.hovered ? card.theme.hover : card.theme.card
             border.width: card.chosen || applyButton.visualFocus ? 2 : 1
             border.color: card.chosen || applyButton.visualFocus ? card.theme.berry : card.theme.stroke
@@ -60,18 +60,8 @@ Item {
                     font.pixelSize: 14
                     color: card.theme.ink
                     elide: Text.ElideRight
-                }
-                Text {
-                    Layout.fillWidth: true
                     Layout.fillHeight: true
-                    text: (card.chosen ? "선택됨 · " : "") + card.recipe.note
-                    textFormat: Text.PlainText
-                    font.family: card.theme.fontFamily
-                    font.pixelSize: 12
-                    color: card.theme.secondary
-                    wrapMode: Text.Wrap
-                    maximumLineCount: 2
-                    elide: Text.ElideRight
+                    verticalAlignment: Text.AlignVCenter
                 }
             }
         }
@@ -82,7 +72,7 @@ Item {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         anchors.rightMargin: 8
-        anchors.bottomMargin: 12
+        anchors.bottomMargin: 4
         width: 48
         height: 48
         padding: 0
@@ -100,7 +90,7 @@ Item {
             anchors.centerIn: parent
             width: 40
             height: 40
-            radius: 14
+            radius: Math.max(4, Math.min(card.theme.radius, 14))
             color: favoriteButton.down ? card.theme.pressed
                 : card.favorite ? card.theme.tint : favoriteButton.hovered ? card.theme.hover : card.theme.card
             border.width: favoriteButton.visualFocus ? 2 : 1

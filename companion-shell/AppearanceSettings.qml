@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "motion.js" as Recipes
 
 // Looks on the left, behaviour on the right. On a narrow sheet the two stack.
 GridLayout {
@@ -13,6 +14,11 @@ GridLayout {
     property var notificationState: null
     readonly property bool moving: options.animationsEnabled && !options.reducedMotion
     property string selectedSection: "appearance"
+    readonly property string motionSummary: {
+        const base = Recipes.bases.find(item => item.id === options.motionBase);
+        const dessert = Recipes.desserts.find(item => item.id === options.motionDessert);
+        return (base ? base.label : "") + " × " + (dessert ? dessert.label : "");
+    }
     signal openMotionSettings()
     columns: width >= 620 ? 2 : 1
     columnSpacing: 28
@@ -43,17 +49,6 @@ GridLayout {
         onChosen: value => settings.selectedSection = value
     }
 
-    Caption {
-        objectName: "customizationSectionHelp"
-        Layout.columnSpan: settings.columns
-        wrapMode: Text.Wrap
-        text: settings.selectedSection === "appearance" ? "완성된 테마로 시작하고, 직접 조합은 원할 때 열어 보세요."
-            : settings.selectedSection === "widgets" ? "위젯은 바탕 화면에 놓는 시계·달력·할 일 같은 카드입니다."
-            : settings.selectedSection === "island" ? "아일랜드는 화면 위쪽에서 타이머·음악처럼 진행 중인 일을 보여 줍니다."
-            : "프리셋은 이름을 붙여 저장한 꾸밈입니다. 모양과 위젯·아일랜드 구성을 함께 불러옵니다."
-        Accessible.role: Accessible.StaticText
-    }
-
     ThemeStudio {
         visible: settings.selectedSection === "appearance"
         theme: settings.theme
@@ -71,54 +66,55 @@ GridLayout {
         spacing: 20
 
         Section {
-            Caption { text: "화면 모드" }
+            Caption { text: "움직임" }
             Segmented {
-                objectName: "appearanceMode"
+                objectName: "pressResponse"
                 theme: settings.theme
                 Layout.fillWidth: true
-                label: "화면 모드"
-                options: [["system", "시스템"], ["light", "밝게"], ["dark", "어둡게"], ["evening", "저녁에"]]
-                current: settings.options.appearanceMode
-                onChosen: value => settings.theme.setOption("appearanceMode", value)
+                label: "누를 때의 반응"
+                options: [["classic", "기본"], ["squish", "말랑"], ["lift", "둥실"], ["tilt", "갸웃"]]
+                current: settings.options.pressResponse
+                onChosen: value => settings.theme.setOption("pressResponse", value)
+            }
+            InteractionPreview {
+                theme: settings.theme
+                Layout.fillWidth: true
             }
             Caption {
-                visible: settings.options.appearanceMode === "evening"
-                text: settings.options.nightStartHour === settings.options.nightEndHour
-                    ? "시작과 끝이 같으면 자동으로 어두워지지 않습니다."
-                    : settings.options.nightStartHour + "시부터 " + settings.options.nightEndHour + "시까지 어둡게 표시합니다."
+                objectName: "pressResponseStill"
+                visible: !settings.moving || settings.options.motionDistance === 0 || settings.options.motionStrength === 0
+                text: "움직임이 꺼져 있거나 줄어 있어 누름 반응이 보이지 않습니다."
                 wrapMode: Text.Wrap
+                Accessible.role: Accessible.StaticText
             }
             Group {
                 theme: settings.theme
-                visible: settings.options.appearanceMode === "evening"
-                AdjustRow {
+                ListRow {
+                    objectName: "animationsToggle"
                     theme: settings.theme
-                    title: "시작 시각"
-                    keyName: "nightStartHour"
-                    value: settings.options.nightStartHour
-                    minimum: 0
-                    maximum: 23
-                    increment: 1
-                    unit: "시"
-                    onSettled: amount => settings.theme.setOption("nightStartHour", amount)
+                    toggle: true
+                    text: "애니메이션"
+                    current: settings.options.animationsEnabled
+                    onClicked: settings.theme.toggleOption("animationsEnabled")
                 }
-                AdjustRow {
+                ListRow {
+                    objectName: "reducedMotionToggle"
                     theme: settings.theme
-                    title: "끝 시각"
-                    keyName: "nightEndHour"
-                    value: settings.options.nightEndHour
-                    minimum: 0
-                    maximum: 23
-                    increment: 1
-                    unit: "시"
+                    toggle: true
+                    text: "움직임 줄이기"
+                    note: "이동과 반동 없이 페이드만"
+                    enabled: settings.options.animationsEnabled
+                    current: settings.options.reducedMotion
+                    onClicked: settings.theme.toggleOption("reducedMotion")
+                }
+                ListRow {
+                    objectName: "openMotionSettings"
+                    theme: settings.theme
+                    text: "모션 스튜디오"
+                    note: settings.motionSummary
                     divider: false
-                    onSettled: amount => settings.theme.setOption("nightEndHour", amount)
+                    onClicked: settings.openMotionSettings()
                 }
-            }
-            Caption {
-                visible: settings.theme.requestedDark && !settings.theme.isDark
-                text: "어두운 색상 파일을 읽을 수 없어 밝은 색상을 사용합니다."
-                wrapMode: Text.Wrap
             }
         }
         Section {
@@ -143,61 +139,7 @@ GridLayout {
         spacing: 20
 
         Section {
-            Caption { text: "움직임" }
-            Segmented {
-                objectName: "pressResponse"
-                theme: settings.theme
-                Layout.fillWidth: true
-                label: "누를 때의 반응"
-                options: [["classic", "기본"], ["squish", "말랑"], ["lift", "둥실"], ["tilt", "갸웃"]]
-                current: settings.options.pressResponse
-                onChosen: value => settings.theme.setOption("pressResponse", value)
-            }
-            Caption {
-                text: !settings.moving || settings.options.motionDistance === 0 || settings.options.motionStrength === 0
-                    ? "움직임을 줄였을 때는 위치와 모양이 움직이지 않습니다. 고른 반응은 기억해 두어요."
-                    : "버튼을 누를 때 살짝 말랑해지거나 떠오르거나 고개를 기울여요. 테마를 바꿔도 이 선택은 유지됩니다."
-                wrapMode: Text.Wrap
-                Accessible.role: Accessible.StaticText
-            }
-            InteractionPreview {
-                theme: settings.theme
-                Layout.fillWidth: true
-            }
-            Group {
-                theme: settings.theme
-                ListRow {
-                    objectName: "openMotionSettings"
-                    theme: settings.theme
-                    text: "디저트 모션 스튜디오"
-                    note: "움직임 스타일·디저트 질감·나만의 레시피"
-                    symbol: "preferences-desktop-color"
-                    onClicked: settings.openMotionSettings()
-                }
-                ListRow {
-                    objectName: "animationsToggle"
-                    theme: settings.theme
-                    toggle: true
-                    text: "애니메이션"
-                    note: "끄면 모든 전환이 바로 끝납니다"
-                    current: settings.options.animationsEnabled
-                    onClicked: settings.theme.toggleOption("animationsEnabled")
-                }
-                ListRow {
-                    objectName: "reducedMotionToggle"
-                    theme: settings.theme
-                    toggle: true
-                    text: "움직임 줄이기"
-                    note: "이동과 반동 없이 페이드만 남깁니다"
-                    enabled: settings.options.animationsEnabled
-                    current: settings.options.reducedMotion
-                    divider: false
-                    onClicked: settings.theme.toggleOption("reducedMotion")
-                }
-            }
-        }
-        Section {
-            Caption { text: "터치" }
+            Caption { text: "화면" }
             Group {
                 theme: settings.theme
                 ListRow {
@@ -205,21 +147,10 @@ GridLayout {
                     theme: settings.theme
                     toggle: true
                     text: "스와이프 제스처"
-                    note: "독·패널·앱 분류·알림을 밀어서 조작합니다"
+                    note: "독·패널·알림을 밀어서 열고 닫기"
                     current: settings.theme.touchGesturesEnabled
-                    divider: false
                     onClicked: settings.theme.setOption("touchGesturesEnabled", !current)
                 }
-            }
-            Caption {
-                text: "움직임을 줄여도 제스처는 사용할 수 있습니다. 모든 동작은 버튼으로도 할 수 있습니다."
-                wrapMode: Text.Wrap
-            }
-        }
-        Section {
-            Caption { text: "화면" }
-            Group {
-                theme: settings.theme
                 ListRow {
                     objectName: "dockAutoHideToggle"
                     theme: settings.theme
@@ -234,7 +165,7 @@ GridLayout {
                     toggle: true
                     text: "알림을 셸에서 표시"
                     note: settings.notificationState && settings.notificationState.message
-                        ? settings.notificationState.message : "Plasma 알림 위젯을 대신합니다"
+                        ? settings.notificationState.message : "Plasma 알림 대신 사용"
                     current: settings.notificationState ? settings.notificationState.shellEnabled : settings.options.shellNotifications
                     enabled: !settings.notificationState || (!settings.notificationState.busy && !settings.notificationState.preparing)
                     onClicked: settings.switchNotifier(!current)
@@ -262,12 +193,13 @@ GridLayout {
                     toggle: true
                     text: "화면 모서리 둥글게"
                     current: settings.options.roundedEdges
+                    divider: settings.options.roundedEdges
                     onClicked: settings.theme.toggleOption("roundedEdges")
                 }
                 AdjustRow {
                     theme: settings.theme
-                    enabled: settings.options.roundedEdges
-                    title: "모서리 반경"
+                    visible: settings.options.roundedEdges
+                    title: "반경"
                     keyName: "edgeRadius"
                     value: settings.options.edgeRadius
                     minimum: 0

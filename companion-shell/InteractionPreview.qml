@@ -6,70 +6,34 @@ import QtQuick.Layouts
 Rectangle {
     id: preview
     required property var theme
-    implicitHeight: content.implicitHeight + 32
-    radius: 20
+    implicitHeight: content.implicitHeight + 24
+    radius: Math.max(4, Math.min(theme.radius, 20))
     color: theme.card
 
-    ColumnLayout {
+    RowLayout {
         id: content
         anchors.fill: parent
-        anchors.margins: 16
+        anchors.margins: 12
+        anchors.leftMargin: 16
         spacing: 12
-        RowLayout {
+        Text {
             Layout.fillWidth: true
-            Text {
-                Layout.fillWidth: true
-                text: "눌러 보는 견본"
-                color: preview.theme.secondary
-                font.family: preview.theme.fontFamily
-                font.variableAxes: preview.theme.fontAxes(Font.Normal)
-                font.pixelSize: preview.theme.typeScale.caption
-                Accessible.role: Accessible.Heading
-            }
-            Text {
-                text: preview.theme.palette.name + (preview.theme.isDark ? " · 밤" : " · 낮")
-                color: preview.theme.secondary
-                font.family: preview.theme.fontFamily
-                font.variableAxes: preview.theme.fontAxes(Font.Normal)
-                font.pixelSize: preview.theme.typeScale.caption
-            }
+            text: "가나다 Aa 123"
+            elide: Text.ElideRight
+            color: preview.theme.ink
+            font.family: preview.theme.fontFamily
+            font.variableAxes: preview.theme.fontAxes(Font.Bold)
+            font.weight: Font.Bold
+            font.pixelSize: 20
+            Accessible.ignored: true
         }
-        GridLayout {
-            Layout.fillWidth: true
-            columns: width >= 440 ? 2 : 1
-            columnSpacing: 24
-            rowSpacing: 14
-            ColumnLayout {
-                Layout.fillWidth: true
-                spacing: 8
-                Text {
-                    Layout.fillWidth: true
-                    text: "가나다, 오늘도 편안하게"
-                    wrapMode: Text.Wrap
-                    color: preview.theme.ink
-                    font.family: preview.theme.fontFamily
-                    font.variableAxes: preview.theme.fontAxes(Font.Bold)
-                    font.weight: Font.Bold
-                    font.pixelSize: 22
-                }
-                Text {
-                    Layout.fillWidth: true
-                    text: "버튼을 눌러 반응을 확인하세요. 설정은 바뀌지 않아요."
-                    wrapMode: Text.Wrap
-                    color: preview.theme.secondary
-                    font.family: preview.theme.fontFamily
-                    font.variableAxes: preview.theme.fontAxes(Font.Normal)
-                    font.pixelSize: preview.theme.typeScale.caption
-                }
-            }
-            TouchButton {
-                objectName: "appearancePreviewButton"
-                theme: preview.theme
-                Layout.alignment: Qt.AlignLeft | Qt.AlignVCenter
-                text: "눌러 보기"
-                strong: true
-                Accessible.description: "현재 색상과 움직임의 버튼 견본"
-            }
+        TouchButton {
+            objectName: "appearancePreviewButton"
+            theme: preview.theme
+            Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+            text: "눌러 보기"
+            strong: true
+            Accessible.description: "현재 색상과 누름 반응의 견본. 설정은 바뀌지 않습니다."
         }
     }
 }

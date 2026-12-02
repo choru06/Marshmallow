@@ -182,6 +182,8 @@ Item {
         }
         function test_effect_controls_limit_two_and_allow_replacement() {
             studio.mode = "mix";
+            // The mix grid lays out once it becomes visible.
+            tryVerify(() => control("effect_prism").width >= 48, 1000);
             activate("effect_prism");
             activate("effect_sugar");
             compare(config.editingOptions.effectLayers.join(","), "prism,sugar");

@@ -3,6 +3,8 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import "AppearanceColors.js" as AppearanceColors
+import "ThemeCatalog.js" as ThemeCatalog
+import "SettingsSchema.js" as SettingsSchema
 
 ColumnLayout {
     id: studio
@@ -14,7 +16,7 @@ ColumnLayout {
     property string recipeFilter: "all"
     property int galleryLimit: 8
     readonly property var galleryCategories: [{id: "all", name: "모두"}]
-        .concat(theme.categoryCatalog).concat([{id: "favorites", name: "♥ 즐겨찾기"}])
+        .concat(theme.categoryCatalog).concat([{id: "favorites", name: "즐겨찾기"}])
     // Stable scalar dependencies avoid rebuilding every recipe card on a slider
     // edit or on the pending -> saved transition of an unrelated setting.
     readonly property string favoriteThemeKey: (options.favoriteThemes || []).join("|")
@@ -27,7 +29,6 @@ ColumnLayout {
         return theme.themeRecipes.filter(recipe => recipe.category === recipeFilter);
     }
     readonly property var displayedRecipes: filteredRecipes.length > galleryLimit ? filteredRecipes.slice(0, galleryLimit) : filteredRecipes
-    readonly property bool saving: !!theme.pendingOptions || !!theme.queuedOptions
     readonly property bool hasTranslucentSurface: [options.material].concat(Object.values(options.surfaceMaterials || {}))
         .some(material => material === "glass" || material === "translucent")
     signal openProfiles()
@@ -58,8 +59,26 @@ ColumnLayout {
         for (const item of catalogue) if (item.id === value) return item.name;
         return value;
     }
+    // The untouched default look is not a custom mix; say so instead of "나만의 조합".
+    function lookKey(values) {
+        const look = ThemeCatalog.appearance(values);
+        // Colours typed earlier do not count while the palette's own colours are used.
+        if (look.colorMode === "palette") { delete look.customAccent; delete look.customTint; }
+        // Fresh installs start at 24px; settings migrated from schema 2 keep their 16px.
+        delete look.surfaceRadius;
+        delete look.surfaceRoundness;
+        return JSON.stringify(look);
+    }
+    readonly property string defaultLookKey: lookKey(SettingsSchema.normalize({}, {travel: 16, displayRadius: 20}))
+    readonly property bool defaultLook: lookKey(options) === defaultLookKey && [16, 24].includes(options.surfaceRoundness)
     readonly property string selectionName: theme.activeThemeRecipe
-        ? catalogueName(theme.themeRecipes, theme.activeThemeRecipe) : "나만의 조합"
+        ? catalogueName(theme.themeRecipes, theme.activeThemeRecipe) : defaultLook ? "기본" : "나만의 조합"
+    readonly property string selectionDetail: [catalogueName(theme.materialCatalog, options.material)]
+        .concat(options.decoration && options.decoration !== "none" ? [catalogueName(theme.decorationCatalog, options.decoration)] : [])
+        .concat((options.effectLayers || []).map(layer => catalogueName(theme.effectCatalog, layer)))
+        .join(" · ")
+    // Cards follow the chosen roundness; `limit` keeps small chips from turning into pills.
+    function corner(limit) { return Math.max(4, Math.min(theme.radius, limit)); }
     // Keep unsaved input while moving between fields and the apply button.
     // External recipes/imports and failed writes synchronize the fields again.
     function syncColorFields(force) {
@@ -114,6 +133,7 @@ ColumnLayout {
     }
     component Section: ColumnLayout {
         Layout.fillWidth: true
+        Layout.preferredWidth: 1
         Layout.alignment: Qt.AlignTop
         spacing: 10
     }
@@ -134,7 +154,7 @@ ColumnLayout {
         font.family: studio.theme.fontFamily
         font.pixelSize: 15
         background: Rectangle {
-            radius: 14
+            radius: studio.corner(14)
             color: studio.theme.card
             border.width: parent.activeFocus ? 2 : 1
             border.color: parent.activeFocus ? studio.theme.berry : studio.theme.stroke
@@ -145,8 +165,8 @@ ColumnLayout {
     Rectangle {
         Layout.fillWidth: true
         implicitHeight: hero.implicitHeight + 28
-        radius: 24
-        color: studio.theme.card
+        radius: studio.corner(28)
+        color: studio.theme.paper
         border.width: 1
         border.color: studio.theme.stroke
         GridLayout {
@@ -164,85 +184,93 @@ ColumnLayout {
                 Layout.fillWidth: true
                 Layout.preferredWidth: 260
                 Layout.preferredHeight: 172
+                Layout.alignment: Qt.AlignTop
             }
             ColumnLayout {
                 Layout.fillWidth: true
                 Layout.preferredWidth: 270
-                spacing: 8
-                Caption {
-                    text: "마시멜로 테마 공방"
-                    font.pixelSize: 12
-                    font.weight: Font.DemiBold
-                    color: studio.theme.berry
-                }
+                spacing: 10
                 Heading {
                     objectName: "activeThemeName"
                     text: studio.selectionName
                     font.pixelSize: 23
                 }
                 Caption {
-                    text: studio.catalogueName(studio.theme.materialCatalog, studio.options.material)
-                          + " · " + studio.catalogueName(studio.theme.decorationCatalog, studio.options.decoration)
+                    objectName: "activeThemeDetail"
+                    text: studio.selectionDetail
                 }
-                Caption { text: "완성된 테마 하나만 골라도 돼요. 더 꾸미고 싶을 때 색, 촉감, 반짝임을 섞어 보세요." }
-                TouchButton {
-                    objectName: "saveThemeCombination"
+                Segmented {
+                    objectName: "appearanceMode"
                     theme: studio.theme
-                    text: "이 조합 저장"
-                    label: "프리셋에서 현재 테마 조합 저장"
-                    accent: true
-                    onClicked: studio.openProfiles()
+                    Layout.fillWidth: true
+                    label: "화면 모드"
+                    options: [["system", "시스템"], ["light", "밝게"], ["dark", "어둡게"], ["evening", "저녁에"]]
+                    current: studio.options.appearanceMode
+                    onChosen: value => studio.theme.setOption("appearanceMode", value)
+                }
+                Group {
+                    theme: studio.theme
+                    visible: studio.options.appearanceMode === "evening"
+                    AdjustRow {
+                        theme: studio.theme
+                        title: "시작"
+                        keyName: "nightStartHour"
+                        value: studio.options.nightStartHour
+                        minimum: 0
+                        maximum: 23
+                        increment: 1
+                        unit: "시"
+                        onSettled: amount => studio.theme.setOption("nightStartHour", amount)
+                    }
+                    AdjustRow {
+                        theme: studio.theme
+                        title: "끝"
+                        keyName: "nightEndHour"
+                        value: studio.options.nightEndHour
+                        minimum: 0
+                        maximum: 23
+                        increment: 1
+                        unit: "시"
+                        divider: false
+                        onSettled: amount => studio.theme.setOption("nightEndHour", amount)
+                    }
+                }
+                Caption {
+                    objectName: "eveningHoursNote"
+                    visible: studio.options.appearanceMode === "evening" && studio.options.nightStartHour === studio.options.nightEndHour
+                    text: "시작과 끝이 같으면 어두워지지 않습니다."
+                    color: studio.theme.berry
+                }
+                Caption {
+                    visible: studio.theme.requestedDark === true && !studio.theme.isDark
+                    text: "어두운 색상 파일을 읽을 수 없어 밝게 표시합니다."
+                    color: studio.theme.berry
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    TouchButton {
+                        objectName: "undoTheme"
+                        theme: studio.theme
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        text: "되돌리기"
+                        label: "직전 테마로 되돌리기"
+                        enabled: studio.theme.canUndoTheme === true
+                        onClicked: if (studio.theme.undoThemeChange()) studio.syncColorFields(true)
+                    }
+                    TouchButton {
+                        objectName: "saveThemeCombination"
+                        theme: studio.theme
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        text: "프리셋으로 저장"
+                        label: "프리셋에서 현재 테마 저장"
+                        onClicked: studio.openProfiles()
+                    }
                 }
             }
         }
-    }
-
-    Caption {
-        objectName: "themeScopeNote"
-        text: "이 공방은 앱 바·상단 표시·마시멜로 화면을 꾸밉니다. 일반 앱 안쪽과 시스템 전역 테마는 적용 범위가 달라요."
-    }
-
-    GridLayout {
-        id: surpriseActions
-        Layout.fillWidth: true
-        columns: width >= 540 ? 3 : width >= 260 ? 2 : 1
-        columnSpacing: 8
-        rowSpacing: 8
-        TouchButton {
-            objectName: "shuffleTheme"
-            theme: studio.theme
-            Layout.fillWidth: true
-            Layout.preferredWidth: 1
-            text: "깜짝 조합 뽑기"
-            label: "색과 재질, 토핑, 효과를 무작위로 조합하기"
-            onClicked: if (studio.theme.shuffleTheme(false)) studio.syncColorFields(true)
-        }
-        TouchButton {
-            objectName: "shuffleThemeKeepColors"
-            theme: studio.theme
-            Layout.fillWidth: true
-            Layout.preferredWidth: 1
-            text: "색 유지하고 섞기"
-            label: "현재 색을 유지하고 재질, 토핑, 효과를 무작위로 조합하기"
-            onClicked: if (studio.theme.shuffleTheme(true)) studio.syncColorFields(true)
-        }
-        TouchButton {
-            objectName: "undoTheme"
-            theme: studio.theme
-            Layout.fillWidth: true
-            Layout.preferredWidth: 1
-            Layout.columnSpan: surpriseActions.columns === 2 ? 2 : 1
-            text: "직전 조합 되돌리기"
-            enabled: studio.theme.canUndoTheme === true
-            onClicked: if (studio.theme.undoThemeChange()) studio.syncColorFields(true)
-        }
-    }
-    Caption {
-        objectName: "themeSaveStatus"
-        visible: studio.saving || studio.theme.settingsMessage !== ""
-        text: studio.saving ? "미리 보는 조합을 저장하고 있어요. 저장이 끝나면 화면에도 적용됩니다."
-                            : studio.theme.settingsMessage
-        Accessible.name: text
     }
 
     Segmented {
@@ -250,23 +278,15 @@ ColumnLayout {
         theme: studio.theme
         Layout.fillWidth: true
         label: "테마 꾸미기 방식"
-        options: [["recipes", "테마 고르기"], ["mix", "직접 조합"]]
+        options: [["recipes", "테마"], ["mix", "직접 조합"]]
         current: studio.mode
         onChosen: value => studio.mode = value
-    }
-
-    Caption {
-        objectName: "themeModeHelp"
-        text: studio.mode === "recipes"
-            ? "마음에 드는 카드를 누르면 저장 후 적용됩니다. 하트는 즐겨찾기에만 담아요."
-            : "색·재질·토핑을 하나씩 바꾸는 공방입니다. 지금 조합을 저장하거나 직전 조합으로 돌아갈 수 있어요."
     }
 
     ColumnLayout {
         visible: studio.mode === "recipes"
         Layout.fillWidth: true
         spacing: 12
-        Caption { text: "디저트 가게, 포근한 방, 작은 공방까지. 좋아하는 테마에는 하트를 남겨 보세요." }
         GridLayout {
             objectName: "recipeFilter"
             Layout.fillWidth: true
@@ -292,7 +312,7 @@ ColumnLayout {
                     Accessible.checked: selected
                     onClicked: studio.recipeFilter = modelData.id
                     background: Rectangle {
-                        radius: 16
+                        radius: studio.corner(16)
                         color: category.down ? studio.theme.pressed
                             : category.selected ? studio.theme.tint : category.hovered ? studio.theme.hover : studio.theme.card
                         border.width: category.visualFocus ? 2 : 1
@@ -312,14 +332,13 @@ ColumnLayout {
             }
         }
         Caption {
-            objectName: "themeGalleryCount"
-            text: studio.filteredRecipes.length > 0
-                ? studio.filteredRecipes.length + "가지 중 " + studio.displayedRecipes.length + "가지"
-                : "아직 남겨 둔 테마가 없어요. 테마 카드의 하트로 모아 보세요."
+            objectName: "themeGalleryEmpty"
+            visible: studio.filteredRecipes.length === 0
+            text: "즐겨찾기한 테마가 없습니다. 카드의 ♡를 누르면 여기에 모입니다."
         }
         GridLayout {
             Layout.fillWidth: true
-            columns: width >= 630 ? 3 : width >= 360 ? 2 : 1
+            columns: width >= 680 ? 4 : width >= 360 ? 2 : 1
             columnSpacing: 10
             rowSpacing: 10
             Repeater {
@@ -346,8 +365,30 @@ ColumnLayout {
             visible: studio.filteredRecipes.length > studio.displayedRecipes.length
             theme: studio.theme
             Layout.fillWidth: true
-            text: "테마 더 보기 · " + (studio.filteredRecipes.length - studio.displayedRecipes.length) + "가지 남음"
+            text: "더 보기 (" + (studio.filteredRecipes.length - studio.displayedRecipes.length) + ")"
             onClicked: studio.galleryLimit += 8
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            TouchButton {
+                objectName: "shuffleTheme"
+                theme: studio.theme
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                text: "무작위 조합"
+                label: "색과 재질, 장식, 효과를 무작위로 조합하기"
+                onClicked: if (studio.theme.shuffleTheme(false)) studio.syncColorFields(true)
+            }
+            TouchButton {
+                objectName: "shuffleThemeKeepColors"
+                theme: studio.theme
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                text: "색은 두고 섞기"
+                label: "현재 색을 유지하고 재질, 장식, 효과를 무작위로 조합하기"
+                onClicked: if (studio.theme.shuffleTheme(true)) studio.syncColorFields(true)
+            }
         }
     }
 
@@ -359,7 +400,7 @@ ColumnLayout {
         rowSpacing: 24
 
         Section {
-            Heading { text: "1. 바탕 팔레트" }
+            Heading { text: "색" }
             GridLayout {
                 Layout.fillWidth: true
                 columns: width >= 330 ? 4 : 2
@@ -383,7 +424,7 @@ ColumnLayout {
                         Accessible.checked: chosen
                         onClicked: studio.theme.setOption("flavour", modelData)
                         background: Rectangle {
-                            radius: 17
+                            radius: studio.corner(18)
                             color: swatch.down ? studio.theme.pressed : swatch.sample.card
                             border.width: swatch.chosen || swatch.visualFocus ? 2 : 1
                             border.color: swatch.chosen || swatch.visualFocus ? swatch.sample.berry : studio.theme.stroke
@@ -415,14 +456,9 @@ ColumnLayout {
                 theme: studio.theme
                 Layout.fillWidth: true
                 label: "사용자 색상 범위"
-                options: [["palette", "기본색"], ["accent", "강조색만"], ["custom", "강조+바탕"]]
+                options: [["palette", "팔레트"], ["accent", "강조색"], ["custom", "강조+바탕"]]
                 current: studio.colorMode
                 onChosen: value => studio.chooseColorMode(value)
-            }
-            Caption {
-                text: studio.colorMode === "accent" ? "바탕 팔레트는 유지하고 강조색과 선택 표시만 바꿉니다."
-                    : studio.colorMode === "custom" ? "강조색과 바탕 물감을 함께 섞어 나만의 분위기를 만듭니다."
-                    : "바탕 팔레트의 색을 사용합니다. 아래 두 색을 입력해 적용하면 함께 섞을 수 있어요."
             }
             GridLayout {
                 Layout.fillWidth: true
@@ -430,7 +466,7 @@ ColumnLayout {
                 columnSpacing: 10
                 rowSpacing: 6
                 Caption { text: "강조색" }
-                Caption { text: studio.colorMode === "accent" ? "바탕 물감 · 팔레트 유지" : "바탕 물감" }
+                Caption { text: "바탕색" }
                 ColorField {
                     id: accentField
                     objectName: "customAccentField"
@@ -477,9 +513,10 @@ ColumnLayout {
             }
             Caption {
                 objectName: "themeColorValidation"
-                text: !studio.validColorDraft
-                    ? "# 뒤에 6자리 색상 코드를 입력해 주세요. 예: #F5CEDB"
-                    : "밝은 화면과 밤 화면에서 글자가 잘 보이도록 색의 밝기를 조절합니다. 지원 앱에는 바탕 팔레트를 사용합니다."
+                visible: !studio.validColorDraft
+                text: "# 뒤에 6자리 색상 코드를 입력해 주세요. 예: #F5CEDB"
+                color: studio.theme.berry
+                Accessible.role: Accessible.AlertMessage
             }
             GridLayout {
                 Layout.fillWidth: true
@@ -510,7 +547,7 @@ ColumnLayout {
                         ToolTip.visible: hovered || visualFocus
                         ToolTip.text: modelData.name
                         background: Rectangle {
-                            radius: 14
+                            radius: studio.corner(14)
                             color: accentSwatch.down ? studio.theme.pressed : accentSwatch.hovered ? studio.theme.hover : studio.theme.card
                             border.width: accentSwatch.visualFocus || accentSwatch.selected ? 2 : 1
                             border.color: accentSwatch.visualFocus || accentSwatch.selected ? studio.theme.berry : studio.theme.stroke
@@ -531,7 +568,7 @@ ColumnLayout {
                 objectName: "themeColorPreviewToggle"
                 theme: studio.theme
                 Layout.fillWidth: true
-                text: studio.colorComparisonOpen ? "낮·밤 미리보기 접기" : "낮·밤 색 비교하기"
+                text: studio.colorComparisonOpen ? "밝게·어둡게 비교 닫기" : "밝게·어둡게 비교"
                 Accessible.checkable: true
                 Accessible.checked: studio.colorComparisonOpen
                 onClicked: studio.colorComparisonOpen = !studio.colorComparisonOpen
@@ -542,7 +579,6 @@ ColumnLayout {
                 visible: active
                 sourceComponent: ColumnLayout {
                     spacing: 8
-                    Caption { text: "입력 중인 색을 미리 봅니다. 적용을 누르기 전에는 저장하지 않습니다." }
                     GridLayout {
                         Layout.fillWidth: true
                         columns: width >= 360 && studio.theme.darkPalettes ? 2 : 1
@@ -578,13 +614,12 @@ ColumnLayout {
                             cornerRadius: studio.options.surfaceRoundness
                         }
                     }
-                    Caption { text: "설정한 재질과 부위별 표면까지 포함한 글자 대비입니다. 반투명 표면은 배경에 따라 달라질 수 있어요." }
                 }
             }
         }
 
         Section {
-            Heading { text: "2. 표면 재질" }
+            Heading { text: "재질" }
             GridLayout {
                 objectName: "material"
                 Layout.fillWidth: true
@@ -610,7 +645,7 @@ ColumnLayout {
                         Accessible.checked: chosen
                         onClicked: studio.theme.setOption("material", modelData.id)
                         background: Rectangle {
-                            radius: 18
+                            radius: studio.corner(18)
                             color: materialButton.down ? studio.theme.pressed : studio.theme.card
                             border.width: materialButton.chosen || materialButton.visualFocus ? 2 : 1
                             border.color: materialButton.chosen || materialButton.visualFocus ? studio.theme.berry : studio.theme.stroke
@@ -623,7 +658,7 @@ ColumnLayout {
                                 decorationOverride: "none"
                                 effectLayersOverride: []
                                 color: livePreview.colorForMaterial(materialButton.modelData.id)
-                                radius: 16
+                                radius: studio.corner(16)
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 48
                                 Rectangle {
@@ -648,10 +683,6 @@ ColumnLayout {
                     }
                 }
             }
-            Caption {
-                text: studio.theme.materialCatalog.filter(item => item.id === studio.options.material)
-                      .map(item => item.note).join("")
-            }
             Group {
                 theme: studio.theme
                 visible: studio.hasTranslucentSurface
@@ -670,12 +701,12 @@ ColumnLayout {
             }
             Caption {
                 visible: studio.hasTranslucentSurface && !studio.blurAvailable
-                text: "배경 흐림을 지원하지 않는 화면에서는 불투명한 표면으로 표시합니다. 유리의 반사광은 유지됩니다."
+                text: "이 화면은 배경 흐림을 지원하지 않아 불투명하게 표시합니다."
             }
         }
 
         Section {
-            Heading { text: "3. 작은 토핑" }
+            Heading { text: "장식" }
             GridLayout {
                 Layout.fillWidth: true
                 columns: 3
@@ -687,12 +718,10 @@ ColumnLayout {
                         id: decorationButton
                         required property var modelData
                         readonly property bool chosen: studio.options.decoration === modelData.id
-                        readonly property string mark: ({none: "—", sparkles: "✦", pearls: "●", sprinkles: "╱", hearts: "♥",
-                            bows: "🎀", flowers: "✿", moons: "☾", cherries: "🍒", paws: "🐾"})[modelData.id] || "✦"
                         objectName: "decoration_" + modelData.id
                         Layout.fillWidth: true
                         Layout.preferredWidth: 1
-                        implicitHeight: 88
+                        implicitHeight: 104
                         padding: 8
                         focusPolicy: Qt.StrongFocus
                         Accessible.role: Accessible.RadioButton
@@ -702,20 +731,32 @@ ColumnLayout {
                         Accessible.checked: chosen
                         onClicked: studio.theme.setOption("decoration", modelData.id)
                         background: Rectangle {
-                            radius: 18
+                            radius: studio.corner(18)
                             color: decorationButton.down ? studio.theme.pressed : studio.theme.card
                             border.width: decorationButton.chosen || decorationButton.visualFocus ? 2 : 1
                             border.color: decorationButton.chosen || decorationButton.visualFocus ? studio.theme.berry : studio.theme.stroke
                         }
                         contentItem: ColumnLayout {
-                            spacing: 5
-                            Text {
+                            spacing: 6
+                            Item {
                                 Layout.fillWidth: true
-                                horizontalAlignment: Text.AlignHCenter
-                                text: decorationButton.mark
-                                font.family: studio.theme.fontFamily
-                                font.pixelSize: 25
-                                color: studio.theme.berry
+                                Layout.preferredHeight: 64
+                                clip: true
+                                // Ornaments are only painted on surfaces at least 100x72.
+                                MaterialSurface {
+                                    objectName: "decorationSample"
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    anchors.bottom: parent.bottom
+                                    width: Math.max(100, parent.width)
+                                    height: 72
+                                    theme: livePreview.sampleTheme
+                                    materialOverride: "milk"
+                                    decorationOverride: decorationButton.modelData.id
+                                    decorationStrengthOverride: 100
+                                    effectLayersOverride: []
+                                    color: livePreview.colorForMaterial("milk")
+                                    radius: studio.corner(16)
+                                }
                             }
                             Text {
                                 Layout.fillWidth: true
@@ -730,12 +771,11 @@ ColumnLayout {
                     }
                 }
             }
-            Caption { text: "장식은 큰 표면의 가장자리에 살짝 놓습니다." }
             Group {
                 theme: studio.theme
                 AdjustRow {
                     theme: studio.theme
-                    title: "토핑 농도"
+                    title: "장식 농도"
                     keyName: "decorationStrength"
                     value: studio.options.decorationStrength
                     minimum: 0
@@ -757,12 +797,12 @@ ColumnLayout {
         }
 
         Section {
-            Heading { text: "5. 촉감 다듬기" }
+            Heading { text: "질감" }
             Group {
                 theme: studio.theme
                 AdjustRow {
                     theme: studio.theme
-                    title: "둥근 정도"
+                    title: "둥글기"
                     keyName: "surfaceRoundness"
                     value: studio.options.surfaceRoundness
                     minimum: 8
@@ -784,7 +824,7 @@ ColumnLayout {
                 }
                 AdjustRow {
                     theme: studio.theme
-                    title: "질감 농도"
+                    title: "결"
                     keyName: "textureStrength"
                     value: studio.options.textureStrength
                     minimum: 0
@@ -806,7 +846,6 @@ ColumnLayout {
                     onSettled: amount => studio.theme.setOption("shadowStrength", amount)
                 }
             }
-            Caption { text: "부드러운 볼륨, 얇은 유리, 보송한 종이를 취향에 맞게 조절하세요." }
         }
         ThemeRoleSettings {
             theme: studio.theme
