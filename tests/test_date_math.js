@@ -123,4 +123,11 @@ for (const anchor of ["0099-12-28", "1900-02-25", "2000-02-25", "2024-02-25", "2
         }
     }
 }
+// Touch-keyboard input: year-first separators and Korean units are accepted,
+// day-first or month-first text stays ambiguous and is rejected.
+for (const [text, expected] of [["2026. 12. 3.", "2026-12-03"], ["2026/12/3", "2026-12-03"], ["2026-12-3", "2026-12-03"],
+    ["20261203", "2026-12-03"], ["2026년 12월 3일", "2026-12-03"], ["２０２６.１２.３", "2026-12-03"], [" 2026-12-02 ", "2026-12-02"]])
+    check(iso(civilDate.parseInput(text)), expected, "lenient date input " + text);
+for (const text of ["12/02/2026", "02.12.2026", "2026.2.30", "2026-13-1", "2026.12", "", null, 20261203])
+    check(civilDate.parseInput(text), null, "reject lenient date input " + text);
 console.log(`Civil date arithmetic: ${count} assertions passed (TZ=${process.env.TZ || "system"}).`);
