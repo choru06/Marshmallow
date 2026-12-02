@@ -27,6 +27,8 @@ Scope {
     property string displayedPage: ""
     onPageChanged: {
         if (page !== "") displayedPage = page;
+        // "프리셋을 적용했습니다." belongs to the sheet it was shown on, not to the next one.
+        else if (typeof theme.dismissNotice === "function") theme.dismissNotice();
         if (deviceState) deviceState.watch(scene, page === "controls" || page === "appearance");
     }
     property var shortcuts: []

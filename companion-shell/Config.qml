@@ -102,6 +102,12 @@ Scope {
     property int edgeRadius: Design.displayRadius
     property color edgeColor: "#100e10"
     property string settingsMessage: ""
+    // Errors about the settings file stay until they are resolved. Results
+    // of one action are cleared once the sheet that showed them closes.
+    property bool messageSticky: false
+    function warn(text) { messageSticky = true; settingsMessage = text; }
+    function showMessage(text) { messageSticky = false; settingsMessage = text; }
+    function dismissNotice() { if (!messageSticky) settingsMessage = ""; }
     signal optionsSaved(var snapshot)
     signal optionsSaveFailed()
 
@@ -221,7 +227,7 @@ Scope {
         onLoadFailed: error => {
             if (config.recoveringStore) config.finishStoreRecovery();
             else if (error !== FileViewError.FileNotFound)
-                config.settingsMessage = "설정 파일을 읽을 수 없습니다.";
+                config.warn("설정 파일을 읽을 수 없습니다.");
         }
         onLoaded: if (config.recoveringStore) config.finishStoreRecovery()
         onSaveFailed: {
@@ -239,7 +245,7 @@ Scope {
             config.pendingHistoryAction = "change";
             config.queuedHistoryAction = "change";
             config.pendingText = "";
-            config.settingsMessage = "설정을 저장하지 못했습니다. 설정 폴더의 쓰기 권한을 확인하세요.";
+            config.warn("설정을 저장하지 못했습니다. 설정 폴더의 쓰기 권한을 확인하세요.");
             config.optionsSaveFailed();
             config.settingsSaveFailed();
             Qt.callLater(config.reloadStoreAfterFailure);
@@ -364,7 +370,7 @@ Scope {
         // not clear the history of a newer recipe still in the queue.
         if (undoGeneration > 0 && undoGeneration === themeUndoGeneration)
             themeUndoOptions = null;
-        settingsMessage = pendingMessage;
+        showMessage(pendingMessage);
         optionsSaved(saved);
         settingsCommitted();
         // Never start another FileView operation inside its completion callback.
@@ -383,7 +389,7 @@ Scope {
     }
     function setOptions(values, message, undoGeneration, historyAction) {
         if (!settingsWritable) {
-            settingsMessage = "더 새로운 버전의 설정 파일입니다. 해당 버전의 셸에서 변경해 주세요.";
+            warn("더 새로운 버전의 설정 파일입니다. 해당 버전의 셸에서 변경해 주세요.");
             return false;
         }
         if (!SettingsSchema.isObject(values)) return false;
@@ -407,7 +413,7 @@ Scope {
         if (SettingsSchema.sameValue(previous.tasks, requested.tasks)) requested.tasks = previous.tasks;
         if (!savingSettings && SettingsSchema.sameValue(previous, requested)) {
             if (undoGeneration > 0 && undoGeneration === themeUndoGeneration) themeUndoOptions = null;
-            settingsMessage = message || "";
+            showMessage(message || "");
             return true;
         }
         // A request that leaves the motion snapshot alone keeps the history
@@ -472,21 +478,21 @@ Scope {
         const favorites = currentOptions().favoriteThemes;
         const exists = favorites.indexOf(id) >= 0;
         if (!exists && favorites.length >= 32) {
-            settingsMessage = "즐겨찾기는 32개까지 담을 수 있습니다.";
+            showMessage("즐겨찾기는 32개까지 담을 수 있습니다.");
             return false;
         }
         return setOptions({favoriteThemes: exists ? favorites.filter(value => value !== id) : favorites.concat([id])});
     }
     function saveProfile(name) {
         name = typeof name === "string" ? name.trim().slice(0, 32) : "";
-        if (!name) { settingsMessage = "프리셋 이름을 입력해 주세요."; return false; }
+        if (!name) { showMessage("프리셋 이름을 입력해 주세요."); return false; }
         const options = currentOptions();
         const profiles = options.customProfiles.slice();
         if (profiles.some(p => p.name.toLocaleLowerCase() === name.toLocaleLowerCase())) {
-            settingsMessage = "같은 이름의 프리셋이 있습니다. 다른 이름을 입력해 주세요.";
+            showMessage("같은 이름의 프리셋이 있습니다. 다른 이름을 입력해 주세요.");
             return false;
         }
-        if (profiles.length >= 8) { settingsMessage = "프리셋은 8개까지 저장할 수 있습니다."; return false; }
+        if (profiles.length >= 8) { showMessage("프리셋은 8개까지 저장할 수 있습니다."); return false; }
         profiles.push({name: name, settings: SettingsSchema.profile(options)});
         return setOptions({customProfiles: profiles}, "프리셋을 저장했습니다.");
     }
@@ -503,7 +509,7 @@ Scope {
             const values = SettingsSchema.importProfile(text, {travel: Design.travel, displayRadius: Design.displayRadius});
             return replaceCustomization(values, "가져온 설정을 적용했습니다.");
         } catch (error) {
-            settingsMessage = error.message;
+            showMessage(error.message);
             return false;
         }
     }
@@ -567,7 +573,7 @@ Scope {
         const options = currentOptions();
         const recipe = Motion.recipe(options, name);
         if (!recipe.name) {
-            settingsMessage = "조합 이름을 입력해 주세요.";
+            showMessage("조합 이름을 입력해 주세요.");
             return false;
         }
         const recipes = options.motionRecipes.slice();
@@ -575,7 +581,7 @@ Scope {
         if (existing >= 0) recipes[existing] = recipe;
         else if (recipes.length < 4) recipes.push(recipe);
         else {
-            settingsMessage = "조합은 4개까지 저장할 수 있습니다. 같은 이름으로 덮어쓰거나 기존 조합을 지워 주세요.";
+            showMessage("조합은 4개까지 저장할 수 있습니다. 같은 이름으로 덮어쓰거나 기존 조합을 지워 주세요.");
             return false;
         }
         return setOption("motionRecipes", recipes);
@@ -612,15 +618,15 @@ Scope {
                 if (Object.prototype.hasOwnProperty.call(data, "schemaVersion")
                     && (typeof data.schemaVersion !== "number" || !Number.isInteger(data.schemaVersion) || data.schemaVersion < 0)) {
                     settingsWritable = false;
-                    settingsMessage = "설정 파일의 버전 정보를 확인할 수 없습니다. 파일을 확인해 주세요.";
+                    warn("설정 파일의 버전 정보를 확인할 수 없습니다. 파일을 확인해 주세요.");
                 } else if (typeof data.schemaVersion === "number" && data.schemaVersion > SettingsSchema.schemaVersion) {
                     settingsWritable = false;
-                    settingsMessage = "더 새로운 버전의 설정 파일입니다. 기본 모양으로 실행합니다.";
+                    warn("더 새로운 버전의 설정 파일입니다. 기본 모양으로 실행합니다.");
                 } else {
                     applyOptions(normalized(data));
                 }
             } catch (err) {
-                settingsMessage = "설정 파일을 읽을 수 없어 기본값을 사용합니다.";
+                warn("설정 파일을 읽을 수 없어 기본값을 사용합니다.");
             }
         }
     }

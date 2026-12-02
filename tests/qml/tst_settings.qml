@@ -24,6 +24,7 @@ TestCase {
         config.settingsWritable = true;
         config.applyOptions(config.normalized({}));
         config.settingsMessage = "";
+        config.messageSticky = false;
         store.writeCount = 0;
         store.persistedText = "";
         appearance.visible = false;
@@ -54,6 +55,24 @@ TestCase {
         compare(config.fontChoice, "system");
         compare(config.useSystemFont, true);
         compare(JSON.parse(store.persistedText).islandWidth, 400);
+    }
+    function test_action_results_clear_when_their_sheet_closes_but_errors_stay() {
+        verify(config.setOptions({flavour: "Mint"}, "프리셋을 적용했습니다."));
+        store.finishSave();
+        verify(config.settingsMessage.length > 0, "the result is shown on the open sheet");
+        config.dismissNotice();
+        compare(config.settingsMessage, "", "a later sheet does not repeat an old result");
+        config.setOption("flavour", "Cream");
+        store.failSave();
+        verify(config.settingsMessage.indexOf("저장하지 못했습니다") >= 0);
+        config.dismissNotice();
+        verify(config.settingsMessage.indexOf("저장하지 못했습니다") >= 0, "a write failure stays visible");
+        config.setOptions({flavour: "Mint"}, "바꿨습니다.");
+        tryVerify(() => config.pendingOptions !== null, 2000);
+        store.finishSave();
+        compare(config.settingsMessage, "바꿨습니다.");
+        config.dismissNotice();
+        compare(config.settingsMessage, "", "a later success replaces the error");
     }
     function test_failed_write_keeps_last_saved_state() {
         config.setOption("flavour", "Mint");
