@@ -63,6 +63,20 @@ Item {
             capture.errorMessage = "";
             completed.clear();
         }
+        function test_saved_toast_text_makes_sense_after_the_panel_closed() {
+            verify(capture.start("full", 0, false));
+            tryCompare(capture, "phase", "capturing");
+            const job = worker();
+            const file = "marshmallow-20261203-101500-abc123.png";
+            job.stdout.text = JSON.stringify({ok: true, value: {file: file, path: "/tmp/shots/" + file,
+                folder: "/tmp/shots", url: "file:///tmp/shots/" + file}});
+            job.stdout.streamFinished();
+            job.running = false;
+            job.exited(0, 0);
+            tryCompare(capture, "phase", "idle");
+            compare(capture.statusText, "스크린샷을 저장했습니다 · " + file);
+            verify(!capture.statusText.includes("아래"), "the toast never points at a closed panel");
+        }
         function test_both_outputs_register_and_hide_before_capture() {
             compare(capture.surfaces.length, 2);
             verify(capture.start("full", 0, false));
