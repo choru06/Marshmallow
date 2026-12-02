@@ -78,6 +78,7 @@ Qt 검사에는 8개 팔레트에서 강조 버튼 상태별 글자 대비 4.5:1
 ## 다시 확인하기
 
 Qt가 없는 개발 환경은 별도 가상 환경에 검사 의존성을 설치할 수 있습니다. 프로덕션 셸 의존성은 바뀌지 않습니다.
+오프스크린 렌더링에도 Qt가 연결하는 시스템 GL/EGL 라이브러리가 필요합니다. Ubuntu의 최소 환경은 먼저 `sudo apt-get install libgl1 libegl1`로 설치합니다.
 
 ```sh
 python3 -m venv .venv
@@ -94,7 +95,7 @@ python3 -B tests/preview_appearance.py --output art/Appearance-Preview-Light.png
 python3 -B tests/preview_appearance.py --output art/Appearance-Preview-Dark.png --flavour Mint --dark --width 420 --height 1000
 ```
 
-CI는 checkout 액션을 확인한 커밋에 고정하고 읽기 권한만 사용합니다. 보안·JavaScript 회귀 검사와 실제 Qt/IME 검사를 필수로 실행하며 같은 브랜치의 오래된 검사 실행은 취소합니다. Qt 런타임이 없어서 검사 전체가 건너뛰어지는 상황은 성공으로 처리하지 않습니다.
+CI는 Node.js 24를 사용하는 checkout v6 액션을 확인한 커밋에 고정하고 읽기 권한만 사용합니다. 보안·JavaScript 회귀 검사와 실제 Qt/IME 검사를 필수로 실행하며 같은 브랜치의 오래된 검사 실행은 취소합니다. Qt 런타임이 없어서 검사 전체가 건너뛰어지는 상황은 성공으로 처리하지 않으며 실패한 런타임 확인의 진단을 출력합니다. Qt 휠에 포함되지 않는 GL/EGL 시스템 라이브러리는 CI에서 명시적으로 설치합니다.
 
 ## 통합 검증이 남은 범위
 

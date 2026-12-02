@@ -13,7 +13,7 @@ python3 -B tests/test_system_surfaces.py
 node --test tests/test_*.js
 ```
 
-셸 UI를 바꿀 때에는 Qt 6 Quick Test 또는 PySide6가 필요합니다. CI는 PySide6-Essentials 6.12.1을 별도 환경에 설치하고 다음 검사를 필수로 실행합니다. `--require-runtime`은 런타임이 없을 때 검사를 통과시키지 않습니다.
+셸 UI를 바꿀 때에는 Qt 6 Quick Test 또는 PySide6가 필요합니다. CI는 PySide6-Essentials 6.12.1을 별도 환경에 설치하고 다음 검사를 필수로 실행합니다. 오프스크린 소프트웨어 렌더링도 Qt가 연결하는 시스템 GL/EGL 라이브러리가 필요하며, Ubuntu에서는 `libgl1 libegl1`을 설치합니다. `--require-runtime`은 런타임이 없을 때 검사를 통과시키지 않고 실행 진단을 출력합니다.
 
 ```sh
 python3 -B tests/shell_components.py --require-runtime
