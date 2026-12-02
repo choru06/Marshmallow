@@ -23,8 +23,39 @@ Scope {
     property bool cancelRequested: false
     property bool timedOut: false
     property int serial: 0
+    property var surfaces: []
     signal hideRequested()
     signal completed(var result)
+
+    function registerSurface(surface) {
+        if (!surface || surfaces.indexOf(surface) !== -1) return;
+        surfaces = surfaces.concat([surface]);
+        if (phase === "settling") {
+            settle.stop();
+            hideRequested();
+            refreshSurfaces();
+        }
+    }
+
+    function unregisterSurface(surface) {
+        surfaces = surfaces.filter(item => item !== surface);
+        if (phase === "settling") {
+            settle.stop();
+            refreshSurfaces();
+        }
+    }
+
+    function surfacesReady() {
+        for (const surface of surfaces)
+            if (!surface || !surface.readyForCapture) return false;
+        return true;
+    }
+
+    function refreshSurfaces() {
+        if (phase !== "settling") return;
+        if (!surfacesReady()) settle.stop();
+        else if (!settle.running) settle.start();
+    }
 
     function start(selectedMode, seconds, pointer) {
         if (busy || opening) return false;
@@ -65,11 +96,14 @@ Scope {
         // The user may reopen a panel during the countdown to cancel it. Hide
         // surfaces again before the final settle, without racing their animation.
         if (hideAgain) hideRequested();
-        settle.restart();
+        if (phase !== "settling") return;
+        preparationDeadline.restart();
+        refreshSurfaces();
     }
 
     function beginCapture() {
-        if (phase !== "settling") return;
+        if (phase !== "settling" || !surfacesReady()) return;
+        preparationDeadline.stop();
         phase = "capturing";
         remainingSeconds = 0;
         statusText = mode === "region" ? "영역을 고른 뒤 Enter를 누르세요. Esc로 취소할 수 있습니다."
@@ -89,10 +123,8 @@ Scope {
         if (phase === "waiting" || phase === "settling") {
             countdown.stop();
             settle.stop();
-            phase = "idle";
-            remainingSeconds = 0;
-            statusText = "캡처를 취소했습니다.";
-            completed({ok: false, cancelled: true});
+            preparationDeadline.stop();
+            presentResult({ok: false, cancelled: true});
         } else {
             cancelRequested = true;
             phase = "cancelling";
@@ -132,6 +164,10 @@ Scope {
             result = {ok: false, error: "invalid-response", message: "저장된 파일 경로를 확인하지 못했습니다."};
         else if (cancelRequested && !result.ok)
             result = {ok: false, cancelled: true};
+        presentResult(result);
+    }
+
+    function presentResult(result) {
         phase = "idle";
         remainingSeconds = 0;
         if (result.ok) {
@@ -183,8 +219,18 @@ Scope {
     }
 
     Timer { id: countdown; objectName: "captureCountdown"; onTriggered: capture.prepareCapture(true) }
-    // The sheet needs time to leave and return focus, even for a zero delay.
-    Timer { id: settle; objectName: "captureSettle"; interval: 650; onTriggered: capture.beginCapture() }
+    // All outputs must remain ready for a few frames. Reopening a surface stops
+    // this timer; animation and focus-release timing belong to each output.
+    Timer { id: settle; objectName: "captureSettle"; interval: 64; onTriggered: capture.beginCapture() }
+    Timer {
+        id: preparationDeadline; objectName: "capturePreparationDeadline"; interval: 10000
+        onTriggered: {
+            if (capture.phase !== "settling") return;
+            settle.stop();
+            capture.presentResult({ok: false, error: "surface-timeout",
+                message: "화면이 준비되지 않았습니다. 열린 패널을 닫은 뒤 다시 시도하세요."});
+        }
+    }
     Timer {
         interval: 100; repeat: true; running: capture.phase === "waiting"
         onTriggered: capture.remainingSeconds = Math.max(0, Math.ceil((capture.scheduledAt - Date.now()) / 1000))

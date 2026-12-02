@@ -311,6 +311,148 @@ class CaptureStateTests(CaptureFixture):
         QTest.qWait(5)
 
 
+class CaptureSurfaceTests(CaptureFixture):
+    def surface(self, **properties):
+        return self.create("CaptureSurface.qml", {"captureState": self.state, **properties})
+
+    def test_every_output_must_be_ready(self):
+        first = self.surface(panelVisible=True)
+        second = self.surface(dockVisible=True)
+        call(self.state, "start", "full", 0, False)
+        first.setProperty("panelVisible", False)
+        self.timer("captureSettle")
+        self.assertEqual(self.worker.property("starts"), 0)
+        self.assertEqual(self.state.property("phase"), "settling")
+        second.setProperty("dockVisible", False)
+        self.timer("captureSettle")
+        self.assertEqual(self.worker.property("starts"), 1)
+        self.complete()
+
+    def test_slow_real_qt_close_outlasts_old_fixed_delay(self):
+        component = QQmlComponent(self.engine)
+        component.setData(b'''import QtQuick
+Item {
+    id: output
+    required property var captureState
+    property bool panelOpen: true
+    property real reveal: panelOpen ? 1 : 0
+    Behavior on reveal { NumberAnimation { duration: 1100 } }
+    CaptureSurface {
+        captureState: output.captureState
+        panelVisible: output.panelOpen || output.reveal !== 0
+    }
+}''', QUrl.fromLocalFile(str(SHELL / "CaptureAnimationFixture.qml")))
+        self.components.append(component)
+        self.assertEqual(component.status(), QQmlComponent.Ready,
+                         "\n".join(error.toString() for error in component.errors()))
+        output = component.createWithInitialProperties({"captureState": self.state})
+        self.assertIsNotNone(output)
+        self.objects.append(output)
+        self.state.hideRequested.connect(lambda: output.setProperty("panelOpen", False))
+        call(self.state, "start", "window", 0, False)
+        QTest.qWait(700)
+        self.assertGreater(output.property("reveal"), 0)
+        self.assertEqual(self.worker.property("starts"), 0)
+        QTest.qWait(550)
+        self.assertEqual(output.property("reveal"), 0)
+        self.assertEqual(self.worker.property("starts"), 1)
+        self.complete()
+
+    def test_reopening_during_final_frames_restarts_readiness_wait(self):
+        output = self.surface()
+        call(self.state, "start", "full", 0, False)
+        QTest.qWait(25)
+        output.setProperty("panelVisible", True)
+        QTest.qWait(100)
+        self.assertEqual(self.worker.property("starts"), 0)
+        output.setProperty("panelVisible", False)
+        QTest.qWait(25)
+        self.assertEqual(self.worker.property("starts"), 0)
+        QTest.qWait(80)
+        self.assertEqual(self.worker.property("starts"), 1)
+        self.complete()
+
+    def test_focus_release_and_island_collapse_are_part_of_readiness(self):
+        output = self.surface(focusHeld=True, islandExpanded=True, islandResizing=True)
+        call(self.state, "start", "window", 0, False)
+        output.setProperty("islandExpanded", False)
+        output.setProperty("focusReturning", True)
+        output.setProperty("focusHeld", False)
+        self.timer("captureSettle")
+        self.assertEqual(self.worker.property("starts"), 0)
+        output.setProperty("islandResizing", False)
+        self.timer("captureSettle")
+        self.assertEqual(self.worker.property("starts"), 0)
+        output.setProperty("focusReturning", False)
+        self.timer("captureSettle")
+        self.assertEqual(self.worker.property("starts"), 1)
+        self.complete()
+
+    def test_removing_unready_display_releases_wait(self):
+        self.surface()
+        removed = self.surface(panelVisible=True)
+        call(self.state, "start", "full", 0, False)
+        self.assertEqual(self.worker.property("starts"), 0)
+        self.objects.remove(removed)
+        removed.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        self.assertEqual(len(variant(self.state.property("surfaces"))), 1)
+        self.timer("captureSettle")
+        self.assertEqual(self.worker.property("starts"), 1)
+        self.complete()
+
+    def test_attaching_output_during_settle_hides_and_waits_for_it(self):
+        self.surface()
+        call(self.state, "start", "full", 0, False)
+        added = self.surface(panelVisible=True)
+        self.assertEqual(self.hide_count, 2)
+        self.timer("captureSettle")
+        self.assertEqual(self.worker.property("starts"), 0)
+        added.setProperty("panelVisible", False)
+        self.timer("captureSettle")
+        self.assertEqual(self.worker.property("starts"), 1)
+        self.complete()
+
+    def test_preparation_timeout_preserves_result_and_can_retry(self):
+        self.start_capture()
+        self.complete()
+        output = self.surface(panelVisible=True)
+        call(self.state, "start", "full", 0, False)
+        self.timer("capturePreparationDeadline")
+        self.assertFalse(self.state.property("busy"))
+        self.assertEqual(self.results[-1]["error"], "surface-timeout")
+        self.assertEqual(self.worker.property("starts"), 1)
+        self.assertEqual(variant(self.state.property("lastCapture")), IMAGE)
+        output.setProperty("panelVisible", False)
+        self.start_capture()
+        self.complete()
+        self.assertEqual(self.state.property("errorMessage"), "")
+
+    def test_cancel_during_surface_wait_never_starts_late_capture(self):
+        output = self.surface(panelVisible=True)
+        call(self.state, "start", "full", 0, False)
+        self.assertTrue(call(self.state, "cancel"))
+        output.setProperty("panelVisible", False)
+        self.timer("captureSettle")
+        self.timer("capturePreparationDeadline")
+        self.assertEqual(self.worker.property("starts"), 0)
+        self.assertTrue(self.results[-1]["cancelled"])
+        self.assertFalse(self.state.property("busy"))
+        self.start_capture()
+        self.complete()
+
+    def test_participant_rebinds_without_leaving_old_blocker(self):
+        output = self.surface(panelVisible=True)
+        other = self.create("CaptureState.qml", {"available": True})
+        output.setProperty("captureState", other)
+        self.assertEqual(len(variant(self.state.property("surfaces"))), 0)
+        self.assertEqual(len(variant(other.property("surfaces"))), 1)
+        output.setProperty("captureState", None)
+        self.assertEqual(len(variant(other.property("surfaces"))), 0)
+        output.setProperty("captureState", self.state)
+        self.assertEqual(len(variant(self.state.property("surfaces"))), 1)
+
+
 class CapturePanelTests(CaptureFixture):
     def setUp(self):
         super().setUp()

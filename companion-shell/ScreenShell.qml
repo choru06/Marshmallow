@@ -35,10 +35,24 @@ Scope {
     function captureScreen() {
         if (captureTool) captureTool.start("full", 0, false);
     }
+    CaptureSurface {
+        captureState: scene.captureTool
+        panelVisible: scene.page !== "" || overlay.visible
+                      || (scene.theme.motionEnabled && content.reveal !== 0)
+        // The pinned dock is intentionally part of the desktop capture.
+        dockVisible: dock.bubbleShown || (scene.dockAutomatic
+                     && (scene.dockShown || (scene.theme.motionEnabled && dock.reveal !== 0)))
+        islandExpanded: island.expanded
+        islandResizing: scene.theme.motionEnabled
+                        && (island.body.width !== island.targetWidth || island.body.height !== island.targetHeight)
+        focusHeld: scene.shellHeld
+        focusReturning: releaseHold.running
+    }
     Connections {
         target: scene.captureTool
         function onHideRequested() {
             scene.page = "";
+            scene.dockPending = false;
             scene.dismissDock();
             dock.hideBubble();
             island.expanded = false;
