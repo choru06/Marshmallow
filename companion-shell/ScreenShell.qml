@@ -60,7 +60,7 @@ Scope {
     property bool fullscreenWindow: false
     property string activeAppId: ""
     readonly property var activeEntry: activeAppId ? (Artwork.AppIcons.entries[activeAppId] || null) : null
-    readonly property bool shellFocused: page !== "" || overlay.visible || dockKeyboardGrant || (dockKeyboard && dockShown)
+    readonly property bool shellFocused: page !== "" || overlay.visible || dockKeyboardGrant || (dockKeyboard && dockShown) || island.keyboardFocused
     readonly property bool shellHeld: shellFocus.count > 0
     property bool countedFocus: false
     function syncWindowState() {
@@ -682,13 +682,17 @@ Scope {
         }
         exclusionMode: ExclusionMode.Ignore
         WlrLayershell.namespace: "marshmallow-island"
-        WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+        // Passive notices never take keys. An explicitly opened island accepts
+        // compositor-granted focus and releases it as soon as it closes or hides.
+        WlrLayershell.keyboardFocus: island.expanded && island.presentationVisible
+            ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
         WlrLayershell.layer: WlrLayer.Overlay
         Island {
             id: island
             x: islandWindow.islandShadowPad
             y: 0
             theme: scene.theme
+            presentationActive: islandWindow.visible
             timer: scene.shellTimer
             media: mediaState.item
             level: scene.shownLevel
@@ -869,8 +873,6 @@ Scope {
             onSignatureChanged: {
                 if (!bubble) return;
                 dock.snappingMotion = true;
-                dock.reveal = Qt.binding(() => dock.targetReveal);
-                dock.fadeAmount = Qt.binding(() => dock.targetOpacity);
                 dock.swipeOffset = Qt.binding(() => dock.targetSwipeOffset);
                 bubble.scale = Qt.binding(() => bubble.targetScale);
                 dock.snappingMotion = false;
@@ -909,37 +911,21 @@ Scope {
             target: scene
             function onDockShownChanged() { if (!scene.dockShown) dock.hideBubble(); }
         }
-        readonly property real targetReveal: scene.dockShown ? 1 : edgeSwipe.active ? Math.min(1, Math.max(0, -edgeSwipe.translation) / 64) : 0
-        property real reveal: targetReveal
-        readonly property real targetOpacity: scene.dockShown ? 1 : edgeSwipe.active
-            ? dockMotion.entryOpacity + (1 - dockMotion.entryOpacity) * Math.min(1, Math.max(0, -edgeSwipe.translation) / 64)
-            : dockMotion.exitOpacity
-        property real fadeAmount: targetOpacity
-        // Opacity never shares the overshooting spatial curve.
-        Behavior on fadeAmount {
-            enabled: !edgeSwipe.active && !dock.snappingMotion
-            NumberAnimation { id: dockOpacityMotion; duration: dockMotion.duration("fade"); easing.type: dockMotion.easing("fade"); easing.bezierCurve: dockMotion.bezierCurve("fade") }
+        MotionTransition {
+            id: dockTransition
+            objectName: "dockMotionTransition"
+            style: dockMotion
+            shown: scene.dockShown
+            tracking: edgeSwipe.active
+            trackProgress: Math.min(1, Math.max(0, -edgeSwipe.translation) / 64)
         }
+        readonly property real reveal: dockTransition.reveal
+        readonly property real fadeAmount: dockTransition.fadeAmount
         readonly property real targetSwipeOffset: dockMotion.spatial && scene.dockShown ? Math.max(-88, Math.min(64, dockSwipe.translation)) : 0
         property real swipeOffset: targetSwipeOffset
         Behavior on swipeOffset {
             enabled: !dockSwipe.active && dockMotion.spatial && !dock.snappingMotion
             NumberAnimation { id: dockReboundMotion; duration: dockMotion.duration("settle"); easing.type: dockMotion.easing("settle"); easing.bezierCurve: dockMotion.bezierCurve("settle"); easing.overshoot: dockMotion.overshoot }
-        }
-        Behavior on reveal {
-            id: dockRevealBehavior
-            enabled: !edgeSwipe.active && !dock.snappingMotion
-            NumberAnimation {
-                id: dockRevealMotion
-                objectName: "dockRevealAnimation"
-                // Behavior sets targetValue before starting its job. Depending
-                // on dockShown here can capture the previous role's curve due
-                // to the ordering of bindings responding to the same signal.
-                duration: dockMotion.duration(dockRevealBehavior.targetValue > 0 ? "enter" : "exit")
-                easing.type: dockMotion.easing(dockRevealBehavior.targetValue > 0 ? "enter" : "exit")
-                easing.bezierCurve: dockMotion.bezierCurve(dockRevealBehavior.targetValue > 0 ? "enter" : "exit")
-                easing.overshoot: dockMotion.overshoot
-            }
         }
         screen: scene.targetScreen
         anchors.bottom: true
@@ -972,18 +958,18 @@ Scope {
         WlrLayershell.layer: WlrLayer.Overlay
         Rectangle {
             id: dockBody
-            x: dockShadow.padding + (1 - dock.reveal) * (scene.dockShown ? dockMotion.entryX : dockMotion.exitX)
-            y: parent.height - dock.baseHeight + dockShadow.padding + (1 - dock.reveal) * (scene.dockShown ? dockMotion.entryY : dockMotion.exitY) + dock.swipeOffset
+            x: dockShadow.padding + dockTransition.poseX
+            y: parent.height - dock.baseHeight + dockShadow.padding + dockTransition.poseY + dock.swipeOffset
             width: parent.width - 2 * dockShadow.padding
             height: dock.baseHeight - 2 * dockShadow.padding
             radius: Math.min(width / 2, height / 2)
             antialiasing: radius > 0
             color: scene.panelColor
-            visible: scene.dockShown || edgeSwipe.active || (scene.theme.motionEnabled && dock.reveal > 0)
+            visible: scene.dockShown || edgeSwipe.active || dockTransition.running
             enabled: scene.dockShown
             opacity: dockMotion.fade ? Math.max(0, Math.min(1, dock.fadeAmount)) : 1
             transformOrigin: Item.Bottom
-            scale: dockMotion.spatial ? 1 + ((scene.dockShown ? dockMotion.entryScale : dockMotion.exitScale) - 1) * (1 - Math.min(1.04, dock.reveal)) : 1
+            scale: dockMotion.spatial ? Math.min(1.04, dockTransition.poseScale) : 1
             HoverHandler {
                 id: dockHover
                 acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
@@ -1359,6 +1345,8 @@ Scope {
         screen: scene.targetScreen
         anchors { left: true; right: true; top: true; bottom: true }
         visible: scene.page !== "" || (scene.theme.motionEnabled && content.reveal > 0)
+                 || (panelMotion.fade && content.fadeAmount > panelMotion.exitOpacity)
+                 || (!!content.item && content.item.presentationAnimating)
         onVisibleChanged: if (!visible) {
             if (scene.notificationPhase === "closing") Qt.callLater(scene.beginNotificationAction);
             if (scene.dockPending) Qt.callLater(scene.finishDockReveal);

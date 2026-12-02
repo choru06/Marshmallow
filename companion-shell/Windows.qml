@@ -22,27 +22,48 @@ Item {
     readonly property bool operationBusy: !!(choosingPair && pairPanel.item && pairPanel.item.busy)
     readonly property real slideDistance: motion.spatial ? Math.min(width / 5, motion.travel * 4) : 0
     property real slide: choosingPair ? 1 : 0
+    property real pairFade: choosingPair ? 1 : 0
+    readonly property real boundedPairFade: Math.max(0, Math.min(1, pairFade))
     function finishMotion() {
         snappingMotion = true;
         slide = Qt.binding(() => page.choosingPair ? 1 : 0);
+        pairFade = Qt.binding(() => page.choosingPair ? 1 : 0);
         snappingMotion = false;
         settleCards();
     }
+    function releasePairPanel() {
+        if (!choosingPair && slide === 0 && pairFade === 0 && pairPanel)
+            pairPanel.source = "";
+    }
+    onSlideChanged: releasePairPanel()
+    onPairFadeChanged: releasePairPanel()
     onVisibleChanged: if (motionReady && !visible) finishMotion()
     onWidthChanged: if (motionReady) finishMotion()
-    onChoosingPairChanged: settleCards()
+    onChoosingPairChanged: {
+        settleCards();
+        Qt.callLater(releasePairPanel);
+    }
     clip: true
     // Tall enough for the open windows, and a fixed working height while pairing.
-    implicitHeight: choosingPair || slide > 0 ? 500
+    implicitHeight: choosingPair || slide !== 0 || pairFade !== 0 ? 500
                   : Math.max(168, Math.min(420, list.contentHeight)) + actions.implicitHeight + 10
     Behavior on slide {
+        id: pairSlideBehavior
         enabled: page.slideDistance > 0 && !page.snappingMotion
         NumberAnimation {
             id: pairSlideMotion
-            duration: motion.duration(page.choosingPair ? "enter" : "exit")
-            easing.type: motion.easing(page.choosingPair ? "enter" : "exit")
-            easing.bezierCurve: motion.bezierCurve(page.choosingPair ? "enter" : "exit")
+            duration: motion.duration(pairSlideBehavior.targetValue > 0 ? "enter" : "exit")
+            easing.type: motion.easing(pairSlideBehavior.targetValue > 0 ? "enter" : "exit")
+            easing.bezierCurve: motion.bezierCurve(pairSlideBehavior.targetValue > 0 ? "enter" : "exit")
             easing.overshoot: motion.overshoot
+        }
+    }
+    Behavior on pairFade {
+        enabled: motion.fade && !page.snappingMotion
+        NumberAnimation {
+            duration: motion.duration("fade")
+            easing.type: motion.easing("fade")
+            easing.bezierCurve: motion.bezierCurve("fade")
         }
     }
 
@@ -97,11 +118,14 @@ Item {
     }
 
     ColumnLayout {
+        objectName: "windowListScene"
         anchors.fill: parent
         spacing: 10
-        visible: !page.choosingPair || page.slide < 1
+        // With fades disabled, show only the incoming scene. Two opaque
+        // layouts must not overlap while their spatial movement completes.
+        visible: !page.choosingPair || (motion.fade && page.pairFade < 1)
         enabled: !page.choosingPair
-        opacity: Math.max(0, Math.min(1, 1 - page.slide))
+        opacity: motion.fade ? 1 - page.boundedPairFade * (1 - motion.exitOpacity) : 1
         transform: Translate { x: -page.slideDistance * page.slide }
         // Windows are cards in a grid: an icon to recognise the app and room for a long title.
         GridView {
@@ -354,11 +378,12 @@ Item {
     }
 
     ColumnLayout {
+        objectName: "windowPairScene"
         anchors.fill: parent
         spacing: 10
-        visible: page.choosingPair || page.slide > 0
+        visible: page.choosingPair || (motion.fade && page.pairFade > 0)
         enabled: page.choosingPair
-        opacity: Math.max(0, Math.min(1, page.slide))
+        opacity: motion.fade ? motion.entryOpacity + page.boundedPairFade * (1 - motion.entryOpacity) : 1
         transform: Translate { x: page.slideDistance * (1 - page.slide) }
         TouchButton {
             id: back
@@ -375,12 +400,6 @@ Item {
         Loader {
             id: pairPanel
             objectName: "windowPairPanel"
-            Connections {
-                target: page
-                function onSlideChanged() {
-                    if (!page.choosingPair && page.slide === 0) pairPanel.source = "";
-                }
-            }
             Layout.fillWidth: true
             Layout.fillHeight: true
             onLoaded: {

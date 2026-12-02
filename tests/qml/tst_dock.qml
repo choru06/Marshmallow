@@ -234,8 +234,8 @@ Item {
             testTheme.durationLimit = 1200;
             wait(25);
             scene.revealDock(false, true);
-            compare(part("dockRevealAnimation").easing.type, part("dockMotion").easing("enter"));
-            compare(part("dockRevealAnimation").duration, part("dockMotion").duration("enter"));
+            compare(part("motionRevealAnimation").easing.type, part("dockMotion").easing("enter"));
+            compare(part("motionRevealAnimation").duration, part("dockMotion").duration("enter"));
             wait(45);
             verify(part("dock").reveal > 0 && part("dock").reveal < 1,
                    "opening reveal=" + part("dock").reveal + " requested=" + scene.dockRequested + " shown=" + scene.dockShown + " page=" + scene.page + " duration=" + part("dockMotion").duration("enter"));
@@ -296,6 +296,35 @@ Item {
             verify(overshot, "the release uses the spring instead of retaining the previous press curve");
             fuzzyCompare(icon.pressScale, 1, 0.001);
             compare(scene.launches, 1);
+        }
+        function test_reversing_custom_dock_axes_keeps_the_current_pose() {
+            scene.dismissDock();
+            wait(120);
+            testTheme.durationLimit = 1200;
+            testTheme.motionOverrides = {entryStyle: "slide", exitStyle: "sink", dockFactor: 2};
+            scene.revealDock(false, true);
+            const pose = part("dockMotionTransition");
+            wait(45);
+            verify(pose.poseX > 0);
+            let before = [pose.poseX, pose.poseY, pose.poseScale, pose.fadeAmount];
+            scene.dismissDock();
+            fuzzyCompare(pose.poseX, before[0], 0.01);
+            fuzzyCompare(pose.poseY, before[1], 0.01);
+            fuzzyCompare(pose.poseScale, before[2], 0.001);
+            fuzzyCompare(pose.fadeAmount, before[3], 0.001);
+            wait(45);
+            verify(pose.poseY > 0);
+            before = [pose.poseX, pose.poseY, pose.poseScale, pose.fadeAmount];
+            scene.revealDock(false, true);
+            fuzzyCompare(pose.poseX, before[0], 0.01);
+            fuzzyCompare(pose.poseY, before[1], 0.01);
+            fuzzyCompare(pose.poseScale, before[2], 0.001);
+            fuzzyCompare(pose.fadeAmount, before[3], 0.001);
+            tryCompare(pose, "running", false);
+            compare(pose.poseX, 0);
+            compare(pose.poseY, 0);
+            compare(pose.poseScale, 1);
+            compare(part("dockBody").visible, true);
         }
     }
 }

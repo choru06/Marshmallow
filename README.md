@@ -58,6 +58,8 @@ python3 touch_session.py install --autostart --desktop-font --gtk3 --apply
 
 패널·버튼·독 견본에서 바로 비교하고 같은 설정을 셸 전반에 적용합니다. 움직임 줄이기와 애니메이션 끄기는 선택한 레시피보다 우선합니다. [조합·조절·구현 안내](docs/MOTION-RECIPES.ko.md)
 
+넓은 태블릿에서는 미리보기를 옆에 고정해 두고 조절합니다. 좁은 화면에서는 미리보기와 조절 화면을 오가며 스크롤 위치를 유지합니다. 하단의 되돌리기·다시 적용으로 이번 실행 중의 모션 변경을 최대 20단계까지 복원할 수 있습니다.
+
 ![네 가지 리듬과 디저트를 실제 QML 견본에서 비교](art/Motion-Recipes.gif)
 
 [스튜디오 화면](art/Motion-Studio.png) · [8가지 디저트](art/Motion-Desserts.png) · [세부 조절](art/Motion-Tuning.png) · [320px 화면](art/Motion-Studio-Compact.png)

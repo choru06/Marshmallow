@@ -12,6 +12,8 @@ FocusScope {
     required property var center
     required property var note
     property bool floating: false
+    // Popup owners pause the reading window while the card is clipped or scrolling.
+    property bool expiryPaused: false
     // Shown after the app name in the list, such as "3분 전".
     property string when: ""
     signal closeRequested()
@@ -134,7 +136,7 @@ FocusScope {
         departure.restart();
     }
     function expirePopup() {
-        if (dismissing || interacting) return;
+        if (dismissing || interacting || expiryPaused) return;
         dismissing = true;
         dismissalReason = "expired";
         finishEntrance();
@@ -474,7 +476,7 @@ FocusScope {
     Timer {
         objectName: "notificationExpiry"
         interval: card.note.expireTimeout > 0 ? Math.max(2000, card.note.expireTimeout * 1000) : 5000
-        running: card.floating && !card.critical && !card.interacting && !card.dismissing && !card.arriving
+        running: card.floating && !card.critical && !card.expiryPaused && !card.interacting && !card.dismissing && !card.arriving
         onTriggered: card.expirePopup()
     }
 }

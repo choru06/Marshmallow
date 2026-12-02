@@ -67,7 +67,13 @@ Item {
             root.mouseHeld = false;
             root.touchHeld = false;
             theme.setOption("animationsEnabled", false);
+            settleSettings();
             wait(20);
+        }
+
+        function settleSettings() {
+            wait(0);
+            tryCompare(theme, "savingSettings", false);
         }
 
         function part(parent, name) {
@@ -77,6 +83,7 @@ Item {
         }
 
         function pressButton() {
+            settleSettings();
             root.mouseHeld = true;
             mousePress(button, 40, 36);
             wait(motion.duration("press") + 35);
@@ -92,6 +99,7 @@ Item {
             theme.applyDessert("mochi");
             theme.setMotionOption("speed", 0.5);
             theme.setMotionOption("controlsFactor", 2);
+            settleSettings();
             verify(motion.duration("release") >= 1000, "uncapped test fixture retains a long real release");
         }
 
@@ -108,6 +116,7 @@ Item {
             wait(40);
             verify(face.pressure > 0.2, "the release is still in flight");
             theme.applyDessert("sorbet");
+            settleSettings();
             wait(20);
             fuzzyCompare(face.pressure, 0, 0.001);
             fuzzyCompare(face.contentOffsetX, 0, 0.001);
@@ -146,6 +155,7 @@ Item {
             theme.setMotionOption("pressDepth", 2);
             theme.setMotionOption("follow", 2);
             theme.setMotionOption("stretch", 2);
+            settleSettings();
             const origin = button.mapToItem(root, 0, 0);
             const face = button.background;
             const pull = part(face, "pressPointerPull");
@@ -167,6 +177,7 @@ Item {
             root.touchHeld = false;
             compare(clicks.count, 1);
             theme.setOption("reducedMotion", true);
+            settleSettings();
             wait(25);
             compare(face.transform[1].xScale, 1);
             compare(face.transform[1].yScale, 1);
@@ -181,6 +192,7 @@ Item {
             const face = button.background;
             verify(face.contentOffset > 0);
             theme.setOption("reducedMotion", true);
+            settleSettings();
             wait(25);
             verify(button.down);
             compare(face.pressDepth, 0);
@@ -203,6 +215,7 @@ Item {
             wait(40);
             verify(button.background.pressure > 0.2);
             theme.setOption("animationsEnabled", false);
+            settleSettings();
             wait(20);
             compare(button.background.pressure, 0);
             compare(button.background.contentOffset, 0);
@@ -225,6 +238,7 @@ Item {
             verify(knob.x < track.width - knob.width - 4);
             verify(selector.x < segmented.slot * 2 + 4);
             theme.applyStyle("fluent");
+            settleSettings();
             wait(25);
             fuzzyCompare(knob.x, track.width - knob.width - 4, 0.01);
             fuzzyCompare(selector.x, segmented.slot * 2 + 4, 0.01);
@@ -232,6 +246,7 @@ Item {
             segmented.current = "a";
             wait(20);
             theme.setOption("reducedMotion", true);
+            settleSettings();
             wait(25);
             compare(knob.x, 4);
             compare(selector.x, 4);
@@ -247,6 +262,7 @@ Item {
             wait(30);
             verify(fill.width < level.background.width * 0.8);
             theme.setOption("reducedMotion", true);
+            settleSettings();
             wait(25);
             fuzzyCompare(fill.width, level.background.width * 0.8, 0.01);
             mouseClick(level, 8, level.height / 2);
@@ -270,6 +286,7 @@ Item {
 
         function test_keyboard_and_pointer_still_work_with_all_animation_off() {
             theme.setOption("animationsEnabled", false);
+            settleSettings();
             button.forceActiveFocus(Qt.TabFocusReason);
             keyClick(Qt.Key_Space);
             compare(clicks.count, 1);

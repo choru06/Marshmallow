@@ -39,6 +39,11 @@ Scope {
     property var motionOverrides: ({})
     property var motionRecipes: []
     readonly property bool motionCustomized: Motion.customized(config)
+    readonly property bool savingSettings: pendingOptions !== null || queuedOptions !== null || writeScheduled || recoveringStore
+    readonly property bool canUndoMotion: !savingSettings && undoMotionStack.length > 0
+    readonly property bool canRedoMotion: !savingSettings && redoMotionStack.length > 0
+    signal settingsCommitted()
+    signal settingsSaveFailed()
     property bool roundedEdges: true
     property int edgeRadius: Design.displayRadius
     property color edgeColor: "#100e10"
@@ -142,33 +147,42 @@ Scope {
     FileView {
         id: store
         path: config.settingsPath
-        preload: false
+        preload: true
         blockLoading: true
-        blockWrites: true
+        blockWrites: false
         atomicWrites: true
         printErrors: false
         onLoadFailed: error => {
-            if (error !== FileViewError.FileNotFound)
+            if (config.recoveringStore) config.finishStoreRecovery();
+            else if (error !== FileViewError.FileNotFound)
                 config.settingsMessage = "설정 파일을 읽을 수 없습니다.";
         }
+        onLoaded: if (config.recoveringStore) config.finishStoreRecovery()
         onSaveFailed: {
+            // FileView caches the attempted text even when the disk write
+            // fails. Reload before retrying, or an identical retry is silently
+            // ignored by native FileView::setText().
+            config.recoveringStore = true;
             config.pendingOptions = null;
-            config.queuedOptions = null;
+            config.pendingHistoryAction = "change";
+            config.pendingText = "";
             config.settingsMessage = "설정을 저장하지 못했습니다. 설정 폴더의 쓰기 권한을 확인하세요.";
+            config.settingsSaveFailed();
+            Qt.callLater(config.reloadStoreAfterFailure);
         }
-        onSaved: {
-            const saved = config.pendingOptions;
-            const next = config.queuedOptions;
-            config.pendingOptions = null;
-            config.queuedOptions = null;
-            config.applyOptions(saved);
-            config.settingsMessage = "";
-            if (next) config.writeOptions(next);
-        }
+        onSaved: config.finishSettingsWrite()
     }
 
     property var pendingOptions: null
     property var queuedOptions: null
+    property string pendingText: ""
+    property string storeCacheText: ""
+    property string pendingHistoryAction: "change"
+    property string queuedHistoryAction: "change"
+    property bool writeScheduled: false
+    property bool recoveringStore: false
+    property var undoMotionStack: []
+    property var redoMotionStack: []
     function bounded(value, fallback, low, high) {
         return typeof value === "number" && Number.isFinite(value) ? Math.max(low, Math.min(high, value)) : fallback;
     }
@@ -231,15 +245,76 @@ Scope {
             options[name] = latest[name];
         return options;
     }
-    function writeOptions(options) {
-        pendingOptions = options;
-        store.setText(JSON.stringify(pendingOptions, null, 2) + "\n");
+    function scheduleSettingsWrite() {
+        if (writeScheduled || pendingOptions || recoveringStore || !queuedOptions) return;
+        writeScheduled = true;
+        // Native FileView clears its current operation after emitting saved /
+        // loadFailed. Starting another operation inside that callback can lose
+        // its completion signal. Always begin work on the next event turn.
+        Qt.callLater(config.flushSettingsWrite);
     }
-    // One FileView write is in flight at a time. Fast adjustments compose over
-    // the latest requested snapshot, so unrelated settings cannot be lost.
-    function setOptions(patch) {
+
+    function flushSettingsWrite() {
+        writeScheduled = false;
+        if (pendingOptions || recoveringStore || !queuedOptions) return;
+        pendingOptions = queuedOptions;
+        pendingHistoryAction = queuedHistoryAction;
+        pendingText = JSON.stringify(pendingOptions, null, 2) + "\n";
+        queuedOptions = null;
+        queuedHistoryAction = "change";
+        // Native FileView emits NO completion signal for identical text. The
+        // cached text here is updated only after a successful save or reload.
+        if (pendingText === storeCacheText) finishSettingsWrite();
+        else store.setText(pendingText);
+    }
+
+    function finishSettingsWrite() {
+        if (!pendingOptions) return;
+        const saved = pendingOptions;
+        const before = Motion.snapshot(config);
+        const after = Motion.snapshot(saved);
+        if (JSON.stringify(before) !== JSON.stringify(after)) {
+            if (pendingHistoryAction === "undo") {
+                undoMotionStack = undoMotionStack.slice(0, -1);
+                redoMotionStack = redoMotionStack.concat([before]).slice(-20);
+            } else if (pendingHistoryAction === "redo") {
+                redoMotionStack = redoMotionStack.slice(0, -1);
+                undoMotionStack = undoMotionStack.concat([before]).slice(-20);
+            } else {
+                undoMotionStack = undoMotionStack.concat([before]).slice(-20);
+                redoMotionStack = [];
+            }
+        }
+        storeCacheText = pendingText;
+        // Keep pendingOptions available while bindings react to the commit, so
+        // a new request composes over the complete snapshot rather than a
+        // partially applied set of properties.
+        applyOptions(saved);
+        pendingOptions = null;
+        pendingText = "";
+        pendingHistoryAction = "change";
+        settingsMessage = "";
+        scheduleSettingsWrite();
+        settingsCommitted();
+    }
+
+    function reloadStoreAfterFailure() {
+        if (recoveringStore) store.reload();
+    }
+
+    function finishStoreRecovery() {
+        storeCacheText = store.text();
+        recoveringStore = false;
+        scheduleSettingsWrite();
+    }
+
+    // At most one asynchronous write is active. Same-turn requests coalesce;
+    // later edits preserve every field in the latest requested snapshot.
+    function requestOptions(patch, historyAction) {
         if (!Motion.record(patch)) return false;
         const options = currentOptions();
+        const inheritedAction = queuedOptions ? queuedHistoryAction : pendingOptions ? pendingHistoryAction : "change";
+        const previousMotion = Motion.snapshot(options);
         let changed = false;
         for (const key of Object.keys(patch)) {
             if (!Object.prototype.hasOwnProperty.call(options, key)) continue;
@@ -250,9 +325,22 @@ Scope {
         if (Object.prototype.hasOwnProperty.call(patch, "useSystemFont"))
             options.fontChoice = patch.useSystemFont === true ? "system" : "suit";
         const next = normalized(options);
-        if (pendingOptions) queuedOptions = next;
-        else writeOptions(next);
+        const action = historyAction || (JSON.stringify(previousMotion) === JSON.stringify(Motion.snapshot(next))
+                ? inheritedAction : "change");
+        if (pendingOptions && JSON.stringify(next) === JSON.stringify(pendingOptions)) {
+            // A later request can intentionally return to the in-flight state.
+            // Its successful completion already acknowledges this request.
+            queuedOptions = null;
+            queuedHistoryAction = "change";
+        } else {
+            queuedOptions = next;
+            queuedHistoryAction = action;
+            scheduleSettingsWrite();
+        }
         return true;
+    }
+    function setOptions(patch) {
+        return requestOptions(patch, "");
     }
     function setOption(key, value) {
         const patch = {};
@@ -325,8 +413,17 @@ Scope {
         recipes.splice(index, 1);
         return setOption("motionRecipes", recipes);
     }
+    function undoMotion() {
+        if (!canUndoMotion) return false;
+        return requestOptions(undoMotionStack[undoMotionStack.length - 1], "undo");
+    }
+    function redoMotion() {
+        if (!canRedoMotion) return false;
+        return requestOptions(redoMotionStack[redoMotionStack.length - 1], "redo");
+    }
     Component.onCompleted: {
         const raw = store.text();
+        storeCacheText = raw;
         if (raw) {
             try {
                 const data = JSON.parse(raw);

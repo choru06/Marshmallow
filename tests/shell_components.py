@@ -66,6 +66,9 @@ def main():
             if name == "dock":
                 from dock_fixture import prepare_dock_fixture
                 prepare_dock_fixture(SHELL / "ScreenShell.qml", work / "shell/DockFixture.qml")
+            if name == "toast_stack":
+                from toast_stack_fixture import prepare_toast_stack_fixture
+                prepare_toast_stack_fixture(SHELL / "ToastStack.qml", work / "shell/ToastStackFixture.qml")
             shutil.copy2(suite, work / suite.name)
             env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software")
             result = subprocess.run(command + ["-input", str(work / suite.name),
