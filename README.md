@@ -4,7 +4,7 @@ KDE Plasma 6에서 쓰는 터치 중심의 데스크톱 테마입니다. 딸기�
 
 ![딸기우유 테마의 실제 Plasma 바탕 화면과 Dolphin 창](art/Workspace.png)
 
-[세로 화면](art/Native-Portrait.png) · [앱 서랍](art/Touch-Apps.png) · [스타일 가이드](docs/DESIGN.ko.md) · [눌러보는 견본](docs/스타일-가이드.html) · [검증 환경](VERIFICATION.md)
+[세로 화면](art/Native-Portrait.png) · [앱 서랍](art/Touch-Apps.png) · [스타일 가이드](docs/DESIGN.ko.md) · [눌러보는 견본](docs/스타일-가이드.html) · [검증 환경](VERIFICATION.md) · [최근 개선과 전후 비교](docs/IMPROVEMENTS.ko.md)
 
 ## 시작하기
 
