@@ -10,7 +10,11 @@ ColumnLayout {
     property string pendingAdd: ""
     property string submittedDraft: ""
     property string submissionMessage: ""
+    // The last deleted task, offered back for a few seconds.
+    property var undoItem: null
+    property int undoIndex: -1
     spacing: 10
+    Timer { id: undoWindow; interval: 6000; onTriggered: { widget.undoItem = null; widget.undoIndex = -1; } }
     TasksState { id: tasks; theme: widget.theme }
 
     function submit() {
@@ -38,6 +42,13 @@ ColumnLayout {
             submittedDraft = "";
         }
     }
+    function undoRemove() {
+        const item = undoItem;
+        undoWindow.stop();
+        undoItem = null;
+        if (item && tasks.restore(item, undoIndex)) Qt.callLater(() => widget.focusTask(item.id));
+        undoIndex = -1;
+    }
     function focusTask(id) {
         for (let index = 0; index < rows.count; index++) {
             const row = rows.itemAt(index);
@@ -49,7 +60,15 @@ ColumnLayout {
         const visible = tasks.visibleItems;
         const at = visible.findIndex(item => item.id === id);
         const next = visible[at + 1] || visible[at - 1];
+        const all = tasks.items;
+        const removed = remove ? all.find(item => item.id === id) : null;
+        const removedIndex = remove ? all.findIndex(item => item.id === id) : -1;
         const accepted = remove ? tasks.remove(id) : tasks.toggle(id);
+        if (accepted && removed) {
+            undoItem = removed;
+            undoIndex = removedIndex;
+            undoWindow.restart();
+        }
         if (accepted) Qt.callLater(() => widget.focusTask(!remove && tasks.showCompleted ? id : next ? next.id : ""));
     }
     Connections {
@@ -99,8 +118,10 @@ ColumnLayout {
         }
     }
     Text {
+        objectName: "tasksCount"
         Layout.fillWidth: true
-        text: "남은 " + tasks.remainingCount + "개 · 완료 " + tasks.completedCount + "개"
+        visible: tasks.items.length > 0
+        text: "남은 " + tasks.remainingCount + "개" + (tasks.completedCount > 0 ? " · 완료 " + tasks.completedCount + "개" : "")
         textFormat: Text.PlainText
         color: widget.theme.secondary
         font.family: widget.theme.fontFamily
@@ -111,6 +132,8 @@ ColumnLayout {
         objectName: "tasksFilter"
         theme: widget.theme
         Layout.fillWidth: true
+        // Only meaningful once something is done.
+        visible: tasks.completedCount > 0
         label: "할 일 표시"
         options: [[false, "진행 중"], [true, "전체"]]
         current: tasks.showCompleted
@@ -199,11 +222,37 @@ ColumnLayout {
     Text {
         visible: tasks.visibleItems.length === 0
         Layout.fillWidth: true
-        text: tasks.items.length === 0 ? "오늘 할 일을 하나 적어 보세요." : "남은 할 일이 없습니다."
+        text: tasks.items.length === 0 ? "할 일이 없습니다." : "남은 할 일이 없습니다."
         wrapMode: Text.Wrap
         color: widget.theme.secondary
         font.family: widget.theme.fontFamily
         font.pixelSize: widget.theme.typeScale.control
+    }
+    RowLayout {
+        objectName: "taskUndoRow"
+        Layout.fillWidth: true
+        visible: widget.undoItem !== null
+        spacing: 8
+        Text {
+            Layout.fillWidth: true
+            text: widget.undoItem ? "삭제함 · " + widget.undoItem.text : ""
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            color: widget.theme.secondary
+            font.family: widget.theme.fontFamily
+            font.pixelSize: widget.theme.typeScale.caption + 1
+        }
+        TouchButton {
+            objectName: "taskUndo"
+            theme: widget.theme
+            baseHeight: 48
+            plain: true
+            symbol: "edit-undo"
+            text: "되돌리기"
+            label: "삭제한 할 일 되돌리기"
+            enabled: tasks.writable
+            onClicked: widget.undoRemove()
+        }
     }
     Text {
         Layout.fillWidth: true

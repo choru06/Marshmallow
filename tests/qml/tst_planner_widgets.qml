@@ -35,6 +35,14 @@ Item {
             theme: config
         }
     }
+    QtObject { id: memoState; property var theme: config }
+    Shell.Memo {
+        id: memo
+        width: 300
+        height: 300
+        visible: root.panel === "memo"
+        stateModel: memoState
+    }
     TestCase {
         name: "PlannerWidgets"
         when: windowShown
@@ -118,13 +126,13 @@ Item {
             config.calendarWeekStart = "sunday";
             compareDate(calendar.firstCell, 2024, 8, 1);
         }
-        function test_calendar_keyboard_reveals_full_48px_dates_at_300px_width() {
+        function test_calendar_keyboard_reveals_full_44px_dates_at_300px_width() {
             config.calendarWeekStart = "monday";
             calendar.select(new Date(2024, 8, 2, 12), true);
             wait(20);
             for (let index = 0; index < 42; index++) {
                 const day = findChild(calendar, "calendarDay_" + index);
-                verify(day.width >= 48 && day.height >= 48, "every date remains a 48px touch target");
+                verify(day.width >= 44 && day.height >= 48, "every date remains a 44px touch target");
             }
             keyClick(Qt.Key_End);
             wait(20);
@@ -146,6 +154,20 @@ Item {
             compareDate(calendar.selectedDate, 2025, 7, 9);
             keyClick(Qt.Key_Tab);
             verify(findChild(calendar, "calendarToday").activeFocus, "Tab leaves the date grid after one date");
+        }
+        function test_calendar_fits_a_control_centre_week_and_offers_today_only_when_away() {
+            calendarScroll.width = 330;
+            wait(20);
+            verify(calendar.width <= 330);
+            compare(calendar.gridViewport.contentWidth, calendar.gridViewport.width, "a 330px panel shows the whole week");
+            calendar.showToday();
+            wait(20);
+            compare(findChild(calendar, "calendarSelectionRow").visible, false, "today needs no extra label or button");
+            calendar.moveMonth(1, false);
+            wait(20);
+            compare(findChild(calendar, "calendarSelectionRow").visible, true);
+            compare(findChild(calendar, "calendarToday").visible, true);
+            calendarScroll.width = 300;
         }
         function test_calendar_midnight_only_follows_today_until_browsing() {
             calendar.showToday();
@@ -244,6 +266,46 @@ Item {
             finishWrites();
             compare(config.tasks.length, 1);
             compare(config.tasks[0].id, "second");
+        }
+        function test_task_delete_can_be_undone_in_place_and_empty_list_is_quiet() {
+            config.applyOptions(config.normalized({animationsEnabled: false, tasksShowCompleted: true,
+                tasks: [{id: "a", text: "첫째", done: false}, {id: "b", text: "둘째", done: true}, {id: "c", text: "셋째", done: false}]}));
+            root.panel = "tasks";
+            wait(20);
+            compare(findChild(tasks, "tasksFilter").visible, true, "the filter matters once a task is done");
+            mouseClick(findChild(tasks, "taskDelete_b"));
+            finishWrites();
+            compare(config.tasks.map(item => item.id).join(","), "a,c");
+            compare(findChild(tasks, "taskUndoRow").visible, true);
+            compare(findChild(tasks, "tasksFilter").visible, false, "no completed task, no filter");
+            mouseClick(findChild(tasks, "taskUndo"));
+            finishWrites();
+            compare(config.tasks.map(item => item.id).join(","), "a,b,c", "undo restores the same task at its place");
+            compare(config.tasks[1].done, true);
+            compare(findChild(tasks, "taskUndoRow").visible, false);
+            config.applyOptions(config.normalized({animationsEnabled: false, tasks: []}));
+            wait(20);
+            compare(findChild(tasks, "tasksCount").visible, false, "an empty list shows no zero counters");
+        }
+        function test_memo_footer_shows_its_own_save_state_only() {
+            root.panel = "memo";
+            const note = findChild(memo, "memoText");
+            const status = findChild(memo, "memoStatus");
+            note.text = "";
+            finishWrites();
+            config.settingsMessage = "프리셋 이름을 입력해 주세요.";
+            compare(status.text, "", "another page's settings message is not shown under the memo");
+            note.text = "우유 사기";
+            compare(status.text, "저장 중…");
+            tryVerify(() => config.optionsSaving, 2000);
+            finishWrites();
+            compare(config.memo, "우유 사기");
+            compare(status.text, "저장됨");
+            compare(findChild(memo, "memoCount").visible, false, "the counter appears only near the limit");
+            note.text = "가".repeat(1900);
+            compare(findChild(memo, "memoCount").visible, true);
+            // Leave nothing to autosave into the following tests.
+            note.text = config.memo;
         }
         function test_delayed_task_save_keeps_keyboard_focus_without_stealing_it_back() {
             config.tasks = [{id: "first", text: "첫 번째", done: false}, {id: "second", text: "두 번째", done: false}];

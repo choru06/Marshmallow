@@ -48,6 +48,18 @@ QtObject {
         if (!values.some(item => item.id === id)) return false;
         return save(values.map(item => item.id === id ? {id: item.id, text: item.text, done: !item.done} : item));
     }
+    // Undo a deletion: put the same task back where it was, unless it already
+    // came back (another screen) or the list is full.
+    function restore(item, index) {
+        if (!item || typeof item.id !== "string" || typeof item.text !== "string") return false;
+        const values = currentItems();
+        if (values.some(value => value.id === item.id)) return false;
+        if (values.length >= limit) { message = "할 일은 100개까지 보관할 수 있습니다."; return false; }
+        const at = Math.max(0, Math.min(values.length, Number.isInteger(index) ? index : values.length));
+        const next = values.slice();
+        next.splice(at, 0, {id: item.id, text: item.text, done: item.done === true});
+        return save(next);
+    }
     function remove(id) {
         const values = currentItems();
         if (!values.some(item => item.id === id)) return false;
