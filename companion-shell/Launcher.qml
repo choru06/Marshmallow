@@ -47,7 +47,14 @@ ColumnLayout {
             found.push({label: minutes[1] + "분 타이머 시작", hint: "타이머", symbol: "timer",
                         run: () => { s.shellTimer.start(Number(minutes[1])); s.page = ""; }});
         if (!minutes) offer(["타이머", "timer"], "5분 타이머 시작", "타이머", "timer", () => { s.shellTimer.start(5); s.page = ""; });
-        offer(["집중", "focus"], "25분 집중 시작", "알림 팝업을 숨깁니다", "moon", () => { s.shellTimer.startFocus(25); s.page = ""; });
+        offer(["집중", "focus"], theme.focusMinutes + "분 집중 시작",
+              theme.shellNotifications ? "알림 팝업을 숨깁니다" : "설정한 집중 시간", "moon",
+              () => { s.shellTimer.startFocus(); s.page = ""; });
+        offer(["휴식", "break"], theme.breakMinutes + "분 휴식 시작", "", "timer",
+              () => { s.shellTimer.startBreak(); s.page = ""; });
+        offer(["위젯", "widget"], "위젯 꾸미기", "종류·순서·위치", "configure", () => s.openCustomization("widgets"));
+        offer(["아일랜드", "island"], "아일랜드 설정", "표시할 활동과 자동 접기", "timer", () => s.openCustomization("island"));
+        offer(["프리셋", "preset"], "프리셋 열기", "저장·가져오기·내보내기", "preferences-desktop-color", () => s.openCustomization("profiles"));
         offer(["메모", "memo", "note"], "메모 열기", "", "edit", () => s.openPage("memo"));
         offer(["제어", "설정", "control"], "제어 센터 열기", "", "configure", () => s.openPage("controls"));
         offer(["모양", "테마", "색", "theme"], "모양과 움직임 열기", "", "preferences-desktop-color", () => s.openPage("appearance"));

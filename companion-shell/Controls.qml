@@ -304,84 +304,144 @@ Item {
                 Component.onCompleted: setSource(Qt.resolvedUrl("MediaCard.qml"), {theme: controls.theme})
             }
 
-            // Timer: a few common lengths. Once started it lives in the island at the top.
+            // The same timer is available in the widget board and the island.
+            // Actions wrap on narrow sheets instead of squeezing the time label.
             Rectangle {
                 id: timerCard
                 readonly property var timer: controls.stateModel.shellTimer
-                readonly property bool counting: !!timer && timer.running
+                readonly property bool counting: !!timer && (timer.running || timer.paused)
+                readonly property bool finished: !!timer && timer.finished
                 Layout.fillWidth: true
-                implicitHeight: 64
+                implicitHeight: timerLayout.implicitHeight + 24
                 radius: 20
                 color: controls.theme.card
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: 16
-                    anchors.rightMargin: 8
-                    spacing: 4
-                    ShellGlyph {
-                        theme: controls.theme
-                        tone: controls.theme.berry
-                        source: Fluent.urlFor("timer")
-                        Layout.preferredWidth: 22
-                        Layout.preferredHeight: 22
-                    }
-                    Text {
+                ColumnLayout {
+                    id: timerLayout
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 12
+                    spacing: 10
+                    RowLayout {
                         Layout.fillWidth: true
-                        Layout.leftMargin: 10
-                        text: timerCard.counting
-                            ? (timerCard.timer.focus ? "집중 " : "") + Math.floor(timerCard.timer.remaining / 60) + ":" + String(timerCard.timer.remaining % 60).padStart(2, "0")
-                            : "타이머"
-                        elide: Text.ElideRight
-                        font.family: controls.theme.fontFamily
-                        font.variableAxes: controls.theme.fontAxes(timerCard.counting ? Font.Bold : Font.Normal)
-                        font.weight: timerCard.counting ? Font.Bold : Font.Normal
-                        font.pixelSize: timerCard.counting ? 20 : controls.theme.typeScale.body
-                        color: controls.theme.ink
+                        spacing: 10
+                        ShellGlyph {
+                            theme: controls.theme
+                            tone: controls.theme.berry
+                            source: Fluent.urlFor("timer")
+                            Layout.preferredWidth: 22
+                            Layout.preferredHeight: 22
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: timerCard.finished ? "타이머가 끝났습니다" : timerCard.counting
+                                ? (timerCard.timer.focus ? "집중 · " : "") + Math.floor(timerCard.timer.remaining / 60) + ":" + String(timerCard.timer.remaining % 60).padStart(2, "0")
+                                : "타이머와 집중"
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                            font.family: controls.theme.fontFamily
+                            font.variableAxes: controls.theme.fontAxes(Font.Bold)
+                            font.weight: Font.Bold
+                            font.pixelSize: timerCard.counting ? 22 : controls.theme.typeScale.body
+                            color: controls.theme.ink
+                            Accessible.role: Accessible.Heading
+                        }
+                        Text {
+                            visible: timerCard.counting && timerCard.timer.paused
+                            text: "일시 정지"
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.caption
+                            color: controls.theme.secondary
+                        }
                     }
-                    Repeater {
-                        model: [5, 10]
+                    Rectangle {
+                        visible: timerCard.counting || timerCard.finished
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 5
+                        radius: 2.5
+                        color: controls.theme.tint
+                        Rectangle {
+                            width: parent.width * (timerCard.timer ? timerCard.timer.progress : 0)
+                            height: parent.height
+                            radius: parent.radius
+                            color: controls.theme.berry
+                        }
+                    }
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        enabled: !!timerCard.timer
+                        Repeater {
+                            model: [5, 10]
+                            TouchButton {
+                                required property int modelData
+                                visible: !timerCard.counting && !timerCard.finished
+                                theme: controls.theme
+                                baseHeight: 48
+                                curve: 24
+                                plain: true
+                                accent: true
+                                text: modelData + "분"
+                                label: modelData + "분 타이머 시작"
+                                onClicked: timerCard.timer.start(modelData)
+                            }
+                        }
                         TouchButton {
-                            required property int modelData
+                            objectName: "focusStart"
+                            visible: !timerCard.counting && !timerCard.finished
+                            theme: controls.theme
+                            baseHeight: 48
+                            curve: 24
+                            strong: true
+                            text: "집중 " + controls.theme.focusMinutes + "분"
+                            label: text + (controls.theme.shellNotifications ? ", 끝날 때까지 알림 팝업을 숨깁니다" : " 시작")
+                            onClicked: timerCard.timer.startFocus()
+                        }
+                        TouchButton {
+                            objectName: "breakStart"
                             visible: !timerCard.counting
                             theme: controls.theme
-                            Layout.preferredWidth: 58
+                            baseHeight: 48
+                            curve: 24
+                            plain: true
+                            text: "휴식 " + controls.theme.breakMinutes + "분"
+                            label: text + " 시작"
+                            onClicked: timerCard.timer.startBreak()
+                        }
+                        TouchButton {
+                            objectName: "timerPause"
+                            visible: timerCard.counting
+                            theme: controls.theme
+                            baseHeight: 48
+                            curve: 24
+                            strong: true
+                            symbol: timerCard.timer && timerCard.timer.paused ? "play" : "pause"
+                            text: timerCard.timer && timerCard.timer.paused ? "재개" : "일시 정지"
+                            label: "타이머 " + text
+                            onClicked: timerCard.timer.togglePause()
+                        }
+                        TouchButton {
+                            visible: timerCard.counting
+                            theme: controls.theme
+                            baseHeight: 48
                             curve: 24
                             plain: true
                             accent: true
-                            text: modelData + "분"
-                            label: modelData + "분 타이머 시작"
-                            onClicked: timerCard.timer.start(modelData)
+                            text: "+1분"
+                            label: "타이머 1분 더하기"
+                            onClicked: timerCard.timer.add(1)
                         }
-                    }
-                    // Focus: 25 minutes with popups held back until it ends.
-                    TouchButton {
-                        objectName: "focusStart"
-                        visible: !timerCard.counting
-                        theme: controls.theme
-                        curve: 24
-                        strong: true
-                        text: "집중 25분"
-                        label: "25분 집중 시작, 끝날 때까지 알림 팝업을 숨깁니다"
-                        onClicked: timerCard.timer.startFocus(25)
-                    }
-                    TouchButton {
-                        visible: timerCard.counting
-                        theme: controls.theme
-                        curve: 24
-                        plain: true
-                        accent: true
-                        text: "+1분"
-                        label: "타이머 1분 더하기"
-                        onClicked: timerCard.timer.add(1)
-                    }
-                    TouchButton {
-                        visible: timerCard.counting
-                        theme: controls.theme
-                        Layout.preferredWidth: 48
-                        curve: 24
-                        symbol: "window-close"
-                        label: "타이머 끄기"
-                        onClicked: timerCard.timer.cancel()
+                        TouchButton {
+                            objectName: "timerCancel"
+                            visible: timerCard.counting || timerCard.finished
+                            theme: controls.theme
+                            baseHeight: 48
+                            curve: 24
+                            symbol: "window-close"
+                            text: timerCard.finished ? "확인" : "취소"
+                            label: timerCard.finished ? "타이머 완료 확인" : "타이머 취소"
+                            onClicked: timerCard.timer.cancel()
+                        }
                     }
                 }
             }

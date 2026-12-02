@@ -3,11 +3,14 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import "design.js" as Design
+import "SettingsSchema.js" as SettingsSchema
 
 Scope {
     id: config
     property string flavour: "Strawberry"
     property string appearanceMode: "system"
+    property int nightStartHour: 19
+    property int nightEndHour: 7
     property string material: "milk"
     property int opacityPercent: 90
     property bool styleApps: false
@@ -17,8 +20,25 @@ Scope {
     // The shell draws notifications itself instead of handing them to Plasma.
     property bool shellNotifications: false
     property bool doNotDisturb: false
-    // A small card on the desktop with the time and the marshmallow.
+    // Shared by the widget board, control center, and dynamic island.
     property bool desktopWidget: true
+    property var widgetOrder: ["clock", "timer", "memo", "media"]
+    property var widgetEnabled: ["clock", "timer"]
+    property string widgetPosition: "top-left"
+    property string widgetSize: "comfortable"
+    property string widgetClockFormat: "24h"
+    property bool widgetShowMascot: true
+    property int focusMinutes: 25
+    property int breakMinutes: 5
+    property bool islandEnabled: true
+    property bool islandShowMedia: true
+    property bool islandShowTimer: true
+    property bool islandShowVolume: true
+    property bool islandShowNotices: true
+    property int islandAutoCollapseSeconds: 6
+    property int islandWidth: 360
+    property int schemaVersion: 2
+    property var customProfiles: []
     property string memo: ""
     property bool tipsSeen: false
     readonly property var defaultPinned: ["org.kde.dolphin", "firefox", "org.kde.konsole", "org.kde.kate", "systemsettings"]
@@ -88,9 +108,9 @@ Scope {
         }
     }
     readonly property var darkPalettes: loadDarkPalettes()
-    // "evening" follows the clock: dark from seven in the evening until seven in the morning.
+    // Equal start/end hours deliberately disable the scheduled dark interval.
     SystemClock { id: hourClock; precision: SystemClock.Hours }
-    readonly property bool evening: hourClock.date.getHours() >= 19 || hourClock.date.getHours() < 7
+    readonly property bool evening: SettingsSchema.isNightHour(hourClock.date.getHours(), nightStartHour, nightEndHour)
     readonly property bool requestedDark: appearanceMode === "dark" || (appearanceMode === "evening" && evening)
                                           || (appearanceMode === "system" && Application.styleHints.colorScheme === Qt.ColorScheme.Dark)
     readonly property bool isDark: requestedDark && darkPalettes !== null
@@ -133,6 +153,7 @@ Scope {
     }
     FileView {
         id: store
+        objectName: "settingsStore"
         path: config.settingsPath
         preload: false
         blockLoading: true
@@ -143,70 +164,143 @@ Scope {
             if (error !== FileViewError.FileNotFound)
                 config.settingsMessage = "설정 파일을 읽을 수 없습니다.";
         }
-        onSaveFailed: config.settingsMessage = "설정을 저장하지 못했습니다. 설정 폴더의 쓰기 권한을 확인하세요."
+        onSaveFailed: {
+            config.pendingOptions = null;
+            config.queuedOptions = null;
+            config.settingsMessage = "설정을 저장하지 못했습니다. 설정 폴더의 쓰기 권한을 확인하세요.";
+        }
         onSaved: {
-            config.applyOptions(config.pendingOptions);
-            config.settingsMessage = "";
+            // Commit precisely the snapshot that finished, never a newer pending edit.
+            const saved = config.pendingOptions;
+            config.pendingOptions = null;
+            config.applyOptions(saved);
+            config.settingsMessage = config.pendingMessage;
+            if (config.queuedOptions) Qt.callLater(config.flushOptions);
         }
     }
 
     property var pendingOptions: null
-    function bounded(value, fallback, low, high) {
-        return typeof value === "number" && Number.isFinite(value) ? Math.max(low, Math.min(high, value)) : fallback;
-    }
-    function flag(value, fallback) {
-        return typeof value === "boolean" ? value : fallback;
-    }
+    property var queuedOptions: null
+    property string pendingMessage: ""
+    property string queuedMessage: ""
+    property bool settingsWritable: true
+    // Controls show the newest requested choices while surfaces keep the last
+    // successfully saved appearance. This also lets a quick edit be reversed.
+    readonly property var editingOptions: currentOptions()
+    readonly property var widgetCatalog: [
+        {key: "clock", name: "시계와 오늘", note: "시각·날짜와 마시멜로"},
+        {key: "timer", name: "타이머와 집중", note: "시작·일시 정지·쉬는 시간"},
+        {key: "memo", name: "메모", note: "저장한 메모의 첫 줄"},
+        {key: "media", name: "음악", note: "재생 중이거나 멈춘 미디어"}
+    ]
     function normalized(data) {
-        // Earlier Config.qml used duration scale, where zero disabled animation.
-        const scale = bounded(data.animationScale, 1, 0, 2);
-        const font = ["rounded", "suit", "system"].includes(data.fontChoice) ? data.fontChoice
-                   : typeof data.useSystemFont === "boolean" ? (data.useSystemFont ? "system" : "suit") : "rounded";
-        return {
-            flavour: flavours.includes(data.flavour) ? data.flavour : "Strawberry",
-            appearanceMode: ["system", "light", "dark", "evening"].includes(data.appearanceMode) ? data.appearanceMode : "system",
-            material: ["milk", "wallpaper", "translucent"].includes(data.material) ? data.material : "milk",
-            opacityPercent: Math.round(bounded(data.opacityPercent, 90, 82, 96)),
-            styleApps: flag(data.styleApps, false),
-            dockAutoHide: flag(data.dockAutoHide, true),
-            shellNotifications: flag(data.shellNotifications, false),
-            doNotDisturb: flag(data.doNotDisturb, false),
-            desktopWidget: flag(data.desktopWidget, true),
-            memo: typeof data.memo === "string" ? data.memo.slice(0, 2000) : "",
-            tipsSeen: flag(data.tipsSeen, false),
-            pinnedApps: Array.isArray(data.pinnedApps)
-                ? data.pinnedApps.filter(id => typeof id === "string" && /^[\w.-]{1,120}$/.test(id)).slice(0, 8)
-                : defaultPinned,
-            recentApps: Array.isArray(data.recentApps)
-                ? data.recentApps.filter(id => typeof id === "string" && /^[\w.-]{1,120}$/.test(id)).slice(0, 7)
-                : [],
-            fontChoice: font,
-            useSystemFont: font === "system",
-            animationsEnabled: flag(data.animationsEnabled, scale > 0),
-            reducedMotion: flag(data.reducedMotion, false),
-            motionStrength: bounded(data.motionStrength, 1, 0, 2),
-            speed: bounded(data.speed, scale > 0 ? Math.min(2, 1 / scale) : 1, 0.5, 2),
-            motionDistance: Math.round(bounded(data.motionDistance, Design.travel, 0, 24)),
-            edgeRadius: Math.round(bounded(data.edgeRadius, Design.displayRadius, 0, 48)),
-            roundedEdges: flag(data.roundedEdges, true),
-            fades: flag(data.fades, true)
-        };
+        return SettingsSchema.normalize(data, {travel: Design.travel, displayRadius: Design.displayRadius});
     }
     function applyOptions(values) {
         if (values) {
-            for (const key of Object.keys(values))
-                config[key] = values[key];
+            for (const key of Object.keys(values)) config[key] = values[key];
         }
     }
-    function setOption(key, value) {
+    function currentOptions() {
+        const source = queuedOptions || pendingOptions;
+        if (source) return Object.assign({}, source);
         const options = {};
-        for (const name of Object.keys(normalized({})))
-            options[name] = config[name];
-        if (!Object.prototype.hasOwnProperty.call(options, key)) return;
-        options[key] = value;
-        if (key === "useSystemFont") options.fontChoice = value === true ? "system" : "suit";
-        pendingOptions = normalized(options);
+        for (const name of Object.keys(normalized({}))) options[name] = config[name];
+        return options;
+    }
+    function flushOptions() {
+        if (pendingOptions || !queuedOptions) return;
+        pendingOptions = queuedOptions;
+        pendingMessage = queuedMessage;
+        queuedOptions = null;
+        queuedMessage = "";
         store.setText(JSON.stringify(pendingOptions, null, 2) + "\n");
+    }
+    function setOptions(values, message) {
+        if (!settingsWritable) {
+            settingsMessage = "더 새로운 버전의 설정 파일입니다. 해당 버전의 셸에서 변경해 주세요.";
+            return false;
+        }
+        if (!SettingsSchema.isObject(values)) return false;
+        const options = currentOptions();
+        let recognized = false;
+        for (const key of Object.keys(values)) {
+            if (Object.prototype.hasOwnProperty.call(options, key) && key !== "schemaVersion") {
+                options[key] = values[key];
+                recognized = true;
+            }
+        }
+        if (!recognized) return false;
+        if (Object.prototype.hasOwnProperty.call(values, "useSystemFont") && !Object.prototype.hasOwnProperty.call(values, "fontChoice"))
+            options.fontChoice = values.useSystemFont === true ? "system" : "suit";
+        queuedOptions = normalized(options);
+        queuedMessage = message || "";
+        flushOptions();
+        return true;
+    }
+    function setOption(key, value) {
+        const values = {};
+        values[key] = value;
+        return setOptions(values);
+    }
+    function toggleOption(key) {
+        const value = currentOptions()[key];
+        return typeof value === "boolean" ? setOption(key, !value) : false;
+    }
+    function applyPreset(id) {
+        const values = SettingsSchema.preset(id);
+        return values ? setOptions(values, "프리셋을 적용했습니다.") : false;
+    }
+    function saveProfile(name) {
+        name = typeof name === "string" ? name.trim().slice(0, 32) : "";
+        if (!name) { settingsMessage = "프리셋 이름을 입력해 주세요."; return false; }
+        const options = currentOptions();
+        const profiles = options.customProfiles.slice();
+        if (profiles.some(p => p.name.toLocaleLowerCase() === name.toLocaleLowerCase())) {
+            settingsMessage = "같은 이름의 프리셋이 있습니다. 다른 이름을 입력해 주세요.";
+            return false;
+        }
+        if (profiles.length >= 8) { settingsMessage = "프리셋은 8개까지 저장할 수 있습니다."; return false; }
+        profiles.push({name: name, settings: SettingsSchema.profile(options)});
+        return setOptions({customProfiles: profiles}, "프리셋을 저장했습니다.");
+    }
+    function applyProfile(name) {
+        const found = currentOptions().customProfiles.find(p => p.name === name);
+        return found ? setOptions(found.settings, "프리셋을 적용했습니다.") : false;
+    }
+    function removeProfile(name) {
+        return setOptions({customProfiles: currentOptions().customProfiles.filter(p => p.name !== name)}, "프리셋을 삭제했습니다.");
+    }
+    function exportCustomization() { return SettingsSchema.exportProfile(currentOptions()); }
+    function importCustomization(text) {
+        try {
+            const values = SettingsSchema.importProfile(text, {travel: Design.travel, displayRadius: Design.displayRadius});
+            return setOptions(values, "가져온 설정을 적용했습니다.");
+        } catch (error) {
+            settingsMessage = error.message;
+            return false;
+        }
+    }
+    function resetCustomization() {
+        return setOptions(SettingsSchema.profile(normalized({})), "모양·위젯·아일랜드를 기본값으로 되돌렸습니다.");
+    }
+    function widgetName(key) {
+        const found = widgetCatalog.find(item => item.key === key);
+        return found ? found.name : key;
+    }
+    function toggleWidget(key) {
+        if (SettingsSchema.widgetIds.indexOf(key) < 0) return;
+        const enabled = currentOptions().widgetEnabled;
+        setOption("widgetEnabled", enabled.indexOf(key) >= 0 ? enabled.filter(id => id !== key) : enabled.concat([key]));
+    }
+    function moveWidget(key, offset) {
+        const order = currentOptions().widgetOrder.slice();
+        const from = order.indexOf(key);
+        const to = from + offset;
+        if (from < 0 || to < 0 || to >= order.length) return;
+        order.splice(from, 1);
+        order.splice(to, 0, key);
+        setOption("widgetOrder", order);
     }
     Component.onCompleted: {
         const raw = store.text();
@@ -215,7 +309,12 @@ Scope {
                 const data = JSON.parse(raw);
                 if (data === null || typeof data !== "object" || Array.isArray(data))
                     throw new Error("Invalid settings");
-                applyOptions(normalized(data));
+                if (typeof data.schemaVersion === "number" && data.schemaVersion > SettingsSchema.schemaVersion) {
+                    settingsWritable = false;
+                    settingsMessage = "더 새로운 버전의 설정 파일입니다. 기본 모양으로 실행합니다.";
+                } else {
+                    applyOptions(normalized(data));
+                }
             } catch (err) {
                 settingsMessage = "설정 파일을 읽을 수 없어 기본값을 사용합니다.";
             }

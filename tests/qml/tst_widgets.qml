@@ -1,0 +1,326 @@
+// SPDX-License-Identifier: MIT
+import QtQuick
+import QtQuick.Controls
+import QtTest
+import "shell" as Shell
+
+Item {
+    id: root
+    width: 420
+    height: 780
+    readonly property bool timerVisible: countdown.active || countdown.finished
+    property var visibilityChanges: []
+    onTimerVisibleChanged: visibilityChanges.push(timerVisible)
+
+    QtObject {
+        id: theme
+        property color card: "#fff0f0"
+        property color paper: "#fff8f8"
+        property color tint: "#f5d1d8"
+        property color stroke: "#e1bbc3"
+        property color pressed: "#eec4cc"
+        property color hover: "#fbe9ec"
+        property color berry: "#934358"
+        property color secondary: "#7b5d66"
+        property color ink: "#493239"
+        property bool isDark: false
+        property bool motionEnabled: false
+        property bool fades: false
+        property real motionStrength: 1
+        property real travel: 0
+        property int radius: 16
+        property string fontFamily: "sans"
+        property var typeScale: ({caption: 13, control: 15, body: 16})
+        property bool shellNotifications: true
+        property bool doNotDisturb: false
+        property int focusMinutes: 25
+        property int breakMinutes: 5
+        property var widgetOrder: ["clock", "timer", "memo", "media"]
+        property var widgetEnabled: ["clock", "timer"]
+        property string widgetSize: "comfortable"
+        property string widgetClockFormat: "24h"
+        property bool widgetShowMascot: true
+        property string memo: ""
+        function fontAxes(weight) { return {}; }
+        function duration(ms) { return 0; }
+        function setOption(key, value) { theme[key] = value; }
+    }
+    Shell.TimerState { id: countdown; theme: theme }
+    QtObject { id: clock; property date date: new Date(2026, 11, 2, 18, 30) }
+    QtObject {
+        id: scene
+        property var theme: theme
+        property var shellTimer: countdown
+        property var clock: clock
+        property color panelColor: theme.paper
+        property string mood: "calm"
+        property bool quiet: false
+        property int noteCount: 0
+        property string greeting: "좋은 저녁이에요"
+        property bool calendarOpen: false
+        property string openedPage: ""
+        function openPage(page) { openedPage = page; }
+    }
+    QtObject {
+        id: media
+        property bool present: true
+        property bool playing: true
+        property string title: "오후의 음악"
+        property string artist: "마시멜로"
+        property bool canPrevious: true
+        property bool canToggle: true
+        property bool canNext: true
+        property int toggles: 0
+        function toggle() { playing = !playing; toggles += 1; }
+        function previous() {}
+        function next() {}
+    }
+    ScrollView {
+        id: viewport
+        width: 360
+        height: 740
+        clip: true
+        contentWidth: availableWidth
+        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+        Shell.WidgetBoard {
+            id: board
+            width: viewport.availableWidth
+            shell: scene
+            media: media
+        }
+    }
+    SignalSpy { id: completion; target: countdown; signalName: "completed" }
+
+    TestCase {
+        name: "CountdownState"
+        when: windowShown
+        function init() {
+            countdown.cancel();
+            theme.doNotDisturb = false;
+            theme.shellNotifications = true;
+            completion.clear();
+        }
+        function cleanup() { countdown.cancel(); }
+
+        function test_invalid_start_preserves_existing_countdown() {
+            verify(countdown.start(5));
+            const deadline = countdown.endsAt;
+            for (const minutes of [0, -1, 181, NaN, Infinity, "5", null]) {
+                compare(countdown.start(minutes), false);
+                compare(countdown.endsAt, deadline);
+                compare(countdown.total, 300);
+            }
+        }
+        function test_pause_add_resume_and_cancel() {
+            countdown.start(1);
+            countdown.endsAt = Date.now() + 12500;
+            countdown.pause();
+            compare(countdown.running, false);
+            compare(countdown.paused, true);
+            compare(countdown.remaining, 13);
+            const saved = countdown.pausedMilliseconds;
+            countdown.add(1);
+            compare(countdown.total, 120);
+            compare(countdown.remaining, 73);
+            wait(30);
+            compare(countdown.remaining, 73, "paused countdown does not spend time");
+            countdown.resume();
+            compare(countdown.running, true);
+            compare(countdown.paused, false);
+            verify(Math.abs(countdown.endsAt - Date.now() - saved - 60000) < 100);
+            countdown.cancel();
+            compare(countdown.active, false);
+            compare(countdown.total, 0);
+            compare(countdown.remaining, 0);
+            compare(countdown.finished, false);
+        }
+        function test_completion_catches_up_once_and_stays_until_acknowledged() {
+            countdown.start(5);
+            countdown.tick(countdown.endsAt + 900000);
+            compare(countdown.running, false);
+            compare(countdown.finished, true);
+            compare(countdown.remaining, 0);
+            compare(countdown.progress, 1);
+            compare(completion.count, 1);
+            countdown.tick(Date.now() + 9999999);
+            compare(completion.count, 1);
+            compare(countdown.finished, true);
+            countdown.cancel();
+            compare(countdown.finished, false);
+        }
+        function test_focus_restores_only_the_quiet_mode_it_owned() {
+            countdown.startFocus();
+            compare(countdown.total, 1500);
+            compare(theme.doNotDisturb, true);
+            countdown.pause();
+            compare(theme.doNotDisturb, true);
+            countdown.startFocus(10);
+            compare(theme.doNotDisturb, true);
+            countdown.tick(countdown.endsAt);
+            compare(theme.doNotDisturb, false);
+            compare(countdown.lastWasFocus, true);
+            compare(completion.signalArguments[0][0], true);
+            theme.doNotDisturb = true;
+            countdown.startFocus(5);
+            countdown.cancel();
+            compare(theme.doNotDisturb, true, "pre-existing quiet mode stays on");
+            theme.doNotDisturb = false;
+            countdown.startFocus(5);
+            theme.doNotDisturb = false;
+            countdown.cancel();
+            compare(theme.doNotDisturb, false, "manual unmute is respected");
+            countdown.startFocus(5);
+            theme.shellNotifications = false;
+            countdown.cancel();
+            compare(theme.doNotDisturb, false, "switching notifier cannot leave an owned quiet preference behind");
+        }
+        function test_focus_replacement_and_break_release_quiet_mode() {
+            countdown.startFocus(5);
+            countdown.start(10);
+            compare(countdown.focus, false);
+            compare(theme.doNotDisturb, false);
+            countdown.startFocus(5);
+            countdown.startBreak();
+            compare(countdown.total, 300);
+            compare(countdown.focus, false);
+            compare(theme.doNotDisturb, false);
+        }
+        function test_backwards_clock_adjustment_does_not_add_time() {
+            countdown.start(1);
+            const began = countdown.lastTickAt;
+            countdown.tick(began + 10000);
+            compare(countdown.remaining, 50);
+            countdown.tick(began - 20000);
+            compare(countdown.remaining, 50);
+            countdown.tick(began + 30000);
+            compare(countdown.finished, true);
+        }
+        function test_extension_is_bounded() {
+            countdown.start(180);
+            countdown.pause();
+            countdown.add(1);
+            compare(countdown.total, 10800);
+            verify(countdown.progress >= 0 && countdown.progress <= 1);
+        }
+        function test_activity_stays_visible_during_completion_and_restart() {
+            countdown.start(1);
+            root.visibilityChanges = [];
+            countdown.tick(countdown.endsAt);
+            compare(root.visibilityChanges.length, 0, "completion does not temporarily hide an expanded island");
+            countdown.start(5);
+            compare(root.visibilityChanges.length, 0);
+            countdown.pause();
+            countdown.start(10);
+            compare(root.visibilityChanges.length, 0, "replacing a paused countdown keeps its surface visible");
+        }
+    }
+    TestCase {
+        name: "DesktopWidgetBoard"
+        when: windowShown
+        function init() {
+            countdown.cancel();
+            theme.widgetOrder = ["clock", "timer", "memo", "media"];
+            theme.widgetEnabled = ["clock", "timer"];
+            theme.widgetSize = "comfortable";
+            theme.widgetClockFormat = "24h";
+            theme.widgetShowMascot = true;
+            theme.memo = "";
+            scene.openedPage = "";
+            media.present = true;
+            media.playing = true;
+            media.canToggle = true;
+            media.toggles = 0;
+            viewport.width = 360;
+            viewport.height = 740;
+            viewport.contentItem.contentY = 0;
+            wait(20);
+        }
+        function cleanup() { countdown.cancel(); }
+
+        function test_visibility_and_reordering_follow_settings() {
+            compare(board.widgetIds.join(","), "clock,timer");
+            theme.widgetEnabled = ["clock", "timer", "memo", "media"];
+            theme.widgetOrder = ["memo", "media", "timer", "clock"];
+            compare(board.widgetIds.join(","), "memo,media,timer,clock");
+            for (const id of board.widgetIds) verify(findChild(board, "widget-" + id) !== null);
+            theme.widgetEnabled = ["media"];
+            compare(board.widgetIds.join(","), "media");
+        }
+        function test_clock_format_and_plain_text_memo() {
+            theme.widgetEnabled = ["clock", "memo"];
+            wait(20);
+            const time = findChild(board, "widgetTime");
+            compare(time.text, "18:30");
+            theme.widgetClockFormat = "12h";
+            verify(time.text.includes("6:30"));
+            theme.memo = "<b>태그가 아닌 메모</b>\n둘째 줄";
+            const note = findChild(board, "widgetMemoPreview");
+            compare(note.text, theme.memo);
+            compare(note.textFormat, Text.PlainText);
+            compare(findChild(board, "widgetClockMemo").visible, false);
+            theme.widgetEnabled = ["clock"];
+            wait(20);
+            compare(findChild(board, "widgetClockMemo").visible, true);
+            compare(findChild(board, "widgetClockMemo").text, "<b>태그가 아닌 메모</b>");
+        }
+        function test_timer_and_memo_actions_use_the_shared_state() {
+            theme.widgetEnabled = ["timer", "memo"];
+            wait(20);
+            const focus = findChild(board, "widgetTimerFocus");
+            verify(focus.width >= 48 && focus.height >= 48);
+            mouseClick(focus);
+            compare(countdown.focus, true);
+            const pause = findChild(board, "widgetTimerPause");
+            mouseClick(pause);
+            compare(countdown.paused, true);
+            pause.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            compare(countdown.running, true);
+            const memo = findChild(board, "widgetMemoEdit");
+            mouseClick(memo);
+            compare(scene.openedPage, "memo");
+            const settings = findChild(board, "widgetSettings");
+            mouseClick(settings);
+            compare(scene.openedPage, "appearance");
+        }
+        function test_completed_focus_can_start_the_configured_break() {
+            theme.widgetEnabled = ["timer"];
+            countdown.startFocus(5);
+            countdown.tick(countdown.endsAt);
+            wait(20);
+            mouseClick(findChild(board, "widgetTimerBreak"));
+            compare(countdown.running, true);
+            compare(countdown.total, theme.breakMinutes * 60);
+            compare(countdown.focus, false);
+        }
+        function test_media_control_tracks_pause_and_capabilities() {
+            theme.widgetEnabled = ["media"];
+            wait(20);
+            const toggle = findChild(board, "widgetMediaToggle");
+            mouseClick(toggle);
+            compare(media.playing, false);
+            compare(media.toggles, 1);
+            compare(toggle.symbol, "play");
+            media.canToggle = false;
+            mouseClick(toggle);
+            compare(media.toggles, 1);
+        }
+        function test_narrow_short_viewport_scrolls_to_all_four_widgets() {
+            theme.widgetEnabled = ["clock", "timer", "memo", "media"];
+            theme.widgetSize = "compact";
+            viewport.width = 300;
+            viewport.height = 260;
+            wait(30);
+            verify(board.implicitHeight > viewport.height);
+            compare(board.width, viewport.availableWidth);
+            verify(viewport.contentHeight > viewport.availableHeight);
+            viewport.contentItem.contentY = viewport.contentHeight - viewport.availableHeight;
+            wait(20);
+            const toggle = findChild(board, "widgetMediaToggle");
+            const point = toggle.mapToItem(viewport, toggle.width / 2, toggle.height / 2);
+            verify(point.y >= 0 && point.y <= viewport.height, "last card stays reachable by scrolling");
+            mouseClick(toggle);
+            compare(media.toggles, 1);
+        }
+    }
+}

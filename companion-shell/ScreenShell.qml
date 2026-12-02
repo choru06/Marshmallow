@@ -18,6 +18,7 @@ Scope {
     property bool blurAvailable: false
     readonly property color panelColor: theme.surfaceColor(blurAvailable)
     property string page: ""
+    property string appearanceSection: "appearance"
     property string displayedPage: ""
     onPageChanged: if (page !== "") displayedPage = page
     property var shortcuts: []
@@ -50,7 +51,8 @@ Scope {
     property bool fullscreenWindow: false
     property string activeAppId: ""
     readonly property var activeEntry: activeAppId ? (Artwork.AppIcons.entries[activeAppId] || null) : null
-    readonly property bool shellFocused: page !== "" || overlay.visible || dockKeyboardGrant || (dockKeyboard && dockShown)
+    readonly property bool shellFocused: page !== "" || overlay.visible || (island.expanded && island.Window.active)
+                                        || desktopWidgets.keyboardActive || dockKeyboardGrant || (dockKeyboard && dockShown)
     readonly property bool shellHeld: shellFocus.count > 0
     property bool countedFocus: false
     function syncWindowState() {
@@ -65,6 +67,12 @@ Scope {
 
     // Island sources. Each loads on its own so a missing service only hides its part.
     Loader { id: mediaState; source: Qt.resolvedUrl("MediaState.qml") }
+    Binding {
+        target: mediaState.item
+        property: "trackProgress"
+        value: island.expanded && islandWindow.visible && island.hasMedia
+        when: mediaState.item !== null
+    }
     Loader { id: volumeState; source: Qt.resolvedUrl("VolumeState.qml") }
     property int shownLevel: -1
     property string islandNotice: ""
@@ -85,7 +93,7 @@ Scope {
     Timer { id: firstNotice; interval: 9000; onTriggered: scene.islandNotice = "" }
     Timer { id: levelRest; interval: 1600; onTriggered: scene.shownLevel = -1 }
     Timer { id: noticeRest; interval: 2600; onTriggered: scene.islandNotice = "" }
-    function showNotice(text) { islandNotice = text; noticeRest.restart(); }
+    function showNotice(text) { firstNotice.stop(); islandNotice = text; noticeRest.restart(); }
     Connections {
         target: volumeState.item
         ignoreUnknownSignals: true
@@ -241,6 +249,9 @@ Scope {
         function searchApps(text: string): void { scene.initialQuery = text; scene.openPage("apps"); }
         function showWindows(): void { scene.openPage("windows"); }
         function showAppearance(): void { scene.openPage("appearance"); }
+        function showWidgets(): void { scene.openCustomization("widgets"); }
+        function showIslandSettings(): void { scene.openCustomization("island"); }
+        function showProfiles(): void { scene.openCustomization("profiles"); }
         function showMemo(): void { scene.openPage("memo"); }
         function showTips(): void { scene.openPage("tips"); }
         function showCalendar(): void { scene.openPage("controls"); scene.calendarOpen = true; }
@@ -254,12 +265,20 @@ Scope {
         function pageState(): string { return scene.page + ":" + (content.item ? "ready" : "empty"); }
         function startTimer(minutes: int): void { if (minutes > 0 && minutes <= 180) scene.shellTimer.start(minutes); }
         function cancelTimer(): void { scene.shellTimer.cancel(); }
+        function pauseTimer(): void { scene.shellTimer.pause(); }
+        function resumeTimer(): void { scene.shellTimer.resume(); }
+        function startBreak(): void { scene.shellTimer.startBreak(); }
         function startFocus(minutes: int): void { if (minutes > 0 && minutes <= 180) scene.shellTimer.startFocus(minutes); }
-        function toggleIsland(): void { if (island.hasTimer || island.hasMedia) island.expanded = !island.expanded; }
+        function toggleIsland(): void { island.toggleExpanded(); }
     }
 
+    function openCustomization(section) {
+        appearanceSection = ["appearance", "widgets", "island", "profiles"].includes(section) ? section : "appearance";
+        openPage("appearance");
+    }
     function openPage(name) {
         if (notificationBusy || (content.item && content.item.operationBusy)) return;
+        island.collapse();
         dockPending = false;
         dismissDock();
         page = name;
@@ -516,7 +535,7 @@ Scope {
         knownNotes = noteCount;
     }
     Timer { id: calmDown; interval: 3200; onTriggered: scene.cheering = false }
-    TodayCard { shell: scene }
+    DesktopWidgets { id: desktopWidgets; shell: scene; media: mediaState.item }
     // The flat bar behind the chips while a window is maximized. It sits one layer below them.
     PanelWindow {
         screen: scene.targetScreen
@@ -626,7 +645,12 @@ Scope {
         screen: scene.targetScreen
         visible: !scene.fullscreenWindow && (island.active || island.body.opacity > 0)
         anchors.top: true
-        margins.top: scene.flatClock ? 0 : islandShadowPad
+        // Leave the app and status chips usable, including on portrait displays.
+        readonly property real compactSafeWidth: Math.max(0, scene.targetScreen.width
+            - 2 * (Math.max(lead.implicitWidth + lead.margins.left, top.implicitWidth + top.margins.right) + 8))
+        readonly property bool separateRow: island.expanded || compactSafeWidth < 104
+        margins.top: separateRow ? Math.max(lead.implicitHeight, top.implicitHeight) + 8
+                                 : scene.flatClock ? 0 : islandShadowPad
         readonly property int islandShadowPad: 22
         implicitWidth: island.width + 2 * islandShadowPad
         implicitHeight: island.height + islandShadowPad
@@ -639,18 +663,24 @@ Scope {
         }
         exclusionMode: ExclusionMode.Ignore
         WlrLayershell.namespace: "marshmallow-island"
-        WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+        WlrLayershell.keyboardFocus: island.expanded ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
         WlrLayershell.layer: WlrLayer.Overlay
         Island {
             id: island
             x: islandWindow.islandShadowPad
             y: 0
             theme: scene.theme
+            availableWidth: islandWindow.separateRow
+                ? Math.max(1, scene.targetScreen.width - 2 * islandWindow.islandShadowPad - 16)
+                : islandWindow.compactSafeWidth
+            availableHeight: Math.max(48, scene.targetScreen.height - islandWindow.margins.top - islandWindow.islandShadowPad - 8)
+            compactHeight: scene.flatClock && !islandWindow.separateRow ? 32 : 48
             timer: scene.shellTimer
             media: mediaState.item
             level: scene.shownLevel
             levelMuted: volumeState.item ? volumeState.item.muted === true : false
             notice: scene.islandNotice
+            onExpandedChanged: if (expanded) Qt.callLater(() => island.forceActiveFocus(Qt.OtherFocusReason))
         }
     }
     PanelWindow {
