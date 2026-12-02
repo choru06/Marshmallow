@@ -313,7 +313,7 @@ FocusScope {
                             Layout.fillWidth: true
                             objectName: "sheetTitle"
                             text: view.shown === "controls" ? Qt.formatTime(view.stateModel.clock.date, "HH:mm")
-                                : view.shown === "motion" ? "디저트 모션 스튜디오" : view.shown === "app-lab" ? "앱 꾸미기 실험실"
+                                : view.shown === "motion" ? "모션 스튜디오" : view.shown === "app-lab" ? "앱 꾸미기 실험실"
                                 : view.shown === "weather" ? "날씨와 배경" : view.shown === "tools" ? "빠른 도구" : view.shown === "capture" ? "화면 캡처"
                                 : view.wide ? "모양과 움직임" : view.shown === "notifications" ? "알림" : view.shown === "memo" ? "메모" : view.shown === "tasks" ? "할 일" : view.shown === "tips" ? "처음 쓰는 법"
                                 : view.choosingPair ? "두 창 나란히" : "열린 창"
