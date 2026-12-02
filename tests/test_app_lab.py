@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -284,6 +285,29 @@ class AppLabTests(unittest.TestCase):
         dark = json.loads((ROOT / "source/dark-palettes.json").read_text())["Cream"]
         self.assertIn(dark["window"].upper(), style)
         self.assertIn("22px", style)
+
+    def test_theme_cache_is_pruned_without_removing_recent_or_current_themes(self):
+        themes = self.manager.store.cache / "themes"
+        self.request("launch", profile={"engine": "qt"})
+        current = Path(self.launched[0][0][2]).parent
+        old = time.time() - 30 * 24 * 3600
+        for index in range(200):
+            folder = themes / f"theme-{index:024x}"
+            folder.mkdir()
+            (folder / "qt.qss").write_text("old")
+            os.utime(folder, (old + index, old + index))
+        recent = themes / ("theme-" + "f" * 24)
+        recent.mkdir()
+        keep = themes / "personal-notes"
+        keep.mkdir()
+        os.utime(current, (old - 1, old - 1))
+        self.request("launch", profile={"engine": "qt"})
+        remaining = {path.name for path in themes.iterdir()}
+        self.assertIn(current.name, remaining, "the theme just launched is kept")
+        self.assertIn(recent.name, remaining, "a theme used today may still be in use")
+        self.assertIn(keep.name, remaining)
+        self.assertLessEqual(len([name for name in remaining if name.startswith("theme-")]), 65)
+        self.assertIn(f"theme-{199:024x}", remaining, "the newest old themes are kept")
 
     def test_launch_metadata_failure_cannot_start_an_app_then_report_failure(self):
         self.manager._icons = None
