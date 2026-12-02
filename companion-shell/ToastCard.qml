@@ -56,7 +56,7 @@ FocusScope {
     Component.onCompleted: {
         layoutY = y;
         motionReady = true;
-        Qt.callLater(() => { layoutY = y; layoutReady = true; });
+        firstLayout.start();
         if (floating) startEntrance();
     }
     onYChanged: {
@@ -73,6 +73,13 @@ FocusScope {
         layoutY = y;
     }
     onInteractingChanged: if (interacting) { finishEntrance(); finishRestack(); }
+    // Not Qt.callLater: a card replaced or expired in the same turn is gone
+    // before the call runs, and a closure would then read a dead context.
+    Timer {
+        id: firstLayout
+        interval: 0
+        onTriggered: { card.layoutY = card.y; card.layoutReady = true; }
+    }
 
     function finishRestack() { restack.stop(); stackOffsetY = 0; }
 
