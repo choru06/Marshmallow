@@ -37,6 +37,20 @@ sh companion-shell/start.sh --run
 python3 touch_session.py install --autostart --desktop-font --gtk3 --apply
 ```
 
+이미 설치한 같은 베타의 새 배포본에서는 `python3 touch_session.py status`로 상태를 보고,
+`python3 touch_session.py update`로 변경 범위를 확인한 뒤 `--apply`를 붙여 갱신합니다.
+기존 자동 시작·글꼴·GTK 선택과 개인 설정을 유지합니다. [업데이트 안내](docs/UPDATES.ko.md)
+
+### 계산과 캡처를 빠르게
+
+제어 센터의 **빠른 도구**에서 단위 변환, 비율을 유지한 이미지 크기, 백분율, 색상 코드·대비,
+날짜 차이와 며칠 뒤 날짜를 계산하고 결과를 복사할 수 있습니다. 앱 검색창에서 `단위`, `비율`,
+`색상 코드`, `날짜`로도 엽니다. 계산은 기기 안에서 처리합니다.
+
+**화면 캡처**에는 전체 화면·영역·활성 창, 3초·5초 지연, 마우스 포인터 포함과 취소를 추가했습니다.
+최근 결과의 이미지·폴더를 열거나 경로를 복사할 수 있습니다. Spectacle이 필요합니다.
+[기능별 사용법·미리보기·검증 범위](docs/EVERYDAY-TOOLS.ko.md)
+
 ## 태블릿에서
 
 | 하고 싶은 일 | 조작 |
