@@ -70,7 +70,9 @@ ColumnLayout {
         ["Game", "게임"], ["Utility", "도구"], ["Settings", "설정"]
     ]
     readonly property var searchIndex: Logic.buildIndex(Array.from(DesktopEntries.applications.values))
-    readonly property var entries: Logic.matches(searchIndex, search.text, category)
+    // Typing searches every app; the chips only narrow browsing.
+    readonly property bool searching: search.text.trim() !== ""
+    readonly property var entries: Logic.matches(searchIndex, search.text, searching ? "" : category)
     readonly property string categoryName: (categories.find(option => option[0] === category) || categories[0])[1]
     readonly property int categoryIndex: Math.max(0, categories.findIndex(item => item[0] === category))
     property var menuEntry: null
@@ -138,8 +140,11 @@ ColumnLayout {
         if (typed.length === 0) return [];
         const s = stateModel;
         const found = [];
+        // One letter ("c", "d") must not fill the list with unrelated actions:
+        // a prefix counts from two characters, a whole word always does.
         const offer = (words, label, hint, symbol, run) => {
-            if (found.length < 3 && words.some(word => word.startsWith(typed) || typed.startsWith(word)))
+            if (found.length < 3 && words.some(word => typed.startsWith(word)
+                    || (typed.length >= 2 && word.startsWith(typed))))
                 found.push({label: label, hint: hint, symbol: symbol, run: run});
         };
         const minutes = /^(?:타이머\s*)?(\d{1,3})\s*분?$/.exec(typed);
@@ -435,7 +440,7 @@ ColumnLayout {
                     objectName: "category-" + index
                     theme: library.theme
                     text: modelData[1]
-                    accent: modelData[0] === library.category
+                    accent: modelData[0] === (library.searching ? "" : library.category)
                     Accessible.checkable: true
                     Accessible.checked: accent
                     plain: true
@@ -669,11 +674,14 @@ ColumnLayout {
         }
     }
     RowLayout {
+        objectName: "categoryEmptyRow"
+        // The chips already name the category; a count adds nothing.
+        visible: library.category !== "" && !library.searching && library.entries.length === 0
         Layout.fillWidth: true
         spacing: 8
         Text {
             Layout.fillWidth: true
-            text: library.categoryName + " · " + library.entries.length + "개 앱"
+            text: library.categoryName + "에 앱이 없습니다."
             color: library.theme.secondary
             font.family: library.theme.fontFamily
             font.variableAxes: library.theme.fontAxes(Font.Normal)
@@ -682,8 +690,7 @@ ColumnLayout {
         }
         TouchButton {
             theme: library.theme
-            visible: library.category !== "" && library.entries.length === 0
-            text: "전체에서 찾기"
+            text: "전체 보기"
             plain: true
             onClicked: { library.category = ""; search.forceActiveFocus(Qt.OtherFocusReason); }
         }
@@ -931,7 +938,7 @@ ColumnLayout {
                 }
             }
             Mascot {
-                visible: grid.count === 0 && library.answer === "" && library.actions.length === 0
+                visible: grid.count === 0 && library.searching && library.answer === "" && library.actions.length === 0
                 anchors.horizontalCenter: parent.horizontalCenter
                 y: Math.max(0, parent.height / 2 - height - 22)
                 theme: library.theme
@@ -941,8 +948,8 @@ ColumnLayout {
                 y: parent.height / 2 + 2
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
-                visible: grid.count === 0 && library.answer === "" && library.actions.length === 0
-                text: search.text.trim() ? "검색 결과가 없습니다." : "이 분류에 표시할 앱이 없습니다."
+                visible: grid.count === 0 && library.searching && library.answer === "" && library.actions.length === 0
+                text: "검색 결과가 없습니다."
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
                 color: library.theme.secondary
@@ -951,17 +958,5 @@ ColumnLayout {
                 font.pixelSize: library.theme.typeScale.body
             }
         }
-    }
-    Text {
-        Layout.fillWidth: true
-        Layout.bottomMargin: 12
-        horizontalAlignment: Text.AlignHCenter
-        text: (library.theme.touchGesturesEnabled === false ? "위의 분류 버튼으로 앱을 찾습니다. " : "앱 목록을 좌우로 밀어 분류를 바꿉니다. ")
-            + "앱을 길게 누르거나 ⋯를 누르면 메뉴가 열립니다."
-        wrapMode: Text.Wrap
-        color: library.theme.secondary
-        font.family: library.theme.fontFamily
-        font.variableAxes: library.theme.fontAxes(Font.Normal)
-        font.pixelSize: library.theme.typeScale.caption
     }
 }
