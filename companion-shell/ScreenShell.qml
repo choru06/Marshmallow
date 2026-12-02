@@ -59,6 +59,8 @@ Scope {
     required property var shellTimer
     required property var deviceState
     property var notificationState: null
+    property var appLab: null
+    property var weather: null
     // The shell's notification service, or null while Plasma serves notifications.
     property var notify: null
     property bool firstScreen: true
@@ -179,7 +181,11 @@ Scope {
         for (const id of runningIds) { if (rows.length < 10) add(id, false); }
         return rows;
     }
-    AppLaunch.AppLauncher { id: pinnedLauncher; dark: scene.theme.isDark === true }
+    AppLaunch.AppLauncher {
+        id: pinnedLauncher
+        dark: scene.theme.isDark === true
+        onLaunchFailed: message => scene.showNotice(message)
+    }
     function togglePinned(entry) {
         const pins = (theme.pinnedApps || []).slice();
         const at = pins.findIndex(id => String(id).toLowerCase() === String(entry.id).toLowerCase());
@@ -291,6 +297,8 @@ Scope {
         function showMotion(): void { scene.openPage("motion"); }
         function showMemo(): void { scene.openPage("memo"); }
         function showTasks(): void { scene.openPage("tasks"); }
+        function showAppLab(): void { scene.openPage("app-lab"); }
+        function showWeather(): void { scene.openPage("weather"); }
         function showTips(): void { scene.openPage("tips"); }
         function showCalendar(): void { scene.openPage("controls"); scene.calendarOpen = true; }
         function showNotifications(): void { scene.openPage(scene.notify ? "notifications" : "controls"); }

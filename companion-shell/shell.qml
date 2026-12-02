@@ -2,11 +2,26 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import "app-icons" as Artwork
+import "weather" as Weather
 
 ShellRoot {
     id: root
     Config { id: palette }
     DeviceState { id: devices }
+    AppLabState {
+        id: appLaboratory
+        theme: palette
+        onConfigurationChanged: Artwork.AppIcons.refreshOverrides()
+    }
+    Weather.WeatherProvider {
+        id: currentWeather
+        enabled: palette.weatherEnabled
+        latitude: palette.weatherLatitude
+        longitude: palette.weatherLongitude
+        locationName: palette.weatherLocationName
+        units: palette.weatherUnits
+    }
     Process {
         id: prepareNotifications
         command: ["python3", Quickshell.shellPath("bridge.py"), "prepare-notifications"]
@@ -65,6 +80,8 @@ ShellRoot {
             shellTimer: countdown
             deviceState: devices
             notificationState: notifier
+            appLab: appLaboratory
+            weather: currentWeather
             notify: notifyCenter.item
             firstScreen: Quickshell.screens.length > 0 && modelData.name === Quickshell.screens[0].name
         }

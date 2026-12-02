@@ -77,8 +77,13 @@ def prepare_component(suite, work):
 def run_suite(command, suite, env):
     with tempfile.TemporaryDirectory(prefix="mm-qml-") as folder:
         work = Path(folder)
-        # Keep storage suites' production imports and delayed FileView completion.
-        if 'import "../../companion-shell' in suite.read_text():
+        text = suite.read_text()
+        if re.search(r"^import QtMultimedia\b", text, re.M):
+            # Deterministic multimedia state stand-ins, only for the video suite.
+            # Weather, GIFs and the settings UI run with the real Qt Quick types.
+            source, imports = suite, QML_TESTS / "video-stubs"
+        elif re.search(r'^import "\.\./\.\./(?:companion-shell|data)[/"]', text, re.M):
+            # Keep storage suites' production imports and delayed FileView completion.
             source, imports = suite, prepare_imports(work / "imports")
         else:
             source, imports = prepare_component(suite, work)

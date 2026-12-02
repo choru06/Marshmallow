@@ -32,11 +32,15 @@ SHA-256 `12e1fea375d27869a686d7432c1e6a38154d394994f5d82ace24f36a7db68333`
 | `art/Aurorae-Native.png`, `art/Dolphin.png`, `art/Workspace.png` | 시험 세션의 예제 창, 파일 관리자와 시험용 폴더. 프로젝트의 창 장식·스타일은 MIT이고 KDE의 파일·도구 아이콘은 해당 제작자의 자료입니다. |
 | `art/Touch-Apps.png`, `art/Touch-QuickSettings.png`, `art/Touch-Windows.png` | 선택형 셸, 기기 설정 및 시험용 창 목록. 화면에는 셸에서 쓰는 Fluent UI 아이콘과 설치된 앱의 아이콘이 함께 나타납니다. |
 | `apps/gtk3/preview-landscape.png`, `apps/gtk3/preview-portrait.png` | GTK 3로 그린 마시멜로 예제 메모장. 예제 내용과 스타일은 MIT이며, GTK의 기본 아이콘은 GNOME 및 해당 제작자의 자료입니다. [GNOME Adwaita Icons](https://gitlab.gnome.org/GNOME/adwaita-icon-theme) |
+| `art/App-Lab.png` | 실제 Qt offscreen 실험실 화면과 설치된 Inkscape의 원본 로고로 생성한 스타일 견본. Inkscape 이름·로고는 해당 제작자의 자료이며, 원본 아이콘 파일은 배포하지 않습니다. [Inkscape](https://inkscape.org/) |
+| `art/Weather-Scenes.png`, `art/Weather-Settings.png` | 프로젝트의 Qt Quick 날씨 장면과 예시 날씨를 주입한 offscreen 설정 화면. 장면 코드는 MIT이며, 캡처의 기온·지역은 시연용입니다. |
 
 시스템 트레이와 Dolphin 등에서 보이는 KDE 아이콘에는 KDE 및 각 아이콘 제작자의 권리가 적용됩니다. 검증 환경의 Breeze Icons 6.32 패키지는 구성 파일에 따라 LGPL-3.0-or-later와 LGPL-2.1-only를 기재합니다. 독에 보이는 ChatGPT 앱의 OpenAI 로고는 OpenAI의 상표입니다. 앱 보관함에서 보이는 Claude, Firefox, NAVER Whale, CachyOS 등 설치된 앱의 이름·로고도 각 권리자의 자료입니다. [KDE Breeze Icons](https://invent.kde.org/frameworks/breeze-icons) · [OpenAI 브랜드 안내](https://openai.com/brand/)
 
 네 가지 벽지를 모은 디자인 시안의 한글은 시스템에 설치된 Noto Sans CJK KR로 그렸습니다. Noto CJK는 SIL Open Font License 1.1을 따릅니다. [Noto CJK](https://github.com/notofonts/noto-cjk)
 
 KDE Plasma, KWin, KSvg, Qt와 Quickshell은 시스템이 제공하는 실행·렌더링 구성 요소입니다. GTK 3 테마는 설치된 GTK의 Adwaita CSS를 불러옵니다. Firefox·Chromium용 테마는 프로젝트 팔레트에서 생성한 색상 매니페스트입니다. [GTK 스타일 원본](apps/gtk3/gtk.css.in) · [브라우저 테마 생성기](apps/browser/build.py) · [마시멜로의 MIT·CC0 원문 / Project licenses](LICENSE)
+
+날씨 자료는 사용자가 지역을 선택하고 기능을 켰을 때 Open-Meteo에서 가져옵니다. Open-Meteo 자료의 CC BY 4.0 출처 표기와 API 사용 조건은 서비스 정책을 따릅니다. 지역 검색은 GeoNames 자료를 사용하는 Open-Meteo Geocoding API입니다. 무료 공개 API는 비상업 용도에 제공되며 상업적 배포·운영은 별도 서비스 조건을 확인해야 합니다. 앱 화면과 사용 안내에 제공자를 표시합니다. [Open-Meteo 라이선스](https://open-meteo.com/en/licence) · [API 조건](https://open-meteo.com/en/terms) · [지역 검색](https://open-meteo.com/en/docs/geocoding-api)
 
 활성 창의 최대화·전체화면 상태를 읽는 두 QML 파일은 각 파일의 표시대로 Apache-2.0을 사용합니다. [해당 파일과 라이선스](companion-shell/window-state/LICENSE.txt)

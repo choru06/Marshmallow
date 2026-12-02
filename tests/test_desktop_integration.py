@@ -169,6 +169,15 @@ class StartupPreflightTests(unittest.TestCase):
         work = Path(self.temp.name)
         self.shell = work / "companion-shell"
         shutil.copytree(SHELL, self.shell)
+        # The installed bundle also carries the app lab next to companion-shell;
+        # fonts stay absent on purpose.
+        for relative in ("apps/__init__.py", "apps/lab"):
+            source, target = ROOT / relative, work / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if source.is_dir():
+                shutil.copytree(source, target, ignore=shutil.ignore_patterns("__pycache__"))
+            else:
+                shutil.copy2(source, target)
         binaries = work / "bin"
         binaries.mkdir()
         for name, content in {
@@ -195,7 +204,8 @@ class StartupPreflightTests(unittest.TestCase):
         for relative in ("BridgeProcess.qml", "DeviceState.qml", "PairingPanel.qml", "ClockWindowState.qml", "NotificationAction.qml",
                          "window-state/ActiveWindowMonitor.qml", "window-state/qmldir",
                          "notification-center/NotificationCenter.qml", "notification-center/qmldir",
-                         "pairing/backend/windowpair.js"):
+                         "pairing/backend/windowpair.js", "AppLabTransport.qml", "WeatherWidget.qml",
+                         "../apps/lab/cli.py", "weather/WeatherScene.qml"):
             with self.subTest(path=relative):
                 target = self.shell / relative
                 original = target.read_bytes()

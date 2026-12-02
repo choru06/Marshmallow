@@ -7,12 +7,16 @@ import configparser
 import json
 import os
 import re
+import stat
 
 
-def data_dirs():
-    home = Path.home()
-    data_home = Path(os.environ.get("XDG_DATA_HOME") or home / ".local/share")
-    system = os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share"
+def data_dirs(environment=None):
+    env = os.environ if environment is None else environment
+    home = Path(env.get("HOME") or Path.home())
+    data_home = Path(env.get("XDG_DATA_HOME") or home / ".local/share")
+    if not data_home.is_absolute():
+        data_home = home / ".local/share"
+    system = env.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share"
     paths = [data_home, *(Path(p) for p in system.split(":") if p),
              data_home / "flatpak/exports/share", home / ".local/share/flatpak/exports/share",
              Path("/var/lib/flatpak/exports/share")]
@@ -108,21 +112,41 @@ def collect(folder, icons):
         icons.setdefault(path.stem, url)
 
 
+DESKTOP_ENTRY_LIMIT = 128 * 1024
+
+
+def read_desktop_entry(desktop):
+    """Read one desktop file, refusing FIFOs, devices and oversized entries."""
+    # A malformed desktop entry must not block the entire icon scan. Inspect
+    # the opened descriptor, not the path, and bound the read too.
+    descriptor = os.open(desktop, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    with os.fdopen(descriptor, "rb") as entry:
+        info = os.fstat(entry.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > DESKTOP_ENTRY_LIMIT:
+            return None
+        content = entry.read(DESKTOP_ENTRY_LIMIT + 1)
+    if len(content) > DESKTOP_ENTRY_LIMIT:
+        return None
+    return content.decode("utf-8")
+
+
 def desktop_icon_names(desktop):
     """Cache all locale variants; DesktopEntries selects the active locale."""
     escapes = {"s": " ", "n": "\n", "t": "\t", "r": "\r", "\\": "\\"}
-    with desktop.open(encoding="utf-8") as entry:
-        main = False
-        for raw_line in entry:
-            line = raw_line.strip()
-            if line.startswith("["):
-                main = line == "[Desktop Entry]"
-                continue
-            if not main or line.startswith("#"):
-                continue
-            key, separator, value = line.partition("=")
-            if separator and re.fullmatch(r"Icon(?:\[[^\]]+\])?", key.strip()):
-                yield re.sub(r"\\([sntr\\])", lambda match: escapes[match[1]], value.strip())
+    content = read_desktop_entry(desktop)
+    if content is None:
+        return
+    main = False
+    for raw_line in content.splitlines():
+        line = raw_line.strip()
+        if line.startswith("["):
+            main = line == "[Desktop Entry]"
+            continue
+        if not main or line.startswith("#"):
+            continue
+        key, separator, value = line.partition("=")
+        if separator and re.fullmatch(r"Icon(?:\[[^\]]+\])?", key.strip()):
+            yield re.sub(r"\\([sntr\\])", lambda match: escapes[match[1]], value.strip())
 
 
 def desktop_files(folder):
@@ -134,9 +158,12 @@ def desktop_files(folder):
                 yield Path(parent) / filename
 
 
-def original_icons():
-    data = data_dirs()
-    themes = [Path.home() / ".icons/hicolor", *(root / "icons/hicolor" for root in data)]
+def original_icons(environment=None):
+    if environment is None:
+        home, data = Path.home(), data_dirs()
+    else:
+        home, data = Path(environment.get("HOME") or Path.home()), data_dirs(environment)
+    themes = [home / ".icons/hicolor", *(root / "icons/hicolor" for root in data)]
     themes = list(dict.fromkeys(themes))
     # A theme may span XDG roots. Its first readable index governs the layout
     # in all roots, including user overrides without their own index.theme.

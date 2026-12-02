@@ -1,0 +1,316 @@
+// SPDX-License-Identifier: MIT
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import "weather" as Weather
+import "weather/WeatherLogic.js" as WeatherLogic
+
+ColumnLayout {
+    id: settings
+    required property var theme
+    required property var weather
+    readonly property var options: theme.editingOptions
+    readonly property var modes: [["live", "현재 날씨"], ["clear", "맑음"], ["cloudy", "흐림"], ["rain", "비"], ["snow", "눈"], ["storm", "뇌우"], ["fog", "안개"]]
+    signal openLockScreenSettings()
+    signal openWallpaperSettings()
+    spacing: 16
+
+    function chooseLocation(location) {
+        if (!location || !WeatherLogic.validCoordinates(location.latitude, location.longitude)) return false;
+        const name = String(location.label || location.name || "").trim().slice(0, 160);
+        if (!name || typeof theme.setOptions !== "function") return false;
+        return theme.setOptions({weatherEnabled: true, weatherLocationName: name,
+            weatherLatitude: location.latitude, weatherLongitude: location.longitude}, "날씨 지역을 저장했습니다.");
+    }
+    component Caption: Text {
+        Layout.fillWidth: true
+        textFormat: Text.PlainText
+        wrapMode: Text.Wrap
+        color: settings.theme.secondary
+        font.family: settings.theme.fontFamily
+        font.pixelSize: settings.theme.typeScale.caption + 1
+    }
+    component Heading: Text {
+        Layout.fillWidth: true
+        textFormat: Text.PlainText
+        wrapMode: Text.Wrap
+        color: settings.theme.ink
+        font.family: settings.theme.fontFamily
+        font.variableAxes: settings.theme.fontAxes(Font.Bold)
+        font.weight: Font.Bold
+        font.pixelSize: settings.theme.typeScale.body + 1
+        Accessible.role: Accessible.Heading
+    }
+    Caption {
+        text: "지역을 검색하면 입력한 이름을 Open-Meteo에 보냅니다. 검색 결과를 선택하면 날씨가 켜지고, 선택한 좌표로 30분마다 기상 모델 자료를 확인합니다."
+    }
+    GridLayout {
+        Layout.fillWidth: true
+        columns: width >= 620 ? 2 : 1
+        columnSpacing: 24
+        rowSpacing: 24
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.preferredWidth: 1
+            Layout.alignment: Qt.AlignTop
+            spacing: 12
+            Heading { text: "날씨 지역" }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                TextField {
+                    id: search
+                    objectName: "weatherLocationSearch"
+                    Layout.fillWidth: true
+                    implicitHeight: 52
+                    maximumLength: 80
+                    placeholderText: "도시·지역 이름"
+                    Accessible.name: "날씨를 볼 도시 또는 지역 검색"
+                    selectByMouse: true
+                    leftPadding: 14
+                    rightPadding: 14
+                    color: settings.theme.ink
+                    placeholderTextColor: settings.theme.secondary
+                    selectionColor: settings.theme.berry
+                    selectedTextColor: settings.theme.paper
+                    font.family: settings.theme.fontFamily
+                    font.pixelSize: settings.theme.typeScale.control
+                    onAccepted: settings.weather.search(text)
+                    background: Rectangle {
+                        radius: settings.theme.radius
+                        color: settings.theme.card
+                        border.width: search.activeFocus ? 2 : 0
+                        border.color: settings.theme.berry
+                    }
+                }
+                TouchButton {
+                    objectName: "weatherSearch"
+                    theme: settings.theme
+                    baseHeight: 52
+                    text: "검색"
+                    enabled: search.text.trim().length >= 2
+                    onClicked: settings.weather.search(search.text)
+                }
+            }
+            Caption {
+                objectName: "weatherSearchStatus"
+                visible: text !== ""
+                text: settings.weather.searching ? "지역을 검색하고 있습니다…" : settings.weather.searchError
+                color: settings.weather.searchError ? settings.theme.berry : settings.theme.secondary
+                Accessible.role: settings.weather.searchError ? Accessible.AlertMessage : Accessible.StaticText
+            }
+            Repeater {
+                model: settings.weather.results
+                Button {
+                    id: result
+                    required property var modelData
+                    objectName: "weatherLocation_" + modelData.id
+                    Layout.fillWidth: true
+                    implicitHeight: Math.max(64, placeLabel.implicitHeight + 20)
+                    leftPadding: 14
+                    rightPadding: 14
+                    enabled: !settings.theme.optionsSaving && settings.theme.settingsWritable
+                    focusPolicy: Qt.StrongFocus
+                    Accessible.name: modelData.label + ", 이 지역의 날씨 사용"
+                    onClicked: settings.chooseLocation(modelData)
+                    background: PressSurface {
+                        theme: settings.theme
+                        pressed: result.down
+                        hovered: result.hovered
+                        keyboardFocus: result.visualFocus
+                        curve: settings.theme.radius
+                        selected: settings.options.weatherLatitude === result.modelData.latitude
+                            && settings.options.weatherLongitude === result.modelData.longitude && !!settings.options.weatherLocationName
+                    }
+                    contentItem: Text {
+                        id: placeLabel
+                        text: result.modelData.label
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 3
+                        elide: Text.ElideRight
+                        color: settings.theme.ink
+                        font.family: settings.theme.fontFamily
+                        font.pixelSize: settings.theme.typeScale.control
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
+            }
+            Caption {
+                text: settings.theme.weatherLocationName ? "저장한 지역 · " + settings.theme.weatherLocationName : "아직 선택한 지역이 없습니다."
+            }
+            Group {
+                theme: settings.theme
+                ListRow {
+                    objectName: "weatherEnabledToggle"
+                    theme: settings.theme
+                    text: "이 지역의 날씨 사용"
+                    note: settings.options.weatherLocationName ? "30분마다 새로 확인" : "먼저 지역을 선택하세요"
+                    toggle: true
+                    current: settings.options.weatherEnabled
+                    enabled: !!settings.options.weatherLocationName
+                    divider: false
+                    onClicked: settings.theme.toggleOption("weatherEnabled")
+                }
+            }
+            Segmented {
+                objectName: "weatherUnits"
+                theme: settings.theme
+                Layout.fillWidth: true
+                label: "기온 단위"
+                options: [["celsius", "섭씨 °C"], ["fahrenheit", "화씨 °F"]]
+                current: settings.options.weatherUnits
+                onChosen: value => settings.theme.setOption("weatherUnits", value)
+            }
+            TouchButton {
+                objectName: "weatherForgetLocation"
+                theme: settings.theme
+                text: "저장한 지역 지우기"
+                enabled: !!settings.options.weatherLocationName
+                onClicked: settings.theme.setOptions({weatherEnabled: false, weatherLocationName: "", weatherLatitude: 0, weatherLongitude: 0}, "저장한 날씨 지역을 지웠습니다.")
+            }
+            Caption { text: "지역과 날씨 사용 여부는 외형 프리셋에 포함되지 않습니다. 지역 검색 자료: GeoNames · Open-Meteo." }
+            Caption {
+                objectName: "weatherSettingsStatus"
+                text: settings.theme.settingsMessage
+                visible: text !== ""
+                color: settings.theme.berry
+                Accessible.role: Accessible.AlertMessage
+            }
+        }
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.preferredWidth: 1
+            Layout.alignment: Qt.AlignTop
+            spacing: 12
+            Heading { text: "날씨 장면" }
+            Caption {
+                text: "이 화면은 위젯과 셸의 장면 미리보기를 설정합니다. 바탕화면과 잠금화면에서는 ‘마시멜로 날씨·움직이는 배경’ 플러그인을 선택한 뒤 지역과 장면을 각각 설정합니다."
+            }
+            Flow {
+                Layout.fillWidth: true
+                spacing: 8
+                TouchButton {
+                    objectName: "weatherOpenWallpaper"
+                    theme: settings.theme
+                    baseHeight: 48
+                    text: "바탕화면 설정"
+                    onClicked: settings.openWallpaperSettings()
+                }
+                TouchButton {
+                    objectName: "weatherOpenLockScreen"
+                    theme: settings.theme
+                    baseHeight: 48
+                    text: "잠금화면 설정"
+                    onClicked: settings.openLockScreenSettings()
+                }
+            }
+            Caption { text: "바탕화면 설정이 열리지 않으면 바탕화면을 오른쪽 클릭해 배경 설정을 여세요." }
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: 184
+                radius: settings.theme.radius
+                clip: true
+                color: settings.theme.paper
+                Weather.WeatherScene {
+                    objectName: "weatherScenePreview"
+                    anchors.fill: parent
+                    scene: WeatherLogic.resolveScene(settings.options.weatherSceneMode, settings.weather.data)
+                    isDay: !settings.weather.data || settings.weather.data.isDay
+                    animated: settings.options.weatherAnimations && settings.options.animationsEnabled
+                    reducedMotion: settings.options.reducedMotion
+                    intensity: settings.options.weatherIntensity / 100
+                    active: settings.visible
+                    colors: ({paper: settings.theme.paper, card: settings.theme.card, tint: settings.theme.tint,
+                        berry: settings.theme.berry, ink: settings.theme.ink, secondary: settings.theme.secondary})
+                }
+            }
+            Caption {
+                text: settings.options.weatherSceneMode === "live"
+                    ? settings.weather.data ? "현재 날씨 · " + WeatherLogic.conditionLabel(settings.weather.data.code) : "지역의 날씨를 읽으면 장면이 바뀝니다. 지금은 맑은 장면 미리보기입니다."
+                    : "선택한 장면의 미리보기입니다. 실제 날씨 수치는 바뀌지 않습니다."
+            }
+            GridLayout {
+                Layout.fillWidth: true
+                columns: width >= 440 ? 4 : 3
+                columnSpacing: 8
+                rowSpacing: 8
+                Repeater {
+                    model: settings.modes
+                    Button {
+                        id: choice
+                        required property var modelData
+                        objectName: "weatherMode_" + modelData[0]
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        implicitHeight: 48
+                        focusPolicy: Qt.StrongFocus
+                        Accessible.role: Accessible.RadioButton
+                        Accessible.name: modelData[1] + " 장면"
+                        Accessible.checkable: true
+                        Accessible.checked: settings.options.weatherSceneMode === modelData[0]
+                        onClicked: settings.theme.setOption("weatherSceneMode", modelData[0])
+                        background: PressSurface {
+                            theme: settings.theme
+                            selected: settings.options.weatherSceneMode === choice.modelData[0]
+                            keyboardFocus: choice.visualFocus
+                            pressed: choice.down
+                            hovered: choice.hovered
+                            curve: settings.theme.radius
+                        }
+                        contentItem: Text {
+                            text: choice.modelData[1]
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                            color: settings.options.weatherSceneMode === choice.modelData[0] ? settings.theme.berry : settings.theme.ink
+                            font.family: settings.theme.fontFamily
+                            font.pixelSize: settings.theme.typeScale.control
+                            elide: Text.ElideRight
+                        }
+                    }
+                }
+            }
+            Group {
+                theme: settings.theme
+                ListRow {
+                    objectName: "weatherAnimationsToggle"
+                    theme: settings.theme
+                    text: "날씨 움직임"
+                    note: settings.options.reducedMotion ? "움직임 줄이기가 켜져 있습니다" : "햇살·빗방울·내리는 눈"
+                    toggle: true
+                    current: settings.options.weatherAnimations
+                    onClicked: settings.theme.toggleOption("weatherAnimations")
+                }
+                AdjustRow {
+                    theme: settings.theme
+                    title: "장면 강도"
+                    keyName: "weatherIntensity"
+                    value: settings.options.weatherIntensity
+                    minimum: 0
+                    maximum: 100
+                    increment: 10
+                    unit: "%"
+                    divider: false
+                    onSettled: value => settings.theme.setOption("weatherIntensity", value)
+                }
+            }
+            WeatherWidget {
+                theme: settings.theme
+                weather: settings.weather
+                Layout.fillWidth: true
+                compact: true
+                onConfigureRequested: search.forceActiveFocus(Qt.TabFocusReason)
+            }
+        }
+    }
+    TouchButton {
+        objectName: "weatherProviderLink"
+        theme: settings.theme
+        baseHeight: 48
+        text: "날씨 자료 · Open-Meteo"
+        label: "Open-Meteo 날씨 제공자 웹사이트 열기"
+        plain: true
+        onClicked: Qt.openUrlExternally("https://open-meteo.com/")
+    }
+}

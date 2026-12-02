@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import Quickshell
 
 FocusScope {
     id: view
@@ -28,9 +29,9 @@ FocusScope {
     property real reveal: 1
     readonly property string shown: stateModel.displayedPage
     readonly property bool full: shown === "apps"
-    readonly property bool quick: shown === "controls" || shown === "appearance" || shown === "motion" || shown === "notifications" || shown === "memo" || shown === "tasks" || shown === "tips"
+    readonly property bool quick: shown === "controls" || wide || shown === "notifications" || shown === "memo" || shown === "tasks" || shown === "tips"
     readonly property bool sub: wide || shown === "notifications" || shown === "memo" || shown === "tasks" || shown === "tips"
-    readonly property bool wide: shown === "appearance" || shown === "motion"
+    readonly property bool wide: shown === "appearance" || shown === "motion" || shown === "app-lab" || shown === "weather"
     readonly property string backPage: shown === "motion" ? "appearance" : "controls"
     readonly property bool closing: stateModel.page === ""
     readonly property real motionOffset: (1 - reveal) * (closing ? motion.exitY : motion.entryY)
@@ -297,7 +298,8 @@ FocusScope {
                         Text {
                             Layout.fillWidth: true
                             text: view.shown === "controls" ? Qt.formatTime(view.stateModel.clock.date, "HH:mm")
-                                : view.shown === "motion" ? "디저트 모션 스튜디오" : view.wide ? "모양과 움직임" : view.shown === "notifications" ? "알림" : view.shown === "memo" ? "메모" : view.shown === "tasks" ? "할 일" : view.shown === "tips" ? "처음 쓰는 법" : "열린 창"
+                                : view.shown === "motion" ? "디저트 모션 스튜디오" : view.shown === "app-lab" ? "앱 꾸미기 실험실"
+                                : view.shown === "weather" ? "날씨와 배경" : view.wide ? "모양과 움직임" : view.shown === "notifications" ? "알림" : view.shown === "memo" ? "메모" : view.shown === "tasks" ? "할 일" : view.shown === "tips" ? "처음 쓰는 법" : "열린 창"
                             color: view.theme.ink
                             elide: Text.ElideRight
                             font.family: view.theme.fontFamily
@@ -375,7 +377,8 @@ FocusScope {
                     easing.overshoot: motion.overshoot
                 }
                 sourceComponent: view.full ? appsPage : view.shown === "controls" ? controlsPage
-                               : view.shown === "motion" ? motionPage : view.wide ? appearancePage : view.shown === "notifications" ? notificationsPage
+                               : view.shown === "motion" ? motionPage : view.shown === "app-lab" ? appLabPage
+                               : view.shown === "weather" ? weatherPage : view.wide ? appearancePage : view.shown === "notifications" ? notificationsPage
                                : view.shown === "memo" ? memoPage : view.shown === "tasks" ? tasksPage : view.shown === "tips" ? tipsPage : windowsPage
                 Component { id: appsPage; Launcher { stateModel: view.stateModel } }
                 Component { id: controlsPage; Controls { stateModel: view.stateModel } }
@@ -384,6 +387,35 @@ FocusScope {
                 Component { id: memoPage; Memo { stateModel: view.stateModel } }
                 Component { id: tipsPage; Tips { stateModel: view.stateModel } }
                 Component { id: motionPage; MotionSettings { theme: view.theme } }
+                Component {
+                    id: appLabPage
+                    Item {
+                        implicitHeight: laboratory.implicitHeight
+                        FocusScrollView {
+                            id: laboratoryScroll
+                            anchors.fill: parent
+                            AppLab { id: laboratory; width: laboratoryScroll.availableWidth; theme: view.theme; lab: view.stateModel.appLab }
+                        }
+                    }
+                }
+                Component {
+                    id: weatherPage
+                    Item {
+                        implicitHeight: settings.implicitHeight
+                        FocusScrollView {
+                            id: weatherScroll
+                            anchors.fill: parent
+                            WeatherSettings {
+                                id: settings
+                                width: weatherScroll.availableWidth
+                                theme: view.theme
+                                weather: view.stateModel.weather
+                                onOpenWallpaperSettings: Quickshell.execDetached(["systemsettings", "kcm_wallpaper"])
+                                onOpenLockScreenSettings: Quickshell.execDetached(["systemsettings", "kcm_screenlocker"])
+                            }
+                        }
+                    }
+                }
                 Component {
                     id: tasksPage
                     Item {

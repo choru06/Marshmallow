@@ -18,7 +18,7 @@ equal(defaults.effectStrength, 55);
 equal(defaults.surfaceMaterials, {panel: "inherit", dock: "inherit", widget: "inherit", control: "inherit"});
 equal(defaults.pressResponse, "classic");
 equal(defaults.favoriteThemes, []);
-equal(defaults.widgetOrder, ["clock", "timer", "memo", "media", "calendar", "tasks"]);
+equal(defaults.widgetOrder, ["clock", "timer", "memo", "media", "calendar", "tasks", "weather"]);
 equal(defaults.widgetEnabled, ["clock", "timer"]);
 equal(defaults.islandAutoCollapseSeconds, 6);
 equal(schema.normalize(null), plain(defaults));
@@ -56,7 +56,7 @@ const hostile = schema.normalize({widgetOrder: ["media", "bad", "media", {}, "me
     islandWidth: Infinity, islandAutoCollapseSeconds: -20, focusMinutes: 600, breakMinutes: 0,
     nightStartHour: 99, nightEndHour: "6", shellNotifications: "yes", memo: "a".repeat(3000),
     pinnedApps: ["valid.app", "valid.app", "bad;command", "../path"], customProfiles: null});
-equal(hostile.widgetOrder, ["media", "memo", "clock", "timer", "calendar", "tasks"]);
+equal(hostile.widgetOrder, ["media", "memo", "clock", "timer", "calendar", "tasks", "weather"]);
 equal(hostile.widgetEnabled, ["memo"]);
 equal(hostile.islandWidth, 360);
 equal(hostile.islandAutoCollapseSeconds, 0);
@@ -113,13 +113,39 @@ const current = schema.normalize({flavour: "Mint", memo: "private", recentApps: 
     pressResponse: "tilt", widgetOrder: ["memo", "clock", "timer", "media"]});
 const backup = JSON.parse(schema.exportProfile(current));
 equal(backup.format, "marshmallow-customization");
-for (const key of ["memo", "recentApps", "pinnedApps", "doNotDisturb", "shellNotifications", "tipsSeen", "tasks", "customProfiles", "favoriteThemes"]) {
+for (const key of ["memo", "tasks", "recentApps", "pinnedApps", "doNotDisturb", "shellNotifications", "tipsSeen", "customProfiles", "favoriteThemes",
+                  "weatherEnabled", "weatherLocationName", "weatherLatitude", "weatherLongitude"]) {
     equal(Object.hasOwn(backup.settings, key), false);
 }
 equal(schema.importProfile(JSON.stringify(backup)), backup.settings);
 equal(schema.importProfile(JSON.stringify({format: backup.format, version: 1, settings: {flavour: "Cream"}})), {flavour: "Cream"});
 equal(schema.importProfile(JSON.stringify({...backup, settings: {customAccent: "#aBcDeF", customTint: "#f1e2d3"}})),
     {customAccent: "#ABCDEF", customTint: "#F1E2D3"});
+// Older four- and six-widget orders gain the weather widget at the end; it stays disabled.
+equal(schema.importProfile(JSON.stringify({...backup, settings: {widgetOrder: ["media", "memo", "timer", "clock"]}})),
+    {widgetOrder: ["media", "memo", "timer", "clock", "calendar", "tasks", "weather"]});
+equal(schema.importProfile(JSON.stringify({...backup, settings: {widgetOrder: ["tasks", "calendar", "clock", "timer", "memo", "media"]}})),
+    {widgetOrder: ["tasks", "calendar", "clock", "timer", "memo", "media", "weather"]});
+rejects(() => schema.importProfile(JSON.stringify({...backup, settings: {widgetOrder: ["clock", "clock", "memo", "media"]}})), /설정|범위/);
+rejects(() => schema.importProfile(JSON.stringify({...backup, settings: {widgetOrder: ["clock", "timer", "memo", "calendar"]}})), /설정|범위/);
+equal(defaults.widgetEnabled.includes("weather"), false);
+// Weather never reaches the network without an explicit, valid saved location.
+equal(defaults.weatherEnabled, false);
+equal(schema.normalize({weatherEnabled: true}).weatherEnabled, false);
+const located = {weatherEnabled: true, weatherLocationName: "서울", weatherLatitude: 37.57, weatherLongitude: 126.98};
+equal(schema.normalize(located).weatherEnabled, true);
+equal(schema.normalize({...located, weatherLatitude: 100}).weatherLocationName, "");
+equal(schema.normalize({...located, weatherLongitude: NaN}).weatherEnabled, false);
+equal(schema.normalize({...located, weatherLocationName: "도시\n이름"}).weatherEnabled, false);
+equal(schema.normalize({weatherSceneMode: "snow", weatherIntensity: 500, weatherUnits: "kelvin"}).weatherIntensity, 100);
+equal(schema.normalize({weatherSceneMode: "snow"}).weatherSceneMode, "snow");
+equal(schema.normalize({weatherUnits: "kelvin"}).weatherUnits, "celsius");
+for (const key of ["weatherEnabled", "weatherLocationName", "weatherLatitude", "weatherLongitude"])
+    equal(Object.hasOwn(JSON.parse(schema.exportProfile(schema.normalize(located))).settings, key), false);
+for (const values of [{weatherEnabled: true}, {weatherLatitude: 37}, {weatherIntensity: 101}, {weatherSceneMode: "tornado"},
+    {weatherUnits: "kelvin"}]) {
+    rejects(() => schema.importProfile(JSON.stringify({...backup, settings: values})), /설정|범위/);
+}
 rejects(() => schema.importProfile("{"), /JSON/);
 for (const value of [null, [], {version: 1, settings: {}}, {...backup, version: 999}, {...backup, settings: []},
     {...backup, version: "1"}, {...backup, extra: "unknown"}]) {
