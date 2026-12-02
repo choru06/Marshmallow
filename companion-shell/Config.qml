@@ -442,7 +442,7 @@ Scope {
     }
     function applyThemeRecipe(id) {
         const values = ThemeCatalog.recipe(id);
-        return values ? changeTheme(values, "테마를 적용했습니다. 재질과 장식을 자유롭게 조합해 보세요.") : false;
+        return values ? changeTheme(values, "테마를 적용했습니다.") : false;
     }
     function changeTheme(values, message) {
         if (!settingsWritable) return setOptions(values, message);
@@ -452,7 +452,7 @@ Scope {
     }
     function shuffleTheme(keepColors) {
         const values = ThemeCatalog.surprise(currentOptions(), Math.floor(Math.random() * 4294967296), keepColors === true);
-        return changeTheme(values, keepColors ? "색상은 그대로, 새로운 재질과 장식을 골랐습니다." : "새로운 조합을 골랐습니다. 마음에 들면 프리셋으로 저장해 보세요.");
+        return changeTheme(values, keepColors ? "재질과 장식을 바꿨습니다. 색상은 그대로입니다." : "새 조합을 골랐습니다.");
     }
     function undoThemeChange() {
         if (!canUndoTheme) return false;
