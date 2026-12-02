@@ -1,0 +1,240 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Read-only session prerequisites; never start the shell or activate a service."""
+
+import argparse
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+SHELL_DIR = Path(__file__).resolve().parent
+
+# These are bundled prerequisites, not proof that a Qt plugin or a device works.
+# The file list is read from start.sh, so --doctor and --check always require
+# exactly the same files. Groups only label the report.
+TOOL_FILES = frozenset("""
+    ToolsPanel.qml ToolPage.qml ToolLabel.qml ToolField.qml ToolChoice.qml ToolResult.qml
+    ToolMath.js UnitTool.qml RatioTool.qml ColorTool.qml CivilDate.js DateCalculator.qml
+""".split())
+CAPTURE_FILES = frozenset("CaptureState.qml CaptureSurface.qml CapturePanel.qml capture.py".split())
+INTEGRATION_FILES = frozenset("""
+    NotificationAction.qml notification-center/NotificationCenter.qml
+    notification-center/qmldir notification-center/open_history.py
+    ClockWindowState.qml window-state/ActiveWindowState.qml
+    window-state/ActiveWindowMonitor.qml window-state/qmldir
+    PairingPanel.qml pairing/backend/pairctl.py pairing/backend/windowpair.js
+""".split())
+FILE_GROUPS = (
+    ("shell", "셸 핵심 파일", None),
+    ("motion", "모션 파일", lambda name: name.startswith("Motion") or name == "motion.js"),
+    ("tools", "빠른 도구 파일", lambda name: name in TOOL_FILES),
+    ("capture", "화면 캡처 파일", lambda name: name in CAPTURE_FILES),
+    ("app-lab", "앱 꾸미기 실험실 파일", lambda name: name.startswith(("AppLab", "../apps/"))),
+    ("weather", "날씨 파일", lambda name: name.startswith(("weather/", "Weather"))),
+    ("integration", "KDE 연결 파일", lambda name: name in INTEGRATION_FILES),
+    ("icons", "아이콘 파일", lambda name: name.startswith("icons/") and name.endswith(".svg")),
+)
+START_FILE_LIST = re.compile(r"^for file in (.+?); do$", re.MULTILINE | re.DOTALL)
+
+
+def required_files(shell_dir=SHELL_DIR):
+    """Return start.sh's required bundle files, or None when it cannot be read."""
+    try:
+        text = (Path(shell_dir) / "start.sh").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    match = START_FILE_LIST.search(text)
+    if not match:
+        return None
+    names = match.group(1).replace("\\\n", " ").split()
+    if not names or any(name.startswith("/") or "\0" in name or "$" in name for name in names):
+        return None
+    return list(dict.fromkeys(names))
+
+
+def grouped_files(names):
+    groups = {key: [] for key, _, _ in FILE_GROUPS}
+    for name in names:
+        key = next((key for key, _, match in FILE_GROUPS[1:] if match(name)), "shell")
+        groups[key].append(name)
+    return groups
+
+
+OPTIONAL_TOOLS = (
+    ("audio", "음량", ("wpctl",), "WirePlumber와 기본 오디오 출력을 확인하세요."),
+    ("brightness", "밝기", ("brightnessctl",), "brightnessctl과 조절 가능한 밝기 장치를 확인하세요."),
+    ("wifi", "Wi-Fi", ("nmcli",), "NetworkManager의 nmcli가 필요합니다."),
+    ("bluetooth", "블루투스", ("bluetoothctl",), "BlueZ의 bluetoothctl이 필요합니다."),
+    ("dnd", "Plasma 방해 금지", ("kreadconfig6", "kwriteconfig6"), "KDE Frameworks 6 설정 도구가 필요합니다."),
+    ("settings", "KDE 설정 열기", ("systemsettings",), "Plasma 시스템 설정과 해당 설정 모듈을 확인하세요."),
+    ("capture", "화면 캡처", ("spectacle",), "KDE Spectacle을 설치한 뒤 셸을 다시 여세요."),
+    ("open", "캡처 결과 열기", ("xdg-open",), "xdg-utils를 확인하세요. 파일 경로 복사는 계속 사용할 수 있습니다."),
+    ("lock", "화면 잠금", ("loginctl",), "systemd의 loginctl이 필요합니다."),
+    ("timer", "타이머 시스템 알림", ("notify-send",), "libnotify의 notify-send가 필요합니다."),
+    ("search-copy", "앱 검색 계산 결과 복사", ("wl-copy",), "wl-clipboard가 필요합니다. 빠른 도구는 Quickshell 클립보드를 씁니다."),
+)
+SERVICES = (
+    ("kwin", "KWin 세션", "org.kde.KWin", True),
+    ("plasma", "Plasma 알림 연결", "org.kde.plasmashell", False),
+    ("shortcuts", "KWin 단축 동작", "org.kde.kglobalaccel", False),
+)
+LABELS = {"pass": "확인", "warn": "선택", "fail": "필수", "skip": "미확인"}
+
+
+def readable_file(path):
+    try:
+        return path.is_file() and os.access(path, os.R_OK)
+    except OSError:
+        return False
+
+
+def wayland_socket(environ):
+    display = environ.get("WAYLAND_DISPLAY", "")
+    if not display:
+        return False
+    path = Path(display)
+    if not path.is_absolute():
+        runtime = environ.get("XDG_RUNTIME_DIR", "")
+        if not runtime or not Path(runtime).is_absolute():
+            return False
+        path = Path(runtime) / path
+    try:
+        return stat.S_ISSOCK(path.stat().st_mode)
+    except (OSError, ValueError):
+        return False
+
+
+def service_owner(busctl, service):
+    """Ask only the bus daemon, with a bounded wait and activation disabled."""
+    try:
+        result = subprocess.run(
+            [busctl, "--user", "--auto-start=no", "--allow-interactive-authorization=no",
+             "--timeout=2", "--json=short", "call", "org.freedesktop.DBus",
+             "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner", "s", service],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+            encoding="utf-8", errors="replace", timeout=3, check=False,
+        )
+        if result.returncode:
+            return None
+        reply = json.loads(result.stdout)
+        if (isinstance(reply, dict) and reply.get("type") == "b"
+                and isinstance(reply.get("data"), list) and len(reply["data"]) == 1
+                and type(reply["data"][0]) is bool):
+            return reply["data"][0]
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def module_available(name):
+    # Do not import pairing helpers or connect to KWin while probing Python.
+    try:
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, OSError, ValueError):
+        return False
+
+
+def collect(shell_dir=SHELL_DIR, environ=None):
+    environ = os.environ if environ is None else environ
+    shell_dir = Path(shell_dir)
+    checks = []
+
+    def add(key, group, title, status, message, hint=""):
+        checks.append(dict(id=key, group=group, title=title, status=status,
+                           message=message, hint=hint if status != "pass" else ""))
+
+    python_ready = sys.version_info >= (3, 9)
+    add("python", "필수 실행 환경", "Python 3.9 이상", "pass" if python_ready else "fail",
+        "필요한 Python 버전을 사용합니다." if python_ready else "현재 Python은 셸 helper에 필요한 버전보다 오래됐습니다.",
+        "python3 명령이 Python 3.9 이상을 실행하는지 확인하세요.")
+    commands = {name: shutil.which(name) for name in
+                {"qs", "busctl", *(tool for _, _, names, _ in OPTIONAL_TOOLS for tool in names)}}
+    for name, hint in (("qs", "Quickshell을 설치하고 qs 명령이 PATH에 있는지 확인하세요."),
+                       ("busctl", "systemd의 busctl 명령을 확인하세요.")):
+        add("command-" + name, "필수 실행 환경", name,
+            "pass" if commands[name] else "fail", "명령을 찾았습니다." if commands[name] else "명령을 찾지 못했습니다.", hint)
+
+    has_wayland = wayland_socket(environ)
+    add("wayland", "현재 세션", "Wayland 소켓", "pass" if has_wayland else "fail",
+        "현재 세션의 Wayland 소켓이 있습니다." if has_wayland else "현재 세션의 Wayland 소켓을 확인하지 못했습니다.",
+        "Plasma Wayland에 로그인한 사용자의 터미널에서 실행하세요. sudo로 실행하지 마세요.")
+    for key, label, service, required in SERVICES:
+        if not commands["busctl"]:
+            add("service-" + key, "현재 세션", label, "skip", "busctl이 없어 확인하지 못했습니다.",
+                "busctl을 준비한 뒤 다시 점검하세요.")
+            continue
+        owner = service_owner(commands["busctl"], service)
+        add("service-" + key, "현재 세션", label,
+            "pass" if owner is True else "fail" if required else "warn",
+            "현재 사용자 버스에 연결돼 있습니다." if owner is True else
+            "현재 사용자 버스에 연결돼 있지 않습니다." if owner is False else "현재 사용자 버스에서 확인하지 못했습니다.",
+            "Plasma Wayland 세션의 터미널에서 다시 확인하세요. 점검 도구는 서비스를 시작하지 않습니다.")
+
+    names = required_files(shell_dir)
+    if names is None:
+        add("files-shell", "배포 파일", "셸 핵심 파일", "fail", "start.sh에서 필수 파일 목록을 읽지 못했습니다.",
+            "새 배포본을 다시 받거나 설치 업데이트를 확인하세요. 개인 설정 파일은 별도입니다.")
+    else:
+        groups = grouped_files(names)
+        for key, title, _ in FILE_GROUPS:
+            paths = groups[key]
+            if not paths:
+                continue
+            missing = [name for name in paths if not readable_file(shell_dir / name)]
+            add("files-" + key, "배포 파일", title, "fail" if missing else "pass",
+                "읽을 수 없음: " + ", ".join(missing) if missing else f"{len(paths)}개 파일을 읽을 수 있습니다.",
+                "새 배포본을 다시 받거나 설치 업데이트를 확인하세요. 개인 설정 파일은 별도입니다.")
+    fonts = ("rounded/NanumSquareRoundR.ttf", "rounded/NanumSquareRoundB.ttf", "SUIT-Variable.ttf")
+    missing_fonts = [name for name in fonts if not readable_file(shell_dir.parent / "typography" / name)]
+    add("fonts", "배포 파일", "번들 글꼴", "warn" if missing_fonts else "pass",
+        "읽을 수 없는 번들 글꼴: " + ", ".join(missing_fonts) if missing_fonts else "번들 글꼴 3개를 읽을 수 있습니다.",
+        "배포본의 typography 폴더를 확인하세요.")
+
+    for key, title, names, hint in OPTIONAL_TOOLS:
+        missing = [name for name in names if not commands[name]]
+        add("feature-" + key, "선택 기능", title, "warn" if missing else "pass",
+            "필요한 명령: " + ", ".join(missing) if missing else "명령 있음 · " + ", ".join(names), hint)
+    missing_modules = [name for name in ("dbus", "gi") if not module_available(name)]
+    add("pairing-python", "선택 기능", "창 배치·알림 연결 Python 모듈", "warn" if missing_modules else "pass",
+        "필요한 모듈: " + ", ".join(missing_modules) if missing_modules else "dbus·gi 모듈을 찾았습니다.",
+        "현재 python3에서 dbus-python과 PyGObject를 사용할 수 있어야 합니다.")
+    counts = {status: sum(item["status"] == status for item in checks) for status in LABELS}
+    return {"schema_version": 1, "ok": counts["fail"] == 0, "counts": counts, "checks": checks}
+
+
+def render(report):
+    lines = ["마시멜로 터치 · 환경 점검", ""]
+    group = None
+    for item in report["checks"]:
+        if item["group"] != group:
+            group = item["group"]
+            lines.extend([group, ""])
+        lines.append(f"[{LABELS[item['status']]}] {item['title']}: {item['message']}")
+        if item["hint"]:
+            lines.append("  → " + item["hint"])
+    counts = report["counts"]
+    lines.extend(["", f"필수 확인 {counts['fail']}개 · 선택 기능 확인 {counts['warn']}개 · 미확인 {counts['skip']}개",
+                  "필수 전제 조건을 확인했습니다." if report["ok"] else "위 필수 항목을 해결한 뒤 다시 점검하세요.",
+                  "명령·파일·연결 여부만 점검했습니다. 실제 QML 실행과 장치 동작은 별도 확인이 필요합니다.",
+                  "개인 경로·환경변수 값·창 제목·네트워크 이름을 보고서에 담지 않습니다."])
+    return "\n".join(lines) + "\n"
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="셸을 실행하거나 설정을 바꾸지 않고 환경을 점검합니다.")
+    parser.add_argument("--json", action="store_true", help="공유 가능한 점검 결과를 JSON으로 출력")
+    args = parser.parse_args(argv)
+    report = collect()
+    print(json.dumps(report, ensure_ascii=False, indent=2) if args.json else render(report), end="\n" if args.json else "")
+    return 0 if report["ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

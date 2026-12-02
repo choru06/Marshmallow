@@ -68,6 +68,7 @@ ShellRoot {
         }
     }
     SystemClock { id: minuteClock; precision: SystemClock.Minutes }
+    CaptureState { id: sharedCapture }
     Variants {
         model: Quickshell.screens
         ScreenShell {
@@ -84,6 +85,7 @@ ShellRoot {
             weather: currentWeather
             notify: notifyCenter.item
             firstScreen: Quickshell.screens.length > 0 && modelData.name === Quickshell.screens[0].name
+            captureTool: sharedCapture
         }
     }
 }

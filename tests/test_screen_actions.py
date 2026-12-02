@@ -98,7 +98,7 @@ def screen_fixture(source):
         block(source, r"^    Component\.onDestruction: \{"),
     ])
     declarations = []
-    for name in ("deviceVerbs", "actionQueue", "actionMessage", "capturePending"):
+    for name in ("deviceVerbs", "actionQueue", "actionMessage"):
         matches = re.findall(r"^    (?:readonly )?property [^\n]*\b" + name + r": [^\n]+", source, re.MULTILINE)
         if len(matches) != 1:
             raise AssertionError(f"Expected one production property: {name}")

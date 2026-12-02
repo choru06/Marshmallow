@@ -1,0 +1,269 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Session diagnostics, tested without a personal session or live devices."""
+
+import contextlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+SPEC = importlib.util.spec_from_file_location("doctor", ROOT / "companion-shell/doctor.py")
+doctor = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(doctor)
+
+
+class DoctorTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="mm-doctor-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.shell = self.root / "bundle/companion-shell"
+        self.shell.mkdir(parents=True)
+        # The doctor reads the real start.sh list; every listed file is a fixture.
+        shutil.copyfile(ROOT / "companion-shell/start.sh", self.shell / "start.sh")
+        self.required = doctor.required_files(self.shell)
+        for name in self.required:
+            path = self.shell / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("fixture\n", encoding="utf-8")
+        for name in ("rounded/NanumSquareRoundR.ttf", "rounded/NanumSquareRoundB.ttf", "SUIT-Variable.ttf"):
+            path = self.shell.parent / "typography" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"font fixture")
+        # No socket connection/creation: this suite also runs in restricted CI.
+        socket_path = self.root / "wayland-test"
+        socket_path.touch()
+        real_stat = Path.stat
+
+        def stat_fixture(path, *args, **kwargs):
+            result = real_stat(path, *args, **kwargs)
+            if path == socket_path:
+                return os.stat_result((stat.S_IFSOCK | 0o600, *result[1:]))
+            return result
+
+        self.patched(Path, "stat", autospec=True, side_effect=stat_fixture)
+        self.env = {"WAYLAND_DISPLAY": "wayland-test", "XDG_RUNTIME_DIR": str(self.root)}
+        self.which = self.patched(doctor.shutil, "which", side_effect=lambda name: "/usr/bin/" + name)
+        self.owner = self.patched(doctor, "service_owner", return_value=True)
+        self.modules = self.patched(doctor, "module_available", return_value=True)
+
+    def patched(self, target, name, **kwargs):
+        patcher = patch.object(target, name, **kwargs)
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    def report(self):
+        return doctor.collect(self.shell, self.env)
+
+    def item(self, report, key):
+        return next(item for item in report["checks"] if item["id"] == key)
+
+    def test_complete_prerequisites_and_stable_json_schema(self):
+        report = self.report()
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["schema_version"], 1)
+        self.assertEqual(report["counts"]["warn"], 0)
+        self.assertEqual(report["counts"]["fail"], 0)
+        self.assertEqual(len({item["id"] for item in report["checks"]}), len(report["checks"]))
+        self.assertEqual(json.loads(json.dumps(report)), report)
+
+    def test_collects_all_missing_prerequisites_without_early_exit(self):
+        self.which.side_effect = lambda _: None
+        self.env = {}
+        (self.shell / "Surface.qml").unlink()
+        (self.shell / "ColorTool.qml").unlink()
+        (self.shell / "CaptureSurface.qml").unlink()
+        report = self.report()
+        for key in ("command-qs", "command-busctl", "wayland", "files-shell", "files-tools", "files-capture"):
+            self.assertEqual(self.item(report, key)["status"], "fail", key)
+        self.assertEqual(self.item(report, "service-kwin")["status"], "skip")
+        self.assertIn("feature-search-copy", [item["id"] for item in report["checks"]])
+        self.owner.assert_not_called()
+        self.assertFalse(report["ok"])
+
+    def test_optional_tools_fonts_modules_do_not_block_startup_prerequisites(self):
+        self.which.side_effect = lambda name: "/usr/bin/" + name if name in ("qs", "busctl") else None
+        self.modules.return_value = False
+        (self.shell.parent / "typography/SUIT-Variable.ttf").unlink()
+        report = self.report()
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["counts"]["warn"], len(doctor.OPTIONAL_TOOLS) + 2)
+        self.assertIn("Quickshell", self.item(report, "feature-search-copy")["hint"])
+
+    def test_kwin_and_optional_services_have_different_effects(self):
+        self.owner.side_effect = lambda _, service: service == "org.kde.KWin"
+        report = self.report()
+        self.assertTrue(report["ok"])
+        self.assertEqual(self.item(report, "service-plasma")["status"], "warn")
+        self.owner.return_value = False
+        self.owner.side_effect = None
+        self.assertFalse(self.report()["ok"])
+
+    def test_python_version_must_support_shell_helpers(self):
+        for version, expected in (((3, 8, 20), "fail"), ((3, 9, 0), "pass"), ((3, 12, 1), "pass")):
+            with patch.object(doctor.sys, "version_info", version):
+                self.assertEqual(self.item(self.report(), "python")["status"], expected)
+
+    def test_no_raw_environment_paths_or_exception_text_in_shared_report(self):
+        secret = "private-account-and-network"
+        self.env.update(HOME="/home/" + secret, DBUS_SESSION_BUS_ADDRESS=secret,
+                        XDG_CURRENT_DESKTOP=secret, USER=secret)
+        self.which.side_effect = lambda name: "/home/" + secret + "/bin/" + name
+        self.owner.return_value = None
+        report = self.report()
+        for output in (json.dumps(report), doctor.render(report)):
+            self.assertNotIn(secret, output)
+            self.assertNotIn(str(self.root), output)
+
+    def test_absolute_and_relative_wayland_socket_and_invalid_files(self):
+        self.assertTrue(doctor.wayland_socket(self.env))
+        self.assertTrue(doctor.wayland_socket({"WAYLAND_DISPLAY": str(self.root / "wayland-test")}))
+        regular = self.root / "regular"
+        regular.write_text("not a socket", encoding="utf-8")
+        for env in ({}, {"WAYLAND_DISPLAY": "wayland-test"},
+                    {"WAYLAND_DISPLAY": str(regular)}, {"WAYLAND_DISPLAY": "/missing/socket"},
+                    {"WAYLAND_DISPLAY": "\0", "XDG_RUNTIME_DIR": str(self.root)}):
+            self.assertFalse(doctor.wayland_socket(env), env)
+
+    def test_readability_error_is_reported_without_throwing(self):
+        self.patched(doctor.os, "access", return_value=False)
+        report = self.report()
+        self.assertEqual(self.item(report, "files-capture")["status"], "fail")
+        self.assertIn("CaptureState.qml", self.item(report, "files-capture")["message"])
+
+    def test_report_does_not_create_or_modify_bundle_or_profile(self):
+        def inventory():
+            return {path.relative_to(self.root).as_posix(): (path.read_bytes(), path.stat().st_mtime_ns)
+                    for path in self.root.rglob("*") if path.is_file()}
+        before = inventory()
+        self.env["XDG_CONFIG_HOME"] = str(self.root / "not-created")
+        self.report()
+        self.assertEqual(inventory(), before)
+        self.assertFalse((self.root / "not-created").exists())
+
+    def test_json_exit_status_and_invalid_options(self):
+        self.patched(doctor, "collect", return_value=self.report())
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(doctor.main(["--json"]), 0)
+        self.assertTrue(json.loads(output.getvalue())["ok"])
+        doctor.collect.return_value = {"ok": False}
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(doctor.main(["--json"]), 1)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as caught:
+            doctor.main(["--repair"])
+        self.assertEqual(caught.exception.code, 2)
+
+    def test_doctor_requires_exactly_the_start_check_list(self):
+        self.assertEqual(doctor.required_files(ROOT / "companion-shell"), self.required)
+        for name in ("MotionTransition.qml", "motion.js", "AppLab.qml", "AppLabTransport.qml",
+                     "../apps/lab/cli.py", "weather/WeatherScene.qml", "weather/WallpaperMedia.js",
+                     "WeatherWidget.qml", "CaptureState.qml", "ToolsPanel.qml", "doctor.py", "capture.py"):
+            self.assertIn(name, self.required)
+        report = self.report()
+        self.assertTrue(report["ok"])
+        groups = doctor.grouped_files(self.required)
+        for key in ("files-motion", "files-app-lab", "files-weather", "files-tools", "files-capture"):
+            self.assertEqual(self.item(report, key)["status"], "pass", key)
+        for key, names in groups.items():
+            self.assertTrue(names or key == "shell", key)
+
+    def test_every_listed_file_fails_the_report_when_missing(self):
+        groups = doctor.grouped_files(self.required)
+        group_of = {name: key for key, names in groups.items() for name in names}
+        for name in self.required:
+            path = self.shell / name
+            contents = path.read_bytes()
+            path.unlink()
+            try:
+                report = self.report()
+                self.assertFalse(report["ok"], name)
+                check = self.item(report, "files-" + group_of[name])
+                self.assertEqual(check["status"], "fail", name)
+                self.assertIn(name, check["message"])
+            finally:
+                path.write_bytes(contents)
+
+    def test_unreadable_start_list_is_a_required_failure(self):
+        (self.shell / "start.sh").unlink()
+        report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertEqual(self.item(report, "files-shell")["status"], "fail")
+
+    def test_start_check_lists_every_runtime_file_in_the_shell(self):
+        listed = set(doctor.required_files(ROOT / "companion-shell"))
+        shell = ROOT / "companion-shell"
+        runtime = {path.relative_to(shell).as_posix() for path in shell.rglob("*")
+                   if path.is_file() and "__pycache__" not in path.parts and "tests" not in path.parts
+                   and (path.suffix in (".qml", ".js", ".py", ".svg") or path.name == "qmldir")}
+        self.assertEqual(sorted(runtime - listed), [])
+        missing = [name for name in listed if not (shell / name).is_file()]
+        self.assertEqual(missing, [])
+
+    def test_start_doctor_works_before_qs_and_busctl_are_installed(self):
+        for name in ("start.sh", "doctor.py"):
+            shutil.copyfile(ROOT / "companion-shell" / name, self.shell / name)
+        bindir = self.root / "bin"
+        bindir.mkdir()
+        (bindir / "python3").symlink_to(sys.executable)
+        # start.sh uses dirname before it dispatches the diagnostic command.
+        (bindir / "dirname").symlink_to("/usr/bin/dirname")
+        env = dict(os.environ, PATH=str(bindir), WAYLAND_DISPLAY="", XDG_CONFIG_HOME=str(self.root / "not-created"))
+        result = subprocess.run(["/bin/sh", str(self.shell / "start.sh"), "--doctor"],
+                                env=env, capture_output=True, text=True, timeout=8)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("[필수] qs", result.stdout)
+        self.assertIn("[필수] busctl", result.stdout)
+        self.assertIn("선택 기능", result.stdout)
+        self.assertFalse((self.root / "not-created").exists())
+        self.assertFalse(list(self.shell.rglob("__pycache__")))
+
+
+class ProbeTests(unittest.TestCase):
+    def test_bus_probe_has_only_nonactivating_bounded_read(self):
+        with patch.object(doctor.subprocess, "run", return_value=Mock(returncode=0, stdout='{"type":"b","data":[true]}')) as run:
+            self.assertIs(doctor.service_owner("/usr/bin/busctl", "org.kde.KWin"), True)
+        args, options = run.call_args
+        self.assertEqual(args[0][-3:], ["NameHasOwner", "s", "org.kde.KWin"])
+        self.assertIn("--auto-start=no", args[0])
+        self.assertIn("--allow-interactive-authorization=no", args[0])
+        self.assertEqual(options["timeout"], 3)
+        self.assertEqual(options["stderr"], subprocess.DEVNULL)
+        self.assertNotIn("shell", options)
+
+    def test_service_boolean_false_is_distinct_from_bad_or_timed_out_probe(self):
+        with patch.object(doctor.subprocess, "run") as run:
+            run.return_value = Mock(returncode=0, stdout='{"type":"b","data":[false]}')
+            self.assertIs(doctor.service_owner("busctl", "org.kde.KWin"), False)
+            for output in ('{"type":"b","data":[1]}', '{"type":"b","data":["false"]}',
+                           '{"type":"b","data":[]}', '{"type":"s","data":[true]}', '[]', 'private error'):
+                run.return_value = Mock(returncode=0, stdout=output)
+                self.assertIsNone(doctor.service_owner("busctl", "org.kde.KWin"))
+            run.return_value = Mock(returncode=1, stdout='{"type":"b","data":[true]}')
+            self.assertIsNone(doctor.service_owner("busctl", "org.kde.KWin"))
+            run.side_effect = subprocess.TimeoutExpired("busctl", 3, output="private session path")
+            self.assertIsNone(doctor.service_owner("busctl", "org.kde.KWin"))
+
+    def test_missing_or_broken_python_module_is_not_imported(self):
+        with patch.object(doctor.importlib.util, "find_spec") as find:
+            for value in (None, ValueError("broken module"), ImportError("private path")):
+                find.side_effect = value if isinstance(value, Exception) else None
+                find.return_value = value
+                self.assertFalse(doctor.module_available("gi"))
+            find.side_effect = None
+            find.return_value = object()
+            self.assertTrue(doctor.module_available("dbus"))
+
+
+if __name__ == "__main__":
+    unittest.main()

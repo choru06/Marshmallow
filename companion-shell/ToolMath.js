@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: MIT
+// Offline calculations shared by the touch tools and their regression tests.
+.pragma library
+
+var categories = [
+    {id: "length", label: "길이", units: [
+        {id: "mm", label: "mm · 밀리미터", scale: 0.001},
+        {id: "cm", label: "cm · 센티미터", scale: 0.01},
+        {id: "m", label: "m · 미터", scale: 1},
+        {id: "km", label: "km · 킬로미터", scale: 1000},
+        {id: "in", label: "in · 인치", scale: 0.0254},
+        {id: "ft", label: "ft · 피트", scale: 0.3048}
+    ]},
+    {id: "angle", label: "각도", units: [
+        {id: "deg", label: "° · 도", scale: Math.PI / 180},
+        {id: "rad", label: "rad · 라디안", scale: 1},
+        {id: "turn", label: "회전", scale: 2 * Math.PI}
+    ]},
+    {id: "mass", label: "질량", units: [
+        {id: "g", label: "g · 그램", scale: 0.001},
+        {id: "kg", label: "kg · 킬로그램", scale: 1},
+        {id: "oz", label: "oz · 온스", scale: 0.028349523125},
+        {id: "lb", label: "lb · 파운드", scale: 0.45359237}
+    ]},
+    {id: "temperature", label: "온도", units: [
+        {id: "C", label: "°C · 섭씨", scale: 1, offset: 273.15},
+        {id: "F", label: "°F · 화씨", scale: 5 / 9, offset: 459.67},
+        {id: "K", label: "K · 켈빈", scale: 1, offset: 0}
+    ]},
+    {id: "data", label: "데이터 용량", units: [
+        {id: "B", label: "B · 바이트", scale: 1},
+        {id: "MB", label: "MB · 1000² B", scale: 1000000},
+        {id: "GB", label: "GB · 1000³ B", scale: 1000000000},
+        {id: "MiB", label: "MiB · 1024² B", scale: 1048576},
+        {id: "GiB", label: "GiB · 1024³ B", scale: 1073741824}
+    ]}
+];
+
+function failure(message) { return {ok: false, error: message}; }
+
+function number(text) {
+    if (typeof text !== "string" && typeof text !== "number") return null;
+    var s = String(text).normalize("NFKC").trim().replace(/−/g, "-");
+    // A comma is a thousands separator, never a decimal separator. Reject 1,2.
+    if (!/^[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d{1,3})?$/.test(s)) return null;
+    var n = Number(s.replace(/,/g, ""));
+    // A nonzero decimal must not silently become zero through underflow.
+    // Inspect only the mantissa: 0e-999 and -0.000e999 are still valid zeroes.
+    if (n === 0 && /[1-9]/.test(s.split(/[eE]/)[0])) return null;
+    return Number.isFinite(n) && Math.abs(n) <= 1e12 ? n : null;
+}
+
+function format(n) {
+    if (!Number.isFinite(n)) return "";
+    return String(Number(n.toPrecision(12)));
+}
+
+function convert(text, categoryId, fromId, toId) {
+    var value = number(text);
+    if (value === null) return failure("표현 가능한 숫자를 입력하세요. 절댓값은 1조 이하여야 하며, 0이 아닌 너무 작은 값은 지원하지 않습니다.");
+    var category = categories.find(function(c) { return c.id === categoryId; });
+    if (!category) return failure("변환할 종류를 선택하세요.");
+    var from = category.units.find(function(u) { return u.id === fromId; });
+    var to = category.units.find(function(u) { return u.id === toId; });
+    if (!from || !to) return failure("같은 종류의 단위를 선택하세요.");
+    var result;
+    if (categoryId === "temperature") {
+        var base = (value + (from.offset || 0)) * from.scale;
+        if (base < 0) return failure("절대 영도보다 낮은 온도는 변환할 수 없습니다.");
+        result = from.id === to.id ? value : base / to.scale - (to.offset || 0);
+        // Correct cancellation at this known zero without erasing every small
+        // temperature, including a legitimate 1e-13 K → K identity conversion.
+        if (from.id === "F" && to.id === "C" && value === 32) result = 0;
+    } else {
+        // Apply the ratio once: converting via the base unit can underflow even
+        // when the final result is representable (e.g. 5e-324 mm → mm).
+        result = value * (from.scale / to.scale);
+        if (value !== 0 && result === 0) return failure("결과가 표현 가능한 숫자 범위보다 작습니다.");
+    }
+    if (!Number.isFinite(result)) return failure("결과가 계산 가능한 범위를 벗어났습니다.");
+    return {ok: true, value: result, text: format(result), unit: to.id};
+}
+
+function gcd(a, b) { while (b) { var rest = a % b; a = b; b = rest; } return a; }
+
+function resize(widthText, heightText, targetText, axis) {
+    var width = number(widthText), height = number(heightText), target = number(targetText);
+    if (![width, height, target].every(function(n) { return n !== null && Number.isInteger(n) && n >= 1 && n <= 10000000; }))
+        return failure("크기는 1~10,000,000 사이의 정수로 입력하세요.");
+    if (axis !== "width" && axis !== "height") return failure("기준 축을 선택하세요.");
+    var exact = axis === "width" ? target * height / width : target * width / height;
+    if (exact < 0.5 || exact > 10000000) return failure("계산된 크기가 1~10,000,000 px 범위를 벗어납니다.");
+    var rounded = Math.round(exact);
+    var w = axis === "width" ? target : rounded, h = axis === "height" ? target : rounded;
+    var divisor = gcd(width, height);
+    return {ok: true, width: w, height: h, text: w + " × " + h,
+            ratio: width / divisor + ":" + height / divisor,
+            exact: format(exact), rounded: Math.abs(exact - rounded) > 1e-9,
+            scale: format(target / (axis === "width" ? width : height) * 100)};
+}
+
+function percent(baseText, amountText, mode) {
+    var base = number(baseText), amount = number(amountText);
+    if (base === null || amount === null) return failure("두 칸에 표현 가능한 숫자를 입력하세요. 0이 아닌 너무 작은 값은 지원하지 않습니다.");
+    var value;
+    if (mode === "part") value = base * amount / 100;
+    else if (mode === "change") {
+        if (base <= 0) return failure("증감률의 이전 값은 0보다 커야 합니다.");
+        value = (amount - base) / base * 100;
+    } else if (mode === "discount") {
+        if (base < 0 || amount < 0 || amount > 100) return failure("원래 값은 0 이상, 할인율은 0~100%로 입력하세요.");
+        value = base * (1 - amount / 100);
+    } else return failure("계산 방식을 선택하세요.");
+    if (!Number.isFinite(value)) return failure("결과가 계산 가능한 범위를 벗어났습니다.");
+    var nonzero = mode === "part" ? base !== 0 && amount !== 0
+        : mode === "change" ? amount !== base : base !== 0 && amount !== 100;
+    if (nonzero && value === 0) return failure("결과가 표현 가능한 숫자 범위보다 작습니다.");
+    return {ok: true, value: value, text: format(value), suffix: mode === "change" ? "%" : ""};
+}
+
+function color(text) {
+    if (typeof text !== "string") return null;
+    var hex = text.trim().replace(/^#/, "");
+    if (/^[0-9a-f]{3}$/i.test(hex)) hex = hex.split("").map(function(c) { return c + c; }).join("");
+    if (!/^[0-9a-f]{6}$/i.test(hex)) return null;
+    var rgb = [0, 2, 4].map(function(at) { return parseInt(hex.slice(at, at + 2), 16); });
+    var r = rgb[0] / 255, g = rgb[1] / 255, b = rgb[2] / 255;
+    var high = Math.max(r, g, b), low = Math.min(r, g, b), delta = high - low;
+    var lightness = (high + low) / 2, hue = 0, saturation = 0;
+    if (delta) {
+        // Fully saturated 8-bit colors can otherwise yield 1 + machine epsilon.
+        saturation = Math.min(1, delta / (1 - Math.abs(2 * lightness - 1)));
+        hue = high === r ? ((g - b) / delta) % 6 : high === g ? (b - r) / delta + 2 : (r - g) / delta + 4;
+        hue = (hue * 60 + 360) % 360;
+    }
+    var hsl = [hue, saturation * 100, lightness * 100];
+    return {hex: "#" + hex.toUpperCase(), rgb: rgb, hsl: hsl,
+            rgbText: "rgb(" + rgb.join(", ") + ")",
+            // Keep full channels for editing; three decimal places also preserve
+            // the original 8-bit RGB when the copied HSL is converted back.
+            hslText: "hsl(" + Number(hsl[0].toFixed(3)) + ", " + Number(hsl[1].toFixed(3)) + "%, " + Number(hsl[2].toFixed(3)) + "%)"};
+}
+
+function rgbColor(r, g, b) {
+    var values = [r, g, b].map(number);
+    if (!values.every(function(n) { return n !== null && Number.isInteger(n) && n >= 0 && n <= 255; })) return null;
+    return color(values.map(function(n) { return n.toString(16).padStart(2, "0"); }).join(""));
+}
+
+function hslColor(h, s, l) {
+    var hue = number(h), saturation = number(s), lightness = number(l);
+    if (hue === null || saturation === null || lightness === null
+            || saturation < 0 || saturation > 100 || lightness < 0 || lightness > 100) return null;
+    hue = ((hue % 360) + 360) % 360;
+    saturation /= 100;
+    lightness /= 100;
+    var chroma = (1 - Math.abs(2 * lightness - 1)) * saturation;
+    var secondary = chroma * (1 - Math.abs((hue / 60) % 2 - 1));
+    var channels = hue < 60 ? [chroma, secondary, 0] : hue < 120 ? [secondary, chroma, 0]
+        : hue < 180 ? [0, chroma, secondary] : hue < 240 ? [0, secondary, chroma]
+        : hue < 300 ? [secondary, 0, chroma] : [chroma, 0, secondary];
+    var offset = lightness - chroma / 2;
+    // HEX and integer RGB are the shared, 8-bit representation of a source color.
+    return rgbColor.apply(null, channels.map(function(channel) { return Math.round((channel + offset) * 255); }));
+}
+
+function rgba(front, opacityText) {
+    var source = color(front), percent = number(opacityText);
+    if (!source) return failure("글자 색을 올바르게 입력하세요.");
+    if (percent === null || percent < 0 || percent > 100)
+        return failure("글자 불투명도는 0~100% 사이의 숫자로 입력하세요.");
+    var alpha = percent / 100;
+    return {ok: true, rgb: source.rgb, alpha: alpha,
+            text: "rgba(" + source.rgb.join(", ") + ", " + format(alpha) + ")"};
+}
+
+function luminance(rgb) {
+    var linear = rgb.map(function(n) {
+        var s = n / 255;
+        return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+}
+
+function contrast(front, back, opacityText) {
+    // Omitting opacity keeps the existing opaque-color calculation contract.
+    var a = rgba(front, opacityText === undefined ? 100 : opacityText), b = color(back);
+    if (!a.ok) return a;
+    if (!b) return failure("배경 색은 #RGB 또는 #RRGGBB 형식으로 입력하세요.");
+    // Source-over composition on an opaque sRGB backdrop. Preserve fractional
+    // channels for luminance; round only the separately displayed HEX swatch.
+    var composite = a.rgb.map(function(channel, index) { return channel * a.alpha + b.rgb[index] * (1 - a.alpha); });
+    var l1 = luminance(composite), l2 = luminance(b.rgb);
+    var ratio = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    var displayed = Number(ratio.toFixed(2));
+    var roundedBoundary = [3, 4.5, 7].find(function(threshold) { return ratio < threshold && displayed >= threshold; }) || 0;
+    // Classification uses the full value, never the rounded display value.
+    return {ok: true, value: ratio, text: ratio.toFixed(2) + ":1", aa: ratio >= 4.5, large: ratio >= 3, aaa: ratio >= 7,
+            compositeRgb: composite, compositeHex: rgbColor.apply(null, composite.map(Math.round)).hex,
+            roundedBoundary: roundedBoundary};
+}

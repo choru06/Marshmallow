@@ -29,9 +29,9 @@ FocusScope {
     property real reveal: 1
     readonly property string shown: stateModel.displayedPage
     readonly property bool full: shown === "apps"
-    readonly property bool quick: shown === "controls" || wide || shown === "notifications" || shown === "memo" || shown === "tasks" || shown === "tips"
-    readonly property bool sub: wide || shown === "notifications" || shown === "memo" || shown === "tasks" || shown === "tips"
-    readonly property bool wide: shown === "appearance" || shown === "motion" || shown === "app-lab" || shown === "weather"
+    readonly property bool quick: shown === "controls" || wide || shown === "notifications" || shown === "memo" || shown === "tasks" || shown === "tips" || shown === "capture"
+    readonly property bool sub: wide || shown === "notifications" || shown === "memo" || shown === "tasks" || shown === "tips" || shown === "capture"
+    readonly property bool wide: shown === "appearance" || shown === "motion" || shown === "app-lab" || shown === "weather" || shown === "tools"
     readonly property string backPage: shown === "motion" ? "appearance" : "controls"
     readonly property bool closing: stateModel.page === ""
     readonly property real motionOffset: sheetTransition.poseY
@@ -308,7 +308,8 @@ FocusScope {
                             Layout.fillWidth: true
                             text: view.shown === "controls" ? Qt.formatTime(view.stateModel.clock.date, "HH:mm")
                                 : view.shown === "motion" ? "디저트 모션 스튜디오" : view.shown === "app-lab" ? "앱 꾸미기 실험실"
-                                : view.shown === "weather" ? "날씨와 배경" : view.wide ? "모양과 움직임" : view.shown === "notifications" ? "알림" : view.shown === "memo" ? "메모" : view.shown === "tasks" ? "할 일" : view.shown === "tips" ? "처음 쓰는 법" : "열린 창"
+                                : view.shown === "weather" ? "날씨와 배경" : view.shown === "tools" ? "빠른 도구" : view.shown === "capture" ? "화면 캡처"
+                                : view.wide ? "모양과 움직임" : view.shown === "notifications" ? "알림" : view.shown === "memo" ? "메모" : view.shown === "tasks" ? "할 일" : view.shown === "tips" ? "처음 쓰는 법" : "열린 창"
                             color: view.theme.ink
                             elide: Text.ElideRight
                             font.family: view.theme.fontFamily
@@ -387,7 +388,8 @@ FocusScope {
                 }
                 sourceComponent: view.full ? appsPage : view.shown === "controls" ? controlsPage
                                : view.shown === "motion" ? motionPage : view.shown === "app-lab" ? appLabPage
-                               : view.shown === "weather" ? weatherPage : view.wide ? appearancePage : view.shown === "notifications" ? notificationsPage
+                               : view.shown === "weather" ? weatherPage : view.shown === "tools" ? toolsPage
+                               : view.shown === "capture" ? capturePage : view.wide ? appearancePage : view.shown === "notifications" ? notificationsPage
                                : view.shown === "memo" ? memoPage : view.shown === "tasks" ? tasksPage : view.shown === "tips" ? tipsPage : windowsPage
                 Component { id: appsPage; Launcher { stateModel: view.stateModel } }
                 Component { id: controlsPage; Controls { stateModel: view.stateModel } }
@@ -436,6 +438,8 @@ FocusScope {
                         }
                     }
                 }
+                Component { id: toolsPage; ToolsPanel { stateModel: view.stateModel } }
+                Component { id: capturePage; CapturePanel { theme: view.theme; captureState: view.stateModel.captureTool } }
                 Component {
                     id: appearancePage
                     Item {

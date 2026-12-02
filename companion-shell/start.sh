@@ -3,13 +3,18 @@ set -eu
 base=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 
 usage() {
-    echo '사용법: start.sh [--check | --dry-run | --run]' >&2
+    echo '사용법: start.sh [--check | --dry-run | --doctor | --run]' >&2
     exit 2
 }
 
 [ "$#" -le 1 ] || usage
 mode=${1:---check}
-case "$mode" in --check|--dry-run|--run) ;; *) usage ;; esac
+case "$mode" in --check|--dry-run|--doctor|--run) ;; *) usage ;; esac
+if [ "$mode" = "--doctor" ]; then
+    command -v python3 >/dev/null || { echo '환경 점검에는 Python 3가 필요합니다.' >&2; exit 1; }
+    [ -r "$base/doctor.py" ] || { echo '배포 파일을 읽을 수 없습니다: doctor.py' >&2; exit 1; }
+    exec python3 -B "$base/doctor.py"
+fi
 for tool in qs python3 busctl; do
     command -v "$tool" >/dev/null || { echo "필수 명령을 찾을 수 없습니다: $tool" >&2; exit 1; }
 done
@@ -22,6 +27,9 @@ for file in shell.qml ScreenShell.qml Surface.qml SurfaceShadow.qml Corner.qml C
             MediaArtwork.qml MediaSeekBar.qml FocusScrollView.qml SheetHandle.qml SwipeGesture.qml gesture.js \
             LauncherLogic.js SettingsLogic.js ActionQueue.js NotificationPolicy.js \
             Segmented.qml Group.qml ListRow.qml LevelBar.qml AdjustRow.qml BatteryState.qml MediaCard.qml MediaState.qml VolumeState.qml Island.qml NotifyCenter.qml ToastCard.qml Notifications.qml Mascot.qml Memo.qml Tips.qml ToastStack.qml TodayCard.qml \
+            ToolsPanel.qml ToolPage.qml ToolLabel.qml ToolField.qml ToolChoice.qml ToolResult.qml \
+            ToolMath.js UnitTool.qml RatioTool.qml ColorTool.qml CivilDate.js DateCalculator.qml \
+            CaptureState.qml CaptureSurface.qml CapturePanel.qml capture.py doctor.py \
             bridge.py blur-capability.py design.js motion.js app-launch/AppLauncher.qml app-launch/qmldir icons/Fluent.js \
             app-icons/AppIcons.qml app-icons/qmldir app-icons/originals.py \
             BridgeProcess.qml DeviceState.qml NotifierState.qml PairingPanel.qml ClockWindowState.qml window-state/ActiveWindowState.qml window-state/ActiveWindowMonitor.qml window-state/qmldir \
@@ -34,7 +42,9 @@ for file in shell.qml ScreenShell.qml Surface.qml SurfaceShadow.qml Corner.qml C
             ../apps/lab/icon_renderer.py ../apps/lab/manager.py ../apps/lab/storage.py ../apps/lab/theme_adapter.py \
             icons/apps.svg icons/home.svg icons/windows.svg icons/settings.svg icons/search.svg icons/bell.svg \
             icons/wifi.svg icons/bluetooth.svg icons/next.svg icons/back.svg icons/display.svg icons/battery.svg icons/moon.svg icons/pin.svg icons/lock.svg icons/logout.svg \
-            icons/restart.svg icons/power.svg icons/play.svg icons/pause.svg icons/skip-next.svg icons/skip-back.svg icons/timer.svg icons/camera.svg icons/edit.svg icons/help.svg; do
+            icons/restart.svg icons/power.svg icons/play.svg icons/pause.svg icons/skip-next.svg icons/skip-back.svg icons/timer.svg icons/camera.svg icons/edit.svg icons/help.svg \
+            icons/columns.svg icons/dismiss.svg icons/grid.svg icons/keyboard.svg icons/list.svg icons/palette.svg \
+            icons/restore.svg icons/speaker.svg icons/sun.svg icons/swap.svg; do
     [ -f "$base/$file" ] && [ -r "$base/$file" ] || { echo "배포 파일을 읽을 수 없습니다: $file" >&2; exit 1; }
 done
 

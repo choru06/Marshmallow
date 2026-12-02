@@ -1,0 +1,50 @@
+name: 일상 도구와 업데이트 / Everyday tools and updates
+
+"on": [push, pull_request]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: everyday-tools-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  everyday-tools:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Qt 런타임 준비 / Required Qt runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libgl1 libegl1
+          python3 -m venv "$RUNNER_TEMP/marshmallow-everyday-qt"
+          "$RUNNER_TEMP/marshmallow-everyday-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1
+          echo "$RUNNER_TEMP/marshmallow-everyday-qt/bin" >> "$GITHUB_PATH"
+
+      - name: 오프라인 계산 / Offline calculations
+        shell: bash
+        run: |
+          set -euo pipefail
+          node tests/test_tool_math.js
+          TZ=UTC node tests/test_date_math.js
+          TZ=America/New_York node tests/test_date_math.js
+          TZ=Asia/Seoul node tests/test_date_math.js
+
+      - name: 캡처·설치 복구·환경 점검 / Capture, updates and diagnostics
+        run: |
+          python -B tests/test_capture.py
+          python -B tests/test_touch_update.py
+          python -B tests/test_doctor.py
+
+      - name: 실제 Qt 입력과 상태 / Real Qt input and state
+        run: |
+          python -B tests/test_everyday_ui.py
+          python -B tests/test_date_ui.py
+          python -B tests/test_capture_qml.py --require-runtime

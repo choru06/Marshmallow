@@ -1,0 +1,725 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Run production capture state and panel with Qt; only process I/O is stubbed."""
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import unittest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("QT_QUICK_BACKEND", "software")
+
+try:
+    from PySide6.QtCore import QObject, QCoreApplication, QEvent, QMetaObject, QPointF, QUrl, Qt, Q_ARG, Q_RETURN_ARG, qInstallMessageHandler
+    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtQml import QQmlComponent, QQmlEngine
+    from PySide6.QtQuick import QQuickWindow
+    from PySide6.QtTest import QTest
+except ImportError:
+    # Same policy as the repository's other PySide6 suites: CI passes
+    # --require-runtime and fails; a local run without PySide6 reports SKIP.
+    # The two-output capture state also runs without PySide6 in
+    # tests/qml/tst_capture_outputs.qml (tests/shell_components.py).
+    if "--require-runtime" in sys.argv:
+        raise SystemExit("PySide6 is required: capture state/input tests must not silently skip")
+    print("SKIP: PySide6 is unavailable; use --require-runtime in CI")
+    raise SystemExit(0)
+
+ROOT = Path(__file__).resolve().parents[1]
+SHELL = ROOT / "companion-shell"
+APP = QGuiApplication.instance() or QGuiApplication([])
+IMAGE = {"file": "marshmallow-20261202-123456-test_123.png",
+         "folder": "/fixture/한글 사진/Screenshots",
+         "path": "/fixture/한글 사진/Screenshots/marshmallow-20261202-123456-test_123.png",
+         "url": "file:///fixture/image.png"}
+
+
+def variant(value):
+    return value.toVariant() if hasattr(value, "toVariant") else value
+
+
+def call(obj, method, *args):
+    engine = QQmlEngine.contextForObject(obj).engine()
+    args = [engine.evaluate(json.dumps(arg)) if isinstance(arg, (list, dict)) else arg for arg in args]
+    return variant(QMetaObject.invokeMethod(obj, method, Q_RETURN_ARG("QVariant"),
+                   *[Q_ARG("QVariant", arg) for arg in args]))
+
+
+class CaptureFixture(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="mm-capture-qt-")
+        self.addCleanup(self.temp.cleanup)
+        imports = Path(self.temp.name)
+        quickshell = imports / "Quickshell"
+        io = quickshell / "Io"
+        io.mkdir(parents=True)
+        (quickshell / "qmldir").write_text("module Quickshell\nsingleton Quickshell 1.0 Quickshell.qml\nScope 1.0 Scope.qml\n")
+        (quickshell / "Scope.qml").write_text("import QtQml\nQtObject { default property list<QtObject> data }\n")
+        (quickshell / "Quickshell.qml").write_text('''pragma Singleton
+import QtQml
+QtObject {
+    property string clipboardText: ""
+    function shellPath(path) { return ROOT + "/" + path; }
+    function iconPath(name, fallback) { return ""; }
+}
+'''.replace("ROOT", json.dumps(str(SHELL))))
+        (io / "qmldir").write_text("module Quickshell.Io\nProcess 1.0 Process.qml\nStdioCollector 1.0 StdioCollector.qml\nFileView 1.0 FileView.qml\n")
+        shutil.copy2(ROOT / "tests/qml/stubs/Quickshell/Io/FileView.qml", io / "FileView.qml")
+        (io / "StdioCollector.qml").write_text("import QtQml\nQtObject { property string text: \"\"; signal streamFinished() }\n")
+        (io / "Process.qml").write_text('''import QtQml
+QtObject {
+    property var command: []
+    property bool running: false
+    property bool failStart: false
+    property QtObject stdout
+    property int starts: 0
+    property var kills: []
+    signal exited(int code, int status)
+    onRunningChanged: if (running) { starts++; if (failStart) running = false; }
+    function output(payload) { stdout.text = payload; stdout.streamFinished(); }
+    function finish(code, status) { running = false; exited(code, status); }
+    function complete(payload, code, status) { output(payload); finish(code, status); }
+    function signal(number) { kills = kills.concat([number]); }
+}
+''')
+        self.warnings = []
+        previous = qInstallMessageHandler(lambda kind, context, message: self.warnings.append(message))
+        self.addCleanup(lambda: qInstallMessageHandler(previous))
+        self.engine = QQmlEngine()
+        self.engine.addImportPath(str(imports))
+        self.components = []
+        self.objects = []
+        self.state = self.create("CaptureState.qml")
+        self.state.setProperty("available", True)
+        self.worker = self.state.findChild(QObject, "captureWorker")
+        self.opener = self.state.findChild(QObject, "captureOpener")
+        self.results = []
+        self.hide_count = 0
+        self.state.completed.connect(lambda value: self.results.append(variant(value)))
+        self.state.hideRequested.connect(self.record_hide)
+
+    def create(self, filename, initial=None):
+        component = QQmlComponent(self.engine, QUrl.fromLocalFile(str(SHELL / filename)))
+        self.components.append(component)
+        self.assertEqual(component.status(), QQmlComponent.Ready,
+                         "\n".join(error.toString() for error in component.errors()))
+        obj = component.createWithInitialProperties(initial or {})
+        self.assertIsNotNone(obj, "\n".join(error.toString() for error in component.errors()))
+        self.objects.append(obj)
+        return obj
+
+    def record_hide(self):
+        self.hide_count += 1
+
+    def timer(self, name):
+        timer = self.state.findChild(QObject, name)
+        self.assertIsNotNone(timer)
+        timer.setProperty("running", False)
+        QMetaObject.invokeMethod(timer, "triggered")
+        QTest.qWait(5)
+
+    def start_capture(self, mode="full", seconds=0, pointer=False):
+        self.assertTrue(call(self.state, "start", mode, seconds, pointer))
+        if seconds:
+            self.timer("captureCountdown")
+        self.timer("captureSettle")
+
+    def complete(self, value=IMAGE, *, code=0, status=0, raw=None):
+        call(self.worker, "complete", raw if raw is not None else json.dumps({"ok": True, "value": value}), code, status)
+        QTest.qWait(5)
+
+    def tearDown(self):
+        for obj in reversed(self.objects):
+            obj.deleteLater()
+        for component in self.components:
+            component.deleteLater()
+        self.engine.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        self.assertEqual(self.warnings, [])
+
+
+class CaptureStateTests(CaptureFixture):
+    def test_delay_waits_and_requests_all_shell_surfaces_to_hide(self):
+        self.assertTrue(call(self.state, "start", "window", 3, True))
+        self.assertEqual(self.hide_count, 1)
+        self.assertEqual(self.state.property("phase"), "waiting")
+        self.assertEqual(self.worker.property("starts"), 0)
+        self.assertEqual(self.state.property("remainingSeconds"), 3)
+        self.timer("captureCountdown")
+        self.assertEqual(self.hide_count, 2)
+        self.assertEqual(self.state.property("phase"), "settling")
+        self.assertEqual(self.worker.property("starts"), 0)
+        self.timer("captureSettle")
+        self.assertEqual(self.worker.property("starts"), 1)
+        self.assertEqual(variant(self.worker.property("command")),
+                         ["python3", str(SHELL / "capture.py"), "capture", "window", "true"])
+        self.complete()
+
+    def test_duplicate_start_cannot_replace_an_active_job(self):
+        self.start_capture("region", 0, False)
+        self.assertFalse(call(self.state, "start", "full", 5, True))
+        self.assertEqual(self.worker.property("starts"), 1)
+        self.assertEqual(self.state.property("mode"), "region")
+        self.complete()
+
+    def test_invalid_options_and_unavailable_tool_never_start(self):
+        for args in (("command", 0, False), ("full", 4, False), ("full", "3", False), ("full", 0, "false")):
+            self.assertFalse(call(self.state, "start", *args))
+        self.state.setProperty("available", False)
+        self.assertFalse(call(self.state, "start", "full", 0, False))
+        self.assertEqual(self.hide_count, 0)
+        self.assertEqual(self.worker.property("starts"), 0)
+
+    def test_eof_does_not_report_success_before_exit(self):
+        self.start_capture()
+        call(self.worker, "output", json.dumps({"ok": True, "value": IMAGE}))
+        self.assertTrue(self.state.property("busy"))
+        self.assertIsNone(variant(self.state.property("lastCapture")))
+        call(self.worker, "finish", 0, 0)
+        QTest.qWait(5)
+        self.assertFalse(self.state.property("busy"))
+        self.assertEqual(variant(self.state.property("lastCapture")), IMAGE)
+
+    def test_exit_waits_for_late_eof(self):
+        self.start_capture()
+        call(self.worker, "finish", 0, 0)
+        QTest.qWait(5)
+        self.assertTrue(self.state.property("busy"))
+        call(self.worker, "output", json.dumps({"ok": True, "value": IMAGE}))
+        self.assertFalse(self.state.property("busy"))
+        self.assertEqual(variant(self.state.property("lastCapture")), IMAGE)
+
+    def test_failed_exit_does_not_accept_success_payload(self):
+        self.start_capture()
+        self.complete(code=1)
+        self.assertFalse(self.results[-1]["ok"])
+        self.assertTrue(self.state.property("errorMessage"))
+        self.assertIsNone(variant(self.state.property("lastCapture")))
+
+    def test_crash_does_not_accept_success_payload(self):
+        self.start_capture()
+        self.complete(status=1)
+        self.assertFalse(self.results[-1]["ok"])
+
+    def test_error_and_malformed_result_preserve_previous_capture(self):
+        self.start_capture()
+        self.complete()
+        for raw in ("[]", "oops", '{"ok":true,"value":{"file":"/etc/passwd"}}', '{"ok":false,"message":"저장 실패"}'):
+            self.start_capture()
+            self.complete(raw=raw)
+            self.assertEqual(variant(self.state.property("lastCapture")), IMAGE)
+            self.assertTrue(self.state.property("errorMessage"))
+
+    def test_cancellation_while_waiting_never_starts_process(self):
+        call(self.state, "start", "full", 5, False)
+        self.assertTrue(call(self.state, "cancel"))
+        self.timer("captureSettle")
+        self.assertEqual(self.worker.property("starts"), 0)
+        self.assertFalse(self.state.property("busy"))
+        self.assertTrue(self.results[-1]["cancelled"])
+
+    def test_active_cancellation_waits_for_helper_cleanup(self):
+        self.start_capture("region")
+        self.assertTrue(call(self.state, "cancel"))
+        self.assertEqual(variant(self.worker.property("kills")), [15])
+        self.assertEqual(self.state.property("phase"), "cancelling")
+        self.assertFalse(call(self.state, "start", "full", 0, False))
+        self.complete(raw='{"ok":false,"cancelled":true}')
+        self.assertFalse(self.state.property("busy"))
+        self.assertTrue(self.results[-1]["cancelled"])
+        self.assertEqual(self.state.property("errorMessage"), "")
+
+    def test_cancel_during_final_settle_never_starts_process(self):
+        call(self.state, "start", "window", 3, False)
+        self.timer("captureCountdown")
+        self.assertEqual(self.state.property("phase"), "settling")
+        self.assertTrue(call(self.state, "cancel"))
+        self.timer("captureSettle")
+        self.assertEqual(self.worker.property("starts"), 0)
+        self.assertFalse(self.state.property("busy"))
+
+    def test_region_escape_is_cancellation(self):
+        self.start_capture("region")
+        self.complete(raw='{"ok":false,"cancelled":true}')
+        self.assertTrue(self.results[-1]["cancelled"])
+        self.assertEqual(self.state.property("errorMessage"), "")
+
+    def test_timeout_cancels_then_recovers_after_exit(self):
+        self.start_capture("region")
+        self.timer("captureDeadline")
+        self.assertEqual(variant(self.worker.property("kills")), [15])
+        self.timer("captureCancellation")
+        self.assertEqual(variant(self.worker.property("kills")), [15, 9])
+        self.complete(raw="", code=137, status=1)
+        self.assertEqual(self.results[-1]["error"], "timeout")
+        self.start_capture()
+        self.complete()
+        self.assertEqual(self.state.property("errorMessage"), "")
+
+    def test_failed_start_releases_busy_and_can_retry(self):
+        self.worker.setProperty("failStart", True)
+        self.start_capture()
+        self.timer("captureLaunchCheck")
+        self.assertFalse(self.state.property("busy"))
+        self.assertTrue(self.state.property("errorMessage"))
+        self.worker.setProperty("failStart", False)
+        self.start_capture()
+        self.complete()
+
+    def test_success_arriving_during_cancel_is_not_lost(self):
+        self.start_capture()
+        call(self.state, "cancel")
+        self.complete()
+        self.assertTrue(self.results[-1]["ok"])
+        self.assertEqual(variant(self.state.property("lastCapture")), IMAGE)
+
+    def test_cancel_after_exit_preserves_success_from_late_stdout(self):
+        self.start_capture("region")
+        call(self.worker, "finish", 0, 0)
+        QTest.qWait(5)
+        self.assertTrue(call(self.state, "cancel"))
+        self.assertTrue(self.state.property("busy"))
+        self.assertEqual(variant(self.worker.property("kills")), [])
+        call(self.worker, "output", json.dumps({"ok": True, "value": IMAGE}))
+        self.assertFalse(self.state.property("busy"))
+        self.assertTrue(self.results[-1]["ok"])
+        self.assertEqual(variant(self.state.property("lastCapture")), IMAGE)
+
+    def test_exit_drain_is_not_cut_short_by_launch_or_cancel_timers(self):
+        self.start_capture()
+        call(self.state, "cancel")
+        call(self.worker, "finish", 0, 0)
+        QTest.qWait(5)
+        self.timer("captureLaunchCheck")
+        self.timer("captureCancellation")
+        self.assertTrue(self.state.property("busy"))
+        self.assertEqual(variant(self.worker.property("kills")), [15])
+        call(self.worker, "output", json.dumps({"ok": True, "value": IMAGE}))
+        self.assertTrue(self.results[-1]["ok"])
+
+    def test_exited_process_does_not_time_out_while_stdout_is_draining(self):
+        self.start_capture()
+        call(self.worker, "finish", 0, 0)
+        QTest.qWait(5)
+        self.assertFalse(self.state.findChild(QObject, "captureDeadline").property("running"))
+        self.timer("captureDeadline")
+        self.assertFalse(self.state.property("timedOut"))
+        call(self.worker, "output", json.dumps({"ok": True, "value": IMAGE}))
+        self.assertTrue(self.results[-1]["ok"])
+
+    def test_missing_stdout_after_exit_has_bounded_recovery_and_retry(self):
+        self.start_capture()
+        call(self.worker, "finish", 0, 0)
+        QTest.qWait(5)
+        self.timer("captureResultDrain")
+        self.assertFalse(self.state.property("busy"))
+        self.assertFalse(self.results[-1]["ok"])
+        self.assertTrue(self.state.property("errorMessage"))
+        old_ticket = self.state.property("serial")
+        self.start_capture()
+        # A queued completion from the old operation must not finish this one.
+        call(self.state, "finish", old_ticket, 0, 0)
+        self.assertTrue(self.state.property("busy"))
+        self.complete()
+        self.assertTrue(self.results[-1]["ok"])
+
+    def test_cancelled_exit_without_stdout_does_not_stay_busy(self):
+        self.start_capture("region")
+        call(self.worker, "finish", 0, 0)
+        QTest.qWait(5)
+        call(self.state, "cancel")
+        self.timer("captureResultDrain")
+        self.assertFalse(self.state.property("busy"))
+        self.assertTrue(self.results[-1]["cancelled"])
+        self.assertEqual(self.state.property("errorMessage"), "")
+        self.start_capture()
+        self.complete()
+
+    def test_result_opening_sends_basename_only_and_serializes(self):
+        self.start_capture()
+        self.complete()
+        self.assertTrue(call(self.state, "openLastFile"))
+        self.assertEqual(variant(self.opener.property("command")),
+                         ["python3", str(SHELL / "capture.py"), "open", "file", IMAGE["file"]])
+        self.assertFalse(call(self.state, "openLastFolder"))
+        call(self.opener, "complete", '{"ok":true,"value":null}', 0, 0)
+        QTest.qWait(5)
+        self.assertFalse(self.state.property("opening"))
+        self.assertEqual(self.state.property("statusText"), "열기 요청을 전달했습니다.")
+        self.assertTrue(call(self.state, "openLastFolder"))
+        call(self.opener, "complete", '{"ok":false,"message":"파일이 없습니다."}', 1, 0)
+        QTest.qWait(5)
+        self.assertEqual(self.state.property("errorMessage"), "파일이 없습니다.")
+        self.assertEqual(variant(self.state.property("lastCapture")), IMAGE)
+
+    def test_copy_path_uses_system_clipboard_property(self):
+        self.assertFalse(call(self.state, "copyLastPath"))
+        self.start_capture()
+        self.complete()
+        self.assertTrue(call(self.state, "copyLastPath"))
+        component = QQmlComponent(self.engine)
+        component.setData(b'import QtQml\nimport Quickshell\nQtObject { property string copied: Quickshell.clipboardText }', QUrl())
+        obj = component.create()
+        self.assertEqual(obj.property("copied"), IMAGE["path"])
+        obj.deleteLater()
+        component.deleteLater()
+
+    def test_opener_launch_check_preserves_success_after_exit_before_eof(self):
+        self.start_capture()
+        self.complete()
+        call(self.state, "openLastFile")
+        call(self.opener, "finish", 0, 0)
+        QTest.qWait(5)
+        self.timer("captureOpenLaunchCheck")
+        self.assertTrue(self.state.property("opening"))
+        self.assertEqual(self.state.property("errorMessage"), "")
+        call(self.opener, "output", '{"ok":true,"value":null}')
+        self.assertFalse(self.state.property("opening"))
+        self.assertEqual(self.state.property("statusText"), "열기 요청을 전달했습니다.")
+
+    def test_opener_failed_start_is_still_detected_and_can_retry(self):
+        self.start_capture()
+        self.complete()
+        self.opener.setProperty("failStart", True)
+        call(self.state, "openLastFile")
+        self.timer("captureOpenLaunchCheck")
+        self.assertFalse(self.state.property("opening"))
+        self.assertTrue(self.state.property("errorMessage"))
+        self.opener.setProperty("failStart", False)
+        self.assertTrue(call(self.state, "openLastFile"))
+        call(self.opener, "complete", '{"ok":true}', 0, 0)
+        QTest.qWait(5)
+        self.assertFalse(self.state.property("opening"))
+        self.assertEqual(self.state.property("errorMessage"), "")
+
+    def test_opener_exit_without_eof_has_bounded_wait(self):
+        self.start_capture()
+        self.complete()
+        call(self.state, "openLastFile")
+        call(self.opener, "finish", 0, 0)
+        QTest.qWait(5)
+        self.timer("captureOpenLaunchCheck")
+        self.assertTrue(self.state.property("opening"))
+        self.timer("captureOpenDeadline")
+        self.assertFalse(self.state.property("opening"))
+        self.assertTrue(self.state.property("errorMessage"))
+        self.assertEqual(variant(self.opener.property("kills")), [])
+        self.assertEqual(variant(self.state.property("lastCapture")), IMAGE)
+        self.assertTrue(call(self.state, "openLastFolder"))
+        call(self.opener, "complete", '{"ok":true}', 0, 0)
+        QTest.qWait(5)
+        self.assertFalse(self.state.property("opening"))
+
+    def test_opener_timeout_cannot_replace_still_running_job(self):
+        self.start_capture()
+        self.complete()
+        call(self.state, "openLastFile")
+        self.timer("captureOpenDeadline")
+        self.assertEqual(variant(self.opener.property("kills")), [9])
+        self.assertFalse(call(self.state, "openLastFolder"))
+        call(self.opener, "finish", 137, 1)
+        QTest.qWait(5)
+        self.assertTrue(call(self.state, "openLastFolder"))
+        call(self.opener, "complete", '{"ok":true}', 0, 0)
+        QTest.qWait(5)
+
+
+class CaptureSurfaceTests(CaptureFixture):
+    def surface(self, **properties):
+        return self.create("CaptureSurface.qml", {"captureState": self.state, **properties})
+
+    def test_every_output_must_be_ready(self):
+        first = self.surface(panelVisible=True)
+        second = self.surface(dockVisible=True)
+        call(self.state, "start", "full", 0, False)
+        first.setProperty("panelVisible", False)
+        self.timer("captureSettle")
+        self.assertEqual(self.worker.property("starts"), 0)
+        self.assertEqual(self.state.property("phase"), "settling")
+        second.setProperty("dockVisible", False)
+        self.timer("captureSettle")
+        self.assertEqual(self.worker.property("starts"), 1)
+        self.complete()
+
+    def test_slow_real_qt_close_outlasts_old_fixed_delay(self):
+        component = QQmlComponent(self.engine)
+        component.setData(b'''import QtQuick
+Item {
+    id: output
+    required property var captureState
+    property bool panelOpen: true
+    property real reveal: panelOpen ? 1 : 0
+    Behavior on reveal { NumberAnimation { duration: 1100 } }
+    CaptureSurface {
+        captureState: output.captureState
+        panelVisible: output.panelOpen || output.reveal !== 0
+    }
+}''', QUrl.fromLocalFile(str(SHELL / "CaptureAnimationFixture.qml")))
+        self.components.append(component)
+        self.assertEqual(component.status(), QQmlComponent.Ready,
+                         "\n".join(error.toString() for error in component.errors()))
+        output = component.createWithInitialProperties({"captureState": self.state})
+        self.assertIsNotNone(output)
+        self.objects.append(output)
+        self.state.hideRequested.connect(lambda: output.setProperty("panelOpen", False))
+        call(self.state, "start", "window", 0, False)
+        QTest.qWait(700)
+        self.assertGreater(output.property("reveal"), 0)
+        self.assertEqual(self.worker.property("starts"), 0)
+        QTest.qWait(550)
+        self.assertEqual(output.property("reveal"), 0)
+        self.assertEqual(self.worker.property("starts"), 1)
+        self.complete()
+
+    def test_reopening_during_final_frames_restarts_readiness_wait(self):
+        output = self.surface()
+        call(self.state, "start", "full", 0, False)
+        QTest.qWait(25)
+        output.setProperty("panelVisible", True)
+        QTest.qWait(100)
+        self.assertEqual(self.worker.property("starts"), 0)
+        output.setProperty("panelVisible", False)
+        QTest.qWait(25)
+        self.assertEqual(self.worker.property("starts"), 0)
+        QTest.qWait(80)
+        self.assertEqual(self.worker.property("starts"), 1)
+        self.complete()
+
+    def test_focus_release_and_island_collapse_are_part_of_readiness(self):
+        output = self.surface(focusHeld=True, islandExpanded=True, islandResizing=True)
+        call(self.state, "start", "window", 0, False)
+        output.setProperty("islandExpanded", False)
+        output.setProperty("focusReturning", True)
+        output.setProperty("focusHeld", False)
+        self.timer("captureSettle")
+        self.assertEqual(self.worker.property("starts"), 0)
+        output.setProperty("islandResizing", False)
+        self.timer("captureSettle")
+        self.assertEqual(self.worker.property("starts"), 0)
+        output.setProperty("focusReturning", False)
+        self.timer("captureSettle")
+        self.assertEqual(self.worker.property("starts"), 1)
+        self.complete()
+
+    def test_removing_unready_display_releases_wait(self):
+        self.surface()
+        removed = self.surface(panelVisible=True)
+        call(self.state, "start", "full", 0, False)
+        self.assertEqual(self.worker.property("starts"), 0)
+        self.objects.remove(removed)
+        removed.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        self.assertEqual(len(variant(self.state.property("surfaces"))), 1)
+        self.timer("captureSettle")
+        self.assertEqual(self.worker.property("starts"), 1)
+        self.complete()
+
+    def test_attaching_output_during_settle_hides_and_waits_for_it(self):
+        self.surface()
+        call(self.state, "start", "full", 0, False)
+        added = self.surface(panelVisible=True)
+        self.assertEqual(self.hide_count, 2)
+        self.timer("captureSettle")
+        self.assertEqual(self.worker.property("starts"), 0)
+        added.setProperty("panelVisible", False)
+        self.timer("captureSettle")
+        self.assertEqual(self.worker.property("starts"), 1)
+        self.complete()
+
+    def test_preparation_timeout_preserves_result_and_can_retry(self):
+        self.start_capture()
+        self.complete()
+        output = self.surface(panelVisible=True)
+        call(self.state, "start", "full", 0, False)
+        self.timer("capturePreparationDeadline")
+        self.assertFalse(self.state.property("busy"))
+        self.assertEqual(self.results[-1]["error"], "surface-timeout")
+        self.assertEqual(self.worker.property("starts"), 1)
+        self.assertEqual(variant(self.state.property("lastCapture")), IMAGE)
+        output.setProperty("panelVisible", False)
+        self.start_capture()
+        self.complete()
+        self.assertEqual(self.state.property("errorMessage"), "")
+
+    def test_cancel_during_surface_wait_never_starts_late_capture(self):
+        output = self.surface(panelVisible=True)
+        call(self.state, "start", "full", 0, False)
+        self.assertTrue(call(self.state, "cancel"))
+        output.setProperty("panelVisible", False)
+        self.timer("captureSettle")
+        self.timer("capturePreparationDeadline")
+        self.assertEqual(self.worker.property("starts"), 0)
+        self.assertTrue(self.results[-1]["cancelled"])
+        self.assertFalse(self.state.property("busy"))
+        self.start_capture()
+        self.complete()
+
+    def test_participant_rebinds_without_leaving_old_blocker(self):
+        output = self.surface(panelVisible=True)
+        other = self.create("CaptureState.qml", {"available": True})
+        output.setProperty("captureState", other)
+        self.assertEqual(len(variant(self.state.property("surfaces"))), 0)
+        self.assertEqual(len(variant(other.property("surfaces"))), 1)
+        output.setProperty("captureState", None)
+        self.assertEqual(len(variant(other.property("surfaces"))), 0)
+        output.setProperty("captureState", self.state)
+        self.assertEqual(len(variant(self.state.property("surfaces"))), 1)
+
+
+class CapturePanelTests(CaptureFixture):
+    def setUp(self):
+        super().setUp()
+        component = QQmlComponent(self.engine)
+        component.setData(b'''import QtQuick
+QtObject {
+    property color card: "#fff0f0"
+    property color paper: "#fff8f8"
+    property color tint: "#f5d1d8"
+    property color pressed: "#eec4cc"
+    property color hover: "#fbe9ec"
+    property color berry: "#934358"
+    property color secondary: "#7b5d66"
+    property color ink: "#493239"
+    property bool isDark: false
+    property bool motionEnabled: false
+    property bool fades: false
+    property real motionStrength: 1
+    property real travel: 0
+    property int radius: 16
+    property string fontFamily: "sans"
+    property var typeScale: ({caption: 13, control: 15, body: 16})
+    function fontAxes(weight) { return {}; }
+    function duration(ms) { return 0; }
+}''', QUrl())
+        self.theme = component.create()
+        self.assertIsNotNone(self.theme)
+        self.components.append(component)
+        self.objects.append(self.theme)
+        self.window = QQuickWindow()
+        self.window.resize(300, 240)
+        self.panel = self.create("CapturePanel.qml", {"theme": self.theme, "captureState": self.state})
+        self.panel.setParentItem(self.window.contentItem())
+        self.panel.setSize(self.window.size())
+        self.window.show()
+        self.window.requestActivate()
+        QTest.qWait(30)
+        self.scroller = self.panel.findChild(QObject, "captureScroller")
+
+    def tearDown(self):
+        self.panel.setParentItem(None)
+        self.window.close()
+        self.window.deleteLater()
+        super().tearDown()
+
+    def button(self, name):
+        def find(item):
+            if item.objectName() == name:
+                return item
+            for child in item.childItems():
+                match = find(child)
+                if match is not None:
+                    return match
+            return None
+        obj = find(self.panel)
+        self.assertIsNotNone(obj, name)
+        return obj
+
+    def click(self, name):
+        # Visibility/text changes schedule a polish pass before geometry settles.
+        QTest.qWait(40)
+        button = self.button(name)
+        point = button.mapToItem(self.panel, QPointF(0, 0))
+        desired = self.scroller.property("contentY") + point.y() - 20
+        maximum = max(0, self.scroller.property("contentHeight") - self.scroller.property("height"))
+        self.scroller.setProperty("contentY", max(0, min(desired, maximum)))
+        QTest.qWait(30)
+        point = button.mapToScene(QPointF(button.width() / 2, button.height() / 2)).toPoint()
+        QTest.mouseClick(self.window, Qt.LeftButton, Qt.NoModifier, point)
+        QTest.qWait(5)
+
+    def test_narrow_panel_options_and_touch_targets(self):
+        for name in ("captureMode_full", "captureMode_region", "captureMode_window", "captureDelay_0", "captureDelay_3", "captureDelay_5", "capturePointer", "captureStart"):
+            button = self.button(name)
+            self.assertGreaterEqual(button.width(), 48)
+            self.assertGreaterEqual(button.height(), 48)
+            point = button.mapToItem(self.panel, QPointF(0, 0))
+            self.assertGreaterEqual(point.x(), 0)
+            self.assertLessEqual(point.x() + button.width(), self.panel.width() + 0.1)
+        self.click("captureMode_window")
+        self.click("captureDelay_3")
+        self.click("capturePointer")
+        self.click("captureStart")
+        self.assertEqual(self.state.property("mode"), "window")
+        self.assertEqual(self.state.property("delaySeconds"), 3)
+        self.assertTrue(self.state.property("includePointer"))
+        self.assertEqual(self.hide_count, 1)
+        self.assertTrue(self.state.property("busy"))
+        call(self.state, "cancel")
+
+    def test_keyboard_focus_scrolls_to_lower_controls(self):
+        first = self.button("captureMode_full")
+        first.forceActiveFocus(Qt.TabFocusReason)
+        reached = False
+        for _ in range(16):
+            QTest.keyClick(self.window, Qt.Key_Tab)
+            QTest.qWait(5)
+            focused = self.window.activeFocusItem()
+            if focused and focused.objectName() == "captureStart":
+                point = focused.mapToItem(self.panel, QPointF(0, 0))
+                self.assertGreaterEqual(point.y(), -0.1)
+                self.assertLessEqual(point.y() + focused.height(), self.panel.height() + 0.1)
+                reached = True
+                QTest.keyClick(self.window, Qt.Key_Space)
+                break
+        self.assertTrue(reached)
+        self.assertEqual(self.hide_count, 1)
+        call(self.state, "cancel")
+
+    def test_recent_result_remains_accessible_after_failure(self):
+        self.start_capture()
+        self.complete()
+        self.start_capture()
+        self.complete(raw='{"ok":false,"message":"저장 실패"}', code=1)
+        self.assertTrue(self.button("captureResult_copy").isVisible())
+        self.click("captureResult_copy")
+        self.assertIn("복사", self.state.property("statusText"))
+
+    def test_closing_panel_does_not_cancel_shared_capture(self):
+        self.start_capture("region")
+        self.panel.setVisible(False)
+        self.assertTrue(self.state.property("busy"))
+        self.assertEqual(variant(self.worker.property("kills")), [])
+        self.complete()
+        self.panel.setVisible(True)
+        self.assertTrue(self.button("captureResult_file").isVisible())
+
+    def test_cancel_button_stops_wait_and_unavailable_start_is_disabled(self):
+        call(self.state, "start", "full", 5, False)
+        QTest.qWait(5)
+        self.click("captureCancel")
+        self.assertFalse(self.state.property("busy"))
+        self.state.setProperty("available", False)
+        self.assertFalse(self.button("captureStart").isEnabled())
+
+    def test_reopened_panel_is_hidden_again_before_delayed_capture(self):
+        self.state.hideRequested.connect(lambda: self.panel.setVisible(False))
+        call(self.state, "start", "window", 5, False)
+        self.assertFalse(self.panel.isVisible())
+        self.panel.setVisible(True)  # User returns to the panel during countdown.
+        self.timer("captureCountdown")
+        self.assertFalse(self.panel.isVisible())
+        self.assertEqual(self.hide_count, 2)
+        self.assertEqual(self.state.property("phase"), "settling")
+        self.assertEqual(self.worker.property("starts"), 0)
+        self.timer("captureSettle")
+        self.assertEqual(self.worker.property("starts"), 1)
+        self.complete()
+
+
+if __name__ == "__main__":
+    if "--require-runtime" in sys.argv:
+        sys.argv.remove("--require-runtime")
+    unittest.main()
