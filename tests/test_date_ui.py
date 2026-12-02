@@ -15,7 +15,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SHELL = ROOT / "companion-shell"
-PARTS = ("CivilDate.js", "DateCalculator.qml", "TouchButton.qml",
+PARTS = ("CivilDate.js", "DateCalculator.qml", "ToolPage.qml", "ToolChoice.qml", "TouchButton.qml",
          "PressSurface.qml", "SurfaceShadow.qml", "PointerPull.qml", "ShellGlyph.qml", "design.js")
 
 

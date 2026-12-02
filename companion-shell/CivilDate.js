@@ -55,7 +55,7 @@ function fromDayNumber(number) {
 
 function weekday(value) {
     var number = dayNumber(value);
-    return number === null ? -1 : ((number + 4) % 7 + 7) % 7;
+    return number === null ? -1 : weekdayNumber(number);
 }
 
 function fullLabel(value) {
@@ -70,6 +70,46 @@ function difference(from, to) {
 function addDays(value, amount) {
     var number = dayNumber(value);
     return number === null || !Number.isInteger(amount) ? null : fromDayNumber(number + amount);
+}
+
+function weekdayNumber(number) {
+    return ((number + 4) % 7 + 7) % 7;
+}
+
+// Inclusive calendar period, like NETWORKDAYS: both endpoints count when
+// Monday–Friday. Swapping endpoints changes the sign; holidays are not known.
+function weekdaysBetween(from, to) {
+    var first = dayNumber(from), last = dayNumber(to);
+    if (first === null || last === null) return null;
+    var start = Math.min(first, last), length = Math.abs(last - first) + 1;
+    var count = Math.floor(length / 7) * 5;
+    for (var i = 0; i < length % 7; i++) {
+        var day = weekdayNumber(start + i);
+        if (day >= 1 && day <= 5) count++;
+    }
+    return count === 0 ? 0 : first > last ? -count : count;
+}
+
+// Move by Monday–Friday dates, excluding the starting date. Zero preserves a
+// weekend date too. Skip full weeks so year-range inputs never loop by day.
+function addWeekdays(value, amount) {
+    var number = dayNumber(value);
+    if (number === null || !Number.isInteger(amount) || Math.abs(amount) > 3652059) return null;
+    if (amount === 0) return fromDayNumber(number);
+    var direction = amount > 0 ? 1 : -1, remaining = Math.abs(amount);
+    while (weekdayNumber(number) === 0 || weekdayNumber(number) === 6) {
+        number += direction;
+        if (weekdayNumber(number) >= 1 && weekdayNumber(number) <= 5) remaining--;
+        if (remaining === 0) return fromDayNumber(number);
+    }
+    number += Math.floor(remaining / 5) * 7 * direction;
+    remaining %= 5;
+    while (remaining > 0) {
+        number += direction;
+        var day = weekdayNumber(number);
+        if (day >= 1 && day <= 5) remaining--;
+    }
+    return fromDayNumber(number);
 }
 
 function parseDays(text) {
