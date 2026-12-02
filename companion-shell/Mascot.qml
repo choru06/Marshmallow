@@ -4,10 +4,13 @@ import QtQuick
 Item {
     id: mascot
     required property var theme
+    property bool presentationActive: true
+    readonly property bool presentationVisible: visible && presentationActive
+        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
     // "calm", "sleep" or "happy"
     property string mood: "calm"
     readonly property bool lively: mascotMotion.spatial
-    readonly property bool decorative: mascotMotion.ambient && visible
+    readonly property bool decorative: mascotMotion.ambient && presentationVisible
     readonly property bool celebrating: hop.running
     property bool motionReady: false
     property real cheerPhase: 0
@@ -27,7 +30,7 @@ Item {
     implicitHeight: 60
 
     function cheer() {
-        if (!motionReady || !lively || !visible) return;
+        if (!motionReady || !lively || !presentationVisible) return;
         breathe.stop();
         breathPhase = 0;
         hop.restart();
@@ -39,7 +42,7 @@ Item {
         cheerPhase = 0;
         breathPhase = 0;
         blinking = false;
-        if (visible && mascotMotion.ambient && mood === "sleep") breathe.restart();
+        if (presentationVisible && mascotMotion.ambient && mood === "sleep") breathe.restart();
     }
     Component.onCompleted: {
         motionReady = true;
@@ -50,7 +53,7 @@ Item {
         refreshMotion();
         if (mood === "happy") cheer();
     }
-    onVisibleChanged: if (motionReady) refreshMotion()
+    onPresentationVisibleChanged: if (motionReady) refreshMotion()
     onDecorativeChanged: if (motionReady) refreshMotion()
 
     // No decorative timers or repeating motion remain active when ambient motion is off.

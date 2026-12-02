@@ -46,6 +46,7 @@ Rectangle {
         settings.applyStyle(data[0]);
         settings.applyDessert(data[1]);
         find(studio, "motionPreview").mode = data[2];
+        if (!studio.wideLayout) studio.showPreview();
     }
     function play() { find(studio, "motionPreview").replay(); }
 }

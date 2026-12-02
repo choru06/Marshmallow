@@ -10,6 +10,12 @@ FocusScope {
     id: island
     required property var theme
     required property var timer
+    // A native shell window can be hidden while all of its Items stay visible.
+    // The owner also supplies its requested visibility, before a backing window exists.
+    property bool presentationActive: true
+    readonly property bool presentationVisible: visible && presentationActive
+        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
+    readonly property bool keyboardFocused: expanded && presentationVisible && Window.active
     property var media: null
     property string notice: ""
     property string lastNotice: ""
@@ -145,13 +151,13 @@ FocusScope {
             if (displayWidth === targetWidth && displayHeight === targetHeight) return;
             morphStartWidth = displayWidth;
             morphStartHeight = displayHeight;
-            if (moving && active && visible) morph.restart();
+            if (moving && active && presentationVisible) morph.restart();
             else { displayWidth = targetWidth; displayHeight = targetHeight; }
         });
     }
     function present() {
         if (!motionReady) return;
-        if (!visible) { finishMotion(); return; }
+        if (!presentationVisible) { finishMotion(); return; }
         presentationMove.stop();
         presentationFade.stop();
         if (active && displayOpacity === 0) {
@@ -168,10 +174,10 @@ FocusScope {
     function updateLevel() {
         if (!motionReady) return;
         levelChange.stop();
-        if (moving) levelChange.restart();
+        if (moving && presentationVisible) levelChange.restart();
         else displayLevel = Math.max(0, Math.min(100, levelMuted ? 0 : level));
     }
-    function expand() { if (canExpand) expanded = true; }
+    function expand() { if (canExpand && presentationVisible) expanded = true; }
     function collapse() { expanded = false; pinned = false; }
     function toggleExpanded() { if (expanded) collapse(); else expand(); }
     function restartRest() {
@@ -189,8 +195,28 @@ FocusScope {
         else if (top + control.height > activityScroll.contentY + activityScroll.height)
             activityScroll.contentY = top + control.height - activityScroll.height;
     }
-    Component.onCompleted: { motionReady = true; finishMotion(); if (active) { displayOpacity = 0; present(); } }
-    onVisibleChanged: if (motionReady && !visible) finishMotion()
+    function requestControlsFocus() {
+        // Only an explicit expansion can request focus. A queued request must
+        // not reactivate the window after a close, fullscreen change or hide.
+        Qt.callLater(() => {
+            if (!expanded || !presentationVisible) return;
+            forceActiveFocus(Qt.OtherFocusReason);
+        });
+    }
+    function syncPresentation() {
+        if (!motionReady) return;
+        if (!presentationVisible) {
+            collapse();
+            pill.focus = false;
+            finishMotion();
+        } else if (active) {
+            finishMotion();
+            displayOpacity = 0;
+            present();
+        } else finishMotion();
+    }
+    Component.onCompleted: { motionReady = true; syncPresentation(); }
+    onPresentationVisibleChanged: syncPresentation()
     onTargetWidthChanged: scheduleMorph()
     onTargetHeightChanged: scheduleMorph()
     onLevelChanged: updateLevel()
@@ -198,6 +224,7 @@ FocusScope {
     onNoticeChanged: if (notice !== "") lastNotice = notice
     onActiveChanged: { if (!active) collapse(); present(); }
     onExpandedChanged: {
+        if (motionReady && expanded && !presentationVisible) { collapse(); return; }
         if (!expanded) pinned = false;
         else {
             activityScroll.contentY = 0;
@@ -210,7 +237,7 @@ FocusScope {
         restartRest();
         if (!motionReady) return;
         contentsFade.stop();
-        if (islandMotion.fade) contentsFade.restart();
+        if (islandMotion.fade && presentationVisible) contentsFade.restart();
         else contentMix = expanded ? 1 : 0;
     }
     onPinnedChanged: restartRest()
@@ -295,11 +322,11 @@ FocusScope {
         readonly property real contentOffset: controlMotion.spatial ? pressure * controlMotion.pressDepth : 0
         function settlePressure() {
             pressureChange.stop();
-            pressure = controlMotion.spatial && control.down ? 1 : 0;
+            pressure = island.presentationVisible && controlMotion.spatial && control.down ? 1 : 0;
         }
         function updatePressure() {
             pressureChange.stop();
-            if (controlMotion.spatial) pressureChange.restart();
+            if (island.presentationVisible && controlMotion.spatial) pressureChange.restart();
             else pressure = 0;
         }
         Component.onCompleted: settlePressure()
@@ -309,6 +336,7 @@ FocusScope {
             function onSignatureChanged() { actionSurface.settlePressure(); }
             function onSpatialChanged() { actionSurface.settlePressure(); }
         }
+        Connections { target: island; function onPresentationVisibleChanged() { actionSurface.settlePressure(); } }
         radius: height / 2
         color: solid ? island.text : Qt.rgba(island.text.r, island.text.g, island.text.b, control.down || control.checked ? 0.28 : control.hovered ? 0.20 : 0.12)
         border.width: control.visualFocus ? 2 : 0
@@ -410,7 +438,7 @@ FocusScope {
                 objectName: "islandMediaBar-" + index
                 property real pulse: 0
                 readonly property bool animate: island.hasMedia && island.media.playing === true
-                    && islandMotion.ambient && bars.visible && island.visible
+                    && islandMotion.ambient && bars.visible && island.presentationVisible
                     && !island.expanded && island.primaryKind === "media"
                 function refresh() {
                     equalizer.stop();
@@ -451,7 +479,7 @@ FocusScope {
         scale: Math.min(1.035, island.displayScale)
         opacity: island.displayOpacity
         transform: Translate { x: island.displayX; y: island.displayY }
-        enabled: island.active
+        enabled: island.active && island.presentationVisible
         // Settle presentation geometry before a pointer starts a real action.
         PointHandler {
             target: null

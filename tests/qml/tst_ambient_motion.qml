@@ -63,6 +63,35 @@ Item {
         id: islandComponent
         Shell.Island { x: 100; y: 100; theme: ambientTheme; timer: timerModel; media: mediaModel }
     }
+    Component {
+        id: nativeHostComponent
+        Window {
+            id: nativeHost
+            width: 420
+            height: 350
+            visible: false
+            property alias island: nativeIsland
+            property alias mascot: nativeMascot
+            Shell.Island {
+                id: nativeIsland
+                x: 24
+                y: 100
+                theme: ambientTheme
+                timer: timerModel
+                media: mediaModel
+                // ScreenShell supplies the QsWindow request in this same way.
+                presentationActive: nativeHost.visible
+            }
+            Shell.Mascot {
+                id: nativeMascot
+                x: 24
+                y: 24
+                theme: ambientTheme
+                mood: "sleep"
+                // No owner override: verify Qt's attached native Window state too.
+            }
+        }
+    }
     TestCase {
         name: "AmbientMotion"
         when: windowShown
@@ -185,6 +214,96 @@ Item {
             compare(island.expanded, false);
             wait(400);
             compare(island.displayOpacity, 0, "old fade and geometry groups remain stopped");
+        }
+        function test_native_window_hide_stops_ambient_work_and_reopens_collapsed() {
+            mediaModel.playing = true;
+            const host = createTemporaryObject(nativeHostComponent, root);
+            verify(host !== null);
+            host.visible = true;
+            tryCompare(host.island, "presentationVisible", true);
+            waitForRendering(host.island);
+            const breathing = findChild(host.mascot, "mascotBreathing");
+            const bar = findChild(host.island, "islandMediaBar-0");
+            verify(bar !== null);
+            tryVerify(() => host.mascot.breathPhase > 0 && bar.pulse > 0);
+            host.island.expanded = true;
+            compare(host.island.expanded, true);
+            host.visible = false;
+            compare(host.mascot.visible, true, "hiding a native window does not hide its Items");
+            compare(host.island.visible, true);
+            compare(host.mascot.presentationVisible, false);
+            compare(host.island.presentationVisible, false);
+            compare(host.island.expanded, false);
+            compare(host.island.keyboardFocused, false);
+            compare(breathing.running, false);
+            compare(host.mascot.breathPhase, 0);
+            compare(bar.animate, false);
+            compare(bar.pulse, 0);
+            wait(150);
+            compare(host.mascot.breathPhase, 0);
+            compare(bar.pulse, 0);
+            host.visible = true;
+            tryCompare(host.island, "presentationVisible", true);
+            compare(host.island.expanded, false, "an old open panel is not restored after fullscreen");
+            tryCompare(breathing, "running", true);
+            tryVerify(() => bar.pulse > 0);
+        }
+        function test_native_hide_cancels_a_queued_keyboard_focus_request() {
+            timerModel.running = true;
+            const host = createTemporaryObject(nativeHostComponent, root);
+            verify(host !== null);
+            host.visible = true;
+            tryCompare(host.island, "presentationVisible", true);
+            host.island.expanded = true;
+            host.visible = false;
+            wait(100);
+            compare(host.visible, false);
+            compare(host.island.expanded, false);
+            compare(host.island.keyboardFocused, false);
+            compare(host.island.body.activeFocus, false);
+        }
+        function test_native_hide_cancels_a_held_control_without_invoking_it() {
+            timerModel.running = true;
+            const host = createTemporaryObject(nativeHostComponent, root);
+            verify(host !== null);
+            host.visible = true;
+            tryCompare(host.island, "presentationVisible", true);
+            host.island.expanded = true;
+            tryCompare(host.island, "displayWidth", host.island.targetWidth, 1000);
+            const more = findChild(host.island, "islandAddMinute");
+            const finger = touchEvent(more);
+            finger.press(0, more, more.width / 2, more.height / 2).commit();
+            try {
+                tryVerify(() => more.background.pressure > 0);
+                host.visible = false;
+                compare(more.enabled, false);
+                compare(more.background.pressure, 0);
+            } finally {
+                finger.release(0, more, more.width / 2, more.height / 2).commit();
+            }
+            host.visible = true;
+            tryCompare(host.island, "presentationVisible", true);
+            compare(timerModel.remaining, 300, "a release after a native hide cannot add a minute");
+            compare(host.island.expanded, false);
+        }
+        function test_activity_changes_in_a_hidden_window_remain_static() {
+            const host = createTemporaryObject(nativeHostComponent, root);
+            verify(host !== null);
+            compare(host.visible, false);
+            mediaModel.playing = true;
+            host.island.level = 80;
+            host.island.expanded = true;
+            host.mascot.mood = "happy";
+            host.mascot.cheer();
+            wait(100);
+            compare(host.island.presentationVisible, false);
+            compare(host.island.expanded, false);
+            compare(host.island.morphing, false);
+            compare(host.island.displayLevel, 80);
+            compare(host.island.displayWidth, host.island.targetWidth);
+            compare(host.mascot.celebrating, false);
+            compare(host.mascot.cheerPhase, 0);
+            compare(findChild(host.mascot, "mascotBlink").running, false);
         }
         function test_island_dark_controls_keep_contrast_and_settle_a_held_press() {
             timerModel.running = true;

@@ -14,7 +14,7 @@ for tool in qs python3 busctl; do
     command -v "$tool" >/dev/null || { echo "필수 명령을 찾을 수 없습니다: $tool" >&2; exit 1; }
 done
 for file in shell.qml ScreenShell.qml Surface.qml SurfaceShadow.qml Corner.qml Controls.qml \
-            AppearanceSettings.qml InteractionPreview.qml MotionSettings.qml MotionPreview.qml MotionStyle.qml Launcher.qml Windows.qml TouchButton.qml PointerPull.qml ShellGlyph.qml PressSurface.qml Config.qml \
+            AppearanceSettings.qml InteractionPreview.qml MotionSettings.qml MotionPreview.qml MotionStyle.qml MotionTransition.qml Launcher.qml Windows.qml TouchButton.qml PointerPull.qml ShellGlyph.qml PressSurface.qml Config.qml \
             MaterialSurface.qml MaterialDecoration.qml ThemeStudio.qml ThemeRecipeCard.qml ThemePreview.qml ThemeCatalog.js SettingsSchema.js \
             ThemeEffectsSettings.qml ThemeRoleSettings.qml \
             AccentSettings.qml AccentPreview.qml AppearanceColors.js CalendarWidget.qml TasksWidget.qml TasksState.qml \

@@ -235,14 +235,46 @@ Item {
             compare(state.page, "controls");
         }
         function test_custom_entry_and_exit_use_the_requested_axes() {
+            theme.durationLimit = 1200;
             theme.motionOverrides = {entryStyle: "slide", exitStyle: "fade"};
-            surface.reveal = 0.25;
+            const pose = findChild(surface, "sheetMotionTransition");
+            pose.replay();
+            wait(35);
             verify(surface.motionOffsetX > 0);
             compare(surface.motionOffset, 0);
+            const x = surface.motionOffsetX;
             state.page = "";
-            compare(surface.motionOffsetX, 0);
+            fuzzyCompare(surface.motionOffsetX, x, 0.01, "closing keeps the actual current position");
+            tryCompare(pose, "running", false);
+            fuzzyCompare(surface.motionOffsetX, 0, 0.001);
             compare(surface.motionOffset, 0);
-            surface.reveal = 1;
+        }
+        function test_midflight_direction_reversal_preserves_the_sheet_pose() {
+            theme.durationLimit = 1200;
+            theme.motionOverrides = {entryStyle: "slide", exitStyle: "sink", sheetFactor: 2};
+            const pose = findChild(surface, "sheetMotionTransition");
+            pose.replay();
+            wait(45);
+            verify(pose.poseX > 0);
+            let previous = [pose.poseX, pose.poseY, pose.poseScale, pose.fadeAmount];
+            state.page = "";
+            fuzzyCompare(pose.poseX, previous[0], 0.01);
+            fuzzyCompare(pose.poseY, previous[1], 0.01);
+            fuzzyCompare(pose.poseScale, previous[2], 0.001);
+            fuzzyCompare(pose.fadeAmount, previous[3], 0.001);
+            wait(50);
+            verify(pose.poseY < 0, "the top sheet starts moving toward its exit");
+            previous = [pose.poseX, pose.poseY, pose.poseScale, pose.fadeAmount];
+            state.page = "controls";
+            fuzzyCompare(pose.poseX, previous[0], 0.01);
+            fuzzyCompare(pose.poseY, previous[1], 0.01);
+            fuzzyCompare(pose.poseScale, previous[2], 0.001);
+            fuzzyCompare(pose.fadeAmount, previous[3], 0.001);
+            tryCompare(pose, "running", false);
+            compare(pose.poseX, 0);
+            compare(pose.poseY, 0);
+            compare(pose.poseScale, 1);
+            compare(state.page, "controls");
         }
         function test_recipe_change_finishes_a_canceled_pull() {
             theme.durationLimit = 1200;

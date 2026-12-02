@@ -61,6 +61,9 @@ def prepare_component(suite, work):
     if name == "dock":
         from dock_fixture import prepare_dock_fixture
         prepare_dock_fixture(SHELL / "ScreenShell.qml", work / "shell/DockFixture.qml")
+    if name == "toast_stack":
+        from toast_stack_fixture import prepare_toast_stack_fixture
+        prepare_toast_stack_fixture(SHELL / "ToastStack.qml", work / "shell/ToastStackFixture.qml")
     for helper in QML_TESTS.glob("*.qml"):
         if not helper.name.startswith("tst_"):
             shutil.copy2(helper, work / helper.name)

@@ -1,0 +1,298 @@
+// SPDX-License-Identifier: MIT
+import QtQuick
+import QtTest
+import "shell" as Shell
+
+Item {
+    id: root
+    width: 800
+    height: 700
+    property int defaultCalls: 0
+    property int actionCalls: 0
+    property int dismissCalls: 0
+    property int popupCalls: 0
+    QtObject {
+        id: popupTheme
+        property color card: "#fff0f0"
+        property color paper: "#fff8f8"
+        property color tint: "#f5d1d8"
+        property color pressed: "#eec4cc"
+        property color hover: "#fbe9ec"
+        property color berry: "#934358"
+        property color secondary: "#7b5d66"
+        property color ink: "#493239"
+        property bool isDark: false
+        property bool motionEnabled: true
+        property bool reducedMotion: false
+        property bool touchGesturesEnabled: true
+        property bool fades: true
+        property real motionStrength: 1
+        property real travel: 12
+        property string motionBase: "house"
+        property string motionDessert: "marshmallow"
+        property var motionOverrides: ({})
+        property int radius: 16
+        property string fontFamily: "sans"
+        property var typeScale: ({caption: 13, control: 15, body: 16})
+        function fontAxes(weight) { return {}; }
+        function duration(ms) { return motionEnabled ? Math.min(ms, 80) : 0; }
+    }
+    QtObject {
+        id: output
+        property int width: 360
+        property int height: 480
+    }
+    QtObject {
+        id: center
+        property var popups: []
+        function clean(text) { return text || ""; }
+        function iconFor(note) { return ""; }
+        function forgetPopup(note) {
+            popups = popups.filter(item => item !== note);
+        }
+        function dismissPopup(note) {
+            root.popupCalls++;
+            forgetPopup(note);
+        }
+    }
+    QtObject {
+        id: scene
+        property bool firstScreen: true
+        property var targetScreen: output
+        property var theme: popupTheme
+        property var notify: center
+    }
+    Component {
+        id: noteComponent
+        QtObject {
+            property int urgency: 1
+            property string appName: "알림 테스트"
+            property string summary: "완료한 작업"
+            property string body: "화면을 위아래로 움직여 모든 알림과 작업 버튼을 확인하세요."
+            property string image: ""
+            property int expireTimeout: 60
+            property var actions: [
+                {identifier: "default", text: "열기", invoke: () => root.defaultCalls++},
+                {identifier: "reply", text: "답장", invoke: () => root.actionCalls++}
+            ]
+            signal closed()
+            function dismiss() { root.dismissCalls++; closed(); }
+        }
+    }
+    Component {
+        id: stackComponent
+        Shell.ToastStackFixture { shell: scene }
+    }
+    TestCase {
+        name: "PopupStackBounds"
+        when: windowShown
+        property var stack: null
+        function init() {
+            failOnWarning(/.?/);
+            output.width = 360;
+            output.height = 480;
+            popupTheme.motionEnabled = true;
+            popupTheme.reducedMotion = false;
+            popupTheme.touchGesturesEnabled = true;
+            popupTheme.fades = true;
+            root.defaultCalls = 0;
+            root.actionCalls = 0;
+            root.dismissCalls = 0;
+            root.popupCalls = 0;
+            center.popups = [];
+        }
+        function cleanup() {
+            if (stack) stack.destroy();
+            stack = null;
+            center.popups = [];
+            wait(0);
+        }
+        function make(count, properties) {
+            const notes = [];
+            for (let i = 0; i < count; ++i)
+                notes.push(createTemporaryObject(noteComponent, root, properties || {}));
+            center.popups = notes;
+            stack = createTemporaryObject(stackComponent, root);
+            verify(stack !== null);
+            waitForRendering(stack.contentItem);
+            wait(100);
+            return stack;
+        }
+        function part(name) {
+            const item = findChild(stack, name);
+            verify(item !== null, name + " exists");
+            return item;
+        }
+        function card(index) { return part("notificationPopupCards").itemAt(index); }
+        function assertInputBounds() {
+            const region = stack.inputRegion;
+            compare(region.x, stack.pad, "the left shadow stays click-through");
+            compare(region.width, stack.width - 2 * stack.pad, "the right shadow stays click-through");
+            verify(region.y >= 0 && region.y + region.height <= stack.height);
+        }
+        function swipeUp(viewport) {
+            const x = viewport.width / 2;
+            const startY = viewport.height - 28;
+            const endY = 36;
+            const finger = touchEvent(viewport);
+            finger.press(0, viewport, x, startY).commit();
+            try {
+                for (let step = 1; step <= 4; ++step) {
+                    finger.move(0, viewport, x, startY + (endY - startY) * step / 4).commit();
+                    wait(25);
+                }
+            } finally {
+                finger.release(0, viewport, x, endY).commit();
+            }
+            wait(100);
+            viewport.cancelFlick();
+        }
+        function test_narrow_outputs_include_the_shadow_in_window_bounds_data() {
+            return [{tag: "320px", width: 320}, {tag: "360px", width: 360}];
+        }
+        function test_narrow_outputs_include_the_shadow_in_window_bounds(data) {
+            output.width = data.width;
+            make(1);
+            verify(stack.x >= 0, "the native window starts inside the output");
+            verify(stack.x + stack.width <= output.width, "the native window including shadow fits");
+            assertInputBounds();
+            const toast = card(0);
+            for (const name of ["notificationClose", "notificationAction"]) {
+                const button = findChild(toast, name);
+                const position = button.mapToItem(stack.contentItem, 0, 0);
+                verify(button.width >= 48 && button.height >= 48);
+                verify(position.x >= 0 && position.x + button.width <= stack.width);
+            }
+        }
+        function test_four_popups_fit_a_short_landscape_output() {
+            output.width = 640;
+            output.height = 240;
+            make(4, {urgency: 2});
+            verify(stack.y >= 0);
+            verify(stack.y + stack.height <= output.height, "the last action remains inside a bounded viewport");
+            const viewport = part("notificationPopupViewport");
+            verify(viewport.interactive);
+            verify(viewport.contentHeight > viewport.height);
+            assertInputBounds();
+            for (let attempt = 0; attempt < 10 && !viewport.atYEnd; ++attempt)
+                swipeUp(viewport);
+            tryCompare(viewport, "atYEnd", true);
+            compare(root.defaultCalls, 0, "vertical drags do not activate a card");
+            compare(root.actionCalls, 0, "vertical drags do not invoke buttons");
+            compare(root.dismissCalls, 0);
+            compare(root.popupCalls, 0, "critical popups remain until an explicit action");
+            const button = findChild(card(3), "notificationAction");
+            const position = button.mapToItem(viewport, 0, 0);
+            verify(position.y >= 0 && position.y + button.height <= viewport.height,
+                   "the final card's 48px action is fully reachable");
+            assertInputBounds();
+            mouseClick(button);
+            compare(root.actionCalls, 1);
+            compare(root.popupCalls, 1);
+            compare(root.dismissCalls, 0, "an action hides the popup without dismissing history");
+        }
+        function test_tall_card_actions_remain_reachable_without_expiring_unread() {
+            output.width = 320;
+            output.height = 240;
+            const actions = Array.from({length: 7}, (_, index) => ({
+                identifier: "action-" + index,
+                text: "추가 작업 " + index,
+                invoke: () => root.actionCalls++
+            }));
+            make(1, {actions: actions});
+            const toast = card(0);
+            const viewport = part("notificationPopupViewport");
+            verify(toast.height > viewport.height);
+            compare(toast.expiryPaused, true);
+            const expiry = findChild(toast, "notificationExpiry");
+            expiry.interval = 100;
+            wait(150);
+            compare(expiry.running, false);
+            compare(root.popupCalls, 0);
+            const buttons = findChild(toast, "notificationActions").children.filter(item => item.objectName === "notificationAction");
+            compare(buttons.length, 7);
+            for (const button of buttons) {
+                verify(button.width >= 48 && button.height >= 48);
+                const position = button.mapToItem(viewport.contentItem, 0, 0);
+                viewport.contentY = Math.max(0, Math.min(position.y - 12, viewport.contentHeight - viewport.height));
+                const shown = button.mapToItem(viewport, 0, 0);
+                verify(shown.x >= 0 && shown.x + button.width <= viewport.width);
+                verify(shown.y >= 0 && shown.y + button.height <= viewport.height,
+                       "every wrapped action can be brought fully into view");
+            }
+            compare(expiry.running, false, "a card taller than the viewport stays for manual action");
+            mouseClick(buttons[6]);
+            compare(root.actionCalls, 1);
+            compare(root.popupCalls, 1);
+        }
+        function test_offscreen_popup_gets_a_fresh_reading_window_when_revealed() {
+            make(4);
+            const viewport = part("notificationPopupViewport");
+            const first = card(0);
+            const last = card(3);
+            const firstExpiry = findChild(first, "notificationExpiry");
+            const lastExpiry = findChild(last, "notificationExpiry");
+            mouseMove(stack.contentItem, stack.width - 2, stack.height - 2);
+            tryCompare(firstExpiry, "running", true);
+            compare(last.expiryPaused, true);
+            compare(lastExpiry.running, false);
+            lastExpiry.interval = 120;
+            wait(180);
+            compare(root.popupCalls, 0, "an unseen popup has not used its reading time");
+            viewport.contentY = viewport.contentHeight - viewport.height;
+            tryCompare(last, "expiryPaused", false);
+            tryCompare(lastExpiry, "running", true);
+            compare(root.popupCalls, 0, "revealing the card starts a new timer");
+            tryCompare(root, "popupCalls", 1, 1000);
+            compare(center.popups.length, 3);
+            compare(root.defaultCalls, 0);
+            compare(root.dismissCalls, 0);
+        }
+        function test_horizontal_swipe_in_scrollable_stack_only_hides_popup_data() {
+            return [{tag: "motion", reduced: false}, {tag: "reduced-motion", reduced: true}];
+        }
+        function test_horizontal_swipe_in_scrollable_stack_only_hides_popup(data) {
+            popupTheme.reducedMotion = data.reduced;
+            make(4, {urgency: 2});
+            const viewport = part("notificationPopupViewport");
+            const toast = card(0);
+            const point = toast.mapToItem(viewport, 0, 36);
+            const finger = touchEvent(viewport);
+            finger.press(0, viewport, point.x + 220, point.y).commit();
+            try {
+                finger.move(0, viewport, point.x + 180, point.y).commit();
+                wait(30);
+                finger.move(0, viewport, point.x + 60, point.y).commit();
+                wait(30);
+                if (data.reduced) compare(toast.dragOffset, 0);
+                else verify(toast.dragOffset < -100);
+            } finally {
+                finger.release(0, viewport, point.x + 60, point.y).commit();
+            }
+            tryCompare(root, "popupCalls", 1);
+            compare(center.popups.length, 3);
+            compare(root.dismissCalls, 0, "swiping preserves the notification's history entry");
+            compare(root.defaultCalls, 0);
+            compare(root.actionCalls, 0);
+            compare(viewport.contentY, 0, "horizontal swiping does not scroll the stack");
+        }
+        function test_resize_and_removal_clamp_scroll_and_input_region() {
+            output.width = 640;
+            output.height = 240;
+            make(4, {urgency: 2});
+            const viewport = part("notificationPopupViewport");
+            viewport.contentY = viewport.contentHeight - viewport.height;
+            assertInputBounds();
+            center.popups = [center.popups[0]];
+            output.width = 320;
+            output.height = 640;
+            tryCompare(viewport, "contentY", 0);
+            tryCompare(viewport, "interactive", false);
+            verify(stack.x >= 0 && stack.x + stack.width <= output.width);
+            verify(stack.y + stack.height <= output.height);
+            assertInputBounds();
+            compare(stack.inputRegion.y, stack.pad);
+            compare(stack.inputRegion.y + stack.inputRegion.height, stack.height - stack.pad);
+        }
+    }
+}

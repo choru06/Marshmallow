@@ -23,13 +23,9 @@ Item {
             TestFileStore.reset();
             root.width = 800;
             root.height = 650;
+            TestFileStore.reset();
             config = createTemporaryObject(configComponent, root);
             verify(config !== null);
-            config.resetMotion();
-            config.setOption("animationsEnabled", true);
-            config.setOption("reducedMotion", false);
-            config.setOption("fades", true);
-            while (config.motionRecipes.length > 0) config.removeMotionRecipe(0);
             studio = createTemporaryObject(studioComponent, root, {theme: config});
             verify(studio !== null);
             waitForRendering(studio);
@@ -46,11 +42,21 @@ Item {
             verify(item !== null, name + " exists");
             return item;
         }
+        function settleSettings() {
+            tryVerify(() => !config.savingSettings, 2000);
+            wait(0);
+        }
         function show(item) {
             // Saved cards and the customization hint can change the column's
             // height in the same turn. Let its layout settle before scrolling.
-            waitForRendering(studio);
+            settleSettings();
+            wait(20);
             const scroll = part("motionSettingsScroll");
+            let ancestor = item.parent;
+            while (ancestor && ancestor !== scroll.contentItem) ancestor = ancestor.parent;
+            if (!ancestor) return;
+            if (!scroll.visible) studio.returnToAdjustments();
+            wait(0);
             const point = item.mapToItem(scroll.contentItem, 0, 0);
             scroll.contentY = Math.max(0, Math.min(scroll.contentHeight - scroll.height, point.y - 8));
             wait(30);
@@ -59,7 +65,7 @@ Item {
             const item = part(name);
             show(item);
             mouseClick(item);
-            wait(0);
+            settleSettings();
         }
         function test_base_and_texture_are_independent() {
             tap("motionDessert-pudding");
@@ -85,19 +91,21 @@ Item {
             speed.forceActiveFocus(Qt.TabFocusReason);
             const before = config.motionValue("speed");
             keyClick(Qt.Key_Right);
+            settleSettings();
             verify(config.motionValue("speed") > before);
             verify(config.motionCustomized);
             compare(speed.value, config.motionValue("speed"));
         }
         function test_keyboard_focus_reveals_an_offscreen_control() {
             root.height = 360;
+            waitForRendering(studio);
             const slider = part("motion-ambientFactor");
             const scroll = part("motionSettingsScroll");
             scroll.contentY = 0;
             slider.forceActiveFocus(Qt.TabFocusReason);
             tryVerify(() => scroll.contentY > 0);
-            const point = slider.mapToItem(studio, 0, 0);
-            verify(point.y >= 0 && point.y + slider.height <= studio.height);
+            const point = slider.mapToItem(scroll, 0, 0);
+            verify(point.y >= 0 && point.y + slider.height <= scroll.height);
         }
         function test_slider_touch_commits_when_released() {
             const strength = part("motion-motionStrength");
@@ -109,8 +117,46 @@ Item {
             finger.move(0, strength, strength.width - 14, strength.height / 2).commit();
             compare(config.motionValue("motionStrength"), original, "dragging does not write every frame");
             finger.release(0, strength, strength.width - 14, strength.height / 2).commit();
+            settleSettings();
             verify(config.motionValue("motionStrength") > original);
             compare(strength.value, config.motionValue("motionStrength"));
+        }
+        function test_slider_keeps_latest_thumb_until_save_finishes_or_fails() {
+            const speed = part("motion-speed");
+            show(speed);
+            speed.forceActiveFocus(Qt.TabFocusReason);
+            const original = config.motionValue("speed");
+            TestFileStore.deferWrites = true;
+            keyClick(Qt.Key_Right);
+            const first = speed.value;
+            verify(first > original);
+            tryVerify(() => TestFileStore.pending.length === 1);
+            wait(40);
+            compare(speed.value, first);
+            compare(config.motionValue("speed"), original);
+            keyClick(Qt.Key_Right);
+            const latest = speed.value;
+            verify(latest > first);
+            TestFileStore.finishOne();
+            tryVerify(() => TestFileStore.pending.length === 1);
+            compare(config.motionValue("speed"), first);
+            compare(speed.value, latest, "an older successful write must not rewind a newer thumb position");
+            TestFileStore.finishOne();
+            settleSettings();
+            compare(speed.value, latest);
+            compare(config.motionValue("speed"), latest);
+            keyClick(Qt.Key_Right);
+            const attempted = speed.value;
+            tryVerify(() => TestFileStore.pending.length === 1);
+            wait(30);
+            compare(speed.value, attempted);
+            TestFileStore.failWrites = true;
+            TestFileStore.finishOne();
+            settleSettings();
+            compare(config.motionValue("speed"), latest);
+            compare(speed.value, latest, "only a completed failure rolls the thumb back");
+            TestFileStore.failWrites = false;
+            TestFileStore.deferWrites = false;
         }
         function test_raw_auto_and_custom_style_choices_remain_selectable() {
             tap("motionChoice-entryStyle-slide");
@@ -123,10 +169,12 @@ Item {
         function test_reduced_motion_disables_spatial_controls_without_erasing_them() {
             config.setMotionOption("motionDistance", 32);
             config.setOption("reducedMotion", true);
+            settleSettings();
             compare(part("motion-motionDistance").enabled, false);
             compare(part("motion-speed").enabled, true);
             compare(config.motionValue("motionDistance"), 32);
             config.setOption("reducedMotion", false);
+            settleSettings();
             compare(part("motion-motionDistance").enabled, true);
             compare(config.motionValue("motionDistance"), 32);
         }
@@ -149,6 +197,89 @@ Item {
             compare(config.motionRecipes[0].motionDessert, "macaron");
             tap("motionRemoveRecipe-0");
             compare(config.motionRecipes.length, 0);
+        }
+        function test_loading_a_recipe_updates_its_edit_name_after_success() {
+            config.applyStyle("apple");
+            config.saveMotionRecipe("폭신한 A");
+            settleSettings();
+            config.applyStyle("fluent");
+            config.saveMotionRecipe("가벼운 B");
+            settleSettings();
+            part("motionRecipeName").text = "가벼운 B";
+            TestFileStore.deferWrites = true;
+            studio.loadRecipe(0);
+            tryVerify(() => TestFileStore.pending.length === 1);
+            compare(part("motionRecipeName").text, "가벼운 B", "pending writes must not claim to have loaded");
+            TestFileStore.finishOne();
+            settleSettings();
+            TestFileStore.deferWrites = false;
+            compare(part("motionRecipeName").text, "폭신한 A");
+            verify(part("motionSaveRecipe").text.includes("폭신한 A"));
+            verify(part("motionSaveRecipe").text.includes("변경 저장"));
+            config.setMotionOption("elasticity", 1.7);
+            tap("motionSaveRecipe");
+            compare(config.motionRecipes[0].motionOverrides.elasticity, 1.7);
+            compare(config.motionRecipes[1].motionBase, "fluent");
+            compare(config.motionRecipes[1].motionOverrides.elasticity, undefined);
+        }
+        function test_failed_recipe_load_keeps_the_previous_name_and_values() {
+            config.applyStyle("apple");
+            config.saveMotionRecipe("불러올 조합");
+            settleSettings();
+            config.applyStyle("fluent");
+            settleSettings();
+            part("motionRecipeName").text = "작성 중인 이름";
+            TestFileStore.failWrites = true;
+            studio.loadRecipe(0);
+            settleSettings();
+            TestFileStore.failWrites = false;
+            compare(part("motionRecipeName").text, "작성 중인 이름");
+            compare(config.motionBase, "fluent");
+            verify(config.settingsMessage.length > 0);
+        }
+        function test_recipe_load_queued_behind_a_failed_write_keeps_the_name_until_retried() {
+            config.applyStyle("apple");
+            config.saveMotionRecipe("다시 불러올 조합");
+            settleSettings();
+            config.applyStyle("fluent");
+            settleSettings();
+            part("motionRecipeName").text = "이전 이름";
+            TestFileStore.deferWrites = true;
+            config.applyDessert("jelly");
+            tryVerify(() => TestFileStore.pending.length === 1);
+            studio.loadRecipe(0);
+            TestFileStore.failWrites = true;
+            TestFileStore.finishOne();
+            TestFileStore.failWrites = false;
+            TestFileStore.deferWrites = false;
+            settleSettings();
+            // The load was composed over the failed write and is discarded with it.
+            compare(config.motionBase, "fluent");
+            compare(part("motionRecipeName").text, "이전 이름");
+            studio.loadRecipe(0);
+            settleSettings();
+            compare(config.motionBase, "apple");
+            compare(part("motionRecipeName").text, "다시 불러올 조합");
+        }
+
+        function test_history_buttons_restore_motion_without_touching_the_library_or_accessibility() {
+            config.saveMotionRecipe("보관한 기본 조합");
+            config.setOption("reducedMotion", true);
+            settleSettings();
+            compare(part("motionUndo").enabled, false);
+            tap("motionBase-apple");
+            tap("motionDessert-pudding");
+            verify(part("motionUndo").enabled);
+            tap("motionUndo");
+            compare(config.motionBase, "apple");
+            compare(config.motionDessert, "marshmallow");
+            compare(config.reducedMotion, true);
+            compare(config.motionRecipes.length, 1);
+            verify(part("motionRedo").enabled);
+            tap("motionRedo");
+            compare(config.motionDessert, "pudding");
+            compare(config.reducedMotion, true);
+            compare(config.motionRecipes.length, 1);
         }
         function test_four_recipe_limit_preserves_existing_recipes() {
             for (let i = 0; i < 4; ++i) config.saveMotionRecipe("레시피 " + i);
@@ -187,12 +318,14 @@ Item {
             preview.replay();
             verify(preview.playing);
             config.setOption("animationsEnabled", false);
+            settleSettings();
             compare(preview.playing, false);
             compare(preview.reveal, 1);
         }
         function test_preview_uses_reduced_motion_pose() {
             config.setMotionOption("entryStyle", "slide");
             config.setOption("reducedMotion", true);
+            settleSettings();
             const preview = part("motionPreview");
             preview.replay();
             wait(30);
@@ -208,7 +341,7 @@ Item {
             config.setMotionOption("damping", 0);
             config.setMotionOption("speed", 0.5);
             config.setMotionOption("sheetFactor", 2);
-            waitForRendering(studio);
+            settleSettings();
             const preview = part("motionPreview");
             const style = part("motionPreviewStyle");
             const sample = part("motionAnimatedSample");
@@ -237,11 +370,76 @@ Item {
             preview.togglePanel();
             verify(preview.playing);
             config.setOption("reducedMotion", true);
+            settleSettings();
             compare(preview.open, false);
             compare(preview.reveal, 0);
             compare(preview.fadeAmount, part("motionPreviewStyle").exitOpacity);
             compare(preview.playing, false);
             compare(part("motionAnimatedSample").visible, false);
+        }
+        function test_preview_reversal_preserves_the_current_pose_and_opacity() {
+            config.setMotionOption("speed", 0.5);
+            config.setMotionOption("sheetFactor", 2);
+            config.setMotionOption("motionDistance", 36);
+            config.setMotionOption("entryStyle", "slide");
+            config.setMotionOption("exitStyle", "sink");
+            settleSettings();
+            const preview = part("motionPreview");
+            preview.replay();
+            wait(90);
+            verify(preview.poseX > 0);
+            const entering = [preview.poseX, preview.poseY, preview.poseScale, preview.fadeAmount];
+            preview.togglePanel();
+            compare([preview.poseX, preview.poseY, preview.poseScale, preview.fadeAmount], entering);
+            wait(70);
+            verify(preview.poseY > 0);
+            const exiting = [preview.poseX, preview.poseY, preview.poseScale, preview.fadeAmount];
+            preview.togglePanel();
+            compare([preview.poseX, preview.poseY, preview.poseScale, preview.fadeAmount], exiting);
+            tryCompare(preview, "playing", false, 2000);
+            compare(preview.poseX, 0);
+            compare(preview.poseY, 0);
+            compare(preview.poseScale, 1);
+            compare(preview.fadeAmount, 1);
+            preview.togglePanel();
+            tryCompare(preview, "playing", false, 2000);
+            const style = part("motionPreviewStyle");
+            compare(preview.poseX, style.exitX);
+            compare(preview.poseY, style.exitY);
+            compare(preview.poseScale, style.exitScale);
+            compare(preview.fadeAmount, style.exitOpacity);
+            compare(part("motionAnimatedSample").visible, false);
+        }
+        function test_wide_preview_stays_visible_while_adjustments_scroll() {
+            verify(studio.wideLayout);
+            const preview = part("motionPreview");
+            const before = preview.mapToItem(studio, 0, 0);
+            show(part("motion-motionDistance"));
+            verify(part("motionSettingsScroll").contentY > 0);
+            compare(preview.mapToItem(studio, 0, 0), before);
+            verify(preview.visible);
+            verify(before.x + preview.width <= part("motionSettingsScroll").x);
+        }
+        function test_compact_preview_returns_to_the_exact_adjustment_position() {
+            root.width = 272;
+            root.height = 300;
+            waitForRendering(studio);
+            show(part("motion-elasticity"));
+            const scroll = part("motionSettingsScroll");
+            const before = scroll.contentY;
+            verify(before > 0);
+            tap("motionPreviewSwitch");
+            verify(studio.compactPreviewOpen);
+            compare(scroll.visible, false);
+            verify(part("motionPreview").visible);
+            verify(part("motionPreview").playing, "opening the preview starts one finite sample");
+            verify(part("motionHistoryBar").height <= 56);
+            tap("motionPreviewSwitch");
+            compare(studio.compactPreviewOpen, false);
+            compare(scroll.visible, true);
+            compare(part("motionPreview").playing, false, "hidden previews stop immediately");
+            tryCompare(scroll, "contentY", before);
+            verify(part("motionHistoryBar").y >= 240);
         }
         function test_compact_width_keeps_cards_and_sliders_inside_and_touchable() {
             // A 320px screen leaves 272px after the surrounding sheet's insets.

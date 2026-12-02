@@ -8,8 +8,12 @@ Item {
     id: preview
     required property var theme
     property string mode: "sheet"
+    property bool compact: false
     property bool open: true
     property real reveal: 1
+    property real poseX: 0
+    property real poseY: 0
+    property real poseScale: 1
     property real fadeAmount: 1
     property bool demoPressed: false
     readonly property bool playing: transition.running || fadeAnimation.running || releasePress.running
@@ -30,6 +34,9 @@ Item {
         demoPressed = false;
         if (showSample === true) open = true;
         reveal = open ? 1 : 0;
+        poseX = open ? 0 : motion.exitX;
+        poseY = open ? 0 : motion.exitY;
+        poseScale = open ? 1 : motion.exitScale;
         fadeAmount = open ? 1 : motion.exitOpacity;
     }
     function replay() {
@@ -43,38 +50,74 @@ Item {
         } else {
             open = true;
             reveal = motion.enabled ? 0 : 1;
+            poseX = motion.entryX;
+            poseY = motion.entryY;
+            poseScale = motion.entryScale;
             fadeAmount = motion.entryOpacity;
-            if (motion.enabled) {
-                transition.restart();
-                if (motion.fade) fadeAnimation.restart();
-            }
+            if (motion.enabled) moveToTarget();
         }
+    }
+    function moveToTarget() {
+        const nextRole = open ? "enter" : "exit";
+        const destination = open ? [0, 0, 1, 1] : [motion.exitX, motion.exitY, motion.exitScale, 0];
+        const animations = [moveX, moveY, resizeSample, progress];
+        for (let i = 0; i < animations.length; ++i) {
+            animations[i].to = destination[i];
+            animations[i].duration = motion.duration(nextRole);
+            animations[i].easing.type = motion.easing(nextRole);
+            animations[i].easing.bezierCurve = motion.bezierCurve(nextRole);
+        }
+        // Resolve destinations before starting; a changed target must not rely
+        // on the evaluation order of live bindings inside an animation group.
+        transition.restart();
+        fadeAnimation.to = open ? 1 : motion.exitOpacity;
+        fadeAnimation.duration = motion.duration("fade");
+        fadeAnimation.easing.type = motion.easing("fade");
+        fadeAnimation.easing.bezierCurve = motion.bezierCurve("fade");
+        if (motion.fade) fadeAnimation.restart();
+        else fadeAmount = 1;
     }
     function togglePanel() {
         transition.stop();
         fadeAnimation.stop();
         open = !open;
         if (motion.enabled) {
-            transition.restart();
-            if (motion.fade) fadeAnimation.restart();
-            else fadeAmount = 1;
+            moveToTarget();
         } else {
             reveal = open ? 1 : 0;
+            poseX = open ? 0 : motion.exitX;
+            poseY = open ? 0 : motion.exitY;
+            poseScale = open ? 1 : motion.exitScale;
             fadeAmount = 1;
         }
     }
     onModeChanged: reset(true)
     onVisibleChanged: if (!visible) reset()
-    NumberAnimation {
+    // The pose is independent from the logical open/closed target. Reversing a
+    // running sample therefore starts at its current position and size.
+    ParallelAnimation {
         id: transition
-        objectName: "motionPreviewTransition"
-        target: preview
-        property: "reveal"
-        to: preview.open ? 1 : 0
-        duration: motion.duration(preview.role)
-        easing.type: motion.easing(preview.role)
-        easing.bezierCurve: motion.bezierCurve(preview.role)
-        easing.overshoot: motion.overshoot
+        NumberAnimation {
+            id: moveX
+            objectName: "motionPreviewTransition"
+            target: preview
+            property: "poseX"
+        }
+        NumberAnimation {
+            id: moveY
+            target: preview
+            property: "poseY"
+        }
+        NumberAnimation {
+            id: resizeSample
+            target: preview
+            property: "poseScale"
+        }
+        NumberAnimation {
+            id: progress
+            target: preview
+            property: "reveal"
+        }
     }
     // A spring may overshoot its destination; opacity follows a separate,
     // monotonic fade just as the actual panel and dock do.
@@ -82,10 +125,6 @@ Item {
         id: fadeAnimation
         target: preview
         property: "fadeAmount"
-        to: preview.open ? 1 : motion.exitOpacity
-        duration: motion.duration("fade")
-        easing.type: motion.easing("fade")
-        easing.bezierCurve: motion.bezierCurve("fade")
     }
     Timer { id: releasePress; onTriggered: preview.demoPressed = false }
 
@@ -106,7 +145,7 @@ Item {
             id: stage
             objectName: "motionPreviewStage"
             Layout.fillWidth: true
-            implicitHeight: 216
+            implicitHeight: preview.compact ? 168 : 216
             radius: 24
             color: preview.theme.tint
             clip: true
@@ -144,15 +183,14 @@ Item {
                 objectName: "motionAnimatedSample"
                 visible: preview.mode !== "press" && (preview.open || transition.running || fadeAnimation.running)
                 width: Math.min(stage.width - 32, preview.mode === "dock" ? 232 : 248)
-                height: preview.mode === "dock" ? 72 : 126
+                height: preview.mode === "dock" ? 72 : preview.compact ? 102 : 126
                 x: (stage.width - width) / 2
-                y: preview.mode === "dock" ? stage.height - height - 28 : 60
-                readonly property real remaining: 1 - preview.reveal
+                y: preview.mode === "dock" ? stage.height - height - 22 : preview.compact ? 46 : 60
                 opacity: motion.fade ? Math.max(0, Math.min(1, preview.fadeAmount)) : 1
-                scale: 1 + remaining * ((preview.open ? motion.entryScale : motion.exitScale) - 1)
+                scale: preview.poseScale
                 transform: Translate {
-                    x: animatedSample.remaining * (preview.open ? motion.entryX : motion.exitX)
-                    y: animatedSample.remaining * (preview.open ? motion.entryY : motion.exitY)
+                    x: preview.poseX
+                    y: preview.poseY
                 }
                 Rectangle {
                     anchors.fill: parent
