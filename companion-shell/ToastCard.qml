@@ -4,9 +4,10 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import Quickshell.Services.Notifications
 import "icons/Fluent.js" as Fluent
+import "NotificationPolicy.js" as Policy
 
-// One notification, as a popup or as a row in the list.
-Rectangle {
+// The hit area stays still while the painted card follows the finger.
+FocusScope {
     id: card
     required property var theme
     required property var center
@@ -16,152 +17,469 @@ Rectangle {
     property string when: ""
     signal closeRequested()
     signal activated()
+    // The owner decides whether to hide a popup or dismiss a history entry.
+    signal swiped()
+    signal expired()
 
     readonly property string icon: center.iconFor(note)
     readonly property bool critical: note.urgency === NotificationUrgency.Critical
-    implicitHeight: content.implicitHeight + 28
-    radius: 20
-    color: floating ? theme.paper : theme.card
+    readonly property bool hovered: hover.hovered
+    MotionStyle {
+        id: notificationMotion
+        theme: card.theme
+        channel: "notifications"
+        onSignatureChanged: if (card.motionReady) card.finishMotion()
+    }
+    readonly property bool moving: notificationMotion.spatial
+    readonly property bool interacting: contact.active || swipe.pressed || swipe.active || hover.hovered || card.activeFocus
+    readonly property real dragOffset: moving ? (swipe.active ? gestureStartOffset + swipe.translation : restingOffset) : 0
+    readonly property point entranceOffset: Qt.point(notificationMotion.entryX * (1 - entranceProgress), notificationMotion.entryY * (1 - entranceProgress))
+    readonly property real swipeProgress: Math.min(1, Math.abs(dragOffset) / swipe.commitDistance)
+    property real restingOffset: 0
+    property real layoutY: 0
+    property real stackOffsetY: 0
+    property real gestureStartOffset: 0
+    property real dismissalOpacity: 1
+    property real dismissalY: 0
+    property real dismissalScale: 1
+    property string dismissalReason: "swipe"
+    property bool dismissing: false
+    property bool activationBlocked: false
+    property bool motionReady: false
+    property bool layoutReady: false
+    property bool dismissalReported: false
+    property real entranceProgress: 1
+    property real entranceOpacity: 1
+    readonly property bool arriving: arrivalMove.running || arrivalFade.running
+    Component.onCompleted: {
+        layoutY = y;
+        motionReady = true;
+        Qt.callLater(() => { layoutY = y; layoutReady = true; });
+        if (floating) startEntrance();
+    }
+    onYChanged: {
+        if (motionReady && layoutReady) {
+            restack.stop();
+            // Scrolling changes the view's content position, not a delegate's y.
+            // History rows get a cancellable reflow. Popup windows resize their
+            // mask immediately, so their stack uses the final layout directly.
+            if (moving && !floating && !interacting && !dismissing) {
+                stackOffsetY = Math.max(-height * 2, Math.min(height * 2, stackOffsetY + layoutY - y));
+                restack.restart();
+            } else stackOffsetY = 0;
+        }
+        layoutY = y;
+    }
+    onInteractingChanged: if (interacting) { finishEntrance(); finishRestack(); }
 
-    Loader {
-        anchors.fill: parent
-        active: card.floating
-        z: -1
-        sourceComponent: SurfaceShadow { dark: card.theme.isDark === true; cornerRadius: card.radius }
+    function finishRestack() { restack.stop(); stackOffsetY = 0; }
+
+    function finishEntrance() {
+        arrivalMove.stop();
+        arrivalFade.stop();
+        entranceProgress = 1;
+        entranceOpacity = 1;
     }
-    // A critical notification carries the accent on its edge instead of a louder surface.
+    function startEntrance() {
+        finishEntrance();
+        if (notificationMotion.spatial && (notificationMotion.entryX !== 0 || notificationMotion.entryY !== 0 || notificationMotion.entryScale !== 1)) {
+            entranceProgress = 0;
+            arrivalMove.restart();
+        }
+        if (notificationMotion.fade) {
+            entranceOpacity = notificationMotion.entryOpacity;
+            arrivalFade.restart();
+        }
+    }
+    function finishDismissal() {
+        if (dismissalReported) return;
+        dismissalReported = true;
+        if (dismissalReason === "expired") expired();
+        else swiped();
+    }
+    function finishMotion() {
+        // Preference changes settle the requested state, including an in-flight dismissal.
+        finishEntrance();
+        finishRestack();
+        rebound.stop();
+        departure.stop();
+        restingOffset = 0;
+        dismissalY = 0;
+        dismissalScale = 1;
+        if (dismissing) finishDismissal();
+        else dismissalOpacity = 1;
+    }
+    implicitHeight: content.implicitHeight + 28
+
+    function activate() {
+        if (activationBlocked || dismissing || swipe.active) return;
+        const main = note.actions.find(action => action.identifier === "default");
+        if (main) main.invoke();
+        activated();
+    }
+    function returnToRest() {
+        if (dismissing) return;
+        rebound.stop();
+        if (!moving) restingOffset = 0;
+        else rebound.restart();
+    }
+    function dismissWithSwipe(direction) {
+        if (dismissing) return;
+        activationBlocked = true;
+        dismissing = true;
+        dismissalReason = "swipe";
+        rebound.stop();
+        finishEntrance();
+        // A committed swipe keeps its direction; the recipe adds a gentle shrink.
+        departureX.to = moving ? direction * (width + Math.abs(notificationMotion.exitX) + 24) : 0;
+        departureY.to = 0;
+        departure.restart();
+    }
+    function expirePopup() {
+        if (dismissing || interacting) return;
+        dismissing = true;
+        dismissalReason = "expired";
+        finishEntrance();
+        departureX.to = notificationMotion.exitX;
+        departureY.to = notificationMotion.exitY;
+        departure.restart();
+    }
+
+    // Expose the meaning of the gesture before it commits. Popups stay in history.
     Rectangle {
-        visible: card.critical
-        x: 0
-        anchors.verticalCenter: parent.verticalCenter
-        width: 4
-        height: parent.height - 2 * card.radius
-        radius: 2
-        color: card.theme.berry
-    }
-    MouseArea {
         anchors.fill: parent
-        onClicked: {
-            const main = card.note.actions.find(action => action.identifier === "default");
-            if (main) main.invoke();
-            card.activated();
+        radius: 20
+        color: card.theme.tint
+        opacity: Math.min(1, Math.abs(card.dragOffset) / 64) * card.dismissalOpacity
+        visible: opacity > 0
+        Row {
+            anchors.verticalCenter: parent.verticalCenter
+            x: card.dragOffset >= 0 ? 18 : parent.width - width - 18
+            spacing: 8
+            ShellGlyph {
+                anchors.verticalCenter: parent.verticalCenter
+                width: 20
+                height: 20
+                theme: card.theme
+                tone: card.theme.berry
+                source: Fluent.urlFor(card.floating ? "notifications" : "window-close")
+            }
+            Text {
+                text: card.floating ? "보관" : "지우기"
+                color: card.theme.berry
+                font.family: card.theme.fontFamily
+                font.variableAxes: card.theme.fontAxes(Font.DemiBold)
+                font.pixelSize: card.theme.typeScale.caption
+            }
         }
     }
-    ColumnLayout {
-        id: content
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.top: parent.top
-        anchors.margins: 14
-        anchors.leftMargin: 16
-        anchors.rightMargin: 8
-        spacing: 10
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 12
-            Rectangle {
-                Layout.alignment: Qt.AlignTop
-                Layout.preferredWidth: 40
-                Layout.preferredHeight: 40
-                radius: 12
-                color: card.theme.tint
-                Image {
-                    id: picture
-                    anchors.fill: parent
-                    anchors.margins: card.note.image ? 0 : 6
-                    visible: status === Image.Ready
-                    source: card.icon
-                    sourceSize: Qt.size(64, 64)
-                    fillMode: Image.PreserveAspectCrop
-                }
-                ShellGlyph {
-                    anchors.centerIn: parent
-                    width: 20
-                    height: 20
-                    visible: !picture.visible
-                    theme: card.theme
-                    tone: card.theme.berry
-                    source: Fluent.urlFor("notifications")
-                }
-            }
-            ColumnLayout {
-                Layout.fillWidth: true
-                spacing: 3
-                Text {
-                    Layout.fillWidth: true
-                    visible: text !== ""
-                    text: [card.note.appName || "", card.when].filter(Boolean).join(" · ")
-                    textFormat: Text.PlainText
-                    elide: Text.ElideRight
-                    font.family: card.theme.fontFamily
-                    font.variableAxes: card.theme.fontAxes(Font.Normal)
-                    font.pixelSize: card.theme.typeScale.caption
-                    color: card.theme.secondary
-                }
-                Text {
-                    Layout.fillWidth: true
-                    visible: text !== ""
-                    text: card.center.clean(card.note.summary)
-                    textFormat: Text.PlainText
-                    wrapMode: Text.Wrap
-                    maximumLineCount: 2
-                    elide: Text.ElideRight
-                    font.family: card.theme.fontFamily
-                    font.variableAxes: card.theme.fontAxes(Font.Bold)
-                    font.weight: Font.Bold
-                    font.pixelSize: card.theme.typeScale.control
-                    color: card.theme.ink
-                }
-                Text {
-                    Layout.fillWidth: true
-                    visible: text !== ""
-                    text: card.center.clean(card.note.body)
-                    textFormat: Text.PlainText
-                    wrapMode: Text.Wrap
-                    maximumLineCount: card.floating ? 3 : 6
-                    elide: Text.ElideRight
-                    font.family: card.theme.fontFamily
-                    font.variableAxes: card.theme.fontAxes(Font.Normal)
-                    font.pixelSize: card.theme.typeScale.caption + 1
-                    color: card.theme.ink
-                }
-            }
-            TouchButton {
-                theme: card.theme
-                Layout.alignment: Qt.AlignTop
-                Layout.preferredWidth: 44
-                Layout.preferredHeight: 44
-                Layout.topMargin: -6
-                curve: 22
-                plain: true
-                iconSize: 16
-                symbol: "window-close"
-                label: "알림 지우기"
-                onClicked: card.closeRequested()
-            }
+
+    MaterialSurface {
+        id: visual
+        theme: card.theme
+        surfaceRole: "panel"
+        objectName: "notificationSurface"
+        x: card.dragOffset + card.entranceOffset.x
+        y: card.entranceOffset.y + card.dismissalY + card.stackOffsetY
+        scale: notificationMotion.spatial ? (notificationMotion.entryScale + (1 - notificationMotion.entryScale) * card.entranceProgress) * card.dismissalScale : 1
+        width: card.width
+        height: card.height
+        radius: typeof card.theme.surfaceRoundness === "number" ? card.theme.surfaceRoundness : 20
+        color: card.floating ? card.theme.paper : card.theme.card
+        border.width: swipe.active && !card.moving ? 2 : 0
+        border.color: swipe.progress >= 1 ? card.theme.berry : card.theme.secondary
+        opacity: card.entranceOpacity * card.dismissalOpacity * (notificationMotion.fade ? (1 - Math.min(0.32, Math.abs(card.dragOffset) / Math.max(1, width) * 0.4)) : 1)
+        activeFocusOnTab: true
+        Accessible.role: Accessible.Button
+        Accessible.name: [card.note.appName || "", card.center.clean(card.note.summary), card.center.clean(card.note.body)].filter(Boolean).join(". ")
+        Accessible.description: card.floating ? "옆으로 밀어 보관하거나 닫기 버튼으로 지울 수 있습니다." : "옆으로 밀거나 닫기 버튼으로 지울 수 있습니다."
+        Accessible.onPressAction: card.activate()
+        Keys.onReturnPressed: card.activate()
+        Keys.onEnterPressed: card.activate()
+        Keys.onSpacePressed: card.activate()
+
+        Loader {
+            anchors.fill: parent
+            active: card.floating
+            z: -1
+            sourceComponent: SurfaceShadow { theme: card.theme; dark: card.theme.isDark === true; cornerRadius: visual.radius }
         }
-        RowLayout {
-            Layout.fillWidth: true
-            Layout.rightMargin: 8
-            visible: actions.count > 0
-            spacing: 8
-            Repeater {
-                id: actions
-                model: card.note.actions.filter(action => action.identifier !== "default" && action.text)
-                TouchButton {
-                    required property var modelData
-                    theme: card.theme
+        Rectangle {
+            visible: visual.activeFocus
+            anchors.fill: parent
+            radius: parent.radius
+            color: "transparent"
+            border.width: 2
+            border.color: card.theme.berry
+        }
+        // A critical notification carries the accent on its edge instead of a louder surface.
+        Rectangle {
+            objectName: "criticalNotificationStripe"
+            visible: card.critical
+            x: 0
+            anchors.verticalCenter: parent.verticalCenter
+            width: 4
+            height: Math.max(12, parent.height - 2 * Math.min(visual.radius, parent.height / 2 - 6))
+            radius: 2
+            color: card.theme.berry
+        }
+        MouseArea {
+            anchors.fill: parent
+            property point pressPosition: Qt.point(0, 0)
+            property bool moved: false
+            onPressed: mouse => { pressPosition = Qt.point(mouse.x, mouse.y); moved = false; }
+            onPositionChanged: mouse => {
+                if (pressed && Math.hypot(mouse.x - pressPosition.x, mouse.y - pressPosition.y) > 12)
+                    moved = true;
+            }
+            onCanceled: moved = true
+            onClicked: if (!moved) card.activate()
+        }
+        ColumnLayout {
+            id: content
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: 14
+            anchors.leftMargin: 16
+            anchors.rightMargin: 8
+            spacing: 10
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 12
+                Rectangle {
+                    Layout.alignment: Qt.AlignTop
+                    Layout.preferredWidth: 40
+                    Layout.preferredHeight: 40
+                    radius: 12
+                    color: card.theme.tint
+                    Image {
+                        id: picture
+                        anchors.fill: parent
+                        anchors.margins: card.note.image ? 0 : 6
+                        visible: status === Image.Ready
+                        source: card.icon
+                        sourceSize: Qt.size(64, 64)
+                        fillMode: Image.PreserveAspectCrop
+                    }
+                    ShellGlyph {
+                        anchors.centerIn: parent
+                        width: 20
+                        height: 20
+                        visible: !picture.visible
+                        theme: card.theme
+                        tone: card.theme.berry
+                        source: Fluent.urlFor("notifications")
+                    }
+                }
+                ColumnLayout {
                     Layout.fillWidth: true
-                    // On a popup's paper the buttons take the card tone, in the list the paper tone.
-                    filled: card.floating
-                    baseHeight: 44
-                    text: modelData.text
-                    onClicked: {
-                        modelData.invoke();
-                        card.activated();
+                    spacing: 3
+                    Text {
+                        Layout.fillWidth: true
+                        visible: text !== ""
+                        text: [card.note.appName || "", card.when].filter(Boolean).join(" · ")
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        font.family: card.theme.fontFamily
+                        font.variableAxes: card.theme.fontAxes(Font.Normal)
+                        font.pixelSize: card.theme.typeScale.caption
+                        color: card.theme.secondary
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        visible: text !== ""
+                        text: card.center.clean(card.note.summary)
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 2
+                        elide: Text.ElideRight
+                        font.family: card.theme.fontFamily
+                        font.variableAxes: card.theme.fontAxes(Font.Bold)
+                        font.weight: Font.Bold
+                        font.pixelSize: card.theme.typeScale.control
+                        color: card.theme.ink
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        visible: text !== ""
+                        text: card.center.clean(card.note.body)
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        maximumLineCount: card.floating ? 3 : 6
+                        elide: Text.ElideRight
+                        font.family: card.theme.fontFamily
+                        font.variableAxes: card.theme.fontAxes(Font.Normal)
+                        font.pixelSize: card.theme.typeScale.caption + 1
+                        color: card.theme.ink
+                    }
+                }
+                TouchButton {
+                    objectName: "notificationClose"
+                    theme: card.theme
+                    Layout.alignment: Qt.AlignTop
+                    Layout.preferredWidth: 48
+                    Layout.preferredHeight: 48
+                    Layout.topMargin: -6
+                    curve: 24
+                    plain: true
+                    iconSize: 16
+                    symbol: "window-close"
+                    label: "알림 지우기"
+                    onClicked: if (!card.activationBlocked && !card.dismissing) card.closeRequested()
+                }
+            }
+            Flow {
+                id: actionFlow
+                objectName: "notificationActions"
+                Layout.fillWidth: true
+                Layout.rightMargin: 8
+                visible: actions.count > 0
+                spacing: 8
+                Repeater {
+                    id: actions
+                    model: card.note.actions.filter(action => action.identifier !== "default" && action.text)
+                    TouchButton {
+                        required property var modelData
+                        objectName: "notificationAction"
+                        theme: card.theme
+                        width: Math.max(48, (actionFlow.width - (actions.count > 1 ? actionFlow.spacing : 0)) / Math.min(2, actions.count))
+                        filled: card.floating
+                        baseHeight: 48
+                        text: modelData.text
+                        onClicked: {
+                            if (card.activationBlocked || card.dismissing) return;
+                            modelData.invoke();
+                            card.activated();
+                        }
                     }
                 }
             }
         }
+    }
+    HoverHandler { id: hover }
+    // A vertical scroll or canceled drag must never turn into a notification action.
+    PointHandler {
+        id: contact
+        target: null
+        acceptedButtons: Qt.LeftButton
+        onActiveChanged: {
+            if (active) card.activationBlocked = false;
+            else Qt.callLater(() => {
+                if (!contact.active && !swipe.pressed) card.activationBlocked = false;
+            });
+        }
+        onPointChanged: {
+            if (active && Math.hypot(point.scenePosition.x - point.scenePressPosition.x,
+                                     point.scenePosition.y - point.scenePressPosition.y) > 12)
+                card.activationBlocked = true;
+        }
+    }
+    SwipeGesture {
+        id: swipe
+        objectName: "notificationSwipe"
+        anchors.fill: parent
+        z: 1
+        enabled: !card.dismissing && card.theme.touchGesturesEnabled !== false
+        axis: Qt.Horizontal
+        commitDistance: Math.min(120, card.width * 0.34)
+        minimumFlickDistance: 48
+        flickVelocity: 800
+        onPressedChanged: {
+            if (pressed) {
+                rebound.stop();
+                card.gestureStartOffset = card.restingOffset;
+                card.activationBlocked = false;
+            } else if (!active && !card.dismissing) {
+                Qt.callLater(() => { if (!swipe.pressed && !swipe.active) card.returnToRest(); });
+            }
+        }
+        onActiveChanged: {
+            if (active) card.activationBlocked = true;
+            else card.restingOffset = card.gestureStartOffset + translation;
+        }
+        onCanceled: card.returnToRest()
+        onCommitted: direction => card.dismissWithSwipe(direction)
+    }
+    NumberAnimation {
+        id: rebound
+        target: card
+        property: "restingOffset"
+        to: 0
+        duration: card.moving ? notificationMotion.duration("settle") : 0
+        easing.type: notificationMotion.easing("settle")
+        easing.bezierCurve: notificationMotion.bezierCurve("settle")
+        easing.overshoot: notificationMotion.overshoot
+    }
+    NumberAnimation {
+        id: restack
+        target: card
+        property: "stackOffsetY"
+        to: 0
+        duration: notificationMotion.duration("settle")
+        easing.type: notificationMotion.easing("settle")
+        easing.bezierCurve: notificationMotion.bezierCurve("settle")
+        easing.overshoot: notificationMotion.overshoot
+    }
+    SequentialAnimation {
+        id: departure
+        ParallelAnimation {
+            NumberAnimation {
+                id: departureX
+                target: card
+                property: "restingOffset"
+                duration: card.moving ? notificationMotion.duration("exit") : 0
+                easing.type: notificationMotion.easing("exit")
+                easing.bezierCurve: notificationMotion.bezierCurve("exit")
+                easing.overshoot: notificationMotion.overshoot
+            }
+            NumberAnimation {
+                id: departureY
+                target: card
+                property: "dismissalY"
+                duration: card.moving ? notificationMotion.duration("exit") : 0
+                easing.type: notificationMotion.easing("exit")
+                easing.bezierCurve: notificationMotion.bezierCurve("exit")
+            }
+            NumberAnimation {
+                target: card
+                property: "dismissalScale"
+                to: notificationMotion.exitScale
+                duration: card.moving ? notificationMotion.duration("exit") : 0
+                easing.type: notificationMotion.easing("exit")
+                easing.bezierCurve: notificationMotion.bezierCurve("exit")
+            }
+            NumberAnimation {
+                target: card
+                property: "dismissalOpacity"
+                to: notificationMotion.exitOpacity
+                duration: notificationMotion.fade ? notificationMotion.duration("fade") : 0
+            }
+        }
+        ScriptAction { script: card.finishDismissal() }
+    }
+    NumberAnimation {
+        id: arrivalMove
+        target: card
+        property: "entranceProgress"
+        to: 1
+        duration: notificationMotion.duration("enter")
+        easing.type: notificationMotion.easing("enter")
+        easing.bezierCurve: notificationMotion.bezierCurve("enter")
+        easing.overshoot: notificationMotion.overshoot
+    }
+    NumberAnimation {
+        id: arrivalFade
+        target: card
+        property: "entranceOpacity"
+        to: 1
+        duration: notificationMotion.duration("fade")
+    }
+    // Give a fresh reading window after a touch, keyboard focus, or pointer hover.
+    Timer {
+        objectName: "notificationExpiry"
+        interval: Policy.popupDuration(card.note.expireTimeout)
+        running: card.floating && !card.critical && interval > 0 && !card.interacting && !card.dismissing && !card.arriving
+        onTriggered: card.expirePopup()
     }
 }

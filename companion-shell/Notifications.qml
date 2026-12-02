@@ -17,11 +17,15 @@ Item {
         spacing: 12
         ListView {
             id: list
+            objectName: "notificationHistory"
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
             spacing: 8
             boundsBehavior: Flickable.StopAtBounds
+            flickableDirection: Flickable.VerticalFlick
+            // Layout remains at its final coordinates. ToastCard animates only its
+            // painted surface when a sibling moves, so input never follows a tween.
             model: page.notes
             ScrollIndicator.vertical: ScrollIndicator {}
             delegate: ToastCard {
@@ -32,6 +36,7 @@ Item {
                 note: modelData
                 when: page.center.age(modelData, page.stateModel.clock.date)
                 onCloseRequested: modelData.dismiss()
+                onSwiped: modelData.dismiss()
                 onActivated: page.stateModel.page = ""
             }
             Mascot {

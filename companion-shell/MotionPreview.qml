@@ -1,0 +1,267 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+// A finite, interactive sample driven by the same motion resolver as the shell.
+Item {
+    id: preview
+    required property var theme
+    property string mode: "sheet"
+    property bool open: true
+    property real reveal: 1
+    property real fadeAmount: 1
+    property bool demoPressed: false
+    readonly property bool playing: transition.running || fadeAnimation.running || releasePress.running
+    readonly property string role: open ? "enter" : "exit"
+    implicitHeight: content.implicitHeight
+
+    MotionStyle {
+        id: motion
+        objectName: "motionPreviewStyle"
+        theme: preview.theme
+        channel: preview.mode === "press" ? "controls" : preview.mode === "dock" ? "dock" : "sheet"
+        onSignatureChanged: preview.reset()
+    }
+    function reset(showSample) {
+        if (transition) transition.stop();
+        if (fadeAnimation) fadeAnimation.stop();
+        if (releasePress) releasePress.stop();
+        demoPressed = false;
+        if (showSample === true) open = true;
+        reveal = open ? 1 : 0;
+        fadeAmount = open ? 1 : motion.exitOpacity;
+    }
+    function replay() {
+        transition.stop();
+        fadeAnimation.stop();
+        releasePress.stop();
+        if (mode === "press") {
+            demoPressed = true;
+            releasePress.interval = Math.max(80, motion.duration("press") + 60);
+            releasePress.restart();
+        } else {
+            open = true;
+            reveal = motion.enabled ? 0 : 1;
+            fadeAmount = motion.entryOpacity;
+            if (motion.enabled) {
+                transition.restart();
+                if (motion.fade) fadeAnimation.restart();
+            }
+        }
+    }
+    function togglePanel() {
+        transition.stop();
+        fadeAnimation.stop();
+        open = !open;
+        if (motion.enabled) {
+            transition.restart();
+            if (motion.fade) fadeAnimation.restart();
+            else fadeAmount = 1;
+        } else {
+            reveal = open ? 1 : 0;
+            fadeAmount = 1;
+        }
+    }
+    onModeChanged: reset(true)
+    onVisibleChanged: if (!visible) reset()
+    NumberAnimation {
+        id: transition
+        objectName: "motionPreviewTransition"
+        target: preview
+        property: "reveal"
+        to: preview.open ? 1 : 0
+        duration: motion.duration(preview.role)
+        easing.type: motion.easing(preview.role)
+        easing.bezierCurve: motion.bezierCurve(preview.role)
+        easing.overshoot: motion.overshoot
+    }
+    // A spring may overshoot its destination; opacity follows a separate,
+    // monotonic fade just as the actual panel and dock do.
+    NumberAnimation {
+        id: fadeAnimation
+        target: preview
+        property: "fadeAmount"
+        to: preview.open ? 1 : motion.exitOpacity
+        duration: motion.duration("fade")
+        easing.type: motion.easing("fade")
+        easing.bezierCurve: motion.bezierCurve("fade")
+    }
+    Timer { id: releasePress; onTriggered: preview.demoPressed = false }
+
+    ColumnLayout {
+        id: content
+        width: parent.width
+        spacing: 12
+        Segmented {
+            objectName: "motionPreviewModes"
+            theme: preview.theme
+            Layout.fillWidth: true
+            label: "움직임 미리보기"
+            options: [["sheet", "패널"], ["press", "눌림"], ["dock", "독"]]
+            current: preview.mode
+            onChosen: value => preview.mode = value
+        }
+        Rectangle {
+            id: stage
+            objectName: "motionPreviewStage"
+            Layout.fillWidth: true
+            implicitHeight: 216
+            radius: 24
+            color: preview.theme.tint
+            clip: true
+            Accessible.role: Accessible.Grouping
+            Accessible.name: "선택한 움직임 견본"
+            Rectangle {
+                width: parent.width * 0.9
+                height: width
+                radius: width / 2
+                x: -width * 0.45
+                y: parent.height - height * 0.45
+                color: preview.theme.paper
+                opacity: 0.36
+            }
+            Rectangle {
+                width: parent.width * 0.6
+                height: width
+                radius: width / 2
+                x: parent.width - width * 0.55
+                y: -height * 0.6
+                color: preview.theme.paper
+                opacity: 0.32
+            }
+            Text {
+                anchors.left: parent.left
+                anchors.top: parent.top
+                anchors.margins: 16
+                text: "한 입 미리보기"
+                color: preview.theme.secondary
+                font.family: preview.theme.fontFamily
+                font.pixelSize: preview.theme.typeScale.caption
+            }
+            Item {
+                id: animatedSample
+                objectName: "motionAnimatedSample"
+                visible: preview.mode !== "press" && (preview.open || transition.running || fadeAnimation.running)
+                width: Math.min(stage.width - 32, preview.mode === "dock" ? 232 : 248)
+                height: preview.mode === "dock" ? 72 : 126
+                x: (stage.width - width) / 2
+                y: preview.mode === "dock" ? stage.height - height - 28 : 60
+                readonly property real remaining: 1 - preview.reveal
+                opacity: motion.fade ? Math.max(0, Math.min(1, preview.fadeAmount)) : 1
+                scale: 1 + remaining * ((preview.open ? motion.entryScale : motion.exitScale) - 1)
+                transform: Translate {
+                    x: animatedSample.remaining * (preview.open ? motion.entryX : motion.exitX)
+                    y: animatedSample.remaining * (preview.open ? motion.entryY : motion.exitY)
+                }
+                Rectangle {
+                    anchors.fill: parent
+                    radius: preview.mode === "dock" ? height / 2 : 22
+                    color: preview.theme.paper
+                    SurfaceShadow { dark: preview.theme.isDark; cornerRadius: parent.radius; depth: 0.55 }
+                }
+                ColumnLayout {
+                    visible: preview.mode === "sheet"
+                    anchors.fill: parent
+                    anchors.margins: 16
+                    spacing: 10
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Rectangle { width: 32; height: 32; radius: 12; color: preview.theme.tint }
+                        Text {
+                            text: "오늘의 작은 여유"
+                            Layout.fillWidth: true
+                            elide: Text.ElideRight
+                            color: preview.theme.ink
+                            font.family: preview.theme.fontFamily
+                            font.pixelSize: preview.theme.typeScale.control
+                            font.weight: Font.DemiBold
+                        }
+                    }
+                    Rectangle { Layout.fillWidth: true; height: 8; radius: 4; color: preview.theme.tint }
+                    Rectangle { Layout.preferredWidth: animatedSample.width * 0.5; height: 8; radius: 4; color: preview.theme.tint }
+                    Item { Layout.fillHeight: true }
+                }
+                Row {
+                    visible: preview.mode === "dock"
+                    anchors.centerIn: parent
+                    spacing: 8
+                    Repeater {
+                        model: ["view-grid", "user-home", "preferences-system-windows"]
+                        TouchButton {
+                            required property string modelData
+                            theme: preview.theme
+                            width: 52
+                            height: 52
+                            curve: 26
+                            symbol: modelData
+                            label: "독 움직임 다시 보기"
+                            onClicked: preview.replay()
+                        }
+                    }
+                }
+            }
+            Button {
+                id: sampleButton
+                objectName: "motionPressSample"
+                visible: preview.mode === "press"
+                anchors.centerIn: parent
+                width: Math.min(192, stage.width - 48)
+                height: 72
+                focusPolicy: Qt.StrongFocus
+                Accessible.name: "눌림 움직임 체험"
+                background: PressSurface {
+                    id: sampleFace
+                    theme: preview.theme
+                    pressed: sampleButton.down || preview.demoPressed
+                    hovered: sampleButton.hovered
+                    keyboardFocus: sampleButton.visualFocus
+                    baseColor: preview.theme.paper
+                    curve: 24
+                    raised: true
+                }
+                contentItem: Text {
+                    text: "폭신하게 눌러보세요"
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                    color: preview.theme.ink
+                    font.family: preview.theme.fontFamily
+                    font.pixelSize: preview.theme.typeScale.control
+                    transform: Translate { x: sampleFace.contentOffsetX; y: sampleFace.contentOffset }
+                }
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            TouchButton {
+                objectName: "motionReplay"
+                theme: preview.theme
+                Layout.fillWidth: true
+                symbol: "media-playback-start"
+                text: "다시 재생"
+                onClicked: preview.replay()
+            }
+            TouchButton {
+                objectName: "motionPreviewToggle"
+                theme: preview.theme
+                Layout.fillWidth: true
+                visible: preview.mode !== "press"
+                text: preview.open ? "닫아보기" : "열어보기"
+                onClicked: preview.togglePanel()
+            }
+        }
+        Text {
+            Layout.fillWidth: true
+            text: !motion.enabled ? "애니메이션이 꺼져 있어 즉시 바뀝니다."
+                : preview.theme.reducedMotion ? "움직임 줄이기를 반영한 견본입니다."
+                : !motion.spatial ? (motion.fade ? "위치 이동 없이 페이드로 확인합니다." : "이동과 페이드 없이 즉시 바뀝니다.")
+                : preview.mode === "press" ? "버튼을 누르고 살짝 끌어 반응을 확인하세요."
+                : "실제 셸과 같은 설정으로 움직입니다."
+            wrapMode: Text.Wrap
+            color: preview.theme.secondary
+            font.family: preview.theme.fontFamily
+            font.pixelSize: preview.theme.typeScale.caption
+        }
+    }
+}

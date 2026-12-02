@@ -6,6 +6,7 @@ import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
 import "design.js" as Design
+import "ActionQueue.js" as ActionQueue
 import "icons/Fluent.js" as Fluent
 import "app-icons" as Artwork
 import "app-launch" as AppLaunch
@@ -15,22 +16,39 @@ Scope {
     required property var targetScreen
     required property var theme
     required property var clock
+    MotionStyle { id: panelMotion; theme: scene.theme; channel: "sheet" }
     property bool blurAvailable: false
-    readonly property color panelColor: theme.surfaceColor(blurAvailable)
+    readonly property bool panelBlurAvailable: blurAvailable && theme.surfaceColor(true, "panel").a < 1
+    readonly property bool dockBlurAvailable: blurAvailable && theme.surfaceColor(true, "dock").a < 1
+    readonly property color panelColor: theme.surfaceColor(panelBlurAvailable, "panel")
+    readonly property color dockColor: theme.surfaceColor(dockBlurAvailable, "dock")
     property string page: ""
+    property string appearanceSection: "appearance"
     property string displayedPage: ""
-    onPageChanged: if (page !== "") displayedPage = page
+    onPageChanged: {
+        if (page !== "") { displayedPage = page; capturePending = false; }
+        if (deviceState) deviceState.watch(scene, page === "controls" || page === "appearance");
+    }
     property var shortcuts: []
     property string homeAction: ""
     property var modules: []
     property var sessionActions: []
     property bool captureReady: false
     property bool calendarOpen: false
-    // Take the picture once the sheet has left the screen.
-    Timer { id: captureDelay; interval: 520; onTriggered: scene.runAction("capture", "") }
+    // Wait for the actual closing motion, including slow custom recipes.
+    property bool capturePending: false
+    Timer {
+        id: captureDelay
+        interval: 64
+        onTriggered: if (scene.capturePending && !overlay.visible) {
+            scene.capturePending = false;
+            scene.runAction("capture", "");
+        }
+    }
     function captureScreen() {
+        capturePending = true;
         page = "";
-        captureDelay.restart();
+        if (!overlay.visible) captureDelay.restart();
     }
     property var windows: []
     property bool pairingVerified: false
@@ -39,6 +57,8 @@ Scope {
     property bool windowStateModule: false
     required property var shellFocus
     required property var shellTimer
+    required property var deviceState
+    property var notificationState: null
     // The shell's notification service, or null while Plasma serves notifications.
     property var notify: null
     property bool firstScreen: true
@@ -50,7 +70,8 @@ Scope {
     property bool fullscreenWindow: false
     property string activeAppId: ""
     readonly property var activeEntry: activeAppId ? (Artwork.AppIcons.entries[activeAppId] || null) : null
-    readonly property bool shellFocused: page !== "" || overlay.visible || dockKeyboardGrant || (dockKeyboard && dockShown)
+    readonly property bool shellFocused: page !== "" || overlay.visible || (island.expanded && island.Window.active)
+                                        || desktopWidgets.keyboardActive || dockKeyboardGrant || (dockKeyboard && dockShown)
     readonly property bool shellHeld: shellFocus.count > 0
     property bool countedFocus: false
     function syncWindowState() {
@@ -65,6 +86,14 @@ Scope {
 
     // Island sources. Each loads on its own so a missing service only hides its part.
     Loader { id: mediaState; source: Qt.resolvedUrl("MediaState.qml") }
+    readonly property var shellMedia: mediaState.item
+    Binding {
+        target: mediaState.item
+        property: "trackProgress"
+        value: (island.expanded && islandWindow.visible && island.hasMedia)
+            || (scene.page === "controls" && overlay.visible)
+        when: mediaState.item !== null
+    }
     Loader { id: volumeState; source: Qt.resolvedUrl("VolumeState.qml") }
     property int shownLevel: -1
     property string islandNotice: ""
@@ -76,8 +105,7 @@ Scope {
             scene.levelArmed = true;
             // Once, on the very first start: point to where the gestures are explained.
             if (scene.firstScreen && !scene.theme.tipsSeen) {
-                scene.theme.setOption("tipsSeen", true);
-                scene.islandNotice = "처음이신가요? 제어 센터의 '쓰는 법'을 보세요";
+                scene.islandNotice = "오른쪽 위 시계 → 처음 쓰는 법에서 시작해 보세요";
                 firstNotice.restart();
             }
         }
@@ -85,7 +113,7 @@ Scope {
     Timer { id: firstNotice; interval: 9000; onTriggered: scene.islandNotice = "" }
     Timer { id: levelRest; interval: 1600; onTriggered: scene.shownLevel = -1 }
     Timer { id: noticeRest; interval: 2600; onTriggered: scene.islandNotice = "" }
-    function showNotice(text) { islandNotice = text; noticeRest.restart(); }
+    function showNotice(text) { firstNotice.stop(); islandNotice = text; noticeRest.restart(); }
     Connections {
         target: volumeState.item
         ignoreUnknownSignals: true
@@ -107,7 +135,7 @@ Scope {
         }
         function onPluggedChanged() {
             if (scene.levelArmed && battery.item.present)
-                scene.showNotice(battery.item.plugged ? "충전 중 · " + battery.item.percent + "%" : "배터리 사용 · " + battery.item.percent + "%");
+                scene.showNotice(battery.item.plugged ? "전원 연결 · " + battery.item.percent + "%" : "배터리 사용 · " + battery.item.percent + "%");
         }
     }
     onLiveFullscreenChanged: syncWindowState()
@@ -120,14 +148,18 @@ Scope {
     onShellHeldChanged: if (!shellHeld) releaseHold.restart()
     Timer { id: releaseHold; interval: 250; onTriggered: scene.syncWindowState() }
     Component.onCompleted: syncWindowState()
-    Component.onDestruction: if (countedFocus) shellFocus.count -= 1
+    Component.onDestruction: {
+        if (countedFocus) shellFocus.count -= 1;
+        if (deviceState) deviceState.forget(scene);
+    }
     // A fullscreen app keeps its whole surface. Only the floating clock chip stays above it.
     readonly property bool flatClock: expandedWindow && !fullscreenWindow
     property bool notificationModule: false
     property string notificationPhase: "idle"
     readonly property bool notificationBusy: notificationPhase !== "idle"
     // Volume, brightness and radios, read while the control center is open.
-    property var device: null
+    readonly property var device: deviceState.value
+    readonly property string deviceMessage: deviceState.message
     readonly property var sound: device ? device.sound : null
     readonly property bool quiet: notify ? theme.doNotDisturb === true
                                          : !!device && !!device.dnd && device.dnd.enabled === true
@@ -175,8 +207,20 @@ Scope {
     property bool dockPending: false
     property bool dockPendingKeyboard: false
     property bool dockTouch: false
+    readonly property bool gesturesEnabled: theme.touchGesturesEnabled !== false
+    function cancelShellGestures() {
+        if (edgeSwipe) edgeSwipe.cancel();
+        if (dockSwipe) dockSwipe.cancel();
+        if (leadSwipe) leadSwipe.cancel();
+        if (statusSwipe) statusSwipe.cancel();
+    }
+    Connections {
+        target: scene.targetScreen
+        function onWidthChanged() { scene.cancelShellGestures(); }
+        function onHeightChanged() { scene.cancelShellGestures(); }
+    }
     readonly property bool dockShown: !dockAutomatic || (dockRequested && page === "")
-    readonly property bool dockProtected: dock.bubbleMenu || dockKeyboardGrant || edgePress.pressed || dockPress.active || dockApps.down || dockHome.down || dockWindows.down
+    readonly property bool dockProtected: dock.bubbleMenu || dockKeyboardGrant || edgePress.pressed || edgeSwipe.pressed || dockSwipe.pressed || dockPress.active || dockApps.down || dockHome.down || dockWindows.down
                                         || (dockKeyboard && (dockApps.visualFocus || dockHome.visualFocus || dockWindows.visualFocus))
                                         || (!dockTouch && (edgeHover.hovered || dockHover.hovered))
     function revealDock(keyboard, touch) {
@@ -241,7 +285,12 @@ Scope {
         function searchApps(text: string): void { scene.initialQuery = text; scene.openPage("apps"); }
         function showWindows(): void { scene.openPage("windows"); }
         function showAppearance(): void { scene.openPage("appearance"); }
+        function showWidgets(): void { scene.openCustomization("widgets"); }
+        function showIslandSettings(): void { scene.openCustomization("island"); }
+        function showProfiles(): void { scene.openCustomization("profiles"); }
+        function showMotion(): void { scene.openPage("motion"); }
         function showMemo(): void { scene.openPage("memo"); }
+        function showTasks(): void { scene.openPage("tasks"); }
         function showTips(): void { scene.openPage("tips"); }
         function showCalendar(): void { scene.openPage("controls"); scene.calendarOpen = true; }
         function showNotifications(): void { scene.openPage(scene.notify ? "notifications" : "controls"); }
@@ -254,18 +303,26 @@ Scope {
         function pageState(): string { return scene.page + ":" + (content.item ? "ready" : "empty"); }
         function startTimer(minutes: int): void { if (minutes > 0 && minutes <= 180) scene.shellTimer.start(minutes); }
         function cancelTimer(): void { scene.shellTimer.cancel(); }
+        function pauseTimer(): void { scene.shellTimer.pause(); }
+        function resumeTimer(): void { scene.shellTimer.resume(); }
+        function startBreak(): void { scene.shellTimer.startBreak(); }
         function startFocus(minutes: int): void { if (minutes > 0 && minutes <= 180) scene.shellTimer.startFocus(minutes); }
-        function toggleIsland(): void { if (island.hasTimer || island.hasMedia) island.expanded = !island.expanded; }
+        function toggleIsland(): void { island.toggleExpanded(); }
     }
 
+    function openCustomization(section) {
+        appearanceSection = ["appearance", "widgets", "island", "profiles"].includes(section) ? section : "appearance";
+        openPage("appearance");
+    }
     function openPage(name) {
         if (notificationBusy || (content.item && content.item.operationBusy)) return;
+        island.collapse();
         dockPending = false;
         dismissDock();
         page = name;
+        if (name === "tips" && !theme.tipsSeen) theme.setOption("tipsSeen", true);
         actionMessage = "";
         if (name === "windows") refreshWindows();
-        if (name === "controls" || name === "appearance") readSound.running = true;
         if (name !== "controls") calendarOpen = false;
     }
     Timer { id: closeRefresh; interval: 450; onTriggered: scene.refreshWindows() }
@@ -273,25 +330,46 @@ Scope {
         if (!readWindows.running) readWindows.running = true;
     }
     property var actionQueue: []
+    function switchNotifier(toShell) {
+        actionMessage = "";
+        if (!notificationState) {
+            actionMessage = "알림 전환 서비스가 준비되지 않았습니다.";
+            return false;
+        }
+        return notificationState.request(toShell);
+    }
     function runAction(verb, arg) {
-        if (action.running) {
+        if (action.running || actionQueue.length > 0 || (deviceVerbs.includes(verb) && deviceState.mutationBusy)) {
             // Keep taps made while the helper is busy, such as repeated volume steps.
-            if (actionQueue.length < 8) actionQueue = actionQueue.concat([[verb, arg]]);
+            const queued = ActionQueue.append(actionQueue, verb, arg, 8);
+            if (queued) actionQueue = queued;
+            else actionMessage = "앞선 작업을 마친 뒤 다시 시도하세요.";
+            Qt.callLater(nextAction);
             return;
         }
+        startAction(verb, arg);
+    }
+    function startAction(verb, arg) {
         actionMessage = "";
         action.verb = verb;
-        action.command = ["python3", helper, verb, arg];
-        action.running = true;
+        action.mutationToken = deviceVerbs.includes(verb) ? deviceState.beginMutation(scene) : 0;
+        action.start(["python3", helper, verb, arg]);
     }
     function nextAction() {
         if (action.running || actionQueue.length === 0) return;
         const next = actionQueue[0];
+        if (deviceVerbs.includes(next[0]) && deviceState.mutationBusy) return;
         actionQueue = actionQueue.slice(1);
-        runAction(next[0], next[1]);
+        startAction(next[0], next[1]);
+    }
+    Connections {
+        target: scene.deviceState
+        function onMutationBusyChanged() {
+            if (!scene.deviceState.mutationBusy) Qt.callLater(scene.nextAction);
+        }
     }
     function parse(text) {
-        try { return JSON.parse(text); } catch (_) { return {ok: false}; }
+        return ActionQueue.response(text);
     }
     function openNotifications() {
         if (page !== "controls" || notificationBusy) return;
@@ -409,55 +487,32 @@ Scope {
         }
     }
     Timer { interval: 3500; running: scene.page === "windows"; repeat: true; onTriggered: scene.refreshWindows() }
-    Process {
-        id: readSound
-        // A full reading while the control center is open and once at start. Otherwise only
-        // what the status chip shows, so the minute-by-minute check stays light.
-        readonly property bool full: scene.device === null || scene.page === "controls" || scene.page === "appearance"
-        property bool wasFull: true
-        command: ["python3", scene.helper, full ? "status" : "glance"]
-        onRunningChanged: if (running) wasFull = full
-        stdout: StdioCollector {
-            onStreamFinished: {
-                const result = scene.parse(text);
-                if (!result.ok) scene.device = null;
-                else scene.device = readSound.wasFull ? result.value : Object.assign({}, scene.device || {}, result.value);
-            }
-        }
-    }
-    // Fast while the control center is open, slow otherwise for the status chip.
-    Timer {
-        interval: scene.page === "controls" ? 4000 : 60000
-        running: true
-        repeat: true
-        triggeredOnStart: true
-        onTriggered: if (!action.running) readSound.running = true
-    }
-    Process {
+    BridgeProcess {
         id: action
         property string verb: ""
-        onExited: Qt.callLater(scene.nextAction)
-        stdout: StdioCollector {
-            onStreamFinished: {
-                const result = scene.parse(text);
-                if (!result.ok) {
-                    scene.actionQueue = [];
-                    scene.actionMessage = result.message || "실행하지 못했습니다. 다시 시도하세요.";
-                    if (action.verb === "activate" || action.verb === "close") scene.refreshWindows();
-                } else if (scene.deviceVerbs.includes(action.verb)) {
-                    scene.device = result.value;
-                } else if (action.verb === "capture") {
-                    scene.showNotice("화면을 저장했습니다");
-                } else if (action.verb === "close") {
-                    // The window needs a moment to go, or to ask about unsaved work.
-                    closeRefresh.restart();
-                } else {
-                    // The sheet closes, so taps queued behind this action no longer apply.
-                    scene.actionQueue = [];
-                    scene.page = "";
-                }
-                Qt.callLater(scene.nextAction);
+        property int mutationToken: 0
+        onFinished: result => {
+            if (mutationToken) {
+                scene.deviceState.finishMutation(mutationToken, result);
+                mutationToken = 0;
             }
+            if (!result.ok) {
+                scene.actionQueue = [];
+                scene.actionMessage = result.message || "실행하지 못했습니다. 다시 시도하세요.";
+                if (verb === "activate" || verb === "close") scene.refreshWindows();
+            } else if (scene.deviceVerbs.includes(verb)) {
+                // DeviceState publishes this result on every output.
+            } else if (verb === "capture") {
+                scene.showNotice("화면을 저장했습니다");
+            } else if (verb === "close") {
+                // The window needs a moment to go, or to ask about unsaved work.
+                closeRefresh.restart();
+            } else {
+                // The sheet closes, so taps queued behind this action no longer apply.
+                scene.actionQueue = [];
+                scene.page = "";
+            }
+            Qt.callLater(scene.nextAction);
         }
     }
 
@@ -516,14 +571,14 @@ Scope {
         knownNotes = noteCount;
     }
     Timer { id: calmDown; interval: 3200; onTriggered: scene.cheering = false }
-    TodayCard { shell: scene }
+    DesktopWidgets { id: desktopWidgets; shell: scene; media: mediaState.item }
     // The flat bar behind the chips while a window is maximized. It sits one layer below them.
     PanelWindow {
         screen: scene.targetScreen
         visible: scene.flatClock
         anchors { top: true; left: true; right: true }
         implicitHeight: 32
-        color: scene.panelColor
+        color: scene.theme.surfaceColor(false, "dock")
         mask: Region {}
         exclusionMode: ExclusionMode.Ignore
         WlrLayershell.namespace: "marshmallow-bar"
@@ -551,27 +606,41 @@ Scope {
             }
         }
         property Region materialRegion: Region { item: leadBody; radius: leadBody.radius }
-        BackgroundEffect.blurRegion: scene.blurAvailable && !scene.flatClock ? materialRegion : null
+        BackgroundEffect.blurRegion: scene.dockBlurAvailable && !scene.flatClock ? materialRegion : null
         exclusionMode: ExclusionMode.Ignore
         WlrLayershell.namespace: "marshmallow-lead"
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
         WlrLayershell.layer: WlrLayer.Overlay
-        Rectangle {
+        MaterialSurface {
             id: leadBody
+            theme: scene.theme
+            surfaceRole: "dock"
+            decorative: false
+            preserveContentColor: scene.flatClock
             x: scene.flatClock ? 8 : leadShadow.padding
             y: scene.flatClock ? 0 : leadShadow.padding
             width: parent.width - 2 * leadShadow.padding
             height: 32
             radius: Math.min(scene.theme.radius, width / 2, height / 2)
             antialiasing: radius > 0
-            color: leadButton.down ? scene.theme.pressed : leadButton.hovered ? scene.theme.hover
-                 : scene.flatClock ? "transparent" : scene.panelColor
+            color: leadButton.down || leadSwipe.active ? scene.theme.pressed : leadButton.hovered ? scene.theme.hover
+                 : scene.flatClock ? "transparent" : scene.dockColor
             SurfaceShadow {
                 id: leadShadow
+                theme: scene.theme
                 dark: scene.theme.isDark
                 visible: !scene.flatClock
                 cornerRadius: leadBody.radius
                 depth: leadButton.down ? 0.25 : 0.55
+            }
+            Rectangle {
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: parent.bottom
+                width: (parent.width - 2 * parent.radius) * leadSwipe.progress
+                height: 3
+                radius: 1.5
+                visible: leadSwipe.active
+                color: scene.theme.berry
             }
             RowLayout {
                 id: leadRow
@@ -617,6 +686,17 @@ Scope {
             contentItem: null
             background: null
             onClicked: scene.openPage("windows")
+            SwipeGesture {
+                id: leadSwipe
+                anchors.fill: parent
+                z: 1
+                enabled: scene.gesturesEnabled && scene.page === ""
+                axis: Qt.Vertical
+                direction: 1
+                commitDistance: 48
+                minimumFlickDistance: 24
+                onCommitted: scene.openPage("windows")
+            }
         }
     }
     ToastStack { shell: scene }
@@ -626,7 +706,12 @@ Scope {
         screen: scene.targetScreen
         visible: !scene.fullscreenWindow && (island.active || island.body.opacity > 0)
         anchors.top: true
-        margins.top: scene.flatClock ? 0 : islandShadowPad
+        // Leave the app and status chips usable, including on portrait displays.
+        readonly property real compactSafeWidth: Math.max(0, scene.targetScreen.width
+            - 2 * (Math.max(lead.implicitWidth + lead.margins.left, top.implicitWidth + top.margins.right) + 8))
+        readonly property bool separateRow: island.expanded || compactSafeWidth < 104
+        margins.top: separateRow ? Math.max(lead.implicitHeight, top.implicitHeight) + 8
+                                 : scene.flatClock ? 0 : islandShadowPad
         readonly property int islandShadowPad: 22
         implicitWidth: island.width + 2 * islandShadowPad
         implicitHeight: island.height + islandShadowPad
@@ -639,18 +724,24 @@ Scope {
         }
         exclusionMode: ExclusionMode.Ignore
         WlrLayershell.namespace: "marshmallow-island"
-        WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+        WlrLayershell.keyboardFocus: island.expanded ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
         WlrLayershell.layer: WlrLayer.Overlay
         Island {
             id: island
             x: islandWindow.islandShadowPad
             y: 0
             theme: scene.theme
+            availableWidth: islandWindow.separateRow
+                ? Math.max(1, scene.targetScreen.width - 2 * islandWindow.islandShadowPad - 16)
+                : islandWindow.compactSafeWidth
+            availableHeight: Math.max(48, scene.targetScreen.height - islandWindow.margins.top - islandWindow.islandShadowPad - 8)
+            compactHeight: scene.flatClock && !islandWindow.separateRow ? 32 : 48
             timer: scene.shellTimer
             media: mediaState.item
             level: scene.shownLevel
             levelMuted: volumeState.item ? volumeState.item.muted === true : false
             notice: scene.islandNotice
+            onExpandedChanged: if (expanded) Qt.callLater(() => island.forceActiveFocus(Qt.OtherFocusReason))
         }
     }
     PanelWindow {
@@ -680,14 +771,18 @@ Scope {
             }
         }
         property Region materialRegion: Region { item: statusBody; radius: statusBody.radius }
-        BackgroundEffect.blurRegion: scene.blurAvailable && !scene.flatClock ? materialRegion : null
+        BackgroundEffect.blurRegion: scene.dockBlurAvailable && !scene.flatClock ? materialRegion : null
         exclusionMode: ExclusionMode.Ignore
         WlrLayershell.namespace: "marshmallow-status"
         // Let a press finish opening Controls before keyboard focus leaves the app.
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
         WlrLayershell.layer: WlrLayer.Overlay
-        Rectangle {
+        MaterialSurface {
             id: statusBody
+            theme: scene.theme
+            surfaceRole: "dock"
+            decorative: false
+            preserveContentColor: scene.flatClock
             // On the flat bar the chip keeps its place and only loses its own surface and shadow.
             x: scene.flatClock ? parent.width - width - 8 : statusShadow.padding
             y: scene.flatClock ? 0 : statusShadow.padding
@@ -695,10 +790,20 @@ Scope {
             height: 32
             radius: Math.min(scene.theme.radius, width / 2, height / 2)
             antialiasing: radius > 0
-            color: status.visualFocus || status.down ? scene.theme.pressed
-                   : status.hovered ? scene.theme.hover : scene.flatClock ? "transparent" : scene.panelColor
+            color: status.visualFocus || status.down || statusSwipe.active ? scene.theme.pressed
+                   : status.hovered ? scene.theme.hover : scene.flatClock ? "transparent" : scene.dockColor
+            Rectangle {
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: parent.bottom
+                width: (parent.width - 2 * parent.radius) * statusSwipe.progress
+                height: 3
+                radius: 1.5
+                visible: statusSwipe.active
+                color: scene.theme.berry
+            }
             SurfaceShadow {
                 id: statusShadow
+                theme: scene.theme
                 dark: scene.theme.isDark
                 visible: !scene.flatClock
                 cornerRadius: statusBody.radius
@@ -793,12 +898,39 @@ Scope {
             contentItem: null
             background: null
             onClicked: scene.openPage("controls")
+            SwipeGesture {
+                id: statusSwipe
+                anchors.fill: parent
+                z: 1
+                enabled: scene.gesturesEnabled && scene.page === ""
+                axis: Qt.Vertical
+                direction: 1
+                commitDistance: 48
+                minimumFlickDistance: 24
+                onCommitted: scene.openPage("controls")
+            }
         }
     }
     PanelWindow {
         id: dock
+        property bool snappingMotion: false
+        MotionStyle {
+            id: dockMotion
+            objectName: "dockMotion"
+            theme: scene.theme
+            channel: "dock"
+            onSignatureChanged: {
+                if (!bubble) return;
+                dock.snappingMotion = true;
+                dock.reveal = Qt.binding(() => dock.targetReveal);
+                dock.fadeAmount = Qt.binding(() => dock.targetOpacity);
+                dock.swipeOffset = Qt.binding(() => dock.targetSwipeOffset);
+                bubble.scale = Qt.binding(() => bubble.targetScale);
+                dock.snappingMotion = false;
+            }
+        }
         readonly property int contentInset: 8
-        readonly property int buttonSize: 56
+        readonly property int buttonSize: scene.targetScreen.width < 600 ? 48 : 56
         readonly property int baseHeight: dockRow.implicitHeight + 2 * (contentInset + dockShadow.padding)
         // A small label above a dock icon. A long press turns it into a menu for that app.
         property string bubbleText: ""
@@ -830,19 +962,44 @@ Scope {
             target: scene
             function onDockShownChanged() { if (!scene.dockShown) dock.hideBubble(); }
         }
-        property real reveal: scene.dockShown ? 1 : 0
+        readonly property real targetReveal: scene.dockShown ? 1 : edgeSwipe.active ? Math.min(1, Math.max(0, -edgeSwipe.translation) / 64) : 0
+        property real reveal: targetReveal
+        readonly property real targetOpacity: scene.dockShown ? 1 : edgeSwipe.active
+            ? dockMotion.entryOpacity + (1 - dockMotion.entryOpacity) * Math.min(1, Math.max(0, -edgeSwipe.translation) / 64)
+            : dockMotion.exitOpacity
+        property real fadeAmount: targetOpacity
+        // Opacity never shares the overshooting spatial curve.
+        Behavior on fadeAmount {
+            enabled: !edgeSwipe.active && !dock.snappingMotion
+            NumberAnimation { id: dockOpacityMotion; duration: dockMotion.duration("fade"); easing.type: dockMotion.easing("fade"); easing.bezierCurve: dockMotion.bezierCurve("fade") }
+        }
+        readonly property real targetSwipeOffset: dockMotion.spatial && scene.dockShown ? Math.max(-88, Math.min(64, dockSwipe.translation)) : 0
+        property real swipeOffset: targetSwipeOffset
+        Behavior on swipeOffset {
+            enabled: !dockSwipe.active && dockMotion.spatial && !dock.snappingMotion
+            NumberAnimation { id: dockReboundMotion; duration: dockMotion.duration("settle"); easing.type: dockMotion.easing("settle"); easing.bezierCurve: dockMotion.bezierCurve("settle"); easing.overshoot: dockMotion.overshoot }
+        }
         Behavior on reveal {
+            id: dockRevealBehavior
+            enabled: !edgeSwipe.active && !dock.snappingMotion
             NumberAnimation {
-                duration: scene.theme.duration(scene.dockShown ? Design.openMs : Design.closeMs)
-                easing.type: scene.dockShown ? Easing.OutBack : Easing.OutCubic
-                easing.overshoot: Design.overshoot * scene.theme.motionStrength
+                id: dockRevealMotion
+                objectName: "dockRevealAnimation"
+                // Behavior sets targetValue before starting its job. Depending
+                // on dockShown here can capture the previous role's curve due
+                // to the ordering of bindings responding to the same signal.
+                duration: dockMotion.duration(dockRevealBehavior.targetValue > 0 ? "enter" : "exit")
+                easing.type: dockMotion.easing(dockRevealBehavior.targetValue > 0 ? "enter" : "exit")
+                easing.bezierCurve: dockMotion.bezierCurve(dockRevealBehavior.targetValue > 0 ? "enter" : "exit")
+                easing.overshoot: dockMotion.overshoot
             }
         }
         screen: scene.targetScreen
         anchors.bottom: true
-        implicitWidth: dockRow.implicitWidth + 2 * (contentInset + dockShadow.padding)
-        // The window grows upwards while a label or menu is showing. The dock itself does not move.
-        implicitHeight: baseHeight + (bubbleShown ? bubble.height + 12 : 0)
+        implicitWidth: Math.min(scene.targetScreen.width, dockRow.implicitWidth + 2 * (contentInset + dockShadow.padding))
+        // Reserve drag headroom before the press, keeping native scene coordinates
+        // stable while the dock follows a finger. Transparent space passes through.
+        implicitHeight: baseHeight + Math.max(96, bubbleShown ? bubble.height + 12 : 0)
         color: "transparent"
         mask: Region {
             Region {
@@ -860,24 +1017,28 @@ Scope {
             }
             Region { item: edgeArea }
         }
-        BackgroundEffect.blurRegion: scene.blurAvailable && scene.dockShown ? dockHit : null
+        BackgroundEffect.blurRegion: scene.dockBlurAvailable && scene.dockShown ? dockHit : null
         exclusionMode: ExclusionMode.Ignore
         WlrLayershell.namespace: "marshmallow-dock"
         WlrLayershell.keyboardFocus: scene.dockKeyboardGrant ? WlrKeyboardFocus.Exclusive
                                      : scene.dockKeyboard && scene.dockShown ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
         WlrLayershell.layer: WlrLayer.Overlay
-        Rectangle {
+        MaterialSurface {
             id: dockBody
-            x: dockShadow.padding
-            y: parent.height - dock.baseHeight + dockShadow.padding + (1 - dock.reveal) * scene.theme.travel * Math.min(1, scene.theme.motionStrength)
+            theme: scene.theme
+            surfaceRole: "dock"
+            x: dockShadow.padding + (1 - dock.reveal) * (scene.dockShown ? dockMotion.entryX : dockMotion.exitX)
+            y: parent.height - dock.baseHeight + dockShadow.padding + (1 - dock.reveal) * (scene.dockShown ? dockMotion.entryY : dockMotion.exitY) + dock.swipeOffset
             width: parent.width - 2 * dockShadow.padding
             height: dock.baseHeight - 2 * dockShadow.padding
-            radius: Math.min(width / 2, height / 2)
+            radius: Math.min(typeof scene.theme.surfaceRoundness === "number" ? scene.theme.surfaceRoundness + 8 : height / 2, width / 2, height / 2)
             antialiasing: radius > 0
-            color: scene.panelColor
-            visible: scene.dockShown || (scene.theme.motionEnabled && dock.reveal > 0)
+            color: scene.dockColor
+            visible: scene.dockShown || edgeSwipe.active || (scene.theme.motionEnabled && dock.reveal > 0)
             enabled: scene.dockShown
-            opacity: scene.theme.motionEnabled && scene.theme.fades ? Math.max(0, Math.min(1, dock.reveal)) : 1
+            opacity: dockMotion.fade ? Math.max(0, Math.min(1, dock.fadeAmount)) : 1
+            transformOrigin: Item.Bottom
+            scale: dockMotion.spatial ? 1 + ((scene.dockShown ? dockMotion.entryScale : dockMotion.exitScale) - 1) * (1 - Math.min(1.04, dock.reveal)) : 1
             HoverHandler {
                 id: dockHover
                 acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
@@ -895,14 +1056,32 @@ Scope {
                 }
             }
             Keys.onEscapePressed: scene.dismissDock()
-            // Pushing the dock upwards opens the app library.
-            DragHandler {
-                target: null
-                xAxis.enabled: false
-                dragThreshold: 12
-                onActiveTranslationChanged: if (active && activeTranslation.y < -28) scene.openPage("apps")
+            // Commit on release; pulling back or losing the grab cancels safely.
+            SwipeGesture {
+                id: dockSwipe
+                anchors.fill: parent
+                z: 1
+                enabled: scene.gesturesEnabled && scene.dockShown && !dock.bubbleMenu
+                axis: Qt.Vertical
+                direction: scene.dockAutomatic ? 0 : -1
+                // A downward pull must finish before the finger leaves the display.
+                commitDistance: translation > 0 ? 40 : 64
+                minimumFlickDistance: 28
+                onCommitted: direction => {
+                    if (direction < 0) scene.openPage("apps");
+                    else scene.dismissDock();
+                }
             }
-            SurfaceShadow { id: dockShadow; dark: scene.theme.isDark; cornerRadius: dockBody.radius }
+            Rectangle {
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: 2
+                width: 36 + 28 * dockSwipe.progress
+                height: 3
+                radius: 1.5
+                color: scene.theme.berry
+                visible: dockSwipe.active
+            }
+            SurfaceShadow { id: dockShadow; theme: scene.theme; dark: scene.theme.isDark; cornerRadius: dockBody.radius }
             RowLayout {
                 id: dockRow
                 anchors.fill: parent
@@ -932,68 +1111,126 @@ Scope {
                     Layout.rightMargin: 8
                     color: scene.theme.tint
                 }
-                Repeater {
-                    model: scene.pinnedEntries
-                    QQC.Button {
-                        id: pinned
-                        required property var modelData
-                        Layout.preferredWidth: dock.buttonSize
-                        Layout.preferredHeight: dock.buttonSize
-                        padding: 0
-                        focusPolicy: Qt.StrongFocus
-                        Accessible.name: modelData.entry.name + (modelData.running ? ", 실행 중" : "")
-                        Keys.onReturnPressed: scene.launchPinned(modelData)
-                        Keys.onEnterPressed: scene.launchPinned(modelData)
-                        Keys.onMenuPressed: dock.showBubble(modelData.entry.name, pinned, modelData, "key")
-                        onClicked: dock.bubbleMenu ? dock.hideBubble() : scene.launchPinned(modelData)
-                        onPressAndHold: dock.showBubble(modelData.entry.name, pinned, modelData, true)
-                        onHoveredChanged: hovered ? dock.showBubble(modelData.entry.name, pinned, modelData, false) : dock.leaveBubble(pinned)
-                        onVisualFocusChanged: visualFocus ? dock.showBubble(modelData.entry.name, pinned, modelData, false) : dock.leaveBubble(pinned)
-                        background: PressSurface {
-                            id: pinnedFace
-                            theme: scene.theme
-                            pressed: pinned.down
-                            hovered: pinned.hovered
-                            keyboardFocus: pinned.visualFocus
-                            baseColor: "transparent"
-                            curve: 18
-                        }
-                        contentItem: Item {
-                            transform: Translate { x: pinnedFace.contentOffsetX; y: pinnedFace.contentOffset }
-                            Image {
-                                anchors.centerIn: parent
-                                width: 44
-                                height: 44
-                                sourceSize: Qt.size(64, 64)
-                                fillMode: Image.PreserveAspectFit
-                                source: Artwork.AppIcons.source(pinned.modelData.entry, "", "application-x-executable")
-                                scale: pinned.down && scene.theme.travel > 0 ? 0.88 : 1
-                                Behavior on scale {
-                                    enabled: scene.theme.motionEnabled
-                                    NumberAnimation {
-                                        duration: scene.theme.duration(pinned.down ? Design.pressMs : Design.releaseMs)
-                                        easing.type: pinned.down ? Easing.OutCubic : Easing.OutBack
-                                        easing.overshoot: 2
+                Flickable {
+                    id: pinnedScroll
+                    visible: scene.pinnedEntries.length > 0
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: visible ? dock.buttonSize : 0
+                    Layout.preferredWidth: pinnedRow.implicitWidth
+                    Layout.preferredHeight: dock.buttonSize
+                    contentWidth: pinnedRow.implicitWidth
+                    contentHeight: height
+                    clip: true
+                    interactive: contentWidth > width
+                    flickableDirection: Flickable.HorizontalFlick
+                    boundsBehavior: Flickable.StopAtBounds
+                    onMovementStarted: dock.hideBubble()
+                    QQC.ScrollIndicator.horizontal: QQC.ScrollIndicator {}
+                    RowLayout {
+                        id: pinnedRow
+                        height: pinnedScroll.height
+                        width: implicitWidth
+                        spacing: 4
+                        Repeater {
+                            model: scene.pinnedEntries
+                            QQC.Button {
+                                id: pinned
+                                required property var modelData
+                                required property int index
+                                Layout.preferredWidth: dock.buttonSize
+                                Layout.preferredHeight: dock.buttonSize
+                                padding: 0
+                                focusPolicy: Qt.StrongFocus
+                                Accessible.name: modelData.entry.name + (modelData.running ? ", 실행 중" : "")
+                                Keys.onReturnPressed: scene.launchPinned(modelData)
+                                Keys.onEnterPressed: scene.launchPinned(modelData)
+                                Keys.onMenuPressed: dock.showBubble(modelData.entry.name, pinned, modelData, "key")
+                                onClicked: dock.bubbleMenu ? dock.hideBubble() : scene.launchPinned(modelData)
+                                onPressAndHold: dock.showBubble(modelData.entry.name, pinned, modelData, true)
+                                onHoveredChanged: hovered ? dock.showBubble(modelData.entry.name, pinned, modelData, false) : dock.leaveBubble(pinned)
+                                onVisualFocusChanged: {
+                                    if (visualFocus) {
+                                        pinnedScroll.contentX = Math.max(0, Math.min(pinnedScroll.contentWidth - pinnedScroll.width,
+                                            Math.max(x + width - pinnedScroll.width, Math.min(pinnedScroll.contentX, x))));
+                                        dock.showBubble(modelData.entry.name, pinned, modelData, false);
+                                    } else dock.leaveBubble(pinned);
+                                }
+                                background: PressSurface {
+                                    id: pinnedFace
+                                    theme: scene.theme
+                                    pressed: pinned.down
+                                    hovered: pinned.hovered
+                                    keyboardFocus: pinned.visualFocus
+                                    baseColor: "transparent"
+                                    curve: 18
+                                }
+                                contentItem: Item {
+                                    transform: Translate { x: pinnedFace.contentOffsetX; y: pinnedFace.contentOffset }
+                                    Image {
+                                        id: pinnedImage
+                                        objectName: "pinnedImage-" + pinned.modelData.entry.id
+                                        property bool snappingMotion: false
+                                        readonly property real delayFraction: Math.min(0.6, dockMotion.stagger(pinned.index) / Math.max(1, dockMotion.duration("enter")))
+                                        readonly property real itemReveal: !scene.dockShown ? 1 : Math.max(0, Math.min(1, (dock.reveal - delayFraction) / (1 - delayFraction)))
+                                        property real pressScale: pinned.down ? dockMotion.pressedScale : 1
+                                        anchors.centerIn: parent
+                                        width: 44
+                                        height: 44
+                                        sourceSize: Qt.size(64, 64)
+                                        fillMode: Image.PreserveAspectFit
+                                        source: Artwork.AppIcons.source(pinned.modelData.entry, "", "application-x-executable")
+                                        scale: pressScale * (dockMotion.entryScale + (1 - dockMotion.entryScale) * itemReveal)
+                                        transform: Translate { y: (1 - pinnedImage.itemReveal) * dockMotion.entryY * 0.5 }
+                                        Behavior on pressScale {
+                                            id: pinnedPressBehavior
+                                            enabled: dockMotion.spatial && !pinnedImage.snappingMotion
+                                            NumberAnimation {
+                                                id: pinnedPressMotion
+                                                duration: dockMotion.duration(pinnedPressBehavior.targetValue < 1 ? "press" : "release")
+                                                easing.type: dockMotion.easing(pinnedPressBehavior.targetValue < 1 ? "press" : "release")
+                                                easing.bezierCurve: dockMotion.bezierCurve(pinnedPressBehavior.targetValue < 1 ? "press" : "release")
+                                                easing.overshoot: dockMotion.overshoot
+                                            }
+                                        }
+                                        Connections {
+                                            target: dockMotion
+                                            function onSignatureChanged() {
+                                                pinnedImage.snappingMotion = true;
+                                                pinnedImage.pressScale = Qt.binding(() => pinned.down ? dockMotion.pressedScale : 1);
+                                                pinnedImage.snappingMotion = false;
+                                            }
+                                        }
+                                    }
+                                    Rectangle {
+                                        id: runningIndicator
+                                        property bool snappingMotion: false
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        anchors.bottom: parent.bottom
+                                        anchors.bottomMargin: 1
+                                        opacity: pinned.modelData.running !== "" ? 1 : 0
+                                        width: pinned.modelData.running !== "" ? 14 : 4
+                                        Behavior on width {
+                                            enabled: dockMotion.spatial && !runningIndicator.snappingMotion
+                                            NumberAnimation { duration: dockMotion.duration("settle"); easing.type: dockMotion.easing("settle"); easing.bezierCurve: dockMotion.bezierCurve("settle"); easing.overshoot: dockMotion.overshoot }
+                                        }
+                                        Behavior on opacity {
+                                            enabled: dockMotion.fade && !runningIndicator.snappingMotion
+                                            NumberAnimation { duration: dockMotion.duration("fade") }
+                                        }
+                                        height: 4
+                                        radius: 2
+                                        color: scene.theme.berry
+                                        Connections {
+                                            target: dockMotion
+                                            function onSignatureChanged() {
+                                                runningIndicator.snappingMotion = true;
+                                                runningIndicator.width = Qt.binding(() => pinned.modelData.running !== "" ? 14 : 4);
+                                                runningIndicator.opacity = Qt.binding(() => pinned.modelData.running !== "" ? 1 : 0);
+                                                runningIndicator.snappingMotion = false;
+                                            }
+                                        }
                                     }
                                 }
-                            }
-                            Rectangle {
-                                anchors.horizontalCenter: parent.horizontalCenter
-                                anchors.bottom: parent.bottom
-                                anchors.bottomMargin: 1
-                                opacity: pinned.modelData.running !== "" ? 1 : 0
-                                width: pinned.modelData.running !== "" ? 14 : 4
-                                Behavior on width {
-                                    enabled: scene.theme.motionEnabled
-                                    NumberAnimation { duration: scene.theme.duration(220); easing.type: Easing.OutBack }
-                                }
-                                Behavior on opacity {
-                                    enabled: scene.theme.motionEnabled
-                                    NumberAnimation { duration: scene.theme.duration(160) }
-                                }
-                                height: 4
-                                radius: 2
-                                color: scene.theme.berry
                             }
                         }
                     }
@@ -1040,30 +1277,39 @@ Scope {
                 }
             }
         }
-        Rectangle {
+        MaterialSurface {
             id: bubble
+            theme: scene.theme
+            surfaceRole: "dock"
+            decorative: false
             readonly property bool pinnedApp: !!dock.bubbleRow && dock.bubbleRow.pinned === true
             readonly property real anchorX: dock.bubbleItem ? dock.bubbleItem.mapToItem(dockBody.parent, dock.bubbleItem.width / 2, 0).x : parent.width / 2
             readonly property color text: scene.theme.isDark ? scene.theme.ink : scene.theme.paper
             visible: dock.bubbleShown
             x: Math.max(4, Math.min(parent.width - width - 4, anchorX - width / 2))
             y: dockBody.y - height - 10
-            width: bubbleColumn.implicitWidth + 24
+            width: Math.min(parent.width - 8, Math.max(bubbleTitle.implicitWidth, bubbleActions.implicitWidth) + 24)
             height: bubbleColumn.implicitHeight + (dock.bubbleMenu ? 20 : 14)
             radius: dock.bubbleMenu ? 18 : height / 2
             color: scene.theme.isDark ? scene.theme.card : scene.theme.ink
-            scale: dock.bubbleShown ? 1 : 0.9
+            readonly property real targetScale: dock.bubbleShown || !dockMotion.spatial ? 1 : dockMotion.entryScale
+            scale: targetScale
             transformOrigin: Item.Bottom
             Behavior on scale {
-                enabled: scene.theme.motionEnabled && scene.theme.travel > 0
-                NumberAnimation { duration: scene.theme.duration(200); easing.type: Easing.OutBack }
+                enabled: dockMotion.spatial && !dock.snappingMotion
+                NumberAnimation { id: bubbleMotion; duration: dockMotion.duration("enter"); easing.type: dockMotion.easing("enter"); easing.bezierCurve: dockMotion.bezierCurve("enter"); easing.overshoot: dockMotion.overshoot }
             }
             Column {
                 id: bubbleColumn
                 anchors.centerIn: parent
+                width: parent.width - 24
                 spacing: 8
                 Text {
+                    id: bubbleTitle
                     anchors.horizontalCenter: parent.horizontalCenter
+                    width: parent.width
+                    elide: Text.ElideRight
+                    horizontalAlignment: Text.AlignHCenter
                     text: dock.bubbleText
                     textFormat: Text.PlainText
                     color: bubble.text
@@ -1073,6 +1319,7 @@ Scope {
                     font.pixelSize: 14
                 }
                 Row {
+                    id: bubbleActions
                     visible: dock.bubbleMenu
                     anchors.horizontalCenter: parent.horizontalCenter
                     spacing: 6
@@ -1081,7 +1328,7 @@ Scope {
                         QQC.Button {
                             id: choice
                             required property var modelData
-                            implicitHeight: 44
+                            implicitHeight: 48
                             leftPadding: 14
                             rightPadding: 14
                             required property int index
@@ -1122,14 +1369,15 @@ Scope {
         }
         Item {
             id: edgeArea
-            width: scene.dockAutomatic && scene.page === "" ? Math.min(80, parent.width) : 0
-            height: width > 0 ? 8 : 0
+            // Only the centre grip captures input. The sides still reach the app.
+            width: scene.dockAutomatic && scene.page === "" && !scene.dockShown ? Math.min(144, parent.width) : 0
+            height: width > 0 ? 48 : 0
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.bottom: parent.bottom
             Rectangle {
                 anchors.centerIn: parent
                 width: Math.min(40, parent.width)
-                height: 3
+                height: 5
                 radius: height / 2
                 visible: !scene.dockShown && edgeArea.width > 0
                 color: scene.theme.secondary
@@ -1138,18 +1386,29 @@ Scope {
             HoverHandler {
                 id: edgeHover
                 acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-                onHoveredChanged: if (hovered) scene.revealDock(false, false)
+                // Touch can synthesize hover before its press has been delivered.
+                // Let the pointer handlers settle before deciding this was a mouse.
+                onHoveredChanged: if (hovered) Qt.callLater(() => {
+                    if (edgeHover.hovered && !edgeSwipe.pressed && !edgePress.pressed)
+                        scene.revealDock(false, false);
+                })
             }
             TapHandler {
                 id: edgePress
                 gesturePolicy: TapHandler.DragThreshold
                 onTapped: (point) => scene.revealDock(false, point.device.type === PointerDevice.TouchScreen)
             }
-            DragHandler {
-                target: null
-                xAxis.enabled: false
+            SwipeGesture {
+                id: edgeSwipe
+                anchors.fill: parent
+                z: 1
+                enabled: scene.gesturesEnabled
+                axis: Qt.Vertical
+                direction: -1
                 dragThreshold: 8
-                onActiveTranslationChanged: if (active && activeTranslation.y < -8) scene.revealDock(false, true)
+                commitDistance: 32
+                minimumFlickDistance: 16
+                onCommitted: scene.revealDock(false, true)
             }
         }
     }
@@ -1161,6 +1420,7 @@ Scope {
         onVisibleChanged: if (!visible) {
             if (scene.notificationPhase === "closing") Qt.callLater(scene.beginNotificationAction);
             if (scene.dockPending) Qt.callLater(scene.finishDockReveal);
+            if (scene.capturePending) captureDelay.restart();
         }
         color: "transparent"
         // Keep the dismissible backdrop while passing the sheet's soft shadow
@@ -1189,7 +1449,7 @@ Scope {
                 radius: overlayMask.sheet ? overlayMask.sheet.panelRadius : 0
             }
         }
-        BackgroundEffect.blurRegion: scene.blurAvailable && overlayMask.sheet ? sheetHit : null
+        BackgroundEffect.blurRegion: scene.panelBlurAvailable && overlayMask.sheet ? sheetHit : null
         exclusionMode: ExclusionMode.Ignore
         WlrLayershell.namespace: "marshmallow-surface"
         WlrLayershell.layer: WlrLayer.Overlay
@@ -1199,15 +1459,34 @@ Scope {
             anchors.fill: parent
             active: overlay.visible
             focus: true
+            property bool snappingMotion: false
             property real reveal: scene.page === "" ? 0 : 1
+            property real fadeAmount: scene.page === "" ? panelMotion.exitOpacity : 1
             Behavior on reveal {
+                id: panelRevealBehavior
+                enabled: !content.snappingMotion
                 NumberAnimation {
-                    duration: scene.theme.duration(scene.page === "" ? Design.closeMs : Design.openMs)
-                    easing.type: scene.page === "" ? Easing.OutCubic : Easing.OutBack
-                    easing.overshoot: Design.overshoot * scene.theme.motionStrength
+                    id: panelRevealMotion
+                    duration: panelMotion.duration(panelRevealBehavior.targetValue > 0 ? "enter" : "exit")
+                    easing.type: panelMotion.easing(panelRevealBehavior.targetValue > 0 ? "enter" : "exit")
+                    easing.bezierCurve: panelMotion.bezierCurve(panelRevealBehavior.targetValue > 0 ? "enter" : "exit")
+                    easing.overshoot: panelMotion.overshoot
                 }
             }
-            opacity: scene.theme.motionEnabled && scene.theme.fades ? Math.max(0, Math.min(1, reveal)) : 1
+            Behavior on fadeAmount {
+                enabled: !content.snappingMotion
+                NumberAnimation { id: panelOpacityMotion; duration: panelMotion.duration("fade"); easing.type: panelMotion.easing("fade"); easing.bezierCurve: panelMotion.bezierCurve("fade") }
+            }
+            Connections {
+                target: panelMotion
+                function onSignatureChanged() {
+                    content.snappingMotion = true;
+                    content.reveal = Qt.binding(() => scene.page === "" ? 0 : 1);
+                    content.fadeAmount = Qt.binding(() => scene.page === "" ? panelMotion.exitOpacity : 1);
+                    content.snappingMotion = false;
+                }
+            }
+            opacity: panelMotion.fade ? Math.max(0, Math.min(1, fadeAmount)) : 1
             enabled: scene.page !== ""
             sourceComponent: Surface { stateModel: scene; reveal: content.reveal }
         }

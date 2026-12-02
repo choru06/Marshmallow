@@ -1,0 +1,308 @@
+// SPDX-License-Identifier: MIT
+import QtQuick
+import QtTest
+import "shell" as Shell
+
+Item {
+    id: root
+    width: 800
+    height: 600
+    QtObject {
+        id: testTheme
+        property color card: "#fff0f0"
+        property color paper: "#fff8f8"
+        property color tint: "#f5d1d8"
+        property color pressed: "#eec4cc"
+        property color hover: "#fbe9ec"
+        property color berry: "#934358"
+        property color secondary: "#7b5d66"
+        property color ink: "#493239"
+        property bool isDark: false
+        property bool motionEnabled: true
+        property bool reducedMotion: false
+        property bool fades: true
+        property bool touchGesturesEnabled: true
+        property real motionStrength: 1
+        property string motionBase: "house"
+        property string motionDessert: "marshmallow"
+        property var motionOverrides: ({})
+        property int durationLimit: 80
+        readonly property real travel: motionEnabled && !reducedMotion ? 12 : 0
+        property int radius: 16
+        property string fontFamily: "sans"
+        property var typeScale: ({caption: 13, control: 15, body: 16})
+        property bool dockAutoHide: true
+        property var pinnedApps: []
+        property bool styleApps: false
+        property string flavour: "Strawberry"
+        property bool tipsSeen: true
+        property string material: "milk"
+        property string decoration: "none"
+        property var effectLayers: []
+        property var surfaceMaterials: ({})
+        property int surfaceRoundness: 16
+        property int shadowStrength: 100
+        function fontAxes(weight) { return {}; }
+        function duration(ms) { return motionEnabled ? Math.min(ms, durationLimit) : 0; }
+        function surfaceColor(blur, role) { return paper; }
+        function setOption(key, value) { testTheme[key] = value; }
+    }
+    QtObject {
+        id: output
+        property int width: root.width
+        property int height: root.height
+        property string name: "test"
+    }
+    Component {
+        id: dockComponent
+        Shell.DockFixture { anchors.fill: parent; theme: testTheme; targetScreen: output }
+    }
+    TestCase {
+        name: "TabletDock"
+        when: windowShown
+        property var scene: null
+        function init() {
+            failOnWarning(/.?/);
+            root.width = 800;
+            root.height = 600;
+            testTheme.motionEnabled = true;
+            testTheme.reducedMotion = false;
+            testTheme.touchGesturesEnabled = true;
+            testTheme.dockAutoHide = true;
+            testTheme.motionBase = "house";
+            testTheme.motionDessert = "marshmallow";
+            testTheme.motionOverrides = {};
+            testTheme.durationLimit = 80;
+            scene = createTemporaryObject(dockComponent, root);
+            verify(scene !== null);
+            const entries = [];
+            for (let i = 0; i < 10; ++i)
+                entries.push({entry: {id: "test.app" + i, name: "테스트 앱 " + i}, pinned: i < 8, running: ""});
+            scene.pinnedEntries = entries;
+            scene.revealDock(false, true);
+            wait(120);
+        }
+        function cleanup() {
+            if (scene) scene.destroy();
+            scene = null;
+            wait(0);
+        }
+        function part(name) {
+            const result = findChild(scene, name);
+            verify(result !== null, name + " exists");
+            return result;
+        }
+        function begin(item, dx, dy) {
+            const p = item.mapToItem(root, item.width / 2, item.height / 2);
+            const finger = touchEvent(root);
+            finger.press(0, root, p.x, p.y).commit();
+            wait(20);
+            for (let i = 1; i <= 4; ++i) {
+                finger.move(0, root, p.x + dx * i / 4, p.y + dy * i / 4).commit();
+                wait(20);
+            }
+            return {finger: finger, x: p.x + dx, y: p.y + dy};
+        }
+        function release(touch) {
+            touch.finger.release(0, root, touch.x, touch.y).commit();
+            wait(0);
+        }
+        function test_compact_and_wide_layouts_keep_controls_inside_the_dock() {
+            for (const width of [360, 800]) {
+                root.width = width;
+                wait(40);
+                const dock = part("dock");
+                const body = part("dockBody");
+                verify(dock.width <= root.width, "window fits the output");
+                for (const name of ["dockApps", "dockHome", "dockWindows", "pinnedScroll"]) {
+                    const item = part(name);
+                    const p = item.mapToItem(body, 0, 0);
+                    verify(p.x >= 0 && p.x + item.width <= body.width + 1, name + " stays inside");
+                    verify(item.width >= 48 && item.height >= 48, name + " retains its touch target");
+                }
+            }
+        }
+        function test_compact_long_app_menu_fits_and_keeps_48px_actions() {
+            root.width = 360;
+            const entries = scene.pinnedEntries.slice();
+            entries[0] = {entry: {id: "test.app0", name: "아주 긴 애플리케이션 이름으로 메뉴가 화면 밖으로 나가지 않는지 확인합니다"}, pinned: true, running: ""};
+            scene.pinnedEntries = entries;
+            wait(40);
+            part("pinned-test.app0").forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Menu);
+            const bubble = part("bubble");
+            tryCompare(bubble, "visible", true);
+            const dock = part("dock");
+            verify(bubble.x >= 0 && bubble.x + bubble.width <= dock.width, "long title fits horizontally");
+            verify(bubble.y >= 0 && bubble.y + bubble.height <= dock.height, "menu fits vertically");
+            for (let i = 0; i < 2; ++i) {
+                const action = part("dockMenuChoice-" + i);
+                verify(action.height >= 48 && action.width >= 48);
+                const p = action.mapToItem(bubble, 0, 0);
+                verify(p.x >= 0 && p.x + action.width <= bubble.width, "action stays inside menu");
+            }
+        }
+        function test_pinned_row_scroll_does_not_launch_or_open_apps() {
+            root.width = 360;
+            wait(40);
+            const scroll = part("pinnedScroll");
+            verify(scroll.contentWidth > scroll.width);
+            const touch = begin(scroll, -100, 0);
+            release(touch);
+            verify(scroll.contentX > 10);
+            compare(scene.page, "");
+            compare(scene.launches, 0);
+        }
+        function test_upward_swipe_opens_apps_only_after_release_and_is_not_clipped() {
+            const touch = begin(part("dockApps"), 0, -90);
+            verify(part("dockSwipe").active);
+            compare(scene.page, "");
+            verify(part("dockBody").y >= 0, "the drag has window headroom");
+            release(touch);
+            compare(scene.page, "apps");
+            compare(scene.launches, 0);
+        }
+        function test_held_short_pull_returns_without_action() {
+            const touch = begin(part("dockApps"), 0, -32);
+            wait(180);
+            release(touch);
+            compare(scene.page, "");
+            compare(scene.launches, 0);
+            tryCompare(part("dock"), "swipeOffset", 0);
+        }
+        function test_disabling_gestures_cancels_an_active_drag() {
+            const touch = begin(part("dockApps"), 0, -90);
+            testTheme.touchGesturesEnabled = false;
+            release(touch);
+            compare(scene.page, "");
+            mouseClick(part("dockApps"));
+            compare(scene.page, "apps", "button remains available");
+        }
+        function test_reduced_motion_keeps_swipe_without_translation() {
+            testTheme.reducedMotion = true;
+            const touch = begin(part("dockApps"), 0, -90);
+            compare(part("dock").swipeOffset, 0);
+            release(touch);
+            compare(scene.page, "apps");
+        }
+        function test_edge_grip_reveals_on_release_with_48px_target() {
+            scene.dismissDock();
+            wait(120);
+            const grip = part("edgeArea");
+            compare(grip.height, 48);
+            const touch = begin(grip, 0, -48);
+            compare(scene.dockRequested, false);
+            release(touch);
+            compare(scene.dockRequested, true);
+            compare(scene.page, "");
+            compare(grip.width, 0, "edge overlay relinquishes input once dock is visible");
+        }
+        function test_edge_short_pull_stays_hidden_after_release() {
+            scene.dismissDock();
+            wait(120);
+            const touch = begin(part("edgeArea"), 0, -20);
+            wait(180);
+            release(touch);
+            wait(100);
+            compare(scene.dockRequested, false, "canceled touch must not synthesize a hover reveal");
+        }
+        function test_edge_touch_tap_works_with_swipes_disabled() {
+            testTheme.touchGesturesEnabled = false;
+            scene.dismissDock();
+            wait(120);
+            const grip = part("edgeArea");
+            const p = grip.mapToItem(root, grip.width / 2, grip.height / 2);
+            const tap = touchEvent(root);
+            tap.press(0, root, p.x, p.y).commit();
+            wait(40);
+            compare(scene.dockRequested, false);
+            tap.release(0, root, p.x, p.y).commit();
+            compare(scene.dockRequested, true);
+        }
+        function test_slow_downward_swipe_hides_without_leaving_the_screen() {
+            const touch = begin(part("dockApps"), 0, 44);
+            verify(touch.y < root.height, "a downward gesture is reachable above the physical bottom");
+            wait(180);
+            release(touch);
+            compare(scene.dockRequested, false);
+            compare(scene.page, "");
+        }
+        function test_rotation_cancels_a_pending_drag() {
+            const touch = begin(part("dockApps"), 0, -90);
+            root.width = 360;
+            wait(30);
+            release(touch);
+            compare(scene.page, "");
+            tryCompare(part("dock"), "swipeOffset", 0);
+        }
+        function test_changing_recipe_during_opening_finishes_at_rest() {
+            scene.dismissDock();
+            wait(120);
+            testTheme.durationLimit = 1200;
+            wait(25);
+            scene.revealDock(false, true);
+            compare(part("dockRevealAnimation").easing.type, part("dockMotion").easing("enter"));
+            compare(part("dockRevealAnimation").duration, part("dockMotion").duration("enter"));
+            wait(45);
+            verify(part("dock").reveal > 0 && part("dock").reveal < 1,
+                   "opening reveal=" + part("dock").reveal + " requested=" + scene.dockRequested + " shown=" + scene.dockShown + " page=" + scene.page + " duration=" + part("dockMotion").duration("enter"));
+            testTheme.motionDessert = "pudding";
+            wait(0);
+            compare(part("dock").reveal, 1);
+            compare(part("dockBody").scale, 1);
+            compare(part("dockBody").opacity, 1);
+        }
+        function test_disabling_motion_while_closing_hides_immediately() {
+            testTheme.durationLimit = 1200;
+            scene.dismissDock();
+            wait(20);
+            verify(part("dock").reveal > 0);
+            testTheme.motionEnabled = false;
+            wait(0);
+            compare(part("dock").reveal, 0);
+            compare(part("dockBody").visible, false);
+            compare(part("dockBody").scale, 1);
+        }
+        function test_bouncy_dock_has_monotonic_opacity() {
+            scene.dismissDock();
+            wait(120);
+            testTheme.durationLimit = 1200;
+            testTheme.motionOverrides = {curve: "spring", elasticity: 2, damping: 0, dockFactor: 2};
+            wait(25);
+            scene.revealDock(false, true);
+            let previousOpacity = 0;
+            let overshot = false;
+            for (let i = 0; i < 36; ++i) {
+                wait(20);
+                const body = part("dockBody");
+                verify(body.opacity >= previousOpacity - 0.001, "opacity does not inherit the spring rebound");
+                verify(body.opacity >= 0 && body.opacity <= 1);
+                previousOpacity = body.opacity;
+                overshot = overshot || part("dock").reveal > 1.001;
+            }
+            verify(overshot, "the spatial spring was exercised; reveal=" + part("dock").reveal + " requested=" + scene.dockRequested + " shown=" + scene.dockShown + " duration=" + part("dockMotion").duration("enter"));
+            compare(part("dockBody").opacity, 1);
+            compare(part("dock").reveal, 1);
+        }
+        function test_pinned_icon_uses_distinct_press_and_spring_release_curves() {
+            testTheme.durationLimit = 1200;
+            testTheme.motionDessert = "jelly";
+            testTheme.motionOverrides = {curve: "spring", elasticity: 2, damping: 0, dockFactor: 2};
+            const icon = part("pinnedImage-test.app0");
+            const button = part("pinned-test.app0");
+            const motion = part("dockMotion");
+            mousePress(button);
+            wait(motion.duration("press") + 35);
+            fuzzyCompare(icon.pressScale, motion.pressedScale, 0.001, "the press uses its short monotonic curve");
+            mouseRelease(button);
+            let overshot = false;
+            for (let elapsed = 0; elapsed < motion.duration("release") + 80; elapsed += 20) {
+                wait(20);
+                overshot = overshot || icon.pressScale > 1.001;
+            }
+            verify(overshot, "the release uses the spring instead of retaining the previous press curve");
+            fuzzyCompare(icon.pressScale, 1, 0.001);
+            compare(scene.launches, 1);
+        }
+    }
+}

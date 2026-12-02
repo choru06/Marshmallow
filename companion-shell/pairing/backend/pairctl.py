@@ -2,6 +2,7 @@
 """One user-initiated KWin request. Prints one JSON object on stdout."""
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -18,6 +19,87 @@ SCRIPT_NAME = "org.marshmallow.windowpair.oneshot"
 SCRIPT_PATH = Path(__file__).resolve().with_name("windowpair.js")
 UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 RATIOS = ("1:1", "2:1", "1:2")
+STATE_LIMIT = 1024 * 1024
+
+
+def valid_number(value):
+    try:
+        return type(value) in (int, float) and math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def valid_rect(value):
+    return (isinstance(value, dict)
+            and all(valid_number(value.get(key)) for key in ("x", "y", "width", "height"))
+            and value["width"] > 0 and value["height"] > 0)
+
+
+def valid_scope(value):
+    return (isinstance(value, dict)
+            and all(isinstance(value.get(key), str) and value[key] for key in ("output", "desktop"))
+            and isinstance(value.get("activity"), str)
+            and valid_rect(value.get("screen")) and valid_rect(value.get("area")))
+
+
+def valid_ids(value):
+    return (isinstance(value, list) and all(isinstance(item, str) and UUID.fullmatch(item) for item in value)
+            and len(set(value)) == len(value))
+
+
+def validate_active(entry):
+    if not (isinstance(entry, dict) and valid_ids(entry.get("ids")) and len(entry["ids"]) == 2
+            and valid_scope(entry.get("scope"))
+            and isinstance(entry.get("before"), list) and len(entry["before"]) == 2
+            and all(valid_rect(frame) for frame in entry["before"])
+            and isinstance(entry.get("hints"), list) and len(entry["hints"]) == 2
+            and all(isinstance(hints, list) and len(hints) == 6 and all(valid_number(n) for n in hints)
+                    for hints in entry["hints"])
+            and entry.get("ratio") in RATIOS and type(entry.get("swapped")) is bool):
+        raise ValueError("Invalid window-pair recovery record")
+    return entry
+
+
+def validate_state(data):
+    if not (isinstance(data, dict) and isinstance(data.get("owner"), str)
+            and valid_ids(data.get("allowed")) and "active" in data):
+        raise ValueError("Invalid window-pair journal")
+    if data["active"] is not None:
+        validate_active(data["active"])
+    if "scope" in data or data["allowed"]:
+        if not valid_scope(data.get("scope")):
+            raise ValueError("Invalid window-list scope")
+    disabled = data.get("disabled", {})
+    if not isinstance(disabled, dict) or not all(
+            isinstance(key, str) and UUID.fullmatch(key) and isinstance(value, dict)
+            and isinstance(value.get("code"), str) and isinstance(value.get("reason"), str)
+            for key, value in disabled.items()):
+        raise ValueError("Invalid disabled-window record")
+    return data
+
+
+def read_state(path, owner):
+    empty = {"owner": owner, "allowed": [], "active": None}
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return empty
+    with os.fdopen(descriptor, "rb") as handle:
+        info = os.fstat(handle.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_mode & 0o077 or info.st_size > STATE_LIMIT):
+            raise ValueError("Window-pair journal must be a bounded private regular file")
+        content = handle.read(STATE_LIMIT + 1)
+    if len(content) > STATE_LIMIT:
+        raise ValueError("Window-pair journal is too large")
+    try:
+        data = json.loads(content)
+    except RecursionError as exc:
+        raise ValueError("Window-pair journal is nested too deeply") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("owner"), str):
+        raise ValueError("Invalid window-pair journal owner")
+    # A previous KWin owner cannot own any of the current windows.
+    return validate_state(data) if data["owner"] == owner else empty
 
 
 def error(code, message):
@@ -43,12 +125,16 @@ def parse(args):
 
 
 def write_state(path, data):
+    validate_state(data)
+    content = json.dumps(data, allow_nan=False, separators=(",", ":"))
+    if len(content.encode("utf-8")) > STATE_LIMIT:
+        raise ValueError("Window-pair journal is too large")
     # Same-directory replace keeps the previous journal intact on an interrupted write.
     with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, encoding="utf-8",
                                      prefix=".pending-", delete=False) as handle:
         temp_path = Path(handle.name)
         try:
-            json.dump(data, handle, allow_nan=False, separators=(",", ":"))
+            handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
             temp_path.replace(path)
@@ -97,9 +183,7 @@ def run(request):
         return error("runtime", "창 배치 정보를 저장할 전용 폴더를 열 수 없습니다.")
     key = hashlib.sha256(session_id.encode()).hexdigest()[:32]
     path = directory / (key + ".json")
-    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    if data.get("owner") != owner:
-        data = {"owner": owner, "allowed": [], "active": None}
+    data = read_state(path, owner)
     active = data.get("active")
     action = request["action"]
     if action == "pair":
@@ -137,7 +221,10 @@ def run(request):
         @dbus.service.method(INTERFACE, in_signature="s", out_signature="b", sender_keyword="sender")
         def Save(self, payload, sender=None):
             self.check_sender(sender)
-            entry = json.loads(str(payload))
+            try:
+                entry = validate_active(json.loads(str(payload)))
+            except (ValueError, TypeError):
+                return False
             if not claimed or action != "pair" or data.get("active") or entry["ids"] != request["ids"]:
                 return False
             data["active"] = entry

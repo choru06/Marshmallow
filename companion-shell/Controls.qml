@@ -9,12 +9,13 @@ Item {
     id: controls
     required property var stateModel
     readonly property var theme: stateModel.theme
+    MotionStyle { id: motion; theme: controls.theme; channel: "controls" }
     readonly property var device: stateModel.device
     readonly property var sound: device ? device.sound : null
     readonly property var wifi: device ? device.wifi : null
     readonly property var bluetooth: device ? device.bluetooth : null
     readonly property var dnd: device ? device.dnd : null
-    readonly property bool hasBrightness: !!device && typeof device.brightness === "number"
+    readonly property bool hasBrightness: !!device && typeof device.brightness === "number" && Number.isFinite(device.brightness)
     readonly property var modules: stateModel.modules || []
     readonly property var sessionActions: stateModel.sessionActions || []
     implicitHeight: contents.implicitHeight
@@ -36,21 +37,44 @@ Item {
         Accessible.role: Accessible.CheckBox
         Accessible.checkable: true
         Accessible.checked: on
-        Accessible.onToggleAction: tile.click()
+        Accessible.onToggleAction: if (tile.enabled) tile.click()
         readonly property bool lit: on && !down && !visualFocus
         background: Rectangle {
+            id: tileFace
+            property bool snappingMotion: false
             radius: 20
-            color: tile.down || tile.visualFocus ? controls.theme.pressed : tile.on ? controls.theme.berry
+            border.width: tile.visualFocus ? 2 : 0
+            border.color: controls.theme.berry
+            readonly property color targetColor: tile.down || tile.visualFocus ? controls.theme.pressed : tile.on ? controls.theme.berry
                  : tile.hovered ? controls.theme.hover : controls.theme.card
+            color: targetColor
             Behavior on color {
-                enabled: controls.theme.motionEnabled
-                ColorAnimation { duration: controls.theme.duration(tile.down ? 60 : 200) }
+                id: tileColorBehavior
+                enabled: motion.enabled && !tileFace.snappingMotion
+                ColorAnimation { id: tileColorMotion; duration: motion.duration(Qt.colorEqual(tileColorBehavior.targetValue, controls.theme.pressed) ? "press" : "fade") }
             }
             // A tile dips a little under the finger.
-            scale: tile.down && controls.theme.travel > 0 ? 0.97 : 1
+            readonly property real targetScale: tile.down ? motion.pressedScale : 1
+            scale: targetScale
             Behavior on scale {
-                enabled: controls.theme.motionEnabled
-                NumberAnimation { duration: controls.theme.duration(tile.down ? 90 : 260); easing.type: tile.down ? Easing.OutCubic : Easing.OutBack }
+                id: tileScaleBehavior
+                enabled: motion.spatial && !tileFace.snappingMotion
+                NumberAnimation {
+                    id: tileScaleMotion
+                    duration: motion.duration(tileScaleBehavior.targetValue < 1 ? "press" : "release")
+                    easing.type: motion.easing(tileScaleBehavior.targetValue < 1 ? "press" : "release")
+                    easing.bezierCurve: motion.bezierCurve(tileScaleBehavior.targetValue < 1 ? "press" : "release")
+                    easing.overshoot: motion.overshoot
+                }
+            }
+            Connections {
+                target: motion
+                function onSignatureChanged() {
+                    tileFace.snappingMotion = true;
+                    tileFace.scale = Qt.binding(() => tileFace.targetScale);
+                    tileFace.color = Qt.binding(() => tileFace.targetColor);
+                    tileFace.snappingMotion = false;
+                }
             }
         }
         contentItem: RowLayout {
@@ -76,6 +100,7 @@ Item {
                 Text {
                     Layout.fillWidth: true
                     text: tile.text
+                    textFormat: Text.PlainText
                     elide: Text.ElideRight
                     font.family: controls.theme.fontFamily
                     font.variableAxes: controls.theme.fontAxes(Font.Bold)
@@ -125,98 +150,45 @@ Item {
             width: scroller.width
             spacing: 16
 
+            Group {
+                objectName: "beginnerWelcome"
+                visible: controls.theme.tipsSeen !== true
+                theme: controls.theme
+                ListRow {
+                    objectName: "beginnerOpenTips"
+                    theme: controls.theme
+                    text: "처음 사용하시나요?"
+                    note: "쓰는 법"
+                    symbol: "help"
+                    divider: false
+                    function activateFromKey(event) {
+                        event.accepted = true;
+                        if (!event.isAutoRepeat && enabled) click();
+                    }
+                    Keys.onReturnPressed: event => activateFromKey(event)
+                    Keys.onEnterPressed: event => activateFromKey(event)
+                    onClicked: controls.stateModel.openPage("tips")
+                }
+            }
+
             // Month view, opened from the date under the clock. It is only built while open.
             Loader {
                 Layout.fillWidth: true
                 active: controls.stateModel.calendarOpen === true
                 visible: active
                 sourceComponent: Rectangle {
-                    id: calendar
-                    property date shown: new Date()
-                    readonly property date today: controls.stateModel.clock.date
-                    function step(months) { shown = new Date(shown.getFullYear(), shown.getMonth() + months, 1); }
-                    Layout.fillWidth: true
-                    implicitHeight: calendarColumn.implicitHeight + 28
-                    radius: 20
+                    implicitHeight: calendar.implicitHeight + 28
+                    radius: controls.theme.radius + 4
                     color: controls.theme.card
-                    ColumnLayout {
-                        id: calendarColumn
-                        anchors.fill: parent
+                    CalendarWidget {
+                        id: calendar
+                        objectName: "controlCalendar"
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
                         anchors.margins: 14
-                        spacing: 6
-                        RowLayout {
-                            Layout.fillWidth: true
-                            Text {
-                                Layout.fillWidth: true
-                                Layout.leftMargin: 6
-                                text: calendar.shown.getFullYear() + "년 " + (calendar.shown.getMonth() + 1) + "월"
-                                font.family: controls.theme.fontFamily
-                                font.variableAxes: controls.theme.fontAxes(Font.Bold)
-                                font.weight: Font.Bold
-                                font.pixelSize: controls.theme.typeScale.body
-                                color: controls.theme.ink
-                            }
-                            TouchButton { theme: controls.theme; Layout.preferredWidth: 44; baseHeight: 44; curve: 22; plain: true; iconSize: 18; symbol: "go-previous"; label: "이전 달"; onClicked: calendar.step(-1) }
-                            TouchButton { theme: controls.theme; Layout.preferredWidth: 44; baseHeight: 44; curve: 22; plain: true; iconSize: 18; symbol: "next"; label: "다음 달"; onClicked: calendar.step(1) }
-                        }
-                        // Drawn with plain items. Qt's month grid stalls the layout while it has no width.
-                        GridLayout {
-                            Layout.fillWidth: true
-                            columns: 7
-                            columnSpacing: 0
-                            rowSpacing: 0
-                            Repeater {
-                                model: ["일", "월", "화", "수", "목", "금", "토"]
-                                Text {
-                                    required property string modelData
-                                    Layout.fillWidth: true
-                                    Layout.preferredWidth: 1
-                                    Layout.preferredHeight: 28
-                                    text: modelData
-                                    horizontalAlignment: Text.AlignHCenter
-                                    verticalAlignment: Text.AlignVCenter
-                                    font.family: controls.theme.fontFamily
-                                    font.pixelSize: controls.theme.typeScale.caption
-                                    color: controls.theme.secondary
-                                }
-                            }
-                            Repeater {
-                                // Six weeks starting on the Sunday on or before the first of the month.
-                                model: 42
-                                Item {
-                                    id: day
-                                    required property int index
-                                    readonly property date when: {
-                                        const first = new Date(calendar.shown.getFullYear(), calendar.shown.getMonth(), 1);
-                                        return new Date(first.getFullYear(), first.getMonth(), 1 - first.getDay() + index);
-                                    }
-                                    readonly property bool isToday: when.getDate() === calendar.today.getDate()
-                                        && when.getMonth() === calendar.today.getMonth() && when.getFullYear() === calendar.today.getFullYear()
-                                    readonly property bool inMonth: when.getMonth() === calendar.shown.getMonth()
-                                    Layout.fillWidth: true
-                                    Layout.preferredWidth: 1
-                                    Layout.preferredHeight: 36
-                                    Rectangle {
-                                        anchors.centerIn: parent
-                                        width: 32
-                                        height: 32
-                                        radius: 16
-                                        visible: day.isToday
-                                        color: controls.theme.berry
-                                    }
-                                    Text {
-                                        anchors.centerIn: parent
-                                        text: day.when.getDate()
-                                        opacity: day.inMonth ? 1 : 0.38
-                                        font.family: controls.theme.fontFamily
-                                        font.variableAxes: controls.theme.fontAxes(day.isToday ? Font.Bold : Font.Normal)
-                                        font.weight: day.isToday ? Font.Bold : Font.Normal
-                                        font.pixelSize: controls.theme.typeScale.caption + 1
-                                        color: day.isToday ? controls.theme.paper : controls.theme.ink
-                                    }
-                                }
-                            }
-                        }
+                        theme: controls.theme
+                        today: controls.stateModel.clock.date
                     }
                 }
             }
@@ -299,89 +271,156 @@ Item {
 
             Loader {
                 id: media
+                objectName: "controlMediaLoader"
                 Layout.fillWidth: true
                 visible: status === Loader.Ready && item.present === true
                 Component.onCompleted: setSource(Qt.resolvedUrl("MediaCard.qml"), {theme: controls.theme})
+                Binding {
+                    target: media.item
+                    property: "media"
+                    value: controls.stateModel.shellMedia || null
+                    when: media.item !== null
+                }
             }
 
-            // Timer: a few common lengths. Once started it lives in the island at the top.
+            // The same timer is available in the widget board and the island.
+            // Actions wrap on narrow sheets instead of squeezing the time label.
             Rectangle {
                 id: timerCard
                 readonly property var timer: controls.stateModel.shellTimer
-                readonly property bool counting: !!timer && timer.running
+                readonly property bool counting: !!timer && (timer.running || timer.paused)
+                readonly property bool finished: !!timer && timer.finished
                 Layout.fillWidth: true
-                implicitHeight: 64
+                implicitHeight: timerLayout.implicitHeight + 24
                 radius: 20
                 color: controls.theme.card
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: 16
-                    anchors.rightMargin: 8
-                    spacing: 4
-                    ShellGlyph {
-                        theme: controls.theme
-                        tone: controls.theme.berry
-                        source: Fluent.urlFor("timer")
-                        Layout.preferredWidth: 22
-                        Layout.preferredHeight: 22
-                    }
-                    Text {
+                ColumnLayout {
+                    id: timerLayout
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 12
+                    spacing: 10
+                    RowLayout {
                         Layout.fillWidth: true
-                        Layout.leftMargin: 10
-                        text: timerCard.counting
-                            ? (timerCard.timer.focus ? "집중 " : "") + Math.floor(timerCard.timer.remaining / 60) + ":" + String(timerCard.timer.remaining % 60).padStart(2, "0")
-                            : "타이머"
-                        elide: Text.ElideRight
-                        font.family: controls.theme.fontFamily
-                        font.variableAxes: controls.theme.fontAxes(timerCard.counting ? Font.Bold : Font.Normal)
-                        font.weight: timerCard.counting ? Font.Bold : Font.Normal
-                        font.pixelSize: timerCard.counting ? 20 : controls.theme.typeScale.body
-                        color: controls.theme.ink
+                        spacing: 10
+                        ShellGlyph {
+                            theme: controls.theme
+                            tone: controls.theme.berry
+                            source: Fluent.urlFor("timer")
+                            Layout.preferredWidth: 22
+                            Layout.preferredHeight: 22
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: timerCard.finished ? "타이머가 끝났습니다" : timerCard.counting
+                                ? (timerCard.timer.focus ? "집중 · " : "") + Math.floor(timerCard.timer.remaining / 60) + ":" + String(timerCard.timer.remaining % 60).padStart(2, "0")
+                                : "타이머와 집중"
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                            font.family: controls.theme.fontFamily
+                            font.variableAxes: controls.theme.fontAxes(Font.Bold)
+                            font.weight: Font.Bold
+                            font.pixelSize: timerCard.counting ? 22 : controls.theme.typeScale.body
+                            color: controls.theme.ink
+                            Accessible.role: Accessible.Heading
+                        }
+                        Text {
+                            visible: timerCard.counting && timerCard.timer.paused
+                            text: "일시 정지"
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.caption
+                            color: controls.theme.secondary
+                        }
                     }
-                    Repeater {
-                        model: [5, 10]
+                    Rectangle {
+                        visible: timerCard.counting || timerCard.finished
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 5
+                        radius: 2.5
+                        color: controls.theme.tint
+                        Rectangle {
+                            width: parent.width * (timerCard.timer ? timerCard.timer.progress : 0)
+                            height: parent.height
+                            radius: parent.radius
+                            color: controls.theme.berry
+                        }
+                    }
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        enabled: !!timerCard.timer
+                        Repeater {
+                            model: [5, 10]
+                            TouchButton {
+                                required property int modelData
+                                visible: !timerCard.counting && !timerCard.finished
+                                theme: controls.theme
+                                baseHeight: 48
+                                curve: 24
+                                plain: true
+                                accent: true
+                                text: modelData + "분"
+                                label: modelData + "분 타이머 시작"
+                                onClicked: timerCard.timer.start(modelData)
+                            }
+                        }
                         TouchButton {
-                            required property int modelData
+                            objectName: "focusStart"
+                            visible: !timerCard.counting && !timerCard.finished
+                            theme: controls.theme
+                            baseHeight: 48
+                            curve: 24
+                            strong: true
+                            text: "집중 " + controls.theme.focusMinutes + "분"
+                            label: text + (controls.theme.shellNotifications ? ", 끝날 때까지 알림 팝업을 숨깁니다" : " 시작")
+                            onClicked: timerCard.timer.startFocus()
+                        }
+                        TouchButton {
+                            objectName: "breakStart"
                             visible: !timerCard.counting
                             theme: controls.theme
-                            Layout.preferredWidth: 58
+                            baseHeight: 48
+                            curve: 24
+                            plain: true
+                            text: "휴식 " + controls.theme.breakMinutes + "분"
+                            label: text + " 시작"
+                            onClicked: timerCard.timer.startBreak()
+                        }
+                        TouchButton {
+                            objectName: "timerPause"
+                            visible: timerCard.counting
+                            theme: controls.theme
+                            baseHeight: 48
+                            curve: 24
+                            strong: true
+                            symbol: timerCard.timer && timerCard.timer.paused ? "play" : "pause"
+                            text: timerCard.timer && timerCard.timer.paused ? "재개" : "일시 정지"
+                            label: "타이머 " + text
+                            onClicked: timerCard.timer.togglePause()
+                        }
+                        TouchButton {
+                            visible: timerCard.counting
+                            theme: controls.theme
+                            baseHeight: 48
                             curve: 24
                             plain: true
                             accent: true
-                            text: modelData + "분"
-                            label: modelData + "분 타이머 시작"
-                            onClicked: timerCard.timer.start(modelData)
+                            text: "+1분"
+                            label: "타이머 1분 더하기"
+                            onClicked: timerCard.timer.add(1)
                         }
-                    }
-                    // Focus: 25 minutes with popups held back until it ends.
-                    TouchButton {
-                        objectName: "focusStart"
-                        visible: !timerCard.counting
-                        theme: controls.theme
-                        curve: 24
-                        strong: true
-                        text: "집중 25분"
-                        label: "25분 집중 시작, 끝날 때까지 알림 팝업을 숨깁니다"
-                        onClicked: timerCard.timer.startFocus(25)
-                    }
-                    TouchButton {
-                        visible: timerCard.counting
-                        theme: controls.theme
-                        curve: 24
-                        plain: true
-                        accent: true
-                        text: "+1분"
-                        label: "타이머 1분 더하기"
-                        onClicked: timerCard.timer.add(1)
-                    }
-                    TouchButton {
-                        visible: timerCard.counting
-                        theme: controls.theme
-                        Layout.preferredWidth: 48
-                        curve: 24
-                        symbol: "window-close"
-                        label: "타이머 끄기"
-                        onClicked: timerCard.timer.cancel()
+                        TouchButton {
+                            objectName: "timerCancel"
+                            visible: timerCard.counting || timerCard.finished
+                            theme: controls.theme
+                            baseHeight: 48
+                            curve: 24
+                            symbol: "window-close"
+                            text: timerCard.finished ? "확인" : "취소"
+                            label: timerCard.finished ? "타이머 완료 확인" : "타이머 취소"
+                            onClicked: timerCard.timer.cancel()
+                        }
                     }
                 }
             }
@@ -399,14 +438,14 @@ Item {
                     onClicked: controls.stateModel.notify ? controls.stateModel.openPage("notifications")
                                                           : controls.stateModel.openNotifications()
                 }
-                // Shortcuts into KDE's own settings, side by side instead of four rows.
+                // Keep the actual system settings route, with names people can read.
                 Item {
                     id: shortcuts
-                    readonly property var pages: [["kcm_kscreen", "디스플레이", "display"], ["kcm_networkmanagement", "네트워크", "wifi"],
-                                                  ["kcm_pulseaudio", "오디오", "audio-volume-high"], ["kcm_bluetooth", "블루투스", "bluetooth"]]
+                    readonly property var pages: [["kcm_kscreen", "화면", "display"], ["kcm_networkmanagement", "인터넷", "wifi"],
+                                                  ["kcm_pulseaudio", "소리", "audio-volume-high"], ["kcm_bluetooth", "블루투스", "bluetooth"]]
                     visible: pages.some(page => controls.modules.includes(page[0]))
                     Layout.fillWidth: true
-                    implicitHeight: 64
+                    implicitHeight: shortcutColumn.implicitHeight + 28
                     Rectangle {
                         anchors.left: parent.left
                         anchors.right: parent.right
@@ -416,43 +455,62 @@ Item {
                         height: 1
                         color: controls.theme.tint
                     }
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 16
-                        anchors.rightMargin: 8
-                        spacing: 4
-                        ShellGlyph {
-                            theme: controls.theme
-                            tone: controls.theme.berry
-                            source: Fluent.urlFor("configure")
-                            Layout.preferredWidth: 22
-                            Layout.preferredHeight: 22
+                    ColumnLayout {
+                        id: shortcutColumn
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.margins: 14
+                        spacing: 8
+                        Text {
+                            Layout.fillWidth: true
+                            text: "기기 설정"
+                            color: controls.theme.ink
+                            font.family: controls.theme.fontFamily
+                            font.variableAxes: controls.theme.fontAxes(Font.Bold)
+                            font.weight: Font.Bold
+                            font.pixelSize: controls.theme.typeScale.control
+                            Accessible.role: Accessible.Heading
                         }
                         Text {
                             Layout.fillWidth: true
-                            Layout.leftMargin: 10
-                            text: "시스템 설정"
-                            elide: Text.ElideRight
+                            text: "자세한 설정은 시스템 설정에서 열립니다."
+                            wrapMode: Text.Wrap
+                            color: controls.theme.secondary
                             font.family: controls.theme.fontFamily
                             font.variableAxes: controls.theme.fontAxes(Font.Normal)
-                            font.pixelSize: controls.theme.typeScale.body
-                            color: controls.theme.ink
+                            font.pixelSize: controls.theme.typeScale.caption
                         }
-                        Repeater {
-                            model: shortcuts.pages
-                            TouchButton {
-                                required property var modelData
-                                objectName: modelData[0]
-                                visible: controls.modules.includes(modelData[0])
-                                theme: controls.theme
-                                Layout.preferredWidth: 48
-                                curve: 24
-                                filled: false
-                                symbol: modelData[2]
-                                label: modelData[1] + " 설정 열기"
-                                onClicked: {
-                                    Quickshell.execDetached(["systemsettings", modelData[0]]);
-                                    controls.stateModel.page = "";
+                        GridLayout {
+                            objectName: "systemSettingsShortcuts"
+                            Layout.fillWidth: true
+                            columns: width >= 260 ? 2 : 1
+                            columnSpacing: 8
+                            rowSpacing: 8
+                            Repeater {
+                                model: shortcuts.pages
+                                TouchButton {
+                                    required property var modelData
+                                    objectName: modelData[0]
+                                    visible: controls.modules.includes(modelData[0])
+                                    theme: controls.theme
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
+                                    filled: false
+                                    text: modelData[1]
+                                    symbol: modelData[2]
+                                    label: modelData[1] + " 설정 열기"
+                                    Accessible.description: "시스템 설정에서 자세한 내용을 조절합니다."
+                                    function activateFromKey(event) {
+                                        event.accepted = true;
+                                        if (!event.isAutoRepeat && enabled) click();
+                                    }
+                                    Keys.onReturnPressed: event => activateFromKey(event)
+                                    Keys.onEnterPressed: event => activateFromKey(event)
+                                    onClicked: {
+                                        Quickshell.execDetached(["systemsettings", modelData[0]]);
+                                        controls.stateModel.page = "";
+                                    }
                                 }
                             }
                         }
@@ -465,6 +523,14 @@ Item {
                     note: controls.theme.memo.trim().split("\n")[0].slice(0, 18)
                     symbol: "edit"
                     onClicked: controls.stateModel.openPage("memo")
+                }
+                ListRow {
+                    objectName: "openTasks"
+                    theme: controls.theme
+                    text: "할 일"
+                    note: (controls.theme.tasks || []).filter(task => !task.done).length + "개 남음"
+                    symbol: "edit"
+                    onClicked: controls.stateModel.openPage("tasks")
                 }
                 ListRow {
                     objectName: "captureScreen"
@@ -488,15 +554,12 @@ Item {
                     theme: controls.theme
                     text: "쓰는 법"
                     symbol: "help"
-                    onClicked: {
-                        if (!controls.theme.tipsSeen) controls.theme.setOption("tipsSeen", true);
-                        controls.stateModel.openPage("tips");
-                    }
+                    onClicked: controls.stateModel.openPage("tips")
                 }
                 ListRow {
                     objectName: "openDock"
                     theme: controls.theme
-                    text: "독 열기"
+                    text: "앱 바 열기"
                     symbol: "view-grid"
                     divider: false
                     enabled: typeof controls.stateModel.showDockFromControls === "function" && !controls.stateModel.notificationBusy

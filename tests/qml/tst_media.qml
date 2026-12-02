@@ -1,0 +1,285 @@
+// SPDX-License-Identifier: MIT
+import QtQuick
+import QtTest
+import Quickshell.Services.Mpris
+import "shell" as Shell
+
+Item {
+    id: root
+    width: 720
+    height: 800
+    QtObject {
+        id: theme
+        property color card: "#fff0f0"
+        property color paper: "#fff8f8"
+        property color tint: "#f5d1d8"
+        property color pressed: "#eec4cc"
+        property color hover: "#fbe9ec"
+        property color berry: "#934358"
+        property color secondary: "#7b5d66"
+        property color ink: "#493239"
+        property bool isDark: false
+        property bool motionEnabled: false
+        property bool fades: false
+        property real motionStrength: 1
+        property real travel: 0
+        property int radius: 16
+        property string fontFamily: "sans"
+        property var typeScale: ({caption: 13, control: 15, body: 16})
+        property string mediaArtworkMode: "local"
+        property int mediaSeekStep: 10
+        function fontAxes(weight) { return {}; }
+        function duration(ms) { return 0; }
+    }
+    component Player: QtObject {
+        property string dbusName: ""
+        property string identity: "테스트 재생기"
+        property string trackTitle: "아주 긴 한글 곡 제목으로 작은 화면에서도 제목과 버튼을 확인합니다"
+        property string trackArtist: "마시멜로"
+        property string trackAlbum: "작은 하루"
+        property string trackArtUrl: ""
+        property int uniqueId: 1
+        property int playbackState: MprisPlaybackState.Playing
+        readonly property bool isPlaying: playbackState === MprisPlaybackState.Playing
+        property bool canTogglePlaying: true
+        property bool canGoNext: true
+        property bool canGoPrevious: true
+        property bool canSeek: true
+        property bool canRaise: true
+        property bool positionSupported: true
+        property bool lengthSupported: true
+        property real length: 240
+        property real position: 30
+        property int positionWrites: 0
+        onPositionChanged: positionWrites += 1
+        property int seekCalls: 0
+        property real lastOffset: 0
+        property int raiseCalls: 0
+        property int toggles: 0
+        function togglePlaying() { toggles += 1; playbackState = isPlaying ? MprisPlaybackState.Paused : MprisPlaybackState.Playing; }
+        function next() {}
+        function previous() {}
+        function seek(seconds) { seekCalls += 1; lastOffset = seconds; }
+        function raise() { raiseCalls += 1; }
+    }
+    Player { id: first; dbusName: "org.mpris.MediaPlayer2.first" }
+    Player { id: second; dbusName: "org.mpris.MediaPlayer2.second"; identity: "다른 재생기" }
+    Shell.MediaState { id: media }
+    Shell.MediaSeekBar { id: progress; theme: theme; media: media; x: 20; y: 20; width: 320 }
+    Shell.MediaArtwork { id: artwork; theme: theme; x: 380; y: 20; active: false }
+    Shell.MediaCard { id: card; theme: theme; media: media; x: 20; y: 120; width: 360 }
+
+    TestCase {
+        name: "MediaControls"
+        when: windowShown
+        function init() {
+            failOnWarning(/.*/);
+            Mpris.players.values = [];
+            media.preferredPlayer = "";
+            media.trackProgress = false;
+            for (const player of [first, second]) {
+                player.playbackState = MprisPlaybackState.Playing;
+                player.uniqueId = 1;
+                player.canSeek = true;
+                player.canRaise = true;
+                player.canTogglePlaying = true;
+                player.canGoNext = true;
+                player.canGoPrevious = true;
+                player.positionSupported = true;
+                player.lengthSupported = true;
+                player.length = 240;
+                player.position = 30;
+                player.positionWrites = 0;
+                player.seekCalls = 0;
+                player.raiseCalls = 0;
+                player.toggles = 0;
+                player.trackArtUrl = "";
+            }
+            Mpris.players.values = [first];
+            theme.mediaSeekStep = 10;
+            theme.mediaArtworkMode = "local";
+            artwork.artworkUrl = "";
+            artwork.active = false;
+            card.media = media;
+            card.width = 360;
+            mouseMove(root, 700, 780);
+            wait(20);
+        }
+        function sliderX(fraction) {
+            const slider = progress.slider;
+            return slider.leftPadding + slider.handle.width / 2
+                + fraction * (slider.availableWidth - slider.handle.width);
+        }
+        function test_metadata_selection_and_player_launch() {
+            compare(media.album, first.trackAlbum);
+            compare(media.artworkUrl, "");
+            first.trackArtUrl = "https://example.test/cover.png";
+            compare(media.artworkUrl, first.trackArtUrl);
+            // The default local policy must not request this synthetic URL.
+            first.trackArtUrl = "";
+            const before = media.trackKey;
+            first.uniqueId += 1;
+            verify(media.trackKey !== before);
+            verify(media.raisePlayer());
+            compare(first.raiseCalls, 1);
+            first.canRaise = false;
+            verify(!media.raisePlayer());
+            compare(first.raiseCalls, 1);
+            first.playbackState = MprisPlaybackState.Paused;
+            media.preferredPlayer = first.dbusName;
+            Mpris.players.values = [first, second];
+            compare(media.player, first);
+            verify(media.paused);
+            const pausedTrack = media.trackKey;
+            media.cyclePlayer();
+            compare(media.player, second);
+            verify(media.trackKey !== pausedTrack);
+        }
+        function test_seek_guardrails_and_live_stream_fallback() {
+            const key = media.trackKey;
+            verify(media.seekTo(999, key));
+            compare(first.position, 240);
+            verify(media.seekBy(-999, key));
+            compare(first.position, 0);
+            verify(!media.seekTo(NaN, key));
+            verify(!media.seekBy(Infinity, key));
+            verify(!media.seekTo(100, "stale-track"));
+            compare(first.position, 0);
+            first.canSeek = false;
+            verify(!media.seekTo(100, key));
+            verify(!media.seekBy(10, key));
+            compare(progress.slider.enabled, false);
+            first.canSeek = true;
+            first.positionSupported = false;
+            verify(!media.canSetPosition);
+            verify(!media.seekTo(100, key));
+            verify(media.seekBy(15, key));
+            compare(first.seekCalls, 1);
+            compare(first.lastOffset, 15);
+            first.positionSupported = true;
+            first.lengthSupported = false;
+            compare(media.duration, 0);
+            verify(media.seekBy(-10, key));
+            compare(first.seekCalls, 2);
+            compare(first.lastOffset, -10);
+            Mpris.players.values = [];
+            verify(!media.seekBy(10));
+            verify(!media.seekTo(10));
+            verify(!media.raisePlayer());
+        }
+        function test_mouse_seek_previews_then_commits_once() {
+            const slider = progress.slider;
+            verify(slider.height >= 48);
+            mousePress(slider, sliderX(0.125), slider.height / 2);
+            mouseMove(slider, sliderX(0.5), slider.height / 2);
+            mouseMove(slider, sliderX(0.75), slider.height / 2);
+            compare(first.positionWrites, 0, "dragging does not flood the player with seek requests");
+            fuzzyCompare(progress.previewPosition, 180, 1);
+            // Position refreshes during playback must not move the user's preview.
+            first.position = 31;
+            first.positionWrites = 0;
+            fuzzyCompare(progress.previewPosition, 180, 1);
+            mouseRelease(slider, sliderX(0.75), slider.height / 2);
+            compare(first.positionWrites, 1);
+            fuzzyCompare(first.position, 180, 1);
+            compare(progress.editing, false);
+            first.position = 190;
+            tryCompare(slider, "value", 190);
+        }
+        function test_touch_seek_and_keyboard_use_selected_step() {
+            const slider = progress.slider;
+            const touch = touchEvent(slider);
+            touch.press(0, slider, sliderX(0.125), slider.height / 2).commit();
+            touch.move(0, slider, sliderX(0.5), slider.height / 2).commit();
+            wait(20);
+            compare(first.positionWrites, 0);
+            touch.release(0, slider, sliderX(0.5), slider.height / 2).commit();
+            tryCompare(first, "positionWrites", 1);
+            fuzzyCompare(first.position, 120, 1);
+            first.position = 100;
+            first.positionWrites = 0;
+            theme.mediaSeekStep = 15;
+            slider.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Right);
+            compare(first.position, 115);
+            compare(first.positionWrites, 1);
+            keyClick(Qt.Key_Left);
+            compare(first.position, 100);
+        }
+        function test_track_change_discards_in_progress_seek() {
+            const slider = progress.slider;
+            mousePress(slider, sliderX(0.125), slider.height / 2);
+            mouseMove(slider, sliderX(0.75), slider.height / 2);
+            first.uniqueId += 1;
+            first.length = 300;
+            first.position = 5;
+            first.positionWrites = 0;
+            mouseRelease(slider, sliderX(0.75), slider.height / 2);
+            compare(first.positionWrites, 0, "old-track gesture must not seek the newly playing track");
+            compare(first.position, 5);
+            compare(progress.editing, false);
+            tryCompare(slider, "value", 5);
+        }
+        function test_player_change_discards_in_progress_seek() {
+            Mpris.players.values = [first, second];
+            const slider = progress.slider;
+            mousePress(slider, sliderX(0.125), slider.height / 2);
+            mouseMove(slider, sliderX(0.75), slider.height / 2);
+            media.cyclePlayer();
+            mouseRelease(slider, sliderX(0.75), slider.height / 2);
+            compare(first.positionWrites, 0);
+            compare(second.positionWrites, 0, "old-player gesture must not seek the selected player");
+            compare(media.player, second);
+        }
+        function test_artwork_policy_and_empty_fallback() {
+            compare(artwork.permittedSource("https://example.test/cover.png", "local"), "");
+            compare(artwork.permittedSource("file://remote-host/cover.png", "local"), "");
+            compare(artwork.permittedSource("file:///tmp/cover.png", "local"), "file:///tmp/cover.png");
+            compare(artwork.permittedSource("file://localhost/tmp/cover.png", "local"), "file://localhost/tmp/cover.png");
+            compare(artwork.permittedSource("file:///tmp/cover.png", "off"), "");
+            compare(artwork.permittedSource("https://example.test/cover.png", "all"), "https://example.test/cover.png");
+            for (const url of ["data:image/svg+xml,anything", "ftp://example.test/cover.png",
+                               "https://user:password@example.test/cover.png", "https://example.test/cover\n.png"])
+                compare(artwork.permittedSource(url, "all"), "");
+            artwork.artworkUrl = "https://example.test/cover.png";
+            theme.mediaArtworkMode = "all";
+            compare(findChild(artwork, "mediaArtworkImage").source.toString(), "", "hidden artwork does not make a request");
+            compare(artwork.showingArtwork, false);
+            theme.mediaArtworkMode = "local";
+            artwork.artworkUrl = Qt.resolvedUrl("shell/icons/play.svg").toString();
+            artwork.active = true;
+            tryCompare(artwork, "showingArtwork", true, 2000, "permitted local artwork loads");
+            artwork.artworkUrl = "";
+            tryCompare(artwork, "showingArtwork", false, 1000, "empty artwork restores the placeholder");
+        }
+        function test_shared_card_pause_selection_and_narrow_controls() {
+            Mpris.players.values = [first, second];
+            media.preferredPlayer = first.dbusName;
+            card.width = 232;
+            wait(30);
+            mouseClick(findChild(card, "mediaCardToggle"));
+            compare(first.toggles, 1);
+            compare(card.player, first, "the control center retains the island's paused player");
+            compare(media.paused, true);
+            for (const name of ["mediaCardPrevious", "mediaCardToggle", "mediaCardNext",
+                               "mediaCardSeekBack", "mediaCardSeekForward"]) {
+                const button = findChild(card, name);
+                const point = button.mapToItem(card, 0, 0);
+                verify(button.width >= 48 && button.height >= 48, name + " touch target");
+                verify(point.x >= 0 && point.x + button.width <= card.width + 1, name + " fits narrow card");
+                verify(point.y >= 0 && point.y + button.height <= card.height + 1, name + " fits height");
+            }
+            compare(findChild(card, "mediaCardAlbum").text, first.trackAlbum);
+            mouseClick(findChild(card, "mediaCardSeekForward"));
+            compare(first.position, 40);
+            first.canSeek = false;
+            compare(findChild(card, "mediaCardSeekForward").enabled, false);
+            compare(findChild(card, "mediaSeekSlider").enabled, false);
+            mouseClick(findChild(card, "mediaCardPlayerNext"));
+            compare(media.player, second);
+            card.media = null;
+            verify(card.present, "a standalone card supplies its own MediaState");
+            compare(card.player, second, "standalone fallback prefers the playing app");
+        }
+    }
+}

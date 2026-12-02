@@ -9,20 +9,40 @@ Item {
     id: page
     required property var stateModel
     readonly property var theme: stateModel.theme
+    property bool snappingMotion: false
+    property bool motionReady: false
+    signal settleCards()
+    MotionStyle {
+        id: motion
+        theme: page.theme
+        channel: "sheet"
+        onSignatureChanged: if (page.motionReady) page.finishMotion()
+    }
     property bool choosingPair: false
     readonly property bool operationBusy: !!(choosingPair && pairPanel.item && pairPanel.item.busy)
-    readonly property real slideDistance: Math.min(width / 5, theme.travel * 4 * theme.motionStrength)
+    readonly property real slideDistance: motion.spatial ? Math.min(width / 5, motion.travel * 4) : 0
     property real slide: choosingPair ? 1 : 0
+    function finishMotion() {
+        snappingMotion = true;
+        slide = Qt.binding(() => page.choosingPair ? 1 : 0);
+        snappingMotion = false;
+        settleCards();
+    }
+    onVisibleChanged: if (motionReady && !visible) finishMotion()
+    onWidthChanged: if (motionReady) finishMotion()
+    onChoosingPairChanged: settleCards()
     clip: true
     // Tall enough for the open windows, and a fixed working height while pairing.
     implicitHeight: choosingPair || slide > 0 ? 500
                   : Math.max(168, Math.min(420, list.contentHeight)) + actions.implicitHeight + 10
     Behavior on slide {
-        enabled: page.slideDistance > 0
+        enabled: page.slideDistance > 0 && !page.snappingMotion
         NumberAnimation {
-            duration: page.theme.duration(page.choosingPair ? page.theme.openMs : page.theme.closeMs)
-            easing.type: page.choosingPair ? Easing.OutBack : Easing.OutCubic
-            easing.overshoot: page.theme.overshoot * page.theme.motionStrength
+            id: pairSlideMotion
+            duration: motion.duration(page.choosingPair ? "enter" : "exit")
+            easing.type: motion.easing(page.choosingPair ? "enter" : "exit")
+            easing.bezierCurve: motion.bezierCurve(page.choosingPair ? "enter" : "exit")
+            easing.overshoot: motion.overshoot
         }
     }
 
@@ -54,6 +74,7 @@ Item {
         function onWindowsChanged() { page.syncWindows(); }
     }
     Component.onCompleted: {
+        motionReady = true;
         syncWindows();
         if (stateModel.pairingRequested === true) {
             stateModel.pairingRequested = false;
@@ -85,6 +106,7 @@ Item {
         // Windows are cards in a grid: an icon to recognise the app and room for a long title.
         GridView {
             id: list
+            objectName: "windowGrid"
             readonly property int columns: width >= 520 ? 2 : 1
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -96,21 +118,6 @@ Item {
             boundsBehavior: Flickable.StopAtBounds
             model: windowModel
             ScrollBar.vertical: ScrollBar {}
-            readonly property bool moving: page.theme.motionEnabled && page.theme.travel > 0
-            add: Transition {
-                enabled: page.theme.motionEnabled
-                NumberAnimation { property: "opacity"; from: 0; to: 1; duration: page.theme.duration(180) }
-                NumberAnimation { property: "scale"; from: list.moving ? 0.92 : 1; to: 1; duration: page.theme.duration(220); easing.type: Easing.OutBack }
-            }
-            remove: Transition {
-                enabled: page.theme.motionEnabled
-                NumberAnimation { property: "opacity"; to: 0; duration: page.theme.duration(140) }
-                NumberAnimation { property: "scale"; to: list.moving ? 0.92 : 1; duration: page.theme.duration(140); easing.type: Easing.OutCubic }
-            }
-            displaced: Transition {
-                enabled: list.moving
-                NumberAnimation { properties: "x,y"; duration: page.theme.duration(240); easing.type: Easing.OutCubic }
-            }
             delegate: Item {
                 id: card
                 required property int index
@@ -118,10 +125,105 @@ Item {
                 required property string caption
                 required property string iconName
                 required property string appId
+                objectName: "windowCard-" + windowId
                 width: list.cellWidth
                 height: list.cellHeight
+                property bool motionReady: false
+                property bool layoutReady: false
+                property bool entrancePending: false
+                property real layoutX: 0
+                property real layoutY: 0
+                property real offsetX: 0
+                property real offsetY: 0
+                property real entranceProgress: 1
+                property real entranceOpacity: 1
+                readonly property bool animating: arrivalMove.running || arrivalFade.running || reflow.running
+                readonly property bool interacting: contact.active || row.down || closeButton.down || row.activeFocus || closeButton.activeFocus
+                readonly property real visualX: offsetX + motion.entryX * (1 - entranceProgress)
+                readonly property real visualY: offsetY + motion.entryY * (1 - entranceProgress)
+                readonly property real visualScale: motion.spatial ? 1 + (motion.entryScale - 1) * (1 - entranceProgress) : 1
+                function finishMotion() {
+                    entrancePending = false;
+                    arrivalMove.stop();
+                    arrivalFade.stop();
+                    reflow.stop();
+                    entranceProgress = 1;
+                    entranceOpacity = 1;
+                    offsetX = 0;
+                    offsetY = 0;
+                }
+                function startEntrance() {
+                    finishMotion();
+                    if (!visible || interacting || page.choosingPair) return;
+                    if (motion.spatial && (motion.entryX !== 0 || motion.entryY !== 0 || motion.entryScale !== 1)) {
+                        entranceProgress = 0;
+                        arrivalMove.restart();
+                    }
+                    if (motion.fade) {
+                        entranceOpacity = motion.entryOpacity;
+                        arrivalFade.restart();
+                    }
+                }
+                function followLayout() {
+                    if (motionReady && layoutReady) {
+                        reflow.stop();
+                        if (motion.spatial && visible && !interacting && !page.choosingPair && !list.moving) {
+                            const limit = Math.min(32, motion.travel * 2);
+                            offsetX = Math.max(-limit, Math.min(limit, offsetX + layoutX - x));
+                            offsetY = Math.max(-limit, Math.min(limit, offsetY + layoutY - y));
+                            if (offsetX !== 0 || offsetY !== 0) reflow.restart();
+                        } else { offsetX = 0; offsetY = 0; }
+                    }
+                    layoutX = x;
+                    layoutY = y;
+                }
+                onXChanged: followLayout()
+                onYChanged: followLayout()
+                onWidthChanged: if (motionReady) {
+                    finishMotion();
+                    layoutReady = false;
+                    Qt.callLater(() => { layoutX = x; layoutY = y; layoutReady = true; });
+                }
+                onVisibleChanged: if (motionReady && !visible) finishMotion()
+                onInteractingChanged: if (motionReady && interacting) finishMotion()
+                Component.onCompleted: {
+                    motionReady = true;
+                    entrancePending = true;
+                    Qt.callLater(() => {
+                        layoutX = x;
+                        layoutY = y;
+                        layoutReady = true;
+                        if (entrancePending) startEntrance();
+                    });
+                }
+                Connections { target: page; function onSettleCards() { if (card.motionReady) card.finishMotion(); } }
+                PointHandler { id: contact; target: null; acceptedButtons: Qt.LeftButton }
+                NumberAnimation {
+                    id: arrivalMove
+                    target: card
+                    property: "entranceProgress"
+                    to: 1
+                    duration: motion.duration("enter")
+                    easing.type: motion.easing("enter")
+                    easing.bezierCurve: motion.bezierCurve("enter")
+                }
+                NumberAnimation {
+                    id: arrivalFade
+                    target: card
+                    property: "entranceOpacity"
+                    to: 1
+                    duration: motion.duration("fade")
+                    easing.type: motion.easing("fade")
+                    easing.bezierCurve: motion.bezierCurve("fade")
+                }
+                ParallelAnimation {
+                    id: reflow
+                    NumberAnimation { target: card; property: "offsetX"; to: 0; duration: motion.duration("settle"); easing.type: motion.easing("settle"); easing.bezierCurve: motion.bezierCurve("settle") }
+                    NumberAnimation { target: card; property: "offsetY"; to: 0; duration: motion.duration("settle"); easing.type: motion.easing("settle"); easing.bezierCurve: motion.bezierCurve("settle") }
+                }
                 Button {
                     id: row
+                    objectName: "windowActivate-" + card.windowId
                     anchors.fill: parent
                     anchors.margins: 4
                     leftPadding: 16
@@ -132,17 +234,26 @@ Item {
                     Accessible.description: qsTr("이 창으로 전환")
                     onClicked: page.stateModel.runAction("activate", card.windowId)
                     onActiveFocusChanged: if (activeFocus) list.positionViewAtIndex(card.index, GridView.Contain)
-                    background: PressSurface {
-                        id: rowFace
-                        theme: page.theme
-                        pressed: row.down
-                        hovered: row.hovered
-                        keyboardFocus: row.visualFocus
-                        curve: 20
+                    background: Item {
+                        opacity: card.entranceOpacity
+                        transform: Translate { x: card.visualX; y: card.visualY }
+                        scale: card.visualScale
+                        PressSurface {
+                            id: rowFace
+                            anchors.fill: parent
+                            theme: page.theme
+                            pressed: row.down
+                            hovered: row.hovered
+                            keyboardFocus: row.visualFocus
+                            curve: 20
+                        }
                     }
                     contentItem: RowLayout {
                         spacing: 14
-                        transform: Translate { x: rowFace.contentOffsetX; y: rowFace.contentOffset }
+                        opacity: card.entranceOpacity
+                        // Text moves without stretching; the buttons keep their
+                        // final grid positions throughout the visual transition.
+                        transform: Translate { x: card.visualX + rowFace.contentOffsetX; y: card.visualY + rowFace.contentOffset }
                         Image {
                             source: Artwork.AppIcons.windowSource({icon: card.iconName, appId: card.appId})
                             sourceSize: Qt.size(48, 48)
@@ -162,17 +273,24 @@ Item {
                             wrapMode: Text.Wrap
                             elide: Text.ElideRight
                         }
-                        TouchButton {
-                            theme: page.theme
-                            Layout.preferredWidth: 48
-                            Layout.rightMargin: -8
-                            curve: 24
-                            plain: true
-                            iconSize: 18
-                            symbol: "window-close"
-                            label: qsTr("%1 닫기").arg(row.windowTitle)
-                            onClicked: page.stateModel.runAction("close", card.windowId)
-                        }
+                        Item { Layout.preferredWidth: 40 }
+                    }
+                    TouchButton {
+                        id: closeButton
+                        objectName: "windowClose-" + card.windowId
+                        theme: page.theme
+                        anchors.right: parent.right
+                        anchors.rightMargin: 8
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 48
+                        height: 50
+                        opacity: card.entranceOpacity
+                        curve: 24
+                        plain: true
+                        iconSize: 18
+                        symbol: "window-close"
+                        label: qsTr("%1 닫기").arg(row.windowTitle)
+                        onClicked: page.stateModel.runAction("close", card.windowId)
                     }
                 }
             }
@@ -225,6 +343,7 @@ Item {
                 Layout.preferredWidth: 1
                 theme: page.theme
                 id: pairEntry
+                objectName: "windowPairEntry"
                 text: qsTr("두 창 나란히")
                 symbol: "columns"
                 strong: true
@@ -243,6 +362,7 @@ Item {
         transform: Translate { x: page.slideDistance * (1 - page.slide) }
         TouchButton {
             id: back
+            objectName: "windowPairBack"
             enabled: !page.operationBusy
             theme: page.theme
             text: qsTr("열린 창 목록으로")
@@ -254,6 +374,7 @@ Item {
         }
         Loader {
             id: pairPanel
+            objectName: "windowPairPanel"
             Connections {
                 target: page
                 function onSlideChanged() {

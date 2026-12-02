@@ -6,41 +6,114 @@ Item {
     required property var theme
     // "calm", "sleep" or "happy"
     property string mood: "calm"
-    property bool lively: theme.motionEnabled && theme.travel > 0
+    readonly property bool lively: mascotMotion.spatial
+    readonly property bool decorative: mascotMotion.ambient && visible
+    readonly property bool celebrating: hop.running
+    property bool motionReady: false
+    property real cheerPhase: 0
+    property real breathPhase: 0
+    readonly property real bodyScaleX: lively ? 1 - cheerPhase * mascotMotion.stretch * 0.6 + breathPhase * mascotMotion.ambientAmplitude * 0.3 : 1
+    readonly property real bodyScaleY: lively ? 1 + cheerPhase * mascotMotion.stretch + breathPhase * mascotMotion.ambientAmplitude : 1
+    MotionStyle {
+        id: mascotMotion
+        theme: mascot.theme
+        channel: "ambient"
+        onSignatureChanged: if (mascot.motionReady) mascot.refreshMotion()
+    }
     readonly property color ink: "#493239"
     readonly property bool asleep: mood === "sleep"
     property bool blinking: false
     implicitWidth: 76
     implicitHeight: 60
 
-    function cheer() { if (lively) hop.restart(); }
-    onMoodChanged: if (mood === "happy") cheer()
+    function cheer() {
+        if (!motionReady || !lively || !visible) return;
+        breathe.stop();
+        breathPhase = 0;
+        hop.restart();
+    }
+    function refreshMotion() {
+        hop.stop();
+        breathe.stop();
+        reopen.stop();
+        cheerPhase = 0;
+        breathPhase = 0;
+        blinking = false;
+        if (visible && mascotMotion.ambient && mood === "sleep") breathe.restart();
+    }
+    Component.onCompleted: {
+        motionReady = true;
+        refreshMotion();
+        if (mood === "happy") cheer();
+    }
+    onMoodChanged: if (motionReady) {
+        refreshMotion();
+        if (mood === "happy") cheer();
+    }
+    onVisibleChanged: if (motionReady) refreshMotion()
+    onDecorativeChanged: if (motionReady) refreshMotion()
 
-    // Blinks now and then while awake.
+    // No decorative timers or repeating motion remain active when ambient motion is off.
     Timer {
+        objectName: "mascotBlink"
         interval: 2600 + Math.random() * 2600
-        running: !mascot.asleep && mascot.visible && mascot.theme.motionEnabled
+        running: !mascot.asleep && mascot.decorative
         repeat: true
         onTriggered: { mascot.blinking = true; reopen.restart(); interval = 2600 + Math.random() * 2600; }
     }
     Timer { id: reopen; interval: 130; onTriggered: mascot.blinking = false }
+    SequentialAnimation {
+        id: hop
+        NumberAnimation {
+            target: mascot; property: "cheerPhase"; to: -1
+            duration: mascotMotion.duration("press")
+            easing.type: mascotMotion.easing("press")
+            easing.bezierCurve: mascotMotion.bezierCurve("press")
+        }
+        NumberAnimation {
+            target: mascot; property: "cheerPhase"; to: 1
+            duration: Math.round(mascotMotion.duration("enter") * 0.45)
+            easing.type: mascotMotion.easing("enter")
+            easing.bezierCurve: mascotMotion.bezierCurve("enter")
+            easing.overshoot: mascotMotion.overshoot
+        }
+        NumberAnimation {
+            target: mascot; property: "cheerPhase"; to: 0
+            duration: mascotMotion.duration("release")
+            easing.type: mascotMotion.easing("release")
+            easing.bezierCurve: mascotMotion.bezierCurve("release")
+            easing.overshoot: mascotMotion.overshoot
+        }
+        onFinished: if (mascot.decorative && mascot.asleep) breathe.restart()
+    }
+    SequentialAnimation {
+        id: breathe
+        objectName: "mascotBreathing"
+        loops: Animation.Infinite
+        NumberAnimation {
+            target: mascot; property: "breathPhase"; to: 1
+            duration: mascotMotion.duration("ambient")
+            easing.type: Easing.InOutSine
+        }
+        NumberAnimation {
+            target: mascot; property: "breathPhase"; to: 0
+            duration: mascotMotion.duration("ambient")
+            easing.type: Easing.InOutSine
+        }
+    }
 
     Item {
         id: figure
         anchors.fill: parent
-        transformOrigin: Item.Bottom
-        SequentialAnimation {
-            id: hop
-            NumberAnimation { target: figure; property: "scale"; to: 1.12; duration: mascot.theme.duration(140); easing.type: Easing.OutCubic }
-            NumberAnimation { target: figure; property: "scale"; to: 1; duration: mascot.theme.duration(360); easing.type: Easing.OutBack; easing.overshoot: 2.4 }
-        }
-        // Breathes slowly while asleep.
-        SequentialAnimation on scale {
-            running: mascot.asleep && mascot.lively && mascot.visible && !hop.running
-            loops: Animation.Infinite
-            NumberAnimation { to: 1.03; duration: 1900; easing.type: Easing.InOutSine }
-            NumberAnimation { to: 1; duration: 1900; easing.type: Easing.InOutSine }
-        }
+        transform: [
+            Translate { y: mascot.lively ? -Math.max(0, mascot.cheerPhase) * Math.min(10, mascotMotion.travel * 0.6) : 0 },
+            Scale {
+                origin.x: figure.width / 2
+                origin.y: figure.height
+                xScale: mascot.bodyScaleX
+                yScale: mascot.bodyScaleY
+            }
+        ]
         Rectangle {
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.bottom: parent.bottom
@@ -114,11 +187,6 @@ Item {
         font.family: mascot.theme.fontFamily
         font.pixelSize: 14
         font.weight: Font.Bold
-        SequentialAnimation on opacity {
-            running: mascot.asleep && mascot.theme.motionEnabled && mascot.visible
-            loops: Animation.Infinite
-            NumberAnimation { to: 0.25; duration: 1900 }
-            NumberAnimation { to: 1; duration: 1900 }
-        }
+        opacity: mascot.decorative && mascotMotion.fade ? 1 - mascot.breathPhase * 0.65 : 1
     }
 }

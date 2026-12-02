@@ -3,22 +3,67 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import "design.js" as Design
+import "SettingsSchema.js" as SettingsSchema
+import "ThemeCatalog.js" as ThemeCatalog
+import "motion.js" as Motion
 
 Scope {
     id: config
     property string flavour: "Strawberry"
     property string appearanceMode: "system"
+    property int nightStartHour: 19
+    property int nightEndHour: 7
     property string material: "milk"
     property int opacityPercent: 90
+    property string decoration: "none"
+    property int surfaceRoundness: 24
+    property int surfaceRadius: 24
+    property int glossStrength: 60
+    property int textureStrength: 45
+    property int decorationStrength: 40
+    property int shadowStrength: 55
+    property string colorMode: "palette"
+    property string accentMode: "palette"
+    property bool customColorsEnabled: false
+    property string customAccent: "#A34F70"
+    property string customTint: "#F5CEDB"
+    property var effectLayers: []
+    property int effectStrength: 55
+    property var surfaceMaterials: ({panel: "inherit", dock: "inherit", widget: "inherit", control: "inherit"})
+    property var favoriteThemes: []
     property bool styleApps: false
     property bool dockAutoHide: true
+    property bool touchGesturesEnabled: true
     property var pinnedApps: defaultPinned
     property var recentApps: []
     // The shell draws notifications itself instead of handing them to Plasma.
     property bool shellNotifications: false
     property bool doNotDisturb: false
-    // A small card on the desktop with the time and the marshmallow.
+    // Shared by the widget board, control center, and dynamic island.
     property bool desktopWidget: true
+    property var widgetOrder: ["clock", "timer", "memo", "media", "calendar", "tasks"]
+    property var widgetEnabled: ["clock", "timer"]
+    property string widgetPosition: "top-left"
+    property string widgetSize: "comfortable"
+    property string widgetClockFormat: "24h"
+    property bool widgetShowMascot: true
+    property string calendarWeekStart: "system"
+    property bool tasksShowCompleted: true
+    // Personal task text is saved locally, never in an appearance profile.
+    property var tasks: []
+    property string mediaArtworkMode: "local"
+    property int mediaSeekStep: 10
+    property int focusMinutes: 25
+    property int breakMinutes: 5
+    property bool islandEnabled: true
+    property bool islandShowMedia: true
+    property bool islandShowTimer: true
+    property bool islandShowVolume: true
+    property bool islandShowNotices: true
+    property int islandAutoCollapseSeconds: 6
+    property int islandWidth: 360
+    property int schemaVersion: 5
+    property var customProfiles: []
     property string memo: ""
     property bool tipsSeen: false
     readonly property var defaultPinned: ["org.kde.dolphin", "firefox", "org.kde.konsole", "org.kde.kate", "systemsettings"]
@@ -26,20 +71,29 @@ Scope {
     property bool useSystemFont: false
     property bool animationsEnabled: true
     property bool reducedMotion: false
+    property string pressResponse: "classic"
     property real motionStrength: 1
     property real speed: 1
     property real animationScale: 1 / speed
     property bool fades: true
     property real motionDistance: Design.travel
+    property int motionSchema: 1
+    property string motionBase: "house"
+    property string motionDessert: "marshmallow"
+    property var motionOverrides: ({})
+    property var motionRecipes: []
+    readonly property bool motionCustomized: Motion.customized(config)
     property bool roundedEdges: true
     property int edgeRadius: Design.displayRadius
     property color edgeColor: "#100e10"
     property string settingsMessage: ""
+    signal optionsSaved(var snapshot)
+    signal optionsSaveFailed()
 
     // Reduced motion keeps fades and shadow changes but removes every positional movement.
     readonly property bool motionEnabled: animationsEnabled
-    readonly property real travel: motionEnabled && !reducedMotion ? Math.max(0, Math.min(24, motionDistance)) : 0
-    readonly property int radius: Design.radius
+    readonly property real travel: motionEnabled && !reducedMotion ? Math.max(0, Math.min(48, motionDistance)) : 0
+    readonly property int radius: surfaceRoundness
     readonly property int touchTarget: Design.touchTarget
     readonly property int pressMs: Design.pressMs
     readonly property int releaseMs: Design.releaseMs
@@ -88,30 +142,39 @@ Scope {
         }
     }
     readonly property var darkPalettes: loadDarkPalettes()
-    // "evening" follows the clock: dark from seven in the evening until seven in the morning.
+    // Equal start/end hours deliberately disable the scheduled dark interval.
     SystemClock { id: hourClock; precision: SystemClock.Hours }
-    readonly property bool evening: hourClock.date.getHours() >= 19 || hourClock.date.getHours() < 7
+    readonly property bool evening: SettingsSchema.isNightHour(hourClock.date.getHours(), nightStartHour, nightEndHour)
     readonly property bool requestedDark: appearanceMode === "dark" || (appearanceMode === "evening" && evening)
                                           || (appearanceMode === "system" && Application.styleHints.colorScheme === Qt.ColorScheme.Dark)
     readonly property bool isDark: requestedDark && darkPalettes !== null
     readonly property var palettes: isDark ? darkPalettes : lightPalettes
-    readonly property var palette: palettes[flavour] || palettes.Strawberry
+    readonly property var palette: ThemeCatalog.resolvePalette(palettes[flavour] || palettes.Strawberry,
+        {colorMode: colorMode, accentMode: accentMode, customColorsEnabled: customColorsEnabled, customAccent: customAccent, customTint: customTint,
+         material: material, opacityPercent: opacityPercent, surfaceMaterials: surfaceMaterials}, isDark)
     readonly property color paper: palette.paper
     readonly property color wallpaper: palette.wallpaper
     // Day uses the wallpaper’s middle foreground band, night uses the native dark window tone.
     readonly property color wallpaperTint: Qt.tint(paper, Qt.rgba(wallpaper.r, wallpaper.g, wallpaper.b, 0.32))
+    readonly property color materialBodyColor: ThemeCatalog.surfaceTone(palette, material)
     readonly property real translucentOpacity: opacityPercent / 100
-    function surfaceColor(blurAvailable) {
-        if (material === "milk") return paper;
-        if (material === "translucent" && blurAvailable)
-            return Qt.rgba(wallpaperTint.r, wallpaperTint.g, wallpaperTint.b, translucentOpacity);
-        return wallpaperTint;
+    readonly property var materialOptions: ({material: material, surfaceMaterials: surfaceMaterials})
+    // Only panel and dock own native blur regions. Their overrides can enable
+    // the compositor monitor even when the overall theme uses an opaque material.
+    readonly property bool usesBackdropBlur: ThemeCatalog.isTranslucent(ThemeCatalog.effectiveMaterial(materialOptions, "panel"))
+        || ThemeCatalog.isTranslucent(ThemeCatalog.effectiveMaterial(materialOptions, "dock"))
+    readonly property bool glassInk: [undefined].concat(ThemeCatalog.surfaceRoles).some(role => ThemeCatalog.isTranslucent(ThemeCatalog.effectiveMaterial(materialOptions, role)))
+    function surfaceColor(blurAvailable, role) {
+        const selected = ThemeCatalog.effectiveMaterial(materialOptions, role);
+        const body = ThemeCatalog.rgb(ThemeCatalog.surfaceTone(palette, selected));
+        return Qt.rgba(body[0] / 255, body[1] / 255, body[2] / 255,
+            ThemeCatalog.isTranslucent(selected) && blurAvailable ? translucentOpacity : 1);
     }
     readonly property color card: palette.card
     readonly property color ink: palette.ink
-    readonly property color secondary: material === "translucent" ? Qt.tint(palette.secondary, Qt.rgba(ink.r, ink.g, ink.b, 0.65)) : palette.secondary
+    readonly property color secondary: colorMode === "palette" && glassInk ? Qt.tint(palette.secondary, Qt.rgba(ink.r, ink.g, ink.b, 0.65)) : palette.secondary
     readonly property color tint: palette.tint
-    readonly property color berry: material === "translucent" ? Qt.tint(palette.berry, Qt.rgba(ink.r, ink.g, ink.b, 0.57)) : palette.berry
+    readonly property color berry: colorMode === "palette" && glassInk ? Qt.tint(palette.berry, Qt.rgba(ink.r, ink.g, ink.b, 0.57)) : palette.berry
     readonly property color stroke: Qt.tint(paper, Qt.rgba(berry.r, berry.g, berry.b, 0.24))
     readonly property color hover: Qt.tint(paper, Qt.rgba(berry.r, berry.g, berry.b, 0.08))
     readonly property color pressed: Qt.tint(tint, Qt.rgba(berry.r, berry.g, berry.b, 0.15))
@@ -133,6 +196,7 @@ Scope {
     }
     FileView {
         id: store
+        objectName: "settingsStore"
         path: config.settingsPath
         preload: false
         blockLoading: true
@@ -143,70 +207,304 @@ Scope {
             if (error !== FileViewError.FileNotFound)
                 config.settingsMessage = "설정 파일을 읽을 수 없습니다.";
         }
-        onSaveFailed: config.settingsMessage = "설정을 저장하지 못했습니다. 설정 폴더의 쓰기 권한을 확인하세요."
+        onSaveFailed: {
+            config.pendingOptions = null;
+            config.queuedOptions = null;
+            config.pendingUndoGeneration = 0;
+            config.queuedUndoGeneration = 0;
+            config.pendingMessage = "";
+            config.queuedMessage = "";
+            config.settingsMessage = "설정을 저장하지 못했습니다. 설정 폴더의 쓰기 권한을 확인하세요.";
+            config.optionsSaveFailed();
+        }
         onSaved: {
-            config.applyOptions(config.pendingOptions);
-            config.settingsMessage = "";
+            // Commit precisely the snapshot that finished, never a newer pending edit.
+            const saved = config.pendingOptions;
+            const undoGeneration = config.pendingUndoGeneration;
+            // Keep optimistic task models alive until their saved snapshot is installed.
+            config.applyOptions(saved);
+            config.pendingOptions = null;
+            config.pendingUndoGeneration = 0;
+            // An undo or full customization replacement consumes only the
+            // history attached to that successful write. Older completions must
+            // not clear the history of a newer recipe still in the queue.
+            if (undoGeneration > 0 && undoGeneration === config.themeUndoGeneration)
+                config.themeUndoOptions = null;
+            config.settingsMessage = config.pendingMessage;
+            config.optionsSaved(saved);
+            if (config.queuedOptions) Qt.callLater(config.flushOptions);
         }
     }
 
     property var pendingOptions: null
-    function bounded(value, fallback, low, high) {
-        return typeof value === "number" && Number.isFinite(value) ? Math.max(low, Math.min(high, value)) : fallback;
-    }
-    function flag(value, fallback) {
-        return typeof value === "boolean" ? value : fallback;
-    }
+    property var queuedOptions: null
+    property string pendingMessage: ""
+    property string queuedMessage: ""
+    property bool settingsWritable: true
+    property var themeUndoOptions: null
+    property int themeUndoGeneration: 0
+    // A nonzero marker consumes that generation after a successful undo or
+    // replacement. Failed writes retain the snapshot and become retryable.
+    property int pendingUndoGeneration: 0
+    property int queuedUndoGeneration: 0
+    readonly property bool optionsSaving: pendingOptions !== null || queuedOptions !== null
+    readonly property bool canUndoTheme: settingsWritable && themeUndoOptions !== null
+        && pendingUndoGeneration !== themeUndoGeneration && queuedUndoGeneration !== themeUndoGeneration
+    // Controls show the newest requested choices while surfaces keep the last
+    // successfully saved appearance. This also lets a quick edit be reversed.
+    readonly property var editingOptions: currentOptions()
+    readonly property var themeRecipes: ThemeCatalog.recipes
+    readonly property var materialCatalog: ThemeCatalog.materials
+    readonly property var decorationCatalog: ThemeCatalog.decorations
+    readonly property var effectCatalog: ThemeCatalog.effects
+    readonly property var categoryCatalog: ThemeCatalog.categories
+    readonly property string activeThemeRecipe: ThemeCatalog.matchRecipe(editingOptions)
+    readonly property var widgetCatalog: [
+        {key: "clock", name: "시계와 오늘", note: "시각·날짜와 마시멜로"},
+        {key: "timer", name: "타이머와 집중", note: "시작·일시 정지·쉬는 시간"},
+        {key: "memo", name: "메모", note: "저장한 메모의 첫 줄"},
+        {key: "media", name: "음악", note: "재생 중이거나 멈춘 미디어"},
+        {key: "calendar", name: "월간 달력", note: "월 이동·오늘·날짜 선택"},
+        {key: "tasks", name: "할 일", note: "추가·완료·목록 정리"}
+    ]
     function normalized(data) {
-        // Earlier Config.qml used duration scale, where zero disabled animation.
-        const scale = bounded(data.animationScale, 1, 0, 2);
-        const font = ["rounded", "suit", "system"].includes(data.fontChoice) ? data.fontChoice
-                   : typeof data.useSystemFont === "boolean" ? (data.useSystemFont ? "system" : "suit") : "rounded";
-        return {
-            flavour: flavours.includes(data.flavour) ? data.flavour : "Strawberry",
-            appearanceMode: ["system", "light", "dark", "evening"].includes(data.appearanceMode) ? data.appearanceMode : "system",
-            material: ["milk", "wallpaper", "translucent"].includes(data.material) ? data.material : "milk",
-            opacityPercent: Math.round(bounded(data.opacityPercent, 90, 82, 96)),
-            styleApps: flag(data.styleApps, false),
-            dockAutoHide: flag(data.dockAutoHide, true),
-            shellNotifications: flag(data.shellNotifications, false),
-            doNotDisturb: flag(data.doNotDisturb, false),
-            desktopWidget: flag(data.desktopWidget, true),
-            memo: typeof data.memo === "string" ? data.memo.slice(0, 2000) : "",
-            tipsSeen: flag(data.tipsSeen, false),
-            pinnedApps: Array.isArray(data.pinnedApps)
-                ? data.pinnedApps.filter(id => typeof id === "string" && /^[\w.-]{1,120}$/.test(id)).slice(0, 8)
-                : defaultPinned,
-            recentApps: Array.isArray(data.recentApps)
-                ? data.recentApps.filter(id => typeof id === "string" && /^[\w.-]{1,120}$/.test(id)).slice(0, 7)
-                : [],
-            fontChoice: font,
-            useSystemFont: font === "system",
-            animationsEnabled: flag(data.animationsEnabled, scale > 0),
-            reducedMotion: flag(data.reducedMotion, false),
-            motionStrength: bounded(data.motionStrength, 1, 0, 2),
-            speed: bounded(data.speed, scale > 0 ? Math.min(2, 1 / scale) : 1, 0.5, 2),
-            motionDistance: Math.round(bounded(data.motionDistance, Design.travel, 0, 24)),
-            edgeRadius: Math.round(bounded(data.edgeRadius, Design.displayRadius, 0, 48)),
-            roundedEdges: flag(data.roundedEdges, true),
-            fades: flag(data.fades, true)
-        };
+        return SettingsSchema.normalize(data, {travel: Design.travel, displayRadius: Design.displayRadius});
     }
     function applyOptions(values) {
         if (values) {
-            for (const key of Object.keys(values))
-                config[key] = values[key];
+            for (const key of Object.keys(values)) config[key] = key === "tasks" ? values[key] : SettingsSchema.clone(values[key]);
         }
     }
-    function setOption(key, value) {
+    function copyOptions(values) {
+        const copy = SettingsSchema.clone(values);
+        // TasksState replaces the list when editing; readers keep its model
+        // identity through queued writes and successful save completion.
+        if (Array.isArray(values.tasks)) copy.tasks = values.tasks;
+        return copy;
+    }
+    function currentOptions() {
+        const source = queuedOptions || pendingOptions;
+        if (source) return copyOptions(source);
         const options = {};
-        for (const name of Object.keys(normalized({})))
-            options[name] = config[name];
-        if (!Object.prototype.hasOwnProperty.call(options, key)) return;
-        options[key] = value;
-        if (key === "useSystemFont") options.fontChoice = value === true ? "system" : "suit";
-        pendingOptions = normalized(options);
+        for (const name of Object.keys(normalized({}))) options[name] = name === "tasks" ? config[name] : SettingsSchema.clone(config[name]);
+        return options;
+    }
+    function flushOptions() {
+        if (pendingOptions || !queuedOptions) return;
+        pendingOptions = queuedOptions;
+        pendingMessage = queuedMessage;
+        pendingUndoGeneration = queuedUndoGeneration;
+        queuedOptions = null;
+        queuedMessage = "";
+        queuedUndoGeneration = 0;
         store.setText(JSON.stringify(pendingOptions, null, 2) + "\n");
+    }
+    function setOptions(values, message, undoGeneration) {
+        if (!settingsWritable) {
+            settingsMessage = "더 새로운 버전의 설정 파일입니다. 해당 버전의 셸에서 변경해 주세요.";
+            return false;
+        }
+        if (!SettingsSchema.isObject(values)) return false;
+        const inheritedUndo = queuedOptions ? queuedUndoGeneration : pendingOptions ? pendingUndoGeneration : 0;
+        const previous = currentOptions();
+        const options = SettingsSchema.clone(previous);
+        values = SettingsSchema.normalizePatch(values);
+        let recognized = false;
+        for (const key of Object.keys(values)) {
+            if (Object.prototype.hasOwnProperty.call(options, key) && key !== "schemaVersion") {
+                options[key] = values[key];
+                recognized = true;
+            }
+        }
+        if (!recognized) return false;
+        if (Object.prototype.hasOwnProperty.call(values, "useSystemFont") && !Object.prototype.hasOwnProperty.call(values, "fontChoice"))
+            options.fontChoice = values.useSystemFont === true ? "system" : "suit";
+        const requested = normalized(options);
+        // Unrelated appearance writes must not rebuild focused task delegates.
+        if (SettingsSchema.sameValue(previous.tasks, requested.tasks)) requested.tasks = previous.tasks;
+        if (!optionsSaving && SettingsSchema.sameValue(previous, requested)) {
+            if (undoGeneration > 0 && undoGeneration === themeUndoGeneration) themeUndoOptions = null;
+            settingsMessage = message || "";
+            return true;
+        }
+        queuedOptions = requested;
+        queuedMessage = message || "";
+        queuedUndoGeneration = typeof undoGeneration === "number" ? undoGeneration : inheritedUndo;
+        flushOptions();
+        return true;
+    }
+    function setOption(key, value) {
+        const values = {};
+        values[key] = value;
+        return setOptions(values);
+    }
+    function toggleOption(key) {
+        const value = currentOptions()[key];
+        return typeof value === "boolean" ? setOption(key, !value) : false;
+    }
+    function applyPreset(id) {
+        const values = SettingsSchema.preset(id);
+        return values ? replaceCustomization(values, "프리셋을 적용했습니다.") : false;
+    }
+    function applyThemeRecipe(id) {
+        const values = ThemeCatalog.recipe(id);
+        return values ? changeTheme(values, "테마를 적용했습니다. 재질과 장식을 자유롭게 조합해 보세요.") : false;
+    }
+    function changeTheme(values, message) {
+        if (!settingsWritable) return setOptions(values, message);
+        themeUndoOptions = ThemeCatalog.appearance(currentOptions());
+        themeUndoGeneration += 1;
+        return setOptions(values, message, 0);
+    }
+    function shuffleTheme(keepColors) {
+        const values = ThemeCatalog.surprise(currentOptions(), Math.floor(Math.random() * 4294967296), keepColors === true);
+        return changeTheme(values, keepColors ? "색상은 그대로, 새로운 재질과 장식을 골랐습니다." : "새로운 조합을 골랐습니다. 마음에 들면 프리셋으로 저장해 보세요.");
+    }
+    function undoThemeChange() {
+        if (!canUndoTheme) return false;
+        return setOptions(themeUndoOptions, "이전 테마 조합으로 돌아왔습니다.", themeUndoGeneration);
+    }
+    function clearThemeUndo() {
+        themeUndoGeneration += 1;
+        themeUndoOptions = null;
+    }
+    function replaceCustomization(values, message) {
+        // Keep the previous theme available until this replacement is durable.
+        // If another recipe is chosen meanwhile, its newer generation survives.
+        return setOptions(values, message, themeUndoOptions !== null ? themeUndoGeneration : 0);
+    }
+    function setSurfaceMaterial(role, id) {
+        if (SettingsSchema.surfaceRoles.indexOf(role) < 0 || (id !== "inherit" && SettingsSchema.materialIds.indexOf(id) < 0)) return false;
+        const overrides = SettingsSchema.clone(currentOptions().surfaceMaterials);
+        overrides[role] = id;
+        return setOptions({surfaceMaterials: overrides});
+    }
+    function toggleFavoriteTheme(id) {
+        if (!ThemeCatalog.recipe(id)) return false;
+        const favorites = currentOptions().favoriteThemes;
+        const exists = favorites.indexOf(id) >= 0;
+        if (!exists && favorites.length >= 32) {
+            settingsMessage = "즐겨찾기는 32개까지 담을 수 있습니다.";
+            return false;
+        }
+        return setOptions({favoriteThemes: exists ? favorites.filter(value => value !== id) : favorites.concat([id])});
+    }
+    function saveProfile(name) {
+        name = typeof name === "string" ? name.trim().slice(0, 32) : "";
+        if (!name) { settingsMessage = "프리셋 이름을 입력해 주세요."; return false; }
+        const options = currentOptions();
+        const profiles = options.customProfiles.slice();
+        if (profiles.some(p => p.name.toLocaleLowerCase() === name.toLocaleLowerCase())) {
+            settingsMessage = "같은 이름의 프리셋이 있습니다. 다른 이름을 입력해 주세요.";
+            return false;
+        }
+        if (profiles.length >= 8) { settingsMessage = "프리셋은 8개까지 저장할 수 있습니다."; return false; }
+        profiles.push({name: name, settings: SettingsSchema.profile(options)});
+        return setOptions({customProfiles: profiles}, "프리셋을 저장했습니다.");
+    }
+    function applyProfile(name) {
+        const found = currentOptions().customProfiles.find(p => p.name === name);
+        return found ? replaceCustomization(found.settings, "프리셋을 적용했습니다.") : false;
+    }
+    function removeProfile(name) {
+        return setOptions({customProfiles: currentOptions().customProfiles.filter(p => p.name !== name)}, "프리셋을 삭제했습니다.");
+    }
+    function exportCustomization() { return SettingsSchema.exportProfile(currentOptions()); }
+    function importCustomization(text) {
+        try {
+            const values = SettingsSchema.importProfile(text, {travel: Design.travel, displayRadius: Design.displayRadius});
+            return replaceCustomization(values, "가져온 설정을 적용했습니다.");
+        } catch (error) {
+            settingsMessage = error.message;
+            return false;
+        }
+    }
+    function resetCustomization() {
+        return replaceCustomization(SettingsSchema.profile(normalized({})), "모양·위젯·아일랜드를 기본값으로 되돌렸습니다.");
+    }
+    function widgetName(key) {
+        const found = widgetCatalog.find(item => item.key === key);
+        return found ? found.name : key;
+    }
+    function toggleWidget(key) {
+        if (SettingsSchema.widgetIds.indexOf(key) < 0) return;
+        const enabled = currentOptions().widgetEnabled;
+        setOption("widgetEnabled", enabled.indexOf(key) >= 0 ? enabled.filter(id => id !== key) : enabled.concat([key]));
+    }
+    function moveWidget(key, offset) {
+        const order = currentOptions().widgetOrder.slice();
+        const from = order.indexOf(key);
+        const to = from + offset;
+        if (from < 0 || to < 0 || to >= order.length) return;
+        order.splice(from, 1);
+        order.splice(to, 0, key);
+        setOption("widgetOrder", order);
+    }
+    function motionValue(key) {
+        return Motion.value(config, key);
+    }
+    function applyStyle(id) {
+        if (!Motion.bases.some(item => item.id === id)) return false;
+        return setOption("motionBase", id);
+    }
+    function applyDessert(id) {
+        if (!Motion.desserts.some(item => item.id === id)) return false;
+        return setOption("motionDessert", id);
+    }
+    function setMotionOption(key, value) {
+        const definition = Motion.definition(key);
+        if (definition) {
+            if (typeof value !== "number" || !Number.isFinite(value)) return false;
+            value = SettingsSchema.bounded(value, definition.defaultValue, definition.min, definition.max);
+            if (["speed", "motionStrength", "motionDistance"].includes(key))
+                return setOption(key, value);
+        } else if (key === "ambientEnabled") {
+            if (typeof value !== "boolean") return false;
+        } else {
+            const choice = Motion.choices.find(item => item.key === key);
+            if (!choice || !choice.options.some(item => item.id === value)) return false;
+        }
+        const overrides = Object.assign({}, currentOptions().motionOverrides);
+        overrides[key] = value;
+        return setOption("motionOverrides", Motion.normalizeOverrides(overrides));
+    }
+    function resetMotionOverrides() {
+        return setOptions({speed: 1, motionStrength: 1, motionDistance: Design.travel, motionOverrides: {}});
+    }
+    function resetMotion() {
+        return setOptions({motionBase: "house", motionDessert: "marshmallow", speed: 1,
+                          motionStrength: 1, motionDistance: Design.travel, motionOverrides: {}});
+    }
+    function saveMotionRecipe(name) {
+        const options = currentOptions();
+        const recipe = Motion.recipe(options, name);
+        if (!recipe.name) {
+            settingsMessage = "조합 이름을 입력해 주세요.";
+            return false;
+        }
+        const recipes = options.motionRecipes.slice();
+        const existing = recipes.findIndex(item => item.name === recipe.name);
+        if (existing >= 0) recipes[existing] = recipe;
+        else if (recipes.length < 4) recipes.push(recipe);
+        else {
+            settingsMessage = "조합은 4개까지 저장할 수 있습니다. 같은 이름으로 덮어쓰거나 기존 조합을 지워 주세요.";
+            return false;
+        }
+        return setOption("motionRecipes", recipes);
+    }
+    function applyMotionRecipe(index) {
+        const recipes = currentOptions().motionRecipes;
+        if (!Number.isInteger(index) || index < 0 || index >= recipes.length) return false;
+        const recipe = recipes[index];
+        return setOptions({motionBase: recipe.motionBase, motionDessert: recipe.motionDessert,
+                          motionOverrides: recipe.motionOverrides, speed: recipe.speed,
+                          motionStrength: recipe.motionStrength, motionDistance: recipe.motionDistance});
+    }
+    function removeMotionRecipe(index) {
+        const recipes = currentOptions().motionRecipes.slice();
+        if (!Number.isInteger(index) || index < 0 || index >= recipes.length) return false;
+        recipes.splice(index, 1);
+        return setOption("motionRecipes", recipes);
     }
     Component.onCompleted: {
         const raw = store.text();
@@ -215,7 +513,16 @@ Scope {
                 const data = JSON.parse(raw);
                 if (data === null || typeof data !== "object" || Array.isArray(data))
                     throw new Error("Invalid settings");
-                applyOptions(normalized(data));
+                if (Object.prototype.hasOwnProperty.call(data, "schemaVersion")
+                    && (typeof data.schemaVersion !== "number" || !Number.isInteger(data.schemaVersion) || data.schemaVersion < 0)) {
+                    settingsWritable = false;
+                    settingsMessage = "설정 파일의 버전 정보를 확인할 수 없습니다. 파일을 확인해 주세요.";
+                } else if (typeof data.schemaVersion === "number" && data.schemaVersion > SettingsSchema.schemaVersion) {
+                    settingsWritable = false;
+                    settingsMessage = "더 새로운 버전의 설정 파일입니다. 기본 모양으로 실행합니다.";
+                } else {
+                    applyOptions(normalized(data));
+                }
             } catch (err) {
                 settingsMessage = "설정 파일을 읽을 수 없어 기본값을 사용합니다.";
             }

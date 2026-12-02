@@ -1,0 +1,197 @@
+import QtQuick
+import "gesture.js" as Gesture
+
+// Put this item over a FIXED input area and move only its painted sibling.
+// It observes presses passively; a DragHandler takes over only after the intended
+// axis is clear. Buttons keep taps, and perpendicular Flickables keep scrolling.
+// Rendering is deliberately separate: reduced motion must not disable input.
+Item {
+    id: swipe
+    property int axis: Qt.Vertical
+    // -1: up/left, +1: down/right, 0: either direction.
+    property int direction: 0
+    property real commitDistance: 88
+    property real minimumFlickDistance: 28
+    property real flickVelocity: 650
+    property int dragThreshold: 12
+    property int acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchScreen | PointerDevice.TouchPad
+    readonly property bool pressed: pointer.active || extraPoint.active
+    readonly property bool active: drag.active && claimed && !finishing && !rejected
+    readonly property bool dragging: active
+    readonly property real translation: claimed || finishing ? displacement : 0
+    readonly property real progress: Math.min(1, Math.abs(translation) / Math.max(1, commitDistance))
+    readonly property real velocity: claimed || finishing ? speed : 0
+
+    // These signals run with active=false and the final translation/progress/
+    // velocity still available. The feedback resets AFTER synchronous handlers
+    // finish, so a consumer can capture it before animating out or snapping back.
+    signal committed(int direction)
+    signal canceled()
+
+    property bool tracking: false
+    property bool acceptedIntent: false
+    property bool rejected: false
+    property bool claimed: false
+    property bool finishing: false
+    property var primaryPoint: null
+    property point origin: Qt.point(0, 0)
+    property real displacement: 0
+    property real speed: 0
+    property real lastPosition: 0
+    property double lastMoveTime: 0
+    readonly property var hostWindow: Window.window
+
+    function clearFeedback() {
+        claimed = false;
+        acceptedIntent = false;
+        displacement = 0;
+        speed = 0;
+        lastPosition = 0;
+        lastMoveTime = 0;
+    }
+    function begin(handler, point) {
+        // Qt does not promise which sibling PointHandler gets the first finger.
+        // Elect its observer instead of treating one particular handler as extra.
+        if (tracking || (pointer.active && extraPoint.active)) {
+            cancel();
+            return;
+        }
+        clearFeedback();
+        primaryPoint = handler;
+        origin = point.scenePosition;
+        lastMoveTime = Date.now();
+        tracking = true;
+        rejected = false;
+    }
+    function observe(handler, point) {
+        if (handler === primaryPoint) update(point);
+    }
+    function update(point) {
+        if (!tracking || rejected || finishing) return;
+        const dx = point.scenePosition.x - origin.x;
+        const dy = point.scenePosition.y - origin.y;
+        const primary = axis === Qt.Horizontal ? dx : dy;
+        const cross = axis === Qt.Horizontal ? dy : dx;
+        if (!acceptedIntent) {
+            const result = Gesture.intent(primary, cross, direction, dragThreshold);
+            if (result < 0) { cancel(); return; }
+            acceptedIntent = result > 0;
+        }
+        if (primary !== lastPosition) {
+            const now = Date.now();
+            const elapsed = now - lastMoveTime;
+            // Long pauses and a clock adjustment must not leave a stale fling.
+            speed = elapsed > 0 && elapsed <= 150 ? (primary - lastPosition) * 1000 / Math.max(8, elapsed) : 0;
+            lastPosition = primary;
+            lastMoveTime = now;
+        }
+        displacement = primary;
+    }
+    function finish(handler, point) {
+        if (!tracking || finishing || handler !== primaryPoint) return;
+        // eventPoint is still valid here even though handlerPoint has reset.
+        update(point);
+        const hadGrab = claimed && !rejected;
+        finishing = true;
+        tracking = false;
+        if (Date.now() - lastMoveTime > 100) speed = 0;
+        const result = hadGrab ? Gesture.commitDirection(displacement, speed, direction,
+            Math.max(1, commitDistance), Math.max(dragThreshold, minimumFlickDistance), Math.max(1, flickVelocity)) : 0;
+        if (hadGrab) {
+            if (result !== 0) committed(result);
+            else canceled();
+        }
+        clearFeedback();
+        finishing = false;
+        primaryPoint = null;
+        rejected = false;
+    }
+    function cancel() {
+        if (finishing) return;
+        const hadGrab = claimed;
+        finishing = true;
+        rejected = pressed; // Reject the current press, never the next one.
+        if (!pressed) {
+            tracking = false;
+            primaryPoint = null;
+        }
+        if (hadGrab) canceled();
+        clearFeedback();
+        finishing = false;
+    }
+    onEnabledChanged: if (!enabled) cancel()
+    onVisibleChanged: if (!visible) cancel()
+    onAxisChanged: if (tracking) cancel()
+    onDirectionChanged: if (tracking) cancel()
+    onWidthChanged: if (tracking) cancel()
+    onHeightChanged: if (tracking) cancel()
+
+    PointHandler {
+        id: pointer
+        target: null
+        acceptedDevices: swipe.acceptedDevices
+        acceptedButtons: Qt.LeftButton
+        onGrabChanged: (transition, point) => {
+            if (transition === PointerDevice.GrabPassive) swipe.begin(pointer, point);
+            else if (transition === PointerDevice.UngrabPassive) swipe.finish(pointer, point);
+            else if (transition === PointerDevice.CancelGrabPassive) swipe.cancel();
+        }
+        onPointChanged: if (active) swipe.observe(pointer, point)
+        onCanceled: swipe.cancel()
+    }
+    // Two passive observers detect a second finger without taking a pinch grab.
+    PointHandler {
+        id: extraPoint
+        target: null
+        acceptedDevices: swipe.acceptedDevices
+        acceptedButtons: Qt.LeftButton
+        onGrabChanged: (transition, point) => {
+            if (transition === PointerDevice.GrabPassive) swipe.begin(extraPoint, point);
+            else if (transition === PointerDevice.UngrabPassive) swipe.finish(extraPoint, point);
+            else if (transition === PointerDevice.CancelGrabPassive) swipe.cancel();
+        }
+        onPointChanged: if (active) swipe.observe(extraPoint, point)
+        onCanceled: swipe.cancel()
+    }
+    DragHandler {
+        id: drag
+        target: null
+        enabled: swipe.enabled && !swipe.rejected
+        acceptedDevices: swipe.acceptedDevices
+        acceptedButtons: Qt.LeftButton
+        minimumPointCount: 1
+        maximumPointCount: 1
+        // Keep the chosen axis enabled at press time so Qt takes its passive
+        // grab even on a narrow handle. Delay only the exclusive takeover until
+        // intent is known; the finger may already be outside that handle then.
+        dragThreshold: swipe.acceptedIntent ? swipe.dragThreshold : 32767
+        xAxis.enabled: swipe.axis === Qt.Horizontal
+        yAxis.enabled: swipe.axis === Qt.Vertical
+        onActiveChanged: {
+            if (active && swipe.tracking && !swipe.rejected) {
+                swipe.claimed = true;
+                swipe.update(centroid);
+            } else if (!active && swipe.claimed && !swipe.finishing) {
+                // Normal release is finalized by the passive point above. Any
+                // other loss of the exclusive grab must never commit an action.
+                Qt.callLater(() => { if (swipe.tracking && swipe.claimed && !drag.active) swipe.cancel(); });
+            }
+        }
+        onCanceled: swipe.cancel()
+    }
+    // Once a drag has claimed a finger, consume a newly arriving touch instead
+    // of letting that second finger accidentally click a button underneath.
+    // This handler is disabled for an ordinary first tap and cannot steal from
+    // the active DragHandler or a PinchHandler.
+    TapHandler {
+        enabled: swipe.claimed || (swipe.rejected && swipe.pressed)
+        acceptedDevices: PointerDevice.TouchScreen
+        gesturePolicy: TapHandler.ReleaseWithinBounds
+        grabPermissions: PointerHandler.CanTakeOverFromItems | PointerHandler.ApprovesCancellation
+        onPressedChanged: if (pressed) swipe.cancel()
+    }
+    Connections {
+        target: swipe.hostWindow
+        function onActiveChanged() { if (swipe.hostWindow && !swipe.hostWindow.active) swipe.cancel(); }
+    }
+}

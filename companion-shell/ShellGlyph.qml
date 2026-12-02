@@ -8,6 +8,8 @@ Item {
     required property var theme
     required property url source
     property bool monochrome: true
+    // The owning control supplies the spoken name; icons are decorative.
+    Accessible.ignored: true
     // Bundled glyphs are drawn in #212121. Any other tone is painted in.
     property color tone: theme.ink
     readonly property bool tintIcon: monochrome && (theme.isDark === true || !Qt.colorEqual(tone, theme.ink))
