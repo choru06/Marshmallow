@@ -18,6 +18,9 @@ Item {
     readonly property bool hasBrightness: !!device && typeof device.brightness === "number" && Number.isFinite(device.brightness)
     readonly property var modules: stateModel.modules || []
     readonly property var sessionActions: stateModel.sessionActions || []
+    // System Settings modules offered by name, when installed.
+    readonly property var systemPages: [["kcm_kscreen", "화면", "display"], ["kcm_networkmanagement", "인터넷", "wifi"],
+                                        ["kcm_pulseaudio", "소리", "audio-volume-high"], ["kcm_bluetooth", "블루투스", "bluetooth"]]
     implicitHeight: contents.implicitHeight
     // Cards follow the roundness setting like every Group on this sheet.
     readonly property real cardRadius: typeof theme.surfaceRoundness === "number" ? theme.surfaceRoundness : theme.radius
@@ -440,84 +443,6 @@ Item {
                     onClicked: controls.stateModel.notify ? controls.stateModel.openPage("notifications")
                                                           : controls.stateModel.openNotifications()
                 }
-                // Keep the actual system settings route, with names people can read.
-                Item {
-                    id: shortcuts
-                    readonly property var pages: [["kcm_kscreen", "화면", "display"], ["kcm_networkmanagement", "인터넷", "wifi"],
-                                                  ["kcm_pulseaudio", "소리", "audio-volume-high"], ["kcm_bluetooth", "블루투스", "bluetooth"]]
-                    visible: pages.some(page => controls.modules.includes(page[0]))
-                    Layout.fillWidth: true
-                    implicitHeight: shortcutColumn.implicitHeight + 28
-                    Rectangle {
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.bottom: parent.bottom
-                        anchors.leftMargin: 16
-                        anchors.rightMargin: 16
-                        height: 1
-                        color: controls.theme.tint
-                    }
-                    ColumnLayout {
-                        id: shortcutColumn
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.top: parent.top
-                        anchors.margins: 14
-                        spacing: 8
-                        Text {
-                            Layout.fillWidth: true
-                            text: "기기 설정"
-                            color: controls.theme.ink
-                            font.family: controls.theme.fontFamily
-                            font.variableAxes: controls.theme.fontAxes(Font.Bold)
-                            font.weight: Font.Bold
-                            font.pixelSize: controls.theme.typeScale.control
-                            Accessible.role: Accessible.Heading
-                        }
-                        Text {
-                            Layout.fillWidth: true
-                            text: "자세한 설정은 시스템 설정에서 열립니다."
-                            wrapMode: Text.Wrap
-                            color: controls.theme.secondary
-                            font.family: controls.theme.fontFamily
-                            font.variableAxes: controls.theme.fontAxes(Font.Normal)
-                            font.pixelSize: controls.theme.typeScale.caption
-                        }
-                        GridLayout {
-                            objectName: "systemSettingsShortcuts"
-                            Layout.fillWidth: true
-                            columns: width >= 260 ? 2 : 1
-                            columnSpacing: 8
-                            rowSpacing: 8
-                            Repeater {
-                                model: shortcuts.pages
-                                TouchButton {
-                                    required property var modelData
-                                    objectName: modelData[0]
-                                    visible: controls.modules.includes(modelData[0])
-                                    theme: controls.theme
-                                    Layout.fillWidth: true
-                                    Layout.preferredWidth: 1
-                                    filled: false
-                                    text: modelData[1]
-                                    symbol: modelData[2]
-                                    label: modelData[1] + " 설정 열기"
-                                    Accessible.description: "시스템 설정에서 자세한 내용을 조절합니다."
-                                    function activateFromKey(event) {
-                                        event.accepted = true;
-                                        if (!event.isAutoRepeat && enabled) click();
-                                    }
-                                    Keys.onReturnPressed: event => activateFromKey(event)
-                                    Keys.onEnterPressed: event => activateFromKey(event)
-                                    onClicked: {
-                                        Quickshell.execDetached(["systemsettings", modelData[0]]);
-                                        controls.stateModel.page = "";
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
                 ListRow {
                     objectName: "openMemo"
                     theme: controls.theme
@@ -530,8 +455,9 @@ Item {
                     objectName: "openTasks"
                     theme: controls.theme
                     text: "할 일"
-                    note: (controls.theme.tasks || []).filter(task => !task.done).length + "개 남음"
-                    symbol: "edit"
+                    readonly property int open: (controls.theme.tasks || []).filter(task => !task.done).length
+                    note: open > 0 ? open + "개 남음" : ""
+                    symbol: "list"
                     onClicked: controls.stateModel.openPage("tasks")
                 }
                 ListRow {
@@ -539,7 +465,6 @@ Item {
                     theme: controls.theme
                     visible: controls.stateModel.captureReady === true
                     text: "화면 캡처"
-                    note: "영역·창·지연 촬영"
                     symbol: "camera"
                     onClicked: controls.stateModel.openPage("capture")
                 }
@@ -547,8 +472,7 @@ Item {
                     objectName: "openTools"
                     theme: controls.theme
                     text: "빠른 도구"
-                    note: "단위·비율·색상·날짜"
-                    symbol: "configure"
+                    symbol: "grid"
                     onClicked: controls.stateModel.openPage("tools")
                 }
                 ListRow {
@@ -563,7 +487,6 @@ Item {
                     objectName: "openAppLab"
                     theme: controls.theme
                     text: "앱 꾸미기 실험실"
-                    note: "아이콘 생성 · 앱별 테마"
                     symbol: "preferences-desktop-color"
                     onClicked: controls.stateModel.openPage("app-lab")
                 }
@@ -571,7 +494,7 @@ Item {
                     objectName: "openWeather"
                     theme: controls.theme
                     text: "날씨와 배경"
-                    note: controls.theme.weatherLocationName || "비 · 눈 · 햇빛"
+                    note: controls.theme.weatherLocationName || ""
                     symbol: "video-display-brightness"
                     onClicked: controls.stateModel.openPage("weather")
                 }
@@ -598,6 +521,68 @@ Item {
                     Keys.onEnterPressed: event => activateFromKey(event)
                     Accessible.onPressAction: controls.stateModel.showDockFromControls(true)
                     onClicked: controls.stateModel.showDockFromControls(false)
+                }
+            }
+
+            Group {
+                theme: controls.theme
+                visible: controls.systemPages.some(page => controls.modules.includes(page[0]))
+                // Keep the actual system settings route, with names people can read.
+                Item {
+                    id: shortcuts
+                    Layout.fillWidth: true
+                    implicitHeight: shortcutColumn.implicitHeight + 28
+                    ColumnLayout {
+                        id: shortcutColumn
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.margins: 14
+                        spacing: 8
+                        Text {
+                            Layout.fillWidth: true
+                            text: "기기 설정"
+                            color: controls.theme.ink
+                            font.family: controls.theme.fontFamily
+                            font.variableAxes: controls.theme.fontAxes(Font.Bold)
+                            font.weight: Font.Bold
+                            font.pixelSize: controls.theme.typeScale.control
+                            Accessible.role: Accessible.Heading
+                        }
+                        GridLayout {
+                            objectName: "systemSettingsShortcuts"
+                            Layout.fillWidth: true
+                            columns: width >= 260 ? 2 : 1
+                            columnSpacing: 8
+                            rowSpacing: 8
+                            Repeater {
+                                model: controls.systemPages
+                                TouchButton {
+                                    required property var modelData
+                                    objectName: modelData[0]
+                                    visible: controls.modules.includes(modelData[0])
+                                    theme: controls.theme
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
+                                    filled: false
+                                    text: modelData[1]
+                                    symbol: modelData[2]
+                                    label: modelData[1] + " 설정 열기"
+                                    Accessible.description: "시스템 설정에서 자세한 내용을 조절합니다."
+                                    function activateFromKey(event) {
+                                        event.accepted = true;
+                                        if (!event.isAutoRepeat && enabled) click();
+                                    }
+                                    Keys.onReturnPressed: event => activateFromKey(event)
+                                    Keys.onEnterPressed: event => activateFromKey(event)
+                                    onClicked: {
+                                        Quickshell.execDetached(["systemsettings", modelData[0]]);
+                                        controls.stateModel.page = "";
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
