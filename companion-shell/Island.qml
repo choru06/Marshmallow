@@ -166,6 +166,17 @@ FocusScope {
             displayScale = islandMotion.entryScale;
             displayOpacity = islandMotion.entryOpacity;
         }
+        const role = active ? "enter" : "exit";
+        for (const animation of [moveX, moveY, moveScale]) {
+            animation.duration = islandMotion.duration(role);
+            animation.easing.type = islandMotion.easing(role);
+            animation.easing.bezierCurve = islandMotion.bezierCurve(role);
+        }
+        moveX.to = active ? 0 : islandMotion.exitX;
+        moveY.to = active ? 0 : islandMotion.exitY;
+        moveScale.to = active ? 1 : islandMotion.exitScale;
+        fadeTo.to = active ? 1 : islandMotion.exitOpacity;
+        fadeTo.duration = islandMotion.duration("fade");
         if (moving) presentationMove.restart();
         else { displayX = 0; displayY = 0; displayScale = 1; }
         if (islandMotion.fade) presentationFade.restart();
@@ -174,6 +185,7 @@ FocusScope {
     function updateLevel() {
         if (!motionReady) return;
         levelChange.stop();
+        levelChange.to = Math.max(0, Math.min(100, levelMuted ? 0 : level));
         if (moving && presentationVisible) levelChange.restart();
         else displayLevel = Math.max(0, Math.min(100, levelMuted ? 0 : level));
     }
@@ -240,6 +252,8 @@ FocusScope {
         restartRest();
         if (!motionReady) return;
         contentsFade.stop();
+        contentsFade.to = expanded ? 1 : 0;
+        contentsFade.duration = islandMotion.duration("fade");
         if (islandMotion.fade && presentationVisible) contentsFade.restart();
         else contentMix = expanded ? 1 : 0;
     }
@@ -270,46 +284,29 @@ FocusScope {
             easing.bezierCurve: islandMotion.bezierCurve("settle")
         }
     }
+    // Targets are set by present() before each start: a change handler can run
+    // before bindings on these animations have followed the same change.
     ParallelAnimation {
         id: presentationMove
-        NumberAnimation {
-            target: island; property: "displayX"; to: island.active ? 0 : islandMotion.exitX
-            duration: islandMotion.duration(island.active ? "enter" : "exit")
-            easing.type: islandMotion.easing(island.active ? "enter" : "exit")
-            easing.bezierCurve: islandMotion.bezierCurve(island.active ? "enter" : "exit")
-            easing.overshoot: islandMotion.overshoot
-        }
-        NumberAnimation {
-            target: island; property: "displayY"; to: island.active ? 0 : islandMotion.exitY
-            duration: islandMotion.duration(island.active ? "enter" : "exit")
-            easing.type: islandMotion.easing(island.active ? "enter" : "exit")
-            easing.bezierCurve: islandMotion.bezierCurve(island.active ? "enter" : "exit")
-            easing.overshoot: islandMotion.overshoot
-        }
-        NumberAnimation {
-            target: island; property: "displayScale"; to: island.active ? 1 : islandMotion.exitScale
-            duration: islandMotion.duration(island.active ? "enter" : "exit")
-            easing.type: islandMotion.easing(island.active ? "enter" : "exit")
-            easing.bezierCurve: islandMotion.bezierCurve(island.active ? "enter" : "exit")
-            easing.overshoot: islandMotion.overshoot
-        }
+        NumberAnimation { id: moveX; target: island; property: "displayX"; easing.overshoot: islandMotion.overshoot }
+        NumberAnimation { id: moveY; target: island; property: "displayY"; easing.overshoot: islandMotion.overshoot }
+        NumberAnimation { id: moveScale; target: island; property: "displayScale"; easing.overshoot: islandMotion.overshoot }
     }
     SequentialAnimation {
         id: presentationFade
         NumberAnimation {
-            target: island; property: "displayOpacity"; to: island.active ? 1 : islandMotion.exitOpacity
-            duration: islandMotion.duration("fade")
+            id: fadeTo
+            target: island; property: "displayOpacity"
         }
         ScriptAction { script: { if (!island.active) island.displayOpacity = 0; } }
     }
     NumberAnimation {
         id: contentsFade
-        target: island; property: "contentMix"; to: island.expanded ? 1 : 0
-        duration: islandMotion.duration("fade")
+        target: island; property: "contentMix"
     }
     NumberAnimation {
         id: levelChange
-        target: island; property: "displayLevel"; to: Math.max(0, Math.min(100, island.levelMuted ? 0 : island.level))
+        target: island; property: "displayLevel"
         duration: islandMotion.duration("press")
         easing.type: islandMotion.easing("press")
         easing.bezierCurve: islandMotion.bezierCurve("press")

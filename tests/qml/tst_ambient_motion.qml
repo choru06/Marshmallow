@@ -194,6 +194,24 @@ Item {
             compare(island.displayWidth, island.targetWidth);
             compare(island.expanded, true);
         }
+        function test_faded_island_contents_reach_their_target() {
+            // Each fade starts from a change handler; its target must already
+            // follow that change or the opened island stays blank.
+            timerModel.running = true;
+            const island = make(islandComponent);
+            tryCompare(island, "displayOpacity", 1, 1000);
+            island.expanded = true;
+            tryCompare(island, "contentMix", 1, 1000);
+            island.expanded = false;
+            tryCompare(island, "contentMix", 0, 1000);
+            island.level = 40;
+            tryCompare(island, "displayLevel", 40, 1000);
+            island.level = 70;
+            tryCompare(island, "displayLevel", 70, 1000);
+            island.level = -1;
+            timerModel.running = false;
+            tryCompare(island, "displayOpacity", 0, 1000);
+        }
         function test_ambient_off_keeps_functional_island_morphing() {
             ambientTheme.motionOverrides = ({ambientEnabled: false});
             timerModel.running = true;
