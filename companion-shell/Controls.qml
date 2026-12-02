@@ -19,6 +19,8 @@ Item {
     readonly property var modules: stateModel.modules || []
     readonly property var sessionActions: stateModel.sessionActions || []
     implicitHeight: contents.implicitHeight
+    // Cards follow the roundness setting like every Group on this sheet.
+    readonly property real cardRadius: typeof theme.surfaceRoundness === "number" ? theme.surfaceRoundness : theme.radius
 
     // A radio that is on carries the accent colour. One that is off stays quiet.
     component ToggleTile: Button {
@@ -42,7 +44,7 @@ Item {
         background: Rectangle {
             id: tileFace
             property bool snappingMotion: false
-            radius: 20
+            radius: Math.min(controls.cardRadius, height / 2)
             border.width: tile.visualFocus ? 2 : 0
             border.color: controls.theme.berry
             readonly property color targetColor: tile.down || tile.visualFocus ? controls.theme.pressed : tile.on ? controls.theme.berry
@@ -178,7 +180,7 @@ Item {
                 visible: active
                 sourceComponent: Rectangle {
                     implicitHeight: calendar.implicitHeight + 28
-                    radius: controls.theme.radius + 4
+                    radius: Math.min(controls.cardRadius, height / 2)
                     color: controls.theme.card
                     CalendarWidget {
                         id: calendar
@@ -292,7 +294,7 @@ Item {
                 readonly property bool finished: !!timer && timer.finished
                 Layout.fillWidth: true
                 implicitHeight: timerLayout.implicitHeight + 24
-                radius: 20
+                radius: Math.min(controls.cardRadius, height / 2)
                 color: controls.theme.card
                 ColumnLayout {
                     id: timerLayout

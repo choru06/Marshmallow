@@ -175,6 +175,24 @@ Item {
             verify(!findChild(controls, "kcm_networkmanagement").visible,
                    "unavailable system modules are not offered");
         }
+        function test_cards_follow_the_roundness_setting() {
+            scene.device = {wifi: {enabled: true, name: "연결됨"}};
+            scene.calendarOpen = true;
+            for (const roundness of [8, 24, 40]) {
+                config.applyOptions(config.normalized({surfaceRoundness: roundness, animationsEnabled: false}));
+                wait(20);
+                const wifi = button("wifiToggle").background;
+                compare(wifi.radius, Math.min(roundness, wifi.height / 2), "toggle tile at " + roundness);
+                const welcome = findChild(controls, "beginnerWelcome");
+                compare(welcome.radius, Math.min(roundness, welcome.height / 2), "group at " + roundness);
+                const timer = findChild(controls, "focusStart");
+                let card = timer.parent;
+                while (card && card.color === undefined) card = card.parent;
+                compare(card.radius, Math.min(roundness, card.height / 2), "timer card at " + roundness);
+                const calendar = findChild(controls, "controlCalendar").parent;
+                compare(calendar.radius, Math.min(roundness, calendar.height / 2), "calendar at " + roundness);
+            }
+        }
         function test_toggle_focus_ring_survives_motion_changes_and_keyboard_activation() {
             config.applyOptions(config.normalized({animationsEnabled: true, motionDistance: 12,
                 motionBase: "oneui", motionDessert: "mochi"}));

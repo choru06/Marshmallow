@@ -150,7 +150,7 @@ FocusScope {
     // Expose the meaning of the gesture before it commits. Popups stay in history.
     Rectangle {
         anchors.fill: parent
-        radius: 20
+        radius: visual.radius
         color: card.theme.tint
         opacity: Math.min(1, Math.abs(card.dragOffset) / 64) * card.dismissalOpacity
         visible: opacity > 0

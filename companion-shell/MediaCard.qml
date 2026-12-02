@@ -16,7 +16,7 @@ Rectangle {
     readonly property int seekStep: Number.isFinite(theme.mediaSeekStep)
         ? Math.max(5, Math.min(60, theme.mediaSeekStep)) : 10
     implicitHeight: content.implicitHeight + 28
-    radius: 20
+    radius: Math.min(typeof theme.surfaceRoundness === "number" ? theme.surfaceRoundness : 20, height / 2)
     color: theme.card
 
     MediaState {
