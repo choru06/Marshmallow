@@ -1,5 +1,7 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Layouts
+import "design.js" as Design
 
 // One choice out of a few, drawn as a single track instead of separate buttons.
 Rectangle {
@@ -10,7 +12,10 @@ Rectangle {
     property string label: ""
     signal chosen(var value)
 
-    implicitHeight: 48
+    implicitHeight: Design.touchTarget
+    implicitWidth: Math.max(1, options.length) * Design.touchTarget
+    Layout.minimumHeight: Design.touchTarget
+    Layout.minimumWidth: implicitWidth
     radius: height / 2
     color: theme.card
     Accessible.role: Accessible.Grouping
@@ -21,12 +26,22 @@ Rectangle {
         return -1;
     }
     readonly property real slot: width / Math.max(1, options.length)
+    function chooseIndex(index) {
+        if (!enabled || options.length === 0) return;
+        const next = (index + options.length) % options.length;
+        const button = choices.itemAt(next);
+        if (!button) return;
+        button.forceActiveFocus(Qt.TabFocusReason);
+        if (current !== options[next][0]) chosen(options[next][0]);
+    }
     Rectangle {
         visible: track.chosenIndex >= 0
-        x: Math.max(0, track.chosenIndex) * track.slot + 4
+        x: (optionsRow.effectiveLayoutDirection === Qt.RightToLeft
+            ? track.options.length - 1 - Math.max(0, track.chosenIndex)
+            : Math.max(0, track.chosenIndex)) * track.slot + 4
         y: 4
-        width: track.slot - 8
-        height: track.height - 8
+        width: Math.max(0, track.slot - 8)
+        height: Math.max(0, track.height - 8)
         radius: height / 2
         color: track.theme.tint
         Behavior on x {
@@ -35,26 +50,43 @@ Rectangle {
         }
     }
     Row {
+        id: optionsRow
         anchors.fill: parent
         Repeater {
+            id: choices
             model: track.options
             Button {
                 id: option
+                required property int index
                 required property var modelData
                 readonly property bool on: track.current === modelData[0]
                 width: track.width / Math.max(1, track.options.length)
                 height: track.height
-                focusPolicy: Qt.StrongFocus
+                // The group is one tab stop. Arrow keys move both focus and choice.
+                focusPolicy: on || (track.chosenIndex < 0 && index === 0) ? Qt.StrongFocus : Qt.ClickFocus
                 Accessible.role: Accessible.RadioButton
                 Accessible.name: modelData[1]
                 Accessible.checkable: true
                 Accessible.checked: on
+                Accessible.onToggleAction: if (option.enabled && !option.on) track.chosen(option.modelData[0])
                 onClicked: if (!on) track.chosen(modelData[0])
+                Keys.onRightPressed: track.chooseIndex(index + (mirrored ? -1 : 1))
+                Keys.onLeftPressed: track.chooseIndex(index + (mirrored ? 1 : -1))
+                Keys.onDownPressed: track.chooseIndex(index + 1)
+                Keys.onUpPressed: track.chooseIndex(index - 1)
+                Keys.onPressed: event => {
+                    if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
+                        track.chooseIndex(event.key === Qt.Key_Home ? 0 : track.options.length - 1);
+                        event.accepted = true;
+                    }
+                }
                 background: Item {
                     Rectangle {
                         anchors.fill: parent
                         anchors.margins: 4
                         radius: height / 2
+                        border.width: option.visualFocus ? 2 : 0
+                        border.color: track.theme.berry
                         color: option.visualFocus || option.down ? track.theme.pressed
                              : option.hovered && !option.on ? track.theme.hover : "transparent"
                     }

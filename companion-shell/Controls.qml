@@ -14,7 +14,7 @@ Item {
     readonly property var wifi: device ? device.wifi : null
     readonly property var bluetooth: device ? device.bluetooth : null
     readonly property var dnd: device ? device.dnd : null
-    readonly property bool hasBrightness: !!device && typeof device.brightness === "number"
+    readonly property bool hasBrightness: !!device && typeof device.brightness === "number" && Number.isFinite(device.brightness)
     readonly property var modules: stateModel.modules || []
     readonly property var sessionActions: stateModel.sessionActions || []
     implicitHeight: contents.implicitHeight
@@ -36,10 +36,12 @@ Item {
         Accessible.role: Accessible.CheckBox
         Accessible.checkable: true
         Accessible.checked: on
-        Accessible.onToggleAction: tile.click()
+        Accessible.onToggleAction: if (tile.enabled) tile.click()
         readonly property bool lit: on && !down && !visualFocus
         background: Rectangle {
             radius: 20
+            border.width: tile.visualFocus ? 2 : 0
+            border.color: controls.theme.berry
             color: tile.down || tile.visualFocus ? controls.theme.pressed : tile.on ? controls.theme.berry
                  : tile.hovered ? controls.theme.hover : controls.theme.card
             Behavior on color {
@@ -49,7 +51,7 @@ Item {
             // A tile dips a little under the finger.
             scale: tile.down && controls.theme.travel > 0 ? 0.97 : 1
             Behavior on scale {
-                enabled: controls.theme.motionEnabled
+                enabled: controls.theme.motionEnabled && controls.theme.travel > 0
                 NumberAnimation { duration: controls.theme.duration(tile.down ? 90 : 260); easing.type: tile.down ? Easing.OutCubic : Easing.OutBack }
             }
         }
@@ -76,6 +78,7 @@ Item {
                 Text {
                     Layout.fillWidth: true
                     text: tile.text
+                    textFormat: Text.PlainText
                     elide: Text.ElideRight
                     font.family: controls.theme.fontFamily
                     font.variableAxes: controls.theme.fontAxes(Font.Bold)
@@ -156,8 +159,8 @@ Item {
                                 font.pixelSize: controls.theme.typeScale.body
                                 color: controls.theme.ink
                             }
-                            TouchButton { theme: controls.theme; Layout.preferredWidth: 44; baseHeight: 44; curve: 22; plain: true; iconSize: 18; symbol: "go-previous"; label: "이전 달"; onClicked: calendar.step(-1) }
-                            TouchButton { theme: controls.theme; Layout.preferredWidth: 44; baseHeight: 44; curve: 22; plain: true; iconSize: 18; symbol: "next"; label: "다음 달"; onClicked: calendar.step(1) }
+                            TouchButton { theme: controls.theme; Layout.preferredWidth: 48; baseHeight: 48; curve: 24; plain: true; iconSize: 18; symbol: "go-previous"; label: "이전 달"; onClicked: calendar.step(-1) }
+                            TouchButton { theme: controls.theme; Layout.preferredWidth: 48; baseHeight: 48; curve: 24; plain: true; iconSize: 18; symbol: "next"; label: "다음 달"; onClicked: calendar.step(1) }
                         }
                         // Drawn with plain items. Qt's month grid stalls the layout while it has no width.
                         GridLayout {

@@ -6,6 +6,7 @@ import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
 import "design.js" as Design
+import "ActionQueue.js" as ActionQueue
 import "icons/Fluent.js" as Fluent
 import "app-icons" as Artwork
 import "app-launch" as AppLaunch
@@ -276,7 +277,9 @@ Scope {
     function runAction(verb, arg) {
         if (action.running) {
             // Keep taps made while the helper is busy, such as repeated volume steps.
-            if (actionQueue.length < 8) actionQueue = actionQueue.concat([[verb, arg]]);
+            const queued = ActionQueue.append(actionQueue, verb, arg, 8);
+            if (queued) actionQueue = queued;
+            else actionMessage = "앞선 작업을 마친 뒤 다시 시도하세요.";
             return;
         }
         actionMessage = "";
@@ -291,7 +294,7 @@ Scope {
         runAction(next[0], next[1]);
     }
     function parse(text) {
-        try { return JSON.parse(text); } catch (_) { return {ok: false}; }
+        return ActionQueue.response(text);
     }
     function openNotifications() {
         if (page !== "controls" || notificationBusy) return;

@@ -3,6 +3,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import "design.js" as Design
+import "SettingsLogic.js" as SettingsLogic
 
 Scope {
     id: config
@@ -172,14 +173,10 @@ Scope {
             shellNotifications: flag(data.shellNotifications, false),
             doNotDisturb: flag(data.doNotDisturb, false),
             desktopWidget: flag(data.desktopWidget, true),
-            memo: typeof data.memo === "string" ? data.memo.slice(0, 2000) : "",
+            memo: SettingsLogic.memoText(data.memo),
             tipsSeen: flag(data.tipsSeen, false),
-            pinnedApps: Array.isArray(data.pinnedApps)
-                ? data.pinnedApps.filter(id => typeof id === "string" && /^[\w.-]{1,120}$/.test(id)).slice(0, 8)
-                : defaultPinned,
-            recentApps: Array.isArray(data.recentApps)
-                ? data.recentApps.filter(id => typeof id === "string" && /^[\w.-]{1,120}$/.test(id)).slice(0, 7)
-                : [],
+            pinnedApps: SettingsLogic.applicationIds(data.pinnedApps, defaultPinned, 8),
+            recentApps: SettingsLogic.applicationIds(data.recentApps, [], 7),
             fontChoice: font,
             useSystemFont: font === "system",
             animationsEnabled: flag(data.animationsEnabled, scale > 0),
@@ -203,9 +200,11 @@ Scope {
         for (const name of Object.keys(normalized({})))
             options[name] = config[name];
         if (!Object.prototype.hasOwnProperty.call(options, key)) return;
+        const previous = JSON.stringify(normalized(options));
         options[key] = value;
         if (key === "useSystemFont") options.fontChoice = value === true ? "system" : "suit";
         pendingOptions = normalized(options);
+        if (JSON.stringify(pendingOptions) === previous) return;
         store.setText(JSON.stringify(pendingOptions, null, 2) + "\n");
     }
     Component.onCompleted: {
