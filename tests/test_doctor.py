@@ -87,7 +87,8 @@ class DoctorTests(unittest.TestCase):
         for key in ("command-qs", "command-busctl", "wayland", "files-shell", "files-tools", "files-capture"):
             self.assertEqual(self.item(report, key)["status"], "fail", key)
         self.assertEqual(self.item(report, "service-kwin")["status"], "skip")
-        self.assertIn("feature-search-copy", [item["id"] for item in report["checks"]])
+        # Copying uses Quickshell's clipboard; wl-copy is never required.
+        self.assertNotIn("feature-search-copy", [item["id"] for item in report["checks"]])
         self.owner.assert_not_called()
         self.assertFalse(report["ok"])
 
@@ -98,7 +99,6 @@ class DoctorTests(unittest.TestCase):
         report = self.report()
         self.assertTrue(report["ok"])
         self.assertEqual(report["counts"]["warn"], len(doctor.OPTIONAL_TOOLS) + 2)
-        self.assertIn("Quickshell", self.item(report, "feature-search-copy")["hint"])
 
     def test_kwin_and_optional_services_have_different_effects(self):
         self.owner.side_effect = lambda _, service: service == "org.kde.KWin"
