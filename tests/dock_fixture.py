@@ -112,6 +112,9 @@ Item {
     QtObject { id: leadSwipe; function cancel() {} }
     QtObject { id: statusSwipe; function cancel() {} }
     QtObject { id: island; function collapse() {} }
+    property string islandNotice: ""
+    Timer { id: firstNotice; interval: 9000; onTriggered: scene.islandNotice = "" }
+    property alias firstNoticeTimer: firstNotice
     AppLaunch.AppLauncher { id: pinnedLauncher }
     property alias launches: pinnedLauncher.launches
 ''' + state + "\n" + methods + "\n" + dock + "\n}\n", encoding="utf-8")

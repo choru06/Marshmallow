@@ -107,6 +107,17 @@ Item {
             touch.finger.release(0, root, touch.x, touch.y).commit();
             wait(0);
         }
+        function test_opening_a_page_retires_the_first_start_hint() {
+            scene.islandNotice = "오른쪽 위 시계 → 처음 쓰는 법에서 시작해 보세요";
+            scene.firstNoticeTimer.restart();
+            scene.openPage("controls");
+            compare(scene.islandNotice, "");
+            compare(scene.firstNoticeTimer.running, false);
+            scene.page = "";
+            scene.islandNotice = "화면을 저장했습니다";
+            scene.openPage("apps");
+            compare(scene.islandNotice, "화면을 저장했습니다", "other notices keep their own timing");
+        }
         function test_compact_and_wide_layouts_keep_controls_inside_the_dock() {
             for (const width of [360, 800]) {
                 root.width = width;

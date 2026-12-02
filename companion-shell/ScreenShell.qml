@@ -359,6 +359,8 @@ Scope {
         dockPending = false;
         dismissDock();
         page = name;
+        // The first-start hint has done its job once anything is opened.
+        if (firstNotice.running) { firstNotice.stop(); islandNotice = ""; }
         if (name === "tips" && !theme.tipsSeen) theme.setOption("tipsSeen", true);
         actionMessage = "";
         if (name === "windows") refreshWindows();
