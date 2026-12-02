@@ -41,8 +41,33 @@ Item {
         }
         function click(item) {
             item.forceActiveFocus(Qt.TabFocusReason);
-            wait(20);
+            verify(waitForPolish(item.Window.window));
+            tryVerify(() => item.enabled && fullyVisible(item), 1000,
+                item.objectName + " is enabled and inside its clipping viewport before clicking");
             mouseClick(item, item.width / 2, item.height / 2);
+        }
+        function fullyVisible(item) {
+            if (!item.visible || item.width <= 0 || item.height <= 0) return false;
+            const position = item.mapToItem(widget, 0, 0);
+            if (position.x < -1 || position.y < -1 || position.x + item.width > widget.width + 1
+                    || position.y + item.height > widget.height + 1) return false;
+            let ancestor = item.parent;
+            while (ancestor) {
+                if (ancestor.clip) {
+                    const p = item.mapToItem(ancestor, 0, 0);
+                    if (p.x < -1 || p.y < -1 || p.x + item.width > ancestor.width + 1
+                            || p.y + item.height > ancestor.height + 1) return false;
+                }
+                ancestor = ancestor.parent;
+            }
+            return true;
+        }
+        function selectColorMode(index) {
+            const mode = child("colorMode");
+            mode.forceActiveFocus(Qt.TabFocusReason);
+            for (let i = 0; i < 3 && mode.currentIndex !== index; i++)
+                keyClick(mode.currentIndex < index ? Qt.Key_Down : Qt.Key_Up);
+            compare(mode.currentIndex, index);
         }
         function test_unit_input_swap_invalid_and_copy() {
             create(toolsComponent);
@@ -106,6 +131,145 @@ Item {
             typeInto("colorRed", "128");
             mode.forceActiveFocus(Qt.TabFocusReason); keyClick(Qt.Key_Up);
             compare(child("colorForeground").text, "#800000");
+        }
+        function test_color_hsl_roundtrip_editing_and_invalid_mode_switch() {
+            create(toolsComponent);
+            click(child("toolTab_color"));
+            for (const hex of ["#123456", "#493239", "#808080", "#0100FE"]) {
+                typeInto("colorForeground", hex);
+                selectColorMode(2);
+                compare(child("colorSourceCodes").text.split("\n")[0], hex);
+                selectColorMode(0);
+                compare(child("colorForeground").text, hex);
+            }
+            typeInto("colorForeground", "#123456");
+            selectColorMode(2);
+            verify(child("colorSaturation").text.startsWith("65.3846"));
+            verify(child("colorLightness").text.startsWith("20.3921"));
+            typeInto("colorHue", "-120");
+            typeInto("colorSaturation", "100");
+            typeInto("colorLightness", "50");
+            click(child("copyColorHEX"));
+            compare(Quickshell.clipboardText, "#0000FF");
+            typeInto("colorSaturation", "101");
+            compare(child("colorPreview").visible, false);
+            compare(child("copyColorHEX").enabled, false);
+            selectColorMode(1);
+            compare(child("colorRed").text, "");
+            compare(child("colorGreen").text, "");
+            compare(child("colorBlue").text, "");
+            compare(child("copyColorHEX").enabled, false);
+            typeInto("colorRed", "10"); typeInto("colorGreen", "20"); typeInto("colorBlue", "30");
+            verify(child("colorSourceCodes").text.startsWith("#0A141E"));
+        }
+        function test_color_opacity_preview_composition_and_copy_contracts() {
+            create(toolsComponent);
+            click(child("toolTab_color"));
+            typeInto("colorForeground", "#000"); typeInto("colorBackground", "#fff");
+            typeInto("colorOpacity", "50");
+            compare(child("colorContrast").text, "대비 3.98:1");
+            fuzzyCompare(child("colorPreviewText").color.r, 128 / 255, 0.0001);
+            fuzzyCompare(child("colorPreviewText").color.g, 128 / 255, 0.0001);
+            fuzzyCompare(child("colorPreviewText").color.b, 128 / 255, 0.0001);
+            verify(child("colorComposite").text.includes("#808080"));
+            click(child("copyColorRGBA"));
+            compare(Quickshell.clipboardText, "rgba(0, 0, 0, 0.5)");
+            click(child("copyColorHEX"));
+            compare(Quickshell.clipboardText, "#000000");
+            click(child("copyColorRGB"));
+            compare(Quickshell.clipboardText, "rgb(0, 0, 0)");
+            click(child("copyColorComposite"));
+            compare(Quickshell.clipboardText, "#808080");
+            typeInto("colorOpacity", "0");
+            compare(child("colorContrast").text, "대비 1.00:1");
+            fuzzyCompare(child("colorPreviewText").color.r, 1, 0.0001);
+            fuzzyCompare(child("colorPreviewText").color.g, 1, 0.0001);
+            fuzzyCompare(child("colorPreviewText").color.b, 1, 0.0001);
+            typeInto("colorOpacity", "101");
+            compare(child("colorPreview").visible, false);
+            compare(child("copyColorRGBA").enabled, false);
+            compare(child("copyColorComposite").enabled, false);
+            compare(child("copyColorHEX").enabled, true);
+            compare(Quickshell.clipboardText, "#808080");
+            typeInto("colorOpacity", "25.5");
+            typeInto("colorBackground", "#fff8");
+            compare(child("colorPreview").visible, false);
+            compare(child("copyColorComposite").enabled, false);
+            // Original RGBA is independent of the chosen background.
+            click(child("copyColorRGBA"));
+            compare(Quickshell.clipboardText, "rgba(0, 0, 0, 0.255)");
+        }
+        function test_color_rounded_boundary_is_explained_without_passing() {
+            create(toolsComponent);
+            click(child("toolTab_color"));
+            typeInto("colorForeground", "#008580"); typeInto("colorBackground", "#fff");
+            compare(child("colorContrast").text, "대비 4.50:1");
+            const notice = child("colorRoundingNotice");
+            compare(notice.visible, true);
+            verify(notice.text.includes("4.5:1 미만"));
+            verify(child("colorContrastLevels").text.includes("일반 글자 AA (4.5:1): 미달"));
+            typeInto("colorOpacity", "50");
+            compare(notice.visible, false);
+            typeInto("colorForeground", "oops");
+            compare(notice.visible, false);
+        }
+        function test_color_hsl_narrow_short_keyboard_reaches_composite_copy() {
+            create(toolsComponent, {width: 300, height: 140});
+            click(child("toolTab_color"));
+            selectColorMode(2);
+            typeInto("colorOpacity", "25");
+            child("colorHue").forceActiveFocus(Qt.TabFocusReason);
+            const names = ["colorHue", "colorSaturation", "colorLightness", "colorOpacity", "colorBackground",
+                "copyColorHEX", "copyColorRGB", "copyColorHSL", "copyColorRGBA", "copyColorComposite"];
+            const visited = {};
+            const last = child("copyColorComposite");
+            let reached = false;
+            for (let i = 0; i < 30; i++) {
+                wait(5);
+                for (const name of names) {
+                    const item = child(name);
+                    if (item.activeFocus) {
+                        visited[name] = true;
+                        const mapped = item.mapToItem(widget, 0, 0);
+                        verify(mapped.y >= 0 && mapped.y + item.height <= widget.height + 1, name + " stays visible");
+                        verify(item.width >= 48 && item.height >= 48, name + " has a touch target");
+                    }
+                }
+                if (last.activeFocus) { reached = true; break; }
+                keyClick(Qt.Key_Tab);
+            }
+            verify(reached, "Composite copy is reachable with Tab on a short screen");
+            for (const name of names) verify(visited[name], "Keyboard reaches " + name);
+            keyClick(Qt.Key_Space);
+            compare(Quickshell.clipboardText, "#D2C7C8");
+        }
+        function test_color_focus_tracks_pending_layout_and_viewport_changes() {
+            create(toolsComponent, {width: 300, height: 240});
+            click(child("toolTab_color"));
+            selectColorMode(2);
+            typeInto("colorSaturation", "101");
+            verify(waitForPolish(widget.Window.window));
+            // Valid results reappear and grow the page before the next polish.
+            // Move focus in that same turn, as quick typing followed by Tab can.
+            child("colorSaturation").text = "100";
+            const copy = child("copyColorHEX");
+            copy.forceActiveFocus(Qt.TabFocusReason);
+            verify(waitForPolish(widget.Window.window));
+            tryVerify(() => fullyVisible(copy), 1000,
+                "Focused copy stays visible after results reappear; y=" + copy.mapToItem(widget, 0, 0).y);
+            widget.height = 140;
+            verify(waitForPolish(widget.Window.window));
+            tryVerify(() => fullyVisible(copy), 1000, "Focused copy follows a shorter viewport");
+            // Hiding a result also shifts a control that already has focus.
+            child("colorOpacity").text = "101";
+            verify(waitForPolish(widget.Window.window));
+            tryVerify(() => fullyVisible(copy), 1000, "Focused copy follows removed result rows");
+            widget.width = 240;
+            verify(waitForPolish(widget.Window.window));
+            tryVerify(() => fullyVisible(copy), 1000, "Focused copy follows wrapped text");
+            verify(copy.activeFocus);
+            keyClick(Qt.Key_Space);
+            compare(Quickshell.clipboardText, "#7B0025");
         }
         function test_tabs_roving_keys_and_inputs_survive_switches() {
             create(toolsComponent);

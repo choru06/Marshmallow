@@ -113,19 +113,50 @@ function color(text) {
     var high = Math.max(r, g, b), low = Math.min(r, g, b), delta = high - low;
     var lightness = (high + low) / 2, hue = 0, saturation = 0;
     if (delta) {
-        saturation = delta / (1 - Math.abs(2 * lightness - 1));
+        // Fully saturated 8-bit colors can otherwise yield 1 + machine epsilon.
+        saturation = Math.min(1, delta / (1 - Math.abs(2 * lightness - 1)));
         hue = high === r ? ((g - b) / delta) % 6 : high === g ? (b - r) / delta + 2 : (r - g) / delta + 4;
         hue = (hue * 60 + 360) % 360;
     }
-    return {hex: "#" + hex.toUpperCase(), rgb: rgb,
+    var hsl = [hue, saturation * 100, lightness * 100];
+    return {hex: "#" + hex.toUpperCase(), rgb: rgb, hsl: hsl,
             rgbText: "rgb(" + rgb.join(", ") + ")",
-            hslText: "hsl(" + (Math.round(hue) % 360) + ", " + Math.round(saturation * 100) + "%, " + Math.round(lightness * 100) + "%)"};
+            // Keep full channels for editing; three decimal places also preserve
+            // the original 8-bit RGB when the copied HSL is converted back.
+            hslText: "hsl(" + Number(hsl[0].toFixed(3)) + ", " + Number(hsl[1].toFixed(3)) + "%, " + Number(hsl[2].toFixed(3)) + "%)"};
 }
 
 function rgbColor(r, g, b) {
     var values = [r, g, b].map(number);
     if (!values.every(function(n) { return n !== null && Number.isInteger(n) && n >= 0 && n <= 255; })) return null;
     return color(values.map(function(n) { return n.toString(16).padStart(2, "0"); }).join(""));
+}
+
+function hslColor(h, s, l) {
+    var hue = number(h), saturation = number(s), lightness = number(l);
+    if (hue === null || saturation === null || lightness === null
+            || saturation < 0 || saturation > 100 || lightness < 0 || lightness > 100) return null;
+    hue = ((hue % 360) + 360) % 360;
+    saturation /= 100;
+    lightness /= 100;
+    var chroma = (1 - Math.abs(2 * lightness - 1)) * saturation;
+    var secondary = chroma * (1 - Math.abs((hue / 60) % 2 - 1));
+    var channels = hue < 60 ? [chroma, secondary, 0] : hue < 120 ? [secondary, chroma, 0]
+        : hue < 180 ? [0, chroma, secondary] : hue < 240 ? [0, secondary, chroma]
+        : hue < 300 ? [secondary, 0, chroma] : [chroma, 0, secondary];
+    var offset = lightness - chroma / 2;
+    // HEX and integer RGB are the shared, 8-bit representation of a source color.
+    return rgbColor.apply(null, channels.map(function(channel) { return Math.round((channel + offset) * 255); }));
+}
+
+function rgba(front, opacityText) {
+    var source = color(front), percent = number(opacityText);
+    if (!source) return failure("글자 색을 올바르게 입력하세요.");
+    if (percent === null || percent < 0 || percent > 100)
+        return failure("글자 불투명도는 0~100% 사이의 숫자로 입력하세요.");
+    var alpha = percent / 100;
+    return {ok: true, rgb: source.rgb, alpha: alpha,
+            text: "rgba(" + source.rgb.join(", ") + ", " + format(alpha) + ")"};
 }
 
 function luminance(rgb) {
@@ -136,11 +167,20 @@ function luminance(rgb) {
     return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
 }
 
-function contrast(front, back) {
-    var a = color(front), b = color(back);
-    if (!a || !b) return failure("색은 #RGB 또는 #RRGGBB 형식으로 입력하세요.");
-    var l1 = luminance(a.rgb), l2 = luminance(b.rgb);
+function contrast(front, back, opacityText) {
+    // Omitting opacity keeps the existing opaque-color calculation contract.
+    var a = rgba(front, opacityText === undefined ? 100 : opacityText), b = color(back);
+    if (!a.ok) return a;
+    if (!b) return failure("배경 색은 #RGB 또는 #RRGGBB 형식으로 입력하세요.");
+    // Source-over composition on an opaque sRGB backdrop. Preserve fractional
+    // channels for luminance; round only the separately displayed HEX swatch.
+    var composite = a.rgb.map(function(channel, index) { return channel * a.alpha + b.rgb[index] * (1 - a.alpha); });
+    var l1 = luminance(composite), l2 = luminance(b.rgb);
     var ratio = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    var displayed = Number(ratio.toFixed(2));
+    var roundedBoundary = [3, 4.5, 7].find(function(threshold) { return ratio < threshold && displayed >= threshold; }) || 0;
     // Classification uses the full value, never the rounded display value.
-    return {ok: true, value: ratio, text: ratio.toFixed(2) + ":1", aa: ratio >= 4.5, large: ratio >= 3, aaa: ratio >= 7};
+    return {ok: true, value: ratio, text: ratio.toFixed(2) + ":1", aa: ratio >= 4.5, large: ratio >= 3, aaa: ratio >= 7,
+            compositeRgb: composite, compositeHex: rgbColor.apply(null, composite.map(Math.round)).hex,
+            roundedBoundary: roundedBoundary};
 }
