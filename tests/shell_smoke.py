@@ -26,10 +26,12 @@ WARNINGS = ("Binding loop detected", "TypeError", "ReferenceError", "Unable to a
 
 
 def main():
+    # A skip must never look like coverage: CI asks for the runtime explicitly.
+    require = "--require-runtime" in sys.argv[1:]
     for tool in ("qs", "kwin_wayland", "dbus-daemon"):
         if not shutil.which(tool):
-            print(f"건너뜀: {tool}을(를) 찾을 수 없습니다.")
-            return 0
+            print(f"{'실패' if require else '건너뜀'}: {tool}을(를) 찾을 수 없습니다.")
+            return int(require)
     work = Path(tempfile.mkdtemp(prefix="mm-smoke-"))
     runtime = Path(tempfile.mkdtemp(prefix="mms-", dir="/tmp"))
     env = {"PATH": os.defpath + ":/usr/bin", "LANG": "ko_KR.UTF-8", "XDG_RUNTIME_DIR": str(runtime),

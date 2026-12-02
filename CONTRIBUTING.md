@@ -54,6 +54,6 @@ python3 -B tests/shell_components.py --require-runtime
 
 Qt 6 qmltestrunner가 없으면 별도 Python 가상 환경에 `PySide6-Essentials==6.12.1`을 설치할 수 있습니다. `--require-runtime`은 실행 환경이 없을 때 실패하게 하며 CI에서도 사용합니다. 기본 설치·제거 검사는 계속 Python 표준 라이브러리만 필요합니다.
 
-새 화면의 사용법과 실제로 확인한 범위는 [개인화 안내](docs/PERSONALIZATION.ko.md)에 기록합니다. Quickshell·KWin이 있는 환경에서는 `python3 -B tests/shell_smoke.py`도 실행하고, 네이티브 세션 검사를 하지 못했다면 PR에 명시하세요.
+새 화면의 사용법과 실제로 확인한 범위는 [개인화 안내](docs/PERSONALIZATION.ko.md)에 기록합니다. Quickshell·KWin이 있는 환경에서는 `python3 -B tests/shell_smoke.py --require-runtime`도 실행하고, 네이티브 세션 검사를 하지 못했다면 PR에 명시하세요. GitHub 호스트 실행기에는 두 도구가 없어 CI는 이 검사를 실행하지 않습니다. 새 `tests/test_*` 파일은 워크플로에 추가해야 `tests/test_ci_coverage.py`를 통과합니다.
 
 새 검증 기록은 [통합 검토 기록](docs/INTEGRATION-REVIEW.ko.md)의 실행 환경과 범위를 따라 작성하세요. 모의 서비스가 있는 Qt 검사, 가상 Wayland 세션, 물리 기기 검사를 구분하고 실행하지 않은 검사를 통과 수에 포함하지 않습니다.
