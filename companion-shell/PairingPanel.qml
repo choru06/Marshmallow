@@ -25,7 +25,7 @@ ColumnLayout {
         motionStrength: theme.motionStrength ?? 1, travel: theme.travel ?? Design.travel,
         duration: ms => panel.motionTime(ms)
     })
-    readonly property bool busy: session.pending !== "" || helper.running
+    readonly property bool busy: session.pending !== "" || helper.running || session.refreshAfterAction
     readonly property var stockThemes: ({
         Strawberry: { card: "#fff0f0", ink: "#493239", secondary: "#7b5d66", tint: "#f5d1d8", berry: "#934358" },
         Cream:      { card: "#fff7e8", ink: "#49372e", secondary: "#776456", tint: "#f5daad", berry: "#86522c" },
@@ -49,11 +49,14 @@ ColumnLayout {
         property var selected: []
         property bool listed: false
         property bool canRestore: false
+        property int activeWindowCount: 0
         property bool portrait: false
         property string ratio: "1:1"
         readonly property var ratios: ["1:1", "2:1", "1:2"]
         property string pending: ""
         property string message: ""
+        property bool refreshAfterAction: false
+        property string completionMessage: ""
         readonly property var uuid: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
         function windowById(id) { return windows.find(w => w.id === id); }
@@ -133,10 +136,13 @@ ColumnLayout {
             pending = "";
             let reply;
             try { reply = JSON.parse(text); } catch (_) { reply = null; }
+            if (reply && Array.isArray(reply.liveIds))
+                activeWindowCount = reply.liveIds.filter(id => typeof id === "string" && uuid.test(id)).length;
             if (!success || !reply || reply.ok !== true
                     || (verb === "list" && (reply.capability !== true || !Array.isArray(reply.windows)))) {
                 if (reply && typeof reply.canRestore === "boolean") canRestore = reply.canRestore;
                 if (!canRestore) {
+                    activeWindowCount = 0;
                     windows = [];
                     selected = [];
                     listed = false;
@@ -144,6 +150,7 @@ ColumnLayout {
                 if (reply && ratios.includes(reply.ratio)) ratio = reply.ratio;
                 message = (reply && typeof reply.message === "string" && reply.message)
                         || "창 배치 도구의 응답을 확인할 수 없습니다.";
+                completionMessage = "";
                 return;
             }
             if (ratios.includes(reply.ratio)) ratio = reply.ratio;
@@ -154,22 +161,28 @@ ColumnLayout {
                 windows = reply.windows.filter(w => w && typeof w.id === "string" && uuid.test(w.id));
                 listed = true;
                 canRestore = reply.canRestore === true;
-                message = typeof reply.message === "string" ? reply.message : "";
+                message = (typeof reply.message === "string" && reply.message) || completionMessage;
+                completionMessage = "";
                 if (canRestore) {
                     selected = Array.isArray(reply.activeIds) && reply.activeIds.length === 2
-                            && reply.activeIds.every(id => windowById(id)) ? reply.activeIds.slice() : [];
+                            && reply.activeIds.every(id => typeof id === "string" && uuid.test(id)) ? reply.activeIds.slice() : [];
                 } else {
+                    activeWindowCount = 0;
                     keepChoices(previous);
                     if (!message && selected.length !== previous.length)
                         message = "현재 칸에 놓을 수 없는 창의 선택을 해제했습니다.";
                 }
             } else if (verb === "restore") {
                 selected = [];
+                windows = [];
+                listed = false;
                 ratio = "1:1";
                 canRestore = false;
-                message = "두 창을 원래 위치와 크기로 복원했습니다.";
+                activeWindowCount = 0;
+                message = reply.message || "두 창을 원래 위치와 크기로 복원했습니다.";
             } else {
                 canRestore = true;
+                activeWindowCount = 2;
                 if (verb === "swap") {
                     selected = selected.slice().reverse();
                     message = "두 창의 자리를 바꿨습니다.";
@@ -179,6 +192,13 @@ ColumnLayout {
                     message = portrait ? "두 창을 위아래로 배치했습니다." : "두 창을 좌우로 배치했습니다.";
                 }
             }
+            if (verb !== "list") {
+                // Every completed arrangement can change per-slot size eligibility.
+                // Re-read it before enabling another selection or ratio operation.
+                completionMessage = message;
+                refreshAfterAction = true;
+                refreshTimer.restart();
+            }
         }
     }
 
@@ -187,9 +207,22 @@ ColumnLayout {
         stdout: StdioCollector { id: output; waitForEnd: false }
         onExited: (exitCode, exitStatus) => session.finish(output.text, exitCode === 0 && exitStatus === 0)
         // A process that fails to start can stop without emitting exited.
-        onRunningChanged: if (!running && session.pending) Qt.callLater(function() {
-            if (!helper.running && session.pending) session.finish("", false);
-        })
+        onRunningChanged: if (!running) {
+            if (session.pending) Qt.callLater(function() {
+                if (!helper.running && session.pending) session.finish("", false);
+            });
+            if (session.refreshAfterAction) refreshTimer.restart();
+        }
+    }
+
+    Timer {
+        id: refreshTimer
+        interval: 0
+        onTriggered: {
+            if (helper.running || !session.refreshAfterAction) return;
+            session.refreshAfterAction = false;
+            session.request("list", session.ratio);
+        }
     }
 
     component PadButton: TouchButton {
@@ -424,7 +457,7 @@ ColumnLayout {
                     theme: panel.controlTheme
                     Layout.fillWidth: true
                     color: panel.controlTheme.paper
-                    enabled: !panel.busy && (session.listed || session.canRestore)
+                    enabled: !panel.busy && (session.canRestore ? session.activeWindowCount === 2 : session.listed)
                     opacity: enabled ? 1 : 0.48
                     label: session.portrait ? "위쪽과 아래쪽 비율" : "왼쪽과 오른쪽 비율"
                     options: [["1:1", "1:1"], ["2:1", "2:1"], ["1:2", "1:2"]]
@@ -448,7 +481,7 @@ ColumnLayout {
                         Layout.fillWidth: true
                         filled: false
                         visible: session.canRestore
-                        enabled: !panel.busy
+                        enabled: !panel.busy && session.activeWindowCount === 2
                         text: "자리 바꾸기"
                         symbol: "swap"
                         onClicked: session.request("swap")
