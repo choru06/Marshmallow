@@ -12,10 +12,14 @@ ColumnLayout {
     readonly property var reading: weather && weather.enabled ? weather.data : null
     readonly property string unit: weather ? weather.units : "celsius"
     readonly property string scene: reading ? WeatherLogic.sceneForCode(reading.code) : "cloudy"
+    readonly property bool configured: !!weather && weather.enabled && weather.locationValid
     signal configureRequested()
     spacing: compact ? 8 : 12
 
     RowLayout {
+        objectName: "weatherReadingRow"
+        // Without a location there is nothing to show: no "—" placeholder.
+        visible: !!widget.reading || widget.configured
         Layout.fillWidth: true
         spacing: 12
         Text {
@@ -67,9 +71,10 @@ ColumnLayout {
     }
     Text {
         Layout.fillWidth: true
+        objectName: "weatherCondition"
         text: widget.reading ? WeatherLogic.conditionLabel(widget.reading.code)
-            : widget.weather && widget.weather.loading ? "날씨를 읽고 있습니다…"
-            : widget.weather && widget.weather.enabled ? "날씨를 가져오면 여기에 표시됩니다." : "지역을 선택하고 날씨를 켜 주세요."
+            : widget.weather && widget.weather.loading ? "날씨를 받는 중…"
+            : widget.configured ? "아직 날씨를 받지 못했습니다." : "지역을 고르면 날씨가 나옵니다."
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
         color: widget.theme.ink
@@ -118,8 +123,9 @@ ColumnLayout {
         Layout.fillWidth: true
         spacing: 8
         Text {
+            objectName: "weatherAttribution"
             Layout.fillWidth: true
-            text: "Open-Meteo\n기상 모델 기반"
+            text: widget.reading ? "Open-Meteo" : ""
             color: widget.theme.secondary
             font.family: widget.theme.fontFamily
             font.pixelSize: widget.theme.typeScale.caption
@@ -128,8 +134,11 @@ ColumnLayout {
             objectName: "weatherConfigure"
             theme: widget.theme
             baseHeight: 48
-            text: "지역 설정"
-            plain: true
+            text: widget.configured ? "지역" : "지역 고르기"
+            label: "날씨 지역 설정"
+            // The one thing to do when no location is set.
+            plain: widget.configured
+            strong: !widget.configured
             onClicked: widget.configureRequested()
         }
     }

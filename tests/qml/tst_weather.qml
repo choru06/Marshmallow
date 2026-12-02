@@ -83,6 +83,8 @@ Item {
         }
         function test_no_weather_request_without_an_explicit_saved_location() {
             compare(network.requests.length, 0);
+            compare(findChild(settings, "weatherReadingRow").visible, false, "no empty temperature placeholder without a location");
+            compare(findChild(settings, "weatherConfigure").strong, true, "choosing a location is the one primary action");
             verify(!weather.refresh());
             weather.search("서울");
             compare(network.requests.length, 1);
@@ -113,6 +115,8 @@ Item {
             compare(weather.data.windUnits, "kmh");
             compare(Logic.resolveScene("live", weather.data), "snow");
             compare(findChild(settings, "weatherTemperature").text, "0°C");
+            compare(findChild(settings, "weatherReadingRow").visible, true);
+            compare(findChild(settings, "weatherAttribution").text, "Open-Meteo");
             config.weatherUnits = "fahrenheit";
             compare(findChild(settings, "weatherTemperature").text, "32°F");
             compare(weather.data.temperature, 0);

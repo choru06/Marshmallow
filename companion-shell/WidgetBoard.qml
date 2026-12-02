@@ -34,6 +34,10 @@ FocusScope {
         surfaceRole: "widget"
         property string title: ""
         property string symbol: ""
+        property string widgetId: ""
+        // One settings entry for the whole board, on its first card, instead
+        // of the same gear repeated on every card.
+        readonly property bool showSettings: board.widgetIds.length > 0 && board.widgetIds[0] === widgetId
         default property alias contents: body.data
         implicitHeight: body.implicitHeight + 28
         radius: typeof board.theme.surfaceRoundness === "number" ? board.theme.surfaceRoundness : 24
@@ -63,12 +67,13 @@ FocusScope {
                 TouchButton {
                     theme: board.theme
                     objectName: "widgetSettings"
+                    visible: frame.showSettings
                     Layout.preferredWidth: 48
                     baseHeight: 48
                     plain: true
                     curve: 24
                     symbol: "configure"
-                    label: frame.title + " 위젯 설정"
+                    label: "위젯 설정"
                     onClicked: {
                         if (typeof board.shell.openCustomization === "function") board.shell.openCustomization("widgets");
                         else board.open("appearance");
@@ -101,6 +106,7 @@ FocusScope {
         id: weatherCard
         Frame {
             title: "날씨"
+            widgetId: "weather"
             WeatherWidget {
                 Layout.fillWidth: true
                 theme: board.theme
@@ -114,6 +120,7 @@ FocusScope {
         id: calendarCard
         Frame {
             title: "달력"
+            widgetId: "calendar"
             CalendarWidget {
                 Layout.fillWidth: true
                 theme: board.theme
@@ -125,6 +132,7 @@ FocusScope {
         id: tasksCard
         Frame {
             title: "할 일"
+            widgetId: "tasks"
             TasksWidget {
                 Layout.fillWidth: true
                 theme: board.theme
@@ -136,6 +144,7 @@ FocusScope {
         id: clockCard
         Frame {
             title: "오늘"
+            widgetId: "clock"
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 12
@@ -171,19 +180,24 @@ FocusScope {
                 font.variableAxes: board.theme.fontAxes(Font.Bold)
             }
             Label {
-                text: board.timer.finished ? "타이머가 끝났어요"
+                objectName: "widgetClockStatus"
+                visible: text !== ""
+                text: board.timer.finished ? "타이머 끝"
                     : board.timer.active ? (board.timer.focus ? "집중 · " : "타이머 · ") + board.clock(board.timer.remaining) + (board.timer.paused ? " · 일시 정지" : "")
-                    : board.shell.quiet ? "방해 금지 중이에요"
-                    : board.shell.noteCount > 0 ? "새 알림 " + board.shell.noteCount + "개" : board.shell.greeting
+                    : board.shell.quiet ? "방해 금지"
+                    : board.shell.noteCount > 0 ? "새 알림 " + board.shell.noteCount + "개" : ""
                 color: board.theme.secondary
                 font.pixelSize: board.theme.typeScale.caption + 1
             }
             TouchButton {
+                objectName: "widgetOpenCalendar"
+                // The calendar widget already shows the month.
+                visible: !board.widgetIds.includes("calendar")
                 theme: board.theme
                 Layout.fillWidth: true
                 baseHeight: 48
                 plain: true
-                text: "달력 열기"
+                text: "달력"
                 onClicked: { board.shell.calendarOpen = true; board.open("controls"); }
             }
         }
@@ -192,11 +206,13 @@ FocusScope {
         id: timerCard
         Frame {
             title: board.timer.focus ? "집중" : board.timer.finished && board.timer.lastWasFocus ? "집중 완료" : "타이머"
+            widgetId: "timer"
             RowLayout {
                 Layout.fillWidth: true
                 Label {
                     objectName: "widgetTimerReadout"
-                    text: board.timer.finished ? "끝났습니다" : board.timer.active ? board.clock(board.timer.remaining) : "잠깐 집중해 볼까요?"
+                    visible: board.timer.active || board.timer.finished
+                    text: board.timer.finished ? "끝났습니다" : board.timer.active ? board.clock(board.timer.remaining) : ""
                     font.pixelSize: board.timer.active ? 38 : 21
                     font.weight: Font.Bold
                     font.variableAxes: board.theme.fontAxes(Font.Bold)
@@ -316,17 +332,13 @@ FocusScope {
         id: memoCard
         Frame {
             title: "메모"
+            widgetId: "memo"
             Label {
                 objectName: "widgetMemoPreview"
-                text: board.theme.memo.trim() || "기억하고 싶은 내용을 적어 두세요."
-                color: board.theme.memo.trim() ? board.theme.ink : board.theme.secondary
+                visible: text !== ""
+                text: board.theme.memo.trim()
                 wrapMode: Text.Wrap
                 maximumLineCount: board.compact ? 3 : 5
-            }
-            Label {
-                text: board.theme.memo.length + " / 2000자"
-                color: board.theme.secondary
-                font.pixelSize: board.theme.typeScale.caption
             }
             TouchButton {
                 objectName: "widgetMemoEdit"
@@ -335,7 +347,8 @@ FocusScope {
                 baseHeight: 48
                 plain: true
                 symbol: "edit"
-                text: "메모 편집"
+                text: board.theme.memo.trim() ? "편집" : "메모 쓰기"
+                label: board.theme.memo.trim() ? "메모 편집" : "메모 쓰기"
                 onClicked: board.open("memo")
             }
         }
@@ -344,19 +357,23 @@ FocusScope {
         id: mediaCard
         Frame {
             title: "미디어"
+            widgetId: "media"
             Label {
-                text: board.media && board.media.present ? board.media.title : "음악을 재생해 보세요"
+                text: board.media && board.media.present ? board.media.title : "재생 중인 미디어 없음"
+                color: board.media && board.media.present ? board.theme.ink : board.theme.secondary
                 font.weight: Font.Bold
                 font.variableAxes: board.theme.fontAxes(Font.Bold)
             }
             Label {
-                text: board.media && board.media.present ? (board.media.artist || (board.media.playing ? "재생 중" : "일시 정지")) : "앱에서 재생을 시작하면 여기에 표시됩니다."
+                visible: !!board.media && board.media.present
+                text: board.media && board.media.present ? (board.media.artist || (board.media.playing ? "재생 중" : "일시 정지")) : ""
                 wrapMode: Text.Wrap
                 maximumLineCount: 2
                 color: board.theme.secondary
                 font.pixelSize: board.theme.typeScale.caption + 1
             }
             RowLayout {
+                visible: !!board.media && board.media.present
                 Layout.fillWidth: true
                 spacing: 8
                 TouchButton {
