@@ -13,6 +13,7 @@ Item {
         property color card: "#fff0f0"
         property color paper: "#fff8f8"
         property color tint: "#f5d1d8"
+        property color stroke: "#d9b4c0"
         property color pressed: "#eec4cc"
         property color hover: "#fbe9ec"
         property color berry: "#934358"
@@ -63,8 +64,22 @@ Item {
         }
         function clickVisible(item) {
             item.forceActiveFocus(Qt.TabFocusReason);
-            wait(20);
+            verify(waitForPolish(item.Window.window));
+            tryVerify(() => isVisibleInScroll(item), 1000, item.objectName + " is inside the viewport");
             mouseClick(item, item.width / 2, item.height / 2);
+        }
+        function isVisibleInScroll(item) {
+            const scroller = child("dateCalculatorScroll");
+            const position = item.mapToItem(scroller, 0, 0);
+            return item.visible && item.width > 0 && item.height > 0
+                && position.y >= -1 && position.y + item.height <= scroller.height + 1
+                && position.x >= -1 && position.x + item.width <= scroller.width + 1;
+        }
+        function useWeekdays() {
+            const mode = child("dateCountingMode");
+            mode.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            compare(widget.weekdaysOnly, true);
         }
         function cleanup() { widget = null; }
 
@@ -172,6 +187,86 @@ Item {
             compare(copied.count, 1);
             compare(copied.signalArguments[0][0], "2026-12-09");
             verify(first.width >= 48 && first.height >= 48);
+        }
+        function test_weekday_period_includes_endpoints_and_mode_preserves_inputs() {
+            create(dateComponent);
+            replaceText(child("dateStart"), "2026-12-04");
+            replaceText(child("dateEnd"), "2026-12-07");
+            replaceText(child("dateOffset"), "1");
+            compare(widget.periodCount, 3);
+            useWeekdays();
+            compare(widget.periodCount, 2);
+            verify(child("dateWeekdayNotice").text.includes("공휴일은 포함"));
+            verify(child("dateWeekdayNotice").text.includes("양 끝 날짜"));
+            clickVisible(child("dateCopyDifference"));
+            compare(copied.signalArguments[0][0], "2");
+            clickVisible(child("dateSwap"));
+            compare(widget.periodCount, -2);
+            verify(child("dateDifferenceResult").text.includes("역순"));
+            clickVisible(child("dateCopyDifference"));
+            compare(copied.signalArguments[1][0], "-2");
+            const mode = child("dateCountingMode");
+            mode.forceActiveFocus(Qt.TabFocusReason); keyClick(Qt.Key_Up);
+            compare(widget.weekdaysOnly, false);
+            compare(widget.periodCount, -3);
+            compare(child("dateStart").text, "2026-12-07");
+            compare(child("dateEnd").text, "2026-12-04");
+            compare(child("dateOffset").text, "1");
+        }
+        function test_weekday_offsets_skip_weekends_keep_zero_and_validate_range() {
+            create(dateComponent);
+            useWeekdays();
+            replaceText(child("dateStart"), "2026-12-05");
+            replaceText(child("dateOffset"), "1");
+            compare(CivilDate.formatIso(widget.shiftedDate), "2026-12-07");
+            clickVisible(child("dateCopyResult"));
+            compare(copied.signalArguments[0][0], "2026-12-07");
+            clickVisible(child("dateReverseOffset"));
+            compare(CivilDate.formatIso(widget.shiftedDate), "2026-12-04");
+            replaceText(child("dateOffset"), "0");
+            compare(CivilDate.formatIso(widget.shiftedDate), "2026-12-05");
+            replaceText(child("dateStart"), "9999-12-31");
+            replaceText(child("dateOffset"), "1");
+            compare(widget.shiftedDate, null);
+            verify(!child("dateCopyResult").enabled);
+            replaceText(child("dateOffset"), "-1");
+            compare(CivilDate.formatIso(widget.shiftedDate), "9999-12-30");
+            replaceText(child("dateOffset"), "1.5");
+            verify(!child("dateCopyResult").enabled);
+        }
+        function test_weekday_same_dates_and_holidays_have_explicit_semantics() {
+            create(dateComponent);
+            useWeekdays();
+            for (const pair of [["2026-12-04", 1], ["2026-12-05", 0], ["2026-12-06", 0], ["2026-12-25", 1]]) {
+                replaceText(child("dateStart"), pair[0]); replaceText(child("dateEnd"), pair[0]);
+                compare(widget.periodCount, pair[1]);
+                compare(child("dateDifferenceResult").text, "평일 " + pair[1] + "일");
+            }
+            replaceText(child("dateEnd"), "2026-02-30");
+            compare(widget.periodCount, null);
+            verify(!child("dateCopyDifference").enabled);
+        }
+        function test_weekday_narrow_focus_survives_result_and_viewport_changes() {
+            create(dateComponent, {width: 300, height: 240});
+            useWeekdays();
+            replaceText(child("dateStart"), "2026-12-05");
+            replaceText(child("dateOffset"), "1");
+            const last = child("dateCopyResult");
+            child("dateStart").forceActiveFocus(Qt.TabFocusReason);
+            for (let i = 0; i < 20 && !last.activeFocus; i++) keyClick(Qt.Key_Tab);
+            verify(last.activeFocus);
+            tryVerify(() => isVisibleInScroll(last));
+            widget.height = 140;
+            widget.width = 240;
+            tryVerify(() => isVisibleInScroll(last));
+            child("dateStart").text = "invalid";
+            verify(!last.enabled);
+            child("dateStart").text = "2026-12-05";
+            last.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => isVisibleInScroll(last));
+            verify(last.width >= 48 && last.height >= 48);
+            keyClick(Qt.Key_Space);
+            compare(copied.signalArguments[0][0], "2026-12-07");
         }
     }
 }

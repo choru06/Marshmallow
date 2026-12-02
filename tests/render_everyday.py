@@ -46,7 +46,8 @@ def main():
                 ("Everyday-Ratio.png", "ratio", 440, 1180, False),
                 ("Everyday-Color.png", "color", 440, 1160, True),
                 ("Everyday-Color-HSL.png", "color", 440, 1340, False),
-                ("Everyday-Date.png", "date", 440, 900, False),
+                ("Everyday-Date.png", "date", 440, 1000, False),
+                ("Everyday-Weekdays.png", "date", 440, 1120, False),
                 ("Everyday-Capture.png", "capture", 420, 600, False),
                 ("Everyday-Narrow.png", "units", 300, 380, True),
             ]
@@ -69,6 +70,13 @@ def main():
                     mode.setProperty("currentIndex", 2)
                     if not QMetaObject.invokeMethod(mode, "activated", Qt.DirectConnection, Q_ARG(int, 2)):
                         raise RuntimeError("Could not select HSL input")
+                    QTest.qWait(100)
+                elif name == "Everyday-Weekdays.png":
+                    root = view.rootObject()
+                    root.findChild(QObject, "dateStart").setProperty("text", "2026-12-04")
+                    root.findChild(QObject, "dateEnd").setProperty("text", "2026-12-07")
+                    root.findChild(QObject, "dateOffset").setProperty("text", "1")
+                    root.findChild(QObject, "dateCountingMode").setProperty("currentIndex", 1)
                     QTest.qWait(100)
                 image = view.grabWindow()
                 if image.isNull() or not image.save(str(args.output_dir / name)):

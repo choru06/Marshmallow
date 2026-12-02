@@ -59,4 +59,68 @@ check(iso(civilDate.addDays(parse("0001-01-01"), 3652058)), "9999-12-31", "posit
 check(iso(civilDate.addDays(parse("9999-12-31"), -3652058)), "0001-01-01", "negative full-range offset");
 check(civilDate.fromDayNumber(Infinity), null, "nonfinite day number");
 check(civilDate.fromDayNumber(1.5), null, "fractional day number");
+
+// Calendar periods include both endpoints; date offsets exclude their origin.
+for (const [from, to, expected] of [
+    ["2026-12-04", "2026-12-07", 2], ["2026-12-07", "2026-12-04", -2],
+    ["2026-12-04", "2026-12-04", 1], ["2026-12-05", "2026-12-05", 0],
+    ["2026-12-05", "2026-12-06", 0], ["2026-12-06", "2026-12-05", 0],
+    ["2026-12-05", "2026-12-07", 1], ["2026-12-07", "2026-12-05", -1],
+    ["2026-12-01", "2026-12-31", 23], ["2024-02-28", "2024-03-01", 3],
+    ["2026-03-07", "2026-03-09", 1], ["2026-10-31", "2026-11-02", 1],
+    ["0001-01-01", "9999-12-31", 2608615], ["9999-12-31", "0001-01-01", -2608615],
+    ["2026-12-25", "2026-12-25", 1], // Friday: holidays are deliberately not excluded.
+]) check(civilDate.weekdaysBetween(parse(from), parse(to)), expected, "inclusive weekday period " + from + " / " + to);
+check(civilDate.weekdaysBetween(null, parse("2026-12-02")), null, "invalid weekday period start");
+check(civilDate.weekdaysBetween(parse("2026-12-02"), null), null, "invalid weekday period end");
+
+for (const [start, amount, expected] of [
+    ["2026-12-04", 1, "2026-12-07"], ["2026-12-07", -1, "2026-12-04"],
+    ["2026-12-05", 1, "2026-12-07"], ["2026-12-06", 1, "2026-12-07"],
+    ["2026-12-05", -1, "2026-12-04"], ["2026-12-06", -1, "2026-12-04"],
+    ["2026-12-05", 0, "2026-12-05"], ["2026-12-06", 0, "2026-12-06"],
+    ["2026-12-04", 5, "2026-12-11"], ["2026-12-05", 5, "2026-12-11"],
+    ["2026-12-06", 10, "2026-12-18"], ["2026-12-07", -5, "2026-11-30"],
+    ["2026-12-05", -5, "2026-11-30"], ["2024-02-28", 2, "2024-03-01"],
+    ["2026-12-24", 1, "2026-12-25"], // No country-specific holiday calendar.
+    ["0001-01-01", 2608614, "9999-12-31"], ["9999-12-31", -2608614, "0001-01-01"],
+]) check(iso(civilDate.addWeekdays(parse(start), amount)), expected, "weekday offset " + start + " " + amount);
+for (const [start, amount] of [["0001-01-01", -1], ["9999-12-31", 1],
+    ["0001-01-01", 2608615], ["9999-12-31", -2608615], ["2026-12-02", 9999999]])
+    check(civilDate.addWeekdays(parse(start), amount), null, "weekday offset outside supported years");
+for (const value of [NaN, Infinity, 0.5, null, "1", Number.MAX_VALUE])
+    check(civilDate.addWeekdays(parse("2026-12-02"), value), null, "invalid weekday offset");
+check(civilDate.addWeekdays(null, 1), null, "invalid weekday offset origin");
+
+// Independent day-by-day UTC oracles validate the full-week shortcuts around
+// every weekday and leap/century/year/DST boundaries in both directions.
+function isWorkingDay(serial) {
+    const day = new Date(serial * 86400000).getUTCDay();
+    return day !== 0 && day !== 6;
+}
+function countByWalking(first, last) {
+    let result = 0;
+    for (let day = Math.min(first, last); day <= Math.max(first, last); day++)
+        if (isWorkingDay(day)) result++;
+    return result === 0 ? 0 : first > last ? -result : result;
+}
+function moveByWalking(first, amount) {
+    let day = first, left = Math.abs(amount), direction = Math.sign(amount);
+    while (left) {
+        day += direction;
+        if (isWorkingDay(day)) left--;
+    }
+    return day;
+}
+for (const anchor of ["0099-12-28", "1900-02-25", "2000-02-25", "2024-02-25", "2026-03-05", "2026-10-29", "2026-12-28"]) {
+    const base = civilDate.dayNumber(parse(anchor));
+    for (let day = 0; day < 7; day++) {
+        const first = base + day, start = civilDate.fromDayNumber(first);
+        for (const amount of [-31, -14, -7, -5, -2, -1, 0, 1, 2, 5, 7, 14, 31]) {
+            const end = civilDate.fromDayNumber(first + amount);
+            check(civilDate.weekdaysBetween(start, end), countByWalking(first, first + amount), "weekday count matches day oracle");
+            check(civilDate.dayNumber(civilDate.addWeekdays(start, amount)), moveByWalking(first, amount), "weekday offset matches day oracle");
+        }
+    }
+}
 console.log(`Civil date arithmetic: ${count} assertions passed (TZ=${process.env.TZ || "system"}).`);
