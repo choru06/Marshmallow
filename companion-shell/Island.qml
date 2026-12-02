@@ -216,7 +216,10 @@ FocusScope {
         } else finishMotion();
     }
     Component.onCompleted: { motionReady = true; syncPresentation(); }
-    onPresentationVisibleChanged: syncPresentation()
+    // Showing the window is itself driven by displayOpacity, so prepare the
+    // entry pose after that change settles instead of from inside it.
+    onPresentationVisibleChanged: if (presentationVisible) Qt.callLater(syncPresentation)
+                                  else syncPresentation()
     onTargetWidthChanged: scheduleMorph()
     onTargetHeightChanged: scheduleMorph()
     onLevelChanged: updateLevel()

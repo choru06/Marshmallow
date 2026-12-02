@@ -83,6 +83,24 @@ Item {
     Player { id: second; dbusName: "org.mpris.MediaPlayer2.second"; identity: "다른 재생기" }
     Shell.MediaState { id: media }
     Shell.Island { id: island; theme: theme; timer: countdown; media: media; x: 16; y: 16 }
+    QtObject {
+        id: hostedTimer
+        property bool running: false
+        property bool paused: false
+        property bool finished: false
+        property bool lastWasFocus: false
+        property int remaining: 60
+        property real progress: 0
+    }
+    // Mirrors ScreenShell: the island's window is shown while the pill is
+    // visible, and the island learns its presentation from that window.
+    Item {
+        id: hostedWindow
+        x: 16; y: 400
+        width: 400; height: 80
+        visible: hosted.active || hosted.body.opacity > 0
+        Shell.Island { id: hosted; theme: theme; timer: hostedTimer; presentationActive: hostedWindow.visible }
+    }
 
     TestCase {
         name: "DynamicIsland"
@@ -128,6 +146,19 @@ Item {
             mouseClick(findChild(island, "islandExpand"));
             tryCompare(island, "expanded", true);
             wait(20);
+        }
+        function test_owner_window_follows_pill_without_binding_loop() {
+            // The runner fails on QML warnings, including binding loops on opacity.
+            for (const motion of [false, true]) {
+                theme.motionEnabled = motion;
+                compare(hostedWindow.visible, false);
+                hostedTimer.running = true;
+                compare(hostedWindow.visible, true);
+                tryCompare(hosted.body, "opacity", 1, 2000);
+                hostedTimer.running = false;
+                tryCompare(hostedWindow, "visible", false, 2000);
+                compare(hosted.body.opacity, 0);
+            }
         }
         function test_timer_pause_add_resume_and_cancel() {
             openTimer();
