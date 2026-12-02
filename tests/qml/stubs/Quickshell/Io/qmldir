@@ -4,3 +4,4 @@ singleton FileViewError 1.0 FileViewError.qml
 singleton TestFileStore 1.0 TestFileStore.qml
 Process 1.0 Process.qml
 StdioCollector 1.0 StdioCollector.qml
+SplitParser 1.0 SplitParser.qml

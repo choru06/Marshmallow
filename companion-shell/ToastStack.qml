@@ -35,7 +35,7 @@ PanelWindow {
         height: Math.max(0, Math.ceil(toasts.inputBottom) - y)
     }
     exclusionMode: ExclusionMode.Ignore
-    WlrLayershell.namespace: "marshmallow-toasts"
+    WlrLayershell.namespace: "notification"
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
     WlrLayershell.layer: WlrLayer.Overlay
     function clampScroll() {

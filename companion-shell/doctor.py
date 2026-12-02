@@ -29,6 +29,8 @@ INTEGRATION_FILES = frozenset("""
     notification-center/qmldir notification-center/open_history.py
     ClockWindowState.qml window-state/ActiveWindowState.qml
     window-state/ActiveWindowMonitor.qml window-state/qmldir
+    window-state/KWinWindowFeed.qml window-state/WindowStateLogic.js
+    window-state/windowstate.py window-state/windowstate.js
     PairingPanel.qml pairing/backend/pairctl.py pairing/backend/windowpair.js
 """.split())
 FILE_GROUPS = (

@@ -126,15 +126,19 @@ Scope {
                                         || desktopWidgets.keyboardActive || dockKeyboardGrant || (dockKeyboard && dockShown)
     readonly property bool shellHeld: shellFocus.count > 0
     property bool countedFocus: false
+    // KWin's report does not depend on focus, so it is never held back.
+    readonly property bool liveSteady: windowState.item ? windowState.item.focusIndependent === true : false
     function syncWindowState() {
-        if (shellHeld || releaseHold.running) return;
+        const held = shellHeld || releaseHold.running;
+        if (held && !liveSteady) return;
         expandedWindow = liveExpanded;
         fullscreenWindow = liveFullscreen;
-        activeAppId = liveAppId;
+        if (!held) activeAppId = liveAppId;
     }
     readonly property string liveAppId: windowState.item && windowState.item.activeAppId ? windowState.item.activeAppId : ""
     onLiveAppIdChanged: syncWindowState()
     onLiveExpandedChanged: syncWindowState()
+    onLiveSteadyChanged: syncWindowState()
 
     // Island sources. Each loads on its own so a missing service only hides its part.
     Loader { id: mediaState; source: Qt.resolvedUrl("MediaState.qml") }
@@ -390,6 +394,14 @@ Scope {
         function closePage(): void { if (!scene.notificationBusy) scene.page = ""; }
         // For checks: the open page, and whether its sheet has actually been built.
         function pageState(): string { return scene.page + ":" + (content.item ? "ready" : "empty"); }
+        // For checks: the window state this screen follows, and where it came from.
+        function windowReport(): string {
+            const live = windowState.item;
+            return JSON.stringify({screen: scene.targetScreen.name, source: live ? live.source : "none",
+                                   maximized: scene.expandedWindow, fullscreen: scene.fullscreenWindow,
+                                   flatBar: scene.flatClock, showingDesktop: live ? live.report.showingDesktop : false,
+                                   windows: live ? live.report.windows : -1});
+        }
         function startTimer(minutes: int): void { if (minutes > 0 && minutes <= 180) scene.shellTimer.start(minutes); }
         function cancelTimer(): void { scene.shellTimer.cancel(); }
         function pauseTimer(): void { scene.shellTimer.pause(); }
@@ -630,7 +642,9 @@ Scope {
         exclusiveZone: 32
         color: "transparent"
         mask: Region {}
-        WlrLayershell.namespace: "marshmallow-workarea"
+        // KWin types a layer surface by its namespace; any name it does not know is a normal
+        // window that Show Desktop hides. "dock" keeps every shell surface on screen.
+        WlrLayershell.namespace: "dock"
         WlrLayershell.layer: WlrLayer.Bottom
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
     }
@@ -644,7 +658,7 @@ Scope {
         exclusiveZone: dock.baseHeight - dockShadow.padding
         color: "transparent"
         mask: Region {}
-        WlrLayershell.namespace: "marshmallow-dockarea"
+        WlrLayershell.namespace: "dock"
         WlrLayershell.layer: WlrLayer.Bottom
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
     }
@@ -674,7 +688,7 @@ Scope {
         color: scene.theme.surfaceColor(false, "dock")
         mask: Region {}
         exclusionMode: ExclusionMode.Ignore
-        WlrLayershell.namespace: "marshmallow-bar"
+        WlrLayershell.namespace: "dock"
         WlrLayershell.layer: WlrLayer.Top
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
     }
@@ -701,7 +715,7 @@ Scope {
         property Region materialRegion: Region { item: leadBody; radius: leadBody.radius }
         BackgroundEffect.blurRegion: scene.dockBlurAvailable && !scene.flatClock ? materialRegion : null
         exclusionMode: ExclusionMode.Ignore
-        WlrLayershell.namespace: "marshmallow-lead"
+        WlrLayershell.namespace: "dock"
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
         WlrLayershell.layer: WlrLayer.Overlay
         MaterialSurface {
@@ -816,7 +830,7 @@ Scope {
             radius: island.body.radius
         }
         exclusionMode: ExclusionMode.Ignore
-        WlrLayershell.namespace: "marshmallow-island"
+        WlrLayershell.namespace: "dock"
         // Passive notices never take keys. An explicitly opened island accepts
         // compositor-granted focus and releases it as soon as it closes or hides.
         WlrLayershell.keyboardFocus: island.expanded && island.presentationVisible
@@ -873,7 +887,7 @@ Scope {
         property Region materialRegion: Region { item: statusBody; radius: statusBody.radius }
         BackgroundEffect.blurRegion: scene.dockBlurAvailable && !scene.flatClock ? materialRegion : null
         exclusionMode: ExclusionMode.Ignore
-        WlrLayershell.namespace: "marshmallow-status"
+        WlrLayershell.namespace: "dock"
         // Let a press finish opening Controls before keyboard focus leaves the app.
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
         WlrLayershell.layer: WlrLayer.Overlay
@@ -1101,7 +1115,7 @@ Scope {
         }
         BackgroundEffect.blurRegion: scene.dockBlurAvailable && scene.dockShown ? dockHit : null
         exclusionMode: ExclusionMode.Ignore
-        WlrLayershell.namespace: "marshmallow-dock"
+        WlrLayershell.namespace: "dock"
         WlrLayershell.keyboardFocus: scene.dockKeyboardGrant ? WlrKeyboardFocus.Exclusive
                                      : scene.dockKeyboard && scene.dockShown ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
         WlrLayershell.layer: WlrLayer.Overlay
@@ -1538,7 +1552,7 @@ Scope {
         }
         BackgroundEffect.blurRegion: scene.panelBlurAvailable && overlayMask.sheet ? sheetHit : null
         exclusionMode: ExclusionMode.Ignore
-        WlrLayershell.namespace: "marshmallow-surface"
+        WlrLayershell.namespace: "dock"
         WlrLayershell.layer: WlrLayer.Overlay
         WlrLayershell.keyboardFocus: scene.page !== "" ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
         Loader {

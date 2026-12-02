@@ -65,13 +65,49 @@ def main():
         except subprocess.TimeoutExpired:
             return "timeout"
 
+    def busctl(*args):
+        return subprocess.run(["busctl", "--user", "--auto-start=no", "call", *args], env=env, cwd=work,
+                              text=True, capture_output=True, timeout=10).stdout.strip()
+
+    def kwin_script(name, body):
+        path = work / (name + ".js")
+        path.write_text(body, encoding="utf-8")
+        busctl("org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "loadScript", "ss", str(path), name)
+        # start() runs every loaded script; a reused script number cannot run the wrong one.
+        busctl("org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "start")
+
+    def show_desktop_keeps_shell():
+        """Meta+D hides application windows. KWin hides a layer surface as well unless its
+        namespace makes it a dock or desktop, so every shell surface must stay mapped."""
+        kwin_script("mm.smoke.watch", 'for (const w of workspace.stackingOrder) w.hiddenByShowDesktopChanged.connect('
+                                      '() => console.log("MM-HIDDEN " + w.resourceClass));'
+                                      'console.log("MM-TYPES " + JSON.stringify(workspace.stackingOrder.filter('
+                                      'w => String(w.resourceClass) === "quickshell").map(w => w.windowType)));')
+        shortcut = ("org.kde.kglobalaccel", "/component/kwin", "org.kde.kglobalaccel.Component", "invokeShortcut", "s",
+                    "Show Desktop")
+        busctl(*shortcut)
+        shown = wait(lambda: busctl("org.kde.KWin", "/KWin", "org.freedesktop.DBus.Properties", "Get", "ss",
+                                    "org.kde.KWin", "showingDesktop") == "v b true", 5)
+        time.sleep(0.5)
+        alive = ipc("call", target, "pageState") == ":empty"
+        busctl(*shortcut)
+        log = (work / "kwin.log").read_text(errors="replace")
+        hidden = [line for line in log.splitlines() if "MM-HIDDEN quickshell" in line]
+        types = next((line.split("MM-TYPES ", 1)[1] for line in log.splitlines() if "MM-TYPES " in line), "")
+        # Window type 0 is a normal window, the kind Show Desktop hides.
+        ok = shown and alive and not hidden and types.startswith("[") and "0" not in types.strip("[]").split(",")
+        print("통과" if ok else "실패", "바탕 화면 보기에서 셸 유지", "" if ok else f"{shown} {alive} {hidden} {types}")
+        return ok
+
     failures = []
     try:
         start(["dbus-daemon", "--nofork", "--config-file=" + str(conf)], "bus.log")
         if not wait(lambda: (runtime / "bus").is_socket(), 10):
             raise SystemExit("D-Bus가 시작되지 않았습니다.")
-        start(["kwin_wayland", "--virtual", "--width", "1280", "--height", "800", "--socket", "mm-smoke",
-               "--no-lockscreen", "--no-kactivities"], "kwin.log")
+        procs.append(subprocess.Popen(
+            ["kwin_wayland", "--virtual", "--width", "1280", "--height", "800", "--socket", "mm-smoke",
+             "--no-lockscreen", "--no-kactivities"], cwd=work, stdout=open(work / "kwin.log", "wb"),
+            stderr=subprocess.STDOUT, env={**env, "QT_LOGGING_RULES": "js.debug=true", "QT_FORCE_STDERR_LOGGING": "1"}))
         if not wait(lambda: (runtime / "mm-smoke").is_socket(), 20):
             raise SystemExit("가상 KWin이 시작되지 않았습니다.")
         env["WAYLAND_DISPLAY"] = "mm-smoke"
@@ -104,6 +140,8 @@ def main():
             time.sleep(1.5)
             ipc("call", target, "cancelTimer")
             time.sleep(1.5)
+            if not show_desktop_keeps_shell():
+                failures.append("show desktop")
         log = (work / "qs.log").read_text(errors="replace")
         lines = log.splitlines()
         errors = [line for line in lines if "ERROR" in line and "pipewire" not in line]
