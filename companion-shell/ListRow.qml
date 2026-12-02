@@ -12,6 +12,20 @@ Button {
     property bool toggle: false
     property bool current: false
     property bool divider: true
+    property bool snappingMotion: false
+    MotionStyle {
+        id: motion
+        theme: row.theme
+        channel: "controls"
+        onSignatureChanged: {
+            if (!switchKnob) return;
+            row.snappingMotion = true;
+            switchKnob.x = Qt.binding(() => switchKnob.targetX);
+            rowBackground.color = Qt.binding(() => rowBackground.targetColor);
+            switchTrack.color = Qt.binding(() => switchTrack.targetColor);
+            row.snappingMotion = false;
+        }
+    }
 
     Layout.fillWidth: true
     implicitHeight: Math.max(56, labels.implicitHeight + 20)
@@ -30,14 +44,17 @@ Button {
 
     background: Item {
         Rectangle {
+            id: rowBackground
             anchors.fill: parent
             anchors.margins: 4
             radius: 12
-            color: row.visualFocus || row.down ? row.theme.pressed : row.hovered ? row.theme.hover
+            readonly property color targetColor: row.visualFocus || row.down ? row.theme.pressed : row.hovered ? row.theme.hover
                  : Qt.rgba(row.theme.hover.r, row.theme.hover.g, row.theme.hover.b, 0)
+            color: targetColor
             Behavior on color {
-                enabled: row.theme.motionEnabled
-                ColorAnimation { duration: row.theme.duration(row.down ? 60 : 160) }
+                id: rowColorBehavior
+                enabled: motion.enabled && !row.snappingMotion
+                ColorAnimation { id: rowColorMotion; duration: motion.duration(Qt.colorEqual(rowColorBehavior.targetValue, row.theme.pressed) ? "press" : "fade") }
             }
         }
         Rectangle {
@@ -107,30 +124,36 @@ Button {
             Layout.preferredHeight: 18
         }
         Rectangle {
+            id: switchTrack
             visible: row.toggle
             objectName: row.objectName + "Track"
             Layout.preferredWidth: 52
             Layout.preferredHeight: 32
             radius: height / 2
-            color: row.current ? row.theme.berry : row.theme.secondary
+            readonly property color targetColor: row.current ? row.theme.berry : row.theme.secondary
+            color: targetColor
             Behavior on color {
-                enabled: row.theme.motionEnabled
-                ColorAnimation { duration: row.theme.duration(160) }
+                enabled: motion.enabled && !row.snappingMotion
+                ColorAnimation { id: switchColorMotion; duration: motion.duration("fade") }
             }
             Rectangle {
+                id: switchKnob
                 objectName: row.objectName + "Knob"
                 y: 4
-                x: row.current ? parent.width - width - 4 : 4
+                readonly property real targetX: row.current ? parent.width - width - 4 : 4
+                x: targetX
                 width: 24
                 height: 24
                 radius: 12
                 color: row.theme.paper
                 Behavior on x {
-                    enabled: row.theme.motionEnabled
+                    enabled: motion.spatial && !row.snappingMotion
                     NumberAnimation {
-                        duration: row.theme.duration(200)
-                        easing.type: row.theme.travel > 0 ? Easing.OutBack : Easing.OutCubic
-                        easing.overshoot: 1.4
+                        id: knobMotion
+                        duration: motion.duration("settle")
+                        easing.type: motion.easing("settle")
+                        easing.bezierCurve: motion.bezierCurve("settle")
+                        easing.overshoot: motion.overshoot
                     }
                 }
             }

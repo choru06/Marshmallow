@@ -24,14 +24,34 @@ Item {
     readonly property bool hasTimer: !!timer && (timer.running || timer.finished)
     readonly property bool hasMedia: !!media && media.playing === true
     readonly property bool active: hasTimer || hasMedia || hasLevel || notice !== ""
-    readonly property bool moving: theme.motionEnabled && theme.travel > 0
+    readonly property bool moving: islandMotion.spatial
+    property bool motionReady: false
+    property bool morphPending: false
+    property real displayWidth: targetWidth
+    property real displayHeight: targetHeight
+    property real morphStartWidth: targetWidth
+    property real morphStartHeight: targetHeight
+    property real displayX: 0
+    property real displayY: 0
+    property real displayScale: 1
+    property real displayOpacity: active ? 1 : 0
+    property real contentMix: expanded ? 1 : 0
+    property real displayLevel: Math.max(0, Math.min(100, levelMuted ? 0 : level))
+    readonly property bool morphing: morph.running
+    MotionStyle {
+        id: islandMotion
+        theme: island.theme
+        channel: "ambient"
+        onSignatureChanged: if (island.motionReady) island.finishMotion()
+    }
+    MotionStyle { id: controlMotion; theme: island.theme; channel: "controls" }
     readonly property color ground: theme.isDark ? theme.card : theme.ink
     readonly property color text: theme.isDark ? theme.ink : theme.paper
     readonly property color faint: Qt.rgba(text.r, text.g, text.b, 0.72)
     onHasLevelChanged: if (hasLevel) expanded = false
     readonly property real targetWidth: expanded ? Math.min(340, Math.max(280, open.implicitWidth + 32))
                                                  : Math.max(88, closed.implicitWidth + 28)
-    readonly property real targetHeight: expanded ? open.implicitHeight + 28 : 32
+    readonly property real targetHeight: expanded ? open.implicitHeight + 28 : 48
     readonly property alias body: pill
 
     function clock(seconds) {
@@ -39,34 +59,203 @@ Item {
         const m = Math.floor(total / 60), s = total % 60;
         return (m < 10 ? "0" : "") + m + ":" + (s < 10 ? "0" : "") + s;
     }
-    onActiveChanged: if (!active) expanded = false
+    function finishMotion() {
+        morph.stop();
+        presentationMove.stop();
+        presentationFade.stop();
+        contentsFade.stop();
+        levelChange.stop();
+        displayWidth = targetWidth;
+        displayHeight = targetHeight;
+        morphStartWidth = targetWidth;
+        morphStartHeight = targetHeight;
+        displayX = 0;
+        displayY = 0;
+        displayScale = 1;
+        displayOpacity = active ? 1 : 0;
+        contentMix = expanded ? 1 : 0;
+        displayLevel = Math.max(0, Math.min(100, levelMuted ? 0 : level));
+    }
+    function scheduleMorph() {
+        if (!motionReady || morphPending) return;
+        morphPending = true;
+        Qt.callLater(() => {
+            morphPending = false;
+            morph.stop();
+            if (displayWidth === targetWidth && displayHeight === targetHeight) return;
+            morphStartWidth = displayWidth;
+            morphStartHeight = displayHeight;
+            if (moving && active && visible) morph.restart();
+            else { displayWidth = targetWidth; displayHeight = targetHeight; }
+        });
+    }
+    function present() {
+        if (!motionReady) return;
+        presentationMove.stop();
+        presentationFade.stop();
+        if (active && displayOpacity === 0) {
+            displayX = islandMotion.entryX;
+            displayY = islandMotion.entryY;
+            displayScale = islandMotion.entryScale;
+            displayOpacity = islandMotion.entryOpacity;
+        }
+        if (moving) presentationMove.restart();
+        else { displayX = 0; displayY = 0; displayScale = 1; }
+        if (islandMotion.fade) presentationFade.restart();
+        else displayOpacity = active ? 1 : 0;
+    }
+    function updateLevel() {
+        if (!motionReady) return;
+        levelChange.stop();
+        if (moving) levelChange.restart();
+        else displayLevel = Math.max(0, Math.min(100, levelMuted ? 0 : level));
+    }
+    function toggleExpanded() {
+        if (hasTimer || hasMedia) expanded = !expanded;
+    }
+    Component.onCompleted: { motionReady = true; finishMotion(); if (active) { displayOpacity = 0; present(); } }
+    onVisibleChanged: if (motionReady && !visible) finishMotion()
+    onTargetWidthChanged: scheduleMorph()
+    onTargetHeightChanged: scheduleMorph()
+    onLevelChanged: updateLevel()
+    onLevelMutedChanged: updateLevel()
+    onActiveChanged: { if (!active) expanded = false; present(); }
     onHasTimerChanged: if (!hasTimer && !hasMedia) expanded = false
-    onExpandedChanged: if (expanded) rest.restart(); else rest.stop()
+    onExpandedChanged: {
+        if (expanded) rest.restart(); else rest.stop();
+        if (!motionReady) return;
+        contentsFade.stop();
+        if (islandMotion.fade) contentsFade.restart();
+        else contentMix = expanded ? 1 : 0;
+    }
     // An open island closes again when it is left alone.
     Timer { id: rest; interval: 6000; onTriggered: island.expanded = false }
 
     width: Math.max(pill.width, targetWidth)
     height: Math.max(pill.height, targetHeight)
 
+    ParallelAnimation {
+        id: morph
+        NumberAnimation {
+            target: island; property: "displayWidth"; to: island.targetWidth
+            duration: islandMotion.duration("settle")
+            easing.type: islandMotion.easing("settle")
+            easing.bezierCurve: islandMotion.bezierCurve("settle")
+        }
+        NumberAnimation {
+            target: island; property: "displayHeight"; to: island.targetHeight
+            duration: islandMotion.duration("settle")
+            easing.type: islandMotion.easing("settle")
+            easing.bezierCurve: islandMotion.bezierCurve("settle")
+        }
+    }
+    ParallelAnimation {
+        id: presentationMove
+        NumberAnimation {
+            target: island; property: "displayX"; to: island.active ? 0 : islandMotion.exitX
+            duration: islandMotion.duration(island.active ? "enter" : "exit")
+            easing.type: islandMotion.easing(island.active ? "enter" : "exit")
+            easing.bezierCurve: islandMotion.bezierCurve(island.active ? "enter" : "exit")
+            easing.overshoot: islandMotion.overshoot
+        }
+        NumberAnimation {
+            target: island; property: "displayY"; to: island.active ? 0 : islandMotion.exitY
+            duration: islandMotion.duration(island.active ? "enter" : "exit")
+            easing.type: islandMotion.easing(island.active ? "enter" : "exit")
+            easing.bezierCurve: islandMotion.bezierCurve(island.active ? "enter" : "exit")
+            easing.overshoot: islandMotion.overshoot
+        }
+        NumberAnimation {
+            target: island; property: "displayScale"; to: island.active ? 1 : islandMotion.exitScale
+            duration: islandMotion.duration(island.active ? "enter" : "exit")
+            easing.type: islandMotion.easing(island.active ? "enter" : "exit")
+            easing.bezierCurve: islandMotion.bezierCurve(island.active ? "enter" : "exit")
+            easing.overshoot: islandMotion.overshoot
+        }
+    }
+    SequentialAnimation {
+        id: presentationFade
+        NumberAnimation {
+            target: island; property: "displayOpacity"; to: island.active ? 1 : islandMotion.exitOpacity
+            duration: islandMotion.duration("fade")
+        }
+        ScriptAction { script: { if (!island.active) island.displayOpacity = 0; } }
+    }
+    NumberAnimation {
+        id: contentsFade
+        target: island; property: "contentMix"; to: island.expanded ? 1 : 0
+        duration: islandMotion.duration("fade")
+    }
+    NumberAnimation {
+        id: levelChange
+        target: island; property: "displayLevel"; to: Math.max(0, Math.min(100, island.levelMuted ? 0 : island.level))
+        duration: islandMotion.duration("press")
+        easing.type: islandMotion.easing("press")
+        easing.bezierCurve: islandMotion.bezierCurve("press")
+    }
+
+    // The island uses its own dark surfaces while sharing the control motion recipe.
+    component ActionSurface: Rectangle {
+        id: actionSurface
+        required property var control
+        property bool solid: false
+        property real pressure: 0
+        readonly property real contentOffsetX: 0
+        readonly property real contentOffset: controlMotion.spatial ? pressure * controlMotion.pressDepth : 0
+        function settlePressure() {
+            pressureChange.stop();
+            pressure = controlMotion.spatial && control.down ? 1 : 0;
+        }
+        function updatePressure() {
+            pressureChange.stop();
+            if (controlMotion.spatial) pressureChange.restart();
+            else pressure = 0;
+        }
+        Component.onCompleted: settlePressure()
+        Connections { target: actionSurface.control; function onDownChanged() { actionSurface.updatePressure(); } }
+        Connections {
+            target: controlMotion
+            function onSignatureChanged() { actionSurface.settlePressure(); }
+            function onSpatialChanged() { actionSurface.settlePressure(); }
+        }
+        radius: height / 2
+        color: solid ? island.text : Qt.rgba(island.text.r, island.text.g, island.text.b, control.down ? 0.28 : control.hovered ? 0.20 : 0.14)
+        border.width: control.visualFocus ? 2 : 0
+        border.color: solid ? island.ground : island.text
+        transform: [
+            Translate { y: actionSurface.contentOffset },
+            Scale {
+                origin.x: actionSurface.width / 2
+                origin.y: actionSurface.height / 2
+                xScale: controlMotion.spatial ? 1 + actionSurface.pressure * controlMotion.stretch * 0.3 : 1
+                yScale: controlMotion.spatial ? 1 - actionSurface.pressure * controlMotion.stretch : 1
+            }
+        ]
+        NumberAnimation {
+            id: pressureChange
+            target: actionSurface; property: "pressure"; to: actionSurface.control.down ? 1 : 0
+            duration: controlMotion.duration(actionSurface.control.down ? "press" : "release")
+            easing.type: controlMotion.easing(actionSurface.control.down ? "press" : "release")
+            easing.bezierCurve: controlMotion.bezierCurve(actionSurface.control.down ? "press" : "release")
+        }
+    }
+
     component RoundButton: Button {
         id: round
         property string symbol: ""
         property bool solid: false
-        implicitWidth: 44
-        implicitHeight: 44
+        implicitWidth: 48
+        implicitHeight: 48
         padding: 0
-        focusPolicy: Qt.NoFocus
+        focusPolicy: Qt.StrongFocus
         onPressed: rest.restart()
-        background: Rectangle {
-            radius: height / 2
-            color: round.solid ? island.text : Qt.rgba(island.text.r, island.text.g, island.text.b, round.down ? 0.28 : 0.14)
-            scale: round.down && island.moving ? 0.92 : 1
-            Behavior on scale {
-                enabled: island.theme.motionEnabled
-                NumberAnimation { duration: island.theme.duration(round.down ? 90 : 240); easing.type: round.down ? Easing.OutCubic : Easing.OutBack }
-            }
+        background: ActionSurface {
+            id: roundSurface
+            control: round
+            solid: round.solid
         }
         contentItem: Item {
+            transform: Translate { x: roundSurface.contentOffsetX; y: roundSurface.contentOffset }
             ShellGlyph {
                 anchors.centerIn: parent
                 width: 20
@@ -91,12 +280,23 @@ Item {
                 radius: 1.5
                 color: island.text
                 anchors.bottom: parent.bottom
-                height: 14 * modelData
-                SequentialAnimation on height {
-                    running: island.hasMedia && island.moving && island.visible
+                objectName: "islandMediaBar-" + index
+                property real pulse: 0
+                readonly property bool animate: island.hasMedia && islandMotion.ambient && bars.visible && island.visible
+                function refresh() {
+                    equalizer.stop();
+                    pulse = 0;
+                    if (animate) equalizer.restart();
+                }
+                onAnimateChanged: refresh()
+                Component.onCompleted: refresh()
+                Connections { target: islandMotion; function onSignatureChanged() { bar.refresh(); } }
+                height: Math.max(3, 14 * modelData - pulse * Math.min(10, islandMotion.ambientAmplitude * 150))
+                SequentialAnimation {
+                    id: equalizer
                     loops: Animation.Infinite
-                    NumberAnimation { to: 4; duration: 260 + bar.index * 90; easing.type: Easing.InOutSine }
-                    NumberAnimation { to: 14; duration: 300 + bar.index * 70; easing.type: Easing.InOutSine }
+                    NumberAnimation { target: bar; property: "pulse"; to: 1; duration: Math.round(islandMotion.duration("ambient") * (0.14 + bar.index * 0.045)); easing.type: Easing.InOutSine }
+                    NumberAnimation { target: bar; property: "pulse"; to: 0; duration: Math.round(islandMotion.duration("ambient") * (0.16 + bar.index * 0.035)); easing.type: Easing.InOutSine }
                 }
             }
         }
@@ -105,48 +305,52 @@ Item {
     Rectangle {
         id: pill
         anchors.horizontalCenter: parent.horizontalCenter
-        width: island.targetWidth
-        height: island.targetHeight
+        // Large surfaces keep a small overshoot even with the springiest recipe.
+        width: Math.max(Math.min(island.morphStartWidth, island.targetWidth) * 0.975,
+                        Math.min(Math.max(island.morphStartWidth, island.targetWidth) * 1.025, island.displayWidth))
+        height: Math.max(Math.min(island.morphStartHeight, island.targetHeight) * 0.975,
+                         Math.min(Math.max(island.morphStartHeight, island.targetHeight) * 1.025, island.displayHeight))
         radius: Math.min(24, height / 2)
         color: island.ground
         clip: true
-        // The pill stretches and settles with a little spring, the way the dock and buttons do.
-        Behavior on width {
-            enabled: island.theme.motionEnabled
-            NumberAnimation { duration: island.theme.duration(340); easing.type: island.moving ? Easing.OutBack : Easing.OutCubic; easing.overshoot: 1.1 }
+        scale: Math.min(1.035, island.displayScale)
+        opacity: island.displayOpacity
+        transform: Translate { x: island.displayX; y: island.displayY }
+        enabled: island.active
+        activeFocusOnTab: island.active
+        Accessible.role: Accessible.Button
+        Accessible.name: island.hasTimer ? "타이머 " + island.clock(island.timer.remaining) : island.hasMedia ? "재생 중인 음악" : island.notice
+        Accessible.description: "누르면 진행 중인 작업의 제어 버튼을 엽니다."
+        Accessible.onPressAction: island.toggleExpanded()
+        Keys.onReturnPressed: island.toggleExpanded()
+        Keys.onEnterPressed: island.toggleExpanded()
+        Keys.onSpacePressed: island.toggleExpanded()
+        Keys.onEscapePressed: island.expanded = false
+        PointHandler {
+            target: null
+            acceptedButtons: Qt.LeftButton
+            onActiveChanged: if (active) island.finishMotion()
         }
-        Behavior on height {
-            enabled: island.theme.motionEnabled
-            NumberAnimation { duration: island.theme.duration(340); easing.type: island.moving ? Easing.OutBack : Easing.OutCubic; easing.overshoot: 1.1 }
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: 2
+            radius: parent.radius - 2
+            color: "transparent"
+            border.width: 2
+            border.color: island.text
+            visible: pill.activeFocus
         }
-        scale: island.active ? 1 : (island.moving ? 0.6 : 1)
-        opacity: island.active ? 1 : 0
-        Behavior on scale {
-            enabled: island.theme.motionEnabled
-            NumberAnimation { duration: island.theme.duration(300); easing.type: Easing.OutBack }
-        }
-        Behavior on opacity {
-            enabled: island.theme.motionEnabled && island.theme.fades
-            NumberAnimation { duration: island.theme.duration(180) }
-        }
-
         MouseArea {
             anchors.fill: parent
-            onClicked: {
-                if (island.hasTimer || island.hasMedia) island.expanded = !island.expanded;
-            }
+            onClicked: island.toggleExpanded()
         }
 
         RowLayout {
             id: closed
             anchors.centerIn: parent
             spacing: 8
-            opacity: island.expanded ? 0 : 1
+            opacity: island.expanded ? 0 : 1 - island.contentMix
             visible: opacity > 0
-            Behavior on opacity {
-                enabled: island.theme.motionEnabled && island.theme.fades
-                NumberAnimation { duration: island.theme.duration(140) }
-            }
             ShellGlyph {
                 visible: island.hasLevel
                 theme: island.theme
@@ -162,14 +366,10 @@ Item {
                 radius: 3
                 color: Qt.rgba(island.text.r, island.text.g, island.text.b, 0.24)
                 Rectangle {
-                    width: parent.width * Math.max(0, Math.min(100, island.levelMuted ? 0 : island.level)) / 100
+                    width: parent.width * island.displayLevel / 100
                     height: parent.height
                     radius: 3
                     color: island.text
-                    Behavior on width {
-                        enabled: island.theme.motionEnabled
-                        NumberAnimation { duration: island.theme.duration(140); easing.type: Easing.OutCubic }
-                    }
                 }
             }
             Text {
@@ -231,12 +431,8 @@ Item {
             width: Math.max(248, island.targetWidth - 32)
             spacing: 14
             // Kept laid out while hidden, so the pill knows its open size before it starts to grow.
-            opacity: island.expanded ? 1 : 0
+            opacity: island.expanded ? island.contentMix : 0
             enabled: island.expanded
-            Behavior on opacity {
-                enabled: island.theme.motionEnabled && island.theme.fades
-                NumberAnimation { duration: island.theme.duration(200) }
-            }
             RowLayout {
                 visible: island.hasTimer
                 Layout.fillWidth: true
@@ -263,18 +459,18 @@ Item {
                 Button {
                     id: more
                     visible: !!island.timer && island.timer.running
-                    implicitHeight: 44
+                    objectName: "islandAddMinute"
+                    implicitHeight: 48
+                    implicitWidth: 64
                     leftPadding: 14
                     rightPadding: 14
-                    focusPolicy: Qt.NoFocus
+                    focusPolicy: Qt.StrongFocus
                     Accessible.name: "타이머 1분 더하기"
                     onPressed: rest.restart()
                     onClicked: island.timer.add(1)
-                    background: Rectangle {
-                        radius: height / 2
-                        color: Qt.rgba(island.text.r, island.text.g, island.text.b, more.down ? 0.28 : 0.14)
-                    }
+                    background: ActionSurface { id: moreSurface; control: more }
                     contentItem: Text {
+                        transform: Translate { y: moreSurface.contentOffset }
                         text: "+1분"
                         color: island.text
                         verticalAlignment: Text.AlignVCenter
@@ -285,6 +481,7 @@ Item {
                     }
                 }
                 RoundButton {
+                    objectName: "islandCancelTimer"
                     symbol: "window-close"
                     solid: true
                     Accessible.name: "타이머 끄기"

@@ -7,14 +7,35 @@ FocusScope {
     id: view
     required property var stateModel
     readonly property var theme: stateModel.theme
+    property bool snappingMotion: false
+    MotionStyle {
+        id: motion
+        theme: view.theme
+        channel: "sheet"
+        onSignatureChanged: {
+            if (!pageSlide || !pageFade) return;
+            view.cancelGestures();
+            pageSlide.stop();
+            pageFade.stop();
+            view.pageOffset = 0;
+            pageLoader.opacity = 1;
+            view.snappingMotion = true;
+            panel.width = Qt.binding(() => panel.targetWidth);
+            panel.height = Qt.binding(() => panel.targetHeight);
+            view.snappingMotion = false;
+        }
+    }
     property real reveal: 1
     readonly property string shown: stateModel.displayedPage
     readonly property bool full: shown === "apps"
-    readonly property bool quick: shown === "controls" || shown === "appearance" || shown === "notifications" || shown === "memo" || shown === "tips"
+    readonly property bool quick: shown === "controls" || shown === "appearance" || shown === "motion" || shown === "notifications" || shown === "memo" || shown === "tips"
     readonly property bool sub: wide || shown === "notifications" || shown === "memo" || shown === "tips"
-    readonly property bool wide: shown === "appearance"
-    readonly property real motionOffset: (1 - reveal) * theme.travel * (full ? 1.5 : 1)
-                                        * Math.min(1, theme.motionStrength) * (quick ? -1 : 1)
+    readonly property bool wide: shown === "appearance" || shown === "motion"
+    readonly property string backPage: shown === "motion" ? "appearance" : "controls"
+    readonly property bool closing: stateModel.page === ""
+    readonly property real motionOffset: (1 - reveal) * (closing ? motion.exitY : motion.entryY)
+                                        * (full ? 1.25 : 1) * (quick ? -1 : 1)
+    readonly property real motionOffsetX: (1 - reveal) * (closing ? motion.exitX : motion.entryX)
     readonly property int inset: width < 560 ? 8 : 12
     readonly property int pad: full ? (width < 580 ? 16 : 40) : width < 560 ? 16 : 20
     readonly property rect panelBounds: Qt.rect(panel.x, panel.y, panel.width, panel.height)
@@ -23,7 +44,7 @@ FocusScope {
     readonly property int shadowPadding: panelShadow.item ? panelShadow.item.padding : 0
     readonly property bool operationBusy: shown === "windows" && pageLoader.item ? pageLoader.item.operationBusy === true : false
     readonly property bool gesturesEnabled: theme.touchGesturesEnabled !== false && !operationBusy
-    readonly property bool positionalMotion: theme.motionEnabled && theme.reducedMotion !== true && theme.travel > 0
+    readonly property bool positionalMotion: motion.spatial
     readonly property var dismissGesture: quick ? lowerGrip.gesture : upperGrip.gesture
     readonly property bool dragging: dismissGesture.active || backSwipe.active
     property bool gestureClosing: false
@@ -52,16 +73,20 @@ FocusScope {
         target: view
         property: "restingY"
         to: 0
-        duration: view.positionalMotion ? view.theme.duration(220) : 0
-        easing.type: Easing.OutCubic
+        duration: view.positionalMotion ? motion.duration("settle") : 0
+        easing.type: motion.easing("settle")
+        easing.bezierCurve: motion.bezierCurve("settle")
+        easing.overshoot: motion.overshoot
     }
     NumberAnimation {
         id: horizontalRebound
         target: view
         property: "restingX"
         to: 0
-        duration: view.positionalMotion ? view.theme.duration(220) : 0
-        easing.type: Easing.OutCubic
+        duration: view.positionalMotion ? motion.duration("settle") : 0
+        easing.type: motion.easing("settle")
+        easing.bezierCurve: motion.bezierCurve("settle")
+        easing.overshoot: motion.overshoot
     }
     Connections {
         target: view.dismissGesture
@@ -115,7 +140,7 @@ FocusScope {
         closePage();
     }
     function goBack() {
-        if (sub && !operationBusy) stateModel.openPage("controls");
+        if (sub && !operationBusy) stateModel.openPage(backPage);
     }
     // Rotation, interruption and a new page never complete an old gesture.
     onWidthChanged: cancelGestures()
@@ -160,28 +185,42 @@ FocusScope {
     Rectangle {
         id: panel
         readonly property int available: Math.max(1, view.height - 2 * view.inset)
-        x: (view.quick ? view.width - width - view.inset : Math.round((view.width - width) / 2)) + view.dragX
+        x: (view.quick ? view.width - width - view.inset : Math.round((view.width - width) / 2)) + view.dragX + view.motionOffsetX
         y: (view.full ? 0 : view.quick ? view.inset : view.height - height - view.inset)
            + view.motionOffset + view.dragY
-        width: view.full ? Math.min(1120, view.width)
-             : Math.min(view.wide ? 780 : view.quick ? 400 : 760, Math.max(1, view.width - 2 * view.inset))
+        readonly property real targetWidth: view.full ? Math.min(1120, view.width)
+             : Math.min(view.shown === "motion" ? 960 : view.wide ? 780 : view.quick ? 400 : 760, Math.max(1, view.width - 2 * view.inset))
+        width: targetWidth
         // Sheets are as tall as their contents, up to the screen.
-        height: view.full ? view.height
+        readonly property real targetHeight: view.full ? view.height
               : Math.min(available, layout.implicitHeight + 2 * view.pad)
+        height: targetHeight
         radius: view.panelRadius
         antialiasing: radius > 0
         color: view.full ? "transparent" : view.stateModel.panelColor
         // A sheet grows out of the edge it belongs to: the status chip or the dock.
         transformOrigin: view.quick ? Item.TopRight : Item.Bottom
-        scale: view.full || view.theme.travel === 0 ? 1 : 0.94 + 0.06 * Math.min(1.04, view.reveal)
+        scale: view.full || !motion.spatial ? 1 : Math.min(1.025,
+               1 + ((view.closing ? motion.exitScale : motion.entryScale) - 1) * (1 - view.reveal))
         // Moving between the control center and its settings resizes the same sheet.
         Behavior on width {
-            enabled: view.settled && view.theme.motionEnabled && view.theme.travel > 0
-            NumberAnimation { duration: view.theme.duration(260); easing.type: Easing.OutCubic }
+            enabled: view.settled && motion.spatial && !view.snappingMotion
+            NumberAnimation {
+                id: panelWidthMotion
+                duration: motion.duration("settle")
+                // Layout bounds stay monotonic even when the recipe is springy.
+                easing.type: motion.easing("fade")
+                easing.bezierCurve: motion.bezierCurve("fade")
+            }
         }
         Behavior on height {
-            enabled: view.settled && view.theme.motionEnabled && view.theme.travel > 0
-            NumberAnimation { duration: view.theme.duration(260); easing.type: Easing.OutCubic }
+            enabled: view.settled && motion.spatial && !view.snappingMotion
+            NumberAnimation {
+                id: panelHeightMotion
+                duration: motion.duration("settle")
+                easing.type: motion.easing("fade")
+                easing.bezierCurve: motion.bezierCurve("fade")
+            }
         }
         Loader {
             id: panelShadow
@@ -225,8 +264,8 @@ FocusScope {
                     curve: 24
                     plain: true
                     symbol: "go-previous"
-                    label: "제어 센터로 돌아가기"
-                    onClicked: view.stateModel.openPage("controls")
+                    label: view.backPage === "appearance" ? "모양과 움직임으로 돌아가기" : "제어 센터로 돌아가기"
+                    onClicked: view.goBack()
                 }
                 Item {
                     id: titleArea
@@ -253,7 +292,7 @@ FocusScope {
                         Text {
                             Layout.fillWidth: true
                             text: view.shown === "controls" ? Qt.formatTime(view.stateModel.clock.date, "HH:mm")
-                                : view.wide ? "모양과 움직임" : view.shown === "notifications" ? "알림" : view.shown === "memo" ? "메모" : view.shown === "tips" ? "쓰는 법" : "열린 창"
+                                : view.shown === "motion" ? "디저트 모션 스튜디오" : view.wide ? "모양과 움직임" : view.shown === "notifications" ? "알림" : view.shown === "memo" ? "메모" : view.shown === "tips" ? "쓰는 법" : "열린 창"
                             color: view.theme.ink
                             elide: Text.ElideRight
                             font.family: view.theme.fontFamily
@@ -311,22 +350,25 @@ FocusScope {
                     id: pageFade
                     target: pageLoader
                     property: "opacity"
-                    from: view.theme.fades ? 0 : 1
+                    from: motion.entryOpacity
                     to: 1
-                    duration: view.theme.duration(220)
-                    easing.type: Easing.OutCubic
+                    duration: motion.duration("fade")
+                    easing.type: motion.easing("fade")
+                    easing.bezierCurve: motion.bezierCurve("fade")
                 }
                 NumberAnimation {
                     id: pageSlide
                     target: view
                     property: "pageOffset"
-                    from: view.positionalMotion ? view.theme.travel * (view.shown === "controls" ? -2 : 2) : 0
+                    from: view.positionalMotion ? motion.travel * (view.shown === "controls" || view.shown === "appearance" ? -2 : 2) : 0
                     to: 0
-                    duration: view.theme.duration(220)
-                    easing.type: Easing.OutCubic
+                    duration: motion.duration("settle")
+                    easing.type: motion.easing("settle")
+                    easing.bezierCurve: motion.bezierCurve("settle")
+                    easing.overshoot: motion.overshoot
                 }
                 sourceComponent: view.full ? appsPage : view.shown === "controls" ? controlsPage
-                               : view.wide ? appearancePage : view.shown === "notifications" ? notificationsPage
+                               : view.shown === "motion" ? motionPage : view.wide ? appearancePage : view.shown === "notifications" ? notificationsPage
                                : view.shown === "memo" ? memoPage : view.shown === "tips" ? tipsPage : windowsPage
                 Component { id: appsPage; Launcher { stateModel: view.stateModel } }
                 Component { id: controlsPage; Controls { stateModel: view.stateModel } }
@@ -334,6 +376,7 @@ FocusScope {
                 Component { id: notificationsPage; Notifications { stateModel: view.stateModel } }
                 Component { id: memoPage; Memo { stateModel: view.stateModel } }
                 Component { id: tipsPage; Tips { stateModel: view.stateModel } }
+                Component { id: motionPage; MotionSettings { theme: view.theme } }
                 Component {
                     id: appearancePage
                     Item {
@@ -351,6 +394,7 @@ FocusScope {
                                 id: appearance
                                 width: appearanceScroll.width
                                 theme: view.theme
+                                onOpenMotionSettings: view.stateModel.openPage("motion")
                                 blurAvailable: view.stateModel.blurAvailable === true
                                 onSwitchNotifier: toShell => {
                                     view.theme.setOption("shellNotifications", toShell);

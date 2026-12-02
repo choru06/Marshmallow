@@ -14,9 +14,10 @@ for tool in qs python3 busctl; do
     command -v "$tool" >/dev/null || { echo "필수 명령을 찾을 수 없습니다: $tool" >&2; exit 1; }
 done
 for file in shell.qml ScreenShell.qml Surface.qml SurfaceShadow.qml Corner.qml Controls.qml \
-            AppearanceSettings.qml Launcher.qml Windows.qml TouchButton.qml PointerPull.qml ShellGlyph.qml PressSurface.qml Config.qml \
+            AppearanceSettings.qml MotionSettings.qml MotionPreview.qml MotionStyle.qml Launcher.qml Windows.qml TouchButton.qml PointerPull.qml ShellGlyph.qml PressSurface.qml Config.qml \
+            SwipeGesture.qml SheetHandle.qml \
             Segmented.qml Group.qml ListRow.qml LevelBar.qml AdjustRow.qml BatteryState.qml MediaCard.qml MediaState.qml VolumeState.qml Island.qml NotifyCenter.qml ToastCard.qml Notifications.qml Mascot.qml Memo.qml Tips.qml ToastStack.qml TodayCard.qml \
-            bridge.py blur-capability.py design.js app-launch/AppLauncher.qml app-launch/qmldir icons/Fluent.js \
+            bridge.py blur-capability.py design.js motion.js gesture.js app-launch/AppLauncher.qml app-launch/qmldir icons/Fluent.js \
             app-icons/AppIcons.qml app-icons/qmldir app-icons/originals.py \
             icons/apps.svg icons/home.svg icons/windows.svg icons/settings.svg icons/search.svg icons/bell.svg \
             icons/wifi.svg icons/bluetooth.svg icons/next.svg icons/back.svg icons/display.svg icons/battery.svg icons/moon.svg icons/pin.svg icons/lock.svg icons/logout.svg \

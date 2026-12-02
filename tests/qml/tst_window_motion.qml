@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: MIT
+import QtQuick
+import QtTest
+import Quickshell.Io
+import "shell" as Shell
+
+Item {
+    id: root
+    width: 640
+    height: 440
+    Shell.Config { id: theme }
+    QtObject {
+        id: windowState
+        property var theme: root.themeObject
+        property var windows: []
+        property var shortcuts: ["Overview", "Grid View", "Edit Tiles"]
+        property bool pairingVerified: true
+        property bool pairingRequested: false
+        property string windowMessage: ""
+        property string actionMessage: ""
+        property var calls: []
+        function runAction(action, argument) { calls = calls.concat([{action: action, argument: argument}]); }
+    }
+    readonly property var themeObject: theme
+    Component { id: windowsComponent; Shell.Windows { anchors.fill: parent; stateModel: windowState } }
+
+    TestCase {
+        name: "WindowMotion"
+        when: windowShown
+        property var page: null
+        function windowRow(id) { return {id: id, title: "열린 창 " + id, icon: "", appId: "test"}; }
+        function init() {
+            failOnWarning(/.?/);
+            TestFileStore.reset();
+            root.width = 640;
+            root.height = 440;
+            theme.applyOptions(theme.normalized({animationsEnabled: false}));
+            windowState.windows = [windowRow("a"), windowRow("b"), windowRow("c"), windowRow("d")];
+            windowState.calls = [];
+            windowState.pairingRequested = false;
+            windowState.pairingVerified = true;
+            page = createTemporaryObject(windowsComponent, root);
+            verify(page !== null);
+            waitForRendering(page);
+            theme.setOption("animationsEnabled", true);
+            wait(20);
+        }
+        function cleanup() {
+            if (page) page.destroy();
+            page = null;
+            wait(0);
+        }
+        function part(name) {
+            const found = findChild(page, name);
+            verify(found !== null, name);
+            return found;
+        }
+        function slowMotion() {
+            theme.applyStyle("oneui");
+            theme.applyDessert("mochi");
+            theme.setMotionOption("speed", 0.5);
+            theme.setMotionOption("sheetFactor", 2);
+            theme.setMotionOption("entryStyle", "slide");
+            wait(20);
+        }
+        function addWindow(id) {
+            windowState.windows = windowState.windows.concat([windowRow(id)]);
+            part("windowGrid").forceLayout();
+            wait(35);
+            return part("windowCard-" + id);
+        }
+        function atRest(card) {
+            compare(card.animating, false);
+            compare(card.entranceProgress, 1);
+            compare(card.entranceOpacity, 1);
+            compare(card.offsetX, 0);
+            compare(card.offsetY, 0);
+            compare(card.visualScale, 1);
+        }
+        function test_recipe_change_stops_real_entry_and_stays_settled() {
+            slowMotion();
+            const card = addWindow("e");
+            verify(card.animating);
+            verify(card.visualX > 0);
+            const button = part("windowActivate-e");
+            const position = button.mapToItem(page, 0, 0);
+            compare(button.contentItem.scale, 1, "window text is never stretched");
+            theme.applyDessert("sorbet");
+            atRest(card);
+            wait(120);
+            atRest(card);
+            compare(button.mapToItem(page, 0, 0), position, "the hit plane never follows the painted entrance");
+        }
+        function test_press_during_entry_activates_without_waiting() {
+            slowMotion();
+            const card = addWindow("e");
+            verify(card.animating);
+            mouseClick(part("windowActivate-e"), 70, 35);
+            compare(windowState.calls.length, 1);
+            compare(windowState.calls[0].action, "activate");
+            compare(windowState.calls[0].argument, "e");
+            atRest(card);
+        }
+        function test_touch_close_during_entry_does_not_activate_the_window() {
+            slowMotion();
+            const card = addWindow("e");
+            verify(card.animating);
+            const close = part("windowClose-e");
+            const finger = touchEvent(close);
+            finger.press(0, close, close.width / 2, close.height / 2).commit();
+            wait(20);
+            atRest(card);
+            finger.release(0, close, close.width / 2, close.height / 2).commit();
+            compare(windowState.calls.length, 1);
+            compare(windowState.calls[0].action, "close");
+            compare(windowState.calls[0].argument, "e");
+        }
+        function test_reduced_motion_and_disable_finish_inflight_entry() {
+            slowMotion();
+            const card = addWindow("e");
+            verify(card.animating);
+            theme.setOption("reducedMotion", true);
+            atRest(card);
+            wait(100);
+            atRest(card);
+            theme.setOption("reducedMotion", false);
+            const second = addWindow("f");
+            verify(second.animating);
+            theme.setOption("animationsEnabled", false);
+            atRest(second);
+            mouseClick(part("windowActivate-f"), 70, 35);
+            compare(windowState.calls[0].argument, "f");
+        }
+        function test_reflow_keeps_logical_grid_positions_and_is_cancellable() {
+            slowMotion();
+            windowState.windows = [windowRow("d"), windowRow("a"), windowRow("b"), windowRow("c")];
+            part("windowGrid").forceLayout();
+            wait(25);
+            const card = part("windowCard-d");
+            compare(card.x, 0);
+            compare(card.y, 0);
+            verify(card.animating);
+            verify(Math.abs(card.offsetX) <= 32 && Math.abs(card.offsetY) <= 32);
+            verify(card.offsetX !== 0 || card.offsetY !== 0);
+            theme.applyStyle("apple");
+            atRest(card);
+            wait(120);
+            atRest(card);
+            mouseClick(part("windowActivate-d"), 70, 35);
+            compare(windowState.calls[0].argument, "d");
+        }
+        function test_rotation_and_hiding_finish_visual_motion() {
+            slowMotion();
+            windowState.windows = [windowRow("e")].concat(windowState.windows);
+            part("windowGrid").forceLayout();
+            wait(35);
+            const card = part("windowCard-e");
+            root.width = 280;
+            waitForRendering(page);
+            atRest(card);
+            for (const id of ["e", "a", "b"]) {
+                const button = part("windowActivate-" + id);
+                const position = button.mapToItem(page, 0, 0);
+                verify(position.x >= 0 && position.x + button.width <= page.width);
+            }
+            root.width = 640;
+            waitForRendering(page);
+            const next = addWindow("f");
+            verify(next.animating);
+            page.visible = false;
+            atRest(next);
+            wait(120);
+            page.visible = true;
+            atRest(next);
+        }
+        function test_remove_updates_count_immediately_without_waiting_for_motion() {
+            slowMotion();
+            windowState.windows = [windowRow("b"), windowRow("c"), windowRow("d")];
+            part("windowGrid").forceLayout();
+            compare(part("windowGrid").count, 3);
+            mouseClick(part("windowActivate-b"), 70, 35);
+            compare(windowState.calls[0].argument, "b");
+        }
+        function test_pairing_route_remains_immediate_and_respects_busy_state() {
+            slowMotion();
+            addWindow("e");
+            mouseClick(part("windowPairEntry"));
+            compare(page.choosingPair, true);
+            const loader = part("windowPairPanel");
+            tryVerify(() => loader.item !== null);
+            compare(loader.item.capability, true);
+            compare(loader.item.refreshes, 1);
+            atRest(part("windowCard-e"));
+            theme.setOption("reducedMotion", true);
+            compare(page.slide, 1);
+            loader.item.busy = true;
+            compare(part("windowPairBack").enabled, false);
+            loader.item.busy = false;
+            mouseClick(part("windowPairBack"));
+            compare(page.choosingPair, false);
+            compare(page.slide, 0);
+            tryCompare(loader, "item", null);
+        }
+    }
+}

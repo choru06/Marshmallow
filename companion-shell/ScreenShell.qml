@@ -15,22 +15,32 @@ Scope {
     required property var targetScreen
     required property var theme
     required property var clock
+    MotionStyle { id: panelMotion; theme: scene.theme; channel: "sheet" }
     property bool blurAvailable: false
     readonly property color panelColor: theme.surfaceColor(blurAvailable)
     property string page: ""
     property string displayedPage: ""
-    onPageChanged: if (page !== "") displayedPage = page
+    onPageChanged: if (page !== "") { displayedPage = page; capturePending = false; }
     property var shortcuts: []
     property string homeAction: ""
     property var modules: []
     property var sessionActions: []
     property bool captureReady: false
     property bool calendarOpen: false
-    // Take the picture once the sheet has left the screen.
-    Timer { id: captureDelay; interval: 520; onTriggered: scene.runAction("capture", "") }
+    // Wait for the actual closing motion, including slow custom recipes.
+    property bool capturePending: false
+    Timer {
+        id: captureDelay
+        interval: 64
+        onTriggered: if (scene.capturePending && !overlay.visible) {
+            scene.capturePending = false;
+            scene.runAction("capture", "");
+        }
+    }
     function captureScreen() {
+        capturePending = true;
         page = "";
-        captureDelay.restart();
+        if (!overlay.visible) captureDelay.restart();
     }
     property var windows: []
     property bool pairingVerified: false
@@ -253,6 +263,7 @@ Scope {
         function searchApps(text: string): void { scene.initialQuery = text; scene.openPage("apps"); }
         function showWindows(): void { scene.openPage("windows"); }
         function showAppearance(): void { scene.openPage("appearance"); }
+        function showMotion(): void { scene.openPage("motion"); }
         function showMemo(): void { scene.openPage("memo"); }
         function showTips(): void { scene.openPage("tips"); }
         function showCalendar(): void { scene.openPage("controls"); scene.calendarOpen = true; }
@@ -849,6 +860,22 @@ Scope {
     }
     PanelWindow {
         id: dock
+        property bool snappingMotion: false
+        MotionStyle {
+            id: dockMotion
+            objectName: "dockMotion"
+            theme: scene.theme
+            channel: "dock"
+            onSignatureChanged: {
+                if (!bubble) return;
+                dock.snappingMotion = true;
+                dock.reveal = Qt.binding(() => dock.targetReveal);
+                dock.fadeAmount = Qt.binding(() => dock.targetOpacity);
+                dock.swipeOffset = Qt.binding(() => dock.targetSwipeOffset);
+                bubble.scale = Qt.binding(() => bubble.targetScale);
+                dock.snappingMotion = false;
+            }
+        }
         readonly property int contentInset: 8
         readonly property int buttonSize: scene.targetScreen.width < 600 ? 48 : 56
         readonly property int baseHeight: dockRow.implicitHeight + 2 * (contentInset + dockShadow.padding)
@@ -882,18 +909,36 @@ Scope {
             target: scene
             function onDockShownChanged() { if (!scene.dockShown) dock.hideBubble(); }
         }
-        property real reveal: scene.dockShown ? 1 : edgeSwipe.active ? Math.min(1, Math.max(0, -edgeSwipe.translation) / 64) : 0
-        property real swipeOffset: scene.theme.travel > 0 && scene.dockShown ? Math.max(-88, Math.min(64, dockSwipe.translation)) : 0
+        readonly property real targetReveal: scene.dockShown ? 1 : edgeSwipe.active ? Math.min(1, Math.max(0, -edgeSwipe.translation) / 64) : 0
+        property real reveal: targetReveal
+        readonly property real targetOpacity: scene.dockShown ? 1 : edgeSwipe.active
+            ? dockMotion.entryOpacity + (1 - dockMotion.entryOpacity) * Math.min(1, Math.max(0, -edgeSwipe.translation) / 64)
+            : dockMotion.exitOpacity
+        property real fadeAmount: targetOpacity
+        // Opacity never shares the overshooting spatial curve.
+        Behavior on fadeAmount {
+            enabled: !edgeSwipe.active && !dock.snappingMotion
+            NumberAnimation { id: dockOpacityMotion; duration: dockMotion.duration("fade"); easing.type: dockMotion.easing("fade"); easing.bezierCurve: dockMotion.bezierCurve("fade") }
+        }
+        readonly property real targetSwipeOffset: dockMotion.spatial && scene.dockShown ? Math.max(-88, Math.min(64, dockSwipe.translation)) : 0
+        property real swipeOffset: targetSwipeOffset
         Behavior on swipeOffset {
-            enabled: !dockSwipe.active && scene.theme.motionEnabled && scene.theme.travel > 0
-            NumberAnimation { duration: scene.theme.duration(220); easing.type: Easing.OutCubic }
+            enabled: !dockSwipe.active && dockMotion.spatial && !dock.snappingMotion
+            NumberAnimation { id: dockReboundMotion; duration: dockMotion.duration("settle"); easing.type: dockMotion.easing("settle"); easing.bezierCurve: dockMotion.bezierCurve("settle"); easing.overshoot: dockMotion.overshoot }
         }
         Behavior on reveal {
-            enabled: !edgeSwipe.active
+            id: dockRevealBehavior
+            enabled: !edgeSwipe.active && !dock.snappingMotion
             NumberAnimation {
-                duration: scene.theme.duration(scene.dockShown ? Design.openMs : Design.closeMs)
-                easing.type: scene.dockShown ? Easing.OutBack : Easing.OutCubic
-                easing.overshoot: Design.overshoot * scene.theme.motionStrength
+                id: dockRevealMotion
+                objectName: "dockRevealAnimation"
+                // Behavior sets targetValue before starting its job. Depending
+                // on dockShown here can capture the previous role's curve due
+                // to the ordering of bindings responding to the same signal.
+                duration: dockMotion.duration(dockRevealBehavior.targetValue > 0 ? "enter" : "exit")
+                easing.type: dockMotion.easing(dockRevealBehavior.targetValue > 0 ? "enter" : "exit")
+                easing.bezierCurve: dockMotion.bezierCurve(dockRevealBehavior.targetValue > 0 ? "enter" : "exit")
+                easing.overshoot: dockMotion.overshoot
             }
         }
         screen: scene.targetScreen
@@ -927,8 +972,8 @@ Scope {
         WlrLayershell.layer: WlrLayer.Overlay
         Rectangle {
             id: dockBody
-            x: dockShadow.padding
-            y: parent.height - dock.baseHeight + dockShadow.padding + (1 - dock.reveal) * scene.theme.travel * Math.min(1, scene.theme.motionStrength) + dock.swipeOffset
+            x: dockShadow.padding + (1 - dock.reveal) * (scene.dockShown ? dockMotion.entryX : dockMotion.exitX)
+            y: parent.height - dock.baseHeight + dockShadow.padding + (1 - dock.reveal) * (scene.dockShown ? dockMotion.entryY : dockMotion.exitY) + dock.swipeOffset
             width: parent.width - 2 * dockShadow.padding
             height: dock.baseHeight - 2 * dockShadow.padding
             radius: Math.min(width / 2, height / 2)
@@ -936,7 +981,9 @@ Scope {
             color: scene.panelColor
             visible: scene.dockShown || edgeSwipe.active || (scene.theme.motionEnabled && dock.reveal > 0)
             enabled: scene.dockShown
-            opacity: scene.theme.motionEnabled && scene.theme.fades ? Math.max(0, Math.min(1, dock.reveal)) : 1
+            opacity: dockMotion.fade ? Math.max(0, Math.min(1, dock.fadeAmount)) : 1
+            transformOrigin: Item.Bottom
+            scale: dockMotion.spatial ? 1 + ((scene.dockShown ? dockMotion.entryScale : dockMotion.exitScale) - 1) * (1 - Math.min(1.04, dock.reveal)) : 1
             HoverHandler {
                 id: dockHover
                 acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
@@ -1034,6 +1081,7 @@ Scope {
                             QQC.Button {
                                 id: pinned
                                 required property var modelData
+                                required property int index
                                 Layout.preferredWidth: dock.buttonSize
                                 Layout.preferredHeight: dock.buttonSize
                                 padding: 0
@@ -1064,39 +1112,68 @@ Scope {
                                 contentItem: Item {
                                     transform: Translate { x: pinnedFace.contentOffsetX; y: pinnedFace.contentOffset }
                                     Image {
+                                        id: pinnedImage
+                                        objectName: "pinnedImage-" + pinned.modelData.entry.id
+                                        property bool snappingMotion: false
+                                        readonly property real delayFraction: Math.min(0.6, dockMotion.stagger(pinned.index) / Math.max(1, dockMotion.duration("enter")))
+                                        readonly property real itemReveal: !scene.dockShown ? 1 : Math.max(0, Math.min(1, (dock.reveal - delayFraction) / (1 - delayFraction)))
+                                        property real pressScale: pinned.down ? dockMotion.pressedScale : 1
                                         anchors.centerIn: parent
                                         width: 44
                                         height: 44
                                         sourceSize: Qt.size(64, 64)
                                         fillMode: Image.PreserveAspectFit
                                         source: Artwork.AppIcons.source(pinned.modelData.entry, "", "application-x-executable")
-                                        scale: pinned.down && scene.theme.travel > 0 ? 0.88 : 1
-                                        Behavior on scale {
-                                            enabled: scene.theme.motionEnabled
+                                        scale: pressScale * (dockMotion.entryScale + (1 - dockMotion.entryScale) * itemReveal)
+                                        transform: Translate { y: (1 - pinnedImage.itemReveal) * dockMotion.entryY * 0.5 }
+                                        Behavior on pressScale {
+                                            id: pinnedPressBehavior
+                                            enabled: dockMotion.spatial && !pinnedImage.snappingMotion
                                             NumberAnimation {
-                                                duration: scene.theme.duration(pinned.down ? Design.pressMs : Design.releaseMs)
-                                                easing.type: pinned.down ? Easing.OutCubic : Easing.OutBack
-                                                easing.overshoot: 2
+                                                id: pinnedPressMotion
+                                                duration: dockMotion.duration(pinnedPressBehavior.targetValue < 1 ? "press" : "release")
+                                                easing.type: dockMotion.easing(pinnedPressBehavior.targetValue < 1 ? "press" : "release")
+                                                easing.bezierCurve: dockMotion.bezierCurve(pinnedPressBehavior.targetValue < 1 ? "press" : "release")
+                                                easing.overshoot: dockMotion.overshoot
+                                            }
+                                        }
+                                        Connections {
+                                            target: dockMotion
+                                            function onSignatureChanged() {
+                                                pinnedImage.snappingMotion = true;
+                                                pinnedImage.pressScale = Qt.binding(() => pinned.down ? dockMotion.pressedScale : 1);
+                                                pinnedImage.snappingMotion = false;
                                             }
                                         }
                                     }
                                     Rectangle {
+                                        id: runningIndicator
+                                        property bool snappingMotion: false
                                         anchors.horizontalCenter: parent.horizontalCenter
                                         anchors.bottom: parent.bottom
                                         anchors.bottomMargin: 1
                                         opacity: pinned.modelData.running !== "" ? 1 : 0
                                         width: pinned.modelData.running !== "" ? 14 : 4
                                         Behavior on width {
-                                            enabled: scene.theme.motionEnabled
-                                            NumberAnimation { duration: scene.theme.duration(220); easing.type: Easing.OutBack }
+                                            enabled: dockMotion.spatial && !runningIndicator.snappingMotion
+                                            NumberAnimation { duration: dockMotion.duration("settle"); easing.type: dockMotion.easing("settle"); easing.bezierCurve: dockMotion.bezierCurve("settle"); easing.overshoot: dockMotion.overshoot }
                                         }
                                         Behavior on opacity {
-                                            enabled: scene.theme.motionEnabled
-                                            NumberAnimation { duration: scene.theme.duration(160) }
+                                            enabled: dockMotion.fade && !runningIndicator.snappingMotion
+                                            NumberAnimation { duration: dockMotion.duration("fade") }
                                         }
                                         height: 4
                                         radius: 2
                                         color: scene.theme.berry
+                                        Connections {
+                                            target: dockMotion
+                                            function onSignatureChanged() {
+                                                runningIndicator.snappingMotion = true;
+                                                runningIndicator.width = Qt.binding(() => pinned.modelData.running !== "" ? 14 : 4);
+                                                runningIndicator.opacity = Qt.binding(() => pinned.modelData.running !== "" ? 1 : 0);
+                                                runningIndicator.snappingMotion = false;
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1157,11 +1234,12 @@ Scope {
             height: bubbleColumn.implicitHeight + (dock.bubbleMenu ? 20 : 14)
             radius: dock.bubbleMenu ? 18 : height / 2
             color: scene.theme.isDark ? scene.theme.card : scene.theme.ink
-            scale: dock.bubbleShown ? 1 : 0.9
+            readonly property real targetScale: dock.bubbleShown || !dockMotion.spatial ? 1 : dockMotion.entryScale
+            scale: targetScale
             transformOrigin: Item.Bottom
             Behavior on scale {
-                enabled: scene.theme.motionEnabled && scene.theme.travel > 0
-                NumberAnimation { duration: scene.theme.duration(200); easing.type: Easing.OutBack }
+                enabled: dockMotion.spatial && !dock.snappingMotion
+                NumberAnimation { id: bubbleMotion; duration: dockMotion.duration("enter"); easing.type: dockMotion.easing("enter"); easing.bezierCurve: dockMotion.bezierCurve("enter"); easing.overshoot: dockMotion.overshoot }
             }
             Column {
                 id: bubbleColumn
@@ -1284,6 +1362,7 @@ Scope {
         onVisibleChanged: if (!visible) {
             if (scene.notificationPhase === "closing") Qt.callLater(scene.beginNotificationAction);
             if (scene.dockPending) Qt.callLater(scene.finishDockReveal);
+            if (scene.capturePending) captureDelay.restart();
         }
         color: "transparent"
         // Keep the dismissible backdrop while passing the sheet's soft shadow
@@ -1322,15 +1401,34 @@ Scope {
             anchors.fill: parent
             active: overlay.visible
             focus: true
+            property bool snappingMotion: false
             property real reveal: scene.page === "" ? 0 : 1
+            property real fadeAmount: scene.page === "" ? panelMotion.exitOpacity : 1
             Behavior on reveal {
+                id: panelRevealBehavior
+                enabled: !content.snappingMotion
                 NumberAnimation {
-                    duration: scene.theme.duration(scene.page === "" ? Design.closeMs : Design.openMs)
-                    easing.type: scene.page === "" ? Easing.OutCubic : Easing.OutBack
-                    easing.overshoot: Design.overshoot * scene.theme.motionStrength
+                    id: panelRevealMotion
+                    duration: panelMotion.duration(panelRevealBehavior.targetValue > 0 ? "enter" : "exit")
+                    easing.type: panelMotion.easing(panelRevealBehavior.targetValue > 0 ? "enter" : "exit")
+                    easing.bezierCurve: panelMotion.bezierCurve(panelRevealBehavior.targetValue > 0 ? "enter" : "exit")
+                    easing.overshoot: panelMotion.overshoot
                 }
             }
-            opacity: scene.theme.motionEnabled && scene.theme.fades ? Math.max(0, Math.min(1, reveal)) : 1
+            Behavior on fadeAmount {
+                enabled: !content.snappingMotion
+                NumberAnimation { id: panelOpacityMotion; duration: panelMotion.duration("fade"); easing.type: panelMotion.easing("fade"); easing.bezierCurve: panelMotion.bezierCurve("fade") }
+            }
+            Connections {
+                target: panelMotion
+                function onSignatureChanged() {
+                    content.snappingMotion = true;
+                    content.reveal = Qt.binding(() => scene.page === "" ? 0 : 1);
+                    content.fadeAmount = Qt.binding(() => scene.page === "" ? panelMotion.exitOpacity : 1);
+                    content.snappingMotion = false;
+                }
+            }
+            opacity: panelMotion.fade ? Math.max(0, Math.min(1, fadeAmount)) : 1
             enabled: scene.page !== ""
             sourceComponent: Surface { stateModel: scene; reveal: content.reveal }
         }

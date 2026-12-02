@@ -2,7 +2,6 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import Quickshell
 import Quickshell.Wayland
-import "design.js" as Design
 
 // Notification popups, stacked under the status chip on the first screen.
 PanelWindow {
@@ -49,21 +48,6 @@ PanelWindow {
                 Connections {
                     target: toast.modelData
                     function onClosed() { shell.notify.dismissPopup(toast.modelData); }
-                }
-                opacity: 0
-                transform: Translate { id: slide; x: toast.moving ? 36 : 0 }
-                Component.onCompleted: arrive.start()
-                onMovingChanged: {
-                    if (!moving) {
-                        arrive.stop();
-                        slide.x = 0;
-                        opacity = 1;
-                    }
-                }
-                ParallelAnimation {
-                    id: arrive
-                    NumberAnimation { target: toast; property: "opacity"; to: 1; duration: shell.theme.fades ? shell.theme.duration(200) : 0 }
-                    NumberAnimation { target: slide; property: "x"; to: 0; duration: toast.moving ? shell.theme.duration(Design.openMs) : 0; easing.type: Easing.OutBack; easing.overshoot: Design.overshoot }
                 }
             }
         }

@@ -23,6 +23,10 @@ Item {
         property bool fades: true
         property bool touchGesturesEnabled: true
         property real motionStrength: 1
+        property string motionBase: "house"
+        property string motionDessert: "marshmallow"
+        property var motionOverrides: ({})
+        property int durationLimit: 80
         readonly property real travel: motionEnabled && !reducedMotion ? 12 : 0
         property int radius: 16
         property string fontFamily: "sans"
@@ -32,7 +36,7 @@ Item {
         property bool styleApps: false
         property string flavour: "Strawberry"
         function fontAxes(weight) { return {}; }
-        function duration(ms) { return motionEnabled ? Math.min(ms, 80) : 0; }
+        function duration(ms) { return motionEnabled ? Math.min(ms, durationLimit) : 0; }
         function surfaceColor(blur) { return paper; }
         function setOption(key, value) { testTheme[key] = value; }
     }
@@ -51,12 +55,17 @@ Item {
         when: windowShown
         property var scene: null
         function init() {
+            failOnWarning(/.?/);
             root.width = 800;
             root.height = 600;
             testTheme.motionEnabled = true;
             testTheme.reducedMotion = false;
             testTheme.touchGesturesEnabled = true;
             testTheme.dockAutoHide = true;
+            testTheme.motionBase = "house";
+            testTheme.motionDessert = "marshmallow";
+            testTheme.motionOverrides = {};
+            testTheme.durationLimit = 80;
             scene = createTemporaryObject(dockComponent, root);
             verify(scene !== null);
             const entries = [];
@@ -218,6 +227,75 @@ Item {
             release(touch);
             compare(scene.page, "");
             tryCompare(part("dock"), "swipeOffset", 0);
+        }
+        function test_changing_recipe_during_opening_finishes_at_rest() {
+            scene.dismissDock();
+            wait(120);
+            testTheme.durationLimit = 1200;
+            wait(25);
+            scene.revealDock(false, true);
+            compare(part("dockRevealAnimation").easing.type, part("dockMotion").easing("enter"));
+            compare(part("dockRevealAnimation").duration, part("dockMotion").duration("enter"));
+            wait(45);
+            verify(part("dock").reveal > 0 && part("dock").reveal < 1,
+                   "opening reveal=" + part("dock").reveal + " requested=" + scene.dockRequested + " shown=" + scene.dockShown + " page=" + scene.page + " duration=" + part("dockMotion").duration("enter"));
+            testTheme.motionDessert = "pudding";
+            wait(0);
+            compare(part("dock").reveal, 1);
+            compare(part("dockBody").scale, 1);
+            compare(part("dockBody").opacity, 1);
+        }
+        function test_disabling_motion_while_closing_hides_immediately() {
+            testTheme.durationLimit = 1200;
+            scene.dismissDock();
+            wait(20);
+            verify(part("dock").reveal > 0);
+            testTheme.motionEnabled = false;
+            wait(0);
+            compare(part("dock").reveal, 0);
+            compare(part("dockBody").visible, false);
+            compare(part("dockBody").scale, 1);
+        }
+        function test_bouncy_dock_has_monotonic_opacity() {
+            scene.dismissDock();
+            wait(120);
+            testTheme.durationLimit = 1200;
+            testTheme.motionOverrides = {curve: "spring", elasticity: 2, damping: 0, dockFactor: 2};
+            wait(25);
+            scene.revealDock(false, true);
+            let previousOpacity = 0;
+            let overshot = false;
+            for (let i = 0; i < 36; ++i) {
+                wait(20);
+                const body = part("dockBody");
+                verify(body.opacity >= previousOpacity - 0.001, "opacity does not inherit the spring rebound");
+                verify(body.opacity >= 0 && body.opacity <= 1);
+                previousOpacity = body.opacity;
+                overshot = overshot || part("dock").reveal > 1.001;
+            }
+            verify(overshot, "the spatial spring was exercised; reveal=" + part("dock").reveal + " requested=" + scene.dockRequested + " shown=" + scene.dockShown + " duration=" + part("dockMotion").duration("enter"));
+            compare(part("dockBody").opacity, 1);
+            compare(part("dock").reveal, 1);
+        }
+        function test_pinned_icon_uses_distinct_press_and_spring_release_curves() {
+            testTheme.durationLimit = 1200;
+            testTheme.motionDessert = "jelly";
+            testTheme.motionOverrides = {curve: "spring", elasticity: 2, damping: 0, dockFactor: 2};
+            const icon = part("pinnedImage-test.app0");
+            const button = part("pinned-test.app0");
+            const motion = part("dockMotion");
+            mousePress(button);
+            wait(motion.duration("press") + 35);
+            fuzzyCompare(icon.pressScale, motion.pressedScale, 0.001, "the press uses its short monotonic curve");
+            mouseRelease(button);
+            let overshot = false;
+            for (let elapsed = 0; elapsed < motion.duration("release") + 80; elapsed += 20) {
+                wait(20);
+                overshot = overshot || icon.pressScale > 1.001;
+            }
+            verify(overshot, "the release uses the spring instead of retaining the previous press curve");
+            fuzzyCompare(icon.pressScale, 1, 0.001);
+            compare(scene.launches, 1);
         }
     }
 }

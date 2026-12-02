@@ -23,6 +23,10 @@ Item {
         property bool touchGesturesEnabled: true
         property bool fades: true
         property real motionStrength: 1
+        property string motionBase: "house"
+        property string motionDessert: "marshmallow"
+        property var motionOverrides: ({})
+        property int durationLimit: 60
         property real travel: motionEnabled && !reducedMotion ? 12 : 0
         property int radius: 16
         property int edgeRadius: 16
@@ -31,7 +35,7 @@ Item {
         property string settingsMessage: ""
         property var typeScale: ({caption: 13, control: 15, body: 16})
         function fontAxes(weight) { return {}; }
-        function duration(ms) { return motionEnabled ? Math.min(ms, 60) : 0; }
+        function duration(ms) { return motionEnabled ? Math.min(ms, durationLimit) : 0; }
     }
     QtObject { id: clock; property date date: new Date(2026, 11, 2, 10, 30) }
     QtObject {
@@ -63,6 +67,11 @@ Item {
             theme.motionEnabled = true;
             theme.reducedMotion = false;
             theme.touchGesturesEnabled = true;
+            theme.motionBase = "house";
+            theme.motionDessert = "marshmallow";
+            theme.motionOverrides = {};
+            theme.durationLimit = 60;
+            surface.reveal = 1;
             state.busy = false;
             root.width = 1000;
             root.height = 800;
@@ -205,6 +214,47 @@ Item {
             compare(state.page, "controls");
             keyClick(Qt.Key_Escape);
             compare(state.page, "");
+        }
+        function test_motion_studio_has_its_own_back_destination() {
+            state.openPage("motion");
+            waitForRendering(surface);
+            verify(surface.wide && surface.quick);
+            surface.forceActiveFocus();
+            keyClick(Qt.Key_Left, Qt.AltModifier);
+            compare(state.page, "appearance");
+            surface.goBack();
+            compare(state.page, "controls");
+        }
+        function test_custom_entry_and_exit_use_the_requested_axes() {
+            theme.motionOverrides = {entryStyle: "slide", exitStyle: "fade"};
+            surface.reveal = 0.25;
+            verify(surface.motionOffsetX > 0);
+            compare(surface.motionOffset, 0);
+            state.page = "";
+            compare(surface.motionOffsetX, 0);
+            compare(surface.motionOffset, 0);
+            surface.reveal = 1;
+        }
+        function test_recipe_change_finishes_a_canceled_pull() {
+            theme.durationLimit = 1200;
+            const touch = begin(grip(), 0, -36);
+            wait(180);
+            release(touch);
+            verify(Math.abs(surface.dragY) > 0.5, "long rebound is in progress");
+            theme.motionDessert = "jelly";
+            wait(0);
+            compare(surface.dragY, 0);
+            compare(surface.dragX, 0);
+            compare(state.page, "controls");
+        }
+        function test_reduced_motion_during_pull_does_not_commit_it() {
+            const touch = begin(grip(), 0, -120);
+            verify(surface.dragging);
+            theme.reducedMotion = true;
+            release(touch);
+            compare(surface.dragY, 0);
+            compare(surface.dragX, 0);
+            compare(state.page, "controls");
         }
     }
 }

@@ -26,6 +26,9 @@ Item {
         property bool reducedMotion: false
         property bool touchGesturesEnabled: true
         property bool fades: false
+        property string motionBase: "house"
+        property string motionDessert: "marshmallow"
+        property var motionOverrides: ({})
         property real motionStrength: 1
         property real travel: 12
         property int radius: 16
@@ -83,6 +86,10 @@ Item {
             notificationTheme.motionEnabled = true;
             notificationTheme.reducedMotion = false;
             notificationTheme.touchGesturesEnabled = true;
+            notificationTheme.fades = false;
+            notificationTheme.motionBase = "house";
+            notificationTheme.motionDessert = "marshmallow";
+            notificationTheme.motionOverrides = ({});
             notificationTheme.travel = 12;
             root.defaultCalls = 0;
             root.actionCalls = 0;
@@ -227,8 +234,8 @@ Item {
         function test_popup_expiry_waits_for_touch_and_restarts_after_release() {
             const card = makeCard({floating: true});
             const timer = findChild(card, "notificationExpiry");
+            tryCompare(timer, "running", true, 1000, "the reading window starts after arrival");
             timer.interval = 120;
-            verify(timer.running);
             const seq = touchEvent(card);
             seq.press(0, card, 100, 36).commit();
             tryCompare(card, "interacting", true);
@@ -257,6 +264,94 @@ Item {
             horizontalDrag(card, 260, 70);
             compare(swiped.count, 1, "reduced motion does not wait for positional animation");
             compare(card.dragOffset, 0, "no positional movement in reduced motion");
+        }
+
+        function test_popup_move_and_fade_are_independent() {
+            const spatial = makeCard({floating: true});
+            verify(spatial.arriving);
+            compare(spatial.entranceOpacity, 1, "turning fades off does not disable movement");
+            verify(spatial.entranceOffset.x !== 0 || spatial.entranceOffset.y !== 0);
+            spatial.finishEntrance();
+            spatial.destroy();
+            notificationTheme.fades = true;
+            notificationTheme.reducedMotion = true;
+            const faded = makeCard({floating: true});
+            compare(faded.entranceOffset.x, 0);
+            compare(faded.entranceOffset.y, 0);
+            compare(findChild(faded, "notificationSurface").scale, 1);
+            tryCompare(faded, "entranceOpacity", 1, 500);
+        }
+
+        function test_motion_settings_settle_arrival_and_restart_reading_window() {
+            notificationTheme.fades = true;
+            const card = makeCard({floating: true});
+            const timer = findChild(card, "notificationExpiry");
+            verify(card.arriving);
+            compare(timer.running, false);
+            notificationTheme.motionDessert = "jelly";
+            compare(card.arriving, false);
+            compare(card.entranceProgress, 1);
+            compare(card.entranceOpacity, 1);
+            compare(card.entranceOffset.x, 0);
+            compare(card.entranceOffset.y, 0);
+            compare(timer.running, true);
+            wait(400);
+            compare(card.entranceOpacity, 1, "stopped groups cannot resume writing opacity");
+        }
+
+        function test_touch_interrupts_popup_arrival_at_fixed_input_coordinates() {
+            notificationTheme.fades = true;
+            const card = makeCard({floating: true});
+            const seq = touchEvent(card);
+            seq.press(0, card, 90, 36).commit();
+            tryCompare(card, "arriving", false);
+            compare(card.entranceOffset.x, 0);
+            seq.move(0, card, 140, 36).commit();
+            wait(30);
+            seq.move(0, card, 260, 36).commit();
+            wait(30);
+            verify(card.dragOffset > 140, "the live pointer is never eased");
+            seq.release(0, card, 260, 36).commit();
+            tryCompare(swiped, "count", 1);
+            compare(root.defaultCalls, 0);
+        }
+
+        function test_reflow_has_a_fixed_input_plane_and_stops_when_motion_is_disabled() {
+            const card = makeCard();
+            const surface = findChild(card, "notificationSurface");
+            const originalY = card.y;
+            card.y += 80;
+            compare(card.y, originalY + 80, "layout reaches its logical target immediately");
+            verify(surface.y < 0, "only the painted card eases from the old position");
+            notificationTheme.motionEnabled = false;
+            compare(surface.y, 0);
+            compare(card.stackOffsetY, 0);
+            wait(400);
+            compare(surface.y, 0, "disabled motion cannot be overwritten by an old reflow");
+        }
+
+        function test_changing_recipe_during_dismissal_reports_once() {
+            notificationTheme.fades = true;
+            const card = makeCard();
+            card.dismissWithSwipe(1);
+            compare(card.dismissing, true);
+            notificationTheme.motionDessert = "caramel";
+            compare(swiped.count, 1);
+            wait(500);
+            compare(swiped.count, 1, "stopping a departure must not deliver a duplicate action");
+        }
+
+        function test_automatic_expiry_uses_exit_style_without_dismissing_history() {
+            notificationTheme.motionOverrides = ({exitStyle: "shrink"});
+            const card = makeCard({floating: true});
+            card.finishEntrance();
+            card.expirePopup();
+            compare(card.dismissing, true);
+            compare(card.dismissalReason, "expired");
+            tryVerify(() => card.dismissalScale < 1);
+            tryCompare(expired, "count", 1);
+            compare(swiped.count, 0);
+            compare(root.dismissCalls, 0);
         }
 
         function test_history_vertical_flick_scrolls_without_dismiss_or_activation() {

@@ -23,6 +23,10 @@ Item {
         property bool isDark: false
         property bool motionEnabled: false
         property bool fades: false
+        property bool reducedMotion: false
+        property string motionBase: "house"
+        property string motionDessert: "marshmallow"
+        property var motionOverrides: ({})
         property real motionStrength: 1
         property real travel: 0
         property int radius: 16
@@ -46,6 +50,7 @@ Item {
         property string actionMessage: ""
         property var notify: null
         property bool captureReady: false
+        function openPage(next) { page = next; }
     }
     Component {
         id: launcherComponent
@@ -70,6 +75,10 @@ Item {
             testTheme.pinnedApps = [];
             testTheme.recentApps = [];
             testTheme.motionEnabled = false;
+            testTheme.reducedMotion = false;
+            testTheme.motionBase = "house";
+            testTheme.motionDessert = "marshmallow";
+            testTheme.motionOverrides = ({});
             testTheme.travel = 0;
             testTheme.fades = false;
             testTheme.touchGesturesEnabled = true;
@@ -239,6 +248,102 @@ Item {
             compare(frame.settleOffset, 0, "the grouped animation cannot resume writing the offset");
             testTheme.motionEnabled = false;
             compare(frame.opacity, 1);
+        }
+        function test_motion_quick_actions_open_the_recipe_page() {
+            const search = part("appSearch");
+            for (const query of ["모션", "움직임", "디저트", "motion"]) {
+                scene.page = "apps";
+                search.text = query;
+                compare(launcher.actions.length, 1);
+                launcher.actions[0].run();
+                compare(scene.page, "motion");
+            }
+        }
+        function test_stagger_is_bounded_to_visible_items_and_stops_on_setting_change() {
+            testTheme.motionEnabled = true;
+            testTheme.fades = true;
+            testTheme.travel = 12;
+            testTheme.motionOverrides = ({stagger: 60});
+            const grid = part("appGrid");
+            launcher.beginAppearance();
+            let animated = 0;
+            for (let index = 0; index < grid.count; ++index) {
+                const cell = grid.itemAtIndex(index);
+                if (!cell) continue;
+                if (cell.appearing) {
+                    animated++;
+                    verify(cell.y < grid.contentY + grid.height && cell.y + cell.height > grid.contentY);
+                    verify(cell.appearanceDelay <= 180, "stagger has a fixed total wait bound");
+                }
+            }
+            verify(animated > 1 && animated <= 12, "only a small visible batch animates");
+            testTheme.reducedMotion = true;
+            for (let index = 0; index < grid.count; ++index) {
+                const cell = grid.itemAtIndex(index);
+                if (!cell) continue;
+                compare(cell.appearing, false);
+                compare(cell.appearance, 1);
+                compare(cell.appearanceOpacity, 1);
+            }
+            wait(250);
+            compare(grid.itemAtIndex(0).appearance, 1, "a queued stagger cannot resume after reduction");
+        }
+        function test_fade_only_entry_does_not_move_or_stretch_the_grid() {
+            testTheme.motionEnabled = true;
+            testTheme.fades = true;
+            testTheme.travel = 12;
+            testTheme.motionOverrides = ({entryStyle: "fade"});
+            launcher.chooseCategory(1, 1);
+            const frame = part("appGridFrame");
+            const grid = part("appGrid");
+            compare(launcher.enteringSpatial, false);
+            compare(frame.settleOffset, 0);
+            compare(frame.settleY, 0);
+            compare(frame.settleScale, 1);
+            wait(0);
+            compare(grid.itemAtIndex(0).appearance, 1);
+            tryCompare(grid.itemAtIndex(0), "appearanceOpacity", 1, 500);
+        }
+        function test_touch_settles_appearance_and_category_preview_tracks_immediately() {
+            testTheme.motionEnabled = true;
+            testTheme.travel = 12;
+            testTheme.motionDessert = "jelly";
+            launcher.beginAppearance();
+            const frame = part("appGridFrame");
+            const grid = part("appGrid");
+            const finger = touchEvent(frame);
+            finger.press(0, frame, 280, 100).commit();
+            compare(grid.itemAtIndex(0).appearing, false);
+            finger.move(0, frame, 240, 100).commit();
+            wait(100);
+            finger.move(0, frame, 200, 100).commit();
+            wait(100);
+            verify(Math.abs(frame.dragOffset + 20) < 1, "live drag has no animation lag");
+            finger.release(0, frame, 200, 100).commit();
+            tryCompare(frame, "dragOffset", 0, 1000);
+            compare(launcher.category, "");
+            compare(scene.page, "apps");
+        }
+        function test_recipe_change_settles_category_and_visible_menu() {
+            testTheme.motionEnabled = true;
+            testTheme.travel = 12;
+            testTheme.fades = true;
+            testTheme.motionOverrides = ({entryStyle: "zoom"});
+            launcher.chooseCategory(1, 1);
+            const frame = part("appGridFrame");
+            verify(frame.settleScale < 1);
+            testTheme.motionDessert = "caramel";
+            compare(frame.settleScale, 1);
+            compare(frame.settleOffset, 0);
+            compare(frame.settleY, 0);
+            compare(frame.opacity, 1);
+            mouseClick(part("appOptions-0"));
+            const menu = part("appContextMenu");
+            tryCompare(menu, "opened", true);
+            testTheme.motionEnabled = false;
+            compare(menu.opacity, 1);
+            wait(300);
+            compare(menu.opacity, 1);
         }
         function test_compact_recents_keep_touch_targets_and_scroll() {
             root.width = 360;

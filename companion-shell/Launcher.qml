@@ -11,6 +11,57 @@ ColumnLayout {
     id: library
     required property var stateModel
     readonly property var theme: stateModel.theme
+    property bool motionReady: false
+    readonly property bool enteringSpatial: launcherMotion.spatial
+        && (launcherMotion.entryX !== 0 || launcherMotion.entryY !== 0 || launcherMotion.entryScale !== 1)
+    property int appearanceEpoch: 0
+    signal settleAppearances()
+    onSettleAppearances: appearanceEpoch++
+    MotionStyle {
+        id: launcherMotion
+        theme: library.theme
+        channel: "launcher"
+        onSignatureChanged: if (library.motionReady) library.finishMotion()
+    }
+    Component.onCompleted: {
+        motionReady = true;
+        queueAppearance();
+    }
+    function queueAppearance() {
+        const requested = appearanceEpoch;
+        Qt.callLater(() => { if (requested === appearanceEpoch) beginAppearance(); });
+    }
+    function finishMotion() {
+        categoryEnter.stop();
+        categoryFade.stop();
+        gestureRebound.stop();
+        menuArrival.stop();
+        gridFrame.settleOffset = 0;
+        gridFrame.settleY = 0;
+        gridFrame.settleScale = 1;
+        gridFrame.restingDrag = 0;
+        gridFrame.opacity = 1;
+        appMenu.opacity = 1;
+        settleAppearances();
+    }
+    function beginAppearance() {
+        settleAppearances();
+        if ((!enteringSpatial && !launcherMotion.fade) || grid.moving || categorySwipe.pressed || appMenu.visible) return;
+        grid.forceLayout();
+        // Only items already visible take part; scrolling never queues animations.
+        const first = Math.max(0, Math.floor(grid.contentY / grid.cellHeight) * grid.columns);
+        const limit = Math.min(grid.count, first + Math.ceil(grid.height / grid.cellHeight) * grid.columns);
+        for (let index = first; index < limit && index < first + 12; ++index) {
+            const item = grid.itemAtIndex(index);
+            if (item && item.y + item.height > grid.contentY && item.y < grid.contentY + grid.height)
+                item.appear(index - first);
+        }
+    }
+    function returnCategoryDrag() {
+        gestureRebound.stop();
+        if (launcherMotion.spatial) gestureRebound.restart();
+        else gridFrame.restingDrag = 0;
+    }
     property string category: ""
     readonly property var categories: [
         ["", "전체"], ["Office", "사무"], ["Graphics", "그래픽"],
@@ -26,12 +77,24 @@ ColumnLayout {
     onHeightChanged: if (appMenu) appMenu.close()
 
     function chooseCategory(index, direction) {
-        if (index < 0 || index >= categories.length || index === categoryIndex) return;
+        if (index < 0 || index >= categories.length || index === categoryIndex) {
+            returnCategoryDrag();
+            return;
+        }
         appMenu.close();
-        categoryEnter.stop();
+        finishMotion();
         category = categories[index][0];
-        gridFrame.settleOffset = theme.travel > 0 ? direction * Math.min(18, theme.travel) : 0;
-        categoryEnter.restart();
+        if (enteringSpatial) {
+            gridFrame.settleOffset = direction * launcherMotion.entryX;
+            gridFrame.settleY = launcherMotion.entryY;
+            gridFrame.settleScale = launcherMotion.entryScale;
+            categoryEnter.restart();
+        }
+        if (launcherMotion.fade) {
+            gridFrame.opacity = 1 - (1 - launcherMotion.entryOpacity) * 0.25;
+            categoryFade.restart();
+        }
+        queueAppearance();
         Qt.callLater(() => {
             const chip = categoryButtons.itemAt(index);
             if (!chip) return;
@@ -84,7 +147,8 @@ ColumnLayout {
         offer(["집중", "focus"], "25분 집중 시작", "알림 팝업을 숨깁니다", "moon", () => { s.shellTimer.startFocus(25); s.page = ""; });
         offer(["메모", "memo", "note"], "메모 열기", "", "edit", () => s.openPage("memo"));
         offer(["제어", "설정", "control"], "제어 센터 열기", "", "configure", () => s.openPage("controls"));
-        offer(["모양", "테마", "색", "theme"], "모양과 움직임 열기", "", "preferences-desktop-color", () => s.openPage("appearance"));
+        offer(["모양", "테마", "색", "theme"], "모양 열기", "", "preferences-desktop-color", () => s.openPage("appearance"));
+        offer(["모션", "움직임", "디저트", "motion"], "디저트 모션 열기", "눌림과 움직임을 조절합니다", "preferences-desktop-color", () => s.openPage("motion"));
         offer(["달력", "calendar"], "달력 보기", "", "configure", () => { s.openPage("controls"); s.calendarOpen = true; });
         offer(["열린", "창", "window"], "열린 창 보기", "", "preferences-system-windows", () => s.openPage("windows"));
         if (s.notify) offer(["알림", "notification"], "알림 보기", "", "notifications", () => s.openPage("notifications"));
@@ -152,37 +216,46 @@ ColumnLayout {
         id: categoryEnter
         NumberAnimation {
             target: gridFrame
-            property: "settleOffset"
+            properties: "settleOffset,settleY"
             to: 0
-            duration: library.theme.duration(200)
-            easing.type: Easing.OutCubic
+            duration: launcherMotion.duration("enter")
+            easing.type: launcherMotion.easing("enter")
+            easing.bezierCurve: launcherMotion.bezierCurve("enter")
+            easing.overshoot: launcherMotion.overshoot
         }
         NumberAnimation {
             target: gridFrame
-            property: "opacity"
-            from: library.theme.fades ? 0.72 : 1
+            property: "settleScale"
             to: 1
-            duration: library.theme.duration(160)
-            easing.type: Easing.OutCubic
+            duration: launcherMotion.duration("enter")
+            easing.type: launcherMotion.easing("enter")
+            easing.bezierCurve: launcherMotion.bezierCurve("enter")
+            easing.overshoot: launcherMotion.overshoot
         }
     }
-    Connections {
-        target: library.theme
-        function onTravelChanged() {
-            if (library.theme.travel === 0) {
-                // Grouped animations must be stopped through their owner.
-                categoryEnter.stop();
-                gridFrame.settleOffset = 0;
-                gridFrame.opacity = 1;
-            }
-        }
-        function onMotionEnabledChanged() {
-            if (!library.theme.motionEnabled) {
-                categoryEnter.stop();
-                gridFrame.settleOffset = 0;
-                gridFrame.opacity = 1;
-            }
-        }
+    NumberAnimation {
+        id: categoryFade
+        target: gridFrame
+        property: "opacity"
+        to: 1
+        duration: launcherMotion.duration("fade")
+    }
+    NumberAnimation {
+        id: gestureRebound
+        target: gridFrame
+        property: "restingDrag"
+        to: 0
+        duration: launcherMotion.duration("settle")
+        easing.type: launcherMotion.easing("settle")
+        easing.bezierCurve: launcherMotion.bezierCurve("settle")
+        easing.overshoot: launcherMotion.overshoot
+    }
+    NumberAnimation {
+        id: menuArrival
+        target: appMenu
+        property: "opacity"
+        to: 1
+        duration: launcherMotion.duration("fade")
     }
 
     component AppMenuItem: MenuItem {
@@ -223,18 +296,15 @@ ColumnLayout {
             border.color: library.theme.stroke
             SurfaceShadow { anchors.fill: parent; z: -1; dark: library.theme.isDark; cornerRadius: 20 }
         }
-        enter: Transition {
-            NumberAnimation {
-                property: "opacity"
-                from: library.theme.fades ? 0 : 1
-                to: 1
-                duration: library.theme.duration(140)
-                easing.type: Easing.OutCubic
-            }
+        // A standalone arrival can be settled immediately when preferences change.
+        enter: Transition {}
+        exit: Transition {}
+        onAboutToShow: {
+            library.settleAppearances();
+            appMenu.opacity = launcherMotion.entryOpacity;
+            if (launcherMotion.fade) menuArrival.restart();
         }
-        exit: Transition {
-            NumberAnimation { property: "opacity"; to: library.theme.fades ? 0 : 1; duration: library.theme.duration(100) }
-        }
+        onAboutToHide: { menuArrival.stop(); appMenu.opacity = 1; }
         onClosed: {
             if (library.menuByKeyboard && library.menuSource)
                 library.menuSource.forceActiveFocus(Qt.PopupFocusReason);
@@ -306,7 +376,7 @@ ColumnLayout {
                 }
             }
             Keys.onDownPressed: library.focusEntry(0)
-            onTextChanged: appMenu.close()
+            onTextChanged: { appMenu.close(); library.settleAppearances(); }
             onAccepted: {
                 if (inputMethodComposing) return;
                 // An app that matches comes first. With none, Enter runs the first shell action.
@@ -582,6 +652,12 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.fillHeight: true
         property real settleOffset: 0
+        property real settleY: 0
+        property real settleScale: 1
+        property real restingDrag: 0
+        property real initialDrag: 0
+        readonly property real dragOffset: !launcherMotion.spatial ? 0 : categorySwipe.active
+            ? initialDrag + Math.max(-28, Math.min(28, categorySwipe.translation * 0.25)) : restingDrag
         SwipeGesture {
             id: categorySwipe
             objectName: "categorySwipe"
@@ -590,6 +666,17 @@ ColumnLayout {
             axis: Qt.Horizontal
             enabled: library.theme.touchGesturesEnabled !== false && !appMenu.visible
             commitDistance: Math.min(120, Math.max(64, width * 0.16))
+            onPressedChanged: {
+                if (pressed) {
+                    const continuation = gridFrame.dragOffset;
+                    library.finishMotion();
+                    gridFrame.initialDrag = continuation;
+                    gridFrame.restingDrag = continuation;
+                } else if (!active) Qt.callLater(() => { if (!categorySwipe.pressed) library.returnCategoryDrag(); });
+            }
+            onActiveChanged: if (!active)
+                gridFrame.restingDrag = gridFrame.initialDrag + Math.max(-28, Math.min(28, translation * 0.25))
+            onCanceled: library.returnCategoryDrag()
             onCommitted: direction => library.chooseCategory(library.categoryIndex + (direction < 0 ? 1 : -1), direction < 0 ? 1 : -1)
         }
         GridView {
@@ -600,15 +687,10 @@ ColumnLayout {
             height: gridFrame.height
             clip: true
             transform: [
-                Translate { x: library.theme.travel > 0 ? gridFrame.settleOffset : 0 },
-                Translate {
-                    x: library.theme.travel > 0 ? Math.max(-28, Math.min(28, categorySwipe.translation * 0.25)) : 0
-                    Behavior on x {
-                        enabled: !categorySwipe.active && library.theme.motionEnabled && library.theme.travel > 0
-                        NumberAnimation { duration: library.theme.duration(180); easing.type: Easing.OutCubic }
-                    }
-                }
+                Translate { x: gridFrame.settleOffset + gridFrame.dragOffset; y: gridFrame.settleY },
+                Scale { origin.x: grid.width / 2; origin.y: 0; xScale: gridFrame.settleScale; yScale: gridFrame.settleScale }
             ]
+            onMovementStarted: library.settleAppearances()
             boundsBehavior: Flickable.StopAtBounds
             flickableDirection: Flickable.VerticalFlick
             readonly property int columns: Math.max(1, Math.floor(gridFrame.width / 148))
@@ -633,7 +715,41 @@ ColumnLayout {
                 readonly property int rightAdjust: Math.floor((column + 1) * grid.remainder / grid.columns)
                 width: grid.cellWidth + rightAdjust
                 height: grid.cellHeight
-                function focusButton() { tile.forceActiveFocus(Qt.TabFocusReason); }
+                property real appearance: 1
+                property real appearanceOpacity: 1
+                property int appearanceDelay: 0
+                readonly property bool appearing: tileArrival.running
+                function finishAppearance() { tileArrival.stop(); appearance = 1; appearanceOpacity = 1; }
+                function appear(order) {
+                    finishAppearance();
+                    appearanceDelay = launcherMotion.stagger(order);
+                    appearance = library.enteringSpatial ? 0 : 1;
+                    appearanceOpacity = launcherMotion.entryOpacity;
+                    tileArrival.restart();
+                }
+                function focusButton() { finishAppearance(); tile.forceActiveFocus(Qt.TabFocusReason); }
+                Connections { target: library; function onSettleAppearances() { cell.finishAppearance(); } }
+                SequentialAnimation {
+                    id: tileArrival
+                    PauseAnimation { duration: cell.appearanceDelay }
+                    ParallelAnimation {
+                        NumberAnimation {
+                            target: cell
+                            property: "appearance"
+                            to: 1
+                            duration: library.enteringSpatial ? launcherMotion.duration("enter") : 0
+                            easing.type: launcherMotion.easing("enter")
+                            easing.bezierCurve: launcherMotion.bezierCurve("enter")
+                            easing.overshoot: launcherMotion.overshoot
+                        }
+                        NumberAnimation {
+                            target: cell
+                            property: "appearanceOpacity"
+                            to: 1
+                            duration: launcherMotion.fade ? launcherMotion.duration("fade") : 0
+                        }
+                    }
+                }
                 Button {
                     id: tile
                     objectName: "appTile-" + cell.index
@@ -651,6 +767,7 @@ ColumnLayout {
                         else library.focusEntry(cell.index - grid.columns);
                     }
                     Keys.onDownPressed: library.focusEntry(cell.index + grid.columns)
+                    onPressed: library.settleAppearances()
                     onClicked: library.launch(cell.modelData)
                     onPressAndHold: library.openAppMenu(cell.modelData, tile, false)
                     Keys.onMenuPressed: library.openAppMenu(cell.modelData, tile, true)
@@ -675,7 +792,12 @@ ColumnLayout {
                         curve: 20
                     }
                     contentItem: Item {
-                        transform: Translate { x: tileSurface.contentOffsetX; y: tileSurface.contentOffset }
+                        // Text keeps its shape; the icon alone carries the dessert's stretch.
+                        opacity: cell.appearanceOpacity
+                        transform: Translate {
+                            x: tileSurface.contentOffsetX + (1 - cell.appearance) * Math.min(8, launcherMotion.entryX * 0.4)
+                            y: tileSurface.contentOffset + (1 - cell.appearance) * Math.min(8, launcherMotion.entryY * 0.6)
+                        }
                         Rectangle {
                             visible: library.isPinned(cell.modelData)
                             x: appIcon.x + appIcon.width - 10
@@ -696,6 +818,12 @@ ColumnLayout {
                         }
                         Image {
                             id: appIcon
+                            transform: Scale {
+                                origin.x: appIcon.width / 2
+                                origin.y: appIcon.height
+                                xScale: library.enteringSpatial ? 1 + (1 - cell.appearance) * launcherMotion.stretch * 0.35 : 1
+                                yScale: library.enteringSpatial ? 1 - (1 - cell.appearance) * launcherMotion.stretch : 1
+                            }
                             x: Math.round((parent.width - width) / 2) - 8
                             y: 8
                             width: 56
@@ -732,6 +860,7 @@ ColumnLayout {
                         focusPolicy: Qt.StrongFocus
                         activeFocusOnTab: cell.GridView.isCurrentItem
                         Accessible.name: (cell.modelData ? cell.modelData.name : "앱") + " 메뉴"
+                        onPressed: library.settleAppearances()
                         onClicked: library.openAppMenu(cell.modelData, options, options.visualFocus)
                         background: PressSurface {
                             theme: library.theme

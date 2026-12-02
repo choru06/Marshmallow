@@ -22,15 +22,91 @@ FocusScope {
 
     readonly property string icon: center.iconFor(note)
     readonly property bool critical: note.urgency === NotificationUrgency.Critical
-    readonly property bool moving: theme.motionEnabled && theme.reducedMotion !== true && theme.travel > 0
+    MotionStyle {
+        id: notificationMotion
+        theme: card.theme
+        channel: "notifications"
+        onSignatureChanged: if (card.motionReady) card.finishMotion()
+    }
+    readonly property bool moving: notificationMotion.spatial
     readonly property bool interacting: contact.active || swipe.pressed || swipe.active || hover.hovered || card.activeFocus
-    readonly property real dragOffset: visual.x
+    readonly property real dragOffset: moving ? (swipe.active ? gestureStartOffset + swipe.translation : restingOffset) : 0
+    readonly property point entranceOffset: Qt.point(notificationMotion.entryX * (1 - entranceProgress), notificationMotion.entryY * (1 - entranceProgress))
     readonly property real swipeProgress: Math.min(1, Math.abs(dragOffset) / swipe.commitDistance)
     property real restingOffset: 0
+    property real layoutY: 0
+    property real stackOffsetY: 0
     property real gestureStartOffset: 0
     property real dismissalOpacity: 1
+    property real dismissalY: 0
+    property real dismissalScale: 1
+    property string dismissalReason: "swipe"
     property bool dismissing: false
     property bool activationBlocked: false
+    property bool motionReady: false
+    property bool layoutReady: false
+    property bool dismissalReported: false
+    property real entranceProgress: 1
+    property real entranceOpacity: 1
+    readonly property bool arriving: arrivalMove.running || arrivalFade.running
+    Component.onCompleted: {
+        layoutY = y;
+        motionReady = true;
+        Qt.callLater(() => { layoutY = y; layoutReady = true; });
+        if (floating) startEntrance();
+    }
+    onYChanged: {
+        if (motionReady && layoutReady) {
+            restack.stop();
+            // Scrolling changes the view's content position, not a delegate's y.
+            // History rows get a cancellable reflow. Popup windows resize their
+            // mask immediately, so their stack uses the final layout directly.
+            if (moving && !floating && !interacting && !dismissing) {
+                stackOffsetY = Math.max(-height * 2, Math.min(height * 2, stackOffsetY + layoutY - y));
+                restack.restart();
+            } else stackOffsetY = 0;
+        }
+        layoutY = y;
+    }
+    onInteractingChanged: if (interacting) { finishEntrance(); finishRestack(); }
+
+    function finishRestack() { restack.stop(); stackOffsetY = 0; }
+
+    function finishEntrance() {
+        arrivalMove.stop();
+        arrivalFade.stop();
+        entranceProgress = 1;
+        entranceOpacity = 1;
+    }
+    function startEntrance() {
+        finishEntrance();
+        if (notificationMotion.spatial && (notificationMotion.entryX !== 0 || notificationMotion.entryY !== 0 || notificationMotion.entryScale !== 1)) {
+            entranceProgress = 0;
+            arrivalMove.restart();
+        }
+        if (notificationMotion.fade) {
+            entranceOpacity = notificationMotion.entryOpacity;
+            arrivalFade.restart();
+        }
+    }
+    function finishDismissal() {
+        if (dismissalReported) return;
+        dismissalReported = true;
+        if (dismissalReason === "expired") expired();
+        else swiped();
+    }
+    function finishMotion() {
+        // Preference changes settle the requested state, including an in-flight dismissal.
+        finishEntrance();
+        finishRestack();
+        rebound.stop();
+        departure.stop();
+        restingOffset = 0;
+        dismissalY = 0;
+        dismissalScale = 1;
+        if (dismissing) finishDismissal();
+        else dismissalOpacity = 1;
+    }
     implicitHeight: content.implicitHeight + 28
 
     function activate() {
@@ -49,8 +125,21 @@ FocusScope {
         if (dismissing) return;
         activationBlocked = true;
         dismissing = true;
+        dismissalReason = "swipe";
         rebound.stop();
-        departureX.to = moving ? direction * (width + 24) : restingOffset;
+        finishEntrance();
+        // A committed swipe keeps its direction; the recipe adds a gentle shrink.
+        departureX.to = moving ? direction * (width + Math.abs(notificationMotion.exitX) + 24) : 0;
+        departureY.to = 0;
+        departure.restart();
+    }
+    function expirePopup() {
+        if (dismissing || interacting) return;
+        dismissing = true;
+        dismissalReason = "expired";
+        finishEntrance();
+        departureX.to = notificationMotion.exitX;
+        departureY.to = notificationMotion.exitY;
         departure.restart();
     }
 
@@ -86,14 +175,16 @@ FocusScope {
     Rectangle {
         id: visual
         objectName: "notificationSurface"
-        x: card.moving ? (swipe.active ? card.gestureStartOffset + swipe.translation : card.restingOffset) : 0
+        x: card.dragOffset + card.entranceOffset.x
+        y: card.entranceOffset.y + card.dismissalY + card.stackOffsetY
+        scale: notificationMotion.spatial ? (notificationMotion.entryScale + (1 - notificationMotion.entryScale) * card.entranceProgress) * card.dismissalScale : 1
         width: card.width
         height: card.height
         radius: 20
         color: card.floating ? card.theme.paper : card.theme.card
         border.width: swipe.active && !card.moving ? 2 : 0
         border.color: swipe.progress >= 1 ? card.theme.berry : card.theme.secondary
-        opacity: card.dismissalOpacity * (1 - Math.min(0.32, Math.abs(x) / Math.max(1, width) * 0.4))
+        opacity: card.entranceOpacity * card.dismissalOpacity * (notificationMotion.fade ? (1 - Math.min(0.32, Math.abs(card.dragOffset) / Math.max(1, width) * 0.4)) : 1)
         activeFocusOnTab: true
         Accessible.role: Accessible.Button
         Accessible.name: [card.note.appName || "", card.center.clean(card.note.summary), card.center.clean(card.note.body)].filter(Boolean).join(". ")
@@ -310,8 +401,20 @@ FocusScope {
         target: card
         property: "restingOffset"
         to: 0
-        duration: card.moving ? card.theme.duration(220) : 0
-        easing.type: Easing.OutCubic
+        duration: card.moving ? notificationMotion.duration("settle") : 0
+        easing.type: notificationMotion.easing("settle")
+        easing.bezierCurve: notificationMotion.bezierCurve("settle")
+        easing.overshoot: notificationMotion.overshoot
+    }
+    NumberAnimation {
+        id: restack
+        target: card
+        property: "stackOffsetY"
+        to: 0
+        duration: notificationMotion.duration("settle")
+        easing.type: notificationMotion.easing("settle")
+        easing.bezierCurve: notificationMotion.bezierCurve("settle")
+        easing.overshoot: notificationMotion.overshoot
     }
     SequentialAnimation {
         id: departure
@@ -320,23 +423,58 @@ FocusScope {
                 id: departureX
                 target: card
                 property: "restingOffset"
-                duration: card.moving ? card.theme.duration(180) : 0
-                easing.type: Easing.OutCubic
+                duration: card.moving ? notificationMotion.duration("exit") : 0
+                easing.type: notificationMotion.easing("exit")
+                easing.bezierCurve: notificationMotion.bezierCurve("exit")
+                easing.overshoot: notificationMotion.overshoot
+            }
+            NumberAnimation {
+                id: departureY
+                target: card
+                property: "dismissalY"
+                duration: card.moving ? notificationMotion.duration("exit") : 0
+                easing.type: notificationMotion.easing("exit")
+                easing.bezierCurve: notificationMotion.bezierCurve("exit")
+            }
+            NumberAnimation {
+                target: card
+                property: "dismissalScale"
+                to: notificationMotion.exitScale
+                duration: card.moving ? notificationMotion.duration("exit") : 0
+                easing.type: notificationMotion.easing("exit")
+                easing.bezierCurve: notificationMotion.bezierCurve("exit")
             }
             NumberAnimation {
                 target: card
                 property: "dismissalOpacity"
-                to: 0
-                duration: card.theme.fades && card.theme.motionEnabled ? card.theme.duration(140) : 0
+                to: notificationMotion.exitOpacity
+                duration: notificationMotion.fade ? notificationMotion.duration("fade") : 0
             }
         }
-        ScriptAction { script: card.swiped() }
+        ScriptAction { script: card.finishDismissal() }
+    }
+    NumberAnimation {
+        id: arrivalMove
+        target: card
+        property: "entranceProgress"
+        to: 1
+        duration: notificationMotion.duration("enter")
+        easing.type: notificationMotion.easing("enter")
+        easing.bezierCurve: notificationMotion.bezierCurve("enter")
+        easing.overshoot: notificationMotion.overshoot
+    }
+    NumberAnimation {
+        id: arrivalFade
+        target: card
+        property: "entranceOpacity"
+        to: 1
+        duration: notificationMotion.duration("fade")
     }
     // Give a fresh reading window after a touch, keyboard focus, or pointer hover.
     Timer {
         objectName: "notificationExpiry"
         interval: card.note.expireTimeout > 0 ? Math.max(2000, card.note.expireTimeout * 1000) : 5000
-        running: card.floating && !card.critical && !card.interacting && !card.dismissing
-        onTriggered: card.expired()
+        running: card.floating && !card.critical && !card.interacting && !card.dismissing && !card.arriving
+        onTriggered: card.expirePopup()
     }
 }

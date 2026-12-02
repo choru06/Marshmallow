@@ -3,6 +3,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import "design.js" as Design
+import "motion.js" as Motion
 
 Scope {
     id: config
@@ -32,6 +33,12 @@ Scope {
     property real animationScale: 1 / speed
     property bool fades: true
     property real motionDistance: Design.travel
+    property int motionSchema: 1
+    property string motionBase: "house"
+    property string motionDessert: "marshmallow"
+    property var motionOverrides: ({})
+    property var motionRecipes: []
+    readonly property bool motionCustomized: Motion.customized(config)
     property bool roundedEdges: true
     property int edgeRadius: Design.displayRadius
     property color edgeColor: "#100e10"
@@ -39,7 +46,7 @@ Scope {
 
     // Reduced motion keeps fades and shadow changes but removes every positional movement.
     readonly property bool motionEnabled: animationsEnabled
-    readonly property real travel: motionEnabled && !reducedMotion ? Math.max(0, Math.min(24, motionDistance)) : 0
+    readonly property real travel: motionEnabled && !reducedMotion ? Math.max(0, Math.min(48, motionDistance)) : 0
     readonly property int radius: Design.radius
     readonly property int touchTarget: Design.touchTarget
     readonly property int pressMs: Design.pressMs
@@ -144,14 +151,24 @@ Scope {
             if (error !== FileViewError.FileNotFound)
                 config.settingsMessage = "설정 파일을 읽을 수 없습니다.";
         }
-        onSaveFailed: config.settingsMessage = "설정을 저장하지 못했습니다. 설정 폴더의 쓰기 권한을 확인하세요."
+        onSaveFailed: {
+            config.pendingOptions = null;
+            config.queuedOptions = null;
+            config.settingsMessage = "설정을 저장하지 못했습니다. 설정 폴더의 쓰기 권한을 확인하세요.";
+        }
         onSaved: {
-            config.applyOptions(config.pendingOptions);
+            const saved = config.pendingOptions;
+            const next = config.queuedOptions;
+            config.pendingOptions = null;
+            config.queuedOptions = null;
+            config.applyOptions(saved);
             config.settingsMessage = "";
+            if (next) config.writeOptions(next);
         }
     }
 
     property var pendingOptions: null
+    property var queuedOptions: null
     function bounded(value, fallback, low, high) {
         return typeof value === "number" && Number.isFinite(value) ? Math.max(low, Math.min(high, value)) : fallback;
     }
@@ -159,8 +176,10 @@ Scope {
         return typeof value === "boolean" ? value : fallback;
     }
     function normalized(data) {
+        data = Motion.record(data) ? data : {};
         // Earlier Config.qml used duration scale, where zero disabled animation.
         const scale = bounded(data.animationScale, 1, 0, 2);
+        const motion = Motion.normalize(data);
         const font = ["rounded", "suit", "system"].includes(data.fontChoice) ? data.fontChoice
                    : typeof data.useSystemFont === "boolean" ? (data.useSystemFont ? "system" : "suit") : "rounded";
         return {
@@ -188,7 +207,12 @@ Scope {
             reducedMotion: flag(data.reducedMotion, false),
             motionStrength: bounded(data.motionStrength, 1, 0, 2),
             speed: bounded(data.speed, scale > 0 ? Math.min(2, 1 / scale) : 1, 0.5, 2),
-            motionDistance: Math.round(bounded(data.motionDistance, Design.travel, 0, 24)),
+            motionDistance: Math.round(bounded(data.motionDistance, Design.travel, 0, 48)),
+            motionSchema: motion.motionSchema,
+            motionBase: motion.motionBase,
+            motionDessert: motion.motionDessert,
+            motionOverrides: motion.motionOverrides,
+            motionRecipes: motion.motionRecipes,
             edgeRadius: Math.round(bounded(data.edgeRadius, Design.displayRadius, 0, 48)),
             roundedEdges: flag(data.roundedEdges, true),
             fades: flag(data.fades, true)
@@ -200,15 +224,106 @@ Scope {
                 config[key] = values[key];
         }
     }
-    function setOption(key, value) {
+    function currentOptions() {
         const options = {};
+        const latest = queuedOptions || pendingOptions || config;
         for (const name of Object.keys(normalized({})))
-            options[name] = config[name];
-        if (!Object.prototype.hasOwnProperty.call(options, key)) return;
-        options[key] = value;
-        if (key === "useSystemFont") options.fontChoice = value === true ? "system" : "suit";
-        pendingOptions = normalized(options);
+            options[name] = latest[name];
+        return options;
+    }
+    function writeOptions(options) {
+        pendingOptions = options;
         store.setText(JSON.stringify(pendingOptions, null, 2) + "\n");
+    }
+    // One FileView write is in flight at a time. Fast adjustments compose over
+    // the latest requested snapshot, so unrelated settings cannot be lost.
+    function setOptions(patch) {
+        if (!Motion.record(patch)) return false;
+        const options = currentOptions();
+        let changed = false;
+        for (const key of Object.keys(patch)) {
+            if (!Object.prototype.hasOwnProperty.call(options, key)) continue;
+            options[key] = patch[key];
+            changed = true;
+        }
+        if (!changed) return false;
+        if (Object.prototype.hasOwnProperty.call(patch, "useSystemFont"))
+            options.fontChoice = patch.useSystemFont === true ? "system" : "suit";
+        const next = normalized(options);
+        if (pendingOptions) queuedOptions = next;
+        else writeOptions(next);
+        return true;
+    }
+    function setOption(key, value) {
+        const patch = {};
+        patch[key] = value;
+        return setOptions(patch);
+    }
+    function motionValue(key) {
+        return Motion.value(config, key);
+    }
+    function applyStyle(id) {
+        if (!Motion.bases.some(item => item.id === id)) return false;
+        return setOption("motionBase", id);
+    }
+    function applyDessert(id) {
+        if (!Motion.desserts.some(item => item.id === id)) return false;
+        return setOption("motionDessert", id);
+    }
+    function setMotionOption(key, value) {
+        const definition = Motion.definition(key);
+        if (definition) {
+            if (typeof value !== "number" || !Number.isFinite(value)) return false;
+            value = bounded(value, definition.defaultValue, definition.min, definition.max);
+            if (["speed", "motionStrength", "motionDistance"].includes(key))
+                return setOption(key, value);
+        } else if (key === "ambientEnabled") {
+            if (typeof value !== "boolean") return false;
+        } else {
+            const choice = Motion.choices.find(item => item.key === key);
+            if (!choice || !choice.options.some(item => item.id === value)) return false;
+        }
+        const overrides = Object.assign({}, currentOptions().motionOverrides);
+        overrides[key] = value;
+        return setOption("motionOverrides", Motion.normalizeOverrides(overrides));
+    }
+    function resetMotionOverrides() {
+        return setOptions({speed: 1, motionStrength: 1, motionDistance: Design.travel, motionOverrides: {}});
+    }
+    function resetMotion() {
+        return setOptions({motionBase: "house", motionDessert: "marshmallow", speed: 1,
+                          motionStrength: 1, motionDistance: Design.travel, motionOverrides: {}});
+    }
+    function saveMotionRecipe(name) {
+        const options = currentOptions();
+        const recipe = Motion.recipe(options, name);
+        if (!recipe.name) {
+            settingsMessage = "조합 이름을 입력해 주세요.";
+            return false;
+        }
+        const recipes = options.motionRecipes.slice();
+        const existing = recipes.findIndex(item => item.name === recipe.name);
+        if (existing >= 0) recipes[existing] = recipe;
+        else if (recipes.length < 4) recipes.push(recipe);
+        else {
+            settingsMessage = "조합은 4개까지 저장할 수 있습니다. 같은 이름으로 덮어쓰거나 기존 조합을 지워 주세요.";
+            return false;
+        }
+        return setOption("motionRecipes", recipes);
+    }
+    function applyMotionRecipe(index) {
+        const recipes = currentOptions().motionRecipes;
+        if (!Number.isInteger(index) || index < 0 || index >= recipes.length) return false;
+        const recipe = recipes[index];
+        return setOptions({motionBase: recipe.motionBase, motionDessert: recipe.motionDessert,
+                          motionOverrides: recipe.motionOverrides, speed: recipe.speed,
+                          motionStrength: recipe.motionStrength, motionDistance: recipe.motionDistance});
+    }
+    function removeMotionRecipe(index) {
+        const recipes = currentOptions().motionRecipes.slice();
+        if (!Number.isInteger(index) || index < 0 || index >= recipes.length) return false;
+        recipes.splice(index, 1);
+        return setOption("motionRecipes", recipes);
     }
     Component.onCompleted: {
         const raw = store.text();

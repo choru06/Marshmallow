@@ -5,5 +5,11 @@ QtObject {
     property bool blockLoading: false
     property bool preload: false
     property bool printErrors: false
-    function text() { return ""; }
+    property bool blockWrites: false
+    property bool atomicWrites: false
+    signal saved()
+    signal saveFailed(int error)
+    signal loadFailed(int error)
+    function text() { return TestFileStore.files[path] || ""; }
+    function setText(value) { TestFileStore.write(path, value, this); }
 }
