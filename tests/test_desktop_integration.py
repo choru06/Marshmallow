@@ -226,6 +226,38 @@ class StartupPreflightTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("ScreenShell.qml", result.stderr)
 
+    def test_launched_apps_do_not_inherit_a_wayland_only_platform(self):
+        import socket
+        runtime = Path(self.temp.name) / "runtime"
+        runtime.mkdir(mode=0o700)
+        listener = socket.socket(socket.AF_UNIX)
+        self.addCleanup(listener.close)
+        listener.bind(str(runtime / "wayland-0"))
+        dump = Path(self.temp.name) / "qs-environment"
+        qs = Path(self.env["PATH"].split(os.pathsep)[0]) / "qs"
+        qs.write_text(f"#!/bin/sh\nprintf '%s' \"${{QT_QPA_PLATFORM-unset}}\" > '{dump}'\n", encoding="utf-8")
+        cases = {
+            # Qt 6 already prefers Wayland in a Wayland session; children keep their own choice.
+            ("", "wayland"): "unset",
+            ("", ""): "wayland;xcb",
+            ("xcb", "wayland"): "wayland;xcb",
+            ("wayland;xcb", "wayland"): "wayland;xcb",
+            ("wayland", "wayland"): "wayland",
+        }
+        for (platform, session), expected in cases.items():
+            with self.subTest(platform=platform, session=session):
+                env = dict(self.env, WAYLAND_DISPLAY="wayland-0", XDG_RUNTIME_DIR=str(runtime))
+                env.pop("QT_QPA_PLATFORM", None)
+                env.pop("XDG_SESSION_TYPE", None)
+                if platform:
+                    env["QT_QPA_PLATFORM"] = platform
+                if session:
+                    env["XDG_SESSION_TYPE"] = session
+                result = subprocess.run(["/bin/sh", str(self.shell / "start.sh"), "--run"],
+                                        env=env, text=True, capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(dump.read_text(), expected)
+
 
 if __name__ == "__main__":
     unittest.main()

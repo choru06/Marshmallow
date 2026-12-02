@@ -74,5 +74,12 @@ case ${WAYLAND_DISPLAY:-} in
     *) socket=${XDG_RUNTIME_DIR:-}/$WAYLAND_DISPLAY ;;
 esac
 [ -S "$socket" ] || { echo '현재 세션의 Wayland 소켓을 열 수 없습니다.' >&2; exit 1; }
-export QT_QPA_PLATFORM=wayland
+# Apps started from the shell inherit this environment. Pinning plain "wayland"
+# makes Qt 5 apps without qt5-wayland and AppImages with a bundled Qt abort, so
+# keep the user's value, or Qt 6's own Wayland choice, and only add a fallback.
+case ${QT_QPA_PLATFORM:-} in
+    wayland|wayland\;*) ;;
+    "") [ "${XDG_SESSION_TYPE:-}" = wayland ] || export QT_QPA_PLATFORM='wayland;xcb' ;;
+    *) export QT_QPA_PLATFORM="wayland;$QT_QPA_PLATFORM" ;;
+esac
 exec qs --no-duplicate --path "$base/shell.qml"
