@@ -36,13 +36,21 @@ python3 touch_session.py install --autostart --desktop-font --gtk3 --apply
 
 ## 제거와 베타 업데이트
 
+같은 `0.1.0` 베타의 새 배포본으로 갱신할 때는 실행 중인 셸을 종료한 뒤 **새 배포 폴더**에서 다음 명령을 실행합니다. 기존 자동 시작·사용자 글꼴·GTK 3 옵션과 개인 설정을 유지하며, 내용이 바뀐 설치 항목만 교체합니다.
+
+```sh
+python3 touch_session.py status
+python3 touch_session.py update
+python3 touch_session.py update --apply
+```
+
+`status`는 설치 여부·항목·파일 검증·업데이트 필요 여부를 읽기 전용으로 보여줍니다. `update`만 실행하면 교체 범위만 표시하고, `--apply`를 붙여야 갱신합니다. 같은 배포본으로 다시 실행하면 파일을 다시 쓰지 않습니다. 업데이트에서 설치 옵션을 추가하거나 해제하지 않습니다. 옵션 추가는 갱신 후 `install`에 원하는 옵션을 붙여 실행하세요. [상세 사용법과 복구](UPDATES.ko.md)
+
 현재 실행 중인 셸은 종료한 뒤 설치된 제거 도구를 실행합니다. 첫 명령은 미리보기이고 두 번째 명령이 설치 기록에 있는 항목을 제거합니다.
 
 ```sh
 python3 "${XDG_DATA_HOME:-$HOME/.local/share}/marshmallow-touch/0.1.0/touch_session.py" remove
 python3 "${XDG_DATA_HOME:-$HOME/.local/share}/marshmallow-touch/0.1.0/touch_session.py" remove --apply
 ```
-
-베타 배포본이 갱신되면 기존 버전을 먼저 제거하고, 새 배포 폴더에서 원하는 옵션을 골라 다시 설치합니다. 셸의 취향 설정은 다음 설치에서도 사용할 수 있습니다. 기존 설치가 선택한 글꼴·GTK 테마를 계속 사용할 예정이라면 새 버전도 같은 옵션을 붙여 설치합니다.
 
 같은 이름의 기존 파일이 있으면 해당 경로를 표시하고 중단합니다. 이미 설치한 파일에 수정이나 추가가 생긴 경우에도 보존합니다. 이동하기 전에는 소유 파일과 데이터가 일치하는지 검사합니다. 변경 도중 중단되었으면 같은 데이터·설정 경로에서 `--apply`로 다시 실행하여 설치 기록을 복구할 수 있습니다. 개별 파일을 옮긴 상태에서 복구가 중단되면 출력한 경로의 사용자 파일을 먼저 보관합니다.
