@@ -94,6 +94,60 @@ def content_item(payload):
     return result
 
 
+def content_paths(contents, prefix="."):
+    """Flatten an inventory without treating every changed parent as a change."""
+    yield prefix, None if isinstance(contents, dict) else contents
+    if isinstance(contents, dict):
+        for name, child in contents.items():
+            yield from content_paths(child, name if prefix == "." else prefix + "/" + name)
+
+
+def source_item(payload):
+    """Only source-backed paths own modes; generated parents retain umask semantics."""
+    contents = content_item(payload)
+    modes = {}
+    paths = {".": payload} if isinstance(payload, Path) else payload if isinstance(payload, dict) else {}
+    for relative, source in paths.items():
+        tree = contents
+        if relative != ".":
+            for part in Path(relative).parts:
+                tree = tree[part]
+        for child, _ in content_paths(tree):
+            name = relative if child == "." else child if relative == "." else relative + "/" + child
+            path = source if child == "." else source / child
+            modes[name] = path.lstat().st_mode & 0o7777
+    return {"contents": contents, "modes": modes}
+
+
+def matches_source(item, source):
+    return (item["contents"] == source["contents"]
+            and all(item["modes"].get(path) == mode for path, mode in source["modes"].items()))
+
+
+def changes_between(before, after):
+    old, new = dict(content_paths(before["contents"])), dict(content_paths(after["contents"]))
+    common = old.keys() & new.keys()
+    return {
+        "add": sorted(new.keys() - old.keys()),
+        "modify": sorted(path for path in common if old[path] != new[path]),
+        "remove": sorted(old.keys() - new.keys()),
+        "permission": sorted(path for path in common if path in after["modes"]
+                             and before["modes"].get(path) != after["modes"][path]),
+    }
+
+
+def print_changes(before, after, details):
+    labels = {"add": "추가", "modify": "수정", "remove": "제거", "permission": "권한"}
+    changes = changes_between(before, after)
+    print("  변경 내역:", " · ".join(f"{labels[kind]} {len(paths)}" for kind, paths in changes.items()))
+    if details:
+        for kind, paths in changes.items():
+            for path in paths:
+                suffix = (f" ({before['modes'][path]:04o} → {after['modes'][path]:04o})"
+                          if kind == "permission" else "")
+                print(f"    {labels[kind]} {json.dumps(path, ensure_ascii=False)}{suffix}")
+
+
 def signature(path):
     """Track the permission bits as well as file names and contents."""
     modes = {".": path.lstat().st_mode & 0o7777}
@@ -189,22 +243,22 @@ def plan(layout, action, flags):
         for key, payload in sources(layout, installed_options).items():
             if key not in units:
                 continue
-            content = content_item(payload)
-            if content != units[key]["contents"]:
-                changed[key] = (payload, content)
+            item = source_item(payload)
+            if not matches_source(units[key], item):
+                changed[key] = (payload, item)
         return changed, list(changed), units, old_receipt
     added = {}
     for key, payload in sources(layout, flags).items():
         path = layout.targets[key]
         check_parent(path)
-        content = content_item(payload)
+        item = source_item(payload)
         if key in units:
-            if content != units[key]["contents"]:
+            if not matches_source(units[key], item):
                 raise ValueError(f"배포 원본이 설치된 베타와 다릅니다. 새 배포 폴더에서 update로 갱신하세요. {path}")
             continue
         if present(path):
             raise ValueError(f"같은 이름의 사용자 파일을 보존합니다. {path}")
-        added[key] = (payload, content)
+        added[key] = (payload, item)
     return added, [], units, old_receipt
 
 
@@ -358,12 +412,12 @@ def transact(layout, added, removed, current, old_receipt):
                 if key == "receipt":
                     payload = json_bytes({"format": "marshmallow-touch-1", "version": VERSION,
                                           "config": str(layout.config), "units": units})
-                    contents = content_item(payload)
+                    expected = source_item(payload)
                 else:
-                    payload, contents = added[key]
+                    payload, expected = added[key]
                 copy_payload(payload, saved)
                 item = signature(saved)
-                if item["contents"] != contents:
+                if not matches_source(item, expected):
                     raise ValueError(f"복사 중 원본이 바뀌었습니다. {destination}")
                 if key != "receipt":
                     units[key] = recorded(item)
@@ -409,6 +463,7 @@ def run():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("action", choices=("install", "update", "status", "remove"))
     parser.add_argument("--apply", action="store_true", help="실제 설치, 업데이트 또는 제거")
+    parser.add_argument("--details", action="store_true", help="status/update의 추가·수정·제거·권한 변경 경로 표시")
     parser.add_argument("--autostart", action="store_true", help="KDE 로그인 자동 시작 설치")
     parser.add_argument("--desktop-font", action="store_true", help="나눔스퀘어라운드 사용자 글꼴 설치")
     parser.add_argument("--gtk3", action="store_true", help="GTK 3 사용자 테마 네 가지 설치")
@@ -424,6 +479,8 @@ def run():
         parser.error("update와 status는 설치 기록의 옵션을 그대로 사용합니다. 옵션 추가는 install을 사용하세요.")
     if args.action == "status" and args.apply:
         parser.error("status는 읽기 전용입니다. --apply 없이 실행하세요.")
+    if args.details and args.action not in ("status", "update"):
+        parser.error("--details는 status와 update의 변경 내역을 보여줍니다.")
     layout = Layout(args.data_home.resolve(), args.config_home.resolve())
     if args.apply and args.action == "install":
         layout.data.mkdir(parents=True, exist_ok=True)
@@ -445,13 +502,20 @@ def run():
                 print("셸 실행 명령", shlex.join([str(layout.start), "--run"]))
                 for key in added:
                     print("업데이트 가능", layout.targets[key])
+                    print_changes(current[key], added[key][1], args.details)
                 if not added:
                     print("현재 배포 원본과 같습니다.")
+                elif not args.details:
+                    print("변경 경로는 --details로 확인할 수 있습니다.")
             return
         print("셸 실행 명령", shlex.join([str(layout.start), "--run"]))
         for key in added or removed:
             verb = "갱신" if args.action == "update" else "추가" if added else "제거"
             print(verb, layout.targets[key])
+            if args.action == "update":
+                print_changes(current[key], added[key][1], args.details)
+        if args.action == "update" and added and not args.details:
+            print("변경 경로는 --details로 확인할 수 있습니다.")
         if not added and not removed:
             print("변경할 설치 항목이 없습니다.")
         elif args.apply:

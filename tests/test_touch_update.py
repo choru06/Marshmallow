@@ -57,9 +57,9 @@ class TouchUpdateTests(unittest.TestCase):
         path.write_text(value, encoding="utf-8")
         return path
 
-    def cli(self, *args, code=0):
+    def cli(self, *args, code=0, umask=-1):
         result = subprocess.run([sys.executable, "-B", str(self.source / "touch_session.py"), *args],
-                                capture_output=True, text=True, env=self.env)
+                                capture_output=True, text=True, env=self.env, umask=umask)
         self.assertEqual(result.returncode, code, result.stdout + result.stderr)
         return result
 
@@ -144,6 +144,121 @@ class TouchUpdateTests(unittest.TestCase):
         self.assertFalse(self.layout.bundle.exists())
         self.assertEqual(settings.read_bytes(), old_settings)
 
+    def test_source_executable_mode_only_update_is_reported_and_applied(self):
+        source = self.source / "companion-shell/start.sh"
+        source.chmod(0o644)
+        self.install("--autostart")
+        before = self.snapshot()
+        source.chmod(0o755)
+        self.assertEqual(set(self.update_plan()[0]), {"bundle"})
+        for action in ("status", "update"):
+            result = self.cli(action, "--details")
+            self.assertIn("추가 0 · 수정 0 · 제거 0 · 권한 1", result.stdout)
+            self.assertIn('권한 "companion-shell/start.sh" (0644 → 0755)', result.stdout)
+        self.assertIn("update", self.cli("install", "--apply", code=1).stderr)
+        self.assertEqual(self.snapshot(), before)
+        self.cli("update", "--apply")
+        self.assertEqual(self.layout.start.stat().st_mode & 0o7777, 0o755)
+        self.assertEqual(self.receipt()["units"]["bundle"]["modes"]["companion-shell/start.sh"], 0o755)
+        self.assertFalse(self.update_plan()[0])
+        self.cli("status")
+        self.assert_no_journal()
+
+    def test_source_directory_modes_update_only_affected_units(self):
+        self.install("--gtk3", "--desktop-font")
+        untouched = {key: session.signature(self.layout.targets[key])
+                     for key in self.receipt()["units"] if key not in {"bundle", "gtk3-Mint"}}
+        directories = {
+            "companion-shell": (self.layout.bundle / "companion-shell", 0o750),
+            "apps/gtk3/themes/Marshmallow-Mint": (self.layout.targets["gtk3-Mint"], 0o700),
+            "apps/gtk3/themes/Marshmallow-Mint/gtk-3.0": (self.layout.targets["gtk3-Mint"] / "gtk-3.0", 0o710),
+        }
+        for source, (_, mode) in directories.items():
+            (self.source / source).chmod(mode)
+        self.assertEqual(set(self.update_plan()[0]), {"bundle", "gtk3-Mint"})
+        self.cli("update", "--apply")
+        for target, mode in directories.values():
+            self.assertEqual(target.stat().st_mode & 0o7777, mode)
+        for key, original in untouched.items():
+            self.assertEqual(session.signature(self.layout.targets[key]), original)
+        self.assertFalse(self.update_plan()[0])
+        self.cli("remove", "--apply")
+        self.assert_no_journal()
+
+    def test_changed_umask_does_not_update_generated_paths(self):
+        options = ("--autostart", "--desktop-font", "--gtk3")
+        self.cli("install", *options, "--apply", umask=0o077)
+        self.assertEqual(self.layout.bundle.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(self.layout.autostart.stat().st_mode & 0o777, 0o600)
+        before = self.snapshot()
+        self.assertIn("현재 배포 원본과 같습니다", self.cli("status", "--details", umask=0o022).stdout)
+        self.cli("install", *options, "--apply", umask=0o022)
+        self.cli("update", "--apply", umask=0o022)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_ignored_bytecode_does_not_enter_mode_inventory(self):
+        self.install()
+        before = self.snapshot()
+        for name in ("companion-shell/__pycache__/helper.pyc", "companion-shell/ignored.pyc",
+                     "native-notifications/ignored.pyo", "companion-shell/ignored.pyc/extra"):
+            # copytree excludes cache-shaped directories as well as files.
+            path = self.source / name
+            if path.parent.is_file():
+                path.parent.unlink()
+            self.write_source(name, "ignored\n").chmod(0o600)
+        self.assertFalse(self.update_plan()[0])
+        self.assertIn("현재 배포 원본과 같습니다", self.cli("status", "--details").stdout)
+        self.cli("update", "--apply")
+        self.assertEqual(self.snapshot(), before)
+
+    def test_details_distinguish_inventory_and_permission_changes_without_writes(self):
+        self.install()
+        self.write_source("companion-shell/Added.qml", "import QtQuick\nItem {}\n")
+        (self.source / "companion-shell/Empty").mkdir()
+        self.write_source("companion-shell/Fixture.qml", "import QtQuick\nItem { width: 200 }\n")
+        (self.source / "native-notifications/helper.py").unlink()
+        (self.source / "companion-shell/start.sh").chmod(0o700)
+        before = self.snapshot()
+        for action in ("status", "update"):
+            detailed = self.cli(action, "--details").stdout
+            self.assertIn("추가 2 · 수정 1 · 제거 1 · 권한 1", detailed)
+            for detail in ('추가 "companion-shell/Added.qml"', '추가 "companion-shell/Empty"',
+                           '수정 "companion-shell/Fixture.qml"', '제거 "native-notifications/helper.py"',
+                           '권한 "companion-shell/start.sh" (0755 → 0700)'):
+                self.assertIn(detail, detailed)
+            summary = self.cli(action).stdout
+            self.assertIn("추가 2 · 수정 1 · 제거 1 · 권한 1", summary)
+            self.assertNotIn('"companion-shell/Added.qml"', summary)
+            self.assertIn("--details", summary)
+        self.assertEqual(self.snapshot(), before)
+        self.cli("update", "--details", "--apply")
+        self.assertIn("현재 배포 원본과 같습니다", self.cli("status", "--details").stdout)
+        self.assert_no_journal()
+
+    def test_details_report_file_to_directory_replacement(self):
+        self.install()
+        source = self.source / "companion-shell/Fixture.qml"
+        source.unlink()
+        self.write_source("companion-shell/Fixture.qml/Child.qml", "import QtQuick\nItem {}\n")
+        preview = self.cli("update", "--details").stdout
+        self.assertIn('수정 "companion-shell/Fixture.qml"', preview)
+        self.assertIn('추가 "companion-shell/Fixture.qml/Child.qml"', preview)
+        self.assertNotIn('수정 "companion-shell"', preview)
+        self.cli("update", "--apply")
+        self.assertTrue((self.layout.bundle / "companion-shell/Fixture.qml/Child.qml").is_file())
+        self.cli("status")
+
+    def test_source_mode_change_after_planning_keeps_installed_payload_and_receipt(self):
+        self.install()
+        self.write_source("companion-shell/Fixture.qml", "next distribution\n")
+        added, removed, units, raw = self.update_plan()
+        (self.source / "companion-shell/start.sh").chmod(0o700)
+        before = self.snapshot(metadata=False)
+        with self.assertRaisesRegex(ValueError, "복사 중 원본이 바뀌었습니다"):
+            session.transact(self.layout, added, removed, units, raw)
+        self.assertEqual(self.snapshot(metadata=False), before)
+        self.assert_no_journal()
+
     def test_update_does_not_enable_optional_units(self):
         self.install()
         self.write_source("companion-shell/Fixture.qml", "import QtQuick\nItem { height: 20 }\n")
@@ -196,6 +311,8 @@ class TouchUpdateTests(unittest.TestCase):
                 with self.subTest(action=action, flag=flag):
                     self.cli(action, flag, code=2)
         self.cli("status", "--apply", code=2)
+        for action in ("install", "remove"):
+            self.cli(action, "--details", "--apply", code=2)
         self.assertFalse(self.profile.exists())
 
     def test_install_points_changed_distribution_to_update(self):
