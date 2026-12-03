@@ -15,16 +15,21 @@ import sys
 
 UUID = r"[\da-fA-F]{8}-[\da-fA-F]{4}-[\da-fA-F]{4}-[\da-fA-F]{4}-[\da-fA-F]{12}"
 WINDOW_ID = re.compile(rf"0_(?:\{{{UUID}\}}|{UUID})")
+MAC_ADDRESS = re.compile(r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}")
+NMCLI_ESCAPE = re.compile(r"\\([\\:])")
+WIFI_PROFILE = re.compile(r"((?:\\[\\:]|[^\\:\r\n])+):802-11-wireless:(yes|no)")
 SHORTCUTS = ("Overview", "Grid View", "Edit Tiles")
 SHELL_DIR = Path(__file__).resolve().parent
 SESSION = {"lock": "", "logout": "promptLogout", "reboot": "promptReboot", "shutdown": "promptShutDown"}
+SETTINGS_MODULES = ("kcm_kscreen", "kcm_pulseaudio", "kcm_networkmanagement", "kcm_bluetooth")
 
 
 class BridgeError(ValueError):
     """A failure the shell can explain: a stable code plus a user-facing message."""
-    def __init__(self, code, message):
+    def __init__(self, code, message, *, value=None):
         super().__init__(message)
         self.code, self.message = code, message
+        self.value = value
 
 
 class WindowClosedError(BridgeError):
@@ -32,11 +37,11 @@ class WindowClosedError(BridgeError):
         super().__init__("window-closed", "선택한 창이 닫혔습니다. 다른 창을 고르세요.")
 
 
-def output(args):
+def output(args, *, timeout=4):
     # Device CLIs translate status words in the desktop locale. Their output is
     # a protocol here; retain UTF-8 for SSIDs/window titles, but stable C labels.
     return subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                          env={**os.environ, "LC_ALL": "C"}, timeout=4, check=True).stdout
+                          env={**os.environ, "LC_ALL": "C"}, timeout=timeout, check=True).stdout
 
 
 def dbus(service, path, interface, method, *args):
@@ -104,15 +109,47 @@ def windows():
     return []
 
 
-def volume():
+def volume(target="@DEFAULT_AUDIO_SINK@"):
     if not shutil.which("wpctl"):
         return None
     try:
-        status = output(["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"])
+        status = output(["wpctl", "get-volume", target])
         amount = re.search(r"Volume:\s*([0-9.]+)", status)
         return {"value": round(float(amount[1]) * 100), "muted": "[MUTED]" in status} if amount else None
     except (OSError, ValueError, OverflowError, subprocess.SubprocessError):
         return None
+
+
+def microphone():
+    sound = volume("@DEFAULT_AUDIO_SOURCE@")
+    return {"available": sound is not None, "muted": sound["muted"] if sound else False}
+
+
+def sinks():
+    if not shutil.which("wpctl"):
+        return {"sinks": [], "defaultSink": None}
+    # Only Audio → Sinks contains output nodes. Sources, playback streams
+    # and the stored defaults later in the tree must never be selectable.
+    devices, default = [], None
+    audio = in_sinks = False
+    for raw in output(["wpctl", "status"]).splitlines():
+        line = raw.lstrip(" \t│├└─")
+        if raw == "Audio":
+            audio = True
+        elif audio and raw and raw == line:
+            break
+        elif audio and line.endswith(":"):
+            in_sinks = line == "Sinks:"
+        elif in_sinks:
+            row = re.fullmatch(r"(\*\s*)?([0-9]+)\.\s+(.+)", line)
+            if not row:
+                continue
+            device = int(row[2])
+            name = re.sub(r"\s+\[vol:[^\]]*\]\s*$", "", row[3]).strip()
+            devices.append({"id": device, "name": name})
+            if row[1]:
+                default = device
+    return {"sinks": devices, "defaultSink": default}
 
 
 def quiet(args):
@@ -154,9 +191,13 @@ def device_args(device):
 def brightness():
     if not shutil.which("brightnessctl"):
         return None
+    return read_brightness(backlight_device())
+
+
+def read_brightness(device):
     # Machine-readable form: device,class,current,percent%,max. With several backlights
     # (hybrid GPUs) the default device can be one that does nothing.
-    fields = quiet(["brightnessctl", *device_args(backlight_device()), "-m"]).strip().split(",")
+    fields = quiet(["brightnessctl", *device_args(device), "-m"]).strip().split(",")
     if len(fields) < 5 or fields[1] != "backlight" or not fields[3].endswith("%"):
         return None
     try:
@@ -165,7 +206,7 @@ def brightness():
         return None
 
 
-def wifi():
+def wifi(*, for_write=False):
     if not shutil.which("nmcli"):
         return None
     # NetworkManager reports the software switch as enabled even without any
@@ -182,10 +223,80 @@ def wifi():
         present = True
         # "connected (externally)" and other "connected (...)" states still name a network.
         if state.startswith("connected") and not name:
-            name = re.sub(r"\\([\\:])", r"\1", connection)
-    if not present:
+            name = NMCLI_ESCAPE.sub(r"\1", connection)
+    if not present and not (for_write and hardware == "disabled"):
         return None
     return {"enabled": radio == "enabled" and hardware != "disabled", "name": name}
+
+
+def set_wifi(setting):
+    try:
+        output(["nmcli", "radio", "wifi", setting])
+    except subprocess.CalledProcessError:
+        # NetworkManager may reject the request outright when rfkill is active.
+        current = wifi(for_write=True)
+        if setting != "on" or current is None or current["enabled"]:
+            raise
+    else:
+        current = wifi(for_write=True)
+    if current is None:
+        raise BridgeError("wifi-unavailable", "Wi-Fi 어댑터나 상태를 확인할 수 없습니다.")
+    if current["enabled"] != (setting == "on"):
+        if setting == "on":
+            current["blocked"] = True
+            raise BridgeError("wifi-blocked", "Wi-Fi를 켜지 못했습니다. 비행기 모드나 무선 차단 스위치를 확인하세요.",
+                              value={"wifi": current})
+        raise BridgeError("wifi-not-disabled", "Wi-Fi를 끄지 못했습니다. 잠시 후 다시 시도하세요.",
+                          value={"wifi": current})
+    return {"wifi": current}
+
+
+def valid_wifi_name(name):
+    return isinstance(name, str) and 0 < len(name) <= 256 and not any(char in name for char in "\0\r\n")
+
+
+def wifi_list():
+    profiles = {}
+    for line in quiet(["nmcli", "-t", "-f", "NAME,TYPE,ACTIVE", "connection", "show"]).split("\n"):
+        match = WIFI_PROFILE.fullmatch(line)
+        if match:
+            name = NMCLI_ESCAPE.sub(r"\1", match[1])
+            if valid_wifi_name(name):
+                profiles[name] = profiles.get(name, False) or match[2] == "yes"
+    signals = {}
+    try:
+        visible = output(["nmcli", "-t", "-f", "SSID,SIGNAL", "device", "wifi", "list", "--rescan", "no"], timeout=1)
+    except (OSError, subprocess.SubprocessError):
+        visible = ""
+    for line in visible.splitlines():
+        match = re.fullmatch(r"((?:\\[\\:]|[^\\:\r\n])+):([0-9]+)", line)
+        if match:
+            name = NMCLI_ESCAPE.sub(r"\1", match[1])
+            signal = int(match[2])
+            signals[name] = max(signals.get(name, 0), signal)
+    return [{"name": name, "active": active} for name, active in
+            sorted(profiles.items(), key=lambda row: (not row[1], not row[1] and row[0] not in signals,
+                                                       -signals.get(row[0], 0) if not row[1] else 0,
+                                                       row[0].casefold(), row[0]))]
+
+
+def connect_wifi(name):
+    if not valid_wifi_name(name):
+        raise BridgeError("wifi-invalid-name", "저장된 Wi-Fi 이름을 확인하세요.")
+    try:
+        # nmcli consumes the single argument after "id" literally, even a
+        # leading dash. A "--" here would be consumed as the profile name.
+        output(["nmcli", "connection", "up", "id", name], timeout=20)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise BridgeError("wifi-connect-failed", "Wi-Fi에 연결하지 못했습니다. 인터넷 설정에서 네트워크를 확인하세요.") from error
+    current = wifi()
+    profiles = wifi_list()
+    # With multiple adapters the first connected profile in wifi() can be
+    # different from the newly activated one.
+    if not current or not current["enabled"] or (current["name"] != name
+            and not any(profile["name"] == name and profile["active"] for profile in profiles)):
+        raise BridgeError("wifi-connect-failed", "Wi-Fi 연결을 확인하지 못했습니다.", value={"wifi": current, "wifiList": profiles})
+    return {"wifi": current, "wifiList": profiles}
 
 
 def bluetooth():
@@ -193,6 +304,46 @@ def bluetooth():
         return None
     powered = re.search(r"^\s*Powered:\s*(yes|no)\s*$", quiet(["bluetoothctl", "show"]), re.MULTILINE)
     return {"enabled": powered[1] == "yes"} if powered else None
+
+
+def bluetooth_addresses(filter_name):
+    devices = {}
+    for line in output(["bluetoothctl", "devices", filter_name]).split("\n"):
+        prefix, _, rest = line.partition(" ")
+        address, _, name = rest.partition(" ")
+        if prefix == "Device" and MAC_ADDRESS.fullmatch(address):
+            devices[address.upper()] = name.strip() or address.upper()
+    return devices
+
+
+def bt_devices():
+    if not shutil.which("bluetoothctl"):
+        return []
+    try:
+        paired = bluetooth_addresses("Paired")
+        connected = bluetooth_addresses("Connected")
+    except (OSError, subprocess.SubprocessError) as error:
+        raise BridgeError("bt-list-failed", "페어링된 블루투스 기기를 읽지 못했습니다.") from error
+    return [{"address": address, "name": paired[address], "connected": address in connected}
+            for address in sorted(paired, key=lambda address: (address not in connected,
+                                                               paired[address].casefold(), address))]
+
+
+def change_bt_connection(verb, address):
+    if not isinstance(address, str) or not MAC_ADDRESS.fullmatch(address):
+        raise BridgeError("bt-invalid-address", "블루투스 기기 주소를 확인하세요.")
+    message = ("블루투스 기기에 연결하지 못했습니다. 기기가 켜져 있는지 확인하세요." if verb == "connect"
+               else "블루투스 연결을 끊지 못했습니다. 잠시 후 다시 시도하세요.")
+    try:
+        output(["bluetoothctl", verb, address], timeout=20)
+        # Some bluetoothctl versions report a failed request with exit code 0.
+        info = output(["bluetoothctl", "info", address])
+    except (OSError, subprocess.SubprocessError) as error:
+        raise BridgeError(f"bt-{verb}-failed", message) from error
+    connected = re.search(r"^\s*Connected:[ \t]*(yes|no)[ \t]*$", info, re.MULTILINE)
+    if not connected or (connected[1] == "yes") != (verb == "connect"):
+        raise BridgeError(f"bt-{verb}-failed", message)
+    return {"bluetooth": bluetooth(), "btDevices": bt_devices()}
 
 
 DND = ["--file", "plasmanotifyrc", "--group", "DoNotDisturb", "--key", "Until"]
@@ -387,7 +538,7 @@ def capabilities():
     except ValueError:
         shortcuts = []
     roots = os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share").split(":")
-    modules = [mod for mod in ("kcm_kscreen", "kcm_pulseaudio", "kcm_networkmanagement", "kcm_bluetooth")
+    modules = [mod for mod in SETTINGS_MODULES
                if shutil.which("systemsettings") and any(os.path.isfile(os.path.join(root, "applications", mod + ".desktop")) for root in roots)]
     notification_module = all((SHELL_DIR / file).is_file() for file in (
         "NotificationAction.qml", "notification-center/NotificationCenter.qml"))
@@ -445,10 +596,18 @@ def main(args):
         return capabilities()
     if args == ["status"]:
         return status()
+    if args in (["sinks"], ["sinks", ""]):
+        return sinks()
+    if args in (["wifi-list"], ["wifi-list", ""]):
+        return {"wifiList": wifi_list()}
+    if args in (["bt-list"], ["bt-list", ""]):
+        return {"btDevices": bt_devices()}
+    if args == ["mic"]:
+        return {"mic": microphone()}
     if args == ["glance"]:
         # What the status chip shows between visits to the control center. Much cheaper than status().
         return {"wifi": wifi(), "dnd": dnd()}
-    if args == ["home", ""]:
+    if args in (["home"], ["home", ""]):
         names = shortcut_names()
         home = next((name for name in ("Show Desktop", "Overview") if name in names), "")
         if not home:
@@ -472,6 +631,13 @@ def main(args):
             output(["busctl", "--user", "call", "org.kde.LogoutPrompt", "/LogoutPrompt",
                     "org.kde.LogoutPrompt", SESSION[args[1]]])
         return None
+    if len(args) == 2 and args[0] == "settings" and args[1] in SETTINGS_MODULES:
+        try:
+            subprocess.Popen(["systemsettings", args[1]], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        except OSError as error:
+            raise BridgeError("settings-unavailable", "시스템 설정을 열지 못했습니다.") from error
+        return None
     if len(args) == 2 and args[0] == "shortcut" and args[1] in SHORTCUTS:
         return dbus("org.kde.kglobalaccel", "/component/kwin", "org.kde.kglobalaccel.Component", "invokeShortcut", "s", args[1])
     if len(args) == 2 and args[0] == "sound" and args[1] in ("up", "down", "mute"):
@@ -479,21 +645,34 @@ def main(args):
             output(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])
         else:
             output(["wpctl", "set-volume", "-l", "1", "@DEFAULT_AUDIO_SINK@", "5%+" if args[1] == "up" else "5%-"])
-        return status()
+        return {"sound": volume()}
     if len(args) == 2 and args[0] == "volume":
         output(["wpctl", "set-volume", "-l", "1", "@DEFAULT_AUDIO_SINK@", f"{percent(args[1]) / 100:.2f}"])
-        return status()
+        return {"sound": volume()}
     if len(args) == 2 and args[0] == "brightness":
         # Never go close to dark from a touch slider. The screen has to stay readable.
         level = max(5, percent(args[1]))
-        output(["brightnessctl", "-q", *device_args(backlight_device()), "set", f"{level}%"])
-        return status()
+        device = backlight_device()
+        output(["brightnessctl", "-q", *device_args(device), "set", f"{level}%"])
+        return {"brightness": read_brightness(device)}
     if len(args) == 2 and args[0] == "wifi" and args[1] in ("on", "off"):
-        output(["nmcli", "radio", "wifi", args[1]])
-        return status()
+        return set_wifi(args[1])
+    if len(args) == 2 and args[0] == "wifi-connect":
+        return connect_wifi(args[1])
+    if len(args) == 2 and args[0] in ("bt-connect", "bt-disconnect"):
+        return change_bt_connection(args[0].removeprefix("bt-"), args[1])
+    if len(args) == 2 and args[0] == "set-sink" and re.fullmatch(r"[1-9][0-9]{0,9}", args[1]):
+        if int(args[1]) not in {sink["id"] for sink in sinks()["sinks"]}:
+            raise BridgeError("sink-unavailable", "선택한 오디오 출력을 찾을 수 없습니다.")
+        output(["wpctl", "set-default", args[1]])
+        return sinks()
+    if len(args) == 2 and args[0] == "mic" and args[1] in ("mute", "unmute", "toggle"):
+        mute = {"mute": "1", "unmute": "0", "toggle": "toggle"}
+        output(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", mute[args[1]]])
+        return {"mic": microphone()}
     if len(args) == 2 and args[0] == "notifier" and args[1] in ("shell", "plasma"):
         switch_notifier(args[1])
-        return status()
+        return {"notifier": notifier()}
     if len(args) == 2 and args[0] == "dnd" and args[1] in ("on", "off"):
         if args[1] == "on":
             # Plasma's own "until turned off" also stores a date one year ahead.
@@ -502,7 +681,7 @@ def main(args):
             output(["kwriteconfig6", *DND, "--notify", until])
         else:
             output(["kwriteconfig6", *DND, "--notify", "--delete"])
-        return status()
+        return {"dnd": dnd()}
     if len(args) == 2 and args[0] == "bluetooth" and args[1] in ("on", "off"):
         output(["bluetoothctl", "power", args[1]])
         # Several bluez versions exit 0 after "Failed to set power on: org.bluez.Error.Blocked".
@@ -512,7 +691,7 @@ def main(args):
         if state["enabled"] != (args[1] == "on"):
             raise BridgeError("bluetooth-blocked", "블루투스를 켜지 못했습니다. 비행기 모드나 무선 차단 스위치를 확인하세요."
                               if args[1] == "on" else "블루투스를 끄지 못했습니다. 잠시 후 다시 시도하세요.")
-        return status()
+        return {"bluetooth": state}
     raise ValueError("Unknown action")
 
 
@@ -520,7 +699,10 @@ if __name__ == "__main__":
     try:
         print(json.dumps({"ok": True, "value": main(sys.argv[1:])}, ensure_ascii=False))
     except BridgeError as err:
-        print(json.dumps({"ok": False, "error": err.code, "message": err.message}, ensure_ascii=False))
+        reply = {"ok": False, "error": err.code, "message": err.message}
+        if err.value is not None:
+            reply["value"] = err.value
+        print(json.dumps(reply, ensure_ascii=False))
         sys.exit(1)
     except (ValueError, IndexError, KeyError, OSError, subprocess.SubprocessError) as err:
         print(json.dumps({"ok": False, "error": type(err).__name__}))

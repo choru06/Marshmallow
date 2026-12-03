@@ -40,24 +40,49 @@ Scope {
     function object(value) {
         return value !== null && typeof value === "object" && !Array.isArray(value);
     }
+    readonly property var onDemandFields: ["mic", "sinks", "defaultSink", "wifiList", "btDevices"]
+    readonly property var snapshotFields: ({
+        wifi: item => item === null || (object(item) && typeof item.enabled === "boolean"
+            && typeof item.name === "string" && (item.blocked === undefined || typeof item.blocked === "boolean")),
+        wifiList: item => Array.isArray(item) && item.every(profile => object(profile)
+            && typeof profile.name === "string" && profile.name.length > 0 && typeof profile.active === "boolean"),
+        dnd: item => item === null || (object(item) && typeof item.enabled === "boolean"),
+        bluetooth: item => item === null || (object(item) && typeof item.enabled === "boolean"),
+        btDevices: item => Array.isArray(item) && item.every(device => object(device)
+            && typeof device.address === "string" && /^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/.test(device.address)
+            && typeof device.name === "string" && typeof device.connected === "boolean"),
+        notifier: item => typeof item === "string",
+        brightness: item => item === null || (Number.isFinite(item) && item >= 0 && item <= 100),
+        sound: item => item === null || (object(item) && Number.isFinite(item.value)
+            && item.value >= 0 && typeof item.muted === "boolean"),
+        mic: item => object(item) && typeof item.available === "boolean" && typeof item.muted === "boolean",
+        sinks: item => Array.isArray(item) && item.every(sink => object(sink)
+            && Number.isInteger(sink.id) && sink.id > 0 && typeof sink.name === "string"),
+        defaultSink: item => item === null || (Number.isInteger(item) && item > 0)
+    })
     function validSnapshot(snapshot, full) {
         if (!object(snapshot)) return false;
-        const flag = item => item === null || (object(item) && typeof item.enabled === "boolean");
-        if (!flag(snapshot.wifi) || !flag(snapshot.dnd)) return false;
-        if (snapshot.wifi !== null && typeof snapshot.wifi.name !== "string") return false;
-        if (!full) return true;
-        if (!flag(snapshot.bluetooth) || typeof snapshot.notifier !== "string") return false;
-        if (snapshot.brightness !== null && (typeof snapshot.brightness !== "number"
-                || !Number.isFinite(snapshot.brightness) || snapshot.brightness < 0 || snapshot.brightness > 100)) return false;
-        return snapshot.sound === null || (object(snapshot.sound)
-            && typeof snapshot.sound.value === "number" && Number.isFinite(snapshot.sound.value)
-            && snapshot.sound.value >= 0 && typeof snapshot.sound.muted === "boolean");
+        const required = full ? ["wifi", "dnd", "bluetooth", "notifier", "brightness", "sound"] : ["wifi", "dnd"];
+        if (!required.every(key => snapshotFields[key](snapshot[key]))) return false;
+        return !full || onDemandFields.every(
+            key => snapshot[key] === undefined || snapshotFields[key](snapshot[key]));
+    }
+    function validPartial(snapshot) {
+        if (!object(snapshot)) return false;
+        const keys = Object.keys(snapshot);
+        return keys.length > 0 && keys.every(key => Object.prototype.hasOwnProperty.call(snapshotFields, key)
+            && snapshotFields[key](snapshot[key]));
     }
     function accept(snapshot, full) {
-        const next = full ? snapshot : Object.assign({}, value || {}, {wifi: snapshot.wifi, dnd: snapshot.dnd});
+        const next = Object.assign({}, full ? {} : value || {}, snapshot);
+        // Periodic status omits on-demand fields. Keep them available while a
+        // drawer is open and on the next open while its refresh is in flight.
+        if (full && value) {
+            for (const key of onDemandFields) {
+                if (next[key] === undefined && value[key] !== undefined) next[key] = value[key];
+            }
+        }
         if (JSON.stringify(next) !== JSON.stringify(value)) value = next;
-        stale = false;
-        message = "";
     }
     function failed() {
         // A transient helper failure must not erase all sliders and switches.
@@ -88,14 +113,22 @@ Scope {
         if (activeRead !== ticket || ticket === 0) return;
         if (reader.generation === revision && !mutationBusy) {
             if (object(result) && result.ok === true
-                    && validSnapshot(result.value, reader.full)) accept(result.value, reader.full);
-            else failed();
+                    && validSnapshot(result.value, reader.full)) {
+                const snapshot = result.value;
+                accept(reader.full ? snapshot : {wifi: snapshot.wifi, dnd: snapshot.dnd}, reader.full);
+                stale = false;
+                message = "";
+            } else failed();
         }
         activeRead = 0;
         Qt.callLater(pump);
     }
     function beginMutation(owner) {
         if (mutationBusy) return 0;
+        if (activeRead) {
+            pending = true;
+            pendingFull = pendingFull || reader.full;
+        }
         ++revision;
         mutationOwner = owner;
         mutationToken = ++serial;
@@ -103,13 +136,21 @@ Scope {
     }
     function finishMutation(token, result) {
         if (!token || token !== mutationToken) return;
-        const valid = object(result) && result.ok === true && validSnapshot(result.value, true);
-        if (valid) {
+        const answered = object(result) && typeof result.ok === "boolean";
+        if (answered && result.ok && validSnapshot(result.value, true)) {
             accept(result.value, true);
-            // Device actions already return a full snapshot, satisfying any
-            // refresh queued while a control was being changed.
+            stale = false;
+            message = "";
             pending = false;
             pendingFull = false;
+        } else if (answered && validPartial(result.value)) {
+            if (value === null) {
+                pending = true;
+                pendingFull = true;
+            }
+            accept(result.value, false);
+            if (!result.ok && typeof result.message === "string") message = result.message;
+            else if (!stale) message = "";
         } else {
             failed();
             pending = true;

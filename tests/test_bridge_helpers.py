@@ -36,13 +36,16 @@ class BridgeHelperTests(unittest.TestCase):
     def test_slow_tools_are_probed_side_by_side(self):
         # Two tools that each take 3 s: sequential probing took 6 s or more.
         tools = {
-            "bluetoothctl": "/usr/bin/sleep 3; echo '\tPowered: yes'",
-            "nmcli": "case \"$*\" in *radio*) echo enabled:enabled;; *) /usr/bin/sleep 3; echo 'wifi:connected:집 와이파이';; esac",
+            "bluetoothctl": "case \"$1\" in show) /usr/bin/sleep 3; echo '\tPowered: yes';; *) exit 99;; esac",
+            "nmcli": "case \"$*\" in *radio) echo enabled:enabled;; *device) /usr/bin/sleep 3; echo 'wifi:connected:집 와이파이';; *) exit 99;; esac",
             "wpctl": "echo 'Volume: 0.40 [MUTED]'",
         }
-        result, elapsed = self.run_bridge(tools, "status")
-        reply = json.loads(result.stdout)
-        self.assertTrue(reply["ok"], result.stderr)
+        started = time.monotonic()
+        reply, calls = self.bridge(tools, "status")
+        elapsed = time.monotonic() - started
+        self.assertTrue(reply["ok"], reply)
+        self.assertCountEqual(calls, ["bluetoothctl show", "wpctl get-volume @DEFAULT_AUDIO_SINK@",
+                                     "nmcli -t -f WIFI-HW,WIFI radio", "nmcli -t -f TYPE,STATE,CONNECTION device"])
         self.assertEqual(reply["value"]["sound"], {"value": 40, "muted": True})
         self.assertEqual(reply["value"]["bluetooth"], {"enabled": True})
         self.assertEqual(reply["value"]["wifi"], {"enabled": True, "name": "집 와이파이"})
@@ -54,6 +57,189 @@ class BridgeHelperTests(unittest.TestCase):
         self.assertTrue(reply["ok"])
         for key in ("sound", "brightness", "wifi", "bluetooth", "dnd"):
             self.assertIsNone(reply["value"][key], key)
+
+    def test_device_writes_probe_only_the_changed_control(self):
+        tools = {
+            "wpctl": 'if [ "$1" = get-volume ]; then echo "Volume: 0.52 [MUTED]"; fi',
+            "brightnessctl": 'if [ "$1" = -m ] || [ "$1" = -l ]; then echo "fixture,backlight,50,50%,100"; fi; exit 0',
+            "nmcli": 'case "$*" in *WIFI-HW*) echo enabled:enabled;; *device) echo wifi:connected:Network;; esac',
+            "bluetoothctl": 'if [ "$1" = show ]; then echo "Powered: yes"; fi',
+            "kreadconfig6": "exit 0",
+            "kwriteconfig6": "exit 0",
+            "busctl": "exit 99",
+        }
+        for verb, arg, key, programs in (
+                ("sound", "mute", "sound", {"wpctl"}), ("volume", "52", "sound", {"wpctl"}),
+                ("brightness", "50", "brightness", {"brightnessctl"}), ("wifi", "on", "wifi", {"nmcli"}),
+                ("bluetooth", "on", "bluetooth", {"bluetoothctl"}),
+                ("dnd", "off", "dnd", {"kwriteconfig6", "kreadconfig6"})):
+            with self.subTest(verb=verb):
+                reply, calls = self.bridge(tools, verb, arg)
+                self.assertTrue(reply["ok"], reply)
+                self.assertEqual(set(reply["value"]), {key})
+                self.assertEqual({call.split()[0] for call in calls}, programs)
+
+    def test_wifi_on_verifies_hardware_and_radio_even_when_the_command_exits_zero(self):
+        for status, exit_code in (("disabled:enabled", 0), ("enabled:disabled", 0), ("disabled:disabled", 1)):
+            with self.subTest(status=status, exit_code=exit_code):
+                body = (f'case "$*" in "radio wifi on") exit {exit_code};; *WIFI-HW*) echo {status};; '
+                        '*device) echo wifi:unavailable:;; esac')
+                reply, calls = self.bridge({"nmcli": body}, "wifi", "on")
+                self.assertFalse(reply["ok"])
+                self.assertEqual(reply["error"], "wifi-blocked")
+                self.assertIn("무선 차단", reply["message"])
+                self.assertEqual(reply["value"], {"wifi": {"enabled": False, "name": "", "blocked": True}})
+                self.assertEqual(calls[0], "nmcli radio wifi on")
+                self.assertEqual(calls[1], "nmcli -t -f WIFI-HW,WIFI radio")
+
+    def test_wifi_profiles_decode_nmcli_escapes_and_sort_active_first(self):
+        tools = {"nmcli": r"""
+[ "$LC_ALL" = C ] || exit 1
+[ "$*" = '-t -f NAME,TYPE,ACTIVE connection show' ] || exit 1
+printf '%s\n' \
+    'Studio:802-11-wireless:no' 'alpha:802-11-wireless:no' \
+    '집\:5G\\mesh:802-11-wireless:yes' 'Studio:802-11-wireless:yes' \
+    'Studio:802-11-wireless:no' 'Wired:802-3-ethernet:yes' \
+    'bad:extra:802-11-wireless:yes' 'broken\q:802-11-wireless:yes'
+"""}
+        expected = [{"name": "Studio", "active": True}, {"name": "집:5G\\mesh", "active": True},
+                    {"name": "alpha", "active": False}]
+        for args in (("wifi-list",), ("wifi-list", "")):
+            with self.subTest(args=args):
+                reply, calls = self.bridge(tools, *args, env={"LC_ALL": "C.UTF-8"})
+                self.assertEqual(reply, {"ok": True, "value": {"wifiList": expected}})
+                self.assertEqual(calls, ["nmcli -t -f NAME,TYPE,ACTIVE connection show",
+                                         "nmcli -t -f SSID,SIGNAL device wifi list --rescan no"])
+        reply, calls = self.bridge({}, "wifi-list")
+        self.assertEqual(reply, {"ok": True, "value": {"wifiList": []}})
+        self.assertEqual(calls, [])
+
+    def test_wifi_profiles_prioritize_visible_signal_and_fall_back(self):
+        profiles = "'Offline:802-11-wireless:no' 'Weak:802-11-wireless:no' " \
+                   "'Fast\\:net\\\\mesh:802-11-wireless:no' 'Active:802-11-wireless:yes' " \
+                   "'Another:802-11-wireless:no'"
+        for scan in ("printf '%s\\n' 'Weak:30' 'Fast\\:net\\\\mesh:25' 'Fast\\:net\\\\mesh:90' 'Another:30'",
+                     "exit 1", "exit 0"):
+            with self.subTest(scan=scan):
+                body = f'''case "$*" in
+"-t -f NAME,TYPE,ACTIVE connection show") printf '%s\\n' {profiles};;
+"-t -f SSID,SIGNAL device wifi list --rescan no") {scan};;
+*) exit 1;;
+esac'''
+                reply, _ = self.bridge({"nmcli": body}, "wifi-list")
+                names = (["Active", "Fast:net\\mesh", "Another", "Weak", "Offline"] if scan.startswith("printf")
+                         else ["Active", "Another", "Fast:net\\mesh", "Offline", "Weak"])
+                self.assertEqual(reply["value"]["wifiList"],
+                                 [{"name": name, "active": name == "Active"} for name in names])
+
+    def test_wifi_connect_passes_one_literal_name_then_verifies_the_connection(self):
+        tools = {"nmcli": r"""
+[ -n "$PROFILE" ] || PROFILE='--ask\:집 네트워크'
+case "$*" in
+"connection up id --ask:집 네트워크")
+    [ "$#" = 4 ] && [ "$4" = "--ask:집 네트워크" ] && [ -z "$FAIL" ];;
+*radio) echo enabled:enabled;;
+*device) printf '%s\n' "wifi:connected:$PROFILE";;
+*show) printf '%s\n' "$PROFILE:802-11-wireless:yes";;
+*) exit 99;;
+esac
+"""}
+        args = ("wifi-connect", "--ask:집 네트워크")
+        reply, calls = self.bridge(tools, *args)
+        self.assertEqual(reply, {"ok": True, "value": {
+            "wifi": {"enabled": True, "name": args[1]}, "wifiList": [{"name": args[1], "active": True}]
+        }})
+        self.assertEqual(calls, ["nmcli connection up id " + args[1], "nmcli -t -f WIFI-HW,WIFI radio",
+                                 "nmcli -t -f TYPE,STATE,CONNECTION device",
+                                 "nmcli -t -f NAME,TYPE,ACTIVE connection show",
+                                 "nmcli -t -f SSID,SIGNAL device wifi list --rescan no"])
+        for env in ({"PROFILE": "Other"}, {"FAIL": "1"}):
+            with self.subTest(env=env):
+                reply, _ = self.bridge(tools, *args, env=env)
+                self.assertFalse(reply["ok"])
+                self.assertEqual(reply["error"], "wifi-connect-failed")
+                self.assertIn("Wi-Fi", reply["message"])
+
+    def test_bluetooth_lists_paired_devices_and_verifies_connect_and_disconnect(self):
+        address = "00:11:22:AA:BB:CC"
+        tools = {"bluetoothctl": r"""
+case "$*" in
+"devices Paired") printf '%s\n' \
+    'Device 00:11:22:aa:bb:cc 헤드폰' 'Device 00:11:22:33:44:55 Audio' \
+    'Device 00:11:22:33:44:66 Keyboard' 'Device 00:11:22:99:88:GG bad address';;
+"devices Connected")
+    if [ ! -f "$HOME/disconnected" ]; then printf '%s\n' 'Device 00:11:22:AA:BB:CC 헤드폰'; fi
+    printf '%s\n' 'Device 00:11:22:33:44:77 Unpaired';;
+"connect 00:11:22:AA:BB:CC") exit 0;;
+"disconnect 00:11:22:AA:BB:CC")
+    if [ -z "$FAIL" ]; then : > "$HOME/disconnected"; fi;;
+"info 00:11:22:AA:BB:CC")
+    if [ -f "$HOME/disconnected" ]; then echo '  Connected: no'; else echo '  Connected: yes'; fi;;
+"show") echo '  Powered: yes';;
+*) exit 99;;
+esac
+"""}
+        headphones = {"address": address, "name": "헤드폰", "connected": True}
+        others = [{"address": "00:11:22:33:44:55", "name": "Audio", "connected": False},
+                  {"address": "00:11:22:33:44:66", "name": "Keyboard", "connected": False}]
+        for args in (("bt-list",), ("bt-list", "")):
+            reply, calls = self.bridge(tools, *args)
+            self.assertEqual(reply, {"ok": True, "value": {"btDevices": [headphones, *others]}})
+            self.assertEqual(calls, ["bluetoothctl devices Paired", "bluetoothctl devices Connected"])
+        for verb, connected in (("connect", True), ("disconnect", False)):
+            with self.subTest(verb=verb):
+                reply, calls = self.bridge(tools, f"bt-{verb}", address)
+                devices = [headphones, *others] if connected else [*others, {**headphones, "connected": False}]
+                self.assertEqual(reply, {"ok": True, "value": {"bluetooth": {"enabled": True}, "btDevices": devices}})
+                self.assertEqual(calls[:2], [f"bluetoothctl {verb} {address}", f"bluetoothctl info {address}"])
+        reply, _ = self.bridge(tools, "bt-disconnect", address, env={"FAIL": "1"})
+        self.assertFalse(reply["ok"])
+        self.assertEqual(reply["error"], "bt-disconnect-failed")
+        self.assertIn("블루투스 연결을 끊지 못했습니다", reply["message"])
+        reply, _ = self.bridge({}, "bt-list")
+        self.assertEqual(reply, {"ok": True, "value": {"btDevices": []}})
+
+    def test_audio_sink_listing_switch_and_microphone_controls(self):
+        body = """case "$1" in
+status)
+    default=44
+    if [ -f "$HOME/sink" ]; then read -r default < "$HOME/sink"; fi
+    printf '%s\n' 'PipeWire' 'Audio' ' ├─ Sinks:'
+    for id in 44 72; do
+        if [ "$id" = "$default" ]; then printf ' │  * '; else printf ' │    '; fi
+        case "$id" in
+            44) echo '44. Internal speakers [vol: 0.42]';;
+            72) echo '72. USB DAC [vol: 0.85 MUTED]';;
+        esac
+    done
+    printf '%s\n' ' ├─ Sources:' ' │  * 73. Internal mic [vol: 1.00]' 'Video'
+    ;;
+set-default) echo "$2" > "$HOME/sink";;
+get-volume) [ "$2" = '@DEFAULT_AUDIO_SOURCE@' ] && echo 'Volume: 0.63 [MUTED]';;
+esac"""
+        tools = {"wpctl": body}
+        reply, calls = self.bridge(tools, "sinks")
+        outputs = [{"id": 44, "name": "Internal speakers"}, {"id": 72, "name": "USB DAC"}]
+        self.assertEqual(reply["value"], {"sinks": outputs, "defaultSink": 44})
+        self.assertEqual(calls, ["wpctl status"])
+        self.assertEqual(self.bridge(tools, "sinks", ""), (reply, calls))
+        reply, calls = self.bridge(tools, "set-sink", "72")
+        self.assertEqual(reply["value"], {"sinks": outputs, "defaultSink": 72})
+        self.assertEqual(calls, ["wpctl status", "wpctl set-default 72", "wpctl status"])
+        reply, calls = self.bridge(tools, "set-sink", "73")
+        self.assertEqual(reply["error"], "sink-unavailable")
+        self.assertEqual(calls, ["wpctl status"])
+        for bad in ("--help", "1;id", "-1", "00"):
+            reply, calls = self.bridge(tools, "set-sink", bad)
+            self.assertFalse(reply["ok"])
+            self.assertEqual(calls, [])
+        for action, arg in (("mute", "1"), ("unmute", "0"), ("toggle", "toggle")):
+            reply, calls = self.bridge(tools, "mic", action)
+            self.assertEqual(reply["value"], {"mic": {"available": True, "muted": True}})
+            self.assertEqual(calls, [f"wpctl set-mute @DEFAULT_AUDIO_SOURCE@ {arg}",
+                                     "wpctl get-volume @DEFAULT_AUDIO_SOURCE@"])
+        reply, _ = self.bridge({}, "mic")
+        self.assertEqual(reply["value"], {"mic": {"available": False, "muted": False}})
 
     def test_notifier_refusal_keeps_its_user_facing_reason_in_cli_reply(self):
         response = json.dumps({"type": "s", "data": [json.dumps({"status": "unmanaged", "removed": 0, "unmanaged": 1, "panels": 0})]})

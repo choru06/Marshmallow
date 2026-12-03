@@ -167,6 +167,59 @@ QtObject {
         call(self.state, "finishMutation", token, {"ok": True, "value": newer})
         self.assertEqual(value(self.state, "value"), newer)
 
+    def test_partial_write_merges_only_its_fields_and_keeps_the_queued_full_read(self):
+        self.initialize()
+        token = call(self.state, "beginMutation", self.owners[0])
+        call(self.state, "refresh", True)
+        sound = {"value": 79, "muted": True}
+        mic = {"available": True, "muted": True}
+        call(self.state, "finishMutation", token, {"ok": True, "value": {"sound": sound, "mic": mic}})
+        self.assertEqual(value(self.state, "value"), {**FULL, "sound": sound, "mic": mic})
+        self.assertTrue(self.state.property("pendingFull"))
+        QTest.qWait(10)
+        self.assertEqual(value(self.reader, "command")[-1], "status")
+        self.complete(FULL)
+        self.assertEqual(value(self.state, "value"), {**FULL, "mic": mic})
+
+    def test_radio_lists_merge_and_survive_periodic_status(self):
+        self.initialize()
+        fields = {"wifiList": [{"name": "집", "active": True}],
+                  "btDevices": [{"address": "00:11:22:aa:bb:cc", "name": "헤드폰", "connected": False}]}
+        for key, entries in fields.items():
+            token = call(self.state, "beginMutation", self.owners[0])
+            call(self.state, "finishMutation", token, {"ok": True, "value": {key: entries}})
+        self.assertEqual(value(self.state, "value"), {**FULL, **fields})
+        self.assertTrue(call(self.state, "validSnapshot", {**FULL, **fields}, True))
+        call(self.state, "refresh", True)
+        self.complete(FULL)
+        self.assertEqual(value(self.state, "value"), {**FULL, **fields})
+        token = call(self.state, "beginMutation", self.owners[0])
+        call(self.state, "finishMutation", token, {"ok": True, "value": {"wifiList": []}})
+        self.assertEqual(value(self.state, "value"), {**FULL, **fields, "wifiList": []})
+
+    def test_malformed_radio_lists_are_rejected_as_partial_or_full(self):
+        for fields in (
+                {"wifiList": None}, {"wifiList": [{"name": "집", "active": "yes"}]},
+                {"btDevices": [{"address": "--help", "name": "키보드", "connected": True}]},
+                {"btDevices": [{"address": "00:11:22:AA:BB:CC", "name": "키보드", "connected": 1}]}):
+            with self.subTest(fields=fields):
+                self.assertFalse(call(self.state, "validPartial", fields))
+                self.assertFalse(call(self.state, "validSnapshot", {**FULL, **fields}, True))
+
+    def test_blocked_wifi_reply_updates_state_and_releases_the_mutation_lease(self):
+        self.initialize()
+        token = call(self.state, "beginMutation", self.owners[0])
+        wifi = {"enabled": False, "name": "", "blocked": True}
+        call(self.state, "finishMutation", token, {
+            "ok": False, "error": "wifi-blocked", "message": "무선 차단", "value": {"wifi": wifi}
+        })
+        QTest.qWait(10)
+        self.assertEqual(value(self.state, "value"), {**FULL, "wifi": wifi})
+        self.assertFalse(self.state.property("mutationBusy"))
+        self.assertFalse(self.state.property("stale"))
+        self.assertEqual(self.state.property("message"), "무선 차단")
+        self.assertGreater(call(self.state, "beginMutation", self.owners[1]), token)
+
     def test_failure_keeps_controls_and_a_later_read_recovers(self):
         self.initialize()
         call(self.state, "refresh", True)
