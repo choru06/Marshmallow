@@ -167,7 +167,9 @@ Item {
                 objectName: "captureError"
                 visible: text !== ""
                 text: panel.captureState.errorMessage
-                color: panel.theme.ink
+                color: panel.theme.berry
+                Accessible.role: Accessible.AlertMessage
+                Accessible.name: text
             }
             Rectangle {
                 Layout.fillWidth: true

@@ -104,6 +104,7 @@ Item {
             child("unitAmount").text = "";
             compare(child("unitResult").valid, false);
             compare(child("unitResult").error, "값을 입력하세요.");
+            compare(findChild(child("unitResult"), "toolResultText").Accessible.role, Accessible.AlertMessage, "errors are announced (P29)");
             click(child("toolTab_ratio"));
             compare(child("toolsCopyMessage").text, "");
             const mode = child("percentMode");
