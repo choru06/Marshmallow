@@ -243,6 +243,7 @@ Scope {
     Timer { id: releaseHold; interval: 250; onTriggered: scene.syncWindowState() }
     Component.onCompleted: syncWindowState()
     Component.onDestruction: {
+        if (sheetOwner && sheetOwner.owner === scene) sheetOwner.owner = null;
         if (progressMedia) progressMedia.watchProgress(scene, false);
         if (countedFocus) shellFocus.count -= 1;
         if (deviceState) deviceState.forget(scene);
@@ -302,6 +303,25 @@ Scope {
     property string actionMessage: ""
     readonly property string helper: Quickshell.shellPath("bridge.py")
     readonly property bool dockPinned: theme.dockAutoHide === false
+    // Only one output shows a sheet: both would ask for exclusive keyboard
+    // focus. Opening one here closes the other output's, unless an operation
+    // there (두 창 나란히) must finish first. Shared through shell.qml.
+    property var sheetOwner: null
+    function followSheetOwner() {
+        if (!sheetOwner) return;
+        if (page !== "") sheetOwner.owner = scene;
+        else if (sheetOwner.owner === scene) sheetOwner.owner = null;
+    }
+    Connections {
+        target: scene
+        function onPageChanged() { scene.followSheetOwner(); }
+    }
+    Connections {
+        target: scene.sheetOwner
+        function onOwnerChanged() {
+            if (scene.sheetOwner.owner && scene.sheetOwner.owner !== scene && scene.page !== "") scene.closeSheet();
+        }
+    }
     // A pinned dock still hides over a fullscreen app and returns from the bottom edge.
     readonly property bool dockAutomatic: !dockPinned || fullscreenWindow
     property bool dockRequested: false

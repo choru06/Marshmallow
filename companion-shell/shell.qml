@@ -29,6 +29,8 @@ ShellRoot {
     }
     BlurMonitor { id: blurMonitor; wanted: palette.usesBackdropBlur }
     QtObject { id: focusHold; property int count: 0 }
+    // The output whose sheet is open; opening a sheet elsewhere closes it.
+    QtObject { id: openSheet; property var owner: null }
     // One countdown for the whole shell, shown in every screen's island.
     TimerState {
         id: countdown
@@ -80,6 +82,7 @@ ShellRoot {
             firstScreen: Quickshell.screens.length > 0 && modelData.name === Quickshell.screens[0].name
             captureTool: sharedCapture
             sharedMedia: playerChoice.item
+            sheetOwner: openSheet
         }
     }
 }

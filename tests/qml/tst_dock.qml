@@ -54,6 +54,7 @@ Item {
         property int height: root.height
         property string name: "test"
     }
+    Component { id: sheetOwnerComponent; QtObject { property var owner: null } }
     Component {
         id: dockComponent
         Shell.DockFixture { anchors.fill: parent; theme: testTheme; targetScreen: output }
@@ -397,6 +398,29 @@ Item {
             compare(scene.page, "");
             scene.initialQuery = "";
             scene.calendarOpen = false;
+        }
+        // C21: a sheet opened on one output closes the other output's sheet,
+        // so only one asks for exclusive keyboard focus.
+        function test_one_sheet_across_outputs() {
+            const other = createTemporaryObject(dockComponent, root);
+            const owner = createTemporaryObject(sheetOwnerComponent, root);
+            scene.sheetOwner = owner;
+            other.sheetOwner = owner;
+            scene.openPage("controls");
+            compare(owner.owner, scene);
+            other.openPage("apps");
+            compare(other.page, "apps");
+            compare(scene.page, "", "the first output's sheet closed");
+            compare(owner.owner, other);
+            // A busy operation keeps its sheet.
+            other.pageContent.item = {operationBusy: true};
+            scene.openPage("controls");
+            compare(other.page, "apps");
+            other.pageContent.item = null;
+            scene.page = "";
+            other.page = "";
+            compare(owner.owner, null);
+            scene.sheetOwner = null;
         }
         // C23: a full dock says so instead of ignoring the request.
         function test_pinning_a_ninth_app_explains_the_limit() {
