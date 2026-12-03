@@ -20,7 +20,8 @@ QtObject {
     readonly property bool writable: theme.settingsWritable !== false
 
     function currentItems() {
-        const options = typeof theme.currentOptions === "function" ? theme.currentOptions() : theme;
+        // editingOptions is Config's newest request, read without a copy.
+        const options = theme.editingOptions && typeof theme.editingOptions === "object" ? theme.editingOptions : theme;
         return Array.isArray(options.tasks) ? options.tasks : [];
     }
     function save(items) {

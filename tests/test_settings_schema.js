@@ -235,6 +235,37 @@ for (const id of ["soft", "focus", "evening", "minimal", "planner", "listening"]
     assert(preset && Object.keys(preset).length >= 8); assertions++;
     equal(schema.importProfile(JSON.stringify({...backup, settings: preset})), plain(preset));
 }
+// Presets change the look only; accessibility and behaviour stay the user's (P5).
+for (const id of ["soft", "focus", "evening", "minimal", "planner", "listening"])
+    for (const key of schema.behaviourKeys) equal(Object.hasOwn(schema.preset(id), key), false);
+equal(Object.keys(schema.lookOnly({reducedMotion: true, dockAutoHide: false, flavour: "Mint", weatherUnits: "fahrenheit"})), ["flavour"]);
+
+// Deciding whether a settings file may ever be written over (P2/C1).
+const inspect = (text, state) => schema.inspectStoreText(text, state).problem;
+equal(inspect("", "missing"), "");
+equal(inspect("", ""), "");
+equal(inspect("", "loaded"), "empty");
+equal(inspect(" \n", "loaded"), "empty");
+equal(inspect("{}", "error"), "unreadable");
+equal(inspect('{"memo": "x",}', "loaded"), "invalid");
+equal(inspect('{"memo": "x"', "loaded"), "invalid");
+for (const text of ["[]", "null", "1", '"x"', "true"]) equal(inspect(text, "loaded"), "invalid");
+equal(inspect('{"schemaVersion": 6}', "loaded"), "newer");
+equal(inspect('{"schemaVersion": "5"}', "loaded"), "version");
+equal(inspect('{"schemaVersion": -1}', "loaded"), "version");
+equal(inspect('{"schemaVersion": 5, "memo": "x"}', "loaded"), "");
+equal(schema.inspectStoreText('{"memo": "x"}', "loaded").data, {memo: "x"});
+
+// A running countdown is private, bounded, and absent by default (P3/P4/C5).
+equal(defaults.timerSession, null);
+equal(Object.hasOwn(schema.profile(defaults), "timerSession"), false);
+equal(schema.normalize({timerSession: {endsAt: 1e12, total: 600, focus: true, quietOwned: true, quietBefore: true}}).timerSession,
+      {endsAt: 1e12, total: 600, paused: false, pausedMilliseconds: 0, focus: true, quietOwned: true, quietBefore: false});
+equal(schema.normalize({timerSession: {total: 600, paused: true, pausedMilliseconds: 1000, quietOwned: true}}).timerSession,
+      {endsAt: 0, total: 600, paused: true, pausedMilliseconds: 1000, focus: false, quietOwned: false, quietBefore: false});
+for (const bad of [[], "x", {total: 0, endsAt: 1}, {total: 99999, endsAt: 1}, {total: 60, endsAt: -1},
+                   {total: 60, paused: true, pausedMilliseconds: 61000}, {total: 1.5, endsAt: 5}])
+    equal(schema.normalize({timerSession: bad}).timerSession, null);
 equal(schema.preset("__proto__"), null);
 equal(schema.preset("unknown"), null);
 console.log(`PASS settings schema: ${assertions} migration, validation, privacy, schedule, and preset assertions`);

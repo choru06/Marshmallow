@@ -18,6 +18,11 @@ TestCase {
         theme: config
     }
     readonly property var store: findChild(config, "settingsStore")
+    SignalSpy { id: pinnedSpy; target: config; signalName: "pinnedAppsChanged" }
+    SignalSpy { id: layersSpy; target: config; signalName: "effectLayersChanged" }
+    SignalSpy { id: materialsSpy; target: config; signalName: "surfaceMaterialsChanged" }
+    SignalSpy { id: paletteSpy; target: config; signalName: "paletteChanged" }
+    SignalSpy { id: editingSpy; target: config; signalName: "editingOptionsChanged" }
     function init() {
         config.pendingOptions = null;
         config.queuedOptions = null;
@@ -137,6 +142,76 @@ TestCase {
         config.resetCustomization();
         store.finishSave();
         compare(config.tasks[0].done, true, "resetting appearance preserves private tasks");
+    }
+    function flushAll() {
+        for (let i = 0; i < 8 && config.savingSettings; i++) {
+            if (config.pendingOptions) store.finishSave();
+            wait(0);
+        }
+        compare(config.savingSettings, false);
+    }
+    function test_presets_and_reset_keep_accessibility_and_behaviour() {
+        config.setOptions({reducedMotion: true, animationsEnabled: false, touchGesturesEnabled: false,
+                           dockAutoHide: false, weatherUnits: "fahrenheit", fades: false, flavour: "Lavender"});
+        flushAll();
+        for (const id of ["soft", "focus", "evening", "minimal", "planner", "listening"]) {
+            verify(config.applyPreset(id));
+            flushAll();
+            compare(config.reducedMotion, true, id);
+            compare(config.animationsEnabled, false, id);
+            compare(config.touchGesturesEnabled, false, id);
+            compare(config.dockAutoHide, false, id);
+            compare(config.weatherUnits, "fahrenheit", id);
+            compare(config.fades, false, id);
+        }
+        // A saved preset (which stores these keys) does not switch them either.
+        config.setOptions({reducedMotion: false});
+        flushAll();
+        verify(config.saveProfile("움직임 켬"));
+        flushAll();
+        config.setOptions({reducedMotion: true});
+        flushAll();
+        verify(config.applyProfile("움직임 켬"));
+        flushAll();
+        compare(config.reducedMotion, true);
+        verify(config.resetCustomization());
+        flushAll();
+        compare(config.flavour, "Strawberry", "the look is reset");
+        compare(config.reducedMotion, true);
+        compare(config.touchGesturesEnabled, false);
+        compare(config.dockAutoHide, false);
+        compare(config.weatherUnits, "fahrenheit");
+        verify(config.settingsMessage.indexOf("그대로") >= 0, "the message says what was kept");
+    }
+    function test_preset_undo_says_it_restored_the_previous_settings() {
+        appearance.selectedSection = "profiles";
+        appearance.visible = true;
+        wait(20);
+        const presets = findChild(appearance, "presetSettings");
+        verify(presets.applyWithUndo(() => config.applyPreset("planner"), "하루 계획"));
+        flushAll();
+        verify(presets.canUndo);
+        mouseClick(findChild(appearance, "undoCustomization"));
+        flushAll();
+        compare(config.settingsMessage, "이전 설정으로 되돌렸습니다.");
+        compare(config.flavour, "Strawberry");
+    }
+    function test_unrelated_save_notifies_only_what_changed() {
+        config.setOptions({effectLayers: ["prism"], pinnedApps: ["firefox"], colorMode: "accent", customAccent: "#3978BA"});
+        store.finishSave();
+        for (const spy of [pinnedSpy, layersSpy, materialsSpy, paletteSpy, editingSpy]) spy.clear();
+        verify(config.setOption("memo", "우유"));
+        compare(config.editingOptions, config.pendingOptions, "reading the request makes no copy");
+        store.finishSave();
+        compare(config.memo, "우유");
+        compare(pinnedSpy.count, 0);
+        compare(layersSpy.count, 0);
+        compare(materialsSpy.count, 0);
+        compare(paletteSpy.count, 0, "the accent search is not redone for a memo save");
+        verify(editingSpy.count <= 3, "queued, then saved: " + editingSpy.count);
+        const copy = config.currentOptions();
+        copy.pinnedApps.push("changed");
+        compare(config.pinnedApps.length, 1, "currentOptions() stays a private copy");
     }
     function test_bad_import_does_not_write_or_change_choices() {
         verify(!config.importCustomization("null"));
