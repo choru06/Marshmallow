@@ -1,0 +1,852 @@
+// SPDX-License-Identifier: MIT
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import "icons/Fluent.js" as Fluent
+
+Item {
+    id: panel
+    required property var theme
+    required property var remoteState
+
+    readonly property int cardRadius: Math.min(theme.surfaceRoundness !== undefined ? theme.surfaceRoundness : theme.radius, 24)
+    readonly property bool twoColumns: width >= 620
+    readonly property bool available: !!remoteState && remoteState.available === true
+    readonly property bool active: !!remoteState && remoteState.active === true
+    readonly property bool connected: !!remoteState && remoteState.connected === true
+    readonly property var monitors: remoteState && Array.isArray(remoteState.monitors) ? remoteState.monitors : []
+    readonly property var profiles: remoteState && Array.isArray(remoteState.profiles) ? remoteState.profiles : []
+
+    property string selectedProfileId: ""
+    property string profileName: ""
+    property string serverText: ""
+    property string usernameText: ""
+    property string passwordText: ""
+    property bool showPassword: false
+    property bool savePassword: true
+    property string selectedMonitor: ""
+    property bool fullscreen: true
+    property int dpiScale: 0 // 0 = auto
+    property string codec: "rfx" // rfx | avc444 | bpp32
+    property bool hdrCompensate: true
+    property int hdrBrightness: 65
+    property bool grabKeyboard: true
+    property bool clipboard: true
+    property bool audio: true
+    property bool initializedFromProfile: false
+
+    implicitHeight: Math.min(640, content.implicitHeight)
+
+    readonly property var currentProfile: {
+        for (let i = 0; i < profiles.length; ++i)
+            if (profiles[i].id === selectedProfileId) return profiles[i];
+        return null;
+    }
+    readonly property bool hasSavedSecret: !!currentProfile && currentProfile.hasSecret === true
+
+    readonly property var targetMonitorObj: {
+        if (selectedMonitor) {
+            for (let i = 0; i < monitors.length; ++i)
+                if (monitors[i].output === selectedMonitor) return monitors[i];
+        }
+        for (let i = 0; i < monitors.length; ++i)
+            if (monitors[i].primary) return monitors[i];
+        return monitors.length > 0 ? monitors[0] : null;
+    }
+
+    readonly property int resolvedDpi: dpiScale > 0 ? dpiScale : (targetMonitorObj ? (targetMonitorObj.recommendedDpi || 100) : 100)
+
+    function loadProfile(item) {
+        if (!item) return;
+        selectedProfileId = item.id || "";
+        profileName = item.name || "";
+        serverText = item.server || "";
+        usernameText = item.username || "";
+        passwordText = "";
+        selectedMonitor = item.monitor || "";
+        fullscreen = item.fullscreen !== false;
+        dpiScale = typeof item.dpiScale === "number" ? item.dpiScale : 0;
+        codec = item.codec || "rfx";
+        hdrCompensate = item.hdrCompensate !== false;
+        hdrBrightness = typeof item.hdrBrightness === "number" ? item.hdrBrightness : 65;
+        grabKeyboard = item.grabKeyboard !== false;
+        clipboard = item.clipboard !== false;
+        audio = item.audio !== false;
+        initializedFromProfile = true;
+    }
+
+    function startNewProfile() {
+        selectedProfileId = "";
+        profileName = "";
+        serverText = "";
+        usernameText = "";
+        passwordText = "";
+        selectedMonitor = targetMonitorObj ? targetMonitorObj.output : "";
+        fullscreen = true;
+        dpiScale = 0;
+        codec = "rfx";
+        hdrCompensate = true;
+        hdrBrightness = 65;
+        grabKeyboard = true;
+        clipboard = true;
+        audio = true;
+    }
+
+    function buildPayload() {
+        return {
+            id: selectedProfileId,
+            name: profileName.trim(),
+            server: serverText.trim(),
+            username: usernameText.trim(),
+            monitor: selectedMonitor,
+            fullscreen: fullscreen,
+            dpiScale: dpiScale,
+            codec: codec,
+            hdrCompensate: hdrCompensate,
+            hdrBrightness: hdrBrightness,
+            grabKeyboard: grabKeyboard,
+            clipboard: clipboard,
+            audio: audio
+        };
+    }
+
+    function submitConnect() {
+        if (!remoteState || active) return;
+        const payload = buildPayload();
+        if (!payload.server) {
+            remoteState.errorMessage = "원격 PC의 서버 주소를 입력하세요.";
+            return;
+        }
+        if (!payload.username) {
+            remoteState.errorMessage = "Windows 사용자 이름을 입력하세요.";
+            return;
+        }
+        if (!passwordText && !hasSavedSecret) {
+            remoteState.errorMessage = "Windows 비밀번호를 입력하세요.";
+            return;
+        }
+        remoteState.saveProfile(payload, passwordText, savePassword && passwordText !== "");
+        remoteState.connect(payload, passwordText, savePassword && passwordText !== "");
+        if (passwordText !== "") passwordText = "";
+    }
+
+    function submitSave() {
+        if (!remoteState || remoteState.saving) return;
+        const payload = buildPayload();
+        if (!payload.server) {
+            remoteState.errorMessage = "저장할 서버 주소를 먼저 입력하세요.";
+            return;
+        }
+        remoteState.saveProfile(payload, passwordText, savePassword && passwordText !== "");
+        if (savePassword && passwordText !== "") passwordText = "";
+    }
+
+    function monitorSummary(mon) {
+        if (!mon) return "연결된 화면을 감지하지 못했습니다";
+        const pct = Math.round((mon.scale || 1) * 100);
+        const hdrTag = mon.hdr === "enabled" ? "HDR" : "SDR";
+        return (mon.label || mon.output) + " · " + mon.width + "×" + mon.height + " · " + pct + "% · " + hdrTag;
+    }
+
+    function codecHint() {
+        if (codec === "rfx") return "RGB 기반 RemoteFX — HDR 호스트의 하얀 들뜸을 줄이고 글자를 선명하게 유지합니다.";
+        if (codec === "avc444") return "H.264 4:4:4 — 영상·스크롤이 부드럽고 색 번짐이 적습니다.";
+        return "32비트 트루 컬러 — 구버전 원격 서버 호환용 기본 모드입니다.";
+    }
+
+    Component.onCompleted: {
+        if (remoteState) {
+            if (!remoteState.probedOnce) remoteState.refresh();
+            if (profiles.length > 0 && !initializedFromProfile) loadProfile(profiles[0]);
+            else if (monitors.length > 0 && !selectedMonitor) selectedMonitor = targetMonitorObj.output;
+        }
+    }
+
+    Connections {
+        target: panel.remoteState
+        function onProfilesChanged() {
+            if (panel.profiles.length > 0 && !panel.initializedFromProfile) {
+                panel.loadProfile(panel.profiles[0]);
+            } else if (panel.selectedProfileId) {
+                const match = panel.profiles.find(p => p.id === panel.selectedProfileId);
+                if (!match && panel.profiles.length > 0) panel.loadProfile(panel.profiles[0]);
+            }
+        }
+        function onMonitorsChanged() {
+            if (!panel.selectedMonitor && panel.targetMonitorObj)
+                panel.selectedMonitor = panel.targetMonitorObj.output;
+        }
+    }
+
+    component Caption: Text {
+        Layout.fillWidth: true
+        wrapMode: Text.Wrap
+        textFormat: Text.PlainText
+        color: panel.theme.secondary
+        font.family: panel.theme.fontFamily
+        font.variableAxes: panel.theme.fontAxes(Font.Normal)
+        font.pixelSize: panel.theme.typeScale.caption + 1
+    }
+
+    component SectionTitle: Text {
+        Layout.fillWidth: true
+        textFormat: Text.PlainText
+        color: panel.theme.ink
+        font.family: panel.theme.fontFamily
+        font.variableAxes: panel.theme.fontAxes(Font.Bold)
+        font.pixelSize: panel.theme.typeScale.body
+        font.weight: Font.Bold
+        Accessible.role: Accessible.Heading
+    }
+
+    component FieldLabel: Text {
+        Layout.fillWidth: true
+        textFormat: Text.PlainText
+        color: panel.theme.secondary
+        font.family: panel.theme.fontFamily
+        font.variableAxes: panel.theme.fontAxes(Font.Medium)
+        font.pixelSize: panel.theme.typeScale.caption + 1
+    }
+
+    component CardBox: Rectangle {
+        default property alias body: inner.data
+        Layout.fillWidth: true
+        implicitHeight: inner.implicitHeight + 32
+        radius: panel.cardRadius
+        color: panel.theme.card
+        ColumnLayout {
+            id: inner
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: 16
+            spacing: 10
+        }
+    }
+
+    Flickable {
+        id: scroller
+        objectName: "remoteScroller"
+        anchors.fill: parent
+        contentWidth: width
+        contentHeight: content.implicitHeight
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        flickableDirection: Flickable.VerticalFlick
+        ScrollIndicator.vertical: ScrollIndicator {}
+
+        Connections {
+            target: panel.Window.window
+            function onActiveFocusItemChanged() {
+                const focused = panel.Window.window.activeFocusItem;
+                if (!focused) return;
+                let ancestor = focused;
+                while (ancestor && ancestor !== content) ancestor = ancestor.parent;
+                if (!ancestor) return;
+                const pos = focused.mapToItem(content, 0, 0);
+                if (pos.y < scroller.contentY) scroller.contentY = Math.max(0, pos.y - 8);
+                else if (pos.y + focused.height > scroller.contentY + scroller.height)
+                    scroller.contentY = Math.min(Math.max(0, scroller.contentHeight - scroller.height),
+                                                pos.y + focused.height - scroller.height + 8);
+            }
+        }
+
+        ColumnLayout {
+            id: content
+            width: scroller.width
+            spacing: 12
+
+            // Hero status & quick monitor overview
+            Rectangle {
+                id: heroCard
+                Layout.fillWidth: true
+                implicitHeight: heroLayout.implicitHeight + 28
+                radius: panel.cardRadius
+                color: panel.active ? panel.theme.tint : panel.theme.card
+                border.width: panel.active ? 1 : 0
+                border.color: panel.theme.berry
+
+                ColumnLayout {
+                    id: heroLayout
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 14
+                    spacing: 10
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 12
+
+                        Rectangle {
+                            Layout.preferredWidth: 42
+                            Layout.preferredHeight: 42
+                            radius: 21
+                            color: panel.active ? panel.theme.berry : panel.theme.tint
+                            ShellGlyph {
+                                anchors.centerIn: parent
+                                width: 22
+                                height: 22
+                                theme: panel.theme
+                                tone: panel.active ? panel.theme.paper : panel.theme.berry
+                                source: Fluent.urlFor("display")
+                            }
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Text {
+                                Layout.fillWidth: true
+                                objectName: "remoteHeroTitle"
+                                text: panel.connected ? "Windows 원격 연결 중 · " + panel.remoteState.activeServer
+                                    : panel.active ? "원격 PC에 연결하고 있습니다…"
+                                    : (panel.profileName.trim() || panel.serverText.trim() || "Windows 원격 데스크톱")
+                                textFormat: Text.PlainText
+                                elide: Text.ElideRight
+                                color: panel.theme.ink
+                                font.family: panel.theme.fontFamily
+                                font.variableAxes: panel.theme.fontAxes(Font.Bold)
+                                font.pixelSize: panel.theme.typeScale.body + 1
+                                font.weight: Font.Bold
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                objectName: "remoteHeroSubtitle"
+                                text: panel.active
+                                    ? ((panel.remoteState.activeMonitor || "주 화면") + " · DPI " + (panel.remoteState.activeDpi || panel.resolvedDpi) + "%"
+                                       + (panel.remoteState.activeBrightness >= 0 ? " · HDR 보정 " + panel.remoteState.activeBrightness + "%" : ""))
+                                    : panel.monitorSummary(panel.targetMonitorObj)
+                                textFormat: Text.PlainText
+                                elide: Text.ElideRight
+                                color: panel.active ? panel.theme.berry : panel.theme.secondary
+                                font.family: panel.theme.fontFamily
+                                font.variableAxes: panel.theme.fontAxes(Font.Normal)
+                                font.pixelSize: panel.theme.typeScale.caption + 1
+                            }
+                        }
+
+                        TouchButton {
+                            objectName: "remoteRefresh"
+                            theme: panel.theme
+                            visible: !panel.active
+                            plain: true
+                            curve: 22
+                            baseHeight: 44
+                            Layout.preferredWidth: 44
+                            symbol: "restore"
+                            label: "모니터와 프로필 새로고침"
+                            enabled: !!panel.remoteState && !panel.remoteState.loading
+                            onClicked: panel.remoteState.refresh()
+                        }
+
+                        TouchButton {
+                            objectName: "remoteHeroDisconnect"
+                            theme: panel.theme
+                            visible: panel.active
+                            strong: true
+                            curve: 22
+                            baseHeight: 44
+                            text: panel.remoteState && panel.remoteState.phase === "disconnecting" ? "종료 중…" : "연결 끊기"
+                            label: "원격 연결 끊기"
+                            enabled: !!panel.remoteState && panel.remoteState.phase !== "disconnecting"
+                            onClicked: panel.remoteState.disconnect()
+                        }
+                    }
+
+                    // Active session shortcut strip
+                    Flow {
+                        visible: panel.active
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Repeater {
+                            model: [
+                                "오른쪽 Shift + Enter · 전체화면",
+                                "오른쪽 Shift + G · 단축키 해제",
+                                "오른쪽 Shift + M · 최소화",
+                                "오른쪽 Shift + D · 종료"
+                            ]
+                            Rectangle {
+                                required property string modelData
+                                radius: 10
+                                color: panel.theme.card
+                                implicitHeight: 26
+                                implicitWidth: chipLabel.implicitWidth + 16
+                                Text {
+                                    id: chipLabel
+                                    anchors.centerIn: parent
+                                    text: parent.modelData
+                                    textFormat: Text.PlainText
+                                    color: panel.theme.secondary
+                                    font.family: panel.theme.fontFamily
+                                    font.pixelSize: panel.theme.typeScale.caption
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Missing FreeRDP notice
+            Caption {
+                objectName: "remoteUnavailable"
+                visible: !!panel.remoteState && panel.remoteState.probedOnce && !panel.available
+                text: "FreeRDP 3(sdl-freerdp3)이 설치되어 있지 않습니다. freerdp 패키지를 설치한 뒤 새로고침하세요."
+                color: panel.theme.berry
+            }
+
+            // Saved profiles quick strip
+            Flow {
+                objectName: "remoteProfilesStrip"
+                Layout.fillWidth: true
+                spacing: 6
+                visible: panel.profiles.length > 0
+
+                Repeater {
+                    model: panel.profiles
+                    TouchButton {
+                        required property var modelData
+                        objectName: "remoteProfile_" + modelData.id
+                        theme: panel.theme
+                        baseHeight: 42
+                        curve: 21
+                        plain: panel.selectedProfileId !== modelData.id
+                        accent: panel.selectedProfileId === modelData.id
+                        text: (modelData.hasSecret ? "🔑 " : "") + (modelData.name || modelData.server)
+                        label: (modelData.name || modelData.server) + " 프로필 불러오기"
+                        enabled: !panel.active
+                        onClicked: panel.loadProfile(modelData)
+                    }
+                }
+
+                TouchButton {
+                    objectName: "remoteNewProfile"
+                    theme: panel.theme
+                    baseHeight: 42
+                    curve: 21
+                    plain: true
+                    text: "+ 새 PC"
+                    label: "새 원격 PC 입력"
+                    enabled: !panel.active
+                    onClicked: panel.startNewProfile()
+                }
+            }
+
+            // Main responsive grid: Left = Connection, Right = Display & HDR
+            GridLayout {
+                Layout.fillWidth: true
+                columns: panel.twoColumns ? 2 : 1
+                columnSpacing: 12
+                rowSpacing: 12
+
+                // Card 1: Host & Login
+                CardBox {
+                    Layout.alignment: Qt.AlignTop
+                    Layout.preferredWidth: 1
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        SectionTitle { text: "연결 대상" }
+                        TouchButton {
+                            objectName: "remoteDeleteProfile"
+                            visible: panel.selectedProfileId !== "" && !!panel.currentProfile
+                            theme: panel.theme
+                            plain: true
+                            baseHeight: 34
+                            curve: 17
+                            text: "삭제"
+                            label: "선택한 프로필 삭제"
+                            enabled: !panel.active && !!panel.remoteState && !panel.remoteState.saving
+                            onClicked: panel.remoteState.deleteProfile(panel.selectedProfileId)
+                        }
+                    }
+
+                    FieldLabel { text: "표시 이름 (선택)" }
+                    ToolField {
+                        objectName: "remoteNameField"
+                        theme: panel.theme
+                        label: "프로필 표시 이름"
+                        placeholderText: "예: 메인 윈도우 PC"
+                        text: panel.profileName
+                        enabled: !panel.active
+                        onTextEdited: panel.profileName = text
+                    }
+
+                    FieldLabel { text: "서버 주소 (IP 또는 호스트:포트)" }
+                    ToolField {
+                        objectName: "remoteServerField"
+                        theme: panel.theme
+                        label: "원격 서버 주소"
+                        placeholderText: "예: 192.168.0.10:3389"
+                        text: panel.serverText
+                        maximumLength: 128
+                        enabled: !panel.active
+                        onTextEdited: panel.serverText = text
+                        Keys.onReturnPressed: panel.submitConnect()
+                    }
+
+                    FieldLabel { text: "Windows 사용자 이름" }
+                    ToolField {
+                        objectName: "remoteUserField"
+                        theme: panel.theme
+                        label: "Windows 사용자 이름"
+                        placeholderText: "사용자 이름 또는 이메일"
+                        text: panel.usernameText
+                        maximumLength: 128
+                        enabled: !panel.active
+                        onTextEdited: panel.usernameText = text
+                        Keys.onReturnPressed: panel.submitConnect()
+                    }
+
+                    FieldLabel {
+                        text: panel.hasSavedSecret ? "비밀번호 (시스템 키링에 저장됨)" : "비밀번호"
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        TextField {
+                            id: passwordField
+                            objectName: "remotePasswordField"
+                            Layout.fillWidth: true
+                            implicitHeight: 50
+                            padding: 14
+                            maximumLength: 128
+                            selectByMouse: true
+                            echoMode: panel.showPassword ? TextInput.Normal : TextInput.Password
+                            placeholderText: panel.hasSavedSecret ? "저장된 비밀번호 사용 (변경 시 입력)" : "Windows 비밀번호 입력"
+                            text: panel.passwordText
+                            enabled: !panel.active
+                            color: panel.theme.ink
+                            placeholderTextColor: panel.theme.secondary
+                            selectionColor: panel.theme.berry
+                            selectedTextColor: panel.theme.paper
+                            font.family: panel.theme.fontFamily
+                            font.variableAxes: panel.theme.fontAxes(Font.Normal)
+                            font.pixelSize: panel.theme.typeScale.body
+                            Accessible.name: "Windows 비밀번호"
+                            onTextEdited: panel.passwordText = text
+                            Keys.onReturnPressed: panel.submitConnect()
+                            background: Rectangle {
+                                radius: 14
+                                color: panel.theme.card
+                                border.color: passwordField.activeFocus ? panel.theme.berry : panel.theme.stroke
+                                border.width: passwordField.activeFocus ? 2 : 1
+                            }
+                        }
+                        TouchButton {
+                            objectName: "remoteTogglePassword"
+                            theme: panel.theme
+                            plain: true
+                            baseHeight: 50
+                            curve: 14
+                            text: panel.showPassword ? "숨김" : "보기"
+                            label: panel.showPassword ? "비밀번호 숨기기" : "비밀번호 보기"
+                            enabled: !panel.active
+                            onClicked: panel.showPassword = !panel.showPassword
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        visible: !!panel.remoteState && panel.remoteState.keyringAvailable
+                        TouchButton {
+                            objectName: "remoteSavePassword"
+                            theme: panel.theme
+                            Layout.fillWidth: true
+                            baseHeight: 44
+                            plain: !panel.savePassword
+                            accent: panel.savePassword
+                            text: panel.savePassword ? "✓ 키링에 비밀번호 저장" : "키링에 비밀번호 저장"
+                            label: "시스템 키링에 비밀번호 저장"
+                            enabled: !panel.active
+                            Accessible.role: Accessible.CheckBox
+                            Accessible.checkable: true
+                            Accessible.checked: panel.savePassword
+                            onClicked: panel.savePassword = !panel.savePassword
+                        }
+                        TouchButton {
+                            objectName: "remoteClearSecret"
+                            visible: panel.hasSavedSecret
+                            theme: panel.theme
+                            baseHeight: 44
+                            plain: true
+                            text: "암호 삭제"
+                            label: "저장된 비밀번호 삭제"
+                            enabled: !panel.active && !panel.remoteState.saving
+                            onClicked: panel.remoteState.clearSecret(panel.serverText.trim())
+                        }
+                    }
+                }
+
+                // Card 2: Display, Scaling & HDR Glare Compensation
+                CardBox {
+                    Layout.alignment: Qt.AlignTop
+                    Layout.preferredWidth: 1
+
+                    SectionTitle { text: "화면 · 해상도 · HDR 보정" }
+
+                    FieldLabel { text: "표시할 화면" }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Repeater {
+                            model: panel.monitors
+                            TouchButton {
+                                required property var modelData
+                                objectName: "remoteMonitor_" + modelData.output
+                                theme: panel.theme
+                                Layout.fillWidth: true
+                                baseHeight: 48
+                                plain: (panel.targetMonitorObj ? panel.targetMonitorObj.output : "") !== modelData.output
+                                accent: (panel.targetMonitorObj ? panel.targetMonitorObj.output : "") === modelData.output
+                                text: panel.monitorSummary(modelData)
+                                label: modelData.label + " 화면 선택"
+                                enabled: !panel.active
+                                onClicked: panel.selectedMonitor = modelData.output
+                            }
+                        }
+                    }
+
+                    FieldLabel { text: "창 방식" }
+                    Segmented {
+                        objectName: "remoteWindowMode"
+                        theme: panel.theme
+                        Layout.fillWidth: true
+                        label: "창 방식 선택"
+                        options: [[true, "전체 화면"], [false, "창 모드"]]
+                        current: panel.fullscreen
+                        enabled: !panel.active
+                        onChosen: value => panel.fullscreen = value
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        FieldLabel { text: "Windows DPI 배율" }
+                        Text {
+                            text: panel.dpiScale === 0 ? "자동 · " + panel.resolvedDpi + "%" : panel.dpiScale + "%"
+                            textFormat: Text.PlainText
+                            color: panel.theme.berry
+                            font.family: panel.theme.fontFamily
+                            font.pixelSize: panel.theme.typeScale.caption + 1
+                            font.weight: Font.Bold
+                        }
+                    }
+                    Segmented {
+                        objectName: "remoteDpiScale"
+                        theme: panel.theme
+                        Layout.fillWidth: true
+                        label: "Windows DPI 배율 선택"
+                        options: [[0, "자동"], [100, "100%"], [125, "125%"], [150, "150%"]]
+                        current: panel.dpiScale
+                        enabled: !panel.active
+                        onChosen: value => panel.dpiScale = value
+                    }
+
+                    FieldLabel { text: "화질 · 색감 코덱" }
+                    Segmented {
+                        objectName: "remoteCodec"
+                        theme: panel.theme
+                        Layout.fillWidth: true
+                        label: "원격 그래픽 코덱 선택"
+                        options: [["rfx", "RFX · HDR"], ["avc444", "AVC444"], ["bpp32", "32bpp"]]
+                        current: panel.codec
+                        enabled: !panel.active
+                        onChosen: value => panel.codec = value
+                    }
+                    Caption {
+                        objectName: "remoteCodecHint"
+                        text: panel.codecHint()
+                    }
+
+                    // HDR Host Glare Compensation sub-panel
+                    Rectangle {
+                        Layout.fillWidth: true
+                        implicitHeight: hdrBox.implicitHeight + 24
+                        radius: Math.max(12, panel.cardRadius - 6)
+                        color: panel.hdrCompensate ? panel.theme.tint : panel.theme.paper
+                        border.width: 1
+                        border.color: panel.hdrCompensate ? panel.theme.berry : panel.theme.stroke
+
+                        ColumnLayout {
+                            id: hdrBox
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: 12
+                            spacing: 8
+
+                            TouchButton {
+                                objectName: "remoteHdrToggle"
+                                theme: panel.theme
+                                Layout.fillWidth: true
+                                baseHeight: 44
+                                plain: !panel.hdrCompensate
+                                accent: panel.hdrCompensate
+                                text: panel.hdrCompensate ? "✓ HDR 호스트 눈부심 보정" : "HDR 호스트 눈부심 보정"
+                                label: "HDR 호스트 눈부심 보정"
+                                enabled: !panel.active && (!panel.remoteState || panel.remoteState.brightnessAvailable)
+                                Accessible.role: Accessible.CheckBox
+                                Accessible.checkable: true
+                                Accessible.checked: panel.hdrCompensate
+                                onClicked: panel.hdrCompensate = !panel.hdrCompensate
+                            }
+
+                            Caption {
+                                text: panel.targetMonitorObj && panel.targetMonitorObj.brightness !== null
+                                    ? "연결 중 화면 밝기를 " + panel.targetMonitorObj.brightness + "% → " + panel.hdrBrightness + "%로 낮추고, 종료하면 자동으로 복원합니다."
+                                    : "HDR 원격 화면의 과도한 밝기를 줄이고 종료 시 원래 밝기로 복원합니다."
+                            }
+
+                            RowLayout {
+                                visible: panel.hdrCompensate
+                                Layout.fillWidth: true
+                                spacing: 6
+                                TouchButton {
+                                    objectName: "remoteBrightnessDown"
+                                    theme: panel.theme
+                                    baseHeight: 40
+                                    Layout.preferredWidth: 44
+                                    text: "−"
+                                    label: "보정 밝기 낮추기"
+                                    enabled: !panel.active && panel.hdrBrightness > 25
+                                    onClicked: panel.hdrBrightness = Math.max(25, panel.hdrBrightness - 5)
+                                }
+                                Repeater {
+                                    model: [50, 65, 80]
+                                    TouchButton {
+                                        required property int modelData
+                                        objectName: "remoteBrightness_" + modelData
+                                        theme: panel.theme
+                                        Layout.fillWidth: true
+                                        Layout.preferredWidth: 1
+                                        baseHeight: 40
+                                        plain: panel.hdrBrightness !== modelData
+                                        accent: panel.hdrBrightness === modelData
+                                        text: modelData + "%"
+                                        label: "보정 밝기 " + modelData + "%"
+                                        enabled: !panel.active
+                                        onClicked: panel.hdrBrightness = modelData
+                                    }
+                                }
+                                TouchButton {
+                                    objectName: "remoteBrightnessUp"
+                                    theme: panel.theme
+                                    baseHeight: 40
+                                    Layout.preferredWidth: 44
+                                    text: "+"
+                                    label: "보정 밝기 높이기"
+                                    enabled: !panel.active && panel.hdrBrightness < 95
+                                    onClicked: panel.hdrBrightness = Math.min(95, panel.hdrBrightness + 5)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Card 3: Input & Convenience
+            CardBox {
+                SectionTitle { text: "입력과 편의 기능" }
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    TouchButton {
+                        objectName: "remoteGrabKeyboard"
+                        theme: panel.theme
+                        baseHeight: 44
+                        plain: !panel.grabKeyboard
+                        accent: panel.grabKeyboard
+                        text: panel.grabKeyboard ? "✓ 단축키 모두 전달 (Alt+Tab·Win·한/영)" : "단축키 모두 전달"
+                        label: "원격 화면으로 단축키 모두 전달"
+                        enabled: !panel.active
+                        Accessible.role: Accessible.CheckBox
+                        Accessible.checkable: true
+                        Accessible.checked: panel.grabKeyboard
+                        onClicked: panel.grabKeyboard = !panel.grabKeyboard
+                    }
+                    TouchButton {
+                        objectName: "remoteClipboard"
+                        theme: panel.theme
+                        baseHeight: 44
+                        plain: !panel.clipboard
+                        accent: panel.clipboard
+                        text: panel.clipboard ? "✓ 클립보드 공유" : "클립보드 공유"
+                        label: "클립보드 공유"
+                        enabled: !panel.active
+                        Accessible.role: Accessible.CheckBox
+                        Accessible.checkable: true
+                        Accessible.checked: panel.clipboard
+                        onClicked: panel.clipboard = !panel.clipboard
+                    }
+                    TouchButton {
+                        objectName: "remoteAudio"
+                        theme: panel.theme
+                        baseHeight: 44
+                        plain: !panel.audio
+                        accent: panel.audio
+                        text: panel.audio ? "✓ 오디오 전달" : "오디오 전달"
+                        label: "원격 오디오 전달"
+                        enabled: !panel.active
+                        Accessible.role: Accessible.CheckBox
+                        Accessible.checkable: true
+                        Accessible.checked: panel.audio
+                        onClicked: panel.audio = !panel.audio
+                    }
+                }
+                Caption {
+                    text: "전체화면 제어: 오른쪽 Shift + Enter(창 전환) · G(단축키 일시 해제) · M(최소화) · D(연결 종료)"
+                }
+            }
+
+            // Primary action bar
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                TouchButton {
+                    objectName: "remoteConnectButton"
+                    theme: panel.theme
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 2
+                    baseHeight: 54
+                    symbol: "display"
+                    strong: true
+                    text: panel.connected ? "연결 끊기"
+                        : panel.active ? "연결 중…"
+                        : "원격 연결"
+                    label: panel.active ? "원격 연결 끊기" : "Windows 원격 데스크톱 연결"
+                    enabled: panel.available && (!panel.active || panel.remoteState.phase !== "disconnecting")
+                    onClicked: panel.active ? panel.remoteState.disconnect() : panel.submitConnect()
+                }
+                TouchButton {
+                    objectName: "remoteSaveButton"
+                    theme: panel.theme
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    baseHeight: 54
+                    text: panel.remoteState && panel.remoteState.saving ? "저장 중…" : "프로필 저장"
+                    label: "현재 원격 설정 프로필 저장"
+                    enabled: !panel.active && !!panel.remoteState && !panel.remoteState.saving
+                    onClicked: panel.submitSave()
+                }
+            }
+
+            Caption {
+                objectName: "remoteStatus"
+                visible: text !== ""
+                text: panel.remoteState ? panel.remoteState.statusText : ""
+                Accessible.role: Accessible.StaticText
+                Accessible.name: text
+            }
+            Caption {
+                objectName: "remoteError"
+                visible: text !== ""
+                text: panel.remoteState ? panel.remoteState.errorMessage : ""
+                color: panel.theme.berry
+                Accessible.role: Accessible.AlertMessage
+                Accessible.name: text
+            }
+        }
+    }
+}

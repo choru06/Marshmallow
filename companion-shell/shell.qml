@@ -63,6 +63,7 @@ ShellRoot {
     }
     SystemClock { id: minuteClock; precision: SystemClock.Minutes }
     CaptureState { id: sharedCapture }
+    RemoteState { id: sharedRemote }
     // One player choice for every output. A missing MPRIS service only hides media.
     Loader { id: playerChoice; source: Quickshell.shellPath("MediaState.qml") }
     Variants {
@@ -82,6 +83,7 @@ ShellRoot {
             notify: notifyCenter.item
             firstScreen: Quickshell.screens.length > 0 && modelData.name === Quickshell.screens[0].name
             captureTool: sharedCapture
+            remoteTool: sharedRemote
             sharedMedia: playerChoice.item
             sheetOwner: openSheet
         }

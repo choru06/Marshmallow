@@ -1,0 +1,753 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Native Wayland HiDPI Windows RDP launcher and HDR glare compensation helper.
+
+Runs FreeRDP 3 (sdl-freerdp3) on Wayland with native fractional scaling, full
+keyboard shortcut forwarding, and optional per-output brightness compensation
+for Windows HDR hosts viewed on non-HDR screens. Passwords are never written to
+disk by this helper; they are read from stdin or stored via libsecret.
+"""
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.dont_write_bytecode = True
+
+ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+OUTPUT_HEADER = re.compile(r"^Output:\s+\d+\s+([A-Za-z0-9._-]+)\s+")
+ACTIVE_MODE = re.compile(r"\b(\d{3,5})x(\d{3,5})@[0-9.]+\*")
+GEOMETRY_RE = re.compile(r"Geometry:\s*(-?\d+),(-?\d+)\s+(\d+)x(\d+)")
+SCALE_RE = re.compile(r"Scale:\s*([0-9]+(?:\.[0-9]+)?)")
+PRIORITY_RE = re.compile(r"priority\s+(\d+)")
+HDR_RE = re.compile(r"HDR:\s*([A-Za-z]+)")
+BRIGHTNESS_RE = re.compile(r"Brightness control:\s*supported,\s*set to\s*(\d+)%")
+SDL_MONITOR_RE = re.compile(r"^\s*(\*)?\s*\[(\d+)\]\s*\[([^\]]+)\]\s*(\d+)x(\d+)\s+([+-]\d+)([+-]\d+)")
+
+OUTPUT_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,40}\Z")
+PROFILE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}\Z")
+HOST_PART_RE = re.compile(r"^(?:\[[0-9a-fA-F:]+\]|[A-Za-z0-9](?:[A-Za-z0-9._-]{0,251}[A-Za-z0-9])?)\Z")
+VALID_CODECS = ("rfx", "avc444", "bpp32")
+MAX_PROFILES = 12
+MIN_BRIGHTNESS = 20
+MAX_BRIGHTNESS = 100
+
+STOP_REQUESTED = False
+
+
+class RemoteError(Exception):
+    def __init__(self, code, message):
+        self.code = code
+        super().__init__(message)
+
+
+def config_path():
+    xdg = os.environ.get("XDG_CONFIG_HOME", "")
+    base = Path(xdg) if xdg.startswith("/") else Path.home() / ".config"
+    return base / "marshmallow-touch-remote.json"
+
+
+def emit(payload):
+    sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+
+
+def validate_server(raw):
+    value = str(raw or "").strip()
+    if not value or len(value) > 255 or value.startswith(("-", "/")):
+        raise RemoteError("invalid-server", "올바른 서버 주소(예: 192.168.0.10 또는 호스트:3389)를 입력하세요.")
+    if any(ord(ch) < 32 or ch.isspace() for ch in value):
+        raise RemoteError("invalid-server", "서버 주소에 공백이나 제어 문자를 넣을 수 없습니다.")
+    host = value
+    port = None
+    if value.startswith("["):
+        end = value.find("]")
+        if end < 0:
+            raise RemoteError("invalid-server", "IPv6 주소 형식이 올바르지 않습니다.")
+        host = value[: end + 1]
+        rest = value[end + 1 :]
+        if rest:
+            if not rest.startswith(":"):
+                raise RemoteError("invalid-server", "포트 형식이 올바르지 않습니다.")
+            port = rest[1:]
+    elif ":" in value:
+        parts = value.rsplit(":", 1)
+        if ":" in parts[0]:
+            raise RemoteError("invalid-server", "IPv6 주소는 대괄호([::1]:3389)로 감싸세요.")
+        host, port = parts[0], parts[1]
+    if not HOST_PART_RE.match(host):
+        raise RemoteError("invalid-server", "서버 주소 형식이 올바르지 않습니다.")
+    if port is not None:
+        if not port.isdigit() or not (1 <= int(port) <= 65535):
+            raise RemoteError("invalid-server", "포트 번호는 1~65535 사이여야 합니다.")
+        return f"{host}:{int(port)}"
+    return host
+
+
+def validate_username(raw):
+    value = str(raw or "").strip()
+    if len(value) > 128:
+        raise RemoteError("invalid-user", "사용자 이름은 128자 이하로 입력하세요.")
+    if value.startswith("/") or any(ord(ch) < 32 for ch in value):
+        raise RemoteError("invalid-user", "사용자 이름에 사용할 수 없는 문자가 들어 있습니다.")
+    return value
+
+
+def recommended_dpi(scale):
+    try:
+        factor = float(scale)
+    except (TypeError, ValueError):
+        return 100
+    if factor <= 1.05:
+        return 100
+    if factor <= 1.35:
+        return 125
+    if factor <= 1.62:
+        return 150
+    if factor <= 1.87:
+        return 175
+    return 200
+
+
+def sanitize_profile(raw):
+    if not isinstance(raw, dict):
+        raise RemoteError("invalid-profile", "프로필 형식이 올바르지 않습니다.")
+    server = validate_server(raw.get("server", ""))
+    username = validate_username(raw.get("username", ""))
+    name = str(raw.get("name", "")).strip()[:60] or server
+    profile_id = str(raw.get("id", "")).strip()
+    if not profile_id or not PROFILE_ID_RE.match(profile_id):
+        slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", server).strip("-")[:48] or "host"
+        profile_id = f"rdp-{slug}"
+    monitor = str(raw.get("monitor", "")).strip()
+    if monitor and not OUTPUT_NAME_RE.match(monitor):
+        monitor = ""
+    codec = str(raw.get("codec", "rfx")).strip().lower()
+    if codec not in VALID_CODECS:
+        codec = "rfx"
+    try:
+        dpi = int(raw.get("dpiScale", 0))
+    except (TypeError, ValueError):
+        dpi = 0
+    if dpi != 0:
+        dpi = max(100, min(300, dpi))
+    try:
+        hdr_brightness = int(raw.get("hdrBrightness", 65))
+    except (TypeError, ValueError):
+        hdr_brightness = 65
+    hdr_brightness = max(MIN_BRIGHTNESS, min(MAX_BRIGHTNESS, hdr_brightness))
+    return {
+        "id": profile_id,
+        "name": name,
+        "server": server,
+        "username": username,
+        "monitor": monitor,
+        "fullscreen": bool(raw.get("fullscreen", True)),
+        "dpiScale": dpi,
+        "codec": codec,
+        "hdrCompensate": bool(raw.get("hdrCompensate", True)),
+        "hdrBrightness": hdr_brightness,
+        "grabKeyboard": bool(raw.get("grabKeyboard", True)),
+        "clipboard": bool(raw.get("clipboard", True)),
+        "audio": bool(raw.get("audio", True)),
+    }
+
+
+def load_profiles():
+    path = config_path()
+    if not path.is_file():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    items = data.get("profiles", []) if isinstance(data, dict) else []
+    if not isinstance(items, list):
+        return []
+    result = []
+    seen = set()
+    for entry in items:
+        try:
+            clean = sanitize_profile(entry)
+        except RemoteError:
+            continue
+        if clean["id"] in seen:
+            continue
+        seen.add(clean["id"])
+        result.append(clean)
+        if len(result) >= MAX_PROFILES:
+            break
+    return result
+
+
+def write_profiles(profiles):
+    path = config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps({"version": 1, "profiles": profiles[:MAX_PROFILES]}, ensure_ascii=False, indent=2) + "\n"
+    fd, tmp_name = tempfile.mkstemp(prefix=".marshmallow-remote-", suffix=".tmp", dir=path.parent)
+    tmp_path = Path(tmp_name)
+    try:
+        os.chmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+        os.replace(tmp_path, path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
+def parse_kscreen_outputs(text):
+    clean = ANSI_ESCAPE.sub("", text or "")
+    outputs = []
+    current = None
+    for line in clean.splitlines():
+        header = OUTPUT_HEADER.match(line)
+        if header:
+            if current and current["enabled"]:
+                outputs.append(current)
+            name = header.group(1)
+            current = {
+                "output": name,
+                "label": name,
+                "enabled": False,
+                "connected": False,
+                "primary": False,
+                "priority": 99,
+                "internal": name.lower().startswith("edp"),
+                "width": 1920,
+                "height": 1080,
+                "logicalWidth": 1920,
+                "logicalHeight": 1080,
+                "x": 0,
+                "y": 0,
+                "scale": 1.0,
+                "hdr": "incapable",
+                "brightness": None,
+                "sdlId": "",
+                "recommendedDpi": 100,
+            }
+            continue
+        if current is None:
+            continue
+        stripped = line.strip()
+        if stripped == "enabled":
+            current["enabled"] = True
+        elif stripped == "connected":
+            current["connected"] = True
+        elif stripped == "Panel":
+            current["internal"] = True
+        elif stripped.startswith("priority "):
+            m = PRIORITY_RE.search(stripped)
+            if m:
+                current["priority"] = int(m.group(1))
+                current["primary"] = current["priority"] == 1
+        elif stripped.startswith("Modes:"):
+            m = ACTIVE_MODE.search(stripped)
+            if m:
+                current["width"] = int(m.group(1))
+                current["height"] = int(m.group(2))
+        elif stripped.startswith("Geometry:"):
+            m = GEOMETRY_RE.search(stripped)
+            if m:
+                current["x"] = int(m.group(1))
+                current["y"] = int(m.group(2))
+                current["logicalWidth"] = int(m.group(3))
+                current["logicalHeight"] = int(m.group(4))
+        elif stripped.startswith("Scale:"):
+            m = SCALE_RE.search(stripped)
+            if m:
+                current["scale"] = float(m.group(1))
+                current["recommendedDpi"] = recommended_dpi(current["scale"])
+        elif stripped.startswith("HDR:"):
+            m = HDR_RE.search(stripped)
+            if m:
+                current["hdr"] = m.group(1).lower()
+        elif stripped.startswith("Brightness control:"):
+            m = BRIGHTNESS_RE.search(stripped)
+            if m:
+                current["brightness"] = int(m.group(1))
+    if current and current["enabled"]:
+        outputs.append(current)
+    outputs.sort(key=lambda item: (0 if item["primary"] else 1, item["priority"], item["output"]))
+    return outputs
+
+
+def parse_sdl_monitors(text):
+    monitors = []
+    for line in (text or "").splitlines():
+        m = SDL_MONITOR_RE.match(line)
+        if not m:
+            continue
+        monitors.append({
+            "primary": bool(m.group(1)),
+            "sdlId": m.group(2),
+            "label": m.group(3).strip(),
+            "logicalWidth": int(m.group(4)),
+            "logicalHeight": int(m.group(5)),
+            "x": int(m.group(6)),
+            "y": int(m.group(7)),
+        })
+    return monitors
+
+
+def merge_monitors(kscreen_list, sdl_list):
+    if not kscreen_list:
+        return [
+            {
+                "output": f"monitor-{item['sdlId']}",
+                "label": item["label"],
+                "enabled": True,
+                "connected": True,
+                "primary": item["primary"],
+                "priority": 1 if item["primary"] else 2,
+                "internal": item["primary"],
+                "width": item["logicalWidth"],
+                "height": item["logicalHeight"],
+                "logicalWidth": item["logicalWidth"],
+                "logicalHeight": item["logicalHeight"],
+                "x": item["x"],
+                "y": item["y"],
+                "scale": 1.0,
+                "hdr": "incapable",
+                "brightness": None,
+                "sdlId": item["sdlId"],
+                "recommendedDpi": 100,
+            }
+            for item in sdl_list
+        ]
+    remaining = list(sdl_list)
+    for out in kscreen_list:
+        matched = None
+        for candidate in remaining:
+            if (candidate["x"] == out["x"] and candidate["y"] == out["y"]
+                    and candidate["logicalWidth"] == out["logicalWidth"]
+                    and candidate["logicalHeight"] == out["logicalHeight"]):
+                matched = candidate
+                break
+        if matched is None:
+            for candidate in remaining:
+                if candidate["primary"] == out["primary"]:
+                    matched = candidate
+                    break
+        if matched is not None:
+            out["sdlId"] = matched["sdlId"]
+            out["label"] = matched["label"]
+            remaining.remove(matched)
+        elif out["internal"]:
+            out["label"] = "내장 화면"
+    return kscreen_list
+
+
+def run_cmd_stdout(args, *, env=None, timeout=4):
+    try:
+        result = subprocess.run(
+            args, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            env=env, timeout=timeout, check=False,
+        )
+        return result.stdout if result.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def detect_monitors():
+    c_env = {**os.environ, "LC_ALL": "C"}
+    kscreen_out = ""
+    if shutil.which("kscreen-doctor"):
+        kscreen_out = run_cmd_stdout(["kscreen-doctor", "-o"], env=c_env, timeout=4)
+    sdl_out = ""
+    if shutil.which("sdl-freerdp3"):
+        sdl_env = {**os.environ, "SDL_VIDEODRIVER": "wayland"}
+        sdl_out = run_cmd_stdout(["sdl-freerdp3", "/list:monitor"], env=sdl_env, timeout=4)
+    return merge_monitors(parse_kscreen_outputs(kscreen_out), parse_sdl_monitors(sdl_out))
+
+
+def secret_lookup(server, field):
+    tool = shutil.which("secret-tool")
+    if not tool:
+        return ""
+    for app_name in ("marshmallow-rdp", "win-rdp"):
+        try:
+            result = subprocess.run(
+                [tool, "lookup", "app", app_name, "server", server, "field", field],
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=3, check=False,
+            )
+            if result.returncode == 0 and result.stdout:
+                return result.stdout
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return ""
+
+
+def secret_store(server, username, password):
+    tool = shutil.which("secret-tool")
+    if not tool:
+        raise RemoteError("no-keyring", "비밀번호 저장에 secret-tool(libsecret)이 필요합니다.")
+    if username:
+        subprocess.run(
+            [tool, "store", f"--label=Marshmallow RDP User ({server})",
+             "app", "marshmallow-rdp", "server", server, "field", "user"],
+            input=username, text=True, encoding="utf-8", capture_output=True, timeout=4, check=True,
+        )
+    if password:
+        subprocess.run(
+            [tool, "store", f"--label=Marshmallow RDP Password ({server})",
+             "app", "marshmallow-rdp", "server", server, "field", "pass"],
+            input=password, text=True, encoding="utf-8", capture_output=True, timeout=4, check=True,
+        )
+
+
+def secret_clear(server):
+    tool = shutil.which("secret-tool")
+    if not tool:
+        return
+    for app_name in ("marshmallow-rdp", "win-rdp"):
+        for field in ("user", "pass"):
+            try:
+                subprocess.run(
+                    [tool, "clear", "app", app_name, "server", server, "field", field],
+                    capture_output=True, timeout=3, check=False,
+                )
+            except (OSError, subprocess.SubprocessError):
+                pass
+
+
+def set_output_brightness(output_name, percent):
+    if not output_name or not OUTPUT_NAME_RE.match(output_name):
+        return False
+    doctor = shutil.which("kscreen-doctor")
+    if not doctor:
+        return False
+    clamped = max(MIN_BRIGHTNESS, min(MAX_BRIGHTNESS, int(percent)))
+    try:
+        result = subprocess.run(
+            [doctor, f"output.{output_name}.brightness.{clamped}"],
+            capture_output=True, timeout=4, check=False,
+        )
+        return result.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def choose_monitor(monitors, wanted_output):
+    if not monitors:
+        return None
+    if wanted_output:
+        for item in monitors:
+            if item["output"] == wanted_output:
+                return item
+    for item in monitors:
+        if item["primary"]:
+            return item
+    return monitors[0]
+
+
+def build_freerdp_command(executable, profile, target_monitor):
+    dpi = profile["dpiScale"]
+    if dpi == 0:
+        dpi = target_monitor["recommendedDpi"] if target_monitor else 100
+    cmd = [executable, f"/v:{profile['server']}"]
+    codec = profile["codec"]
+    if codec == "rfx":
+        cmd.append("/gfx:RFX")
+    elif codec == "avc444":
+        cmd.append("/gfx:AVC444")
+    cmd.extend([
+        "/bpp:32",
+        "+fonts",
+        "/network:auto",
+        "+dynamic-resolution",
+        f"/scale-desktop:{dpi}",
+        "/scale-device:100",
+        "+grab-keyboard" if profile["grabKeyboard"] else "-grab-keyboard",
+        "+clipboard" if profile["clipboard"] else "-clipboard",
+        "+auto-reconnect",
+        "/cert:tofu",
+        "/floatbar:sticky:off,default:hidden,show:fullscreen",
+        "/wm-class:marshmallow-rdp",
+    ])
+    if profile["audio"]:
+        cmd.append("/sound:sys:pulse")
+    if profile["fullscreen"]:
+        cmd.append("+f")
+        if target_monitor and target_monitor.get("sdlId"):
+            cmd.append(f"/monitors:{target_monitor['sdlId']}")
+    else:
+        logical_w = target_monitor["logicalWidth"] if target_monitor else 1440
+        logical_h = target_monitor["logicalHeight"] if target_monitor else 900
+        win_w = max(800, int(logical_w * 0.9))
+        win_h = max(600, int(logical_h * 0.9))
+        cmd.extend([f"/w:{win_w}", f"/h:{win_h}"])
+    return cmd, dpi
+
+
+def explain_exit(exit_code, stderr_text):
+    lower = (stderr_text or "").lower()
+    if "logon_failure" in lower or "authentication_failed" in lower or "status_logon_failure" in lower:
+        return False, "auth-failed", "로그인에 실패했습니다. 사용자 이름과 비밀번호를 확인하세요."
+    if "dns_name_not_found" in lower or "connect_failed" in lower or "connection refused" in lower or "timed out" in lower:
+        return False, "connect-failed", "원격 PC에 연결하지 못했습니다. 주소·포트와 네트워크를 확인하세요."
+    if "certificate" in lower and ("failed" in lower or "mismatch" in lower or "changed" in lower):
+        return False, "cert-failed", "원격 PC 인증서 확인에 실패했습니다."
+    if exit_code in (0, 12, 130, 143, -15, -2):
+        return True, "closed", "원격 연결을 마쳤습니다."
+    return False, "rdp-exit", f"원격 연결이 종료되었습니다 (코드 {exit_code})."
+
+
+def stop_child(process):
+    if process is None or process.poll() is not None:
+        return
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+        process.wait(timeout=2)
+    except ProcessLookupError:
+        pass
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.wait(timeout=2)
+
+
+def cmd_probe():
+    monitors = detect_monitors()
+    profiles = load_profiles()
+    has_keyring = bool(shutil.which("secret-tool"))
+    enriched = []
+    for item in profiles:
+        entry = dict(item)
+        entry["hasSecret"] = bool(has_keyring and secret_lookup(item["server"], "pass"))
+        enriched.append(entry)
+    return {
+        "available": bool(shutil.which("sdl-freerdp3")),
+        "keyringAvailable": has_keyring,
+        "brightnessAvailable": bool(shutil.which("kscreen-doctor")),
+        "monitors": monitors,
+        "profiles": enriched,
+    }
+
+
+def read_stdin_json():
+    raw = os.environ.pop("MARSHMALLOW_RDP_PAYLOAD", "")
+    if not raw.strip() and not sys.stdin.isatty():
+        raw = sys.stdin.read()
+    if not raw.strip():
+        return {}
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        raise RemoteError("invalid-json", "요청 형식이 올바르지 않습니다.") from exc
+    if not isinstance(data, dict):
+        raise RemoteError("invalid-json", "요청 형식이 올바르지 않습니다.")
+    return data
+
+
+def cmd_save_profile():
+    body = read_stdin_json()
+    profile = sanitize_profile(body.get("profile", body))
+    password = str(body.get("password", ""))
+    save_password = bool(body.get("savePassword", False))
+    profiles = [item for item in load_profiles() if item["id"] != profile["id"]]
+    profiles.insert(0, profile)
+    write_profiles(profiles)
+    if save_password and password:
+        secret_store(profile["server"], profile["username"], password)
+    return cmd_probe()
+
+
+def cmd_delete_profile(profile_id):
+    if not PROFILE_ID_RE.match(profile_id or ""):
+        raise RemoteError("invalid-profile", "삭제할 프로필을 확인하지 못했습니다.")
+    profiles = load_profiles()
+    removed = [item for item in profiles if item["id"] == profile_id]
+    remaining = [item for item in profiles if item["id"] != profile_id]
+    write_profiles(remaining)
+    for item in removed:
+        if not any(other["server"] == item["server"] for other in remaining):
+            secret_clear(item["server"])
+    return cmd_probe()
+
+
+def cmd_clear_secret(server_raw):
+    server = validate_server(server_raw)
+    secret_clear(server)
+    return cmd_probe()
+
+
+def cmd_connect():
+    executable = shutil.which("sdl-freerdp3")
+    if not executable:
+        raise RemoteError("unavailable", "FreeRDP 3(sdl-freerdp3)을 설치한 뒤 다시 시도하세요.")
+    body = read_stdin_json()
+    profile = sanitize_profile(body.get("profile", body))
+    password = str(body.get("password", ""))
+    save_password = bool(body.get("savePassword", False))
+    username = profile["username"]
+    if not password:
+        password = secret_lookup(profile["server"], "pass")
+    if not username:
+        username = secret_lookup(profile["server"], "user")
+    if not username or not password:
+        raise RemoteError("missing-credentials", "Windows 사용자 이름과 비밀번호를 입력하세요.")
+    if save_password:
+        try:
+            secret_store(profile["server"], username, password)
+        except (RemoteError, subprocess.SubprocessError):
+            pass
+
+    monitors = detect_monitors()
+    target = choose_monitor(monitors, profile["monitor"])
+    cmd, dpi = build_freerdp_command(executable, profile, target)
+    cmd.extend([f"/u:{username}", "/d:", "/from-stdin"])
+
+    env = dict(os.environ)
+    env["SDL_VIDEODRIVER"] = "wayland"
+    env.pop("SDL_ALLOW_ALT_TAB_WHILE_GRABBED", None)
+
+    original_brightness = None
+    applied_brightness = None
+    target_output = target["output"] if target else ""
+    if (profile["hdrCompensate"] and target and target.get("hdr") != "enabled"
+            and target.get("brightness") is not None):
+        current_brightness = int(target["brightness"])
+        wanted_brightness = int(profile["hdrBrightness"])
+        if wanted_brightness < current_brightness:
+            if set_output_brightness(target_output, wanted_brightness):
+                original_brightness = current_brightness
+                applied_brightness = wanted_brightness
+
+    emit({
+        "event": "connecting",
+        "server": profile["server"],
+        "monitor": target["label"] if target else "",
+        "output": target_output,
+        "dpi": dpi,
+        "codec": profile["codec"],
+        "brightnessApplied": applied_brightness,
+        "originalBrightness": original_brightness,
+    })
+
+    process = None
+    stderr_chunks = []
+    brightness_restored = False
+    try:
+        process = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            start_new_session=True,
+        )
+        try:
+            process.stdin.write(password + "\n")
+            process.stdin.flush()
+        except BrokenPipeError:
+            pass
+        finally:
+            try:
+                process.stdin.close()
+            except OSError:
+                pass
+
+        started_at = time.monotonic()
+        announced_connected = False
+        while True:
+            if STOP_REQUESTED:
+                stop_child(process)
+                break
+            code = process.poll()
+            if code is not None:
+                break
+            if not announced_connected and (time.monotonic() - started_at) >= 1.5:
+                announced_connected = True
+                emit({
+                    "event": "connected",
+                    "server": profile["server"],
+                    "monitor": target["label"] if target else "",
+                    "dpi": dpi,
+                    "codec": profile["codec"],
+                    "brightnessApplied": applied_brightness,
+                })
+            time.sleep(0.15)
+
+        if process.stderr is not None:
+            try:
+                stderr_chunks.append(process.stderr.read() or "")
+            except OSError:
+                pass
+        exit_code = process.wait(timeout=2) if process.poll() is None else process.returncode
+    finally:
+        try:
+            stop_child(process)
+        finally:
+            if original_brightness is not None and target_output:
+                brightness_restored = set_output_brightness(target_output, original_brightness)
+
+    stderr_text = "".join(stderr_chunks)
+    if STOP_REQUESTED:
+        ok, code, message = True, "disconnected", "원격 연결을 종료했습니다."
+    else:
+        ok, code, message = explain_exit(exit_code, stderr_text)
+    if brightness_restored:
+        message = f"{message} 화면 밝기를 {original_brightness}%로 복원했습니다."
+    emit({
+        "event": "finished",
+        "ok": ok,
+        "code": code,
+        "message": message,
+        "brightnessRestored": brightness_restored,
+    })
+    return 0 if ok else 1
+
+
+def handle_stop(_signum, _frame):
+    global STOP_REQUESTED
+    STOP_REQUESTED = True
+
+
+def main(argv=None):
+    signal.signal(signal.SIGTERM, handle_stop)
+    signal.signal(signal.SIGINT, handle_stop)
+    args = sys.argv[1:] if argv is None else list(argv)
+    try:
+        if args == ["probe"]:
+            emit({"ok": True, "value": cmd_probe()})
+            return 0
+        if args == ["save-profile"]:
+            emit({"ok": True, "value": cmd_save_profile()})
+            return 0
+        if len(args) == 2 and args[0] == "delete-profile":
+            emit({"ok": True, "value": cmd_delete_profile(args[1])})
+            return 0
+        if len(args) == 2 and args[0] == "clear-secret":
+            emit({"ok": True, "value": cmd_clear_secret(args[1])})
+            return 0
+        if args == ["connect"]:
+            return cmd_connect()
+        raise RemoteError("invalid-command", "지원하지 않는 원격 데스크톱 명령입니다.")
+    except RemoteError as error:
+        if args == ["connect"]:
+            emit({"event": "finished", "ok": False, "code": error.code, "message": str(error), "brightnessRestored": False})
+        else:
+            emit({"ok": False, "error": error.code, "message": str(error)})
+        return 1
+    except Exception:
+        if args == ["connect"]:
+            emit({"event": "finished", "ok": False, "code": "unexpected", "message": "원격 데스크톱 실행 중 오류가 발생했습니다.", "brightnessRestored": False})
+        else:
+            emit({"ok": False, "error": "unexpected", "message": "원격 데스크톱 상태를 확인하지 못했습니다."})
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

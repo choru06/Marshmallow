@@ -40,6 +40,7 @@ Scope {
     property bool captureReady: false
     property bool calendarOpen: false
     property var captureTool: null
+    property var remoteTool: null
     property string toolTab: "units"
     function openTools(tab) {
         if (["units", "ratio", "color", "date"].includes(tab)) toolTab = tab;
@@ -97,6 +98,20 @@ Scope {
                 scene.captureOpenPending = false;
                 if (tool.errorMessage) scene.showNotice(tool.errorMessage);
             }
+        }
+    }
+    Connections {
+        target: scene.remoteTool
+        function onHideRequested() {
+            if (scene.sheetOperationBusy) return;
+            scene.page = "";
+            scene.dockPending = false;
+            scene.dismissDock();
+            dock.hideBubble();
+            island.collapse();
+        }
+        function onNotified(message) {
+            if (message) scene.showNotice(message);
         }
     }
     property var windows: []
@@ -421,6 +436,7 @@ Scope {
         function showTips(): void { scene.openPage("tips"); }
         function showTools(): void { scene.openTools("units"); }
         function showCapture(): void { scene.openPage("capture"); }
+        function showRemote(): void { scene.openPage("remote"); }
         function showCalendar(): void { scene.openCalendar(); }
         function showNotifications(): void { scene.openPage(scene.notify ? "notifications" : "controls"); }
         function showPairing(): void {

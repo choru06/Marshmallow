@@ -484,6 +484,15 @@ Item {
                     onClicked: controls.stateModel.openPage("tools")
                 }
                 ListRow {
+                    objectName: "openRemote"
+                    theme: controls.theme
+                    text: "원격 데스크톱"
+                    note: controls.stateModel.remoteTool && controls.stateModel.remoteTool.connected ? "연결 중"
+                        : controls.stateModel.remoteTool && controls.stateModel.remoteTool.active ? "연결 중…" : "Windows RDP"
+                    symbol: "display"
+                    onClicked: controls.stateModel.openPage("remote")
+                }
+                ListRow {
                     objectName: "appearanceTab"
                     theme: controls.theme
                     text: "모양과 움직임"

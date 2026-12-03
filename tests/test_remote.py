@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Unit tests for companion-shell/remote.py without live RDP or KDE sessions."""
+
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import stat
+import tempfile
+import unittest
+from unittest.mock import MagicMock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+SPEC = importlib.util.spec_from_file_location("remote", ROOT / "companion-shell/remote.py")
+remote = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(remote)
+
+KSCREEN_SAMPLE = """\
+Output: 1 DP-1 uuid-dp1
+\tenabled
+\tconnected
+\tpriority 2
+\tDisplayPort
+\tModes:  1:1920x1080@100.00!  3:1920x1080@60.00*
+\tGeometry: 0,0 1920x1080
+\tScale: 1
+\tHDR: incapable
+\tBrightness control: supported, set to 100% and dimming to 30%
+Output: 2 eDP-2 uuid-edp2
+\tenabled
+\tconnected
+\tpriority 1
+\tPanel
+\tModes:  17:1920x1200@120.00*!
+\tGeometry: 159,1080 1600x1000
+\tScale: 1.2
+\tHDR: incapable
+\tBrightness control: supported, set to 100% and dimming to 30%
+"""
+
+SDL_MONITOR_SAMPLE = """\
+listing 2 monitors:
+     * [3] [내장 화면] 1600x1000\t+159+1080
+       [4] [LG Electronics LG FHD] 1920x1080\t+0+0
+"""
+
+
+class RemoteHelperTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="mm-remote-test-")
+        self.addCleanup(self.temp.cleanup)
+        self.env_patch = patch.dict(os.environ, {"XDG_CONFIG_HOME": self.temp.name})
+        self.env_patch.start()
+        self.addCleanup(self.env_patch.stop)
+
+    def test_monitor_parsing_and_sdl_matching(self):
+        ks = remote.parse_kscreen_outputs(KSCREEN_SAMPLE)
+        sdl = remote.parse_sdl_monitors(SDL_MONITOR_SAMPLE)
+        merged = remote.merge_monitors(ks, sdl)
+        self.assertEqual(len(merged), 2)
+        self.assertEqual(merged[0]["output"], "eDP-2")
+        self.assertTrue(merged[0]["primary"])
+        self.assertEqual(merged[0]["sdlId"], "3")
+        self.assertEqual(merged[0]["label"], "내장 화면")
+        self.assertEqual(merged[0]["width"], 1920)
+        self.assertEqual(merged[0]["height"], 1200)
+        self.assertEqual(merged[0]["recommendedDpi"], 125)
+        self.assertEqual(merged[0]["brightness"], 100)
+        self.assertEqual(merged[1]["output"], "DP-1")
+        self.assertEqual(merged[1]["sdlId"], "4")
+        self.assertEqual(merged[1]["recommendedDpi"], 100)
+
+    def test_server_and_username_validation_rejects_injection(self):
+        self.assertEqual(remote.validate_server("192.168.1.50:3389"), "192.168.1.50:3389")
+        self.assertEqual(remote.validate_server("pc.local"), "pc.local")
+        self.assertEqual(remote.validate_server("[::1]:3389"), "[::1]:3389")
+        for bad in ("", "-v:evil", "/v:evil", "host with space", "host:99999", "host:0", "host\n/p:x"):
+            with self.subTest(bad=bad), self.assertRaises(remote.RemoteError):
+                remote.validate_server(bad)
+        for bad_user in ("/u:evil", "bad\nuser"):
+            with self.subTest(bad_user=bad_user), self.assertRaises(remote.RemoteError):
+                remote.validate_username(bad_user)
+
+    def test_profile_persistence_keeps_0600_and_never_stores_password(self):
+        payload = {
+            "profile": {
+                "name": "작업용 윈도우",
+                "server": "192.168.0.20:3389",
+                "username": "tester",
+                "monitor": "eDP-2",
+                "codec": "rfx",
+                "hdrCompensate": True,
+                "hdrBrightness": 60,
+            },
+            "password": "super-secret-password",
+            "savePassword": False,
+        }
+        with patch.dict(os.environ, {"MARSHMALLOW_RDP_PAYLOAD": json.dumps(payload)}), \
+             patch.object(remote, "detect_monitors", return_value=[]), \
+             patch.object(remote.shutil, "which", return_value=None):
+            result = remote.cmd_save_profile()
+        self.assertEqual(len(result["profiles"]), 1)
+        stored_path = remote.config_path()
+        self.assertEqual(stat.S_IMODE(stored_path.stat().st_mode), 0o600)
+        raw_text = stored_path.read_text(encoding="utf-8")
+        self.assertNotIn("super-secret-password", raw_text)
+        self.assertIn("192.168.0.20:3389", raw_text)
+
+    def test_build_command_applies_codec_dpi_monitor_and_keyboard_grab(self):
+        monitors = remote.merge_monitors(
+            remote.parse_kscreen_outputs(KSCREEN_SAMPLE),
+            remote.parse_sdl_monitors(SDL_MONITOR_SAMPLE),
+        )
+        profile = remote.sanitize_profile({
+            "server": "192.168.0.20:3389",
+            "username": "tester",
+            "monitor": "eDP-2",
+            "fullscreen": True,
+            "dpiScale": 0,
+            "codec": "rfx",
+            "grabKeyboard": True,
+            "clipboard": True,
+            "audio": True,
+        })
+        cmd, dpi = remote.build_freerdp_command("/usr/bin/sdl-freerdp3", profile, monitors[0])
+        self.assertEqual(dpi, 125)
+        self.assertIn("/gfx:RFX", cmd)
+        self.assertIn("/scale-desktop:125", cmd)
+        self.assertIn("+grab-keyboard", cmd)
+        self.assertIn("+dynamic-resolution", cmd)
+        self.assertIn("+f", cmd)
+        self.assertIn("/monitors:3", cmd)
+        self.assertIn("/sound:sys:pulse", cmd)
+
+        profile["codec"] = "avc444"
+        profile["fullscreen"] = False
+        profile["grabKeyboard"] = False
+        cmd_win, _ = remote.build_freerdp_command("/usr/bin/sdl-freerdp3", profile, monitors[0])
+        self.assertIn("/gfx:AVC444", cmd_win)
+        self.assertIn("-grab-keyboard", cmd_win)
+        self.assertNotIn("+f", cmd_win)
+        self.assertIn("/w:1440", cmd_win)
+        self.assertIn("/h:900", cmd_win)
+
+    def test_connect_applies_and_restores_hdr_brightness_and_strips_payload_env(self):
+        monitors = remote.merge_monitors(
+            remote.parse_kscreen_outputs(KSCREEN_SAMPLE),
+            remote.parse_sdl_monitors(SDL_MONITOR_SAMPLE),
+        )
+        payload = {
+            "profile": {
+                "server": "192.168.0.20:3389",
+                "username": "tester",
+                "monitor": "eDP-2",
+                "fullscreen": True,
+                "codec": "rfx",
+                "hdrCompensate": True,
+                "hdrBrightness": 60,
+            },
+            "password": "pw123",
+            "savePassword": False,
+        }
+        brightness_calls = []
+        fake_proc = MagicMock()
+        fake_proc.pid = 99999
+        fake_proc.stdin = io.StringIO()
+        fake_proc.stderr = io.StringIO("")
+        fake_proc.poll.return_value = 0
+        fake_proc.returncode = 0
+        fake_proc.wait.return_value = 0
+        captured_env = {}
+
+        def fake_popen(cmd, **kwargs):
+            captured_env.update(kwargs.get("env") or {})
+            return fake_proc
+
+        out = io.StringIO()
+        with patch.dict(os.environ, {"MARSHMALLOW_RDP_PAYLOAD": json.dumps(payload)}), \
+             patch.object(remote.shutil, "which", return_value="/usr/bin/sdl-freerdp3"), \
+             patch.object(remote, "detect_monitors", return_value=monitors), \
+             patch.object(remote, "set_output_brightness", side_effect=lambda o, p: brightness_calls.append((o, p)) or True), \
+             patch.object(remote.subprocess, "Popen", side_effect=fake_popen), \
+             patch.object(remote.sys, "stdout", out):
+            code = remote.cmd_connect()
+        self.assertEqual(code, 0)
+        self.assertEqual(brightness_calls, [("eDP-2", 60), ("eDP-2", 100)])
+        self.assertEqual(captured_env.get("SDL_VIDEODRIVER"), "wayland")
+        self.assertNotIn("MARSHMALLOW_RDP_PAYLOAD", captured_env)
+        self.assertNotIn("SDL_ALLOW_ALT_TAB_WHILE_GRABBED", captured_env)
+        events = [json.loads(line) for line in out.getvalue().splitlines() if line.strip()]
+        self.assertEqual(events[0]["event"], "connecting")
+        self.assertEqual(events[0]["brightnessApplied"], 60)
+        self.assertEqual(events[-1]["event"], "finished")
+        self.assertTrue(events[-1]["brightnessRestored"])
+
+
+if __name__ == "__main__":
+    unittest.main()
