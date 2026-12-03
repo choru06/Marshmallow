@@ -63,6 +63,18 @@ Item {
             increment: 0.25
             onSettled: amount => value = amount
         }
+        // A setting whose write is refused (read-only settings file): value never changes.
+        Shell.AdjustRow {
+            id: refused
+            theme: theme
+            width: 400
+            title: "둥글기"
+            keyName: "refused"
+            value: 16
+            minimum: 8
+            maximum: 40
+            increment: 1
+        }
         Shell.LevelBar { id: bar; theme: theme; width: 400; label: "음량"; symbol: "speaker"; level: 20 }
         Shell.TouchButton { id: button; theme: theme; text: "누르기" }
         Shell.Mascot { id: mascot; theme: theme }
@@ -104,6 +116,15 @@ Item {
             compare(adjust.value, 2);
             mouseClick(slider, 2, slider.height / 2);
             compare(adjust.value, 0.5);
+        }
+
+        function test_adjust_row_returns_to_the_value_in_effect_after_a_refused_change() {
+            const slider = findChild(refused, "refusedSlider");
+            mouseClick(slider, slider.width - 2, slider.height / 2);
+            tryCompare(slider, "value", 16, 1000, "the thumb does not claim a value that was not saved");
+            slider.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Right);
+            tryCompare(slider, "value", 16, 1000);
         }
 
         function test_level_bar_moves_by_drag_distance_only() {

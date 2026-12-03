@@ -21,6 +21,7 @@ Item {
     opacity: enabled ? 1 : 0.48
     onValueChanged: if (!slider.pressed) slider.value = value
     Component.onCompleted: slider.value = value
+    function reconcile() { if (!slider.pressed) slider.value = value; }
 
     Rectangle {
         visible: row.divider
@@ -59,7 +60,13 @@ Item {
             focusPolicy: Qt.StrongFocus
             Accessible.name: row.title
             Accessible.description: Number(value.toFixed(2)) + row.unit
-            function commit() { if (Math.abs(value - row.value) > 0.0001) row.settled(value); }
+            function commit() {
+                if (Math.abs(value - row.value) <= 0.0001) return;
+                row.settled(value);
+                // An accepted change has already moved row.value (the pending
+                // value). A refused one has not: put the thumb back on what is in effect.
+                Qt.callLater(row.reconcile);
+            }
             onPressedChanged: if (!pressed) commit()
             onMoved: if (!pressed) commit()
             background: Item {
