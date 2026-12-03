@@ -6,11 +6,13 @@ import Quickshell.Wayland
 import "NotificationPolicy.js" as Policy
 import "ListSync.js" as ListSync
 
-// Notification popups, stacked under the status chip on the first screen.
+// Notification popups, stacked under the status chip of the output in use:
+// the one with the active window (ScreenShell.toastOutput), else the first one.
 PanelWindow {
     id: toasts
     required property var shell
-    readonly property var notes: shell.firstScreen && shell.notify ? shell.notify.popups : []
+    readonly property bool hostsPopups: typeof shell.toastOutput === "boolean" ? shell.toastOutput : shell.firstScreen === true
+    readonly property var notes: hostsPopups && shell.notify ? shell.notify.popups : []
     // Cards are keyed by notification. A new popup or a dismissal only adds or
     // removes its own card, so the others keep their entrance, swipe and reading time.
     readonly property var noteByKey: ({})

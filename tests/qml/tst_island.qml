@@ -118,6 +118,7 @@ Item {
             countdown.remaining = 300;
             Mpris.players.values = [];
             media.preferredPlayer = "";
+            media.lastShown = "";
             media.trackProgress = false;
             first.playbackState = MprisPlaybackState.Playing;
             second.playbackState = MprisPlaybackState.Playing;
@@ -139,6 +140,7 @@ Item {
             island.noticeActionName = "";
             noticeActions.clear();
             island.level = -1;
+            island.pausedHideMs = 120000;
             island.availableWidth = 480;
             island.availableHeight = 640;
             island.collapse();
@@ -475,6 +477,92 @@ Item {
             verify(hover !== null);
             compare(hover.acceptedDevices & PointerDevice.TouchScreen, 0);
             verify(hover.acceptedDevices & PointerDevice.Mouse);
+        }
+            function test_clicking_outside_folds_an_open_island() {
+            openTimer();
+            island.windowActivityChanged(true);
+            island.windowActivityChanged(false);
+            compare(island.expanded, false, "losing the keyboard to another window folds it");
+            compare(island.active, true, "the activity itself stays");
+            openTimer();
+            mouseClick(findChild(island, "islandPin"));
+            compare(island.pinned, true);
+            island.windowActivityChanged(true);
+            island.windowActivityChanged(false);
+            compare(island.expanded, true, "a pinned island stays open");
+            island.collapse();
+            // Opened without ever holding the keyboard: the timer and Esc still fold it.
+            island.expand();
+            island.heldKeyboard = false;
+            island.windowActivityChanged(false);
+            compare(island.expanded, true);
+            island.collapse();
+            countdown.cancel();
+        }
+        function test_paused_music_steps_aside_and_returns_when_it_plays() {
+            const title = first.trackTitle;
+            island.pausedHideMs = 80;
+            Mpris.players.values = [first];
+            tryCompare(island, "primaryKind", "media");
+            wait(200);
+            compare(island.active, true, "playing music never steps aside");
+            first.playbackState = MprisPlaybackState.Paused;
+            compare(media.paused, true);
+            tryCompare(island, "active", false, 2000, "paused music alone leaves after the wait");
+            compare(island.pausedRested, true);
+            compare(media.present, true, "the player itself is kept");
+            first.playbackState = MprisPlaybackState.Playing;
+            tryCompare(island, "active", true, 2000, "playing again brings the pill back");
+            compare(island.pausedRested, false);
+            wait(200);
+            compare(island.active, true, "playing music never steps aside");
+            // Opened before the wait ends: it stays, and the wait starts over once folded.
+            island.pausedHideMs = 250;
+            first.playbackState = MprisPlaybackState.Paused;
+            tryCompare(media, "playing", false);
+            island.expand();
+            tryCompare(island, "expanded", true);
+            wait(350);
+            compare(island.active, true, "an open island is never hidden under the user");
+            island.collapse();
+            wait(120);
+            compare(island.active, true, "folding starts the full wait again");
+            tryCompare(island, "active", false, 2000);
+            // Another track is news: the pill shows again and waits once more.
+            first.trackTitle = "다음 곡";
+            tryCompare(island, "active", true, 2000);
+            compare(island.compactLabel, "일시 정지 · 다음 곡");
+            // Another activity in front keeps paused music waiting quietly behind it.
+            countdown.running = true;
+            wait(350);
+            compare(island.pausedRested, false);
+            countdown.cancel();
+            tryCompare(island, "active", false, 2000);
+            first.trackTitle = title;
+            first.playbackState = MprisPlaybackState.Playing;
+            tryCompare(island, "active", true, 2000);
+            island.pausedHideMs = 120000;
+        }
+        function test_middle_click_plays_and_pauses_the_folded_music_pill() {
+            Mpris.players.values = [first];
+            tryCompare(island, "primaryKind", "media");
+            const pill = findChild(island, "islandExpand");
+            mouseClick(pill, pill.width / 2, pill.height / 2, Qt.MiddleButton);
+            compare(first.toggles, 1);
+            compare(media.playing, false);
+            compare(island.expanded, false, "a middle click does not open the island");
+            mouseClick(pill, pill.width / 2, pill.height / 2, Qt.MiddleButton);
+            compare(first.toggles, 2);
+            compare(media.playing, true);
+            // Another activity in front: the middle click leaves the music alone.
+            countdown.running = true;
+            compare(island.primaryKind, "timer");
+            mouseClick(pill, pill.width / 2, pill.height / 2, Qt.MiddleButton);
+            compare(first.toggles, 2);
+            countdown.cancel();
+            mouseClick(pill, pill.width / 2, pill.height / 2);
+            tryCompare(island, "expanded", true);
+            island.collapse();
         }
     }
 }

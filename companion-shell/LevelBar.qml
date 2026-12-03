@@ -75,11 +75,46 @@ Slider {
     }
     // Keyboard steps apply at once.
     onMoved: if (!held) commit()
+    function clamped(amount) { return Math.max(from, Math.min(to, amount)); }
+    // Home and End reach the ends, like other sliders on the desktop.
+    Keys.onPressed: event => {
+        if ((event.key !== Qt.Key_Home && event.key !== Qt.Key_End) || event.modifiers !== Qt.NoModifier) return;
+        value = event.key === Qt.Key_Home ? from : to;
+        commit();
+        event.accepted = true;
+    }
+    // A mouse wheel or a two-finger trackpad scroll moves one step per notch.
+    // Trackpads send small fractions of a notch; they add up to whole steps,
+    // so a gentle scroll changes nothing and a long one is not a flood of writes.
+    property real wheelRemainder: 0
+    WheelHandler {
+        id: wheel
+        objectName: "levelWheel"
+        target: null
+        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+        onWheel: event => {
+            const angle = event.angleDelta;
+            // The same direction as Qt's own sliders, natural scrolling included.
+            const delta = Math.abs(angle.y) >= Math.abs(angle.x) ? (event.inverted ? -angle.y : angle.y) : angle.x;
+            bar.wheelRemainder += delta / 120;
+            const steps = bar.wheelRemainder > 0 ? Math.floor(bar.wheelRemainder) : Math.ceil(bar.wheelRemainder);
+            event.accepted = true;
+            if (steps === 0 || bar.held) return;
+            bar.wheelRemainder -= steps;
+            const next = bar.clamped(Math.round(bar.value / bar.stepSize) * bar.stepSize + steps * bar.stepSize);
+            if (next === bar.value) { bar.wheelRemainder = 0; return; }
+            bar.value = next;
+            bar.commit();
+        }
+    }
     // Apply the level while the finger is still down, a few times a second.
     Timer { id: whileDragging; interval: 140; onTriggered: bar.commit() }
 
-    // The bar moves by how far it is dragged, not to where it is touched. A tap on the
-    // label must never send the volume or the backlight to the far end.
+    // Under a finger the bar moves by how far it is dragged, not to where it is
+    // touched: a tap on the label must never send the volume or the backlight to
+    // the far end. A mouse click on the track is precise, so it sets the level
+    // it points at; the icon and name stay a label (the grip hides there too),
+    // and a drag that starts on them moves by distance as with a finger.
     MouseArea {
         id: grab
         anchors.fill: parent
@@ -88,15 +123,26 @@ Slider {
         property real startY: 0
         property real startValue: 0
         property bool dragging: false
+        // A real mouse (or trackpad click) pressed the track and set the level there.
+        property bool jumped: false
         // A mostly vertical movement is a scroll of the sheet around the bar.
         property bool scrolling: false
         preventStealing: dragging
+        readonly property real labelEnd: caption.x + caption.width + 22
+        function levelAt(x) {
+            return bar.clamped(bar.from + Math.max(0, Math.min(1, x / Math.max(1, width))) * (bar.to - bar.from));
+        }
         onPressed: mouse => {
             startX = mouse.x;
             startY = mouse.y;
-            startValue = bar.value;
             dragging = false;
             scrolling = false;
+            jumped = mouse.source === Qt.MouseEventNotSynthesized && mouse.x >= labelEnd;
+            if (jumped) {
+                bar.held = true;
+                bar.value = levelAt(mouse.x);
+            }
+            startValue = bar.value;
             bar.forceActiveFocus(Qt.MouseFocusReason);
         }
         onPositionChanged: mouse => {
@@ -113,8 +159,9 @@ Slider {
             whileDragging.start();
         }
         function finish() {
-            if (!dragging) return;
+            if (!dragging && !jumped) return;
             dragging = false;
+            jumped = false;
             whileDragging.stop();
             bar.value = Math.round(bar.value / bar.stepSize) * bar.stepSize;
             bar.commit();

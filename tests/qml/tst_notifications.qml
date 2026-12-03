@@ -10,6 +10,7 @@ Item {
     property int defaultCalls: 0
     property int actionCalls: 0
     property int dismissCalls: 0
+    property int clearAllCalls: 0
 
     QtObject {
         id: notificationTheme
@@ -43,7 +44,7 @@ Item {
         function clean(text) { return text || ""; }
         function iconFor(note) { return ""; }
         function age(note, date) { return "방금"; }
-        function clearAll() { list = []; }
+        function clearAll() { root.clearAllCalls++; list = []; }
     }
     QtObject {
         id: notificationState
@@ -94,6 +95,7 @@ Item {
             root.defaultCalls = 0;
             root.actionCalls = 0;
             root.dismissCalls = 0;
+            root.clearAllCalls = 0;
             notificationCenter.list = [];
             notificationState.page = "notifications";
             swiped.clear();
@@ -411,6 +413,129 @@ Item {
             mouseClick(clear);
             tryCompare(clear, "armed", false, 5000, "an unanswered question expires");
             compare(notificationCenter.list.length, 1);
+        }
+        function test_filters_count_apps_and_keep_surviving_cards() {
+            const first = root.note(1);
+            const other = root.note(2);
+            other.appName = " ";
+            other.summary = "<b>메일</b>";
+            const second = root.note(3);
+            notificationCenter.list = [first, other, second];
+            const history = createTemporaryObject(historyComponent, root);
+            verify(history !== null);
+            waitForRendering(history);
+            const list = findChild(history, "notificationHistory");
+            const all = findChild(history, "notificationFilterAll");
+            const mail = findChild(history, "notificationFilter_메일");
+            const app = findChild(history, "notificationFilter_알림 테스트");
+            compare(all.text, "전체 (3)");
+            compare(mail.text, "메일 (1)");
+            compare(app.text, "알림 테스트 (2)");
+            verify(all.accent);
+            for (const chip of [all, mail, app]) verify(chip.width >= 48 && chip.height >= 48);
+
+            const kept = list.itemAtIndex(0);
+            verify(kept !== null);
+            kept.restingOffset = 25;
+            mouseClick(app);
+            list.forceLayout();
+            verify(app.accent);
+            compare(list.count, 2);
+            compare(list.itemAtIndex(0), kept);
+            compare(kept.restingOffset, 25);
+            compare(list.itemAtIndex(1).note.id, 3);
+
+            notificationCenter.list = [other, first, second, root.note(4)];
+            list.forceLayout();
+            compare(app.text, "알림 테스트 (3)");
+            compare(list.count, 3);
+            compare(list.itemAtIndex(0), kept);
+            mouseClick(all);
+            list.forceLayout();
+            verify(all.accent);
+            compare(list.count, 4);
+            compare(list.itemAtIndex(1), kept);
+        }
+        function test_app_clear_disarms_on_filter_change_and_only_dismisses_the_selected_app() {
+            const mail = root.note(2);
+            mail.appName = "메일";
+            notificationCenter.list = [root.note(1), mail, root.note(3)];
+            const history = createTemporaryObject(historyComponent, root);
+            verify(history !== null);
+            waitForRendering(history);
+            const all = findChild(history, "notificationFilterAll");
+            const app = findChild(history, "notificationFilter_알림 테스트");
+            const clear = findChild(history, "notificationClearAll");
+            mouseClick(clear);
+            verify(clear.armed);
+            mouseClick(app);
+            verify(!clear.armed, "confirmation only applies to the scope where it was armed");
+            compare(clear.text, "이 앱 2개 지우기");
+            mouseClick(clear);
+            verify(clear.armed);
+            compare(clear.text, "이 앱 2개 지우기 · 한 번 더");
+            compare(notificationCenter.list.length, 3);
+            mouseClick(clear);
+            compare(root.dismissCalls, 2);
+            compare(root.clearAllCalls, 0);
+            compare(notificationCenter.list.map(item => item.id), [2]);
+            verify(all.accent, "the vanished app filter falls back to all");
+            verify(!findChild(history, "notificationFilters").visible);
+            verify(!clear.armed);
+            compare(clear.text, "모두 지우기");
+            mouseClick(clear);
+            mouseClick(clear);
+            compare(root.clearAllCalls, 1);
+            compare(notificationCenter.list.length, 0);
+        }
+        function test_filter_chips_scroll_to_keyboard_focus_and_fall_back_after_swipe() {
+            const apps = ["Alpha Calendar", "Bravo Messenger", "Charlie Mail", "Delta Browser"];
+            notificationCenter.list = apps.map((name, index) => {
+                const item = root.note(index + 1);
+                item.appName = name;
+                return item;
+            });
+            const history = createTemporaryObject(historyComponent, root, {width: 260});
+            verify(history !== null);
+            waitForRendering(history);
+            const bar = findChild(history, "notificationFilters");
+            const all = findChild(history, "notificationFilterAll");
+            const last = findChild(history, "notificationFilter_Delta Browser");
+            const list = findChild(history, "notificationHistory");
+            const clear = findChild(history, "notificationClearAll");
+            verify(bar.contentWidth > bar.width);
+            mouseWheel(bar, 100, 24, 0, -120);
+            verify(bar.contentX > 0, "a desktop wheel scrolls the chip bar");
+            bar.contentX = 0;
+            mouseClick(all);
+            const finger = touchEvent(bar);
+            finger.press(0, bar, 215, 24).commit();
+            for (const x of [185, 155, 115, 75]) {
+                finger.move(0, bar, x, 24).commit();
+                wait(20);
+            }
+            finger.release(0, bar, 75, 24).commit();
+            verify(bar.contentX > 0, "a touch drag scrolls the chip bar");
+            verify(all.accent, "dragging across chips does not select one");
+            bar.cancelFlick();
+            all.forceActiveFocus(Qt.TabFocusReason);
+            for (const app of apps) {
+                keyClick(Qt.Key_Tab);
+                verify(findChild(history, "notificationFilter_" + app).activeFocus);
+            }
+            const point = last.mapToItem(bar, 0, 0);
+            verify(point.x >= 0 && point.x + last.width <= bar.width + 1);
+            keyClick(Qt.Key_Return);
+            list.forceLayout();
+            compare(list.count, 1);
+            compare(list.itemAtIndex(0).note.id, 4);
+            mouseClick(clear);
+            verify(clear.armed);
+            horizontalDrag(list.itemAtIndex(0), 220, 40);
+            tryCompare(root, "dismissCalls", 1);
+            tryCompare(list, "count", 3);
+            verify(all.accent);
+            verify(!clear.armed, "fallback also cancels an armed app clear");
         }
         function test_history_horizontal_swipe_dismisses_only_its_note() {
             notificationCenter.list = [root.note(1), root.note(2), root.note(3)];

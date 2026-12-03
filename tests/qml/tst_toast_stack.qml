@@ -59,6 +59,8 @@ Item {
     QtObject {
         id: scene
         property bool firstScreen: true
+        // ScreenShell.toastOutput: undefined here means an older shell without it.
+        property var toastOutput: undefined
         property var targetScreen: output
         property var theme: popupTheme
         property var notify: center
@@ -103,6 +105,8 @@ Item {
             root.dismissCalls = 0;
             root.popupCalls = 0;
             center.popups = [];
+            scene.firstScreen = true;
+            scene.toastOutput = undefined;
         }
         function cleanup() {
             if (stack) stack.destroy();
@@ -149,6 +153,23 @@ Item {
             }
             wait(100);
             viewport.cancelFlick();
+        }
+        // Popups appear on the output in use, not always on the first one.
+        function test_popups_follow_the_active_output() {
+            make(2);
+            compare(stack.hostsPopups, true, "without an active output the first screen hosts them");
+            compare(part("notificationPopupCards").count, 2);
+            scene.toastOutput = false;
+            compare(stack.visible, false, "another output is in use");
+            compare(part("notificationPopupCards").count, 0);
+            compare(root.popupCalls, 0, "moving away dismisses nothing");
+            compare(root.dismissCalls, 0);
+            scene.toastOutput = true;
+            scene.firstScreen = false;
+            tryCompare(stack, "visible", true);
+            compare(part("notificationPopupCards").count, 2, "the active output shows them even when it is not first");
+            scene.toastOutput = undefined;
+            compare(stack.visible, false, "an older shell keeps the first-screen rule");
         }
         function test_narrow_outputs_include_the_shadow_in_window_bounds_data() {
             return [{tag: "320px", width: 320}, {tag: "360px", width: 360}];

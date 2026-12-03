@@ -362,7 +362,7 @@ Item {
             // A suspend stops Qt's monotonic timers but not the wall clock.
             const gap = hours * 60 * 60 * 1000;
             weather.lastTickAt -= gap;
-            weather.lastAttemptAt -= gap;
+            weather.lastSuccessAt -= gap;
             weather.data = Object.assign({}, weather.data, {fetchedAt: weather.data.fetchedAt - gap});
         }
         function test_wake_refreshes_the_due_reading_and_retries_while_the_network_returns() {
@@ -389,6 +389,41 @@ Item {
             weather.tick();
             compare(network.requests.length, 3, "back to the 30-minute cadence");
         }
+        function test_offline_failures_back_off_and_a_success_restores_regular_cadence() {
+            selectSaved();
+            network.respond(0, forecast(0, 12));
+            const successAt = weather.lastSuccessAt;
+            const retry = findChild(weather, "weatherOfflineRetry");
+            const delays = [60000, 180000, 600000, 1800000, 1800000];
+            verify(weather.refresh());
+            for (let i = 0; i < delays.length; i++) {
+                network.respond(i + 1, {error: true}, 503);
+                compare(weather.lastSuccessAt, successAt);
+                compare(weather.data.temperature, 12);
+                verify(weather.stale);
+                verify(retry.running);
+                compare(retry.interval, delays[i]);
+                verify(!weather.due(weather.nextRetryAt - 1));
+                verify(weather.due(weather.nextRetryAt));
+                verify(!weather.refreshIfDue(), "visibility and clock checks honor the delay");
+                retry.stop();
+                retry.triggered();
+                compare(network.requests.length, i + 3);
+            }
+            network.respond(delays.length + 1, forecast(1, 17));
+            verify(!retry.running);
+            compare(weather.nextRetryAt, 0);
+            compare(weather.retryStep, 0);
+            compare(weather.data.temperature, 17);
+            verify(!weather.due(weather.lastSuccessAt + weather.refreshInterval - 1));
+            verify(weather.due(weather.lastSuccessAt + weather.refreshInterval));
+            verify(weather.refresh());
+            network.respond(network.requests.length - 1, {error: true}, 503);
+            compare(retry.interval, delays[0]);
+            config.weatherEnabled = false;
+            verify(!retry.running);
+            compare(weather.nextRetryAt, 0);
+        }
         function test_wake_retries_are_bounded_and_need_consent_and_location() {
             selectSaved();
             network.respond(0, forecast(0, 12));
@@ -411,7 +446,7 @@ Item {
             weather.tick();
             compare(network.requests.length, 5);
             config.weatherEnabled = false;
-            weather.lastAttemptAt -= 2 * 60 * 60 * 1000;
+            weather.lastSuccessAt -= 2 * 60 * 60 * 1000;
             weather.lastTickAt -= 2 * 60 * 60 * 1000;
             weather.tick();
             verify(!weather.refreshIfDue());

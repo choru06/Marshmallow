@@ -4,6 +4,8 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import Quickshell
 import "app-icons" as Artwork
+import "icons/Fluent.js" as Fluent
+import "LauncherLogic.js" as Logic
 
 Item {
     id: page
@@ -45,8 +47,11 @@ Item {
     }
     clip: true
     // Tall enough for the open windows, and a fixed working height while pairing.
+    // While a filter narrows the list the sheet keeps the height it had, so
+    // typing never makes it jump.
     implicitHeight: choosingPair || slide !== 0 || pairFade !== 0 ? 500
-                  : Math.max(168, Math.min(420, list.contentHeight)) + actions.implicitHeight + 10
+                  : Math.max(168, Math.min(420, filtering ? heldListHeight : list.contentHeight))
+                    + actions.implicitHeight + filterBar.Layout.preferredHeight + 10
     Behavior on slide {
         id: pairSlideBehavior
         enabled: page.slideDistance > 0 && !page.snappingMotion
@@ -67,18 +72,131 @@ Item {
         }
     }
 
+    // The app in front, as the shell knows it. A row can also say it is active itself.
+    readonly property string activeAppId: stateModel.activeAppId ? String(stateModel.activeAppId).toLowerCase() : ""
+    function isActiveApp(appId, iconName) {
+        if (activeAppId === "") return false;
+        return [appId, iconName].some(name => {
+            const id = String(name || "").toLowerCase();
+            // "org.mozilla.firefox" is the same app as a window named by "firefox".
+            return id !== "" && (id === activeAppId || activeAppId.endsWith("." + id) || id.endsWith("." + activeAppId));
+        });
+    }
+    // Opening the sheet puts the keyboard on the first window that is not the
+    // current one, so Enter switches back like Alt+Tab. It happens once, and
+    // never after the user has moved the focus themselves.
+    property bool autoFocusPending: true
+    // Whether the focused card shows its ring, so the card that takes over after
+    // a close looks the same.
+    property bool focusShown: false
+    function isCurrent(row) { return row.active === true || isActiveApp(row.appId, row.iconName); }
+    function cardAt(index) { return index >= 0 && index < list.count ? list.itemAtIndex(index) : null; }
+    function focusCard(index, reason) {
+        if (list.count === 0) return false;
+        const next = Math.max(0, Math.min(list.count - 1, index));
+        list.currentIndex = next;
+        list.positionViewAtIndex(next, GridView.Contain);
+        // A card added a moment ago is created by the next layout pass.
+        list.forceLayout();
+        const card = cardAt(next);
+        if (card) card.focusRow(reason);
+        return !!card;
+    }
+    function autoFocus() {
+        if (!autoFocusPending || choosingPair || !visible || list.count === 0) return;
+        let target = 0;
+        while (target < windowModel.count && isCurrent(windowModel.get(target))) target++;
+        if (focusCard(target < list.count ? target : 0, Qt.OtherFocusReason)) autoFocusPending = false;
+    }
+    function closeWindow(windowId) { stateModel.runAction("close", windowId); }
+
+    // Type to filter. Nothing shows until a letter is typed; then a small pill
+    // at the top holds the text. Esc clears it before it closes the sheet.
+    property string filterText: ""
+    readonly property bool filtering: filterText !== ""
+    property real heldListHeight: 0
+    // A caption or app name matches as typed, by its 초성 ("ㅋㅋㅇ"), or as the
+    // keys typed with the Korean input method left on (or off: "zkzk" → 카카).
+    function matchesFilter(row) {
+        const query = Logic.normalized(filterText);
+        if (query === "") return true;
+        const caption = String(row.title || "");
+        const name = Logic.normalized(caption + " " + (row.appId || "") + " " + (row.icon || ""));
+        const compact = query.replace(/\s+/g, "");
+        if (name.includes(query)) return true;
+        if (Logic.isInitialsQuery(query) && Logic.initials(Logic.normalized(caption)).includes(compact)) return true;
+        const keys = Logic.keyboardText(query);
+        if (keys.length >= 2 && name.includes(keys)) return true;
+        // Latin keys for a Hangul caption: two keys must start a word, so "zk"
+        // finds 카카오톡 while "ka" does not match the end of 편지함.
+        if (compact.length < 2 || !/^[a-z]+$/.test(compact)) return false;
+        return caption.split(/\s+/).some(word => {
+            const wordKeys = Logic.keyboardText(word);
+            return wordKeys !== "" && (wordKeys.startsWith(compact) || (compact.length >= 3 && wordKeys.includes(compact)));
+        });
+    }
+    onFilteringChanged: if (filtering) heldListHeight = list.contentHeight
+    onFilterTextChanged: {
+        if (filterField.text !== filterText) filterField.text = filterText;
+        syncWindows();
+        // The first match is what Enter opens.
+        if (filtering && list.count > 0) list.currentIndex = 0;
+        if (!filtering && filterField.activeFocus) Qt.callLater(() => focusCard(list.currentIndex, Qt.OtherFocusReason));
+    }
+    function typeFilter(text) {
+        autoFocusPending = false;
+        // The field takes the keyboard first, so the input method composes
+        // Hangul from the next key on and no card holds focus as rows go.
+        filterField.forceActiveFocus(Qt.OtherFocusReason);
+        filterText = filterText + text;
+        filterField.cursorPosition = filterField.text.length;
+    }
+    function clearFilter() {
+        if (!filtering) return false;
+        const fromField = filterField.activeFocus;
+        filterText = "";
+        if (fromField) focusCard(list.currentIndex, Qt.OtherFocusReason);
+        return true;
+    }
+    function activateCurrent() {
+        if (list.currentIndex < 0 || list.currentIndex >= windowModel.count) return;
+        stateModel.runAction("activate", windowModel.get(list.currentIndex).windowId);
+    }
+    Keys.onPressed: event => {
+        if (choosingPair) return;
+        const command = event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier);
+        if (event.key === Qt.Key_Escape) {
+            if (clearFilter()) event.accepted = true;
+        } else if (event.key === Qt.Key_Backspace && !command) {
+            if (filtering) {
+                filterText = filterText.slice(0, -1);
+                event.accepted = true;
+            }
+        } else if (!command && event.text.length > 0 && !/[\u0000-\u001f\u007f]/.test(event.text)
+                   && (filtering || event.text.trim() !== "")) {
+            typeFilter(event.text);
+            event.accepted = true;
+        }
+    }
+
     // Update rows in place. Replacing the whole model would reset scrolling and focus
     // whenever one caption changes.
     ListModel { id: windowModel }
     function syncWindows() {
-        const rows = stateModel.windows || [];
+        const rows = (stateModel.windows || []).filter(row => matchesFilter(row));
+        let lostFocusAt = -1;
         for (let i = windowModel.count - 1; i >= 0; --i) {
             const id = windowModel.get(i).windowId;
-            if (!rows.some(row => row.id === id)) windowModel.remove(i);
+            if (!rows.some(row => String(row.id) === id)) {
+                const card = cardAt(i);
+                if (card && card.hasKeyboard) lostFocusAt = i;
+                windowModel.remove(i);
+            }
         }
         for (let i = 0; i < rows.length; ++i) {
             const row = {windowId: String(rows[i].id), caption: String(rows[i].title || ""),
-                         iconName: String(rows[i].icon || ""), appId: String(rows[i].appId || "")};
+                         iconName: String(rows[i].icon || ""), appId: String(rows[i].appId || ""),
+                         active: rows[i].active === true};
             let at = -1;
             for (let j = i; j < windowModel.count && at < 0; ++j)
                 if (windowModel.get(j).windowId === row.windowId) at = j;
@@ -89,6 +207,12 @@ Item {
                 windowModel.set(i, row);
             }
         }
+        // The focused window closed: the keyboard moves to the one that took its place.
+        if (lostFocusAt >= 0 && windowModel.count > 0) {
+            const reason = focusShown ? Qt.TabFocusReason : Qt.OtherFocusReason;
+            Qt.callLater(() => { if (!filterField.activeFocus) focusCard(lostFocusAt, reason); });
+        }
+        Qt.callLater(autoFocus);
     }
     Connections {
         target: page.stateModel
@@ -129,6 +253,82 @@ Item {
         enabled: !page.choosingPair
         opacity: motion.fade ? 1 - page.boundedPairFade * (1 - motion.exitOpacity) : 1
         transform: Translate { x: -page.slideDistance * page.slide }
+        Item {
+            id: filterBar
+            objectName: "windowFilter"
+            property real reveal: page.filtering ? 1 : 0
+            Behavior on reveal {
+                enabled: motion.fade || motion.spatial
+                NumberAnimation {
+                    duration: motion.duration(page.filtering ? "enter" : "exit")
+                    easing.type: motion.easing("fade")
+                    easing.bezierCurve: motion.bezierCurve("fade")
+                }
+            }
+            visible: reveal > 0
+            clip: true
+            Layout.fillWidth: true
+            // The pill opens downward from the sheet's title, pushing the grid.
+            Layout.preferredHeight: Math.round(44 * reveal)
+            Layout.bottomMargin: visible ? 0 : -10
+            Rectangle {
+                id: pill
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: motion.spatial ? -8 * (1 - filterBar.reveal) : 0
+                width: Math.min(parent.width, Math.max(160, filterRow.implicitWidth + 32))
+                height: 40
+                radius: 20
+                opacity: filterBar.reveal
+                color: page.theme.card
+                border.width: filterField.activeFocus ? 2 : 1
+                border.color: filterField.activeFocus ? page.theme.berry : page.theme.tint
+                RowLayout {
+                    id: filterRow
+                    anchors.centerIn: parent
+                    width: pill.width - 32
+                    spacing: 8
+                    ShellGlyph {
+                        theme: page.theme
+                        tone: page.theme.secondary
+                        source: Fluent.urlFor("search")
+                        Layout.preferredWidth: 16
+                        Layout.preferredHeight: 16
+                    }
+                    TextInput {
+                        id: filterField
+                        objectName: "windowFilterField"
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: Math.max(40, contentWidth + 2)
+                        clip: true
+                        color: page.theme.ink
+                        selectionColor: page.theme.tint
+                        selectedTextColor: page.theme.ink
+                        font.family: page.theme.fontFamily
+                        font.variableAxes: page.theme.fontAxes(Font.Normal)
+                        font.pixelSize: page.theme.typeScale.control
+                        activeFocusOnTab: page.filtering
+                        Accessible.role: Accessible.EditableText
+                        Accessible.name: "창 거르기"
+                        Accessible.description: "Enter로 맨 앞 창으로 전환, Esc로 지우기"
+                        onTextChanged: if (page.filterText !== text) page.filterText = text
+                        Keys.onReturnPressed: page.activateCurrent()
+                        Keys.onEnterPressed: page.activateCurrent()
+                        Keys.onDownPressed: page.focusCard(list.currentIndex, Qt.TabFocusReason)
+                        Keys.onUpPressed: page.focusCard(list.currentIndex, Qt.TabFocusReason)
+                    }
+                    Text {
+                        objectName: "windowFilterCount"
+                        text: list.count + "개"
+                        textFormat: Text.PlainText
+                        color: page.theme.secondary
+                        font.family: page.theme.fontFamily
+                        font.variableAxes: page.theme.fontAxes(Font.Normal)
+                        font.pixelSize: page.theme.typeScale.caption
+                        Accessible.ignored: true
+                    }
+                }
+            }
+        }
         // Windows are cards in a grid: an icon to recognise the app and room for a long title.
         GridView {
             id: list
@@ -143,6 +343,7 @@ Item {
             cellHeight: 84
             boundsBehavior: Flickable.StopAtBounds
             model: windowModel
+            onCountChanged: Qt.callLater(page.autoFocus)
             ScrollBar.vertical: ScrollBar {}
             delegate: Item {
                 id: card
@@ -151,7 +352,14 @@ Item {
                 required property string caption
                 required property string iconName
                 required property string appId
+                required property bool active
                 objectName: "windowCard-" + windowId
+                // The window in front right now, drawn selected.
+                readonly property bool current: page.isCurrent({active: active, appId: appId, iconName: iconName})
+                // While the filter field has the keyboard, Enter opens this card.
+                readonly property bool enterTarget: filterField.activeFocus && list.currentIndex === index
+                readonly property bool hasKeyboard: row.activeFocus || closeButton.activeFocus
+                function focusRow(reason) { row.forceActiveFocus(reason); }
                 width: list.cellWidth
                 height: list.cellHeight
                 property bool motionReady: false
@@ -205,22 +413,28 @@ Item {
                 }
                 onXChanged: followLayout()
                 onYChanged: followLayout()
+                // Method references, not closures: a card removed by a refresh or
+                // a filter before the call runs is skipped instead of throwing.
+                function captureLayout() {
+                    layoutX = x;
+                    layoutY = y;
+                    layoutReady = true;
+                }
+                function settleArrival() {
+                    captureLayout();
+                    if (entrancePending) startEntrance();
+                }
                 onWidthChanged: if (motionReady) {
                     finishMotion();
                     layoutReady = false;
-                    Qt.callLater(() => { layoutX = x; layoutY = y; layoutReady = true; });
+                    Qt.callLater(card.captureLayout);
                 }
                 onVisibleChanged: if (motionReady && !visible) finishMotion()
                 onInteractingChanged: if (motionReady && interacting) finishMotion()
                 Component.onCompleted: {
                     motionReady = true;
                     entrancePending = true;
-                    Qt.callLater(() => {
-                        layoutX = x;
-                        layoutY = y;
-                        layoutReady = true;
-                        if (entrancePending) startEntrance();
-                    });
+                    Qt.callLater(card.settleArrival);
                 }
                 Connections { target: page; function onSettleCards() { if (card.motionReady) card.finishMotion(); } }
                 PointHandler { id: contact; target: null; acceptedButtons: Qt.LeftButton }
@@ -257,9 +471,41 @@ Item {
                     property string windowTitle: card.caption || qsTr("제목 없는 창")
                     focusPolicy: Qt.StrongFocus
                     Accessible.name: windowTitle
-                    Accessible.description: qsTr("이 창으로 전환")
+                    Accessible.description: (card.current ? "현재 창. " : "")
+                        + qsTr("이 창으로 전환. Delete 또는 Ctrl+W로 닫기")
                     onClicked: page.stateModel.runAction("activate", card.windowId)
-                    onActiveFocusChanged: if (activeFocus) list.positionViewAtIndex(card.index, GridView.Contain)
+                    onActiveFocusChanged: if (activeFocus) {
+                        list.positionViewAtIndex(card.index, GridView.Contain);
+                        list.currentIndex = card.index;
+                        page.focusShown = row.visualFocus;
+                        page.autoFocusPending = false;
+                    }
+                    Keys.onReturnPressed: page.stateModel.runAction("activate", card.windowId)
+                    Keys.onEnterPressed: page.stateModel.runAction("activate", card.windowId)
+                    // Arrows walk the grid in reading order; Delete or Ctrl+W closes.
+                    Keys.onPressed: event => {
+                        const plain = event.modifiers === Qt.NoModifier || event.modifiers === Qt.KeypadModifier;
+                        let next = -1;
+                        if (plain && event.key === Qt.Key_Left) next = card.index - 1;
+                        else if (plain && event.key === Qt.Key_Right) next = card.index + 1;
+                        else if (plain && event.key === Qt.Key_Up) next = card.index - list.columns;
+                        else if (plain && event.key === Qt.Key_Down) next = card.index + list.columns;
+                        else if ((plain && event.key === Qt.Key_Delete)
+                                 || (event.key === Qt.Key_W && event.modifiers === Qt.ControlModifier)) {
+                            page.closeWindow(card.windowId);
+                            event.accepted = true;
+                            return;
+                        } else return;
+                        event.accepted = true;
+                        if (next >= 0 && next < list.count) page.focusCard(next, Qt.TabFocusReason);
+                    }
+                    // A middle click closes, as on a taskbar; the close button stays for touch.
+                    TapHandler {
+                        objectName: "windowMiddleClose"
+                        acceptedButtons: Qt.MiddleButton
+                        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                        onTapped: page.closeWindow(card.windowId)
+                    }
                     background: Item {
                         opacity: card.entranceOpacity
                         transform: Translate { x: card.visualX; y: card.visualY }
@@ -270,8 +516,19 @@ Item {
                             theme: page.theme
                             pressed: row.down
                             hovered: row.hovered
+                            selected: card.current || card.enterTarget
                             keyboardFocus: row.visualFocus
                             curve: 20
+                        }
+                        Rectangle {
+                            objectName: "windowEnterRing"
+                            anchors.fill: rowFace
+                            visible: card.enterTarget
+                            radius: rowFace.radius
+                            color: "transparent"
+                            border.width: 2
+                            border.color: page.theme.berry
+                            antialiasing: true
                         }
                     }
                     contentItem: RowLayout {
@@ -287,17 +544,32 @@ Item {
                             Layout.preferredHeight: 40
                             fillMode: Image.PreserveAspectFit
                         }
-                        Text {
+                        ColumnLayout {
                             Layout.fillWidth: true
-                            text: row.windowTitle
-                            textFormat: Text.PlainText
-                            font.family: page.theme.fontFamily
-                            font.variableAxes: page.theme.fontAxes(Font.Normal)
-                            font.pixelSize: 16
-                            color: rowFace.foreground
-                            maximumLineCount: 2
-                            wrapMode: Text.Wrap
-                            elide: Text.ElideRight
+                            spacing: 2
+                            Text {
+                                Layout.fillWidth: true
+                                text: row.windowTitle
+                                textFormat: Text.PlainText
+                                font.family: page.theme.fontFamily
+                                font.variableAxes: page.theme.fontAxes(Font.Normal)
+                                font.pixelSize: 16
+                                color: rowFace.foreground
+                                maximumLineCount: card.current ? 1 : 2
+                                wrapMode: Text.Wrap
+                                elide: Text.ElideRight
+                            }
+                            Text {
+                                objectName: "windowCurrent-" + card.windowId
+                                visible: card.current
+                                text: "현재 창"
+                                textFormat: Text.PlainText
+                                font.family: page.theme.fontFamily
+                                font.variableAxes: page.theme.fontAxes(Font.Normal)
+                                font.pixelSize: 12
+                                color: page.theme.secondary
+                                Accessible.ignored: true
+                            }
                         }
                         Item { Layout.preferredWidth: 40 }
                     }
@@ -316,12 +588,12 @@ Item {
                         iconSize: 18
                         symbol: "window-close"
                         label: qsTr("%1 닫기").arg(row.windowTitle)
-                        onClicked: page.stateModel.runAction("close", card.windowId)
+                        onClicked: page.closeWindow(card.windowId)
                     }
                 }
             }
             Mascot {
-                visible: list.count === 0 && page.stateModel.windowMessage !== ""
+                visible: list.count === 0 && page.stateModel.windowMessage !== "" && !page.filtering
                 anchors.horizontalCenter: parent.horizontalCenter
                 y: Math.max(0, parent.height / 2 - height - 22)
                 theme: page.theme
@@ -332,7 +604,7 @@ Item {
                 width: Math.max(0, parent.width - 20)
                 horizontalAlignment: Text.AlignHCenter
                 visible: list.count === 0
-                text: page.stateModel.windowMessage || qsTr("창 목록을 읽는 중…")
+                text: page.filtering ? "맞는 창이 없습니다." : page.stateModel.windowMessage || qsTr("창 목록을 읽는 중…")
                 color: page.theme.secondary
                 font.family: page.theme.fontFamily
                 font.variableAxes: page.theme.fontAxes(Font.Normal)

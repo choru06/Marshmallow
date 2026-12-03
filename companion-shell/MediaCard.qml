@@ -98,9 +98,14 @@ Rectangle {
             Layout.fillWidth: true
             spacing: 8
             Text {
+                objectName: "mediaCardStatus"
                 Layout.fillWidth: true
+                // With several players, the position says there are others to switch to.
                 text: card.present ? (card.playback.playing ? "재생 중 · " : "일시 정지 · ")
-                    + card.playback.identity : "미디어를 재생하면 여기에 표시됩니다"
+                    + card.playback.identity
+                    + (card.playback.playerCount > 1 && card.playback.playerIndex > 0
+                       ? " · " + card.playback.playerIndex + "/" + card.playback.playerCount : "")
+                    : "미디어를 재생하면 여기에 표시됩니다"
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
                 font.family: card.theme.fontFamily
@@ -117,7 +122,10 @@ Rectangle {
                 curve: 24
                 plain: true
                 symbol: "swap"
-                label: "다른 플레이어 선택"
+                label: card.playback.nextPlayerIdentity ? card.playback.nextPlayerIdentity + "(으)로 전환" : "다른 플레이어 선택"
+                ToolTip.visible: hovered
+                ToolTip.text: label
+                ToolTip.delay: 600
                 onClicked: card.playback.cyclePlayer()
             }
             TouchButton {
