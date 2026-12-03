@@ -1401,15 +1401,12 @@ Scope {
             if (!dockMotion.spatial) restingSwipeOffset = 0;
             else {
                 const v = restingSwipeOffset <= -88 || restingSwipeOffset >= 64 ? 0 : velocity || 0;
-                dockMotion.configureGesture(dockReboundMotion, restingSwipeOffset, 0, v, "settle");
-                dockReboundMotion.restart();
+                dockReboundMotion.start([dockMotion.gesturePlan(restingSwipeOffset, 0, v, "settle")]);
             }
         }
-        NumberAnimation {
+        KineticDriver {
             id: dockReboundMotion
-            target: dock
-            property: "restingSwipeOffset"
-            to: 0
+            onSampled: values => dock.restingSwipeOffset = values[0]
         }
         screen: scene.targetScreen
         anchors.bottom: true

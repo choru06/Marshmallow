@@ -12,6 +12,7 @@ Item {
 
     Component { id: configFactory; Shell.Config {} }
     Component { id: styleFactory; Shell.MotionStyle {} }
+    Component { id: kineticFactory; Shell.KineticDriver {} }
     Component {
         id: animationFactory
         Item {
@@ -74,6 +75,44 @@ Item {
             wait(0);
             tryCompare(theme, "savingSettings", false);
             compare(TestFileStore.reentrantOperations, 0, "native FileView callbacks are never reentered");
+        }
+
+        function test_kinetic_driver_restarts_from_current_position_and_stops() {
+            const driver = createTemporaryObject(kineticFactory, root);
+            verify(driver !== null);
+            const resolved = Motion.resolve({}, "sheet");
+            let values = [];
+            driver.sampled.connect(sample => { values = sample; });
+            const first = Motion.kineticPlan(resolved, 90, 0, -400, 300, "settle");
+            driver.start([first]);
+            compare(values[0], 90);
+            wait(70);
+            verify(driver.running && Math.abs(values[0] - 90) > 1);
+            const held = values[0];
+            driver.stop();
+            wait(80);
+            compare(values[0], held);
+            driver.start([Motion.kineticPlan(resolved, held, 0, 160, 200, "settle")]);
+            compare(values[0], held);
+            tryCompare(driver, "running", false, 1000);
+            compare(values[0], 0);
+            driver.start([Motion.kineticPlan(resolved, 10, 0, 0, 0, "settle")]);
+            compare(values[0], 0);
+            compare(driver.running, false);
+        }
+        function test_kinetic_sample_exact_endpoints_and_no_overshooting_exit() {
+            const resolved = Motion.resolve({}, "notifications");
+            for (const velocity of [-4000, -600, 0, 600, 4000]) {
+                const plan = Motion.kineticPlan(resolved, 20, 320, velocity, 250, "exit");
+                compare(Motion.samplePlan(plan, 0), 20);
+                compare(Motion.samplePlan(plan, 250), 320);
+                let previous = 20;
+                for (let ms = 1; ms <= 250; ++ms) {
+                    const value = Motion.samplePlan(plan, ms);
+                    verify(value >= previous - 0.0001 && value <= 320);
+                    previous = value;
+                }
+            }
         }
 
         function test_kinetic_curve_endpoints_tangent_and_bounds() {

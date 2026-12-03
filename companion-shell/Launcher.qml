@@ -22,7 +22,10 @@ ColumnLayout {
         id: launcherMotion
         theme: library.theme
         channel: "launcher"
-        onSignatureChanged: if (library.motionReady) library.finishMotion()
+        onSignatureChanged: if (library.motionReady) {
+            categorySwipe.cancel();
+            library.finishMotion();
+        }
     }
     Component.onCompleted: {
         motionReady = true;
@@ -34,6 +37,8 @@ ColumnLayout {
     }
     function finishMotion() {
         categoryEnter.stop();
+        categoryX.stop();
+        categoryKinetic.stop();
         categoryFade.stop();
         gestureRebound.stop();
         menuArrival.stop();
@@ -61,8 +66,7 @@ ColumnLayout {
     function returnCategoryDrag(velocity) {
         if (gestureRebound.running) return;
         if (launcherMotion.spatial) {
-            launcherMotion.configureGesture(gestureRebound, gridFrame.restingDrag, 0, velocity || 0, "settle");
-            gestureRebound.restart();
+            gestureRebound.start([launcherMotion.gesturePlan(gridFrame.restingDrag, 0, velocity || 0, "settle")]);
         } else gridFrame.restingDrag = 0;
     }
     property string category: ""
@@ -92,15 +96,18 @@ ColumnLayout {
             returnCategoryDrag(velocity);
             return;
         }
-        const carry = Number.isFinite(velocity) ? gridFrame.restingDrag : 0;
+        const gesture = Number.isFinite(velocity);
+        const carry = gesture ? gridFrame.dragOffset : 0;
         appMenu.close();
         finishMotion();
         category = categories[index][0];
         if (enteringSpatial) {
-            gridFrame.settleOffset = direction * launcherMotion.entryX + carry;
+            gridFrame.settleOffset = gesture ? carry : direction * launcherMotion.entryX;
             gridFrame.settleY = launcherMotion.entryY;
             gridFrame.settleScale = launcherMotion.entryScale;
             categoryEnter.restart();
+            if (gesture) categoryKinetic.start([launcherMotion.gesturePlan(carry, 0, velocity, "enter")]);
+            else categoryX.restart();
         }
         if (launcherMotion.fade) {
             gridFrame.opacity = 1 - (1 - launcherMotion.entryOpacity) * 0.25;
@@ -303,7 +310,7 @@ ColumnLayout {
         id: categoryEnter
         NumberAnimation {
             target: gridFrame
-            properties: "settleOffset,settleY"
+            property: "settleY"
             to: 0
             duration: launcherMotion.duration("enter")
             easing.type: launcherMotion.easing("enter")
@@ -328,14 +335,21 @@ ColumnLayout {
         duration: launcherMotion.duration("fade")
     }
     NumberAnimation {
-        id: gestureRebound
+        id: categoryX
         target: gridFrame
-        property: "restingDrag"
+        property: "settleOffset"
         to: 0
-        duration: launcherMotion.duration("settle")
-        easing.type: launcherMotion.easing("settle")
-        easing.bezierCurve: launcherMotion.bezierCurve("settle")
-        easing.overshoot: launcherMotion.overshoot
+        duration: launcherMotion.duration("enter")
+        easing.type: launcherMotion.easing("enter")
+        easing.bezierCurve: launcherMotion.bezierCurve("enter")
+    }
+    KineticDriver {
+        id: categoryKinetic
+        onSampled: values => gridFrame.settleOffset = values[0]
+    }
+    KineticDriver {
+        id: gestureRebound
+        onSampled: values => gridFrame.restingDrag = values[0]
     }
     NumberAnimation {
         id: menuArrival
@@ -835,7 +849,7 @@ ColumnLayout {
             commitDistance: Math.min(120, Math.max(64, width * 0.16))
             onPressedChanged: {
                 if (pressed) {
-                    const continuation = gridFrame.dragOffset;
+                    const continuation = gridFrame.dragOffset + gridFrame.settleOffset;
                     library.finishMotion();
                     gridFrame.initialDrag = continuation;
                     gridFrame.restingDrag = continuation;

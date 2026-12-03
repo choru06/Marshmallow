@@ -26,10 +26,11 @@ Item {
     property real reveal: 1
     property bool initialized: false
     property bool restingClosed: false
-    readonly property bool running: movement.running || fade.running
+    readonly property bool running: movement.running || kineticMovement.running || fade.running
 
     function stop() {
         movement.stop();
+        kineticMovement.stop();
         fade.stop();
     }
     function follow() {
@@ -83,16 +84,17 @@ Item {
         xAnimation.to = shown ? 0 : exitX;
         yAnimation.to = shown ? 0 : exitY;
         scaleAnimation.to = shown ? 1 : exitScale;
-        if (kinetic && style.spatial) {
-            style.configureGesture(progressAnimation, reveal, progressAnimation.to, velocity, role);
-            style.configureGesture(xAnimation, poseX, xAnimation.to, -entryX * velocity, role);
-            style.configureGesture(yAnimation, poseY, yAnimation.to, -entryY * velocity, role);
-            style.configureGesture(scaleAnimation, poseScale, scaleAnimation.to, (1 - entryScale) * velocity, role);
-        }
+        const plans = kinetic && style.spatial ? [
+            style.gesturePlan(reveal, progressAnimation.to, velocity, role),
+            style.gesturePlan(poseX, xAnimation.to, -entryX * velocity, role),
+            style.gesturePlan(poseY, yAnimation.to, -entryY * velocity, role),
+            style.gesturePlan(poseScale, scaleAnimation.to, (1 - entryScale) * velocity, role)
+        ] : null;
         fade.to = shown ? 1 : style.exitOpacity;
         fade.duration = style.duration("fade");
         fade.easing.bezierCurve = style.bezierCurve("fade");
-        movement.restart();
+        if (plans) kineticMovement.start(plans);
+        else movement.restart();
         if (style.fade) fade.restart();
         else fadeAmount = 1;
     }
@@ -107,10 +109,13 @@ Item {
             // Wait one turn to resolve that final logical target exactly once.
             releaseVelocity = trackVelocity;
             releasePending = true;
-            Qt.callLater(() => {
-                if (releasePending && !tracking) moveToTarget(false);
-            });
+            releaseTurn.restart();
         }
+    }
+    Timer {
+        id: releaseTurn
+        interval: 0
+        onTriggered: if (transition.releasePending && !transition.tracking) transition.moveToTarget(false)
     }
     onTrackProgressChanged: if (initialized && tracking) follow()
     onRunningChanged: if (!running && !shown && !tracking) restingClosed = true
@@ -122,6 +127,15 @@ Item {
     Connections {
         target: transition.style
         function onSignatureChanged() { if (transition.initialized) transition.settle(); }
+    }
+    KineticDriver {
+        id: kineticMovement
+        onSampled: values => {
+            transition.reveal = values[0];
+            transition.poseX = values[1];
+            transition.poseY = values[2];
+            transition.poseScale = values[3];
+        }
     }
     ParallelAnimation {
         id: movement

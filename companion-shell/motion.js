@@ -232,6 +232,20 @@ function kineticCurve(initialSlope, rebound, damping, frequency) {
 
 // Input velocity is in units/s of the animated property (px, scale or
 // progress). The signed normalization is essential when reversing direction.
+// All kineticCurve segments have linear x, so evaluating their y cubic
+// requires neither root finding nor a Qt easing value-type mutation.
+function sampleKinetic(points, phase) {
+    if (phase <= 0) return 0;
+    if (phase >= 1) return 1;
+    var segments = points.length / 6;
+    var position = phase * segments;
+    var segment = Math.min(segments - 1, Math.floor(position));
+    var t = position - segment, u = 1 - t, i = segment * 6;
+    var a = segment === 0 ? 0 : points[i - 1];
+    return u * u * u * a + 3 * u * u * t * points[i + 1]
+            + 3 * u * t * t * points[i + 3] + t * t * t * points[i + 5];
+}
+
 function gestureCurve(resolved, from, to, velocity, milliseconds, role) {
     var delta = to - from;
     var slope = Math.abs(delta) > 0.0001 && Number.isFinite(velocity)
@@ -239,6 +253,21 @@ function gestureCurve(resolved, from, to, velocity, milliseconds, role) {
     var rebound = role === "exit" ? 0 : resolved.overshoot * resolved.gestureSpring;
     if (resolved.curveChoice === "smooth" || resolved.curveChoice === "snappy") rebound = 0;
     return kineticCurve(slope, rebound, resolved.damping, resolved.springFrequency);
+}
+
+function kineticPlan(resolved, from, to, velocity, milliseconds, role) {
+    var start = Number.isFinite(from) ? from : 0;
+    var end = Number.isFinite(to) ? to : 0;
+    var duration = Math.abs(end - start) < 0.0001 ? 0
+            : Math.round(bounded(milliseconds, 0, 0, 1600));
+    return { from: start, to: end, duration: duration,
+        curve: gestureCurve(resolved, start, end, velocity, duration, role) };
+}
+
+function samplePlan(plan, milliseconds) {
+    if (plan.duration === 0 || milliseconds >= plan.duration) return plan.to;
+    var progress = sampleKinetic(plan.curve, Math.max(0, milliseconds) / plan.duration);
+    return plan.from + (plan.to - plan.from) * progress;
 }
 
 function resolve(settings, channel) {

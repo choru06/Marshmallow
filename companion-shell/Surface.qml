@@ -92,37 +92,23 @@ FocusScope {
         if (gestureClosing || verticalRebound.running) return;
         if (!positionalMotion) restingY = 0;
         else {
-            motion.configureGesture(verticalRebound, restingY, 0, velocity || 0, "settle");
-            verticalRebound.restart();
+            verticalRebound.start([motion.gesturePlan(restingY, 0, velocity || 0, "settle")]);
         }
     }
     function returnHorizontal(velocity) {
         if (horizontalRebound.running) return;
         if (!positionalMotion) restingX = 0;
         else {
-            motion.configureGesture(horizontalRebound, restingX, 0, velocity || 0, "settle");
-            horizontalRebound.restart();
+            horizontalRebound.start([motion.gesturePlan(restingX, 0, velocity || 0, "settle")]);
         }
     }
-    NumberAnimation {
+    KineticDriver {
         id: verticalRebound
-        target: view
-        property: "restingY"
-        to: 0
-        duration: view.positionalMotion ? motion.duration("settle") : 0
-        easing.type: motion.easing("settle")
-        easing.bezierCurve: motion.bezierCurve("settle")
-        easing.overshoot: motion.overshoot
+        onSampled: values => view.restingY = values[0]
     }
-    NumberAnimation {
+    KineticDriver {
         id: horizontalRebound
-        target: view
-        property: "restingX"
-        to: 0
-        duration: view.positionalMotion ? motion.duration("settle") : 0
-        easing.type: motion.easing("settle")
-        easing.bezierCurve: motion.bezierCurve("settle")
-        easing.overshoot: motion.overshoot
+        onSampled: values => view.restingX = values[0]
     }
     Connections {
         target: view.dismissGesture
@@ -154,7 +140,10 @@ FocusScope {
             if (backSwipe.active) horizontalRebound.stop();
             else view.restingX = Math.max(0, Math.min(panel.width * 0.35, view.gestureBaseX + backSwipe.translation));
         }
-        function onCanceled() { view.returnHorizontal(backSwipe.visualVelocity); }
+        function onCanceled() {
+            const velocity = view.restingX <= 0 || view.restingX >= panel.width * 0.35 ? 0 : backSwipe.visualVelocity;
+            view.returnHorizontal(velocity);
+        }
     }
     function cancelGestures() {
         if (upperGrip) upperGrip.gesture.cancel();

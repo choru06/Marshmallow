@@ -5,6 +5,7 @@ import QtQuick.Layouts
 import Quickshell.Services.Notifications
 import "icons/Fluent.js" as Fluent
 import "NotificationPolicy.js" as Policy
+import "motion.js" as Motion
 
 // The hit area stays still while the painted card follows the finger.
 FocusScope {
@@ -46,6 +47,10 @@ FocusScope {
     property real layoutY: 0
     property real stackOffsetY: 0
     property real gestureStartOffset: 0
+    property var departurePlan: null
+    property real departurePhase: 0
+    onDeparturePhaseChanged: if (departurePlan)
+        restingOffset = Motion.samplePlan(departurePlan, departurePhase * departurePlan.duration)
     property real dismissalOpacity: 1
     property real dismissalY: 0
     property real dismissalScale: 1
@@ -117,6 +122,7 @@ FocusScope {
         finishRestack();
         rebound.stop();
         departure.stop();
+        departurePlan = null;
         restingOffset = 0;
         dismissalY = 0;
         dismissalScale = 1;
@@ -135,8 +141,7 @@ FocusScope {
         if (dismissing || rebound.running) return;
         if (!moving) restingOffset = 0;
         else {
-            notificationMotion.configureGesture(rebound, restingOffset, 0, velocity || 0, "settle");
-            rebound.restart();
+            rebound.start([notificationMotion.gesturePlan(restingOffset, 0, velocity || 0, "settle")]);
         }
     }
     function dismissWithSwipe(direction) {
@@ -148,18 +153,22 @@ FocusScope {
         finishEntrance();
         // A committed swipe keeps its direction; the recipe adds a gentle shrink.
         const destination = moving ? direction * (width + Math.abs(notificationMotion.exitX) + 24) : 0;
-        notificationMotion.configureGesture(departureX, restingOffset, destination, swipe.visualVelocity, "exit");
+        prepareDeparture(destination, swipe.visualVelocity, true);
         departureY.to = 0;
         departure.restart();
+    }
+    function prepareDeparture(destination, velocity, gesture) {
+        departurePlan = null;
+        departurePhase = 0;
+        departurePlan = notificationMotion.gesturePlan(restingOffset, destination, velocity, "exit", gesture);
+        if (departurePlan.duration === 0) restingOffset = destination;
     }
     function expirePopup() {
         if (dismissing || interacting || expiryPaused) return;
         dismissing = true;
         dismissalReason = "expired";
         finishEntrance();
-        departureX.to = notificationMotion.exitX;
-        departureX.duration = moving ? notificationMotion.duration("exit") : 0;
-        departureX.easing.bezierCurve = notificationMotion.bezierCurve("exit");
+        prepareDeparture(notificationMotion.exitX, 0, false);
         departureY.to = notificationMotion.exitY;
         departure.restart();
     }
@@ -424,15 +433,9 @@ FocusScope {
         onCanceled: card.returnToRest(swipe.visualVelocity)
         onCommitted: direction => card.dismissWithSwipe(direction)
     }
-    NumberAnimation {
+    KineticDriver {
         id: rebound
-        target: card
-        property: "restingOffset"
-        to: 0
-        duration: card.moving ? notificationMotion.duration("settle") : 0
-        easing.type: notificationMotion.easing("settle")
-        easing.bezierCurve: notificationMotion.bezierCurve("settle")
-        easing.overshoot: notificationMotion.overshoot
+        onSampled: values => card.restingOffset = values[0]
     }
     NumberAnimation {
         id: restack
@@ -450,11 +453,11 @@ FocusScope {
             NumberAnimation {
                 id: departureX
                 target: card
-                property: "restingOffset"
-                duration: card.moving ? notificationMotion.duration("exit") : 0
-                easing.type: notificationMotion.easing("exit")
-                easing.bezierCurve: notificationMotion.bezierCurve("exit")
-                easing.overshoot: notificationMotion.overshoot
+                property: "departurePhase"
+                from: 0
+                to: 1
+                duration: card.departurePlan ? card.departurePlan.duration : 0
+                easing.type: Easing.Linear
             }
             NumberAnimation {
                 id: departureY
