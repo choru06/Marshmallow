@@ -54,6 +54,9 @@ Scope {
         }
     }
     function clearHistory() { history = []; }
+    function forgetText(value) {
+        history = history.filter(item => item !== value);
+    }
     function copy(value) {
         if (!recording || !history.includes(value)) return;
         Quickshell.clipboardText = value;

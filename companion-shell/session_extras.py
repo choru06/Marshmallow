@@ -202,15 +202,18 @@ def palette_from_pixels(pixels):
 def image_palette(path):
     from PIL import Image, ImageOps
     Image.MAX_IMAGE_PIXELS = 20_000_000
-    info = path.stat()
-    if not stat.S_ISREG(info.st_mode) or info.st_size > 64 * 1024 * 1024:
-        raise ValueError("Unsupported image file")
-    with Image.open(path, formats=["PNG", "JPEG", "WEBP", "BMP", "GIF"]) as source:
-        if source.width * source.height > Image.MAX_IMAGE_PIXELS:
-            raise ValueError("Image too large")
-        image = ImageOps.exif_transpose(source)
-        image.thumbnail((64, 64))
-        return palette_from_pixels(image.convert("RGBA").getdata())
+    # Check the opened descriptor rather than a potentially replaced path.
+    descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    with os.fdopen(descriptor, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 64 * 1024 * 1024:
+            raise ValueError("Unsupported image file")
+        with Image.open(stream, formats=["PNG", "JPEG", "WEBP", "BMP", "GIF"]) as source:
+            if source.width * source.height > Image.MAX_IMAGE_PIXELS:
+                raise ValueError("Image too large")
+            image = ImageOps.exif_transpose(source)
+            image.thumbnail((64, 64))
+            return palette_from_pixels(image.convert("RGBA").getdata())
 
 
 def main(args):

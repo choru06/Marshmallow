@@ -31,8 +31,14 @@ def value(obj, name):
 
 
 def call(obj, method, *args):
-    result = QMetaObject.invokeMethod(obj, method, Q_RETURN_ARG("QVariant"),
-                                     *[Q_ARG("QVariant", arg) for arg in args])
+    # BridgeProcess receives native JSON.parse objects, not PySide's
+    # QVariantList sequence wrappers. Use the same array/null semantics.
+    if any(isinstance(arg, (dict, list)) for arg in args) and not any(isinstance(arg, QObject) for arg in args):
+        result = QMetaObject.invokeMethod(obj, "callJson", Q_RETURN_ARG("QVariant"),
+                                         Q_ARG("QVariant", method), Q_ARG("QVariant", json.dumps(args)))
+    else:
+        result = QMetaObject.invokeMethod(obj, method, Q_RETURN_ARG("QVariant"),
+                                         *[Q_ARG("QVariant", arg) for arg in args])
     return result.toVariant() if hasattr(result, "toVariant") else result
 
 
@@ -48,7 +54,8 @@ class DeviceStateTests(unittest.TestCase):
         (quickshell / "Quickshell.qml").write_text(
             'pragma Singleton\nimport QtQml\nQtObject { function shellPath(path) { return "/fixture/" + path; } }\n')
         (quickshell / "Scope.qml").write_text(
-            'import QtQml\nQtObject { default property list<QtObject> data }\n')
+            'import QtQml\nQtObject { id: scope; default property list<QtObject> data; '
+            'function callJson(method, payload) { return scope[method].apply(scope, JSON.parse(payload)); } }\n')
         (io / "qmldir").write_text("module Quickshell.Io\nProcess 1.0 Process.qml\nStdioCollector 1.0 StdioCollector.qml\n")
         (io / "StdioCollector.qml").write_text(
             'import QtQml\nQtObject { property string text: ""; signal streamFinished() }\n')

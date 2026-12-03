@@ -124,13 +124,25 @@ Group {
         Repeater {
             model: card.extras.recording ? card.extras.history.filter(value =>
                 value.toLowerCase().includes(filter.text.toLowerCase())).slice(0, 40) : []
-            TouchButton {
+            RowLayout {
+                id: record
                 required property string modelData
-                theme: card.theme
                 Layout.fillWidth: true
-                text: modelData.replace(/\s+/g, " ").slice(0, 100)
-                label: "클립보드 항목 복사: " + text
-                onClicked: card.extras.copy(modelData)
+                spacing: 4
+                TouchButton {
+                    theme: card.theme
+                    Layout.fillWidth: true
+                    text: record.modelData.replace(/\s+/g, " ").slice(0, 100)
+                    label: "클립보드 항목 복사: " + text
+                    onClicked: card.extras.copy(record.modelData)
+                }
+                TouchButton {
+                    theme: card.theme
+                    Layout.preferredWidth: 48
+                    symbol: "window-close"
+                    label: "이 기록만 지우기"
+                    onClicked: card.extras.forgetText(record.modelData)
+                }
             }
         }
         PalettePicker {

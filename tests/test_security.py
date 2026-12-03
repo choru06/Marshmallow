@@ -26,6 +26,46 @@ def module(name, path):
 bridge = module("marshmallow_bridge", "companion-shell/bridge.py")
 
 
+class DesktopShortcutTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name)
+        self.desktop = self.home / "Desktop"
+        self.desktop.mkdir()
+        self.applications = self.home / "data" / "applications"
+        self.applications.mkdir(parents=True)
+        self.source = self.applications / "org.example.App.desktop"
+        self.source.write_text("[Desktop Entry]\nType=Application\nExec=example\nName=Example\n", encoding="utf-8")
+        self.addCleanup(patch.stopall)
+        patch.object(bridge.Path, "home", return_value=self.home).start()
+        patch.dict(os.environ, {"XDG_DATA_HOME": str(self.home / "data"), "XDG_DATA_DIRS": str(self.home / "system")}).start()
+        self.read = patch.object(bridge, "output", return_value=str(self.desktop) + "\n").start()
+
+    def test_links_without_overwriting_existing_item(self):
+        self.assertEqual(bridge.desktop_shortcut("org.example.App"), {"created": True})
+        link = self.desktop / "Marshmallow-org.example.App.desktop"
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(link.resolve(), self.source)
+        with self.assertRaises(bridge.BridgeError):
+            bridge.desktop_shortcut("org.example.App.desktop")
+        self.assertEqual(link.resolve(), self.source)
+
+    def test_rejects_paths_and_disabled_desktop(self):
+        for value in ("../bad", "/tmp/test", "--help", ""):
+            with self.subTest(value=value), self.assertRaises(bridge.BridgeError):
+                bridge.desktop_shortcut(value)
+        self.read.return_value = str(self.home) + "\n"
+        with self.assertRaises(bridge.BridgeError):
+            bridge.desktop_shortcut("org.example.App")
+        self.assertEqual(list(self.desktop.iterdir()), [])
+
+    def test_hidden_entry_refused(self):
+        self.source.write_text("[Desktop Entry]\nType=Application\nHidden=true\n", encoding="utf-8")
+        with self.assertRaises(bridge.BridgeError):
+            bridge.desktop_shortcut("org.example.App")
+
+
 class DeviceBridgeTests(unittest.TestCase):
     def test_status_commands_use_stable_labels_without_changing_parent_locale(self):
         with patch.dict(os.environ, {"LC_ALL": "ko_KR.UTF-8", "LANG": "ko_KR.UTF-8"}):
