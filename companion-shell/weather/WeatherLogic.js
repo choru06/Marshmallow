@@ -38,6 +38,17 @@ function temperatureText(value, units) {
     var result = temperature(value, units);
     return result === null ? "—" : Math.round(result) + (units === "fahrenheit" ? "°F" : "°C");
 }
+// The unit choice covers every measure shown, not only temperature:
+// 화씨 also shows wind in mph and rain/snow in inches.
+function windText(kmh, units) {
+    if (!finite(kmh, 0, 500)) return "—";
+    return units === "fahrenheit" ? Math.round(kmh / 1.609344) + " mph" : Math.round(kmh) + " km/h";
+}
+function amountText(value, sourceUnit, units) {
+    if (!finite(value, 0, 1000)) return "—";
+    if (units !== "fahrenheit") return value.toFixed(1) + " " + sourceUnit;
+    return (value / (sourceUnit === "cm" ? 2.54 : 25.4)).toFixed(2) + " in";
+}
 function parseBody(body) {
     if (typeof body === "string") {
         if (body.length > 256 * 1024) return null;

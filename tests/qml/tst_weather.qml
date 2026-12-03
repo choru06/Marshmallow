@@ -35,6 +35,7 @@ Item {
         height: 860
         Shell.WeatherSettings { id: settings; width: scroll.availableWidth; theme: config; weather: weather }
     }
+    Component { id: settingsFactory; Shell.WeatherSettings { width: 400 } }
     SignalSpy { id: lockSettings; target: settings; signalName: "openLockScreenSettings" }
     SignalSpy { id: wallpaperSettings; target: settings; signalName: "openWallpaperSettings" }
     TestCase {
@@ -127,6 +128,31 @@ Item {
             compare(weather.data.temperature, 0);
             compare(network.requests.length, 1, "unit choice does not make another request");
             verify(!weather.stale);
+            // Every measure follows the choice, not only temperature (P17).
+            const texts = () => findChild(settings, "weatherSettingsWidget").children
+                .filter(item => item.hasOwnProperty("columns")).map(grid => grid.children.map(child => child.text || "").join(" ")).join(" ");
+            compare(Logic.windText(16.09344, "fahrenheit"), "10 mph");
+            compare(Logic.windText(12, "celsius"), "12 km/h");
+            compare(Logic.amountText(25.4, "mm", "fahrenheit"), "1.00 in");
+            compare(Logic.amountText(2.54, "cm", "fahrenheit"), "1.00 in");
+            compare(Logic.amountText(0.3, "mm", "celsius"), "0.3 mm");
+            verify(texts().indexOf("mph") >= 0, texts());
+            verify(texts().indexOf("km/h") < 0);
+            config.weatherUnits = "celsius";
+            verify(texts().indexOf("km/h") >= 0);
+            // The forecast time says it is this device's clock (P36).
+            verify(findChild(settings, "weatherStatus").text.indexOf("이 기기 시각") >= 0);
+        }
+        function test_closing_the_page_clears_an_old_search() {
+            const page = createTemporaryObject(settingsFactory, root, {theme: config, weather: weather});
+            weather.searchedQuery = "없는곳";
+            weather.searchError = "찾은 지역이 없습니다.";
+            weather.results = [{id: "1", name: "서울", label: "서울 · 대한민국", latitude: 37.566, longitude: 126.978}];
+            page.destroy();
+            wait(0);
+            compare(weather.searchError, "");
+            compare(weather.results.length, 0);
+            compare(weather.searchedQuery, "");
         }
         function test_failed_refresh_keeps_old_data_and_marks_it_stale() {
             selectSaved();

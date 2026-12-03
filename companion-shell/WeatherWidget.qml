@@ -93,9 +93,9 @@ ColumnLayout {
         Repeater {
             model: widget.reading ? [
                 "체감 " + WeatherLogic.temperatureText(widget.reading.apparent, widget.unit),
-                "바람 " + (widget.reading.wind === null ? "—" : Math.round(widget.reading.wind) + " km/h"),
-                "강수 " + (widget.reading.precipitation === null ? "—" : widget.reading.precipitation.toFixed(1) + " mm"),
-                "눈 " + (widget.reading.snowfall === null ? "—" : widget.reading.snowfall.toFixed(1) + " cm")
+                "바람 " + WeatherLogic.windText(widget.reading.wind, widget.unit),
+                "강수 " + WeatherLogic.amountText(widget.reading.precipitation, "mm", widget.unit),
+                "눈 " + WeatherLogic.amountText(widget.reading.snowfall, "cm", widget.unit)
             ] : []
             Text {
                 required property string modelData
@@ -115,7 +115,8 @@ ColumnLayout {
         text: widget.weather && widget.weather.loading && widget.reading ? "날씨를 새로 받는 중…"
             : widget.weather && widget.weather.error ? (widget.reading ? "이전 날씨 · " : "") + widget.weather.error
             : widget.weather && widget.weather.stale ? "이전 날씨입니다. 새로 고쳐 주세요."
-            : widget.reading ? "예보 기준 " + Qt.formatDateTime(new Date(widget.reading.updatedAt), "M/d HH:mm") : ""
+            // Device time with its zone: a city elsewhere must not read as local time there.
+            : widget.reading ? "예보 기준 " + Qt.formatDateTime(new Date(widget.reading.updatedAt), "M/d HH:mm t") + " (이 기기 시각)" : ""
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
         color: widget.weather && widget.weather.error ? widget.theme.berry : widget.theme.secondary
