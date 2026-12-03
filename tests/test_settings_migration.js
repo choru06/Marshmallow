@@ -54,7 +54,7 @@ equal(migratedMain.pinnedApps, ["my.app"]);
 equal(migratedMain.doNotDisturb, true);
 equal(schema.normalize(migratedMain), migratedMain, "a second migration is stable");
 
-// Config persists through SettingsSchema (the old SettingsLogic.js is gone). Keep
+// Config now persists through SettingsSchema rather than SettingsLogic. Keep
 // PR1's input protections in this production path, not just its old helper tests.
 for (const [input, expected] of [
     ["한글 메모 🍓", "한글 메모 🍓"],

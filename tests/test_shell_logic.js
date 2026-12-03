@@ -11,7 +11,7 @@ function load(name) {
     vm.runInContext(source.replace(/^\.pragma library\s*/, ''), context);
     return context;
 }
-// The persisted app lists and memo go through SettingsSchema (Config.qml's schema).
+// The persisted app lists and memo go through SettingsSchema (Config.qml's schema); SettingsLogic.js is unused.
 const settings = require('./qml_js_loader')('SettingsSchema.js');
 const queue = load('ActionQueue.js');
 const plain = value => JSON.parse(JSON.stringify(value));
