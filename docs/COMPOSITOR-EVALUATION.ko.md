@@ -42,3 +42,17 @@ QML UX와 시스템 서비스는 공통 유지한다. 컴포지터 고유 동작
 | Hyprland | IPC adapter | 미검증 | 멀티모니터/태블릿, 잠금 |
 | Niri | IPC adapter | 미검증 | 플로팅/분할 UX, 태블릿 |
 | Labwc | foreign-toplevel adapter | 미검증 | seat 정책, 플로팅/분할, portal |
+
+## 실제 기기 측정 도구
+
+먼저 각 세션에서 standalone/start.sh --probe로 IPC 기능을 확인한다. 선택 후보의
+compositor, Quickshell, Rust daemon, 기타 같은 조건의 필수 helper PID를 직접 지정한다.
+예시는 실제 PID로 바꿔 사용한다. baseline Plasma에는 plasmashell 등 필요한 프로세스도 포함한다.
+
+    python3 -B source/benchmark_compositors.py --label kwin-idle \\
+        --pid compositor=1234 --pid shell=1235 --pid daemon=1236 --duration 60
+
+표준 출력 JSON은 1회 실행의 관측치다. 3회 이상 따로 저장한다. CPU 사용률은 코어 한 개를
+100%로 정의하며, 합계가 100%를 넘을 수 있다. PSS는 /proc/PID/smaps_rollup을 읽으며,
+권한 부족 시 null을 표시하고 불완전한 합계는 계산하지 않는다. PID 재사용/프로세스 종료 시
+비교 가능한 샘플로 간주하지 않는다. 동일 장비의 배터리/프레임 지연/하드웨어 기능은 별도 측정한다.

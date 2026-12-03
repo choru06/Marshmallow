@@ -38,6 +38,28 @@ fn run() -> io::Result<u8> {
         "labwc" => Arc::new(LabwcBackend::new()),
         _ => { emit(&error_record(name,"adapter-unimplemented"))?; return Ok(2); }
     };
+    if env::args().any(|arg| arg == "--probe") {
+        // Keep the event subscription alive while taking the initial snapshot.
+        // Report capabilities and counts only; never print app titles in diagnostics.
+        let result = backend.subscribe().and_then(|_events| backend.snapshot());
+        match result {
+            Ok(v) => {
+                emit(&serde_json::json!({"version":1,"kind":"probe","backend":name,"ok":true,
+                    "capabilities":v["capabilities"],"windowCount":v["windows"].as_array().map(Vec::len),
+                    "outputCount":v["outputs"].as_array().map(Vec::len)}))?;
+                return Ok(0);
+            }
+            Err(error) => {
+                let code=match error.kind(){
+                    io::ErrorKind::PermissionDenied=>"window-protocol-unavailable",
+                    io::ErrorKind::InvalidData=>"invalid-session-or-response",
+                    _=>"disconnected"
+                };
+                emit(&serde_json::json!({"version":1,"kind":"probe","backend":name,"ok":false,"error":code}))?;
+                return Ok(1);
+            }
+        }
+    }
     if env::args().any(|arg| arg == "--interactive") {
         let backend = Arc::clone(&backend);
         thread::spawn(move || {

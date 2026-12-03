@@ -4,9 +4,9 @@
 set -eu
 base=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 fail() { printf '%s\n' "$*" >&2; exit 1; }
-[ "$#" -le 1 ] || fail '사용법: standalone/start.sh [--check | --run]'
+[ "$#" -le 1 ] || fail '사용법: standalone/start.sh [--check | --probe | --run]'
 mode=${1:---check}
-case "$mode" in --check|--run) ;; *) fail '사용법: standalone/start.sh [--check | --run]' ;; esac
+case "$mode" in --check|--probe|--run) ;; *) fail '사용법: standalone/start.sh [--check | --probe | --run]' ;; esac
 for tool in qs python3 busctl; do
     command -v "$tool" >/dev/null || fail "필수 명령을 찾을 수 없습니다: $tool"
 done
@@ -66,10 +66,14 @@ for tool in grim slurp nmcli bluetoothctl wpctl; do
     else printf '선택 기능: %s 없음\n' "$tool"; fi
 done
 if [ "$mode" = --check ]; then
-    printf '%s\n' '사전 점검 완료. IPC 응답 및 실제 UI는 --run에서 확인하세요.'
+    printf '%s\n' '사전 점검 완료. IPC 응답은 --probe, 실제 UI는 --run에서 확인하세요.'
     exit 0
 fi
 export MARSHMALLOW_STANDALONE=1
 export MARSHMALLOW_COMPOSITOR="$backend"
 export MARSHMALLOW_DAEMON="$daemon"
+if [ "$mode" = --probe ]; then
+    command -v timeout >/dev/null || fail 'IPC 진단에는 coreutils timeout이 필요합니다.'
+    exec timeout 20s "$daemon" --probe
+fi
 exec sh "$base/start.sh" --run

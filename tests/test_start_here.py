@@ -225,6 +225,8 @@ class StandalonePreflightTests(unittest.TestCase):
                 result = check()
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("compositor: niri", result.stdout)
+                result = subprocess.run(["/bin/sh", str(script), "--probe"], env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 99, result.stderr)
                 env["MARSHMALLOW_COMPOSITOR"] = "labwc"
                 self.assertEqual(check().returncode, 0)
                 env["MARSHMALLOW_COMPOSITOR"] = "unknown"

@@ -29,12 +29,14 @@ Hyprland 세션에서 (설치나 세션 종료 없이):
 
     MARSHMALLOW_COMPOSITOR=hyprland build/standalone-rust/release/marshmallow-daemon
 
-기존 셸에서 창 상태/제어 연동을 실험하려면 (Hyprland 또는 Niri 세션에서):
+기존 셸에서 창 상태/제어 연동을 실험하려면 (다섯 compositor 중 하나의 실제 세션에서):
 
     sh companion-shell/standalone/start.sh --check
+    sh companion-shell/standalone/start.sh --probe
     sh companion-shell/standalone/start.sh --run
 
-사전 점검은 소켓 메타데이터와 명령 유무만 확인하며 서비스나 셸을 시작하지 않는다.
+--check는 소켓 메타데이터와 명령 유무만 확인하며 서비스나 셸을 시작하지 않는다.
+--probe는 IPC를 최대 20초 동안 실제 구독/조회하며 창 제목 없이 capability와 개수만 출력한다.
 빌드 경로의 데몬을 우선 감지하고, 기존 Plasma 실행 경로는 그대로 유지한다.
 별도 설치 또는 로그인 세션 구성 없이 현재 compositor 안에서만 실행한다.
 
@@ -112,3 +114,16 @@ Rust를 강제하지 않는다. 공통 JSON Lines 계약과 capability를 지키
 ## Labwc
 
 zwlr_foreign_toplevel_manager_v1 프로토콜로 창 목록, 앱 ID, 제목, 활성 상태, 닫기 및 출력 정보를 받는다. done 단위의 스냅샷만 노출하며 활성화는 Wayland seat가 하나일 때만 제공한다. 창 ID는 프로세스에서 단조 증가하며 연결 재시작 후 재사용하지 않는다. 작업공간 이동과 분할은 아직 없다. 실제 Labwc에서 검증해야 한다.
+
+### KWin 제한 프로토콜 등록 (필요한 경우에만)
+
+KWin 버전 및 정책에 따라 실행 파일의 절대 경로와 대응하는 XDG applications의 .desktop 항목을 요구할 수 있다. 관리자/사용자가 검토한 뒤 명시적으로 등록한다. 자동 등록, 권한 검사 비활성화, 다른 앱의 권한 사칭은 하지 않는다. 아래 템플릿의 Exec를 실제 canonical 실행 파일 경로로 교체한다 (공백이 있는 경로는 Desktop Entry 규격에 맞게 인용).
+
+    [Desktop Entry]
+    Type=Application
+    Name=Marshmallow Window Backend
+    Exec=/absolute/path/to/marshmallow-daemon --probe
+    NoDisplay=true
+    X-KDE-Wayland-Interfaces=org_kde_plasma_window_management;
+
+이 항목은 권한을 강제로 보장하지 않는다. 등록 후 KWin이 해당 global을 제공하는지 --probe로 확인한다. 등록은 실험 전용이며 권한이 없는 환경에서 fail-closed 한다.
