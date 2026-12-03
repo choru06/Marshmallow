@@ -4,6 +4,7 @@ import Quickshell
 import Quickshell.Io
 import "app-icons" as Artwork
 import "weather" as Weather
+import "window-state/WindowStateLogic.js" as WindowLogic
 
 ShellRoot {
     id: root
@@ -88,21 +89,8 @@ ShellRoot {
     // Track geometry and output-list changes as well as new active windows.
     readonly property string currentActiveOutput: outputAt(activeWindowScreen)
     onCurrentActiveOutputChanged: if (currentActiveOutput) lastActiveOutput = currentActiveOutput
-    // The output containing a rectangle's centre, else the one it overlaps most.
     function outputAt(rect) {
-        if (!rect || !(rect.width > 0 && rect.height > 0)) return "";
-        const cx = rect.x + rect.width / 2, cy = rect.y + rect.height / 2;
-        let best = "", bestArea = 0;
-        const screens = Quickshell.screens;
-        for (let i = 0; i < screens.length; ++i) {
-            const output = screens[i];
-            if (cx >= output.x && cx < output.x + output.width && cy >= output.y && cy < output.y + output.height)
-                return output.name;
-            const w = Math.min(rect.x + rect.width, output.x + output.width) - Math.max(rect.x, output.x);
-            const h = Math.min(rect.y + rect.height, output.y + output.height) - Math.max(rect.y, output.y);
-            if (w > 0 && h > 0 && w * h > bestArea) { best = output.name; bestArea = w * h; }
-        }
-        return best;
+        return WindowLogic.outputAt(rect, Quickshell.screens);
     }
     readonly property string activeOutput: {
         const screens = Quickshell.screens;

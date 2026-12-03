@@ -79,6 +79,20 @@ Item {
             const finish = findChild(surface, "materialFinish");
             compare(finish.width, 420);
         }
+        function test_hidden_finish_does_not_resize_its_raster_until_shown() {
+            const surface = make();
+            const finish = findChild(surface, "materialFinish");
+            const oldWidth = finish.width;
+            surface.preserveContentColor = true;
+            compare(finish.visible, false);
+            for (let i = 0; i < 20; ++i) surface.width = 220 + i;
+            wait(100);
+            compare(finish.width, oldWidth);
+            surface.preserveContentColor = false;
+            tryCompare(finish, "width", surface.width);
+            compare(finish.visible, true);
+        }
+
         function test_press_depth_repaints_the_shadow_in_steps() {
             const surface = make();
             let shadow = null;

@@ -15,7 +15,7 @@ PanelWindow {
     readonly property bool bottomSide: theme.widgetPosition.startsWith("bottom")
     readonly property bool keyboardActive: board.activeFocus && board.Window.active
     screen: shell.targetScreen
-    visible: theme.desktopWidget && board.widgetIds.length > 0
+    visible: !!shell.targetScreen && theme.desktopWidget && board.widgetIds.length > 0
     anchors.top: !bottomSide
     anchors.bottom: bottomSide
     anchors.left: !rightSide

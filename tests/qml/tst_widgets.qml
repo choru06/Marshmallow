@@ -451,6 +451,28 @@ Item {
             compare(fitBoard.omittedIds.length, 0);
             compare(fitBoard.compact, false);
         }
+        function test_repeated_rotation_keeps_whole_widgets_and_recovers_order() {
+            for (let cycle = 0; cycle < 5; ++cycle) {
+                fitBoard.fitWidth = 1600;
+                fitBoard.fitHeight = 320;
+                settle();
+                assertWhole();
+                compare(fitBoard.shownIds.concat(fitBoard.omittedIds).join(), four.join());
+                fitBoard.fitWidth = 380;
+                fitBoard.fitHeight = 700;
+                settle();
+                assertWhole();
+                compare(fitBoard.shownIds.concat(fitBoard.omittedIds).join(), four.join());
+            }
+            fitBoard.fitWidth = 1200;
+            fitBoard.fitHeight = 2000;
+            settle();
+            compare(fitBoard.shownIds.join(), four.join());
+            compare(fitBoard.omittedIds.length, 0);
+            compare(fitBoard.compact, false);
+            assertWhole();
+        }
+
         function test_bottom_placement_hangs_columns_from_the_bottom() {
             fitBoard.alignBottom = true;
             fitBoard.fitWidth = 1200;
