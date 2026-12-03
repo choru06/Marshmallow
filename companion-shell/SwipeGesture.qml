@@ -19,6 +19,17 @@ Item {
     // Action sensitivity is separate from all visual filtering.
     property real distanceSensitivity: 1
     property real flickSensitivity: 1
+    property int holdDuration: 0
+    property int holdReadyDirection: 0
+    readonly property int holdCandidate: holdDuration > 0 && tracking && claimed && !rejected
+        && Math.abs(displacement) >= effectiveCommitDistance ? rawCandidate : 0
+    readonly property bool awaitingHold: active && holdCandidate !== 0 && holdReadyDirection !== holdCandidate
+    onHoldCandidateChanged: {
+        holdConfirmation.stop();
+        holdReadyDirection = 0;
+        if (holdCandidate !== 0) holdConfirmation.restart();
+    }
+    onHoldDurationChanged: if (tracking) cancel()
     readonly property var effectiveThresholds: Gesture.thresholds(commitDistance,
         minimumFlickDistance, flickVelocity, dragThreshold, distanceSensitivity, flickSensitivity)
     readonly property real effectiveCommitDistance: effectiveThresholds.distance
@@ -38,9 +49,11 @@ Item {
     // Predict the action if released now, not just the distance detent.
     // A one-shot timer expires flick momentum while a finger is held still.
     property bool velocityFresh: false
-    readonly property int releaseCandidate: active ? Gesture.commitDirection(displacement,
+    readonly property int rawCandidate: Gesture.commitDirection(displacement,
         velocityFresh ? speed : 0, direction, effectiveCommitDistance,
-        effectiveMinimumFlickDistance, effectiveFlickVelocity) : 0
+        effectiveMinimumFlickDistance, effectiveFlickVelocity)
+    readonly property int releaseCandidate: active && (holdDuration <= 0 || holdReadyDirection === rawCandidate)
+        ? rawCandidate : 0
 
     // These signals run with active=false and the final translation/progress/
     // velocity still available. The feedback resets AFTER synchronous handlers
@@ -64,6 +77,8 @@ Item {
 
     function clearFeedback() {
         flickFreshness.stop();
+        holdConfirmation.stop();
+        holdReadyDirection = 0;
         velocityFresh = false;
         claimed = false;
         acceptedIntent = false;
@@ -124,10 +139,12 @@ Item {
         const age = Date.now() - lastMoveTime;
         if (age < 0 || age > 100) speed = 0;
         visualSpeed = Gesture.releaseVisualVelocity(visualSpeed, age);
+        const rawResult = hadGrab ? Gesture.commitDirection(displacement, speed, direction,
+            effectiveCommitDistance, effectiveMinimumFlickDistance, effectiveFlickVelocity) : 0;
+        const result = holdDuration <= 0 || (holdReadyDirection === rawResult
+            && Math.abs(displacement) >= effectiveCommitDistance) ? rawResult : 0;
         finishing = true;
         tracking = false;
-        const result = hadGrab ? Gesture.commitDirection(displacement, speed, direction,
-            effectiveCommitDistance, effectiveMinimumFlickDistance, effectiveFlickVelocity) : 0;
         if (hadGrab) {
             if (result !== 0) committed(result);
             else canceled();
@@ -162,6 +179,11 @@ Item {
 
     // Owned by the recognizer: a destroyed delegate cannot leave a deferred
     // closure referring to its old pointer handlers or cancel the next press.
+    Timer {
+        id: holdConfirmation
+        interval: Math.max(1, Math.min(350, swipe.holdDuration))
+        onTriggered: if (swipe.holdCandidate !== 0) swipe.holdReadyDirection = swipe.holdCandidate
+    }
     Timer {
         id: flickFreshness
         interval: 101

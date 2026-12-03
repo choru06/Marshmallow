@@ -536,6 +536,18 @@ Item {
             compare(sample.offset, 0);
             compare(preview.playing, false);
         }
+        function test_hold_confirmation_setting_survives_motion_disable() {
+            config.setOption("animationsEnabled", false);
+            settleSettings();
+            const slider = part("motion-gestureHoldDuration");
+            verify(slider.enabled);
+            config.setMotionOption("gestureHoldDuration", 250);
+            settleSettings();
+            compare(part("motionGestureInput").holdDuration, 250);
+            config.setOption("touchGesturesEnabled", false);
+            settleSettings();
+            compare(slider.enabled, false);
+        }
         function test_input_sensitivity_is_available_with_motion_disabled() {
             config.setOption("animationsEnabled", false);
             settleSettings();

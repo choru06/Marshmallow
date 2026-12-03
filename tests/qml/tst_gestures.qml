@@ -57,6 +57,7 @@ Item {
             swipe.direction = 0;
             swipe.distanceSensitivity = 1;
             swipe.flickSensitivity = 1;
+            swipe.holdDuration = 0;
             area.width = 480;
             area.height = 200;
             list.cancelFlick();
@@ -71,6 +72,35 @@ Item {
             mousePress(area, 100, 80);
             mouseMove(area, 125, 80, 30, Qt.LeftButton);
             mouseMove(area, x, 80, 30, Qt.LeftButton);
+        }
+        function test_hold_confirmation_is_compound_release_not_automatic_action() {
+            swipe.holdDuration = 350;
+            dragTo(220);
+            verify(swipe.active && swipe.awaitingHold);
+            compare(swipe.releaseCandidate, 0);
+            mouseRelease(area, 220, 80);
+            compare(canceled.count, 1);
+            compare(committed.count, 0);
+            dragTo(220);
+            tryCompare(swipe, "releaseCandidate", 1, 1000);
+            compare(committed.count, 0);
+            mouseRelease(area, 220, 80);
+            compare(committed.count, 1);
+            dragTo(220);
+            tryCompare(swipe, "releaseCandidate", 1, 1000);
+            mouseMove(area, 145, 80, 30, Qt.LeftButton);
+            compare(swipe.releaseCandidate, 0);
+            mouseRelease(area, 145, 80);
+            compare(committed.count, 1);
+            compare(canceled.count, 2);
+            dragTo(220);
+            swipe.holdDuration = 0;
+            mouseRelease(area, 220, 80);
+            compare(committed.count, 1);
+            compare(canceled.count, 3);
+            compare(clicked.count, 0);
+            mouseClick(area, 100, 80);
+            compare(clicked.count, 1);
         }
         function test_tap_and_small_jitter_remain_a_button_click() {
             mouseClick(area, 100, 80);

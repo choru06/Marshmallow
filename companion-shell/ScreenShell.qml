@@ -998,6 +998,7 @@ Scope {
                 visualSmoothing: panelMotion.resolved.gestureVelocitySmoothing
                 distanceSensitivity: panelMotion.resolved.gestureDistanceSensitivity
                 flickSensitivity: panelMotion.resolved.gestureFlickSensitivity
+                holdDuration: panelMotion.resolved.gestureHoldDuration
                 anchors.fill: parent
                 z: 1
                 enabled: scene.gesturesEnabled && scene.page === ""
@@ -1307,6 +1308,7 @@ Scope {
                 visualSmoothing: panelMotion.resolved.gestureVelocitySmoothing
                 distanceSensitivity: panelMotion.resolved.gestureDistanceSensitivity
                 flickSensitivity: panelMotion.resolved.gestureFlickSensitivity
+                holdDuration: panelMotion.resolved.gestureHoldDuration
                 anchors.fill: parent
                 z: 1
                 enabled: scene.gesturesEnabled && scene.page === ""
@@ -1515,6 +1517,7 @@ Scope {
                 visualSmoothing: dockMotion.resolved.gestureVelocitySmoothing
                 distanceSensitivity: dockMotion.resolved.gestureDistanceSensitivity
                 flickSensitivity: dockMotion.resolved.gestureFlickSensitivity
+                holdDuration: dockMotion.resolved.gestureHoldDuration
                 anchors.fill: parent
                 z: 1
                 enabled: scene.gesturesEnabled && scene.dockShown && !dock.bubbleMenu
@@ -1953,6 +1956,7 @@ Scope {
                 visualSmoothing: dockMotion.resolved.gestureVelocitySmoothing
                 distanceSensitivity: dockMotion.resolved.gestureDistanceSensitivity
                 flickSensitivity: dockMotion.resolved.gestureFlickSensitivity
+                holdDuration: dockMotion.resolved.gestureHoldDuration
                 anchors.fill: parent
                 z: 1
                 enabled: scene.gesturesEnabled

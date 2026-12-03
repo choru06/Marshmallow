@@ -54,7 +54,7 @@ Item {
         return ["motionStrength", "motionDistance", "elasticity", "damping", "stretch", "pressDepth", "follow", "stagger", "gestureMass", "gestureStiffness", "gestureDampingRatio", "gestureNonlinearDamping", "curveX1", "curveY1", "curveX2", "curveY2", "keyframeTime1", "keyframeValue1", "keyframeTime2", "keyframeValue2", "gestureHorizontalSpring", "gestureVerticalSpring", "gestureScaleSpring", "sheetBackPreview", "sheetSharedElement", "pressRipple", "gestureElevation", "gestureParallax", "gestureVelocityDeformation", "notificationExpandReveal", "islandMorphMomentum", "islandContentBlend", "gestureDeformation", "gestureMomentum", "gestureSpring", "springFrequency", "gestureResistance", "gestureBoundarySoftness", "gestureSettleFactor", "gestureVelocitySmoothing", "gestureDistanceTiming", "gestureVelocityTiming", "gestureExitFactor"].includes(key) || /Gesture(Spring|Resistance)$/.test(key);
     }
     function inputControl(key) {
-        return key === "gestureDistanceSensitivity" || key === "gestureFlickSensitivity";
+        return key === "gestureDistanceSensitivity" || key === "gestureFlickSensitivity" || key === "gestureHoldDuration";
     }
     function formatValue(value, unit) {
         return Number(Number(value).toFixed(2)) + (unit || "");

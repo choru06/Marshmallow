@@ -15,9 +15,14 @@ ColumnLayout {
     property bool motionReady: false
     readonly property bool enteringSpatial: launcherMotion.spatial
         && (launcherMotion.entryX !== 0 || launcherMotion.entryY !== 0 || launcherMotion.entryScale !== 1)
-    property int appearanceEpoch: 0
     signal settleAppearances()
-    onSettleAppearances: appearanceEpoch++
+    onSettleAppearances: appearanceTurn.stop()
+    Timer { id: appearanceTurn; interval: 0; onTriggered: library.beginAppearance() }
+    Timer {
+        id: categoryReleaseTurn
+        interval: 0
+        onTriggered: if (!categorySwipe.pressed && !categorySwipe.active) library.returnCategoryDrag()
+    }
     MotionStyle {
         id: launcherMotion
         theme: library.theme
@@ -32,10 +37,10 @@ ColumnLayout {
         queueAppearance();
     }
     function queueAppearance() {
-        const requested = appearanceEpoch;
-        Qt.callLater(() => { if (requested === appearanceEpoch) beginAppearance(); });
+        appearanceTurn.restart();
     }
     function finishMotion() {
+        categoryReleaseTurn.stop();
         categoryEnter.stop();
         categoryX.stop();
         categoryKinetic.stop();
@@ -64,6 +69,7 @@ ColumnLayout {
         }
     }
     function returnCategoryDrag(velocity) {
+        categoryReleaseTurn.stop();
         if (gestureRebound.running) return;
         if (launcherMotion.spatial) {
             gestureRebound.start([launcherMotion.gesturePlan(gridFrame.restingDrag, 0, velocity || 0, "settle")]);
@@ -851,6 +857,7 @@ ColumnLayout {
             visualSmoothing: launcherMotion.resolved.gestureVelocitySmoothing
             distanceSensitivity: launcherMotion.resolved.gestureDistanceSensitivity
             flickSensitivity: launcherMotion.resolved.gestureFlickSensitivity
+            holdDuration: launcherMotion.resolved.gestureHoldDuration
             objectName: "categorySwipe"
             anchors.fill: parent
             z: 1
@@ -863,7 +870,7 @@ ColumnLayout {
                     library.finishMotion();
                     gridFrame.initialDrag = continuation;
                     gridFrame.restingDrag = continuation;
-                } else if (!active) Qt.callLater(() => { if (!categorySwipe.pressed) library.returnCategoryDrag(); });
+                } else if (!active) categoryReleaseTurn.restart();
             }
             onActiveChanged: if (!active)
                 gridFrame.restingDrag = gridFrame.liveDrag

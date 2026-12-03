@@ -43,7 +43,7 @@ Button {
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 4
             visible: swipe.active
-            text: swipe.releaseCandidate !== 0 ? "놓아서 닫기" : handle.direction > 0 ? "아래로 밀어 닫기" : "위로 밀어 닫기"
+            text: swipe.awaitingHold ? "잠시 유지" : swipe.releaseCandidate !== 0 ? "놓아서 닫기" : handle.direction > 0 ? "아래로 밀어 닫기" : "위로 밀어 닫기"
             color: handle.theme.berry
             font.family: handle.theme.fontFamily
             font.pixelSize: handle.theme.typeScale.caption
@@ -67,6 +67,7 @@ Button {
         visualSmoothing: motion.resolved.gestureVelocitySmoothing
         distanceSensitivity: motion.resolved.gestureDistanceSensitivity
         flickSensitivity: motion.resolved.gestureFlickSensitivity
+        holdDuration: motion.resolved.gestureHoldDuration
         anchors.fill: parent
         z: 1
         transform: Translate { x: -handle.feedbackOffset.x; y: -handle.feedbackOffset.y }

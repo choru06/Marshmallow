@@ -272,7 +272,7 @@ Item {
         color: demo.theme.ink
         font.family: demo.theme.fontFamily
         font.pixelSize: demo.theme.typeScale.caption
-        text: swipe.active ? (swipe.releaseCandidate !== 0 ? "놓아서 완료 · " : "진행 ") + Math.round(swipe.progress * 100) + "%" : demo.status
+        text: swipe.active ? (swipe.awaitingHold ? "잠시 유지 · " : swipe.releaseCandidate !== 0 ? "놓아서 완료 · " : "진행 ") + Math.round(swipe.progress * 100) + "%" : demo.status
     }
     Text {
         anchors.bottom: parent.bottom
@@ -291,6 +291,7 @@ Item {
         visualSmoothing: demo.style.resolved.gestureVelocitySmoothing
         distanceSensitivity: demo.style.resolved.gestureDistanceSensitivity
         flickSensitivity: demo.style.resolved.gestureFlickSensitivity
+        holdDuration: demo.style.resolved.gestureHoldDuration
         objectName: "motionGestureInput"
         anchors.fill: parent
         enabled: demo.visible && demo.theme.touchGesturesEnabled !== false
