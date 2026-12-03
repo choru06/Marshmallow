@@ -103,6 +103,11 @@ Scope {
     Connections {
         target: scene.standaloneMonitor ? scene.taskMonitor : null
         function onWindowsChanged() { scene.refreshWindows(); }
+        function onActionBusyChanged() { if (!scene.taskMonitor.actionBusy) Qt.callLater(scene.nextAction); }
+        function onDeviceActionFinished(owner, verb, result) {
+            if (owner !== scene || action.verb !== verb || !action.mutationToken) return;
+            scene.finishNativeRadio(result);
+        }
         function onActionFinished(owner, verb, ok, message) {
             if (owner !== scene) return;
             if (!ok) { scene.actionMessage = message; scene.showNotice(message); }
@@ -587,6 +592,22 @@ Scope {
     function openModule(moduleName) {
         runAction("settings", moduleName);
     }
+    function nativeRadio(verb) {
+        return standaloneMonitor && taskMonitor.canRadio(verb);
+    }
+    function deviceActionBlocked(verb) {
+        return deviceVerbs.includes(verb) && (deviceState.mutationBusy || (standaloneMonitor && (taskMonitor.radioBusy || (nativeRadio(verb) && taskMonitor.actionBusy))));
+    }
+    function finishNativeRadio(result) {
+        const token = action.mutationToken;
+        action.mutationToken = 0;
+        deviceState.finishMutation(token, result);
+        if (!result.ok) {
+            actionQueue = actionQueue.filter(item => deviceVerbs.includes(item[0]));
+            actionMessage = result.message || "무선 제어를 완료하지 못했습니다.";
+        }
+        Qt.callLater(nextAction);
+    }
     function runAction(verb, arg) {
         if (standaloneMode && (["home", "shortcut", "settings", "notifier", "dnd"].includes(verb) || (verb === "session" && arg !== "lock"))) {
             actionMessage = "이 독립 세션에서 아직 지원하지 않는 작업입니다.";
@@ -597,7 +618,7 @@ Scope {
                 actionMessage = "창 작업을 시작할 수 없습니다.";
             return;
         }
-        if (action.running || actionQueue.length > 0 || (deviceVerbs.includes(verb) && deviceState.mutationBusy)) {
+        if (action.running || action.mutationToken || actionQueue.length > 0 || deviceActionBlocked(verb)) {
             // Keep taps made while the helper is busy, such as repeated volume steps.
             const queued = ActionQueue.append(actionQueue, verb, arg, 8);
             if (queued) actionQueue = queued;
@@ -611,6 +632,11 @@ Scope {
         actionMessage = "";
         action.verb = verb;
         action.mutationToken = deviceVerbs.includes(verb) ? deviceState.beginMutation(scene) : 0;
+        if (nativeRadio(verb)) {
+            if (!action.mutationToken || !taskMonitor.sendRadio(verb, arg, scene))
+                finishNativeRadio({ok:false,message:"무선 제어를 시작할 수 없습니다."});
+            return;
+        }
         // One-word verbs ("sinks", "wifi-list") are sent without an empty argument.
         // The bridge still reads "home" as the pair ["home", ""].
         const command = ["python3", helper, verb];
@@ -619,9 +645,9 @@ Scope {
         action.start(command);
     }
     function nextAction() {
-        if (action.running || actionQueue.length === 0) return;
+        if (action.running || action.mutationToken || actionQueue.length === 0) return;
         const next = actionQueue[0];
-        if (deviceVerbs.includes(next[0]) && deviceState.mutationBusy) return;
+        if (deviceActionBlocked(next[0])) return;
         actionQueue = actionQueue.slice(1);
         startAction(next[0], next[1]);
     }

@@ -109,6 +109,31 @@ QtObject {
         self.assertEqual(len(self.events),2)
         self.assertTrue(all(not e[1] for e in self.events))
 
+    def test_radio_action_is_separate_from_compositor_and_never_replayed(self):
+        self.accept(SNAPSHOT)
+        self.accept({"version":1,"kind":"device","service":"network","ok":True,"value":{"wifi":{"enabled":True,"name":"test"},"radioControl":True}})
+        replies = []
+        self.monitor.deviceActionFinished.connect(lambda owner, verb, result: replies.append((verb,result.toVariant() if hasattr(result,"toVariant") else result)))
+        self.assertTrue(call(self.monitor,"canRadio","wifi"))
+        self.assertTrue(call(self.monitor,"sendRadio","wifi","off",None))
+        self.assertTrue(prop(self.monitor,"radioBusy"))
+        self.assertFalse(call(self.monitor,"sendRadio","wifi","on",None))
+        req=json.loads(prop(self.worker,"writes")[-1])
+        self.assertEqual(req["kind"],"device-action")
+        self.accept({"version":1,"backend":"hyprland","ok":False,"error":"disconnected"})
+        self.assertTrue(prop(self.monitor,"radioBusy"))
+        self.accept({"version":1,"kind":"device-action","service":"network","requestId":req["requestId"],"ok":True,"error":"","value":{"wifi":{"enabled":False,"name":""},"radioControl":True}})
+        self.assertFalse(prop(self.monitor,"radioBusy"))
+        self.assertEqual(len(replies),1)
+        self.assertTrue(replies[0][1]["ok"])
+        self.assertFalse(prop(self.monitor,"deviceFields")["wifi"]["enabled"])
+        self.assertTrue(call(self.monitor,"sendRadio","wifi","on",None))
+        self.worker.setProperty("running",False)
+        self.assertEqual(len(replies),2)
+        self.assertFalse(replies[1][1]["ok"])
+        QTest.qWait(40)
+        self.assertEqual(len(prop(self.worker,"writes")),2)
+
     def test_invalid_device_record_clears_only_that_service(self):
         self.accept(SNAPSHOT)
         self.accept({"version":1,"kind":"device","service":"network","ok":True,"value":{"wifi":{"enabled":True,"name":"test"}}})

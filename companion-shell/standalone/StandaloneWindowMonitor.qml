@@ -10,6 +10,7 @@ QtObject {
     readonly property bool ready: snapshot !== null
     property var snapshot: null
     property var deviceRecords: ({})
+    property var radioControls: ({})
     readonly property var deviceFields: Logic.deviceFields(deviceRecords)
     readonly property var appIds: ready ? snapshot.appIds : []
     readonly property var appCounts: ready ? snapshot.appCounts : ({})
@@ -40,23 +41,68 @@ QtObject {
     readonly property bool actionBusy: pending !== 0 || terminating
     property var pendingOwner: null
     property string pendingVerb: ""
+    property string pendingService: ""
+    property string pendingSetting: ""
+    readonly property bool radioBusy: pending !== 0 && pendingService !== ""
     signal actionFinished(var owner, string verb, bool ok, string message)
+    signal deviceActionFinished(var owner, string verb, var result)
     function complete(ok, message) {
         if (!pending) return;
+        if (radioBusy) { completeRadio({ok:false,message:message}); return; }
         const owner = pendingOwner, verb = pendingVerb;
-        pending = 0; pendingCount = 0; pendingOwner = null; pendingVerb = "";
-        deadline.stop();
+        clearPending();
         actionFinished(owner, verb, ok, message);
+    }
+    function clearPending() {
+        pending = 0; pendingCount = 0; pendingOwner = null; pendingVerb = ""; pendingService = ""; pendingSetting = "";
+        deadline.stop();
+    }
+    function completeRadio(result) {
+        if (!radioBusy) return;
+        const owner = pendingOwner, verb = pendingVerb;
+        clearPending();
+        deviceActionFinished(owner, verb, result);
     }
     function invalidate(message) {
         snapshot = null;
-        complete(false, message);
+        if (!radioBusy) complete(false, message);
+    }
+    function updateDevice(value) {
+        const record = Logic.decodeDevice(value);
+        if (!record && !["network", "bluetooth", "power"].includes(value.service)) return;
+        const service = record ? record.service : value.service;
+        const next = Object.assign({}, deviceRecords);
+        next[service] = record ? record.value : null;
+        deviceRecords = next;
+        const controls = Object.assign({}, radioControls);
+        controls[service] = !!record && !!record.value && value.value.radioControl === true;
+        radioControls = controls;
+    }
+    function canRadio(verb) {
+        const service = Logic.radioService(verb);
+        return !!service && radioControls[service] === true && helper.running && !terminating;
+    }
+    function sendRadio(verb, setting, owner) {
+        if (!canRadio(verb) || actionBusy || !["on","off"].includes(setting)) return false;
+        serial = serial >= 2147483646 ? 1 : serial + 1;
+        pendingService = Logic.radioService(verb);
+        pendingSetting = setting;
+        pendingOwner = owner || null;
+        pendingVerb = verb;
+        pending = serial;
+        deadline.restart();
+        try { helper.write(JSON.stringify({version:1,kind:"device-action",requestId:serial,verb:verb,setting:setting}) + "\n"); }
+        catch (_) { stopUnresponsive("무선 제어 요청을 전달하지 못했습니다."); }
+        // A failed write might have reached the service. Never fall back/replay.
+        return true;
     }
     function stopUnresponsive(message) {
         if (terminating) return;
         terminating = true;
         deviceRecords = ({});
+        radioControls = ({});
         invalidate(message);
+        complete(false,message);
         initialDeadline.stop();
         stableTimer.stop();
         if (helper.running) helper.signal(9);
@@ -73,7 +119,9 @@ QtObject {
         stableTimer.stop();
         launchCheck.stop();
         deviceRecords = ({});
+        radioControls = ({});
         invalidate("창 데몬이 종료되었습니다.");
+        complete(false,"시스템 데몬이 종료되었습니다.");
         terminating = false;
         if (!started || restartTimer.running) return;
         restartTimer.interval = restartDelay;
@@ -90,17 +138,20 @@ QtObject {
         if (!started || terminating || !helper.running) return;
         let value;
         try { value = JSON.parse(line); } catch (_) { stopUnresponsive("창 데몬 응답 형식이 올바르지 않습니다."); return; }
-        if (value && value.kind === "device") {
-            const record = Logic.decodeDevice(value);
-            if (record || ["network", "bluetooth", "power"].includes(value.service)) {
-                const next = Object.assign({}, deviceRecords);
-                next[record ? record.service : value.service] = record ? record.value : null;
-                deviceRecords = next;
+        if (value && value.kind === "device") { updateDevice(value); return; }
+        if (value && value.kind === "device-action") {
+            if (radioBusy && value.requestId === pending && value.service === pendingService) {
+                const result = Logic.radioResult(value, pendingVerb, pendingSetting);
+                if (!result) stopUnresponsive("무선 제어 응답 형식이 올바르지 않습니다.");
+                else {
+                    updateDevice({version:1,kind:"device",service:pendingService,ok:value.value !== null,value:value.value});
+                    completeRadio(result);
+                }
             }
             return;
         }
         if (value && value.kind === "action") {
-            if (pending && snapshot && value.requestId === pending && value.backend === snapshot.backend) {
+            if (pending && !radioBusy && snapshot && value.requestId === pending && value.backend === snapshot.backend) {
                 const result = Logic.actionResult(value, pendingCount);
                 if (!result) stopUnresponsive("창 작업 응답 형식이 올바르지 않습니다.");
                 else complete(result.ok, result.message);
@@ -149,7 +200,7 @@ QtObject {
     }
     readonly property Timer deadline: Timer {
         interval: monitor.actionTimeoutMs
-        onTriggered: monitor.stopUnresponsive("창 작업 응답이 없습니다. 자동 재실행하지 않습니다.")
+        onTriggered: monitor.stopUnresponsive(monitor.radioBusy ? "무선 제어 결과를 확인하지 못했습니다. 자동 재실행하지 않습니다." : "창 작업 응답이 없습니다. 자동 재실행하지 않습니다.")
     }
     readonly property Timer restartTimer: Timer { onTriggered: monitor.startHelper() }
     readonly property Timer launchCheck: Timer {

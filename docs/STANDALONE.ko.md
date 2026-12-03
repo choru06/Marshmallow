@@ -163,3 +163,5 @@ Niri 레이아웃/urgency/focus timestamp와 Wayfire geometry 이벤트는 현�
 
 ### Native radio control (daemon protocol)
 The resident system-bus thread accepts bounded, typed device-action requests for Wi-Fi and single-adapter Bluetooth on/off only. It uses the existing owner, validates hardware, confirms the resulting state and publishes a fresh device record before acknowledgement. It never retries writes, invokes CLI on failure, or escalates privileges. Multi-adapter BlueZ does not advertise native control. A request expires after eight seconds; a timeout does not prove the system service did not apply a change.
+
+독립 UI는 최신 device 레코드의 radioControl capability가 있는 경우만 native 무선 제어를 사용한다. 장치 쓰기 lease는 모든 화면에서 공유하며 진행 중 다른 장치 쓰기를 대기시킨다. compositor 연결 끊김은 별도의 radio ACK를 무효화하지 않는다. 네이티브 작업 전달 이후 실패에는 기존 CLI fallback을 호출하지 않는다. 미지원/이전 daemon에서는 기존 bridge 경로를 유지한다.

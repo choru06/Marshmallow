@@ -90,7 +90,7 @@ def screen_fixture(source):
     if len(queue_import) != 1:
         raise AssertionError("Expected the production ActionQueue import")
     parts = [block(source, r"^    function " + name + r"\([^\n]*\) \{")
-             for name in ("runAction", "startAction", "nextAction")]
+             for name in ("nativeRadio", "deviceActionBlocked", "finishNativeRadio", "runAction", "startAction", "nextAction")]
     parts.extend([
         block(source, r"^    BridgeProcess \{\n        id: action\b"),
         block(source, r"^    Connections \{\n        target: scene\.deviceState\b"),
