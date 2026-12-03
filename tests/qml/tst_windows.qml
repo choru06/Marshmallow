@@ -18,6 +18,8 @@ Item {
         property var windows: []
         property string activeAppId: ""
         property var shortcuts: ["Overview", "Grid View", "Edit Tiles"]
+        property bool standaloneMode: false
+        property var standaloneWindowCapabilities: []
         property bool pairingVerified: false
         property bool pairingRequested: false
         property string windowMessage: ""
@@ -51,6 +53,8 @@ Item {
             root.height = 440;
             theme.applyOptions(theme.normalized({animationsEnabled: false}));
             windowState.calls = [];
+            windowState.standaloneMode = false;
+            windowState.standaloneWindowCapabilities = [];
             root.sheetCloses = 0;
         }
         function cleanup() {
@@ -81,6 +85,32 @@ Item {
             keyClick(Qt.Key_Return);
             compare(lastCall().action, "activate");
             compare(lastCall().argument, "b");
+        }
+        function test_standalone_layout_selects_without_activating_and_gates_close() {
+            root.height = 650;
+            windowState.standaloneMode = true;
+            windowState.standaloneWindowCapabilities = ["window-focus", "window-close", "window-snap-left", "window-snap-right"];
+            const a = windowRow("a");
+            const b = windowRow("b");
+            a.closeable = false;
+            b.closeable = true;
+            open([a, b], "");
+            tryVerify(() => focused("windowActivate-a"));
+            verify(part("windowLayoutBar").visible);
+            verify(!part("windowClose-a").enabled);
+            verify(part("windowClose-b").enabled);
+            keyClick(Qt.Key_Delete);
+            compare(windowState.calls.length, 0);
+            const next = part("windowLayoutNext");
+            mouseClick(next, next.width / 2, next.height / 2);
+            compare(windowState.calls.length, 0, "selecting a layout target does not activate it");
+            compare(page.selectedWindow.id, "b");
+            const left = part("windowLayout-snap-left");
+            mouseClick(left, left.width / 2, left.height / 2);
+            compare(lastCall().action, "snap-left");
+            compare(lastCall().argument, "b");
+            windowState.standaloneWindowCapabilities = ["window-focus"];
+            tryCompare(part("windowLayoutBar"), "visible", false);
         }
         function test_a_row_can_say_it_is_active() {
             const rows = [windowRow("a"), windowRow("b")];

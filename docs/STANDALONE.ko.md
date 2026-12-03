@@ -136,3 +136,5 @@ KWin/Labwc는 네이티브 상태 요청으로, Wayfire는 wm-actions/set-minimi
 Wayfire list-methods의 실제 객체 응답(`{"methods":[...]}`)을 검증하는 소켓 회귀 테스트를 추가했다. KWin의 wl_output v4 이상에서 출력 이름 목록을 구독하며, 개별 창의 출력은 여전히 geometry 기반 추정이다.
 
 창 배치 UI: KWin/Labwc는 최대화 및 전체화면 상태 요청, Wayfire는 wm-actions 및 grid 메서드가 확인될 때 최대화/복원, 좌우 절반 배치를 지원한다. 창 목록에서 선택된 창의 지원 동작만 표시한다. 좌우 절반은 각각의 창에 개별 요청하며 원자적인 두 창 배치는 아직 구현하지 않았다. Wayfire grid는 compositor 버전에 따라 메서드가 없을 수 있다.
+
+창 배치 패널의 이전/다음 창 버튼은 창을 활성화하지 않고 대상을 선택한다. 독립 모드에서는 기존 KWin 전용 단축키 행을 숨기고 닫을 수 없는 창은 닫기 버튼 및 키보드/마우스 닫기 요청을 제한한다.

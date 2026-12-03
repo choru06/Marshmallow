@@ -22,6 +22,7 @@ Item {
         onSignatureChanged: if (page.motionReady) page.finishMotion()
     }
     readonly property var layoutCapabilities: stateModel.standaloneWindowCapabilities || []
+    readonly property bool canArrange: layoutCapabilities.some(cap => ["window-maximize","window-fullscreen","window-snap-left","window-snap-right"].includes(cap))
     readonly property var selectedWindow: {
         if (list.currentIndex < 0 || list.currentIndex >= windowModel.count) return null;
         const id = windowModel.get(list.currentIndex).windowId;
@@ -59,7 +60,7 @@ Item {
     // typing never makes it jump.
     implicitHeight: choosingPair || slide !== 0 || pairFade !== 0 ? 500
                   : Math.max(168, Math.min(420, filtering ? heldListHeight : list.contentHeight))
-                    + actions.implicitHeight + (layoutBar.visible ? layoutBar.implicitHeight + 10 : 0) + filterBar.Layout.preferredHeight + 10
+                    + (actions.visible ? actions.implicitHeight : 0) + (layoutBar.visible ? layoutBar.implicitHeight + 10 : 0) + filterBar.Layout.preferredHeight + 10
     Behavior on slide {
         id: pairSlideBehavior
         enabled: page.slideDistance > 0 && !page.snappingMotion
@@ -116,7 +117,12 @@ Item {
         while (target < windowModel.count && isCurrent(windowModel.get(target))) target++;
         if (focusCard(target < list.count ? target : 0, Qt.OtherFocusReason)) autoFocusPending = false;
     }
-    function closeWindow(windowId) { stateModel.runAction("close", windowId); }
+    function canCloseWindow(windowId) {
+        if (stateModel.standaloneMode !== true) return true;
+        const target = (stateModel.windows || []).find(row => String(row.id) === windowId);
+        return Standalone.canWindowAction(target, "close", layoutCapabilities);
+    }
+    function closeWindow(windowId) { if (canCloseWindow(windowId)) stateModel.runAction("close", windowId); }
 
     // Type to filter. Nothing shows until a letter is typed; then a small pill
     // at the top holds the text. Esc clears it before it closes the sheet.
@@ -584,6 +590,7 @@ Item {
                     TouchButton {
                         id: closeButton
                         objectName: "windowClose-" + card.windowId
+                        enabled: page.canCloseWindow(card.windowId)
                         theme: page.theme
                         anchors.right: parent.right
                         anchors.rightMargin: 8
@@ -624,7 +631,28 @@ Item {
         ColumnLayout {
             id: layoutBar
             Layout.fillWidth: true
-            visible: page.availableLayouts.length > 0
+            objectName: "windowLayoutBar"
+            visible: page.canArrange && list.count > 0
+            RowLayout {
+                Layout.fillWidth: true
+                TouchButton {
+                    objectName: "windowLayoutPrevious"
+                    theme: page.theme
+                    text: qsTr("이전 창")
+                    plain: true
+                    enabled: list.currentIndex > 0
+                    onClicked: page.focusCard(list.currentIndex - 1, Qt.OtherFocusReason)
+                }
+                Item { Layout.fillWidth: true }
+                TouchButton {
+                    objectName: "windowLayoutNext"
+                    theme: page.theme
+                    text: qsTr("다음 창")
+                    plain: true
+                    enabled: list.currentIndex >= 0 && list.currentIndex < list.count - 1
+                    onClicked: page.focusCard(list.currentIndex + 1, Qt.OtherFocusReason)
+                }
+            }
             Text {
                 Layout.fillWidth: true
                 text: page.selectedWindow ? qsTr("선택한 창: %1").arg(page.selectedWindow.title || page.selectedWindow.appId) : ""
@@ -644,6 +672,7 @@ Item {
                         required property var modelData
                         Layout.fillWidth: true
                         theme: page.theme
+                        objectName: "windowLayout-" + modelData[0]
                         text: modelData[1]
                         plain: true
                         onClicked: if (page.selectedWindow) page.stateModel.runAction(modelData[0], page.selectedWindow.id)
@@ -654,6 +683,7 @@ Item {
         GridLayout {
             id: actions
             Layout.fillWidth: true
+            visible: page.stateModel.standaloneMode !== true || page.stateModel.pairingVerified === true
             readonly property int count: page.stateModel.pairingVerified === true ? 4 : 3
             columns: width >= count * 138 + (count - 1) * 8 ? count : width >= 288 ? 2 : 1
             uniformCellWidths: true
