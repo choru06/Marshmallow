@@ -53,6 +53,8 @@ for (const value of [NaN, Infinity, 0.5, null, "1", Number.MAX_VALUE])
     check(civilDate.addDays(parse("2026-12-02"), value), null, "invalid or out-of-range offset");
 for (const [text, expected] of [["0", 0], ["-3", -3], ["+12", 12], [" 7 ", 7], ["3652058", 3652058]])
     check(civilDate.parseDays(text), expected, "integer offset");
+for (const [text, expected] of [["\u22127", -7], ["\uff17", 7], ["\uff0b\uff11\uff12", 12]])
+    check(civilDate.parseDays(text), expected, "minus sign and full-width digits (P22)");
 for (const text of ["", "1.5", "1e3", "NaN", "Infinity", "1 2", "--2", "99999999", null, 7])
     check(civilDate.parseDays(text), null, "invalid offset");
 check(iso(civilDate.addDays(parse("0001-01-01"), 3652058)), "9999-12-31", "positive full-range offset");

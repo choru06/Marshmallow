@@ -129,6 +129,9 @@ function addWeekdays(value, amount) {
 }
 
 function parseDays(text) {
-    if (typeof text !== "string" || !/^[+-]?\d{1,7}$/.test(text.trim())) return null;
-    return Number(text.trim());
+    if (typeof text !== "string") return null;
+    // Full-width digits and the minus sign (U+2212) are accepted like the date fields.
+    var value = text.normalize("NFKC").trim().replace(/[\u2212\u2012\u2013]/g, "-");
+    if (!/^[+-]?\d{1,7}$/.test(value)) return null;
+    return Number(value);
 }
