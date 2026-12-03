@@ -27,16 +27,7 @@ ShellRoot {
         command: ["python3", Quickshell.shellPath("bridge.py"), "prepare-notifications"]
         running: true
     }
-    Process {
-        id: blurMonitor
-        property bool available: false
-        command: ["python3", Quickshell.shellPath("blur-capability.py")]
-        running: palette.usesBackdropBlur
-        onRunningChanged: if (!running) available = false
-        stdout: SplitParser {
-            onRead: line => blurMonitor.available = line.trim() === "1"
-        }
-    }
+    BlurMonitor { id: blurMonitor; wanted: palette.usesBackdropBlur }
     QtObject { id: focusHold; property int count: 0 }
     // One countdown for the whole shell, shown in every screen's island.
     TimerState {
