@@ -848,6 +848,7 @@ ColumnLayout {
         readonly property real dragVelocity: Math.abs(liveDrag) >= 28 ? 0 : categorySwipe.visualVelocity * 0.25 * dragResponse.gain
         SwipeGesture {
             id: categorySwipe
+            visualSmoothing: launcherMotion.resolved.gestureVelocitySmoothing
             objectName: "categorySwipe"
             anchors.fill: parent
             z: 1

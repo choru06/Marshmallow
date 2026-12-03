@@ -142,6 +142,7 @@ Item {
     }
     SwipeGesture {
         id: swipe
+        visualSmoothing: demo.style.resolved.gestureVelocitySmoothing
         objectName: "motionGestureInput"
         anchors.fill: parent
         enabled: demo.visible && demo.theme.touchGesturesEnabled !== false

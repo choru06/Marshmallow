@@ -37,6 +37,7 @@ var controls = [
     { key: "springFrequency", label: "스프링 진동수", description: "물리 곡선의 진동 간격입니다. 높을수록 짧은 간격으로 되튑니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
     { key: "gestureResistance", label: "당김 저항", description: "완료 거리를 넘은 움직임을 고무줄처럼 부드럽게 제한합니다. 0이면 선형입니다.", min: 0, max: 2, step: 0.1, defaultValue: 0.4, unit: "×", group: "제스처 물리" },
     { key: "gestureSettleFactor", label: "제스처 정착 시간", description: "손을 놓은 뒤의 이동 시간만 조절합니다. 제스처 판정에는 영향을 주지 않습니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
+    { key: "gestureVelocitySmoothing", label: "속도 필터 시간", description: "시각적 관성의 속도 필터입니다. 낮을수록 손끝 반응이 빠르고 높을수록 흔들림이 줄어듭니다. 실제 실행 판정은 그대로입니다.", min: 8, max: 80, step: 4, defaultValue: 32, unit: "ms", group: "제스처 물리" },
     { key: "gestureVelocityTiming", label: "속도 연동 시간", description: "목표로 빠르게 움직일수록 정착 시간을 줄입니다. 0이면 정해진 시간을 유지합니다.", min: 0, max: 1, step: 0.05, defaultValue: 0.35, unit: "", group: "제스처 물리" },
     { key: "gestureExitFactor", label: "제스처 퇴장 시간", description: "스와이프로 닫을 때의 이동 시간을 별도로 조절합니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
     { key: "dockGestureSpring", label: "독 반동", description: "이 영역의 제스처 반동에만 적용하는 배수.", min: 0, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 영역별" },
@@ -364,22 +365,71 @@ function samplePlanVelocity(plan, milliseconds) {
     return derivative * (plan.to - plan.from) * 1000 / plan.duration;
 }
 
-// Bounded, deterministic trace for a static curve inspector. Peaks are sampled
-// estimates, not device frame-timing or real hardware measurements.
+// Stable roots of a quadratic on a unit segment. A near-linear derivative
+// is handled without dividing by a tiny leading coefficient.
+function unitRoots(a, b, c) {
+    var epsilon = 1e-10;
+    if (Math.abs(a) < epsilon) return Math.abs(b) < epsilon ? [] : [-c / b];
+    var discriminant = b * b - 4 * a * c;
+    if (discriminant < -epsilon) return [];
+    var root = Math.sqrt(Math.max(0, discriminant));
+    var q = -0.5 * (b + (b >= 0 ? root : -root));
+    return Math.abs(q) < epsilon ? [-b / (2 * a)] : [q / a, c / q];
+}
+
+// A graph uses 97 uniformly spaced samples, but its reported position and
+// velocity extrema are evaluated at the analytic cubic/derivative roots.
+// No device frame-rate claim: these are the extrema of the planned curve.
 function planTrace(plan) {
     if (!plan) return null;
-    var values = [], peak = 0, overshoot = 0, min = Math.min(plan.from, plan.to), max = Math.max(plan.from, plan.to);
-    var direction = plan.to >= plan.from ? 1 : -1;
+    var values = [], velocities = [];
+    var min = Math.min(plan.from, plan.to), max = Math.max(plan.from, plan.to);
+    var minVelocity = 0, maxVelocity = 0, peakTime = 0, peak = 0, overshootTime = plan.duration;
+    var direction = plan.to >= plan.from ? 1 : -1, overshoot = 0;
     for (var i = 0; i <= 96; ++i) {
         var time = i / 96 * plan.duration;
-        var value = samplePlan(plan, time);
-        values.push(value);
-        min = Math.min(min, value);
-        max = Math.max(max, value);
-        peak = Math.max(peak, Math.abs(samplePlanVelocity(plan, time)));
-        overshoot = Math.max(overshoot, direction * (value - plan.to));
+        values.push(samplePlan(plan, time));
+        velocities.push(samplePlanVelocity(plan, time));
     }
-    return { values: values, min: min, max: max, target: plan.to,
+    if (plan.duration > 0) {
+        var points = plan.curve, segments = points.length / 6, delta = plan.to - plan.from;
+        for (var segment = 0; segment < segments; ++segment) {
+            var k = segment * 6;
+            var a = segment === 0 ? 0 : points[k - 1];
+            var b = points[k + 1], c = points[k + 3], d = points[k + 5];
+            // Power basis P(t) = a + B*t + C*t² + D*t³.
+            var B = 3 * (b - a), C = 3 * (c - 2 * b + a), D = d - 3 * c + 3 * b - a;
+            var roots = [0, 1].concat(unitRoots(3 * D, 2 * C, B));
+            for (var j = 0; j < roots.length; ++j) {
+                var t = roots[j];
+                if (!(t >= 0 && t <= 1)) continue;
+                var value = plan.from + delta * (a + t * (B + t * (C + t * D)));
+                min = Math.min(min, value);
+                max = Math.max(max, value);
+                var beyond = direction * (value - plan.to);
+                if (beyond > overshoot + 1e-9) {
+                    overshoot = beyond;
+                    overshootTime = (segment + t) / segments * plan.duration;
+                }
+            }
+            // Speed extrema occur at both endpoints or where P'' is zero.
+            var candidates = [0, 1];
+            if (Math.abs(D) > 1e-10) candidates.push(-C / (3 * D));
+            for (var j = 0; j < candidates.length; ++j) {
+                var t = candidates[j];
+                if (!(t >= 0 && t <= 1)) continue;
+                var v = (B + t * (2 * C + 3 * D * t)) * segments * delta * 1000 / plan.duration;
+                minVelocity = Math.min(minVelocity, v);
+                maxVelocity = Math.max(maxVelocity, v);
+                if (Math.abs(v) > peak) {
+                    peak = Math.abs(v);
+                    peakTime = (segment + t) / segments * plan.duration;
+                }
+            }
+        }
+    }
+    return { values: values, velocities: velocities, min: min, max: max, target: plan.to,
+        minVelocity: minVelocity, maxVelocity: maxVelocity, peakTime: peakTime, overshootTime: overshootTime,
         duration: plan.duration, peakSpeed: peak, overshoot: overshoot,
         initialVelocity: samplePlanVelocity(plan, 0) };
 }
@@ -463,6 +513,7 @@ function resolve(settings, channel) {
         gestureResistance: Math.min(2, value(settings, "gestureResistance") * (value(settings, channel + "GestureResistance") ?? 1)),
         springFrequency: value(settings, "springFrequency"),
         gestureSettleFactor: value(settings, "gestureSettleFactor"),
+        gestureVelocitySmoothing: value(settings, "gestureVelocitySmoothing"),
         gestureVelocityTiming: value(settings, "gestureVelocityTiming"),
         gestureExitFactor: value(settings, "gestureExitFactor"),
         ambientAmplitude: spatial && value(settings, "ambientEnabled") ? Math.min(0.08, 0.03 * strength * base.ambient * dessert.ambient) : 0,

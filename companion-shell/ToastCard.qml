@@ -65,6 +65,7 @@ FocusScope {
     property real entranceProgress: 1
     property real entranceOpacity: 1
     readonly property bool arriving: arrivalMove.running || arrivalFade.running
+    readonly property bool returning: rebound.running
     Component.onCompleted: {
         layoutY = y;
         motionReady = true;
@@ -172,6 +173,8 @@ FocusScope {
     }
     function expirePopup() {
         if (dismissing || interacting || expiryPaused) return;
+        // Stop the return writer before starting a programmatic departure.
+        rebound.stop();
         dismissing = true;
         dismissalReason = "expired";
         finishEntrance();
@@ -404,9 +407,7 @@ FocusScope {
         acceptedButtons: Qt.LeftButton
         onActiveChanged: {
             if (active) card.activationBlocked = false;
-            else Qt.callLater(() => {
-                if (!contact.active && !swipe.pressed) card.activationBlocked = false;
-            });
+            else activationReset.restart();
         }
         onPointChanged: {
             if (active && Math.hypot(point.scenePosition.x - point.scenePressPosition.x,
@@ -416,6 +417,7 @@ FocusScope {
     }
     SwipeGesture {
         id: swipe
+        visualSmoothing: notificationMotion.resolved.gestureVelocitySmoothing
         objectName: "notificationSwipe"
         anchors.fill: parent
         z: 1
@@ -439,6 +441,11 @@ FocusScope {
         }
         onCanceled: card.returnToRest(swipe.visualVelocity * card.dragResponse.gain)
         onCommitted: direction => card.dismissWithSwipe(direction)
+    }
+    Timer {
+        id: activationReset
+        interval: 0
+        onTriggered: if (!contact.active && !swipe.pressed) card.activationBlocked = false
     }
     Timer {
         id: releaseFallback
@@ -517,7 +524,7 @@ FocusScope {
     Timer {
         objectName: "notificationExpiry"
         interval: Policy.popupDuration(card.note.expireTimeout)
-        running: card.floating && !card.critical && interval > 0 && !card.expiryPaused && !card.interacting && !card.dismissing && !card.arriving
+        running: card.floating && !card.critical && interval > 0 && !card.expiryPaused && !card.interacting && !card.dismissing && !card.arriving && !card.returning
         onTriggered: card.expirePopup()
     }
 }

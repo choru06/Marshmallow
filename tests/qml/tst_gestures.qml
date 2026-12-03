@@ -249,6 +249,10 @@ Item {
         function test_visual_velocity_handles_bursts_reversals_and_pause() {
             compare(Gesture.visualVelocitySample(0, 16, 0), 2000);
             compare(Gesture.visualVelocitySample(2000, -16, 8), -2000);
+            const quick = Gesture.visualVelocitySample(200, 16, 16, 8);
+            const smooth = Gesture.visualVelocitySample(200, 16, 16, 80);
+            verify(quick > smooth && smooth > 200);
+            compare(Gesture.visualVelocitySample(2000, -16, 8, 80), -2000);
             compare(Gesture.visualVelocitySample(2000, 500, 1) <= 4000, true);
             compare(Gesture.visualVelocitySample(2000, 20, -1), 0);
             compare(Gesture.visualVelocitySample(2000, 20, 151), 0);

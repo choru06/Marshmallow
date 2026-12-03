@@ -64,6 +64,7 @@ Button {
     }
     SwipeGesture {
         id: swipe
+        visualSmoothing: motion.resolved.gestureVelocitySmoothing
         anchors.fill: parent
         z: 1
         transform: Translate { x: -handle.feedbackOffset.x; y: -handle.feedbackOffset.y }

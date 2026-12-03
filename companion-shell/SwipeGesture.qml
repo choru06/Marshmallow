@@ -14,6 +14,8 @@ Item {
     property real minimumFlickDistance: 28
     property real flickVelocity: 650
     property int dragThreshold: 12
+    // Only the visual filter is customizable; never the action threshold.
+    property real visualSmoothing: 32
     property int acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchScreen | PointerDevice.TouchPad
     readonly property bool pressed: pointer.active || extraPoint.active
     readonly property bool active: drag.active && claimed && !finishing && !rejected
@@ -87,7 +89,7 @@ Item {
             const elapsed = now - lastMoveTime;
             // Long pauses and a clock adjustment must not leave a stale fling.
             speed = elapsed > 0 && elapsed <= 150 ? (primary - lastPosition) * 1000 / Math.max(8, elapsed) : 0;
-            visualSpeed = Gesture.visualVelocitySample(visualSpeed, primary - lastPosition, elapsed);
+            visualSpeed = Gesture.visualVelocitySample(visualSpeed, primary - lastPosition, elapsed, visualSmoothing);
             lastPosition = primary;
             lastMoveTime = now;
         }

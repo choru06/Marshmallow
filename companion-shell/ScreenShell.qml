@@ -1476,6 +1476,7 @@ Scope {
             // Commit on release; pulling back or losing the grab cancels safely.
             SwipeGesture {
                 id: dockSwipe
+                visualSmoothing: dockMotion.resolved.gestureVelocitySmoothing
                 anchors.fill: parent
                 z: 1
                 enabled: scene.gesturesEnabled && scene.dockShown && !dock.bubbleMenu
@@ -1903,6 +1904,7 @@ Scope {
             }
             SwipeGesture {
                 id: edgeSwipe
+                visualSmoothing: dockMotion.resolved.gestureVelocitySmoothing
                 anchors.fill: parent
                 z: 1
                 enabled: scene.gesturesEnabled

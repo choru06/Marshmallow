@@ -302,6 +302,7 @@ Item {
             Layout.fillWidth: true
             spacing: 6
             readonly property var trace: gesturePreview.trace
+            property string plotMode: "position"
             RowLayout {
                 Layout.fillWidth: true
                 Text {
@@ -319,12 +320,23 @@ Item {
                     font.pixelSize: preview.theme.typeScale.caption
                 }
             }
+            Segmented {
+                objectName: "motionCurveModes"
+                theme: preview.theme
+                Layout.fillWidth: true
+                label: "곡선 표시"
+                options: [["position", "위치"], ["velocity", "속도"]]
+                current: inspector.plotMode
+                onChosen: value => inspector.plotMode = value
+            }
             Canvas {
                 id: curvePlot
                 objectName: "motionCurvePlot"
                 Layout.fillWidth: true
                 Layout.preferredHeight: 96
                 readonly property var trace: inspector.trace
+                readonly property bool velocityMode: inspector.plotMode === "velocity"
+                onVelocityModeChanged: if (visible) requestPaint()
                 readonly property color plotColor: preview.theme.berry
                 readonly property color guideColor: preview.theme.secondary
                 onTraceChanged: if (visible) requestPaint()
@@ -338,14 +350,17 @@ Item {
                     ctx.clearRect(0, 0, width, height);
                     if (!trace || width <= 16 || height <= 16) return;
                     const left = 8, top = 8, w = width - 16, h = height - 16;
-                    const span = Math.max(1, trace.max - trace.min);
-                    function y(value) { return top + h * (trace.max - value) / span; }
+                    const lower = velocityMode ? trace.minVelocity : trace.min;
+                    const upper = velocityMode ? trace.maxVelocity : trace.max;
+                    const samples = velocityMode ? trace.velocities : trace.values;
+                    const span = Math.max(1, upper - lower);
+                    function y(value) { return top + h * (upper - value) / span; }
                     ctx.strokeStyle = guideColor;
                     ctx.globalAlpha = 0.32;
                     ctx.lineWidth = 1;
                     ctx.beginPath();
-                    ctx.moveTo(left, y(trace.target));
-                    ctx.lineTo(left + w, y(trace.target));
+                    ctx.moveTo(left, y(velocityMode ? 0 : trace.target));
+                    ctx.lineTo(left + w, y(velocityMode ? 0 : trace.target));
                     ctx.stroke();
                     for (let i = 0; i <= 4; i++) {
                         const x = left + i * w / 4;
@@ -359,19 +374,29 @@ Item {
                     ctx.lineWidth = 2;
                     ctx.lineJoin = "round";
                     ctx.beginPath();
-                    for (let i = 0; i < trace.values.length; i++) {
-                        const x = left + i * w / (trace.values.length - 1);
-                        if (i === 0) ctx.moveTo(x, y(trace.values[i]));
-                        else ctx.lineTo(x, y(trace.values[i]));
+                    for (let i = 0; i < samples.length; i++) {
+                        const x = left + i * w / (samples.length - 1);
+                        if (i === 0) ctx.moveTo(x, y(samples[i]));
+                        else ctx.lineTo(x, y(samples[i]));
                     }
                     ctx.stroke();
+                    if (trace.duration > 0 && (velocityMode || trace.overshoot > 0)) {
+                        const time = velocityMode ? trace.peakTime : trace.overshootTime;
+                        const value = velocityMode
+                            ? (Math.abs(trace.minVelocity) >= Math.abs(trace.maxVelocity) ? trace.minVelocity : trace.maxVelocity)
+                            : (trace.values[0] > trace.target ? trace.min : trace.max);
+                        ctx.fillStyle = plotColor;
+                        ctx.beginPath();
+                        ctx.arc(left + time / trace.duration * w, y(value), 3, 0, Math.PI * 2);
+                        ctx.fill();
+                    }
                 }
             }
             Text {
                 objectName: "motionCurveMetrics"
                 Layout.fillWidth: true
-                text: inspector.trace ? "최대 반동 " + inspector.trace.overshoot.toFixed(1) + " px · 최대 속도 약 "
-                    + Math.round(inspector.trace.peakSpeed) + " px/s" : "스와이프하거나 재생하여 곡선을 확인하세요."
+                text: inspector.trace ? "최대 반동 " + inspector.trace.overshoot.toFixed(1) + " px · 최대 속도 "
+                    + Math.round(inspector.trace.peakSpeed) + " px/s (" + Math.round(inspector.trace.peakTime) + " ms)" : "스와이프하거나 재생하여 곡선을 확인하세요."
                 color: preview.theme.secondary
                 font.family: preview.theme.fontFamily
                 font.pixelSize: preview.theme.typeScale.caption

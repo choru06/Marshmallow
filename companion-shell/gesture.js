@@ -15,13 +15,14 @@ function intent(primary, cross, direction, threshold) {
 // Rendering speed has a separate filter from gesture acceptance. Ignore
 // duplicate coordinates, but accept same-timestamp position samples using the
 // minimum sample interval rather than resetting the filtered velocity to zero.
-function visualVelocitySample(previous, delta, elapsed) {
+function visualVelocitySample(previous, delta, elapsed, smoothing) {
     if (!Number.isFinite(delta) || !Number.isFinite(elapsed) || elapsed < 0 || elapsed > 150) return 0;
     if (delta === 0) return Number.isFinite(previous) ? previous : 0;
     var dt = Math.max(8, elapsed);
     var sample = Math.max(-4000, Math.min(4000, delta * 1000 / dt));
     if (!Number.isFinite(previous) || sample * previous <= 0) return sample;
-    var mix = 1 - Math.exp(-dt / 32);
+    var filter = Number.isFinite(smoothing) ? Math.max(8, Math.min(80, smoothing)) : 32;
+    var mix = 1 - Math.exp(-dt / filter);
     return previous + (sample - previous) * mix;
 }
 

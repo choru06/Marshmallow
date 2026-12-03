@@ -414,6 +414,12 @@ Item {
             verify(sample.offset > 0 && preview.playing);
             verify(sample.trace && sample.trace.duration > 0);
             compare(sample.trace.values.length, 97);
+            compare(sample.trace.velocities.length, 97);
+            verify(part("motionCurveModes").visible);
+            config.setMotionOption("gestureVelocitySmoothing", 64);
+            settleSettings();
+            compare(part("motionGestureInput").visualSmoothing, 64);
+            preview.replay();
             verify(part("motionCurveInspector").visible);
             tryCompare(preview, "playing", false, 2000);
             compare(sample.offset, 0);

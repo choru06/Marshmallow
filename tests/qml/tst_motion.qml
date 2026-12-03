@@ -94,6 +94,12 @@ Item {
             compare(staticAxis[2].duration, 0);
             compare(staticAxis[3].duration, 0);
             compare(staticAxis[0].duration, staticAxis[1].duration);
+            const fallback = motion.coupledGesturePlans([1, 20, 0, 1], [1, 0, 0, 1],
+                [0, -2000, 0, 0], "enter", 0);
+            compare(fallback[0].duration, 0);
+            verify(fallback[1].duration > 0);
+            compare(fallback[1].duration, motion.gestureTime(20, 0, -2000, "enter"));
+            verify(fallback[1].duration < motion.gestureTime(20, 0, 0, "enter"));
         }
         function test_channel_gesture_tuning_isolated_and_round_trips() {
             const theme = config({motionOverrides: {gestureSpring: 1.2, gestureResistance: 0.6}});
@@ -151,6 +157,23 @@ Item {
             const fadeOnly = style(config({fades: false, motionOverrides: {entryStyle: "fade", exitStyle: "fade"}}), "sheet");
             compare(fadeOnly.duration("exit"), 0);
             verify(fadeOnly.gesturePlan(20, 240, 500, "exit").duration > 0);
+        }
+        function test_analytic_trace_bounds_dense_samples() {
+            for (const velocity of [-4000, -600, 0, 300, 4000]) {
+                const r = Motion.resolve({motionOverrides: {gestureSpring: 2, damping: 0, springFrequency: 2}}, "sheet");
+                const plan = Motion.kineticPlan(r, 60, 0, velocity, 300, "settle");
+                const trace = Motion.planTrace(plan);
+                compare(trace.velocities.length, 97);
+                verify(trace.peakTime >= 0 && trace.peakTime <= 300);
+                fuzzyCompare(Math.abs(Motion.samplePlanVelocity(plan, trace.peakTime)), trace.peakSpeed, 0.001);
+                for (let i = 0; i <= 1200; i++) {
+                    const time = i / 4;
+                    const value = Motion.samplePlan(plan, time);
+                    const speed = Motion.samplePlanVelocity(plan, time);
+                    verify(value >= trace.min - 0.00001 && value <= trace.max + 0.00001);
+                    verify(Math.abs(speed) <= trace.peakSpeed + 0.00001);
+                }
+            }
         }
         function test_trace_matches_curve_derivative_and_samples() {
             const resolved = Motion.resolve({}, "sheet");

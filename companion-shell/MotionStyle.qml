@@ -102,7 +102,10 @@ QtObject {
     // A vector pose has one clock. Different coordinate deltas may have
     // different velocity tangents, but must share the same settlement time.
     function coupledGesturePlans(from, to, velocity, role, reference) {
-        const milliseconds = gestureTime(from[reference], to[reference], velocity[reference], role);
+        let anchor = reference;
+        if (!(Math.abs(to[anchor] - from[anchor]) >= 0.0001))
+            anchor = from.findIndex((value, i) => Math.abs(to[i] - value) >= 0.0001);
+        const milliseconds = anchor < 0 ? 0 : gestureTime(from[anchor], to[anchor], velocity[anchor], role);
         return from.map((start, i) => Motion.kineticPlan(resolved, start, to[i], velocity[i], milliseconds, role));
     }
 

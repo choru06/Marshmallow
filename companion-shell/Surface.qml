@@ -361,6 +361,7 @@ FocusScope {
                     implicitHeight: Math.max(48, titleColumn.implicitHeight)
                     SwipeGesture {
                         id: backSwipe
+                        visualSmoothing: motion.resolved.gestureVelocitySmoothing
                         objectName: "sheetBackGesture"
                         anchors.fill: parent
                         z: 1

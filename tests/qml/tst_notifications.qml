@@ -270,6 +270,39 @@ Item {
             tryCompare(expired, "count", 1, 1000);
         }
 
+        function test_popup_expiry_does_not_race_return_writer() {
+            const value = root.note(61);
+            value.expireTimeout = 0;
+            const card = makeCard({floating: true, note: value});
+            card.finishEntrance();
+            card.restingOffset = 60;
+            card.returnToRest(-100);
+            verify(card.returning);
+            wait(30);
+            verify(card.returning);
+            const held = card.restingOffset;
+            card.expirePopup();
+            verify(card.dismissing && !card.returning);
+            fuzzyCompare(card.restingOffset, held, 0.001);
+            tryCompare(expired, "count", 1, 2000);
+            compare(swiped.count, 0);
+            compare(card.returning, false);
+        }
+        function test_reading_window_starts_after_return() {
+            const value = root.note(62);
+            value.expireTimeout = 90;
+            const card = makeCard({floating: true, note: value});
+            card.finishEntrance();
+            const timer = findChild(card, "notificationExpiry");
+            card.restingOffset = 45;
+            card.returnToRest(0);
+            verify(card.returning);
+            compare(timer.running, false);
+            wait(100);
+            compare(expired.count, 0);
+            tryCompare(card, "returning", false, 1000);
+            tryCompare(expired, "count", 1, 2000);
+        }
         function test_motion_keeps_protocol_timeout_units_data() {
             return [
                 {tag: "explicit-never", timeout: 0, interval: 0, running: false},
