@@ -176,4 +176,4 @@ jobs:
           python -B tests/test_memo_input.py --require-runtime
           python -B tests/test_start_here_ui.py
       - name: QML 구문 / QML syntax
-        run: find companion-shell -name '*.qml' -print0 | xargs -0 pyside6-qmlformat --ignore-settings > /dev/null
+        run: find companion-shell data/kwin/tabbox/org.marshmallow.switcher/contents/ui -name '*.qml' -print0 | xargs -0 pyside6-qmlformat --ignore-settings > /dev/null
