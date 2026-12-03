@@ -514,7 +514,100 @@ Scope {
     // The property snapshot has its own dependency graph. Reading
     // editingOptions from a control must never write a cache while evaluating
     // that binding (or trigger a nested optionsChanged evaluation).
-    readonly property var savedPropertyOptions: propertyOptions()
+    property var savedPropertyOptions: normalized({})
+    property bool snapshotReady: false
+    property bool applyingOptions: false
+    // Publish snapshots from explicit property notifications, not inside a
+    // binding that can be re-entered by focus/layout reactions in the editor.
+    function refreshSavedOptions() {
+        if (!snapshotReady || applyingOptions) return;
+        const next = propertyOptions();
+        if (!SettingsSchema.sameValue(savedPropertyOptions, next))
+            savedPropertyOptions = next;
+    }
+    Connections {
+        target: config
+        function onSchemaVersionChanged() { config.refreshSavedOptions(); }
+        function onFlavourChanged() { config.refreshSavedOptions(); }
+        function onAppearanceModeChanged() { config.refreshSavedOptions(); }
+        function onNightStartHourChanged() { config.refreshSavedOptions(); }
+        function onNightEndHourChanged() { config.refreshSavedOptions(); }
+        function onMaterialChanged() { config.refreshSavedOptions(); }
+        function onOpacityPercentChanged() { config.refreshSavedOptions(); }
+        function onDecorationChanged() { config.refreshSavedOptions(); }
+        function onSurfaceRoundnessChanged() { config.refreshSavedOptions(); }
+        function onSurfaceRadiusChanged() { config.refreshSavedOptions(); }
+        function onGlossStrengthChanged() { config.refreshSavedOptions(); }
+        function onTextureStrengthChanged() { config.refreshSavedOptions(); }
+        function onDecorationStrengthChanged() { config.refreshSavedOptions(); }
+        function onShadowStrengthChanged() { config.refreshSavedOptions(); }
+        function onColorModeChanged() { config.refreshSavedOptions(); }
+        function onAccentModeChanged() { config.refreshSavedOptions(); }
+        function onCustomColorsEnabledChanged() { config.refreshSavedOptions(); }
+        function onCustomAccentChanged() { config.refreshSavedOptions(); }
+        function onCustomTintChanged() { config.refreshSavedOptions(); }
+        function onEffectLayersChanged() { config.refreshSavedOptions(); }
+        function onEffectStrengthChanged() { config.refreshSavedOptions(); }
+        function onSurfaceMaterialsChanged() { config.refreshSavedOptions(); }
+        function onFavoriteThemesChanged() { config.refreshSavedOptions(); }
+        function onStyleAppsChanged() { config.refreshSavedOptions(); }
+        function onDockAutoHideChanged() { config.refreshSavedOptions(); }
+        function onTouchGesturesEnabledChanged() { config.refreshSavedOptions(); }
+        function onShellNotificationsChanged() { config.refreshSavedOptions(); }
+        function onDoNotDisturbChanged() { config.refreshSavedOptions(); }
+        function onDesktopWidgetChanged() { config.refreshSavedOptions(); }
+        function onWidgetOrderChanged() { config.refreshSavedOptions(); }
+        function onWidgetEnabledChanged() { config.refreshSavedOptions(); }
+        function onWidgetPositionChanged() { config.refreshSavedOptions(); }
+        function onWidgetSizeChanged() { config.refreshSavedOptions(); }
+        function onWidgetClockFormatChanged() { config.refreshSavedOptions(); }
+        function onWidgetShowMascotChanged() { config.refreshSavedOptions(); }
+        function onCalendarWeekStartChanged() { config.refreshSavedOptions(); }
+        function onTasksShowCompletedChanged() { config.refreshSavedOptions(); }
+        function onTasksChanged() { config.refreshSavedOptions(); }
+        function onMediaArtworkModeChanged() { config.refreshSavedOptions(); }
+        function onMediaSeekStepChanged() { config.refreshSavedOptions(); }
+        function onWeatherEnabledChanged() { config.refreshSavedOptions(); }
+        function onWeatherLocationNameChanged() { config.refreshSavedOptions(); }
+        function onWeatherLatitudeChanged() { config.refreshSavedOptions(); }
+        function onWeatherLongitudeChanged() { config.refreshSavedOptions(); }
+        function onWeatherUnitsChanged() { config.refreshSavedOptions(); }
+        function onWeatherSceneModeChanged() { config.refreshSavedOptions(); }
+        function onWeatherAnimationsChanged() { config.refreshSavedOptions(); }
+        function onWeatherIntensityChanged() { config.refreshSavedOptions(); }
+        function onFocusMinutesChanged() { config.refreshSavedOptions(); }
+        function onBreakMinutesChanged() { config.refreshSavedOptions(); }
+        function onIslandEnabledChanged() { config.refreshSavedOptions(); }
+        function onIslandShowMediaChanged() { config.refreshSavedOptions(); }
+        function onIslandShowTimerChanged() { config.refreshSavedOptions(); }
+        function onIslandShowVolumeChanged() { config.refreshSavedOptions(); }
+        function onIslandShowNoticesChanged() { config.refreshSavedOptions(); }
+        function onIslandAutoCollapseSecondsChanged() { config.refreshSavedOptions(); }
+        function onIslandWidthChanged() { config.refreshSavedOptions(); }
+        function onMemoChanged() { config.refreshSavedOptions(); }
+        function onTipsSeenChanged() { config.refreshSavedOptions(); }
+        function onStartHintShownChanged() { config.refreshSavedOptions(); }
+        function onTimerSessionChanged() { config.refreshSavedOptions(); }
+        function onPinnedAppsChanged() { config.refreshSavedOptions(); }
+        function onRecentAppsChanged() { config.refreshSavedOptions(); }
+        function onFontChoiceChanged() { config.refreshSavedOptions(); }
+        function onUseSystemFontChanged() { config.refreshSavedOptions(); }
+        function onAnimationsEnabledChanged() { config.refreshSavedOptions(); }
+        function onReducedMotionChanged() { config.refreshSavedOptions(); }
+        function onPressResponseChanged() { config.refreshSavedOptions(); }
+        function onMotionStrengthChanged() { config.refreshSavedOptions(); }
+        function onSpeedChanged() { config.refreshSavedOptions(); }
+        function onMotionDistanceChanged() { config.refreshSavedOptions(); }
+        function onMotionSchemaChanged() { config.refreshSavedOptions(); }
+        function onMotionBaseChanged() { config.refreshSavedOptions(); }
+        function onMotionDessertChanged() { config.refreshSavedOptions(); }
+        function onMotionOverridesChanged() { config.refreshSavedOptions(); }
+        function onMotionRecipesChanged() { config.refreshSavedOptions(); }
+        function onEdgeRadiusChanged() { config.refreshSavedOptions(); }
+        function onRoundedEdgesChanged() { config.refreshSavedOptions(); }
+        function onFadesChanged() { config.refreshSavedOptions(); }
+        function onCustomProfilesChanged() { config.refreshSavedOptions(); }
+    }
     // Plain holder: successful persistence installs the exact requested
     // object before pendingOptions is cleared, preserving identity.
     readonly property var savedSnapshot: ({value: null})
@@ -541,13 +634,20 @@ Scope {
         // Only changed values are assigned: an unrelated save (memo, a recent
         // app) must not hand every array and object a new identity and wake
         // every binding, repaint and MotionStyle that reads them.
-        for (const key of Object.keys(values)) {
-            if (key === "tasks") {
-                // Task delegates follow the identity of the queued list.
-                if (config.tasks !== values.tasks) config.tasks = values.tasks;
-            } else if (!SettingsSchema.sameValue(config[key], values[key])) {
-                config[key] = SettingsSchema.clone(values[key]);
+        const outer = applyingOptions;
+        applyingOptions = true;
+        try {
+            for (const key of Object.keys(values)) {
+                if (key === "tasks") {
+                    // Task delegates follow the identity of the queued list.
+                    if (config.tasks !== values.tasks) config.tasks = values.tasks;
+                } else if (!SettingsSchema.sameValue(config[key], values[key])) {
+                    config[key] = SettingsSchema.clone(values[key]);
+                }
             }
+        } finally {
+            applyingOptions = outer;
+            refreshSavedOptions();
         }
     }
     function propertyOptions() {
@@ -637,7 +737,7 @@ Scope {
             customProfiles: config.customProfiles
         };
     }
-    // Side-effect-free getter. The savedPropertyOptions binding retains its
+    // Side-effect-free getter. The published snapshot retains its
     // identity until a persisted property changes; the last committed request
     // retains identity through a successful save.
     function savedOptions() {
@@ -972,6 +1072,8 @@ Scope {
         return setOption("motionRecipes", recipes);
     }
     Component.onCompleted: {
+        snapshotReady = true;
+        refreshSavedOptions();
         // The blocking read reports loaded/loadFailed before text() returns.
         const raw = store.text();
         loadSettings(raw, storeLoadState);
