@@ -183,6 +183,20 @@ QtObject {
 QtObject {
     id: harness
     property QtObject monitor: StandaloneWindowMonitor {}
+    property QtObject audio: QtObject {
+        property bool sinkReady: true
+        property int percent: 30
+        property bool muted: false
+        property int writes: 0
+        property bool acceptWrite: true
+        function requestSound(verb,arg) {
+            writes++;
+            const level=Number(arg);
+            if (acceptWrite) percent=level;
+            return {id:1,level:level,muted:muted};
+        }
+        function soundObservation(expected) { return {matches:percent===expected.level,value:{sound:{value:percent,muted:muted}}}; }
+    }
     property QtObject shared: DeviceState { eventFields: harness.monitor.deviceFields }
     property QtObject first: ActionScreen { deviceState: harness.shared; taskMonitor: harness.monitor }
     property QtObject second: ActionScreen { deviceState: harness.shared; taskMonitor: harness.monitor }
@@ -200,6 +214,7 @@ QtObject {
         self.assertIsNotNone(self.harness)
         self.state = self.harness.property("shared")
         self.monitor = self.harness.property("monitor")
+        self.audio = self.harness.property("audio")
         self.daemon = self.monitor.findChild(QObject, "standaloneDaemon")
         self.a = self.harness.property("first")
         self.b = self.harness.property("second")
@@ -247,6 +262,21 @@ QtObject {
              "requestId":request["requestId"],"ok":ok,"error":error,
              "value":{"wifi":{"enabled":enabled,"name":""},"radioControl":True,"radioSetting":enabled}}))
         QTest.qWait(10)
+
+    def test_native_volume_holds_lease_until_observed_without_cli(self):
+        self.enable_native_radios()
+        self.a.setProperty("liveVolume",self.audio)
+        self.b.setProperty("liveVolume",self.audio)
+        call(self.a,"runAction","volume","70")
+        self.assertEqual(self.audio.property("writes"),1)
+        self.assertTrue(self.state.property("mutationBusy"))
+        self.assertEqual(self.worker_a.property("starts"),0)
+        call(self.b,"runAction","brightness","50")
+        self.assertEqual(self.worker_b.property("starts"),0)
+        QTest.qWait(220)
+        self.assertEqual(self.command(self.worker_b),["brightness","50"])
+        self.assertEqual(value(self.state,"value")["sound"]["value"],70)
+        self.assertEqual(self.worker_a.property("starts"),0)
 
     def test_paired_device_list_reuses_live_record(self):
         self.enable_native_radios()

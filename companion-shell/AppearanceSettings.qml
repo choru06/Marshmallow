@@ -341,8 +341,16 @@ GridLayout {
                     id: radiusEditor
                     objectName: "edgeRadiusEditor"
                     Layout.fillWidth: true
-                    active: settings.theme.editingOptions.roundedEdges === true
+                    // Defer mounting/unmounting to avoid reentering the
+                    // editingOptions evaluation while a slider loses focus.
+                    active: false
                     visible: active
+                    function sync() { active = settings.theme.editingOptions.roundedEdges === true; }
+                    Component.onCompleted: Qt.callLater(sync)
+                    Connections {
+                        target: settings.theme
+                        function onEditingOptionsChanged() { Qt.callLater(radiusEditor.sync); }
+                    }
                     sourceComponent: AdjustRow {
                         theme: settings.theme
                         title: "반경"

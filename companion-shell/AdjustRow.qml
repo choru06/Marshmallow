@@ -67,8 +67,8 @@ Item {
                 // value). A refused one has not: put the thumb back on what is in effect.
                 Qt.callLater(row.reconcile);
             }
-            onPressedChanged: if (!pressed) commit()
-            onMoved: if (!pressed) commit()
+            onPressedChanged: if (!pressed && row.visible && row.enabled) commit()
+            onMoved: if (!pressed && row.visible && row.enabled) commit()
             background: Item {
                 Rectangle {
                     anchors.fill: parent

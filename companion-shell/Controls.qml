@@ -888,6 +888,7 @@ Item {
                             required property string modelData
                             theme: controls.theme
                             Layout.fillWidth: true
+                            objectName: "powerProfile-" + modelData
                             text: (controls.device && controls.device.powerProfile === modelData ? "✓ " : "") + ({"power-saver":"절전","balanced":"균형","performance":"성능"})[modelData]
                             plain: true
                             onClicked: controls.stateModel.runAction("power-profile", modelData)
