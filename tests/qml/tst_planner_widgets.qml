@@ -116,7 +116,9 @@ Item {
         }
         function test_calendar_locale_and_week_start_override() {
             compare(calendar.firstWeekday, 1, "British locale starts Monday");
-            compare(findChild(calendar, "calendarSelectedDate").text, "Wednesday, 28 February 2024", "a calendar date never exposes the internal noon time");
+            compare(findChild(calendar, "calendarSelectedDate").text, Qt.locale("ko_KR").toString(new Date(2024, 1, 28, 12), Qt.locale("ko_KR").dateFormat(Locale.LongFormat)),
+                    "a calendar date never exposes the internal noon time");
+            verify(findChild(calendar, "calendarSelectedDate").text.indexOf("12:00") < 0);
             calendar.locale = Qt.locale("en_US");
             compare(calendar.firstWeekday, 0, "US locale starts Sunday");
             config.calendarWeekStart = "monday";
@@ -125,6 +127,18 @@ Item {
             compareDate(calendar.firstCell, 2024, 7, 26);
             config.calendarWeekStart = "sunday";
             compareDate(calendar.firstCell, 2024, 8, 1);
+        }
+        function test_calendar_names_match_the_korean_clock_on_any_system_locale() {
+            // The clock card and top bar always write dates in Korean. With an
+            // English (or any) system locale the calendar must not switch language.
+            for (const name of ["en_US", "de_DE", "ko_KR"]) {
+                calendar.locale = Qt.locale(name);
+                verify(findChild(calendar, "calendarMonth").text.indexOf("2월") >= 0, name + ": " + findChild(calendar, "calendarMonth").text);
+                verify(findChild(calendar, "calendarSelectedDate").text.indexOf("수요일") >= 0, name);
+            }
+            calendar.locale = Qt.locale("en_US");
+            compare(calendar.firstWeekday, 0, "the week still starts as the system locale says");
+            calendar.locale = Qt.locale("en_GB");
         }
         function test_calendar_keyboard_reveals_full_44px_dates_at_300px_width() {
             config.calendarWeekStart = "monday";
