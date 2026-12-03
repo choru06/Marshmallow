@@ -235,7 +235,9 @@ Item {
             config.setOption("flavour", "Lavender");
             submitDraft("두 번째 쓰기의 할 일");
             store.finishSave();
-            wait(0);
+            // The queued task write starts on the next event-loop turn; wait
+            // for it instead of assuming one wait(0) is enough (was flaky).
+            tryVerify(() => config.pendingOptions !== null && config.pendingOptions.tasks.length === 1);
             compare(config.flavour, "Lavender");
             compare(entry.readOnly, true);
             store.failSave();
@@ -286,6 +288,46 @@ Item {
             config.applyOptions(config.normalized({animationsEnabled: false, tasks: []}));
             wait(20);
             compare(findChild(tasks, "tasksCount").visible, false, "an empty list shows no zero counters");
+        }
+        function test_tasks_never_show_other_pages_messages() {
+            root.panel = "tasks";
+            config.applyThemeRecipe("grape-jelly");
+            finishWrites();
+            verify(config.settingsMessage !== "", "the theme page has its own message");
+            compare(findChild(tasks, "tasksStatus").text, "", "it is not shown as a task alert");
+            config.warn("설정을 저장하지 못했습니다.");
+            compare(findChild(tasks, "tasksStatus").text, "");
+            config.messageSticky = false;
+        }
+        function test_task_save_failure_is_reported_on_the_list() {
+            config.applyOptions(config.normalized({animationsEnabled: false, tasks: [{id: "a", text: "첫째", done: false}]}));
+            root.panel = "tasks";
+            wait(20);
+            verify(firstScreen.toggle("a"));
+            store.failSave();
+            verify(firstScreen.message.indexOf("저장하지 못했습니다") >= 0);
+            compare(secondScreen.message, "", "a list that saved nothing stays quiet");
+            tryCompare(config, "savingSettings", false);
+            config.messageSticky = false;
+        }
+        function test_several_deletions_can_all_be_undone() {
+            config.applyOptions(config.normalized({animationsEnabled: false, tasksShowCompleted: true,
+                tasks: [{id: "a", text: "첫째", done: false}, {id: "b", text: "둘째", done: false}, {id: "c", text: "셋째", done: false}]}));
+            root.panel = "tasks";
+            wait(20);
+            mouseClick(findChild(tasks, "taskDelete_a"));
+            finishWrites();
+            mouseClick(findChild(tasks, "taskDelete_b"));
+            finishWrites();
+            compare(config.tasks.map(item => item.id).join(","), "c");
+            mouseClick(findChild(tasks, "taskUndo"));
+            finishWrites();
+            compare(config.tasks.map(item => item.id).join(","), "b,c");
+            verify(findChild(tasks, "taskUndoRow").visible, "the older deletion is still offered");
+            mouseClick(findChild(tasks, "taskUndo"));
+            finishWrites();
+            compare(config.tasks.map(item => item.id).join(","), "a,b,c", "both come back in their places");
+            compare(findChild(tasks, "taskUndoRow").visible, false);
         }
         function test_memo_footer_shows_its_own_save_state_only() {
             root.panel = "memo";

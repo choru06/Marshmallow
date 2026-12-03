@@ -13,16 +13,17 @@ ColumnLayout {
     // may drop or commit the hand-added syllable while the field is read-only.
     property string submittedBase: ""
     property string submissionMessage: ""
-    // The last deleted task, offered back for a few seconds.
-    property var undoItem: null
-    property int undoIndex: -1
+    // Recently deleted tasks (newest last, up to five), offered back for a few
+    // seconds after the last deletion. undoItem is the one the button restores next.
+    property var undoStack: []
+    readonly property var undoItem: undoStack.length ? undoStack[undoStack.length - 1].item : null
     // 0 lists every task; a desktop card shows the first few and links to the page.
     property int rowLimit: 0
     readonly property var shownItems: rowLimit > 0 ? tasks.visibleItems.slice(0, rowLimit) : tasks.visibleItems
     readonly property int moreCount: tasks.visibleItems.length - shownItems.length
     signal showAllRequested()
     spacing: 10
-    Timer { id: undoWindow; interval: 6000; onTriggered: { widget.undoItem = null; widget.undoIndex = -1; } }
+    Timer { id: undoWindow; interval: 6000; onTriggered: widget.undoStack = [] }
     TasksState { id: tasks; theme: widget.theme }
 
     // The draft as shown: committed text plus a syllable still being composed.
@@ -65,11 +66,13 @@ ColumnLayout {
         }
     }
     function undoRemove() {
-        const item = undoItem;
-        undoWindow.stop();
-        undoItem = null;
-        if (item && tasks.restore(item, undoIndex)) Qt.callLater(() => widget.focusTask(item.id));
-        undoIndex = -1;
+        if (!undoStack.length) return;
+        const last = undoStack[undoStack.length - 1];
+        undoStack = undoStack.slice(0, -1);
+        // Keep offering the older deletions for a fresh few seconds.
+        if (undoStack.length) undoWindow.restart();
+        else undoWindow.stop();
+        if (tasks.restore(last.item, last.index)) Qt.callLater(() => widget.focusTask(last.item.id));
     }
     function focusTask(id) {
         for (let index = 0; index < rows.count; index++) {
@@ -87,8 +90,7 @@ ColumnLayout {
         const removedIndex = remove ? all.findIndex(item => item.id === id) : -1;
         const accepted = remove ? tasks.remove(id) : tasks.toggle(id);
         if (accepted && removed) {
-            undoItem = removed;
-            undoIndex = removedIndex;
+            undoStack = undoStack.concat([{item: removed, index: removedIndex}]).slice(-5);
             undoWindow.restart();
         }
         if (accepted) Qt.callLater(() => widget.focusTask(!remove && tasks.showCompleted ? id : next ? next.id : ""));
@@ -289,7 +291,9 @@ ColumnLayout {
     Text {
         Layout.fillWidth: true
         visible: text !== ""
-        text: widget.pendingAdd ? "저장 중…" : widget.submissionMessage || tasks.message || widget.theme.settingsMessage || ""
+        objectName: "tasksStatus"
+        // Only this list's own results: a theme or preset message from another sheet never shows here.
+        text: widget.pendingAdd ? "저장 중…" : widget.submissionMessage || tasks.message || ""
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
         color: widget.theme.berry
