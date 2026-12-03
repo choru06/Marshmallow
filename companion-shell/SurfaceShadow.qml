@@ -23,9 +23,9 @@ Item {
         id: raster
         objectName: "shadowRaster"
         antialiasing: true
-        // The canvas takes this item's size only in throttled steps and is
-        // stretched in between: Qt repaints a Canvas on every geometry change,
-        // which would otherwise mean every frame of a resize animation.
+        // Qt repaints a Canvas on every geometry change. A shadow that paints
+        // quickly follows every frame of a resize; a costly one (a sheet's)
+        // takes this item's size only in throttled steps and is stretched in between.
         property size rasterSize: Qt.size(0, 0)
         width: rasterSize.width
         height: rasterSize.height
@@ -37,13 +37,17 @@ Item {
             rasterSize = Qt.size(Math.max(0, shadow.width), Math.max(0, shadow.height));
             requestPaint();
         }
-        // A one-off size change paints at once; during a resize animation the
-        // raster follows at most every 90 ms, and once more at the final size.
+        // A one-off size change paints at once. During a resize animation a
+        // costly raster follows at most every 90 ms, and once more at the final size.
         property bool resizePending: false
+        property real paintMs: 0
+        property real throttleAboveMs: 4
+        property double paintStarted: 0
+        onPainted: paintMs = Date.now() - paintStarted
         function resized() {
             if (resizePaint.running) { resizePending = true; return; }
             syncRaster();
-            resizePaint.start();
+            if (paintMs > throttleAboveMs) resizePaint.start();
         }
         Timer {
             id: resizePaint
@@ -60,6 +64,7 @@ Item {
             function onToneChanged() { raster.requestPaint(); }
         }
         onPaint: {
+            paintStarted = Date.now();
             const p = getContext("2d");
             p.reset();
             p.clearRect(0, 0, raster.rasterSize.width, raster.rasterSize.height);

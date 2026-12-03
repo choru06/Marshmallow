@@ -1,7 +1,7 @@
 import QtQuick
 
 // Static, cached paint: no shaders, random noise or input handlers. Its only
-// timer throttles repaints while the surface is being resized.
+// timer throttles repaints of costly finishes while the surface is resized.
 // Texture lives at the edges so text and symbols keep a quiet centre.
 Canvas {
     id: finish
@@ -24,9 +24,10 @@ Canvas {
     // The paint reads the fill only through `dark` and whether there is a fill
     // at all, so press and hover colour fades never repaint the texture.
     readonly property bool filled: surfaceColor.a > 0
-    // The canvas takes the size of what it decorates only in throttled steps
-    // and is stretched in between: Qt repaints a Canvas on every geometry
-    // change, which would otherwise mean every frame of a resize animation.
+    // Qt repaints a Canvas on every geometry change. A finish that paints
+    // quickly (a button, the island) follows every frame of a resize, so its
+    // texture is never stretched. A costly one (a whole sheet) takes the size
+    // of what it decorates only in throttled steps and is stretched in between.
     property real targetWidth: parent ? parent.width : 0
     property real targetHeight: parent ? parent.height : 0
     property size rasterSize: Qt.size(0, 0)
@@ -40,13 +41,18 @@ Canvas {
         rasterSize = Qt.size(Math.max(0, targetWidth), Math.max(0, targetHeight));
         requestPaint();
     }
-    // A one-off size change paints at once; during a resize animation the
+    // A one-off size change paints at once. During a resize animation a costly
     // raster follows at most every 90 ms, and once more at the final size.
     property bool resizePending: false
+    // How long the last paint took, and the cost above which resizes are throttled.
+    property real paintMs: 0
+    property real throttleAboveMs: 4
+    property double paintStarted: 0
+    onPainted: paintMs = Date.now() - paintStarted
     function resized() {
         if (resizePaint.running) { resizePending = true; return; }
         syncRaster();
-        resizePaint.start();
+        if (paintMs > throttleAboveMs) resizePaint.start();
     }
     Timer {
         id: resizePaint
@@ -76,6 +82,7 @@ Canvas {
     }
 
     onPaint: {
+        paintStarted = Date.now();
         const p = getContext("2d");
         p.reset();
         const w = rasterSize.width, h = rasterSize.height;

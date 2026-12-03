@@ -47,8 +47,29 @@ Item {
             wait(400);
             verify(finishPaints.count <= 1, "repainted " + finishPaints.count + " times for colour changes");
         }
-        function test_resize_animation_repaints_a_few_times_and_ends_exact() {
+        // A finish that paints quickly follows every frame: never a stretched texture.
+        function test_cheap_finish_is_never_stretched_while_resizing() {
             const surface = make();
+            const finish = findChild(surface, "materialFinish");
+            verify(finish.paintMs <= finish.throttleAboveMs, "a button's finish is cheap (" + finish.paintMs + " ms)");
+            grow.target = surface;
+            grow.restart();
+            let checked = 0;
+            while (grow.running) {
+                wait(16);
+                if (!grow.running) break;
+                // The raster is resized in the same turn as the surface.
+                compare(finish.width, surface.width, "raster follows the surface");
+                checked += 1;
+            }
+            verify(checked >= 5);
+            wait(100);
+            compare(finish.width, 420);
+        }
+        // A costly finish (a whole sheet) is throttled and stretched in between.
+        function test_costly_resize_animation_repaints_a_few_times_and_ends_exact() {
+            const surface = make();
+            findChild(surface, "materialFinish").throttleAboveMs = -1;
             grow.target = surface;
             grow.restart();
             tryCompare(grow, "running", false, 2000);
