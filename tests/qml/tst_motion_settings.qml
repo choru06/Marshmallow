@@ -87,6 +87,45 @@ Item {
             compare(config.reducedMotion, true);
             compare(config.animationsEnabled, false);
         }
+        function test_individual_reset_and_changed_filter() {
+            config.setMotionOption("gestureMass", 1.8);
+            config.setMotionOption("gestureStiffness", 1.5);
+            settleSettings();
+            tap("motionChangedOnly");
+            verify(studio.changedOnly);
+            verify(part("motion-gestureMass").visible);
+            verify(!part("motion-gestureResistance").visible);
+            tap("motionReset-gestureMass");
+            compare(config.motionValue("gestureMass"), 1);
+            compare(config.motionValue("gestureStiffness"), 1.5);
+            verify(!part("motion-gestureMass").visible);
+            verify(config.canUndoMotion);
+            config.undoMotion();
+            settleSettings();
+            compare(config.motionValue("gestureMass"), 1.8);
+            verify(part("motion-gestureMass").visible);
+        }
+        function test_recipe_exchange_saves_without_applying_and_rejects_duplicates() {
+            config.setMotionOption("gestureMass", 1.8);
+            settleSettings();
+            part("motionRecipeName").text = "교환 조합";
+            tap("motionExchangeToggle");
+            tap("motionExportRecipe");
+            const editor = part("motionRecipeExchange");
+            const exported = editor.text;
+            verify(exported.includes("marshmallow-motion-recipe"));
+            config.resetMotionOption("gestureMass");
+            settleSettings();
+            tap("motionImportRecipe");
+            compare(config.motionRecipes.length, 1);
+            compare(config.motionRecipes[0].motionOverrides.gestureMass, 1.8);
+            compare(config.motionValue("gestureMass"), 1);
+            verify(!config.importMotionRecipe(exported));
+            compare(config.motionRecipes.length, 1);
+            config.applyMotionRecipe(0);
+            settleSettings();
+            compare(config.motionValue("gestureMass"), 1.8);
+        }
         function test_keyboard_slider_updates_saved_custom_value() {
             const speed = part("motion-speed");
             show(speed);

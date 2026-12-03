@@ -1025,6 +1025,26 @@ Scope {
         overrides[key] = value;
         return setOption("motionOverrides", Motion.normalizeOverrides(overrides));
     }
+    function resetMotionOption(key) {
+        const defaultValue = Motion.defaultValue(key);
+        return defaultValue !== undefined && setMotionOption(key, defaultValue);
+    }
+    function exportMotionRecipe(name) { return Motion.exportRecipe(currentOptions(), name); }
+    function importMotionRecipe(text) {
+        let recipe;
+        try { recipe = Motion.importRecipe(text); }
+        catch (error) { showMessage(error.message); return false; }
+        const recipes = currentOptions().motionRecipes.slice();
+        if (recipes.some(item => item.name === recipe.name)) {
+            showMessage("같은 이름의 조합이 있습니다. JSON 이름을 바꾼 뒤 다시 가져오세요.");
+            return false;
+        }
+        if (recipes.length >= 4) {
+            showMessage("조합은 4개까지 저장됩니다. 기존 조합을 정리한 뒤 가져오세요.");
+            return false;
+        }
+        return setOptions({motionRecipes: recipes.concat([recipe])}, "조합을 저장했습니다. 불러오기를 누르면 적용됩니다.");
+    }
     function resetMotionOverrides() {
         return setOptions({speed: 1, motionStrength: 1, motionDistance: Design.travel, motionOverrides: {}});
     }

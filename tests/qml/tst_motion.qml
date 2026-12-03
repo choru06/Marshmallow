@@ -78,6 +78,27 @@ Item {
             compare(TestFileStore.reentrantOperations, 0, "native FileView callbacks are never reentered");
         }
 
+        function test_recipe_exchange_strict_and_private() {
+            const settings = {motionBase: "apple", motionDessert: "mochi", speed: 1.5,
+                motionStrength: 1.1, motionDistance: 20, reducedMotion: true,
+                motionOverrides: {gestureVelocityDeformation: 0.8, gestureSpringModel: "mechanical"}};
+            const exported = Motion.exportRecipe(settings, "공유 조합");
+            const imported = Motion.importRecipe(exported);
+            compare(imported.name, "공유 조합");
+            compare(imported.motionBase, "apple");
+            compare(imported.motionOverrides.gestureVelocityDeformation, 0.8);
+            verify(!exported.includes("reducedMotion"));
+            const invalid = JSON.parse(exported);
+            invalid.recipe.motionOverrides.gestureMass = 999;
+            verifyException(function() { Motion.importRecipe(JSON.stringify(invalid)); });
+            invalid.recipe.motionOverrides = {unknown: 1};
+            verifyException(function() { Motion.importRecipe(JSON.stringify(invalid)); });
+            invalid.recipe.motionOverrides = {};
+            invalid.recipe.reducedMotion = true;
+            verifyException(function() { Motion.importRecipe(JSON.stringify(invalid)); });
+            verifyException(function() { Motion.importRecipe(" ".repeat(17000)); });
+            compare(Motion.changedControls(settings).length, 4);
+        }
         function test_island_axes_and_bounded_pose_velocity() {
             compare(Motion.boundedPoseVelocity(0, -20, 0, 100), 0);
             compare(Motion.boundedPoseVelocity(0, 20, 0, 100), 20);

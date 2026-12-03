@@ -179,6 +179,59 @@ function recipe(settings, name) {
     };
 }
 
+function defaultValue(key) {
+    var control = definition(key);
+    if (control) return control.defaultValue;
+    if (key === "ambientEnabled") return true;
+    return choices.some(function(choice) { return choice.key === key; }) ? "auto" : undefined;
+}
+
+function changedControls(settings) {
+    return controls.filter(function(control) { return value(settings, control.key) !== control.defaultValue; });
+}
+
+function exportRecipe(settings, name) {
+    return JSON.stringify({format: "marshmallow-motion-recipe", version: 1,
+        recipe: recipe(settings, typeof name === "string" && name.trim() ? name : "내 움직임")}, null, 2);
+}
+
+// Exchange only motion fields. Never accept a whole appearance profile or
+// import accessibility, shell commands, files, or other user configuration.
+// Unlike migration, explicit import rejects unknown or invalid values.
+function importRecipe(text) {
+    function fail(message) { throw new Error(message); }
+    if (typeof text !== "string" || text.length > 16384 || !text.trim())
+        fail("레시피 JSON은 1–16,384자여야 합니다.");
+    var wrapper;
+    try { wrapper = JSON.parse(text); } catch (_) { fail("올바른 레시피 JSON이 아닙니다."); }
+    if (!record(wrapper) || wrapper.format !== "marshmallow-motion-recipe" || wrapper.version !== 1
+        || Object.keys(wrapper).some(function(key) { return !["format", "version", "recipe"].includes(key); }))
+        fail("지원하지 않는 레시피 형식 또는 버전입니다.");
+    var input = wrapper.recipe;
+    var allowed = ["name", "motionBase", "motionDessert", "motionOverrides", "speed", "motionStrength", "motionDistance"];
+    if (!record(input) || Object.keys(input).some(function(key) { return !allowed.includes(key); })
+        || !allowed.every(function(key) { return Object.prototype.hasOwnProperty.call(input, key); }))
+        fail("레시피에 필요한 값이 없거나 지원하지 않는 항목이 있습니다.");
+    if (typeof input.name !== "string" || !input.name.trim() || input.name.trim().length > 40
+        || !bases.some(function(item) { return item.id === input.motionBase; })
+        || !desserts.some(function(item) { return item.id === input.motionDessert; }) || !record(input.motionOverrides))
+        fail("레시피 이름 또는 기본 조합이 올바르지 않습니다.");
+    function valid(key, candidate) {
+        var d = definition(key);
+        if (d) return typeof candidate === "number" && Number.isFinite(candidate) && candidate >= d.min && candidate <= d.max;
+        if (key === "ambientEnabled") return typeof candidate === "boolean";
+        var c = choices.find(function(item) { return item.key === key; });
+        return !!c && c.options.some(function(item) { return item.id === candidate; });
+    }
+    for (var key of ["speed", "motionStrength", "motionDistance"])
+        if (!valid(key, input[key])) fail("범위를 벗어난 값: " + key);
+    for (var key of Object.keys(input.motionOverrides)) {
+        if (["speed", "motionStrength", "motionDistance"].includes(key) || !valid(key, input.motionOverrides[key]))
+            fail("지원하지 않거나 범위를 벗어난 설정: " + key);
+    }
+    return recipe(input, input.name);
+}
+
 // The undo history and recipe application deliberately exclude accessibility,
 // colour/font preferences, and the saved recipe library itself.
 function snapshot(settings) {

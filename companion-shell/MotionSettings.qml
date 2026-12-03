@@ -15,6 +15,10 @@ Item {
     property var requestedRecipe: null
     // Fine tuning is a second level; rhythm and texture cover the common choice.
     property bool tuningOpen: false
+    property bool changedOnly: false
+    property bool exchangeOpen: false
+    readonly property var changedControls: Recipes.changedControls(options)
+    function isModified(key) { return Recipes.value(options, key) !== Recipes.defaultValue(key); }
     // Switches show and flip the pending value; reading the saved one would
     // drop a second tap that lands while the first write is still in flight.
     readonly property var options: theme.editingOptions
@@ -252,6 +256,8 @@ Item {
         id: row
         required property var definition
         readonly property real selectedValue: studio.theme.motionValue(definition.key)
+        readonly property bool modified: studio.isModified(definition.key)
+        visible: !studio.changedOnly || modified
         property bool ready: false
         property bool awaitingSave: false
         Layout.fillWidth: true
@@ -304,6 +310,22 @@ Item {
                 font.pixelSize: studio.theme.typeScale.control
                 font.weight: Font.DemiBold
             }
+            TouchButton {
+                objectName: "motionReset-" + row.definition.key
+                theme: studio.theme
+                visible: row.modified
+                Layout.preferredWidth: 48
+                Layout.preferredHeight: 48
+                plain: true
+                symbol: "edit-undo"
+                label: row.definition.label + " 기본값 " + studio.formatValue(row.definition.defaultValue, row.definition.unit)
+                onClicked: {
+                    slider.value = row.definition.defaultValue;
+                    row.awaitingSave = true;
+                    if (!studio.theme.resetMotionOption(row.definition.key)) row.awaitingSave = false;
+                    Qt.callLater(row.reconcile);
+                }
+            }
         }
         Slider {
             id: slider
@@ -347,6 +369,7 @@ Item {
     component ControlGroup: ColumnLayout {
         id: controlGroup
         required property string groupName
+        visible: !studio.changedOnly || studio.changedControls.some(control => control.group === groupName)
         Layout.fillWidth: true
         spacing: 8
         Caption { text: controlGroup.groupName; Accessible.role: Accessible.Heading }
@@ -492,6 +515,20 @@ Item {
                         visible: studio.tuningOpen && !studio.spatial
                         text: !studio.theme.animationsEnabled ? "애니메이션이 꺼져 있어 바꿀 수 없습니다. 값은 그대로 보관됩니다."
                             : "움직임 줄이기 중에는 이동 관련 값을 바꿀 수 없습니다. 값은 그대로 보관됩니다."
+                    }
+                    TouchButton {
+                        objectName: "motionChangedOnly"
+                        theme: studio.theme
+                        Layout.fillWidth: true
+                        visible: studio.tuningOpen
+                        text: studio.changedOnly ? "모든 설정 보기" : "변경된 숫자 설정만 보기 (" + studio.changedControls.length + ")"
+                        Accessible.checkable: true
+                        Accessible.checked: studio.changedOnly
+                        onClicked: studio.changedOnly = !studio.changedOnly
+                    }
+                    Caption {
+                        visible: studio.tuningOpen && studio.changedOnly && studio.changedControls.length === 0
+                        text: "변경된 숫자 설정이 없습니다. 위쪽의 방식 선택은 계속 표시됩니다."
                     }
                     Repeater {
                         model: studio.tuningOpen ? Recipes.choices : []
@@ -692,6 +729,65 @@ Item {
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+                    TouchButton {
+                        objectName: "motionExchangeToggle"
+                        theme: studio.theme
+                        Layout.fillWidth: true
+                        text: studio.exchangeOpen ? "레시피 공유 닫기" : "레시피 공유 (JSON)"
+                        Accessible.checkable: true
+                        Accessible.checked: studio.exchangeOpen
+                        onClicked: studio.exchangeOpen = !studio.exchangeOpen
+                    }
+                    ColumnLayout {
+                        visible: studio.exchangeOpen
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Caption { text: "움직임 값만 공유합니다. 가져온 조합은 저장만 하며, 불러오기를 눌러야 적용됩니다." }
+                        TouchButton {
+                            objectName: "motionExportRecipe"
+                            theme: studio.theme
+                            Layout.fillWidth: true
+                            text: "현재 레시피 내보내기"
+                            enabled: !studio.theme.savingSettings
+                            onClicked: recipeExchange.text = studio.theme.exportMotionRecipe(recipeName.text)
+                        }
+                        TextArea {
+                            id: recipeExchange
+                            objectName: "motionRecipeExchange"
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 180
+                            clip: true
+                            selectByMouse: true
+                            wrapMode: TextEdit.WrapAnywhere
+                            placeholderText: "레시피 JSON을 붙여넣거나 내보내세요."
+                            Accessible.name: "움직임 레시피 JSON"
+                            font.family: studio.theme.fontFamily
+                            font.pixelSize: studio.theme.typeScale.caption
+                            color: studio.theme.ink
+                            selectionColor: studio.theme.berry
+                            selectedTextColor: studio.theme.paper
+                            background: Rectangle { radius: studio.corner(12); color: studio.theme.card; border.width: 1; border.color: studio.theme.tint }
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            TouchButton {
+                                objectName: "motionCopyRecipe"
+                                theme: studio.theme
+                                Layout.fillWidth: true
+                                text: "복사"
+                                enabled: recipeExchange.length > 0
+                                onClicked: { recipeExchange.selectAll(); recipeExchange.copy(); }
+                            }
+                            TouchButton {
+                                objectName: "motionImportRecipe"
+                                theme: studio.theme
+                                Layout.fillWidth: true
+                                text: "조합으로 저장"
+                                enabled: recipeExchange.length > 0 && recipeExchange.length <= 16384 && !studio.theme.savingSettings
+                                onClicked: studio.theme.importMotionRecipe(recipeExchange.text)
                             }
                         }
                     }
