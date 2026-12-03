@@ -87,10 +87,10 @@ FocusScope {
     property bool backHandoff: false
     // Input remains direct up to the detent; paint resistance thereafter
     // uses the same value on the last drag frame and the first release frame.
-    readonly property var verticalResponse: motion.dragResponse(dismissGesture.translation, dismissGesture.commitDistance)
-    readonly property var horizontalResponse: motion.dragResponse(backSwipe.translation, backSwipe.commitDistance)
-    readonly property real liveY: gestureBaseY + verticalResponse.offset
-    readonly property real liveX: Math.max(0, Math.min(panel.width * 0.35, gestureBaseX + horizontalResponse.offset))
+    readonly property var verticalResponse: motion.dragResponse(dismissGesture.translation, dismissGesture.commitDistance, gestureBaseY)
+    readonly property var horizontalResponse: motion.dragResponse(backSwipe.translation, backSwipe.commitDistance, gestureBaseX)
+    readonly property real liveY: verticalResponse.offset
+    readonly property real liveX: Math.max(0, Math.min(panel.width * 0.35, horizontalResponse.offset))
     readonly property real dragY: positionalMotion ? (gestureClosing ? closingOffset
         : dismissGesture.active ? liveY : restingY) : 0
     readonly property real dragX: positionalMotion ? (backSwipe.active ? liveX : restingX) : 0

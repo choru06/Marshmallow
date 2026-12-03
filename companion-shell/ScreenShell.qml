@@ -1391,9 +1391,9 @@ Scope {
         readonly property real fadeAmount: dockTransition.fadeAmount
         property real restingSwipeOffset: 0
         property real swipeStartOffset: 0
-        readonly property var swipeResponse: dockMotion.dragResponse(dockSwipe.translation, dockSwipe.commitDistance)
+        readonly property var swipeResponse: dockMotion.dragResponse(dockSwipe.translation, dockSwipe.commitDistance, swipeStartOffset)
         function liveSwipeOffset() {
-            return Math.max(-88, Math.min(64, swipeStartOffset + swipeResponse.offset));
+            return Math.max(-88, Math.min(64, swipeResponse.offset));
         }
         readonly property real targetSwipeOffset: dockMotion.spatial && scene.dockShown && dockSwipe.active ? liveSwipeOffset() : 0
         readonly property real swipeOffset: !dockMotion.spatial ? 0 : dockSwipe.active ? liveSwipeOffset() : restingSwipeOffset

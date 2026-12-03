@@ -8,6 +8,7 @@ Item {
     id: preview
     required property var theme
     property string mode: "sheet"
+    property string gestureChannel: "sheet"
     property bool compact: false
     property bool open: true
     property real reveal: 1
@@ -24,7 +25,8 @@ Item {
         id: motion
         objectName: "motionPreviewStyle"
         theme: preview.theme
-        channel: preview.mode === "press" ? "controls" : preview.mode === "dock" ? "dock" : "sheet"
+        channel: preview.mode === "gesture" ? preview.gestureChannel
+            : preview.mode === "press" ? "controls" : preview.mode === "dock" ? "dock" : "sheet"
         onSignatureChanged: preview.reset()
     }
     function reset(showSample) {
@@ -143,6 +145,16 @@ Item {
             options: [["sheet", "패널"], ["press", "눌림"], ["dock", "독"], ["gesture", "스와이프"]]
             current: preview.mode
             onChosen: value => preview.mode = value
+        }
+        Segmented {
+            objectName: "motionGestureChannels"
+            theme: preview.theme
+            Layout.fillWidth: true
+            visible: preview.mode === "gesture"
+            label: "스와이프 영역"
+            options: [["sheet", "패널"], ["dock", "독"], ["launcher", "앱"], ["notifications", "알림"]]
+            current: preview.gestureChannel
+            onChosen: value => preview.gestureChannel = value
         }
         Rectangle {
             id: stage

@@ -246,6 +246,23 @@ Item {
             compare(clicked.count, 0);
             compare(swipe.pressed, false);
         }
+        function test_visual_velocity_handles_bursts_reversals_and_pause() {
+            compare(Gesture.visualVelocitySample(0, 16, 0), 2000);
+            compare(Gesture.visualVelocitySample(2000, -16, 8), -2000);
+            compare(Gesture.visualVelocitySample(2000, 500, 1) <= 4000, true);
+            compare(Gesture.visualVelocitySample(2000, 20, -1), 0);
+            compare(Gesture.visualVelocitySample(2000, 20, 151), 0);
+            compare(Gesture.releaseVisualVelocity(1200, 24), 1200);
+            compare(Gesture.releaseVisualVelocity(1200, 62), 600);
+            compare(Gesture.releaseVisualVelocity(-1200, 62), -600);
+            compare(Gesture.releaseVisualVelocity(1200, 100), 0);
+            let previous = 1200;
+            for (let age = 0; age <= 100; age++) {
+                const speed = Gesture.releaseVisualVelocity(1200, age);
+                verify(speed <= previous && speed >= 0);
+                previous = speed;
+            }
+        }
         function test_flick_policy_uses_direction_and_minimum_travel() {
             compare(Gesture.commitDirection(40, 900, 0, 88, 28, 650), 1, "a deliberate short flick completes");
             compare(Gesture.commitDirection(-40, -900, 0, 88, 28, 650), -1);

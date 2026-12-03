@@ -40,8 +40,8 @@ FocusScope {
     }
     readonly property bool moving: notificationMotion.spatial
     readonly property bool interacting: contact.active || swipe.pressed || swipe.active || hover.hovered || card.activeFocus
-    readonly property var dragResponse: notificationMotion.dragResponse(swipe.translation, swipe.commitDistance)
-    readonly property real liveOffset: gestureStartOffset + dragResponse.offset
+    readonly property var dragResponse: notificationMotion.dragResponse(swipe.translation, swipe.commitDistance, gestureStartOffset)
+    readonly property real liveOffset: dragResponse.offset
     readonly property real dragOffset: moving ? (swipe.active ? liveOffset : restingOffset) : 0
     readonly property point entranceOffset: Qt.point(notificationMotion.entryX * (1 - entranceProgress), notificationMotion.entryY * (1 - entranceProgress))
     readonly property real swipeProgress: Math.min(1, Math.abs(dragOffset) / swipe.commitDistance)

@@ -841,8 +841,11 @@ ColumnLayout {
         property real settleScale: 1
         property real restingDrag: 0
         property real initialDrag: 0
-        readonly property real dragOffset: !launcherMotion.spatial ? 0 : categorySwipe.active
-            ? initialDrag + Math.max(-28, Math.min(28, categorySwipe.translation * 0.25)) : restingDrag
+        readonly property var dragResponse: launcherMotion.dragResponse(categorySwipe.translation * 0.25,
+            categorySwipe.commitDistance * 0.25, initialDrag)
+        readonly property real liveDrag: Math.max(Math.min(-28, initialDrag), Math.min(Math.max(28, initialDrag), dragResponse.offset))
+        readonly property real dragOffset: !launcherMotion.spatial ? 0 : categorySwipe.active ? liveDrag : restingDrag
+        readonly property real dragVelocity: Math.abs(liveDrag) >= 28 ? 0 : categorySwipe.visualVelocity * 0.25 * dragResponse.gain
         SwipeGesture {
             id: categorySwipe
             objectName: "categorySwipe"
@@ -860,10 +863,10 @@ ColumnLayout {
                 } else if (!active) Qt.callLater(() => { if (!categorySwipe.pressed) library.returnCategoryDrag(); });
             }
             onActiveChanged: if (!active)
-                gridFrame.restingDrag = gridFrame.initialDrag + Math.max(-28, Math.min(28, translation * 0.25))
-            // The grid moves at one quarter of pointer speed, and stops at its cap.
-            onCanceled: library.returnCategoryDrag(Math.abs(translation) >= 112 ? 0 : visualVelocity * 0.25)
-            onCommitted: direction => library.chooseCategory(library.categoryIndex + (direction < 0 ? 1 : -1), direction < 0 ? 1 : -1, Math.abs(translation) >= 112 ? 0 : visualVelocity * 0.25)
+                gridFrame.restingDrag = gridFrame.liveDrag
+            // The quarter-speed grid has its own resistance and travel cap.
+            onCanceled: library.returnCategoryDrag(gridFrame.dragVelocity)
+            onCommitted: direction => library.chooseCategory(library.categoryIndex + (direction < 0 ? 1 : -1), direction < 0 ? 1 : -1, gridFrame.dragVelocity)
         }
         GridView {
             id: grid

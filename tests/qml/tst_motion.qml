@@ -78,6 +78,48 @@ Item {
             compare(TestFileStore.reentrantOperations, 0, "native FileView callbacks are never reentered");
         }
 
+        function test_channel_gesture_tuning_isolated_and_round_trips() {
+            const theme = config({motionOverrides: {gestureSpring: 1.2, gestureResistance: 0.6}});
+            const dock = style(theme, "dock");
+            const sheet = style(theme, "sheet");
+            const toast = style(theme, "notifications");
+            const launcher = style(theme, "launcher");
+            const before = [dock.signature, sheet.signature, launcher.signature];
+            const toastBefore = toast.signature;
+            verify(theme.setMotionOption("notificationsGestureSpring", 0));
+            verify(theme.setMotionOption("notificationsGestureResistance", 2));
+            settle(theme);
+            compare([dock.signature, sheet.signature, launcher.signature], before);
+            verify(toast.signature !== toastBefore);
+            compare(toast.resolved.gestureSpring, 0);
+            compare(toast.resolved.gestureResistance, 1.2);
+            compare(dock.resolved.gestureSpring, 1.2);
+            const recipe = Motion.recipe(theme, "Channels");
+            compare(recipe.motionOverrides.notificationsGestureSpring, 0);
+            compare(recipe.motionOverrides.notificationsGestureResistance, 2);
+            compare(Motion.resolve(recipe, "notifications").gestureSpring, 0);
+            compare(Motion.resolve(recipe, "sheet").gestureResistance, 0.6);
+        }
+        function test_anchored_resistance_retains_pose_and_local_gain() {
+            for (const resistance of [0, 0.4, 1, 2]) {
+                for (const raw of [-300, -150, -88, -40, 0, 40, 88, 150, 300]) {
+                    const before = Motion.dragResponse(raw, 88, resistance);
+                    for (const step of [-20, -1, 0, 1, 20]) {
+                        const after = Motion.anchoredDragResponse(step, 88, resistance, before.offset);
+                        const uninterrupted = Motion.dragResponse(raw + step, 88, resistance);
+                        fuzzyCompare(after.offset, uninterrupted.offset, 0.0001);
+                        fuzzyCompare(after.gain, uninterrupted.gain, 0.0001);
+                    }
+                }
+            }
+            for (const anchor of [-500, 500]) {
+                const held = Motion.anchoredDragResponse(0, 88, 2, anchor);
+                compare(held.offset, anchor);
+                const moved = Motion.anchoredDragResponse(anchor > 0 ? -5 : 5, 88, 2, anchor);
+                verify(Number.isFinite(moved.offset) && Math.abs(moved.offset) < Math.abs(anchor));
+            }
+        }
+
         function test_velocity_duration_is_bounded_and_independent_of_exit_factor() {
             const resolved = Motion.resolve({motionOverrides: {gestureVelocityTiming: 1, gestureExitFactor: 1.5}}, "sheet");
             compare(Motion.gestureDuration(resolved, 60, 0, 0, 300, "settle"), 300);

@@ -39,6 +39,14 @@ var controls = [
     { key: "gestureSettleFactor", label: "제스처 정착 시간", description: "손을 놓은 뒤의 이동 시간만 조절합니다. 제스처 판정에는 영향을 주지 않습니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
     { key: "gestureVelocityTiming", label: "속도 연동 시간", description: "목표로 빠르게 움직일수록 정착 시간을 줄입니다. 0이면 정해진 시간을 유지합니다.", min: 0, max: 1, step: 0.05, defaultValue: 0.35, unit: "", group: "제스처 물리" },
     { key: "gestureExitFactor", label: "제스처 퇴장 시간", description: "스와이프로 닫을 때의 이동 시간을 별도로 조절합니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
+    { key: "dockGestureSpring", label: "독 반동", description: "이 영역의 제스처 반동에만 적용하는 배수.", min: 0, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 영역별" },
+    { key: "dockGestureResistance", label: "독 당김 저항", description: "이 영역의 제스처 당김 저항에만 적용하는 배수.", min: 0, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 영역별" },
+    { key: "sheetGestureSpring", label: "패널 반동", description: "이 영역의 제스처 반동에만 적용하는 배수.", min: 0, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 영역별" },
+    { key: "sheetGestureResistance", label: "패널 당김 저항", description: "이 영역의 제스처 당김 저항에만 적용하는 배수.", min: 0, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 영역별" },
+    { key: "launcherGestureSpring", label: "앱 목록 반동", description: "이 영역의 제스처 반동에만 적용하는 배수.", min: 0, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 영역별" },
+    { key: "launcherGestureResistance", label: "앱 목록 당김 저항", description: "이 영역의 제스처 당김 저항에만 적용하는 배수.", min: 0, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 영역별" },
+    { key: "notificationsGestureSpring", label: "알림 반동", description: "이 영역의 제스처 반동에만 적용하는 배수.", min: 0, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 영역별" },
+    { key: "notificationsGestureResistance", label: "알림 당김 저항", description: "이 영역의 제스처 당김 저항에만 적용하는 배수.", min: 0, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 영역별" },
     { key: "controlsFactor", label: "컨트롤 전환 시간", description: "버튼, 선택 표시와 슬라이더의 전환 시간입니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "영역별" },
     { key: "dockFactor", label: "독 전환 시간", description: "독의 표시와 숨김 전환 시간입니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "영역별" },
     { key: "sheetFactor", label: "패널 전환 시간", description: "패널과 내부 페이지의 전환 시간입니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "영역별" },
@@ -297,6 +305,33 @@ function dragResponse(distance, detent, resistance) {
         gain: 1 / (divisor * divisor) };
 }
 
+// Continue resistance in the same coordinate space after a re-grab. Invert
+// the rubber band to recover the virtual raw position from its painted pose.
+// An extreme spring overshoot can exceed its asymptote; keep that position
+// exactly at t=0 and smoothly reduce the exceptional residual on return.
+function anchoredDragResponse(distance, detent, resistance, anchor) {
+    anchor = Number.isFinite(anchor) ? anchor : 0;
+    if (!Number.isFinite(distance)) return { offset: anchor, gain: 0 };
+    detent = bounded(detent, 88, 1, 4096);
+    resistance = bounded(resistance, 0.4, 0, 2);
+    if (resistance === 0 || Math.abs(anchor) <= detent)
+        return dragResponse(anchor + distance, detent, resistance);
+    var sign = anchor < 0 ? -1 : 1;
+    var excess = Math.abs(anchor) - detent;
+    var cap = detent / resistance;
+    // For a pose at/beyond the asymptote, use a shifted local curve. It
+    // remains finite even when spring overshoot cannot be inverted.
+    if (excess >= cap * 0.98) {
+        var painted = dragResponse(anchor + distance, detent, resistance);
+        var atAnchor = dragResponse(anchor, detent, resistance);
+        return { offset: anchor + painted.offset - atAnchor.offset, gain: painted.gain };
+    }
+    var raw = sign * (detent + excess / (1 - excess / cap));
+    var response = dragResponse(raw + distance, detent, resistance);
+    if (distance === 0) response.offset = anchor;
+    return response;
+}
+
 function kineticPlan(resolved, from, to, velocity, milliseconds, role) {
     var start = Number.isFinite(from) ? from : 0;
     var end = Number.isFinite(to) ? to : 0;
@@ -420,8 +455,10 @@ function resolve(settings, channel) {
         entryOpacity: fade ? 1 - opacity : 1, exitOpacity: fade ? 1 - opacity : 1,
         overshoot: overshoot, damping: damping, curveChoice: choice,
         gestureMomentum: value(settings, "gestureMomentum"),
-        gestureSpring: value(settings, "gestureSpring"),
-        gestureResistance: value(settings, "gestureResistance"),
+        // Only this channel's overrides enter its signature. Editing the
+        // notification spring must not interrupt a dock or button animation.
+        gestureSpring: value(settings, "gestureSpring") * (value(settings, channel + "GestureSpring") ?? 1),
+        gestureResistance: Math.min(2, value(settings, "gestureResistance") * (value(settings, channel + "GestureResistance") ?? 1)),
         springFrequency: value(settings, "springFrequency"),
         gestureSettleFactor: value(settings, "gestureSettleFactor"),
         gestureVelocityTiming: value(settings, "gestureVelocityTiming"),

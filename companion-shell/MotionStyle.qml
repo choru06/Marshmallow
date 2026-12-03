@@ -78,8 +78,8 @@ QtObject {
 
     // Return immutable numbers, never mutate another QML animation's
     // easing value type from a pointer-handler callback.
-    function dragResponse(distance, detent) {
-        return Motion.dragResponse(distance, detent, resolved.gestureResistance);
+    function dragResponse(distance, detent, anchor) {
+        return Motion.anchoredDragResponse(distance, detent, resolved.gestureResistance, anchor);
     }
 
     function gesturePlan(from, to, velocity, role, applyFactor) {

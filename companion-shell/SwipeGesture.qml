@@ -87,11 +87,7 @@ Item {
             const elapsed = now - lastMoveTime;
             // Long pauses and a clock adjustment must not leave a stale fling.
             speed = elapsed > 0 && elapsed <= 150 ? (primary - lastPosition) * 1000 / Math.max(8, elapsed) : 0;
-            const sample = Math.max(-4000, Math.min(4000, speed));
-            // A reversal must never inherit momentum in the old direction.
-            const mix = 1 - Math.exp(-Math.max(8, elapsed) / 32);
-            visualSpeed = elapsed <= 0 || elapsed > 150 ? 0
-                : sample * visualSpeed <= 0 ? sample : visualSpeed + (sample - visualSpeed) * mix;
+            visualSpeed = Gesture.visualVelocitySample(visualSpeed, primary - lastPosition, elapsed);
             lastPosition = primary;
             lastMoveTime = now;
         }
@@ -103,7 +99,9 @@ Item {
         // eventPoint is still valid here even though handlerPoint has reset.
         update(point);
         const hadGrab = claimed && !rejected;
-        if (Date.now() - lastMoveTime > 100) { speed = 0; visualSpeed = 0; }
+        const age = Date.now() - lastMoveTime;
+        if (age < 0 || age > 100) speed = 0;
+        visualSpeed = Gesture.releaseVisualVelocity(visualSpeed, age);
         finishing = true;
         tracking = false;
         const result = hadGrab ? Gesture.commitDirection(displacement, speed, direction,

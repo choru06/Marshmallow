@@ -353,6 +353,30 @@ Item {
             compare(config.animationsEnabled, false);
             compare(config.motionRecipes.length, 1);
         }
+        function test_gesture_channel_preview_uses_selected_channel() {
+            const preview = part("motionPreview");
+            preview.mode = "gesture";
+            waitForRendering(studio);
+            verify(part("motionGestureChannels").visible);
+            const style = part("motionPreviewStyle");
+            const sample = part("motionGesturePreview");
+            compare(style.channel, "sheet");
+            config.setMotionOption("notificationsGestureSpring", 0);
+            config.setMotionOption("notificationsGestureResistance", 2);
+            settleSettings();
+            preview.gestureChannel = "notifications";
+            compare(style.channel, "notifications");
+            compare(style.resolved.gestureSpring, 0);
+            compare(style.resolved.gestureResistance, 0.8);
+            sample.replay(0);
+            verify(sample.trace !== null);
+            compare(sample.trace.overshoot, 0);
+            preview.gestureChannel = "dock";
+            compare(style.channel, "dock");
+            compare(style.resolved.gestureSpring, 1);
+            compare(sample.offset, 0);
+            compare(preview.playing, false);
+        }
         function test_gesture_preview_replays_and_respects_reduced_motion() {
             const preview = part("motionPreview");
             preview.mode = "gesture";

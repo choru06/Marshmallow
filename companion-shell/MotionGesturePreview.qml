@@ -16,8 +16,8 @@ Item {
     readonly property var trace: lastPlan ? Motion.planTrace(lastPlan) : null
     property string status: "좌우로 밀어 보세요"
     readonly property real limit: Math.max(0, (width - sample.width) / 2 - 6)
-    readonly property var response: style.dragResponse(swipe.translation, swipe.commitDistance)
-    readonly property real live: Math.max(-limit, Math.min(limit, startOffset + response.offset))
+    readonly property var response: style.dragResponse(swipe.translation, swipe.commitDistance, startOffset)
+    readonly property real live: Math.max(-limit, Math.min(limit, response.offset))
     readonly property real offset: !style.spatial ? 0 : swipe.active ? live : resting
     readonly property bool running: driver.running
     readonly property real feedback: swipe.active ? swipe.progress
@@ -25,6 +25,7 @@ Item {
 
     function reset() {
         if (!ready) return;
+        releaseFallback.stop();
         swipe.cancel();
         driver.stop();
         resting = 0;
