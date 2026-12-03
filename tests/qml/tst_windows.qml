@@ -51,6 +51,7 @@ Item {
             TestFileStore.reset();
             root.width = 640;
             root.height = 440;
+            root.height = 440;
             theme.applyOptions(theme.normalized({animationsEnabled: false}));
             windowState.calls = [];
             windowState.standaloneMode = false;

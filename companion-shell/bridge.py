@@ -586,11 +586,13 @@ def shortcut_names():
 
 def capabilities():
     if os.environ.get("MARSHMALLOW_STANDALONE") == "1":
+        kwin = os.environ.get("MARSHMALLOW_COMPOSITOR") == "kwin"
+        pairing = pairing_available() if kwin else False
         return {"shortcuts": [], "homeAction": "", "session": ["lock"] if standalone_locker() else [],
                 "capture": bool(shutil.which("spectacle")) if os.environ.get("MARSHMALLOW_COMPOSITOR") == "kwin"
                 else bool(shutil.which("grim") and shutil.which("slurp")),
-                "modules": [], "pairing": False, "notifications": False,
-                "windowState": False, "pending": []}
+                "modules": [], "pairing": pairing is True, "notifications": False,
+                "windowState": False, "pending": ["pairing"] if pairing is None else []}
     # At login this can run before kglobalaccel or KWin's scripting answer on the bus.
     # "pending" lists probes that could not be answered yet, as opposed to a feature
     # that is absent, so the shell can ask again instead of hiding it for the session.

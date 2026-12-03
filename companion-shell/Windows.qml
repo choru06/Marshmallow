@@ -684,13 +684,13 @@ Item {
             id: actions
             Layout.fillWidth: true
             visible: page.stateModel.standaloneMode !== true || page.stateModel.pairingVerified === true
-            readonly property int count: page.stateModel.pairingVerified === true ? 4 : 3
+            readonly property int count: page.stateModel.standaloneMode === true ? 1 : page.stateModel.pairingVerified === true ? 4 : 3
             columns: width >= count * 138 + (count - 1) * 8 ? count : width >= 288 ? 2 : 1
             uniformCellWidths: true
             rowSpacing: 8
             columnSpacing: 8
             Repeater {
-                model: [["Overview", qsTr("한눈에 보기"), "windows"], ["Grid View", qsTr("데스크톱 격자"), "grid"], ["Edit Tiles", qsTr("창 배치 편집"), "columns"]]
+                model: page.stateModel.standaloneMode === true ? [] : [["Overview", qsTr("한눈에 보기"), "windows"], ["Grid View", qsTr("데스크톱 격자"), "grid"], ["Edit Tiles", qsTr("창 배치 편집"), "columns"]]
                 TouchButton {
                     required property var modelData
                     Layout.fillWidth: true

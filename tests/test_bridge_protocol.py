@@ -19,6 +19,18 @@ SECOND = "0_{22222222-2222-2222-2222-222222222222}"
 
 
 class BridgeProtocolTests(unittest.TestCase):
+    def test_standalone_pairing_probes_kwin_only_and_retries_pending(self):
+        env = {"MARSHMALLOW_STANDALONE": "1", "MARSHMALLOW_COMPOSITOR": "kwin"}
+        with patch.dict(os.environ, env, clear=True), patch.object(bridge, "pairing_available", side_effect=[None, True, False]) as pairing, patch.object(bridge, "standalone_locker", return_value=None):
+            first = bridge.capabilities()
+            self.assertFalse(first["pairing"])
+            self.assertEqual(first["pending"], ["pairing"])
+            self.assertTrue(bridge.capabilities()["pairing"])
+            self.assertFalse(bridge.capabilities()["pairing"])
+            os.environ["MARSHMALLOW_COMPOSITOR"] = "wayfire"
+            self.assertFalse(bridge.capabilities()["pairing"])
+            self.assertEqual(pairing.call_count, 3)
+
     def test_standalone_lock_selects_only_known_native_locker(self):
         env = {"MARSHMALLOW_STANDALONE": "1", "WAYLAND_DISPLAY": "wayland-0", "MARSHMALLOW_COMPOSITOR": "kwin"}
         with patch.dict(os.environ, env, clear=True), patch.object(bridge, "dbus", side_effect=[False, False, None, True]) as bus:

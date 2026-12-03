@@ -142,3 +142,5 @@ Wayfire list-methods의 실제 객체 응답(`{"methods":[...]}`)을 검증하�
 ## 독립 세션 잠금
 
 KWin에서는 이미 실행 중인 org.freedesktop.ScreenSaver 서비스만 사용하고 GetActive로 잠금 상태를 확인한다. Wayfire/Labwc/Hyprland/Niri는 swaylock이 설치돼 있으면 --daemonize로 잠금을 요청한다(ext-session-lock-v1 실제 지원 필요). MARSHMALLOW_LOCKER=swaylock으로 명시 선택 가능하나 세션에서 반드시 테스트한다. 임의 명령 문자열, 가짜 QML 잠금 화면, 자동 로그아웃/재부팅/종료를 제공하지 않는다. 잠금은 실제 장치에서 외부 화면/절전 복귀/PAM 인증까지 검증해야 하며 capability는 설치 가능성만 의미한다.
+
+KWin 독립 세션에서 기존 PairingPanel을 재활용한다. KWin Scripting D-Bus 및 dbus-python/PyGObject 의존성이 확인된 경우만 두 창 나란히 UI를 제공한다. KWin 버전별 출력/데스크톱 API, 창 크기 승인, 복원/rollback 경로의 실제 검증이 필요하다. 기존 KDE 단축키 호출은 독립 모드에서 계속 차단한다.

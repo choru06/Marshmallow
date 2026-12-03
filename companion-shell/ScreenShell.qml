@@ -739,7 +739,7 @@ Scope {
         sessionActions = known.session;
         captureReady = known.capture;
         if (captureTool) captureTool.available = captureReady;
-        pairingVerified = known.pairing && !standaloneMode;
+        pairingVerified = known.pairing && (!standaloneMode || Quickshell.env("MARSHMALLOW_COMPOSITOR") === "kwin");
         windowStateModule = known.windowState;
         notificationModule = known.notifications;
         capabilitiesComplete = known.complete;
