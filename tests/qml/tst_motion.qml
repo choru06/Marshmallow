@@ -158,6 +158,31 @@ Item {
             compare(fadeOnly.duration("exit"), 0);
             verify(fadeOnly.gesturePlan(20, 240, 500, "exit").duration > 0);
         }
+        function test_shared_element_geometry_has_exact_bounded_endpoints() {
+            const source = {x: 10, y: 20, width: 80, height: 32};
+            const target = {x: 300, y: 20, width: 500, height: 650};
+            verify(Motion.validSharedRect(source, 1000, 800));
+            verify(!Motion.validSharedRect({x: -2, y: 0, width: 10, height: 10}, 1000, 800));
+            verify(!Motion.validSharedRect({x: 0, y: 0, width: 0, height: 10}, 1000, 800));
+            const a = Motion.sharedElementPose(source, target, 16, 32, 0, 1);
+            compare(a.x, source.x);
+            compare(a.width, source.width);
+            compare(a.radius, 16);
+            compare(a.contentOpacity, 0);
+            const b = Motion.sharedElementPose(source, target, 16, 32, 1, 1);
+            compare(b.x, target.x);
+            compare(b.height, target.height);
+            compare(b.contentOpacity, 1);
+            let previous = 0;
+            for (let i = 0; i <= 100; ++i) {
+                const pose = Motion.sharedElementPose(source, target, 16, 32, i / 100, 1);
+                verify(pose.width >= source.width && pose.width <= target.width);
+                verify(pose.contentOpacity >= previous);
+                fuzzyCompare(pose.contentOpacity + pose.shellOpacity, 1, 0.0001);
+                previous = pose.contentOpacity;
+            }
+            compare(Motion.sharedElementPose(source, target, 16, 32, 0, 0).contentOpacity, 1);
+        }
         function test_frame_statistics_are_bounded_and_use_nearest_rank() {
             const report = Motion.frameStats([1, 2, 3, 4, 50, NaN, -1, 0], 120);
             compare(report.count, 5);

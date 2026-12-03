@@ -79,6 +79,8 @@ Item {
             theme.motionBase = "house";
             theme.motionDessert = "marshmallow";
             theme.motionOverrides = {};
+            surface.sharedSourceRect = Qt.rect(0, 0, 0, 0);
+            surface.sharedSourceRadius = 0;
             theme.durationLimit = 60;
             surface.reveal = 1;
             surface.sheetOrigin = "";
@@ -184,6 +186,27 @@ Item {
             compare(state.page, "apps");
             release(touch);
             compare(state.page, "");
+        }
+        function test_shared_element_morph_preserves_logical_page_and_stops() {
+            theme.durationLimit = 1200;
+            theme.motionOverrides = {sheetSharedElement: 1};
+            state.page = "";
+            wait(50);
+            surface.sharedSourceRect = Qt.rect(20, 10, 100, 32);
+            surface.sharedSourceRadius = 16;
+            state.openPage("controls");
+            const shape = findChild(surface, "sheetSharedElement");
+            verify(surface.sharedAnimating && shape.visible && !shape.enabled);
+            compare(state.page, "controls");
+            verify(surface.panelBounds.width > shape.width, "the target layout is not shrunk into the source");
+            tryCompare(surface, "sharedAnimating", false, 2000);
+            compare(shape.visible, false);
+            compare(surface.sharedContentOpacity, 1);
+            state.page = "";
+            theme.reducedMotion = true;
+            state.openPage("controls");
+            compare(surface.sharedAnimating, false);
+            compare(shape.visible, false);
         }
         function test_predictive_back_shows_real_destination_and_cancels() {
             state.openPage("tips");

@@ -17,6 +17,7 @@ FocusScope {
         onSignatureChanged: {
             if (!pageSlide || !pageFade) return;
             view.cancelGestures();
+            view.stopSharedEntry();
             pageSlide.stop();
             pageFade.stop();
             view.pageOffset = 0;
@@ -44,7 +45,52 @@ FocusScope {
     readonly property bool closing: stateModel.page === ""
     readonly property real motionOffset: sheetTransition.poseY
     readonly property real motionOffsetX: sheetTransition.poseX
-    readonly property bool presentationAnimating: sheetTransition.running || gestureDeparture.running
+    readonly property bool presentationAnimating: sheetTransition.running || gestureDeparture.running || sharedAnimating
+    property rect sharedSourceRect: Qt.rect(0, 0, 0, 0)
+    property real sharedSourceRadius: 0
+    property bool sharedReady: false
+    property real sharedProgress: 1
+    readonly property bool sharedAnimating: sharedStart.running || sharedClock.running
+    readonly property bool sharedAvailable: motion.spatial && motion.resolved.sheetSharedElement > 0
+        && Motion.validSharedRect(sharedSourceRect, width, height)
+    readonly property var sharedPose: Motion.sharedElementPose(sharedSourceRect, panelBounds,
+        sharedSourceRadius, panelRadius, sharedProgress, sharedAvailable ? motion.resolved.sheetSharedElement : 0)
+    readonly property real sharedContentOpacity: sharedAnimating && sharedAvailable ? sharedPose.contentOpacity : 1
+    function stopSharedEntry() {
+        if (!sharedReady) return;
+        sharedStart.stop();
+        sharedClock.stop();
+        sharedProgress = 1;
+    }
+    function requestSharedEntry() {
+        stopSharedEntry();
+        if (!sharedReady || closing || !sharedAvailable || motion.duration("enter") <= 0) return;
+        sharedProgress = 0;
+        sharedStart.restart();
+    }
+    onClosingChanged: if (sharedReady) {
+        if (closing) stopSharedEntry();
+        else requestSharedEntry();
+    }
+    Timer {
+        id: sharedStart
+        interval: 0
+        onTriggered: {
+            if (!view.closing && view.sharedAvailable) sharedClock.restart();
+            else view.stopSharedEntry();
+        }
+    }
+    NumberAnimation {
+        id: sharedClock
+        target: view
+        property: "sharedProgress"
+        from: 0
+        to: 1
+        duration: motion.duration("enter")
+        // Geometry interpolation stays monotone; spring remains on the
+        // independent panel pose and is not allowed to invert the rectangle.
+        easing.type: Easing.OutCubic
+    }
     MotionTransition {
         id: sheetTransition
         objectName: "sheetMotionTransition"
@@ -250,8 +296,8 @@ FocusScope {
         } else if (fromSwipe === true) returnHorizontal(0);
     }
     // Rotation, interruption and a new page never complete an old gesture.
-    onWidthChanged: cancelGestures()
-    onHeightChanged: cancelGestures()
+    onWidthChanged: { cancelGestures(); stopSharedEntry(); }
+    onHeightChanged: { cancelGestures(); stopSharedEntry(); }
     Connections {
         target: view.stateModel
         function onPageChanged() { if (view.stateModel.page !== "" && !view.backHandoff) view.cancelGestures(); }
@@ -259,7 +305,11 @@ FocusScope {
 
     // True once the opening motion has finished, so later size changes can animate.
     property bool settled: false
-    Component.onCompleted: settled = reveal >= 1
+    Component.onCompleted: {
+        settled = reveal >= 1;
+        sharedReady = true;
+        requestSharedEntry();
+    }
     onRevealChanged: if (reveal >= 1) settled = true; else if (reveal <= 0) settled = false
     onShownChanged: {
         if (!backHandoff) cancelGestures();
@@ -291,7 +341,7 @@ FocusScope {
         preserveContentColor: !view.full
         anchors.fill: parent
         color: view.full ? view.theme.surfaceColor(false, "panel") : "#3d493239"
-        opacity: view.full ? 1 : 1 - 0.45 * Math.min(1, Math.abs(view.dragY) / 160)
+        opacity: view.full ? view.sharedContentOpacity : 1 - 0.45 * Math.min(1, Math.abs(view.dragY) / 160)
         transform: Translate { y: view.full ? view.motionOffset + view.dragY : 0 }
         radius: view.theme.roundedEdges ? view.theme.edgeRadius : 0
         antialiasing: radius > 0
@@ -307,6 +357,24 @@ FocusScope {
             }
             onClicked: if (!moved) view.closePage()
         }
+    }
+    // A painted surface connects the caller to the actual panel without
+    // cloning the interactive button, taking a texture snapshot or changing
+    // the native hit mask. Inaccessible source geometry uses normal entry.
+    Rectangle {
+        objectName: "sheetSharedElement"
+        z: 3
+        visible: view.sharedAnimating && view.sharedAvailable && view.sharedPose.shellOpacity > 0
+        enabled: false
+        Accessible.ignored: true
+        x: view.sharedPose.x
+        y: view.sharedPose.y
+        width: view.sharedPose.width
+        height: view.sharedPose.height
+        radius: view.sharedPose.radius
+        color: view.theme.surfaceColor(false, "panel")
+        opacity: view.sharedPose.shellOpacity
+        antialiasing: true
     }
     // Draw the previous page behind the moving sheet, without a hit target
     // or navigation signals. Allocate only during a gesture/its cancellation.
@@ -388,6 +456,7 @@ FocusScope {
         radius: view.panelRadius
         antialiasing: radius > 0
         color: view.full ? "transparent" : view.stateModel.panelColor
+        opacity: view.sharedContentOpacity
         // A sheet grows out of the edge it belongs to: the status chip or the dock.
         transformOrigin: view.quick ? Item.TopRight : view.leading ? Item.TopLeft : Item.Bottom
         scale: view.full || !motion.spatial ? 1 : Math.min(1.025, sheetTransition.poseScale)

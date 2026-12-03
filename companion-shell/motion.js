@@ -37,6 +37,7 @@ var controls = [
     { key: "gestureDampingRatio", label: "기계 스프링 감쇠비", description: "1 미만 진동, 1 임계 감쇠, 1 초과 과감쇠. 기계 스프링 모델에서 사용합니다.", min: 0.1, max: 1.6, step: 0.05, defaultValue: 0.65, unit: "", group: "제스처 물리" },
     { key: "pressRipple", label: "터치 리플", description: "누른 위치에서 표면 안쪽으로 퍼지는 가벼운 파동입니다. 0이면 꺼집니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "질감" },
     { key: "gestureElevation", label: "제스처 그림자", description: "독과 패널을 움직이면 깊이와 그림자가 변합니다. 0이면 고정 그림자입니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "질감" },
+    { key: "sheetSharedElement", label: "호출 위치 연결", description: "독 버튼·상단 칩에서 패널로 이어지는 표면 모핑입니다. 0이면 기존 전환입니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "전환" },
     { key: "sheetBackPreview", label: "뒤로가기 미리보기", description: "패널 뒤에서 이전 페이지가 드러나는 정도입니다. 0이면 기존 방식입니다.", min: 0, max: 1, step: 0.05, defaultValue: 0.8, unit: "", group: "제스처 물리" },
     { key: "gestureDeformation", label: "당김 형태 변형", description: "알림과 스와이프 견본의 이동 방향 늘어남 및 수직 압축. 0이면 꺼집니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "제스처 물리" },
     { key: "gestureMomentum", label: "제스처 관성 전달", description: "손을 놓는 순간의 속도를 복귀와 퇴장에 얼마나 전달할지 조절합니다.", min: 0, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
@@ -400,6 +401,28 @@ function frameStats(samples, refreshRate) {
         overBudget: valid.filter(function(ms) { return ms > budget + 0.5; }).length};
 }
 
+function validSharedRect(rect, screenWidth, screenHeight) {
+    if (!rect || ![rect.x, rect.y, rect.width, rect.height, screenWidth, screenHeight].every(Number.isFinite)
+            || rect.width < 1 || rect.height < 1 || screenWidth < 1 || screenHeight < 1) return false;
+    return rect.x >= 0 && rect.y >= 0 && rect.x + rect.width <= screenWidth + 1
+        && rect.y + rect.height <= screenHeight + 1;
+}
+
+// Interpolate a bounded visual shell; logical panel layout and hit areas
+// never resize to the source. Strength 1 starts at the exact source bounds.
+function sharedElementPose(source, target, sourceRadius, targetRadius, progress, strength) {
+    var p = bounded(progress, 1, 0, 1), amount = bounded(strength, 0, 0, 1);
+    var mix = 1 - (1 - p) * amount;
+    function lerp(a, b) { return a + (b - a) * mix; }
+    var width = Math.max(0, lerp(source.width, target.width));
+    var height = Math.max(0, lerp(source.height, target.height));
+    var corner = bounded(lerp(sourceRadius, targetRadius), 0, 0, Math.min(width, height) / 2);
+    var t = bounded((p - 0.16 * amount) / (1 - 0.16 * amount), 0, 0, 1);
+    var content = amount === 0 ? 1 : t * t * (3 - 2 * t);
+    return {x: lerp(source.x, target.x), y: lerp(source.y, target.y),
+        width: width, height: height, radius: corner, contentOpacity: content, shellOpacity: 1 - content};
+}
+
 function backPreviewPose(offset, detent, strength) {
     var progress = bounded(Math.max(0, offset) / bounded(detent, 88, 1, 4096), 0, 0, 1);
     var amount = bounded(strength, 0.8, 0, 1);
@@ -670,6 +693,7 @@ function resolve(settings, channel) {
         overshoot: overshoot, damping: damping, curveChoice: choice,
         pressRipple: channel === "controls" ? value(settings, "pressRipple") : 0,
         gestureElevation: ["dock", "sheet"].includes(channel) ? value(settings, "gestureElevation") : 0,
+        sheetSharedElement: channel === "sheet" ? value(settings, "sheetSharedElement") : 0,
         sheetBackPreview: channel === "sheet" ? value(settings, "sheetBackPreview") : 0,
         gestureSpringModel: value(settings, "gestureSpringModel"),
         gestureMass: value(settings, "gestureMass"),

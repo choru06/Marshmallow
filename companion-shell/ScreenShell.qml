@@ -25,6 +25,35 @@ Scope {
     readonly property color panelColor: theme.surfaceColor(panelBlurAvailable, "panel")
     readonly property color dockColor: theme.surfaceColor(dockBlurAvailable, "dock")
     property string page: ""
+    // All source coordinates are output-local logical pixels. Do not assume
+    // Wayland exposes a globally positioned native window.
+    property rect sheetSourceRect: Qt.rect(0, 0, 0, 0)
+    property real sheetSourceRadius: 0
+    function captureSheetSource(origin) {
+        sheetSourceRect = Qt.rect(0, 0, 0, 0);
+        sheetSourceRadius = 0;
+        if (page !== "" || !panelMotion.spatial || panelMotion.resolved.sheetSharedElement <= 0) return;
+        let rect, corner;
+        if (origin === "lead" && lead.visible) {
+            rect = Qt.rect(lead.margins.left + leadBody.x, leadBody.y, leadBody.width, leadBody.height);
+            corner = leadBody.radius;
+        } else if (origin === "status" && top.visible) {
+            rect = Qt.rect(targetScreen.width - top.width - top.margins.right + statusBody.x,
+                statusBody.y, statusBody.width, statusBody.height);
+            corner = statusBody.radius;
+        } else if ((origin === "dock-apps" || origin === "dock-windows") && dock.visible && dockBody.visible) {
+            const button = origin === "dock-apps" ? dockApps : dockWindows;
+            const a = button.mapToItem(dockBody.parent, 0, 0);
+            const b = button.mapToItem(dockBody.parent, button.width, button.height);
+            rect = Qt.rect((targetScreen.width - dock.width) / 2 + a.x,
+                targetScreen.height - dock.height + a.y, b.x - a.x, b.y - a.y);
+            corner = button.curve;
+        }
+        if (Motion.validSharedRect(rect, targetScreen.width, targetScreen.height)) {
+            sheetSourceRect = rect;
+            sheetSourceRadius = Math.max(0, Math.min(corner, rect.width / 2, rect.height / 2));
+        }
+    }
     property string appearanceSection: "appearance"
     property string displayedPage: ""
     onPageChanged: {
@@ -513,6 +542,7 @@ Scope {
     // Returns whether the sheet opened.
     function openPage(name, origin) {
         if (notificationBusy || (content.item && content.item.operationBusy)) return false;
+        captureSheetSource(origin);
         island.collapse();
         dockPending = false;
         dismissDock();
@@ -965,6 +995,7 @@ Scope {
             onClicked: scene.openPage("windows", "lead")
             SwipeGesture {
                 id: leadSwipe
+                visualSmoothing: panelMotion.resolved.gestureVelocitySmoothing
                 anchors.fill: parent
                 z: 1
                 enabled: scene.gesturesEnabled && scene.page === ""
@@ -1241,7 +1272,7 @@ Scope {
             onClicked: {
                 const toBell = bellPressed;
                 bellPressed = false;
-                scene.openPage(toBell ? "notifications" : "controls");
+                scene.openPage(toBell ? "notifications" : "controls", "status");
             }
             // The wheel over the chip changes the volume, one step per notch.
             // Trackpads send many small deltas; they add up to whole steps.
@@ -1271,6 +1302,7 @@ Scope {
             Timer { id: wheelRest; interval: 400; onTriggered: statusWheel.pending = 0 }
             SwipeGesture {
                 id: statusSwipe
+                visualSmoothing: panelMotion.resolved.gestureVelocitySmoothing
                 anchors.fill: parent
                 z: 1
                 enabled: scene.gesturesEnabled && scene.page === ""
@@ -1278,7 +1310,7 @@ Scope {
                 direction: 1
                 commitDistance: 48
                 minimumFlickDistance: 24
-                onCommitted: scene.openPage("controls")
+                onCommitted: scene.openPage("controls", "status")
             }
         }
     }
@@ -1540,9 +1572,9 @@ Scope {
                     symbol: "view-grid"
                     label: "앱 보관함"
                     strong: true
-                    Keys.onReturnPressed: scene.openPage("apps")
-                    Keys.onEnterPressed: scene.openPage("apps")
-                    onClicked: scene.openPage("apps")
+                    Keys.onReturnPressed: scene.openPage("apps", "dock-apps")
+                    Keys.onEnterPressed: scene.openPage("apps", "dock-apps")
+                    onClicked: scene.openPage("apps", "dock-apps")
                 }
                 Rectangle {
                     visible: scene.pinnedEntries.length > 0
@@ -1762,9 +1794,9 @@ Scope {
                     symbol: "preferences-system-windows"
                     label: "열린 창"
                     plain: true
-                    Keys.onReturnPressed: scene.openPage("windows")
-                    Keys.onEnterPressed: scene.openPage("windows")
-                    onClicked: scene.openPage("windows")
+                    Keys.onReturnPressed: scene.openPage("windows", "dock-windows")
+                    Keys.onEnterPressed: scene.openPage("windows", "dock-windows")
+                    onClicked: scene.openPage("windows", "dock-windows")
                 }
             }
         }
@@ -2008,7 +2040,13 @@ Scope {
             }
             opacity: panelMotion.fade ? Math.max(0, Math.min(1, fadeAmount)) : 1
             enabled: scene.page !== ""
-            sourceComponent: Surface { stateModel: scene; reveal: content.reveal; sheetOrigin: scene.sheetOrigin }
+            sourceComponent: Surface {
+                stateModel: scene
+                reveal: content.reveal
+                sheetOrigin: scene.sheetOrigin
+                sharedSourceRect: scene.sheetSourceRect
+                sharedSourceRadius: scene.sheetSourceRadius
+            }
             onItemChanged: overlay.surfaceAnimating = !!item && item.presentationAnimating
             Connections {
                 target: content.item
