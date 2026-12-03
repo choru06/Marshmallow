@@ -167,3 +167,5 @@ The resident system-bus thread accepts bounded, typed device-action requests for
 독립 UI는 최신 device 레코드의 radioControl capability가 있는 경우만 native 무선 제어를 사용한다. 장치 쓰기 lease는 모든 화면에서 공유하며 진행 중 다른 장치 쓰기를 대기시킨다. compositor 연결 끊김은 별도의 radio ACK를 무효화하지 않는다. 네이티브 작업 전달 이후 실패에는 기존 CLI fallback을 호출하지 않는다. 미지원/이전 daemon에서는 기존 bridge 경로를 유지한다.
 
 무선 제어 CI에는 새 private dbus-daemon을 시작하는 모의 NetworkManager 왕복 테스트를 포함한다. 실제 사용자 system bus나 하드웨어를 건드리지 않는다. 차단/거부/만료/이미 적용된 상태 및 소프트웨어 스위치와 하드웨어 상태의 차이를 검증한다.
+
+저장된 Wi-Fi 프로필 활성화 및 페어링된 BlueZ 장치 연결/해제를 native D-Bus로 수행한다. 중복 이름/주소는 거절하며, GetSecrets·신규 연결 저장·페어링을 수행하지 않는다. UI는 connectionControl capability를 확인한다. 실제 활성화 상태를 확인하고 실패 시 CLI로 자동 재시도하지 않는다. Wi-Fi 프로필 목록은 현재 기존 bridge를 유지한다. 다중 Wi-Fi 환경에서 다른 연결이 대표 상태가 되면 보수적으로 미확인 처리한다.

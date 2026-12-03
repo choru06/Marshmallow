@@ -76,14 +76,15 @@ QtObject {
         deviceRecords = next;
         const controls = Object.assign({}, radioControls);
         controls[service] = !!record && !!record.value && value.value.radioControl === true;
+        controls[service + "Connection"] = !!record && !!record.value && value.value.connectionControl === true;
         radioControls = controls;
     }
     function canRadio(verb) {
         const service = Logic.radioService(verb);
-        return !!service && radioControls[service] === true && helper.running && !terminating;
+        return !!service && radioControls[service + (["wifi-connect","bt-connect","bt-disconnect"].includes(verb) ? "Connection" : "")] === true && helper.running && !terminating;
     }
     function sendRadio(verb, setting, owner) {
-        if (!canRadio(verb) || actionBusy || !["on","off"].includes(setting)) return false;
+        if (!canRadio(verb) || actionBusy || !Logic.validDeviceSetting(verb, setting)) return false;
         serial = serial >= 2147483646 ? 1 : serial + 1;
         pendingService = Logic.radioService(verb);
         pendingSetting = setting;

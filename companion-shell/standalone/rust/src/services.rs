@@ -51,7 +51,7 @@ async fn network(conn: &Connection, owner: &str) -> zbus::Result<Value> {
             }
         }
     }
-    Ok(json!({"wifi": if present {json!({"enabled":enabled && hardware,"name":name,"blocked":!hardware})} else {Value::Null},"radioControl":present,"radioSetting":enabled}))
+    Ok(json!({"wifi": if present {json!({"enabled":enabled && hardware,"name":name,"blocked":!hardware})} else {Value::Null},"radioControl":present,"connectionControl":present,"radioSetting":enabled}))
 }
 
 type Properties = HashMap<String, OwnedValue>;
@@ -94,7 +94,7 @@ async fn bluetooth(conn: &Connection, owner: &str) -> zbus::Result<Value> {
         }
     }
     Ok(json!({"bluetooth":if adapters == 0 {Value::Null} else {json!({"enabled":powered})},
-              "btDevices":paired.into_values().collect::<Vec<_>>(),"radioControl":adapters==1}))
+              "btDevices":paired.into_values().collect::<Vec<_>>(),"radioControl":adapters==1,"connectionControl":adapters>0}))
 }
 
 async fn power(conn: &Connection, owner: &str) -> zbus::Result<Value> {
@@ -155,13 +155,13 @@ fn record(service: &str, value: Option<Value>) -> Value {
     json!({"version":1,"kind":"device","service":label(service),"ok":value.is_some(),"value":value})
 }
 
-// The stdin protocol allows exactly two absolute radio settings. No toggles,
-// arbitrary object paths, service names or methods come from the UI.
+// Typed device requests; paths and methods are resolved from current service state.
 #[derive(Clone,Debug)]
 pub struct RadioRequest {
     id: u64,
     service: &'static str,
     enabled: bool,
+    target: Option<String>,
     expires: Instant,
 }
 
@@ -169,9 +169,15 @@ impl RadioRequest {
     pub fn parse(v: &Value) -> Option<Self> {
         if v["version"] != 1 || v["kind"] != "device-action" || v.as_object()?.len()!=5 {return None;}
         let id=v["requestId"].as_u64().filter(|n|(1..=2_147_483_647).contains(n))?;
-        let service=match v["verb"].as_str()? {"wifi"=>NM,"bluetooth"=>BLUEZ,_=>return None};
-        let enabled=match v["setting"].as_str()? {"on"=>true,"off"=>false,_=>return None};
-        Some(Self{id,service,enabled,expires:Instant::now()+Duration::from_secs(8)})
+        let setting=v["setting"].as_str()?;
+        let (service,enabled,target)=match v["verb"].as_str()?{
+            "wifi"|"bluetooth" => (if v["verb"]=="wifi"{NM}else{BLUEZ},match setting{"on"=>true,"off"=>false,_=>return None},None),
+            "wifi-connect" if valid_profile_name(setting)=>(NM,true,Some(setting.to_owned())),
+            "bt-connect"|"bt-disconnect" if valid_mac(setting)=>(BLUEZ,v["verb"]=="bt-connect",Some(setting.to_ascii_uppercase())),
+            _=>return None
+        };
+        let timeout=if target.is_some(){25}else{8};
+        Some(Self{id,service,enabled,target,expires:Instant::now()+Duration::from_secs(timeout)})
     }
     pub fn reply(&self, ok: bool, error: &str, value: Option<&Value>) -> Value {
         json!({"version":1,"kind":"device-action","requestId":self.id,
@@ -181,7 +187,7 @@ impl RadioRequest {
 
 pub fn invalid_radio(v:&Value)->Value{
     json!({"version":1,"kind":"device-action","requestId":v["requestId"].as_u64(),
-           "service":match v["verb"].as_str(){Some("wifi")=>"network",Some("bluetooth")=>"bluetooth",_=>"unknown"},
+           "service":match v["verb"].as_str(){Some("wifi"|"wifi-connect")=>"network",Some("bluetooth"|"bt-connect"|"bt-disconnect")=>"bluetooth",_=>"unknown"},
            "ok":false,"error":"invalid-action","value":null})
 }
 
@@ -192,8 +198,89 @@ fn matches_radio(service:&str,value:&Value,enabled:bool)->bool{
         && !(enabled && value[key]["blocked"].as_bool()==Some(true))
 }
 
+fn valid_profile_name(name:&str)->bool{
+    !name.is_empty()&&name.chars().count()<=256&&!name.chars().any(char::is_control)
+}
+const SETTINGS:&str="org.freedesktop.NetworkManager.Settings";
+const SETTINGS_PATH:&str="/org/freedesktop/NetworkManager/Settings";
+type Settings=HashMap<String,Properties>;
+
+async fn saved_wifi_path(conn:&Connection,owner:&str,name:&str)->Result<OwnedObjectPath,&'static str>{
+    let proxy=Proxy::new(conn,owner,SETTINGS_PATH,SETTINGS).await.map_err(|_|"unavailable")?;
+    let paths:Vec<OwnedObjectPath>=proxy.call("ListConnections",&()).await.map_err(|_|"unavailable")?;
+    if paths.len()>512{return Err("unavailable");}
+    let mut found=None;
+    for path in paths{
+        let profile=Proxy::new(conn,owner,path.as_str(),"org.freedesktop.NetworkManager.Settings.Connection").await.map_err(|_|"unavailable")?;
+        // GetSettings excludes secrets; never use GetSecrets or export settings.
+        let data:Settings=profile.call("GetSettings",&()).await.map_err(|_|"unavailable")?;
+        if let Some(props)=data.get("connection"){
+            if string(props,"type")==Some("802-11-wireless")&&string(props,"id")==Some(name){
+                if found.is_some(){return Err("ambiguous-target");}
+                found=Some(path);
+            }
+        }
+    }
+    found.ok_or("target-unavailable")
+}
+
+async fn profile_active(conn:&Connection,owner:&str,path:&OwnedObjectPath)->Result<bool,&'static str>{
+    let nm=Proxy::new(conn,owner,NM_PATH,NM).await.map_err(|_|"unavailable")?;
+    let active:Vec<OwnedObjectPath>=nm.get_property("ActiveConnections").await.map_err(|_|"unavailable")?;
+    for active_path in active.iter().take(128){
+        let p=Proxy::new(conn,owner,active_path.as_str(),"org.freedesktop.NetworkManager.Connection.Active").await.map_err(|_|"unavailable")?;
+        let connection:OwnedObjectPath=p.get_property("Connection").await.map_err(|_|"unavailable")?;
+        let state:u32=p.get_property("State").await.map_err(|_|"unavailable")?;
+        if &connection==path&&state==2{return Ok(true);}
+    }
+    Ok(false)
+}
+
+async fn wifi_connect(conn:&Connection,req:&RadioRequest,owner:&str,target:&str)->Result<(),&'static str>{
+    let current=network(conn,owner).await.map_err(|_|"unavailable")?;
+    if current["wifi"]["enabled"]!=true{return Err("blocked");}
+    let path=saved_wifi_path(conn,owner,target).await?;
+    if profile_active(conn,owner,&path).await?{return Ok(());}
+    let nm=Proxy::new(conn,owner,NM_PATH,NM).await.map_err(|_|"unavailable")?;
+    let any=OwnedObjectPath::try_from("/").map_err(|_|"unavailable")?;
+    if req.expires<=Instant::now(){return Err("expired");}
+    let active:OwnedObjectPath=nm.call("ActivateConnection",&(&path,&any,&any)).await.map_err(|_|"rejected")?;
+    let p=Proxy::new(conn,owner,active.as_str(),"org.freedesktop.NetworkManager.Connection.Active").await.map_err(|_|"unconfirmed")?;
+    loop{
+        let state:u32=p.get_property("State").await.map_err(|_|"unconfirmed")?;
+        if state==2{return if profile_active(conn,owner,&path).await?{Ok(())}else{Err("unconfirmed")};}
+        if state>=3||req.expires<=Instant::now(){return Err("unconfirmed");}
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+async fn bt_connect(conn:&Connection,req:&RadioRequest,owner:&str,target:&str)->Result<(),&'static str>{
+    let proxy=Proxy::new(conn,owner,"/","org.freedesktop.DBus.ObjectManager").await.map_err(|_|"unavailable")?;
+    let objects:zbus::fdo::ManagedObjects=proxy.call("GetManagedObjects",&()).await.map_err(|_|"unavailable")?;
+    let matches:Vec<_>=objects.iter().filter_map(|(path,interfaces)|{
+        let props=interfaces.iter().find(|(i,_)|i.as_str()=="org.bluez.Device1")?.1;
+        if boolean(props,"Paired")==Some(true)&&string(props,"Address").is_some_and(|a|a.eq_ignore_ascii_case(target)){Some(path)}else{None}
+    }).collect();
+    if matches.len()!=1{return Err(if matches.is_empty(){"target-unavailable"}else{"ambiguous-target"});}
+    let p=Proxy::new(conn,owner,matches[0].as_str(),"org.bluez.Device1").await.map_err(|_|"unavailable")?;
+    let connected:bool=p.get_property("Connected").await.map_err(|_|"unavailable")?;
+    if connected==req.enabled{return Ok(());}
+    if req.expires<=Instant::now(){return Err("expired");}
+    let _:()=p.call(if req.enabled{"Connect"}else{"Disconnect"},&()).await.map_err(|_|"rejected")?;
+    Ok(())
+}
+
+fn matches_request(req:&RadioRequest,value:&Value)->bool{
+    match req.target.as_deref(){
+        None=>matches_radio(req.service,value,req.enabled),
+        Some(name) if req.service==NM=>value["wifi"]["enabled"]==true&&value["wifi"]["name"]==name,
+        Some(address)=>value["btDevices"].as_array().is_some_and(|rows|rows.iter().any(|row|row["address"]==address&&row["connected"].as_bool()==Some(req.enabled)))
+    }
+}
+
 async fn set_radio(conn:&Connection,req:&RadioRequest,owner:&str)->Result<(),&'static str>{
     if req.expires<=Instant::now(){return Err("expired");}
+    if let Some(target)=req.target.as_deref(){return if req.service==NM{wifi_connect(conn,req,owner,target).await}else{bt_connect(conn,req,owner,target).await};}
     if req.service==NM{
         let current=network(conn,owner).await.map_err(|_|"unavailable")?;
         if current["radioControl"]!=true{return Err("unavailable");}
@@ -229,7 +316,7 @@ async fn radio_action(conn:&Connection,req:&RadioRequest)->(Option<Value>,&'stat
                 return Err("unavailable");
             }
             value=match req.service{NM=>network(conn,&owner).await.ok(),_=>bluetooth(conn,&owner).await.ok()};
-            if write.is_err() || value.as_ref().is_some_and(|v|matches_radio(req.service,v,req.enabled)) || attempt==3{break;}
+            if write.is_err() || value.as_ref().is_some_and(|v|matches_request(req,v)) || attempt==3{break;}
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
         if unique_owner(conn,req.service).await.map_err(|_|"unavailable")?.as_deref()!=Some(owner.as_str()){
@@ -237,7 +324,7 @@ async fn radio_action(conn:&Connection,req:&RadioRequest)->(Option<Value>,&'stat
         }
         let error=match write{
             Err(e)=>e,
-            Ok(()) if value.as_ref().is_some_and(|v|matches_radio(req.service,v,req.enabled))=>"",
+            Ok(()) if value.as_ref().is_some_and(|v|matches_request(req,v))=>"",
             Ok(())=>"unconfirmed"
         };
         Ok((value,error))
@@ -464,6 +551,9 @@ mod tests {
         }
         let mut extra=request.clone();extra["path"]=json!("/other");
         assert!(RadioRequest::parse(&extra).is_none());
+        assert!(RadioRequest::parse(&json!({"version":1,"kind":"device-action","requestId":1,"verb":"wifi-connect","setting":"Saved profile"})).is_some());
+        assert!(RadioRequest::parse(&json!({"version":1,"kind":"device-action","requestId":1,"verb":"bt-connect","setting":"00:11:22:33:44:55"})).is_some());
+        assert!(RadioRequest::parse(&json!({"version":1,"kind":"device-action","requestId":1,"verb":"bt-connect","setting":"--help"})).is_none());
         assert!(!matches_radio(NM,&json!({"wifi":{"enabled":true,"blocked":true}}),true));
         assert!(matches_radio(BLUEZ,&json!({"bluetooth":{"enabled":false},"radioControl":true}),false));
         assert!(!matches_radio(BLUEZ,&json!({"bluetooth":{"enabled":false},"radioControl":false}),false));

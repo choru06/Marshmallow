@@ -123,3 +123,12 @@ test("native radio acknowledgements cannot report mismatched state as success",(
  assert.equal(context.radioResult({...r,ok:false,error:"blocked"},"wifi","on").ok,false);
  assert.equal(context.radioResult({...r,value:null},"wifi","off"),null);
 });
+
+test("saved connection requests validate targets and observed state",()=>{
+ assert.equal(context.validDeviceSetting("wifi-connect","Saved profile"),true);
+ assert.equal(context.validDeviceSetting("wifi-connect","bad\nname"),false);
+ assert.equal(context.validDeviceSetting("bt-connect","--help"),false);
+ const r={version:1,kind:"device-action",service:"network",ok:true,value:{wifi:{enabled:true,name:"Saved profile"}}};
+ assert.equal(context.radioResult(r,"wifi-connect","Saved profile").ok,true);
+ assert.equal(context.radioResult(r,"wifi-connect","Other"),null);
+});
