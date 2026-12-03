@@ -118,6 +118,19 @@ Item {
             compare(adjust.value, 0.5);
         }
 
+        function test_adjust_row_programmatic_updates_are_not_user_writes() {
+            settled.clear();
+            const slider = findChild(adjust, "speedSlider");
+            adjust.value = 1.25;
+            compare(slider.value, 1.25);
+            adjust.enabled = false;
+            adjust.value = 1.75;
+            compare(slider.value, 1.75);
+            adjust.enabled = true;
+            wait(0);
+            compare(settled.count, 0);
+        }
+
         function test_adjust_row_returns_to_the_value_in_effect_after_a_refused_change() {
             const slider = findChild(refused, "refusedSlider");
             mouseClick(slider, slider.width - 2, slider.height / 2);

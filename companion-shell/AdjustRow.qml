@@ -19,9 +19,15 @@ Item {
     Layout.fillWidth: true
     implicitHeight: 60
     opacity: enabled ? 1 : 0.48
-    onValueChanged: if (!slider.pressed) slider.value = value
-    Component.onCompleted: slider.value = value
-    function reconcile() { if (!slider.pressed) slider.value = value; }
+    property bool syncingValue: false
+    onValueChanged: reconcile()
+    Component.onCompleted: reconcile()
+    function reconcile() {
+        if (slider.pressed) return;
+        syncingValue = true;
+        slider.value = value;
+        syncingValue = false;
+    }
 
     Rectangle {
         visible: row.divider
@@ -61,6 +67,11 @@ Item {
             Accessible.name: row.title
             Accessible.description: Number(value.toFixed(2)) + row.unit
             function commit() {
+                if (row.syncingValue) return;
+                if (!row.enabled || !row.visible) {
+                    Qt.callLater(row.reconcile);
+                    return;
+                }
                 if (Math.abs(value - row.value) <= 0.0001) return;
                 row.settled(value);
                 // An accepted change has already moved row.value (the pending

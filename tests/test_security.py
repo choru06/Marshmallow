@@ -1,5 +1,6 @@
 """Security and failure-path regressions without a running desktop session."""
 from datetime import datetime
+import hashlib
 import importlib.util
 import json
 import os
@@ -54,9 +55,16 @@ class DeviceBridgeTests(unittest.TestCase):
 
     def test_dnd_rejects_nonfinite_and_invalid_dates(self):
         with patch.object(bridge.shutil, "which", return_value="config-tool"):
-            for value in ("inf,1,1,0,0,0", "NaN,1,1,0,0,0", "2026,13,1,0,0,0", "bad", ""):
-                with self.subTest(value=value), patch.object(bridge, "quiet", return_value=value):
+            for value in ("inf,1,1,0,0,0", "NaN,1,1,0,0,0", "2026,13,1,0,0,0",
+                          "9999.5,1,1,0,0,0", "9999,1,1", "bad", ""):
+                with self.subTest(value=value), patch.object(bridge, "output", return_value=value):
                     self.assertEqual(bridge.dnd(), {"enabled": False})
+
+    def test_failed_dnd_read_is_unknown_not_disabled(self):
+        with patch.object(bridge.shutil, "which", return_value="config-tool"):
+            for error in (OSError("read failed"), subprocess.CalledProcessError(1, "kreadconfig6")):
+                with self.subTest(error=error), patch.object(bridge, "output", side_effect=error):
+                    self.assertIsNone(bridge.dnd())
 
     def test_dnd_accepts_kconfig_and_iso_timestamps(self):
         with patch.object(bridge.shutil, "which", return_value="config-tool"):
@@ -96,6 +104,27 @@ class RecoveryValidationTests(unittest.TestCase):
                   "base": manage.identity(layout.base), "config": str(layout.config),
                   "steps": steps, "stores": stores, "committed": True}
         return layout, record, saved_paths
+
+    def test_fingerprint_streams_files_without_changing_receipt_hash(self):
+        path = self.root / "large-file"
+        contents = b"marshmallow" * 200000
+        path.write_bytes(contents)
+        with patch.object(Path, "read_bytes", side_effect=AssertionError("must stream file")):
+            self.assertEqual(manage.fingerprint(path), hashlib.sha256(contents).hexdigest())
+
+    def test_fingerprint_rejects_fifo_replacing_regular_file_before_open(self):
+        path = self.root / "changed"
+        path.write_bytes(b"original")
+        original_open = os.open
+
+        def replace_then_open(target, flags, *args, **kwargs):
+            path.unlink()
+            os.mkfifo(path)
+            return original_open(target, flags, *args, **kwargs)
+
+        with patch.object(manage.os, "open", side_effect=replace_then_open):
+            with self.assertRaises(ValueError):
+                manage.fingerprint(path)
 
     def test_malformed_later_step_cannot_delete_earlier_staged_files(self):
         layout, record, saved = self.journal()

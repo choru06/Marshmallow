@@ -363,7 +363,9 @@ def dnd():
     try:
         # KConfig writes a date as "year,month,day,hour,minute,second".
         if "," in until:
-            parts = [int(float(part)) for part in until.split(",")]
+            parts = [int(part) for part in until.split(",")]
+            if len(parts) < 6:
+                return {"enabled": False}
             moment = datetime(*parts[:6])
         else:
             moment = datetime.fromisoformat(until)

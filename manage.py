@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import sys
 import tempfile
 
@@ -126,11 +127,28 @@ def check_parents(root, rel):
 
 def fingerprint(path):
     """Include every regular file and directory, including empty additions."""
-    if path.is_symlink():
+    info = path.lstat()
+    if stat.S_ISLNK(info.st_mode):
         raise ValueError(f"심볼릭 링크 발견: {path}")
-    if path.is_file():
-        return hashlib.sha256(path.read_bytes()).hexdigest()
-    if path.is_dir():
+    if stat.S_ISREG(info.st_mode):
+        # Bound memory to one chunk even if a user added a large file. Check
+        # the opened descriptor so a replaced FIFO cannot block or a symlink
+        # redirect the scan after lstat.
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, "rb") as handle:
+            opened = os.fstat(handle.fileno())
+            def stamp(value):
+                return (value.st_dev, value.st_ino, value.st_size,
+                        value.st_mtime_ns, value.st_ctime_ns)
+            if not stat.S_ISREG(opened.st_mode) or stamp(opened) != stamp(info):
+                raise ValueError(f"검사 중 파일이 바뀌었습니다: {path}")
+            digest = hashlib.sha256()
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+            if stamp(opened) != stamp(os.fstat(handle.fileno())) or stamp(opened) != stamp(path.lstat()):
+                raise ValueError(f"검사 중 파일이 바뀌었습니다: {path}")
+            return digest.hexdigest()
+    if stat.S_ISDIR(info.st_mode):
         return {child.name: fingerprint(child) for child in sorted(path.iterdir())}
     raise ValueError(f"파일 유형이 다르거나 파일이 없습니다: {path}")
 
