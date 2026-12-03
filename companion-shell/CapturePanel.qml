@@ -8,6 +8,7 @@ Item {
     id: panel
     required property var theme
     required property var captureState
+    property string requestingOutput: captureState.outputName || ""
     implicitHeight: Math.min(580, content.implicitHeight)
 
     component Caption: Text {
@@ -69,7 +70,7 @@ Item {
                 columnSpacing: 8
                 rowSpacing: 8
                 Repeater {
-                    model: [["full", "전체 화면"], ["current", "현재 화면"], ["region", "영역 선택"], ["window", "활성 창"]].filter(row => !panel.captureState.standaloneMode || row[0] !== "window")
+                    model: [["full", "전체 화면"], ["current", panel.captureState.standaloneMode ? "이 화면" : "현재 화면"], ["region", "영역 선택"], ["window", "활성 창"]].filter(row => !panel.captureState.standaloneMode || row[0] !== "window")
                     TouchButton {
                         required property var modelData
                         objectName: "captureMode_" + modelData[0]
@@ -88,6 +89,11 @@ Item {
                         onClicked: panel.captureState.mode = modelData[0]
                     }
                 }
+            }
+            Caption {
+                objectName: "captureOutputHint"
+                visible: panel.captureState.standaloneMode && panel.captureState.mode === "current"
+                text: panel.requestingOutput ? "캡처할 화면: " + panel.requestingOutput : "화면을 확인할 수 없습니다."
             }
             Caption {
                 objectName: "captureModeHint"
@@ -146,7 +152,7 @@ Item {
                 label: panel.captureState.busy ? text : "캡처 시작"
                 strong: true
                 enabled: panel.captureState.available && !panel.captureState.busy && !panel.captureState.opening
-                onClicked: panel.captureState.start(panel.captureState.mode, panel.captureState.delaySeconds, panel.captureState.includePointer)
+                onClicked: panel.captureState.startForOutput(panel.captureState.mode, panel.captureState.delaySeconds, panel.captureState.includePointer, panel.requestingOutput)
             }
             TouchButton {
                 objectName: "captureCancel"

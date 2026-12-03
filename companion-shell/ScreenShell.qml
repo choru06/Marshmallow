@@ -54,7 +54,7 @@ Scope {
         // interrupted; CaptureState refuses to start or fails while it runs.
         operationBusy: scene.sheetOperationBusy
         // Device changes queued before the capture finish first, in order.
-        actionBusy: action.running || scene.actionQueue.length > 0
+        actionBusy: action.running || scene.actionQueue.length > 0 || (scene.standaloneMonitor && scene.taskMonitor.actionBusy)
         panelVisible: scene.page !== "" || overlay.visible
         // The pinned dock is intentionally part of the desktop capture.
         dockVisible: dock.bubbleShown || (scene.dockAutomatic && (scene.dockShown || dockTransition.running))

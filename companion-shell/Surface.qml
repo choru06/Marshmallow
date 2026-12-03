@@ -474,7 +474,7 @@ FocusScope {
                     }
                 }
                 Component { id: toolsPage; ToolsPanel { stateModel: view.stateModel } }
-                Component { id: capturePage; CapturePanel { theme: view.theme; captureState: view.stateModel.captureTool } }
+                Component { id: capturePage; CapturePanel { theme: view.theme; captureState: view.stateModel.captureTool; requestingOutput: view.stateModel.targetScreen ? String(view.stateModel.targetScreen.name) : "" } }
                 Component {
                     id: appearancePage
                     Item {
