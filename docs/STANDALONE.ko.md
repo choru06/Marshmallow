@@ -150,3 +150,5 @@ KWin 독립 세션에서 기존 PairingPanel을 재활용한다. KWin Scripting 
 기본 Canvas 캐시를 유지한다. MARSHMALLOW_GPU_SHADOWS=1로 시작하면 Canvas 대신 Qt Quick scene graph의 9개 둥근 gradient Rectangle을 사용한다. 패딩·elevation·색·강도 계약은 동일하고 별도 텍스처 업로드 없이 geometry로 표현한다. GPU 실제 성능 및 시각적 동등성은 아직 측정하지 않았으며 소프트웨어 렌더링 환경에서는 기본값을 권장한다.
 
 완료된 전역 제스처를 받을 공통 IPC와 standalone/gesture.sh를 추가했다. 입력을 직접 수집하지 않으며, 실제 컴포지터 설정과 터치 기기 검증이 필요하다. 기존 셸 내부 제스처는 변경하지 않는다.
+
+독립 로그인 실험용 프로필 생성과 수동 등록은 [SESSION-PROFILES.ko.md](SESSION-PROFILES.ko.md)를 참고한다. 다섯 후보를 서로 다른 XDG_CONFIG_HOME으로 생성하며, 생성 단계에서는 실행·설치하지 않는다.

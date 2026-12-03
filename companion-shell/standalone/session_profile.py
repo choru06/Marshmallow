@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Generate a disposable, opt-in display-manager/TTY session profile.
+
+No installation, compositor start, systemd change, or existing config edit.
+All generated files are inside a new directory owned by the caller.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import sys
+import xml.etree.ElementTree as ET
+
+BACKENDS = ("kwin", "wayfire", "labwc", "hyprland", "niri")
+# A deliberately narrow path alphabet works in Desktop Entry Exec, INI,
+# Hyprlang and KDL without each parser applying different escaping.
+SAFE_PATH = re.compile(r"/[A-Za-z0-9_./-]+")
+ACTIONS = (("A", "apps"), ("W", "windows"), ("C", "controls"), ("D", "dock"))
+
+
+def safe_path(path):
+    value = str(path)
+    if not SAFE_PATH.fullmatch(value) or ".." in path.parts:
+        raise ValueError("Use an absolute path containing only ASCII letters, digits, / . _ -")
+    return value
+
+
+def configs(backend, profile, shell, gesture, hypr_format):
+    if backend == "kwin":
+        # The running KWin process starts the session application. Keep KWin
+        # config separate; access to restricted Wayland globals remains policy.
+        return {}
+    if backend == "wayfire":
+        lines = ["[core]", "plugins = ipc ipc-rules autostart command move resize place grid wm-actions decoration animate session-lock",
+                 "close_top_view = <alt> KEY_F4", "", "[autostart]",
+                 "autostart_wf_shell = false", "marshmallow = " + shell, "", "[command]"]
+        for key, action in ACTIONS:
+            lines += ["binding_mm_" + action + " = <super> <shift> KEY_" + key,
+                      "command_mm_" + action + " = " + gesture + " " + action]
+        # Enable an explicit, documented touchscreen experiment by editing
+        # this disposable file; no system gesture binding is installed.
+        lines += ["# binding_mm_apps = swipe 3 up", "# binding_mm_controls = swipe 3 down", ""]
+        return {"wayfire.ini": "\n".join(lines)}
+    if backend == "labwc":
+        root = ET.Element("labwc_config")
+        keyboard = ET.SubElement(root, "keyboard")
+        ET.SubElement(keyboard, "default")
+        for key, action in ACTIONS:
+            bind = ET.SubElement(keyboard, "keybind", {"key": "W-S-" + key.lower()})
+            cmd = ET.SubElement(bind, "action", {"name": "Execute"})
+            ET.SubElement(cmd, "command").text = gesture + " " + action
+        return {"labwc/rc.xml": ET.tostring(root, encoding="unicode") + "\n"}
+    if backend == "hyprland":
+        if hypr_format == "lua":
+            lines = ['hl.on("hyprland.start", function() hl.exec_cmd(' + json.dumps(shell) + ') end)']
+            for key, action in ACTIONS:
+                lines.append('hl.bind("SUPER + SHIFT + ' + key + '", hl.dsp.exec_cmd(' + json.dumps(gesture + " " + action) + '))')
+            lines += ['-- Optional touchpad experiment (not touchscreen):', '-- hl.gesture({ fingers = 4, direction = "up", action = function() hl.exec_cmd(' + json.dumps(gesture + " apps") + ') end })']
+            return {"hyprland.lua": "\n".join(lines) + "\n"}
+        lines = ["monitor = , preferred, auto, 1", "exec-once = " + shell]
+        lines += ["bind = SUPER SHIFT, " + key + ", exec, " + gesture + " " + action for key, action in ACTIONS]
+        lines += ["# Optional touchpad gesture, Hyprland 0.51-0.54:", "# gesture = 4, up, dispatcher, exec, " + gesture + " apps"]
+        return {"hyprland.conf": "\n".join(lines) + "\n"}
+    lines = ["spawn-at-startup " + json.dumps(shell), "binds {"]
+    lines += ['    Mod+Shift+' + key + ' { spawn ' + json.dumps(gesture) + " " + json.dumps(action) + "; }" for key, action in ACTIONS]
+    lines += ["    Mod+Shift+Escape { quit; }", "}", ""]
+    return {"niri.kdl": "\n".join(lines)}
+
+
+def launch_command(backend, profile, shell, hypr_format):
+    if backend == "kwin":
+        return ["kwin_wayland", "--xwayland", "--exit-with-session", shell]
+    if backend == "wayfire":
+        return ["wayfire", "-c", profile + "/wayfire.ini"]
+    if backend == "labwc":
+        return ["labwc", "--config-dir", profile + "/labwc", "--session", shell]
+    if backend == "hyprland":
+        return ["Hyprland", "--config", profile + "/hyprland." + hypr_format]
+    return ["niri", "--session", "--config", profile + "/niri.kdl"]
+
+
+def write_new(path, content, executable=False):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("x", encoding="utf-8") as out:
+        out.write(content)
+    path.chmod(0o700 if executable else 0o600)
+
+
+def generate(backend, destination, repo, hypr_format="lua"):
+    if backend not in BACKENDS or hypr_format not in ("lua", "conf"):
+        raise ValueError("Unsupported backend or Hyprland config format")
+    dest = Path(destination)
+    if not dest.is_absolute():
+        raise ValueError("Destination must be absolute")
+    repo = Path(repo).resolve(strict=True)
+    root = safe_path(dest)
+    safe_path(repo)
+    start = safe_path(repo / "companion-shell/standalone/start.sh")
+    gesture = safe_path(repo / "companion-shell/standalone/gesture.sh")
+    daemon = safe_path(repo / "build/standalone-rust/release/marshmallow-daemon")
+    if not Path(start).is_file() or not Path(gesture).is_file():
+        raise ValueError("Incomplete Marshmallow source directory")
+    # Existing directories (even empty ones), symlinks and files are refused.
+    # Restrict creation to one new private leaf in an existing parent.
+    if dest.parent.resolve(strict=True) != dest.parent:
+        raise ValueError("Destination parent must be a canonical directory")
+    dest.mkdir(mode=0o700, exist_ok=False)
+    child = root + "/shell.sh"
+    desktop = {"kwin": "KDE", "wayfire": "Wayfire", "labwc": "labwc", "hyprland": "Hyprland", "niri": "niri"}[backend]
+    cmd = launch_command(backend, root, child, hypr_format)
+    write_new(dest / "shell.sh", "#!/bin/sh\nset -eu\nexec " + shlex.quote(start) + " --run\n", True)
+    login = """#!/bin/sh
+set -eu
+# Do not accidentally replace a running graphical session.
+if [ -n "${WAYLAND_DISPLAY:-}" ] || [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_SOCKET:-}" ]; then
+    echo 'Start from a fresh TTY or display-manager Wayland session, not inside a desktop.' >&2
+    exit 1
+fi
+[ "$(id -u)" != 0 ] || { echo 'Do not run as root.' >&2; exit 1; }
+command -v qs >/dev/null && command -v python3 >/dev/null && command -v busctl >/dev/null || { echo 'Missing shell dependency.' >&2; exit 1; }
+"""
+    login += "command -v " + shlex.quote(cmd[0]) + " >/dev/null || { echo 'Missing compositor.' >&2; exit 1; }\n"
+    login += "[ -x " + shlex.quote(daemon) + " ] || { echo 'Build the Rust daemon first.' >&2; exit 1; }\n"
+    login += "export XDG_CONFIG_HOME=" + shlex.quote(root + "/config") + "\n"
+    login += "export XDG_CURRENT_DESKTOP=" + desktop + "\nexport XDG_SESSION_DESKTOP=" + desktop + "\nexport XDG_SESSION_TYPE=wayland\n"
+    login += "export MARSHMALLOW_STANDALONE=1\nexport MARSHMALLOW_COMPOSITOR=" + backend + "\nexport MARSHMALLOW_DAEMON=" + shlex.quote(daemon) + "\n"
+    login += "unset KDE_FULL_SESSION HYPRLAND_INSTANCE_SIGNATURE NIRI_SOCKET WAYFIRE_SOCKET\n"
+    # Never propagate stale compositor sockets. Use existing login bus if
+    # provided; no global activation-environment mutation from this script.
+    command = " ".join(shlex.quote(arg) for arg in cmd)
+    login += 'if [ -z "$' + '{DBUS_SESSION_BUS_ADDRESS:-}" ]; then\n    exec dbus-run-session -- ' + command + '\nfi\nexec ' + command + '\n'
+    write_new(dest / "login.sh", login, True)
+    (dest / "config").mkdir(mode=0o700)
+    for name, content in configs(backend, root, child, gesture, hypr_format).items():
+        write_new(dest / name, content)
+    # Display manager installation is a separate, explicit admin operation.
+    entry = ("[Desktop Entry]\nType=Application\nName=Marshmallow (" + backend + " experimental)\n"
+             "Comment=Disposable standalone compositor test session\nExec=" + root + "/login.sh\n"
+             "TryExec=" + root + "/login.sh\nDesktopNames=" + desktop + ";\n")
+    write_new(dest / ("marshmallow-" + backend + ".desktop"), entry)
+    write_new(dest / "profile.json", json.dumps({"version": 1, "backend": backend, "repo": str(repo),
+              "command": cmd, "configuration": root + "/config", "hyprlandFormat": hypr_format if backend == "hyprland" else None}, indent=2) + "\n")
+    return dest
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("backend", choices=BACKENDS)
+    parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--hyprland-format", choices=("lua", "conf"), default="lua")
+    args = parser.parse_args(argv)
+    try:
+        directory = generate(args.backend, args.output, Path(__file__).resolve().parents[2], args.hyprland_format)
+    except (OSError, ValueError) as error:
+        print("profile generation failed: " + str(error), file=sys.stderr)
+        return 1
+    print("Generated experimental profile: " + str(directory))
+    print("Review the generated files before running login.sh from a fresh session.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
