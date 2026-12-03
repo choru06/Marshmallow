@@ -82,6 +82,12 @@ QtObject {
         return Motion.anchoredDragResponse(distance, detent, resolved.gestureResistance, anchor);
     }
 
+    function boundedDragResponse(distance, detent, anchor, lower, upper) {
+        return Motion.boundedDragResponse(distance, detent, resolved.gestureResistance, anchor, lower, upper,
+            resolved.gestureBoundarySoftness);
+    }
+    function boundaryVelocity(response, velocity) { return Motion.boundaryVelocity(response, velocity); }
+
     function gestureTime(from, to, velocity, role, applyFactor, referenceDistance) {
         let milliseconds = spatial ? duration(role) : 0;
         if (spatial && applyFactor !== false) {

@@ -1430,17 +1430,16 @@ Scope {
         readonly property real fadeAmount: dockTransition.fadeAmount
         property real restingSwipeOffset: 0
         property real swipeStartOffset: 0
-        readonly property var swipeResponse: dockMotion.dragResponse(dockSwipe.translation, dockSwipe.effectiveCommitDistance, swipeStartOffset)
-        function liveSwipeOffset() {
-            return Math.max(-88, Math.min(64, swipeResponse.offset));
-        }
+        readonly property var swipeResponse: dockMotion.boundedDragResponse(dockSwipe.translation,
+            dockSwipe.effectiveCommitDistance, swipeStartOffset, Math.min(-88, swipeStartOffset), Math.max(64, swipeStartOffset))
+        function liveSwipeOffset() { return swipeResponse.offset; }
         readonly property real targetSwipeOffset: dockMotion.spatial && scene.dockShown && dockSwipe.active ? liveSwipeOffset() : 0
         readonly property real swipeOffset: !dockMotion.spatial ? 0 : dockSwipe.active ? liveSwipeOffset() : restingSwipeOffset
         function returnDockDrag(velocity) {
             if (dockReboundMotion.running) return;
             if (!dockMotion.spatial) restingSwipeOffset = 0;
             else {
-                const v = restingSwipeOffset <= -88 || restingSwipeOffset >= 64 ? 0 : velocity || 0;
+                const v = velocity || 0;
                 dockReboundMotion.start([dockMotion.gesturePlan(restingSwipeOffset, 0, v, "settle")]);
             }
         }
@@ -1533,9 +1532,9 @@ Scope {
                     });
                 }
                 onActiveChanged: if (!active) dock.restingSwipeOffset = dock.liveSwipeOffset()
-                onCanceled: dock.returnDockDrag(visualVelocity * dock.swipeResponse.gain)
+                onCanceled: dock.returnDockDrag(dockMotion.boundaryVelocity(dock.swipeResponse, visualVelocity))
                 onCommitted: direction => {
-                    dock.returnDockDrag(visualVelocity * dock.swipeResponse.gain);
+                    dock.returnDockDrag(dockMotion.boundaryVelocity(dock.swipeResponse, visualVelocity));
                     if (direction < 0) scene.openPage("apps");
                     else scene.dismissDock();
                 }

@@ -151,9 +151,10 @@ FocusScope {
     // Input remains direct up to the detent; paint resistance thereafter
     // uses the same value on the last drag frame and the first release frame.
     readonly property var verticalResponse: motion.dragResponse(dismissGesture.translation, dismissGesture.effectiveCommitDistance, gestureBaseY)
-    readonly property var horizontalResponse: motion.dragResponse(backSwipe.translation, backSwipe.effectiveCommitDistance, gestureBaseX)
+    readonly property var horizontalResponse: motion.boundedDragResponse(backSwipe.translation,
+        backSwipe.effectiveCommitDistance, gestureBaseX, 0, panel.width * 0.35)
     readonly property real liveY: verticalResponse.offset
-    readonly property real liveX: Math.max(0, Math.min(panel.width * 0.35, horizontalResponse.offset))
+    readonly property real liveX: horizontalResponse.offset
     readonly property real dragY: positionalMotion ? (gestureClosing ? closingOffset
         : dismissGesture.active ? liveY : restingY) : 0
     readonly property real dragX: positionalMotion ? (backSwipe.active ? liveX : restingX) : 0
@@ -231,7 +232,7 @@ FocusScope {
             } else view.restingX = view.liveX;
         }
         function onCanceled() {
-            const velocity = view.restingX <= 0 || view.restingX >= panel.width * 0.35 ? 0 : backSwipe.visualVelocity * view.horizontalResponse.gain;
+            const velocity = motion.boundaryVelocity(view.horizontalResponse, backSwipe.visualVelocity);
             view.returnHorizontal(velocity);
         }
     }
@@ -271,7 +272,7 @@ FocusScope {
         if (!sub || operationBusy) return;
         const previousPage = stateModel.page;
         const carry = fromSwipe === true && positionalMotion ? liveX : 0;
-        const velocity = carry > 0 && carry < panel.width * 0.35 ? backSwipe.visualVelocity * horizontalResponse.gain : 0;
+        const velocity = motion.boundaryVelocity(horizontalResponse, backSwipe.visualVelocity);
         backHandoff = fromSwipe === true && positionalMotion;
         const alignDestination = backHandoff && predictiveVisible && backPreviewLoader.status === Loader.Ready;
         const previewX = alignDestination ? backPreview.x : 0;

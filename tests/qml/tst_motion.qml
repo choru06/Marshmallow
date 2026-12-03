@@ -78,6 +78,26 @@ Item {
             compare(TestFileStore.reentrantOperations, 0, "native FileView callbacks are never reentered");
         }
 
+        function test_soft_boundaries_preserve_regrab_and_directional_velocity() {
+            for (const softness of [0, 0.5, 1]) {
+                for (const anchor of [-28, -26, 0, 26, 28]) {
+                    const at = Motion.boundedDragResponse(0, 22, 0.4, anchor, -28, 28, softness);
+                    compare(at.offset, anchor);
+                    for (let x = -80; x <= 80; ++x) {
+                        const pose = Motion.boundedDragResponse(x, 22, 0.4, anchor, -28, 28, softness);
+                        verify(pose.offset >= -28 && pose.offset <= 28 && pose.gain >= 0 && pose.gain <= 1);
+                    }
+                }
+            }
+            const hard = Motion.boundedDragResponse(0, 30, 0, 28, -28, 28, 0);
+            compare(Motion.boundaryVelocity(hard, 100), 0);
+            compare(Motion.boundaryVelocity(hard, -100), -100);
+            const soft = Motion.boundedDragResponse(0, 30, 0, 28, -28, 28, 1);
+            compare(Motion.boundaryVelocity(soft, -100), 0);
+            const a = Motion.boundedDragResponse(2, 30, 0, 20, -28, 28, 1);
+            const b = Motion.boundedDragResponse(2.001, 30, 0, 20, -28, 28, 1);
+            fuzzyCompare((b.offset - a.offset) / 0.001, a.gain, 0.001);
+        }
         function test_keyframes_interpolate_exact_positions_and_continuous_tangents() {
             const handles = [0.2, -0.2, 0.8, 1.2];
             const curve = Motion.keyframeCurve(handles);

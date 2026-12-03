@@ -59,10 +59,10 @@ Item {
     readonly property var trace: lastPlan ? Motion.planTrace(lastPlan) : null
     property string status: "좌우로 밀어 보세요"
     readonly property real limit: Math.max(0, (width - sample.width) / 2 - 6)
-    readonly property var response: style.dragResponse(swipe.translation, swipe.effectiveCommitDistance, startOffset)
-    readonly property real live: Math.max(-limit, Math.min(limit, response.offset))
+    readonly property var response: style.boundedDragResponse(swipe.translation, swipe.effectiveCommitDistance, startOffset, -limit, limit)
+    readonly property real live: response.offset
     readonly property real offset: !style.spatial ? 0 : swipe.active ? live : resting
-    readonly property real paintedVelocity: swipe.active ? swipe.visualVelocity * response.gain
+    readonly property real paintedVelocity: swipe.active ? style.boundaryVelocity(response, swipe.visualVelocity)
         : recordedClock.running ? recordedPaintedVelocity : swipe.pressed ? 0 : modelVelocity
     property real recordedPaintedVelocity: 0
     readonly property var shape: style.gestureShape(offset, swipe.effectiveCommitDistance, paintedVelocity)
@@ -135,21 +135,21 @@ Item {
         if (!recorded) return;
         const time = fraction * recorded.duration;
         const distance = Gesture.recordedTranslation(recorded.samples, time);
-        const pose = style.dragResponse(distance, swipe.effectiveCommitDistance, startOffset);
+        const pose = style.boundedDragResponse(distance, swipe.effectiveCommitDistance, startOffset, -limit, limit);
         resting = Math.max(-limit, Math.min(limit, pose.offset));
         // Symmetric 8ms model-time estimate, independent of replay speed.
         const a = Math.max(0, time - 4), b = Math.min(recorded.duration, time + 4);
         const rawSpeed = b > a ? 1000 * (Gesture.recordedTranslation(recorded.samples, b)
             - Gesture.recordedTranslation(recorded.samples, a)) / (b - a) : 0;
-        recordedPaintedVelocity = Math.abs(resting) >= limit ? 0 : rawSpeed * pose.gain;
+        recordedPaintedVelocity = style.boundaryVelocity(pose, rawSpeed);
     }
     function finishRecorded() {
         if (!recorded) return;
         applyRecorded(1);
         const final = recorded.samples[recorded.samples.length - 1];
-        const pose = style.dragResponse(final.distance, swipe.effectiveCommitDistance, startOffset);
-        const speed = Math.abs(resting) >= limit ? 0 : Gesture.recordedVisualVelocity(recorded.samples,
-            style.resolved.gestureVelocitySmoothing) * pose.gain;
+        const pose = style.boundedDragResponse(final.distance, swipe.effectiveCommitDistance, startOffset, -limit, limit);
+        const speed = style.boundaryVelocity(pose, Gesture.recordedVisualVelocity(recorded.samples,
+            style.resolved.gestureVelocitySmoothing));
         release(speed, recorded.committed, recorded.direction);
     }
     onRecordedPhaseChanged: if (recordedClock.running) applyRecorded(recordedPhase)
@@ -183,7 +183,7 @@ Item {
         status = "시간 탐색";
     }
     function finish(committed) {
-        const velocity = Math.abs(resting) >= limit ? 0 : swipe.visualVelocity * response.gain;
+        const velocity = style.boundaryVelocity(response, swipe.visualVelocity);
         const direction = swipe.translation < 0 ? -1 : 1;
         finishCapture(committed, direction);
         release(velocity, committed, direction);

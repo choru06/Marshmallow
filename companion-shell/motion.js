@@ -58,6 +58,7 @@ var controls = [
     { key: "gestureMomentum", label: "제스처 관성 전달", description: "손을 놓는 순간의 속도를 복귀와 퇴장에 얼마나 전달할지 조절합니다.", min: 0, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
     { key: "gestureSpring", label: "제스처 반동", description: "복귀 시 탄성 진동의 크기입니다. 0이면 단조롭게 정착합니다.", min: 0, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
     { key: "springFrequency", label: "스프링 진동수", description: "물리 곡선의 진동 간격입니다. 높을수록 짧은 간격으로 되튑니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
+    { key: "gestureBoundarySoftness", label: "경계 부드러움", description: "독·패널·앱 목록에서 이동 한계에 가까워질수록 속도를 부드럽게 줄입니다. 0은 기존 고정 경계입니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "제스처 물리" },
     { key: "gestureResistance", label: "당김 저항", description: "완료 거리를 넘은 움직임을 고무줄처럼 부드럽게 제한합니다. 0이면 선형입니다.", min: 0, max: 2, step: 0.1, defaultValue: 0.4, unit: "×", group: "제스처 물리" },
     { key: "gestureSettleFactor", label: "제스처 정착 시간", description: "손을 놓은 뒤의 이동 시간만 조절합니다. 제스처 판정에는 영향을 주지 않습니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
     { key: "gestureDistanceSensitivity", label: "스와이프 거리 민감도", description: "높을수록 짧은 이동에서 실행합니다. 실제 입력 판정을 조절하며 모션을 꺼도 적용됩니다.", min: 0.75, max: 1.5, step: 0.05, defaultValue: 1, unit: "×", group: "제스처 입력" },
@@ -615,6 +616,45 @@ function anchoredDragResponse(distance, detent, resistance, anchor) {
     return response;
 }
 
+// C1 soft stop. Within a shoulder of width 2*w the derivative
+// decreases linearly from 1 to 0. No positions escape the paint bounds.
+function boundaryShoulder(lower, upper, softness) {
+    return Math.min(16, Math.max(0, (upper - lower) / 4)) * bounded(softness, 0, 0, 1);
+}
+function boundaryPose(value, lower, upper, w) {
+    if (w <= 0) return {offset: bounded(value, lower, lower, upper), gain: value < lower || value > upper ? 0 : 1};
+    if (value < lower + w) {
+        var u = bounded((value - lower + w) / (2 * w), 0, 0, 1);
+        return {offset: lower + w * u * u, gain: u};
+    }
+    if (value > upper - w) {
+        var u = bounded((upper + w - value) / (2 * w), 0, 0, 1);
+        return {offset: upper - w * u * u, gain: u};
+    }
+    return {offset: value, gain: 1};
+}
+function boundedDragResponse(distance, detent, resistance, anchor, lower, upper, softness) {
+    lower = Number.isFinite(lower) ? lower : 0;
+    upper = Number.isFinite(upper) ? Math.max(lower, upper) : lower;
+    anchor = bounded(anchor, bounded(0, lower, lower, upper), lower, upper);
+    var w = boundaryShoulder(lower, upper, softness), virtual = anchor;
+    // Invert the shoulder for re-grab continuity, then invert the rubber band.
+    if (w > 0 && anchor < lower + w) virtual = lower - w + 2 * Math.sqrt(w * (anchor - lower));
+    else if (w > 0 && anchor > upper - w) virtual = upper + w - 2 * Math.sqrt(w * (upper - anchor));
+    var raw = anchoredDragResponse(distance, detent, resistance, virtual);
+    var pose = boundaryPose(raw.offset, lower, upper, w);
+    return {offset: distance === 0 ? anchor : pose.offset, gain: raw.gain * pose.gain,
+        raw: raw.offset, lower: lower, upper: upper, soft: w > 0};
+}
+function boundaryVelocity(response, velocity) {
+    if (!response || !Number.isFinite(velocity)) return 0;
+    // Hard edges permit inward motion at exact contact, but not if the
+    // virtual pointer is still beyond the edge. Soft edges use their C1 gain.
+    if (!response.soft && ((response.raw <= response.lower && velocity < 0)
+            || (response.raw >= response.upper && velocity > 0))) return 0;
+    return velocity * response.gain;
+}
+
 function kineticPlan(resolved, from, to, velocity, milliseconds, role) {
     var start = Number.isFinite(from) ? from : 0;
     var end = Number.isFinite(to) ? to : 0;
@@ -882,6 +922,7 @@ function resolve(settings, channel) {
         // Only this channel's overrides enter its signature. Editing the
         // notification spring must not interrupt a dock or button animation.
         gestureSpring: value(settings, "gestureSpring") * (value(settings, channel + "GestureSpring") ?? 1),
+        gestureBoundarySoftness: ["dock", "sheet", "launcher"].includes(channel) ? value(settings, "gestureBoundarySoftness") : 0,
         gestureResistance: Math.min(2, value(settings, "gestureResistance") * (value(settings, channel + "GestureResistance") ?? 1)),
         springFrequency: value(settings, "springFrequency"),
         gestureSettleFactor: value(settings, "gestureSettleFactor"),

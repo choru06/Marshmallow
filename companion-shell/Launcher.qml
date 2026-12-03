@@ -841,11 +841,11 @@ ColumnLayout {
         property real settleScale: 1
         property real restingDrag: 0
         property real initialDrag: 0
-        readonly property var dragResponse: launcherMotion.dragResponse(categorySwipe.translation * 0.25,
-            categorySwipe.effectiveCommitDistance * 0.25, initialDrag)
-        readonly property real liveDrag: Math.max(Math.min(-28, initialDrag), Math.min(Math.max(28, initialDrag), dragResponse.offset))
+        readonly property var dragResponse: launcherMotion.boundedDragResponse(categorySwipe.translation * 0.25,
+            categorySwipe.effectiveCommitDistance * 0.25, initialDrag, Math.min(-28, initialDrag), Math.max(28, initialDrag))
+        readonly property real liveDrag: dragResponse.offset
         readonly property real dragOffset: !launcherMotion.spatial ? 0 : categorySwipe.active ? liveDrag : restingDrag
-        readonly property real dragVelocity: Math.abs(liveDrag) >= 28 ? 0 : categorySwipe.visualVelocity * 0.25 * dragResponse.gain
+        readonly property real dragVelocity: launcherMotion.boundaryVelocity(dragResponse, categorySwipe.visualVelocity * 0.25)
         SwipeGesture {
             id: categorySwipe
             visualSmoothing: launcherMotion.resolved.gestureVelocitySmoothing
