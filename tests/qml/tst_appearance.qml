@@ -10,7 +10,6 @@ Item {
     width: 820
     height: 1200
     Shell.Config { id: config }
-    Shell.AccentSettings { id: settings; width: 760; theme: config }
     readonly property var nightPalettes: [
         {paper: "#211B20", card: "#382B31", tint: "#613644", berry: "#F4A9BD", ink: "#F9EDE3", secondary: "#D0B9BB"},
         {paper: "#231E19", card: "#3B3127", tint: "#57432E", berry: "#EFC597", ink: "#F9EEDB", secondary: "#D0BEA8"},
@@ -40,7 +39,6 @@ Item {
         name: "AdvancedAppearance"
         when: windowShown
         function init() {
-            settings.forceActiveFocus();
             config.pendingOptions = null;
             config.queuedOptions = null;
             config.settingsWritable = true;
@@ -48,106 +46,25 @@ Item {
             config.settingsMessage = "";
             store.writeCount = 0;
             store.persistedText = "";
-            settings.width = 760;
-            settings.validationAttempted = false;
-            findChild(settings, "customAccentInput").text = config.customAccent;
             wait(20);
-        }
-        function test_hex_entry_is_validated_without_truncating_into_a_different_color() {
-            const input = findChild(settings, "customAccentInput");
-            for (const invalid of ["red", "#abc", "#12345678", "#gggggg", "#12345x"]) {
-                input.forceActiveFocus(Qt.TabFocusReason);
-                input.text = invalid;
-                keyClick(Qt.Key_Return);
-                compare(store.writeCount, 0);
-                compare(config.customAccent, "#934358");
-                verify(settings.validationAttempted);
-                compare(settings.draftColor, "");
-            }
-            input.text = "  #ABCDEF  ";
-            keyClick(Qt.Key_Return);
-            compare(store.writeCount, 1);
-            compare(config.customAccent, "#934358", "a requested colour is not yet a saved colour");
-            store.finishSave();
-            compare(config.customAccent, "#ABCDEF");
-        }
-        function test_live_preview_does_not_save_until_apply_is_pressed() {
-            const input = findChild(settings, "customAccentInput");
-            input.forceActiveFocus(Qt.TabFocusReason);
-            input.text = "#FFFFFF";
-            const preview = findChild(settings, "accentLightPreview");
-            verify(preview.colors.adjusted);
-            verify(preview.contrastRatio >= 4.5);
-            compare(store.writeCount, 0);
-            compare(config.customAccent, "#934358");
-            mouseClick(findChild(settings, "applyCustomAccent"));
-            compare(store.writeCount, 1);
-            store.finishSave();
-            compare(config.customAccent, "#FFFFFF");
-            verify(Colors.contrast(String(config.berry), String(config.paper)) >= 4.5);
-            verify(Colors.contrast(String(config.berry), String(config.card)) >= 4.5);
-            verify(Colors.contrast(String(config.berry), String(config.tint)) >= 4.5);
-        }
-        function test_failed_color_save_keeps_the_saved_shell_colors() {
-            const input = findChild(settings, "customAccentInput");
-            const before = String(config.berry);
-            input.text = "#0000FF";
-            mouseClick(findChild(settings, "applyCustomAccent"));
-            compare(config.editingOptions.customAccent, "#0000FF");
-            store.failSave();
-            compare(config.customAccent, "#934358");
-            compare(String(config.berry), before);
-            verify(config.settingsMessage.indexOf("저장하지 못했습니다") >= 0);
-        }
-        function test_return_to_palette_mode_and_swatches_use_real_controls() {
-            mouseClick(findChild(settings, "accentSwatch_바다"));
-            store.finishSave();
-            compare(config.customAccent, "#3978BA");
-            const picker = findChild(settings, "accentMode");
-            mouseClick(picker, picker.width / 4, picker.height / 2);
-            compare(config.editingOptions.accentMode, "palette");
-            store.finishSave();
-            compare(String(config.berry).toLowerCase(), config.palette.berry.toLowerCase());
-            compare(findChild(settings, "customAccentInput").enabled, false);
-        }
-        function test_radius_keyboard_changes_preview_and_can_be_reversed_before_save() {
-            const slider = findChild(settings, "surfaceRadiusSlider");
-            const preview = findChild(settings, "accentLightPreview");
-            slider.forceActiveFocus(Qt.TabFocusReason);
-            keyClick(Qt.Key_Right);
-            compare(config.editingOptions.surfaceRadius, 18);
-            compare(preview.cornerRadius, 18);
-            compare(config.radius, 16);
-            keyClick(Qt.Key_Left);
-            compare(config.editingOptions.surfaceRadius, 16);
-            store.finishSave();
-            tryCompare(store, "writeCount", 2);
-            store.finishSave();
-            compare(config.radius, 16);
-        }
-        function test_narrow_layout_keeps_inputs_and_swatches_inside_the_section() {
-            settings.width = 300;
-            wait(30);
-            for (const name of ["customAccentInput", "applyCustomAccent", "accentSwatch_장미", "accentSwatch_바다", "accentSwatch_흑연"]) {
-                const item = findChild(settings, name);
-                const pos = item.mapToItem(settings, 0, 0);
-                verify(item.height >= 48 && item.width >= 48, name + " is a touch target");
-                verify(pos.x >= 0 && pos.x + item.width <= settings.width + 1, name + " fits at 300px");
-            }
         }
         function test_contrast_known_anchors_and_both_brightness_families() {
             compare(Colors.contrast("#000000", "#ffffff"), 21);
             compare(Colors.contrast("#123456", "#123456"), 1);
             verify(Math.abs(Colors.contrast("#ff0000", "#ffffff") - 3.9984767707539985) < 0.00001);
-            const palettes = config.flavours.map(name => config.lightPalettes[name]).concat(root.nightPalettes);
-            for (const palette of palettes) {
-                for (const seed of ["#000000", "#ffffff", "#ffff00", "#00ffff", "#ff0000", "#0000ff", "#00ff00", "#777777", "#934358"]) {
-                    const result = Colors.paletteAccent(seed, palette);
-                    verify(/^#[0-9a-f]{6}$/.test(result.accent));
-                    verify(result.contrast >= 4.5, seed + " remains readable against all opaque surfaces");
-                    verify(Colors.contrast(result.accent, palette.paper) >= 4.5, "strong-button text stays readable");
-                    verify(Colors.contrast(result.accent, palette.card) >= 4.5);
-                    verify(Colors.contrast(result.accent, result.tint) >= 4.5);
+            // The live accent algorithm (Config.palette, every preview): ThemeCatalog.
+            const families = config.flavours.map(name => [config.lightPalettes[name], false])
+                .concat(root.nightPalettes.map(palette => [Object.assign({wallpaper: palette.card}, palette), true]));
+            for (const [palette, dark] of families) {
+                for (const seed of ["#000000", "#FFFFFF", "#FFFF00", "#00FFFF", "#FF0000", "#0000FF", "#00FF00", "#777777", "#934358"]) {
+                    for (const mode of ["accent", "custom"]) {
+                        const options = {colorMode: mode, customAccent: seed, customTint: "#DDB0EA", material: "milk", opacityPercent: 90,
+                            surfaceMaterials: {panel: "glass", dock: "inherit", widget: "inherit", control: "inherit"}};
+                        const result = Catalog.resolvePalette(palette, options, dark);
+                        verify(/^#[0-9A-Fa-f]{6}$/.test(result.berry), seed);
+                        for (const ground of Catalog.textBackgrounds(result, options))
+                            verify(Colors.contrast(result.berry, ground) >= 4.5, mode + " " + seed + " readable on " + ground);
+                    }
                 }
             }
             verify(nightPreview.colors.adjusted);

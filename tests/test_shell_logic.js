@@ -11,20 +11,21 @@ function load(name) {
     vm.runInContext(source.replace(/^\.pragma library\s*/, ''), context);
     return context;
 }
-const settings = load('SettingsLogic.js');
+// The persisted app lists and memo go through SettingsSchema (Config.qml's schema); SettingsLogic.js is unused.
+const settings = require('./qml_js_loader')('SettingsSchema.js');
 const queue = load('ActionQueue.js');
 const plain = value => JSON.parse(JSON.stringify(value));
 
 test('saved app IDs are unique, bounded and preserve the first spelling and order', () => {
     const values = ['org.KDE.dolphin', 'org.KDE.dolphin', null, '../bad/path', '',
         'firefox', 'x'.repeat(121), 'kate', 'konsole'];
-    assert.deepEqual(plain(settings.applicationIds(values, [], 3)), ['org.KDE.dolphin', 'firefox', 'kate']);
-    assert.deepEqual(plain(settings.applicationIds(['Editor', 'editor'], [], 8)), ['Editor', 'editor'], 'desktop file IDs are case sensitive');
+    assert.deepEqual(plain(settings.appIds(values, [], 3)), ['org.KDE.dolphin', 'firefox', 'kate']);
+    assert.deepEqual(plain(settings.appIds(['Editor', 'editor'], [], 8)), ['Editor', 'editor'], 'desktop file IDs are case sensitive');
     const defaults = ['firefox'];
-    const restored = settings.applicationIds(null, defaults, 8);
+    const restored = settings.appIds(null, defaults, 8);
     restored.push('kate');
     assert.deepEqual(defaults, ['firefox'], 'default list is never aliased');
-    assert.deepEqual(plain(settings.applicationIds([], defaults, 8)), [], 'an intentionally empty dock is respected');
+    assert.deepEqual(plain(settings.appIds([], defaults, 8)), [], 'an intentionally empty dock is respected');
 });
 
 test('memo persistence preserves Korean and complete emoji at the size boundary', () => {

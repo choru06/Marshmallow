@@ -10,7 +10,6 @@ TestCase {
     height: 400
     Shell.Config { id: config }
     Shell.ThemePreview { id: preview; visible: false; width: 300; theme: config; values: config.editingOptions }
-    Shell.AccentSettings { id: accents; visible: false; width: 760; theme: config }
     Shell.ThemeStudio { id: studio; visible: false; width: 760; theme: config; mode: "mix" }
     SignalSpy { id: saved; target: config; signalName: "optionsSaved" }
     SignalSpy { id: failed; target: config; signalName: "optionsSaveFailed" }
@@ -148,8 +147,10 @@ TestCase {
         const tint = config.customTint;
         const studioAccent = findChild(studio, "customAccentField");
         const studioTint = findChild(studio, "customTintField");
-        const accentPreview = findChild(accents, "accentLightPreview");
-        verify(accents.applyColor("#22AA77"));
+        studio.colorComparisonOpen = true;
+        wait(0);
+        const accentPreview = findChild(studio, "themeLightColorPreview");
+        verify(studio.chooseAccent("#22AA77"));
         compare(config.editingOptions.colorMode, "custom", "editing a recipe's accent keeps its background mode");
         compare(config.editingOptions.customTint, tint);
         compare(studioAccent.text, "#22AA77");
@@ -159,20 +160,20 @@ TestCase {
         compare(String(accentPreview.colors.accent), String(config.berry));
         config.setOption("surfaceRadius", 8);
         compare(studio.options.surfaceRoundness, 8);
-        compare(accents.options.surfaceRadius, 8);
+        compare(config.editingOptions.surfaceRadius, 8);
         flush();
         compare(config.radius, 8);
         studioAccent.text = "#85479B";
         studioTint.text = "#DDB0EA";
         studio.applyColors();
-        compare(accents.options.customAccent, "#85479B");
+        compare(config.editingOptions.customAccent, "#85479B");
         store.failSave();
         compare(config.customAccent, "#22AA77");
         compare(studioAccent.text, "#22AA77", "failed material writes restore the saved form values");
         compare(config.editingOptions.customTint, tint);
         config.setOption("accentMode", "palette");
         compare(studio.options.customColorsEnabled, false);
-        compare(accents.options.accentMode, "palette");
+        compare(config.editingOptions.accentMode, "palette");
         flush();
         compare(config.colorMode, "palette");
     }

@@ -1,4 +1,6 @@
 .pragma library
+// UNUSED: nothing imports this file; SettingsSchema.appIds/memoText are the live copies.
+// Kept only because start.sh lists it; remove both together.
 
 // Keep the first spelling/order used by the desktop entry, but do not spend
 // scarce dock/recent slots on duplicate IDs or malformed saved values.
