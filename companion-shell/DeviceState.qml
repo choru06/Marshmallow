@@ -129,7 +129,9 @@ Scope {
         onFinished: result => state.finishRead(ticket, result)
     }
     Timer {
-        interval: state.detailed ? 4000 : 60000
+        // Sound is read live from PipeWire (VolumeState); this snapshot covers the
+        // radios, brightness and do-not-disturb, so it can be read less often.
+        interval: state.detailed ? 8000 : 60000
         running: true
         repeat: true
         triggeredOnStart: true

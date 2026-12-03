@@ -670,7 +670,7 @@ Scope {
             }
         }
     }
-    Timer { interval: 3500; running: scene.page === "windows"; repeat: true; onTriggered: scene.refreshWindows() }
+    Timer { interval: 5000; running: scene.page === "windows"; repeat: true; onTriggered: scene.refreshWindows() }
     BridgeProcess {
         id: action
         property string verb: ""
