@@ -8,6 +8,8 @@ use wayland_protocols_plasma::plasma_window_management::client::{
     org_kde_plasma_window as window,org_kde_plasma_window_management as manager
 };
 const ACTIVE:u32=0x1;
+const MINIMIZED:u32=0x2;
+const MINIMIZABLE:u32=0x200;
 const CLOSEABLE:u32=0x100;
 const SKIP_TASKBAR:u32=0x1000;
 const SKIP_SWITCHER:u32=0x40000;
@@ -28,7 +30,7 @@ impl Entry{
         let app=self.app.strip_suffix(".desktop").unwrap_or(&self.app).to_lowercase();
         let geometry=self.geometry.map(|(x,y,w,h)|json!({"x":x,"y":y,"width":w,"height":h}));
         json!({"id":format!("kwin:{id}"),"appId":app,"title":self.title,"output":null,
-            "workspace":null,"active":active,"geometry":geometry,"closeable":self.flags&CLOSEABLE!=0})
+            "workspace":null,"active":active,"geometry":geometry,"closeable":self.flags&CLOSEABLE!=0,"minimized":self.flags&MINIMIZED!=0,"minimizable":self.flags&MINIMIZABLE!=0})
     }
 }
 #[derive(Default)]
@@ -118,10 +120,10 @@ impl WindowBackend for KwinBackend{
         let active=shared.entries.iter().find(|(_,e)|e.visible()&&e.flags&ACTIVE!=0).map(|(id,_)|id);
         let rows:Vec<_>=shared.entries.iter().filter(|(_,e)|e.visible()).map(|(id,e)|e.row(id,active==Some(id))).collect();
         Ok(json!({"version":1,"backend":"kwin","ok":true,"windows":rows,"outputs":[],
-            "capabilities":["window-list","active-window","window-focus","window-close"]}))
+            "capabilities":["window-list","active-window","window-focus","window-close","window-minimize"]}))
     }
     fn validate_action(&self,verb:&str,id:&str,workspace:Option<i64>)->io::Result<()>{
-        if workspace.is_none() && ["activate","close"].contains(&verb) && id.strip_prefix("kwin:").is_some_and(uuid_valid){Ok(())}else{Err(invalid())}
+        if workspace.is_none() && ["activate","close","minimize","restore"].contains(&verb) && id.strip_prefix("kwin:").is_some_and(uuid_valid){Ok(())}else{Err(invalid())}
     }
     fn dispatch(&self,verb:&str,id:&str,workspace:Option<i64>)->io::Result<()>{
         self.validate_action(verb,id,workspace)?;
@@ -129,6 +131,8 @@ impl WindowBackend for KwinBackend{
         let entry=shared.entries.get(id.strip_prefix("kwin:").ok_or_else(invalid)?).filter(|e|e.visible()&&e.proxy.is_alive()).ok_or_else(invalid)?;
         match verb{
             "activate"=>entry.proxy.set_state(ACTIVE,ACTIVE),
+            "minimize" if entry.flags&MINIMIZABLE!=0=>entry.proxy.set_state(MINIMIZED,MINIMIZED),
+            "restore" if entry.flags&MINIMIZABLE!=0=>entry.proxy.set_state(MINIMIZED,0),
             "close" if entry.flags&CLOSEABLE!=0=>entry.proxy.close(),
             _=>return Err(invalid())
         }

@@ -589,7 +589,7 @@ Scope {
             actionMessage = "이 독립 세션에서 아직 지원하지 않는 작업입니다.";
             return;
         }
-        if (standaloneMode && (verb === "activate" || verb === "close")) {
+        if (standaloneMode && ["activate", "close", "minimize", "restore"].includes(verb)) {
             if (!standaloneMonitor || !taskMonitor.windowAction(verb, arg, scene))
                 actionMessage = "창 작업을 시작할 수 없습니다.";
             return;

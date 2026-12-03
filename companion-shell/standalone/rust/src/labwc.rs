@@ -11,7 +11,7 @@ use wayland_protocols_wlr::foreign_toplevel::v1::client::{
 fn transport(error:impl std::fmt::Display)->io::Error{io::Error::other(error.to_string())}
 fn unavailable()->io::Error{io::Error::new(io::ErrorKind::PermissionDenied,"foreign toplevel manager unavailable")}
 #[derive(Clone,Default)]
-struct Data{app:String,title:String,outputs:BTreeSet<u32>,active:bool}
+struct Data{app:String,title:String,outputs:BTreeSet<u32>,active:bool,minimized:bool}
 #[derive(Clone)]
 struct Entry{proxy:handle::ZwlrForeignToplevelHandleV1,serial:u64,pending:Data,current:Option<Data>}
 #[derive(Default)]
@@ -74,13 +74,21 @@ impl Dispatch<handle::ZwlrForeignToplevelHandleV1,()> for State{
         match e{
             handle::Event::Title{title}=>w.pending.title=title.chars().filter(|c|!c.is_control()).take(512).collect(),
             handle::Event::AppId{app_id}=>w.pending.app=app_id.chars().filter(|c|!c.is_control()).take(256).collect(),
-            handle::Event::State{state}=>w.pending.active=state.chunks_exact(4).any(|bytes|u32::from_ne_bytes(bytes.try_into().unwrap())==2),
+            handle::Event::State{state}=>{
+                let (active,minimized)=window_state(&state);
+                w.pending.active=active;w.pending.minimized=minimized;
+            }
             handle::Event::OutputEnter{output}=>{w.pending.outputs.insert(output.id().protocol_id());}
             handle::Event::OutputLeave{output}=>{w.pending.outputs.remove(&output.id().protocol_id());}
             handle::Event::Done=>w.current=Some(w.pending.clone()),
             _=>()
         }
     }
+}
+fn window_state(state:&[u8])->(bool,bool){
+    let mut active=false;let mut minimized=false;
+    for bytes in state.chunks_exact(4){match u32::from_ne_bytes(bytes.try_into().unwrap()){1=>minimized=true,2=>active=true,_=>()}}
+    (active,minimized)
 }
 pub struct LabwcBackend{shared:Arc<Mutex<Shared>>,serial:Arc<AtomicU64>}
 impl LabwcBackend{pub fn new()->Self{Self{shared:Arc::new(Mutex::new(Shared::default())),serial:Arc::new(AtomicU64::new(1))}}}
@@ -128,15 +136,15 @@ impl WindowBackend for LabwcBackend{
             let outputs:BTreeSet<_>=d.outputs.iter().filter_map(|id|s.outputs.get(id)).collect();
             // No fabricated single-output assignment for a multi-output window.
             let output=if outputs.len()==1{outputs.iter().next().copied()}else{None};
-            Some(json!({"id":format!("labwc:{}",w.serial),"appId":app,"title":d.title,"output":output,"workspace":null,"active":active==Some(w.serial)}))
+            Some(json!({"id":format!("labwc:{}",w.serial),"appId":app,"title":d.title,"output":output,"workspace":null,"active":active==Some(w.serial),"minimized":d.minimized,"minimizable":true}))
         }).collect();
-        let mut caps=vec!["window-list","active-window","output-list","window-close"];
+        let mut caps=vec!["window-list","active-window","output-list","window-close","window-minimize"];
         if s.seats.len()==1{caps.push("window-focus");}
         let outputs:BTreeSet<_>=s.outputs.values().collect();
         Ok(json!({"version":1,"backend":"labwc","ok":true,"windows":rows,"outputs":outputs,"capabilities":caps}))
     }
     fn validate_action(&self,verb:&str,id:&str,workspace:Option<i64>)->io::Result<()>{
-        if workspace.is_none()&&["activate","close"].contains(&verb)&&parse_id(id).is_some(){Ok(())}else{Err(invalid())}
+        if workspace.is_none()&&["activate","close","minimize","restore"].contains(&verb)&&parse_id(id).is_some(){Ok(())}else{Err(invalid())}
     }
     fn dispatch(&self,verb:&str,id:&str,workspace:Option<i64>)->io::Result<()>{
         self.validate_action(verb,id,workspace)?;
@@ -146,6 +154,8 @@ impl WindowBackend for LabwcBackend{
         match verb{
             "activate" if s.seats.len()==1=>entry.proxy.activate(&s.seats[0]),
             "close"=>entry.proxy.close(),
+            "minimize"=>entry.proxy.set_minimized(),
+            "restore"=>entry.proxy.unset_minimized(),
             _=>return Err(invalid())
         }
         s.connection.as_ref().ok_or_else(invalid)?.flush().map_err(transport)
@@ -154,6 +164,11 @@ impl WindowBackend for LabwcBackend{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn state_flags_are_distinct(){
+        assert_eq!(window_state(&1u32.to_ne_bytes()),(false,true));
+        assert_eq!(window_state(&2u32.to_ne_bytes()),(true,false));
+        assert_eq!(window_state(&[]),(false,false));
+    }
     #[test]fn typed_ids_and_disconnected_actions(){
         let b=LabwcBackend::new();
         assert_eq!(parse_id("labwc:18446744073709551615"),Some(u64::MAX));

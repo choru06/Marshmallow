@@ -51,11 +51,14 @@ QtObject {
             return;
         }
         snapshot = Logic.decode(line);
-        if (!snapshot) complete(false, value && value.error === "window-protocol-unavailable" ? "KWin 창 관리 프로토콜 권한을 확인하세요." : "컴포지터 연결이 끊겼습니다.");
+        if (!snapshot) complete(false, value && value.error === "window-protocol-unavailable" ? "컴포지터 창 관리 프로토콜 또는 권한을 확인하세요." : "컴포지터 연결이 끊겼습니다.");
     }
     function send(verb, rows, owner, workspace) {
         if (!ready || !helper.running || pending || !rows.length || rows.length > 16) return false;
-        const cap = verb === "activate" ? "window-focus" : verb === "close" ? "window-close" : "window-move-workspace";
+        const cap = ({activate:"window-focus", close:"window-close", minimize:"window-minimize", restore:"window-minimize", "move-workspace":"window-move-workspace"})[verb];
+        if (!cap) return false;
+        if (verb === "close" && rows.some(row => row.closeable === false)) return false;
+        if ((verb === "minimize" || verb === "restore") && rows.some(row => row.minimizable === false)) return false;
         if (!capabilities.includes(cap)) return false;
         serial = serial >= 2147483646 ? 1 : serial + 1;
         pending = serial;
@@ -75,8 +78,8 @@ QtObject {
         let output = "";
         if (rect) for (const screen of Quickshell.screens)
             if (screen.x === rect.x && screen.y === rect.y) { output = screen.name; break; }
-        const row = Logic.chooseWindow(windows, appId, output);
-        return row !== null && send("activate", [row], owner);
+        const action = Logic.dockAction(windows, appId, output, capabilities);
+        return action !== null && send(action.verb, [action.row], owner);
     }
     function closeApp(appId, owner) {
         return send("close", windows.filter(row => row.appId === appId && row.closeable !== false), owner);

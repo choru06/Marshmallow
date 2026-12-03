@@ -56,3 +56,5 @@ compositor, Quickshell, Rust daemon, 기타 같은 조건의 필수 helper PID�
 100%로 정의하며, 합계가 100%를 넘을 수 있다. PSS는 /proc/PID/smaps_rollup을 읽으며,
 권한 부족 시 null을 표시하고 불완전한 합계는 계산하지 않는다. PID 재사용/프로세스 종료 시
 비교 가능한 샘플로 간주하지 않는다. 동일 장비의 배터리/프레임 지연/하드웨어 기능은 별도 측정한다.
+
+최소화/복원: KWin, Labwc는 native protocol, Wayfire는 wm-actions 플러그인 기반. Hyprland/Niri는 현재 미지원으로 평가한다(특수 작업공간 이동은 동일한 의미가 아니다).

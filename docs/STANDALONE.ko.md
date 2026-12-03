@@ -127,3 +127,6 @@ KWin 버전 및 정책에 따라 실행 파일의 절대 경로와 대응하는 
     X-KDE-Wayland-Interfaces=org_kde_plasma_window_management;
 
 이 항목은 권한을 강제로 보장하지 않는다. 등록 후 KWin이 해당 global을 제공하는지 --probe로 확인한다. 등록은 실험 전용이며 권한이 없는 환경에서 fail-closed 한다.
+
+### 최소화/복원 계약
+KWin/Labwc는 네이티브 상태 요청으로, Wayfire는 wm-actions/set-minimized가 실제 목록에 있을 때만 window-minimize를 제공한다. 도크에서 단일 활성 창을 다시 누르면 최소화하고, 여러 창은 계속 순환한다. 지원하지 않는 Hyprland/Niri에서는 창 이동을 최소화로 사칭하지 않는다. 실제 세션에서 동작과 애니메이션을 검증해야 한다.

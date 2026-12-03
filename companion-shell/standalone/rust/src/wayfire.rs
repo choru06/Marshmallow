@@ -65,12 +65,13 @@ fn normalize(views:&Value,outputs:&Value,focused:&Value,methods:&Value)->io::Res
         let app=app.strip_suffix(".desktop").unwrap_or(app).to_lowercase();
         let title=view["title"].as_str().unwrap_or("").chars().filter(|c|!c.is_control()).take(512).collect::<String>();
         let output=view["output-id"].as_u64().and_then(|id|names.get(&id));
-        let row=json!({"id":format!("wayfire:{id}"),"appId":app,"title":title,"output":output,"workspace":null,"active":active_id==Some(id)});
+        let mut row=json!({"id":format!("wayfire:{id}"),"appId":app,"title":title,"output":output,"workspace":null,"active":active_id==Some(id)});
+        if let Some(minimized)=view["minimized"].as_bool(){row["minimized"]=json!(minimized);}
         if rows.insert(id,row).is_some(){return Err(invalid());}
     }
     let mut caps=vec!["window-list","active-window","output-list"];
     let methods=methods.as_array().ok_or_else(invalid)?;
-    for (method,cap) in [("window-rules/focus-view","window-focus"),("window-rules/close-view","window-close")]{
+    for (method,cap) in [("window-rules/focus-view","window-focus"),("window-rules/close-view","window-close"),("wm-actions/set-minimized","window-minimize")]{
         if methods.iter().any(|m|m.as_str()==Some(method)){caps.push(cap);}
     }
     let outputs:BTreeSet<_>=names.values().copied().collect();
@@ -79,6 +80,7 @@ fn normalize(views:&Value,outputs:&Value,focused:&Value,methods:&Value)->io::Res
 fn action(verb:&str,id:&str,workspace:Option<i64>)->io::Result<(&'static str,Value)>{
     let id=id.strip_prefix("wayfire:").filter(|s|!s.is_empty()&&s.bytes().all(|b|b.is_ascii_digit()))
         .and_then(|s|s.parse::<u32>().ok()).ok_or_else(invalid)?;
+    if workspace.is_none() && ["minimize","restore"].contains(&verb){return Ok(("wm-actions/set-minimized",json!({"id":id,"state":verb=="minimize"})));}
     let method=match (verb,workspace){("activate",None)=>"window-rules/focus-view",("close",None)=>"window-rules/close-view",_=>return Err(invalid())};
     Ok((method,json!({"id":id})))
 }
@@ -136,6 +138,8 @@ mod tests{
     #[test]fn typed_window_actions(){
         assert_eq!(action("close","wayfire:9",None).unwrap(),("window-rules/close-view",json!({"id":9})));
         assert_eq!(action("activate","wayfire:9",None).unwrap().0,"window-rules/focus-view");
+        assert_eq!(action("minimize","wayfire:9",None).unwrap(),("wm-actions/set-minimized",json!({"id":9,"state":true})));
+        assert_eq!(action("restore","wayfire:9",None).unwrap(),("wm-actions/set-minimized",json!({"id":9,"state":false})));
         assert!(action("close","wayfire:9;exec",None).is_err());
         assert!(action("close","niri:9",None).is_err());
     }

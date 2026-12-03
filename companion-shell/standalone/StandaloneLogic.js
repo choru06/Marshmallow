@@ -18,7 +18,7 @@ function decode(line) {
                     !(row.output === null || typeof row.output === "string") ||
                     typeof row.active !== "boolean") return null;
             seen[row.id] = true;
-            windows.push({id: row.id, appId: row.appId, output: row.output, active: row.active, title: typeof row.title === "string" && row.title ? row.title : row.appId || "창", icon: row.appId, ...(v.backend === "kwin" ? {geometry: validGeometry(row.geometry), closeable: row.closeable === true} : {})});
+            windows.push({id: row.id, appId: row.appId, output: row.output, active: row.active, title: typeof row.title === "string" && row.title ? row.title : row.appId || "창", icon: row.appId, ...(typeof row.minimized === "boolean" ? {minimized: row.minimized} : {}), ...(typeof row.minimizable === "boolean" ? {minimizable: row.minimizable} : {}), ...(v.backend === "kwin" ? {geometry: validGeometry(row.geometry), closeable: row.closeable === true} : {})});
             if (row.appId) counts[row.appId] = (counts[row.appId] || 0) + 1;
             if (row.active) {
                 if (active !== null) return null;
@@ -81,4 +81,15 @@ function outputForGeometry(g, screens) {
         if (w*h>area) {best=s.name;area=w*h;}
     }
     return best;
+}
+
+// Dock semantics: only a single currently active, explicitly minimizable window
+// may be minimized. Multi-window apps cycle; unsupported backends just focus.
+function dockAction(windows, appId, output, capabilities) {
+    const row = chooseWindow(windows, appId, output);
+    if (!row) return null;
+    const matches = windows.filter(w => w.appId === appId);
+    if (matches.length === 1 && row.active && row.minimized === false && row.minimizable !== false && capabilities.includes("window-minimize"))
+        return {verb: "minimize", row: row};
+    return {verb: "activate", row: row};
 }

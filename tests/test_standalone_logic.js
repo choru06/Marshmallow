@@ -64,3 +64,14 @@ test("Labwc window identifiers are not interchangeable with other backends", () 
  assert.equal(decode({...v,windows:[row]}),null);
  assert.equal(decode({...v,windows:[{...row,id:"labwc:0"}]}),null);
 });
+
+test("dock minimizes only one supported active window; multi-window apps still cycle", () => {
+ const caps=["window-focus","window-minimize"];
+ const a={...row,minimized:false,minimizable:true};
+ assert.equal(context.dockAction([a],"firefox","DP-1",caps).verb,"minimize");
+ assert.equal(context.dockAction([{...a,minimizable:false}],"firefox","DP-1",caps).verb,"activate");
+ assert.equal(context.dockAction([a],"firefox","DP-1",["window-focus"]).verb,"activate");
+ assert.equal(context.dockAction([a,{...a,id:"0xdef",active:false}],"firefox","DP-1",caps).row.id,"0xdef");
+ assert.equal(context.dockAction([{...a,active:false,minimized:true}],"firefox","DP-1",caps).verb,"activate");
+ assert.equal(context.dockAction([row],"firefox","DP-1",caps).verb,"activate");
+});
