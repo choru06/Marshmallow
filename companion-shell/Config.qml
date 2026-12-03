@@ -123,12 +123,7 @@ Scope {
     readonly property real travel: motionEnabled && !reducedMotion ? Math.max(0, Math.min(48, motionDistance)) : 0
     readonly property int radius: surfaceRoundness
     readonly property int touchTarget: Design.touchTarget
-    readonly property int pressMs: Design.pressMs
-    readonly property int releaseMs: Design.releaseMs
-    readonly property int openMs: Design.openMs
-    readonly property int closeMs: Design.closeMs
     readonly property real overshoot: Design.overshoot
-    readonly property var elevation: Design.elevation
     readonly property var typeScale: Design.typeScale
     readonly property bool roundedFontReady: roundedRegular.status === FontLoader.Ready && roundedBold.status === FontLoader.Ready
     readonly property string fontFamily: useSystemFont ? Application.font.family : fontChoice === "rounded" && roundedFontReady ? roundedRegular.name : suit.status === FontLoader.Ready ? suit.name : Application.font.family
@@ -176,15 +171,24 @@ Scope {
     readonly property bool requestedDark: appearanceMode === "dark" || (appearanceMode === "evening" && evening)
                                           || (appearanceMode === "system" && Application.styleHints.colorScheme === Qt.ColorScheme.Dark)
     readonly property bool isDark: requestedDark && darkPalettes !== null
+    // Dark asked for but its colours could not be read: say so, never silently light.
+    readonly property string darkUnavailableMessage: "어두운 색 파일을 읽을 수 없어 밝은 색으로 표시합니다."
+    function checkDarkPalettes() {
+        if (requestedDark && darkPalettes === null) {
+            // A settings-file problem is more important and stays shown.
+            if (!messageSticky) warn(darkUnavailableMessage);
+        } else if (settingsMessage === darkUnavailableMessage) {
+            showMessage("");
+        }
+    }
+    // After the save that changed it has shown its own result.
+    onRequestedDarkChanged: Qt.callLater(checkDarkPalettes)
     readonly property var palettes: isDark ? darkPalettes : lightPalettes
     readonly property var palette: ThemeCatalog.resolvePalette(palettes[flavour] || palettes.Strawberry,
         {colorMode: colorMode, accentMode: accentMode, customColorsEnabled: customColorsEnabled, customAccent: customAccent, customTint: customTint,
          material: material, opacityPercent: opacityPercent, surfaceMaterials: surfaceMaterials}, isDark)
     readonly property color paper: palette.paper
     readonly property color wallpaper: palette.wallpaper
-    // Day uses the wallpaper’s middle foreground band, night uses the native dark window tone.
-    readonly property color wallpaperTint: Qt.tint(paper, Qt.rgba(wallpaper.r, wallpaper.g, wallpaper.b, 0.32))
-    readonly property color materialBodyColor: ThemeCatalog.surfaceTone(palette, material)
     readonly property real translucentOpacity: opacityPercent / 100
     readonly property var materialOptions: ({material: material, surfaceMaterials: surfaceMaterials})
     // Only panel and dock own native blur regions. Their overrides can enable
@@ -233,14 +237,15 @@ Scope {
         printErrors: false
         onLoadFailed: error => {
             if (!config.settingsLoaded) config.storeLoadState = error === FileViewError.FileNotFound ? "missing" : "error";
-            else if (config.reloadingRestored) config.finishRestoredReload(error === FileViewError.FileNotFound ? "missing" : "error");
+            // Never inside FileView's own callback: loading may write (a timer it resumes).
+            else if (config.reloadingRestored) { const state = error === FileViewError.FileNotFound ? "missing" : "error"; Qt.callLater(() => config.finishRestoredReload(state)); }
             else if (config.recoveringStore) config.finishStoreRecovery();
             else if (error !== FileViewError.FileNotFound)
                 config.warn("설정 파일을 읽을 수 없습니다.");
         }
         onLoaded: {
             if (!config.settingsLoaded) config.storeLoadState = "loaded";
-            else if (config.reloadingRestored) config.finishRestoredReload("loaded");
+            else if (config.reloadingRestored) Qt.callLater(() => config.finishRestoredReload("loaded"));
             else if (config.recoveringStore) config.finishStoreRecovery();
         }
         onSaveFailed: {
@@ -249,6 +254,11 @@ Scope {
             // ignored by native FileView::setText().
             config.recoveringStore = true;
             config.failedText = config.pendingText;
+            // A memo written as its sheet closed has no page left to keep it:
+            // keep the newest unsaved text here, so reopening shows and saves it.
+            const attempted = config.queuedOptions || config.pendingOptions;
+            if (attempted && typeof attempted.memo === "string" && attempted.memo !== config.memo)
+                config.memoDraft = attempted.memo;
             config.pendingOptions = null;
             config.queuedOptions = null;
             config.pendingUndoGeneration = 0;
@@ -258,13 +268,48 @@ Scope {
             config.pendingHistoryAction = "change";
             config.queuedHistoryAction = "change";
             config.pendingText = "";
-            config.warn("설정을 저장하지 못했습니다. 설정 폴더의 쓰기 권한을 확인하세요.");
+            config.warn("설정을 저장하지 못했습니다. 바꾼 내용은 저장되지 않았고 원래 파일은 그대로입니다. 저장 공간과 설정 폴더의 쓰기 권한을 확인하세요.");
             config.optionsSaveFailed();
             config.settingsSaveFailed();
             Qt.callLater(config.reloadStoreAfterFailure);
         }
         onSaved: config.finishSettingsWrite()
     }
+
+    // ---- Last weather reading ----------------------------------------------
+    // The weather provider's cache (shell.qml passes it as WeatherProvider.cache):
+    // one small file in the cache folder, never in the settings file or a profile.
+    readonly property string weatherCachePath: {
+        const xdg = Quickshell.env("XDG_CACHE_HOME") || "";
+        return (xdg.startsWith("/") ? xdg : Quickshell.env("HOME") + "/.cache") + "/marshmallow-touch-weather.json";
+    }
+    FileView {
+        id: weatherCacheFile
+        objectName: "weatherCacheFile"
+        path: config.weatherCachePath
+        preload: true
+        blockLoading: true
+        atomicWrites: true
+        printErrors: false
+    }
+    readonly property var weatherCache: ({
+        load: function (key) {
+            if (typeof key !== "string" || key === "") return null;
+            try {
+                const saved = JSON.parse(weatherCacheFile.text());
+                return SettingsSchema.isObject(saved) && saved.version === 1 && saved.location === key ? saved.reading : null;
+            } catch (_) {
+                return null;
+            }
+        },
+        save: function (key, reading) {
+            const forget = typeof key !== "string" || key === "" || !SettingsSchema.isObject(reading);
+            // Nothing to forget: no file is created just to say so.
+            if (forget && weatherCacheFile.text() === "") return;
+            const text = forget ? "{}\n" : JSON.stringify({version: 1, location: key, reading: reading}) + "\n";
+            if (text !== weatherCacheFile.text()) weatherCacheFile.setText(text);
+        }
+    })
 
     // ---- Keeping the settings file safe -------------------------------------
     // A file that could not be read, parsed or validated (or is from a newer
@@ -284,6 +329,12 @@ Scope {
     property string rescueAction: ""
     readonly property bool rescueBusy: rescueAction !== ""
     readonly property string lastGoodPath: settingsPath + ".last-good"
+    // Where this session's values came from: "loaded" (a readable file with the
+    // user's own settings, or a restored backup) or "fresh" (no file, a file
+    // holding only defaults, or a fresh start). Only a loaded session that has
+    // saved successfully may replace the last-good copy; a fresh one may only
+    // create it when none exists, so defaults never replace a good backup.
+    property string settingsOrigin: "fresh"
     function problemMessage(problem) {
         const reason = {
             unreadable: "설정 파일을 열 수 없습니다.",
@@ -302,7 +353,7 @@ Scope {
         runRescue("status");
     }
     function runRescue(action) {
-        if (rescueBusy || ["status", "backup", "quarantine", "restore"].indexOf(action) < 0) return false;
+        if (rescueBusy || ["status", "backup", "seed", "quarantine", "restore"].indexOf(action) < 0) return false;
         rescueAction = action;
         rescue.reply = "";
         rescue.outputDone = false;
@@ -327,17 +378,21 @@ Scope {
         if (action === "status") {
             lastGoodAvailable = ok && result.lastGood === true;
             lastGoodSavedAt = lastGoodAvailable && typeof result.savedAt === "string" ? result.savedAt : "";
-        } else if (action === "backup") {
-            if (ok) { lastGoodAvailable = true; lastGoodSavedAt = Qt.formatDateTime(new Date(), "yyyy-MM-dd HH:mm"); }
+        } else if (action === "backup" || action === "seed") {
+            if (ok && result.kept !== true) { lastGoodAvailable = true; lastGoodSavedAt = Qt.formatDateTime(new Date(), "yyyy-MM-dd HH:mm"); }
         } else if (!ok) {
             warn((action === "restore" ? "백업을 되살리지 못했습니다." : "설정 파일을 옮겨 두지 못해 새로 시작하지 않았습니다.")
-                 + " 원래 파일은 그대로입니다. 설정 폴더의 쓰기 권한을 확인하세요.");
+                 + " 원래 파일은 그대로입니다. 저장 공간과 설정 폴더의 쓰기 권한을 확인하세요.");
         } else if (action === "quarantine") {
             brokenCopyPath = typeof result.path === "string" ? result.path : "";
-            settingsProblem = "";
-            settingsWritable = true;
+            settingsOrigin = "fresh";
+            lastGoodAvailable = false;
             applyOptions(normalized({}));
-            showMessage("기본값으로 새로 시작했습니다." + (brokenCopyPath ? " 읽을 수 없던 파일은 " + brokenCopyPath + "에 보관했습니다." : ""));
+            settingsWritable = true;
+            settingsProblem = "";
+            const keptBackup = typeof result.lastGood === "string" ? result.lastGood : "";
+            showMessage("기본값으로 새로 시작했습니다." + (brokenCopyPath ? " 읽을 수 없던 파일은 " + brokenCopyPath + "에 보관했습니다." : "")
+                        + (keptBackup ? " 이전 백업은 " + keptBackup + "에 그대로 있습니다." : ""));
         } else {
             brokenCopyPath = typeof result.path === "string" ? result.path : "";
             reloadingRestored = true;
@@ -345,6 +400,7 @@ Scope {
         }
     }
     function finishRestoredReload(state) {
+        if (!reloadingRestored) return;
         reloadingRestored = false;
         if (!loadSettings(store.text(), state)) return;
         showMessage("마지막으로 정상 저장된 설정을 되살렸습니다." + (brokenCopyPath ? " 문제가 있던 파일은 " + brokenCopyPath + "에 보관했습니다." : ""));
@@ -352,15 +408,18 @@ Scope {
     // Explicit user actions only. Each moves the problem file aside first.
     function startFresh() { return settingsQuarantined && runRescue("quarantine"); }
     function restoreLastGood() { return settingsQuarantined && lastGoodAvailable && runRescue("restore"); }
+    // Called after a successful save only: the copy is always of a file this
+    // shell has just written from values it loaded or the user made.
     function scheduleBackup() {
         if (!settingsQuarantined && !backupTimer.running) backupTimer.start();
     }
+    readonly property string backupAction: settingsOrigin === "loaded" ? "backup" : "seed"
     Timer {
         id: backupTimer
         objectName: "settingsBackupTimer"
         // At most one refresh of the last-good copy per half minute of saving.
         interval: 30000
-        onTriggered: if (config.settingsQuarantined || !config.runRescue("backup")) { if (!config.settingsQuarantined) restart(); }
+        onTriggered: if (config.settingsQuarantined || !config.runRescue(config.backupAction)) { if (!config.settingsQuarantined) restart(); }
     }
     Process {
         id: rescue
@@ -406,13 +465,18 @@ Scope {
             return false;
         }
         const wasQuarantined = settingsQuarantined;
-        settingsProblem = "";
-        settingsWritable = true;
-        if (wasQuarantined && messageSticky) showMessage("");
         if (verdict.data) {
-            applyOptions(normalized(verdict.data));
-            scheduleBackup();
+            const values = normalized(verdict.data);
+            applyOptions(values);
+            // A file holding nothing but defaults is not worth a backup over a real one.
+            settingsOrigin = SettingsSchema.sameValue(values, normalized({})) ? "fresh" : "loaded";
+        } else {
+            settingsOrigin = "fresh";
         }
+        settingsWritable = true;
+        // Last: readers of settingsQuarantined (TimerState) see the loaded values.
+        settingsProblem = "";
+        if (wasQuarantined && messageSticky) showMessage("");
         return true;
     }
 
@@ -442,9 +506,13 @@ Scope {
     // successfully saved appearance. This also lets a quick edit be reversed.
     // A snapshot to read, never to modify: the queued or in-flight request, or
     // the saved values themselves. No copy is made, so reading it is cheap.
-    readonly property var editingOptions: queuedOptions || pendingOptions || propertyOptions()
+    // After a save it stays the very snapshot that was written, so readers see
+    // one change per save (the request), not a second one when it lands.
+    readonly property var editingOptions: queuedOptions || pendingOptions || savedOptions()
     // Every persisted key, computed once.
     readonly property var optionKeys: Object.keys(normalized({}))
+    // Plain holder (no notifications): the last snapshot handed out as saved.
+    readonly property var savedSnapshot: ({value: null})
     readonly property var themeRecipes: ThemeCatalog.recipes
     readonly property var materialCatalog: ThemeCatalog.materials
     readonly property var decorationCatalog: ThemeCatalog.decorations
@@ -481,6 +549,15 @@ Scope {
         const options = {};
         for (const name of optionKeys) options[name] = config[name];
         return options;
+    }
+    // The saved values, keeping the previous object while every value is equal.
+    function savedOptions() {
+        const fresh = propertyOptions();
+        const last = savedSnapshot.value;
+        if (last && optionKeys.every(key => last[key] === fresh[key] || SettingsSchema.sameValue(last[key], fresh[key])))
+            return last;
+        savedSnapshot.value = fresh;
+        return fresh;
     }
     function copyOptions(values) {
         const copy = SettingsSchema.clone(values);
@@ -539,6 +616,7 @@ Scope {
         }
         // Keep optimistic task models alive until their saved snapshot is installed.
         applyOptions(saved);
+        savedSnapshot.value = saved;
         pendingOptions = null;
         pendingText = "";
         pendingUndoGeneration = 0;
@@ -684,7 +762,9 @@ Scope {
     function removeProfile(name) {
         return setOptions({customProfiles: currentOptions().customProfiles.filter(p => p.name !== name)}, "프리셋을 삭제했습니다.");
     }
-    function exportCustomization() { return SettingsSchema.exportProfile(editingOptions); }
+    // look === true leaves out reduced motion, gestures, dock auto-hide and
+    // units, so undoing a preset never switches them back.
+    function exportCustomization(look) { return SettingsSchema.exportProfile(editingOptions, look === true); }
     function importCustomization(text, message) {
         try {
             const values = SettingsSchema.importProfile(text, {travel: Design.travel, displayRadius: Design.displayRadius});
@@ -698,11 +778,12 @@ Scope {
     function restoreCustomization(text) {
         return importCustomization(text, "이전 설정으로 되돌렸습니다.");
     }
-    // Look, widgets and island only. Motion accessibility, gestures, dock
-    // auto-hide and units stay as the user set them.
+    // Look, font, motion style, widgets (with timer lengths) and island only.
+    // Reduced motion, animations, gestures, dock auto-hide and units stay as
+    // the user set them; memo, tasks, pins and saved presets are not touched.
     function resetCustomization() {
         return replaceCustomization(SettingsSchema.lookOnly(SettingsSchema.profile(normalized({}))),
-            "모양·위젯·아일랜드를 기본값으로 되돌렸습니다. 움직임 줄이기·제스처·독·단위 설정은 그대로입니다.");
+            "모양·글꼴·움직임 스타일·위젯·아일랜드를 기본값으로 되돌렸습니다. 움직임 줄이기·애니메이션·제스처·독 자동 숨기기·날씨 단위와 메모·할 일은 그대로입니다.");
     }
     function reportWidgetOverflow(screen, ids) {
         const next = Object.assign({}, widgetOverflow);
@@ -807,5 +888,6 @@ Scope {
         const raw = store.text();
         loadSettings(raw, storeLoadState);
         settingsLoaded = true;
+        checkDarkPalettes();
     }
 }

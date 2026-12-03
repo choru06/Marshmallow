@@ -48,6 +48,8 @@ PanelWindow {
             fitWidth: Math.max(0, desktop.shell.targetScreen.width - desktop.margins.left - desktop.margins.right - 2 * desktop.pad)
             fitHeight: Math.max(0, desktop.shell.targetScreen.height - desktop.margins.top - desktop.margins.bottom - 2 * desktop.pad)
             alignBottom: desktop.bottomSide
+            // Below application windows: a maximized or fullscreen window hides it.
+            presentationActive: desktop.shell.expandedWindow !== true && desktop.shell.fullscreenWindow !== true
             shell: desktop.shell
             media: desktop.media
         }

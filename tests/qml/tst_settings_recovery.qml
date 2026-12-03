@@ -109,17 +109,60 @@ Item {
             const theme = config(precious);
             compare(theme.memo, "소중한 메모");
             compare(theme.settingsWritable, true);
+            compare(theme.settingsOrigin, "loaded");
             const backup = findChild(theme, "settingsBackupTimer");
-            verify(backup.running, "a valid file is copied to the last-good backup soon after loading");
-            backup.stop();
+            verify(!backup.running, "loading alone does not touch the last-good copy");
             verify(theme.setOption("memo", "바뀐 메모"));
-            verify(backup.running, "and again after a successful save");
+            verify(backup.running, "a successful save of loaded settings schedules a refresh");
             backup.triggered();
             compare(rescueOf(theme).command[4], "backup");
             compare(rescueOf(theme).command[5], path);
             reply(theme, 0, {ok: true, path: path + ".last-good"});
             compare(theme.lastGoodAvailable, true);
             compare(theme.rescueBusy, false);
+        }
+        function test_defaults_never_replace_a_last_good_copy() {
+            // No file (a fresh install), a file holding only defaults, and a
+            // fresh start may create a missing copy but never replace one.
+            for (const text of [undefined, "{}", JSON.stringify({schemaVersion: 5})]) {
+                TestFileStore.reset();
+                const theme = config(text);
+                compare(theme.settingsOrigin, "fresh", String(text));
+                verify(theme.setOption("recentApps", ["firefox"]));
+                const backup = findChild(theme, "settingsBackupTimer");
+                verify(backup.running);
+                backup.triggered();
+                compare(rescueOf(theme).command[4], "seed", String(text));
+                reply(theme, 0, {ok: true, path: path + ".last-good", kept: true});
+                compare(theme.lastGoodAvailable, false, "an existing copy was kept, not refreshed");
+                backup.stop();
+                theme.destroy();
+                wait(0);
+            }
+            TestFileStore.reset();
+            const broken = config("{\"memo\": \"반");
+            reply(broken, 0, {ok: true, lastGood: true, savedAt: "2026-12-01 09:00"});
+            verify(broken.startFresh());
+            reply(broken, 0, {ok: true, path: path + ".broken-1", lastGood: path + ".broken-1.last-good"});
+            compare(broken.settingsOrigin, "fresh");
+            verify(broken.settingsMessage.indexOf(".broken-1.last-good") >= 0, "the message says where the old backup is");
+            compare(broken.lastGoodAvailable, false, "the old copy was moved beside the broken file");
+            verify(broken.setOption("memo", "새로"));
+            findChild(broken, "settingsBackupTimer").triggered();
+            compare(rescueOf(broken).command[4], "seed");
+        }
+        function test_failed_write_shows_a_persistent_plain_error() {
+            const theme = config(precious);
+            TestFileStore.failWrites = true;
+            verify(theme.setOption("memo", "디스크가 가득"));
+            tryCompare(theme, "savingSettings", false, 3000);
+            compare(theme.messageSticky, true);
+            verify(theme.settingsMessage.indexOf("저장하지 못했습니다") >= 0);
+            verify(theme.settingsMessage.indexOf("저장 공간") >= 0, "a full disk is named, not only permissions");
+            theme.dismissNotice();
+            verify(theme.settingsMessage !== "", "closing a sheet does not hide it");
+            compare(findChild(theme, "settingsBackupTimer").running, false, "a failed save schedules no backup");
+            compare(TestFileStore.files[path], precious);
         }
         function test_start_fresh_moves_the_file_aside_first() {
             const text = "{\"memo\": \"반쯤";
@@ -187,6 +230,22 @@ Item {
             verify(theme.setOption("memo", "이어서"));
             compare(JSON.parse(TestFileStore.files[path]).tasks[0].id, "keep");
         }
+        function test_dark_mode_without_its_colours_says_so() {
+            // This store holds no source/dark-palettes.json: the dark colours cannot be read.
+            const theme = config(JSON.stringify({schemaVersion: 5, appearanceMode: "dark"}));
+            compare(theme.darkPalettes, null);
+            compare(theme.isDark, false);
+            compare(theme.settingsMessage, theme.darkUnavailableMessage);
+            verify(theme.setOption("appearanceMode", "light"));
+            tryCompare(theme, "settingsMessage", "");
+            verify(theme.setOption("appearanceMode", "dark"));
+            tryCompare(theme, "settingsMessage", theme.darkUnavailableMessage);
+            // A settings-file problem is not hidden by it.
+            TestFileStore.reset();
+            const broken = config("{");
+            compare(broken.settingsProblem, "invalid");
+            verify(broken.settingsMessage.indexOf("설정 파일 복구") >= 0);
+        }
         function test_memo_says_it_cannot_save_and_keeps_text() {
             const theme = config("{oops");
             const state = createTemporaryObject(memoState, root, {theme: theme});
@@ -226,6 +285,31 @@ Item {
             wait(0);
         }
 
+        function test_memo_closed_before_its_write_fails_is_kept() {
+            const theme = config(precious);
+            const state = createTemporaryObject(memoState, root, {theme: theme});
+            let memo = createTemporaryObject(memoFactory, root, {stateModel: state});
+            // Another write is still on its way when the sheet closes, so the
+            // closing save waits in the queue and fails after the page is gone.
+            TestFileStore.deferWrites = true;
+            verify(theme.setOption("recentApps", ["firefox"]));
+            findChild(memo, "memoText").text = "닫자마자 실패";
+            memo.destroy();
+            wait(0);
+            compare(theme.queuedOptions.memo, "닫자마자 실패");
+            TestFileStore.failWrites = true;
+            TestFileStore.finishOne();
+            TestFileStore.deferWrites = false;
+            tryCompare(theme, "savingSettings", false, 3000);
+            compare(theme.memo, "소중한 메모");
+            compare(theme.memoDraft, "닫자마자 실패", "the text is not silently lost");
+            TestFileStore.failWrites = false;
+            memo = createTemporaryObject(memoFactory, root, {stateModel: state});
+            compare(findChild(memo, "memoText").text, "닫자마자 실패");
+            tryCompare(theme, "memo", "닫자마자 실패", 3000);
+            memo.destroy();
+            wait(0);
+        }
         function test_recovery_card_offers_restore_and_a_confirmed_fresh_start() {
             const theme = config("{\"memo\": ");
             reply(theme, 0, {ok: true, lastGood: true, savedAt: "2026-12-02 21:40"});
@@ -308,6 +392,70 @@ Item {
             const restarted = createTemporaryObject(timerFactory, root, {theme: next});
             compare(restarted.finished, true);
             compare(next.doNotDisturb, true);
+        }
+        function test_restored_backup_resumes_its_focus_and_quiet_mode() {
+            const running = JSON.parse(precious);
+            running.shellNotifications = true;
+            running.doNotDisturb = true;
+            running.timerSession = {endsAt: Date.now() + 10 * 60000, total: 1500, paused: false, pausedMilliseconds: 0,
+                                    focus: true, quietOwned: true, quietBefore: false};
+            const damaged = JSON.stringify(running).slice(0, -1) + ",}";
+            const theme = config(damaged);
+            const timer = createTemporaryObject(timerFactory, root, {theme: theme});
+            compare(timer.running, false, "nothing is resumed from an unreadable file");
+            reply(theme, 0, {ok: true, lastGood: true, savedAt: "2026-12-03 10:00"});
+            verify(theme.restoreLastGood());
+            // The ended focus is completed, and its quiet mode given back once.
+            running.timerSession.endsAt = Date.now() - 60000;
+            const files = {};
+            files[path] = JSON.stringify(running);
+            TestFileStore.files = files;
+            reply(theme, 0, {ok: true, path: path + ".broken-1"});
+            tryCompare(theme, "settingsWritable", true);
+            compare(timer.completions, 1);
+            compare(theme.doNotDisturb, false, "quiet mode is never left on");
+            const disk = JSON.parse(TestFileStore.files[path]);
+            compare(disk.doNotDisturb, false);
+            compare(disk.timerSession, null);
+            compare(disk.memo, "소중한 메모");
+        }
+        function test_quiet_mode_left_by_a_crash_is_given_back_after_a_fresh_restart() {
+            // Crash right after the focus started; the restart happens long after.
+            startFocusAndCrash();
+            const saved = JSON.parse(TestFileStore.files[path]);
+            saved.timerSession.endsAt = Date.now() - 3600000;
+            const theme = config(JSON.stringify(saved));
+            compare(theme.doNotDisturb, true, "the file still says quiet");
+            const timer = createTemporaryObject(timerFactory, root, {theme: theme});
+            compare(timer.completions, 1);
+            compare(theme.doNotDisturb, false);
+            // Another TimerState (or a reload) does not complete or toggle again.
+            const second = createTemporaryObject(timerFactory, root, {theme: theme});
+            compare(second.completions, 0);
+            compare(theme.doNotDisturb, false);
+        }
+        function test_quiet_mode_is_given_back_even_if_that_write_fails_once() {
+            const theme = config(JSON.stringify({schemaVersion: 5, shellNotifications: true}));
+            const timer = createTemporaryObject(timerFactory, root, {theme: theme});
+            verify(timer.startFocus(25));
+            compare(theme.doNotDisturb, true);
+            // The focus ends while the disk refuses the write (full, read-only).
+            TestFileStore.failWrites = true;
+            timer.tick(timer.endsAt + 1000);
+            compare(timer.completions, 1);
+            tryCompare(theme, "savingSettings", false, 3000);
+            compare(theme.doNotDisturb, true, "the failed write changed nothing");
+            const retry = findChild(timer, "timerQuietRetry");
+            verify(retry.running, "the shell tries again");
+            TestFileStore.failWrites = false;
+            retry.stop();
+            retry.triggered();
+            tryCompare(theme, "doNotDisturb", false, 3000);
+            const disk = JSON.parse(TestFileStore.files[path]);
+            compare(disk.doNotDisturb, false);
+            compare(disk.timerSession, null);
+            compare(timer.quietRestore, null);
+            compare(timer.completions, 1, "the completion is not repeated");
         }
         function test_paused_timer_resumes_paused() {
             const theme = config(JSON.stringify({schemaVersion: 5}));

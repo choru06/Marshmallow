@@ -14,6 +14,20 @@ GridLayout {
     property var notificationState: null
     readonly property bool moving: options.animationsEnabled && !options.reducedMotion
     property string selectedSection: "appearance"
+    // Sections are built the first time they are shown and then kept (with
+    // their state, such as a preset's undo), so opening 위젯 or 프리셋 does
+    // not first build the whole theme studio.
+    property var visitedSections: ({})
+    function sectionVisited(name) {
+        if (selectedSection === name || visitedSections[name] === true) return true;
+        return false;
+    }
+    onSelectedSectionChanged: {
+        if (visitedSections[selectedSection] === true) return;
+        const next = Object.assign({}, visitedSections);
+        next[selectedSection] = true;
+        visitedSections = next;
+    }
     readonly property string motionSummary: {
         const base = Recipes.bases.find(item => item.id === options.motionBase);
         const dessert = Recipes.desserts.find(item => item.id === options.motionDessert);
@@ -166,15 +180,19 @@ GridLayout {
         onChosen: value => settings.selectedSection = value
     }
 
-    ThemeStudio {
+    Loader {
+        objectName: "themeStudioSection"
         visible: settings.selectedSection === "appearance"
-        theme: settings.theme
-        blurAvailable: settings.blurAvailable
+        active: settings.sectionVisited("appearance")
         Layout.fillWidth: true
         Layout.columnSpan: settings.columns
-        onOpenProfiles: {
-            settings.selectedSection = "profiles";
-            Qt.callLater(presets.focusName);
+        sourceComponent: ThemeStudio {
+            theme: settings.theme
+            blurAvailable: settings.blurAvailable
+            onOpenProfiles: {
+                settings.selectedSection = "profiles";
+                Qt.callLater(() => { if (presets.item) presets.item.focusName(); });
+            }
         }
     }
 
@@ -333,24 +351,30 @@ GridLayout {
             }
         }
     }
-    WidgetSettings {
+    Loader {
+        objectName: "widgetSection"
         visible: settings.selectedSection === "widgets"
-        theme: settings.theme
+        active: settings.sectionVisited("widgets")
         Layout.fillWidth: true
         Layout.columnSpan: settings.columns
+        sourceComponent: WidgetSettings { theme: settings.theme }
     }
-    IslandSettings {
+    Loader {
+        objectName: "islandSection"
         visible: settings.selectedSection === "island"
-        theme: settings.theme
+        active: settings.sectionVisited("island")
         Layout.fillWidth: true
         Layout.columnSpan: settings.columns
+        sourceComponent: IslandSettings { theme: settings.theme }
     }
-    PresetSettings {
+    Loader {
         id: presets
+        objectName: "presetSection"
         visible: settings.selectedSection === "profiles"
-        theme: settings.theme
+        active: settings.sectionVisited("profiles")
         Layout.fillWidth: true
         Layout.columnSpan: settings.columns
+        sourceComponent: PresetSettings { theme: settings.theme }
     }
 
 }

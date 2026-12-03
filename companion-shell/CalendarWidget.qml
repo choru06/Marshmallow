@@ -9,7 +9,11 @@ FocusScope {
     id: calendar
     required property var theme
     property date today: new Date()
+    // The week starts as the system locale says (unless chosen in settings),
+    // but names are Korean like every other date in the shell (the clock card
+    // above, the top bar): a non-Korean system locale must not mix languages.
     property var locale: Qt.locale()
+    property var textLocale: Qt.locale("ko_KR")
     property date selectedDate: dateAtNoon(today.getFullYear(), today.getMonth(), today.getDate())
     property bool followingToday: true
     readonly property int year: selectedDate.getFullYear()
@@ -36,7 +40,7 @@ FocusScope {
     function sameDate(a, b) {
         return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
     }
-    function dateLabel(value) { return locale.toString(value, locale.dateFormat(Locale.LongFormat)); }
+    function dateLabel(value) { return textLocale.toString(value, textLocale.dateFormat(Locale.LongFormat)); }
     function cellDate(index) { return dateAtNoon(firstCell.getFullYear(), firstCell.getMonth(), firstCell.getDate() + index); }
     function dayHasFocus() {
         if (!dayCells) return false;
@@ -116,7 +120,7 @@ FocusScope {
             Text {
                 objectName: "calendarMonth"
                 Layout.fillWidth: true
-                text: calendar.locale.toString(calendar.firstOfMonth, "yyyy · MMMM")
+                text: calendar.textLocale.toString(calendar.firstOfMonth, "yyyy · MMMM")
                 textFormat: Text.PlainText
                 horizontalAlignment: Text.AlignHCenter
                 elide: Text.ElideRight
@@ -164,7 +168,7 @@ FocusScope {
                         readonly property int weekday: (calendar.firstWeekday + index) % 7
                         width: dates.contentWidth / 7
                         height: 24
-                        text: calendar.locale.standaloneDayName(weekday || 7, Locale.ShortFormat)
+                        text: calendar.textLocale.standaloneDayName(weekday || 7, Locale.ShortFormat)
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                         elide: Text.ElideRight

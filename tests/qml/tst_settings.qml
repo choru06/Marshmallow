@@ -17,6 +17,7 @@ TestCase {
         width: test.width
         theme: config
     }
+    Component { id: lazyAppearance; Shell.AppearanceSettings { width: 800; theme: config; selectedSection: "widgets" } }
     readonly property var store: findChild(config, "settingsStore")
     SignalSpy { id: pinnedSpy; target: config; signalName: "pinnedAppsChanged" }
     SignalSpy { id: layersSpy; target: config; signalName: "effectLayersChanged" }
@@ -196,6 +197,55 @@ TestCase {
         compare(config.settingsMessage, "이전 설정으로 되돌렸습니다.");
         compare(config.flavour, "Strawberry");
     }
+    function test_undoing_a_preset_or_reset_keeps_behaviour_changed_since() {
+        appearance.selectedSection = "profiles";
+        appearance.visible = true;
+        wait(20);
+        const presets = findChild(appearance, "presetSettings");
+        for (const apply of [() => config.applyPreset("soft"), () => config.resetCustomization()]) {
+            config.setOptions({flavour: "Lavender", reducedMotion: false, touchGesturesEnabled: true});
+            flushAll();
+            verify(presets.applyWithUndo(apply, "x"));
+            flushAll();
+            // Turned on after the preset: undo must not switch it back off.
+            config.setOptions({reducedMotion: true, touchGesturesEnabled: false});
+            flushAll();
+            verify(presets.canUndo);
+            mouseClick(findChild(appearance, "undoCustomization"));
+            flushAll();
+            compare(config.flavour, "Lavender", "the look comes back");
+            compare(config.reducedMotion, true);
+            compare(config.touchGesturesEnabled, false);
+            compare(presets.canUndo, false);
+        }
+        // An import is undone completely, behaviour included.
+        config.setOptions({flavour: "Mint", reducedMotion: false});
+        flushAll();
+        const imported = JSON.stringify({format: "marshmallow-customization", version: 1, settings: {flavour: "Cream", reducedMotion: true}});
+        verify(presets.applyWithUndo(() => config.importCustomization(imported), "가져온 설정", true));
+        flushAll();
+        compare(config.reducedMotion, true);
+        mouseClick(findChild(appearance, "undoCustomization"));
+        flushAll();
+        compare(config.flavour, "Mint");
+        compare(config.reducedMotion, false);
+    }
+    function test_sections_are_built_when_first_shown_and_then_kept() {
+        const page = createTemporaryObject(lazyAppearance, test);
+        verify(findChild(page, "widgetBoardChoices") !== null);
+        compare(findChild(page, "themeStudio"), null, "opening 위젯 does not build the theme studio");
+        compare(findChild(page, "presetSettings"), null);
+        page.selectedSection = "profiles";
+        const presets = findChild(page, "presetSettings");
+        verify(presets !== null);
+        verify(presets.applyWithUndo(() => config.applyPreset("planner"), "하루 계획"));
+        flushAll();
+        page.selectedSection = "appearance";
+        verify(findChild(page, "themeStudio") !== null);
+        page.selectedSection = "profiles";
+        compare(findChild(page, "presetSettings"), presets, "a visited section keeps its state");
+        verify(presets.canUndo);
+    }
     function test_unrelated_save_notifies_only_what_changed() {
         config.setOptions({effectLayers: ["prism"], pinnedApps: ["firefox"], colorMode: "accent", customAccent: "#3978BA"});
         store.finishSave();
@@ -208,7 +258,15 @@ TestCase {
         compare(layersSpy.count, 0);
         compare(materialsSpy.count, 0);
         compare(paletteSpy.count, 0, "the accent search is not redone for a memo save");
-        verify(editingSpy.count <= 3, "queued, then saved: " + editingSpy.count);
+        // One change for the request; the landed save keeps that same snapshot.
+        compare(editingSpy.count, 1, "readers wake once per save");
+        const landed = config.editingOptions;
+        compare(landed.memo, "우유");
+        wait(0);
+        compare(config.editingOptions, landed, "an idle re-read keeps the identity");
+        // A value set outside a save is still seen.
+        config.applyOptions({memo: "직접"});
+        compare(config.editingOptions.memo, "직접");
         const copy = config.currentOptions();
         copy.pinnedApps.push("changed");
         compare(config.pinnedApps.length, 1, "currentOptions() stays a private copy");

@@ -77,6 +77,40 @@ Item {
             compare(capture.statusText, "스크린샷을 저장했습니다 · " + file);
             verify(!capture.statusText.includes("아래"), "the toast never points at a closed panel");
         }
+        function test_a_picture_saved_after_the_deadline_is_kept() {
+            verify(capture.start("region", 0, false));
+            tryCompare(capture, "phase", "capturing");
+            const job = worker();
+            // The deadline stops the helper; it still reports the file it saved.
+            const deadline = findChild(capture, "captureDeadline");
+            deadline.stop();
+            deadline.triggered();
+            compare(capture.timedOut, true);
+            compare(capture.phase, "cancelling");
+            const file = "marshmallow-20261203-101600-late.png";
+            job.stdout.text = JSON.stringify({ok: true, value: {file: file, path: "/tmp/shots/" + file,
+                folder: "/tmp/shots", url: "file:///tmp/shots/" + file}});
+            job.stdout.streamFinished();
+            job.running = false;
+            job.exited(0, 0);
+            tryCompare(capture, "phase", "idle");
+            compare(capture.lastCapture.file, file, "offered under 최근 캡처");
+            compare(capture.errorMessage, "");
+        }
+        function test_deadline_without_a_picture_still_reports_the_timeout() {
+            verify(capture.start("region", 0, false));
+            tryCompare(capture, "phase", "capturing");
+            const job = worker();
+            const deadline = findChild(capture, "captureDeadline");
+            deadline.stop();
+            deadline.triggered();
+            job.stdout.text = "";
+            job.stdout.streamFinished();
+            job.running = false;
+            job.exited(143, 0);
+            tryCompare(capture, "phase", "idle");
+            verify(capture.errorMessage.indexOf("시간이 초과") >= 0, capture.errorMessage);
+        }
         function test_both_outputs_register_and_hide_before_capture() {
             compare(capture.surfaces.length, 2);
             verify(capture.start("full", 0, false));

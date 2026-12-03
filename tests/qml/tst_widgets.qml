@@ -59,7 +59,8 @@ Item {
         property string greeting: "좋은 저녁이에요"
         property bool calendarOpen: false
         property string openedPage: ""
-        function openPage(page) { openedPage = page; }
+        property bool refuse: false
+        function openPage(page) { if (refuse) return false; openedPage = page; return true; }
     }
     QtObject {
         id: media
@@ -256,6 +257,28 @@ Item {
             for (const id of board.widgetIds) verify(findChild(board, "widget-" + id) !== null);
             theme.widgetEnabled = ["media"];
             compare(board.widgetIds.join(","), "media");
+        }
+        function test_calendar_flag_only_when_the_page_opened() {
+            const button = findChild(board, "widgetOpenCalendar");
+            scene.refuse = true;
+            scene.calendarOpen = false;
+            board.openCalendar();
+            compare(scene.calendarOpen, false, "a refused open leaves no calendar behind");
+            scene.refuse = false;
+            board.openCalendar();
+            compare(scene.openedPage, "controls");
+            compare(scene.calendarOpen, true);
+            scene.calendarOpen = false;
+        }
+        function test_covered_board_rests_its_mascot() {
+            const mascot = findChild(board, "boardMascot");
+            verify(mascot !== null);
+            compare(mascot.presentationActive, true);
+            board.presentationActive = false;
+            compare(mascot.presentationVisible, false, "no breathing or blinking behind a maximized window");
+            compare(findChild(mascot, "mascotBreathing").running, false);
+            board.presentationActive = true;
+            compare(mascot.presentationActive, true);
         }
         function test_clock_format_and_plain_text_memo() {
             theme.widgetEnabled = ["clock", "memo"];

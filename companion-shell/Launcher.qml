@@ -176,7 +176,11 @@ ColumnLayout {
         offer(["제어", "설정", "control"], "제어 센터 열기", "", "configure", () => s.openPage("controls"));
         offer(["모양", "테마", "색", "theme"], "모양 열기", "", "preferences-desktop-color", () => s.openPage("appearance"));
         offer(["모션", "움직임", "디저트", "motion"], "디저트 모션 열기", "눌림과 움직임을 조절합니다", "preferences-desktop-color", () => s.openPage("motion"));
-        offer(["달력", "calendar"], "달력 보기", "", "configure", () => { s.openPage("controls"); s.calendarOpen = true; });
+        offer(["달력", "calendar"], "달력 보기", "", "configure", () => {
+            // Only when the page really opened (a busy pairing can refuse it).
+            if (typeof s.openCalendar === "function") s.openCalendar();
+            else if (s.openPage("controls") !== false) s.calendarOpen = true;
+        });
         offer(["열린", "창", "window"], "열린 창 보기", "", "preferences-system-windows", () => s.openPage("windows"));
         if (s.notify) offer(["알림", "notification"], "알림 보기", "", "notifications", () => s.openPage("notifications"));
         if (s.captureReady) offer(["캡처", "스크린샷", "화면", "capture", "screenshot"], "캡처 도구 열기", "영역·창·지연 촬영", "camera", () => s.openPage("capture"));
@@ -205,13 +209,23 @@ ColumnLayout {
         }
         stateModel.page = "";
     }
+    // Desktop ids compare without case, as the dock does.
+    function pinIndex(pins, entry) {
+        const id = String(entry.id).toLowerCase();
+        return pins.findIndex(value => String(value).toLowerCase() === id);
+    }
     function isPinned(entry) {
-        return !!entry && savedList("pinnedApps").includes(entry.id);
+        return !!entry && pinIndex(savedList("pinnedApps"), entry) >= 0;
     }
     function togglePin(entry) {
         if (!entry) return;
+        // One way to pin for the dock and the library, where the scene has it.
+        if (typeof stateModel.togglePinned === "function") {
+            stateModel.togglePinned(entry);
+            return;
+        }
         const pins = savedList("pinnedApps").slice();
-        const at = pins.indexOf(entry.id);
+        const at = pinIndex(pins, entry);
         if (at >= 0) pins.splice(at, 1);
         else if (pins.length < 8) pins.push(entry.id);
         else {
@@ -360,8 +374,8 @@ ColumnLayout {
         AppMenuItem {
             objectName: "pinAppAction"
             text: library.isPinned(library.menuEntry) ? "독에서 빼기"
-                : (library.theme.pinnedApps || []).length >= 8 ? "독이 가득 찼습니다 (8/8)" : "독에 고정"
-            enabled: library.isPinned(library.menuEntry) || (library.theme.pinnedApps || []).length < 8
+                : library.savedList("pinnedApps").length >= 8 ? "독이 가득 찼습니다 (8/8)" : "독에 고정"
+            enabled: library.isPinned(library.menuEntry) || library.savedList("pinnedApps").length < 8
             onTriggered: library.togglePin(library.menuEntry)
         }
     }
