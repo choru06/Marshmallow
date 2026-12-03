@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-use marshmallow_daemon::{action_reply, detect_backend, error_record, hyprland_path, stream, HyprlandBackend};
+use marshmallow_daemon::{action_reply, detect_backend, error_record, hyprland_path, stream, HyprlandBackend, WindowBackend, niri::NiriBackend};
 use serde_json::Value;
-use std::{env, io::{self, BufRead, Read, Write}, path::Path, process::ExitCode, thread, time::Duration};
+use std::{env, io::{self, BufRead, Read, Write}, path::{Path, PathBuf}, process::ExitCode, sync::Arc, thread, time::Duration};
 
 fn emit(value: &Value) -> io::Result<()> {
     let mut output = io::stdout().lock();
@@ -19,21 +19,20 @@ fn run() -> io::Result<u8> {
             return Ok(2);
         }
     };
-    if name != "hyprland" {
-        emit(&error_record(name, "adapter-unimplemented"))?;
-        return Ok(2);
-    }
-    let path = match hyprland_path(Path::new(&env_value("XDG_RUNTIME_DIR")), &env_value("HYPRLAND_INSTANCE_SIGNATURE")) {
-        Ok(path) => path,
-        Err(_) => {
-            emit(&error_record(name, "invalid-session-or-response"))?;
-            return Ok(2);
-        }
+    let backend: Arc<dyn WindowBackend> = match name {
+        "hyprland" => match hyprland_path(Path::new(&env_value("XDG_RUNTIME_DIR")), &env_value("HYPRLAND_INSTANCE_SIGNATURE")) {
+            Ok(path) => Arc::new(HyprlandBackend::new(path)),
+            Err(_) => { emit(&error_record(name,"invalid-session-or-response"))?; return Ok(2); }
+        },
+        "niri" => match NiriBackend::new(PathBuf::from(env_value("NIRI_SOCKET"))) {
+            Ok(backend) => Arc::new(backend),
+            Err(_) => { emit(&error_record(name,"invalid-session-or-response"))?; return Ok(2); }
+        },
+        _ => { emit(&error_record(name,"adapter-unimplemented"))?; return Ok(2); }
     };
     if env::args().any(|arg| arg == "--interactive") {
-        let action_path = path.clone();
+        let backend = Arc::clone(&backend);
         thread::spawn(move || {
-            let backend = HyprlandBackend::new(action_path);
             let mut input = io::stdin().lock();
             loop {
                 let mut line = Vec::new();
@@ -43,19 +42,18 @@ fn run() -> io::Result<u8> {
                     Ok(_) => (),
                 }
                 let reply = match serde_json::from_slice(&line) {
-                    Ok(request) => action_reply(&backend, &request),
-                    Err(_) => serde_json::json!({"version":1,"backend":"hyprland","kind":"action","ok":false,"requestId":null,"error":"invalid-action","completed":0}),
+                    Ok(request) => action_reply(backend.as_ref(), &request),
+                    Err(_) => serde_json::json!({"version":1,"backend":name,"kind":"action","ok":false,"requestId":null,"error":"invalid-action","completed":0}),
                 };
                 if emit(&reply).is_err() { std::process::exit(0); }
             }
         });
     }
-    let backend = HyprlandBackend::new(path);
     let mut delay = Duration::from_millis(250);
     loop {
         let mut published = false;
         let mut output_failed = false;
-        let result = stream(&backend, |value| {
+        let result = stream(backend.as_ref(), |value| {
             let result = emit(value);
             output_failed = result.is_err();
             published = result.is_ok();

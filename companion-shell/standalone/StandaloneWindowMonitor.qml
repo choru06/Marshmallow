@@ -39,7 +39,7 @@ QtObject {
         let value;
         try { value = JSON.parse(line); } catch (_) { snapshot = null; return; }
         if (value && value.kind === "action") {
-            if (pending && value.version === 1 && value.backend === "hyprland" && value.requestId === pending)
+            if (pending && value.version === 1 && snapshot && value.backend === snapshot.backend && value.requestId === pending)
                 complete(value.ok === true, value.ok === true ? "" : "창 작업을 완료하지 못했습니다. 열린 창을 확인하세요.");
             return;
         }

@@ -6,7 +6,7 @@ Rust 데몬과 opt-in QML 창 상태/제어 연동을 추가한다. 기본 Plasm
 
 ## 결정
 
-- Quickshell UI 유지. 첫 실험 대상은 Hyprland; Niri와 Labwc는 후속 어댑터.
+- Quickshell UI 유지. Hyprland 및 Niri 네이티브 어댑터를 제공한다. Labwc는 후속이다.
 - 상주 데몬은 Rust로 확정. Python Phase 0 프로토타입은 계약 비교용으로만 남긴다.
   Rust 표준 라이브러리와 serde_json으로 버전 1 JSON Lines 계약을 유지한다.
 - KWin/Plasma 기존 경로는 롤백 기준이다. KWin-only 세션 지원은 아직 구현되지 않았다.
@@ -39,7 +39,8 @@ MARSHMALLOW_DAEMON으로 실행 파일 경로를 지정한다 (또는 PATH에 ma
 활성 앱/출력, 창 목록, 활성화·닫기 및 도크 창 순환을 연동한다. 최소화·분할은 미지원이다.
 실행 중인 앱의 창 전환이 실패하면 새 인스턴스를 자동 실행하지 않는다. KDE 관련 다른 bridge 서비스는 아직 남아 있다.
 
-KWin, Niri, Labwc 및 unknown은 adapter-unimplemented 상태를 반환하고 종료한다.
+Niri는 NIRI_SOCKET을 통해 감지하며 창 목록·활성화·닫기를 지원한다.
+작업공간 이동 명령은 Hyprland 전용이다. KWin, Labwc 및 unknown은 adapter-unimplemented 상태를 반환하고 종료한다.
 프로토콜: version=1, backend, ok, windows, outputs, capabilities; 실패는 error.
 stdout은 JSON Lines 전용이다. --interactive 모드에서는 stdin의 검증된 JSON 요청만 받고
 kind=action, requestId, ok, completed, error 응답을 보낸다. 자동 재시도하지 않는다.
@@ -67,6 +68,6 @@ compositor 종료/재시작 및 idle CPU를 검증해야 한다. 성능 수치�
 4. SurfaceShadow.qml의 GPU 효과를 비교 측정하고 저사양 fallback을 유지한다.
 5. 독립 세션 패키징: notification ownership, session lock, portal, fcitx5,
    display/rotation, XWayland, GTK/Qt theme 적용을 검증한다.
-6. Niri/Labwc 어댑터와 기능별 회귀 테스트를 추가한다.
+6. Niri 실제 세션 검증 및 Labwc 어댑터를 추가한다.
 
-IPC 참고: https://wiki.hypr.land/ipc/
+IPC 참고: https://wiki.hypr.land/ipc/ · https://niri-wm.github.io/niri/niri_ipc/

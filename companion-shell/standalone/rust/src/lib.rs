@@ -9,11 +9,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-const LIMIT: usize = 4 * 1024 * 1024;
+pub(crate) const LIMIT: usize = 4 * 1024 * 1024;
 const EVENT_LIMIT: usize = 64 * 1024;
-const TIMEOUT: Duration = Duration::from_secs(3);
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(3);
 
-fn invalid() -> io::Error {
+pub(crate) fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid compositor response")
 }
 
@@ -59,7 +59,15 @@ pub fn error_record(backend: &str, code: &str) -> Value {
     json!({"version": 1, "backend": backend, "ok": false, "error": code})
 }
 
-pub trait WindowBackend {
+pub mod niri;
+
+pub trait WindowBackend: Send + Sync {
+    fn name(&self) -> &'static str { "hyprland" }
+    fn validate_action(&self, verb: &str, id: &str, workspace: Option<i64>) -> io::Result<()> {
+        action_command(verb, id, workspace).map(|_| ())
+    }
+    fn dispatch(&self, _verb: &str, _id: &str, _workspace: Option<i64>) -> io::Result<()> { Err(invalid()) }
+    fn next_change(&self, reader: &mut dyn BufRead) -> io::Result<()> { next_change(reader) }
     fn snapshot(&self) -> io::Result<Value>;
     fn subscribe(&self) -> io::Result<Box<dyn BufRead>>;
 }
@@ -160,10 +168,10 @@ pub fn action_command(verb: &str, id: &str, workspace: Option<i64>) -> io::Resul
     }
 }
 
-pub fn action_reply(backend: &HyprlandBackend, request: &Value) -> Value {
+pub fn action_reply(backend: &dyn WindowBackend, request: &Value) -> Value {
     let serial = request["requestId"].as_u64().filter(|n| *n <= 2_147_483_647);
     let reply = |ok: bool, error: &str, completed: usize| json!({
-        "version":1, "backend":"hyprland", "kind":"action", "requestId":serial,
+        "version":1, "backend":backend.name(), "kind":"action", "requestId":serial,
         "ok":ok, "error":error, "completed":completed
     });
     let Some(verb) = request["verb"].as_str() else { return reply(false, "invalid-action", 0); };
@@ -180,27 +188,29 @@ pub fn action_reply(backend: &HyprlandBackend, request: &Value) -> Value {
         let (Some(id), Some(app)) = (target["id"].as_str(), target["appId"].as_str()) else {
             return reply(false, "invalid-action", 0);
         };
-        let Ok(command) = action_command(verb, id, workspace) else { return reply(false, "invalid-action", 0); };
+        if backend.validate_action(verb, id, workspace).is_err() { return reply(false, "invalid-action", 0); }
         if !seen.insert(id) { return reply(false, "invalid-action", 0); }
-        commands.push((id, app, command));
+        commands.push((id, app));
     }
     // Revalidate identities against the compositor immediately before dispatch.
     // Addresses remain session-local; no action is retried automatically.
     let Ok(snapshot) = backend.snapshot() else { return reply(false, "disconnected", 0); };
     let Some(windows) = snapshot["windows"].as_array() else { return reply(false, "disconnected", 0); };
-    if !commands.iter().all(|(id, app, _)| windows.iter().any(|w| w["id"].as_str() == Some(*id) && w["appId"].as_str() == Some(*app))) {
+    if !commands.iter().all(|(id, app)| windows.iter().any(|w| w["id"].as_str() == Some(*id) && w["appId"].as_str() == Some(*app))) {
         return reply(false, "window-closed", 0);
     }
-    for (completed, (_, _, command)) in commands.iter().enumerate() {
-        match backend.request_bytes(command) {
-            Ok(data) if std::str::from_utf8(&data).is_ok_and(|s| s.trim() == "ok") => (),
-            _ => return reply(false, "dispatch-failed", completed),
-        }
+    for (completed, (id, _)) in commands.iter().enumerate() {
+        if backend.dispatch(verb, id, workspace).is_err() { return reply(false, "dispatch-failed", completed); }
     }
     reply(true, "", commands.len())
 }
 
 impl WindowBackend for HyprlandBackend {
+    fn dispatch(&self, verb: &str, id: &str, workspace: Option<i64>) -> io::Result<()> {
+        let data = self.request_bytes(&action_command(verb, id, workspace)?)?;
+        if std::str::from_utf8(&data).is_ok_and(|s| s.trim() == "ok") { Ok(()) } else { Err(invalid()) }
+    }
+
     fn snapshot(&self) -> io::Result<Value> {
         // IPC queries are not atomic. Events queued during the snapshot repair races.
         normalize(&self.request("j/clients")?, &self.request("j/monitors")?,
@@ -249,7 +259,7 @@ pub fn stream(backend: &dyn WindowBackend, mut publish: impl FnMut(&Value) -> io
             publish(&current)?;
             previous = Some(current);
         }
-        next_change(events.as_mut())?;
+        backend.next_change(events.as_mut())?;
     }
 }
 

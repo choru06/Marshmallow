@@ -11,7 +11,7 @@ const base = {version: 1, backend: "hyprland", ok: true, outputs: ["DP-1"], capa
 const row = {id: "0xabc", appId: "firefox", output: "DP-1", active: true};
 test("normalizes counts and active output", () => {
     assert.deepEqual(decode({...base, windows: [row, {...row, id: "0xdef", active: false}]}),
-        {appIds: ["firefox"], appCounts: {firefox: 2}, activeAppId: "firefox", activeOutput: "DP-1", capabilities: ["window-list"], windows: [{...row, title:"firefox", icon:"firefox"}, {...row, id:"0xdef", active:false, title:"firefox", icon:"firefox"}]});
+        {appIds: ["firefox"], appCounts: {firefox: 2}, activeAppId: "firefox", activeOutput: "DP-1", backend: "hyprland", capabilities: ["window-list"], windows: [{...row, title:"firefox", icon:"firefox"}, {...row, id:"0xdef", active:false, title:"firefox", icon:"firefox"}]});
 });
 test("rejects stale, malformed or incompatible reports", () => {
     for (const v of [{...base, ok: false}, {...base, version: 2}, {...base, windows: [row, row]}, {...base, windows: [{...row, active: 1}]}])
@@ -27,4 +27,10 @@ test("cycle app windows prefers the requested output", () => {
     assert.equal(context.chooseWindow([row, second, remote], "firefox", "DP-1").id, "0xdef");
     assert.equal(context.chooseWindow([row, second, remote], "firefox", "DP-2").id, "0x123");
     assert.equal(context.chooseWindow([row], "other", "DP-1"), null);
+});
+
+test("Niri opaque IDs remain strings and cannot be mixed with Hyprland IDs", () => {
+    const v = {...base, backend:"niri", windows:[{...row,id:"niri:18446744073709551615"}]};
+    assert.equal(decode(v).windows[0].id,"niri:18446744073709551615");
+    assert.equal(decode({...v,windows:[row]}),null);
 });

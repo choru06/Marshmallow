@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: MIT
+//! Niri's newline-delimited JSON IPC; explicit window IDs, no CLI or polling.
+use crate::{invalid, WindowBackend, LIMIT, TIMEOUT};
+use serde_json::{json, Value};
+use std::{collections::{BTreeMap, BTreeSet}, io::{self, BufRead, BufReader, Read, Write},
+          os::unix::net::UnixStream, path::PathBuf};
+
+pub struct NiriBackend { path: PathBuf }
+
+impl NiriBackend {
+    pub fn new(path: PathBuf) -> io::Result<Self> {
+        if !path.is_absolute() { return Err(invalid()); }
+        Ok(Self { path })
+    }
+
+    fn exchange(&self, request: &Value) -> io::Result<(Value, BufReader<UnixStream>)> {
+        let mut socket = UnixStream::connect(&self.path)?;
+        socket.set_read_timeout(Some(TIMEOUT))?;
+        socket.set_write_timeout(Some(TIMEOUT))?;
+        serde_json::to_writer(&mut socket, request).map_err(io::Error::other)?;
+        socket.write_all(b"\n")?;
+        let mut reader = BufReader::new(socket);
+        let reply = read_record(&mut reader)?;
+        let value = reply.get("Ok").cloned().ok_or_else(invalid)?;
+        Ok((value, reader))
+    }
+
+    fn request(&self, request: &Value) -> io::Result<Value> {
+        self.exchange(request).map(|(reply, _)| reply)
+    }
+}
+
+fn read_record(reader: &mut dyn BufRead) -> io::Result<Value> {
+    let mut line = Vec::new();
+    let n = reader.take((LIMIT + 1) as u64).read_until(b'\n', &mut line)?;
+    if n == 0 { return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "niri disconnected")); }
+    if n > LIMIT || !line.ends_with(b"\n") { return Err(invalid()); }
+    serde_json::from_slice(&line).map_err(|_| invalid())
+}
+
+fn normalize(windows: &Value, workspaces: &Value, outputs: &Value) -> io::Result<Value> {
+    let mut workspace_outputs = BTreeMap::new();
+    for ws in workspaces.as_array().ok_or_else(invalid)? {
+        let id = ws["id"].as_u64().ok_or_else(invalid)?;
+        if workspace_outputs.insert(id, ws["output"].as_str()).is_some() { return Err(invalid()); }
+    }
+    let outputs: BTreeSet<_> = outputs.as_object().ok_or_else(invalid)?.keys().collect();
+    let mut rows = BTreeMap::new();
+    for win in windows.as_array().ok_or_else(invalid)? {
+        let id = win["id"].as_u64().ok_or_else(invalid)?;
+        let app = win["app_id"].as_str().unwrap_or("");
+        let app = app.strip_suffix(".desktop").unwrap_or(app).to_lowercase();
+        let workspace = win["workspace_id"].as_u64();
+        let output = workspace.and_then(|id| workspace_outputs.get(&id).copied().flatten());
+        let active = win["is_focused"].as_bool().ok_or_else(invalid)?;
+        let title = win["title"].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(512).collect::<String>();
+        let row = json!({"id":format!("niri:{id}"),"appId":app,"output":output,"workspace":workspace,"active":active,"title":title});
+        if rows.insert(id, row).is_some() { return Err(invalid()); }
+    }
+    Ok(json!({"version":1,"backend":"niri","ok":true,"windows":rows.into_values().collect::<Vec<_>>(),
+              "outputs":outputs,"capabilities":["window-list","active-window","output-list","window-focus","window-close"]}))
+}
+
+fn action(verb: &str, id: &str, workspace: Option<i64>) -> io::Result<Value> {
+    let number = id.strip_prefix("niri:").filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|s| s.parse::<u64>().ok()).ok_or_else(invalid)?;
+    match (verb, workspace) {
+        ("activate", None) => Ok(json!({"Action":{"FocusWindow":{"id":number}}})),
+        ("close", None) => Ok(json!({"Action":{"CloseWindow":{"id":number}}})),
+        _ => Err(invalid()),
+    }
+}
+
+impl WindowBackend for NiriBackend {
+    fn name(&self) -> &'static str { "niri" }
+    fn snapshot(&self) -> io::Result<Value> {
+        let w = self.request(&json!("Windows"))?;
+        let s = self.request(&json!("Workspaces"))?;
+        let o = self.request(&json!("Outputs"))?;
+        normalize(&w["Windows"], &s["Workspaces"], &o["Outputs"])
+    }
+    fn subscribe(&self) -> io::Result<Box<dyn BufRead>> {
+        let (reply, reader) = self.exchange(&json!("EventStream"))?;
+        if reply != json!("Handled") { return Err(invalid()); }
+        reader.get_ref().set_read_timeout(None)?;
+        Ok(Box::new(reader))
+    }
+    fn next_change(&self, reader: &mut dyn BufRead) -> io::Result<()> {
+        loop {
+            let event = read_record(reader)?;
+            let obj = event.as_object().ok_or_else(invalid)?;
+            if obj.keys().any(|k| k.starts_with("Window") || k.starts_with("Workspace") || k.starts_with("Output")) {
+                return Ok(());
+            }
+        }
+    }
+    fn validate_action(&self, verb: &str, id: &str, workspace: Option<i64>) -> io::Result<()> {
+        action(verb, id, workspace).map(|_| ())
+    }
+    fn dispatch(&self, verb: &str, id: &str, workspace: Option<i64>) -> io::Result<()> {
+        if self.request(&action(verb, id, workspace)?)? == json!("Handled") { Ok(()) } else { Err(invalid()) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn ids_preserve_u64_and_output_mapping() {
+        let w = json!([{"id":18446744073709551615u64,"app_id":"Firefox.desktop","title":"Test","workspace_id":2,"is_focused":true}]);
+        let ws = json!([{"id":2,"output":"DP-1"}]);
+        let o = json!({"DP-1":{}});
+        let v = normalize(&w,&ws,&o).unwrap();
+        assert_eq!(v["windows"][0]["id"], "niri:18446744073709551615");
+        assert_eq!(v["windows"][0]["output"], "DP-1");
+        assert_eq!(v["windows"][0]["appId"], "firefox");
+        assert!(normalize(&json!([w[0].clone(),w[0].clone()]),&ws,&o).is_err());
+    }
+    #[test]
+    fn action_is_explicit_and_never_targets_current_focus() {
+        assert_eq!(action("close","niri:42",None).unwrap(),json!({"Action":{"CloseWindow":{"id":42}}}));
+        assert_eq!(action("activate","niri:42",None).unwrap(),json!({"Action":{"FocusWindow":{"id":42}}}));
+        assert!(action("close","niri:42;evil",None).is_err());
+        assert!(action("close","0xabc",None).is_err());
+    }
+    #[test]
+    fn ignores_unrelated_events_and_detects_eof() {
+        let b = NiriBackend::new(PathBuf::from("/tmp/niri")).unwrap();
+        let mut input = io::Cursor::new(b"{\"KeyboardLayoutsChanged\":{}}\n{\"WindowFocusChanged\":{\"id\":42}}\n");
+        b.next_change(&mut input).unwrap();
+        assert_eq!(b.next_change(&mut input).unwrap_err().kind(),io::ErrorKind::UnexpectedEof);
+    }
+}

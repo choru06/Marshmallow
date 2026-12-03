@@ -5,7 +5,7 @@
 function decode(line) {
     try {
         const v = JSON.parse(String(line));
-        if (!v || v.version !== 1 || v.backend !== "hyprland" || v.ok !== true ||
+        if (!v || v.version !== 1 || !["hyprland", "niri"].includes(v.backend) || v.ok !== true ||
                 !Array.isArray(v.windows) || !Array.isArray(v.outputs) ||
                 !Array.isArray(v.capabilities) || !v.capabilities.includes("window-list"))
             return null;
@@ -13,7 +13,7 @@ function decode(line) {
         let active = null;
         const windows = [];
         for (const row of v.windows) {
-            if (!row || typeof row.id !== "string" || !/^0x[0-9a-fA-F]+$/.test(row.id) ||
+            if (!row || typeof row.id !== "string" || !(v.backend === "hyprland" ? /^0x[0-9a-fA-F]+$/ : /^niri:[0-9]+$/).test(row.id) ||
                     seen[row.id] || typeof row.appId !== "string" ||
                     !(row.output === null || typeof row.output === "string") ||
                     typeof row.active !== "boolean") return null;
@@ -26,7 +26,7 @@ function decode(line) {
             }
         }
         return {appIds: Object.keys(counts).sort(), appCounts: counts,
-                activeAppId: active ? active.appId : "", activeOutput: active ? active.output || "" : "", windows: windows, capabilities: v.capabilities.filter(cap => typeof cap === "string")};
+                activeAppId: active ? active.appId : "", activeOutput: active ? active.output || "" : "", backend: v.backend, windows: windows, capabilities: v.capabilities.filter(cap => typeof cap === "string")};
     } catch (_) { return null; }
 }
 
