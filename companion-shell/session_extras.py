@@ -272,6 +272,29 @@ def pastel_pair(hue, saturation):
     return {"accent": hex_color(accent), "tint": hex_color(tint)}
 
 
+def hct_pair(hue, saturation):
+    """Use the optional upstream Material Color Utilities Python binding."""
+    try:
+        from material_color_utilities import Hct, TonalPalette
+        seed = colorsys.hls_to_rgb(hue, .5, saturation)
+        source = Hct("#" + "".join(f"{round(c * 255):02X}" for c in seed))
+        chroma = min(48., max(0., source.chroma)) if saturation else 0.
+        accent_palette = TonalPalette(source.hue, chroma)
+        tint_palette = TonalPalette(source.hue, min(22., chroma * .55))
+        tint = tint_palette.get(92.)
+        def lum(value):
+            if not re.fullmatch(r"#[0-9a-fA-F]{6}", value):
+                raise ValueError("Invalid HCT result")
+            return relative_luminance(tuple(int(value[i:i+2], 16) / 255 for i in (1, 3, 5)))
+        for tone in (40., 35., 30., 25.):
+            accent = accent_palette.get(tone)
+            if (lum(tint) + .05) / (lum(accent) + .05) >= 4.5:
+                return {"accent": accent.upper(), "tint": tint.upper()}
+    except (ImportError, TypeError, ValueError, AttributeError, RuntimeError):
+        pass
+    return None
+
+
 def palette_from_pixels(pixels):
     # Bounded histogram, grouped by hue instead of treating every shade of
     # the same object as a separate suggestion. Neutral pixels are separate.
@@ -298,6 +321,7 @@ def palette_from_pixels(pixels):
     # stray color cannot turn into a recommendation from a dominant image.
     choices = []
     hues = []
+    used_hct = True
     ranked = sorted(bins, key=lambda hue: (-bins[hue], hue))
     peak = bins[ranked[0]]
     for hue in ranked:
@@ -306,12 +330,14 @@ def palette_from_pixels(pixels):
         if any(min(abs(hue - other), 24 - abs(hue - other)) < 3 for other in hues):
             continue
         hues.append(hue)
-        choices.append(pastel_pair((hue + .5) / 24, .58))
+        perceptual = hct_pair((hue + .5) / 24, .58)
+        used_hct = used_hct and perceptual is not None
+        choices.append(perceptual or pastel_pair((hue + .5) / 24, .58))
         if len(choices) == 3:
             break
     if len(choices) < 3 and neutral_weight >= peak * .35:
         choices.append(pastel_pair(0, 0))
-    return {**choices[0], "alternatives": choices}
+    return {**choices[0], "alternatives": choices, "method": "hct" if used_hct else "hsl"}
 
 
 def image_palette(path):

@@ -17,6 +17,8 @@ Scope {
     required property var targetScreen
     required property var theme
     required property var clock
+    property var startupReveal: null
+    function finishStartup() { if (startupReveal) startupReveal.finish(); }
     MotionStyle { id: panelMotion; theme: scene.theme; channel: "sheet" }
     property bool blurAvailable: false
     readonly property bool panelBlurAvailable: blurAvailable && theme.surfaceColor(true, "panel").a < 1
@@ -526,6 +528,7 @@ Scope {
     // Opens a sheet unless an operation on this output must finish first.
     // Returns whether the sheet opened.
     function openPage(name, origin) {
+        finishStartup();
         if (notificationBusy || (content.item && content.item.operationBusy)) return false;
         island.collapse();
         dockPending = false;
@@ -910,6 +913,8 @@ Scope {
         WlrLayershell.layer: WlrLayer.Overlay
         MaterialSurface {
             id: leadBody
+            opacity: scene.startupReveal ? scene.startupReveal.bar : 1
+            Behavior on opacity { enabled: !!scene.startupReveal && scene.startupReveal.enabled; NumberAnimation { duration: 180 } }
             theme: scene.theme
             surfaceRole: "dock"
             decorative: false
@@ -1107,6 +1112,8 @@ Scope {
         WlrLayershell.layer: WlrLayer.Overlay
         MaterialSurface {
             id: statusBody
+            opacity: scene.startupReveal ? scene.startupReveal.bar : 1
+            Behavior on opacity { enabled: !!scene.startupReveal && scene.startupReveal.enabled; NumberAnimation { duration: 180 } }
             theme: scene.theme
             surfaceRole: "dock"
             decorative: false
@@ -1524,7 +1531,7 @@ Scope {
             color: scene.dockColor
             visible: scene.dockShown || edgeSwipe.active || dockTransition.running
             enabled: scene.dockShown
-            opacity: dockMotion.fade ? Math.max(0, Math.min(1, dock.fadeAmount)) : 1
+            opacity: (dockMotion.fade ? Math.max(0, Math.min(1, dock.fadeAmount)) : 1) * (scene.startupReveal ? scene.startupReveal.dock : 1)
             transformOrigin: Item.Bottom
             scale: dockMotion.spatial ? Math.min(1.04, dockTransition.poseScale) : 1
             HoverHandler {
@@ -1888,7 +1895,7 @@ Scope {
                         spacing: 6
                         Repeater {
                             model: windowCardRows
-                            Rectangle {
+                            SquircleSurface {
                                 id: windowCard
                                 required property string windowKey
                                 required property string windowTitle

@@ -90,6 +90,8 @@ Item {
     id: scene
     required property var targetScreen
     required property var theme
+    property var startupReveal: null
+    function finishStartup() {}
     readonly property color panelColor: theme.surfaceColor(false)
     readonly property color dockColor: theme.surfaceColor(false, "dock")
     property bool dockBlurAvailable: false

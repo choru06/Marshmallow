@@ -20,7 +20,7 @@ for tool in qs python3 busctl; do
 done
 for file in shell.qml ScreenShell.qml Surface.qml SurfaceShadow.qml Corner.qml Controls.qml \
             AppearanceSettings.qml InteractionPreview.qml MotionSettings.qml MotionPreview.qml MotionStyle.qml MotionTransition.qml Launcher.qml Windows.qml TouchButton.qml PointerPull.qml ShellGlyph.qml GlyphCache.js PressSurface.qml Config.qml \
-            MaterialSurface.qml MaterialDecoration.qml ThemeStudio.qml ThemeRecipeCard.qml ThemePreview.qml ThemeCatalog.js SettingsSchema.js \
+            MaterialSurface.qml SquircleSurface.qml StartupReveal.qml MaterialDecoration.qml ThemeStudio.qml ThemeRecipeCard.qml ThemePreview.qml ThemeCatalog.js SettingsSchema.js \
             ThemeEffectsSettings.qml ThemeRoleSettings.qml \
             AccentPreview.qml AppearanceColors.js CalendarWidget.qml TasksWidget.qml TasksState.qml \
             TimerState.qml DesktopWidgets.qml WidgetBoard.qml WidgetLayout.js WidgetSettings.qml IslandSettings.qml PresetSettings.qml \

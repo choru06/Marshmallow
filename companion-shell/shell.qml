@@ -8,6 +8,7 @@ import "weather" as Weather
 ShellRoot {
     id: root
     Config { id: palette }
+    StartupReveal { id: startupSequence; theme: palette }
     DeviceState { id: devices }
     SessionExtras { id: sharedSessionExtras }
     AppLabState {
@@ -153,6 +154,7 @@ ShellRoot {
             required property var modelData
             targetScreen: modelData
             theme: palette
+            startupReveal: startupSequence
             blurAvailable: palette.usesBackdropBlur && blurMonitor.available
             clock: minuteClock
             shellFocus: focusHold

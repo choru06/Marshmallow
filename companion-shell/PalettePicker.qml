@@ -60,7 +60,7 @@ ColumnLayout {
             }
             picker.selectedIndex = 0;
             picker.suggestions = result && result.ok ? Logic.paletteOptions(result.value) : [];
-            picker.message = picker.suggestion ? "추천 색을 선택한 뒤 적용하세요." : "이미지를 읽지 못했거나 취소했습니다. kdialog 및 Python Pillow 지원을 확인하세요.";
+            picker.message = picker.suggestion ? (result.value.method === "hct" ? "HCT 추천 색을 선택한 뒤 적용하세요." : "추천 색을 선택한 뒤 적용하세요.") : "이미지를 읽지 못했거나 취소했습니다. kdialog 및 Python Pillow 지원을 확인하세요.";
         }
     }
     TouchButton {

@@ -38,6 +38,8 @@ PanelWindow {
 
     Item {
         id: viewport
+        opacity: desktop.shell.startupReveal ? desktop.shell.startupReveal.widgets : 1
+        Behavior on opacity { enabled: !!desktop.shell.startupReveal && desktop.shell.startupReveal.enabled; NumberAnimation { duration: 180 } }
         x: desktop.pad
         y: desktop.pad
         width: board.implicitWidth
