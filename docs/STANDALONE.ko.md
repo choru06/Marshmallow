@@ -160,3 +160,6 @@ KWin 독립 세션에서 기존 PairingPanel을 재활용한다. KWin Scripting 
 독립 grim 캡처의 '이 화면'은 패널이 열린 출력 이름을 사용자 요청 시점에 고정한다. 지연 중 활성 창이 다른 출력으로 이동해도 캡처 범위를 바꾸지 않는다. 출력이 확인되지 않으면 시작 전 거절한다. KWin Spectacle은 기존 --current 의미를 유지한다. Rust 창 요청이 진행 중이면 캡처는 셸 표면 준비 단계에서 기다린다.
 
 Niri 레이아웃/urgency/focus timestamp와 Wayfire geometry 이벤트는 현재 공통 스냅샷에 포함되지 않으므로 전체 조회를 유발하지 않는다. 창 열기/닫기/포커스/출력 및 상태 이벤트는 계속 처리한다. 실제 CPU 감소량은 측정해야 한다.
+
+### Native radio control (daemon protocol)
+The resident system-bus thread accepts bounded, typed device-action requests for Wi-Fi and single-adapter Bluetooth on/off only. It uses the existing owner, validates hardware, confirms the resulting state and publishes a fresh device record before acknowledgement. It never retries writes, invokes CLI on failure, or escalates privileges. Multi-adapter BlueZ does not advertise native control. A request expires after eight seconds; a timeout does not prove the system service did not apply a change.

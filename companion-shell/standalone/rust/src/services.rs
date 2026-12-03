@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
-//! One system-bus connection, event-driven read-only device state.
-//! No network scan, pairing, secret retrieval or privileged operations.
+//! One system-bus connection, event-driven device state and typed radio controls.
+//! No network scan, pairing, secret retrieval, arbitrary method calls or privilege elevation.
 use futures_util::StreamExt;
 use serde_json::{json, Value};
-use std::{collections::{BTreeMap, HashMap}, io, time::Duration};
+use std::{collections::{BTreeMap, HashMap}, io, time::{Duration, Instant}};
+use tokio::sync::mpsc;
 use zbus::{Connection, MatchRule, Message, MessageStream, Proxy, message::Type,
            zvariant::{OwnedObjectPath, OwnedValue}};
 
@@ -50,7 +51,7 @@ async fn network(conn: &Connection, owner: &str) -> zbus::Result<Value> {
             }
         }
     }
-    Ok(json!({"wifi": if present {json!({"enabled":enabled && hardware,"name":name,"blocked":!hardware})} else {Value::Null}}))
+    Ok(json!({"wifi": if present {json!({"enabled":enabled && hardware,"name":name,"blocked":!hardware})} else {Value::Null},"radioControl":present}))
 }
 
 type Properties = HashMap<String, OwnedValue>;
@@ -93,7 +94,7 @@ async fn bluetooth(conn: &Connection, owner: &str) -> zbus::Result<Value> {
         }
     }
     Ok(json!({"bluetooth":if adapters == 0 {Value::Null} else {json!({"enabled":powered})},
-              "btDevices":paired.into_values().collect::<Vec<_>>()}))
+              "btDevices":paired.into_values().collect::<Vec<_>>(),"radioControl":adapters==1}))
 }
 
 async fn power(conn: &Connection, owner: &str) -> zbus::Result<Value> {
@@ -154,6 +155,95 @@ fn record(service: &str, value: Option<Value>) -> Value {
     json!({"version":1,"kind":"device","service":label(service),"ok":value.is_some(),"value":value})
 }
 
+// The stdin protocol allows exactly two absolute radio settings. No toggles,
+// arbitrary object paths, service names or methods come from the UI.
+#[derive(Clone,Debug)]
+pub struct RadioRequest {
+    id: u64,
+    service: &'static str,
+    enabled: bool,
+    expires: Instant,
+}
+
+impl RadioRequest {
+    pub fn parse(v: &Value) -> Option<Self> {
+        if v["version"] != 1 || v["kind"] != "device-action" || v.as_object()?.len()!=5 {return None;}
+        let id=v["requestId"].as_u64().filter(|n|(1..=2_147_483_647).contains(n))?;
+        let service=match v["verb"].as_str()? {"wifi"=>NM,"bluetooth"=>BLUEZ,_=>return None};
+        let enabled=match v["setting"].as_str()? {"on"=>true,"off"=>false,_=>return None};
+        Some(Self{id,service,enabled,expires:Instant::now()+Duration::from_secs(8)})
+    }
+    pub fn reply(&self, ok: bool, error: &str, value: Option<&Value>) -> Value {
+        json!({"version":1,"kind":"device-action","requestId":self.id,
+               "service":label(self.service),"ok":ok,"error":error,"value":value})
+    }
+}
+
+pub fn invalid_radio(v:&Value)->Value{
+    json!({"version":1,"kind":"device-action","requestId":v["requestId"].as_u64(),
+           "service":match v["verb"].as_str(){Some("wifi")=>"network",Some("bluetooth")=>"bluetooth",_=>"unknown"},
+           "ok":false,"error":"invalid-action","value":null})
+}
+
+fn matches_radio(service:&str,value:&Value,enabled:bool)->bool{
+    let key=if service==NM{"wifi"}else{"bluetooth"};
+    value[key]["enabled"].as_bool()==Some(enabled)
+        && !(enabled && value[key]["blocked"].as_bool()==Some(true))
+}
+
+async fn set_radio(conn:&Connection,req:&RadioRequest,owner:&str)->Result<(),&'static str>{
+    if req.expires<=Instant::now(){return Err("expired");}
+    if req.service==NM{
+        let current=network(conn,owner).await.map_err(|_|"unavailable")?;
+        if current["radioControl"]!=true{return Err("unavailable");}
+        if req.enabled && current["wifi"]["blocked"]==true{return Err("blocked");}
+        if matches_radio(NM,&current,req.enabled){return Ok(());}
+        let proxy=Proxy::new(conn,owner,NM_PATH,NM).await.map_err(|_|"unavailable")?;
+        if req.expires<=Instant::now(){return Err("expired");}
+        proxy.set_property("WirelessEnabled",req.enabled).await.map_err(|_|"rejected")?;
+    }else{
+        let proxy=Proxy::new(conn,owner,"/","org.freedesktop.DBus.ObjectManager").await.map_err(|_|"unavailable")?;
+        let objects:zbus::fdo::ManagedObjects=proxy.call("GetManagedObjects",&()).await.map_err(|_|"unavailable")?;
+        let adapters:Vec<_>=objects.iter().filter(|(_,interfaces)|interfaces.keys().any(|i|i.as_str()=="org.bluez.Adapter1")).collect();
+        if adapters.len()!=1{return Err("ambiguous-adapter");}
+        let path=adapters[0].0;
+        let adapter=Proxy::new(conn,owner,path.as_str(),"org.bluez.Adapter1").await.map_err(|_|"unavailable")?;
+        let powered:bool=adapter.get_property("Powered").await.map_err(|_|"unavailable")?;
+        if powered==req.enabled{return Ok(());}
+        if req.expires<=Instant::now(){return Err("expired");}
+        adapter.set_property("Powered",req.enabled).await.map_err(|_|"rejected")?;
+    }
+    Ok(())
+}
+
+async fn radio_action(conn:&Connection,req:&RadioRequest)->(Option<Value>,&'static str){
+    if req.expires<=Instant::now(){return (None,"expired");}
+    let result=tokio::time::timeout_at(tokio::time::Instant::from_std(req.expires),async{
+        let owner=unique_owner(conn,req.service).await.map_err(|_|"unavailable")?.ok_or("unavailable")?;
+        let write=set_radio(conn,req,&owner).await;
+        // Refresh even when Set is rejected: a partial change is possible.
+        let mut value=None;
+        for attempt in 0..4{
+            if unique_owner(conn,req.service).await.map_err(|_|"unavailable")?.as_deref()!=Some(owner.as_str()){
+                return Err("unavailable");
+            }
+            value=match req.service{NM=>network(conn,&owner).await.ok(),_=>bluetooth(conn,&owner).await.ok()};
+            if write.is_err() || value.as_ref().is_some_and(|v|matches_radio(req.service,v,req.enabled)) || attempt==3{break;}
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+        if unique_owner(conn,req.service).await.map_err(|_|"unavailable")?.as_deref()!=Some(owner.as_str()){
+            return Err("unavailable");
+        }
+        let error=match write{
+            Err(e)=>e,
+            Ok(()) if value.as_ref().is_some_and(|v|matches_radio(req.service,v,req.enabled))=>"",
+            Ok(())=>"unconfirmed"
+        };
+        Ok((value,error))
+    }).await;
+    match result {Ok(Ok(v))=>v,Ok(Err(e))=>(None,e),Err(_)=>(None,"unconfirmed")}
+}
+
 fn relevant(service: &str, message: &Message) -> bool {
     let header = message.header();
     let member = header.member().map(|m| m.as_str()).unwrap_or("");
@@ -180,7 +270,7 @@ async fn subscribe(conn: &Connection, service: &str) -> zbus::Result<MessageStre
     MessageStream::for_match_rule(rule,conn,Some(128)).await
 }
 
-async fn run_once(publish: fn(&Value) -> io::Result<()>) -> Option<()> {
+async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Receiver<RadioRequest>) -> Option<()> {
     let conn = tokio::time::timeout(DEADLINE,Connection::system()).await.ok()?.ok()?;
     let mut nm = subscribe(&conn,NM).await.ok()?;
     let mut bt = subscribe(&conn,BLUEZ).await.ok()?;
@@ -200,6 +290,16 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>) -> Option<()> {
         let next = recovery.values().filter_map(|r|r.next).min();
         let deadline = next.unwrap_or_else(||tokio::time::Instant::now()+Duration::from_secs(3600));
         let (service,owner_changed) = tokio::select! {
+            req = requests.recv() => {
+                let req=req?;
+                let (value,error)=radio_action(&conn,&req).await;
+                let v=record(req.service,value.clone());
+                if last.get(req.service)!=Some(&v){publish(&v).ok()?;last.insert(req.service,v);}
+                let reading=match value.clone(){Some(v)=>Reading::Ready(v),None=>Reading::Failed};
+                recovery.get_mut(req.service)?.observe(reading,tokio::time::Instant::now());
+                publish(&req.reply(error.is_empty(),error,value.as_ref())).ok()?;
+                continue;
+            }
             m = nm.next() => { let m = m?.ok()?; if !relevant(NM,&m) {continue;} (NM,false) },
             m = bt.next() => { let m = m?.ok()?; if !relevant(BLUEZ,&m) {continue;} (BLUEZ,false) },
             m = up.next() => { let m = m?.ok()?; if !relevant(POWER,&m) {continue;} (POWER,false) },
@@ -230,15 +330,25 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>) -> Option<()> {
     }
 }
 
-pub fn run(publish: fn(&Value) -> io::Result<()>) {
+pub fn run(publish: fn(&Value) -> io::Result<()>,mut requests:mpsc::Receiver<RadioRequest>) {
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {return};
     runtime.block_on(async {
         loop {
-            let _ = run_once(publish).await;
+            let _ = run_once(publish,&mut requests).await;
             for service in SERVICES {
                 if publish(&record(service,None)).is_err() {return;}
             }
-            tokio::time::sleep(Duration::from_secs(5)).await;
+            let delay=tokio::time::sleep(Duration::from_secs(5));
+            tokio::pin!(delay);
+            loop{
+                tokio::select!{
+                    _=&mut delay=>break,
+                    request=requests.recv()=>{
+                        let Some(req)=request else{return;};
+                        if publish(&req.reply(false,"unavailable",None)).is_err(){return;}
+                    }
+                }
+            }
         }
     });
 }
@@ -246,6 +356,22 @@ pub fn run(publish: fn(&Value) -> io::Result<()>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn radio_protocol_only_accepts_absolute_allowlisted_actions(){
+        let request=json!({"version":1,"kind":"device-action","requestId":1,"verb":"wifi","setting":"on"});
+        let req=RadioRequest::parse(&request).unwrap();
+        assert_eq!(req.service,NM);
+        assert!(req.enabled);
+        for (field,value) in [("verb",json!("shutdown")),("setting",json!("toggle")),("requestId",json!(0)),("version",json!(2))]{
+            let mut malformed=request.clone();malformed[field]=value;
+            assert!(RadioRequest::parse(&malformed).is_none());
+        }
+        let mut extra=request.clone();extra["path"]=json!("/other");
+        assert!(RadioRequest::parse(&extra).is_none());
+        assert!(!matches_radio(NM,&json!({"wifi":{"enabled":true,"blocked":true}}),true));
+        assert!(matches_radio(BLUEZ,&json!({"bluetooth":{"enabled":false}}),false));
+        assert!(!matches_radio(BLUEZ,&json!({"bluetooth":null}),false));
+    }
     #[test]
     fn retry_only_transient_failures_and_reset_after_recovery() {
         let now=tokio::time::Instant::now();
