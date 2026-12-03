@@ -185,6 +185,43 @@ Item {
             release(touch);
             compare(state.page, "");
         }
+        function test_predictive_back_shows_real_destination_and_cancels() {
+            state.openPage("tips");
+            wait(100);
+            const back = findChild(surface, "sheetBackGesture");
+            const touch = begin(back, 40, 0);
+            verify(surface.predictiveVisible);
+            compare(surface.previewPage, "controls");
+            const destination = findChild(surface, "sheetPredictiveDestination");
+            const loader = findChild(surface, "sheetPredictivePage");
+            verify(destination.visible && !destination.enabled);
+            tryCompare(loader, "status", Loader.Ready);
+            verify(loader.item !== null);
+            compare(state.page, "tips", "preview must not navigate");
+            wait(180);
+            release(touch);
+            compare(state.page, "tips");
+            tryCompare(surface, "dragX", 0, 2000);
+            tryCompare(surface, "previewPage", "");
+            compare(destination.visible, false);
+            theme.reducedMotion = true;
+            const next = begin(back, 125, 0);
+            compare(surface.predictiveVisible, false);
+            release(next);
+            compare(state.page, "controls");
+        }
+        function test_predictive_back_releases_destination_on_recipe_edit() {
+            state.openPage("tips");
+            wait(100);
+            const back = findChild(surface, "sheetBackGesture");
+            const touch = begin(back, 125, 0);
+            verify(surface.predictiveVisible);
+            theme.motionOverrides = {sheetBackPreview: 0};
+            compare(surface.previewPage, "");
+            release(touch);
+            compare(state.page, "tips");
+            compare(surface.predictiveVisible, false);
+        }
         function test_header_swipe_goes_back_without_closing() {
             state.openPage("tips");
             wait(100);
@@ -197,10 +234,12 @@ Item {
             touch.sequence.release(0, root, touch.x, touch.y).commit();
             pendingTouch = null;
             compare(state.page, "controls");
+            compare(surface.previewPage, "");
             fuzzyCompare(surface.dragX, held, 2);
             wait(30);
             verify(surface.dragX < held, "the new page has begun its return");
             tryCompare(surface, "dragX", 0, 2000);
+            tryCompare(surface, "backAlignmentX", 0, 2000);
         }
         function test_reduced_motion_keeps_the_gesture() {
             theme.reducedMotion = true;

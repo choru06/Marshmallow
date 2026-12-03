@@ -35,6 +35,7 @@ var controls = [
     { key: "gestureMass", label: "기계 스프링 질량", description: "기계 스프링 모델에서 높은 값은 더 느리고 묵직한 움직임입니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
     { key: "gestureStiffness", label: "기계 스프링 강성", description: "기계 스프링 모델에서 높은 값은 더 빠른 복원력을 제공합니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
     { key: "gestureDampingRatio", label: "기계 스프링 감쇠비", description: "1 미만 진동, 1 임계 감쇠, 1 초과 과감쇠. 기계 스프링 모델에서 사용합니다.", min: 0.1, max: 1.6, step: 0.05, defaultValue: 0.65, unit: "", group: "제스처 물리" },
+    { key: "sheetBackPreview", label: "뒤로가기 미리보기", description: "패널 뒤에서 이전 페이지가 드러나는 정도입니다. 0이면 기존 방식입니다.", min: 0, max: 1, step: 0.05, defaultValue: 0.8, unit: "", group: "제스처 물리" },
     { key: "gestureDeformation", label: "당김 형태 변형", description: "알림과 스와이프 견본의 이동 방향 늘어남 및 수직 압축. 0이면 꺼집니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "제스처 물리" },
     { key: "gestureMomentum", label: "제스처 관성 전달", description: "손을 놓는 순간의 속도를 복귀와 퇴장에 얼마나 전달할지 조절합니다.", min: 0, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
     { key: "gestureSpring", label: "제스처 반동", description: "복귀 시 탄성 진동의 크기입니다. 0이면 단조롭게 정착합니다.", min: 0, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
@@ -355,6 +356,14 @@ function mechanicalCurve(initialSlope, rebound, mass, stiffness, dampingRatio, f
 }
 
 // Bounded area-preserving stretch; the input plane remains untransformed.
+// Preview geometry is bounded independently of the commit decision.
+function backPreviewPose(offset, detent, strength) {
+    var progress = bounded(Math.max(0, offset) / bounded(detent, 88, 1, 4096), 0, 0, 1);
+    var amount = bounded(strength, 0.8, 0, 1);
+    return {progress: progress, opacity: amount > 0 ? Math.min(1, progress * 2) : 0,
+        shift: -24 * amount * (1 - progress), scale: 1 - 0.035 * amount * (1 - progress)};
+}
+
 function gestureShape(offset, detent, strength, spatial) {
     if (!spatial || !Number.isFinite(offset)) return { along: 1, cross: 1 };
     var progress = Math.min(1, Math.abs(offset) / bounded(detent, 88, 1, 4096));
@@ -616,6 +625,7 @@ function resolve(settings, channel) {
         exitY: exitMoves && exitStyle === "sink" ? travel : 0,
         entryOpacity: fade ? 1 - opacity : 1, exitOpacity: fade ? 1 - opacity : 1,
         overshoot: overshoot, damping: damping, curveChoice: choice,
+        sheetBackPreview: channel === "sheet" ? value(settings, "sheetBackPreview") : 0,
         gestureSpringModel: value(settings, "gestureSpringModel"),
         gestureMass: value(settings, "gestureMass"),
         gestureStiffness: value(settings, "gestureStiffness"),

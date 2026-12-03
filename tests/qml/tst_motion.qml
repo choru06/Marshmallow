@@ -158,6 +158,21 @@ Item {
             compare(fadeOnly.duration("exit"), 0);
             verify(fadeOnly.gesturePlan(20, 240, 500, "exit").duration > 0);
         }
+        function test_predictive_preview_pose_is_bounded_and_isolated() {
+            for (const strength of [0, 0.2, 0.8, 1]) {
+                for (let x = -100; x <= 400; x += 2) {
+                    const pose = Motion.backPreviewPose(x, 88, strength);
+                    verify(pose.opacity >= 0 && pose.opacity <= 1);
+                    verify(pose.scale >= 0.965 && pose.scale <= 1);
+                    verify(pose.shift >= -24 && pose.shift <= 0);
+                }
+            }
+            compare(Motion.backPreviewPose(88, 88, 1).opacity, 1);
+            compare(Motion.backPreviewPose(88, 88, 0).opacity, 0);
+            const config = {motionOverrides: {sheetBackPreview: 0.4}};
+            compare(Motion.resolve(config, "sheet").sheetBackPreview, 0.4);
+            compare(Motion.resolve(config, "dock").sheetBackPreview, 0);
+        }
         function test_mechanical_spring_regimes_and_shape() {
             for (const mass of [0.5, 1, 2]) {
                 for (const stiffness of [0.5, 1, 2]) {

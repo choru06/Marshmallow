@@ -77,3 +77,5 @@ CI는 `--require-runtime`으로 실행해 Qt 런타임이 없을 때 검사를 �
 - [Qt Quick DragHandler](https://doc.qt.io/qt-6/qml-qtquick-draghandler.html), [PointHandler](https://doc.qt.io/qt-6/qml-qtquick-pointhandler.html): 수동 관찰과 독점 입력 처리.
 
 손잡이의 `놓아서 닫기` 표시는 거리를 넘었는지뿐 아니라 현재 플릭 속도와 방향을 함께 고려합니다. 실제 입력이 계속 바뀌면 표시도 바뀌며, 최종 실행은 릴리스 시점의 판정으로 결정합니다.
+
+헤더 뒤로가기 스와이프 중 이전 화면을 미리 표시합니다. 미리보기는 터치·키보드 동작을 받지 않으며, 릴리스에 성공했을 때만 논리 페이지가 바뀝니다. 손을 놓지 않고 되돌리거나 설정/화면 크기를 바꾸면 취소됩니다.

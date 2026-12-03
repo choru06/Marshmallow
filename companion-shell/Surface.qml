@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import Quickshell
+import "motion.js" as Motion
 
 FocusScope {
     id: view
@@ -85,6 +86,20 @@ FocusScope {
     // Page model and displayedPage may notify in different orders. A guarded
     // handoff keeps the painted pose stable throughout both notifications.
     property bool backHandoff: false
+    // The destination is an actual, non-interactive page instance. Its
+    // logical name is frozen for the lifetime of this pointer session.
+    property string previewPage: ""
+    property real backAlignmentX: 0
+    readonly property real paintedDragX: dragX + backAlignmentX
+    readonly property bool predictiveEnabled: positionalMotion && motion.resolved.sheetBackPreview > 0
+    readonly property var previewPose: Motion.backPreviewPose(dragX, backSwipe.commitDistance, motion.resolved.sheetBackPreview)
+    readonly property bool predictiveVisible: predictiveEnabled && previewPage !== "" && previewPose.opacity > 0
+    function beginBackPreview() {
+        if (!predictiveEnabled || !sub) return;
+        // Never instantiate a second editable page with navigation handlers.
+        previewPage = backPage;
+    }
+    function clearBackPreview() { previewPage = ""; }
     // Input remains direct up to the detent; paint resistance thereafter
     // uses the same value on the last drag frame and the first release frame.
     readonly property var verticalResponse: motion.dragResponse(dismissGesture.translation, dismissGesture.commitDistance, gestureBaseY)
@@ -104,9 +119,16 @@ FocusScope {
     }
     function returnHorizontal(velocity) {
         if (horizontalRebound.running) return;
-        if (!positionalMotion) restingX = 0;
-        else {
-            horizontalRebound.start([motion.gesturePlan(restingX, 0, velocity || 0, "settle")]);
+        if (!positionalMotion) {
+            restingX = 0;
+            backAlignmentX = 0;
+            clearBackPreview();
+        } else {
+            const primary = motion.gesturePlan(restingX, 0, velocity || 0, "settle");
+            const duration = primary.duration || (Math.abs(backAlignmentX) > 0.001 ? motion.duration("settle") : 0);
+            const alignment = Motion.kineticPlan(motion.resolved, backAlignmentX, 0, 0, duration, "settle");
+            horizontalRebound.start([primary, alignment]);
+            if (!horizontalRebound.running) clearBackPreview();
         }
     }
     KineticDriver {
@@ -115,7 +137,12 @@ FocusScope {
     }
     KineticDriver {
         id: horizontalRebound
-        onSampled: values => view.restingX = values[0]
+        onSampled: values => {
+            view.restingX = values[0];
+            view.backAlignmentX = values[1];
+        }
+        onRunningChanged: if (!running && !backSwipe.pressed && !backSwipe.active && view.restingX === 0)
+            view.clearBackPreview()
     }
     // Keep the presentation alive until the pulled sheet has actually cleared
     // its edge, even if its independent opacity/reveal finished earlier.
@@ -150,8 +177,10 @@ FocusScope {
             });
         }
         function onActiveChanged() {
-            if (backSwipe.active) horizontalRebound.stop();
-            else view.restingX = view.liveX;
+            if (backSwipe.active) {
+                horizontalRebound.stop();
+                view.beginBackPreview();
+            } else view.restingX = view.liveX;
         }
         function onCanceled() {
             const velocity = view.restingX <= 0 || view.restingX >= panel.width * 0.35 ? 0 : backSwipe.visualVelocity * view.horizontalResponse.gain;
@@ -171,6 +200,8 @@ FocusScope {
         restingY = 0;
         gestureBaseX = 0;
         gestureBaseY = 0;
+        backAlignmentX = 0;
+        clearBackPreview();
     }
     function dismissFromGrip() {
         if (operationBusy) return;
@@ -194,6 +225,8 @@ FocusScope {
         const carry = fromSwipe === true && positionalMotion ? liveX : 0;
         const velocity = carry > 0 && carry < panel.width * 0.35 ? backSwipe.visualVelocity * horizontalResponse.gain : 0;
         backHandoff = fromSwipe === true && positionalMotion;
+        const alignDestination = backHandoff && predictiveVisible && backPreviewLoader.status === Loader.Ready;
+        const previewX = alignDestination ? backPreview.x : 0;
         if (backHandoff) {
             horizontalRebound.stop();
             restingX = carry;
@@ -205,6 +238,14 @@ FocusScope {
         backHandoff = false;
         if (handedOff) {
             restingX = carry;
+            // Align the newly loaded page to the painted destination, then
+            // settle both geometry channels on the same finite clock.
+            if (alignDestination) {
+                backAlignmentX += previewX - panel.x;
+                pageFade.stop();
+                pageLoader.opacity = 1;
+            }
+            clearBackPreview();
             returnHorizontal(velocity);
         } else if (fromSwipe === true) returnHorizontal(0);
     }
@@ -267,13 +308,74 @@ FocusScope {
             onClicked: if (!moved) view.closePage()
         }
     }
+    // Draw the previous page behind the moving sheet, without a hit target
+    // or navigation signals. Allocate only during a gesture/its cancellation.
+    Rectangle {
+        id: backPreview
+        objectName: "sheetPredictiveDestination"
+        visible: view.predictiveVisible
+        enabled: false
+        Accessible.ignored: true
+        x: panel.x - view.paintedDragX + view.previewPose.shift
+        y: panel.y - view.dragY
+        width: panel.width
+        height: panel.height
+        radius: panel.radius
+        color: view.stateModel.panelColor
+        opacity: view.previewPose.opacity
+        scale: view.previewPose.scale
+        transformOrigin: Item.Left
+        clip: true
+        ColumnLayout {
+            anchors.fill: parent
+            anchors.margins: view.pad
+            spacing: 16
+            Text {
+                Layout.fillWidth: true
+                text: view.previewPage === "appearance" ? "모양과 움직임" : Qt.formatTime(view.stateModel.clock.date, "HH:mm")
+                color: view.theme.ink
+                font.family: view.theme.fontFamily
+                font.pixelSize: view.previewPage === "appearance" ? 24 : 40
+                font.weight: Font.Bold
+                elide: Text.ElideRight
+            }
+            Loader {
+                id: backPreviewLoader
+                objectName: "sheetPredictivePage"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                active: view.previewPage !== "" && view.predictiveEnabled
+                sourceComponent: view.previewPage === "appearance" ? previewAppearance : controlsPage
+            }
+        }
+    }
+    Component {
+        id: previewAppearance
+        Item {
+            implicitHeight: previewSettings.implicitHeight
+            FocusScrollView {
+                id: previewScroll
+                anchors.fill: parent
+                contentHeight: previewSettings.implicitHeight
+                AppearanceSettings {
+                    id: previewSettings
+                    width: previewScroll.availableWidth
+                    theme: view.theme
+                    notificationState: view.stateModel.notificationState || null
+                    selectedSection: view.stateModel.appearanceSection
+                    blurAvailable: view.stateModel.blurAvailable === true
+                    // No handlers: this is only a visual destination.
+                }
+            }
+        }
+    }
     MaterialSurface {
         id: panel
         theme: view.theme
         surfaceRole: "panel"
         readonly property int available: Math.max(1, view.height - 2 * view.inset)
         x: (view.quick ? view.width - width - view.inset : view.leading ? view.inset
-            : Math.round((view.width - width) / 2)) + view.dragX + view.motionOffsetX
+            : Math.round((view.width - width) / 2)) + view.paintedDragX + view.motionOffsetX
         y: (view.full ? 0 : view.fromTop ? view.inset : view.height - height - view.inset)
            + view.motionOffset + view.dragY
         readonly property real targetWidth: view.full ? Math.min(1120, view.width)
@@ -327,7 +429,7 @@ FocusScope {
                 id: upperGrip
                 objectName: "sheetBottomGrip"
                 theme: view.theme
-                feedbackOffset: Qt.point(view.dragX / panel.scale, view.dragY / panel.scale)
+                feedbackOffset: Qt.point(view.paintedDragX / panel.scale, view.dragY / panel.scale)
                 direction: 1
                 visible: !view.fromTop && view.theme.touchGesturesEnabled !== false
                 enabled: view.gesturesEnabled
@@ -366,7 +468,7 @@ FocusScope {
                         anchors.fill: parent
                         z: 1
                         // The invisible input plane stays at rest while the panel follows the finger.
-                        transform: Translate { x: -view.dragX / panel.scale; y: -view.dragY / panel.scale }
+                        transform: Translate { x: -view.paintedDragX / panel.scale; y: -view.dragY / panel.scale }
                         enabled: view.gesturesEnabled && view.sub
                         axis: Qt.Horizontal
                         direction: 1
@@ -556,7 +658,7 @@ FocusScope {
                 id: lowerGrip
                 objectName: "sheetTopGrip"
                 theme: view.theme
-                feedbackOffset: Qt.point(view.dragX / panel.scale, view.dragY / panel.scale)
+                feedbackOffset: Qt.point(view.paintedDragX / panel.scale, view.dragY / panel.scale)
                 direction: -1
                 visible: view.fromTop && view.theme.touchGesturesEnabled !== false
                 enabled: view.gesturesEnabled
