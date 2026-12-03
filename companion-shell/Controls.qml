@@ -903,6 +903,16 @@ Item {
                 }
             }
 
+            Loader {
+                Layout.fillWidth: true
+                active: !!controls.stateModel.trayParentWindow
+                visible: active
+                sourceComponent: TrayDrawer {
+                    theme: controls.theme
+                    panelWindow: controls.stateModel.trayParentWindow
+                }
+            }
+
             // Leaving the session. Log out, restart and shut down open KDE's own confirmation.
             RowLayout {
                 Layout.fillWidth: true

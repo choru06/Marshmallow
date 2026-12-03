@@ -111,6 +111,7 @@ Scope {
     required property var shellTimer
     required property var deviceState
     property var sessionExtras: null
+    readonly property var trayParentWindow: overlay
     property int sessionExtrasRequest: 0
     property int sessionExtrasSerial: 0
     function openSessionExtras() {
