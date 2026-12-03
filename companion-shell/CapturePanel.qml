@@ -63,11 +63,13 @@ Item {
                 color: panel.theme.ink
             }
             Caption { text: "범위" }
-            RowLayout {
+            GridLayout {
                 Layout.fillWidth: true
-                spacing: 8
+                columns: 2
+                columnSpacing: 8
+                rowSpacing: 8
                 Repeater {
-                    model: [["full", "전체 화면"], ["region", "영역"], ["window", "현재 창"]]
+                    model: [["full", "전체 화면"], ["current", "현재 화면"], ["region", "영역 선택"], ["window", "활성 창"]]
                     TouchButton {
                         required property var modelData
                         objectName: "captureMode_" + modelData[0]
@@ -123,7 +125,7 @@ Item {
                 Layout.fillWidth: true
                 baseHeight: 50
                 plain: !panel.captureState.includePointer
-                text: panel.captureState.includePointer ? "✓ 마우스 포인터 포함" : "마우스 포인터 포함"
+                text: "마우스 포인터 포함"
                 label: "마우스 포인터 포함"
                 accent: panel.captureState.includePointer
                 enabled: !panel.captureState.busy && !panel.captureState.opening
@@ -189,24 +191,31 @@ Item {
                         text: panel.captureState.lastCapture ? panel.captureState.lastCapture.file : ""
                         wrapMode: Text.WrapAnywhere
                     }
-                    RowLayout {
+                    GridLayout {
                         Layout.fillWidth: true
-                        spacing: 8
+                        columns: recent.width >= 400 ? 4 : 2
+                        columnSpacing: 8
+                        rowSpacing: 8
                         Repeater {
-                            model: [["file", "열기"], ["folder", "폴더"], ["copy", "경로 복사"]]
+                            model: [["image", "이미지 복사", "최근 캡처 이미지 복사"],
+                                    ["file", "열기", "최근 캡처 열기"],
+                                    ["folder", "폴더", "저장 폴더 열기"],
+                                    ["copy", "경로 복사", "파일 경로 복사"]]
                             TouchButton {
                                 required property var modelData
                                 objectName: "captureResult_" + modelData[0]
                                 theme: panel.theme
                                 text: modelData[1]
-                                label: modelData[0] === "file" ? "최근 캡처 열기" : modelData[0] === "folder" ? "저장 폴더 열기" : "파일 경로 복사"
+                                label: modelData[2]
+                                strong: modelData[0] === "image"
                                 Layout.fillWidth: true
                                 Layout.preferredWidth: 1
                                 Layout.minimumWidth: 48
                                 baseHeight: 50
                                 enabled: !panel.captureState.busy && !panel.captureState.opening
                                 onClicked: {
-                                    if (modelData[0] === "file") panel.captureState.openLastFile();
+                                    if (modelData[0] === "image") panel.captureState.copyLastImage();
+                                    else if (modelData[0] === "file") panel.captureState.openLastFile();
                                     else if (modelData[0] === "folder") panel.captureState.openLastFolder();
                                     else panel.captureState.copyLastPath();
                                 }

@@ -144,6 +144,11 @@ QtObject {
 
 
 class CaptureStateTests(CaptureFixture):
+    def test_current_monitor_starts_capture(self):
+        self.start_capture("current")
+        self.assertEqual(variant(self.worker.property("command"))[-3:], ["capture", "current", "false"])
+        self.complete()
+
     def test_delay_waits_and_requests_all_shell_surfaces_to_hide(self):
         self.assertTrue(call(self.state, "start", "window", 3, True))
         self.assertEqual(self.hide_count, 1)
@@ -643,18 +648,19 @@ QtObject {
         QTest.qWait(5)
 
     def test_narrow_panel_options_and_touch_targets(self):
-        for name in ("captureMode_full", "captureMode_region", "captureMode_window", "captureDelay_0", "captureDelay_3", "captureDelay_5", "capturePointer", "captureStart"):
+        for name in ("captureMode_full", "captureMode_current", "captureMode_region", "captureMode_window", "captureDelay_0", "captureDelay_3", "captureDelay_5", "capturePointer", "captureStart"):
             button = self.button(name)
             self.assertGreaterEqual(button.width(), 48)
             self.assertGreaterEqual(button.height(), 48)
             point = button.mapToItem(self.panel, QPointF(0, 0))
             self.assertGreaterEqual(point.x(), 0)
             self.assertLessEqual(point.x() + button.width(), self.panel.width() + 0.1)
-        self.click("captureMode_window")
+        self.assertEqual(self.button("captureMode_current").property("text"), "현재 화면")
+        self.click("captureMode_current")
         self.click("captureDelay_3")
         self.click("capturePointer")
         self.click("captureStart")
-        self.assertEqual(self.state.property("mode"), "window")
+        self.assertEqual(self.state.property("mode"), "current")
         self.assertEqual(self.state.property("delaySeconds"), 3)
         self.assertTrue(self.state.property("includePointer"))
         self.assertEqual(self.hide_count, 1)
@@ -688,6 +694,30 @@ QtObject {
         self.assertTrue(self.button("captureResult_copy").isVisible())
         self.click("captureResult_copy")
         self.assertIn("복사", self.state.property("statusText"))
+
+    def test_copy_image_button_has_a_touch_target_and_keyboard_action(self):
+        self.assertFalse(call(self.state, "copyLastImage"))
+        self.start_capture()
+        self.complete()
+        QTest.qWait(30)
+        button = self.button("captureResult_image")
+        self.assertGreaterEqual(button.width(), 48)
+        self.assertGreaterEqual(button.height(), 48)
+        button.forceActiveFocus(Qt.TabFocusReason)
+        QTest.keyClick(self.window, Qt.Key_Space)
+        self.assertTrue(self.state.property("copyingImage"))
+        self.assertFalse(button.isEnabled())
+        self.assertFalse(call(self.state, "copyLastPath"))
+        self.assertEqual(variant(self.opener.property("command"))[-2:], ["copy-image", IMAGE["path"]])
+        call(self.opener, "complete", '{"ok":false,"message":"클립보드 오류"}', 1, 0)
+        QTest.qWait(10)
+        self.assertFalse(self.state.property("copyingImage"))
+        self.assertEqual(self.state.property("errorMessage"), "클립보드 오류")
+        self.click("captureResult_image")
+        call(self.opener, "complete", '{"ok":true}', 0, 0)
+        QTest.qWait(10)
+        self.assertEqual(self.state.property("statusText"), "이미지를 복사했습니다.")
+        self.assertEqual(self.state.property("errorMessage"), "")
 
     def test_closing_panel_does_not_cancel_shared_capture(self):
         self.start_capture("region")

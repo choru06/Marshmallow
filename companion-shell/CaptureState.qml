@@ -18,6 +18,7 @@ Scope {
     property string errorMessage: ""
     property var lastCapture: null
     property bool opening: false
+    readonly property bool copyingImage: opening && opener.copyImage
     readonly property string helper: Quickshell.shellPath("capture.py")
     property double scheduledAt: 0
     property bool cancelRequested: false
@@ -76,7 +77,7 @@ Scope {
             errorMessage = "Spectacle을 설치한 뒤 다시 시도하세요.";
             return false;
         }
-        if (!["full", "region", "window"].includes(selectedMode)
+        if (!["full", "current", "region", "window"].includes(selectedMode)
                 || ![0, 3, 5].includes(seconds) || typeof pointer !== "boolean") {
             errorMessage = "캡처 설정을 다시 선택하세요.";
             return false;
@@ -219,13 +220,20 @@ Scope {
     }
 
     function openLast(kind) {
-        if (busy || opening || opener.running || !lastCapture || !["file", "folder"].includes(kind)) return false;
+        if (!["file", "folder"].includes(kind) || !lastCapture) return false;
+        return runResultAction(["open", kind, lastCapture.file]);
+    }
+    function runResultAction(args) {
+        if (busy || opening || opener.running) return false;
         errorMessage = "";
+        opener.copyImage = args[0] === "copy-image";
         opening = true;
+        if (copyingImage) statusText = "이미지를 복사하고 있습니다.";
+        opener.ticket++;
         opener.reply = "";
         opener.outputDone = false;
         opener.exitDone = false;
-        opener.command = ["python3", helper, "open", kind, lastCapture.file];
+        opener.command = ["python3", helper].concat(args);
         opener.running = true;
         openLaunchCheck.restart();
         openDeadline.restart();
@@ -233,9 +241,13 @@ Scope {
     }
     function openLastFile() { return openLast("file"); }
     function openLastFolder() { return openLast("folder"); }
+    function copyLastImage() {
+        return !!lastCapture && runResultAction(["copy-image", lastCapture.path]);
+    }
     function copyLastPath() {
-        if (!lastCapture) return false;
+        if (!lastCapture || busy || opening) return false;
         Quickshell.clipboardText = lastCapture.path;
+        errorMessage = "";
         statusText = "경로를 복사했습니다.";
         return true;
     }
@@ -243,9 +255,13 @@ Scope {
         if (!opening) return;
         openLaunchCheck.stop(); openDeadline.stop();
         const result = decode(opener.reply, exitCode, exitStatus);
+        const copied = copyingImage;
         opening = false;
-        if (result.ok) statusText = "열기 요청을 전달했습니다.";
-        else errorMessage = result.message || "파일을 열지 못했습니다.";
+        if (result.ok) statusText = copied ? "이미지를 복사했습니다." : "열기 요청을 전달했습니다.";
+        else {
+            if (copied) statusText = "";
+            errorMessage = result.message || (copied ? "이미지를 복사하지 못했습니다." : "파일을 열지 못했습니다.");
+        }
     }
 
     Timer { id: countdown; objectName: "captureCountdown"; onTriggered: capture.prepareCapture(true) }
@@ -329,6 +345,8 @@ Scope {
     }
     Process {
         id: opener; objectName: "captureOpener"
+        property bool copyImage: false
+        property int ticket: 0
         property string reply: ""
         property bool outputDone: false
         property bool exitDone: false
@@ -346,7 +364,10 @@ Scope {
             opener.exitStatus = exitStatus;
             opener.exitDone = true;
             openLaunchCheck.stop();
-            Qt.callLater(() => { if (opener.outputDone) capture.finishOpen(exitCode, exitStatus); });
+            const done = ticket;
+            Qt.callLater(() => {
+                if (opener.ticket === done && opener.outputDone) capture.finishOpen(exitCode, exitStatus);
+            });
         }
     }
     Timer {
