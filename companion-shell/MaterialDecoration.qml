@@ -104,9 +104,11 @@ Canvas {
             p.fillStyle = gradient; p.fillRect(0, 0, w, h);
         }
         function outline(inset, lineWidth, tone) {
-            const innerRadius = Math.max(0, r - inset);
+            const innerWidth = w - 2 * inset, innerHeight = h - 2 * inset;
+            if (innerWidth <= 0 || innerHeight <= 0 || lineWidth <= 0) return;
+            const innerRadius = Math.max(0, Math.min(r - inset, innerWidth / 2, innerHeight / 2));
             p.strokeStyle = tone; p.lineWidth = lineWidth;
-            p.beginPath(); p.roundedRect(inset, inset, Math.max(0, w - 2 * inset), Math.max(0, h - 2 * inset), innerRadius, innerRadius); p.stroke();
+            p.beginPath(); p.roundedRect(inset, inset, innerWidth, innerHeight, innerRadius, innerRadius); p.stroke();
         }
         function ellipse(x, y, ew, eh, tone) {
             if (ew <= 0 || eh <= 0) return;
@@ -114,8 +116,12 @@ Canvas {
         }
         function topGlint(length, thickness, opacity) {
             const left = Math.min(r + 7, w * 0.18);
+            const glintWidth = Math.min(length, w - left * 2);
+            const glintHeight = Math.min(thickness, h - 5);
+            if (glintWidth <= 0 || glintHeight <= 0) return;
+            const glintRadius = Math.min(glintWidth, glintHeight) / 2;
             p.fillStyle = alpha(white, opacity * shine);
-            p.beginPath(); p.roundedRect(left, 5, Math.max(0, Math.min(length, w - left * 2)), thickness, thickness / 2, thickness / 2); p.fill();
+            p.beginPath(); p.roundedRect(left, 5, glintWidth, glintHeight, glintRadius, glintRadius); p.fill();
         }
         function star(x, y, size, tone) {
             p.fillStyle = tone;
