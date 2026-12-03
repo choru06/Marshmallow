@@ -12,9 +12,18 @@ Scope {
     property var eventFields: ({})
     readonly property var displayValue: value === null && Object.keys(eventFields).length === 0 ? null : Object.assign({}, value || {}, eventFields)
     readonly property var liveRadios: ["wifi", "bluetooth"].filter(key => Object.keys(eventFields).includes(key))
-    onLiveRadiosChanged: if (liveRadios.length < lastLiveRadios) refresh(true)
-    property int lastLiveRadios: 0
-    onEventFieldsChanged: lastLiveRadios = liveRadios.length
+    property var previousLiveRadios: []
+    onLiveRadiosChanged: {
+        const lost = previousLiveRadios.some(key => !liveRadios.includes(key));
+        previousLiveRadios = liveRadios.slice();
+        if (lost) {
+            // An in-flight reduced read cannot satisfy a full fallback read.
+            revision++;
+            pending = true;
+            pendingFull = true;
+            Qt.callLater(pump);
+        }
+    }
     property bool stale: false
     property string message: ""
     property var viewers: []

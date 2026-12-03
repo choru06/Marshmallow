@@ -234,7 +234,7 @@ QtObject {
         self.assertEqual(self.worker_b.property("starts"), 1)
         changed["sound"]["value"] = 65
         self.complete(self.worker_b, {"ok": True, "value": changed})
-        self.assertEqual(self.command(self.worker_b), ["capture", ""])
+        self.assertEqual(self.command(self.worker_b), ["capture"])
         self.assertFalse(self.state.property("mutationBusy"))
         self.assertEqual(self.worker_b.property("starts"), 2)
         self.complete(self.worker_b, {"ok": True, "value": "/fixture/screenshot.png"})
@@ -265,7 +265,7 @@ QtObject {
         self.assertEqual(value(self.b, "actionQueue"), [["capture", ""], ["volume", "60"]])
         changed["sound"]["value"] = 35
         self.complete(self.worker_b, {"ok": True, "value": changed})
-        self.assertEqual(self.command(self.worker_b), ["capture", ""])
+        self.assertEqual(self.command(self.worker_b), ["capture"])
         self.assertFalse(self.state.property("mutationBusy"))
         self.complete(self.worker_b, {"ok": True, "value": "/fixture/screenshot.png"})
         self.assertEqual(self.command(self.worker_b), ["volume", "60"])

@@ -181,6 +181,21 @@ QtObject {
         self.complete(FULL)
         self.assertEqual(value(self.state, "value"), {**FULL, "mic": mic})
 
+    def test_live_radio_overlay_and_fallback_read(self):
+        self.initialize()
+        self.state.setProperty("eventFields", {"wifi": {"enabled": False, "name": ""}})
+        QTest.qWait(10)
+        self.assertEqual(value(self.state, "displayValue")["wifi"], {"enabled": False, "name": ""})
+        call(self.state, "refresh", True)
+        self.assertEqual(value(self.reader, "command")[-2:], ["status-live", "wifi"])
+        # The active reduced read cannot satisfy the fallback after a disconnect.
+        self.state.setProperty("eventFields", {})
+        self.complete({**FULL, "wifi": None})
+        QTest.qWait(10)
+        self.assertEqual(value(self.reader, "command")[-1], "status")
+        self.complete(FULL)
+        self.assertEqual(value(self.state, "displayValue"), FULL)
+
     def test_radio_lists_merge_and_survive_periodic_status(self):
         self.initialize()
         fields = {"wifiList": [{"name": "집", "active": True}],
