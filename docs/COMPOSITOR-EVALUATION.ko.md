@@ -58,3 +58,5 @@ compositor, Quickshell, Rust daemon, 기타 같은 조건의 필수 helper PID�
 비교 가능한 샘플로 간주하지 않는다. 동일 장비의 배터리/프레임 지연/하드웨어 기능은 별도 측정한다.
 
 최소화/복원: KWin, Labwc는 native protocol, Wayfire는 wm-actions 플러그인 기반. Hyprland/Niri는 현재 미지원으로 평가한다(특수 작업공간 이동은 동일한 의미가 아니다).
+
+잠금 테스트 후보: KWin 기존 ScreenSaver API / 기타 swaylock (ext-session-lock-v1). 반드시 인증 실패, 다중 출력, 절전 복귀 및 실제 잠금 여부를 검증한다. 미확인 또는 미지원 환경은 통과로 기록하지 않는다.

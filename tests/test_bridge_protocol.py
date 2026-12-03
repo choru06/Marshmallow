@@ -3,6 +3,7 @@
 """Malformed service replies must not hide valid windows or report false success."""
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -18,6 +19,32 @@ SECOND = "0_{22222222-2222-2222-2222-222222222222}"
 
 
 class BridgeProtocolTests(unittest.TestCase):
+    def test_standalone_lock_selects_only_known_native_locker(self):
+        env = {"MARSHMALLOW_STANDALONE": "1", "WAYLAND_DISPLAY": "wayland-0", "MARSHMALLOW_COMPOSITOR": "kwin"}
+        with patch.dict(os.environ, env, clear=True), patch.object(bridge, "dbus", side_effect=[False, False, None, True]) as bus:
+            bridge.main(["session", "lock"])
+            self.assertEqual([call.args[3] for call in bus.call_args_list], ["GetActive", "GetActive", "Lock", "GetActive"])
+        with patch.dict(os.environ, {**env, "MARSHMALLOW_COMPOSITOR": "wayfire"}, clear=True), patch.object(bridge.shutil, "which", return_value="/usr/bin/swaylock"), patch.object(bridge.subprocess, "run") as run:
+            self.assertEqual(bridge.capabilities()["session"], ["lock"])
+            bridge.main(["session", "lock"])
+            self.assertEqual(run.call_args.args[0], ["/usr/bin/swaylock", "--daemonize"])
+            self.assertTrue(run.call_args.kwargs["check"])
+            with self.assertRaisesRegex(bridge.BridgeError, "종료"):
+                bridge.main(["session", "shutdown"])
+            self.assertEqual(run.call_count, 1)
+
+    def test_standalone_lock_unavailable_or_failed_never_reports_success(self):
+        env = {"MARSHMALLOW_STANDALONE": "1", "WAYLAND_DISPLAY": "wayland-0", "MARSHMALLOW_COMPOSITOR": "wayfire"}
+        with patch.dict(os.environ, {**env, "MARSHMALLOW_LOCKER": "arbitrary-command"}, clear=True), patch.object(bridge.subprocess, "run") as run:
+            self.assertEqual(bridge.capabilities()["session"], [])
+            with self.assertRaises(bridge.BridgeError):
+                bridge.main(["session", "lock"])
+            run.assert_not_called()
+        with patch.dict(os.environ, env, clear=True), patch.object(bridge.shutil, "which", return_value="/usr/bin/swaylock"), patch.object(bridge.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "swaylock")):
+            with self.assertRaises(bridge.BridgeError) as error:
+                bridge.main(["session", "lock"])
+            self.assertEqual(error.exception.code, "lock-unconfirmed")
+
     def test_invalid_connection_targets_never_reach_a_device_tool(self):
         with patch.object(bridge, "output") as output:
             for name in ("", "a" * 257, "bad\0profile", "bad\nprofile", "bad\rprofile", None):

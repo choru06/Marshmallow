@@ -138,3 +138,7 @@ Wayfire list-methods의 실제 객체 응답(`{"methods":[...]}`)을 검증하�
 창 배치 UI: KWin/Labwc는 최대화 및 전체화면 상태 요청, Wayfire는 wm-actions 및 grid 메서드가 확인될 때 최대화/복원, 좌우 절반 배치를 지원한다. 창 목록에서 선택된 창의 지원 동작만 표시한다. 좌우 절반은 각각의 창에 개별 요청하며 원자적인 두 창 배치는 아직 구현하지 않았다. Wayfire grid는 compositor 버전에 따라 메서드가 없을 수 있다.
 
 창 배치 패널의 이전/다음 창 버튼은 창을 활성화하지 않고 대상을 선택한다. 독립 모드에서는 기존 KWin 전용 단축키 행을 숨기고 닫을 수 없는 창은 닫기 버튼 및 키보드/마우스 닫기 요청을 제한한다.
+
+## 독립 세션 잠금
+
+KWin에서는 이미 실행 중인 org.freedesktop.ScreenSaver 서비스만 사용하고 GetActive로 잠금 상태를 확인한다. Wayfire/Labwc/Hyprland/Niri는 swaylock이 설치돼 있으면 --daemonize로 잠금을 요청한다(ext-session-lock-v1 실제 지원 필요). MARSHMALLOW_LOCKER=swaylock으로 명시 선택 가능하나 세션에서 반드시 테스트한다. 임의 명령 문자열, 가짜 QML 잠금 화면, 자동 로그아웃/재부팅/종료를 제공하지 않는다. 잠금은 실제 장치에서 외부 화면/절전 복귀/PAM 인증까지 검증해야 하며 capability는 설치 가능성만 의미한다.

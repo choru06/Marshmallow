@@ -61,7 +61,7 @@ fi
 command -v "$daemon" >/dev/null || fail 'Rust 데몬을 빌드하거나 MARSHMALLOW_DAEMON을 지정하세요.'
 printf 'compositor: %s\n' "$backend"
 printf 'daemon: %s\n' "$daemon"
-for tool in grim slurp nmcli bluetoothctl wpctl; do
+for tool in grim slurp nmcli bluetoothctl wpctl swaylock spectacle; do
     if command -v "$tool" >/dev/null; then printf '선택 기능: %s 있음\n' "$tool"
     else printf '선택 기능: %s 없음\n' "$tool"; fi
 done

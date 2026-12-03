@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 
 UUID = r"[\da-fA-F]{8}-[\da-fA-F]{4}-[\da-fA-F]{4}-[\da-fA-F]{4}-[\da-fA-F]{12}"
@@ -493,6 +494,64 @@ def status(skip=()):
         return {key: futures[key].result() if key in futures else None for key in probes}
 
 
+def screensaver_active():
+    return dbus("org.freedesktop.ScreenSaver", "/ScreenSaver",
+                "org.freedesktop.ScreenSaver", "GetActive")
+
+
+def standalone_locker():
+    """Select one known locker. Never invoke a desktop-wide logout service."""
+    if not os.environ.get("WAYLAND_DISPLAY"):
+        return None
+    choice = os.environ.get("MARSHMALLOW_LOCKER", "")
+    backend = os.environ.get("MARSHMALLOW_COMPOSITOR", "")
+    if choice not in ("", "kwin", "swaylock"):
+        return None
+    if choice == "kwin" or (not choice and backend == "kwin"):
+        if backend != "kwin":
+            return None
+        try:
+            if type(screensaver_active()) is bool:
+                return ("kwin", None)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+        # On KWin, do not automatically switch to a second locking service.
+        return None
+    if backend in ("wayfire", "labwc", "hyprland", "niri", "kwin"):
+        executable = shutil.which("swaylock")
+        if executable:
+            return ("swaylock", executable)
+    return None
+
+
+def lock_standalone():
+    locker = standalone_locker()
+    if locker is None:
+        raise BridgeError("lock-unavailable", "이 세션에서 사용할 수 있는 잠금 도구를 찾지 못했습니다.")
+    try:
+        if locker[0] == "kwin":
+            if screensaver_active() is True:
+                return
+            dbus("org.freedesktop.ScreenSaver", "/ScreenSaver",
+                 "org.freedesktop.ScreenSaver", "Lock")
+            deadline = time.monotonic() + 4
+            while time.monotonic() < deadline:
+                if screensaver_active() is True:
+                    return
+                time.sleep(0.15)
+            raise BridgeError("lock-unconfirmed", "잠금 상태를 확인하지 못했습니다.")
+        # swaylock --daemonize returns only after the compositor locks.
+        # Do not pipe stdout/stderr into the helper: the detached locker may
+        # inherit those descriptors. Do not implement an insecure QML cover.
+        subprocess.run([locker[1], "--daemonize"], stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       start_new_session=True, check=True, timeout=8)
+    except BridgeError:
+        raise
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise BridgeError("lock-unconfirmed", "잠금 요청을 확인하지 못했습니다. 컴포지터 및 잠금 도구를 확인하세요.") from error
+
+
 def lock_session():
     """Lock the screen. Without a session ID, loginctl resolves the caller's session,
     which a systemd user unit (Plasma's autostart) does not have before systemd 256."""
@@ -527,7 +586,7 @@ def shortcut_names():
 
 def capabilities():
     if os.environ.get("MARSHMALLOW_STANDALONE") == "1":
-        return {"shortcuts": [], "homeAction": "", "session": [],
+        return {"shortcuts": [], "homeAction": "", "session": ["lock"] if standalone_locker() else [],
                 "capture": bool(shutil.which("spectacle")) if os.environ.get("MARSHMALLOW_COMPOSITOR") == "kwin"
                 else bool(shutil.which("grim") and shutil.which("slurp")),
                 "modules": [], "pairing": False, "notifications": False,
@@ -638,7 +697,11 @@ def main(args):
         # The runner encodes its action in the ID prefix: 0 activates, 1 asks the window to close.
         return dbus("org.kde.KWin", "/WindowsRunner", "org.kde.krunner1", "Run", "ss", "1_" + args[1][2:], "")
     if len(args) == 2 and args[0] == "session" and args[1] in SESSION:
-        if args[1] == "lock":
+        if os.environ.get("MARSHMALLOW_STANDALONE") == "1":
+            if args[1] != "lock":
+                raise BridgeError("session-unsupported", "독립 세션 종료 기능은 아직 지원하지 않습니다.")
+            lock_standalone()
+        elif args[1] == "lock":
             lock_session()
         else:
             # KDE shows its own confirmation screen. Nothing ends without the user's answer there.

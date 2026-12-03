@@ -588,7 +588,7 @@ Scope {
         runAction("settings", moduleName);
     }
     function runAction(verb, arg) {
-        if (standaloneMode && ["home", "shortcut", "settings", "session", "notifier", "dnd"].includes(verb)) {
+        if (standaloneMode && (["home", "shortcut", "settings", "notifier", "dnd"].includes(verb) || (verb === "session" && arg !== "lock"))) {
             actionMessage = "이 독립 세션에서 아직 지원하지 않는 작업입니다.";
             return;
         }
