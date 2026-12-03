@@ -877,7 +877,7 @@ Item {
             Group {
                 theme: controls.theme
                 visible: !!controls.device && Array.isArray(controls.device.powerProfiles) && controls.device.powerProfiles.length > 0
-                Caption { text: "전원 모드"; Layout.fillWidth: true }
+                Text { text: "전원 모드"; Layout.fillWidth: true; color: controls.theme.ink; font.family: controls.theme.fontFamily; font.pixelSize: controls.theme.typeScale.body }
                 RowLayout {
                     Layout.fillWidth: true
                     Repeater {

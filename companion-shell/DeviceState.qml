@@ -10,7 +10,16 @@ Scope {
     property string helper: Quickshell.shellPath("bridge.py")
     property var value: null
     property var eventFields: ({})
-    readonly property var displayValue: value === null && Object.keys(eventFields).length === 0 ? null : Object.assign({}, value || {}, eventFields)
+    readonly property var displayValue: {
+        if (value === null && Object.keys(eventFields).length === 0) return null;
+        const merged = Object.assign({}, value || {}, eventFields);
+        // Power profile support is live-only; a completed write cannot keep
+        // controls visible after the daemon or profile service disappears.
+        if (!Object.prototype.hasOwnProperty.call(eventFields, "powerProfiles")) {
+            delete merged.powerProfiles; delete merged.powerProfile;
+        }
+        return merged;
+    }
     readonly property var liveRadios: ["wifi", "bluetooth"].filter(key => Object.keys(eventFields).includes(key))
     property var previousLiveRadios: []
     onLiveRadiosChanged: {
