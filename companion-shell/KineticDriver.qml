@@ -22,11 +22,12 @@ QtObject {
         const elapsed = Math.max(0, Math.min(1, progress)) * milliseconds;
         sampled(plans.map(plan => Motion.samplePlan(plan, elapsed)));
     }
-    function currentVelocities() {
+    readonly property var velocities: {
         const elapsed = Math.max(0, Math.min(1, phase)) * milliseconds;
         const rate = playbackMilliseconds > 0 ? milliseconds / playbackMilliseconds : 0;
         return plans.map(plan => Motion.samplePlanVelocity(plan, elapsed) * rate);
     }
+    function currentVelocities() { return velocities.slice(); }
     function stop() {
         generation++;
         clock.stop();

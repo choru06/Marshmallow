@@ -43,6 +43,7 @@ var controls = [
     { key: "gestureElevation", label: "제스처 그림자", description: "독과 패널을 움직이면 깊이와 그림자가 변합니다. 0이면 고정 그림자입니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "질감" },
     { key: "sheetSharedElement", label: "호출 위치 연결", description: "독 버튼·상단 칩에서 패널로 이어지는 표면 모핑입니다. 0이면 기존 전환입니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "전환" },
     { key: "sheetBackPreview", label: "뒤로가기 미리보기", description: "패널 뒤에서 이전 페이지가 드러나는 정도입니다. 0이면 기존 방식입니다.", min: 0, max: 1, step: 0.05, defaultValue: 0.8, unit: "", group: "제스처 물리" },
+    { key: "gestureVelocityDeformation", label: "속도 연동 변형", description: "알림 및 견본에서 이동 속도에 따라 늘어남을 더합니다. 정지하면 원래 모양으로 돌아갑니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "제스처 물리" },
     { key: "gestureDeformation", label: "당김 형태 변형", description: "알림과 스와이프 견본의 이동 방향 늘어남 및 수직 압축. 0이면 꺼집니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "제스처 물리" },
     { key: "gestureMomentum", label: "제스처 관성 전달", description: "손을 놓는 순간의 속도를 복귀와 퇴장에 얼마나 전달할지 조절합니다.", min: 0, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
     { key: "gestureSpring", label: "제스처 반동", description: "복귀 시 탄성 진동의 크기입니다. 0이면 단조롭게 정착합니다.", min: 0, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
@@ -463,10 +464,15 @@ function backPreviewPose(offset, detent, strength) {
         shift: -24 * amount * (1 - progress), scale: 1 - 0.035 * amount * (1 - progress)};
 }
 
-function gestureShape(offset, detent, strength, spatial) {
+function gestureShape(offset, detent, strength, spatial, velocity, velocityStrength) {
     if (!spatial || !Number.isFinite(offset)) return { along: 1, cross: 1 };
     var progress = Math.min(1, Math.abs(offset) / bounded(detent, 88, 1, 4096));
-    var along = 1 + 0.065 * bounded(strength, 0, 0, 1) * progress * (2 - progress);
+    // Saturating velocity response; position-based deformation is independent.
+    // Product is capped so both controls at maximum cannot distort text beyond 10%.
+    var speed = Math.min(4000, Math.abs(Number.isFinite(velocity) ? velocity : 0));
+    var speedWeight = speed / (speed + 650);
+    var along = Math.min(1.1, 1 + 0.065 * bounded(strength, 0, 0, 1) * progress * (2 - progress)
+        + 0.075 * bounded(velocityStrength, 0, 0, 1) * speedWeight);
     return { along: along, cross: 1 / along };
 }
 
@@ -744,6 +750,7 @@ function resolve(settings, channel) {
         gestureVerticalSpring: ["dock", "sheet", "ambient"].includes(channel) ? value(settings, "gestureVerticalSpring") : 1,
         gestureScaleSpring: ["dock", "sheet"].includes(channel) ? value(settings, "gestureScaleSpring") : 1,
         gestureDeformation: value(settings, "gestureDeformation"),
+        gestureVelocityDeformation: value(settings, "gestureVelocityDeformation"),
         gestureMomentum: value(settings, "gestureMomentum"),
         // Only this channel's overrides enter its signature. Editing the
         // notification spring must not interrupt a dock or button animation.

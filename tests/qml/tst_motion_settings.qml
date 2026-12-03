@@ -505,6 +505,22 @@ Item {
             inspector.clearBaseline();
             compare(inspector.comparisonTrace, null);
         }
+        function test_velocity_shape_follows_model_time_and_resets() {
+            const preview = part("motionPreview");
+            preview.mode = "gesture";
+            config.setMotionOption("gestureVelocityDeformation", 1);
+            config.setMotionOption("gestureDeformation", 0);
+            settleSettings();
+            const sample = part("motionGesturePreview");
+            sample.replay(1200);
+            sample.seek(0.15);
+            verify(Math.abs(sample.modelVelocity) > 0);
+            verify(sample.shape.along > 1 && sample.shape.along <= 1.1);
+            fuzzyCompare(sample.shape.along * sample.shape.cross, 1, 1e-9);
+            sample.seek(1);
+            compare(sample.shape.along, 1);
+            compare(sample.shape.cross, 1);
+        }
         function test_mechanical_shape_preview_is_opt_in_and_accessible() {
             const preview = part("motionPreview");
             preview.mode = "gesture";

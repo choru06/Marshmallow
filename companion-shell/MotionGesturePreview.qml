@@ -62,7 +62,10 @@ Item {
     readonly property var response: style.dragResponse(swipe.translation, swipe.effectiveCommitDistance, startOffset)
     readonly property real live: Math.max(-limit, Math.min(limit, response.offset))
     readonly property real offset: !style.spatial ? 0 : swipe.active ? live : resting
-    readonly property var shape: style.gestureShape(offset, swipe.effectiveCommitDistance)
+    readonly property real paintedVelocity: swipe.active ? swipe.visualVelocity * response.gain
+        : recordedClock.running ? recordedPaintedVelocity : swipe.pressed ? 0 : modelVelocity
+    property real recordedPaintedVelocity: 0
+    readonly property var shape: style.gestureShape(offset, swipe.effectiveCommitDistance, paintedVelocity)
     readonly property bool running: driver.running || recordedClock.running
     readonly property real feedback: swipe.active ? swipe.progress
             : Math.min(1, Math.abs(offset) / Math.max(1, swipe.effectiveCommitDistance))
@@ -79,6 +82,7 @@ Item {
         resting = 0;
         startOffset = 0;
         lastVelocity = 0;
+        recordedPaintedVelocity = 0;
         lastPlan = null;
         playhead = 0;
         status = "좌우로 밀어 보세요";
@@ -129,9 +133,15 @@ Item {
     }
     function applyRecorded(fraction) {
         if (!recorded) return;
-        const distance = Gesture.recordedTranslation(recorded.samples, fraction * recorded.duration);
+        const time = fraction * recorded.duration;
+        const distance = Gesture.recordedTranslation(recorded.samples, time);
         const pose = style.dragResponse(distance, swipe.effectiveCommitDistance, startOffset);
         resting = Math.max(-limit, Math.min(limit, pose.offset));
+        // Symmetric 8ms model-time estimate, independent of replay speed.
+        const a = Math.max(0, time - 4), b = Math.min(recorded.duration, time + 4);
+        const rawSpeed = b > a ? 1000 * (Gesture.recordedTranslation(recorded.samples, b)
+            - Gesture.recordedTranslation(recorded.samples, a)) / (b - a) : 0;
+        recordedPaintedVelocity = Math.abs(resting) >= limit ? 0 : rawSpeed * pose.gain;
     }
     function finishRecorded() {
         if (!recorded) return;

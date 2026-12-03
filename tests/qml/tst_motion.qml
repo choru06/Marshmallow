@@ -78,6 +78,19 @@ Item {
             compare(TestFileStore.reentrantOperations, 0, "native FileView callbacks are never reentered");
         }
 
+        function test_velocity_deformation_is_area_preserving_and_bounded() {
+            for (const distance of [-500, -88, 0, 88, 500])
+                for (const speed of [-4000, -650, 0, 650, 4000]) {
+                    const shape = Motion.gestureShape(distance, 88, 1, true, speed, 1);
+                    verify(shape.along >= 1 && shape.along <= 1.1);
+                    fuzzyCompare(shape.along * shape.cross, 1, 1e-9);
+                    compare(shape.along, Motion.gestureShape(-distance, 88, 1, true, -speed, 1).along);
+                }
+            compare(Motion.gestureShape(0, 88, 0, true, 0, 1).along, 1);
+            verify(Motion.gestureShape(0, 88, 0, true, 650, 1).along > 1);
+            compare(Motion.gestureShape(88, 88, 1, false, 650, 1).along, 1);
+            compare(Motion.gestureShape(88, 88, 1, true, 650, 0).along, Motion.gestureShape(88, 88, 1, true).along);
+        }
         function test_nonlinear_damping_and_axis_recipes() {
             const linear = Motion.mechanicalCurve(2, 1, 1, 1, 0.3, 1, 0);
             compare(linear, Motion.mechanicalCurve(2, 1, 1, 1, 0.3, 1));

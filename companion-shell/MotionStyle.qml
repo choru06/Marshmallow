@@ -101,8 +101,8 @@ QtObject {
 
     // A vector pose has one clock. Different coordinate deltas may have
     // different velocity tangents, but must share the same settlement time.
-    function gestureShape(offset, detent) {
-        return Motion.gestureShape(offset, detent, resolved.gestureDeformation, spatial);
+    function gestureShape(offset, detent, velocity) {
+        return Motion.gestureShape(offset, detent, resolved.gestureDeformation, spatial, velocity, resolved.gestureVelocityDeformation);
     }
     function coupledGesturePlans(from, to, velocity, role, reference, inherited) {
         let anchor = reference;
