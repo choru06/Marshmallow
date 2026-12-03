@@ -208,7 +208,15 @@ TestCase {
         compare(layersSpy.count, 0);
         compare(materialsSpy.count, 0);
         compare(paletteSpy.count, 0, "the accent search is not redone for a memo save");
-        verify(editingSpy.count <= 3, "queued, then saved: " + editingSpy.count);
+        // One change for the request; the landed save keeps that same snapshot.
+        compare(editingSpy.count, 1, "readers wake once per save");
+        const landed = config.editingOptions;
+        compare(landed.memo, "우유");
+        wait(0);
+        compare(config.editingOptions, landed, "an idle re-read keeps the identity");
+        // A value set outside a save is still seen.
+        config.applyOptions({memo: "직접"});
+        compare(config.editingOptions.memo, "직접");
         const copy = config.currentOptions();
         copy.pinnedApps.push("changed");
         compare(config.pinnedApps.length, 1, "currentOptions() stays a private copy");

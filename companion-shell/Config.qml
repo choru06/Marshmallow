@@ -442,9 +442,13 @@ Scope {
     // successfully saved appearance. This also lets a quick edit be reversed.
     // A snapshot to read, never to modify: the queued or in-flight request, or
     // the saved values themselves. No copy is made, so reading it is cheap.
-    readonly property var editingOptions: queuedOptions || pendingOptions || propertyOptions()
+    // After a save it stays the very snapshot that was written, so readers see
+    // one change per save (the request), not a second one when it lands.
+    readonly property var editingOptions: queuedOptions || pendingOptions || savedOptions()
     // Every persisted key, computed once.
     readonly property var optionKeys: Object.keys(normalized({}))
+    // Plain holder (no notifications): the last snapshot handed out as saved.
+    readonly property var savedSnapshot: ({value: null})
     readonly property var themeRecipes: ThemeCatalog.recipes
     readonly property var materialCatalog: ThemeCatalog.materials
     readonly property var decorationCatalog: ThemeCatalog.decorations
@@ -481,6 +485,15 @@ Scope {
         const options = {};
         for (const name of optionKeys) options[name] = config[name];
         return options;
+    }
+    // The saved values, keeping the previous object while every value is equal.
+    function savedOptions() {
+        const fresh = propertyOptions();
+        const last = savedSnapshot.value;
+        if (last && optionKeys.every(key => last[key] === fresh[key] || SettingsSchema.sameValue(last[key], fresh[key])))
+            return last;
+        savedSnapshot.value = fresh;
+        return fresh;
     }
     function copyOptions(values) {
         const copy = SettingsSchema.clone(values);
@@ -539,6 +552,7 @@ Scope {
         }
         // Keep optimistic task models alive until their saved snapshot is installed.
         applyOptions(saved);
+        savedSnapshot.value = saved;
         pendingOptions = null;
         pendingText = "";
         pendingUndoGeneration = 0;
