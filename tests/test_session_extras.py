@@ -1,8 +1,12 @@
 """Pure helper regressions; no real power, clipboard or D-Bus operations."""
 import importlib.util
+import sys
 from pathlib import Path
 import unittest
 from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'companion-shell'))
+from cam16_hct import hct_from_rgb, solve_hct
 
 SPEC = importlib.util.spec_from_file_location("session_extras", Path(__file__).resolve().parents[1] / "companion-shell/session_extras.py")
 extras = importlib.util.module_from_spec(SPEC)
@@ -28,6 +32,26 @@ class SessionExtrasTests(unittest.TestCase):
         for url in ["https://example.org/x.png", "file://other/tmp/x.png", "file:relative.png", "file:///tmp/x?y"]:
             with self.subTest(url=url), self.assertRaises(ValueError):
                 extras.local_path(url)
+
+    def test_cam16_reference_primaries(self):
+        # Reference values from Material Color Utilities hct_test.ts.
+        for rgb, expected in (((255, 0, 0), (27.408, 113.358, 53.233)),
+                              ((0, 255, 0), (142.140, 108.410, 87.737)),
+                              ((0, 0, 255), (282.788, 87.231, 32.302))):
+            with self.subTest(rgb=rgb):
+                for actual, reference in zip(hct_from_rgb(rgb), expected):
+                    self.assertAlmostEqual(actual, reference, delta=.02)
+
+    def test_hct_solver_preserves_tone_and_hue_in_gamut(self):
+        for hue in (0, 30, 90, 142, 200, 282, 350):
+            for tone in (40, 60, 92):
+                rgb = solve_hct(hue, 48, tone)
+                actual_hue, chroma, actual_tone = hct_from_rgb(rgb)
+                self.assertTrue(all(0 <= value <= 255 for value in rgb))
+                self.assertAlmostEqual(actual_tone, tone, delta=.6)
+                if chroma > 8:
+                    self.assertLess(min(abs(actual_hue - hue), 360 - abs(actual_hue - hue)), 5)
+                self.assertLessEqual(chroma, 51)
 
     def test_palette_ignores_transparent_pixels(self):
         result = extras.palette_from_pixels([(0, 0, 255, 0)] * 100 + [(220, 35, 65, 255)] * 20)

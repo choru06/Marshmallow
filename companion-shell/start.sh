@@ -30,7 +30,7 @@ for file in shell.qml ScreenShell.qml Surface.qml SurfaceShadow.qml Corner.qml C
             ToolsPanel.qml ToolPage.qml ToolLabel.qml ToolField.qml ToolChoice.qml ToolResult.qml \
             ToolMath.js UnitTool.qml RatioTool.qml ColorTool.qml CivilDate.js DateCalculator.qml \
             CaptureState.qml CaptureSurface.qml CapturePanel.qml capture.py doctor.py \
-            bridge.py session_extras.py SessionExtras.qml SessionExtrasCard.qml SessionExtrasLogic.js PalettePicker.qml ClipboardPasteGate.qml DockLiveThumbnail.qml ImeState.qml ImePopup.qml kimpanel_bridge.py TrayDrawer.qml TrayCollection.qml TrayCollectionContent.qml blur-capability.py BlurMonitor.qml design.js motion.js app-launch/AppLauncher.qml app-launch/qmldir icons/Fluent.js \
+            bridge.py session_extras.py cam16_hct.py colorize/LICENSE.txt SessionExtras.qml SessionExtrasCard.qml SessionExtrasLogic.js PalettePicker.qml ClipboardPasteGate.qml DockLiveThumbnail.qml ImeState.qml ImePopup.qml kimpanel_bridge.py TrayDrawer.qml TrayCollection.qml TrayCollectionContent.qml blur-capability.py BlurMonitor.qml design.js motion.js app-launch/AppLauncher.qml app-launch/qmldir icons/Fluent.js \
             app-icons/AppIcons.qml app-icons/qmldir app-icons/originals.py \
             BridgeProcess.qml DeviceState.qml NotifierState.qml PairingPanel.qml ClockWindowState.qml window-state/ActiveWindowState.qml window-state/ActiveWindowMonitor.qml window-state/qmldir \
             window-state/KWinWindowFeed.qml window-state/WindowStateLogic.js window-state/windowstate.py window-state/windowstate.js \

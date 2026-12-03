@@ -44,3 +44,7 @@ KDE Plasma, KWin, KSvg, Qt와 Quickshell은 시스템이 제공하는 실행·�
 날씨 자료는 사용자가 지역을 선택하고 기능을 켰을 때 Open-Meteo에서 가져옵니다. Open-Meteo 자료의 CC BY 4.0 출처 표기와 API 사용 조건은 서비스 정책을 따릅니다. 지역 검색은 GeoNames 자료를 사용하는 Open-Meteo Geocoding API입니다. 무료 공개 API는 비상업 용도에 제공되며 상업적 배포·운영은 별도 서비스 조건을 확인해야 합니다. 앱 화면과 사용 안내에 제공자를 표시합니다. [Open-Meteo 라이선스](https://open-meteo.com/en/licence) · [API 조건](https://open-meteo.com/en/terms) · [지역 검색](https://open-meteo.com/en/docs/geocoding-api)
 
 활성 창의 최대화·전체화면 상태를 읽는 두 QML 파일은 각 파일의 표시대로 Apache-2.0을 사용합니다. [해당 파일과 라이선스](companion-shell/window-state/LICENSE.txt)
+
+## CAM16/HCT color science
+
+`companion-shell/cam16_hct.py` adapts the CAM16 equations, default viewing conditions and sRGB matrices from [Material Color Utilities](https://github.com/material-foundation/material-color-utilities) (Copyright 2021 Google LLC, Apache-2.0). The Python gamut solver uses bounded Newton/chroma searches rather than the upstream boundary solver. [Bundled Apache-2.0 license](companion-shell/colorize/LICENSE.txt).

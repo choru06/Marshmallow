@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: MIT
 """Optional session helpers; no settings writes, shell interpolation or clipboard files."""
 import colorsys
+import math
+from cam16_hct import hct_from_rgb, solve_hct
 from collections import Counter
 import ctypes
 import json
@@ -272,73 +274,64 @@ def pastel_pair(hue, saturation):
     return {"accent": hex_color(accent), "tint": hex_color(tint)}
 
 
-def hct_pair(hue, saturation):
-    """Use the optional upstream Material Color Utilities Python binding."""
-    try:
-        from material_color_utilities import Hct, TonalPalette
-        seed = colorsys.hls_to_rgb(hue, .5, saturation)
-        source = Hct("#" + "".join(f"{round(c * 255):02X}" for c in seed))
-        chroma = min(48., max(0., source.chroma)) if saturation else 0.
-        accent_palette = TonalPalette(source.hue, chroma)
-        tint_palette = TonalPalette(source.hue, min(22., chroma * .55))
-        tint = tint_palette.get(92.)
-        def lum(value):
-            if not re.fullmatch(r"#[0-9a-fA-F]{6}", value):
-                raise ValueError("Invalid HCT result")
-            return relative_luminance(tuple(int(value[i:i+2], 16) / 255 for i in (1, 3, 5)))
-        for tone in (40., 35., 30., 25.):
-            accent = accent_palette.get(tone)
-            if (lum(tint) + .05) / (lum(accent) + .05) >= 4.5:
-                return {"accent": accent.upper(), "tint": tint.upper()}
-    except (ImportError, TypeError, ValueError, AttributeError, RuntimeError):
-        pass
-    return None
+def hct_pair(hue, chroma):
+    chroma = min(48., max(0., chroma))
+    tint = solve_hct(hue, min(22., chroma * .55), 92.)
+    def lum(rgb):
+        return relative_luminance(tuple(value / 255 for value in rgb))
+    def hex_color(rgb):
+        return "#" + "".join(f"{value:02X}" for value in rgb)
+    for tone in (40., 35., 30., 25.):
+        accent = solve_hct(hue, chroma, tone)
+        if (lum(tint) + .05) / (lum(accent) + .05) >= 4.5:
+            return {"accent": hex_color(accent), "tint": hex_color(tint)}
+    # Defensive contrast fallback (also covers malformed numeric inputs).
+    return pastel_pair((hue % 360) / 360, min(.58, chroma / 80))
 
 
 def palette_from_pixels(pixels):
-    # Bounded histogram, grouped by hue instead of treating every shade of
-    # the same object as a separate suggestion. Neutral pixels are separate.
+    # Quantize identical pixels once, then score CAM16 hue/chroma and L*.
+    # The image helper samples at most 64x64 pixels. No external packages
+    # other than the existing optional image decoder are needed.
+    histogram = Counter((r, g, b, a) for r, g, b, a in pixels if a >= 160)
     bins = Counter()
-    neutral_weight = 0
-    for r, g, b, a in pixels:
-        if a < 160:
-            continue
-        h, l, s = colorsys.rgb_to_hls(r / 255, g / 255, b / 255)
-        opacity = a / 255
-        if s < .12:
+    vectors = {}
+    neutral_weight = 0.
+    for (r, g, b, a), count in histogram.items():
+        hue, chroma, tone = hct_from_rgb((r, g, b))
+        opacity = a / 255 * count
+        if chroma < 8 or tone < 5 or tone > 97:
             neutral_weight += .1 * opacity
             continue
-        # Colorful near-white and near-black pixels contribute less than midtones.
-        hue = int(h * 24) % 24
-        bins[hue] += opacity * (.1 + s * (1 - abs(2 * l - 1)))
+        family = int(hue / 15) % 24
+        weight = opacity * (.1 + min(1., chroma / 80) * (1 - abs(2 * tone / 100 - 1)))
+        bins[family] += weight
+        x, y, c = vectors.get(family, (0., 0., 0.))
+        angle = math.radians(hue)
+        vectors[family] = (x + weight * math.cos(angle), y + weight * math.sin(angle), c + weight * chroma)
     if not bins:
         if not neutral_weight:
             raise ValueError("No visible pixels")
-        neutral = pastel_pair(0, 0)
-        return {**neutral, "alternatives": [neutral]}
-
-    # Pick at most three separated hue families (circular distance). A tiny
-    # stray color cannot turn into a recommendation from a dominant image.
+        neutral = hct_pair(0, 0)
+        return {**neutral, "alternatives": [neutral], "method": "hct"}
     choices = []
-    hues = []
-    used_hct = True
+    selected = []
     ranked = sorted(bins, key=lambda hue: (-bins[hue], hue))
     peak = bins[ranked[0]]
-    for hue in ranked:
-        if bins[hue] < peak * .12:
+    for family in ranked:
+        if bins[family] < peak * .12:
             break
-        if any(min(abs(hue - other), 24 - abs(hue - other)) < 3 for other in hues):
+        if any(min(abs(family - other), 24 - abs(family - other)) < 3 for other in selected):
             continue
-        hues.append(hue)
-        perceptual = hct_pair((hue + .5) / 24, .58)
-        used_hct = used_hct and perceptual is not None
-        choices.append(perceptual or pastel_pair((hue + .5) / 24, .58))
+        selected.append(family)
+        x, y, chroma_sum = vectors[family]
+        hue = math.degrees(math.atan2(y, x)) % 360
+        choices.append(hct_pair(hue, chroma_sum / bins[family]))
         if len(choices) == 3:
             break
     if len(choices) < 3 and neutral_weight >= peak * .35:
-        choices.append(pastel_pair(0, 0))
-    return {**choices[0], "alternatives": choices, "method": "hct" if used_hct else "hsl"}
-
+        choices.append(hct_pair(0, 0))
+    return {**choices[0], "alternatives": choices, "method": "hct"}
 
 def image_palette(path):
     from PIL import Image, ImageOps

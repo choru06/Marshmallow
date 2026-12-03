@@ -42,7 +42,7 @@ NextKDE 비교 리포트를 참고한 독립 구현입니다. 루트 권한, 새
 ### 추가 시각 개선
 - 로그인 시 바·독·위젯을 순서대로 밝히는 짧은 시작 연출(입력 시 즉시 종료, reduced motion 및 1200ms fail-open). 배경 자체는 Plasma가 관리하므로 수정하지 않습니다.
 - 독 창 카드에 Qt Quick Shapes 벡터 기반 연속 곡률 근사 모서리를 적용합니다. 별도 셰이더 빌드는 없습니다.
-- 선택적으로 Python `material-color-utilities`가 설치된 환경에서 CAM16/HCT tonal palette를 사용하며, 지원되지 않으면 기존 HSL과 대비 검사로 돌아갑니다. 패키지를 자동 설치하지 않습니다.
+- 표준 라이브러리만 쓰는 CAM16/HCT 변환과 sRGB 색역 탐색을 적용합니다. 실제 이미지 픽셀의 CAM16 hue/chroma와 L* tone으로 시드를 고르며 기존 WCAG 대비 검사를 유지합니다. 외부 색상 패키지를 설치하지 않습니다. Material Color Utilities의 CAM16 방정식을 참고했으며 탐색 방식은 별도로 구현했습니다.
 
 ### 선택 기능: 창 영상 및 포커스 복귀 붙여넣기
 - 실시간 창 미리보기는 기본 꺼짐입니다. Plasma의 ScreencastingRequest와 PipeWireSourceItem을 사용하고 열린 독에서 보이는 카드만 스트리밍합니다. 캡처 제외 상태를 확인할 수 없거나 스트림을 얻지 못하면 아이콘만 표시합니다. 화면 전체나 디스크 캡처를 사용하지 않습니다.
