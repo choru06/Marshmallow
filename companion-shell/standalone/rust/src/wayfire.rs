@@ -72,7 +72,8 @@ fn normalize(views:&Value,outputs:&Value,focused:&Value,methods:&Value)->io::Res
         if rows.insert(id,row).is_some(){return Err(invalid());}
     }
     let mut caps=vec!["window-list","active-window","output-list"];
-    let methods=methods.as_array().ok_or_else(invalid)?;
+    // Upstream list-methods wraps the array in a methods object.
+    let methods=methods["methods"].as_array().ok_or_else(invalid)?;
     for (method,cap) in [("window-rules/focus-view","window-focus"),("window-rules/close-view","window-close"),("wm-actions/set-minimized","window-minimize")]{
         if methods.iter().any(|m|m.as_str()==Some(method)){caps.push(cap);}
     }
@@ -132,10 +133,11 @@ mod tests{
         let views=json!([{"id":9,"role":"toplevel","mapped":true,"app-id":"Firefox.desktop","title":"Browser","output-id":1},
             {"id":10,"role":"desktop-environment","mapped":true},{"id":11,"role":"toplevel","mapped":false}]);
         let outputs=json!([{"id":1,"name":"DP-1"}]);
-        let v=normalize(&views,&outputs,&json!({"info":{"id":9}}),&json!(["window-rules/focus-view"])).unwrap();
+        let v=normalize(&views,&outputs,&json!({"info":{"id":9}}),&json!({"methods":["window-rules/focus-view"]})).unwrap();
         assert_eq!(v["windows"],json!([{"id":"wayfire:9","appId":"firefox","title":"Browser","output":"DP-1","workspace":null,"active":true}]));
         assert_eq!(v["capabilities"],json!(["window-list","active-window","output-list","window-focus"]));
-        assert!(normalize(&json!([views[0],views[0]]),&outputs,&json!({"info":null}),&json!([])).is_err());
+        assert!(normalize(&json!([views[0],views[0]]),&outputs,&json!({"info":null}),&json!({"methods":[]})).is_err());
+        assert!(normalize(&views,&outputs,&json!({"info":null}),&json!([])).is_err());
     }
     #[test]fn typed_window_actions(){
         assert_eq!(action("close","wayfire:9",None).unwrap(),("window-rules/close-view",json!({"id":9})));
@@ -144,6 +146,34 @@ mod tests{
         assert_eq!(action("restore","wayfire:9",None).unwrap(),("wm-actions/set-minimized",json!({"id":9,"state":false})));
         assert!(action("close","wayfire:9;exec",None).is_err());
         assert!(action("close","niri:9",None).is_err());
+    }
+    #[test]fn mock_socket_snapshot_uses_upstream_method_envelope(){
+        use std::{os::unix::net::UnixListener,thread};
+        let dir=std::env::temp_dir().join(format!("mm-wayfire-snapshot-{}",std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+        let _cleanup=Cleanup(dir.clone());let path=dir.join("ipc");let listener=UnixListener::bind(&path).unwrap();
+        let worker=thread::spawn(move||{
+            let(mut s,_)=listener.accept().unwrap();
+            s.set_read_timeout(Some(TIMEOUT)).unwrap();
+            for (method,response) in [
+                ("list-methods",json!({"methods":["window-rules/focus-view","window-rules/close-view","wm-actions/set-minimized"]})),
+                ("window-rules/list-views",json!([{"id":9,"role":"toplevel","mapped":true,"app-id":"Browser","output-id":1,"minimized":false,"fullscreen":true,"tiled-edges":15}])),
+                ("window-rules/list-outputs",json!([{"id":1,"name":"DP-1"}])),
+                ("window-rules/get-focused-view",json!({"result":"ok","info":{"id":9}})),
+            ]{
+                assert_eq!(read_frame(&mut s).unwrap(),json!({"method":method,"data":{}}));
+                write_frame(&mut s,&response).unwrap();
+            }
+        });
+        let b=WayfireBackend::new(path).unwrap();
+        let v=b.snapshot().unwrap();worker.join().unwrap();
+        assert_eq!(v["windows"][0]["fullscreen"],true);
+        assert_eq!(v["windows"][0]["maximized"],true);
+        assert_eq!(v["windows"][0]["active"],true);
+        assert_eq!(v["outputs"],json!(["DP-1"]));
+        assert!(v["capabilities"].as_array().unwrap().contains(&json!("window-minimize")));
     }
     #[test]fn mock_socket_event_and_dispatch(){
         use std::{os::unix::net::UnixListener,thread};

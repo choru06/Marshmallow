@@ -3,7 +3,7 @@
 use crate::{invalid, WindowBackend};
 use serde_json::{json,Value};
 use std::{collections::BTreeMap,io::{self,BufRead,BufReader,Read},sync::{Arc,Mutex}};
-use wayland_client::{Connection,Dispatch,EventQueue,Proxy,QueueHandle,protocol::wl_registry};
+use wayland_client::{Connection,Dispatch,EventQueue,Proxy,QueueHandle,protocol::{wl_registry,wl_output}};
 use wayland_protocols_plasma::plasma_window_management::client::{
     org_kde_plasma_window as window,org_kde_plasma_window_management as manager
 };
@@ -36,9 +36,9 @@ impl Entry{
     }
 }
 #[derive(Default)]
-struct Shared{connection:Option<Connection>,entries:BTreeMap<String,Entry>}
+struct Shared{connection:Option<Connection>,entries:BTreeMap<String,Entry>,outputs:Vec<String>}
 #[derive(Default)]
-struct State{manager:Option<(u32,manager::OrgKdePlasmaWindowManagement)>,entries:BTreeMap<String,Entry>}
+struct State{manager:Option<(u32,manager::OrgKdePlasmaWindowManagement)>,entries:BTreeMap<String,Entry>,outputs:BTreeMap<u32,(wl_output::WlOutput,String)>}
 impl Dispatch<wl_registry::WlRegistry,()> for State{
     fn event(state:&mut Self,registry:&wl_registry::WlRegistry,event:wl_registry::Event,_:&(),_:&Connection,qh:&QueueHandle<Self>){
         match event{
@@ -47,10 +47,21 @@ impl Dispatch<wl_registry::WlRegistry,()> for State{
                 let proxy=registry.bind::<manager::OrgKdePlasmaWindowManagement,_,_>(name,version.min(18),qh,());
                 state.manager=Some((name,proxy));
             }
-            wl_registry::Event::GlobalRemove{name} if state.manager.as_ref().is_some_and(|(id,_)|*id==name)=>{
-                state.manager=None;state.entries.clear();
+            wl_registry::Event::Global{name,interface,version} if interface=="wl_output" && version>=4=>{
+                state.outputs.insert(name,(registry.bind::<wl_output::WlOutput,_,_>(name,4,qh,name),String::new()));
+            }
+            wl_registry::Event::GlobalRemove{name}=>{
+                if state.manager.as_ref().is_some_and(|(id,_)|*id==name){state.manager=None;state.entries.clear();}
+                if let Some((output,_))=state.outputs.remove(&name){output.release();}
             }
             _=>()
+        }
+    }
+}
+impl Dispatch<wl_output::WlOutput,u32> for State{
+    fn event(state:&mut Self,_:&wl_output::WlOutput,event:wl_output::Event,name:&u32,_:&Connection,_:&QueueHandle<Self>){
+        if let wl_output::Event::Name{name:label}=event{
+            if let Some((_,value))=state.outputs.get_mut(name){*value=label;}
         }
     }
 }
@@ -86,7 +97,9 @@ impl Feed{
     fn update(&self)->io::Result<()>{
         if self.state.manager.is_none(){return Err(denied());}
         let mut shared=self.shared.lock().map_err(|_|invalid())?;
-        shared.entries=self.state.entries.clone();shared.connection=Some(self.connection.clone());Ok(())
+        shared.entries=self.state.entries.clone();shared.connection=Some(self.connection.clone());
+        shared.outputs=self.state.outputs.values().map(|(_,name)|name.clone()).filter(|name|!name.is_empty()).collect();
+        shared.outputs.sort();shared.outputs.dedup();Ok(())
     }
 }
 impl Drop for Feed{fn drop(&mut self){if let Ok(mut shared)=self.shared.lock(){*shared=Shared::default();}}}
@@ -121,8 +134,8 @@ impl WindowBackend for KwinBackend{
         if shared.connection.is_none(){return Err(denied());}
         let active=shared.entries.iter().find(|(_,e)|e.visible()&&e.flags&ACTIVE!=0).map(|(id,_)|id);
         let rows:Vec<_>=shared.entries.iter().filter(|(_,e)|e.visible()).map(|(id,e)|e.row(id,active==Some(id))).collect();
-        Ok(json!({"version":1,"backend":"kwin","ok":true,"windows":rows,"outputs":[],
-            "capabilities":["window-list","active-window","window-focus","window-close","window-minimize"]}))
+        Ok(json!({"version":1,"backend":"kwin","ok":true,"windows":rows,"outputs":shared.outputs,
+            "capabilities":["window-list","active-window","output-list","window-focus","window-close","window-minimize"]}))
     }
     fn validate_action(&self,verb:&str,id:&str,workspace:Option<i64>)->io::Result<()>{
         if workspace.is_none() && ["activate","close","minimize","restore"].contains(&verb) && id.strip_prefix("kwin:").is_some_and(uuid_valid){Ok(())}else{Err(invalid())}
