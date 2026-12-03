@@ -3,16 +3,39 @@ import QtQuick
 import QtQuick.Controls
 import Quickshell
 import Quickshell.Wayland
+import "NotificationPolicy.js" as Policy
 
 // Notification popups, stacked under the status chip on the first screen.
 PanelWindow {
     id: toasts
     required property var shell
     readonly property var notes: shell.firstScreen && shell.notify ? shell.notify.popups : []
+    // Cards are keyed by notification. A new popup or a dismissal only adds or
+    // removes its own card, so the others keep their entrance, swipe and reading time.
+    readonly property var noteByKey: ({})
+    function noteFor(key) { return noteByKey[key] || null; }
+    function syncCards() {
+        const keys = [];
+        for (const note of notes) {
+            const key = Policy.noteKey(note);
+            if (!key || keys.includes(key)) continue;
+            noteByKey[key] = note;
+            keys.push(key);
+        }
+        Policy.syncKeyed(cards, "noteKey", keys);
+        for (const key of Object.keys(noteByKey)) if (!keys.includes(key)) delete noteByKey[key];
+    }
+    onNotesChanged: syncCards()
+    Component.onCompleted: syncCards()
+    ListModel { id: cards }
     readonly property int pad: 22
     readonly property int edgeMargin: 2
     readonly property real availableWidth: Math.max(1, shell.targetScreen.width - 2 * edgeMargin)
     readonly property real availableHeight: Math.max(1, shell.targetScreen.height - margins.top - edgeMargin)
+    // A growing stack moves older cards down before the native window has
+    // followed. Judge them against the height being granted, so an arrival
+    // does not pause and restart their reading time.
+    readonly property real readableHeight: Math.max(viewport.height, implicitHeight)
     readonly property real inputTop: Math.min(viewport.height, Math.max(0, toastColumn.y - viewport.contentY))
     readonly property real inputBottom: Math.max(0, Math.min(viewport.height, toastColumn.y + toastColumn.implicitHeight - viewport.contentY))
     screen: shell.targetScreen
@@ -65,32 +88,38 @@ PanelWindow {
             spacing: 10
             Repeater {
                 objectName: "notificationPopupCards"
-                model: toasts.notes
+                model: cards
                 ToastCard {
                     id: toast
-                    required property var modelData
+                    required property string noteKey
                     readonly property real viewportY: toastColumn.y + y - viewport.contentY
                     width: toastColumn.width
                     theme: shell.theme
                     center: shell.notify
-                    note: modelData
+                    note: toasts.noteFor(noteKey)
                     floating: true
                     // Reading time begins only when the whole card can be read.
                     // Taller cards remain until an explicit action, and scrolling
                     // gives every newly revealed card a fresh reading window.
+                    readonly property bool clipped: viewportY < -0.5 || viewportY + height > toasts.readableHeight + 0.5
+                    // Judged once the column has finished placing every card: in the
+                    // middle of a relayout a card can look clipped for a moment.
+                    property bool shownWhole: false
+                    onClippedChanged: layoutSettle.restart()
+                    Component.onCompleted: layoutSettle.restart()
+                    Timer { id: layoutSettle; interval: 0; onTriggered: toast.shownWhole = !toast.clipped }
                     expiryPaused: !toasts.visible || viewport.Window.visibility === Window.Hidden
-                        || viewport.Window.visibility === Window.Minimized || viewport.moving
-                        || viewportY < -0.5 || viewportY + height > viewport.height + 0.5
-                    onCloseRequested: modelData.dismiss()
-                    onActivated: shell.notify.dismissPopup(modelData)
+                        || viewport.Window.visibility === Window.Minimized || viewport.moving || !shownWhole
+                    onCloseRequested: toast.note.dismiss()
+                    onActivated: shell.notify.dismissPopup(toast.note)
                     // A swipe or timeout only hides the popup; its history entry remains.
-                    onSwiped: shell.notify.dismissPopup(modelData)
-                    onExpired: shell.notify.dismissPopup(modelData)
+                    onSwiped: shell.notify.dismissPopup(toast.note)
+                    onExpired: shell.notify.dismissPopup(toast.note)
                     Connections {
-                        target: toast.modelData
+                        target: toast.note
                         // The service emits closed before removing the model entry.
                         // Clean up only; asking it to expire again would re-enter close().
-                        function onClosed() { shell.notify.forgetPopup(toast.modelData); }
+                        function onClosed() { shell.notify.forgetPopup(toast.note); }
                     }
                 }
             }

@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "NotificationPolicy.js" as Policy
 
 // Everything that has arrived and was not dismissed, newest first.
 Item {
@@ -10,6 +11,24 @@ Item {
     readonly property var theme: stateModel.theme
     readonly property var center: stateModel.notify
     readonly property var notes: center ? center.list : []
+    // Rows are keyed by notification, so an arrival or a dismissal only adds or
+    // removes its own card. The others keep their delegate, swipe and scroll position.
+    readonly property var noteByKey: ({})
+    function noteFor(key) { return noteByKey[key] || null; }
+    function syncRows() {
+        const keys = [];
+        for (const note of notes) {
+            const key = Policy.noteKey(note);
+            if (!key || keys.includes(key)) continue;
+            noteByKey[key] = note;
+            keys.push(key);
+        }
+        Policy.syncKeyed(rows, "noteKey", keys);
+        for (const key of Object.keys(noteByKey)) if (!keys.includes(key)) delete noteByKey[key];
+    }
+    onNotesChanged: syncRows()
+    Component.onCompleted: syncRows()
+    ListModel { id: rows }
     implicitHeight: Math.max(190, Math.min(520, list.contentHeight + 60))
 
     ColumnLayout {
@@ -26,17 +45,18 @@ Item {
             flickableDirection: Flickable.VerticalFlick
             // Layout remains at its final coordinates. ToastCard animates only its
             // painted surface when a sibling moves, so input never follows a tween.
-            model: page.notes
+            model: rows
             ScrollIndicator.vertical: ScrollIndicator {}
             delegate: ToastCard {
-                required property var modelData
+                id: historyCard
+                required property string noteKey
                 width: list.width
                 theme: page.theme
                 center: page.center
-                note: modelData
-                when: page.center.age(modelData, page.stateModel.clock.date)
-                onCloseRequested: modelData.dismiss()
-                onSwiped: modelData.dismiss()
+                note: page.noteFor(noteKey)
+                when: page.center.age(note, page.stateModel.clock.date)
+                onCloseRequested: historyCard.note.dismiss()
+                onSwiped: historyCard.note.dismiss()
                 onActivated: page.stateModel.page = ""
             }
             Mascot {

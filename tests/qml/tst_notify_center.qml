@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: MIT
+import QtQuick
+import QtTest
+import "shell" as Shell
+
+// The shell's notification service with Quickshell's server replaced by a stand-in.
+Item {
+    id: root
+    width: 200
+    height: 200
+    property int nextId: 1
+    Component {
+        id: centerComponent
+        Shell.NotifyCenter {}
+    }
+    Component {
+        id: noteComponent
+        QtObject {
+            id: note
+            property int id: 0
+            property var server: null
+            property bool tracked: false
+            property bool resident: false
+            property int urgency: 1
+            property string appName: "메신저"
+            property string summary: "새 메시지 3개"
+            property string body: ""
+            property string image: ""
+            property string appIcon: ""
+            property string desktopEntry: ""
+            property int expireTimeout: -1
+            property var actions: []
+            property int expireCalls: 0
+            signal closed()
+            onTrackedChanged: if (tracked && server) server.track(note)
+            function expire() { expireCalls++; closed(); if (server) server.untrack(note); }
+            function dismiss() { closed(); if (server) server.untrack(note); }
+        }
+    }
+    TestCase {
+        name: "NotifyCenter"
+        when: windowShown
+        property var center: null
+        property var server: null
+        function init() {
+            center = createTemporaryObject(centerComponent, root);
+            verify(center !== null);
+            server = findChild(center, "notificationServer");
+            verify(server !== null);
+        }
+        function deliver(properties) {
+            const values = Object.assign({id: root.nextId++, server: server}, properties || {});
+            const note = createTemporaryObject(noteComponent, root, values);
+            server.notification(note);
+            return note;
+        }
+        // C2: replaces_id updates the same object without a new signal.
+        function test_replaced_notification_pops_up_again_and_refreshes_age() {
+            const note = deliver();
+            compare(center.popups.length, 1);
+            center.dismissPopup(note);
+            compare(center.popups.length, 0);
+            const later = new Date(Date.now() + 10 * 60000);
+            compare(center.age(note, later), "10분 전");
+            note.summary = "새 메시지 5개";
+            compare(center.popups.length, 1, "the update shows a popup again");
+            verify(center.popups[0] === note);
+            compare(center.age(note, new Date()), "방금", "the history entry has the new time");
+        }
+        function test_update_while_shown_keeps_the_single_card() {
+            const first = deliver();
+            const second = deliver({appName: "다운로드"});
+            compare(center.popups.length, 2);
+            verify(center.popups[0] === second);
+            first.body = "50%";
+            compare(center.popups.length, 2, "no duplicate card");
+            verify(center.popups[0] === second, "a card already on screen keeps its place");
+        }
+        function test_update_respects_do_not_disturb() {
+            center.quiet = true;
+            const note = deliver();
+            compare(center.popups.length, 0);
+            note.summary = "새 메시지 9개";
+            compare(center.popups.length, 0, "do not disturb still holds the popup back");
+            const urgent = deliver({urgency: 2});
+            center.dismissPopup(urgent);
+            urgent.summary = "배터리가 매우 부족합니다";
+            compare(center.popups.length, 1, "critical updates still show");
+        }
+        function test_updated_entry_moves_to_the_top_of_history() {
+            const older = deliver({summary: "처음"});
+            const newer = deliver({summary: "두 번째"});
+            compare(center.list[0], newer);
+            wait(5);
+            older.summary = "처음, 고침";
+            compare(center.list[0], older);
+            compare(center.list.length, 2);
+        }
+        // C15
+        function test_numeric_entities_are_decoded() {
+            compare(center.clean("Don&#39;t &#x2603; &amp;lt; <b>x</b>"), "Don't ☃ &lt; x");
+        }
+    }
+}

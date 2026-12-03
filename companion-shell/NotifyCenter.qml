@@ -10,7 +10,14 @@ Scope {
     // Do not disturb: keep notifications in the list but show no popup, except critical ones.
     property bool quiet: false
     readonly property var tracked: server.trackedNotifications.values.slice()
-    readonly property var list: tracked.filter(note => !note.transient).reverse()
+    // Newest first. An entry its app updated in place moves up with its new time.
+    readonly property var list: {
+        const notes = tracked.filter(note => !note.transient).reverse();
+        const times = arrived;
+        const order = notes.map((note, index) => ({note: note, index: index, at: times[note.id] || 0}));
+        order.sort((a, b) => (b.at - a.at) || (a.index - b.index));
+        return order.map(item => item.note);
+    }
     readonly property int count: list.length
     readonly property int historyLimit: 100
     property var popups: []
@@ -34,6 +41,31 @@ Scope {
         return Math.floor(minutes / (24 * 60)) + "일 전";
     }
 
+    // A new notification, or one whose app replaced its text: it becomes the
+    // newest entry and pops up again unless do-not-disturb holds it back.
+    function present(note) {
+        const times = Object.assign({}, arrived);
+        times[note.id] = Date.now();
+        arrived = times;
+        if (!quiet || note.urgency === NotificationUrgency.Critical) {
+            // A card already on screen keeps its place and reading time; its text follows the note.
+            if (popups.indexOf(note) < 0) {
+                const previous = popups;
+                popups = [note].concat(popups).slice(0, 4);
+                for (const old of previous) {
+                    if (!popups.includes(old) && server.trackedNotifications.values.includes(old) && old.transient)
+                        old.expire();
+                }
+            }
+        } else if (note.transient) {
+            note.expire();
+        }
+        Qt.callLater(pruneHistory);
+    }
+    function noteUpdated(note) {
+        if (!note || !note.tracked || !server.trackedNotifications.values.includes(note)) return;
+        present(note);
+    }
     function forgetPopup(note) {
         if (popups.indexOf(note) >= 0) popups = popups.filter(item => item !== note);
         Qt.callLater(pruneHistory);
@@ -46,10 +78,7 @@ Scope {
         popups = [];
         for (const note of server.trackedNotifications.values.slice()) note.dismiss();
     }
-    function clean(text) {
-        return String(text || "").replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]*>/g, "")
-            .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, "\"").replace(/&apos;/g, "'").replace(/&amp;/g, "&");
-    }
+    function clean(text) { return Policy.cleanText(text); }
     function iconFor(note) {
         for (const value of [note.image, note.appIcon, note.desktopEntry]) {
             const local = Policy.safeImageSource(value);
@@ -64,6 +93,7 @@ Scope {
 
     NotificationServer {
         id: server
+        objectName: "notificationServer"
         keepOnReload: false
         bodySupported: true
         actionsSupported: true
@@ -71,20 +101,11 @@ Scope {
         persistenceSupported: true
         onNotification: note => {
             note.tracked = true;
-            const times = Object.assign({}, center.arrived);
-            times[note.id] = Date.now();
-            center.arrived = times;
-            if (!center.quiet || note.urgency === NotificationUrgency.Critical) {
-                const previous = center.popups;
-                center.popups = [note].concat(center.popups.filter(item => item !== note)).slice(0, 4);
-                for (const old of previous) {
-                    if (!center.popups.includes(old) && server.trackedNotifications.values.includes(old) && old.transient)
-                        old.expire();
-                }
-            } else if (note.transient) {
-                note.expire();
-            }
-            Qt.callLater(center.pruneHistory);
+            // An app that updates its notification in place (replaces_id) gets no
+            // new signal from the server: the same object only changes its text.
+            note.summaryChanged.connect(() => center.noteUpdated(note));
+            note.bodyChanged.connect(() => center.noteUpdated(note));
+            center.present(note);
         }
     }
 }

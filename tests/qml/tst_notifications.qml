@@ -427,5 +427,34 @@ Item {
             compare(root.defaultCalls, 0);
             compare(notificationState.page, "notifications");
         }
+
+        // C3: a change to the list must not rebuild the other cards or scroll to the top.
+        function test_history_keeps_cards_and_scroll_when_list_changes() {
+            notificationCenter.list = Array.from({length: 20}, (_, index) => root.note(index + 1));
+            const history = createTemporaryObject(historyComponent, root);
+            verify(history !== null);
+            waitForRendering(history);
+            const list = findChild(history, "notificationHistory");
+            list.positionViewAtEnd();
+            wait(0);
+            const bottom = list.contentY;
+            verify(bottom > 300);
+            const kept = list.itemAtIndex(18);
+            verify(kept !== null);
+            kept.restingOffset = 30;
+            notificationCenter.list = notificationCenter.list.slice(0, 19);
+            wait(0);
+            compare(list.count, 19);
+            compare(list.itemAtIndex(18), kept, "the neighbour keeps its delegate");
+            compare(kept.restingOffset, 30, "and its gesture state");
+            verify(list.contentY > bottom - kept.height - 40, "the view stays near the bottom");
+            // A new arrival at the top neither rebuilds nor jumps the scrolled view.
+            const shownAt = kept.y - list.contentY;
+            notificationCenter.list = [root.note(99)].concat(notificationCenter.list);
+            wait(0);
+            compare(list.count, 20);
+            compare(list.itemAtIndex(19), kept);
+            compare(kept.y - list.contentY, shownAt, "the card being read stays where it is");
+        }
     }
 }

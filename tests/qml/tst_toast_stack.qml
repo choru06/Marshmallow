@@ -11,6 +11,7 @@ Item {
     property int actionCalls: 0
     property int dismissCalls: 0
     property int popupCalls: 0
+    property int nextNoteId: 1
     QtObject {
         id: popupTheme
         property color card: "#fff0f0"
@@ -65,6 +66,8 @@ Item {
     Component {
         id: noteComponent
         QtObject {
+            property int id: 0
+            Component.onCompleted: id = root.nextNoteId++
             property int urgency: 1
             property string appName: "알림 테스트"
             property string summary: "완료한 작업"
@@ -275,6 +278,42 @@ Item {
             compare(root.defaultCalls, 0);
             compare(root.actionCalls, 0);
             compare(viewport.contentY, 0, "horizontal swiping does not scroll the stack");
+        }
+        // C4: an arrival or a dismissal must not rebuild the other cards.
+        function test_new_popup_keeps_existing_card_and_reading_time() {
+            output.height = 700;
+            make(1);
+            mouseMove(stack.contentItem, stack.width - 2, stack.height - 2);
+            const first = card(0);
+            first.finishEntrance();
+            const expiry = findChild(first, "notificationExpiry");
+            tryCompare(expiry, "running", true);
+            expiry.interval = 600;
+            expiry.restart();
+            wait(350);
+            const arriving = createTemporaryObject(noteComponent, root, {});
+            center.popups = [arriving].concat(center.popups);
+            wait(0);
+            compare(part("notificationPopupCards").count, 2);
+            compare(card(1), first, "the earlier card is the same instance");
+            compare(first.arriving, false, "the earlier card does not replay its entrance");
+            verify(card(0).note === arriving);
+            compare(first.expiryPaused, false, "both cards fit, so the reading window continues");
+            // About 250 ms of the earlier card's reading time remain, not 600.
+            tryCompare(root, "popupCalls", 1, 450);
+            compare(center.popups.length, 1);
+            compare(center.popups[0], arriving, "only the earlier popup expired");
+            const survivor = card(0);
+            verify(survivor.note === arriving);
+        }
+        function test_dismissal_keeps_other_cards_mid_swipe() {
+            make(3, {urgency: 2});
+            const second = card(1);
+            second.restingOffset = 40;
+            center.popups = center.popups.filter((note, index) => index !== 0);
+            wait(0);
+            compare(card(0), second, "the remaining card survives a sibling's removal");
+            compare(second.restingOffset, 40, "its gesture state is kept");
         }
         function test_resize_and_removal_clamp_scroll_and_input_region() {
             output.width = 640;

@@ -62,3 +62,29 @@ test('notification image and icon inputs cannot trigger network or data URL load
     assert.equal(policy.isIconName('org.kde.dolphin'), true);
     assert.equal(policy.isIconName('dialog-information-symbolic'), true);
 });
+
+test('notification text decodes named and numeric references once', () => {
+    assert.equal(policy.cleanText('Don&#39;t &#x2603; &#34;hi&#34;'), 'Don\'t ☃ "hi"');
+    assert.equal(policy.cleanText('a<br/>b <b>bold</b> &amp;lt;'), 'a\nb bold &lt;');
+    assert.equal(policy.cleanText('&#0; &#x110000; &#xD800; &unknown;'), '&#0; &#x110000; &#xD800; &unknown;');
+    assert.equal(policy.cleanText(null), '');
+});
+
+test('keyed patches keep surviving rows and reach the requested order', () => {
+    const apply = (rows, next) => {
+        const result = rows.slice();
+        for (const step of policy.keyedPatch(rows, next)) {
+            if (step.op === 'remove') result.splice(step.index, 1);
+            else if (step.op === 'move') result.splice(step.to, 0, result.splice(step.from, 1)[0]);
+            else result.splice(step.index, 0, step.key);
+        }
+        return result;
+    };
+    assert.deepEqual(Array.from(policy.keyedPatch(['a', 'b'], ['c', 'a', 'b'])).map(step => step.op), ['insert']);
+    assert.deepEqual(Array.from(policy.keyedPatch(['a', 'b', 'c'], ['a', 'c'])).map(step => step.op), ['remove']);
+    assert.equal(policy.keyedPatch(['a', 'b'], ['a', 'b']).length, 0);
+    const cases = [[[], ['x', 'y']], [['a', 'b', 'c'], ['c', 'b', 'a']], [['a', 'b', 'c', 'd'], ['e', 'd', 'b']],
+                   [['a', 'b'], ['b', 'b', 'a']], [['a'], []]];
+    for (const [rows, next] of cases)
+        assert.deepEqual(apply(rows, next), Array.from(new Set(next)));
+});
