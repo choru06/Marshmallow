@@ -458,6 +458,39 @@ Item {
             compare(list.itemAtIndex(19), kept);
             compare(kept.y - list.contentY, shownAt, "the card being read stays where it is");
         }
+        // C16: a tap on a notification that opens nothing leaves the sheet open.
+        function test_history_tap_without_default_action_keeps_the_sheet() {
+            const plain = root.note(1);
+            plain.actions = [];
+            notificationCenter.list = [plain, root.note(2)];
+            const history = createTemporaryObject(historyComponent, root);
+            verify(history !== null);
+            waitForRendering(history);
+            const list = findChild(history, "notificationHistory");
+            list.forceLayout();
+            const first = list.itemAtIndex(0);
+            compare(first.hasDefaultAction, false);
+            mouseClick(first, 150, 30);
+            compare(notificationState.page, "notifications", "nothing opened, so the sheet stays");
+            compare(root.dismissCalls, 0);
+            const second = list.itemAtIndex(1);
+            compare(second.hasDefaultAction, true);
+            mouseClick(second, 150, 30);
+            compare(root.defaultCalls, 1);
+            compare(notificationState.page, "", "the app opened, so the sheet closes");
+            notificationState.page = "notifications";
+        }
+        // C32: a transient popup is never kept in the history, so its swipe says "닫기".
+        function test_transient_popup_swipe_says_close() {
+            const kept = makeCard({floating: true});
+            compare(findChild(kept, "swipeHint").text, "보관");
+            const passing = root.note(3);
+            passing.transient = true;
+            const card = makeCard({floating: true, note: passing});
+            compare(findChild(card, "swipeHint").text, "닫기");
+            const listed = makeCard({floating: false});
+            compare(findChild(listed, "swipeHint").text, "지우기");
+        }
         // C13: a touch-synthesized hover must not hold the reading time forever.
         function test_only_a_real_pointer_pauses_reading_time() {
             const card = makeCard({floating: true});

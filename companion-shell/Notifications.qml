@@ -58,7 +58,8 @@ Item {
                 when: page.center.age(note, page.stateModel.clock.date)
                 onCloseRequested: historyCard.note.dismiss()
                 onSwiped: historyCard.note.dismiss()
-                onActivated: page.stateModel.page = ""
+                // The sheet closes only when the tap opened something in the app.
+                onActivated: if (historyCard.hasDefaultAction) page.stateModel.page = ""
             }
             Mascot {
                 id: resting

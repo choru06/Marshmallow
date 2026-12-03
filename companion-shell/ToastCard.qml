@@ -24,6 +24,11 @@ FocusScope {
     signal expired()
 
     readonly property string icon: center.iconFor(note)
+    // Whether a tap opens something in the app ("default" action).
+    readonly property bool hasDefaultAction: !!note && !!note.actions
+        && Array.from(note.actions).some(action => action && action.identifier === "default")
+    // A transient notification is never kept in the history, so a swipe only closes it.
+    readonly property bool keepsInHistory: floating && !(note && note.transient === true)
     readonly property bool critical: note.urgency === NotificationUrgency.Critical
     readonly property bool hovered: hover.hovered
     MotionStyle {
@@ -171,10 +176,11 @@ FocusScope {
                 height: 20
                 theme: card.theme
                 tone: card.theme.berry
-                source: Fluent.urlFor(card.floating ? "notifications" : "window-close")
+                source: Fluent.urlFor(card.keepsInHistory ? "notifications" : "window-close")
             }
             Text {
-                text: card.floating ? "보관" : "지우기"
+                objectName: "swipeHint"
+                text: card.keepsInHistory ? "보관" : card.floating ? "닫기" : "지우기"
                 color: card.theme.berry
                 font.family: card.theme.fontFamily
                 font.variableAxes: card.theme.fontAxes(Font.DemiBold)
@@ -201,7 +207,8 @@ FocusScope {
         activeFocusOnTab: true
         Accessible.role: Accessible.Button
         Accessible.name: [card.note.appName || "", card.center.clean(card.note.summary), card.center.clean(card.note.body)].filter(Boolean).join(". ")
-        Accessible.description: card.floating ? "옆으로 밀어 보관하거나 닫기 버튼으로 지울 수 있습니다." : "옆으로 밀거나 닫기 버튼으로 지울 수 있습니다."
+        Accessible.description: card.keepsInHistory ? "옆으로 밀어 보관하거나 닫기 버튼으로 지울 수 있습니다."
+            : card.floating ? "옆으로 밀거나 닫기 버튼으로 닫을 수 있습니다." : "옆으로 밀거나 닫기 버튼으로 지울 수 있습니다."
         Accessible.onPressAction: card.activate()
         Keys.onReturnPressed: card.activate()
         Keys.onEnterPressed: card.activate()
