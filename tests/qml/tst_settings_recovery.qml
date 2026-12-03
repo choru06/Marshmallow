@@ -418,6 +418,29 @@ Item {
             compare(second.completions, 0);
             compare(theme.doNotDisturb, false);
         }
+        function test_quiet_mode_is_given_back_even_if_that_write_fails_once() {
+            const theme = config(JSON.stringify({schemaVersion: 5, shellNotifications: true}));
+            const timer = createTemporaryObject(timerFactory, root, {theme: theme});
+            verify(timer.startFocus(25));
+            compare(theme.doNotDisturb, true);
+            // The focus ends while the disk refuses the write (full, read-only).
+            TestFileStore.failWrites = true;
+            timer.tick(timer.endsAt + 1000);
+            compare(timer.completions, 1);
+            tryCompare(theme, "savingSettings", false, 3000);
+            compare(theme.doNotDisturb, true, "the failed write changed nothing");
+            const retry = findChild(timer, "timerQuietRetry");
+            verify(retry.running, "the shell tries again");
+            TestFileStore.failWrites = false;
+            retry.stop();
+            retry.triggered();
+            tryCompare(theme, "doNotDisturb", false, 3000);
+            const disk = JSON.parse(TestFileStore.files[path]);
+            compare(disk.doNotDisturb, false);
+            compare(disk.timerSession, null);
+            compare(timer.quietRestore, null);
+            compare(timer.completions, 1, "the completion is not repeated");
+        }
         function test_paused_timer_resumes_paused() {
             const theme = config(JSON.stringify({schemaVersion: 5}));
             const timer = createTemporaryObject(timerFactory, root, {theme: theme});

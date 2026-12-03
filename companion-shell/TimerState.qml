@@ -50,7 +50,39 @@ QtObject {
         }
         const values = extra || {};
         values.timerSession = session();
+        // Giving quiet mode back must not be lost to one failed write.
+        if ("doNotDisturb" in values && !active) quietRestore = values.doNotDisturb === true;
+        else if (active) quietRestore = null;
         theme.setOptions(values);
+    }
+    // The quiet-mode value a finished focus still has to write, or null.
+    property var quietRestore: null
+    property int quietRetries: 0
+    property Connections quietWrites: Connections {
+        target: countdown.theme
+        ignoreUnknownSignals: true
+        function onOptionsSaved(snapshot) {
+            if (countdown.quietRestore !== null && snapshot && snapshot.doNotDisturb === countdown.quietRestore) {
+                countdown.quietRestore = null;
+                countdown.quietRetries = 0;
+            }
+        }
+        function onOptionsSaveFailed() {
+            if (countdown.quietRestore !== null && countdown.quietRetries < 3) quietRetry.restart();
+        }
+    }
+    property Timer quietRetry: Timer {
+        objectName: "timerQuietRetry"
+        interval: 5000
+        onTriggered: {
+            if (countdown.quietRestore === null || countdown.active) return;
+            countdown.quietRetries += 1;
+            // Still quiet because of this focus: give it back. A quiet mode the
+            // user has changed since is theirs; the write still ends the session.
+            const values = {};
+            if (countdown.quietRestore === false && countdown.desiredOption("doNotDisturb") === true) values.doNotDisturb = false;
+            countdown.persist(values);
+        }
     }
     function endFocus(extra) {
         const values = extra || {};
