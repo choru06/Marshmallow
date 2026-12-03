@@ -37,6 +37,20 @@ TestCase {
         appearance.visible = false;
         appearance.selectedSection = "appearance";
     }
+    function test_hidden_appearance_uses_current_snapshot_when_opened() {
+        appearance.visible = false;
+        verify(config.setOptions({roundedEdges: false, graphicsQuality: "detail"}));
+        compare(appearance.optionsSnapshot.graphicsQuality, "detail");
+        compare(appearance.optionsSnapshot.roundedEdges, false);
+        store.finishSave();
+        appearance.visible = true;
+        tryCompare(findChild(appearance, "graphicsQuality"), "current", "detail");
+        tryCompare(findChild(appearance, "edgeRadiusSlider"), "enabled", false);
+        verify(config.setOption("roundedEdges", true));
+        tryCompare(findChild(appearance, "edgeRadiusSlider"), "enabled", true);
+        store.finishSave();
+    }
+
     function test_graphics_quality_persists_and_presets_leave_it_alone() {
         verify(config.setOption("graphicsQuality", "simple"));
         compare(config.editingOptions.graphicsQuality, "simple");
