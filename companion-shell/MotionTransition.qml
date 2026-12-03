@@ -34,6 +34,7 @@ Item {
     // A terminal input signal and its deferred release form one presentation.
     // Keep the surface alive between the two, including a cancelled dock reveal.
     readonly property bool running: releasePending || movement.running || kineticMovement.running || fade.running
+    readonly property bool kineticActive: kineticMovement.running
 
     function stop() {
         movement.stop();
@@ -76,7 +77,9 @@ Item {
     function moveToTarget(restartEntry) {
         if (!initialized) return;
         if (tracking) { follow(); return; }
-        const kinetic = releasePending && !restartEntry;
+        const inherited = !restartEntry && !releasePending && kineticMovement.running
+            ? kineticMovement.currentVelocities() : null;
+        const kinetic = (releasePending || inherited !== null) && !restartEntry;
         const velocity = releaseVelocity;
         releaseTurn.stop();
         releaseVelocity = 0;
@@ -107,8 +110,8 @@ Item {
         const plans = kinetic && style.spatial ? style.coupledGesturePlans(
             [reveal, poseX, poseY, poseScale],
             [progressAnimation.to, xAnimation.to, yAnimation.to, scaleAnimation.to],
-            [(1 - anchorReveal) * velocity, -anchorX * velocity, -anchorY * velocity, (1 - anchorScale) * velocity],
-            role, 0) : null;
+            inherited || [(1 - anchorReveal) * velocity, -anchorX * velocity, -anchorY * velocity, (1 - anchorScale) * velocity],
+            role, 0, inherited !== null) : null;
         fade.to = shown ? 1 : style.exitOpacity;
         fade.duration = style.duration("fade");
         fade.easing.bezierCurve = style.bezierCurve("fade");

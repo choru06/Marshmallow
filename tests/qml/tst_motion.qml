@@ -158,6 +158,59 @@ Item {
             compare(fadeOnly.duration("exit"), 0);
             verify(fadeOnly.gesturePlan(20, 240, 500, "exit").duration > 0);
         }
+        function test_mechanical_spring_regimes_and_shape() {
+            for (const mass of [0.5, 1, 2]) {
+                for (const stiffness of [0.5, 1, 2]) {
+                    for (const zeta of [0.1, 0.65, 0.99999, 1, 1.00001, 1.6]) {
+                        const points = Motion.mechanicalCurve(0, 1, mass, stiffness, zeta, 1);
+                        compare(points.length, 144);
+                        compare(Motion.sampleKinetic(points, 0), 0);
+                        compare(Motion.sampleKinetic(points, 1), 1);
+                        for (const n of points) verify(Number.isFinite(n));
+                    }
+                }
+            }
+            const low = Motion.mechanicalCurve(0, 1, 1, 1, 0.2, 1);
+            const critical = Motion.mechanicalCurve(0, 1, 1, 1, 1, 1);
+            verify(Motion.sampleKinetic(low, 0.4) > 1);
+            verify(Motion.sampleKinetic(critical, 0.4) < 1);
+            const theme = config({motionOverrides: {gestureSpringModel: "mechanical", gestureMass: 1.5, gestureStiffness: 1.8, gestureDampingRatio: 1.2, gestureDeformation: 1}});
+            const motion = style(theme, "sheet");
+            compare(motion.resolved.gestureSpringModel, "mechanical");
+            compare(Motion.recipe(theme, "Mechanical").motionOverrides.gestureMass, 1.5);
+            const shape = motion.gestureShape(100, 88);
+            verify(shape.along > 1 && shape.cross < 1);
+            fuzzyCompare(shape.along * shape.cross, 1, 0.0001);
+            theme.setOption("reducedMotion", true);
+            settle(theme);
+            compare(motion.gestureShape(100, 88).along, 1);
+            compare(motion.gestureShape(100, 88).cross, 1);
+        }
+        function test_kinetic_target_change_keeps_current_pose_and_settles() {
+            const theme = config({speed: 0.5, motionOverrides: {dockFactor: 2, entryStyle: "slide", exitStyle: "sink"}});
+            const motion = style(theme, "dock");
+            const pose = createTemporaryObject(transitionFactory, root, {style: motion, shown: false});
+            pose.trackProgress = 0.3;
+            pose.tracking = true;
+            pose.trackVelocity = 1.5;
+            pose.tracking = false;
+            pose.shown = true;
+            tryCompare(pose, "kineticActive", true);
+            wait(40);
+            const before = [pose.reveal, pose.poseX, pose.poseY, pose.poseScale];
+            pose.shown = false;
+            compare([pose.reveal, pose.poseX, pose.poseY, pose.poseScale], before);
+            verify(pose.kineticActive);
+            wait(40);
+            const reversed = [pose.reveal, pose.poseX, pose.poseY, pose.poseScale];
+            pose.shown = true;
+            compare([pose.reveal, pose.poseX, pose.poseY, pose.poseScale], reversed);
+            tryCompare(pose, "running", false, 2500);
+            compare(pose.reveal, 1);
+            compare(pose.poseX, 0);
+            compare(pose.poseY, 0);
+            compare(pose.poseScale, 1);
+        }
         function test_distance_timing_and_analytic_acceleration() {
             const r = Motion.resolve({motionOverrides: {gestureDistanceTiming: 1, gestureVelocityTiming: 0}}, "sheet");
             compare(Motion.gestureDuration(r, 88, 0, 0, 300, "settle"), 300);

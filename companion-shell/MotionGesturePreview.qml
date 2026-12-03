@@ -39,6 +39,7 @@ Item {
     readonly property var response: style.dragResponse(swipe.translation, swipe.commitDistance, startOffset)
     readonly property real live: Math.max(-limit, Math.min(limit, response.offset))
     readonly property real offset: !style.spatial ? 0 : swipe.active ? live : resting
+    readonly property var shape: style.gestureShape(offset, swipe.commitDistance)
     readonly property bool running: driver.running || recordedClock.running
     readonly property real feedback: swipe.active ? swipe.progress
             : Math.min(1, Math.abs(offset) / Math.max(1, swipe.commitDistance))
@@ -208,6 +209,12 @@ Item {
         width: Math.min(100, Math.max(48, parent.width * 0.44))
         height: 58
         radius: 23
+        transform: Scale {
+            origin.x: sample.width / 2
+            origin.y: sample.height / 2
+            xScale: demo.shape.along
+            yScale: demo.shape.cross
+        }
         color: demo.theme.paper
         border.width: swipe.active ? 2 : 1
         border.color: swipe.active ? demo.theme.berry : demo.theme.tint

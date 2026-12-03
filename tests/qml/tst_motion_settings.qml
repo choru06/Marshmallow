@@ -437,6 +437,22 @@ Item {
             compare(sample.offset, 0);
             compare(preview.playing, false);
         }
+        function test_mechanical_shape_preview_is_opt_in_and_accessible() {
+            const preview = part("motionPreview");
+            preview.mode = "gesture";
+            config.setMotionOption("gestureSpringModel", "mechanical");
+            config.setMotionOption("gestureDeformation", 1);
+            settleSettings();
+            const sample = part("motionGesturePreview");
+            sample.replay(0);
+            sample.seek(0);
+            verify(sample.shape.along > 1 && sample.shape.cross < 1);
+            config.setOption("reducedMotion", true);
+            settleSettings();
+            sample.replay(0);
+            compare(sample.shape.along, 1);
+            compare(sample.shape.cross, 1);
+        }
         function test_timeline_seek_slow_motion_and_accessibility() {
             const preview = part("motionPreview");
             preview.mode = "gesture";

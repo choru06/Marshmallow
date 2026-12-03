@@ -32,6 +32,10 @@ var controls = [
     { key: "follow", label: "손끝 따라오기", description: "누른 컨트롤 안에서 내용이 손끝을 따르는 양입니다.", min: 0, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "질감" },
     { key: "opacity", label: "페이드 세기", description: "낮을수록 투명도 변화가 작아집니다.", min: 0, max: 1, step: 0.05, defaultValue: 1, unit: "", group: "전환" },
     { key: "stagger", label: "차례로 나타나기", description: "앱 카드 사이의 간격입니다. 전체 대기는 180ms 이하입니다.", min: 0, max: 60, step: 5, defaultValue: 18, unit: "ms", group: "전환" },
+    { key: "gestureMass", label: "기계 스프링 질량", description: "기계 스프링 모델에서 높은 값은 더 느리고 묵직한 움직임입니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
+    { key: "gestureStiffness", label: "기계 스프링 강성", description: "기계 스프링 모델에서 높은 값은 더 빠른 복원력을 제공합니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
+    { key: "gestureDampingRatio", label: "기계 스프링 감쇠비", description: "1 미만 진동, 1 임계 감쇠, 1 초과 과감쇠. 기계 스프링 모델에서 사용합니다.", min: 0.1, max: 1.6, step: 0.05, defaultValue: 0.65, unit: "", group: "제스처 물리" },
+    { key: "gestureDeformation", label: "당김 형태 변형", description: "알림과 스와이프 견본의 이동 방향 늘어남 및 수직 압축. 0이면 꺼집니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "제스처 물리" },
     { key: "gestureMomentum", label: "제스처 관성 전달", description: "손을 놓는 순간의 속도를 복귀와 퇴장에 얼마나 전달할지 조절합니다.", min: 0, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
     { key: "gestureSpring", label: "제스처 반동", description: "복귀 시 탄성 진동의 크기입니다. 0이면 단조롭게 정착합니다.", min: 0, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
     { key: "springFrequency", label: "스프링 진동수", description: "물리 곡선의 진동 간격입니다. 높을수록 짧은 간격으로 되튑니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
@@ -62,6 +66,9 @@ var choices = [
         { id: "auto", label: "조합에 맞게" }, { id: "smooth", label: "부드럽게" },
         { id: "spring", label: "탄성 있게" }, { id: "snappy", label: "또렷하게" },
         { id: "physics", label: "물리 스프링" }
+    ] },
+    { key: "gestureSpringModel", label: "제스처 스프링 모델", options: [
+        { id: "auto", label: "기존 레시피" }, { id: "mechanical", label: "질량·강성" }
     ] },
     { key: "entryStyle", label: "나타나는 방식", options: [
         { id: "auto", label: "조합에 맞게" }, { id: "rise", label: "떠오르기" },
@@ -294,12 +301,76 @@ function gestureDuration(resolved, from, to, velocity, milliseconds, role, refer
     return Math.round(base * (1 - 0.45 * adaptation * ratio / (1 + ratio)));
 }
 
+// Normalized mass-spring-damper solution for all three damping regimes.
+// R'' + 2*zeta*omega*R' + omega²*R = 0; R(0)=1, R'(0)=-slope.
+// Time is normalized to the finite plan, not real hardware seconds.
+function mechanicalCurve(initialSlope, rebound, mass, stiffness, dampingRatio, frequency) {
+    rebound = bounded(rebound, 0, 0, 3);
+    if (rebound === 0) return kineticCurve(initialSlope, 0, 0, 1);
+    var m = bounded(mass, 1, 0.5, 2), k = bounded(stiffness, 1, 0.5, 2);
+    var zeta = bounded(dampingRatio, 0.65, 0.1, 1.6);
+    var omega = bounded(10 * bounded(frequency, 1, 0.5, 2) * Math.sqrt(k / m), 10, 2.5, 28);
+    // Limit normalized input energy for very soft springs: high velocity
+    // must not send the card more than its available displacement away.
+    var slope = bounded(initialSlope, 0, -Math.min(1.5, omega * 0.5), Math.min(5, omega * 0.5));
+    var alpha = zeta * omega;
+    function sample(t) {
+        var residual, derivative;
+        if (Math.abs(zeta - 1) < 0.00001) {
+            var b = omega - slope, decay = Math.exp(-omega * t);
+            residual = decay * (1 + b * t);
+            derivative = decay * (b - omega * (1 + b * t));
+        } else if (zeta < 1) {
+            var wd = omega * Math.sqrt(1 - zeta * zeta);
+            var b = (alpha - slope) / wd, c = Math.cos(wd * t), s = Math.sin(wd * t);
+            var decay = Math.exp(-alpha * t);
+            residual = decay * (c + b * s);
+            derivative = decay * wd * (-s + b * c) - alpha * residual;
+        } else {
+            var root = omega * Math.sqrt(zeta * zeta - 1);
+            var r1 = -alpha + root, r2 = -alpha - root;
+            var a = (-slope - r2) / (r1 - r2), b = 1 - a;
+            var e1 = a * Math.exp(r1 * t), e2 = b * Math.exp(r2 * t);
+            residual = e1 + e2;
+            derivative = r1 * e1 + r2 * e2;
+        }
+        var u = Math.max(0, (t - 0.8) / 0.2);
+        var tail = 1 - u * u * u * (10 + u * (-15 + 6 * u));
+        var tailDerivative = -30 * u * u * (1 - u) * (1 - u) / 0.2;
+        var weight = Math.min(1, rebound);
+        var monoSlope = Math.max(0, Math.min(3, slope));
+        var monotone = t * t * (3 - 2 * t) + monoSlope * t * (1 - t) * (1 - t);
+        var monoDerivative = 6 * t * (1 - t) + monoSlope * (1 - 4 * t + 3 * t * t);
+        return [monotone * (1 - weight) + (1 - residual * tail) * weight,
+            monoDerivative * (1 - weight) + (-derivative * tail - residual * tailDerivative) * weight];
+    }
+    var points = [], segments = 24;
+    for (var i = 0; i < segments; ++i) {
+        var a = i / segments, z = (i + 1) / segments, h = (z - a) / 3;
+        var left = sample(a), right = sample(z);
+        points.push(a + h, left[0] + h * left[1], z - h,
+            i === segments - 1 ? 1 : right[0] - h * right[1], z, i === segments - 1 ? 1 : right[0]);
+    }
+    return points;
+}
+
+// Bounded area-preserving stretch; the input plane remains untransformed.
+function gestureShape(offset, detent, strength, spatial) {
+    if (!spatial || !Number.isFinite(offset)) return { along: 1, cross: 1 };
+    var progress = Math.min(1, Math.abs(offset) / bounded(detent, 88, 1, 4096));
+    var along = 1 + 0.065 * bounded(strength, 0, 0, 1) * progress * (2 - progress);
+    return { along: along, cross: 1 / along };
+}
+
 function gestureCurve(resolved, from, to, velocity, milliseconds, role) {
     var delta = to - from;
     var slope = Math.abs(delta) > 0.0001 && Number.isFinite(velocity)
             ? velocity * resolved.gestureMomentum * milliseconds / (1000 * delta) : 0;
     var rebound = role === "exit" ? 0 : resolved.overshoot * resolved.gestureSpring;
     if (resolved.curveChoice === "smooth" || resolved.curveChoice === "snappy") rebound = 0;
+    if (resolved.gestureSpringModel === "mechanical" && rebound > 0)
+        return mechanicalCurve(slope, rebound, resolved.gestureMass, resolved.gestureStiffness,
+            resolved.gestureDampingRatio, resolved.springFrequency);
     return kineticCurve(slope, rebound, resolved.damping, resolved.springFrequency);
 }
 
@@ -545,6 +616,11 @@ function resolve(settings, channel) {
         exitY: exitMoves && exitStyle === "sink" ? travel : 0,
         entryOpacity: fade ? 1 - opacity : 1, exitOpacity: fade ? 1 - opacity : 1,
         overshoot: overshoot, damping: damping, curveChoice: choice,
+        gestureSpringModel: value(settings, "gestureSpringModel"),
+        gestureMass: value(settings, "gestureMass"),
+        gestureStiffness: value(settings, "gestureStiffness"),
+        gestureDampingRatio: value(settings, "gestureDampingRatio"),
+        gestureDeformation: value(settings, "gestureDeformation"),
         gestureMomentum: value(settings, "gestureMomentum"),
         // Only this channel's overrides enter its signature. Editing the
         // notification spring must not interrupt a dock or button animation.
