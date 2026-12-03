@@ -290,10 +290,13 @@ Item {
         }
         function test_reading_window_starts_after_return() {
             const value = root.note(62);
-            value.expireTimeout = 90;
+            value.expireTimeout = 2000;
             const card = makeCard({floating: true, note: value});
             card.finishEntrance();
             const timer = findChild(card, "notificationExpiry");
+            compare(timer.interval, 2000, "the protocol policy clamps short durations");
+            // Accelerate only the test clock, not the production policy.
+            timer.interval = 120;
             card.restingOffset = 45;
             card.returnToRest(0);
             verify(card.returning);

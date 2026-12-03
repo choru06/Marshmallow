@@ -185,3 +185,7 @@ Qt 회귀 검사는 실제 Qt 포인터·키보드 이벤트, 실제 QML 컨트�
 - [Qt Quick Performance](https://doc.qt.io/qt-6/qtquick-performance.html): 실행 비용과 애니메이션 구현의 참고 자료.
 - [Quickshell FileView](https://quickshell.org/docs/v0.3.2/types/Quickshell.Io/FileView/)와 [FileView 구현](https://github.com/quickshell-mirror/quickshell/blob/master/src/io/fileview.cpp): 비동기 저장·동일 텍스트 요청·완료 콜백·실패한 쓰기의 캐시 처리.
 - [Qt Window](https://doc.qt.io/qt-6/qml-qtquick-window.html)와 [Quickshell WlrKeyboardFocus](https://quickshell.org/docs/v0.3.2/types/Quickshell.Wayland/WlrKeyboardFocus/): 실제 창의 숨김 상태와 명시적으로 확장한 섬의 키보드 초점.
+
+## 향후 개발
+
+[모션·제스처 개발 로드맵](MOTION-ROADMAP.ko.md)에서 단계별 백로그와 완료 기준을 확인할 수 있습니다.

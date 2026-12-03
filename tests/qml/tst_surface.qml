@@ -164,7 +164,8 @@ Item {
             const touch = begin(grip(), 0, -120);
             const held = surface.dragY;
             wait(180);
-            release(touch);
+            touch.sequence.release(0, root, touch.x, touch.y).commit();
+            pendingTouch = null;
             compare(state.page, "");
             fuzzyCompare(surface.closingOffset, held, 2);
             verify(surface.presentationAnimating, "the closing surface stays alive");

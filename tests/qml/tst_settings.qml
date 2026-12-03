@@ -271,6 +271,10 @@ TestCase {
         copy.pinnedApps.push("changed");
         compare(config.pinnedApps.length, 1, "currentOptions() stays a private copy");
     }
+    function test_persisted_snapshot_covers_exact_schema_keys() {
+        compare(Object.keys(config.propertyOptions()).sort(), Object.keys(config.normalized({})).sort());
+        compare(config.propertyOptions().motionOverrides, config.motionOverrides);
+    }
     function test_motion_edit_snapshot_is_stable_across_persisted_and_pending_values() {
         const initial = config.editingOptions;
         compare(config.editingOptions, initial);
