@@ -515,13 +515,23 @@ Scope {
     property bool publishingEditingOptions: false
     property bool applyingOptions: false
     readonly property var optionKeys: Object.keys(normalized({}))
-    readonly property var committedProperties: propertyOptions()
     readonly property var savedSnapshot: ({value: null})
-    onCommittedPropertiesChanged: if (!applyingOptions && !queuedOptions && !pendingOptions) publishEditingOptions()
+    // A computed object with an onChanged handler can be evaluated lazily by
+    // a reader during its own binding evaluation. Publishing from that handler
+    // re-enters the reader. Observe the actual persisted property signals
+    // instead; batched writes still publish one coherent snapshot.
+    function committedOptionChanged() {
+        if (settingsLoaded && !applyingOptions && !queuedOptions && !pendingOptions)
+            publishEditingOptions();
+    }
+    function connectCommittedOptions() {
+        for (const name of optionKeys)
+            config[name + "Changed"].connect(config.committedOptionChanged);
+    }
     onQueuedOptionsChanged: publishEditingOptions()
     onPendingOptionsChanged: publishEditingOptions()
     function publishEditingOptions() {
-        if (applyingOptions) return;
+        if (!settingsLoaded || applyingOptions) return;
         if (publishingEditingOptions) {
             Qt.callLater(publishEditingOptions);
             return;
@@ -583,7 +593,7 @@ Scope {
     }
     // Reuse the committed snapshot when equal; keep binding evaluation read-only.
     function savedOptions() {
-        const fresh = committedProperties || propertyOptions();
+        const fresh = propertyOptions();
         const last = savedSnapshot.value;
         if (last && optionKeys.every(key => last[key] === fresh[key] || SettingsSchema.sameValue(last[key], fresh[key])))
             return last;
@@ -914,6 +924,7 @@ Scope {
         return setOption("motionRecipes", recipes);
     }
     Component.onCompleted: {
+        connectCommittedOptions();
         // The blocking read reports loaded/loadFailed before text() returns.
         const raw = store.text();
         loadSettings(raw, storeLoadState);
