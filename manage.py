@@ -2,6 +2,7 @@
 """Install/remove Marshmallow resources in a user's XDG data directory."""
 import argparse
 import ctypes
+import errno
 import fcntl
 import hashlib
 import json
@@ -171,7 +172,10 @@ def valid_fingerprint(value, depth=0):
 
 def move_new(src, dst):
     # Linux renameat2 atomically reserves the destination without replacing it.
-    rename = ctypes.CDLL(None, use_errno=True).renameat2
+    try:
+        rename = ctypes.CDLL(None, use_errno=True).renameat2
+    except AttributeError as error:
+        raise OSError(errno.ENOSYS, "이 환경은 안전한 renameat2를 지원하지 않습니다.") from error
     if rename(-100, os.fsencode(src), -100, os.fsencode(dst), 1):
         err = ctypes.get_errno()
         raise OSError(err, os.strerror(err), dst)

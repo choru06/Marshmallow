@@ -105,6 +105,17 @@ class RecoveryValidationTests(unittest.TestCase):
                   "steps": steps, "stores": stores, "committed": True}
         return layout, record, saved_paths
 
+    def test_missing_renameat2_fails_without_moving_or_overwriting_files(self):
+        source = self.root / "source"
+        target = self.root / "target"
+        source.write_bytes(b"source")
+        target.write_bytes(b"target")
+        with patch.object(manage.ctypes, "CDLL", return_value=object()):
+            with self.assertRaisesRegex(OSError, "renameat2"):
+                manage.move_new(source, target)
+        self.assertEqual(source.read_bytes(), b"source")
+        self.assertEqual(target.read_bytes(), b"target")
+
     def test_fingerprint_streams_files_without_changing_receipt_hash(self):
         path = self.root / "large-file"
         contents = b"marshmallow" * 200000

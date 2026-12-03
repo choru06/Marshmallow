@@ -1,4 +1,5 @@
 """Exercise touch-session updates with disposable distributions and XDG roots."""
+import errno
 import json
 import os
 from pathlib import Path
@@ -958,6 +959,24 @@ session.run()
             self.assertTrue(self.layout.autostart.exists())
         self.write_source("companion-shell/Fixture.qml", "next\n")
         self.cli("update", "--apply")
+
+    def test_restart_without_pidfd_requires_manual_stop(self):
+        shell = self.layout.start.with_name("shell.qml")
+        with mock.patch.object(session, "shell_pids", return_value=[100]), \
+                mock.patch.object(session.os, "pidfd_open", None), \
+                mock.patch.object(session.signal, "pidfd_send_signal") as sent:
+            with self.assertRaisesRegex(ValueError, "직접 종료"):
+                session.stop_shells(shell)
+            sent.assert_not_called()
+
+    def test_restart_without_kernel_pidfd_requires_manual_stop(self):
+        shell = self.layout.start.with_name("shell.qml")
+        with mock.patch.object(session, "shell_pids", return_value=[100]), \
+                mock.patch.object(session.os, "pidfd_open", side_effect=OSError(errno.ENOSYS, "unsupported")), \
+                mock.patch.object(session.signal, "pidfd_send_signal") as sent:
+            with self.assertRaisesRegex(ValueError, "직접 종료"):
+                session.stop_shells(shell)
+            sent.assert_not_called()
 
     def test_restart_stops_only_a_quickshell_launch_with_the_exact_config(self):
         proc = self.root / "proc"
