@@ -131,7 +131,9 @@ def watch_clipboard():
                 child.wait()
 
 
-def keep_awake():
+def keep_awake(minutes):
+    if minutes not in (0, 15, 30, 60):
+        raise ValueError("Invalid lease duration")
     parent_guard()
     import dbus  # Optional Plasma/system python3-dbus, never installed automatically.
     bus = dbus.SessionBus()
@@ -144,7 +146,10 @@ def keep_awake():
         if not stopping:
             emit({"ready": True})
         next_check = time.monotonic() + 5
-        while not stopping:
+        # CLOCK_BOOTTIME includes time spent suspended on Linux.
+        clock = lambda: time.clock_gettime(time.CLOCK_BOOTTIME)
+        deadline = clock() + minutes * 60 if minutes else None
+        while not stopping and (deadline is None or clock() < deadline):
             time.sleep(0.25)
             # Compare the unique bus owner; a restarted service has lost its lease.
             if time.monotonic() >= next_check:
@@ -231,8 +236,8 @@ if __name__ == "__main__":
             clipboard_event()
         elif args == ["clipboard-watch"]:
             sys.exit(watch_clipboard())
-        elif args == ["keep-awake"]:
-            keep_awake()
+        elif len(args) == 2 and args[0] == "keep-awake":
+            keep_awake(int(args[1]))
         else:
             emit({"ok": True, "value": main(args)})
     except StopRequested:

@@ -15,7 +15,23 @@ Scope {
     property string clipboardMessage: ""
     property bool awakeRequested: false
     property bool awake: false
+    property int awakeMinutes: 30
+    property real awakeDeadline: 0
     property string awakeMessage: ""
+    readonly property int awakeRemaining: awakeDeadline > 0 ? Math.max(0, Math.ceil((awakeDeadline - now) / 60000)) : 0
+    property real now: Date.now()
+    Timer {
+        interval: 1000
+        repeat: true
+        running: extras.awakeRequested
+        onTriggered: {
+            extras.now = Date.now();
+            if (extras.awakeDeadline > 0 && extras.now >= extras.awakeDeadline) {
+                extras.setAwake(false);
+                extras.awakeMessage = "설정한 시간이 지나 화면 꺼짐 방지를 해제했습니다.";
+            }
+        }
+    }
     property var power: null
     property string powerMessage: ""
     readonly property bool powerBusy: powerRequest.running
@@ -81,9 +97,13 @@ Scope {
         awakeRequested = wanted;
         awakeMessage = wanted ? "준비 중…" : "";
         if (wanted) {
+            now = Date.now();
+            awakeDeadline = awakeMinutes > 0 ? now + awakeMinutes * 60000 : 0;
+            awakeLease.command = ["python3", helper, "keep-awake", String(awakeMinutes)];
             awakeLease.running = true;
             awakeStart.restart();
         } else {
+            awakeDeadline = 0;
             awakeStart.stop();
             awake = false;
             if (awakeLease.running) awakeLease.signal(15);
@@ -91,7 +111,7 @@ Scope {
     }
     Process {
         id: awakeLease
-        command: ["python3", extras.helper, "keep-awake"]
+        command: ["python3", extras.helper, "keep-awake", "30"]
         stdout: SplitParser {
             onRead: line => {
                 const value = extras.parse(line);
@@ -106,6 +126,7 @@ Scope {
             awakeStart.stop();
             if (extras.awakeRequested) extras.awakeMessage = "화면 절전 방지를 사용할 수 없습니다. Plasma 화면 보호기와 python3-dbus를 확인하세요.";
             extras.awakeRequested = false;
+            extras.awakeDeadline = 0;
             extras.awake = false;
         }
     }

@@ -65,7 +65,7 @@ Scope {
         const required = full ? ["wifi", "dnd", "bluetooth", "notifier", "brightness", "sound"] : ["wifi", "dnd"];
         if (!required.every(key => snapshotFields[key](snapshot[key]))) return false;
         return !full || onDemandFields.every(
-            key => snapshot[key] === undefined || snapshotFields[key](snapshot[key]));
+            key => !Object.prototype.hasOwnProperty.call(snapshot, key) || snapshotFields[key](snapshot[key]));
     }
     function validPartial(snapshot) {
         if (!object(snapshot)) return false;

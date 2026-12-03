@@ -22,7 +22,7 @@ Group {
         Layout.fillWidth: true
         Layout.margins: 12
         spacing: 8
-        ToolLabel { theme: card.theme; text: "전원과 화면"; Layout.fillWidth: true }
+        ToolLabel { theme: card.theme; heading: true; text: "전원과 화면"; Layout.fillWidth: true }
         RowLayout {
             Layout.fillWidth: true
             visible: !!card.extras.power && card.extras.power.profiles.length > 0
@@ -49,6 +49,21 @@ Group {
             visible: !card.extras.power || card.extras.power.profiles.length === 0
             wrapMode: Text.Wrap
         }
+        Flow {
+            Layout.fillWidth: true
+            spacing: 4
+            Repeater {
+                model: [[15, "15분"], [30, "30분"], [60, "1시간"], [0, "직접 끌 때까지"]]
+                TouchButton {
+                    required property var modelData
+                    theme: card.theme
+                    text: modelData[1]
+                    accent: card.extras.awakeMinutes === modelData[0]
+                    enabled: !card.extras.awakeRequested
+                    onClicked: card.extras.awakeMinutes = modelData[0]
+                }
+            }
+        }
         TouchButton {
             objectName: "keepAwakeToggle"
             theme: card.theme
@@ -61,9 +76,11 @@ Group {
             theme: card.theme
             Layout.fillWidth: true
             wrapMode: Text.Wrap
-            text: card.extras.awakeMessage || "자동 화면 보호기/절전 요청만 막습니다. 수동 잠금과 절전은 그대로입니다."
+            text: card.extras.awakeMessage || (card.extras.awake && card.extras.awakeDeadline > 0
+                ? "약 " + card.extras.awakeRemaining + "분 뒤 자동 해제됩니다."
+                : "자동 화면 보호기/절전 요청만 막습니다. 수동 잠금과 절전은 그대로입니다.")
         }
-        ToolLabel { theme: card.theme; text: "클립보드 기록"; Layout.fillWidth: true }
+        ToolLabel { theme: card.theme; heading: true; text: "클립보드 기록"; Layout.fillWidth: true }
         ToolLabel {
             theme: card.theme
             Layout.fillWidth: true

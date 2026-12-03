@@ -83,6 +83,9 @@ OPTIONAL_TOOLS = (
     ("open", "캡처 결과 열기", ("xdg-open",), "xdg-utils를 확인하세요. 파일 경로 복사는 계속 사용할 수 있습니다."),
     ("lock", "화면 잠금", ("loginctl",), "systemd의 loginctl이 필요합니다."),
     ("timer", "타이머 시스템 알림", ("notify-send",), "libnotify의 notify-send가 필요합니다."),
+    ("clipboard", "클립보드 기록", ("wl-paste",), "Wayland의 wl-clipboard가 필요합니다."),
+    ("power-profiles", "전원 프로필", ("powerprofilesctl",), "전원 프로필 서비스 및 CLI를 확인하세요."),
+    ("image-palette", "사진 색 추천", ("kdialog",), "KDialog와 Python Pillow가 필요합니다."),
 )
 SERVICES = (
     ("kwin", "KWin 세션", "org.kde.KWin", True),

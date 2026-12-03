@@ -37,6 +37,13 @@ class SessionExtrasTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             extras.palette_from_pixels([(0, 0, 0, 0)])
 
+    def test_invalid_lease_does_not_touch_bus(self):
+        with patch.object(extras, "parent_guard") as guard:
+            for minutes in (-1, 1, 999):
+                with self.assertRaises(ValueError):
+                    extras.keep_awake(minutes)
+            guard.assert_not_called()
+
     def test_sensitive_clipboard_not_read(self):
         with patch.dict(extras.os.environ, {"CLIPBOARD_STATE": "sensitive"}), patch.object(extras.sys, "stdin") as stdin:
             extras.clipboard_event()
