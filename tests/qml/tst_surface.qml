@@ -122,6 +122,22 @@ Item {
             verify(handle.gesture.active, "standalone handle active");
             release(touch);
         }
+        // C31: the grip follows the sheet's motion recipe, like every other control.
+        function test_grip_does_not_stretch_without_spatial_motion() {
+            const handle = createTemporaryObject(standaloneHandle, root, {theme: theme});
+            waitForRendering(handle);
+            const bar = findChild(handle, "sheetGrip");
+            let touch = begin(handle, 0, 60);
+            verify(handle.gesture.active);
+            verify(bar.width > 44, "with motion the grip stretches");
+            release(touch);
+            theme.motionStrength = 0;
+            touch = begin(handle, 0, 60);
+            verify(handle.gesture.active, "the gesture still works");
+            compare(bar.width, 44, "motion strength 0 keeps the grip still");
+            release(touch);
+            theme.motionStrength = 1;
+        }
         function test_short_pull_follows_finger_and_returns() {
             const input = grip().gesture;
             const initial = point(input);

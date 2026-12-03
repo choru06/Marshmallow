@@ -9,7 +9,9 @@ Button {
     // Counteract only the painted sheet feedback; the input target stays fixed.
     property point feedbackOffset: Qt.point(0, 0)
     property bool pointerMoved: false
-    readonly property bool moving: theme.motionEnabled && theme.reducedMotion !== true && theme.travel > 0
+    // The grip stretches with the sheet it belongs to: the same motion recipe.
+    MotionStyle { id: motion; theme: handle.theme; channel: "sheet" }
+    readonly property bool moving: motion.spatial
     readonly property alias gesture: swipe
     signal dismissed()
     implicitWidth: 176
@@ -27,6 +29,7 @@ Button {
     }
     contentItem: Item {
         Rectangle {
+            objectName: "sheetGrip"
             anchors.horizontalCenter: parent.horizontalCenter
             y: swipe.active && handle.moving ? 8 : Math.round((parent.height - height) / 2)
             width: swipe.active && handle.moving ? 44 + 20 * Math.min(1, swipe.progress) : 44
