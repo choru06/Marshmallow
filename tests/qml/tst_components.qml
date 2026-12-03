@@ -112,10 +112,10 @@ Item {
             const slider = findChild(adjust, "speedSlider");
             verify(slider !== null);
             mouseClick(slider, slider.width - 2, slider.height / 2);
-            verify(settled.count >= 1);
+            tryVerify(() => settled.count >= 1);
             compare(adjust.value, 2);
             mouseClick(slider, 2, slider.height / 2);
-            compare(adjust.value, 0.5);
+            tryCompare(adjust, "value", 0.5);
         }
 
         function test_adjust_row_programmatic_updates_are_not_user_writes() {
@@ -129,6 +129,21 @@ Item {
             adjust.enabled = true;
             wait(0);
             compare(settled.count, 0);
+        }
+
+        function test_adjust_row_hidden_mid_press_never_commits() {
+            adjust.visible = true;
+            adjust.enabled = true;
+            adjust.value = 1;
+            settled.clear();
+            const slider = findChild(adjust, "speedSlider");
+            mousePress(slider, slider.width - 2, slider.height / 2);
+            adjust.visible = false;
+            mouseRelease(slider, slider.width - 2, slider.height / 2);
+            wait(30);
+            compare(settled.count, 0);
+            adjust.visible = true;
+            tryCompare(slider, "value", 1);
         }
 
         function test_adjust_row_returns_to_the_value_in_effect_after_a_refused_change() {

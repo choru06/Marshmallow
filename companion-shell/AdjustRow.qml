@@ -66,6 +66,15 @@ Item {
             focusPolicy: Qt.StrongFocus
             Accessible.name: row.title
             Accessible.description: Number(value.toFixed(2)) + row.unit
+            // A visibility or enabled change can cancel the press while its
+            // binding is still evaluating. Defer pointer release processing;
+            // keyboard moves remain synchronous.
+            property bool pointerArmed: false
+            property bool releasePending: false
+            function finishRelease() {
+                releasePending = false;
+                if (!pressed && !pointerArmed) commit();
+            }
             function commit() {
                 if (row.syncingValue) return;
                 if (!row.enabled || !row.visible) {
@@ -78,8 +87,17 @@ Item {
                 // value). A refused one has not: put the thumb back on what is in effect.
                 Qt.callLater(row.reconcile);
             }
-            onPressedChanged: if (!pressed) commit()
-            onMoved: if (!pressed) commit()
+            onPressedChanged: {
+                if (pressed) {
+                    pointerArmed = true;
+                    releasePending = false;
+                } else if (pointerArmed) {
+                    pointerArmed = false;
+                    releasePending = true;
+                    Qt.callLater(finishRelease);
+                }
+            }
+            onMoved: if (!pressed && !pointerArmed && !releasePending) commit()
             background: Item {
                 Rectangle {
                     anchors.fill: parent

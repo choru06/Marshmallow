@@ -2,7 +2,7 @@
 
 우유빛 종이, 코코아색 글자, 말랑한 버튼으로 만드는 **디저트 데스크톱**입니다. KDE Plasma 6 위에서 앱 바·제어 센터·카드·창 장식의 모습을 맞추고, 앱 열기·소리 조절·모양 바꾸기를 이름을 읽고 시작할 수 있게 만듭니다. 가로에서는 두 창을 좌우로, 세로에서는 위아래로 펼쳐 쓸 수 있습니다.
 
-현재는 기존 개선 PR 다섯 개와 초보자 진입 흐름을 함께 검증하는 **개발 후보**입니다. [이번 통합의 변경·검사·남은 항목](docs/INTEGRATION-REVIEW.ko.md)과 [앞으로 만들 제품의 기준](docs/PRODUCT-DIRECTION.ko.md)을 먼저 확인해 주세요.
+현재는 기존 개선 PR 다섯 개와 초보자 진입 흐름을 함께 검증하는 **개발 후보**입니다. [이번 통합의 변경·검사·남은 항목](docs/INTEGRATION-REVIEW.ko.md)과 [앞으로 만들 제품의 기준](docs/PRODUCT-DIRECTION.ko.md) · [개발 로드맵](docs/ROADMAP.ko.md)을 먼저 확인해 주세요.
 
 ![딸기우유 테마의 실제 Plasma 바탕 화면과 Dolphin 창](art/Workspace.png)
 
