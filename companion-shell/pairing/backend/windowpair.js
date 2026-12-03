@@ -9,6 +9,7 @@ const ratios = ["1:1", "2:1", "1:2"];
 const idPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 let receiver;
 let timer;
+let selectedKey;
 let finished = false;
 
 function reject(code, message) {
@@ -30,6 +31,8 @@ function finish(reply) {
     finished = true;
     if (timer)
         timer.stop();
+    if (selectedKey !== undefined)
+        reply.scopeKey = selectedKey;
     callDBus(receiver, path, iface, "Finish", JSON.stringify(reply));
 }
 
@@ -56,17 +59,20 @@ function frameTolerance(s) {
     return Math.max(0.001, 0.5 / gridScale(s));
 }
 
-function scope(name) {
+function findOutput(name) {
     // The panel names its own output. Touch input does not move KWin's active
     // screen, which follows the pointer, so it is only the fallback.
-    let output = workspace.activeScreen;
-    if (name) {
-        const outputs = workspace.screens ? Array.from(workspace.screens) : [workspace.activeScreen];
-        output = outputs.find(o => o && String(o.name) === String(name));
-        if (!output)
-            reject("scope", "창 목록을 연 화면을 찾을 수 없습니다. 창 목록을 다시 열어 주세요.");
-    }
-    if (!output || typeof workspace.currentDesktopForScreen !== "function")
+    if (!name)
+        return workspace.activeScreen;
+    const outputs = workspace.screens ? Array.from(workspace.screens) : [workspace.activeScreen];
+    return outputs.find(o => o && String(o.name) === name);
+}
+
+function scope(name) {
+    const output = findOutput(name);
+    if (!output)
+        reject("scope", "창 목록을 연 화면을 찾을 수 없습니다. 창 목록을 다시 열어 주세요.");
+    if (typeof workspace.currentDesktopForScreen !== "function")
         reject("api", "출력별 현재 데스크톱을 읽을 수 있는 KWin이 필요합니다.");
     const desktop = workspace.currentDesktopForScreen(output);
     if (!desktop || !desktop.id || !output.name)
@@ -79,9 +85,25 @@ function scope(name) {
     };
 }
 
+function scopeKey(s) {
+    return JSON.stringify([s.output, s.desktop, s.activity]);
+}
+
+function atOutputOrigin(entry, current) {
+    // Unplugging a neighbor can move a still-connected output in logical space.
+    const dx = current.screen.x - entry.scope.screen.x;
+    const dy = current.screen.y - entry.scope.screen.y;
+    if (!dx && !dy)
+        return entry;
+    const offset = frame => Object.assign({}, frame, {x: frame.x + dx, y: frame.y + dy});
+    return Object.assign({}, entry, {
+        scope: Object.assign({}, entry.scope, {screen: offset(entry.scope.screen), area: offset(entry.scope.area)}),
+        before: entry.before.map(offset)
+    });
+}
+
 function sameScope(previous, current, checkArea) {
-    if (!previous || previous.output !== current.output || previous.desktop !== current.desktop ||
-            previous.activity !== current.activity || !equal(previous.screen, current.screen) ||
+    if (!previous || scopeKey(previous) !== scopeKey(current) || !equal(previous.screen, current.screen) ||
             (checkArea && !equal(previous.area, current.area)))
         reject("scope-changed", "목록을 열었을 때의 화면·데스크톱·배율 또는 작업 영역이 달라졌습니다.");
 }
@@ -117,6 +139,8 @@ function slotsFor(s, ratio, swapped) {
 }
 
 function observedLayout(pair, s) {
+    if (pair.some(w => Number(w.maximizeMode) !== 0))
+        return null;
     const current = pair.map(w => rect(w.frameGeometry));
     for (const ratio of ratios) {
         for (const swapped of [false, true]) {
@@ -136,24 +160,30 @@ function visibleParents(windows) {
                           .map(w => idOf(w.transientFor)));
 }
 
-function ineligible(w, s, parents) {
-    if (!w.normalWindow || !w.managed || w.specialWindow || w.dialog || w.transient ||
-            w.modal || w.popupWindow || w.inputMethod || w.skipTaskbar || w.skipSwitcher)
-        return ["special", "일반 앱의 독립된 작업 창만 선택할 수 있습니다."];
+function outsideScope(w, s) {
     if (!w.output || w.output.name !== s.output)
         return ["other-output", "다른 화면의 창입니다."];
     if (w.onAllDesktops || w.desktops.length !== 1 || String(w.desktops[0].id) !== s.desktop)
         return ["other-desktop", "현재 데스크톱 한 곳에만 있는 창을 선택하세요."];
     if (w.activities.length && !w.activities.includes(s.activity))
         return ["other-activity", "다른 활동의 창입니다."];
+    return null;
+}
+
+function ineligible(w, s, parents) {
+    if (!w.normalWindow || !w.managed || w.specialWindow || w.dialog || w.transient ||
+            w.modal || w.popupWindow || w.inputMethod || w.skipTaskbar || w.skipSwitcher)
+        return ["special", "일반 앱의 독립된 작업 창만 선택할 수 있습니다."];
+    const outside = outsideScope(w, s);
+    if (outside)
+        return outside;
     if (parents.has(idOf(w)))
         return ["has-transient", "이 창에 열린 대화 상자나 팝업을 먼저 닫으세요."];
     if (w.fullScreen)
         return ["fullscreen", "전체 화면을 해제한 뒤 선택하세요."];
-    if (w.maximizeMode === undefined || !Number.isFinite(Number(w.maximizeMode)))
+    const mode = Number(w.maximizeMode);
+    if (![0, 1, 2, 3].includes(mode) || (mode !== 0 && typeof w.setMaximize !== "function"))
         return ["api", "이 KWin에서는 창의 최대화 상태를 확인할 수 없습니다."];
-    if (Number(w.maximizeMode) !== 0)
-        return ["maximized", "최대화를 해제한 뒤 선택하세요."];
     if (w.minimized)
         return ["minimized", "최소화한 창을 먼저 화면에 표시하세요."];
     if (w.deleted || w.hidden || w.unresponsive || w.move || w.resize)
@@ -207,13 +237,18 @@ function findPair(ids, windows) {
     return findWindows(ids, windows);
 }
 
-function liveIds(ids, windows) {
-    return ids.filter(id => windows.some(w => !w.deleted && idOf(w) === id));
+function liveWindows(ids, windows) {
+    return ids.map(id => windows.find(w => !w.deleted && idOf(w) === id)).filter(Boolean);
 }
 
-function recoveryStatus(ids) {
-    const remaining = liveIds(ids, workspace.windowList());
-    return { expired: remaining.length === 0, liveIds: remaining };
+function recoveryStatus(ids, s, windows) {
+    const remaining = liveWindows(ids, windows);
+    return { expired: remaining.length === 0,
+             liveIds: remaining.filter(w => !outsideScope(w, s)).map(idOf) };
+}
+
+function recoverClosed(problem, saved) {
+    return problem.code === "closed" && saved ? recoveryStatus(saved.ids, saved.scope, workspace.windowList()) : {};
 }
 
 function validate(pair, s, targets, measuredHints) {
@@ -225,21 +260,19 @@ function validate(pair, s, targets, measuredHints) {
     });
 }
 
-function list(request) {
-    const s = scope(request.output);
+function list(request, s, entry) {
     const windows = workspace.windowList();
-    const remaining = request.active ? liveIds(request.active.ids, windows) : [];
-    const expired = !!request.active && remaining.length === 0;
+    const {expired, liveIds} = entry ? recoveryStatus(entry.ids, s, windows) : {expired: false, liveIds: []};
+    const canClear = !!entry && !expired && (!liveIds.length || !equal(entry.scope.screen, s.screen));
     let observed = null;
-    if (request.active && remaining.length === 2 && request.active.scope.output === s.output &&
-            request.active.scope.desktop === s.desktop && equal(request.active.scope.area, s.area)) {
+    if (entry && !canClear && liveIds.length === 2 && equal(entry.scope.area, s.area)) {
         try {
-            observed = observedLayout(findPair(request.active.ids, windows), s);
+            observed = observedLayout(findPair(entry.ids, windows), s);
         } catch (_) {
             // Invalid transient geometry must not hide the surviving recovery controls.
         }
     }
-    const ratio = (observed && observed.ratio) || request.ratio || (request.active && request.active.ratio) || "1:1";
+    const ratio = (observed && observed.ratio) || request.ratio || (entry && !expired && entry.ratio) || "1:1";
     const slots = slotsFor(s, ratio, false);
     const parents = visibleParents(windows);
     const rows = [];
@@ -273,21 +306,22 @@ function list(request) {
             output: w.output ? String(w.output.name) : "",
             desktop: w.desktops.length === 1 ? String(w.desktops[0].id) : "",
             eligible: !issue, fits: fits, reason: issue ? issue[1] : "", code: issue ? issue[0] : "",
-            geometry: geometry
+            geometry: geometry, maximized: Number(w.maximizeMode) > 0
         });
     }
     finish({
         ok: true, capability: true, scope: s, output: s.output, desktop: s.desktop,
         orientation: orientation(s), selectionRatio: ratio, area: s.area, windows: rows,
-        expired: expired, observedLayout: observed, liveIds: remaining,
+        expired: expired, observedLayout: observed, liveIds: liveIds, canAdjust: observed !== null, canClear: canClear,
         message: expired ? "이전 두 창이 닫혀 복원 기록을 해제했습니다."
-                 : request.active && remaining.length === 1 ? "한 창이 닫혔습니다. 남은 창을 원래 배치로 복원할 수 있습니다." : ""
+                 : canClear ? "화면 구성이 달라져 이전 배치 기록을 지울 수 있습니다."
+                 : entry && liveIds.length === 1 ? "이 화면에 남은 창을 복원할 수 있습니다." : ""
     });
 }
 
 // Wayland clients acknowledge size changes asynchronously. Observe both frames over
 // successive compositor turns before reporting success or confirming a rollback.
-function waitForFrames(ids, expected, s, callback) {
+function waitForFrames(ids, expected, modes, s, callback) {
     let ticks = 0;
     let matches = 0;
     timer = new QTimer();
@@ -296,7 +330,8 @@ function waitForFrames(ids, expected, s, callback) {
         let issue = null;
         try {
             const pair = findWindows(ids, workspace.windowList());
-            matches = pair.every((w, i) => equal(rect(w.frameGeometry), expected[i], frameTolerance(s))) ? matches + 1 : 0;
+            matches = pair.every((w, i) => Number(w.maximizeMode) === modes[i] &&
+                equal(rect(w.frameGeometry), expected[i], frameTolerance(s))) ? matches + 1 : 0;
         } catch (problem) {
             issue = failure(problem);
         }
@@ -311,32 +346,50 @@ function waitForFrames(ids, expected, s, callback) {
     timer.start();
 }
 
-function applyFrames(pair, frames) {
-    pair.forEach((w, i) => { w.frameGeometry = frames[i]; });
+function applyFrames(pair, frames, modes) {
+    pair.forEach((w, i) => {
+        const previous = Number(w.maximizeMode);
+        if (previous === modes[i] && equal(rect(w.frameGeometry), frames[i])) return;
+        if (previous) w.setMaximize(false, false);
+        w.frameGeometry = frames[i];
+        // KWin's flags are vertical=1 and horizontal=2. The arguments follow
+        // that same order, which matters for partially maximized windows.
+        if (modes[i]) w.setMaximize((modes[i] & 1) !== 0, (modes[i] & 2) !== 0);
+    });
 }
 
 function change(request, saved, expected, previous, layout) {
     const isPair = request.action === "pair";
     const isRestore = request.action === "restore";
     const originalHints = isRestore ? saved.hints : null;
+    const modes = saved.ids.map((_, i) => isRestore && saved.maximizeModes ? saved.maximizeModes[i] : 0);
     let pair;
     let previousHints;
+    let previousModes;
     try {
         const current = scope(saved.scope.output);
         sameScope(saved.scope, current, !isRestore);
         pair = findWindows(saved.ids, workspace.windowList());
+        previousModes = pair.map(w => Number(w.maximizeMode));
+        if (isRestore && !equal(saved.scope.area, current.area)) {
+            expected = expected.map((frame, i) => Object.assign({}, frame,
+                modes[i] & 1 ? { y: current.area.y, height: current.area.height } : {},
+                modes[i] & 2 ? { x: current.area.x, width: current.area.width } : {}));
+        }
         validate(pair, current, expected, originalHints);
-        if (!pair.every((w, i) => equal(rect(w.frameGeometry), previous[i])))
+        if (!pair.every((w, i) => equal(rect(w.frameGeometry), previous[i]) &&
+            (!isPair || previousModes[i] === saved.maximizeModes[i])))
             reject("moved", "선택한 창의 위치가 달라졌습니다. 창 목록을 새로 열어 주세요.");
+        if (modes.some((mode, i) => mode && typeof pair[i].setMaximize !== "function"))
+            reject("api", "이 KWin에서는 창의 최대화 상태를 복원할 수 없습니다.");
         previousHints = pair.map(sizeHints);
     } catch (problem) {
-        finish(Object.assign(failure(problem), { resetPair: isPair },
-                             problem.code === "closed" ? recoveryStatus(saved.ids) : {}));
+        finish(Object.assign(failure(problem), { resetPair: isPair }, recoverClosed(problem, saved)));
         return;
     }
     function rollback(issue) {
         if (issue.code === "closed") {
-            finish(Object.assign(issue, recoveryStatus(saved.ids)));
+            finish(Object.assign(issue, recoverClosed(issue, saved)));
             return;
         }
         try {
@@ -344,22 +397,22 @@ function change(request, saved, expected, previous, layout) {
             sameScope(saved.scope, current, !isRestore);
             const live = findWindows(saved.ids, workspace.windowList());
             validate(live, current, previous, previousHints);
-            applyFrames(live, previous);
-            waitForFrames(saved.ids, previous, saved.scope, undoIssue => {
+            applyFrames(live, previous, previousModes);
+            waitForFrames(saved.ids, previous, previousModes, saved.scope, undoIssue => {
                 if (undoIssue)
                     finish(Object.assign({ ok: false, code: "recovery", message: "원래 프레임을 모두 확인하지 못했습니다. 두 창을 확인한 뒤 복원을 다시 누르세요." },
-                                         undoIssue.code === "closed" ? recoveryStatus(saved.ids) : {}));
+                                         recoverClosed(undoIssue, saved)));
                 else
                     finish(Object.assign(issue, { resetPair: isPair, message: issue.message + " 실행 직전 배치로 돌렸습니다." }));
             });
         } catch (problem) {
             finish(Object.assign({ ok: false, code: "recovery", message: "창 또는 화면 상태가 달라져 배치를 중단했습니다. 원래 화면에서 복원을 다시 누르세요." },
-                                 problem.code === "closed" ? recoveryStatus(saved.ids) : {}));
+                                 recoverClosed(problem, saved)));
         }
     }
     try {
-        applyFrames(pair, expected);
-        waitForFrames(saved.ids, expected, saved.scope, issue => {
+        applyFrames(pair, expected, modes);
+        waitForFrames(saved.ids, expected, modes, saved.scope, issue => {
             if (issue) {
                 rollback(issue);
                 return;
@@ -382,56 +435,91 @@ function change(request, saved, expected, previous, layout) {
     }
 }
 
+function clearDisplacedPair() {
+    finish({ ok: true, expired: true, liveIds: [], message: "이전 창 배치 기록을 지웠습니다." });
+}
+
 function execute(request) {
+    if (request.action === "restore" && request.output && !findOutput(request.output)) {
+        // There is no current desktop for an unplugged output. Clear one of its
+        // saved scopes per explicit restore, leaving all connected outputs alone.
+        selectedKey = Object.keys(request.pairs).find(key => request.pairs[key].scope.output === request.output);
+        if (selectedKey !== undefined) {
+            clearDisplacedPair();
+            return;
+        }
+    }
+    const s = scope(request.output);
+    selectedKey = scopeKey(s);
+    const stored = request.pairs[selectedKey];
+    const entry = stored && atOutputOrigin(stored, s);
     if (request.action === "list") {
-        list(request);
+        list(request, s, entry);
         return;
     }
     if (["restore", "ratio", "swap"].includes(request.action)) {
-        const entry = request.active;
+        if (!entry)
+            reject("no-pair", "먼저 두 창을 나란히 배치하세요.");
         if (request.action === "restore") {
-            const remaining = liveIds(entry.ids, workspace.windowList());
-            if (!remaining.length)
+            const windows = workspace.windowList();
+            const status = recoveryStatus(entry.ids, s, windows);
+            if (status.expired)
                 reject("closed", "선택한 창이 닫혔습니다. 창 목록을 다시 열어 주세요.");
+            const remaining = status.liveIds;
+            if (!remaining.length || !equal(entry.scope.screen, s.screen)) {
+                clearDisplacedPair();
+                return;
+            }
             const positions = remaining.map(id => entry.ids.indexOf(id));
             const surviving = Object.assign({}, entry, {
                 ids: remaining, before: positions.map(i => entry.before[i]),
-                hints: positions.map(i => entry.hints[i])
+                hints: positions.map(i => entry.hints[i]),
+                maximizeModes: positions.map(i => entry.maximizeModes ? entry.maximizeModes[i] : 0)
             });
-            const pair = findWindows(remaining, workspace.windowList());
+            const pair = findWindows(remaining, windows);
             change(request, surviving, surviving.before, pair.map(w => rect(w.frameGeometry)), null);
             return;
         }
         const pair = findPair(entry.ids, workspace.windowList());
         const previous = pair.map(w => rect(w.frameGeometry));
-        const current = scope(entry.scope.output);
-        sameScope(entry.scope, current, true);
-        validate(pair, current, previous, pair.map(sizeHints));
+        sameScope(entry.scope, s, true);
+        validate(pair, s, previous, pair.map(sizeHints));
         // Recover the observed slot order even if a previous helper exited before journaling success.
-        const layout = observedLayout(pair, current);
+        const layout = observedLayout(pair, s);
         if (!layout)
             reject("layout-changed", "두 창의 나란히 배치가 달라졌습니다. 원래 배치로 복원한 뒤 다시 선택하세요.");
         if (request.action === "swap")
             layout.swapped = !layout.swapped;
         else
             layout.ratio = request.ratio;
-        change(request, entry, slotsFor(current, layout.ratio, layout.swapped), previous, layout);
+        change(request, entry, slotsFor(s, layout.ratio, layout.swapped), previous, layout);
         return;
     }
     if (request.action !== "pair")
         reject("action", "지원하지 않는 창 배치 요청입니다.");
-    const s = scope(request.scope && request.scope.output);
-    sameScope(request.scope, s, true);
+    if (entry)
+        reject("active-pair", "먼저 기존 창 배치를 복원하세요.");
+    const listing = request.lists[selectedKey];
+    for (const id of request.ids) {
+        if (listing && listing.allowed.includes(id))
+            continue;
+        const disabled = listing && listing.disabled && listing.disabled[id];
+        if (disabled)
+            reject(disabled.code, disabled.reason);
+        reject("not-listed", "창 목록을 새로 열고 선택 가능한 두 창을 고르세요.");
+    }
+    sameScope(listing.scope, s, true);
     const pair = findPair(request.ids, workspace.windowList());
     const layout = { ratio: request.ratio, swapped: false };
     const targets = slotsFor(s, layout.ratio, layout.swapped);
     validate(pair, s, targets);
     const before = pair.map(w => rect(w.frameGeometry));
-    const entry = { ids: request.ids, scope: s, before: before, hints: pair.map(sizeHints),
+    const saved = { ids: request.ids, scope: s, before: before, hints: pair.map(sizeHints),
+                    maximizeModes: pair.map(w => Number(w.maximizeMode)),
                     ratio: layout.ratio, swapped: layout.swapped };
-    callDBus(receiver, path, iface, "Save", JSON.stringify(entry), function (stored) {
+    callDBus(receiver, path, iface, "Save", JSON.stringify(saved), function (stored) {
         if (stored === true)
-            change(request, entry, targets, before, layout);
+            change(request, saved, targets, before, layout);
         else
             finish({ ok: false, code: "storage", message: "원래 배치를 저장할 수 없습니다." });
     });
@@ -445,8 +533,7 @@ callDBus(service, path, iface, "Take", function (payload) {
     try {
         execute(request);
     } catch (problem) {
-        finish(Object.assign(failure(problem), problem.code === "closed"
-                             ? recoveryStatus(request.active ? request.active.ids : request.ids) : {}));
+        finish(Object.assign(failure(problem), recoverClosed(problem, request.pairs[selectedKey])));
     }
 });
 
