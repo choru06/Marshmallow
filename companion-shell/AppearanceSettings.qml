@@ -8,11 +8,10 @@ import "motion.js" as Recipes
 GridLayout {
     id: settings
     required property var theme
-    readonly property var options: theme.editingOptions
     property bool blurAvailable: false
     signal switchNotifier(bool toShell)
     property var notificationState: null
-    readonly property bool moving: options.animationsEnabled && !options.reducedMotion
+    readonly property bool moving: theme.editingOptions.animationsEnabled && !theme.editingOptions.reducedMotion
     property string selectedSection: "appearance"
     // Sections are built the first time they are shown and then kept (with
     // their state, such as a preset's undo), so opening 위젯 or 프리셋 does
@@ -29,8 +28,8 @@ GridLayout {
         visitedSections = next;
     }
     readonly property string motionSummary: {
-        const base = Recipes.bases.find(item => item.id === options.motionBase);
-        const dessert = Recipes.desserts.find(item => item.id === options.motionDessert);
+        const base = Recipes.bases.find(item => item.id === theme.editingOptions.motionBase);
+        const dessert = Recipes.desserts.find(item => item.id === theme.editingOptions.motionDessert);
         return (base ? base.label : "") + " × " + (dessert ? dessert.label : "");
     }
     signal openMotionSettings()
@@ -211,7 +210,7 @@ GridLayout {
                 Layout.fillWidth: true
                 label: "누를 때의 반응"
                 options: [["classic", "기본"], ["squish", "말랑"], ["lift", "둥실"], ["tilt", "갸웃"]]
-                current: settings.options.pressResponse
+                current: settings.theme.editingOptions.pressResponse
                 onChosen: value => settings.theme.setOption("pressResponse", value)
             }
             InteractionPreview {
@@ -220,7 +219,7 @@ GridLayout {
             }
             Caption {
                 objectName: "pressResponseStill"
-                visible: !settings.moving || settings.options.motionDistance === 0 || settings.options.motionStrength === 0
+                visible: !settings.moving || settings.theme.editingOptions.motionDistance === 0 || settings.theme.editingOptions.motionStrength === 0
                 text: "움직임이 꺼져 있거나 줄어 있어 누름 반응이 보이지 않습니다."
                 wrapMode: Text.Wrap
                 Accessible.role: Accessible.StaticText
@@ -232,7 +231,7 @@ GridLayout {
                     theme: settings.theme
                     toggle: true
                     text: "애니메이션"
-                    current: settings.options.animationsEnabled
+                    current: settings.theme.editingOptions.animationsEnabled
                     onClicked: settings.theme.toggleOption("animationsEnabled")
                 }
                 ListRow {
@@ -241,8 +240,8 @@ GridLayout {
                     toggle: true
                     text: "움직임 줄이기"
                     note: "이동과 반동 없이 페이드만"
-                    enabled: settings.options.animationsEnabled
-                    current: settings.options.reducedMotion
+                    enabled: settings.theme.editingOptions.animationsEnabled
+                    current: settings.theme.editingOptions.reducedMotion
                     onClicked: settings.theme.toggleOption("reducedMotion")
                 }
                 ListRow {
@@ -263,7 +262,7 @@ GridLayout {
                 Layout.fillWidth: true
                 label: "글꼴"
                 options: [["rounded", "둥근 글꼴"], ["suit", "SUIT"], ["system", "시스템"]]
-                current: settings.options.fontChoice
+                current: settings.theme.editingOptions.fontChoice
                 onChosen: value => settings.theme.setOption("fontChoice", value)
             }
         }
@@ -287,7 +286,7 @@ GridLayout {
                     text: "스와이프 제스처"
                     note: "독·패널·알림을 밀어서 열고 닫기"
                     // Read and flip the pending value, so a second tap during a write is not lost.
-                    current: settings.options.touchGesturesEnabled
+                    current: settings.theme.editingOptions.touchGesturesEnabled
                     onClicked: settings.theme.toggleOption("touchGesturesEnabled")
                 }
                 ListRow {
@@ -295,7 +294,7 @@ GridLayout {
                     theme: settings.theme
                     toggle: true
                     text: "독 자동 숨기기"
-                    current: settings.options.dockAutoHide
+                    current: settings.theme.editingOptions.dockAutoHide
                     onClicked: settings.theme.toggleOption("dockAutoHide")
                 }
                 ListRow {
@@ -305,7 +304,7 @@ GridLayout {
                     text: "알림을 셸에서 표시"
                     note: settings.notificationState && settings.notificationState.message
                         ? settings.notificationState.message : "Plasma 알림 대신 사용"
-                    current: settings.notificationState ? settings.notificationState.shellEnabled : settings.options.shellNotifications
+                    current: settings.notificationState ? settings.notificationState.shellEnabled : settings.theme.editingOptions.shellNotifications
                     enabled: !settings.notificationState || (!settings.notificationState.busy && !settings.notificationState.preparing)
                     onClicked: settings.switchNotifier(!current)
                 }
@@ -323,7 +322,7 @@ GridLayout {
                     theme: settings.theme
                     toggle: true
                     text: "지원 앱에도 테마 사용"
-                    current: settings.options.styleApps
+                    current: settings.theme.editingOptions.styleApps
                     onClicked: settings.theme.toggleOption("styleApps")
                 }
                 ListRow {
@@ -331,16 +330,16 @@ GridLayout {
                     theme: settings.theme
                     toggle: true
                     text: "화면 모서리 둥글게"
-                    current: settings.options.roundedEdges
-                    divider: settings.options.roundedEdges
+                    current: settings.theme.editingOptions.roundedEdges
+                    divider: settings.theme.editingOptions.roundedEdges
                     onClicked: settings.theme.toggleOption("roundedEdges")
                 }
                 AdjustRow {
                     theme: settings.theme
-                    visible: settings.options.roundedEdges
+                    visible: settings.theme.editingOptions.roundedEdges
                     title: "반경"
                     keyName: "edgeRadius"
-                    value: settings.options.edgeRadius
+                    value: settings.theme.editingOptions.edgeRadius
                     minimum: 0
                     maximum: 48
                     increment: 4
