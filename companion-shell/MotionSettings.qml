@@ -47,7 +47,7 @@ Item {
         return (base ? base.label : "마시멜로") + " · " + (dessert ? dessert.label : "마시멜로");
     }
     function positionControl(key) {
-        return ["motionStrength", "motionDistance", "elasticity", "damping", "stretch", "pressDepth", "follow", "stagger", "gestureMomentum", "gestureSpring", "springFrequency", "gestureSettleFactor"].includes(key);
+        return ["motionStrength", "motionDistance", "elasticity", "damping", "stretch", "pressDepth", "follow", "stagger", "gestureMomentum", "gestureSpring", "springFrequency", "gestureResistance", "gestureSettleFactor"].includes(key);
     }
     function formatValue(value, unit) {
         return Number(Number(value).toFixed(2)) + (unit || "");
@@ -531,7 +531,7 @@ Item {
                         Repeater {
                             // Keep the columns independent so groups never share empty rows.
                             model: controlGroups.twoColumns
-                                ? [studio.groups.slice(0, 2), studio.groups.slice(2)] : [studio.groups]
+                                ? [studio.groups.slice(0, 3), studio.groups.slice(3)] : [studio.groups]
                             ColumnLayout {
                                 id: controlColumn
                                 required property var modelData

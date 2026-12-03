@@ -35,6 +35,7 @@ var controls = [
     { key: "gestureMomentum", label: "제스처 관성 전달", description: "손을 놓는 순간의 속도를 복귀와 퇴장에 얼마나 전달할지 조절합니다.", min: 0, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
     { key: "gestureSpring", label: "제스처 반동", description: "복귀 시 탄성 진동의 크기입니다. 0이면 단조롭게 정착합니다.", min: 0, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
     { key: "springFrequency", label: "스프링 진동수", description: "물리 곡선의 진동 간격입니다. 높을수록 짧은 간격으로 되튑니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
+    { key: "gestureResistance", label: "당김 저항", description: "완료 거리를 넘은 움직임을 고무줄처럼 부드럽게 제한합니다. 0이면 선형입니다.", min: 0, max: 2, step: 0.1, defaultValue: 0.4, unit: "×", group: "제스처 물리" },
     { key: "gestureSettleFactor", label: "제스처 정착 시간", description: "손을 놓은 뒤의 이동 시간만 조절합니다. 제스처 판정에는 영향을 주지 않습니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
     { key: "controlsFactor", label: "컨트롤 전환 시간", description: "버튼, 선택 표시와 슬라이더의 전환 시간입니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "영역별" },
     { key: "dockFactor", label: "독 전환 시간", description: "독의 표시와 숨김 전환 시간입니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "영역별" },
@@ -214,7 +215,14 @@ function kineticCurve(initialSlope, rebound, damping, frequency) {
         var u = Math.max(0, (t - 0.8) / 0.2);
         var tail = 1 - u * u * (3 - 2 * u);
         var tailDerivative = -6 * u * (1 - u) / 0.2;
-        return [1 - residual * tail, -derivative * tail - residual * tailDerivative];
+        // Both branches have the same initial tangent and zero final
+        // derivative. Blend continuously so a small bounce setting cannot
+        // introduce a full-strength oscillation as soon as it leaves zero.
+        var weight = Math.min(1, rebound);
+        var monotone = t * t * (3 - 2 * t) + slope * t * (1 - t) * (1 - t);
+        var monotoneDerivative = 6 * t * (1 - t) + slope * (1 - 4 * t + 3 * t * t);
+        return [monotone * (1 - weight) + (1 - residual * tail) * weight,
+                monotoneDerivative * (1 - weight) + (-derivative * tail - residual * tailDerivative) * weight];
     }
     var points = [];
     var segments = 24;
@@ -253,6 +261,20 @@ function gestureCurve(resolved, from, to, velocity, milliseconds, role) {
     var rebound = role === "exit" ? 0 : resolved.overshoot * resolved.gestureSpring;
     if (resolved.curveChoice === "smooth" || resolved.curveChoice === "snappy") rebound = 0;
     return kineticCurve(slope, rebound, resolved.damping, resolved.springFrequency);
+}
+
+// Beyond the raw commit detent use a C1 rational rubber band. The
+// derivative (gain) maps input velocity into painted velocity at release;
+// action thresholds and pointer tracking continue to use raw coordinates.
+function dragResponse(distance, detent, resistance) {
+    if (!Number.isFinite(distance)) return { offset: 0, gain: 0 };
+    detent = bounded(detent, 88, 1, 4096);
+    resistance = bounded(resistance, 0.4, 0, 2);
+    var excess = Math.max(0, Math.abs(distance) - detent);
+    if (excess === 0 || resistance === 0) return { offset: distance, gain: 1 };
+    var divisor = 1 + resistance * excess / detent;
+    return { offset: (distance < 0 ? -1 : 1) * (detent + excess / divisor),
+        gain: 1 / (divisor * divisor) };
 }
 
 function kineticPlan(resolved, from, to, velocity, milliseconds, role) {
@@ -340,6 +362,7 @@ function resolve(settings, channel) {
         overshoot: overshoot, damping: damping, curveChoice: choice,
         gestureMomentum: value(settings, "gestureMomentum"),
         gestureSpring: value(settings, "gestureSpring"),
+        gestureResistance: value(settings, "gestureResistance"),
         springFrequency: value(settings, "springFrequency"),
         gestureSettleFactor: value(settings, "gestureSettleFactor"),
         ambientAmplitude: spatial && value(settings, "ambientEnabled") ? Math.min(0.08, 0.03 * strength * base.ambient * dessert.ambient) : 0,

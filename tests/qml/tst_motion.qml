@@ -77,6 +77,22 @@ Item {
             compare(TestFileStore.reentrantOperations, 0, "native FileView callbacks are never reentered");
         }
 
+        function test_drag_resistance_is_symmetric_continuous_and_preserves_velocity() {
+            for (const resistance of [0, 0.4, 1, 2]) {
+                const detent = 88;
+                compare(Motion.dragResponse(40, detent, resistance).offset, 40);
+                compare(Motion.dragResponse(detent, detent, resistance).gain, 1);
+                let previous = 0;
+                for (let distance = 0; distance <= 800; distance += 2) {
+                    const response = Motion.dragResponse(distance, detent, resistance);
+                    verify(response.offset >= previous && response.offset <= distance + 0.0001);
+                    compare(Motion.dragResponse(-distance, detent, resistance).offset, -response.offset);
+                    const numerical = (Motion.dragResponse(distance + 0.001, detent, resistance).offset - response.offset) / 0.001;
+                    fuzzyCompare(numerical, response.gain, 0.001);
+                    previous = response.offset;
+                }
+            }
+        }
         function test_kinetic_driver_restarts_from_current_position_and_stops() {
             const driver = createTemporaryObject(kineticFactory, root);
             verify(driver !== null);

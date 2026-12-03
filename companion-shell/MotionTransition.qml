@@ -76,9 +76,11 @@ Item {
         // Set every target before starting. A shownChanged handler can run
         // before dependent QML bindings have updated their old role/target.
         const role = shown ? "enter" : "exit";
-        for (const animation of [progressAnimation, xAnimation, yAnimation, scaleAnimation]) {
-            animation.duration = style.duration(role);
-            animation.easing.bezierCurve = style.bezierCurve(role);
+        if (!kinetic || !style.spatial) {
+            for (const animation of [progressAnimation, xAnimation, yAnimation, scaleAnimation]) {
+                animation.duration = style.duration(role);
+                animation.easing.bezierCurve = style.bezierCurve(role);
+            }
         }
         progressAnimation.to = shown ? 1 : 0;
         xAnimation.to = shown ? 0 : exitX;

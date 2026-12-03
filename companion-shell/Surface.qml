@@ -82,11 +82,15 @@ FocusScope {
     property real restingY: 0
     property real gestureBaseX: 0
     property real gestureBaseY: 0
-    // Live input bypasses animations. Only a released/canceled position rebounds.
+    // Input remains direct up to the detent; paint resistance thereafter
+    // uses the same value on the last drag frame and the first release frame.
+    readonly property var verticalResponse: motion.dragResponse(dismissGesture.translation, dismissGesture.commitDistance)
+    readonly property var horizontalResponse: motion.dragResponse(backSwipe.translation, backSwipe.commitDistance)
+    readonly property real liveY: gestureBaseY + verticalResponse.offset
+    readonly property real liveX: Math.max(0, Math.min(panel.width * 0.35, gestureBaseX + horizontalResponse.offset))
     readonly property real dragY: positionalMotion ? (gestureClosing ? closingOffset
-        : dismissGesture.active ? gestureBaseY + dismissGesture.translation : restingY) : 0
-    readonly property real dragX: positionalMotion ? (backSwipe.active
-        ? Math.max(0, Math.min(panel.width * 0.35, gestureBaseX + backSwipe.translation)) : restingX) : 0
+        : dismissGesture.active ? liveY : restingY) : 0
+    readonly property real dragX: positionalMotion ? (backSwipe.active ? liveX : restingX) : 0
     property real pageOffset: 0
     function returnVertical(velocity) {
         if (gestureClosing || verticalRebound.running) return;
@@ -122,9 +126,9 @@ FocusScope {
         }
         function onActiveChanged() {
             if (view.dismissGesture.active) verticalRebound.stop();
-            else view.restingY = view.gestureBaseY + view.dismissGesture.translation;
+            else view.restingY = view.liveY;
         }
-        function onCanceled() { view.returnVertical(view.dismissGesture.visualVelocity); }
+        function onCanceled() { view.returnVertical(view.dismissGesture.visualVelocity * view.verticalResponse.gain); }
     }
     Connections {
         target: backSwipe
@@ -138,10 +142,10 @@ FocusScope {
         }
         function onActiveChanged() {
             if (backSwipe.active) horizontalRebound.stop();
-            else view.restingX = Math.max(0, Math.min(panel.width * 0.35, view.gestureBaseX + backSwipe.translation));
+            else view.restingX = view.liveX;
         }
         function onCanceled() {
-            const velocity = view.restingX <= 0 || view.restingX >= panel.width * 0.35 ? 0 : backSwipe.visualVelocity;
+            const velocity = view.restingX <= 0 || view.restingX >= panel.width * 0.35 ? 0 : backSwipe.visualVelocity * view.horizontalResponse.gain;
             view.returnHorizontal(velocity);
         }
     }
@@ -160,7 +164,7 @@ FocusScope {
     }
     function dismissFromGrip() {
         if (operationBusy) return;
-        closingOffset = gestureBaseY + dismissGesture.translation;
+        closingOffset = liveY;
         gestureClosing = true;
         closePage();
     }

@@ -16,7 +16,7 @@ Item {
     property real poseScale: 1
     property real fadeAmount: 1
     property bool demoPressed: false
-    readonly property bool playing: transition.running || fadeAnimation.running || releasePress.running
+    readonly property bool playing: transition.running || fadeAnimation.running || releasePress.running || gesturePreview.running
     readonly property string role: open ? "enter" : "exit"
     implicitHeight: content.implicitHeight
 
@@ -31,6 +31,7 @@ Item {
         if (transition) transition.stop();
         if (fadeAnimation) fadeAnimation.stop();
         if (releasePress) releasePress.stop();
+        if (gesturePreview && gesturePreview.ready) gesturePreview.reset();
         demoPressed = false;
         if (showSample === true) open = true;
         reveal = open ? 1 : 0;
@@ -43,7 +44,9 @@ Item {
         transition.stop();
         fadeAnimation.stop();
         releasePress.stop();
-        if (mode === "press") {
+        if (mode === "gesture") {
+            gesturePreview.replay();
+        } else if (mode === "press") {
             demoPressed = true;
             releasePress.interval = Math.max(80, motion.duration("press") + 60);
             releasePress.restart();
@@ -137,7 +140,7 @@ Item {
             theme: preview.theme
             Layout.fillWidth: true
             label: "움직임 미리보기"
-            options: [["sheet", "패널"], ["press", "눌림"], ["dock", "독"]]
+            options: [["sheet", "패널"], ["press", "눌림"], ["dock", "독"], ["gesture", "스와이프"]]
             current: preview.mode
             onChosen: value => preview.mode = value
         }
@@ -172,7 +175,7 @@ Item {
             Item {
                 id: animatedSample
                 objectName: "motionAnimatedSample"
-                visible: preview.mode !== "press" && (preview.open || transition.running || fadeAnimation.running)
+                visible: (preview.mode === "sheet" || preview.mode === "dock") && (preview.open || transition.running || fadeAnimation.running)
                 width: Math.min(stage.width - 32, preview.mode === "dock" ? 232 : 248)
                 height: preview.mode === "dock" ? 72 : preview.compact ? 102 : 126
                 x: (stage.width - width) / 2
@@ -230,6 +233,14 @@ Item {
                     }
                 }
             }
+            MotionGesturePreview {
+                id: gesturePreview
+                objectName: "motionGesturePreview"
+                anchors.fill: parent
+                theme: preview.theme
+                style: motion
+                visible: preview.mode === "gesture"
+            }
             Button {
                 id: sampleButton
                 objectName: "motionPressSample"
@@ -275,7 +286,7 @@ Item {
                 objectName: "motionPreviewToggle"
                 theme: preview.theme
                 Layout.fillWidth: true
-                visible: preview.mode !== "press"
+                visible: preview.mode === "sheet" || preview.mode === "dock"
                 text: preview.open ? "닫아보기" : "열어보기"
                 onClicked: preview.togglePanel()
             }

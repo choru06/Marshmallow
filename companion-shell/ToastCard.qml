@@ -40,7 +40,9 @@ FocusScope {
     }
     readonly property bool moving: notificationMotion.spatial
     readonly property bool interacting: contact.active || swipe.pressed || swipe.active || hover.hovered || card.activeFocus
-    readonly property real dragOffset: moving ? (swipe.active ? gestureStartOffset + swipe.translation : restingOffset) : 0
+    readonly property var dragResponse: notificationMotion.dragResponse(swipe.translation, swipe.commitDistance)
+    readonly property real liveOffset: gestureStartOffset + dragResponse.offset
+    readonly property real dragOffset: moving ? (swipe.active ? liveOffset : restingOffset) : 0
     readonly property point entranceOffset: Qt.point(notificationMotion.entryX * (1 - entranceProgress), notificationMotion.entryY * (1 - entranceProgress))
     readonly property real swipeProgress: Math.min(1, Math.abs(dragOffset) / swipe.commitDistance)
     property real restingOffset: 0
@@ -153,7 +155,7 @@ FocusScope {
         finishEntrance();
         // A committed swipe keeps its direction; the recipe adds a gentle shrink.
         const destination = moving ? direction * (width + Math.abs(notificationMotion.exitX) + 24) : 0;
-        prepareDeparture(destination, swipe.visualVelocity, true);
+        prepareDeparture(destination, swipe.visualVelocity * dragResponse.gain, true);
         departureY.to = 0;
         departure.restart();
     }
@@ -428,9 +430,9 @@ FocusScope {
         }
         onActiveChanged: {
             if (active) card.activationBlocked = true;
-            else card.restingOffset = card.gestureStartOffset + translation;
+            else card.restingOffset = card.liveOffset;
         }
-        onCanceled: card.returnToRest(swipe.visualVelocity)
+        onCanceled: card.returnToRest(swipe.visualVelocity * card.dragResponse.gain)
         onCommitted: direction => card.dismissWithSwipe(direction)
     }
     KineticDriver {

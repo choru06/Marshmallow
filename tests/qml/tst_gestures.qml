@@ -182,6 +182,7 @@ Item {
             swipe.enabled = false;
             compare(swipe.active, false);
             compare(canceled.count, 1);
+            compare(root.terminal.visualVelocity, 0, "system cancel carries no fling");
             mouseRelease(area, 230, 80);
             compare(committed.count, 0);
             swipe.enabled = true;

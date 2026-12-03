@@ -1391,8 +1391,9 @@ Scope {
         readonly property real fadeAmount: dockTransition.fadeAmount
         property real restingSwipeOffset: 0
         property real swipeStartOffset: 0
+        readonly property var swipeResponse: dockMotion.dragResponse(dockSwipe.translation, dockSwipe.commitDistance)
         function liveSwipeOffset() {
-            return Math.max(-88, Math.min(64, swipeStartOffset + dockSwipe.translation));
+            return Math.max(-88, Math.min(64, swipeStartOffset + swipeResponse.offset));
         }
         readonly property real targetSwipeOffset: dockMotion.spatial && scene.dockShown && dockSwipe.active ? liveSwipeOffset() : 0
         readonly property real swipeOffset: !dockMotion.spatial ? 0 : dockSwipe.active ? liveSwipeOffset() : restingSwipeOffset
@@ -1490,9 +1491,9 @@ Scope {
                     });
                 }
                 onActiveChanged: if (!active) dock.restingSwipeOffset = dock.liveSwipeOffset()
-                onCanceled: dock.returnDockDrag(visualVelocity)
+                onCanceled: dock.returnDockDrag(visualVelocity * dock.swipeResponse.gain)
                 onCommitted: direction => {
-                    dock.returnDockDrag(visualVelocity);
+                    dock.returnDockDrag(visualVelocity * dock.swipeResponse.gain);
                     if (direction < 0) scene.openPage("apps");
                     else scene.dismissDock();
                 }
@@ -1500,11 +1501,14 @@ Scope {
             Rectangle {
                 anchors.horizontalCenter: parent.horizontalCenter
                 y: 2
-                width: 36 + 28 * dockSwipe.progress
+                readonly property real feedback: dockSwipe.active ? dockSwipe.progress
+                    : dockMotion.spatial ? Math.min(1, Math.abs(dock.restingSwipeOffset) / 64) : 0
+                width: dockMotion.spatial ? 36 + 28 * feedback : 36
                 height: 3
                 radius: 1.5
                 color: scene.theme.berry
-                visible: dockSwipe.active
+                opacity: dockSwipe.active ? 1 : feedback
+                visible: dockSwipe.active || feedback > 0.01
             }
             SurfaceShadow { id: dockShadow; theme: scene.theme; dark: scene.theme.isDark; cornerRadius: dockBody.radius }
             RowLayout {
