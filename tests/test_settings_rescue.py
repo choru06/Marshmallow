@@ -56,17 +56,62 @@ class SettingsRescue(unittest.TestCase):
         self.assertTrue(status["savedAt"])
 
     def test_quarantine_moves_the_file_unchanged_and_bounds_the_copies(self):
+        backup = Path(str(self.path) + ".last-good")
         for index in range(7):
             self.path.write_text('{"broken": %d,' % index, encoding="utf-8")
+            backup.write_text(GOOD.replace("소중한", "%d번째" % index), encoding="utf-8")
             reply = self.run_helper("quarantine")
             self.assertTrue(reply["path"].startswith(str(self.path) + ".broken-"))
             self.assertFalse(self.path.exists())
             self.assertEqual(Path(reply["path"]).read_text(encoding="utf-8"), '{"broken": %d,' % index)
             self.assertEqual(self.mode(reply["path"]), 0o600)
-        copies = self.broken()
+            # A fresh start keeps the good copy beside the broken one, so later
+            # saves of the fresh settings can never replace it.
+            self.assertFalse(backup.exists())
+            kept = Path(reply["path"] + ".last-good")
+            self.assertEqual(reply["lastGood"], str(kept))
+            self.assertIn("%d번째" % index, kept.read_text(encoding="utf-8"))
+            self.assertEqual(self.mode(kept), 0o600)
+        copies = [p for p in self.broken() if not p.name.endswith(".last-good")]
         self.assertEqual(len(copies), 5)
+        self.assertEqual(len(self.broken()), 10, "each kept copy stays with its broken file")
         self.assertEqual(copies[-1].read_text(encoding="utf-8"), '{"broken": 6,', "the newest copy always stays")
         self.assertEqual(self.run_helper("quarantine")["path"], "", "nothing to move")
+
+    def test_seed_creates_a_missing_copy_but_never_replaces_a_good_one(self):
+        backup = Path(str(self.path) + ".last-good")
+        self.path.write_text('{"schemaVersion": 5, "recentApps": ["firefox"]}\n', encoding="utf-8")
+        self.assertTrue(self.run_helper("seed")["ok"])
+        self.assertIn("firefox", backup.read_text(encoding="utf-8"))
+        self.assertEqual(self.mode(backup), 0o600)
+        backup.write_text(GOOD, encoding="utf-8")
+        reply = self.run_helper("seed")
+        self.assertTrue(reply["ok"])
+        self.assertTrue(reply.get("kept"))
+        self.assertEqual(backup.read_text(encoding="utf-8"), GOOD)
+        # A damaged copy is no copy: seeding replaces it.
+        backup.write_text("{", encoding="utf-8")
+        self.assertTrue(self.run_helper("seed")["ok"])
+        self.assertIn("firefox", backup.read_text(encoding="utf-8"))
+
+    def test_read_only_folder_moves_and_restores_nothing(self):
+        if os.geteuid() == 0:
+            self.skipTest("root writes anywhere")
+        self.path.write_text(GOOD, encoding="utf-8")
+        self.run_helper("backup")
+        self.path.write_text('{"memo": ', encoding="utf-8")
+        folder = Path(self.folder.name)
+        folder.chmod(0o500)
+        try:
+            for command in ("quarantine", "restore", "backup"):
+                reply = self.run_helper(command)
+                self.assertFalse(reply["ok"], command)
+                self.assertTrue(reply["error"], command)
+                self.assertEqual(self.path.read_text(encoding="utf-8"), '{"memo": ', command)
+            self.assertEqual(self.broken(), [])
+        finally:
+            folder.chmod(0o700)
+        self.assertEqual(Path(str(self.path) + ".last-good").read_text(encoding="utf-8"), GOOD)
 
     def test_unreadable_file_is_moved_aside_not_read(self):
         if os.geteuid() == 0:
@@ -87,7 +132,12 @@ class SettingsRescue(unittest.TestCase):
         self.assertEqual(self.path.read_text(encoding="utf-8"), GOOD)
         self.assertEqual(Path(reply["path"]).read_text(encoding="utf-8"), "")
         self.assertEqual(self.mode(self.path), 0o600)
+        self.assertEqual(Path(str(self.path) + ".last-good").read_text(encoding="utf-8"), GOOD, "the backup stays")
         self.assertEqual(sorted(p.name for p in Path(self.folder.name).iterdir() if p.name.startswith(".marshmallow-rescue")), [])
+        # Restoring over a missing file (it was moved away by hand) works too.
+        self.path.unlink()
+        self.assertEqual(self.run_helper("restore")["path"], "")
+        self.assertEqual(self.path.read_text(encoding="utf-8"), GOOD)
 
     def test_bad_usage_is_refused(self):
         result = subprocess.run([sys.executable, "-B", "-c", HELPER_SOURCE, "delete", str(self.path)],

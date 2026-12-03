@@ -28,7 +28,7 @@ QtObject {
         function onOptionsSaveFailed() {
             if (!tasks.awaitingSave) return;
             tasks.awaitingSave = false;
-            tasks.message = "할 일을 저장하지 못했습니다. 설정 폴더의 쓰기 권한을 확인하세요.";
+            tasks.message = "할 일을 저장하지 못했습니다. 저장 공간과 설정 폴더의 쓰기 권한을 확인하세요.";
         }
     }
 

@@ -233,14 +233,15 @@ Scope {
         printErrors: false
         onLoadFailed: error => {
             if (!config.settingsLoaded) config.storeLoadState = error === FileViewError.FileNotFound ? "missing" : "error";
-            else if (config.reloadingRestored) config.finishRestoredReload(error === FileViewError.FileNotFound ? "missing" : "error");
+            // Never inside FileView's own callback: loading may write (a timer it resumes).
+            else if (config.reloadingRestored) { const state = error === FileViewError.FileNotFound ? "missing" : "error"; Qt.callLater(() => config.finishRestoredReload(state)); }
             else if (config.recoveringStore) config.finishStoreRecovery();
             else if (error !== FileViewError.FileNotFound)
                 config.warn("설정 파일을 읽을 수 없습니다.");
         }
         onLoaded: {
             if (!config.settingsLoaded) config.storeLoadState = "loaded";
-            else if (config.reloadingRestored) config.finishRestoredReload("loaded");
+            else if (config.reloadingRestored) Qt.callLater(() => config.finishRestoredReload("loaded"));
             else if (config.recoveringStore) config.finishStoreRecovery();
         }
         onSaveFailed: {
@@ -258,7 +259,7 @@ Scope {
             config.pendingHistoryAction = "change";
             config.queuedHistoryAction = "change";
             config.pendingText = "";
-            config.warn("설정을 저장하지 못했습니다. 설정 폴더의 쓰기 권한을 확인하세요.");
+            config.warn("설정을 저장하지 못했습니다. 바꾼 내용은 저장되지 않았고 원래 파일은 그대로입니다. 저장 공간과 설정 폴더의 쓰기 권한을 확인하세요.");
             config.optionsSaveFailed();
             config.settingsSaveFailed();
             Qt.callLater(config.reloadStoreAfterFailure);
@@ -284,6 +285,12 @@ Scope {
     property string rescueAction: ""
     readonly property bool rescueBusy: rescueAction !== ""
     readonly property string lastGoodPath: settingsPath + ".last-good"
+    // Where this session's values came from: "loaded" (a readable file with the
+    // user's own settings, or a restored backup) or "fresh" (no file, a file
+    // holding only defaults, or a fresh start). Only a loaded session that has
+    // saved successfully may replace the last-good copy; a fresh one may only
+    // create it when none exists, so defaults never replace a good backup.
+    property string settingsOrigin: "fresh"
     function problemMessage(problem) {
         const reason = {
             unreadable: "설정 파일을 열 수 없습니다.",
@@ -302,7 +309,7 @@ Scope {
         runRescue("status");
     }
     function runRescue(action) {
-        if (rescueBusy || ["status", "backup", "quarantine", "restore"].indexOf(action) < 0) return false;
+        if (rescueBusy || ["status", "backup", "seed", "quarantine", "restore"].indexOf(action) < 0) return false;
         rescueAction = action;
         rescue.reply = "";
         rescue.outputDone = false;
@@ -327,17 +334,21 @@ Scope {
         if (action === "status") {
             lastGoodAvailable = ok && result.lastGood === true;
             lastGoodSavedAt = lastGoodAvailable && typeof result.savedAt === "string" ? result.savedAt : "";
-        } else if (action === "backup") {
-            if (ok) { lastGoodAvailable = true; lastGoodSavedAt = Qt.formatDateTime(new Date(), "yyyy-MM-dd HH:mm"); }
+        } else if (action === "backup" || action === "seed") {
+            if (ok && result.kept !== true) { lastGoodAvailable = true; lastGoodSavedAt = Qt.formatDateTime(new Date(), "yyyy-MM-dd HH:mm"); }
         } else if (!ok) {
             warn((action === "restore" ? "백업을 되살리지 못했습니다." : "설정 파일을 옮겨 두지 못해 새로 시작하지 않았습니다.")
-                 + " 원래 파일은 그대로입니다. 설정 폴더의 쓰기 권한을 확인하세요.");
+                 + " 원래 파일은 그대로입니다. 저장 공간과 설정 폴더의 쓰기 권한을 확인하세요.");
         } else if (action === "quarantine") {
             brokenCopyPath = typeof result.path === "string" ? result.path : "";
-            settingsProblem = "";
-            settingsWritable = true;
+            settingsOrigin = "fresh";
+            lastGoodAvailable = false;
             applyOptions(normalized({}));
-            showMessage("기본값으로 새로 시작했습니다." + (brokenCopyPath ? " 읽을 수 없던 파일은 " + brokenCopyPath + "에 보관했습니다." : ""));
+            settingsWritable = true;
+            settingsProblem = "";
+            const keptBackup = typeof result.lastGood === "string" ? result.lastGood : "";
+            showMessage("기본값으로 새로 시작했습니다." + (brokenCopyPath ? " 읽을 수 없던 파일은 " + brokenCopyPath + "에 보관했습니다." : "")
+                        + (keptBackup ? " 이전 백업은 " + keptBackup + "에 그대로 있습니다." : ""));
         } else {
             brokenCopyPath = typeof result.path === "string" ? result.path : "";
             reloadingRestored = true;
@@ -345,6 +356,7 @@ Scope {
         }
     }
     function finishRestoredReload(state) {
+        if (!reloadingRestored) return;
         reloadingRestored = false;
         if (!loadSettings(store.text(), state)) return;
         showMessage("마지막으로 정상 저장된 설정을 되살렸습니다." + (brokenCopyPath ? " 문제가 있던 파일은 " + brokenCopyPath + "에 보관했습니다." : ""));
@@ -352,15 +364,18 @@ Scope {
     // Explicit user actions only. Each moves the problem file aside first.
     function startFresh() { return settingsQuarantined && runRescue("quarantine"); }
     function restoreLastGood() { return settingsQuarantined && lastGoodAvailable && runRescue("restore"); }
+    // Called after a successful save only: the copy is always of a file this
+    // shell has just written from values it loaded or the user made.
     function scheduleBackup() {
         if (!settingsQuarantined && !backupTimer.running) backupTimer.start();
     }
+    readonly property string backupAction: settingsOrigin === "loaded" ? "backup" : "seed"
     Timer {
         id: backupTimer
         objectName: "settingsBackupTimer"
         // At most one refresh of the last-good copy per half minute of saving.
         interval: 30000
-        onTriggered: if (config.settingsQuarantined || !config.runRescue("backup")) { if (!config.settingsQuarantined) restart(); }
+        onTriggered: if (config.settingsQuarantined || !config.runRescue(config.backupAction)) { if (!config.settingsQuarantined) restart(); }
     }
     Process {
         id: rescue
@@ -406,13 +421,18 @@ Scope {
             return false;
         }
         const wasQuarantined = settingsQuarantined;
-        settingsProblem = "";
-        settingsWritable = true;
-        if (wasQuarantined && messageSticky) showMessage("");
         if (verdict.data) {
-            applyOptions(normalized(verdict.data));
-            scheduleBackup();
+            const values = normalized(verdict.data);
+            applyOptions(values);
+            // A file holding nothing but defaults is not worth a backup over a real one.
+            settingsOrigin = SettingsSchema.sameValue(values, normalized({})) ? "fresh" : "loaded";
+        } else {
+            settingsOrigin = "fresh";
         }
+        settingsWritable = true;
+        // Last: readers of settingsQuarantined (TimerState) see the loaded values.
+        settingsProblem = "";
+        if (wasQuarantined && messageSticky) showMessage("");
         return true;
     }
 
