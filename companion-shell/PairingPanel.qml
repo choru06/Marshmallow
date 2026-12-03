@@ -126,14 +126,22 @@ ColumnLayout {
             }
             pending = verb;
             message = "";
+            helper.exitedOk = null;
             helper.command = args;
             helper.running = true;
+            helperDeadline.restart();
         }
 
+        function complete(text) {
+            try { JSON.parse(text); return true; } catch (_) { return false; }
+        }
         function finish(text, success) {
             const verb = pending;
             if (!verb) return;
             pending = "";
+            helperDeadline.stop();
+            outputDrain.stop();
+            helper.exitedOk = null;
             let reply;
             try { reply = JSON.parse(text); } catch (_) { reply = null; }
             if (reply && Array.isArray(reply.liveIds))
@@ -205,16 +213,49 @@ ColumnLayout {
     Process {
         id: helper
         stdout: StdioCollector { id: output; waitForEnd: false }
-        onExited: (exitCode, exitStatus) => session.finish(output.text, exitCode === 0 && exitStatus === 0)
+        // The last output chunk can arrive after the exit: a reply that does
+        // not parse yet is given a moment (outputDrain) before it counts as bad.
+        property var exitedOk: null
+        onExited: (exitCode, exitStatus) => {
+            exitedOk = exitCode === 0 && exitStatus === 0;
+            if (session.complete(output.text)) session.finish(output.text, exitedOk);
+            else outputDrain.restart();
+        }
         // A process that fails to start can stop without emitting exited.
         onRunningChanged: if (!running) {
             if (session.pending) Qt.callLater(function() {
-                if (!helper.running && session.pending) session.finish("", false);
+                // Only when no exit arrived; an exited helper may still be draining output.
+                if (!helper.running && session.pending && helper.exitedOk === null) session.finish("", false);
             });
             if (session.refreshAfterAction) refreshTimer.restart();
         }
     }
 
+    Connections {
+        target: output
+        function onTextChanged() {
+            if (helper.exitedOk !== null && session.pending && session.complete(output.text))
+                session.finish(output.text, helper.exitedOk);
+        }
+    }
+    Timer {
+        id: outputDrain
+        interval: 1000
+        onTriggered: if (helper.exitedOk !== null && session.pending) session.finish(output.text, helper.exitedOk)
+    }
+    // A helper stuck on KWin (D-Bus call that never returns) must not keep the
+    // panel busy forever: stop it and say so after 15 seconds.
+    Timer {
+        id: helperDeadline
+        objectName: "pairingDeadline"
+        interval: 15000
+        onTriggered: {
+            if (!session.pending) return;
+            if (helper.running && typeof helper.signal === "function") helper.signal(15);
+            session.finish("", false);
+            session.message = "창 배치 도구가 응답하지 않아 중단했습니다. 잠시 후 다시 시도해 주세요.";
+        }
+    }
     Timer {
         id: refreshTimer
         interval: 0
