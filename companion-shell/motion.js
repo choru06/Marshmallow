@@ -65,6 +65,9 @@ var controls = [
     { key: "gestureResistance", label: "당김 저항", description: "완료 거리를 넘은 움직임을 고무줄처럼 부드럽게 제한합니다. 0이면 선형입니다.", min: 0, max: 2, step: 0.1, defaultValue: 0.4, unit: "×", group: "제스처 물리" },
     { key: "gestureSettleFactor", label: "제스처 정착 시간", description: "손을 놓은 뒤의 이동 시간만 조절합니다. 제스처 판정에는 영향을 주지 않습니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
     { key: "gestureDistanceSensitivity", label: "스와이프 거리 민감도", description: "높을수록 짧은 이동에서 실행합니다. 실제 입력 판정을 조절하며 모션을 꺼도 적용됩니다.", min: 0.75, max: 1.5, step: 0.05, defaultValue: 1, unit: "×", group: "제스처 입력" },
+    { key: "pinchZoom", label: "핀치 확대 반응", description: "멀티터치 실험실의 확대·축소 반응입니다.", min: 0, max: 1, step: 0.05, defaultValue: 1, unit: "", group: "멀티터치" },
+    { key: "pinchTwist", label: "핀치 회전 반응", description: "멀티터치 실험실의 회전 반응입니다.", min: 0, max: 1, step: 0.05, defaultValue: 1, unit: "", group: "멀티터치" },
+    { key: "pinchPan", label: "핀치 이동 반응", description: "멀티터치 실험실의 두 손가락 이동 반응입니다.", min: 0, max: 1, step: 0.05, defaultValue: 1, unit: "", group: "멀티터치" },
     { key: "gestureHoldDuration", label: "스와이프 후 유지 확인", description: "0이면 기존 동작. 완료 거리를 넘은 뒤 지정 시간만큼 유지해야 실행합니다.", min: 0, max: 350, step: 25, defaultValue: 0, unit: "ms", group: "제스처 입력" },
     { key: "gestureFlickSensitivity", label: "플릭 속도 민감도", description: "높을수록 낮은 속도에서 플릭 실행 및 반대 방향 취소가 판정됩니다. 시각적 속도 필터와 별개입니다.", min: 0.75, max: 1.5, step: 0.05, defaultValue: 1, unit: "×", group: "제스처 입력" },
     { key: "gestureVelocitySmoothing", label: "속도 필터 시간", description: "시각적 관성의 속도 필터입니다. 낮을수록 손끝 반응이 빠르고 높을수록 흔들림이 줄어듭니다. 실제 실행 판정은 그대로입니다.", min: 8, max: 80, step: 4, defaultValue: 32, unit: "ms", group: "제스처 물리" },
@@ -548,6 +551,19 @@ function backPreviewPose(offset, detent, strength) {
 // to the interactive item. At zero displacement and speed it is exactly zero.
 // Clamp the starting pose to the *new* available rectangle. A desktop
 // layer-shell mask can shrink immediately; never animate outside it.
+// The zoom channel is logarithmic so re-grab composes multiplicatively.
+function pinchPose(anchor, scale, angle, dx, dy, zoom, twist, pan, limitX, limitY) {
+    var lx = bounded(limitX, 0, 0, 48), ly = bounded(limitY, 0, 0, 48);
+    var rawScale = bounded(scale, 1, 0.125, 8);
+    var base = anchor || [0, 0, 0, 0];
+    return [
+        bounded(base[0] + bounded(dx, 0, -4096, 4096) * bounded(pan, 1, 0, 1), 0, -lx, lx),
+        bounded(base[1] + bounded(dy, 0, -4096, 4096) * bounded(pan, 1, 0, 1), 0, -ly, ly),
+        bounded(base[2] + Math.log(rawScale) * bounded(zoom, 1, 0, 1), 0, Math.log(0.65), Math.log(1.45)),
+        bounded(base[3] + bounded(angle, 0, -720, 720) * bounded(twist, 1, 0, 1), 0, -32, 32)
+    ];
+}
+
 function reflowOffset(previous, target, size, extent, strength) {
     var end = bounded(target, 0, 0, Math.max(0, extent - size));
     var start = bounded(previous, end, 0, Math.max(0, extent - size));
@@ -959,6 +975,9 @@ function resolve(settings, channel) {
         gestureDistanceSensitivity: value(settings, "gestureDistanceSensitivity"),
         gestureFlickSensitivity: value(settings, "gestureFlickSensitivity"),
         gestureHoldDuration: Math.round(value(settings, "gestureHoldDuration")),
+        pinchZoom: value(settings, "pinchZoom"),
+        pinchTwist: value(settings, "pinchTwist"),
+        pinchPan: value(settings, "pinchPan"),
         gestureVelocitySmoothing: value(settings, "gestureVelocitySmoothing"),
         gestureDistanceTiming: value(settings, "gestureDistanceTiming"),
         gestureVelocityTiming: value(settings, "gestureVelocityTiming"),

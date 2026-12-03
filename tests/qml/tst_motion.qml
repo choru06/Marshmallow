@@ -78,6 +78,20 @@ Item {
             compare(TestFileStore.reentrantOperations, 0, "native FileView callbacks are never reentered");
         }
 
+        function test_pinch_pose_composes_scale_and_bounds_all_axes() {
+            const a = Motion.pinchPose([0, 0, 0, 0], 1.2, 20, 15, -10, 1, 1, 1, 30, 30);
+            fuzzyCompare(Math.exp(a[2]), 1.2, 1e-8);
+            compare(a[3], 20);
+            compare(a[0], 15);
+            compare(a[1], -10);
+            compare(Motion.pinchPose(a, 1, 0, 0, 0, 1, 1, 1, 30, 30), a);
+            const b = Motion.pinchPose(a, 2, 100, 100, -100, 1, 1, 1, 30, 30);
+            fuzzyCompare(Math.exp(b[2]), 1.45, 1e-8);
+            compare(b[3], 32);
+            compare(b[0], 30);
+            compare(b[1], -30);
+            compare(Motion.pinchPose([0,0,0,0], 2, 100, 100, -100, 0,0,0, 30,30), [0,0,0,0]);
+        }
         function test_widget_reflow_offset_is_bounded_to_new_extent() {
             compare(Motion.reflowOffset(100, 0, 80, 300, 1), 100);
             compare(Motion.reflowOffset(500, 20, 80, 100, 1), 0);

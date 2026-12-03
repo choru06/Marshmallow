@@ -673,6 +673,33 @@ Item {
             sample.seek(0.2);
             compare(sample.offset, 0);
         }
+        function test_two_finger_preview_returns_on_shared_clock() {
+            const preview = part("motionPreview");
+            preview.mode = "gesture";
+            preview.gestureKind = "pinch";
+            waitForRendering(studio);
+            const stage = part("motionPinchPreview");
+            show(stage);
+            verify(stage.visible && !part("motionGestureInput").visible);
+            const x = stage.width / 2, y = stage.height / 2;
+            const touch = touchEvent(stage);
+            touch.press(0, stage, x - 25, y).press(1, stage, x + 25, y).commit();
+            touch.move(0, stage, x - 45, y - 10).move(1, stage, x + 45, y + 10).commit();
+            wait(30);
+            touch.move(0, stage, x - 58, y - 14).move(1, stage, x + 58, y + 14).commit();
+            tryCompare(stage, "pinching", true);
+            verify(stage.scaleFactor > 1 && stage.scaleFactor <= 1.45);
+            touch.release(0, stage, x - 58, y - 14).release(1, stage, x + 58, y + 14).commit();
+            tryCompare(stage, "returning", false, 2000);
+            compare(stage.pose, [0,0,0,0]);
+            config.setOption("reducedMotion", true);
+            settleSettings();
+            stage.replay();
+            compare(stage.pose, [0,0,0,0]);
+            preview.gestureKind = "swipe";
+            compare(stage.visible, false);
+            compare(part("motionGestureInput").visible, true);
+        }
         function test_gesture_preview_real_touch_records_release_without_shell_action() {
             const preview = part("motionPreview");
             preview.mode = "gesture";

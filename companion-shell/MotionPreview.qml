@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "motion.js" as Motion
 
 // A finite, interactive sample driven by the same motion resolver as the shell.
 Item {
@@ -10,6 +11,9 @@ Item {
     property string mode: "sheet"
     property string gestureChannel: "sheet"
     property string gestureScenario: "settle"
+    property string gestureKind: "swipe"
+    readonly property bool pinchMode: mode === "gesture" && gestureKind === "pinch"
+    onGestureKindChanged: reset(true)
     property bool compact: false
     property bool open: true
     property real reveal: 1
@@ -18,7 +22,7 @@ Item {
     property real poseScale: 1
     property real fadeAmount: 1
     property bool demoPressed: false
-    readonly property bool playing: transition.running || fadeAnimation.running || releasePress.running || gesturePreview.running
+    readonly property bool playing: transition.running || fadeAnimation.running || releasePress.running || gesturePreview.running || pinchReturn.running
     readonly property string role: open ? "enter" : "exit"
     implicitHeight: content.implicitHeight
 
@@ -35,6 +39,7 @@ Item {
         if (fadeAnimation) fadeAnimation.stop();
         if (releasePress) releasePress.stop();
         if (gesturePreview && gesturePreview.ready) gesturePreview.reset();
+        if (pinchStage && pinchStage.ready) pinchStage.resetPose();
         demoPressed = false;
         if (showSample === true) open = true;
         reveal = open ? 1 : 0;
@@ -48,7 +53,8 @@ Item {
         fadeAnimation.stop();
         releasePress.stop();
         if (mode === "gesture") {
-            gesturePreview.replay();
+            if (pinchMode) pinchStage.replay();
+            else gesturePreview.replay();
         } else if (mode === "press") {
             demoPressed = true;
             releasePress.interval = Math.max(80, motion.duration("press") + 60);
@@ -148,11 +154,21 @@ Item {
             onChosen: value => preview.mode = value
         }
         Segmented {
+            objectName: "motionGestureKinds"
+            theme: preview.theme
+            Layout.fillWidth: true
+            visible: preview.mode === "gesture"
+            label: "제스처 실험"
+            options: [["swipe", "한 손가락"], ["pinch", "두 손가락"]]
+            current: preview.gestureKind
+            onChosen: value => preview.gestureKind = value
+        }
+        Segmented {
             objectName: "motionGestureChannels"
             theme: preview.theme
             Layout.fillWidth: true
             visible: preview.mode === "gesture"
-            label: "스와이프 영역"
+            label: "제스처 영역"
             options: [["sheet", "패널"], ["dock", "독"], ["launcher", "앱"], ["notifications", "알림"]]
             current: preview.gestureChannel
             onChosen: value => preview.gestureChannel = value
@@ -161,7 +177,7 @@ Item {
             objectName: "motionGestureScenarios"
             theme: preview.theme
             Layout.fillWidth: true
-            visible: preview.mode === "gesture"
+            visible: preview.mode === "gesture" && !preview.pinchMode
             label: "체험 동작"
             options: [["settle", "복귀"], ["exit", "퇴장"]]
             current: preview.gestureScenario
@@ -263,7 +279,119 @@ Item {
                 theme: preview.theme
                 style: motion
                 scenario: preview.gestureScenario
-                visible: preview.mode === "gesture"
+                visible: preview.mode === "gesture" && !preview.pinchMode
+            }
+            Item {
+                id: pinchStage
+                objectName: "motionPinchPreview"
+                anchors.fill: parent
+                visible: preview.pinchMode
+                property bool ready: false
+                property bool session: false
+                property var anchorPose: [0, 0, 0, 0]
+                property var pose: [0, 0, 0, 0]
+                readonly property real limitX: Math.max(0, Math.min(36, width / 2 - 72))
+                readonly property real limitY: Math.max(0, Math.min(36, height / 2 - 72))
+                readonly property real scaleFactor: Math.exp(pose[2])
+                readonly property bool pinching: pinch.active && session
+                readonly property bool returning: pinchReturn.running
+                function resetPose() {
+                    session = false;
+                    pinchReturn.stop();
+                    pose = [0, 0, 0, 0];
+                    anchorPose = pose.slice();
+                }
+                function beginPose() {
+                    pinchReturn.stop();
+                    anchorPose = pose.slice();
+                    session = true;
+                }
+                function updatePose() {
+                    if (!pinching || !motion.spatial) return;
+                    pose = Motion.pinchPose(anchorPose, pinch.activeScale, pinch.activeRotation,
+                        pinch.activeTranslation.x, pinch.activeTranslation.y,
+                        motion.resolved.pinchZoom, motion.resolved.pinchTwist, motion.resolved.pinchPan, limitX, limitY);
+                }
+                function settlePose() {
+                    session = false;
+                    if (!motion.spatial) { resetPose(); return; }
+                    const time = motion.duration("settle");
+                    // Shared clock; all four axes end at the same time. Use
+                    // bounded monotone return to avoid extra twisting/zoom.
+                    pinchReturn.start(pose.map(value => Motion.kineticPlan(motion.resolved, value, 0, 0, time, "exit")));
+                }
+                function replay() {
+                    if (pinch.active) return;
+                    resetPose();
+                    if (!motion.spatial) return;
+                    pose = Motion.pinchPose([0, 0, 0, 0], 1.4, 30, 20, 14,
+                        motion.resolved.pinchZoom, motion.resolved.pinchTwist, motion.resolved.pinchPan, limitX, limitY);
+                    settlePose();
+                }
+                Component.onCompleted: ready = true
+                onVisibleChanged: if (ready && !visible) resetPose()
+                onWidthChanged: if (ready) resetPose()
+                onHeightChanged: if (ready) resetPose()
+                KineticDriver {
+                    id: pinchReturn
+                    onSampled: values => pinchStage.pose = values
+                }
+                Rectangle {
+                    objectName: "motionPinchSample"
+                    anchors.centerIn: parent
+                    width: 84
+                    height: 60
+                    radius: 17
+                    color: preview.theme.paper
+                    border.width: 2
+                    border.color: preview.theme.berry
+                    scale: pinchStage.scaleFactor
+                    rotation: pinchStage.pose[3]
+                    transform: Translate { x: pinchStage.pose[0]; y: pinchStage.pose[1] }
+                    Rectangle {
+                        anchors.centerIn: parent
+                        width: 28
+                        height: 5
+                        radius: 3
+                        color: preview.theme.berry
+                    }
+                }
+                Text {
+                    anchors.top: parent.top
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.topMargin: 8
+                    text: "두 손가락으로 확대 · 회전 · 이동"
+                    color: preview.theme.ink
+                    font.family: preview.theme.fontFamily
+                    font.pixelSize: preview.theme.typeScale.caption
+                }
+                Text {
+                    anchors.bottom: parent.bottom
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.bottomMargin: 8
+                    text: pinchStage.scaleFactor.toFixed(2) + "× · " + Math.round(pinchStage.pose[3]) + "°"
+                    color: preview.theme.ink
+                    font.family: preview.theme.fontFamily
+                    font.pixelSize: preview.theme.typeScale.caption
+                }
+                PinchHandler {
+                    id: pinch
+                    objectName: "motionPinchInput"
+                    target: null
+                    enabled: pinchStage.visible && preview.theme.touchGesturesEnabled !== false
+                    acceptedDevices: PointerDevice.TouchScreen | PointerDevice.TouchPad
+                    minimumPointCount: 2
+                    maximumPointCount: 2
+                    onActiveChanged: {
+                        if (active) pinchStage.beginPose();
+                        else if (pinchStage.session) pinchStage.settlePose();
+                    }
+                    onScaleChanged: pinchStage.updatePose()
+                    onRotationChanged: pinchStage.updatePose()
+                    onTranslationChanged: pinchStage.updatePose()
+                    onCanceled: pinchStage.resetPose()
+                    onEnabledChanged: if (!enabled) pinchStage.resetPose()
+                }
             }
             Button {
                 id: sampleButton
@@ -298,7 +426,7 @@ Item {
         ColumnLayout {
             id: inspector
             objectName: "motionCurveInspector"
-            visible: preview.mode === "gesture"
+            visible: preview.mode === "gesture" && !preview.pinchMode
             Layout.fillWidth: true
             spacing: 6
             readonly property var trace: gesturePreview.trace

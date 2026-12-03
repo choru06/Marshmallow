@@ -57,6 +57,7 @@ FocusScope {
     // A keyed model preserves live card instances and their local state while
     // user order changes. Only disabled widgets are actually destroyed.
     function syncCards() {
+        if (!cardModel || !cards || !layoutTurn) return;
         const ids = widgetIds;
         for (let i = cardModel.count - 1; i >= 0; --i)
             if (!ids.includes(cardModel.get(i).widgetKey)) cardModel.remove(i);
@@ -77,7 +78,7 @@ FocusScope {
         }
     }
     function scheduleLayout() {
-        if (layoutPending) return;
+        if (layoutPending || !layoutTurn) return;
         layoutPending = true;
         layoutTurn.restart();
     }
