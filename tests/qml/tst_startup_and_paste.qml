@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: MIT
+import QtQuick
+import QtTest
+import Quickshell
+import "shell" as Shell
+
+Item {
+    id: root
+    width: 600
+    height: 400
+    QtObject {
+        id: testTheme
+        property bool animationsEnabled: true
+        property bool motionEnabled: true
+        property bool reducedMotion: false
+    }
+    Component { id: sequence; Shell.StartupReveal { theme: testTheme } }
+    Component { id: gate; Shell.ClipboardPasteGate {} }
+    TestCase {
+        name: "StartupAndPaste"
+        when: windowShown
+        function init() {
+            failOnWarning(/.*/);
+            testTheme.reducedMotion = false;
+        }
+        function test_startup_finishes_on_input_and_reduced_motion() {
+            const reveal = createTemporaryObject(sequence, root);
+            verify(reveal !== null);
+            verify(reveal.bar < 1);
+            reveal.finish();
+            compare(reveal.bar, 1);
+            compare(reveal.dock, 1);
+            compare(reveal.widgets, 1);
+            testTheme.reducedMotion = true;
+            const reduced = createTemporaryObject(sequence, root);
+            verify(reduced.finished);
+            compare(reduced.widgets, 1);
+        }
+        function test_paste_gate_waits_and_fires_only_once() {
+            const paste = createTemporaryObject(gate, root);
+            verify(paste !== null);
+            const transport = findChild(paste, "pasteWorker");
+            const worker = findChild(transport, "bridgeWorker");
+            paste.allowed = true;
+            paste.shellFocused = true;
+            Quickshell.clipboardText = "한글";
+            verify(paste.arm("123", "한글"));
+            paste.activeKey = "123";
+            verify(!worker.running);
+            paste.shellFocused = false;
+            verify(worker.running);
+            compare(worker.command[2], "paste-key");
+            compare(worker.command[3], "123");
+            verify(!paste.pending);
+            paste.activeKey = "";
+            paste.activeKey = "123";
+            compare(worker.command[3], "123");
+        }
+        function test_paste_gate_cancels_on_focus_or_clipboard_change() {
+            const paste = createTemporaryObject(gate, root);
+            paste.allowed = true;
+            paste.shellFocused = true;
+            Quickshell.clipboardText = "old";
+            verify(paste.arm("123", "old"));
+            paste.activeKey = "456";
+            verify(!paste.pending);
+            paste.activeKey = "";
+            verify(paste.arm("123", "old"));
+            Quickshell.clipboardText = "new";
+            paste.shellFocused = false;
+            paste.activeKey = "123";
+            verify(!paste.pending);
+            verify(!paste.worker.running);
+            paste.activeKey = "";
+            paste.shellFocused = true;
+            verify(paste.arm("123", "new"));
+            paste.allowed = false;
+            verify(!paste.pending);
+        }
+    }
+}

@@ -54,8 +54,12 @@ Scope {
                 || !Array.isArray(next.rect) || next.rect.length !== 4 || !next.rect.every(Number.isFinite)
                 || !Number.isInteger(next.revision) || !Number.isInteger(next.labelRevision)
                 || typeof next.label !== "string" || typeof next.aux !== "string" || typeof next.preedit !== "string"
+                || next.label.length > 24 || next.aux.length > 256 || next.preedit.length > 256
+                || typeof next.lookup !== "boolean" || typeof next.previous !== "boolean" || typeof next.following !== "boolean"
+                || typeof next.auxVisible !== "boolean" || typeof next.preeditVisible !== "boolean" || !Number.isInteger(next.cursor)
                 || !next.rows.every(row => row && Number.isInteger(row.index) && row.index >= 0 && row.index < 32
-                    && typeof row.label === "string" && typeof row.text === "string")) return;
+                    && typeof row.label === "string" && row.label.length <= 20 && typeof row.text === "string" && row.text.length <= 256)) return;
+        if (state && next.revision < state.revision) return;
         state = next;
         if (next.labelRevision > lastLabelRevision && next.label) {
             showStatus = true;

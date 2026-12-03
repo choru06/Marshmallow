@@ -116,12 +116,13 @@ Scope {
     property string focusReturnKey: ""
     ClipboardPasteGate {
         id: pasteGate
+        allowed: !!scene.sessionExtras && scene.sessionExtras.automaticPaste && scene.sessionExtras.recording
         activeKey: scene.taskMonitor ? String(scene.taskMonitor.activeKey || "") : ""
         shellFocused: scene.shellFocused || scene.shellHeld
         onMessageChanged: if (message) scene.showNotice(message)
     }
     function rememberFocusReturn() {
-        if (page === "") focusReturnKey = taskMonitor ? String(taskMonitor.activeKey || "") : "";
+        if (page === "") focusReturnKey = taskMonitor && !shellHeld ? String(taskMonitor.activeKey || "") : "";
     }
     function pastePrevious(value) {
         if (!sessionExtras || !sessionExtras.recording || !sessionExtras.automaticPaste || !sessionExtras.history.includes(value)) return;

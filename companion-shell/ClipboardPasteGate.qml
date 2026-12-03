@@ -8,6 +8,7 @@ import Quickshell
 // or focus did not actually leave the shell and return within two seconds.
 QtObject {
     id: gate
+    property bool allowed: false
     property string activeKey: ""
     property bool shellFocused: false
     property string target: ""
@@ -18,7 +19,7 @@ QtObject {
     readonly property bool busy: pending || worker.running
 
     function arm(key, value) {
-        if (busy || !key || typeof value !== "string" || !value || !shellFocused || activeKey !== "") return false;
+        if (!allowed || busy || !key || typeof value !== "string" || !value || !shellFocused || activeKey !== "") return false;
         target = key;
         expected = value;
         observedLoss = true;
@@ -50,6 +51,7 @@ QtObject {
         if (!worker.start(["python3", Quickshell.shellPath("session_extras.py"), "paste-key", key]))
             message = "붙여넣기 도구를 실행하지 못했습니다.";
     }
+    onAllowedChanged: if (!allowed) cancel("기록이 중지되어 붙여넣기를 취소했습니다.")
     onActiveKeyChanged: check()
     onShellFocusedChanged: check()
     readonly property Timer deadline: Timer {
@@ -57,6 +59,7 @@ QtObject {
         onTriggered: gate.cancel("이전 창에 포커스가 돌아오지 않았습니다. 직접 붙여넣으세요.")
     }
     readonly property BridgeProcess worker: BridgeProcess {
+        objectName: "pasteWorker"
         timeoutMs: 3000
         onFinished: result => gate.message = result.ok ? "이전 창에 붙여넣기 단축키를 보냈습니다."
             : "붙여넣기 도구를 사용할 수 없습니다. 직접 붙여넣으세요."

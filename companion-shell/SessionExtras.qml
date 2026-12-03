@@ -13,6 +13,7 @@ Scope {
     // Session opt-in: capturing windows is never enabled merely by hovering.
     property bool liveThumbnails: false
     property bool automaticPaste: false
+    onRecordingChanged: if (!recording) automaticPaste = false
     readonly property ImeState ime: ImeState {}
     property bool recording: false
     property bool recordingReady: false

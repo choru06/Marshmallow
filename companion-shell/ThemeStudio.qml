@@ -92,7 +92,7 @@ ColumnLayout {
             tintField.text = observedTint;
         }
     }
-    onOptionsChanged: syncColorFields(false)
+    onOptionsChanged: Qt.callLater(() => studio.syncColorFields(false))
     Component.onCompleted: syncColorFields(true)
     function applyColors() {
         if (!validColorDraft) return false;

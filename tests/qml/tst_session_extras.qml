@@ -88,6 +88,31 @@ Item {
             compare(lease.sentSignals[0], 15);
             stop(lease);
         }
+        function test_ime_opt_in_selection_and_stale_reply() {
+            const ime = extras.ime;
+            const worker = process("imeWorker");
+            verify(!ime.ready);
+            ime.setEnabled(true);
+            send(worker, {ready: true});
+            verify(ime.ready);
+            const data = {revision: 2, rows: [{index: 0, label: "1", text: "한글"}],
+                          cursor: 0, lookup: true, previous: false, following: true,
+                          aux: "", preedit: "", auxVisible: false, preeditVisible: false,
+                          rect: [20, 30, 1, 20], label: "한", labelRevision: 1};
+            send(worker, {state: data});
+            verify(ime.hasLookup);
+            ime.send("select", 2);
+            compare(worker.writes.length, 0);
+            ime.send("select", 0);
+            compare(JSON.parse(worker.writes[0]).revision, 2);
+            send(worker, {state: Object.assign({}, data, {revision: 1, rows: []})});
+            verify(ime.hasLookup);
+            ime.setEnabled(false);
+            send(worker, {ready: true});
+            verify(!ime.ready);
+            compare(worker.sentSignals[0], 15);
+            stop(worker);
+        }
         function test_shared_power_watch_and_reopen_during_stop() {
             const watcher = process("powerWatcher");
             extras.watchPower(first, true);
