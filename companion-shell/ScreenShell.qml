@@ -138,7 +138,7 @@ Scope {
         fullscreenWindow = liveFullscreen;
         if (!held) activeAppId = liveAppId;
     }
-    readonly property string liveAppId: windowState.item && windowState.item.activeAppId ? windowState.item.activeAppId : ""
+    readonly property string liveAppId: standaloneMonitor ? (taskMonitor.activeOutput === targetScreen.name ? taskMonitor.activeAppId : "") : windowState.item && windowState.item.activeAppId ? windowState.item.activeAppId : ""
     onLiveAppIdChanged: syncWindowState()
     onLiveExpandedChanged: syncWindowState()
     onLiveSteadyChanged: syncWindowState()
@@ -278,7 +278,7 @@ Scope {
     // Device, network and audio verbs: each keeps the control center open and
     // hands its (possibly partial) answer to DeviceState for every output.
     readonly property var deviceVerbs: ["sound", "volume", "brightness", "wifi", "bluetooth", "dnd", "mic", "set-sink", "sinks", "wifi-list", "wifi-connect", "bt-list", "bt-connect", "bt-disconnect"]
-    readonly property var runningIds: windowState.item && windowState.item.appIds ? windowState.item.appIds : []
+    readonly property var runningIds: standaloneMonitor ? taskMonitor.appIds : windowState.item && windowState.item.appIds ? windowState.item.appIds : []
     // Pinned apps first, then other apps that have a window open.
     readonly property var pinnedEntries: {
         const rows = [];
@@ -320,6 +320,10 @@ Scope {
         // An app that is already open comes to the front instead of starting again.
         // Plasma's task model also cycles its windows and minimizes the one in front.
         if (row.running) {
+            if (standaloneMonitor) {
+                showNotice("독립 셸의 창 전환은 아직 지원하지 않습니다.");
+                return;
+            }
             const shown = taskMonitor && typeof taskMonitor.activateApp === "function"
                 ? taskMonitor.activateApp(row.running, outputRect)
                 : !!windowState.item && windowState.item.activateApp(row.running);
@@ -336,6 +340,7 @@ Scope {
     // Plasma's task model (window-state/ActiveWindowMonitor.qml), shared by
     // every output through shell.qml. Null where it is not available.
     property var taskMonitor: null
+    readonly property bool standaloneMonitor: !!taskMonitor && taskMonitor.standalone === true
     readonly property var runningCounts: taskMonitor && taskMonitor.appCounts ? taskMonitor.appCounts : ({})
     readonly property bool canCloseApps: !!taskMonitor && typeof taskMonitor.closeApp === "function"
     readonly property rect outputRect: Qt.rect(Number(targetScreen.x) || 0, Number(targetScreen.y) || 0,
@@ -670,7 +675,7 @@ Scope {
     }
     Loader {
         id: windowState
-        active: scene.windowStateModule
+        active: scene.windowStateModule && !scene.standaloneMonitor
         Binding {
             target: windowState.item
             property: "screen"

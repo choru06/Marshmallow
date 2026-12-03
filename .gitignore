@@ -21,3 +21,5 @@ __pycache__/
 .marshmallow-*.receipt.json
 /marshmallow-*.tar.*
 /marshmallow-*.zip
+
+/companion-shell/standalone/rust/target/

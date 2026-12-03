@@ -70,6 +70,14 @@ ShellRoot {
     // without org.kde.taskmanager still starts, only without these.
     property var taskMonitor: null
     function loadTaskMonitor() {
+        if (Quickshell.env("MARSHMALLOW_STANDALONE") === "1") {
+            const component = Qt.createComponent(Qt.resolvedUrl("standalone/StandaloneWindowMonitor.qml"));
+            if (component.status === Component.Ready)
+                taskMonitor = component.createObject(root);
+            else
+                console.warn("Marshmallow: standalone window monitor unavailable: " + component.errorString());
+            return; // Never load the Plasma task model in explicit standalone mode.
+        }
         try {
             const access = Qt.createQmlObject('import QtQml\nimport "window-state" as WindowState\n'
                 + 'QtObject { readonly property QtObject monitor: WindowState.ActiveWindowMonitor }',

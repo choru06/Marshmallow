@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: MIT
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const test = require("node:test");
+const context = vm.createContext({});
+vm.runInContext(fs.readFileSync(path.join(__dirname, "../companion-shell/standalone/StandaloneLogic.js"), "utf8").replace(/^\.pragma library\s*$/m, ""), context);
+const decode = value => JSON.parse(JSON.stringify(context.decode(JSON.stringify(value))));
+const base = {version: 1, backend: "hyprland", ok: true, outputs: ["DP-1"], capabilities: ["window-list"]};
+const row = {id: "0xabc", appId: "firefox", output: "DP-1", active: true};
+test("normalizes counts and active output", () => {
+    assert.deepEqual(decode({...base, windows: [row, {...row, id: "0xdef", active: false}]}),
+        {appIds: ["firefox"], appCounts: {firefox: 2}, activeAppId: "firefox", activeOutput: "DP-1"});
+});
+test("rejects stale, malformed or incompatible reports", () => {
+    for (const v of [{...base, ok: false}, {...base, version: 2}, {...base, windows: [row, row]}, {...base, windows: [{...row, active: 1}]}])
+        assert.equal(decode(v), null);
+});
+test("prototype-like app IDs are ordinary data", () => {
+    assert.deepEqual(decode({...base, windows: [{...row, appId: "__proto__"}]}).appCounts, JSON.parse('{"__proto__":1}'));
+});
