@@ -21,7 +21,11 @@ if [ -z "$backend" ]; then
     if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then backend=hyprland
     elif [ -n "${NIRI_SOCKET:-}" ]; then backend=niri
     elif [ -n "${WAYFIRE_SOCKET:-}" ]; then backend=wayfire
-    else fail '지원하는 Wayland compositor 세션을 감지하지 못했습니다.'
+    else
+        case ":$(printf %s "${XDG_CURRENT_DESKTOP:-}" | tr "[:upper:]" "[:lower:]"):" in
+            *:kde:*|*:plasma:*|*:kwin:*) backend=kwin ;;
+            *) fail '지원하는 Wayland compositor 세션을 감지하지 못했습니다.' ;;
+        esac
     fi
 fi
 case "$backend" in
@@ -38,6 +42,10 @@ case "$backend" in
     wayfire)
         case ${WAYFIRE_SOCKET:-} in /*) ;; *) fail 'WAYFIRE_SOCKET에 절대 경로가 필요합니다.' ;; esac
         [ -S "$WAYFIRE_SOCKET" ] || fail 'Wayfire IPC 소켓이 없습니다. ipc, ipc-rules 플러그인을 확인하세요.'
+        ;;
+    kwin)
+        [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] || fail 'KWin 세션 버스가 없습니다.'
+        printf "%s\n" 'KWin은 허용된 창 관리 프로토콜이 필요합니다. 권한 확인은 실제 실행 시 수행됩니다.'
         ;;
     *) fail "아직 지원하지 않는 compositor: $backend" ;;
 esac

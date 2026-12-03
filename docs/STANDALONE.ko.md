@@ -100,3 +100,11 @@ Rust 의존성은 Cargo.lock에 고정하며 CI는 cargo test --locked로 검사
 Wayfire 0.9 이상에서 ipc 및 ipc-rules 플러그인이 필요하다. 기존 [core] plugins 목록을 보존하고 ipc를 앞에, ipc-rules를 추가한다. WAYFIRE_SOCKET 환경 변수로 감지한다. 길이 접두사 JSON IPC로 창 목록/출력/활성화/닫기와 이벤트 구독을 제공한다. 목록에 나타난 IPC 메서드만 capability로 노출한다. 작업공간 이동과 창 분할은 후속이다. 실제 Wayfire 구동 검증 필요.
 
 참고: https://github.com/WayfireWM/wayfire/wiki/IPC-for-developers
+
+## KWin (독립 세션 후보)
+
+Plasma taskmanager 또는 plasmashell 대신 KWin의 org_kde_plasma_window_management Wayland 프로토콜로 창 목록, 상태, 활성화, 닫기를 제공하는 실험 어댑터를 추가했다. UUID는 문자열이며, 창 geometry를 Quickshell 출력 영역과 비교한다. KWin이 restricted global을 제공하지 않으면 fail-closed 상태로 유지한다. 실제 버전별 권한 등록과 세션 검증이 필요하다. 권한 검사를 끄지 않는다. KWin 캡처는 grim 호환을 전제로 하지 않으며 기존 Spectacle/portal 경로를 별도 검증해야 한다.
+
+## 후보 선택 정책
+
+Rust를 강제하지 않는다. 공통 JSON Lines 계약과 capability를 지키면 Qt/C++ 보조 프로세스, KWin 스크립트 또는 compositor 플러그인도 가능하다. 기존 Hyprland/Niri 지원을 유지하며 KWin/Wayfire/Labwc를 비교한다. 기능 및 실측 기준은 docs/COMPOSITOR-EVALUATION.ko.md에 정의한다. 최종 후보는 실제 기기 검증 후 결정한다.

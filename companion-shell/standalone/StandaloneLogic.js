@@ -5,7 +5,7 @@
 function decode(line) {
     try {
         const v = JSON.parse(String(line));
-        if (!v || v.version !== 1 || !["hyprland", "niri", "wayfire"].includes(v.backend) || v.ok !== true ||
+        if (!v || v.version !== 1 || !["hyprland", "niri", "wayfire", "kwin"].includes(v.backend) || v.ok !== true ||
                 !Array.isArray(v.windows) || !Array.isArray(v.outputs) ||
                 !Array.isArray(v.capabilities) || !v.capabilities.includes("window-list"))
             return null;
@@ -13,12 +13,12 @@ function decode(line) {
         let active = null;
         const windows = [];
         for (const row of v.windows) {
-            if (!row || typeof row.id !== "string" || !(v.backend === "hyprland" ? /^0x[0-9a-fA-F]+$/ : v.backend === "niri" ? /^niri:[0-9]+$/ : /^wayfire:[0-9]+$/).test(row.id) ||
+            if (!row || typeof row.id !== "string" || !(v.backend === "hyprland" ? /^0x[0-9a-fA-F]+$/ : v.backend === "niri" ? /^niri:[0-9]+$/ : v.backend === "wayfire" ? /^wayfire:[0-9]+$/ : /^kwin:(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\{[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\})$/).test(row.id) ||
                     seen[row.id] || typeof row.appId !== "string" ||
                     !(row.output === null || typeof row.output === "string") ||
                     typeof row.active !== "boolean") return null;
             seen[row.id] = true;
-            windows.push({id: row.id, appId: row.appId, output: row.output, active: row.active, title: typeof row.title === "string" && row.title ? row.title : row.appId || "창", icon: row.appId});
+            windows.push({id: row.id, appId: row.appId, output: row.output, active: row.active, title: typeof row.title === "string" && row.title ? row.title : row.appId || "창", icon: row.appId, ...(v.backend === "kwin" ? {geometry: validGeometry(row.geometry), closeable: row.closeable === true} : {})});
             if (row.appId) counts[row.appId] = (counts[row.appId] || 0) + 1;
             if (row.active) {
                 if (active !== null) return null;
@@ -66,4 +66,19 @@ function decodeDevice(record) {
 
 function deviceFields(records) {
     return Object.assign({}, records.network || {}, records.bluetooth || {}, records.power || {});
+}
+
+function validGeometry(g) {
+    if (!g || !["x","y","width","height"].every(k => Number.isFinite(g[k])) || g.width <= 0 || g.height <= 0) return null;
+    return {x:g.x,y:g.y,width:g.width,height:g.height};
+}
+function outputForGeometry(g, screens) {
+    if (!g) return "";
+    let best="", area=0;
+    for (const s of screens) {
+        const w=Math.max(0, Math.min(g.x+g.width,s.x+s.width)-Math.max(g.x,s.x));
+        const h=Math.max(0, Math.min(g.y+g.height,s.y+s.height)-Math.max(g.y,s.y));
+        if (w*h>area) {best=s.name;area=w*h;}
+    }
+    return best;
 }

@@ -49,3 +49,11 @@ test("Wayfire IDs are backend scoped", () => {
  assert.equal(decode(v).windows[0].id,"wayfire:42");
  assert.equal(decode({...v,windows:[row]}),null);
 });
+
+test("KWin UUIDs and logical geometry map to the largest output overlap", () => {
+ const id="kwin:{aabbccdd-1234-1234-1234-1234567890ab}";
+ const v={...base,backend:"kwin",windows:[{...row,id,output:null,geometry:{x:900,y:0,width:400,height:200},closeable:true}]};
+ const r=decode(v); assert.equal(r.windows[0].id,id);
+ assert.equal(context.outputForGeometry(r.windows[0].geometry,[{name:"left",x:0,y:0,width:1000,height:1000},{name:"right",x:1000,y:0,width:1000,height:1000}]),"right");
+ assert.equal(decode({...v,windows:[{...row,id:"kwin:bad"}]}),null);
+});

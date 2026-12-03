@@ -63,6 +63,7 @@ pub fn error_record(backend: &str, code: &str) -> Value {
 
 pub mod niri;
 pub mod wayfire;
+pub mod kwin;
 
 pub trait WindowBackend: Send + Sync {
     fn name(&self) -> &'static str { "hyprland" }
@@ -199,6 +200,10 @@ pub fn action_reply(backend: &dyn WindowBackend, request: &Value) -> Value {
     // Addresses remain session-local; no action is retried automatically.
     let Ok(snapshot) = backend.snapshot() else { return reply(false, "disconnected", 0); };
     let Some(windows) = snapshot["windows"].as_array() else { return reply(false, "disconnected", 0); };
+    let capability = match verb { "activate" => "window-focus", "close" => "window-close", "move-workspace" => "window-move-workspace", _ => "" };
+    if !snapshot["capabilities"].as_array().is_some_and(|caps| caps.iter().any(|cap| cap.as_str() == Some(capability))) {
+        return reply(false, "unsupported-action", 0);
+    }
     if !commands.iter().all(|(id, app)| windows.iter().any(|w| w["id"].as_str() == Some(*id) && w["appId"].as_str() == Some(*app))) {
         return reply(false, "window-closed", 0);
     }

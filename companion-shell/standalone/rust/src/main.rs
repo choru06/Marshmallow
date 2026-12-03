@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 mod services;
 
-use marshmallow_daemon::{action_reply, detect_backend, error_record, hyprland_path, stream, HyprlandBackend, WindowBackend, niri::NiriBackend, wayfire::WayfireBackend};
+use marshmallow_daemon::{action_reply, detect_backend, error_record, hyprland_path, stream, HyprlandBackend, WindowBackend, niri::NiriBackend, wayfire::WayfireBackend, kwin::KwinBackend};
 use serde_json::Value;
 use std::{env, io::{self, BufRead, Read, Write}, path::{Path, PathBuf}, process::ExitCode, sync::Arc, thread, time::Duration};
 
@@ -34,6 +34,7 @@ fn run() -> io::Result<u8> {
             Ok(backend) => Arc::new(backend),
             Err(_) => { emit(&error_record(name,"invalid-session-or-response"))?; return Ok(2); }
         },
+        "kwin" => Arc::new(KwinBackend::new()),
         _ => { emit(&error_record(name,"adapter-unimplemented"))?; return Ok(2); }
     };
     if env::args().any(|arg| arg == "--interactive") {
@@ -72,6 +73,7 @@ fn run() -> io::Result<u8> {
             return result.map(|_| 0);
         }
         let code = match result {
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => "window-protocol-unavailable",
             Err(error) if error.kind() == io::ErrorKind::InvalidData => "invalid-session-or-response",
             _ => "disconnected",
         };

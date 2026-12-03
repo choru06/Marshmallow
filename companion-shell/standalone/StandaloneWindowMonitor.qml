@@ -13,10 +13,10 @@ QtObject {
     readonly property var deviceFields: Logic.deviceFields(deviceRecords)
     readonly property var appIds: ready ? snapshot.appIds : []
     readonly property var appCounts: ready ? snapshot.appCounts : ({})
-    readonly property var windows: ready ? snapshot.windows : []
+    readonly property var windows: ready ? snapshot.windows.map(row => Object.assign({}, row, {output: row.output || Logic.outputForGeometry(row.geometry, Quickshell.screens)})) : []
     readonly property var capabilities: ready ? snapshot.capabilities : []
     readonly property string activeAppId: ready ? snapshot.activeAppId : ""
-    readonly property string activeOutput: ready ? snapshot.activeOutput : ""
+    readonly property string activeOutput: ready ? (snapshot.activeOutput || (windows.find(row => row.active) || {}).output || "") : ""
     readonly property bool canClose: capabilities.includes("window-close")
     readonly property bool canActivate: capabilities.includes("window-focus")
     readonly property rect activeScreen: {
@@ -51,7 +51,7 @@ QtObject {
             return;
         }
         snapshot = Logic.decode(line);
-        if (!snapshot) complete(false, "컴포지터 연결이 끊겼습니다.");
+        if (!snapshot) complete(false, value && value.error === "window-protocol-unavailable" ? "KWin 창 관리 프로토콜 권한을 확인하세요." : "컴포지터 연결이 끊겼습니다.");
     }
     function send(verb, rows, owner, workspace) {
         if (!ready || !helper.running || pending || !rows.length || rows.length > 16) return false;
@@ -79,7 +79,7 @@ QtObject {
         return row !== null && send("activate", [row], owner);
     }
     function closeApp(appId, owner) {
-        return send("close", windows.filter(row => row.appId === appId), owner);
+        return send("close", windows.filter(row => row.appId === appId && row.closeable !== false), owner);
     }
     readonly property Timer deadline: Timer {
         interval: 65000
