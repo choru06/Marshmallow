@@ -153,6 +153,7 @@ def sanitize_profile(raw):
         "codec": codec,
         "hdrCompensate": bool(raw.get("hdrCompensate", True)),
         "hdrBrightness": hdr_brightness,
+        "multitouch": bool(raw.get("multitouch", True)),
         "grabKeyboard": bool(raw.get("grabKeyboard", True)),
         "clipboard": bool(raw.get("clipboard", True)),
         "audio": bool(raw.get("audio", True)),
@@ -471,6 +472,10 @@ def build_freerdp_command(executable, profile, target_monitor):
         "/floatbar:sticky:off,default:hidden,show:fullscreen",
         "/wm-class:marshmallow-rdp",
     ])
+    if profile["multitouch"]:
+        cmd.extend(["+multitouch", "-gestures"])
+    else:
+        cmd.append("-multitouch")
     if profile["audio"]:
         cmd.append("/sound:sys:pulse")
     if profile["fullscreen"]:

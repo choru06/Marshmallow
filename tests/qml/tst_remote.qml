@@ -130,6 +130,7 @@ Item {
             verify(!!connectCall);
             compare(connectCall.profile.hdrBrightness, 50);
             compare(connectCall.profile.codec, "rfx");
+            compare(connectCall.profile.multitouch, true);
             compare(connectCall.profile.grabKeyboard, true);
 
             // Disconnect from hero card

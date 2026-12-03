@@ -129,6 +129,8 @@ class RemoteHelperTests(unittest.TestCase):
         self.assertIn("/gfx:RFX", cmd)
         self.assertIn("/scale-desktop:125", cmd)
         self.assertIn("+grab-keyboard", cmd)
+        self.assertIn("+multitouch", cmd)
+        self.assertIn("-gestures", cmd)
         self.assertIn("+dynamic-resolution", cmd)
         self.assertIn("+f", cmd)
         self.assertIn("/monitors:3", cmd)
@@ -137,9 +139,11 @@ class RemoteHelperTests(unittest.TestCase):
         profile["codec"] = "avc444"
         profile["fullscreen"] = False
         profile["grabKeyboard"] = False
+        profile["multitouch"] = False
         cmd_win, _ = remote.build_freerdp_command("/usr/bin/sdl-freerdp3", profile, monitors[0])
         self.assertIn("/gfx:AVC444", cmd_win)
         self.assertIn("-grab-keyboard", cmd_win)
+        self.assertIn("-multitouch", cmd_win)
         self.assertNotIn("+f", cmd_win)
         self.assertIn("/w:1440", cmd_win)
         self.assertIn("/h:900", cmd_win)

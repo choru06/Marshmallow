@@ -31,6 +31,7 @@ Item {
     property string codec: "rfx" // rfx | avc444 | bpp32
     property bool hdrCompensate: true
     property int hdrBrightness: 65
+    property bool multitouch: true
     property bool grabKeyboard: true
     property bool clipboard: true
     property bool audio: true
@@ -70,6 +71,7 @@ Item {
         codec = item.codec || "rfx";
         hdrCompensate = item.hdrCompensate !== false;
         hdrBrightness = typeof item.hdrBrightness === "number" ? item.hdrBrightness : 65;
+        multitouch = item.multitouch !== false;
         grabKeyboard = item.grabKeyboard !== false;
         clipboard = item.clipboard !== false;
         audio = item.audio !== false;
@@ -88,6 +90,7 @@ Item {
         codec = "rfx";
         hdrCompensate = true;
         hdrBrightness = 65;
+        multitouch = true;
         grabKeyboard = true;
         clipboard = true;
         audio = true;
@@ -105,6 +108,7 @@ Item {
             codec: codec,
             hdrCompensate: hdrCompensate,
             hdrBrightness: hdrBrightness,
+            multitouch: multitouch,
             grabKeyboard: grabKeyboard,
             clipboard: clipboard,
             audio: audio
@@ -752,6 +756,20 @@ Item {
                 Flow {
                     Layout.fillWidth: true
                     spacing: 8
+                    TouchButton {
+                        objectName: "remoteMultitouch"
+                        theme: panel.theme
+                        baseHeight: 44
+                        plain: !panel.multitouch
+                        accent: panel.multitouch
+                        text: panel.multitouch ? "✓ 네이티브 터치·펜 (멀티터치)" : "네이티브 터치·펜"
+                        label: "네이티브 멀티터치와 펜 입력 전달"
+                        enabled: !panel.active
+                        Accessible.role: Accessible.CheckBox
+                        Accessible.checkable: true
+                        Accessible.checked: panel.multitouch
+                        onClicked: panel.multitouch = !panel.multitouch
+                    }
                     TouchButton {
                         objectName: "remoteGrabKeyboard"
                         theme: panel.theme
