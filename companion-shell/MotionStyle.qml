@@ -76,6 +76,17 @@ QtObject {
         return (resolved.curves[role] || resolved.curves.settle).points;
     }
 
+    // Configure an explicitly owned animation before starting its parent.
+    // Retain the normal role duration/curve for non-spatial accessibility modes.
+    function configureGesture(animation, from, to, velocity, role) {
+        const milliseconds = spatial ? Math.round(Math.min(1600, duration(role) * resolved.gestureSettleFactor)) : duration(role);
+        animation.to = to;
+        animation.duration = milliseconds;
+        animation.easing.bezierCurve = spatial
+                ? Motion.gestureCurve(resolved, from, to, velocity, milliseconds, role)
+                : bezierCurve(role);
+    }
+
     function stagger(index) {
         if (!resolved.spatial || resolved.staggerMs <= 0) return 0;
         let milliseconds = Math.max(0, Math.min(8, Math.floor(index))) * resolved.staggerMs;

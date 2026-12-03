@@ -9,6 +9,10 @@ Item {
     property bool shown: true
     property bool tracking: false
     property real trackProgress: 0
+    // Progress velocity is in reveal units per second, not pixels.
+    property real trackVelocity: 0
+    property real releaseVelocity: 0
+    property bool releasePending: false
     property real entryX: style.entryX
     property real entryY: style.entryY
     property real exitX: style.exitX
@@ -40,6 +44,8 @@ Item {
     }
     function settle() {
         stop();
+        releasePending = false;
+        releaseVelocity = 0;
         if (tracking) { follow(); return; }
         reveal = shown ? 1 : 0;
         poseX = shown ? 0 : exitX;
@@ -51,7 +57,11 @@ Item {
     function moveToTarget(restartEntry) {
         if (!initialized) return;
         if (tracking) { follow(); return; }
-        const freshEntry = shown && (restartEntry === true || restingClosed);
+        const kinetic = releasePending && !restartEntry;
+        const velocity = releaseVelocity;
+        releasePending = false;
+        releaseVelocity = 0;
+        const freshEntry = !kinetic && shown && (restartEntry === true || restingClosed);
         stop();
         if (!style.enabled) { settle(); return; }
         if (freshEntry) {
@@ -73,6 +83,12 @@ Item {
         xAnimation.to = shown ? 0 : exitX;
         yAnimation.to = shown ? 0 : exitY;
         scaleAnimation.to = shown ? 1 : exitScale;
+        if (kinetic && style.spatial) {
+            style.configureGesture(progressAnimation, reveal, progressAnimation.to, velocity, role);
+            style.configureGesture(xAnimation, poseX, xAnimation.to, -entryX * velocity, role);
+            style.configureGesture(yAnimation, poseY, yAnimation.to, -entryY * velocity, role);
+            style.configureGesture(scaleAnimation, poseScale, scaleAnimation.to, (1 - entryScale) * velocity, role);
+        }
         fade.to = shown ? 1 : style.exitOpacity;
         fade.duration = style.duration("fade");
         fade.easing.bezierCurve = style.bezierCurve("fade");
@@ -81,10 +97,20 @@ Item {
         else fadeAmount = 1;
     }
     function replay() { if (shown) moveToTarget(true); }
-    onShownChanged: moveToTarget(false)
+    onShownChanged: if (!releasePending) moveToTarget(false)
     onTrackingChanged: if (initialized) {
-        if (tracking) follow();
-        else moveToTarget(false);
+        if (tracking) {
+            releasePending = false;
+            follow();
+        } else {
+            // SwipeGesture emits commit/cancel synchronously after active=false.
+            // Wait one turn to resolve that final logical target exactly once.
+            releaseVelocity = trackVelocity;
+            releasePending = true;
+            Qt.callLater(() => {
+                if (releasePending && !tracking) moveToTarget(false);
+            });
+        }
     }
     onTrackProgressChanged: if (initialized && tracking) follow()
     onRunningChanged: if (!running && !shown && !tracking) restingClosed = true

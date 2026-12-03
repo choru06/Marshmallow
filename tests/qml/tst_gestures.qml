@@ -21,8 +21,8 @@ Item {
             anchors.fill: parent
             z: 1
             axis: Qt.Horizontal
-            onCommitted: direction => root.terminal = {direction: direction, active: active, translation: translation, progress: progress}
-            onCanceled: root.terminal = {direction: 0, active: active, translation: translation, progress: progress}
+            onCommitted: direction => root.terminal = {direction: direction, active: active, translation: translation, progress: progress, visualVelocity: visualVelocity}
+            onCanceled: root.terminal = {direction: 0, active: active, translation: translation, progress: progress, visualVelocity: visualVelocity}
         }
     }
     Item {
@@ -92,6 +92,7 @@ Item {
             compare(root.terminal.active, false);
             verify(root.terminal.translation >= 110, "the release handler can capture the final offset");
             compare(root.terminal.progress, 1);
+            compare(root.terminal.visualVelocity, 0, "held release does not inherit old momentum");
             compare(swipe.translation, 0);
             compare(swipe.pressed, false);
         }

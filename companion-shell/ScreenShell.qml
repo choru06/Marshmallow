@@ -1292,7 +1292,10 @@ Scope {
             onSignatureChanged: {
                 if (!bubble) return;
                 dock.snappingMotion = true;
-                dock.swipeOffset = Qt.binding(() => dock.targetSwipeOffset);
+                if (dockSwipe) dockSwipe.cancel();
+                dockReboundMotion.stop();
+                dock.restingSwipeOffset = 0;
+                dock.swipeStartOffset = 0;
                 bubble.scale = Qt.binding(() => bubble.targetScale);
                 dock.snappingMotion = false;
             }
@@ -1382,14 +1385,31 @@ Scope {
             shown: scene.dockShown
             tracking: edgeSwipe.active
             trackProgress: Math.min(1, Math.max(0, -edgeSwipe.translation) / 64)
+            trackVelocity: trackProgress >= 1 ? 0 : -edgeSwipe.visualVelocity / 64
         }
         readonly property real reveal: dockTransition.reveal
         readonly property real fadeAmount: dockTransition.fadeAmount
-        readonly property real targetSwipeOffset: dockMotion.spatial && scene.dockShown ? Math.max(-88, Math.min(64, dockSwipe.translation)) : 0
-        property real swipeOffset: targetSwipeOffset
-        Behavior on swipeOffset {
-            enabled: !dockSwipe.active && dockMotion.spatial && !dock.snappingMotion
-            NumberAnimation { id: dockReboundMotion; duration: dockMotion.duration("settle"); easing.type: dockMotion.easing("settle"); easing.bezierCurve: dockMotion.bezierCurve("settle"); easing.overshoot: dockMotion.overshoot }
+        property real restingSwipeOffset: 0
+        property real swipeStartOffset: 0
+        function liveSwipeOffset() {
+            return Math.max(-88, Math.min(64, swipeStartOffset + dockSwipe.translation));
+        }
+        readonly property real targetSwipeOffset: dockMotion.spatial && scene.dockShown && dockSwipe.active ? liveSwipeOffset() : 0
+        readonly property real swipeOffset: !dockMotion.spatial ? 0 : dockSwipe.active ? liveSwipeOffset() : restingSwipeOffset
+        function returnDockDrag(velocity) {
+            if (dockReboundMotion.running) return;
+            if (!dockMotion.spatial) restingSwipeOffset = 0;
+            else {
+                const v = restingSwipeOffset <= -88 || restingSwipeOffset >= 64 ? 0 : velocity || 0;
+                dockMotion.configureGesture(dockReboundMotion, restingSwipeOffset, 0, v, "settle");
+                dockReboundMotion.restart();
+            }
+        }
+        NumberAnimation {
+            id: dockReboundMotion
+            target: dock
+            property: "restingSwipeOffset"
+            to: 0
         }
         screen: scene.targetScreen
         anchors.bottom: true
@@ -1464,7 +1484,18 @@ Scope {
                 // A downward pull must finish before the finger leaves the display.
                 commitDistance: translation > 0 ? 40 : 64
                 minimumFlickDistance: 28
+                onPressedChanged: {
+                    if (pressed) {
+                        dockReboundMotion.stop();
+                        dock.swipeStartOffset = dock.restingSwipeOffset;
+                    } else Qt.callLater(() => {
+                        if (!dockSwipe.pressed && !dockSwipe.active) dock.returnDockDrag(0);
+                    });
+                }
+                onActiveChanged: if (!active) dock.restingSwipeOffset = dock.liveSwipeOffset()
+                onCanceled: dock.returnDockDrag(visualVelocity)
                 onCommitted: direction => {
+                    dock.returnDockDrag(visualVelocity);
                     if (direction < 0) scene.openPage("apps");
                     else scene.dismissDock();
                 }

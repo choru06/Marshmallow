@@ -47,7 +47,7 @@ Item {
         return (base ? base.label : "마시멜로") + " · " + (dessert ? dessert.label : "마시멜로");
     }
     function positionControl(key) {
-        return ["motionStrength", "motionDistance", "elasticity", "damping", "stretch", "pressDepth", "follow", "stagger"].includes(key);
+        return ["motionStrength", "motionDistance", "elasticity", "damping", "stretch", "pressDepth", "follow", "stagger", "gestureMomentum", "gestureSpring", "springFrequency", "gestureSettleFactor"].includes(key);
     }
     function formatValue(value, unit) {
         return Number(Number(value).toFixed(2)) + (unit || "");
@@ -529,8 +529,7 @@ Item {
                         Layout.fillWidth: true
                         spacing: 16
                         Repeater {
-                            // Keep the columns independent: three/five and two/six
-                            // controls make two balanced stacks without empty rows.
+                            // Keep the columns independent so groups never share empty rows.
                             model: controlGroups.twoColumns
                                 ? [studio.groups.slice(0, 2), studio.groups.slice(2)] : [studio.groups]
                             ColumnLayout {

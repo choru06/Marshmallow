@@ -88,14 +88,21 @@ FocusScope {
     readonly property real dragX: positionalMotion ? (backSwipe.active
         ? Math.max(0, Math.min(panel.width * 0.35, gestureBaseX + backSwipe.translation)) : restingX) : 0
     property real pageOffset: 0
-    function returnVertical() {
-        if (gestureClosing) return;
+    function returnVertical(velocity) {
+        if (gestureClosing || verticalRebound.running) return;
         if (!positionalMotion) restingY = 0;
-        else verticalRebound.restart();
+        else {
+            motion.configureGesture(verticalRebound, restingY, 0, velocity || 0, "settle");
+            verticalRebound.restart();
+        }
     }
-    function returnHorizontal() {
+    function returnHorizontal(velocity) {
+        if (horizontalRebound.running) return;
         if (!positionalMotion) restingX = 0;
-        else horizontalRebound.restart();
+        else {
+            motion.configureGesture(horizontalRebound, restingX, 0, velocity || 0, "settle");
+            horizontalRebound.restart();
+        }
     }
     NumberAnimation {
         id: verticalRebound
@@ -131,7 +138,7 @@ FocusScope {
             if (view.dismissGesture.active) verticalRebound.stop();
             else view.restingY = view.gestureBaseY + view.dismissGesture.translation;
         }
-        function onCanceled() { view.returnVertical(); }
+        function onCanceled() { view.returnVertical(view.dismissGesture.visualVelocity); }
     }
     Connections {
         target: backSwipe
@@ -147,7 +154,7 @@ FocusScope {
             if (backSwipe.active) horizontalRebound.stop();
             else view.restingX = Math.max(0, Math.min(panel.width * 0.35, view.gestureBaseX + backSwipe.translation));
         }
-        function onCanceled() { view.returnHorizontal(); }
+        function onCanceled() { view.returnHorizontal(backSwipe.visualVelocity); }
     }
     function cancelGestures() {
         if (upperGrip) upperGrip.gesture.cancel();

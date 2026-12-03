@@ -21,6 +21,8 @@ Item {
     readonly property real translation: claimed || finishing ? displacement : 0
     readonly property real progress: Math.min(1, Math.abs(translation) / Math.max(1, commitDistance))
     readonly property real velocity: claimed || finishing ? speed : 0
+    // Visual velocity is filtered separately; commit thresholds still use the raw sample.
+    readonly property real visualVelocity: claimed || finishing ? visualSpeed : 0
 
     // These signals run with active=false and the final translation/progress/
     // velocity still available. The feedback resets AFTER synchronous handlers
@@ -37,6 +39,7 @@ Item {
     property point origin: Qt.point(0, 0)
     property real displacement: 0
     property real speed: 0
+    property real visualSpeed: 0
     property real lastPosition: 0
     property double lastMoveTime: 0
     readonly property var hostWindow: Window.window
@@ -46,6 +49,7 @@ Item {
         acceptedIntent = false;
         displacement = 0;
         speed = 0;
+        visualSpeed = 0;
         lastPosition = 0;
         lastMoveTime = 0;
     }
@@ -82,6 +86,11 @@ Item {
             const elapsed = now - lastMoveTime;
             // Long pauses and a clock adjustment must not leave a stale fling.
             speed = elapsed > 0 && elapsed <= 150 ? (primary - lastPosition) * 1000 / Math.max(8, elapsed) : 0;
+            const sample = Math.max(-4000, Math.min(4000, speed));
+            // A reversal must never inherit momentum in the old direction.
+            const mix = 1 - Math.exp(-Math.max(8, elapsed) / 32);
+            visualSpeed = elapsed <= 0 || elapsed > 150 ? 0
+                : sample * visualSpeed <= 0 ? sample : visualSpeed + (sample - visualSpeed) * mix;
             lastPosition = primary;
             lastMoveTime = now;
         }
@@ -92,9 +101,9 @@ Item {
         // eventPoint is still valid here even though handlerPoint has reset.
         update(point);
         const hadGrab = claimed && !rejected;
+        if (Date.now() - lastMoveTime > 100) { speed = 0; visualSpeed = 0; }
         finishing = true;
         tracking = false;
-        if (Date.now() - lastMoveTime > 100) speed = 0;
         const result = hadGrab ? Gesture.commitDirection(displacement, speed, direction,
             Math.max(1, commitDistance), Math.max(dragThreshold, minimumFlickDistance), Math.max(1, flickVelocity)) : 0;
         if (hadGrab) {
@@ -109,6 +118,8 @@ Item {
     function cancel() {
         if (finishing) return;
         const hadGrab = claimed;
+        // System interruption (second finger, rotation, lost grab) has no fling.
+        visualSpeed = 0;
         finishing = true;
         rejected = pressed; // Reject the current press, never the next one.
         if (!pressed) {

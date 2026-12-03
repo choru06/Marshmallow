@@ -58,10 +58,12 @@ ColumnLayout {
                 item.appear(index - first);
         }
     }
-    function returnCategoryDrag() {
-        gestureRebound.stop();
-        if (launcherMotion.spatial) gestureRebound.restart();
-        else gridFrame.restingDrag = 0;
+    function returnCategoryDrag(velocity) {
+        if (gestureRebound.running) return;
+        if (launcherMotion.spatial) {
+            launcherMotion.configureGesture(gestureRebound, gridFrame.restingDrag, 0, velocity || 0, "settle");
+            gestureRebound.restart();
+        } else gridFrame.restingDrag = 0;
     }
     property string category: ""
     readonly property var categories: [
@@ -85,16 +87,17 @@ ColumnLayout {
     onWidthChanged: if (appMenu) appMenu.close()
     onHeightChanged: if (appMenu) appMenu.close()
 
-    function chooseCategory(index, direction) {
+    function chooseCategory(index, direction, velocity) {
         if (index < 0 || index >= categories.length || index === categoryIndex) {
-            returnCategoryDrag();
+            returnCategoryDrag(velocity);
             return;
         }
+        const carry = Number.isFinite(velocity) ? gridFrame.restingDrag : 0;
         appMenu.close();
         finishMotion();
         category = categories[index][0];
         if (enteringSpatial) {
-            gridFrame.settleOffset = direction * launcherMotion.entryX;
+            gridFrame.settleOffset = direction * launcherMotion.entryX + carry;
             gridFrame.settleY = launcherMotion.entryY;
             gridFrame.settleScale = launcherMotion.entryScale;
             categoryEnter.restart();
@@ -840,8 +843,9 @@ ColumnLayout {
             }
             onActiveChanged: if (!active)
                 gridFrame.restingDrag = gridFrame.initialDrag + Math.max(-28, Math.min(28, translation * 0.25))
-            onCanceled: library.returnCategoryDrag()
-            onCommitted: direction => library.chooseCategory(library.categoryIndex + (direction < 0 ? 1 : -1), direction < 0 ? 1 : -1)
+            // The grid moves at one quarter of pointer speed, and stops at its cap.
+            onCanceled: library.returnCategoryDrag(Math.abs(translation) >= 112 ? 0 : visualVelocity * 0.25)
+            onCommitted: direction => library.chooseCategory(library.categoryIndex + (direction < 0 ? 1 : -1), direction < 0 ? 1 : -1, Math.abs(translation) >= 112 ? 0 : visualVelocity * 0.25)
         }
         GridView {
             id: grid

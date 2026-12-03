@@ -32,6 +32,10 @@ var controls = [
     { key: "follow", label: "손끝 따라오기", description: "누른 컨트롤 안에서 내용이 손끝을 따르는 양입니다.", min: 0, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "질감" },
     { key: "opacity", label: "페이드 세기", description: "낮을수록 투명도 변화가 작아집니다.", min: 0, max: 1, step: 0.05, defaultValue: 1, unit: "", group: "전환" },
     { key: "stagger", label: "차례로 나타나기", description: "앱 카드 사이의 간격입니다. 전체 대기는 180ms 이하입니다.", min: 0, max: 60, step: 5, defaultValue: 18, unit: "ms", group: "전환" },
+    { key: "gestureMomentum", label: "제스처 관성 전달", description: "손을 놓는 순간의 속도를 복귀와 퇴장에 얼마나 전달할지 조절합니다.", min: 0, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
+    { key: "gestureSpring", label: "제스처 반동", description: "복귀 시 탄성 진동의 크기입니다. 0이면 단조롭게 정착합니다.", min: 0, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
+    { key: "springFrequency", label: "스프링 진동수", description: "물리 곡선의 진동 간격입니다. 높을수록 짧은 간격으로 되튑니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
+    { key: "gestureSettleFactor", label: "제스처 정착 시간", description: "손을 놓은 뒤의 이동 시간만 조절합니다. 제스처 판정에는 영향을 주지 않습니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
     { key: "controlsFactor", label: "컨트롤 전환 시간", description: "버튼, 선택 표시와 슬라이더의 전환 시간입니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "영역별" },
     { key: "dockFactor", label: "독 전환 시간", description: "독의 표시와 숨김 전환 시간입니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "영역별" },
     { key: "sheetFactor", label: "패널 전환 시간", description: "패널과 내부 페이지의 전환 시간입니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "영역별" },
@@ -43,7 +47,8 @@ var controls = [
 var choices = [
     { key: "curve", label: "움직임 곡선", options: [
         { id: "auto", label: "조합에 맞게" }, { id: "smooth", label: "부드럽게" },
-        { id: "spring", label: "탄성 있게" }, { id: "snappy", label: "또렷하게" }
+        { id: "spring", label: "탄성 있게" }, { id: "snappy", label: "또렷하게" },
+        { id: "physics", label: "물리 스프링" }
     ] },
     { key: "entryStyle", label: "나타나는 방식", options: [
         { id: "auto", label: "조합에 맞게" }, { id: "rise", label: "떠오르기" },
@@ -185,6 +190,57 @@ function normalizeChannel(channel) {
     return channels.indexOf(channel) >= 0 ? channel : "controls";
 }
 
+// Finite, analytic underdamped response, represented as cubic Hermite
+// segments in Qt's BezierSpline format. No frame timer or numerical integrator.
+// The last fifth smoothly removes the residual so both position and velocity
+// are exactly at rest at t=1, even for a low-damping/high-frequency recipe.
+function kineticCurve(initialSlope, rebound, damping, frequency) {
+    var slope = bounded(initialSlope, 0, -1.5, 5);
+    rebound = bounded(rebound, 0, 0, 3);
+    damping = bounded(damping, 0.35, 0, 1);
+    frequency = bounded(frequency, 1, 0.5, 2);
+    if (rebound === 0) {
+        // Monotone Hermite for exits and zero-elasticity recipes.
+        return [1 / 3, Math.max(0, Math.min(3, slope)) / 3, 2 / 3, 1, 1, 1];
+    }
+    var decay = 4.5 + 5 * damping;
+    var omega = Math.min(19, (3 + 5 * Math.sqrt(rebound)) * frequency);
+    var b = (decay - slope) / omega;
+    function sample(t) {
+        var c = Math.cos(omega * t), s = Math.sin(omega * t);
+        var exponential = Math.exp(-decay * t);
+        var residual = exponential * (c + b * s);
+        var derivative = exponential * (-omega * s + b * omega * c) - decay * residual;
+        var u = Math.max(0, (t - 0.8) / 0.2);
+        var tail = 1 - u * u * (3 - 2 * u);
+        var tailDerivative = -6 * u * (1 - u) / 0.2;
+        return [1 - residual * tail, -derivative * tail - residual * tailDerivative];
+    }
+    var points = [];
+    var segments = 24;
+    for (var i = 0; i < segments; ++i) {
+        var a = i / segments, z = (i + 1) / segments;
+        var left = sample(a), right = sample(z);
+        var h = (z - a) / 3;
+        // x is linear in each segment; y control tangents preserve C1.
+        points.push(a + h, left[0] + h * left[1], z - h,
+                    i === segments - 1 ? 1 : right[0] - h * right[1],
+                    z, i === segments - 1 ? 1 : right[0]);
+    }
+    return points;
+}
+
+// Input velocity is in units/s of the animated property (px, scale or
+// progress). The signed normalization is essential when reversing direction.
+function gestureCurve(resolved, from, to, velocity, milliseconds, role) {
+    var delta = to - from;
+    var slope = Math.abs(delta) > 0.0001 && Number.isFinite(velocity)
+            ? velocity * resolved.gestureMomentum * milliseconds / (1000 * delta) : 0;
+    var rebound = role === "exit" ? 0 : resolved.overshoot * resolved.gestureSpring;
+    if (resolved.curveChoice === "smooth" || resolved.curveChoice === "snappy") rebound = 0;
+    return kineticCurve(slope, rebound, resolved.damping, resolved.springFrequency);
+}
+
 function resolve(settings, channel) {
     settings = settings || {};
     channel = normalizeChannel(channel);
@@ -228,6 +284,7 @@ function resolve(settings, channel) {
         else if (role === "fade" || !spatial) curves[role] = { type: "cubic", points: [1 / 3, 1, 2 / 3, 1, 1, 1] };
         else if (choice === "smooth") curves[role] = { type: "cubic", points: [1 / 3, 1, 2 / 3, 1, 1, 1] };
         else if (choice === "snappy") curves[role] = { type: "quint", points: [0.16, 1, 0.3, 1, 1, 1] };
+        else if (choice === "physics" && role !== "press" && role !== "exit") curves[role] = { type: "physics", points: kineticCurve(0, overshoot, damping, value(settings, "springFrequency")) };
         else if (choice === "spring" && role !== "press" && role !== "exit") curves[role] = { type: "back", points: [1 / 3, 1 + overshoot / 3, 2 / 3, 1, 1, 1] };
         else if (role === "press") curves[role] = { type: "bezier", points: [0.2, 0, 0.4, 1, 1, 1] };
         else if (role === "exit") curves[role] = { type: "bezier", points: [0.4, 0, 0.8, 1, 1, 1] };
@@ -251,7 +308,11 @@ function resolve(settings, channel) {
         exitX: exitMoves && exitStyle === "slide" ? travel * 1.6 : 0,
         exitY: exitMoves && exitStyle === "sink" ? travel : 0,
         entryOpacity: fade ? 1 - opacity : 1, exitOpacity: fade ? 1 - opacity : 1,
-        overshoot: overshoot,
+        overshoot: overshoot, damping: damping, curveChoice: choice,
+        gestureMomentum: value(settings, "gestureMomentum"),
+        gestureSpring: value(settings, "gestureSpring"),
+        springFrequency: value(settings, "springFrequency"),
+        gestureSettleFactor: value(settings, "gestureSettleFactor"),
         ambientAmplitude: spatial && value(settings, "ambientEnabled") ? Math.min(0.08, 0.03 * strength * base.ambient * dessert.ambient) : 0,
         staggerMs: spatial ? value(settings, "stagger") * base.stagger * dessert.stagger : 0,
         durations: durations, curves: curves

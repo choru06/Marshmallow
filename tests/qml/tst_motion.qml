@@ -76,6 +76,54 @@ Item {
             compare(TestFileStore.reentrantOperations, 0, "native FileView callbacks are never reentered");
         }
 
+        function test_kinetic_curve_endpoints_tangent_and_bounds() {
+            for (const damping of [0, 0.35, 1]) {
+                for (const frequency of [0.5, 1, 2]) {
+                    for (const slope of [-1.5, 0, 3, 5]) {
+                        const curve = Motion.kineticCurve(slope, 3, damping, frequency);
+                        compare(curve.length, 144);
+                        fuzzyCompare(curve[1] / curve[0], slope, 0.0001);
+                        compare(curve[142], 1);
+                        compare(curve[143], 1);
+                        compare(curve[141], 1);
+                        let previous = 0;
+                        for (let i = 0; i < curve.length; i += 2) {
+                            verify(Number.isFinite(curve[i + 1]));
+                            verify(curve[i] > previous && curve[i] <= 1);
+                            verify(curve[i + 1] > -0.3 && curve[i + 1] < 1.7);
+                            previous = curve[i];
+                        }
+                    }
+                }
+            }
+        }
+        function test_gesture_momentum_and_monotone_exit() {
+            const settings = {motionOverrides: {gestureMomentum: 1}};
+            const resolved = Motion.resolve(settings, "sheet");
+            const forward = Motion.gestureCurve(resolved, 60, 0, -600, 200, "settle");
+            const reverse = Motion.gestureCurve(resolved, 60, 0, 300, 200, "settle");
+            verify(forward[1] > 0 && reverse[1] < 0);
+            const exit = Motion.gestureCurve(resolved, 60, 300, 1800, 200, "exit");
+            compare(exit.length, 6);
+            verify(exit[1] >= 0 && exit[1] <= 1);
+            const disabled = Motion.resolve({motionOverrides: {gestureMomentum: 0}}, "sheet");
+            fuzzyCompare(Motion.gestureCurve(disabled, 60, 0, -600, 200, "settle")[1], 0, 0.0001);
+        }
+        function test_kinetic_recipe_round_trip_and_accessibility() {
+            const theme = config({motionOverrides: {curve: "physics", gestureMomentum: 1.8,
+                gestureSpring: 1.5, springFrequency: 1.7, gestureSettleFactor: 0.8}});
+            const motion = style(theme, "sheet");
+            compare(motion.bezierCurve("enter").length, 144);
+            compare(motion.resolved.gestureMomentum, 1.8);
+            const copy = Motion.recipe(theme, "Kinetic");
+            compare(copy.motionOverrides.springFrequency, 1.7);
+            compare(copy.motionOverrides.gestureSettleFactor, 0.8);
+            theme.setOption("reducedMotion", true);
+            settle(theme);
+            verify(!motion.spatial);
+            compare(motion.bezierCurve("enter").length, 6);
+        }
+
         function test_legacy_file_migrates_without_changing_accessibility() {
             const theme = config({animationScale: 0.5, motionStrength: 1.4, motionDistance: 24,
                                   reducedMotion: true, fades: false, flavour: "Mint", memo: "keep"});

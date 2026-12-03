@@ -131,11 +131,13 @@ FocusScope {
         if (main) main.invoke();
         activated();
     }
-    function returnToRest() {
-        if (dismissing) return;
-        rebound.stop();
+    function returnToRest(velocity) {
+        if (dismissing || rebound.running) return;
         if (!moving) restingOffset = 0;
-        else rebound.restart();
+        else {
+            notificationMotion.configureGesture(rebound, restingOffset, 0, velocity || 0, "settle");
+            rebound.restart();
+        }
     }
     function dismissWithSwipe(direction) {
         if (dismissing) return;
@@ -145,7 +147,8 @@ FocusScope {
         rebound.stop();
         finishEntrance();
         // A committed swipe keeps its direction; the recipe adds a gentle shrink.
-        departureX.to = moving ? direction * (width + Math.abs(notificationMotion.exitX) + 24) : 0;
+        const destination = moving ? direction * (width + Math.abs(notificationMotion.exitX) + 24) : 0;
+        notificationMotion.configureGesture(departureX, restingOffset, destination, swipe.visualVelocity, "exit");
         departureY.to = 0;
         departure.restart();
     }
@@ -155,6 +158,8 @@ FocusScope {
         dismissalReason = "expired";
         finishEntrance();
         departureX.to = notificationMotion.exitX;
+        departureX.duration = moving ? notificationMotion.duration("exit") : 0;
+        departureX.easing.bezierCurve = notificationMotion.bezierCurve("exit");
         departureY.to = notificationMotion.exitY;
         departure.restart();
     }
@@ -416,7 +421,7 @@ FocusScope {
             if (active) card.activationBlocked = true;
             else card.restingOffset = card.gestureStartOffset + translation;
         }
-        onCanceled: card.returnToRest()
+        onCanceled: card.returnToRest(swipe.visualVelocity)
         onCommitted: direction => card.dismissWithSwipe(direction)
     }
     NumberAnimation {
