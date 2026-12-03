@@ -189,7 +189,55 @@ def device_args(device):
     return ["-d", device] if device else []
 
 
+def native_backlight():
+    """Read Linux backlight metadata without starting brightnessctl."""
+    try:
+        paths = sorted(SYS_BACKLIGHT.iterdir(), key=lambda path: path.name)
+    except OSError:
+        return None
+    candidates = []
+    for path in paths:
+        if not re.fullmatch(r"[\w.:-]+", path.name):
+            continue
+        try:
+            kind = (path / "type").read_text(encoding="ascii").strip()
+            maximum = int((path / "max_brightness").read_text(encoding="ascii"))
+            current = int((path / "brightness").read_text(encoding="ascii"))
+            if 0 < maximum <= 2**32 - 1 and 0 <= current <= maximum:
+                candidates.append((BACKLIGHT_TYPES.get(kind, 3), path.name, maximum, current))
+        except (OSError, ValueError, UnicodeError):
+            continue
+    return min(candidates) if candidates else None
+
+
+def native_brightness_value(device):
+    return round(100 * device[3] / device[2]) if device else None
+
+
+def set_native_brightness(level, device):
+    _, name, maximum, _ = device
+    raw = max(1, min(maximum, round(maximum * level / 100)))
+    # No sudo or permission changes. logind resolves the caller's own session,
+    # applies its active-seat checks and accepts the kernel backlight name.
+    try:
+        output(["busctl", "--system", "--auto-start=no", "call",
+                "org.freedesktop.login1", "/org/freedesktop/login1/session/self",
+                "org.freedesktop.login1.Session", "SetBrightness", "ssu",
+                "backlight", name, str(raw)])
+    except (OSError, subprocess.SubprocessError) as error:
+        raise BridgeError("brightness-unconfirmed", "화면 밝기를 변경하지 못했습니다. 세션 권한을 확인하세요.") from error
+    current = native_backlight()
+    if not current or current[1:3] != device[1:3] or current[3] != raw:
+        raise BridgeError("brightness-unconfirmed", "변경된 화면 밝기를 확인하지 못했습니다.",
+                          value={"brightness": native_brightness_value(current)})
+    return {"brightness": native_brightness_value(current)}
+
+
 def brightness():
+    if os.environ.get("MARSHMALLOW_STANDALONE") == "1":
+        native = native_backlight()
+        if native:
+            return native_brightness_value(native)
     if not shutil.which("brightnessctl"):
         return None
     return read_brightness(backlight_device())
@@ -351,6 +399,8 @@ DND = ["--file", "plasmanotifyrc", "--group", "DoNotDisturb", "--key", "Until"]
 
 
 def dnd():
+    if os.environ.get("MARSHMALLOW_STANDALONE") == "1":
+        return None  # Owned by the native notification state, not plasmanotifyrc.
     # Plasma keeps "do not disturb until" in its notification settings and watches the file.
     if not (shutil.which("kreadconfig6") and shutil.which("kwriteconfig6")):
         return None
@@ -731,6 +781,10 @@ def main(args):
     if len(args) == 2 and args[0] == "brightness":
         # Never go close to dark from a touch slider. The screen has to stay readable.
         level = max(5, percent(args[1]))
+        if os.environ.get("MARSHMALLOW_STANDALONE") == "1":
+            native = native_backlight()
+            if native and shutil.which("busctl"):
+                return set_native_brightness(level, native)
         device = backlight_device()
         output(["brightnessctl", "-q", *device_args(device), "set", f"{level}%"])
         return {"brightness": read_brightness(device)}
