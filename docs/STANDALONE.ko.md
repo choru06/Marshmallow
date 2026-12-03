@@ -1,4 +1,4 @@
-# 독립 Wayland 셸 전환 — Phase 2 — Rust 창 제어
+# 독립 Wayland 셸 전환 — Rust 창 제어 및 시스템 서비스
 
 기준: main @ 4c5c224 (2026-12-03). 기존 Plasma 세션은 계속 기본 경로로 유지한다.
 Rust 데몬과 opt-in QML 창 상태/제어 연동을 추가한다. 기본 Plasma 실행 경로와 설치를 유지한다. opt-in 모드에서만 Plasma 알림 인계를 생략한다. 독립 로그인 세션은 아직 아니다.
@@ -29,9 +29,14 @@ Hyprland 세션에서 (설치나 세션 종료 없이):
 
     MARSHMALLOW_COMPOSITOR=hyprland build/standalone-rust/release/marshmallow-daemon
 
-기존 셸에서 창 상태/제어 연동을 실험하려면 (Hyprland 세션에서):
+기존 셸에서 창 상태/제어 연동을 실험하려면 (Hyprland 또는 Niri 세션에서):
 
-    MARSHMALLOW_DAEMON="$PWD/build/standalone-rust/release/marshmallow-daemon" MARSHMALLOW_STANDALONE=1 companion-shell/start.sh --run
+    sh companion-shell/standalone/start.sh --check
+    sh companion-shell/standalone/start.sh --run
+
+사전 점검은 소켓 메타데이터와 명령 유무만 확인하며 서비스나 셸을 시작하지 않는다.
+빌드 경로의 데몬을 우선 감지하고, 기존 Plasma 실행 경로는 그대로 유지한다.
+별도 설치 또는 로그인 세션 구성 없이 현재 compositor 안에서만 실행한다.
 
 MARSHMALLOW_DAEMON으로 실행 파일 경로를 지정한다 (또는 PATH에 marshmallow-daemon을 설치한다).
 빌드 출력은 배포 파일 트리 밖의 build/에 둔다. 이 모드는 앱 ID, 창 개수,

@@ -197,6 +197,50 @@ class StartHereTests(unittest.TestCase):
                 self.assertIn(words, result.message)
 
 
+
+class StandalonePreflightTests(unittest.TestCase):
+    def test_preflight_rejects_regular_file_and_accepts_session_sockets(self):
+        import socket
+        with tempfile.TemporaryDirectory(prefix="mm-preflight-") as directory:
+            root = Path(directory)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            for name in ("qs", "python3", "busctl", "marshmallow-daemon"):
+                path = bin_dir / name
+                path.write_text("#!/bin/sh\nexit 99\n")
+                path.chmod(0o755)
+            env = {"PATH": str(bin_dir) + os.pathsep + os.defpath,
+                   "XDG_RUNTIME_DIR": directory, "WAYLAND_DISPLAY": "wayland-0",
+                   "MARSHMALLOW_COMPOSITOR": "niri", "NIRI_SOCKET": str(root / "niri")}
+            script = ROOT / "companion-shell/standalone/start.sh"
+            def check():
+                return subprocess.run(["/bin/sh", str(script), "--check"], env=env,
+                                      capture_output=True, text=True, check=False)
+            (root / "wayland-0").touch()
+            self.assertNotEqual(check().returncode, 0)
+            (root / "wayland-0").unlink()
+            with socket.socket(socket.AF_UNIX) as display, socket.socket(socket.AF_UNIX) as ipc:
+                display.bind(str(root / "wayland-0"))
+                ipc.bind(str(root / "niri"))
+                result = check()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("compositor: niri", result.stdout)
+                env["MARSHMALLOW_COMPOSITOR"] = "labwc"
+                self.assertNotEqual(check().returncode, 0)
+                env["MARSHMALLOW_COMPOSITOR"] = "hyprland"
+                env["HYPRLAND_INSTANCE_SIGNATURE"] = "../bad"
+                self.assertNotEqual(check().returncode, 0)
+                env["HYPRLAND_INSTANCE_SIGNATURE"] = "fixture"
+                ipc_dir = root / "hypr/fixture"
+                ipc_dir.mkdir(parents=True)
+                with socket.socket(socket.AF_UNIX) as requests, socket.socket(socket.AF_UNIX) as events:
+                    requests.bind(str(ipc_dir / ".socket.sock"))
+                    events.bind(str(ipc_dir / ".socket2.sock"))
+                    result = check()
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("compositor: hyprland", result.stdout)
+
+
 class TouchUpdateFlowTests(unittest.TestCase):
     """The real touch_session.py, run on a disposable distribution and profile."""
 

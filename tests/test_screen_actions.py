@@ -115,6 +115,7 @@ Scope {
     property bool standaloneMonitor: false
     property var taskMonitor: null
     property bool capabilitiesComplete: true
+    property QtObject theme: QtObject { function dismissNotice() {} }
     property var sheetOwner: null
     property var progressMedia: null
     property bool countedFocus: false

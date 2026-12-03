@@ -1,0 +1,58 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Launch only inside an already-running, supported Wayland compositor.
+set -eu
+base=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+[ "$#" -le 1 ] || fail '사용법: standalone/start.sh [--check | --run]'
+mode=${1:---check}
+case "$mode" in --check|--run) ;; *) fail '사용법: standalone/start.sh [--check | --run]' ;; esac
+for tool in qs python3 busctl; do
+    command -v "$tool" >/dev/null || fail "필수 명령을 찾을 수 없습니다: $tool"
+done
+case ${WAYLAND_DISPLAY:-} in
+    /*) display=$WAYLAND_DISPLAY ;;
+    "") fail 'Wayland 세션에서 실행하세요.' ;;
+    *) case ${XDG_RUNTIME_DIR:-} in /*) display=$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY ;; *) fail 'XDG_RUNTIME_DIR이 올바르지 않습니다.' ;; esac ;;
+esac
+[ -S "$display" ] || fail 'Wayland 소켓이 없습니다.'
+backend=${MARSHMALLOW_COMPOSITOR:-}
+if [ -z "$backend" ]; then
+    if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then backend=hyprland
+    elif [ -n "${NIRI_SOCKET:-}" ]; then backend=niri
+    else fail 'Hyprland 또는 Niri 세션을 감지하지 못했습니다.'
+    fi
+fi
+case "$backend" in
+    hyprland)
+        case ${HYPRLAND_INSTANCE_SIGNATURE:-} in ""|*[!A-Za-z0-9_-]*) fail 'Hyprland 인스턴스 값이 올바르지 않습니다.' ;; esac
+        case ${XDG_RUNTIME_DIR:-} in /*) ;; *) fail 'XDG_RUNTIME_DIR이 올바르지 않습니다.' ;; esac
+        ipc=$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE
+        [ -S "$ipc/.socket.sock" ] && [ -S "$ipc/.socket2.sock" ] || fail 'Hyprland IPC 소켓을 찾을 수 없습니다.'
+        ;;
+    niri)
+        case ${NIRI_SOCKET:-} in /*) ;; *) fail 'NIRI_SOCKET에 절대 경로가 필요합니다.' ;; esac
+        [ -S "$NIRI_SOCKET" ] || fail 'Niri IPC 소켓을 찾을 수 없습니다.'
+        ;;
+    *) fail "아직 지원하지 않는 compositor: $backend" ;;
+esac
+daemon=${MARSHMALLOW_DAEMON:-}
+if [ -z "$daemon" ]; then
+    candidate=$base/../build/standalone-rust/release/marshmallow-daemon
+    if [ -x "$candidate" ]; then daemon=$candidate; else daemon=marshmallow-daemon; fi
+fi
+command -v "$daemon" >/dev/null || fail 'Rust 데몬을 빌드하거나 MARSHMALLOW_DAEMON을 지정하세요.'
+printf 'compositor: %s\n' "$backend"
+printf 'daemon: %s\n' "$daemon"
+for tool in grim slurp nmcli bluetoothctl wpctl; do
+    if command -v "$tool" >/dev/null; then printf '선택 기능: %s 있음\n' "$tool"
+    else printf '선택 기능: %s 없음\n' "$tool"; fi
+done
+if [ "$mode" = --check ]; then
+    printf '%s\n' '사전 점검 완료. IPC 응답 및 실제 UI는 --run에서 확인하세요.'
+    exit 0
+fi
+export MARSHMALLOW_STANDALONE=1
+export MARSHMALLOW_COMPOSITOR="$backend"
+export MARSHMALLOW_DAEMON="$daemon"
+exec sh "$base/start.sh" --run
