@@ -445,11 +445,11 @@ Item {
             const inspector = part("motionCurveInspector");
             sample.replay(0);
             inspector.pinBaseline();
-            const baseline = inspector.baseline;
+            const baseline = inspector.comparisonTrace;
             verify(baseline !== null && inspector.comparable);
             config.setMotionOption("gestureSettleFactor", 1.6);
             settleSettings();
-            compare(inspector.baseline, baseline);
+            compare(inspector.comparisonTrace, baseline);
             sample.replay(0);
             verify(inspector.trace.duration > baseline.duration);
             verify(part("motionComparisonMetrics").visible);
@@ -459,7 +459,7 @@ Item {
             preview.gestureChannel = "sheet";
             compare(inspector.comparable, true);
             inspector.clearBaseline();
-            compare(inspector.baseline, null);
+            compare(inspector.comparisonTrace, null);
         }
         function test_mechanical_shape_preview_is_opt_in_and_accessible() {
             const preview = part("motionPreview");

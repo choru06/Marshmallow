@@ -303,18 +303,18 @@ Item {
             spacing: 6
             readonly property var trace: gesturePreview.trace
             property string plotMode: "position"
-            property var baseline: null
+            property var comparisonTrace: null
             property string baselineChannel: ""
             property string baselineScenario: ""
-            readonly property bool comparable: baseline !== null && baselineChannel === preview.gestureChannel
+            readonly property bool comparable: comparisonTrace !== null && baselineChannel === preview.gestureChannel
                 && baselineScenario === preview.gestureScenario
             function pinBaseline() {
                 if (!trace || trace.duration <= 0) return;
-                baseline = trace;
+                comparisonTrace = trace;
                 baselineChannel = preview.gestureChannel;
                 baselineScenario = preview.gestureScenario;
             }
-            function clearBaseline() { baseline = null; }
+            function clearBaseline() { comparisonTrace = null; }
             function signed(value, digits) {
                 const n = Number(value.toFixed(digits));
                 return (n > 0 ? "+" : "") + n;
@@ -351,8 +351,8 @@ Item {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 96
                 readonly property var trace: inspector.trace
-                readonly property var baseline: inspector.comparable ? inspector.baseline : null
-                onBaselineChanged: if (visible) requestPaint()
+                readonly property var comparisonTrace: inspector.comparable ? inspector.comparisonTrace : null
+                onComparisonTraceChanged: if (visible) requestPaint()
                 readonly property string plotMode: inspector.plotMode
                 readonly property bool velocityMode: plotMode === "velocity"
                 readonly property bool accelerationMode: plotMode === "acceleration"
@@ -368,14 +368,14 @@ Item {
                 onPaint: {
                     const ctx = getContext("2d");
                     ctx.clearRect(0, 0, width, height);
-                    if ((!trace && !baseline) || width <= 16 || height <= 16) return;
+                    if ((!trace && !comparisonTrace) || width <= 16 || height <= 16) return;
                     const left = 8, top = 8, w = width - 16, h = height - 16;
-                    const reference = trace || baseline;
+                    const reference = trace || comparisonTrace;
                     function minimum(item) { return accelerationMode ? item.minAcceleration : velocityMode ? item.minVelocity : item.min; }
                     function maximum(item) { return accelerationMode ? item.maxAcceleration : velocityMode ? item.maxVelocity : item.max; }
-                    const lower = baseline ? Math.min(minimum(reference), minimum(baseline)) : minimum(reference);
-                    const upper = baseline ? Math.max(maximum(reference), maximum(baseline)) : maximum(reference);
-                    const timeSpan = Math.max(1, reference.duration, baseline ? baseline.duration : 0);
+                    const lower = comparisonTrace ? Math.min(minimum(reference), minimum(comparisonTrace)) : minimum(reference);
+                    const upper = comparisonTrace ? Math.max(maximum(reference), maximum(comparisonTrace)) : maximum(reference);
+                    const timeSpan = Math.max(1, reference.duration, comparisonTrace ? comparisonTrace.duration : 0);
                     const span = Math.max(1, upper - lower);
                     function y(value) { return top + h * (upper - value) / span; }
                     function draw(item, color, alpha, thickness) {
@@ -410,7 +410,7 @@ Item {
                     }
                     ctx.globalAlpha = 1;
                     ctx.lineJoin = "round";
-                    if (baseline) draw(baseline, guideColor, 0.65, 1.5);
+                    if (comparisonTrace) draw(comparisonTrace, guideColor, 0.65, 1.5);
                     if (trace) draw(trace, plotColor, 1, 2);
                     if (trace && trace.duration > 0 && !accelerationMode && (velocityMode || trace.overshoot > 0)) {
                         const time = velocityMode ? trace.peakTime : trace.overshootTime;
@@ -438,7 +438,7 @@ Item {
                     objectName: "motionClearBaseline"
                     theme: preview.theme
                     Layout.fillWidth: true
-                    enabled: inspector.baseline !== null
+                    enabled: inspector.comparisonTrace !== null
                     text: "기준 지우기"
                     onClicked: inspector.clearBaseline()
                 }
@@ -446,13 +446,13 @@ Item {
             Text {
                 objectName: "motionComparisonMetrics"
                 Layout.fillWidth: true
-                visible: inspector.baseline !== null
+                visible: inspector.comparisonTrace !== null
                 text: !inspector.comparable ? "기준과 같은 영역·시나리오를 선택하세요."
                     : !inspector.trace ? "비교 기준 유지 · 새 설정에서 동일 입력을 재생하세요."
                     : "회색 기준 / 강조색 현재 · 시간 "
-                        + inspector.signed(inspector.trace.duration - inspector.baseline.duration, 0) + " ms · 반동 "
-                        + inspector.signed(inspector.trace.overshoot - inspector.baseline.overshoot, 1) + " px · 최대 속도 "
-                        + inspector.signed(inspector.trace.peakSpeed - inspector.baseline.peakSpeed, 0) + " px/s"
+                        + inspector.signed(inspector.trace.duration - inspector.comparisonTrace.duration, 0) + " ms · 반동 "
+                        + inspector.signed(inspector.trace.overshoot - inspector.comparisonTrace.overshoot, 1) + " px · 최대 속도 "
+                        + inspector.signed(inspector.trace.peakSpeed - inspector.comparisonTrace.peakSpeed, 0) + " px/s"
                 wrapMode: Text.Wrap
                 color: preview.theme.secondary
                 font.family: preview.theme.fontFamily
