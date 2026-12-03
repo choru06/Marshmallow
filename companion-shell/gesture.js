@@ -34,6 +34,20 @@ function releaseVisualVelocity(velocity, age) {
     return velocity * (1 - t * t * (3 - 2 * t));
 }
 
+// Explicit input tuning only. The original thresholds remain exact at 1×;
+// the same resolved detent drives progress, rubber-band paint and commit.
+function thresholds(distance, minimum, velocity, dragThreshold, distanceSensitivity, flickSensitivity) {
+    function finite(n, fallback) { return Number.isFinite(n) ? n : fallback; }
+    var ds = Math.max(0.75, Math.min(1.5, finite(distanceSensitivity, 1)));
+    var fs = Math.max(0.75, Math.min(1.5, finite(flickSensitivity, 1)));
+    var drag = Math.max(1, finite(dragThreshold, 12));
+    return {
+        distance: Math.max(1, finite(distance, 88) / ds),
+        minimum: Math.max(drag, finite(minimum, 28) / ds),
+        velocity: Math.max(1, finite(velocity, 650) / fs)
+    };
+}
+
 function commitDirection(distance, velocity, direction, threshold, minimumFlickDistance, flickVelocity) {
     if (!Number.isFinite(distance) || !Number.isFinite(velocity)) return 0;
     const sign = distance < 0 ? -1 : 1;

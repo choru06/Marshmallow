@@ -59,13 +59,13 @@ Item {
     readonly property var trace: lastPlan ? Motion.planTrace(lastPlan) : null
     property string status: "좌우로 밀어 보세요"
     readonly property real limit: Math.max(0, (width - sample.width) / 2 - 6)
-    readonly property var response: style.dragResponse(swipe.translation, swipe.commitDistance, startOffset)
+    readonly property var response: style.dragResponse(swipe.translation, swipe.effectiveCommitDistance, startOffset)
     readonly property real live: Math.max(-limit, Math.min(limit, response.offset))
     readonly property real offset: !style.spatial ? 0 : swipe.active ? live : resting
-    readonly property var shape: style.gestureShape(offset, swipe.commitDistance)
+    readonly property var shape: style.gestureShape(offset, swipe.effectiveCommitDistance)
     readonly property bool running: driver.running || recordedClock.running
     readonly property real feedback: swipe.active ? swipe.progress
-            : Math.min(1, Math.abs(offset) / Math.max(1, swipe.commitDistance))
+            : Math.min(1, Math.abs(offset) / Math.max(1, swipe.effectiveCommitDistance))
 
     function reset() {
         if (!ready) return;
@@ -130,14 +130,14 @@ Item {
     function applyRecorded(fraction) {
         if (!recorded) return;
         const distance = Gesture.recordedTranslation(recorded.samples, fraction * recorded.duration);
-        const pose = style.dragResponse(distance, swipe.commitDistance, startOffset);
+        const pose = style.dragResponse(distance, swipe.effectiveCommitDistance, startOffset);
         resting = Math.max(-limit, Math.min(limit, pose.offset));
     }
     function finishRecorded() {
         if (!recorded) return;
         applyRecorded(1);
         const final = recorded.samples[recorded.samples.length - 1];
-        const pose = style.dragResponse(final.distance, swipe.commitDistance, startOffset);
+        const pose = style.dragResponse(final.distance, swipe.effectiveCommitDistance, startOffset);
         const speed = Math.abs(resting) >= limit ? 0 : Gesture.recordedVisualVelocity(recorded.samples,
             style.resolved.gestureVelocitySmoothing) * pose.gain;
         release(speed, recorded.committed, recorded.direction);
@@ -180,7 +180,7 @@ Item {
     }
     function replay(velocity) {
         reset();
-        resting = style.spatial ? Math.min(limit * (exitMode ? 0.25 : 1), swipe.commitDistance * 0.8) : 0;
+        resting = style.spatial ? Math.min(limit * (exitMode ? 0.25 : 1), swipe.effectiveCommitDistance * 0.8) : 0;
         const speed = Number.isFinite(velocity) ? Math.abs(velocity) : 500;
         release(style.spatial ? speed * (exitMode ? 1 : -1) : 0, exitMode, 1);
     }
@@ -214,7 +214,7 @@ Item {
         model: [-1, 1]
         Rectangle {
             required property int modelData
-            x: demo.width / 2 + modelData * Math.min(demo.limit, swipe.commitDistance) - width / 2
+            x: demo.width / 2 + modelData * Math.min(demo.limit, swipe.effectiveCommitDistance) - width / 2
             anchors.verticalCenter: parent.verticalCenter
             width: 3
             height: 22
@@ -277,6 +277,8 @@ Item {
     SwipeGesture {
         id: swipe
         visualSmoothing: demo.style.resolved.gestureVelocitySmoothing
+        distanceSensitivity: demo.style.resolved.gestureDistanceSensitivity
+        flickSensitivity: demo.style.resolved.gestureFlickSensitivity
         objectName: "motionGestureInput"
         anchors.fill: parent
         enabled: demo.visible && demo.theme.touchGesturesEnabled !== false

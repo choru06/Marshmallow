@@ -16,12 +16,22 @@ Item {
     property int dragThreshold: 12
     // Only the visual filter is customizable; never the action threshold.
     property real visualSmoothing: 32
+    // Action sensitivity is separate from all visual filtering.
+    property real distanceSensitivity: 1
+    property real flickSensitivity: 1
+    readonly property var effectiveThresholds: Gesture.thresholds(commitDistance,
+        minimumFlickDistance, flickVelocity, dragThreshold, distanceSensitivity, flickSensitivity)
+    readonly property real effectiveCommitDistance: effectiveThresholds.distance
+    readonly property real effectiveMinimumFlickDistance: effectiveThresholds.minimum
+    readonly property real effectiveFlickVelocity: effectiveThresholds.velocity
+    onDistanceSensitivityChanged: if (tracking) cancel()
+    onFlickSensitivityChanged: if (tracking) cancel()
     property int acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchScreen | PointerDevice.TouchPad
     readonly property bool pressed: pointer.active || extraPoint.active
     readonly property bool active: drag.active && claimed && !finishing && !rejected
     readonly property bool dragging: active
     readonly property real translation: claimed || finishing ? displacement : 0
-    readonly property real progress: Math.min(1, Math.abs(translation) / Math.max(1, commitDistance))
+    readonly property real progress: Math.min(1, Math.abs(translation) / effectiveCommitDistance)
     readonly property real velocity: claimed || finishing ? speed : 0
     // Visual velocity is filtered separately; commit thresholds still use the raw sample.
     readonly property real visualVelocity: claimed || finishing ? visualSpeed : 0
@@ -29,8 +39,8 @@ Item {
     // A one-shot timer expires flick momentum while a finger is held still.
     property bool velocityFresh: false
     readonly property int releaseCandidate: active ? Gesture.commitDirection(displacement,
-        velocityFresh ? speed : 0, direction, Math.max(1, commitDistance),
-        Math.max(dragThreshold, minimumFlickDistance), Math.max(1, flickVelocity)) : 0
+        velocityFresh ? speed : 0, direction, effectiveCommitDistance,
+        effectiveMinimumFlickDistance, effectiveFlickVelocity) : 0
 
     // These signals run with active=false and the final translation/progress/
     // velocity still available. The feedback resets AFTER synchronous handlers
@@ -117,7 +127,7 @@ Item {
         finishing = true;
         tracking = false;
         const result = hadGrab ? Gesture.commitDirection(displacement, speed, direction,
-            Math.max(1, commitDistance), Math.max(dragThreshold, minimumFlickDistance), Math.max(1, flickVelocity)) : 0;
+            effectiveCommitDistance, effectiveMinimumFlickDistance, effectiveFlickVelocity) : 0;
         if (hadGrab) {
             if (result !== 0) committed(result);
             else canceled();

@@ -55,6 +55,8 @@ Item {
             swipe.visible = true;
             swipe.axis = Qt.Horizontal;
             swipe.direction = 0;
+            swipe.distanceSensitivity = 1;
+            swipe.flickSensitivity = 1;
             area.width = 480;
             area.height = 200;
             list.cancelFlick();
@@ -245,6 +247,35 @@ Item {
             compare(committed.count, 1);
             compare(clicked.count, 0);
             compare(swipe.pressed, false);
+        }
+        function test_input_sensitivity_changes_detent_and_cancels_old_session() {
+            compare(swipe.effectiveCommitDistance, 88);
+            compare(swipe.effectiveFlickVelocity, 650);
+            swipe.distanceSensitivity = 1.5;
+            fuzzyCompare(swipe.effectiveCommitDistance, 88 / 1.5, 0.001);
+            dragTo(165);
+            verify(swipe.active && swipe.progress === 1);
+            wait(180);
+            compare(swipe.releaseCandidate, 1);
+            mouseRelease(area, 165, 80);
+            compare(committed.count, 1);
+            swipe.distanceSensitivity = 0.75;
+            swipe.flickSensitivity = 1.5;
+            fuzzyCompare(swipe.effectiveFlickVelocity, 650 / 1.5, 0.001);
+            dragTo(200);
+            wait(180);
+            verify(swipe.active && swipe.progress < 1);
+            compare(swipe.releaseCandidate, 0);
+            mouseRelease(area, 200, 80);
+            compare(canceled.count, 1);
+            dragTo(230);
+            verify(swipe.active);
+            swipe.distanceSensitivity = 1;
+            compare(swipe.active, false);
+            mouseRelease(area, 230, 80);
+            compare(committed.count, 1);
+            compare(canceled.count, 2);
+            compare(clicked.count, 0);
         }
         function test_rapid_alternating_pointer_sessions_never_double_dispatch() {
             let seed = 317;

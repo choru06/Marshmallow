@@ -437,6 +437,24 @@ Item {
             compare(sample.offset, 0);
             compare(preview.playing, false);
         }
+        function test_input_sensitivity_is_available_with_motion_disabled() {
+            config.setOption("animationsEnabled", false);
+            settleSettings();
+            const distance = part("motion-gestureDistanceSensitivity");
+            const flick = part("motion-gestureFlickSensitivity");
+            verify(distance.enabled && flick.enabled);
+            config.setMotionOption("gestureDistanceSensitivity", 1.5);
+            config.setMotionOption("gestureFlickSensitivity", 0.75);
+            settleSettings();
+            const input = part("motionGestureInput");
+            compare(input.distanceSensitivity, 1.5);
+            compare(input.flickSensitivity, 0.75);
+            fuzzyCompare(input.effectiveCommitDistance, input.commitDistance / 1.5, 0.001);
+            config.setOption("touchGesturesEnabled", false);
+            settleSettings();
+            compare(distance.enabled, false);
+            compare(flick.enabled, false);
+        }
         function test_frame_diagnostics_runs_only_for_opt_in_visible_playback() {
             const preview = part("motionPreview");
             preview.mode = "gesture";

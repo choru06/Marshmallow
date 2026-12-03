@@ -140,7 +140,7 @@ FocusScope {
     property real backAlignmentX: 0
     readonly property real paintedDragX: dragX + backAlignmentX
     readonly property bool predictiveEnabled: positionalMotion && motion.resolved.sheetBackPreview > 0
-    readonly property var previewPose: Motion.backPreviewPose(dragX, backSwipe.commitDistance, motion.resolved.sheetBackPreview)
+    readonly property var previewPose: Motion.backPreviewPose(dragX, backSwipe.effectiveCommitDistance, motion.resolved.sheetBackPreview)
     readonly property bool predictiveVisible: predictiveEnabled && previewPage !== "" && previewPose.opacity > 0
     function beginBackPreview() {
         if (!predictiveEnabled || !sub) return;
@@ -150,8 +150,8 @@ FocusScope {
     function clearBackPreview() { previewPage = ""; }
     // Input remains direct up to the detent; paint resistance thereafter
     // uses the same value on the last drag frame and the first release frame.
-    readonly property var verticalResponse: motion.dragResponse(dismissGesture.translation, dismissGesture.commitDistance, gestureBaseY)
-    readonly property var horizontalResponse: motion.dragResponse(backSwipe.translation, backSwipe.commitDistance, gestureBaseX)
+    readonly property var verticalResponse: motion.dragResponse(dismissGesture.translation, dismissGesture.effectiveCommitDistance, gestureBaseY)
+    readonly property var horizontalResponse: motion.dragResponse(backSwipe.translation, backSwipe.effectiveCommitDistance, gestureBaseX)
     readonly property real liveY: verticalResponse.offset
     readonly property real liveX: Math.max(0, Math.min(panel.width * 0.35, horizontalResponse.offset))
     readonly property real dragY: positionalMotion ? (gestureClosing ? closingOffset
@@ -374,7 +374,8 @@ FocusScope {
         width: view.sharedPose.width
         height: view.sharedPose.height
         radius: view.sharedPose.radius
-        color: view.theme.surfaceColor(false, "panel")
+        color: typeof view.theme.surfaceColor === "function"
+            ? view.theme.surfaceColor(false, "panel") : view.stateModel.panelColor
         opacity: view.sharedPose.shellOpacity
         antialiasing: true
     }
@@ -543,6 +544,8 @@ FocusScope {
                     SwipeGesture {
                         id: backSwipe
                         visualSmoothing: motion.resolved.gestureVelocitySmoothing
+                        distanceSensitivity: motion.resolved.gestureDistanceSensitivity
+                        flickSensitivity: motion.resolved.gestureFlickSensitivity
                         objectName: "sheetBackGesture"
                         anchors.fill: parent
                         z: 1

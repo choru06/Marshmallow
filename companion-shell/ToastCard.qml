@@ -40,12 +40,12 @@ FocusScope {
     }
     readonly property bool moving: notificationMotion.spatial
     readonly property bool interacting: contact.active || swipe.pressed || swipe.active || hover.hovered || card.activeFocus
-    readonly property var dragResponse: notificationMotion.dragResponse(swipe.translation, swipe.commitDistance, gestureStartOffset)
+    readonly property var dragResponse: notificationMotion.dragResponse(swipe.translation, swipe.effectiveCommitDistance, gestureStartOffset)
     readonly property real liveOffset: dragResponse.offset
     readonly property real dragOffset: moving ? (swipe.active ? liveOffset : restingOffset) : 0
-    readonly property var dragShape: notificationMotion.gestureShape(dragOffset, swipe.commitDistance)
+    readonly property var dragShape: notificationMotion.gestureShape(dragOffset, swipe.effectiveCommitDistance)
     readonly property point entranceOffset: Qt.point(notificationMotion.entryX * (1 - entranceProgress), notificationMotion.entryY * (1 - entranceProgress))
-    readonly property real swipeProgress: Math.min(1, Math.abs(dragOffset) / swipe.commitDistance)
+    readonly property real swipeProgress: Math.min(1, Math.abs(dragOffset) / swipe.effectiveCommitDistance)
     property real restingOffset: 0
     property real layoutY: 0
     property real stackOffsetY: 0
@@ -425,6 +425,8 @@ FocusScope {
     SwipeGesture {
         id: swipe
         visualSmoothing: notificationMotion.resolved.gestureVelocitySmoothing
+        distanceSensitivity: notificationMotion.resolved.gestureDistanceSensitivity
+        flickSensitivity: notificationMotion.resolved.gestureFlickSensitivity
         objectName: "notificationSwipe"
         anchors.fill: parent
         z: 1

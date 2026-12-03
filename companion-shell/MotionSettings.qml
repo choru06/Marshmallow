@@ -49,6 +49,9 @@ Item {
     function positionControl(key) {
         return ["motionStrength", "motionDistance", "elasticity", "damping", "stretch", "pressDepth", "follow", "stagger", "gestureMass", "gestureStiffness", "gestureDampingRatio", "sheetBackPreview", "sheetSharedElement", "pressRipple", "gestureElevation", "gestureDeformation", "gestureMomentum", "gestureSpring", "springFrequency", "gestureResistance", "gestureSettleFactor", "gestureVelocitySmoothing", "gestureDistanceTiming", "gestureVelocityTiming", "gestureExitFactor"].includes(key) || /Gesture(Spring|Resistance)$/.test(key);
     }
+    function inputControl(key) {
+        return key === "gestureDistanceSensitivity" || key === "gestureFlickSensitivity";
+    }
     function formatValue(value, unit) {
         return Number(Number(value).toFixed(2)) + (unit || "");
     }
@@ -254,7 +257,8 @@ Item {
         Layout.fillWidth: true
         spacing: 0
         opacity: enabled ? 1 : 0.48
-        enabled: studio.theme.animationsEnabled && (!studio.positionControl(definition.key) || studio.spatial)
+        enabled: studio.inputControl(definition.key) ? studio.theme.touchGesturesEnabled !== false
+            : studio.theme.animationsEnabled && (!studio.positionControl(definition.key) || studio.spatial)
         onSelectedValueChanged: if (ready && !slider.pressed && !awaitingSave) slider.value = selectedValue
         Component.onCompleted: { slider.value = selectedValue; ready = true; }
         function reconcile() {

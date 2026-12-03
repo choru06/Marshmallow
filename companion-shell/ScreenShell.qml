@@ -996,6 +996,8 @@ Scope {
             SwipeGesture {
                 id: leadSwipe
                 visualSmoothing: panelMotion.resolved.gestureVelocitySmoothing
+                distanceSensitivity: panelMotion.resolved.gestureDistanceSensitivity
+                flickSensitivity: panelMotion.resolved.gestureFlickSensitivity
                 anchors.fill: parent
                 z: 1
                 enabled: scene.gesturesEnabled && scene.page === ""
@@ -1303,6 +1305,8 @@ Scope {
             SwipeGesture {
                 id: statusSwipe
                 visualSmoothing: panelMotion.resolved.gestureVelocitySmoothing
+                distanceSensitivity: panelMotion.resolved.gestureDistanceSensitivity
+                flickSensitivity: panelMotion.resolved.gestureFlickSensitivity
                 anchors.fill: parent
                 z: 1
                 enabled: scene.gesturesEnabled && scene.page === ""
@@ -1426,7 +1430,7 @@ Scope {
         readonly property real fadeAmount: dockTransition.fadeAmount
         property real restingSwipeOffset: 0
         property real swipeStartOffset: 0
-        readonly property var swipeResponse: dockMotion.dragResponse(dockSwipe.translation, dockSwipe.commitDistance, swipeStartOffset)
+        readonly property var swipeResponse: dockMotion.dragResponse(dockSwipe.translation, dockSwipe.effectiveCommitDistance, swipeStartOffset)
         function liveSwipeOffset() {
             return Math.max(-88, Math.min(64, swipeResponse.offset));
         }
@@ -1510,6 +1514,8 @@ Scope {
             SwipeGesture {
                 id: dockSwipe
                 visualSmoothing: dockMotion.resolved.gestureVelocitySmoothing
+                distanceSensitivity: dockMotion.resolved.gestureDistanceSensitivity
+                flickSensitivity: dockMotion.resolved.gestureFlickSensitivity
                 anchors.fill: parent
                 z: 1
                 enabled: scene.gesturesEnabled && scene.dockShown && !dock.bubbleMenu
@@ -1946,6 +1952,8 @@ Scope {
             SwipeGesture {
                 id: edgeSwipe
                 visualSmoothing: dockMotion.resolved.gestureVelocitySmoothing
+                distanceSensitivity: dockMotion.resolved.gestureDistanceSensitivity
+                flickSensitivity: dockMotion.resolved.gestureFlickSensitivity
                 anchors.fill: parent
                 z: 1
                 enabled: scene.gesturesEnabled
