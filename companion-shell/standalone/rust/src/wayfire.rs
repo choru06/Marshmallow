@@ -111,6 +111,9 @@ impl WindowBackend for WayfireBackend {
         loop{
             let event=read_frame(reader)?;
             let name=event["event"].as_str().ok_or_else(invalid)?;
+            // Window geometry is not published by this backend. A resize must
+            // not trigger four synchronous IPC queries on every geometry event.
+            if name == "view-geometry-changed" || name == "keyboard-modifier-state-changed" {continue;}
             if name.starts_with("view-")||name.starts_with("output-")||name.starts_with("workspace-")||name.starts_with("wset-"){return Ok(());}
         }
     }
@@ -191,6 +194,7 @@ mod tests{
             let(mut s,_)=listener.accept().unwrap();
             assert_eq!(read_frame(&mut s).unwrap()["method"],"window-rules/events/watch");
             write_frame(&mut s,&json!({"result":"ok"})).unwrap();
+            write_frame(&mut s,&json!({"event":"view-geometry-changed"})).unwrap();
             write_frame(&mut s,&json!({"event":"view-focused"})).unwrap();
             let(mut a,_)=listener.accept().unwrap();
             assert_eq!(read_frame(&mut a).unwrap(),json!({"method":"window-rules/close-view","data":{"id":9}}));

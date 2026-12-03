@@ -89,7 +89,9 @@ impl WindowBackend for NiriBackend {
         loop {
             let event = read_record(reader)?;
             let obj = event.as_object().ok_or_else(invalid)?;
-            if obj.keys().any(|k| k.starts_with("Window") || k.starts_with("Workspace") || k.starts_with("Output")) {
+            // Geometry, focus timestamps and urgency are not part of our snapshot.
+            // In particular, layout animation can emit many layout events per second.
+            if obj.keys().any(|k| !["WindowLayoutsChanged","WindowFocusTimestampChanged","WindowUrgencyChanged","WorkspaceUrgencyChanged","WorkspaceActiveWindowChanged"].contains(&k.as_str()) && (k.starts_with("Window") || k.starts_with("Workspace") || k.starts_with("Output") || k == "ConfigLoaded")) {
                 return Ok(());
             }
         }
@@ -126,7 +128,7 @@ mod tests {
     #[test]
     fn ignores_unrelated_events_and_detects_eof() {
         let b = NiriBackend::new(PathBuf::from("/tmp/niri")).unwrap();
-        let mut input = io::Cursor::new(b"{\"KeyboardLayoutsChanged\":{}}\n{\"WindowFocusChanged\":{\"id\":42}}\n");
+        let mut input = io::Cursor::new(b"{\"KeyboardLayoutsChanged\":{}}\n{\"WindowLayoutsChanged\":{}}\n{\"WindowFocusTimestampChanged\":{}}\n{\"WindowUrgencyChanged\":{}}\n{\"WindowFocusChanged\":{\"id\":42}}\n");
         b.next_change(&mut input).unwrap();
         assert_eq!(b.next_change(&mut input).unwrap_err().kind(),io::ErrorKind::UnexpectedEof);
     }
