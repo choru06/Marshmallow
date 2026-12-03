@@ -52,6 +52,25 @@ TestCase {
         compare(config.animationsEnabled, true);
     }
 
+    function test_battery_quality_override_is_optional_and_not_persisted_as_runtime_state() {
+        verify(config.setOptions({graphicsQuality: "detail", graphicsOnBattery: true}));
+        flushAll();
+        compare(config.effectiveGraphicsQuality, "detail");
+        const writes = store.writeCount;
+        config.onBatteryPower = true;
+        compare(config.effectiveGraphicsQuality, "simple");
+        compare(config.graphicsQuality, "detail");
+        compare(config.editingOptions.graphicsQuality, "detail");
+        compare(config.editingOptions.onBatteryPower, undefined);
+        compare(store.writeCount, writes);
+        config.onBatteryPower = false;
+        compare(config.effectiveGraphicsQuality, "detail");
+        compare(store.writeCount, writes);
+        config.applyPreset("focus");
+        flushAll();
+        compare(config.graphicsOnBattery, true);
+    }
+
     function test_direct_batch_publishes_one_complete_editing_snapshot() {
         const snapshots = [];
         const observe = () => snapshots.push([config.editingOptions.flavour, config.editingOptions.islandWidth]);

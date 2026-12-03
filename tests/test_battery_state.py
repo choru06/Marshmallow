@@ -123,6 +123,7 @@ QtObject {
     def assert_unavailable(self):
         self.assertFalse(self.state.property("present"))
         self.assertFalse(self.state.property("low"))
+        self.assertFalse(self.state.property("onBatteryPower"))
         self.assertEqual(self.state.property("percent"), 0)
 
     def test_missing_display_device_is_unavailable(self):
@@ -173,6 +174,14 @@ QtObject {
                 self.source.setProperty("percentage", reading)
                 self.assertTrue(self.state.property("present"))
                 self.assertEqual(self.state.property("percent"), expected)
+
+    def test_power_state_is_known_only_with_a_valid_battery(self):
+        self.assertTrue(self.state.property("onBatteryPower"))
+        self.power.setProperty("onBattery", False)
+        self.assertFalse(self.state.property("onBatteryPower"))
+        self.power.setProperty("onBattery", True)
+        self.source.setProperty("isPresent", False)
+        self.assertFalse(self.state.property("onBatteryPower"))
 
     def test_external_power_suppresses_low_alert(self):
         self.source.setProperty("percentage", 0.1)

@@ -365,6 +365,20 @@ GridLayout {
             current: settings.theme.editingOptions.graphicsQuality || "balanced"
             onChosen: value => settings.theme.setOption("graphicsQuality", value)
         }
+        Group {
+            theme: settings.theme
+            ListRow {
+                objectName: "graphicsOnBatteryToggle"
+                theme: settings.theme
+                toggle: true
+                text: "배터리 사용 시 간소화"
+                note: settings.theme.graphicsOnBattery === true && settings.theme.onBatteryPower === true
+                    ? "현재 간소화 적용 중" : "전원 연결 시 선택한 품질로 복귀"
+                current: settings.theme.editingOptions.graphicsOnBattery === true
+                divider: false
+                onClicked: settings.theme.toggleOption("graphicsOnBattery")
+            }
+        }
         Caption {
             text: "간소화는 장식과 그림자 래스터를 쉬게 합니다. 균형은 기존 품질, 정밀은 크기가 바뀔 때 더 자주 갱신합니다. 움직임 설정은 그대로 유지됩니다."
             wrapMode: Text.Wrap

@@ -17,7 +17,7 @@ var profileKeys = [
     "colorMode", "accentMode", "surfaceRadius", "decoration", "surfaceRoundness", "glossStrength", "textureStrength", "decorationStrength", "shadowStrength",
     "customColorsEnabled", "customAccent", "customTint", "effectLayers", "effectStrength", "surfaceMaterials",
     "styleApps", "dockAutoHide", "touchGesturesEnabled", "fontChoice", "animationsEnabled", "reducedMotion", "pressResponse", "motionStrength",
-    "speed", "motionDistance", "graphicsQuality", "motionSchema", "motionBase", "motionDessert", "motionOverrides",
+    "speed", "motionDistance", "graphicsQuality", "graphicsOnBattery", "motionSchema", "motionBase", "motionDessert", "motionOverrides",
     "roundedEdges", "edgeRadius", "fades", "desktopWidget", "widgetOrder",
     "widgetEnabled", "widgetPosition", "widgetSize", "widgetClockFormat", "widgetShowMascot",
     "calendarWeekStart", "tasksShowCompleted", "mediaArtworkMode", "mediaSeekStep",
@@ -27,7 +27,7 @@ var profileKeys = [
 ];
 // Accessibility and behaviour choices. Presets, saved presets and "기본값으로"
 // change the look; they never switch these, which stay the user's own.
-var behaviourKeys = ["animationsEnabled", "reducedMotion", "fades", "touchGesturesEnabled", "dockAutoHide", "weatherUnits", "graphicsQuality"];
+var behaviourKeys = ["animationsEnabled", "reducedMotion", "fades", "touchGesturesEnabled", "dockAutoHide", "weatherUnits", "graphicsQuality", "graphicsOnBattery"];
 
 function isObject(value) {
     return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -237,6 +237,7 @@ function normalize(data, design) {
         effectLayers: Array.isArray(data.effectLayers) ? unique(data.effectLayers, effectIds).slice(0, 2) : [],
         effectStrength: Math.round(bounded(data.effectStrength, 55, 0, 100)),
         graphicsQuality: choice(data.graphicsQuality, ["simple", "balanced", "detail"], "balanced"),
+        graphicsOnBattery: flag(data.graphicsOnBattery, false),
         surfaceMaterials: surfaceOverrides(data.surfaceMaterials),
         favoriteThemes: favoriteIds(data.favoriteThemes),
         styleApps: flag(data.styleApps, false),

@@ -10,6 +10,7 @@ Item {
     property real strength: theme && typeof theme.shadowStrength === "number" ? Math.max(0, Math.min(100, theme.shadowStrength)) / 100 : 1
     property bool dark: false
     readonly property color tone: dark ? "#09060a" : "#51313c"
+    readonly property string graphics: theme ? (theme.effectiveGraphicsQuality || theme.graphicsQuality || "balanced") : "balanced"
     // Keep the surrounding layer geometry steady during a press animation.
     readonly property int padding: Math.ceil((Design.elevation.panel.blur + Design.elevation.panel.y)
                                              * Math.max(1, Math.min(1.5, depth) * 2 - 1)) + 1
@@ -22,7 +23,7 @@ Item {
     Canvas {
         id: raster
         objectName: "shadowRaster"
-        visible: !shadow.theme || shadow.theme.graphicsQuality !== "simple"
+        visible: shadow.graphics !== "simple"
         antialiasing: true
         // Qt repaints a Canvas on every geometry change. A shadow that paints
         // quickly follows every frame of a resize; a costly one (a sheet's)
@@ -42,7 +43,7 @@ Item {
         // costly raster follows at most every 90 ms, and once more at the final size.
         property bool resizePending: false
         property real paintMs: 0
-        property real throttleAboveMs: shadow.theme && shadow.theme.graphicsQuality === "detail" ? 8 : 4
+        property real throttleAboveMs: shadow.graphics === "detail" ? 8 : 4
         property double paintStarted: 0
         onPainted: paintMs = Date.now() - paintStarted
         function resized() {
@@ -53,7 +54,7 @@ Item {
         }
         Timer {
             id: resizePaint
-            interval: shadow.theme && shadow.theme.graphicsQuality === "detail" ? 60 : 90
+            interval: shadow.graphics === "detail" ? 60 : 90
             onTriggered: if (raster.resizePending) { raster.resizePending = false; raster.syncRaster(); restart(); }
         }
         onVisibleChanged: {

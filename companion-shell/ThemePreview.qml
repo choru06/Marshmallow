@@ -43,7 +43,9 @@ Item {
         readonly property color stroke: Qt.tint(paper, Qt.rgba(berry.r, berry.g, berry.b, 0.24))
         readonly property color hover: Qt.tint(paper, Qt.rgba(berry.r, berry.g, berry.b, 0.08))
         readonly property color pressed: Qt.tint(tint, Qt.rgba(berry.r, berry.g, berry.b, 0.15))
-        readonly property string graphicsQuality: preview.values.graphicsQuality || preview.theme.graphicsQuality || "balanced"
+        readonly property string graphicsQuality: preview.theme.onBatteryPower === true
+            && (preview.values.graphicsOnBattery === undefined ? preview.theme.graphicsOnBattery === true : preview.values.graphicsOnBattery === true)
+            ? "simple" : (preview.values.graphicsQuality || preview.theme.graphicsQuality || "balanced")
         readonly property string material: preview.values.material || "milk"
         readonly property string decoration: preview.values.decoration || "none"
         readonly property var surfaceMaterials: preview.values.surfaceMaterials || {}

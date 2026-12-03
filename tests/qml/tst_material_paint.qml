@@ -106,6 +106,19 @@ Item {
             compare(finish.throttleAboveMs, 4);
         }
 
+        function test_optional_battery_mode_uses_simple_rendering_then_restores_chosen_quality() {
+            const surface = make();
+            const finish = findChild(surface, "materialFinish");
+            config.applyOptions({graphicsQuality: "detail", graphicsOnBattery: true});
+            compare(finish.visible, true);
+            config.onBatteryPower = true;
+            compare(finish.visible, false);
+            compare(config.graphicsQuality, "detail");
+            config.onBatteryPower = false;
+            tryCompare(finish, "visible", true);
+            compare(finish.throttleAboveMs, 8);
+        }
+
         function test_hidden_finish_does_not_resize_its_raster_until_shown() {
             const surface = make();
             const finish = findChild(surface, "materialFinish");

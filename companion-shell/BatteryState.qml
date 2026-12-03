@@ -9,6 +9,7 @@ QtObject {
     readonly property bool present: !!device && device.ready === true && device.isLaptopBattery === true
                                    && device.isPresent === true && Number.isFinite(device.percentage)
     readonly property bool plugged: UPower.onBattery === false
+    readonly property bool onBatteryPower: present && UPower.onBattery === true
     readonly property bool low: present && !plugged && percent <= 20
     readonly property int percent: {
         if (!present) return 0;

@@ -16,6 +16,10 @@ equal(defaults.surfaceRoundness, 24);
 equal(defaults.effectLayers, []);
 equal(defaults.effectStrength, 55);
 equal(defaults.graphicsQuality, "balanced");
+equal(defaults.graphicsOnBattery, false);
+equal(schema.normalize({graphicsOnBattery: true}).graphicsOnBattery, true);
+equal(schema.normalize({graphicsOnBattery: "true"}).graphicsOnBattery, false);
+equal(schema.lookOnly({graphicsOnBattery: true, flavour: "Mint"}), {flavour: "Mint"});
 for (const value of ["simple", "balanced", "detail"]) {
     equal(schema.normalize({graphicsQuality: value}).graphicsQuality, value);
     equal(schema.importProfile(schema.exportProfile(schema.normalize({graphicsQuality: value}))).graphicsQuality, value);

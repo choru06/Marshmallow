@@ -8,7 +8,12 @@ import "window-state/WindowStateLogic.js" as WindowLogic
 
 ShellRoot {
     id: root
-    Config { id: palette }
+    // UPower is optional: unknown power state leaves the chosen quality alone.
+    Loader { id: powerSource; source: Quickshell.shellPath("BatteryState.qml") }
+    Config {
+        id: palette
+        onBatteryPower: powerSource.item !== null && powerSource.item.onBatteryPower === true
+    }
     DeviceState { id: devices }
     AppLabState {
         id: appLaboratory
@@ -147,6 +152,7 @@ ShellRoot {
             firstScreen: Quickshell.screens.length > 0 && modelData.name === Quickshell.screens[0].name
             captureTool: sharedCapture
             sharedMedia: playerChoice.item
+            sharedBattery: powerSource.item
             sheetOwner: openSheet
             taskMonitor: root.taskMonitor
             activeOutput: root.activeOutput

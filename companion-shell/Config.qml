@@ -30,6 +30,10 @@ Scope {
     property var effectLayers: []
     property int effectStrength: 55
     property string graphicsQuality: "balanced"
+    property bool graphicsOnBattery: false
+    // Runtime power state is shared by every output and never written to disk.
+    property bool onBatteryPower: false
+    readonly property string effectiveGraphicsQuality: graphicsOnBattery && onBatteryPower ? "simple" : graphicsQuality
     property var surfaceMaterials: ({panel: "inherit", dock: "inherit", widget: "inherit", control: "inherit"})
     property var favoriteThemes: []
     property bool styleApps: false
