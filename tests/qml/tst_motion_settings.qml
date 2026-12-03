@@ -437,6 +437,30 @@ Item {
             compare(sample.offset, 0);
             compare(preview.playing, false);
         }
+        function test_curve_comparison_preserves_baseline_across_recipe_changes() {
+            const preview = part("motionPreview");
+            preview.mode = "gesture";
+            waitForRendering(studio);
+            const sample = part("motionGesturePreview");
+            const inspector = part("motionCurveInspector");
+            sample.replay(0);
+            inspector.pinBaseline();
+            const baseline = inspector.baseline;
+            verify(baseline !== null && inspector.comparable);
+            config.setMotionOption("gestureSettleFactor", 1.6);
+            settleSettings();
+            compare(inspector.baseline, baseline);
+            sample.replay(0);
+            verify(inspector.trace.duration > baseline.duration);
+            verify(part("motionComparisonMetrics").visible);
+            inspector.plotMode = "acceleration";
+            preview.gestureChannel = "dock";
+            compare(inspector.comparable, false);
+            preview.gestureChannel = "sheet";
+            compare(inspector.comparable, true);
+            inspector.clearBaseline();
+            compare(inspector.baseline, null);
+        }
         function test_mechanical_shape_preview_is_opt_in_and_accessible() {
             const preview = part("motionPreview");
             preview.mode = "gesture";

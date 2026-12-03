@@ -8,7 +8,17 @@ import "motion.js" as Recipes
 GridLayout {
     id: settings
     required property var theme
-    readonly property var options: theme.editingOptions
+    // Publish the editor's snapshot outside binding evaluation. Focus changes
+    // in child controls may synchronously read this property during a save.
+    property var options: theme.editingOptions
+    function syncOptions() { if (theme) options = theme.editingOptions; }
+    onThemeChanged: syncOptions()
+    Component.onCompleted: syncOptions()
+    Connections {
+        target: settings.theme
+        ignoreUnknownSignals: true
+        function onEditingOptionsChanged() { settings.syncOptions(); }
+    }
     property bool blurAvailable: false
     signal switchNotifier(bool toShell)
     property var notificationState: null

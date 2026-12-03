@@ -303,6 +303,22 @@ Item {
             spacing: 6
             readonly property var trace: gesturePreview.trace
             property string plotMode: "position"
+            property var baseline: null
+            property string baselineChannel: ""
+            property string baselineScenario: ""
+            readonly property bool comparable: baseline !== null && baselineChannel === preview.gestureChannel
+                && baselineScenario === preview.gestureScenario
+            function pinBaseline() {
+                if (!trace || trace.duration <= 0) return;
+                baseline = trace;
+                baselineChannel = preview.gestureChannel;
+                baselineScenario = preview.gestureScenario;
+            }
+            function clearBaseline() { baseline = null; }
+            function signed(value, digits) {
+                const n = Number(value.toFixed(digits));
+                return (n > 0 ? "+" : "") + n;
+            }
             RowLayout {
                 Layout.fillWidth: true
                 Text {
@@ -335,6 +351,8 @@ Item {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 96
                 readonly property var trace: inspector.trace
+                readonly property var baseline: inspector.comparable ? inspector.baseline : null
+                onBaselineChanged: if (visible) requestPaint()
                 readonly property string plotMode: inspector.plotMode
                 readonly property bool velocityMode: plotMode === "velocity"
                 readonly property bool accelerationMode: plotMode === "acceleration"
@@ -350,19 +368,38 @@ Item {
                 onPaint: {
                     const ctx = getContext("2d");
                     ctx.clearRect(0, 0, width, height);
-                    if (!trace || width <= 16 || height <= 16) return;
+                    if ((!trace && !baseline) || width <= 16 || height <= 16) return;
                     const left = 8, top = 8, w = width - 16, h = height - 16;
-                    const lower = accelerationMode ? trace.minAcceleration : velocityMode ? trace.minVelocity : trace.min;
-                    const upper = accelerationMode ? trace.maxAcceleration : velocityMode ? trace.maxVelocity : trace.max;
-                    const samples = accelerationMode ? trace.accelerations : velocityMode ? trace.velocities : trace.values;
+                    const reference = trace || baseline;
+                    function minimum(item) { return accelerationMode ? item.minAcceleration : velocityMode ? item.minVelocity : item.min; }
+                    function maximum(item) { return accelerationMode ? item.maxAcceleration : velocityMode ? item.maxVelocity : item.max; }
+                    const lower = baseline ? Math.min(minimum(reference), minimum(baseline)) : minimum(reference);
+                    const upper = baseline ? Math.max(maximum(reference), maximum(baseline)) : maximum(reference);
+                    const timeSpan = Math.max(1, reference.duration, baseline ? baseline.duration : 0);
                     const span = Math.max(1, upper - lower);
                     function y(value) { return top + h * (upper - value) / span; }
+                    function draw(item, color, alpha, thickness) {
+                        const samples = accelerationMode ? item.accelerations : velocityMode ? item.velocities : item.values;
+                        ctx.strokeStyle = color;
+                        ctx.globalAlpha = alpha;
+                        ctx.lineWidth = thickness;
+                        ctx.beginPath();
+                        for (let i = 0; i < samples.length; i++) {
+                            const x = left + i * w / (samples.length - 1) * item.duration / timeSpan;
+                            if (i === 0) ctx.moveTo(x, y(samples[i]));
+                            else ctx.lineTo(x, y(samples[i]));
+                        }
+                        if (item.duration < timeSpan)
+                            ctx.lineTo(left + w, y(samples[samples.length - 1]));
+                        ctx.stroke();
+                        ctx.globalAlpha = 1;
+                    }
                     ctx.strokeStyle = guideColor;
                     ctx.globalAlpha = 0.32;
                     ctx.lineWidth = 1;
                     ctx.beginPath();
-                    ctx.moveTo(left, y(velocityMode || accelerationMode ? 0 : trace.target));
-                    ctx.lineTo(left + w, y(velocityMode || accelerationMode ? 0 : trace.target));
+                    ctx.moveTo(left, y(velocityMode || accelerationMode ? 0 : reference.target));
+                    ctx.lineTo(left + w, y(velocityMode || accelerationMode ? 0 : reference.target));
                     ctx.stroke();
                     for (let i = 0; i <= 4; i++) {
                         const x = left + i * w / 4;
@@ -372,27 +409,54 @@ Item {
                         ctx.stroke();
                     }
                     ctx.globalAlpha = 1;
-                    ctx.strokeStyle = plotColor;
-                    ctx.lineWidth = 2;
                     ctx.lineJoin = "round";
-                    ctx.beginPath();
-                    for (let i = 0; i < samples.length; i++) {
-                        const x = left + i * w / (samples.length - 1);
-                        if (i === 0) ctx.moveTo(x, y(samples[i]));
-                        else ctx.lineTo(x, y(samples[i]));
-                    }
-                    ctx.stroke();
-                    if (trace.duration > 0 && !accelerationMode && (velocityMode || trace.overshoot > 0)) {
+                    if (baseline) draw(baseline, guideColor, 0.65, 1.5);
+                    if (trace) draw(trace, plotColor, 1, 2);
+                    if (trace && trace.duration > 0 && !accelerationMode && (velocityMode || trace.overshoot > 0)) {
                         const time = velocityMode ? trace.peakTime : trace.overshootTime;
                         const value = velocityMode
                             ? (Math.abs(trace.minVelocity) >= Math.abs(trace.maxVelocity) ? trace.minVelocity : trace.maxVelocity)
                             : (trace.values[0] > trace.target ? trace.min : trace.max);
                         ctx.fillStyle = plotColor;
                         ctx.beginPath();
-                        ctx.arc(left + time / trace.duration * w, y(value), 3, 0, Math.PI * 2);
+                        ctx.arc(left + time / timeSpan * w, y(value), 3, 0, Math.PI * 2);
                         ctx.fill();
                     }
                 }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                TouchButton {
+                    objectName: "motionPinBaseline"
+                    theme: preview.theme
+                    Layout.fillWidth: true
+                    enabled: inspector.trace !== null && inspector.trace.duration > 0
+                    text: "비교 기준 저장"
+                    onClicked: inspector.pinBaseline()
+                }
+                TouchButton {
+                    objectName: "motionClearBaseline"
+                    theme: preview.theme
+                    Layout.fillWidth: true
+                    enabled: inspector.baseline !== null
+                    text: "기준 지우기"
+                    onClicked: inspector.clearBaseline()
+                }
+            }
+            Text {
+                objectName: "motionComparisonMetrics"
+                Layout.fillWidth: true
+                visible: inspector.baseline !== null
+                text: !inspector.comparable ? "기준과 같은 영역·시나리오를 선택하세요."
+                    : !inspector.trace ? "비교 기준 유지 · 새 설정에서 동일 입력을 재생하세요."
+                    : "회색 기준 / 강조색 현재 · 시간 "
+                        + inspector.signed(inspector.trace.duration - inspector.baseline.duration, 0) + " ms · 반동 "
+                        + inspector.signed(inspector.trace.overshoot - inspector.baseline.overshoot, 1) + " px · 최대 속도 "
+                        + inspector.signed(inspector.trace.peakSpeed - inspector.baseline.peakSpeed, 0) + " px/s"
+                wrapMode: Text.Wrap
+                color: preview.theme.secondary
+                font.family: preview.theme.fontFamily
+                font.pixelSize: preview.theme.typeScale.caption
             }
             // Keep the plot static during playback; the lightweight slider
             // below tracks time without repainting the entire Canvas.
