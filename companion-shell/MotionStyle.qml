@@ -101,6 +101,10 @@ QtObject {
         return milliseconds;
     }
 
+    function boundedGesturePlan(from, to, velocity, role, lower, upper) {
+        return Motion.boundedKineticPlan(resolved, from, to, velocity, gestureTime(from, to, velocity, role),
+            role, lower, upper);
+    }
     function gesturePlan(from, to, velocity, role, applyFactor) {
         return Motion.kineticPlan(resolved, from, to, velocity, gestureTime(from, to, velocity, role, applyFactor), role);
     }

@@ -179,7 +179,8 @@ FocusScope {
             backAlignmentX = 0;
             clearBackPreview();
         } else {
-            const primary = motion.gesturePlan(restingX, 0, velocity || 0, "settle");
+            const primary = motion.boundedGesturePlan(restingX, 0, velocity || 0, "settle",
+                Math.min(0, restingX), Math.max(restingX, panel.width * 0.35));
             const duration = primary.duration || (Math.abs(backAlignmentX) > 0.001 ? motion.duration("settle") : 0);
             const alignment = Motion.kineticPlan(motion.resolved, backAlignmentX, 0, 0, duration, "settle");
             horizontalRebound.start([primary, alignment]);

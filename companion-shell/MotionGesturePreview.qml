@@ -174,7 +174,8 @@ Item {
         const target = departing && style.spatial ? exitDirection * limit : 0;
         status = departing ? "완료 · 단조 퇴장" : committed ? "완료 · 체험용 복귀" : "취소 · 정착";
         parkedAtExit = departing && target !== 0;
-        lastPlan = style.gesturePlan(resting, target, lastVelocity, departing ? "exit" : "settle");
+        lastPlan = style.boundedGesturePlan(resting, target, lastVelocity, departing ? "exit" : "settle",
+            Math.min(-limit, resting), Math.max(limit, resting));
         playhead = lastPlan.duration > 0 ? 0 : 1;
         driver.start([lastPlan], playbackRate);
     }
@@ -304,7 +305,8 @@ Item {
         color: demo.theme.secondary
         font.family: demo.theme.fontFamily
         font.pixelSize: demo.theme.typeScale.caption
-        text: "속도 " + Math.round(swipe.active ? swipe.visualVelocity * demo.response.gain : demo.lastVelocity) + " px/s"
+        text: "속도 " + Math.round(swipe.active ? demo.style.boundaryVelocity(demo.response, swipe.visualVelocity) : demo.lastVelocity)
+            + " px/s" + (demo.lastPlan && demo.lastPlan.collisions !== undefined ? " · 충돌 " + demo.lastPlan.collisions : "")
     }
     SwipeGesture {
         id: swipe

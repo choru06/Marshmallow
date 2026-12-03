@@ -1442,7 +1442,8 @@ Scope {
             if (!dockMotion.spatial) restingSwipeOffset = 0;
             else {
                 const v = velocity || 0;
-                dockReboundMotion.start([dockMotion.gesturePlan(restingSwipeOffset, 0, v, "settle")]);
+                dockReboundMotion.start([dockMotion.boundedGesturePlan(restingSwipeOffset, 0, v, "settle",
+                    Math.min(-88, restingSwipeOffset), Math.max(64, restingSwipeOffset))]);
             }
         }
         KineticDriver {

@@ -673,6 +673,23 @@ Item {
             sample.seek(0.2);
             compare(sample.offset, 0);
         }
+        function test_collision_preview_uses_bounded_trajectory() {
+            const preview = part("motionPreview");
+            preview.mode = "gesture";
+            preview.gestureKind = "swipe";
+            config.setMotionOption("gestureCollision", 0.8);
+            config.setMotionOption("gestureSpringModel", "mechanical");
+            config.setMotionOption("gestureDampingRatio", 0.2);
+            settleSettings();
+            const sample = part("motionGesturePreview");
+            sample.replay(2000);
+            verify(sample.lastPlan.collisions !== undefined);
+            for (const t of [0,0.1,0.2,0.3,0.5,0.8,1]) {
+                sample.seek(t);
+                verify(Math.abs(sample.offset) <= sample.limit + 0.001);
+            }
+            compare(sample.offset, 0);
+        }
         function test_liquid_shader_has_safe_software_fallback() {
             const preview = part("motionPreview");
             preview.mode = "gesture";

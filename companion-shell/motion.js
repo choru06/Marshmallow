@@ -62,6 +62,7 @@ var controls = [
     { key: "gestureMomentum", label: "제스처 관성 전달", description: "손을 놓는 순간의 속도를 복귀와 퇴장에 얼마나 전달할지 조절합니다.", min: 0, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
     { key: "gestureSpring", label: "제스처 반동", description: "복귀 시 탄성 진동의 크기입니다. 0이면 단조롭게 정착합니다.", min: 0, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
     { key: "springFrequency", label: "스프링 진동수", description: "물리 곡선의 진동 간격입니다. 높을수록 짧은 간격으로 되튑니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
+    { key: "gestureCollision", label: "경계 충돌 반발", description: "복귀 중 이동 한계에 닿을 때 운동량을 제한적으로 반사합니다. 0이면 기존 복귀입니다.", min: 0, max: 0.8, step: 0.05, defaultValue: 0, unit: "", group: "제스처 물리" },
     { key: "gestureBoundarySoftness", label: "경계 부드러움", description: "독·패널·앱 목록에서 이동 한계에 가까워질수록 속도를 부드럽게 줄입니다. 0은 기존 고정 경계입니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "제스처 물리" },
     { key: "gestureResistance", label: "당김 저항", description: "완료 거리를 넘은 움직임을 고무줄처럼 부드럽게 제한합니다. 0이면 선형입니다.", min: 0, max: 2, step: 0.1, defaultValue: 0.4, unit: "×", group: "제스처 물리" },
     { key: "gestureSettleFactor", label: "제스처 정착 시간", description: "손을 놓은 뒤의 이동 시간만 조절합니다. 제스처 판정에는 영향을 주지 않습니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
@@ -706,6 +707,64 @@ function kineticPlan(resolved, from, to, velocity, milliseconds, role) {
         curve: gestureCurve(resolved, start, end, velocity, duration, role) };
 }
 
+// Finite normalized spring with hard-wall restitution. Only opt-in
+// settlement uses this model; exit paths and normal gesture decisions remain
+// unchanged. 96 Hermite segments are built once from 768 integration steps.
+function boundedKineticPlan(resolved, from, to, velocity, milliseconds, role, lower, upper) {
+    var base = kineticPlan(resolved, from, to, velocity, milliseconds, role);
+    var restitution = bounded(resolved.gestureCollision, 0, 0, 0.8);
+    if (restitution <= 0 || role !== "settle" || base.duration === 0
+            || resolved.gestureSpring <= 0 || resolved.curveChoice === "smooth" || resolved.curveChoice === "snappy"
+            || !Number.isFinite(lower) || !Number.isFinite(upper) || upper - lower < 0.001
+            || from < lower || from > upper || to < lower || to > upper) return base;
+    var span = upper - lower;
+    var lo = (lower - to) / span, hi = (upper - to) / span;
+    var x = (from - to) / span;
+    var v = bounded(velocity * resolved.gestureMomentum * base.duration / (1000 * span), 0, -6, 6);
+    var omega = bounded(10 * resolved.springFrequency * Math.sqrt(resolved.gestureStiffness / resolved.gestureMass), 10, 2.5, 28);
+    var zeta = resolved.gestureSpringModel === "mechanical" ? resolved.gestureDampingRatio : 0.25 + resolved.damping * 0.9;
+    zeta = bounded(zeta / Math.sqrt(Math.max(0.25, resolved.gestureSpring)), 0.65, 0.1, 2);
+    var extra = bounded(resolved.gestureNonlinearDamping, 0, 0, 1);
+    var segments = 96, substeps = 8, dt = 1 / (segments * substeps);
+    var samples = [from], collisions = 0;
+    for (var i = 1; i <= segments * substeps; ++i) {
+        // Semi-implicit Euler is stable at this bounded omega*dt. The
+        // collision step reflects only the outward normal and removes energy.
+        v = bounded(v + (-omega * omega * x - 2 * zeta * omega * v - extra * 1.5 * v * Math.abs(v)) * dt, 0, -12, 12);
+        x += v * dt;
+        if (x < lo) {
+            x = Math.min(hi, lo + (lo - x) * restitution);
+            if (v < 0) { v = -v * restitution; collisions++; }
+        } else if (x > hi) {
+            x = Math.max(lo, hi - (x - hi) * restitution);
+            if (v > 0) { v = -v * restitution; collisions++; }
+        }
+        if (i % substeps === 0) {
+            var t = i / (segments * substeps), u = Math.max(0, (t - 0.8) / 0.2);
+            var tail = 1 - u*u*u*(10 + u*(-15 + 6*u));
+            samples.push(i === segments * substeps ? to : bounded(to + x * span * tail, to, lower, upper));
+        }
+    }
+    // Shape-preserving tangents prevent cubic interpolation from tunnelling
+    // through a wall between samples. Impact is resolved at the fixed-step
+    // scale; the display spline smooths the discontinuity within a segment.
+    var secants = [], tangents = [0], points = [], delta = to - from;
+    for (var i = 0; i < segments; ++i) secants[i] = samples[i + 1] - samples[i];
+    tangents[0] = secants[0];
+    for (var i = 1; i < segments; ++i) {
+        var a = secants[i - 1], b = secants[i];
+        tangents[i] = a * b > 0 ? 2 * a * b / (a + b) : 0;
+    }
+    tangents[segments] = 0;
+    for (var i = 0; i < segments; ++i) {
+        var p = (samples[i] - from) / delta, q = (samples[i + 1] - from) / delta;
+        points.push((i + 1 / 3) / segments, p + tangents[i] / (3 * delta),
+            (i + 2 / 3) / segments, q - tangents[i + 1] / (3 * delta),
+            (i + 1) / segments, i === segments - 1 ? 1 : q);
+    }
+    return {from: from, to: to, duration: base.duration, curve: points, collisions: collisions};
+}
+
 function samplePlan(plan, milliseconds) {
     if (plan.duration === 0 || milliseconds >= plan.duration) return plan.to;
     var progress = sampleKinetic(plan.curve, Math.max(0, milliseconds) / plan.duration);
@@ -970,6 +1029,7 @@ function resolve(settings, channel) {
         // Only this channel's overrides enter its signature. Editing the
         // notification spring must not interrupt a dock or button animation.
         gestureSpring: value(settings, "gestureSpring") * (value(settings, channel + "GestureSpring") ?? 1),
+        gestureCollision: ["dock", "sheet", "launcher"].includes(channel) ? value(settings, "gestureCollision") : 0,
         gestureBoundarySoftness: ["dock", "sheet", "launcher"].includes(channel) ? value(settings, "gestureBoundarySoftness") : 0,
         gestureResistance: Math.min(2, value(settings, "gestureResistance") * (value(settings, channel + "GestureResistance") ?? 1)),
         springFrequency: value(settings, "springFrequency"),

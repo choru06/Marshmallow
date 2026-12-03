@@ -72,7 +72,8 @@ ColumnLayout {
         categoryReleaseTurn.stop();
         if (gestureRebound.running) return;
         if (launcherMotion.spatial) {
-            gestureRebound.start([launcherMotion.gesturePlan(gridFrame.restingDrag, 0, velocity || 0, "settle")]);
+            gestureRebound.start([launcherMotion.boundedGesturePlan(gridFrame.restingDrag, 0, velocity || 0, "settle",
+                Math.min(-28, gridFrame.restingDrag), Math.max(28, gridFrame.restingDrag))]);
         } else gridFrame.restingDrag = 0;
     }
     property string category: ""
@@ -111,7 +112,8 @@ ColumnLayout {
             // Preserve the full horizontal pose even when ordinary entrances
             // are fade-only. No unrelated vertical/scale jump on a swipe.
             gridFrame.settleOffset = carry;
-            categoryKinetic.start([launcherMotion.gesturePlan(carry, 0, velocity, "settle")]);
+            categoryKinetic.start([launcherMotion.boundedGesturePlan(carry, 0, velocity, "settle",
+                Math.min(-28, carry), Math.max(28, carry))]);
         } else if (enteringSpatial) {
             gridFrame.settleOffset = direction * launcherMotion.entryX;
             gridFrame.settleY = launcherMotion.entryY;

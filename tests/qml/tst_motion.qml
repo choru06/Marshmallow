@@ -78,6 +78,27 @@ Item {
             compare(TestFileStore.reentrantOperations, 0, "native FileView callbacks are never reentered");
         }
 
+        function test_collision_plan_reflects_and_stays_inside_wall() {
+            const options = {motionOverrides: {gestureCollision: 0.7, gestureSpringModel: "mechanical",
+                gestureDampingRatio: 0.2, springFrequency: 1.5}};
+            const recipe = Motion.resolve(options, "sheet");
+            const plan = Motion.boundedKineticPlan(recipe, 40, 0, -1000, 400, "settle", 0, 50);
+            verify(plan.collisions > 0);
+            compare(Motion.samplePlan(plan, 0), 40);
+            compare(Motion.samplePlan(plan, 400), 0);
+            compare(Motion.samplePlanVelocity(plan, 400), 0);
+            for (let i = 0; i <= 400; i++) {
+                const x = Motion.samplePlan(plan, i);
+                verify(x >= -1e-7 && x <= 50.0000001);
+                verify(Number.isFinite(Motion.samplePlanVelocity(plan, i)));
+            }
+            const exit = Motion.boundedKineticPlan(recipe, 40, 0, -1000, 400, "exit", 0, 50);
+            compare(exit, Motion.kineticPlan(recipe, 40, 0, -1000, 400, "exit"));
+            options.motionOverrides.gestureCollision = 0;
+            const normal = Motion.resolve(options, "sheet");
+            compare(Motion.boundedKineticPlan(normal, 40, 0, -1000, 400, "settle", 0, 50),
+                Motion.kineticPlan(normal, 40, 0, -1000, 400, "settle"));
+        }
         function test_pinch_pose_composes_scale_and_bounds_all_axes() {
             const a = Motion.pinchPose([0, 0, 0, 0], 1.2, 20, 15, -10, 1, 1, 1, 30, 30);
             fuzzyCompare(Math.exp(a[2]), 1.2, 1e-8);
