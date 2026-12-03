@@ -17,6 +17,7 @@ TestCase {
         width: test.width
         theme: config
     }
+    Component { id: lazyAppearance; Shell.AppearanceSettings { width: 800; theme: config; selectedSection: "widgets" } }
     readonly property var store: findChild(config, "settingsStore")
     SignalSpy { id: pinnedSpy; target: config; signalName: "pinnedAppsChanged" }
     SignalSpy { id: layersSpy; target: config; signalName: "effectLayersChanged" }
@@ -228,6 +229,22 @@ TestCase {
         flushAll();
         compare(config.flavour, "Mint");
         compare(config.reducedMotion, false);
+    }
+    function test_sections_are_built_when_first_shown_and_then_kept() {
+        const page = createTemporaryObject(lazyAppearance, test);
+        verify(findChild(page, "widgetBoardChoices") !== null);
+        compare(findChild(page, "themeStudio"), null, "opening 위젯 does not build the theme studio");
+        compare(findChild(page, "presetSettings"), null);
+        page.selectedSection = "profiles";
+        const presets = findChild(page, "presetSettings");
+        verify(presets !== null);
+        verify(presets.applyWithUndo(() => config.applyPreset("planner"), "하루 계획"));
+        flushAll();
+        page.selectedSection = "appearance";
+        verify(findChild(page, "themeStudio") !== null);
+        page.selectedSection = "profiles";
+        compare(findChild(page, "presetSettings"), presets, "a visited section keeps its state");
+        verify(presets.canUndo);
     }
     function test_unrelated_save_notifies_only_what_changed() {
         config.setOptions({effectLayers: ["prism"], pinnedApps: ["firefox"], colorMode: "accent", customAccent: "#3978BA"});
