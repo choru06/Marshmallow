@@ -411,6 +411,13 @@ Item {
             tryCompare(sampleState, "page", "capture");
             tryVerify(() => findChild(widget, "captureStart") !== null);
             verify(child("captureStart").enabled);
+            // A capture failure reads and is announced as an error (P29).
+            sampleState.captureTool.errorMessage = "캡처 도구를 실행하지 못했습니다. 다시 시도하세요.";
+            const error = child("captureError");
+            verify(error.visible);
+            compare(error.Accessible.role, Accessible.AlertMessage);
+            compare(error.color, sampleTheme.berry);
+            sampleState.captureTool.errorMessage = "";
         }
         function test_surface_small_tools_all_tabs_and_escape() {
             create(surfaceComponent, {width: 300, height: 240});
