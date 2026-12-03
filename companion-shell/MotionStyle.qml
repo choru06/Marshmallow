@@ -83,7 +83,15 @@ QtObject {
     }
 
     function gesturePlan(from, to, velocity, role, applyFactor) {
-        const milliseconds = spatial ? duration(role) * (applyFactor === false ? 1 : resolved.gestureSettleFactor) : 0;
+        let milliseconds = spatial ? duration(role) : 0;
+        if (spatial && applyFactor !== false) {
+            // The release is a spatial operation even if ordinary entry/exit
+            // was configured as fade-only; geometry must not snap at release.
+            const raw = resolved.durations[role] || resolved.durations.settle;
+            const scaled = theme && typeof theme.duration === "function"
+                ? theme.duration(raw) : raw / resolved.speed;
+            milliseconds = Motion.gestureDuration(resolved, from, to, velocity, scaled, role);
+        }
         return Motion.kineticPlan(resolved, from, to, velocity, milliseconds, role);
     }
 

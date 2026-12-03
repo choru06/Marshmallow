@@ -13,6 +13,7 @@ Item {
     Component { id: configFactory; Shell.Config {} }
     Component { id: styleFactory; Shell.MotionStyle {} }
     Component { id: kineticFactory; Shell.KineticDriver {} }
+    Component { id: transitionFactory; Shell.MotionTransition {} }
     Component {
         id: animationFactory
         Item {
@@ -75,6 +76,72 @@ Item {
             wait(0);
             tryCompare(theme, "savingSettings", false);
             compare(TestFileStore.reentrantOperations, 0, "native FileView callbacks are never reentered");
+        }
+
+        function test_velocity_duration_is_bounded_and_independent_of_exit_factor() {
+            const resolved = Motion.resolve({motionOverrides: {gestureVelocityTiming: 1, gestureExitFactor: 1.5}}, "sheet");
+            compare(Motion.gestureDuration(resolved, 60, 0, 0, 300, "settle"), 300);
+            compare(Motion.gestureDuration(resolved, 60, 0, 900, 300, "settle"), 300);
+            const fast = Motion.gestureDuration(resolved, 60, 0, -4000, 300, "settle");
+            verify(fast >= 165 && fast < 240);
+            compare(Motion.gestureDuration(resolved, 60, 0, 0, 300, "exit"), 450);
+            const fixed = Motion.resolve({motionOverrides: {gestureVelocityTiming: 0}}, "sheet");
+            compare(Motion.gestureDuration(fixed, 60, 0, -4000, 300, "settle"), 300);
+            const fadeOnly = style(config({fades: false, motionOverrides: {entryStyle: "fade", exitStyle: "fade"}}), "sheet");
+            compare(fadeOnly.duration("exit"), 0);
+            verify(fadeOnly.gesturePlan(20, 240, 500, "exit").duration > 0);
+        }
+        function test_trace_matches_curve_derivative_and_samples() {
+            const resolved = Motion.resolve({}, "sheet");
+            const plan = Motion.kineticPlan(resolved, 60, 0, -400, 300, "settle");
+            const trace = Motion.planTrace(plan);
+            compare(trace.values.length, 97);
+            compare(trace.values[0], 60);
+            compare(trace.values[96], 0);
+            compare(trace.duration, 300);
+            verify(trace.peakSpeed >= Math.abs(trace.initialVelocity));
+            compare(Motion.samplePlanVelocity(plan, 300), 0);
+            for (let time = 1; time < 300; time += 3) {
+                const numerical = (Motion.samplePlan(plan, time + 0.001) - Motion.samplePlan(plan, time - 0.001)) / 0.002 * 1000;
+                fuzzyCompare(Motion.samplePlanVelocity(plan, time), numerical, 0.01);
+            }
+            const nearZero = Motion.kineticCurve(-1.5, 0.000001, 0.35, 1);
+            const zero = Motion.kineticCurve(-1.5, 0, 0.35, 1);
+            for (let i = 0; i <= 100; i++)
+                fuzzyCompare(Motion.sampleKinetic(nearZero, i / 100), Motion.sampleKinetic(zero, i / 100), 0.0001);
+        }
+        function test_regrabbing_a_transition_preserves_current_pose() {
+            const theme = config({speed: 0.5, motionOverrides: {dockFactor: 2, entryStyle: "slide", exitStyle: "sink"}});
+            const motion = style(theme, "dock");
+            const pose = createTemporaryObject(transitionFactory, root, {style: motion, shown: true});
+            verify(pose !== null);
+            pose.settle();
+            pose.shown = false;
+            wait(70);
+            verify(pose.running && pose.poseY > 0);
+            const before = [pose.poseX, pose.poseY, pose.poseScale, pose.fadeAmount, pose.reveal];
+            pose.trackProgress = 0;
+            pose.tracking = true;
+            compare([pose.poseX, pose.poseY, pose.poseScale, pose.fadeAmount, pose.reveal], before);
+            pose.trackProgress = 0.5;
+            fuzzyCompare(pose.poseY, before[1] * 0.5, 0.0001);
+            pose.tracking = false;
+            pose.shown = true;
+            tryCompare(pose, "running", false, 2500);
+            compare(pose.poseY, 0);
+            compare(pose.poseScale, 1);
+            compare(pose.reveal, 1);
+        }
+        function test_driver_does_not_restart_after_synchronous_stop() {
+            const driver = createTemporaryObject(kineticFactory, root);
+            const plan = Motion.kineticPlan(Motion.resolve({}, "sheet"), 40, 0, 0, 200, "settle");
+            let calls = 0;
+            driver.sampled.connect(() => { calls++; driver.stop(); });
+            driver.start([plan]);
+            compare(calls, 1);
+            compare(driver.running, false);
+            wait(80);
+            compare(calls, 1);
         }
 
         function test_drag_resistance_is_symmetric_continuous_and_preserves_velocity() {

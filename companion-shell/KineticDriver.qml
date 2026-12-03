@@ -12,6 +12,9 @@ QtObject {
     property var plans: []
     readonly property bool running: clock.running
     signal sampled(var values)
+    // Increment on every interruption to prevent an old synchronous sampled
+    // callback from starting its clock after the consumer already stopped it.
+    property int generation: 0
 
     function sample(progress) {
         if (!plans.length) return;
@@ -19,17 +22,21 @@ QtObject {
         sampled(plans.map(plan => Motion.samplePlan(plan, elapsed)));
     }
     function stop() {
+        generation++;
         clock.stop();
         plans = [];
+        milliseconds = 0;
     }
     function start(nextPlans) {
         stop();
+        const run = generation;
         phase = 0;
-        plans = nextPlans;
+        plans = nextPlans.slice();
         milliseconds = plans.reduce((largest, plan) => Math.max(largest, plan.duration), 0);
         sample(0);
+        if (generation !== run) return;
         if (milliseconds > 0) clock.start();
-        else sample(1);
+        else plans = [];
     }
     onPhaseChanged: sample(phase)
 
@@ -40,6 +47,10 @@ QtObject {
         to: 1
         duration: root.milliseconds
         easing.type: Easing.Linear
-        onFinished: root.sample(1)
+        onFinished: {
+            const run = root.generation;
+            root.sample(1);
+            if (run === root.generation) root.plans = [];
+        }
     }
 }

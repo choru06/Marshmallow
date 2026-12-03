@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import "motion.js" as Motion
 
 // An isolated sandbox: identical drag/velocity policy and rebound engine,
 // but committing a demonstration never opens an app or dismisses a panel.
@@ -11,6 +12,8 @@ Item {
     property real resting: 0
     property real startOffset: 0
     property real lastVelocity: 0
+    property var lastPlan: null
+    readonly property var trace: lastPlan ? Motion.planTrace(lastPlan) : null
     property string status: "좌우로 밀어 보세요"
     readonly property real limit: Math.max(0, (width - sample.width) / 2 - 6)
     readonly property var response: style.dragResponse(swipe.translation, swipe.commitDistance)
@@ -27,25 +30,33 @@ Item {
         resting = 0;
         startOffset = 0;
         lastVelocity = 0;
+        lastPlan = null;
         status = "좌우로 밀어 보세요";
     }
     function release(velocity, committed) {
         lastVelocity = Number.isFinite(velocity) ? velocity : 0;
         status = committed ? "완료 · 체험용 복귀" : "취소 · 정착";
-        driver.start([style.gesturePlan(resting, 0, lastVelocity, "settle")]);
+        lastPlan = style.gesturePlan(resting, 0, lastVelocity, "settle");
+        driver.start([lastPlan]);
     }
     function finish(committed) {
         const velocity = Math.abs(resting) >= limit ? 0 : swipe.visualVelocity * response.gain;
         release(velocity, committed);
     }
-    function replay() {
+    function replay(velocity) {
         reset();
         resting = style.spatial ? Math.min(limit, swipe.commitDistance * 0.8) : 0;
-        release(-500, false);
+        release(style.spatial ? (Number.isFinite(velocity) ? velocity : -500) : 0, false);
     }
     Component.onCompleted: ready = true
     onVisibleChanged: if (ready && !visible) reset()
 
+    Timer {
+        id: releaseFallback
+        interval: 0
+        onTriggered: if (!swipe.pressed && !swipe.active && !driver.running && demo.resting !== 0)
+            demo.release(0, false)
+    }
     KineticDriver {
         id: driver
         onSampled: values => demo.resting = values[0]
@@ -128,7 +139,9 @@ Item {
             driver.stop();
             demo.startOffset = demo.resting;
         } else if (!active && !driver.running && demo.resting !== 0) {
-            demo.release(0, false);
+            // The terminal signal may still be in flight; do not overwrite
+            // its captured velocity with a synthetic zero-speed return.
+            releaseFallback.restart();
         }
         onActiveChanged: if (!active) demo.resting = demo.live
         onCanceled: demo.finish(false)

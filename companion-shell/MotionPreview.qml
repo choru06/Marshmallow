@@ -271,6 +271,104 @@ Item {
                 }
             }
         }
+        ColumnLayout {
+            id: inspector
+            objectName: "motionCurveInspector"
+            visible: preview.mode === "gesture"
+            Layout.fillWidth: true
+            spacing: 6
+            readonly property var trace: gesturePreview.trace
+            RowLayout {
+                Layout.fillWidth: true
+                Text {
+                    Layout.fillWidth: true
+                    text: "정착 곡선"
+                    color: preview.theme.ink
+                    font.family: preview.theme.fontFamily
+                    font.pixelSize: preview.theme.typeScale.control
+                    font.weight: Font.DemiBold
+                }
+                Text {
+                    text: inspector.trace ? inspector.trace.duration + " ms" : "—"
+                    color: preview.theme.secondary
+                    font.family: preview.theme.fontFamily
+                    font.pixelSize: preview.theme.typeScale.caption
+                }
+            }
+            Canvas {
+                id: curvePlot
+                objectName: "motionCurvePlot"
+                Layout.fillWidth: true
+                Layout.preferredHeight: 96
+                readonly property var trace: inspector.trace
+                readonly property color plotColor: preview.theme.berry
+                readonly property color guideColor: preview.theme.secondary
+                onTraceChanged: if (visible) requestPaint()
+                onPlotColorChanged: if (visible) requestPaint()
+                onGuideColorChanged: if (visible) requestPaint()
+                onWidthChanged: if (visible) requestPaint()
+                onHeightChanged: if (visible) requestPaint()
+                onVisibleChanged: if (visible) requestPaint()
+                onPaint: {
+                    const ctx = getContext("2d");
+                    ctx.clearRect(0, 0, width, height);
+                    if (!trace || width <= 16 || height <= 16) return;
+                    const left = 8, top = 8, w = width - 16, h = height - 16;
+                    const span = Math.max(1, trace.max - trace.min);
+                    function y(value) { return top + h * (trace.max - value) / span; }
+                    ctx.strokeStyle = guideColor;
+                    ctx.globalAlpha = 0.32;
+                    ctx.lineWidth = 1;
+                    ctx.beginPath();
+                    ctx.moveTo(left, y(trace.target));
+                    ctx.lineTo(left + w, y(trace.target));
+                    ctx.stroke();
+                    for (let i = 0; i <= 4; i++) {
+                        const x = left + i * w / 4;
+                        ctx.beginPath();
+                        ctx.moveTo(x, top);
+                        ctx.lineTo(x, top + h);
+                        ctx.stroke();
+                    }
+                    ctx.globalAlpha = 1;
+                    ctx.strokeStyle = plotColor;
+                    ctx.lineWidth = 2;
+                    ctx.lineJoin = "round";
+                    ctx.beginPath();
+                    for (let i = 0; i < trace.values.length; i++) {
+                        const x = left + i * w / (trace.values.length - 1);
+                        if (i === 0) ctx.moveTo(x, y(trace.values[i]));
+                        else ctx.lineTo(x, y(trace.values[i]));
+                    }
+                    ctx.stroke();
+                }
+            }
+            Text {
+                objectName: "motionCurveMetrics"
+                Layout.fillWidth: true
+                text: inspector.trace ? "최대 반동 " + inspector.trace.overshoot.toFixed(1) + " px · 최대 속도 약 "
+                    + Math.round(inspector.trace.peakSpeed) + " px/s" : "스와이프하거나 재생하여 곡선을 확인하세요."
+                color: preview.theme.secondary
+                font.family: preview.theme.fontFamily
+                font.pixelSize: preview.theme.typeScale.caption
+                wrapMode: Text.Wrap
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                TouchButton {
+                    theme: preview.theme
+                    Layout.fillWidth: true
+                    text: "느린 복귀"
+                    onClicked: gesturePreview.replay(0)
+                }
+                TouchButton {
+                    theme: preview.theme
+                    Layout.fillWidth: true
+                    text: "빠른 복귀"
+                    onClicked: gesturePreview.replay(-1400)
+                }
+            }
+        }
         RowLayout {
             Layout.fillWidth: true
             spacing: 8

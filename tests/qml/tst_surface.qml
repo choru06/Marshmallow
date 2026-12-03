@@ -191,9 +191,14 @@ Item {
             const touch = begin(back, 125, 0);
             verify(surface.dragX > 30);
             const held = surface.dragX;
-            release(touch);
+            // release() waits 30ms, enough for a short test animation to have
+            // travelled significantly. Capture the synchronous handoff first.
+            touch.sequence.release(0, root, touch.x, touch.y).commit();
+            pendingTouch = null;
             compare(state.page, "controls");
             fuzzyCompare(surface.dragX, held, 2);
+            wait(30);
+            verify(surface.dragX < held, "the new page has begun its return");
             tryCompare(surface, "dragX", 0, 2000);
         }
         function test_reduced_motion_keeps_the_gesture() {

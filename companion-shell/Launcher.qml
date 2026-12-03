@@ -101,13 +101,17 @@ ColumnLayout {
         appMenu.close();
         finishMotion();
         category = categories[index][0];
-        if (enteringSpatial) {
-            gridFrame.settleOffset = gesture ? carry : direction * launcherMotion.entryX;
+        if (gesture && launcherMotion.spatial) {
+            // Preserve the full horizontal pose even when ordinary entrances
+            // are fade-only. No unrelated vertical/scale jump on a swipe.
+            gridFrame.settleOffset = carry;
+            categoryKinetic.start([launcherMotion.gesturePlan(carry, 0, velocity, "settle")]);
+        } else if (enteringSpatial) {
+            gridFrame.settleOffset = direction * launcherMotion.entryX;
             gridFrame.settleY = launcherMotion.entryY;
             gridFrame.settleScale = launcherMotion.entryScale;
             categoryEnter.restart();
-            if (gesture) categoryKinetic.start([launcherMotion.gesturePlan(carry, 0, velocity, "enter")]);
-            else categoryX.restart();
+            categoryX.restart();
         }
         if (launcherMotion.fade) {
             gridFrame.opacity = 1 - (1 - launcherMotion.entryOpacity) * 0.25;

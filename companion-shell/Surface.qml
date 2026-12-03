@@ -82,6 +82,9 @@ FocusScope {
     property real restingY: 0
     property real gestureBaseX: 0
     property real gestureBaseY: 0
+    // Page model and displayedPage may notify in different orders. A guarded
+    // handoff keeps the painted pose stable throughout both notifications.
+    property bool backHandoff: false
     // Input remains direct up to the detent; paint resistance thereafter
     // uses the same value on the last drag frame and the first release frame.
     readonly property var verticalResponse: motion.dragResponse(dismissGesture.translation, dismissGesture.commitDistance)
@@ -190,23 +193,27 @@ FocusScope {
         const previousPage = stateModel.page;
         const carry = fromSwipe === true && positionalMotion ? liveX : 0;
         const velocity = carry > 0 && carry < panel.width * 0.35 ? backSwipe.visualVelocity * horizontalResponse.gain : 0;
-        stateModel.openPage(backPage);
-        // Changing pages cancels old gestures synchronously. Hand the released
-        // horizontal pose back to the *new* page, rather than replaying a second
-        // canned slide from a different position.
-        if (fromSwipe === true && stateModel.page !== previousPage && positionalMotion) {
+        backHandoff = fromSwipe === true && positionalMotion;
+        if (backHandoff) {
+            horizontalRebound.stop();
+            restingX = carry;
             pageSlide.stop();
             pageOffset = 0;
+        }
+        stateModel.openPage(backPage);
+        const handedOff = backHandoff && stateModel.page !== previousPage;
+        backHandoff = false;
+        if (handedOff) {
             restingX = carry;
             returnHorizontal(velocity);
-        }
+        } else if (fromSwipe === true) returnHorizontal(0);
     }
     // Rotation, interruption and a new page never complete an old gesture.
     onWidthChanged: cancelGestures()
     onHeightChanged: cancelGestures()
     Connections {
         target: view.stateModel
-        function onPageChanged() { if (view.stateModel.page !== "") view.cancelGestures(); }
+        function onPageChanged() { if (view.stateModel.page !== "" && !view.backHandoff) view.cancelGestures(); }
     }
 
     // True once the opening motion has finished, so later size changes can animate.
@@ -214,13 +221,15 @@ FocusScope {
     Component.onCompleted: settled = reveal >= 1
     onRevealChanged: if (reveal >= 1) settled = true; else if (reveal <= 0) settled = false
     onShownChanged: {
-        cancelGestures();
+        if (!backHandoff) cancelGestures();
         if (settled) {
             pageFade.restart();
             // Set here: this handler can run before a binding on the animation
             // has seen the new page, which reversed the slide's direction.
-            pageSlide.from = positionalMotion ? motion.travel * (shown === "controls" || shown === "appearance" ? -2 : 2) : 0;
-            pageSlide.restart();
+            if (!backHandoff) {
+                pageSlide.from = positionalMotion ? motion.travel * (shown === "controls" || shown === "appearance" ? -2 : 2) : 0;
+                pageSlide.restart();
+            }
         }
     }
     function closePage() {

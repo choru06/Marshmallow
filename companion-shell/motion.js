@@ -37,6 +37,8 @@ var controls = [
     { key: "springFrequency", label: "스프링 진동수", description: "물리 곡선의 진동 간격입니다. 높을수록 짧은 간격으로 되튑니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
     { key: "gestureResistance", label: "당김 저항", description: "완료 거리를 넘은 움직임을 고무줄처럼 부드럽게 제한합니다. 0이면 선형입니다.", min: 0, max: 2, step: 0.1, defaultValue: 0.4, unit: "×", group: "제스처 물리" },
     { key: "gestureSettleFactor", label: "제스처 정착 시간", description: "손을 놓은 뒤의 이동 시간만 조절합니다. 제스처 판정에는 영향을 주지 않습니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
+    { key: "gestureVelocityTiming", label: "속도 연동 시간", description: "목표로 빠르게 움직일수록 정착 시간을 줄입니다. 0이면 정해진 시간을 유지합니다.", min: 0, max: 1, step: 0.05, defaultValue: 0.35, unit: "", group: "제스처 물리" },
+    { key: "gestureExitFactor", label: "제스처 퇴장 시간", description: "스와이프로 닫을 때의 이동 시간을 별도로 조절합니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
     { key: "controlsFactor", label: "컨트롤 전환 시간", description: "버튼, 선택 표시와 슬라이더의 전환 시간입니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "영역별" },
     { key: "dockFactor", label: "독 전환 시간", description: "독의 표시와 숨김 전환 시간입니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "영역별" },
     { key: "sheetFactor", label: "패널 전환 시간", description: "패널과 내부 페이지의 전환 시간입니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "영역별" },
@@ -215,12 +217,13 @@ function kineticCurve(initialSlope, rebound, damping, frequency) {
         var u = Math.max(0, (t - 0.8) / 0.2);
         var tail = 1 - u * u * (3 - 2 * u);
         var tailDerivative = -6 * u * (1 - u) / 0.2;
-        // Both branches have the same initial tangent and zero final
-        // derivative. Blend continuously so a small bounce setting cannot
-        // introduce a full-strength oscillation as soon as it leaves zero.
+        // The zero-bounce limit is monotone even for reversed or excessively
+        // fast input. Blend its clamped tangent continuously into the true
+        // signed spring tangent, rather than jumping at bounce=0.
         var weight = Math.min(1, rebound);
-        var monotone = t * t * (3 - 2 * t) + slope * t * (1 - t) * (1 - t);
-        var monotoneDerivative = 6 * t * (1 - t) + slope * (1 - 4 * t + 3 * t * t);
+        var monotoneSlope = Math.max(0, Math.min(3, slope));
+        var monotone = t * t * (3 - 2 * t) + monotoneSlope * t * (1 - t) * (1 - t);
+        var monotoneDerivative = 6 * t * (1 - t) + monotoneSlope * (1 - 4 * t + 3 * t * t);
         return [monotone * (1 - weight) + (1 - residual * tail) * weight,
                 monotoneDerivative * (1 - weight) + (-derivative * tail - residual * tailDerivative) * weight];
     }
@@ -252,6 +255,22 @@ function sampleKinetic(points, phase) {
     var a = segment === 0 ? 0 : points[i - 1];
     return u * u * u * a + 3 * u * u * t * points[i + 1]
             + 3 * u * t * t * points[i + 3] + t * t * t * points[i + 5];
+}
+
+// Duration adapts only to momentum toward the actual destination. This is
+// dimensionless and therefore works for px, scale and reveal progress alike.
+// Keep at least 55% of the configured duration; very fast input must not
+// disappear in a single frame. Moving away never shortens a return.
+function gestureDuration(resolved, from, to, velocity, milliseconds, role) {
+    var base = bounded(milliseconds, 0, 0, 1600);
+    var factor = bounded(resolved.gestureSettleFactor, 1, 0.5, 2);
+    if (role === "exit") factor *= bounded(resolved.gestureExitFactor, 1, 0.5, 2);
+    base = Math.min(1600, base * factor);
+    var delta = to - from;
+    var ratio = Math.abs(delta) > 0.0001 && Number.isFinite(velocity)
+        ? Math.max(0, velocity * base / (1000 * delta)) : 0;
+    var adaptation = bounded(resolved.gestureVelocityTiming, 0.35, 0, 1);
+    return Math.round(base * (1 - 0.45 * adaptation * ratio / (1 + ratio)));
 }
 
 function gestureCurve(resolved, from, to, velocity, milliseconds, role) {
@@ -290,6 +309,41 @@ function samplePlan(plan, milliseconds) {
     if (plan.duration === 0 || milliseconds >= plan.duration) return plan.to;
     var progress = sampleKinetic(plan.curve, Math.max(0, milliseconds) / plan.duration);
     return plan.from + (plan.to - plan.from) * progress;
+}
+
+// Exact derivative of the precomputed cubic, in value units per second.
+// Used by the preview diagnostics; production animation still samples only
+// the position and never runs a numerical integration loop.
+function samplePlanVelocity(plan, milliseconds) {
+    if (!plan || plan.duration === 0 || milliseconds >= plan.duration) return 0;
+    var points = plan.curve, segments = points.length / 6;
+    var position = Math.max(0, milliseconds) / plan.duration * segments;
+    var segment = Math.min(segments - 1, Math.floor(position));
+    var t = position - segment, u = 1 - t, i = segment * 6;
+    var a = segment === 0 ? 0 : points[i - 1];
+    var b = points[i + 1], c = points[i + 3], d = points[i + 5];
+    var derivative = 3 * (u * u * (b - a) + 2 * u * t * (c - b) + t * t * (d - c)) * segments;
+    return derivative * (plan.to - plan.from) * 1000 / plan.duration;
+}
+
+// Bounded, deterministic trace for a static curve inspector. Peaks are sampled
+// estimates, not device frame-timing or real hardware measurements.
+function planTrace(plan) {
+    if (!plan) return null;
+    var values = [], peak = 0, overshoot = 0, min = Math.min(plan.from, plan.to), max = Math.max(plan.from, plan.to);
+    var direction = plan.to >= plan.from ? 1 : -1;
+    for (var i = 0; i <= 96; ++i) {
+        var time = i / 96 * plan.duration;
+        var value = samplePlan(plan, time);
+        values.push(value);
+        min = Math.min(min, value);
+        max = Math.max(max, value);
+        peak = Math.max(peak, Math.abs(samplePlanVelocity(plan, time)));
+        overshoot = Math.max(overshoot, direction * (value - plan.to));
+    }
+    return { values: values, min: min, max: max, target: plan.to,
+        duration: plan.duration, peakSpeed: peak, overshoot: overshoot,
+        initialVelocity: samplePlanVelocity(plan, 0) };
 }
 
 function resolve(settings, channel) {
@@ -365,6 +419,8 @@ function resolve(settings, channel) {
         gestureResistance: value(settings, "gestureResistance"),
         springFrequency: value(settings, "springFrequency"),
         gestureSettleFactor: value(settings, "gestureSettleFactor"),
+        gestureVelocityTiming: value(settings, "gestureVelocityTiming"),
+        gestureExitFactor: value(settings, "gestureExitFactor"),
         ambientAmplitude: spatial && value(settings, "ambientEnabled") ? Math.min(0.08, 0.03 * strength * base.ambient * dessert.ambient) : 0,
         staggerMs: spatial ? value(settings, "stagger") * base.stagger * dessert.stagger : 0,
         durations: durations, curves: curves

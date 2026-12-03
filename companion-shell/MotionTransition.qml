@@ -12,6 +12,11 @@ Item {
     // Progress velocity is in reveal units per second, not pixels.
     property real trackVelocity: 0
     property real releaseVelocity: 0
+    property real anchorX: 0
+    property real anchorY: 0
+    property real anchorScale: 1
+    property real anchorReveal: 0
+    property real anchorFade: 0
     property bool releasePending: false
     property real entryX: style.entryX
     property real entryY: style.entryY
@@ -33,21 +38,32 @@ Item {
         kineticMovement.stop();
         fade.stop();
     }
+    function captureAnchor(fresh) {
+        anchorX = fresh ? entryX : poseX;
+        anchorY = fresh ? entryY : poseY;
+        anchorScale = fresh ? entryScale : poseScale;
+        anchorReveal = fresh ? 0 : Math.max(0, Math.min(1, reveal));
+        anchorFade = fresh ? style.entryOpacity : Math.max(0, Math.min(1, fadeAmount));
+    }
     function follow() {
         stop();
         restingClosed = false;
         const progress = Math.max(0, Math.min(1, trackProgress));
-        reveal = progress;
-        poseX = entryX * (1 - progress);
-        poseY = entryY * (1 - progress);
-        poseScale = 1 + (entryScale - 1) * (1 - progress);
-        fadeAmount = style.fade ? style.entryOpacity + (1 - style.entryOpacity) * progress : 1;
+        reveal = anchorReveal + (1 - anchorReveal) * progress;
+        poseX = anchorX * (1 - progress);
+        poseY = anchorY * (1 - progress);
+        poseScale = 1 + (anchorScale - 1) * (1 - progress);
+        fadeAmount = style.fade ? anchorFade + (1 - anchorFade) * progress : 1;
     }
     function settle() {
         stop();
         releasePending = false;
         releaseVelocity = 0;
-        if (tracking) { follow(); return; }
+        if (tracking) {
+            captureAnchor(true);
+            follow();
+            return;
+        }
         reveal = shown ? 1 : 0;
         poseX = shown ? 0 : exitX;
         poseY = shown ? 0 : exitY;
@@ -87,10 +103,10 @@ Item {
         yAnimation.to = shown ? 0 : exitY;
         scaleAnimation.to = shown ? 1 : exitScale;
         const plans = kinetic && style.spatial ? [
-            style.gesturePlan(reveal, progressAnimation.to, velocity, role),
-            style.gesturePlan(poseX, xAnimation.to, -entryX * velocity, role),
-            style.gesturePlan(poseY, yAnimation.to, -entryY * velocity, role),
-            style.gesturePlan(poseScale, scaleAnimation.to, (1 - entryScale) * velocity, role)
+            style.gesturePlan(reveal, progressAnimation.to, (1 - anchorReveal) * velocity, role),
+            style.gesturePlan(poseX, xAnimation.to, -anchorX * velocity, role),
+            style.gesturePlan(poseY, yAnimation.to, -anchorY * velocity, role),
+            style.gesturePlan(poseScale, scaleAnimation.to, (1 - anchorScale) * velocity, role)
         ] : null;
         fade.to = shown ? 1 : style.exitOpacity;
         fade.duration = style.duration("fade");
@@ -105,6 +121,8 @@ Item {
     onTrackingChanged: if (initialized) {
         if (tracking) {
             releasePending = false;
+            releaseTurn.stop();
+            captureAnchor(restingClosed);
             follow();
         } else {
             // SwipeGesture emits commit/cancel synchronously after active=false.

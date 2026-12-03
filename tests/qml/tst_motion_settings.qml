@@ -360,8 +360,16 @@ Item {
             const sample = part("motionGesturePreview");
             preview.replay();
             verify(sample.offset > 0 && preview.playing);
+            verify(sample.trace && sample.trace.duration > 0);
+            compare(sample.trace.values.length, 97);
+            verify(part("motionCurveInspector").visible);
             tryCompare(preview, "playing", false, 2000);
             compare(sample.offset, 0);
+            sample.replay(0);
+            const slow = sample.trace.duration;
+            sample.replay(-1400);
+            verify(sample.trace.duration < slow);
+            tryCompare(preview, "playing", false, 2000);
             config.setMotionOption("gestureResistance", 1.7);
             settleSettings();
             compare(config.motionValue("gestureResistance"), 1.7);
