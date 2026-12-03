@@ -78,6 +78,28 @@ Item {
             compare(TestFileStore.reentrantOperations, 0, "native FileView callbacks are never reentered");
         }
 
+        function test_keyframes_interpolate_exact_positions_and_continuous_tangents() {
+            const handles = [0.2, -0.2, 0.8, 1.2];
+            const curve = Motion.keyframeCurve(handles);
+            compare(curve.length, 18);
+            compare(curve[4], 0.2);
+            compare(curve[5], -0.2);
+            compare(curve[10], 0.8);
+            compare(curve[11], 1.2);
+            compare(curve[16], 1);
+            compare(curve[17], 1);
+            for (const i of [0, 6]) {
+                const left = (curve[i + 5] - curve[i + 3]) / (curve[i + 4] - curve[i + 2]);
+                const right = (curve[i + 7] - curve[i + 5]) / (curve[i + 6] - curve[i + 4]);
+                fuzzyCompare(left, right, 1e-8);
+            }
+            const settings = {motionOverrides: {curve: "keyframes", keyframeTime1: 0.2, keyframeValue1: -0.2,
+                keyframeTime2: 0.8, keyframeValue2: 1.2}};
+            const resolved = Motion.resolve(settings, "sheet");
+            compare(resolved.curves.enter.points, curve);
+            verify(resolved.curves.exit.type !== "keyframes");
+            compare(Motion.importRecipe(Motion.exportRecipe(settings, "keyframes")).motionOverrides.keyframeValue2, 1.2);
+        }
         function test_custom_bezier_is_monotone_in_time_and_respects_roles() {
             const settings = {motionOverrides: {curve: "custom", curveX1: 0.9, curveX2: 0.1, curveY1: -0.3, curveY2: 1.3}};
             const points = Motion.customBezier(settings);

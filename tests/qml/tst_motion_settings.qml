@@ -87,6 +87,25 @@ Item {
             compare(config.reducedMotion, true);
             compare(config.animationsEnabled, false);
         }
+        function test_keyframe_editor_commits_both_points_as_one_recipe_change() {
+            config.setMotionOption("curve", "keyframes");
+            settleSettings();
+            const editor = part("motionCustomCurveEditor");
+            const input = part("motionCurveEditorInput");
+            show(input);
+            verify(editor.visible && editor.keyframeMode);
+            const p = editor.points;
+            mousePress(input, editor.plotX(p[0]), editor.plotY(p[1]));
+            mouseMove(input, editor.plotX(0.35), editor.plotY(-0.15), 30, Qt.LeftButton);
+            compare(config.motionValue("keyframeValue1"), 0.45);
+            mouseRelease(input, editor.plotX(0.35), editor.plotY(-0.15));
+            settleSettings();
+            fuzzyCompare(config.motionValue("keyframeTime1"), 0.35, 0.02);
+            fuzzyCompare(config.motionValue("keyframeValue1"), -0.15, 0.02);
+            config.undoMotion();
+            settleSettings();
+            compare(config.motionValue("keyframeValue1"), 0.45);
+        }
         function test_custom_bezier_editor_commits_control_points_together() {
             config.setMotionOption("curve", "custom");
             settleSettings();

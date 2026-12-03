@@ -51,7 +51,7 @@ Item {
         return (base ? base.label : "마시멜로") + " · " + (dessert ? dessert.label : "마시멜로");
     }
     function positionControl(key) {
-        return ["motionStrength", "motionDistance", "elasticity", "damping", "stretch", "pressDepth", "follow", "stagger", "gestureMass", "gestureStiffness", "gestureDampingRatio", "gestureNonlinearDamping", "curveX1", "curveY1", "curveX2", "curveY2", "gestureHorizontalSpring", "gestureVerticalSpring", "gestureScaleSpring", "sheetBackPreview", "sheetSharedElement", "pressRipple", "gestureElevation", "gestureVelocityDeformation", "islandMorphMomentum", "islandContentBlend", "gestureDeformation", "gestureMomentum", "gestureSpring", "springFrequency", "gestureResistance", "gestureSettleFactor", "gestureVelocitySmoothing", "gestureDistanceTiming", "gestureVelocityTiming", "gestureExitFactor"].includes(key) || /Gesture(Spring|Resistance)$/.test(key);
+        return ["motionStrength", "motionDistance", "elasticity", "damping", "stretch", "pressDepth", "follow", "stagger", "gestureMass", "gestureStiffness", "gestureDampingRatio", "gestureNonlinearDamping", "curveX1", "curveY1", "curveX2", "curveY2", "keyframeTime1", "keyframeValue1", "keyframeTime2", "keyframeValue2", "gestureHorizontalSpring", "gestureVerticalSpring", "gestureScaleSpring", "sheetBackPreview", "sheetSharedElement", "pressRipple", "gestureElevation", "gestureVelocityDeformation", "islandMorphMomentum", "islandContentBlend", "gestureDeformation", "gestureMomentum", "gestureSpring", "springFrequency", "gestureResistance", "gestureSettleFactor", "gestureVelocitySmoothing", "gestureDistanceTiming", "gestureVelocityTiming", "gestureExitFactor"].includes(key) || /Gesture(Spring|Resistance)$/.test(key);
     }
     function inputControl(key) {
         return key === "gestureDistanceSensitivity" || key === "gestureFlickSensitivity";
@@ -370,6 +370,7 @@ Item {
         id: controlGroup
         required property string groupName
         visible: (groupName !== "사용자 곡선" || Recipes.value(studio.options, "curve") === "custom")
+            && (groupName !== "키프레임" || Recipes.value(studio.options, "curve") === "keyframes")
             && (!studio.changedOnly || studio.changedControls.some(control => control.group === groupName))
         Layout.fillWidth: true
         spacing: 8
@@ -566,13 +567,18 @@ Item {
                     Item {
                         id: curveEditor
                         objectName: "motionCustomCurveEditor"
-                        visible: studio.tuningOpen && Recipes.value(studio.options, "curve") === "custom"
+                        readonly property string curveMode: Recipes.value(studio.options, "curve")
+                        readonly property bool keyframeMode: curveMode === "keyframes"
+                        visible: studio.tuningOpen && (curveMode === "custom" || keyframeMode)
+                        onCurveModeChanged: cancelEdit()
                         enabled: studio.spatial
                         Layout.fillWidth: true
                         Layout.preferredHeight: 184
                         property var draft: null
                         property int grabbed: -1
-                        readonly property var points: draft || Recipes.customBezier(studio.options)
+                        readonly property var points: draft || (keyframeMode
+                            ? Recipes.keyframeHandles(studio.options) : Recipes.customBezier(studio.options))
+                        readonly property var spline: keyframeMode ? Recipes.keyframeCurve(points) : points
                         readonly property real plotLeft: 20
                         readonly property real plotRight: Math.max(plotLeft + 1, width - 20)
                         readonly property real plotTop: 12
@@ -586,11 +592,14 @@ Item {
                             const next = draft.slice();
                             const rawX = Math.round(100 * (px - plotLeft) / (plotRight - plotLeft)) / 100;
                             const rawY = Math.round(100 * (1.3 - 1.6 * (py - plotTop) / (plotBottom - plotTop))) / 100;
-                            next[grabbed] = Recipes.bounded(rawX, 0, grabbed === 0 ? 0 : next[0], grabbed === 0 ? next[2] : 1);
+                            next[grabbed] = keyframeMode
+                                ? Recipes.bounded(rawX, 0.25, grabbed === 0 ? 0.1 : 0.55, grabbed === 0 ? 0.45 : 0.9)
+                                : Recipes.bounded(rawX, 0, grabbed === 0 ? 0 : next[0], grabbed === 0 ? next[2] : 1);
                             next[grabbed + 1] = Recipes.bounded(rawY, 0, -0.3, 1.3);
                             draft = next;
                         }
                         function cancelEdit() { grabbed = -1; draft = null; }
+                        onSplineChanged: if (curveCanvas) curveCanvas.requestPaint()
                         onPointsChanged: if (curveCanvas) curveCanvas.requestPaint()
                         onCurveColorChanged: if (curveCanvas) curveCanvas.requestPaint()
                         onGridColorChanged: if (curveCanvas) curveCanvas.requestPaint()
@@ -613,15 +622,25 @@ Item {
                                     ctx.lineTo(editor.plotX(1), editor.plotY(level)); ctx.stroke();
                                 }
                                 ctx.beginPath();
-                                ctx.moveTo(editor.plotX(0), editor.plotY(0)); ctx.lineTo(editor.plotX(p[0]), editor.plotY(p[1]));
-                                ctx.moveTo(editor.plotX(1), editor.plotY(1)); ctx.lineTo(editor.plotX(p[2]), editor.plotY(p[3]));
+                                if (!editor.keyframeMode) {
+                                    ctx.moveTo(editor.plotX(0), editor.plotY(0)); ctx.lineTo(editor.plotX(p[0]), editor.plotY(p[1]));
+                                    ctx.moveTo(editor.plotX(1), editor.plotY(1)); ctx.lineTo(editor.plotX(p[2]), editor.plotY(p[3]));
+                                } else {
+                                    for (const i of [0, 2]) {
+                                        ctx.moveTo(editor.plotX(p[i]), editor.plotY(0));
+                                        ctx.lineTo(editor.plotX(p[i]), editor.plotY(p[i + 1]));
+                                    }
+                                }
                                 ctx.stroke();
                                 ctx.globalAlpha = 1;
                                 ctx.strokeStyle = editor.curveColor;
                                 ctx.lineWidth = 2;
                                 ctx.beginPath();
                                 ctx.moveTo(editor.plotX(0), editor.plotY(0));
-                                ctx.bezierCurveTo(editor.plotX(p[0]), editor.plotY(p[1]), editor.plotX(p[2]), editor.plotY(p[3]), editor.plotX(1), editor.plotY(1));
+                                const curve = editor.spline;
+                                for (let i = 0; i < curve.length; i += 6)
+                                    ctx.bezierCurveTo(editor.plotX(curve[i]), editor.plotY(curve[i + 1]),
+                                        editor.plotX(curve[i + 2]), editor.plotY(curve[i + 3]), editor.plotX(curve[i + 4]), editor.plotY(curve[i + 5]));
                                 ctx.stroke();
                                 ctx.fillStyle = editor.curveColor;
                                 for (const i of [0, 2]) {
@@ -646,7 +665,8 @@ Item {
                             onReleased: mouse => {
                                 if (curveEditor.grabbed < 0 || !curveEditor.draft) return;
                                 curveEditor.editPoint(mouse.x, mouse.y);
-                                studio.theme.setCustomBezier(curveEditor.draft.slice(0, 4));
+                                if (curveEditor.keyframeMode) studio.theme.setMotionKeyframes(curveEditor.draft.slice(0, 4));
+                                else studio.theme.setCustomBezier(curveEditor.draft.slice(0, 4));
                                 curveEditor.cancelEdit();
                             }
                             onCanceled: curveEditor.cancelEdit()
@@ -654,7 +674,9 @@ Item {
                     }
                     Caption {
                         visible: curveEditor.visible
-                        text: "두 점을 끌거나 아래 숫자 슬라이더를 조절하세요. 진입·복귀·정착에 적용하고 퇴장·페이드·제스처 물리 모델은 유지합니다."
+                        text: curveEditor.keyframeMode
+                            ? "두 내부 키프레임을 끌어 위치와 시각을 지정하세요. 시작·끝 고정, 구간 사이 속도 연속."
+                            : "두 점을 끌거나 아래 숫자 슬라이더를 조절하세요. 진입·복귀·정착에 적용하고 퇴장·페이드·제스처 물리 모델은 유지합니다."
                     }
                     RowLayout {
                         id: controlGroups

@@ -1027,6 +1027,16 @@ Scope {
         overrides[key] = value;
         return setOption("motionOverrides", Motion.normalizeOverrides(overrides));
     }
+    function setMotionKeyframes(points) {
+        if (!Array.isArray(points) || points.length !== 4 || !points.every(Number.isFinite)) return false;
+        const overrides = Object.assign({}, currentOptions().motionOverrides, {
+            keyframeTime1: Motion.bounded(points[0], 0.25, 0.1, 0.45),
+            keyframeValue1: Motion.bounded(points[1], 0.45, -0.3, 1.3),
+            keyframeTime2: Motion.bounded(points[2], 0.7, 0.55, 0.9),
+            keyframeValue2: Motion.bounded(points[3], 1.05, -0.3, 1.3)
+        });
+        return setOption("motionOverrides", Motion.normalizeOverrides(overrides));
+    }
     function setCustomBezier(points) {
         if (!Array.isArray(points) || points.length !== 4 || !points.every(Number.isFinite)) return false;
         const x1 = Motion.bounded(points[0], 0.22, 0, 1);

@@ -34,6 +34,10 @@ var controls = [
     { key: "stagger", label: "차례로 나타나기", description: "앱 카드 사이의 간격입니다. 전체 대기는 180ms 이하입니다.", min: 0, max: 60, step: 5, defaultValue: 18, unit: "ms", group: "전환" },
     { key: "gestureMass", label: "기계 스프링 질량", description: "기계 스프링 모델에서 높은 값은 더 느리고 묵직한 움직임입니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
     { key: "gestureStiffness", label: "기계 스프링 강성", description: "기계 스프링 모델에서 높은 값은 더 빠른 복원력을 제공합니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
+    { key: "keyframeTime1", label: "키프레임 1 · 시간", description: "첫 내부 키프레임의 시간입니다.", min: 0.1, max: 0.45, step: 0.01, defaultValue: 0.25, unit: "", group: "키프레임" },
+    { key: "keyframeValue1", label: "키프레임 1 · 위치", description: "첫 내부 키프레임의 위치입니다.", min: -0.3, max: 1.3, step: 0.01, defaultValue: 0.45, unit: "", group: "키프레임" },
+    { key: "keyframeTime2", label: "키프레임 2 · 시간", description: "두 번째 내부 키프레임의 시간입니다.", min: 0.55, max: 0.9, step: 0.01, defaultValue: 0.7, unit: "", group: "키프레임" },
+    { key: "keyframeValue2", label: "키프레임 2 · 위치", description: "두 번째 내부 키프레임의 위치입니다.", min: -0.3, max: 1.3, step: 0.01, defaultValue: 1.05, unit: "", group: "키프레임" },
     { key: "curveX1", label: "제어점 1 · 시간", description: "첫 제어점의 정규화 시간(0–1). 두 시간 제어점은 순서대로 제한됩니다.", min: 0, max: 1, step: 0.01, defaultValue: 0.22, unit: "", group: "사용자 곡선" },
     { key: "curveY1", label: "제어점 1 · 위치", description: "첫 제어점의 위치. 음수는 뒤로 당기는 준비 동작입니다.", min: -0.3, max: 1.3, step: 0.01, defaultValue: 0.7, unit: "", group: "사용자 곡선" },
     { key: "curveX2", label: "제어점 2 · 시간", description: "두 번째 제어점의 정규화 시간(0–1).", min: 0, max: 1, step: 0.01, defaultValue: 0.28, unit: "", group: "사용자 곡선" },
@@ -82,7 +86,7 @@ var choices = [
     { key: "curve", label: "움직임 곡선", options: [
         { id: "auto", label: "조합에 맞게" }, { id: "smooth", label: "부드럽게" },
         { id: "spring", label: "탄성 있게" }, { id: "snappy", label: "또렷하게" },
-        { id: "physics", label: "물리 스프링" }, { id: "custom", label: "직접 편집" }
+        { id: "physics", label: "물리 스프링" }, { id: "custom", label: "직접 편집" }, { id: "keyframes", label: "키프레임" }
     ] },
     { key: "gestureSpringModel", label: "제스처 스프링 모델", options: [
         { id: "auto", label: "기존 레시피" }, { id: "mechanical", label: "질량·강성" }
@@ -754,6 +758,36 @@ function bezierPoint(points, phase) {
         y: 3 * u * u * t * points[1] + 3 * u * t * t * points[3] + t * t * t};
 }
 
+function keyframeHandles(settings) {
+    return [value(settings, "keyframeTime1"), value(settings, "keyframeValue1"),
+        value(settings, "keyframeTime2"), value(settings, "keyframeValue2")];
+}
+
+// Shape-preserving Hermite interpolation. Harmonic interior tangents
+// prevent additional overshoot between keys; sign reversals have zero slope.
+// Convert each nonuniform time interval into Qt's native cubic spline.
+function keyframeCurve(handles) {
+    var t = [0, bounded(handles[0], 0.25, 0.1, 0.45), bounded(handles[2], 0.7, 0.55, 0.9), 1];
+    var y = [0, bounded(handles[1], 0.45, -0.3, 1.3), bounded(handles[3], 1.05, -0.3, 1.3), 1];
+    var d = [], h = [], m = [0, 0, 0, 0], out = [];
+    for (var i = 0; i < 3; ++i) {
+        h[i] = t[i + 1] - t[i];
+        d[i] = (y[i + 1] - y[i]) / h[i];
+    }
+    for (var i = 1; i < 3; ++i) {
+        if (d[i - 1] * d[i] > 0) {
+            var w1 = 2 * h[i] + h[i - 1], w2 = h[i] + 2 * h[i - 1];
+            m[i] = (w1 + w2) / (w1 / d[i - 1] + w2 / d[i]);
+        }
+    }
+    for (var i = 0; i < 3; ++i) {
+        var third = h[i] / 3;
+        out.push(t[i] + third, y[i] + third * m[i], t[i + 1] - third,
+            y[i + 1] - third * m[i + 1], t[i + 1], y[i + 1]);
+    }
+    return out;
+}
+
 function resolve(settings, channel) {
     settings = settings || {};
     channel = normalizeChannel(channel);
@@ -802,6 +836,7 @@ function resolve(settings, channel) {
         else if (choice === "smooth") curves[role] = { type: "cubic", points: [1 / 3, 1, 2 / 3, 1, 1, 1] };
         else if (choice === "snappy") curves[role] = { type: "quint", points: [0.16, 1, 0.3, 1, 1, 1] };
         else if (choice === "custom" && role !== "press" && role !== "exit") curves[role] = {type: "custom", points: customBezier(settings)};
+        else if (choice === "keyframes" && role !== "press" && role !== "exit") curves[role] = {type: "keyframes", points: keyframeCurve(keyframeHandles(settings))};
         else if (physicalPoints && role !== "press" && role !== "exit") curves[role] = { type: "physics", points: physicalPoints };
         else if (choice === "spring" && role !== "press" && role !== "exit") curves[role] = { type: "back", points: [1 / 3, 1 + overshoot / 3, 2 / 3, 1, 1, 1] };
         else if (role === "press") curves[role] = { type: "bezier", points: [0.2, 0, 0.4, 1, 1, 1] };
