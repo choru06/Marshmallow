@@ -64,3 +64,5 @@ compositor, Quickshell, Rust daemon, 기타 같은 조건의 필수 helper PID�
 그림자 A/B 실험: 동일 compositor/화면/작업에서 MARSHMALLOW_GPU_SHADOWS=0과 =1로 셸을 각각 시작해 CPU/PSS, 프레임 시간과 시각적 차이를 비교한다. GPU 경로가 모든 장치에서 더 빠르다고 가정하지 않는다.
 
 다섯 후보에 동일한 셸과 독립 설정 디렉터리를 준비하는 도구는 [SESSION-PROFILES.ko.md](SESSION-PROFILES.ko.md)를 참고한다. 프로필 생성 성공은 실제 로그인 성공이 아니다.
+
+세션 진단 결과(JSON)를 실측 기록과 함께 저장한다. Portal 인터페이스 존재 여부는 ScreenCast 권한 승인·영상 스트림 성공과 별개이며, fcitx5 소유권도 실제 한글 조합 성공으로 계산하지 않는다.

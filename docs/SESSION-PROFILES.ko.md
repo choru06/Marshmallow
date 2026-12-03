@@ -56,3 +56,25 @@ https://labwc.github.io/labwc.1.html
 https://github.com/WayfireWM/wayfire/blob/master/wayfire.ini
 https://niri-wm.github.io/niri/Integrating-niri.html
 https://wiki.hypr.land/configuring/core/autostart/
+
+## Portal 및 한글 입력 진단
+
+프로필에 XDG portal 선택 파일을 생성한다. KWin=kde, Wayfire/Labwc=wlr,
+Hyprland=hyprland, Niri=gnome의 ScreenCast/Screenshot을 요청하며 기본 파일 선택은
+GTK를 사용한다(KWin은 kde 우선). 설치된 backend와 compositor 지원을 확인한다.
+이는 선택 정책일 뿐, 실제 DBus activation 환경이나 screen sharing을 설정 완료하지 않는다.
+공유 사용자 bus/systemd 환경을 자동 변경하지 않는다. Niri는 배포판의 niri-session 및
+포털 연동이 필요할 수 있다. 실제 설정은 별도의 로그인 세션에서 확인한다.
+
+    python3 -B companion-shell/standalone/session_diagnostics.py
+
+이미 실행 중인 portal의 버전, Fcitx5 및 ScreenSaver bus 소유권, PipeWire 소켓,
+IME 환경 상태를 읽는다. 서비스가 없으면 시작하지 않고, 화면 캡처나 키 입력에 접근하지 않는다.
+Fcitx5는 KWin의 native input-method와 다른 compositor의 Qt/GTK IM 모듈 차이가 있어
+전역 GTK_IM_MODULE/QT_IM_MODULE을 강제하지 않는다. 실제 한글 조합·후보창·회전은 수동 테스트한다.
+
+참고: https://flatpak.github.io/xdg-desktop-portal/docs/portals.conf.html
+https://niri-wm.github.io/niri/Important-Software.html
+https://github.com/emersion/xdg-desktop-portal-wlr
+https://wiki.hypr.land/hypr-ecosystem/user/xdg-desktop-portal-hyprland/
+https://fcitx-im.org/wiki/Using_Fcitx_5_on_Wayland

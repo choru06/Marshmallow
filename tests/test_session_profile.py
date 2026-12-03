@@ -25,6 +25,10 @@ class SessionProfileTests(unittest.TestCase):
                 data = json.loads((dest / "profile.json").read_text())
                 self.assertEqual(data["backend"], backend)
                 self.assertEqual(data["configuration"], str(dest / "config"))
+                portal = (dest / "config/xdg-desktop-portal/portals.conf").read_text()
+                preferred = {"kwin":"kde","wayfire":"wlr","labwc":"wlr","hyprland":"hyprland","niri":"gnome"}[backend]
+                self.assertIn("org.freedesktop.impl.portal.ScreenCast=" + preferred + "\n", portal)
+                self.assertIn("org.freedesktop.impl.portal.Screenshot=" + preferred + "\n", portal)
                 self.assertEqual(data["command"][0], {"kwin":"kwin_wayland","hyprland":"Hyprland"}.get(backend, backend))
                 login = (dest / "login.sh").read_text()
                 self.assertIn("MARSHMALLOW_COMPOSITOR=" + backend, login)

@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+import importlib.util
+import os
+from pathlib import Path
+import socket
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("session_diagnostics", ROOT / "companion-shell/standalone/session_diagnostics.py")
+diagnostics = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(diagnostics)
+
+
+class SessionDiagnosticsTests(unittest.TestCase):
+    def test_reads_unique_owner_without_activating_any_service(self):
+        with patch.object(diagnostics, "query", side_effect=[
+            {"type":"b","data":[True]}, {"type":"s","data":[":1.9"]},
+            {"type":"u","data":5}, {"type":"u","data":[2]},
+            {"type":"u","data":[3]}, subprocess.CalledProcessError(1, "busctl")
+        ]) as query:
+            owner = diagnostics.get_owner(diagnostics.PORTAL)
+            self.assertEqual(owner, ":1.9")
+            versions = diagnostics.portal_versions(owner)
+            self.assertEqual(versions, {"ScreenCast":5, "Screenshot":2, "FileChooser":3, "GlobalShortcuts":None})
+            for call in query.call_args_list[2:]:
+                self.assertEqual(call.args[0][1], ":1.9")
+        with patch.object(diagnostics, "query", return_value={"type":"b","data":[False]}) as query:
+            self.assertIs(diagnostics.get_owner(diagnostics.PORTAL), False)
+            self.assertTrue(all(value is None for value in diagnostics.portal_versions(False).values()))
+            self.assertEqual(query.call_count, 1)
+
+    def test_reports_only_socket_and_environment_status(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with socket.socket(socket.AF_UNIX) as display, socket.socket(socket.AF_UNIX) as pipewire:
+                display.bind(folder + "/wayland-0")
+                pipewire.bind(folder + "/pipewire-0")
+                env = {"XDG_RUNTIME_DIR":folder, "WAYLAND_DISPLAY":"wayland-0",
+                       "MARSHMALLOW_COMPOSITOR":"niri", "QT_IM_MODULE":"fcitx",
+                       "XMODIFIERS":"@im=fcitx", "GTK_IM_MODULE":"private-setting"}
+                with patch.dict(os.environ, env, clear=True), patch.object(diagnostics, "get_owner", return_value=False):
+                    value = diagnostics.diagnose()
+                    self.assertEqual(value["backend"], "niri")
+                    self.assertTrue(value["waylandSocket"])
+                    self.assertTrue(value["pipewireSocket"])
+                    self.assertEqual(value["imeEnvironment"], {"GTK_IM_MODULE":"other", "QT_IM_MODULE":"fcitx", "XMODIFIERS":"fcitx"})
+                    self.assertNotIn(folder, str(value))
+                    self.assertNotIn("private-setting", str(value))
+
+
+if __name__ == "__main__":
+    unittest.main()

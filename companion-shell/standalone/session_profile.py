@@ -70,6 +70,22 @@ def configs(backend, profile, shell, gesture, hypr_format):
     return {"niri.kdl": "\n".join(lines)}
 
 
+def portal_preferences(backend):
+    # Preferences for the disposable profile only, never a global configuration.
+    # This does not install, activate or guarantee any portal implementation.
+    choices = {
+        "kwin": ("kde;gtk", "kde", "kde"),
+        "wayfire": ("gtk", "wlr", "wlr"),
+        "labwc": ("gtk", "wlr", "wlr"),
+        "hyprland": ("gtk", "hyprland", "hyprland"),
+        "niri": ("gtk", "gnome", "gnome"),
+    }
+    default, screencast, screenshot = choices[backend]
+    return ("[preferred]\ndefault=" + default + "\n"
+            "org.freedesktop.impl.portal.ScreenCast=" + screencast + "\n"
+            "org.freedesktop.impl.portal.Screenshot=" + screenshot + "\n")
+
+
 def launch_command(backend, profile, shell, hypr_format):
     if backend == "kwin":
         return ["kwin_wayland", "--xwayland", "--exit-with-session", shell]
@@ -134,6 +150,7 @@ command -v qs >/dev/null && command -v python3 >/dev/null && command -v busctl >
     login += 'if [ -z "$' + '{DBUS_SESSION_BUS_ADDRESS:-}" ]; then\n    exec dbus-run-session -- ' + command + '\nfi\nexec ' + command + '\n'
     write_new(dest / "login.sh", login, True)
     (dest / "config").mkdir(mode=0o700)
+    write_new(dest / "config/xdg-desktop-portal/portals.conf", portal_preferences(backend))
     for name, content in configs(backend, root, child, gesture, hypr_format).items():
         write_new(dest / name, content)
     # Display manager installation is a separate, explicit admin operation.
