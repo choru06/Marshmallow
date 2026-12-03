@@ -34,6 +34,10 @@ var controls = [
     { key: "stagger", label: "차례로 나타나기", description: "앱 카드 사이의 간격입니다. 전체 대기는 180ms 이하입니다.", min: 0, max: 60, step: 5, defaultValue: 18, unit: "ms", group: "전환" },
     { key: "gestureMass", label: "기계 스프링 질량", description: "기계 스프링 모델에서 높은 값은 더 느리고 묵직한 움직임입니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
     { key: "gestureStiffness", label: "기계 스프링 강성", description: "기계 스프링 모델에서 높은 값은 더 빠른 복원력을 제공합니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
+    { key: "curveX1", label: "제어점 1 · 시간", description: "첫 제어점의 정규화 시간(0–1). 두 시간 제어점은 순서대로 제한됩니다.", min: 0, max: 1, step: 0.01, defaultValue: 0.22, unit: "", group: "사용자 곡선" },
+    { key: "curveY1", label: "제어점 1 · 위치", description: "첫 제어점의 위치. 음수는 뒤로 당기는 준비 동작입니다.", min: -0.3, max: 1.3, step: 0.01, defaultValue: 0.7, unit: "", group: "사용자 곡선" },
+    { key: "curveX2", label: "제어점 2 · 시간", description: "두 번째 제어점의 정규화 시간(0–1).", min: 0, max: 1, step: 0.01, defaultValue: 0.28, unit: "", group: "사용자 곡선" },
+    { key: "curveY2", label: "제어점 2 · 위치", description: "두 번째 제어점의 위치. 1 초과는 제한된 오버슈트를 허용합니다.", min: -0.3, max: 1.3, step: 0.01, defaultValue: 1, unit: "", group: "사용자 곡선" },
     { key: "gestureNonlinearDamping", label: "비선형 속도 감쇠", description: "기계 스프링에서 빠른 움직임에 추가 감쇠를 적용합니다. 0이면 기존 해석적 모델입니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "제스처 물리" },
     { key: "gestureHorizontalSpring", label: "가로축 반동", description: "다축 전환의 X 좌표 반동 배수입니다.", min: 0, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "축별 물리" },
     { key: "gestureVerticalSpring", label: "세로축 반동", description: "다축 전환의 Y 좌표 반동 배수입니다.", min: 0, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "축별 물리" },
@@ -78,7 +82,7 @@ var choices = [
     { key: "curve", label: "움직임 곡선", options: [
         { id: "auto", label: "조합에 맞게" }, { id: "smooth", label: "부드럽게" },
         { id: "spring", label: "탄성 있게" }, { id: "snappy", label: "또렷하게" },
-        { id: "physics", label: "물리 스프링" }
+        { id: "physics", label: "물리 스프링" }, { id: "custom", label: "직접 편집" }
     ] },
     { key: "gestureSpringModel", label: "제스처 스프링 모델", options: [
         { id: "auto", label: "기존 레시피" }, { id: "mechanical", label: "질량·강성" }
@@ -727,6 +731,20 @@ function planTrace(plan) {
         initialVelocity: samplePlanVelocity(plan, 0) };
 }
 
+// Control points may never run backwards in time. Keeping the x controls
+// ordered is stricter than the mathematical monotonicity requirement and
+// avoids degenerate Qt BezierSpline inversion on older renderers.
+function customBezier(settings) {
+    var x1 = value(settings, "curveX1"), x2 = value(settings, "curveX2");
+    return [Math.min(x1, x2), value(settings, "curveY1"), Math.max(x1, x2), value(settings, "curveY2"), 1, 1];
+}
+
+function bezierPoint(points, phase) {
+    var t = bounded(phase, 0, 0, 1), u = 1 - t;
+    return {x: 3 * u * u * t * points[0] + 3 * u * t * t * points[2] + t * t * t,
+        y: 3 * u * u * t * points[1] + 3 * u * t * t * points[3] + t * t * t};
+}
+
 function resolve(settings, channel) {
     settings = settings || {};
     channel = normalizeChannel(channel);
@@ -774,6 +792,7 @@ function resolve(settings, channel) {
         else if (role === "fade" || !spatial) curves[role] = { type: "cubic", points: [1 / 3, 1, 2 / 3, 1, 1, 1] };
         else if (choice === "smooth") curves[role] = { type: "cubic", points: [1 / 3, 1, 2 / 3, 1, 1, 1] };
         else if (choice === "snappy") curves[role] = { type: "quint", points: [0.16, 1, 0.3, 1, 1, 1] };
+        else if (choice === "custom" && role !== "press" && role !== "exit") curves[role] = {type: "custom", points: customBezier(settings)};
         else if (physicalPoints && role !== "press" && role !== "exit") curves[role] = { type: "physics", points: physicalPoints };
         else if (choice === "spring" && role !== "press" && role !== "exit") curves[role] = { type: "back", points: [1 / 3, 1 + overshoot / 3, 2 / 3, 1, 1, 1] };
         else if (role === "press") curves[role] = { type: "bezier", points: [0.2, 0, 0.4, 1, 1, 1] };

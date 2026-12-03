@@ -87,6 +87,29 @@ Item {
             compare(config.reducedMotion, true);
             compare(config.animationsEnabled, false);
         }
+        function test_custom_bezier_editor_commits_control_points_together() {
+            config.setMotionOption("curve", "custom");
+            settleSettings();
+            const editor = part("motionCustomCurveEditor");
+            const input = part("motionCurveEditorInput");
+            show(input);
+            verify(editor.visible && editor.enabled);
+            const p = editor.points;
+            mousePress(input, editor.x(p[0]), editor.y(p[1]));
+            mouseMove(input, editor.x(0.15), editor.y(0.25), 30, Qt.LeftButton);
+            compare(config.motionValue("curveY1"), 0.7, "drag must not persist every frame");
+            mouseRelease(input, editor.x(0.15), editor.y(0.25));
+            settleSettings();
+            fuzzyCompare(config.motionValue("curveX1"), 0.15, 0.02);
+            fuzzyCompare(config.motionValue("curveY1"), 0.25, 0.02);
+            verify(config.canUndoMotion);
+            config.undoMotion();
+            settleSettings();
+            fuzzyCompare(config.motionValue("curveY1"), 0.7, 0.001);
+            config.setOption("reducedMotion", true);
+            settleSettings();
+            compare(editor.enabled, false);
+        }
         function test_individual_reset_and_changed_filter() {
             config.setMotionOption("gestureMass", 1.8);
             config.setMotionOption("gestureStiffness", 1.5);

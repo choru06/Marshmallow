@@ -51,7 +51,7 @@ Item {
         return (base ? base.label : "마시멜로") + " · " + (dessert ? dessert.label : "마시멜로");
     }
     function positionControl(key) {
-        return ["motionStrength", "motionDistance", "elasticity", "damping", "stretch", "pressDepth", "follow", "stagger", "gestureMass", "gestureStiffness", "gestureDampingRatio", "gestureNonlinearDamping", "gestureHorizontalSpring", "gestureVerticalSpring", "gestureScaleSpring", "sheetBackPreview", "sheetSharedElement", "pressRipple", "gestureElevation", "gestureVelocityDeformation", "islandMorphMomentum", "islandContentBlend", "gestureDeformation", "gestureMomentum", "gestureSpring", "springFrequency", "gestureResistance", "gestureSettleFactor", "gestureVelocitySmoothing", "gestureDistanceTiming", "gestureVelocityTiming", "gestureExitFactor"].includes(key) || /Gesture(Spring|Resistance)$/.test(key);
+        return ["motionStrength", "motionDistance", "elasticity", "damping", "stretch", "pressDepth", "follow", "stagger", "gestureMass", "gestureStiffness", "gestureDampingRatio", "gestureNonlinearDamping", "curveX1", "curveY1", "curveX2", "curveY2", "gestureHorizontalSpring", "gestureVerticalSpring", "gestureScaleSpring", "sheetBackPreview", "sheetSharedElement", "pressRipple", "gestureElevation", "gestureVelocityDeformation", "islandMorphMomentum", "islandContentBlend", "gestureDeformation", "gestureMomentum", "gestureSpring", "springFrequency", "gestureResistance", "gestureSettleFactor", "gestureVelocitySmoothing", "gestureDistanceTiming", "gestureVelocityTiming", "gestureExitFactor"].includes(key) || /Gesture(Spring|Resistance)$/.test(key);
     }
     function inputControl(key) {
         return key === "gestureDistanceSensitivity" || key === "gestureFlickSensitivity";
@@ -369,7 +369,8 @@ Item {
     component ControlGroup: ColumnLayout {
         id: controlGroup
         required property string groupName
-        visible: !studio.changedOnly || studio.changedControls.some(control => control.group === groupName)
+        visible: (groupName !== "사용자 곡선" || Recipes.value(studio.options, "curve") === "custom")
+            && (!studio.changedOnly || studio.changedControls.some(control => control.group === groupName))
         Layout.fillWidth: true
         spacing: 8
         Caption { text: controlGroup.groupName; Accessible.role: Accessible.Heading }
@@ -561,6 +562,99 @@ Item {
                                 }
                             }
                         }
+                    }
+                    Item {
+                        id: curveEditor
+                        objectName: "motionCustomCurveEditor"
+                        visible: studio.tuningOpen && Recipes.value(studio.options, "curve") === "custom"
+                        enabled: studio.spatial
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 184
+                        property var draft: null
+                        property int grabbed: -1
+                        readonly property var points: draft || Recipes.customBezier(studio.options)
+                        readonly property real left: 20
+                        readonly property real right: Math.max(left + 1, width - 20)
+                        readonly property real top: 12
+                        readonly property real bottom: Math.max(top + 1, height - 12)
+                        readonly property color curveColor: studio.theme.berry
+                        readonly property color gridColor: studio.theme.secondary
+                        function x(value) { return left + value * (right - left); }
+                        function y(value) { return top + (1.3 - value) / 1.6 * (bottom - top); }
+                        function editPoint(px, py) {
+                            if (grabbed < 0 || !draft) return;
+                            const next = draft.slice();
+                            const rawX = Math.round(100 * (px - left) / (right - left)) / 100;
+                            const rawY = Math.round(100 * (1.3 - 1.6 * (py - top) / (bottom - top))) / 100;
+                            next[grabbed] = Recipes.bounded(rawX, 0, grabbed === 0 ? 0 : next[0], grabbed === 0 ? next[2] : 1);
+                            next[grabbed + 1] = Recipes.bounded(rawY, 0, -0.3, 1.3);
+                            draft = next;
+                        }
+                        function cancelEdit() { grabbed = -1; draft = null; }
+                        onPointsChanged: curveCanvas.requestPaint()
+                        onCurveColorChanged: curveCanvas.requestPaint()
+                        onGridColorChanged: curveCanvas.requestPaint()
+                        onVisibleChanged: { if (!visible) cancelEdit(); else curveCanvas.requestPaint(); }
+                        onEnabledChanged: if (!enabled) cancelEdit()
+                        Canvas {
+                            id: curveCanvas
+                            anchors.fill: parent
+                            onWidthChanged: requestPaint()
+                            onHeightChanged: requestPaint()
+                            onPaint: {
+                                const ctx = getContext("2d");
+                                ctx.clearRect(0, 0, width, height);
+                                const editor = curveEditor, p = editor.points;
+                                ctx.strokeStyle = editor.gridColor;
+                                ctx.globalAlpha = 0.25;
+                                ctx.lineWidth = 1;
+                                for (const level of [0, 0.5, 1]) {
+                                    ctx.beginPath(); ctx.moveTo(editor.x(0), editor.y(level));
+                                    ctx.lineTo(editor.x(1), editor.y(level)); ctx.stroke();
+                                }
+                                ctx.beginPath();
+                                ctx.moveTo(editor.x(0), editor.y(0)); ctx.lineTo(editor.x(p[0]), editor.y(p[1]));
+                                ctx.moveTo(editor.x(1), editor.y(1)); ctx.lineTo(editor.x(p[2]), editor.y(p[3]));
+                                ctx.stroke();
+                                ctx.globalAlpha = 1;
+                                ctx.strokeStyle = editor.curveColor;
+                                ctx.lineWidth = 2;
+                                ctx.beginPath();
+                                ctx.moveTo(editor.x(0), editor.y(0));
+                                ctx.bezierCurveTo(editor.x(p[0]), editor.y(p[1]), editor.x(p[2]), editor.y(p[3]), editor.x(1), editor.y(1));
+                                ctx.stroke();
+                                ctx.fillStyle = editor.curveColor;
+                                for (const i of [0, 2]) {
+                                    ctx.beginPath(); ctx.arc(editor.x(p[i]), editor.y(p[i + 1]), 7, 0, Math.PI * 2); ctx.fill();
+                                }
+                            }
+                        }
+                        MouseArea {
+                            objectName: "motionCurveEditorInput"
+                            anchors.fill: parent
+                            enabled: curveEditor.enabled
+                            preventStealing: true
+                            onPressed: mouse => {
+                                const p = curveEditor.points;
+                                const a = Math.hypot(mouse.x - curveEditor.x(p[0]), mouse.y - curveEditor.y(p[1]));
+                                const b = Math.hypot(mouse.x - curveEditor.x(p[2]), mouse.y - curveEditor.y(p[3]));
+                                if (Math.min(a, b) > 26) { mouse.accepted = false; return; }
+                                curveEditor.grabbed = a <= b ? 0 : 2;
+                                curveEditor.draft = p.slice();
+                            }
+                            onPositionChanged: mouse => curveEditor.editPoint(mouse.x, mouse.y)
+                            onReleased: mouse => {
+                                if (curveEditor.grabbed < 0 || !curveEditor.draft) return;
+                                curveEditor.editPoint(mouse.x, mouse.y);
+                                studio.theme.setCustomBezier(curveEditor.draft.slice(0, 4));
+                                curveEditor.cancelEdit();
+                            }
+                            onCanceled: curveEditor.cancelEdit()
+                        }
+                    }
+                    Caption {
+                        visible: curveEditor.visible
+                        text: "두 점을 끌거나 아래 숫자 슬라이더를 조절하세요. 진입·복귀·정착에 적용하고 퇴장·페이드·제스처 물리 모델은 유지합니다."
                     }
                     RowLayout {
                         id: controlGroups

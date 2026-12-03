@@ -1015,6 +1015,8 @@ Scope {
             value = SettingsSchema.bounded(value, definition.defaultValue, definition.min, definition.max);
             if (["speed", "motionStrength", "motionDistance"].includes(key))
                 return setOption(key, value);
+            if (key === "curveX1") value = Math.min(value, Motion.value(currentOptions(), "curveX2"));
+            if (key === "curveX2") value = Math.max(value, Motion.value(currentOptions(), "curveX1"));
         } else if (key === "ambientEnabled") {
             if (typeof value !== "boolean") return false;
         } else {
@@ -1023,6 +1025,16 @@ Scope {
         }
         const overrides = Object.assign({}, currentOptions().motionOverrides);
         overrides[key] = value;
+        return setOption("motionOverrides", Motion.normalizeOverrides(overrides));
+    }
+    function setCustomBezier(points) {
+        if (!Array.isArray(points) || points.length !== 4 || !points.every(Number.isFinite)) return false;
+        const x1 = Motion.bounded(points[0], 0.22, 0, 1);
+        const x2 = Motion.bounded(points[2], 0.28, 0, 1);
+        const overrides = Object.assign({}, currentOptions().motionOverrides, {
+            curveX1: Math.min(x1, x2), curveY1: Motion.bounded(points[1], 0.7, -0.3, 1.3),
+            curveX2: Math.max(x1, x2), curveY2: Motion.bounded(points[3], 1, -0.3, 1.3)
+        });
         return setOption("motionOverrides", Motion.normalizeOverrides(overrides));
     }
     function resetMotionOption(key) {

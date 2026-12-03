@@ -78,6 +78,26 @@ Item {
             compare(TestFileStore.reentrantOperations, 0, "native FileView callbacks are never reentered");
         }
 
+        function test_custom_bezier_is_monotone_in_time_and_respects_roles() {
+            const settings = {motionOverrides: {curve: "custom", curveX1: 0.9, curveX2: 0.1, curveY1: -0.3, curveY2: 1.3}};
+            const points = Motion.customBezier(settings);
+            compare(points[0], 0.1);
+            compare(points[2], 0.9);
+            let previous = 0;
+            for (let i = 0; i <= 100; ++i) {
+                const p = Motion.bezierPoint(points, i / 100);
+                verify(p.x >= previous && p.y >= -0.3 && p.y <= 1.3);
+                previous = p.x;
+            }
+            const r = Motion.resolve(settings, "sheet");
+            compare(r.curves.enter.points, points);
+            compare(r.curves.release.points, points);
+            compare(r.curves.settle.points, points);
+            verify(r.curves.exit.type !== "custom" && r.curves.fade.type !== "custom" && r.curves.press.type !== "custom");
+            settings.reducedMotion = true;
+            verify(Motion.resolve(settings, "sheet").curves.enter.type !== "custom");
+            compare(Motion.importRecipe(Motion.exportRecipe(settings, "curve")).motionOverrides.curve, "custom");
+        }
         function test_recipe_exchange_strict_and_private() {
             const settings = {motionBase: "apple", motionDessert: "mochi", speed: 1.5,
                 motionStrength: 1.1, motionDistance: 20, reducedMotion: true,
