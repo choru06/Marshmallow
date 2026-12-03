@@ -250,6 +250,11 @@ Scope {
             // ignored by native FileView::setText().
             config.recoveringStore = true;
             config.failedText = config.pendingText;
+            // A memo written as its sheet closed has no page left to keep it:
+            // keep the newest unsaved text here, so reopening shows and saves it.
+            const attempted = config.queuedOptions || config.pendingOptions;
+            if (attempted && typeof attempted.memo === "string" && attempted.memo !== config.memo)
+                config.memoDraft = attempted.memo;
             config.pendingOptions = null;
             config.queuedOptions = null;
             config.pendingUndoGeneration = 0;

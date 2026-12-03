@@ -269,6 +269,31 @@ Item {
             wait(0);
         }
 
+        function test_memo_closed_before_its_write_fails_is_kept() {
+            const theme = config(precious);
+            const state = createTemporaryObject(memoState, root, {theme: theme});
+            let memo = createTemporaryObject(memoFactory, root, {stateModel: state});
+            // Another write is still on its way when the sheet closes, so the
+            // closing save waits in the queue and fails after the page is gone.
+            TestFileStore.deferWrites = true;
+            verify(theme.setOption("recentApps", ["firefox"]));
+            findChild(memo, "memoText").text = "닫자마자 실패";
+            memo.destroy();
+            wait(0);
+            compare(theme.queuedOptions.memo, "닫자마자 실패");
+            TestFileStore.failWrites = true;
+            TestFileStore.finishOne();
+            TestFileStore.deferWrites = false;
+            tryCompare(theme, "savingSettings", false, 3000);
+            compare(theme.memo, "소중한 메모");
+            compare(theme.memoDraft, "닫자마자 실패", "the text is not silently lost");
+            TestFileStore.failWrites = false;
+            memo = createTemporaryObject(memoFactory, root, {stateModel: state});
+            compare(findChild(memo, "memoText").text, "닫자마자 실패");
+            tryCompare(theme, "memo", "닫자마자 실패", 3000);
+            memo.destroy();
+            wait(0);
+        }
         function test_recovery_card_offers_restore_and_a_confirmed_fresh_start() {
             const theme = config("{\"memo\": ");
             reply(theme, 0, {ok: true, lastGood: true, savedAt: "2026-12-02 21:40"});
