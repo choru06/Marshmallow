@@ -38,6 +38,8 @@ def events(connection):
             payload = bytes(buffer[HEADER.size:length])
             del buffer[:length]
             yield sender, opcode, payload
+    if buffer:
+        raise ValueError("Truncated Wayland message")
 
 
 def watch_connection(connection, emit):

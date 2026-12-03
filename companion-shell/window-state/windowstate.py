@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import signal
 import sys
+import time
 
 SERVICE = "org.marshmallow.WindowState"
 OBJECT = "/org/marshmallow/WindowState"
@@ -77,6 +78,8 @@ def main():
         return 2
     parent = os.getppid()
     die_with_parent()
+    if os.getppid() != parent:
+        return 0
     DBusGMainLoop(set_as_default=True)
     loop = GLib.MainLoop()
     try:
@@ -97,7 +100,7 @@ def main():
         emit({"ok": False, "error": "busy"})
         return 1
 
-    state = {"owner": "", "report": None, "showing": False, "sent": None, "script": False}
+    state = {"owner": "", "report": None, "showing": False, "sent": None, "script": False, "generation": 0, "loaded_at": 0.0}
 
     def send(payload):
         if payload != state["sent"]:
@@ -156,6 +159,10 @@ def main():
 
     def load():
         """(Re)start the script in the current KWin. False when KWin cannot run it."""
+        state["generation"] += 1
+        state["script"] = False
+        state["report"] = None
+        state["loaded_at"] = time.monotonic()
         try:
             state["owner"] = str(bus.get_name_owner("org.kde.KWin"))
             scripting = kwin("/Scripting", "org.kde.kwin.Scripting")
@@ -173,17 +180,17 @@ def main():
                 return False
             kwin(f"/Scripting/Script{number}", "org.kde.kwin.Script").run(timeout=3)
             state["script"] = True
-            GLib.timeout_add(1000, nudge, number)
+            GLib.timeout_add(1000, nudge, state["generation"])
             return True
         except dbus.DBusException:
             state["script"] = False
             return False
 
-    def nudge(number):
+    def nudge(generation):
         """KWin numbers a script by the count of loaded scripts, so after another script is
         unloaded the number can name an older script and run() reaches that one instead.
         Without a first report, let KWin start every script that is loaded but not running."""
-        if state["report"] is None and state["script"]:
+        if generation == state["generation"] and state["report"] is None and state["script"]:
             try:
                 kwin("/Scripting", "org.kde.kwin.Scripting").start(timeout=3)
             except dbus.DBusException:
@@ -201,8 +208,13 @@ def main():
                 SCRIPT_NAME, signature="s", timeout=2)) if owner == state["owner"] else False
         except dbus.DBusException:
             owner, loaded = "", False
-        if not loaded and not load():
-            fail("scripting")
+        missing_report = loaded and state["report"] is None and time.monotonic() - state["loaded_at"] >= 10
+        if not loaded or missing_report:
+            # Invalidate the previous compositor immediately, even if loading
+            # its replacement succeeds but the first report is delayed.
+            fail("starting")
+            if not load():
+                fail("scripting")
         return True
 
     try:

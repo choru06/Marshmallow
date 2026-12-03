@@ -127,6 +127,13 @@ class BlurProtocolTests(unittest.TestCase):
                     BLUR["watch_connection"](connection, emitted.append)
                 self.assertEqual(emitted, [0, 1, 0])
 
+    def test_truncated_message_fails_closed(self):
+        connection = FakeWayland([global_event(42) + message(3, 0, UINT.pack(1)) + message(3, 0, UINT.pack(0))[:9]])
+        emitted = []
+        with self.assertRaises(ValueError):
+            BLUR["watch_connection"](connection, emitted.append)
+        self.assertEqual(emitted, [0, 1, 0])
+
     def test_fatal_display_error_stops_processing(self):
         connection = FakeWayland([global_event(42) + message(3, 0, UINT.pack(1))
                                   + message(1, 0) + message(3, 0, UINT.pack(1))])

@@ -363,8 +363,10 @@ def dnd():
     try:
         # KConfig writes a date as "year,month,day,hour,minute,second".
         if "," in until:
-            parts = [int(float(part)) for part in until.split(",")]
-            moment = datetime(*parts[:6])
+            parts = until.split(",")
+            if len(parts) != 6 or any(not re.fullmatch(r"[0-9]{1,4}", part.strip()) for part in parts):
+                return {"enabled": False}
+            moment = datetime(*(int(part) for part in parts))
         else:
             moment = datetime.fromisoformat(until)
         return {"enabled": moment > datetime.now(moment.tzinfo)}
