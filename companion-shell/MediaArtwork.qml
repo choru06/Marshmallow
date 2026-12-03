@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import QtQuick
 import "icons/Fluent.js" as Fluent
+import "NotificationPolicy.js" as Policy
 
 Rectangle {
     id: artwork
@@ -22,11 +23,15 @@ Rectangle {
     Accessible.name: title ? title + " 앨범 표지" : "앨범 표지"
 
     function permittedSource(url, policy) {
-        if (policy === "off" || typeof url !== "string" || url.length > 4096
-            || /[\u0000-\u0020\\]/.test(url)) return "";
-        // A remote file authority is not a local file. Do not resolve arbitrary
-        // provider schemes or data URLs from untrusted MPRIS metadata either.
-        if (/^file:\/\/(?:\/|localhost\/)/i.test(url)) return url;
+        if (policy === "off" || typeof url !== "string" || url.length > 4096) return "";
+        // A remote file authority is not a local file. Players often send local
+        // paths unencoded ("My Music/cover.jpg"), so those are percent-encoded
+        // the same way as notification images instead of being refused.
+        if (/^file:\/\//i.test(url))
+            return /^file:\/\/(?:\/|localhost\/)/i.test(url) ? Policy.safeImageSource(url) : "";
+        // Do not resolve arbitrary provider schemes or data URLs from untrusted
+        // MPRIS metadata either.
+        if (/[\u0000-\u0020\\]/.test(url)) return "";
         if (policy === "all" && /^https?:\/\/[^\/@\s?#]+(?:[\/?#]|$)/i.test(url)) return url;
         return "";
     }

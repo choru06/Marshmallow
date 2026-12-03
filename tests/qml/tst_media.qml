@@ -235,7 +235,14 @@ Item {
             compare(artwork.permittedSource("https://example.test/cover.png", "local"), "");
             compare(artwork.permittedSource("file://remote-host/cover.png", "local"), "");
             compare(artwork.permittedSource("file:///tmp/cover.png", "local"), "file:///tmp/cover.png");
-            compare(artwork.permittedSource("file://localhost/tmp/cover.png", "local"), "file://localhost/tmp/cover.png");
+            compare(artwork.permittedSource("file://localhost/tmp/cover.png", "local"), "file:///tmp/cover.png");
+            // C28: players often send local paths unencoded.
+            compare(artwork.permittedSource("file:///home/u/My Music/cover.jpg", "local"),
+                    "file:///home/u/My%20Music/cover.jpg");
+            compare(artwork.permittedSource("file:///home/u/My%20Music/cover.jpg", "local"),
+                    "file:///home/u/My%20Music/cover.jpg", "already encoded paths stay as they are");
+            compare(artwork.permittedSource("file:///a/b\ncover.jpg", "local"), "");
+            compare(artwork.permittedSource("https://example.test/a cover.png", "all"), "");
             compare(artwork.permittedSource("file:///tmp/cover.png", "off"), "");
             compare(artwork.permittedSource("https://example.test/cover.png", "all"), "https://example.test/cover.png");
             for (const url of ["data:image/svg+xml,anything", "ftp://example.test/cover.png",
