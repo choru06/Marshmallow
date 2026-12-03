@@ -88,6 +88,7 @@ QtObject {
                          "\n".join(error.toString() for error in self.component.errors()))
         self.state = self.component.create()
         self.assertIsNotNone(self.state)
+        self.engine.globalObject().setProperty("deviceStateUnderTest", self.engine.newQObject(self.state))
         self.transport = self.state.findChild(QObject, "deviceReader")
         self.assertIsNotNone(self.transport)
         self.reader = self.transport.findChild(QObject, "bridgeWorker")
@@ -103,6 +104,15 @@ QtObject {
         self.engine.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
         self.assertEqual(self.warnings, [])
+
+    def call_json(self, method, *args):
+        # Production BridgeProcess passes JSON.parse() values. Python nested
+        # QVariantLists/None may arrive as Qt sequence wrappers/undefined
+        # instead of JS arrays/null, so exercise this actual JS boundary.
+        encoded = ", ".join("JSON.parse(" + json.dumps(json.dumps(arg)) + ")" for arg in args)
+        result = self.engine.evaluate("deviceStateUnderTest." + method + "(" + encoded + ")")
+        self.assertFalse(result.isError(), result.toString())
+        return result.toVariant()
 
     def complete(self, snapshot=None, *, code=0, status=0, raw=None, ok=True):
         payload = raw if raw is not None else json.dumps({"ok": ok, "value": snapshot})
@@ -187,15 +197,19 @@ QtObject {
                   "btDevices": [{"address": "00:11:22:aa:bb:cc", "name": "헤드폰", "connected": False}]}
         for key, entries in fields.items():
             token = call(self.state, "beginMutation", self.owners[0])
-            call(self.state, "finishMutation", token, {"ok": True, "value": {key: entries}})
+            self.assertTrue(self.call_json("validPartial", {key: entries}))
+            self.call_json("finishMutation", token, {"ok": True, "value": {key: entries}})
         self.assertEqual(value(self.state, "value"), {**FULL, **fields})
-        self.assertTrue(call(self.state, "validSnapshot", {**FULL, **fields}, True))
+        self.assertTrue(self.call_json("validSnapshot", {**FULL, **fields}, True))
         call(self.state, "refresh", True)
         self.complete(FULL)
         self.assertEqual(value(self.state, "value"), {**FULL, **fields})
         token = call(self.state, "beginMutation", self.owners[0])
-        call(self.state, "finishMutation", token, {"ok": True, "value": {"wifiList": []}})
+        self.call_json("finishMutation", token, {"ok": True, "value": {"wifiList": []}})
         self.assertEqual(value(self.state, "value"), {**FULL, **fields, "wifiList": []})
+        call(self.state, "refresh", True)
+        self.complete({**FULL, **fields})
+        self.assertEqual(value(self.state, "value"), {**FULL, **fields})
 
     def test_malformed_radio_lists_are_rejected_as_partial_or_full(self):
         for fields in (
@@ -203,8 +217,14 @@ QtObject {
                 {"btDevices": [{"address": "--help", "name": "키보드", "connected": True}]},
                 {"btDevices": [{"address": "00:11:22:AA:BB:CC", "name": "키보드", "connected": 1}]}):
             with self.subTest(fields=fields):
-                self.assertFalse(call(self.state, "validPartial", fields))
-                self.assertFalse(call(self.state, "validSnapshot", {**FULL, **fields}, True))
+                self.assertFalse(self.call_json("validPartial", fields))
+                self.assertFalse(self.call_json("validSnapshot", {**FULL, **fields}, True))
+        # Explicitly present undefined must not be mistaken for omitted.
+        result = self.engine.evaluate("deviceStateUnderTest.validSnapshot("
+                                      + "Object.assign(JSON.parse(" + json.dumps(json.dumps(FULL))
+                                      + "), {wifiList: undefined}), true)")
+        self.assertFalse(result.isError(), result.toString())
+        self.assertFalse(result.toBool())
 
     def test_blocked_wifi_reply_updates_state_and_releases_the_mutation_lease(self):
         self.initialize()

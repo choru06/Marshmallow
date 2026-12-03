@@ -64,8 +64,10 @@ Scope {
         if (!object(snapshot)) return false;
         const required = full ? ["wifi", "dnd", "bluetooth", "notifier", "brightness", "sound"] : ["wifi", "dnd"];
         if (!required.every(key => snapshotFields[key](snapshot[key]))) return false;
-        return !full || onDemandFields.every(
-            key => snapshot[key] === undefined || snapshotFields[key](snapshot[key]));
+        // An omitted field is optional; an explicitly present malformed
+        // field (including undefined at a non-JSON caller boundary) is not.
+        return !full || onDemandFields.every(key =>
+            !Object.prototype.hasOwnProperty.call(snapshot, key) || snapshotFields[key](snapshot[key]));
     }
     function validPartial(snapshot) {
         if (!object(snapshot)) return false;
