@@ -47,6 +47,7 @@ FocusScope {
         : dismissing && departurePlan ? Motion.samplePlanVelocity(departurePlan, departurePhase * departurePlan.duration)
         : rebound.running && rebound.velocities.length ? rebound.velocities[0] : 0
     readonly property var dragShape: notificationMotion.gestureShape(dragOffset, swipe.effectiveCommitDistance, paintedVelocity)
+    readonly property real iconLag: notificationMotion.layerLag(dragOffset, paintedVelocity, 5)
     readonly property point entranceOffset: Qt.point(notificationMotion.entryX * (1 - entranceProgress), notificationMotion.entryY * (1 - entranceProgress))
     readonly property real swipeProgress: Math.min(1, Math.abs(dragOffset) / swipe.effectiveCommitDistance)
     property real restingOffset: 0
@@ -303,8 +304,10 @@ FocusScope {
                     Layout.preferredHeight: 40
                     radius: 12
                     color: card.theme.tint
+                    clip: true
                     Image {
                         id: picture
+                        transform: Translate { x: card.iconLag }
                         anchors.fill: parent
                         anchors.margins: card.note.image ? 0 : 6
                         visible: status === Image.Ready
@@ -317,6 +320,7 @@ FocusScope {
                         width: 20
                         height: 20
                         visible: !picture.visible
+                        transform: Translate { x: card.iconLag }
                         theme: card.theme
                         tone: card.theme.berry
                         source: Fluent.urlFor("notifications")

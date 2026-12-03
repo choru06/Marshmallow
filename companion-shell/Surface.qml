@@ -158,6 +158,12 @@ FocusScope {
     readonly property real dragY: positionalMotion ? (gestureClosing ? closingOffset
         : dismissGesture.active ? liveY : restingY) : 0
     readonly property real dragX: positionalMotion ? (backSwipe.active ? liveX : restingX) : 0
+    readonly property real titleLagX: motion.layerLag(dragX, backSwipe.active
+        ? motion.boundaryVelocity(horizontalResponse, backSwipe.visualVelocity)
+        : horizontalRebound.running && horizontalRebound.velocities.length ? horizontalRebound.velocities[0] : 0, 5)
+    readonly property real titleLagY: motion.layerLag(dragY, dismissGesture.active
+        ? dismissGesture.visualVelocity * verticalResponse.gain
+        : verticalRebound.running && verticalRebound.velocities.length ? verticalRebound.velocities[0] : 0, 5)
     property real pageOffset: 0
     function returnVertical(velocity) {
         if (gestureClosing || verticalRebound.running) return;
@@ -565,6 +571,7 @@ FocusScope {
                         Text {
                             Layout.fillWidth: true
                             objectName: "sheetTitle"
+                            transform: Translate { x: view.titleLagX; y: view.titleLagY }
                             text: view.shown === "controls" ? Qt.formatTime(view.stateModel.clock.date, "HH:mm")
                                 : view.shown === "motion" ? "모션 스튜디오" : view.shown === "app-lab" ? "앱 꾸미기 실험실"
                                 : view.shown === "weather" ? "날씨와 배경" : view.shown === "tools" ? "빠른 도구" : view.shown === "capture" ? "화면 캡처"

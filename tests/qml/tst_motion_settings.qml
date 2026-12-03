@@ -87,6 +87,24 @@ Item {
             compare(config.reducedMotion, true);
             compare(config.animationsEnabled, false);
         }
+        function test_parallax_preview_and_economy_fallback() {
+            const preview = part("motionPreview");
+            preview.mode = "gesture";
+            config.setMotionOption("gestureParallax", 1);
+            settleSettings();
+            const sample = part("motionGesturePreview");
+            sample.replay(0);
+            sample.seek(0);
+            verify(Math.abs(sample.layerOffset) > 0 && Math.abs(sample.layerOffset) <= 8);
+            sample.seek(1);
+            compare(sample.layerOffset, 0);
+            config.setMotionOption("motionQuality", "economy");
+            settleSettings();
+            sample.replay(0);
+            sample.seek(0);
+            compare(sample.layerOffset, 0);
+            verify(sample.style.spatial);
+        }
         function test_keyframe_editor_commits_both_points_as_one_recipe_change() {
             config.setMotionOption("curve", "keyframes");
             settleSettings();
@@ -840,11 +858,19 @@ Item {
                 verify(card.width >= 48 && card.height >= 48);
                 verify(point.x >= 0 && point.x + card.width <= studio.width + 1);
             }
-            for (const entry of Recipes.controls) {
-                const slider = part("motion-" + entry.key);
-                const point = slider.mapToItem(studio, 0, 0);
-                verify(slider.width >= 48 && slider.height >= 48);
-                verify(point.x >= 0 && point.x + slider.width <= studio.width + 1);
+            for (const mode of ["auto", "custom", "keyframes"]) {
+                config.setMotionOption("curve", mode);
+                settleSettings();
+                waitForRendering(studio);
+                for (const entry of Recipes.controls) {
+                    if (entry.group === "사용자 곡선" && mode !== "custom") continue;
+                    if (entry.group === "키프레임" && mode !== "keyframes") continue;
+                    const slider = part("motion-" + entry.key);
+                    const point = slider.mapToItem(studio, 0, 0);
+                    verify(slider.visible, entry.key + " visible in " + mode);
+                    verify(slider.width >= 48 && slider.height >= 48, entry.key + " touch target");
+                    verify(point.x >= 0 && point.x + slider.width <= studio.width + 1, entry.key + " fits");
+                }
             }
             const scroll = part("motionSettingsScroll");
             verify(scroll.contentHeight > scroll.height);

@@ -66,6 +66,7 @@ Item {
         : recordedClock.running ? recordedPaintedVelocity : swipe.pressed ? 0 : modelVelocity
     property real recordedPaintedVelocity: 0
     readonly property var shape: style.gestureShape(offset, swipe.effectiveCommitDistance, paintedVelocity)
+    readonly property real layerOffset: style.layerLag(offset, paintedVelocity, 8)
     readonly property bool running: driver.running || recordedClock.running
     readonly property real feedback: swipe.active ? swipe.progress
             : Math.min(1, Math.abs(offset) / Math.max(1, swipe.effectiveCommitDistance))
@@ -257,6 +258,7 @@ Item {
             height: 5
             radius: 3
             anchors.centerIn: parent
+            transform: Translate { x: demo.layerOffset }
             color: demo.theme.berry
         }
     }

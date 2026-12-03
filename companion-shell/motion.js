@@ -48,6 +48,7 @@ var controls = [
     { key: "gestureScaleSpring", label: "크기 반동", description: "다축 전환의 크기 반동 배수입니다.", min: 0, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "축별 물리" },
     { key: "gestureDampingRatio", label: "기계 스프링 감쇠비", description: "1 미만 진동, 1 임계 감쇠, 1 초과 과감쇠. 기계 스프링 모델에서 사용합니다.", min: 0.1, max: 1.6, step: 0.05, defaultValue: 0.65, unit: "", group: "제스처 물리" },
     { key: "pressRipple", label: "터치 리플", description: "누른 위치에서 표면 안쪽으로 퍼지는 가벼운 파동입니다. 0이면 꺼집니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "질감" },
+    { key: "gestureParallax", label: "레이어 패럴랙스", description: "패널 제목·알림 아이콘·견본 장식이 제스처 방향에 살짝 지연되어 따라옵니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "질감" },
     { key: "gestureElevation", label: "제스처 그림자", description: "독과 패널을 움직이면 깊이와 그림자가 변합니다. 0이면 고정 그림자입니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "질감" },
     { key: "sheetSharedElement", label: "호출 위치 연결", description: "독 버튼·상단 칩에서 패널로 이어지는 표면 모핑입니다. 0이면 기존 전환입니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "전환" },
     { key: "sheetBackPreview", label: "뒤로가기 미리보기", description: "패널 뒤에서 이전 페이지가 드러나는 정도입니다. 0이면 기존 방식입니다.", min: 0, max: 1, step: 0.05, defaultValue: 0.8, unit: "", group: "제스처 물리" },
@@ -84,6 +85,9 @@ var controls = [
 ];
 
 var choices = [
+    { key: "motionQuality", label: "모션 품질", options: [
+        { id: "auto", label: "표준" }, { id: "economy", label: "절전" }
+    ] },
     { key: "curve", label: "움직임 곡선", options: [
         { id: "auto", label: "조합에 맞게" }, { id: "smooth", label: "부드럽게" },
         { id: "spring", label: "탄성 있게" }, { id: "snappy", label: "또렷하게" },
@@ -537,6 +541,16 @@ function backPreviewPose(offset, detent, strength) {
         shift: -24 * amount * (1 - progress), scale: 1 - 0.035 * amount * (1 - progress)};
 }
 
+// Bounded decorative counter-motion, no perspective transform or change
+// to the interactive item. At zero displacement and speed it is exactly zero.
+function layerLag(offset, velocity, strength, spatial, maxShift) {
+    if (!spatial || !Number.isFinite(offset)) return 0;
+    var limit = bounded(maxShift, 6, 0, 8);
+    var speed = bounded(velocity, 0, -4000, 4000);
+    var input = offset / 90 + speed / 1200;
+    return -limit * bounded(strength, 0, 0, 1) * input / (1 + Math.abs(input));
+}
+
 function gestureShape(offset, detent, strength, spatial, velocity, velocityStrength) {
     if (!spatial || !Number.isFinite(offset)) return { along: 1, cross: 1 };
     var progress = Math.min(1, Math.abs(offset) / bounded(detent, 88, 1, 4096));
@@ -837,6 +851,7 @@ function resolve(settings, channel) {
     var dessert = dessertRecipes[dessertId];
     var enabled = settings.animationsEnabled !== false && settings.motionEnabled !== false;
     var reduced = settings.reducedMotion === true;
+    var economy = value(settings, "motionQuality") === "economy";
     var strength = value(settings, "motionStrength");
     var distance = value(settings, "motionDistance");
     // Legacy themes use travel=0 to turn off geometry without disabling fades.
@@ -888,7 +903,8 @@ function resolve(settings, channel) {
     return {
         base: baseId, dessert: dessertId, channel: channel,
         enabled: enabled, reduced: reduced, spatial: spatial,
-        ambient: spatial && value(settings, "ambientEnabled"), fade: fade,
+        ambient: spatial && !economy && value(settings, "ambientEnabled"), fade: fade,
+        economy: economy,
         speed: value(settings, "speed"), travel: travel, stretch: stretch,
         pressDepth: spatial ? Math.min(6, travel / 8 * value(settings, "pressDepth") * base.press * dessert.press) : 0,
         follow: spatial ? Math.min(6, travel / 3 * value(settings, "follow") * base.follow * dessert.follow) : 0,
@@ -902,8 +918,9 @@ function resolve(settings, channel) {
         exitY: exitMoves && exitStyle === "sink" ? travel : 0,
         entryOpacity: fade ? 1 - opacity : 1, exitOpacity: fade ? 1 - opacity : 1,
         overshoot: overshoot, damping: damping, curveChoice: choice,
-        pressRipple: channel === "controls" ? value(settings, "pressRipple") : 0,
-        gestureElevation: ["dock", "sheet"].includes(channel) ? value(settings, "gestureElevation") : 0,
+        pressRipple: !economy && channel === "controls" ? value(settings, "pressRipple") : 0,
+        gestureElevation: !economy && ["dock", "sheet"].includes(channel) ? value(settings, "gestureElevation") : 0,
+        gestureParallax: !economy && ["sheet", "notifications", "launcher", "dock"].includes(channel) ? value(settings, "gestureParallax") : 0,
         sheetSharedElement: channel === "sheet" ? value(settings, "sheetSharedElement") : 0,
         sheetBackPreview: channel === "sheet" ? value(settings, "sheetBackPreview") : 0,
         gestureSpringModel: value(settings, "gestureSpringModel"),
@@ -915,9 +932,9 @@ function resolve(settings, channel) {
         gestureVerticalSpring: ["dock", "sheet", "ambient"].includes(channel) ? value(settings, "gestureVerticalSpring") : 1,
         gestureScaleSpring: ["dock", "sheet"].includes(channel) ? value(settings, "gestureScaleSpring") : 1,
         gestureDeformation: value(settings, "gestureDeformation"),
-        gestureVelocityDeformation: value(settings, "gestureVelocityDeformation"),
+        gestureVelocityDeformation: economy ? 0 : value(settings, "gestureVelocityDeformation"),
         islandMorphMomentum: channel === "ambient" ? value(settings, "islandMorphMomentum") : 0,
-        islandContentBlend: channel === "ambient" ? value(settings, "islandContentBlend") : 0,
+        islandContentBlend: !economy && channel === "ambient" ? value(settings, "islandContentBlend") : 0,
         gestureMomentum: value(settings, "gestureMomentum"),
         // Only this channel's overrides enter its signature. Editing the
         // notification spring must not interrupt a dock or button animation.
@@ -932,7 +949,7 @@ function resolve(settings, channel) {
         gestureDistanceTiming: value(settings, "gestureDistanceTiming"),
         gestureVelocityTiming: value(settings, "gestureVelocityTiming"),
         gestureExitFactor: value(settings, "gestureExitFactor"),
-        ambientAmplitude: spatial && value(settings, "ambientEnabled") ? Math.min(0.08, 0.03 * strength * base.ambient * dessert.ambient) : 0,
+        ambientAmplitude: spatial && !economy && value(settings, "ambientEnabled") ? Math.min(0.08, 0.03 * strength * base.ambient * dessert.ambient) : 0,
         staggerMs: spatial ? value(settings, "stagger") * base.stagger * dessert.stagger : 0,
         durations: durations, curves: curves
     };

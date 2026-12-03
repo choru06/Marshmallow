@@ -78,6 +78,29 @@ Item {
             compare(TestFileStore.reentrantOperations, 0, "native FileView callbacks are never reentered");
         }
 
+        function test_parallax_and_economy_keep_input_policy() {
+            for (const x of [-10000, -88, 0, 88, 10000])
+                for (const v of [-4000, 0, 4000]) {
+                    const lag = Motion.layerLag(x, v, 1, true, 6);
+                    verify(Math.abs(lag) <= 6);
+                    compare(lag, -Motion.layerLag(-x, -v, 1, true, 6));
+                    compare(Motion.layerLag(x, v, 1, false, 6), 0);
+                }
+            compare(Motion.layerLag(0, 0, 1, true, 6), 0);
+            const options = {motionOverrides: {motionQuality: "economy", gestureParallax: 1, gestureElevation: 1,
+                pressRipple: 1, gestureVelocityDeformation: 1, gestureDistanceSensitivity: 1.5}};
+            const sheet = Motion.resolve(options, "sheet");
+            verify(sheet.spatial && sheet.fade && sheet.economy);
+            compare(sheet.gestureDistanceSensitivity, 1.5);
+            compare(sheet.gestureParallax, 0);
+            compare(sheet.gestureElevation, 0);
+            compare(sheet.gestureVelocityDeformation, 0);
+            compare(Motion.resolve(options, "controls").pressRipple, 0);
+            compare(Motion.resolve(options, "ambient").ambient, false);
+            compare(Motion.resolve(options, "ambient").ambientAmplitude, 0);
+            options.motionOverrides.motionQuality = "auto";
+            compare(Motion.resolve(options, "sheet").gestureParallax, 1);
+        }
         function test_soft_boundaries_preserve_regrab_and_directional_velocity() {
             for (const softness of [0, 0.5, 1]) {
                 for (const anchor of [-28, -26, 0, 26, 28]) {

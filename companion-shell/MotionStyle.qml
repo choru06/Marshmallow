@@ -107,6 +107,9 @@ QtObject {
 
     // A vector pose has one clock. Different coordinate deltas may have
     // different velocity tangents, but must share the same settlement time.
+    function layerLag(offset, velocity, maxShift) {
+        return Motion.layerLag(offset, velocity, resolved.gestureParallax, spatial, maxShift);
+    }
     function gestureShape(offset, detent, velocity) {
         return Motion.gestureShape(offset, detent, resolved.gestureDeformation, spatial, velocity, resolved.gestureVelocityDeformation);
     }
