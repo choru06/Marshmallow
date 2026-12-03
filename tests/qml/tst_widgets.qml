@@ -25,6 +25,8 @@ Item {
         property color ink: "#493239"
         property bool isDark: false
         property bool motionEnabled: false
+        property bool reducedMotion: false
+        property var motionOverrides: ({})
         property bool fades: false
         property real motionStrength: 1
         property real travel: 0
@@ -42,7 +44,7 @@ Item {
         property bool widgetShowMascot: true
         property string memo: ""
         function fontAxes(weight) { return {}; }
-        function duration(ms) { return 0; }
+        function duration(ms) { return motionEnabled ? ms : 0; }
         function setOption(key, value) { theme[key] = value; }
     }
     Shell.TimerState { id: countdown; theme: theme }
@@ -231,6 +233,10 @@ Item {
         when: windowShown
         function init() {
             countdown.cancel();
+            theme.motionEnabled = false;
+            theme.reducedMotion = false;
+            theme.travel = 0;
+            theme.motionOverrides = {};
             theme.widgetOrder = ["clock", "timer", "memo", "media"];
             theme.widgetEnabled = ["clock", "timer"];
             theme.widgetSize = "comfortable";
@@ -249,6 +255,25 @@ Item {
         }
         function cleanup() { countdown.cancel(); }
 
+        function test_widget_reflow_keeps_instance_and_settles_on_motion_disable() {
+            theme.motionEnabled = true;
+            theme.travel = 12;
+            theme.motionOverrides = {widgetReflow: 1, ambientFactor: 2};
+            theme.widgetEnabled = ["clock", "timer", "memo"];
+            wait(100);
+            const timer = findChild(board, "widget-timer");
+            const previous = timer.y;
+            theme.widgetOrder = ["timer", "clock", "memo", "media"];
+            tryCompare(timer, "y", 0);
+            compare(findChild(board, "widget-timer"), timer);
+            verify(timer.reflowing);
+            verify(timer.offsetY > 0 && timer.offsetY <= previous + 1);
+            theme.reducedMotion = true;
+            tryCompare(timer, "reflowing", false);
+            compare(timer.offsetX, 0);
+            compare(timer.offsetY, 0);
+            compare(timer.y, 0);
+        }
         function test_visibility_and_reordering_follow_settings() {
             compare(board.widgetIds.join(","), "clock,timer");
             theme.widgetEnabled = ["clock", "timer", "memo", "media"];

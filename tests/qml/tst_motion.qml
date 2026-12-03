@@ -78,6 +78,17 @@ Item {
             compare(TestFileStore.reentrantOperations, 0, "native FileView callbacks are never reentered");
         }
 
+        function test_widget_reflow_offset_is_bounded_to_new_extent() {
+            compare(Motion.reflowOffset(100, 0, 80, 300, 1), 100);
+            compare(Motion.reflowOffset(500, 20, 80, 100, 1), 0);
+            compare(Motion.reflowOffset(-100, 20, 80, 200, 1), -20);
+            compare(Motion.reflowOffset(100, 0, 80, 300, 0), 0);
+            const options = {motionOverrides: {widgetReflow: 1}};
+            compare(Motion.resolve(options, "ambient").widgetReflow, 1);
+            compare(Motion.resolve(options, "sheet").widgetReflow, 0);
+            options.motionOverrides.motionQuality = "economy";
+            compare(Motion.resolve(options, "ambient").widgetReflow, 0);
+        }
         function test_parallax_and_economy_keep_input_policy() {
             for (const x of [-10000, -88, 0, 88, 10000])
                 for (const v of [-4000, 0, 4000]) {

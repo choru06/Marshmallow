@@ -52,6 +52,7 @@ var controls = [
     { key: "gestureElevation", label: "제스처 그림자", description: "독과 패널을 움직이면 깊이와 그림자가 변합니다. 0이면 고정 그림자입니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "질감" },
     { key: "sheetSharedElement", label: "호출 위치 연결", description: "독 버튼·상단 칩에서 패널로 이어지는 표면 모핑입니다. 0이면 기존 전환입니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "전환" },
     { key: "sheetBackPreview", label: "뒤로가기 미리보기", description: "패널 뒤에서 이전 페이지가 드러나는 정도입니다. 0이면 기존 방식입니다.", min: 0, max: 1, step: 0.05, defaultValue: 0.8, unit: "", group: "제스처 물리" },
+    { key: "widgetReflow", label: "위젯 재배치 모션", description: "위젯 순서와 배치 변경에서 기존 위치부터 자연스럽게 이동합니다. 0이면 즉시 배치합니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "전환" },
     { key: "notificationExpandReveal", label: "알림 펼침 효과", description: "긴 본문을 펼칠 때 추가 줄이 드러나는 정도입니다. 0이면 즉시 표시됩니다.", min: 0, max: 1, step: 0.05, defaultValue: 0.75, unit: "", group: "전환" },
     { key: "islandMorphMomentum", label: "아일랜드 관성 모핑", description: "크기가 연속 변경될 때 현재 속도를 새 목표에 인계합니다. 0은 기존 전환입니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "전환" },
     { key: "islandContentBlend", label: "아일랜드 콘텐츠 연결", description: "접힘·펼침 콘텐츠의 교차 페이드 및 레이어 이동 정도입니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "전환" },
@@ -545,6 +546,14 @@ function backPreviewPose(offset, detent, strength) {
 
 // Bounded decorative counter-motion, no perspective transform or change
 // to the interactive item. At zero displacement and speed it is exactly zero.
+// Clamp the starting pose to the *new* available rectangle. A desktop
+// layer-shell mask can shrink immediately; never animate outside it.
+function reflowOffset(previous, target, size, extent, strength) {
+    var end = bounded(target, 0, 0, Math.max(0, extent - size));
+    var start = bounded(previous, end, 0, Math.max(0, extent - size));
+    return (start - end) * bounded(strength, 0, 0, 1);
+}
+
 function layerLag(offset, velocity, strength, spatial, maxShift) {
     if (!spatial || !Number.isFinite(offset)) return 0;
     var limit = bounded(maxShift, 6, 0, 8);
@@ -935,6 +944,7 @@ function resolve(settings, channel) {
         gestureScaleSpring: ["dock", "sheet"].includes(channel) ? value(settings, "gestureScaleSpring") : 1,
         gestureDeformation: value(settings, "gestureDeformation"),
         gestureVelocityDeformation: economy ? 0 : value(settings, "gestureVelocityDeformation"),
+        widgetReflow: !economy && channel === "ambient" ? value(settings, "widgetReflow") : 0,
         notificationExpandReveal: !economy && channel === "notifications" ? value(settings, "notificationExpandReveal") : 0,
         islandMorphMomentum: channel === "ambient" ? value(settings, "islandMorphMomentum") : 0,
         islandContentBlend: !economy && channel === "ambient" ? value(settings, "islandContentBlend") : 0,
