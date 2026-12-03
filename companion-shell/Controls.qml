@@ -962,6 +962,14 @@ Item {
                     onClicked: controls.stateModel.openPage("tools")
                 }
                 ShortcutTile {
+                    objectName: "settingsSearch"
+                    visible: typeof controls.stateModel.openAppSearch === "function"
+                    text: "설정 검색"
+                    note: "이름으로 설정 찾기"
+                    symbol: "configure"
+                    onClicked: controls.stateModel.openAppSearch("설정:")
+                }
+                ShortcutTile {
                     objectName: "appearanceTab"
                     text: "모양과 움직임"
                     note: controls.theme.palette.name

@@ -150,3 +150,25 @@ test('ranking keeps category filtering and the index immutable', () => {
     for (const query of ['ㅋㅋㅇ', 'ㄹㅑㄱㄷ래ㅌ', 'code', '']) logic.matches(index, query, '');
     assert.equal(JSON.stringify(index.map(record => [record.name, record.search, record.nameInitials])), before);
 });
+
+test('settings namespace is explicit and never exposes executable actions', () => {
+    assert.equal(logic.settingQuery('설정'), null);
+    assert.equal(logic.settingQuery('settings'), null);
+    assert.equal(logic.settingQuery('설정:'), '');
+    assert.equal(logic.settingQuery('ＳＥＴＴＩＮＧＳ： ＦＯＮＴ'), 'font');
+    assert.equal(logic.settingQuery('설정 밝기'), '밝기');
+    assert.equal(logic.settingQuery('Firefox'), null);
+    assert.equal(logic.settingMatches('font', {})[0].id, 'font');
+    assert.equal(logic.settingMatches('ㄱㄹ', {})[0].id, 'font');
+    assert.equal(logic.settingMatches('brightness', {})[0].page, 'controls');
+    assert.equal(logic.settingMatches('backup', {})[0].section, 'profiles');
+    assert.equal(logic.settingMatches('capture', {}).length, 0);
+    assert.equal(logic.settingMatches('capture', {captureReady:true})[0].id, 'capture');
+    assert.equal(logic.settingMatches('globalThis.process.exit()', {}).length, 0);
+    assert.equal(logic.settingMatches('', {}).length, 3);
+    for (const entry of logic.settingPages) {
+        assert.equal(typeof entry.page, 'string');
+        assert.equal(entry.command, undefined);
+        assert.equal(entry.run, undefined);
+    }
+});
