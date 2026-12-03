@@ -29,7 +29,10 @@ Scope {
     onPageChanged: {
         if (page !== "") displayedPage = page;
         // "프리셋을 적용했습니다." belongs to the sheet it was shown on, not to the next one.
-        else if (typeof theme.dismissNotice === "function") theme.dismissNotice();
+        else {
+            sessionExtrasRequest = 0;
+            if (typeof theme.dismissNotice === "function") theme.dismissNotice();
+        }
         if (deviceState) deviceState.watch(scene, page === "controls" || page === "appearance");
         if (page !== "" && !capabilitiesComplete) probeCapabilities();
     }
@@ -108,6 +111,16 @@ Scope {
     required property var shellTimer
     required property var deviceState
     property var sessionExtras: null
+    property int sessionExtrasRequest: 0
+    property int sessionExtrasSerial: 0
+    function openSessionExtras() {
+        if (!sessionExtras || !openPage("controls")) return false;
+        sessionExtrasRequest = ++sessionExtrasSerial;
+        return true;
+    }
+    function createDesktopShortcut(id) {
+        if (typeof id === "string" && id) runAction("desktop-shortcut", id);
+    }
     property var notificationState: null
     property var appLab: null
     property var weather: null
@@ -524,7 +537,10 @@ Scope {
         if (name === "tips" && !theme.tipsSeen) theme.setOption("tipsSeen", true);
         actionMessage = "";
         if (name === "windows") refreshWindows();
-        if (name !== "controls") calendarOpen = false;
+        if (name !== "controls") {
+            calendarOpen = false;
+            sessionExtrasRequest = 0;
+        }
         return true;
     }
     // The same request again closes the sheet: a shortcut, or a second tap.
@@ -764,9 +780,12 @@ Scope {
                 // a queued capture or window action is dropped with it.
                 scene.actionQueue = scene.actionQueue.filter(keep);
                 scene.actionMessage = result.message || "실행하지 못했습니다. 다시 시도하세요.";
+                if (verb === "desktop-shortcut") scene.showNotice(scene.actionMessage);
                 if (verb === "activate" || verb === "close") scene.refreshWindows();
             } else if (scene.deviceVerbs.includes(verb)) {
                 // DeviceState publishes this result on every output.
+            } else if (verb === "desktop-shortcut") {
+                scene.showNotice("바탕 화면에 앱 바로가기를 만들었습니다.");
             } else if (verb === "close") {
                 // The window needs a moment to go, or to ask about unsaved work.
                 closeRefresh.restart();

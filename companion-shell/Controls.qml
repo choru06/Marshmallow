@@ -875,9 +875,27 @@ Item {
             }
 
             Loader {
+                id: sessionCard
                 Layout.fillWidth: true
                 active: !!controls.stateModel.sessionExtras
                 visible: active
+                property int handledRequest: 0
+                function revealRequested() {
+                    const request = Number(controls.stateModel.sessionExtrasRequest) || 0;
+                    if (!item || !request || request === handledRequest) return;
+                    handledRequest = request;
+                    Qt.callLater(() => {
+                        if (!sessionCard.item || !sessionCard.visible) return;
+                        const y = sessionCard.mapToItem(contents, 0, 0).y;
+                        scroller.contentY = Math.max(0, Math.min(y, scroller.contentHeight - scroller.height));
+                    });
+                }
+                onLoaded: revealRequested()
+                Connections {
+                    target: controls.stateModel
+                    ignoreUnknownSignals: true
+                    function onSessionExtrasRequestChanged() { sessionCard.revealRequested(); }
+                }
                 sourceComponent: SessionExtrasCard {
                     theme: controls.theme
                     extras: controls.stateModel.sessionExtras

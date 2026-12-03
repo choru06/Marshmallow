@@ -130,6 +130,10 @@ ShellRoot {
         function toggleApps(): void { root.togglePage("apps"); }
         function toggleControls(): void { root.togglePage("controls"); }
         function toggleWindows(): void { root.togglePage("windows"); }
+        function openSessionExtras(): void {
+            const scene = root.sceneFor("controls");
+            if (scene) scene.openSessionExtras();
+        }
         function toggleNotifications(): void { root.togglePage(notifyCenter.item ? "notifications" : "controls"); }
         function toggleDock(): void {
             const scene = root.sceneFor("");

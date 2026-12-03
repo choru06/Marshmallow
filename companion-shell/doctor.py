@@ -86,6 +86,7 @@ OPTIONAL_TOOLS = (
     ("clipboard", "클립보드 기록", ("wl-paste",), "Wayland의 wl-clipboard가 필요합니다."),
     ("power-profiles", "전원 프로필", ("powerprofilesctl",), "전원 프로필 서비스 및 CLI를 확인하세요."),
     ("image-palette", "사진 색 추천", ("kdialog",), "KDialog와 Python Pillow가 필요합니다."),
+    ("desktop-shortcut", "바탕 화면 바로가기", ("xdg-user-dir",), "xdg-user-dirs와 바탕 화면 폴더를 확인하세요."),
 )
 SERVICES = (
     ("kwin", "KWin 세션", "org.kde.KWin", True),

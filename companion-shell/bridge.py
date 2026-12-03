@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 import gettext
+import configparser
 import importlib.util
 import json
 import os
@@ -474,6 +475,59 @@ def xdg_home(name, default):
     return Path(value) if value and Path(value).is_absolute() else Path.home() / default
 
 
+def desktop_shortcut(app_id):
+    """Link a catalog desktop entry into the configured user's desktop, never overwrite."""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,179}", app_id):
+        raise BridgeError("shortcut-id", "지원하지 않는 앱 ID입니다.")
+    name = app_id if app_id.endswith(".desktop") else app_id + ".desktop"
+    home = Path.home().resolve()
+    try:
+        configured = Path(output(["xdg-user-dir", "DESKTOP"]).rstrip("\n"))
+        desktop = configured.resolve(strict=True)
+        if not configured.is_absolute() or not desktop.is_dir() or desktop == home or home not in desktop.parents:
+            raise ValueError("Desktop is disabled or outside home")
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise BridgeError("desktop-unavailable", "홈 폴더 안의 바탕 화면 위치를 찾지 못했습니다.") from error
+
+    data_dirs = os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share"
+    roots = [xdg_home("XDG_DATA_HOME", ".local/share")]
+    roots += [Path(root) for root in data_dirs.split(":") if Path(root).is_absolute()]
+    source = None
+    for root in roots:
+        candidate = root / "applications" / name
+        # A higher-priority broken or hidden entry must never fall through to
+        # another executable with the same desktop ID.
+        if not os.path.lexists(candidate):
+            continue
+        try:
+            if not candidate.is_file() or candidate.stat().st_size > 256 * 1024:
+                raise ValueError("Not a regular desktop file")
+            config = configparser.ConfigParser(interpolation=None, strict=False)
+            config.read_string(candidate.read_text(encoding="utf-8"))
+            entry = config["Desktop Entry"]
+            if entry.get("Type") != "Application" or entry.get("Hidden", "").lower() == "true":
+                raise ValueError("Unavailable application")
+            source = candidate.resolve(strict=True)
+        except (OSError, ValueError, KeyError, configparser.Error) as error:
+            raise BridgeError("desktop-entry", "앱의 바로가기 파일을 읽지 못했습니다.") from error
+        break
+    if source is None:
+        raise BridgeError("desktop-entry", "앱의 바로가기 파일을 찾지 못했습니다.")
+    dest = "Marshmallow-" + name
+    try:
+        # dir_fd prevents a later path change from redirecting the link creation.
+        fd = os.open(desktop, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.symlink(str(source), dest, dir_fd=fd)
+        finally:
+            os.close(fd)
+    except FileExistsError:
+        raise BridgeError("shortcut-exists", "이미 같은 이름의 바로가기가 있습니다. 기존 파일은 변경하지 않았습니다.")
+    except OSError as error:
+        raise BridgeError("shortcut-write", "바탕 화면에 바로가기를 만들지 못했습니다.") from error
+    return {"created": True}
+
+
 def shell_notifications():
     config = xdg_home("XDG_CONFIG_HOME", ".config") / "marshmallow-touch.json"
     try:
@@ -592,6 +646,8 @@ def main(args):
         return None
     if args == ["windows"]:
         return windows()
+    if len(args) == 2 and args[0] == "desktop-shortcut":
+        return desktop_shortcut(args[1])
     if args == ["capabilities"]:
         return capabilities()
     if args == ["status"]:

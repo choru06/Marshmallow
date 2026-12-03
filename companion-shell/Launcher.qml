@@ -190,6 +190,9 @@ ColumnLayout {
         offer(["메모", "memo", "note"], "메모 열기", "", "edit", () => s.openPage("memo"));
         offer(["할 일", "할일", "todo", "task"], "할 일 열기", "추가·완료·목록 정리", "edit", () => s.openPage("tasks"));
         offer(["제어", "설정", "control"], "제어 센터 열기", "", "configure", () => s.openPage("controls"));
+        if (typeof s.openSessionExtras === "function")
+            offer(["클립보드", "복사 기록", "전원", "절전", "clipboard", "power"], "세션 편의 도구 열기",
+                "클립보드 기록 · 전원 프로필 · 화면 꺼짐 방지", "power", () => s.openSessionExtras());
         offer(["모양", "테마", "색", "theme"], "모양 열기", "", "preferences-desktop-color", () => s.openPage("appearance"));
         offer(["모션", "움직임", "디저트", "motion"], "디저트 모션 열기", "눌림과 움직임을 조절합니다", "preferences-desktop-color", () => s.openPage("motion"));
         offer(["달력", "calendar"], "달력 보기", "", "configure", () => {
@@ -432,6 +435,13 @@ ColumnLayout {
                 : library.savedList("pinnedApps").length >= 8 ? "독이 가득 찼습니다 (8/8)" : "독에 고정"
             enabled: library.isPinned(library.menuEntry) || library.savedList("pinnedApps").length < 8
             onTriggered: library.togglePin(library.menuEntry)
+        }
+        AppMenuItem {
+            objectName: "desktopShortcutAction"
+            visible: typeof library.stateModel.createDesktopShortcut === "function"
+            enabled: !!library.menuEntry
+            text: "바탕 화면에 바로가기"
+            onTriggered: if (library.menuEntry) library.stateModel.createDesktopShortcut(library.menuEntry.id)
         }
     }
 
