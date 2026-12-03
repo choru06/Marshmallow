@@ -230,20 +230,47 @@ def notifier():
 
 
 # Plasma only claims the notification service while one of its notification widgets is loaded.
-# The shell adds such a widget to a panel-free desktop, so handing over means removing those.
+# The shell adds its own widget to a panel-free desktop (desktop_history.py marks it
+# createdBy=org.marshmallow), so handing over means removing those. A widget without
+# the mark belongs to the user, including one left unmarked by an older version: it
+# is never removed, and every desktop is inspected before anything is removed.
 DROP_PLASMA_WIDGETS = """
-var removed = 0;
-desktops().forEach(function (desktop) {
-    desktop.widgets("org.kde.plasma.notifications").forEach(function (widget) { widget.remove(); removed += 1; });
-});
-print(removed + " " + panels().length);
+(function () {
+    const panelCount = panels().length;
+    const managed = [];
+    let unmanaged = 0;
+    for (const desktop of desktops()) {
+        for (const widget of desktop.widgets("org.kde.plasma.notifications")) {
+            const group = widget.currentConfigGroup;
+            widget.currentConfigGroup = ["Marshmallow"];
+            const ours = widget.readConfig("createdBy", "") === "org.marshmallow";
+            widget.currentConfigGroup = group;
+            if (ours) managed.push(widget);
+            else unmanaged += 1;
+        }
+    }
+    if (unmanaged > 0) {
+        print(JSON.stringify({status: "unmanaged", removed: 0, unmanaged: unmanaged, panels: panelCount}));
+        return;
+    }
+    for (const widget of managed) widget.remove();
+    print(JSON.stringify({status: "ready", removed: managed.length, panels: panelCount}));
+})()
 """
 
 
 def dropped_widgets(reply):
-    """(removed, panels) from the script's printed line, or (None, None) when unreadable."""
-    counts = re.search(r"(\d+) (\d+)", reply or "")
-    return (int(counts[1]), int(counts[2])) if counts else (None, None)
+    """(status, removed, panels) from the script's JSON line; status is None when unreadable."""
+    try:
+        result = json.loads(reply)
+    except (TypeError, ValueError):
+        return None, None, None
+    if not isinstance(result, dict) or result.get("status") not in ("ready", "unmanaged"):
+        return None, None, None
+    counts = [result.get(key) for key in ("removed", "panels")]
+    if not all(isinstance(value, int) and not isinstance(value, bool) and value >= 0 for value in counts):
+        return None, None, None
+    return result["status"], *counts
 
 
 def switch_notifier(target, *, startup=False):
@@ -255,9 +282,20 @@ def switch_notifier(target, *, startup=False):
         return
     if notifier() != "plasma":
         return
-    removed, panels = dropped_widgets(output([
-        "busctl", "--user", "--auto-start=no", "call", "org.kde.plasmashell", "/PlasmaShell",
-        "org.kde.PlasmaShell", "evaluateScript", "s", DROP_PLASMA_WIDGETS]))
+    status, removed, panels = dropped_widgets(dbus(
+        "org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell", "evaluateScript", "s", DROP_PLASMA_WIDGETS))
+    if status is None:
+        if startup:
+            return
+        # Without a readable answer nothing says which widgets are gone; never restart blind.
+        raise BridgeError("plasma-widget-unknown", "알림 위젯의 상태를 확인하지 못해 셸 알림으로 바꾸지 않았습니다. "
+                                                   "잠시 후 다시 시도하세요.")
+    if status == "unmanaged":
+        # Nothing was removed. Plasma keeps the service while the user's widget is loaded.
+        if startup:
+            return
+        raise BridgeError("plasma-user-widget", "바탕 화면에 직접 추가한 Plasma 알림 위젯이 있어 셸 알림으로 바꾸지 않았습니다. "
+                                                "위젯과 설정을 지키기 위해 그대로 두었습니다. 위젯을 직접 지운 뒤 다시 시도하세요.")
     # A running plasmashell keeps the service it already claimed. Restarting it lets the
     # waiting shell take over. Without the widget it does not claim the service again.
     # A panel's system tray hosts its own notifications applet, which the script cannot

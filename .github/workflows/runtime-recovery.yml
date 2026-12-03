@@ -24,6 +24,7 @@ jobs:
           python3 -B tests/test_settings_rescue.py
           python3 -B tests/test_pairing_state.py
           node tests/test_pairing_recovery.js
+          node tests/test_notifier_widgets.js
           python3 -B tests/test_window_state_feed.py
           node tests/test_window_state_script.js
           python3 -B tests/test_desktop_integration.py

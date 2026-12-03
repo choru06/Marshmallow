@@ -39,8 +39,9 @@ class PairingPanelTests(unittest.TestCase):
         (quickshell / "Quickshell.qml").write_text(
             'pragma Singleton\nimport QtQml\nQtObject { function iconPath(name, fallback) { return ""; }'
             ' function shellPath(path) { return "/fixture/" + path; } }\n')
-        (io / "qmldir").write_text("module Quickshell.Io\nProcess 1.0 Process.qml\nStdioCollector 1.0 StdioCollector.qml\nFileView 1.0 FileView.qml\nsingleton TestFileStore 1.0 TestFileStore.qml\n")
-        for name in ("FileView.qml", "TestFileStore.qml"):
+        (io / "qmldir").write_text("module Quickshell.Io\nProcess 1.0 Process.qml\nStdioCollector 1.0 StdioCollector.qml\nFileView 1.0 FileView.qml\nsingleton TestFileStore 1.0 TestFileStore.qml\n"
+                                  "singleton FileViewError 1.0 FileViewError.qml\n")
+        for name in ("FileView.qml", "TestFileStore.qml", "FileViewError.qml"):
             (io / name).write_text((ROOT / "tests/qml/stubs/Quickshell/Io" / name).read_text())
         (io / "StdioCollector.qml").write_text(
             'import QtQml\nQtObject { property string text: ""; property bool waitForEnd: false }\n')

@@ -66,8 +66,10 @@ QtObject {
     function iconPath(name, fallback) { return ""; }
 }
 '''.replace("ROOT", json.dumps(str(SHELL))))
-        (io / "qmldir").write_text("module Quickshell.Io\nProcess 1.0 Process.qml\nStdioCollector 1.0 StdioCollector.qml\nFileView 1.0 FileView.qml\n")
-        shutil.copy2(ROOT / "tests/qml/stubs/Quickshell/Io/FileView.qml", io / "FileView.qml")
+        (io / "qmldir").write_text("module Quickshell.Io\nProcess 1.0 Process.qml\nStdioCollector 1.0 StdioCollector.qml\nFileView 1.0 FileView.qml\n"
+                                  "singleton TestFileStore 1.0 TestFileStore.qml\nsingleton FileViewError 1.0 FileViewError.qml\n")
+        for name in ("FileView.qml", "TestFileStore.qml", "FileViewError.qml"):
+            shutil.copy2(ROOT / "tests/qml/stubs/Quickshell/Io" / name, io / name)
         (io / "StdioCollector.qml").write_text("import QtQml\nQtObject { property string text: \"\"; signal streamFinished() }\n")
         (io / "Process.qml").write_text('''import QtQml
 QtObject {

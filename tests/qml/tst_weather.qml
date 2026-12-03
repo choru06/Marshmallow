@@ -349,6 +349,39 @@ Item {
             compare(network.requests.length, 2);
             network.respond(1, forecast(0, 9));
         }
+        function test_widget_waking_before_clock_tick_keeps_reconnect_retries_bounded() {
+            selectSaved();
+            network.respond(0, forecast(0, 12));
+            const widget = findChild(settings, "weatherSettingsWidget");
+            const retry = findChild(weather, "weatherWakeRetry");
+            widget.visible = false;
+            suspend(2);
+            widget.visible = true;
+            compare(network.requests.length, 2, "visibility refreshes before the first clock tick");
+            network.respond(1, {error: true}, 503);
+            verify(retry.running, "the visibility-triggered wake request also retries after reconnect failure");
+            weather.tick();
+            compare(network.requests.length, 2, "the clock does not send another immediate request");
+            const delays = [20000, 60000, 180000];
+            for (let index = 0; index < delays.length; index++) {
+                verify(retry.running);
+                compare(retry.interval, delays[index]);
+                widget.visible = false;
+                widget.visible = true;
+                compare(network.requests.length, 2 + index, "visibility changes do not restart the wake budget");
+                retry.stop();
+                retry.triggered();
+                compare(network.requests.length, 3 + index);
+                network.respond(2 + index, {error: true}, 503);
+                weather.tick();
+            }
+            verify(!retry.running, "only three quick retries are allowed regardless of wake entry point");
+            compare(weather.data.temperature, 12, "the previous reading is preserved");
+            widget.visible = false;
+            widget.visible = true;
+            weather.tick();
+            compare(network.requests.length, 5, "the normal cadence resumes after the retry budget");
+        }
         function test_native_settings_and_attribution_have_explicit_touch_actions() {
             activate("weatherOpenLockScreen");
             compare(lockSettings.count, 1);

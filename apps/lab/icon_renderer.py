@@ -40,7 +40,10 @@ PALETTE_KEYS = ("paper", "card", "tint", "berry", "ink", "secondary")
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _NUMBER = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?"
 _LENGTH = re.compile(rf"^\s*({_NUMBER})(px|pt|pc|mm|cm|in|%)?\s*$")
-_URL = re.compile(r"url\s*\(\s*(['\"]?)([^)'\"]+)\1\s*\)", re.I)
+# A local SVG identifier cannot contain whitespace or parentheses. Keeping
+# those characters out of the payload also makes malformed URLs linear to
+# reject instead of backtracking across overlapping whitespace groups.
+_URL = re.compile(r"url\s*\(\s*(['\"]?)([^()\s'\"]+)\1\s*\)", re.I)
 _TAGS = {
     "svg", "g", "defs", "path", "rect", "circle", "ellipse", "line", "polyline", "polygon",
     "text", "tspan", "linearGradient", "radialGradient", "stop", "clipPath", "mask", "use",
@@ -331,10 +334,26 @@ def _check_numeric_value(name, value):
                 _error("svg-complexity", "An SVG coordinate exceeds the supported bounds.")
 
 
-def _declarations(value):
-    value = re.sub(r"/\*.*?\*/", "", value, flags=re.S)
-    if "/*" in value or "*/" in value:
+def _strip_css_comments(value):
+    parts, cursor = [], 0
+    while True:
+        begin = value.find("/*", cursor)
+        if begin < 0:
+            parts.append(value[cursor:])
+            break
+        end = value.find("*/", begin + 2)
+        if end < 0:
+            _error("invalid-svg", "The SVG style comment is invalid.")
+        parts.append(value[cursor:begin])
+        cursor = end + 2
+    value = "".join(parts)
+    if "*/" in value:
         _error("invalid-svg", "The SVG style comment is invalid.")
+    return value
+
+
+def _declarations(value):
+    value = _strip_css_comments(value)
     declarations = []
     for part in value.split(";"):
         if not part.strip():
@@ -355,21 +374,24 @@ def _declarations(value):
 
 
 def _stylesheet(value):
-    value = re.sub(r"/\*.*?\*/", "", value or "", flags=re.S)
+    value = _strip_css_comments(value or "")
     _safe_value(value)
     result, cursor = [], 0
-    for rule in re.finditer(r"([^{}]+)\{([^{}]*)\}", value):
+    rule_pattern = re.compile(r"([^{}]+)\{([^{}]*)\}")
+    while value[cursor:].strip():
+        # Search would retry the whole remaining selector at every offset
+        # when a malformed stylesheet omits its opening brace (quadratic).
+        # Rules must be contiguous, so consume exactly the next rule instead.
+        rule = rule_pattern.match(value, cursor)
+        if rule is None:
+            _error("unsupported-svg", "The SVG stylesheet contains an unsupported rule.")
         if len(result) >= 256:
             _error("svg-complexity", "The SVG contains too many style rules.")
-        if value[cursor:rule.start()].strip():
-            _error("unsupported-svg", "The SVG stylesheet is not a static icon stylesheet.")
         selectors = [selector.strip() for selector in rule[1].split(",")]
         if any(not re.fullmatch(r"(?:\*|[A-Za-z][\w-]*)?(?:[.#][\w-]+)*", selector) or not selector for selector in selectors):
             _error("unsupported-svg", "Only simple SVG type, class and ID selectors are supported.")
         result.append(",".join(selectors) + "{" + _declarations(rule[2]) + "}")
         cursor = rule.end()
-    if value[cursor:].strip():
-        _error("unsupported-svg", "The SVG stylesheet contains an unsupported rule.")
     return "".join(result)
 
 
@@ -577,7 +599,7 @@ def _check_references(root, ids, *, max_depth=MAX_DEPTH, max_expanded_nodes=MAX_
                     targets.add(value[1:])
                 targets.update(match[2].strip()[1:] for match in _URL.finditer(value))
         dependencies[name] = targets
-    state = {}
+    state, reference_depths = {}, {}
 
     def visit(name, depth=0):
         if depth > max_depth:
@@ -587,11 +609,18 @@ def _check_references(root, ids, *, max_depth=MAX_DEPTH, max_expanded_nodes=MAX_
         if state.get(name) == 1:
             _error("svg-complexity", "Recursive SVG resources are not allowed.")
         if state.get(name) == 2:
-            return
+            return reference_depths[name]
         state[name] = 1
+        longest = 0
         for target in dependencies[name]:
-            visit(target, depth + 1)
+            longest = max(longest, 1 + visit(target, depth + 1))
+        # A previously visited target still contributes its full reference
+        # chain. Otherwise definitions ordered leaf-first bypass the limit.
+        if longest > max_depth:
+            _error("svg-complexity", "SVG resource references are nested too deeply.")
+        reference_depths[name] = longest
         state[name] = 2
+        return longest
 
     for name in ids:
         visit(name)

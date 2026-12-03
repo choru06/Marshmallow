@@ -20,9 +20,9 @@ Item {
             transport.timingOut = false;
             process.running = false;
             process.sentSignals = [];
+            findChild(transport, "appLabLaunchCheck").stop();
             findChild(transport, "appLabDeadline").stop();
             findChild(transport, "appLabKillDeadline").stop();
-            findChild(transport, "appLabLaunchCheck").stop();
             completed.clear();
         }
         function test_requests_are_an_argument_array_not_a_shell_command() {
@@ -34,6 +34,85 @@ Item {
             compare(process.command[2], "--request");
             compare(JSON.parse(process.command[3]).note, request.note);
             verify(!transport.run(8, request));
+        }
+        function test_failed_start_reports_an_error_and_allows_retry() {
+            verify(transport.run(9, {op: "list"}));
+            // Quickshell FailedToStart resets running without emitting either
+            // exited or streamFinished; there is no process left to drain.
+            process.running = false;
+            tryVerify(() => transport.available, 2000);
+            compare(completed.count, 1);
+            compare(completed.signalArguments[0][0], 9);
+            verify(!completed.signalArguments[0][1].ok);
+            verify(!findChild(transport, "appLabDeadline").running);
+            verify(!findChild(transport, "appLabKillDeadline").running);
+            verify(transport.run(19, {op: "list"}), "a failed executable launch must not poison later requests");
+            process.stdout.text = '{"ok":true,"apps":[]}';
+            process.stdout.streamFinished();
+            process.running = false;
+            process.exited(0, 0);
+            compare(completed.count, 2);
+            verify(completed.signalArguments[1][1].ok);
+        }
+        function test_failed_start_after_initial_probe_still_allows_retry() {
+            verify(transport.run(29, {op: "list"}));
+            const launch = findChild(transport, "appLabLaunchCheck");
+            launch.stop();
+            launch.triggered();
+            verify(!transport.available, "the initial probe must not interrupt an existing process");
+            compare(completed.count, 0);
+            // A slow executable lookup can fail after that first probe.
+            process.running = false;
+            tryVerify(() => transport.available, 2000);
+            compare(completed.count, 1);
+            compare(completed.signalArguments[0][0], 29);
+            verify(!completed.signalArguments[0][1].ok);
+            verify(!launch.running);
+        }
+        function test_failed_start_just_before_timeout_releases_the_process() {
+            verify(transport.run(49, {op: "list"}));
+            process.running = false;
+            // Failure rearms the launch check, but the existing deadline may
+            // fire first. It must not wait for events no child can produce.
+            findChild(transport, "appLabDeadline").triggered();
+            verify(transport.available);
+            compare(completed.count, 1);
+            compare(completed.signalArguments[0][0], 49);
+            verify(!completed.signalArguments[0][1].ok);
+            findChild(transport, "appLabLaunchCheck").triggered();
+            compare(completed.count, 1);
+        }
+        function test_failed_start_after_timeout_only_releases_the_old_request() {
+            verify(transport.run(59, {op: "list"}));
+            findChild(transport, "appLabDeadline").triggered();
+            compare(completed.count, 1);
+            verify(!transport.available);
+            // The stand-in's writable bool differs from native Process:
+            // SIGTERM leaves native running=true until the child really ends.
+            process.running = true;
+            process.running = false;
+            tryVerify(() => transport.available, 2000);
+            compare(completed.count, 1, "a late launch failure cannot finish the timed-out request twice");
+            verify(!findChild(transport, "appLabKillDeadline").running);
+            verify(transport.run(69, {op: "list"}));
+        }
+        function test_failed_start_probe_never_releases_a_live_timed_out_child() {
+            verify(transport.run(79, {op: "list"}));
+            findChild(transport, "appLabDeadline").triggered();
+            // Model native running remaining true after SIGTERM, even while
+            // a delayed launch-check callback is still queued.
+            process.running = true;
+            findChild(transport, "appLabLaunchCheck").triggered();
+            verify(!transport.available);
+            verify(!transport.run(80, {op: "list"}));
+            findChild(transport, "appLabKillDeadline").triggered();
+            compare(process.sentSignals.join(","), "9");
+            process.stdout.text = "";
+            process.stdout.streamFinished();
+            process.running = false;
+            process.exited(9, 1);
+            verify(transport.available);
+            compare(completed.count, 1);
         }
         function test_stream_then_exit_delivers_one_result() {
             transport.run(10, {op: "list"});
