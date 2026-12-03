@@ -60,20 +60,36 @@ Scope {
             && Number.isInteger(sink.id) && sink.id > 0 && typeof sink.name === "string"),
         defaultSink: item => item === null || (Number.isInteger(item) && item > 0)
     })
+    function plainSnapshot(snapshot) {
+        if (!object(snapshot)) return snapshot;
+        const result = {};
+        for (const key of Object.keys(snapshot)) {
+            const item = snapshot[key];
+            if (item === undefined) result[key] = undefined;
+            else {
+                try { result[key] = JSON.parse(JSON.stringify(item)); }
+                catch (_) { result[key] = undefined; }
+            }
+        }
+        return result;
+    }
     function validSnapshot(snapshot, full) {
+        snapshot = plainSnapshot(snapshot);
         if (!object(snapshot)) return false;
         const required = full ? ["wifi", "dnd", "bluetooth", "notifier", "brightness", "sound"] : ["wifi", "dnd"];
         if (!required.every(key => snapshotFields[key](snapshot[key]))) return false;
         return !full || onDemandFields.every(
-            key => snapshot[key] === undefined || snapshotFields[key](snapshot[key]));
+            key => !Object.keys(snapshot).includes(key) || snapshotFields[key](snapshot[key]));
     }
     function validPartial(snapshot) {
+        snapshot = plainSnapshot(snapshot);
         if (!object(snapshot)) return false;
         const keys = Object.keys(snapshot);
         return keys.length > 0 && keys.every(key => Object.prototype.hasOwnProperty.call(snapshotFields, key)
             && snapshotFields[key](snapshot[key]));
     }
     function accept(snapshot, full) {
+        snapshot = plainSnapshot(snapshot);
         const next = Object.assign({}, full ? {} : value || {}, snapshot);
         // Periodic status omits on-demand fields. Keep them available while a
         // drawer is open and on the next open while its refresh is in flight.

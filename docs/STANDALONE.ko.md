@@ -72,3 +72,8 @@ compositor 종료/재시작 및 idle CPU를 검증해야 한다. 성능 수치�
 6. Niri 실제 세션 검증 및 Labwc 어댑터를 추가한다.
 
 IPC 참고: https://wiki.hypr.land/ipc/ · https://niri-wm.github.io/niri/niri_ipc/
+
+## 설치/회귀 확인
+
+일반 설치 manifest에는 Python Phase 0 참조 파일 및 독립 QML 파일을 명시한다.
+Rust 바이너리는 별도 빌드/설치 대상이며 Plasma 실행 시 필요하지 않다.
