@@ -37,6 +37,21 @@ class SessionExtrasTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             extras.palette_from_pixels([(0, 0, 0, 0)])
 
+    def test_palette_has_distinct_options_and_contrast(self):
+        pixels = [(245, 30, 45, 255)] * 100 + [(20, 170, 60, 255)] * 80 + [(30, 70, 240, 255)] * 70
+        value = extras.palette_from_pixels(pixels)
+        alternatives = value["alternatives"]
+        self.assertEqual(len(alternatives), 3)
+        self.assertEqual(len({x["accent"] for x in alternatives}), 3)
+        self.assertEqual(value["accent"], alternatives[0]["accent"])
+        for pair in alternatives + [extras.pastel_pair(.16, .65)]:
+            def lum(color):
+                return extras.relative_luminance(tuple(int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)))
+            self.assertGreaterEqual((lum(pair["tint"]) + .05) / (lum(pair["accent"]) + .05), 4.5)
+        neutral = extras.palette_from_pixels([(127, 127, 127, 255)] * 10)
+        self.assertEqual(len(neutral["alternatives"]), 1)
+        self.assertEqual(neutral["accent"][1:3], neutral["accent"][3:5])
+
     def test_only_relevant_power_signals_trigger_refresh(self):
         for service, _ in extras.POWER_SERVICES:
             self.assertTrue(extras.power_signal_relevant(service, {"ActiveProfile": "balanced"}, []))

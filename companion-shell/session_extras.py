@@ -244,30 +244,74 @@ def local_path(url):
     return path
 
 
+def relative_luminance(rgb):
+    def linear(c):
+        return c / 12.92 if c <= .04045 else ((c + .055) / 1.055) ** 2.4
+    return sum(weight * linear(c) for weight, c in zip((.2126, .7152, .0722), rgb))
+
+
+def pastel_pair(hue, saturation):
+    saturation = min(.65, max(0, saturation))
+    # Keep the tinted surface pastel but make the foreground usable even for
+    # high-luminance yellow/green seeds. Quantize before checking contrast.
+    def channels(lightness, sat):
+        return tuple(round(c * 255) for c in colorsys.hls_to_rgb(hue, lightness, sat))
+
+    def luminance(rgb):
+        return relative_luminance(tuple(c / 255 for c in rgb))
+
+    def hex_color(rgb):
+        return "#" + "".join(f"{c:02X}" for c in rgb)
+
+    tint = channels(.88, saturation * .72)
+    lightness = .38
+    accent = channels(lightness, saturation)
+    while (luminance(tint) + .05) / (luminance(accent) + .05) < 4.5 and lightness > .05:
+        lightness -= .015
+        accent = channels(lightness, saturation)
+    return {"accent": hex_color(accent), "tint": hex_color(tint)}
+
+
 def palette_from_pixels(pixels):
-    # Bounded histogram of hue/saturation/lightness, weighted toward colored
-    # midtones; a neutral image still yields a neutral seed. Not CAM16/HCT.
+    # Bounded histogram, grouped by hue instead of treating every shade of
+    # the same object as a separate suggestion. Neutral pixels are separate.
     bins = Counter()
+    neutral_weight = 0
     for r, g, b, a in pixels:
         if a < 160:
             continue
         h, l, s = colorsys.rgb_to_hls(r / 255, g / 255, b / 255)
-        hue = int(h * 24) % 24 if s > .08 else 0
-        key = (hue, int(s * 8), int(l * 8))
-        weight = 0.1 + s * (1 - abs(2 * l - 1))
-        bins[key] += weight
+        opacity = a / 255
+        if s < .12:
+            neutral_weight += .1 * opacity
+            continue
+        # Colorful near-white and near-black pixels contribute less than midtones.
+        hue = int(h * 24) % 24
+        bins[hue] += opacity * (.1 + s * (1 - abs(2 * l - 1)))
     if not bins:
-        raise ValueError("No visible pixels")
-    hbin, sbin, lbin = max(bins, key=bins.get)
-    hue = (hbin + .5) / 24
-    saturation = min(.65, (sbin + .5) / 8)
-    if sbin == 0:
-        saturation = 0
+        if not neutral_weight:
+            raise ValueError("No visible pixels")
+        neutral = pastel_pair(0, 0)
+        return {**neutral, "alternatives": [neutral]}
 
-    def color(lightness, sat):
-        return "#" + "".join(f"{round(c * 255):02X}" for c in colorsys.hls_to_rgb(hue, lightness, sat))
-
-    return {"accent": color(.38, saturation), "tint": color(.88, saturation * .72)}
+    # Pick at most three separated hue families (circular distance). A tiny
+    # stray color cannot turn into a recommendation from a dominant image.
+    choices = []
+    hues = []
+    ranked = sorted(bins, key=lambda hue: (-bins[hue], hue))
+    peak = bins[ranked[0]]
+    for hue in ranked:
+        if bins[hue] < peak * .12:
+            break
+        if any(min(abs(hue - other), 24 - abs(hue - other)) < 3 for other in hues):
+            continue
+        hues.append(hue)
+        choices.append(pastel_pair((hue + .5) / 24, .58))
+        if len(choices) == 3:
+            break
+    if len(choices) < 3 and neutral_weight >= peak * .35:
+        choices.append(pastel_pair(0, 0))
+    return {**choices[0], "alternatives": choices}
 
 
 def image_palette(path):
