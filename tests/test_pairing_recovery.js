@@ -247,7 +247,8 @@ function panelSession() {
         portrait: false, ratio: "1:1", ratios: ["1:1", "2:1", "1:2"], pending: "", message: "",
         refreshAfterAction: false, completionMessage: "",
         uuid: /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/,
-        helper: {running: false, command: []}, refreshTimer: {restart() { state.refreshes++; }}, helperDeadline: {restart() {}, stop() {}}, outputDrain: {restart() {}, stop() {}, start() {}, running: false}, refreshes: 0};
+        helper: {running: false, command: []}, refreshTimer: {restart() { state.refreshes++; }}, helperDeadline: {restart() { state.deadlines++; }, stop() { state.deadlineStops++; }},
+        outputDrain: {restart() {}, stop() {}, start() {}, running: false}, refreshes: 0, deadlines: 0, deadlineStops: 0};
     state.panel = {capability: true, visible: true, helperPath: "/fixture/pairctl.py",
         get busy() { return state.pending !== "" || state.helper.running || state.refreshAfterAction; }};
     vm.createContext(state);
@@ -277,6 +278,31 @@ test("restore invalidates old slot fits and queues a fresh 1:1 list", () => {
     assert.equal(s.windows[0].eligible, false);
     assert.equal(s.message, "restored");
     assert.equal(s.panel.busy, false);
+});
+
+test("a list names the panel's own output; other verbs and bad names do not", () => {
+    const s = panelSession();
+    s.request("list");
+    assert.deepEqual(copy(s.helper.command), ["python3", "/fixture/pairctl.py", "list"], "no name: as before");
+    assert.equal(s.deadlines, 1, "every request arms the deadline");
+    s.helper.running = false;
+    s.finish(JSON.stringify({ok: true, capability: true, canRestore: false, ratio: "1:1", windows: []}), true);
+    assert.equal(s.deadlineStops, 1, "and its completion stops it");
+    s.panel.outputName = "DP-1";
+    s.request("list", "2:1");
+    assert.deepEqual(copy(s.helper.command), ["python3", "/fixture/pairctl.py", "--output", "DP-1", "list", "2:1"]);
+    s.helper.running = false;
+    s.finish(JSON.stringify({ok: true, capability: true, canRestore: true, ratio: "2:1", windows: []}), true);
+    s.refreshAfterAction = false;
+    s.request("swap");
+    assert.deepEqual(copy(s.helper.command), ["python3", "/fixture/pairctl.py", "swap"]);
+    s.helper.running = false;
+    s.finish(JSON.stringify({ok: true, ratio: "2:1"}), true);
+    s.refreshAfterAction = false;
+    s.panel.outputName = "--help";
+    s.canRestore = false;
+    s.request("list");
+    assert.deepEqual(copy(s.helper.command), ["python3", "/fixture/pairctl.py", "list"]);
 });
 
 test("ratio and swap refresh their eligibility and preserve the action result", () => {

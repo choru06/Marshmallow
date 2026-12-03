@@ -10,6 +10,10 @@ ColumnLayout {
     id: panel
     property bool capability: false
     property string helperPath: Quickshell.shellPath("pairing/backend/pairctl.py")
+    // The output this panel is shown on (Windows.qml passes its screen's name).
+    // A list is then made for this output, not KWin's pointer screen: touch
+    // input does not move that. Empty: the helper decides, as before.
+    property string outputName: ""
     property string flavour: "Strawberry"
     property var theme: stockThemes[flavour] || stockThemes.Strawberry
     property bool reducedMotion: theme.reducedMotion === true
@@ -101,7 +105,11 @@ ColumnLayout {
                 message = "창 배치 도구의 절대 경로를 확인하세요.";
                 return;
             }
-            const args = ["python3", panel.helperPath, verb];
+            const args = ["python3", panel.helperPath];
+            // Only list takes an output; a name pairctl.py would refuse is left out.
+            const output = typeof panel.outputName === "string" ? panel.outputName : "";
+            if (verb === "list" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/.test(output)) args.push("--output", output);
+            args.push(verb);
             if (verb === "pair") {
                 if (!listed || canRestore || selected.length !== 2 || selected[0] === selected[1]) return;
                 for (const id of selected) {
