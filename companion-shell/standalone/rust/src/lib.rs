@@ -108,6 +108,10 @@ pub fn normalize(clients: &Value, monitors: &Value, active: &Value) -> io::Resul
         let workspace = client["workspace"]["id"].as_i64();
         let mut record = json!({"id": id, "appId": app, "output": output,
                             "workspace": workspace, "active": active_id == Some(id)});
+        if let Some(mode) = client["fullscreen"].as_u64().filter(|n| *n <= 3) {
+            record["maximized"] = json!(mode & 1 != 0);
+            record["fullscreen"] = json!(mode & 2 != 0);
+        }
         if let Some(title) = client["title"].as_str() {
             record["title"] = json!(title.chars().filter(|c| !c.is_control()).take(512).collect::<String>());
         }

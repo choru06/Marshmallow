@@ -17,6 +17,7 @@ QtObject {
     readonly property var capabilities: ready ? snapshot.capabilities : []
     readonly property string activeAppId: ready ? snapshot.activeAppId : ""
     readonly property string activeOutput: ready ? (snapshot.activeOutput || (windows.find(row => row.active) || {}).output || "") : ""
+    function stateForOutput(output) { return Logic.activeWindowState(windows, output); }
     readonly property bool canClose: capabilities.includes("window-close")
     readonly property bool canActivate: capabilities.includes("window-focus")
     readonly property rect activeScreen: {

@@ -75,3 +75,12 @@ test("dock minimizes only one supported active window; multi-window apps still c
  assert.equal(context.dockAction([{...a,active:false,minimized:true}],"firefox","DP-1",caps).verb,"activate");
  assert.equal(context.dockAction([row],"firefox","DP-1",caps).verb,"activate");
 });
+
+test("only known active fullscreen/maximized windows change output layout", () => {
+ const a={...row,maximized:true};
+ assert.deepEqual(JSON.parse(JSON.stringify(context.activeWindowState([a],"DP-1"))),{expanded:true,fullscreen:false});
+ assert.deepEqual(JSON.parse(JSON.stringify(context.activeWindowState([{...a,fullscreen:true}],"DP-1"))),{expanded:true,fullscreen:true});
+ for (const rows of [[{...a,active:false}],[{...a,minimized:true}],[row]])
+   assert.equal(context.activeWindowState(rows,"DP-1").expanded,false);
+ assert.equal(context.activeWindowState([a],"DP-2").expanded,false);
+});

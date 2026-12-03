@@ -67,6 +67,8 @@ fn normalize(views:&Value,outputs:&Value,focused:&Value,methods:&Value)->io::Res
         let output=view["output-id"].as_u64().and_then(|id|names.get(&id));
         let mut row=json!({"id":format!("wayfire:{id}"),"appId":app,"title":title,"output":output,"workspace":null,"active":active_id==Some(id)});
         if let Some(minimized)=view["minimized"].as_bool(){row["minimized"]=json!(minimized);}
+        if let Some(fullscreen)=view["fullscreen"].as_bool(){row["fullscreen"]=json!(fullscreen);}
+        if let Some(edges)=view["tiled-edges"].as_u64().filter(|n|*n<=15){row["maximized"]=json!(edges==15);}
         if rows.insert(id,row).is_some(){return Err(invalid());}
     }
     let mut caps=vec!["window-list","active-window","output-list"];

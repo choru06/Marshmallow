@@ -130,3 +130,5 @@ KWin 버전 및 정책에 따라 실행 파일의 절대 경로와 대응하는 
 
 ### 최소화/복원 계약
 KWin/Labwc는 네이티브 상태 요청으로, Wayfire는 wm-actions/set-minimized가 실제 목록에 있을 때만 window-minimize를 제공한다. 도크에서 단일 활성 창을 다시 누르면 최소화하고, 여러 창은 계속 순환한다. 지원하지 않는 Hyprland/Niri에서는 창 이동을 최소화로 사칭하지 않는다. 실제 세션에서 동작과 애니메이션을 검증해야 한다.
+
+최대화·전체화면 상태: KWin/Labwc native state, Hyprland의 fullscreen bitmask, Wayfire의 fullscreen 및 전체 tiled-edges를 읽는다. Niri와 알 수 없는 상태는 미지원으로 남긴다. 독립 모드의 도크와 상단바는 현재 활성 창과 출력이 확인될 때만 레이아웃을 변경한다. 비활성 작업공간에 대한 정확한 가시성 판정은 후속이다.

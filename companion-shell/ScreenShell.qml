@@ -127,8 +127,9 @@ Scope {
     // Empty when unknown; then the first output hosts the shared popups.
     property string activeOutput: ""
     readonly property bool toastOutput: activeOutput !== "" ? activeOutput === String(targetScreen.name) : firstScreen
-    readonly property bool liveExpanded: windowState.item ? windowState.item.expanded === true : false
-    readonly property bool liveFullscreen: liveExpanded && windowState.item.fullscreen === true
+    readonly property var standaloneWindowState: standaloneMonitor ? taskMonitor.stateForOutput(String(targetScreen.name)) : null
+    readonly property bool liveExpanded: standaloneMonitor ? standaloneWindowState.expanded : windowState.item ? windowState.item.expanded === true : false
+    readonly property bool liveFullscreen: standaloneMonitor ? standaloneWindowState.fullscreen : liveExpanded && windowState.item.fullscreen === true
     // While a shell surface on any output holds keyboard focus, no task is active.
     // Keep the last app state so the bar does not change shape under an open sheet.
     property bool expandedWindow: false
@@ -151,6 +152,7 @@ Scope {
     readonly property string liveAppId: standaloneMonitor ? (taskMonitor.activeOutput === targetScreen.name ? taskMonitor.activeAppId : "") : windowState.item && windowState.item.activeAppId ? windowState.item.activeAppId : ""
     onLiveAppIdChanged: syncWindowState()
     onLiveExpandedChanged: syncWindowState()
+    onLiveFullscreenChanged: syncWindowState()
     onLiveSteadyChanged: syncWindowState()
 
     // Island sources. Each loads on its own so a missing service only hides its part.

@@ -18,7 +18,7 @@ function decode(line) {
                     !(row.output === null || typeof row.output === "string") ||
                     typeof row.active !== "boolean") return null;
             seen[row.id] = true;
-            windows.push({id: row.id, appId: row.appId, output: row.output, active: row.active, title: typeof row.title === "string" && row.title ? row.title : row.appId || "창", icon: row.appId, ...(typeof row.minimized === "boolean" ? {minimized: row.minimized} : {}), ...(typeof row.minimizable === "boolean" ? {minimizable: row.minimizable} : {}), ...(v.backend === "kwin" ? {geometry: validGeometry(row.geometry), closeable: row.closeable === true} : {})});
+            windows.push({id: row.id, appId: row.appId, output: row.output, active: row.active, title: typeof row.title === "string" && row.title ? row.title : row.appId || "창", icon: row.appId, ...(typeof row.minimized === "boolean" ? {minimized: row.minimized} : {}), ...(typeof row.minimizable === "boolean" ? {minimizable: row.minimizable} : {}), ...(typeof row.maximized === "boolean" ? {maximized: row.maximized} : {}), ...(typeof row.fullscreen === "boolean" ? {fullscreen: row.fullscreen} : {}), ...(v.backend === "kwin" ? {geometry: validGeometry(row.geometry), closeable: row.closeable === true} : {})});
             if (row.appId) counts[row.appId] = (counts[row.appId] || 0) + 1;
             if (row.active) {
                 if (active !== null) return null;
@@ -92,4 +92,12 @@ function dockAction(windows, appId, output, capabilities) {
     if (matches.length === 1 && row.active && row.minimized === false && row.minimizable !== false && capabilities.includes("window-minimize"))
         return {verb: "minimize", row: row};
     return {verb: "activate", row: row};
+}
+
+// Only the active application can establish current output expansion. A window
+// on another workspace, a minimized window or an unknown state cannot hide UI.
+function activeWindowState(windows, output) {
+    const row = windows.find(w => w.active === true && w.minimized !== true && w.output === output);
+    if (!row || !output) return {expanded:false, fullscreen:false};
+    return {expanded:row.maximized === true || row.fullscreen === true, fullscreen:row.fullscreen === true};
 }

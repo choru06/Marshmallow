@@ -9,6 +9,8 @@ use wayland_protocols_plasma::plasma_window_management::client::{
 };
 const ACTIVE:u32=0x1;
 const MINIMIZED:u32=0x2;
+const MAXIMIZED:u32=0x4;
+const FULLSCREEN:u32=0x8;
 const MINIMIZABLE:u32=0x200;
 const CLOSEABLE:u32=0x100;
 const SKIP_TASKBAR:u32=0x1000;
@@ -30,7 +32,7 @@ impl Entry{
         let app=self.app.strip_suffix(".desktop").unwrap_or(&self.app).to_lowercase();
         let geometry=self.geometry.map(|(x,y,w,h)|json!({"x":x,"y":y,"width":w,"height":h}));
         json!({"id":format!("kwin:{id}"),"appId":app,"title":self.title,"output":null,
-            "workspace":null,"active":active,"geometry":geometry,"closeable":self.flags&CLOSEABLE!=0,"minimized":self.flags&MINIMIZED!=0,"minimizable":self.flags&MINIMIZABLE!=0})
+            "workspace":null,"active":active,"geometry":geometry,"closeable":self.flags&CLOSEABLE!=0,"minimized":self.flags&MINIMIZED!=0,"minimizable":self.flags&MINIMIZABLE!=0,"maximized":self.flags&MAXIMIZED!=0,"fullscreen":self.flags&FULLSCREEN!=0})
     }
 }
 #[derive(Default)]
