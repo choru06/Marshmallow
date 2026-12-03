@@ -159,7 +159,7 @@ function radioResult(record, verb, setting) {
     const decoded = decodeDevice({version:1,kind:"device",service:service,ok:record.value !== null,value:record.value});
     if (!decoded) return null;
     const state = decoded.value && decoded.value[verb];
-    if (record.ok && (!state || state.enabled !== (setting === "on") || (setting === "on" && state.blocked === true))) return null;
+    if (record.ok && (!state || record.value.radioControl !== true || state.enabled !== (setting === "on") || (verb === "wifi" && record.value.radioSetting !== (setting === "on")) || (setting === "on" && state.blocked === true))) return null;
     const messages = {blocked:"무선 차단 스위치나 비행기 모드를 확인하세요.",rejected:"무선 제어 권한 또는 시스템 상태를 확인하세요.","ambiguous-adapter":"블루투스 어댑터를 하나로 특정할 수 없습니다.",unavailable:"무선 서비스 연결을 확인하세요.",expired:"무선 요청이 만료되었습니다.",unconfirmed:"무선 설정 결과를 확인하지 못했습니다."};
     return {ok:record.ok,value:decoded.value,message:record.ok ? "" : Object.prototype.hasOwnProperty.call(messages,record.error) ? messages[record.error] : "무선 제어를 완료하지 못했습니다."};
 }

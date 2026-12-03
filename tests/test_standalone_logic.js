@@ -116,7 +116,7 @@ test("restart backoff is bounded and action acknowledgements require exact count
 });
 
 test("native radio acknowledgements cannot report mismatched state as success",()=>{
- const r={version:1,kind:"device-action",service:"network",ok:true,value:{wifi:{enabled:false,name:""},radioControl:true}};
+ const r={version:1,kind:"device-action",service:"network",ok:true,value:{wifi:{enabled:false,name:""},radioControl:true,radioSetting:false}};
  assert.equal(context.radioResult(r,"wifi","off").ok,true);
  assert.equal(context.radioResult(r,"wifi","on"),null);
  assert.equal(context.radioResult(r,"bluetooth","off"),null);

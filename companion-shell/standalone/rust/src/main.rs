@@ -75,7 +75,7 @@ fn run() -> io::Result<u8> {
                     Ok(n) if n > 65536 || !line.ends_with(b"\n") => std::process::exit(2),
                     Ok(_) => (),
                 }
-                let reply = match serde_json::from_slice(&line) {
+                let reply = match serde_json::from_slice::<Value>(&line) {
                     Ok(request) if request["kind"]=="device-action" => {
                         match services::RadioRequest::parse(&request){
                             Some(req) if devices=>{

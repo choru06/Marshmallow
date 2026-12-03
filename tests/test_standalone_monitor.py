@@ -122,7 +122,7 @@ QtObject {
         self.assertEqual(req["kind"],"device-action")
         self.accept({"version":1,"backend":"hyprland","ok":False,"error":"disconnected"})
         self.assertTrue(prop(self.monitor,"radioBusy"))
-        self.accept({"version":1,"kind":"device-action","service":"network","requestId":req["requestId"],"ok":True,"error":"","value":{"wifi":{"enabled":False,"name":""},"radioControl":True}})
+        self.accept({"version":1,"kind":"device-action","service":"network","requestId":req["requestId"],"ok":True,"error":"","value":{"wifi":{"enabled":False,"name":""},"radioControl":True,"radioSetting":False}})
         self.assertFalse(prop(self.monitor,"radioBusy"))
         self.assertEqual(len(replies),1)
         self.assertTrue(replies[0][1]["ok"])

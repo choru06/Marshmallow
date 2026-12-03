@@ -51,7 +51,7 @@ async fn network(conn: &Connection, owner: &str) -> zbus::Result<Value> {
             }
         }
     }
-    Ok(json!({"wifi": if present {json!({"enabled":enabled && hardware,"name":name,"blocked":!hardware})} else {Value::Null},"radioControl":present}))
+    Ok(json!({"wifi": if present {json!({"enabled":enabled && hardware,"name":name,"blocked":!hardware})} else {Value::Null},"radioControl":present,"radioSetting":enabled}))
 }
 
 type Properties = HashMap<String, OwnedValue>;
@@ -187,7 +187,8 @@ pub fn invalid_radio(v:&Value)->Value{
 
 fn matches_radio(service:&str,value:&Value,enabled:bool)->bool{
     let key=if service==NM{"wifi"}else{"bluetooth"};
-    value[key]["enabled"].as_bool()==Some(enabled)
+    value["radioControl"]==true && value[key]["enabled"].as_bool()==Some(enabled)
+        && (service!=NM || value["radioSetting"].as_bool()==Some(enabled))
         && !(enabled && value[key]["blocked"].as_bool()==Some(true))
 }
 
@@ -369,7 +370,10 @@ mod tests {
         let mut extra=request.clone();extra["path"]=json!("/other");
         assert!(RadioRequest::parse(&extra).is_none());
         assert!(!matches_radio(NM,&json!({"wifi":{"enabled":true,"blocked":true}}),true));
-        assert!(matches_radio(BLUEZ,&json!({"bluetooth":{"enabled":false}}),false));
+        assert!(matches_radio(BLUEZ,&json!({"bluetooth":{"enabled":false},"radioControl":true}),false));
+        assert!(!matches_radio(BLUEZ,&json!({"bluetooth":{"enabled":false},"radioControl":false}),false));
+        assert!(!matches_radio(NM,&json!({"wifi":{"enabled":false,"blocked":true},"radioControl":true,"radioSetting":true}),false));
+        assert!(matches_radio(NM,&json!({"wifi":{"enabled":false,"blocked":true},"radioControl":true,"radioSetting":false}),false));
         assert!(!matches_radio(BLUEZ,&json!({"bluetooth":null}),false));
     }
     #[test]
