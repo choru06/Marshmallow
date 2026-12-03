@@ -2,6 +2,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "Format.js" as Format
 
 ColumnLayout {
     id: progress
@@ -13,8 +14,7 @@ ColumnLayout {
     readonly property real duration: media && Number.isFinite(media.duration) ? Math.max(0, media.duration) : 0
     readonly property real playhead: media && Number.isFinite(media.position)
         ? Math.max(0, Math.min(duration, media.position)) : 0
-    readonly property int seekStep: Number.isFinite(theme.mediaSeekStep)
-        ? Math.max(5, Math.min(60, theme.mediaSeekStep)) : 10
+    readonly property int seekStep: Format.seekStep(theme)
     readonly property string currentTrackKey: media && media.trackKey ? media.trackKey : ""
     readonly property real previewPosition: editing && !invalidated ? draftPosition : playhead
     readonly property alias slider: seek
@@ -28,11 +28,7 @@ ColumnLayout {
     signal controlFocused(var control)
     spacing: 0
 
-    function clock(seconds) {
-        const total = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0;
-        const h = Math.floor(total / 3600), m = Math.floor(total % 3600 / 60), s = total % 60;
-        return (h ? h + ":" : "") + (m < 10 ? "0" : "") + m + ":" + (s < 10 ? "0" : "") + s;
-    }
+    function clock(seconds) { return Format.elapsed(seconds); }
     function beginEdit() {
         if (editing) return;
         gestureMedia = media;

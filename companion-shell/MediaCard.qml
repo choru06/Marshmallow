@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "Format.js" as Format
 
 // The control center and island can share one selected player. A standalone
 // card still works when its host cannot provide a MediaState.
@@ -13,8 +14,7 @@ Rectangle {
     readonly property var playback: media || ownMedia.item || ({})
     readonly property var player: playback.player || null
     readonly property bool present: playback.present === true
-    readonly property int seekStep: Number.isFinite(theme.mediaSeekStep)
-        ? Math.max(5, Math.min(60, theme.mediaSeekStep)) : 10
+    readonly property int seekStep: Format.seekStep(theme)
     implicitHeight: content.implicitHeight + 28
     radius: Math.min(typeof theme.surfaceRoundness === "number" ? theme.surfaceRoundness : 20, height / 2)
     color: theme.card

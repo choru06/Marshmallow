@@ -4,6 +4,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import Quickshell
 import "icons/Fluent.js" as Fluent
+import "Format.js" as Format
 
 Item {
     id: controls
@@ -30,11 +31,7 @@ Item {
     readonly property real cardRadius: typeof theme.surfaceRoundness === "number" ? theme.surfaceRoundness : theme.radius
 
     // The same "04:57" / "1:02:03" the island and the desktop timer show.
-    function clock(seconds) {
-        const total = Number.isFinite(seconds) ? Math.max(0, Math.ceil(seconds)) : 0;
-        const h = Math.floor(total / 3600), m = Math.floor(total % 3600 / 60), s = total % 60;
-        return (h > 0 ? h + ":" : "") + (m < 10 ? "0" : "") + m + ":" + (s < 10 ? "0" : "") + s;
-    }
+    function clock(seconds) { return Format.countdown(seconds); }
     // A radio that is on carries the accent colour. One that is off stays quiet.
     component ToggleTile: Button {
         id: tile

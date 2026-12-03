@@ -55,7 +55,8 @@ Rectangle {
         effectStrength: surface.setting(surface.effectStrengthOverride, "effectStrength", 55) / 100
         gloss: surface.setting(surface.glossOverride, "glossStrength", 60) / 100
         texture: surface.setting(surface.textureOverride, "textureStrength", 45) / 100
-        ornaments: surface.setting(surface.decorationStrengthOverride, "decorationStrength", 55) / 100
+        // Fallbacks are Config's defaults (SettingsSchema).
+        ornaments: surface.setting(surface.decorationStrengthOverride, "decorationStrength", 40) / 100
         visible: !surface.preserveContentColor && surface.color.a > 0
                  && (["pudding", "glass", "jelly", "marshmallow", "porcelain", "paper", "honey", "sorbet", "knit", "sticker", "pearl"].includes(surface.finish)
                      || surface.decorative && surface.ornament !== "none"

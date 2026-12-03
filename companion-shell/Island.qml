@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import "icons/Fluent.js" as Fluent
+import "Format.js" as Format
 
 // One compact glance, with all ongoing activities available together when opened.
 // Transient feedback never destroys the expanded controls or the selected player.
@@ -81,8 +82,7 @@ FocusScope {
         Number.isFinite(theme.islandWidth) ? Math.max(280, Math.min(480, theme.islandWidth)) : 360))
     readonly property int autoCollapseMs: (Number.isFinite(theme.islandAutoCollapseSeconds)
         ? Math.max(0, Math.min(30, theme.islandAutoCollapseSeconds)) : 6) * 1000
-    readonly property int seekStep: Number.isFinite(theme.mediaSeekStep)
-        ? Math.max(5, Math.min(60, theme.mediaSeekStep)) : 10
+    readonly property int seekStep: Format.seekStep(theme)
     readonly property bool moving: islandMotion.spatial
     property bool motionReady: false
     property bool morphPending: false
@@ -147,11 +147,7 @@ FocusScope {
         }
     }
 
-    function clock(seconds) {
-        const total = Number.isFinite(seconds) ? Math.max(0, Math.ceil(seconds)) : 0;
-        const h = Math.floor(total / 3600), m = Math.floor(total % 3600 / 60), s = total % 60;
-        return (h > 0 ? h + ":" : "") + (m < 10 ? "0" : "") + m + ":" + (s < 10 ? "0" : "") + s;
-    }
+    function clock(seconds) { return Format.countdown(seconds); }
     function finishMotion() {
         morph.stop();
         presentationMove.stop();
