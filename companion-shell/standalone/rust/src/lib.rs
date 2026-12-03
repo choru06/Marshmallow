@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Version-1 read-only compositor contract; no shell commands or idle polling.
+//! Version-1 compositor contract; no shell commands or idle polling.
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -93,8 +93,11 @@ pub fn normalize(clients: &Value, monitors: &Value, active: &Value) -> io::Resul
         let app = app.strip_suffix(".desktop").unwrap_or(app).to_lowercase();
         let output = client["monitor"].as_i64().and_then(|id| outputs.get(&id));
         let workspace = client["workspace"]["id"].as_i64();
-        let record = json!({"id": id, "appId": app, "output": output,
+        let mut record = json!({"id": id, "appId": app, "output": output,
                             "workspace": workspace, "active": active_id == Some(id)});
+        if let Some(title) = client["title"].as_str() {
+            record["title"] = json!(title.chars().filter(|c| !c.is_control()).take(512).collect::<String>());
+        }
         if windows.insert(id, record).is_some() {
             return Err(invalid());
         }
@@ -102,7 +105,7 @@ pub fn normalize(clients: &Value, monitors: &Value, active: &Value) -> io::Resul
     let names: BTreeSet<_> = outputs.values().copied().collect();
     Ok(json!({"version": 1, "backend": "hyprland", "ok": true,
               "windows": windows.into_values().collect::<Vec<_>>(), "outputs": names,
-              "capabilities": ["window-list", "active-window", "output-list"]}))
+              "capabilities": ["window-list", "active-window", "output-list", "window-focus", "window-close", "window-move-workspace"]}))
 }
 
 pub struct HyprlandBackend {
@@ -114,7 +117,7 @@ impl HyprlandBackend {
         Self { path }
     }
 
-    fn request(&self, command: &str) -> io::Result<Value> {
+    fn request_bytes(&self, command: &str) -> io::Result<Vec<u8>> {
         let start = Instant::now();
         let mut socket = UnixStream::connect(self.path.join(".socket.sock"))?;
         socket.set_write_timeout(Some(TIMEOUT))?;
@@ -135,8 +138,66 @@ impl HyprlandBackend {
             }
             data.extend_from_slice(&buffer[..count]);
         }
-        serde_json::from_slice(&data).map_err(|_| invalid())
+        Ok(data)
     }
+
+    fn request(&self, command: &str) -> io::Result<Value> {
+        serde_json::from_slice(&self.request_bytes(command)?).map_err(|_| invalid())
+    }
+}
+
+// Only typed requests from the owning QML process, never arbitrary dispatcher strings.
+pub fn action_command(verb: &str, id: &str, workspace: Option<i64>) -> io::Result<String> {
+    if !id.strip_prefix("0x").is_some_and(|s| !s.is_empty() && s.len() <= 32 && s.bytes().all(|b| b.is_ascii_hexdigit())) {
+        return Err(invalid());
+    }
+    match (verb, workspace) {
+        ("activate", None) => Ok(format!("dispatch focuswindow address:{id}")),
+        ("close", None) => Ok(format!("dispatch closewindow address:{id}")),
+        ("move-workspace", Some(n)) if (1..=9999).contains(&n) =>
+            Ok(format!("dispatch movetoworkspacesilent {n},address:{id}")),
+        _ => Err(invalid()),
+    }
+}
+
+pub fn action_reply(backend: &HyprlandBackend, request: &Value) -> Value {
+    let serial = request["requestId"].as_u64().filter(|n| *n <= 2_147_483_647);
+    let reply = |ok: bool, error: &str, completed: usize| json!({
+        "version":1, "backend":"hyprland", "kind":"action", "requestId":serial,
+        "ok":ok, "error":error, "completed":completed
+    });
+    let Some(verb) = request["verb"].as_str() else { return reply(false, "invalid-action", 0); };
+    let Some(targets) = request["targets"].as_array() else { return reply(false, "invalid-action", 0); };
+    let workspace = request["workspace"].as_i64();
+    if request["version"] != 1 || serial.is_none() || targets.is_empty() || targets.len() > 16
+        || (verb != "close" && targets.len() != 1) ||
+        (request.get("workspace").is_some() && workspace.is_none()) {
+        return reply(false, "invalid-action", 0);
+    }
+    let mut commands = Vec::new();
+    let mut seen = BTreeSet::new();
+    for target in targets {
+        let (Some(id), Some(app)) = (target["id"].as_str(), target["appId"].as_str()) else {
+            return reply(false, "invalid-action", 0);
+        };
+        let Ok(command) = action_command(verb, id, workspace) else { return reply(false, "invalid-action", 0); };
+        if !seen.insert(id) { return reply(false, "invalid-action", 0); }
+        commands.push((id, app, command));
+    }
+    // Revalidate identities against the compositor immediately before dispatch.
+    // Addresses remain session-local; no action is retried automatically.
+    let Ok(snapshot) = backend.snapshot() else { return reply(false, "disconnected", 0); };
+    let Some(windows) = snapshot["windows"].as_array() else { return reply(false, "disconnected", 0); };
+    if !commands.iter().all(|(id, app, _)| windows.iter().any(|w| w["id"].as_str() == Some(*id) && w["appId"].as_str() == Some(*app))) {
+        return reply(false, "window-closed", 0);
+    }
+    for (completed, (_, _, command)) in commands.iter().enumerate() {
+        match backend.request_bytes(command) {
+            Ok(data) if std::str::from_utf8(&data).is_ok_and(|s| s.trim() == "ok") => (),
+            _ => return reply(false, "dispatch-failed", completed),
+        }
+    }
+    reply(true, "", commands.len())
 }
 
 impl WindowBackend for HyprlandBackend {
@@ -215,6 +276,18 @@ mod tests {
         assert_eq!(v["outputs"], json!(["DP-1"]));
         assert!(normalize(&json!([c.clone(), c]), &m, &a).is_err());
         assert!(normalize(&json!({}), &m, &a).is_err());
+    }
+
+    #[test]
+    fn validates_typed_actions() {
+        assert_eq!(action_command("activate", "0xabc", None).unwrap(), "dispatch focuswindow address:0xabc");
+        assert_eq!(action_command("close", "0xabc", None).unwrap(), "dispatch closewindow address:0xabc");
+        assert_eq!(action_command("move-workspace", "0xabc", Some(2)).unwrap(), "dispatch movetoworkspacesilent 2,address:0xabc");
+        for id in ["0x", "0xabc;exec evil", "activewindow", "0xabc\n"] {
+            assert!(action_command("close", id, None).is_err());
+        }
+        assert!(action_command("exec", "0xabc", None).is_err());
+        assert!(action_command("move-workspace", "0xabc", Some(-1)).is_err());
     }
 
     #[test]

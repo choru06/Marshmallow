@@ -11,12 +11,14 @@ function decode(line) {
             return null;
         const counts = Object.create(null), seen = Object.create(null);
         let active = null;
+        const windows = [];
         for (const row of v.windows) {
             if (!row || typeof row.id !== "string" || !/^0x[0-9a-fA-F]+$/.test(row.id) ||
                     seen[row.id] || typeof row.appId !== "string" ||
                     !(row.output === null || typeof row.output === "string") ||
                     typeof row.active !== "boolean") return null;
             seen[row.id] = true;
+            windows.push({id: row.id, appId: row.appId, output: row.output, active: row.active, title: typeof row.title === "string" && row.title ? row.title : row.appId || "창", icon: row.appId});
             if (row.appId) counts[row.appId] = (counts[row.appId] || 0) + 1;
             if (row.active) {
                 if (active !== null) return null;
@@ -24,6 +26,15 @@ function decode(line) {
             }
         }
         return {appIds: Object.keys(counts).sort(), appCounts: counts,
-                activeAppId: active ? active.appId : "", activeOutput: active ? active.output || "" : ""};
+                activeAppId: active ? active.appId : "", activeOutput: active ? active.output || "" : "", windows: windows, capabilities: v.capabilities.filter(cap => typeof cap === "string")};
     } catch (_) { return null; }
+}
+
+function chooseWindow(windows, appId, output) {
+    const matches = windows.filter(row => row.appId === appId);
+    const local = matches.filter(row => row.output === output);
+    const rows = local.length ? local : matches;
+    if (!rows.length) return null;
+    const active = rows.findIndex(row => row.active);
+    return rows[(active + 1) % rows.length];
 }

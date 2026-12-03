@@ -100,6 +100,16 @@ Scope {
         }
     }
     property var windows: []
+    Connections {
+        target: scene.standaloneMonitor ? scene.taskMonitor : null
+        function onWindowsChanged() { scene.refreshWindows(); }
+        function onActionFinished(owner, verb, ok, message) {
+            if (owner !== scene) return;
+            if (!ok) { scene.actionMessage = message; scene.showNotice(message); }
+            else if (verb === "activate" && scene.page === "windows") scene.closeSheet();
+        }
+    }
+    onTaskMonitorChanged: if (standaloneMode) refreshWindows()
     property bool pairingVerified: false
     property bool pairingRequested: false
     property string initialQuery: ""
@@ -321,7 +331,8 @@ Scope {
         // Plasma's task model also cycles its windows and minimizes the one in front.
         if (row.running) {
             if (standaloneMonitor) {
-                showNotice("독립 셸의 창 전환은 아직 지원하지 않습니다.");
+                if (!taskMonitor.activateApp(row.running, outputRect, scene))
+                    showNotice("창 전환을 시작할 수 없습니다.");
                 return;
             }
             const shown = taskMonitor && typeof taskMonitor.activateApp === "function"
@@ -343,7 +354,7 @@ Scope {
     property var taskMonitor: null
     readonly property bool standaloneMonitor: !!taskMonitor && taskMonitor.standalone === true
     readonly property var runningCounts: taskMonitor && taskMonitor.appCounts ? taskMonitor.appCounts : ({})
-    readonly property bool canCloseApps: !!taskMonitor && typeof taskMonitor.closeApp === "function"
+    readonly property bool canCloseApps: !!taskMonitor && typeof taskMonitor.closeApp === "function" && (!standaloneMonitor || taskMonitor.canClose)
     readonly property rect outputRect: Qt.rect(Number(targetScreen.x) || 0, Number(targetScreen.y) || 0,
                                                Number(targetScreen.width) || 0, Number(targetScreen.height) || 0)
     // Where the open sheet was asked for: "lead" from the top-left app chip.
@@ -355,7 +366,7 @@ Scope {
     }
     function closeAppWindows(row) {
         dismissDock();
-        if (!row || !row.running || !canCloseApps || !taskMonitor.closeApp(row.running))
+        if (!row || !row.running || !canCloseApps || !(standaloneMonitor ? taskMonitor.closeApp(row.running, scene) : taskMonitor.closeApp(row.running)))
             showNotice("닫을 창이 없습니다.");
     }
     function toggleDock() {
@@ -553,6 +564,11 @@ Scope {
     }
     Timer { id: closeRefresh; interval: 450; onTriggered: scene.refreshWindows() }
     function refreshWindows() {
+        if (standaloneMode) {
+            windows = standaloneMonitor ? taskMonitor.windows : [];
+            windowMessage = standaloneMonitor && taskMonitor.ready ? "열린 창이 없습니다." : "창 데몬이 연결되지 않았습니다.";
+            return;
+        }
         if (!readWindows.running) readWindows.running = true;
     }
     property var actionQueue: []
@@ -569,6 +585,11 @@ Scope {
         runAction("settings", moduleName);
     }
     function runAction(verb, arg) {
+        if (standaloneMode && (verb === "activate" || verb === "close")) {
+            if (!standaloneMonitor || !taskMonitor.windowAction(verb, arg, scene))
+                actionMessage = "창 작업을 시작할 수 없습니다.";
+            return;
+        }
         if (action.running || actionQueue.length > 0 || (deviceVerbs.includes(verb) && deviceState.mutationBusy)) {
             // Keep taps made while the helper is busy, such as repeated volume steps.
             const queued = ActionQueue.append(actionQueue, verb, arg, 8);
@@ -711,7 +732,7 @@ Scope {
         sessionActions = known.session;
         captureReady = known.capture;
         if (captureTool) captureTool.available = captureReady;
-        pairingVerified = known.pairing;
+        pairingVerified = known.pairing && !standaloneMode;
         windowStateModule = known.windowState;
         notificationModule = known.notifications;
         capabilitiesComplete = known.complete;
@@ -751,7 +772,7 @@ Scope {
             }
         }
     }
-    Timer { interval: 5000; running: scene.page === "windows"; repeat: true; onTriggered: scene.refreshWindows() }
+    Timer { interval: 5000; running: scene.page === "windows" && !scene.standaloneMode; repeat: true; onTriggered: scene.refreshWindows() }
     BridgeProcess {
         id: action
         property string verb: ""

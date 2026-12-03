@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-use marshmallow_daemon::{detect_backend, error_record, hyprland_path, stream, HyprlandBackend};
+use marshmallow_daemon::{action_reply, detect_backend, error_record, hyprland_path, stream, HyprlandBackend};
 use serde_json::Value;
-use std::{env, io::{self, Write}, path::Path, process::ExitCode, thread, time::Duration};
+use std::{env, io::{self, BufRead, Read, Write}, path::Path, process::ExitCode, thread, time::Duration};
 
 fn emit(value: &Value) -> io::Result<()> {
     let mut output = io::stdout().lock();
@@ -30,6 +30,26 @@ fn run() -> io::Result<u8> {
             return Ok(2);
         }
     };
+    if env::args().any(|arg| arg == "--interactive") {
+        let action_path = path.clone();
+        thread::spawn(move || {
+            let backend = HyprlandBackend::new(action_path);
+            let mut input = io::stdin().lock();
+            loop {
+                let mut line = Vec::new();
+                match (&mut input).take(65537).read_until(b'\n', &mut line) {
+                    Ok(0) | Err(_) => std::process::exit(0),
+                    Ok(n) if n > 65536 || !line.ends_with(b"\n") => std::process::exit(2),
+                    Ok(_) => (),
+                }
+                let reply = match serde_json::from_slice(&line) {
+                    Ok(request) => action_reply(&backend, &request),
+                    Err(_) => serde_json::json!({"version":1,"backend":"hyprland","kind":"action","ok":false,"requestId":null,"error":"invalid-action","completed":0}),
+                };
+                if emit(&reply).is_err() { std::process::exit(0); }
+            }
+        });
+    }
     let backend = HyprlandBackend::new(path);
     let mut delay = Duration::from_millis(250);
     loop {

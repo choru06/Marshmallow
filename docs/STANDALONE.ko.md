@@ -1,7 +1,7 @@
-# 독립 Wayland 셸 전환 — Phase 1 — Rust
+# 독립 Wayland 셸 전환 — Phase 2 — Rust 창 제어
 
 기준: main @ 4c5c224 (2026-12-03). 기존 Plasma 세션은 계속 기본 경로로 유지한다.
-Rust 데몬과 opt-in QML 창 상태 연동을 추가한다. 기본 Plasma 실행 경로,
+Rust 데몬과 opt-in QML 창 상태/제어 연동을 추가한다. 기본 Plasma 실행 경로,
 설치 및 알림 소유권은 유지한다. 독립 로그인 세션은 아직 아니다.
 
 ## 결정
@@ -13,9 +13,9 @@ Rust 데몬과 opt-in QML 창 상태 연동을 추가한다. 기본 Plasma 실�
 - Rust 데몬은 native UNIX socket으로 Hyprland 이벤트를 구독한다.
   idle 폴링, hyprctl, subprocess는 사용하지 않는다. 연결 실패 시 최대 8초
   백오프로 재시도한다. 동일 스냅샷은 재전송하지 않는다.
-- 창 제목은 현재 전송하지 않는다. 창 ID는 compositor session scoped opaque ID이며
-  다른 세션에 보존하지 않는다. 창 목록과 활성 창/출력만 지원한다.
-  최대화/최소화/창 이동/타일링/캡처 기능은 구현되지 않았다.
+- 창 제목은 로컬 파이프에만 제한된 길이로 전송한다. 창 ID는 compositor session scoped opaque ID이며
+  다른 세션에 보존하지 않는다. 창 목록, 활성 창/출력, 활성화/닫기, 작업공간 이동 IPC를 지원한다.
+  최대화/최소화/타일링/캡처는 미지원이다. 작업공간 이동은 IPC만 구현하며 UI는 후속이다.
 - j/clients, j/monitors, j/activewindow 조회는 원자적이지 않으며 이후 이벤트로 보정한다.
   기존 KWin per-output visibility 계약과 동일하다고 가정하지 않는다.
 
@@ -30,18 +30,21 @@ Hyprland 세션에서 (설치나 세션 종료 없이):
 
     MARSHMALLOW_COMPOSITOR=hyprland build/standalone-rust/release/marshmallow-daemon
 
-기존 셸에서 읽기 전용 창 상태 연동을 실험하려면 (Hyprland 세션에서):
+기존 셸에서 창 상태/제어 연동을 실험하려면 (Hyprland 세션에서):
 
     MARSHMALLOW_DAEMON="$PWD/build/standalone-rust/release/marshmallow-daemon" MARSHMALLOW_STANDALONE=1 companion-shell/start.sh --run
 
 MARSHMALLOW_DAEMON으로 실행 파일 경로를 지정한다 (또는 PATH에 marshmallow-daemon을 설치한다).
 빌드 출력은 배포 파일 트리 밖의 build/에 둔다. 이 모드는 앱 ID, 창 개수,
-활성 앱/출력만 연동하며 활성화·닫기·분할은 미지원이다. 창 전환 대신 새 인스턴스를
-자동 실행하지 않는다. KDE 관련 다른 bridge 서비스는 아직 남아 있다.
+활성 앱/출력, 창 목록, 활성화·닫기 및 도크 창 순환을 연동한다. 최소화·분할은 미지원이다.
+실행 중인 앱의 창 전환이 실패하면 새 인스턴스를 자동 실행하지 않는다. KDE 관련 다른 bridge 서비스는 아직 남아 있다.
 
 KWin, Niri, Labwc 및 unknown은 adapter-unimplemented 상태를 반환하고 종료한다.
 프로토콜: version=1, backend, ok, windows, outputs, capabilities; 실패는 error.
-stdout은 JSON Lines 전용이다. UI 연결 시 실패/종료에서 스냅샷을 폐기해야 한다.
+stdout은 JSON Lines 전용이다. --interactive 모드에서는 stdin의 검증된 JSON 요청만 받고
+kind=action, requestId, ok, completed, error 응답을 보낸다. 자동 재시도하지 않는다.
+창 닫기는 정상 종료 요청이며 강제 kill이 아니다. 최대 16개 창에 순차 요청한다.
+UI 연결 시 실패/종료에서 스냅샷을 폐기한다.
 
 ## 검증
 
@@ -56,8 +59,7 @@ compositor 종료/재시작 및 idle CPU를 검증해야 한다. 성능 수치�
 
 ## 후속 순서
 
-1. WindowBackend의 읽기 전용 QML consumer 분리 완료. 다음은 창 활성화/닫기와
-   Windows/PairingPanel 명령을 capability 기반으로 연동하는 작업이다.
+1. 창 활성화/닫기와 Windows 목록 연동 완료. 다음은 PairingPanel 및 작업공간 UI다.
 2. SessionBackend/CaptureBackend의 인터페이스 및 안전한 동작 확인 시트를 설계한다.
    grim/slurp/portal은 기능 감지 후 사용; 기존 PNG 검증 및 취소 로직을 유지한다.
 3. DeviceState/VolumeState에서 이벤트 기반 NetworkManager/BlueZ/UPower/PipeWire

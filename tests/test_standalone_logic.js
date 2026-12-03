@@ -11,7 +11,7 @@ const base = {version: 1, backend: "hyprland", ok: true, outputs: ["DP-1"], capa
 const row = {id: "0xabc", appId: "firefox", output: "DP-1", active: true};
 test("normalizes counts and active output", () => {
     assert.deepEqual(decode({...base, windows: [row, {...row, id: "0xdef", active: false}]}),
-        {appIds: ["firefox"], appCounts: {firefox: 2}, activeAppId: "firefox", activeOutput: "DP-1"});
+        {appIds: ["firefox"], appCounts: {firefox: 2}, activeAppId: "firefox", activeOutput: "DP-1", capabilities: ["window-list"], windows: [{...row, title:"firefox", icon:"firefox"}, {...row, id:"0xdef", active:false, title:"firefox", icon:"firefox"}]});
 });
 test("rejects stale, malformed or incompatible reports", () => {
     for (const v of [{...base, ok: false}, {...base, version: 2}, {...base, windows: [row, row]}, {...base, windows: [{...row, active: 1}]}])
@@ -19,4 +19,12 @@ test("rejects stale, malformed or incompatible reports", () => {
 });
 test("prototype-like app IDs are ordinary data", () => {
     assert.deepEqual(decode({...base, windows: [{...row, appId: "__proto__"}]}).appCounts, JSON.parse('{"__proto__":1}'));
+});
+
+test("cycle app windows prefers the requested output", () => {
+    const second = {...row, id:"0xdef", active:false};
+    const remote = {...row, id:"0x123", output:"DP-2", active:false};
+    assert.equal(context.chooseWindow([row, second, remote], "firefox", "DP-1").id, "0xdef");
+    assert.equal(context.chooseWindow([row, second, remote], "firefox", "DP-2").id, "0x123");
+    assert.equal(context.chooseWindow([row], "other", "DP-1"), null);
 });

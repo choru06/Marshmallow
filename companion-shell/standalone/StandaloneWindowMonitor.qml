@@ -4,7 +4,6 @@ import Quickshell
 import Quickshell.Io
 import "StandaloneLogic.js" as Logic
 
-// Explicitly opt-in; this object never imports Plasma modules.
 QtObject {
     id: monitor
     readonly property bool standalone: true
@@ -12,20 +11,82 @@ QtObject {
     property var snapshot: null
     readonly property var appIds: ready ? snapshot.appIds : []
     readonly property var appCounts: ready ? snapshot.appCounts : ({})
+    readonly property var windows: ready ? snapshot.windows : []
+    readonly property var capabilities: ready ? snapshot.capabilities : []
     readonly property string activeAppId: ready ? snapshot.activeAppId : ""
     readonly property string activeOutput: ready ? snapshot.activeOutput : ""
+    readonly property bool canClose: capabilities.includes("window-close")
+    readonly property bool canActivate: capabilities.includes("window-focus")
     readonly property rect activeScreen: {
         for (const screen of Quickshell.screens)
             if (screen.name === activeOutput)
                 return Qt.rect(screen.x, screen.y, screen.width, screen.height);
         return Qt.rect(0, 0, 0, 0);
     }
-    readonly property string executable: Quickshell.env("MARSHMALLOW_DAEMON") ||
-        "marshmallow-daemon"
+    property int serial: 0
+    property int pending: 0
+    property var pendingOwner: null
+    property string pendingVerb: ""
+    signal actionFinished(var owner, string verb, bool ok, string message)
+    function complete(ok, message) {
+        if (!pending) return;
+        const owner = pendingOwner, verb = pendingVerb;
+        pending = 0; pendingOwner = null; pendingVerb = "";
+        deadline.stop();
+        actionFinished(owner, verb, ok, message);
+    }
+    function accept(line) {
+        let value;
+        try { value = JSON.parse(line); } catch (_) { snapshot = null; return; }
+        if (value && value.kind === "action") {
+            if (pending && value.version === 1 && value.backend === "hyprland" && value.requestId === pending)
+                complete(value.ok === true, value.ok === true ? "" : "창 작업을 완료하지 못했습니다. 열린 창을 확인하세요.");
+            return;
+        }
+        snapshot = Logic.decode(line);
+        if (!snapshot) complete(false, "컴포지터 연결이 끊겼습니다.");
+    }
+    function send(verb, rows, owner, workspace) {
+        if (!ready || !helper.running || pending || !rows.length || rows.length > 16) return false;
+        const cap = verb === "activate" ? "window-focus" : verb === "close" ? "window-close" : "window-move-workspace";
+        if (!capabilities.includes(cap)) return false;
+        serial = serial >= 2147483646 ? 1 : serial + 1;
+        pending = serial;
+        pendingOwner = owner || null;
+        pendingVerb = verb;
+        const request = {version: 1, requestId: serial, verb: verb,
+                         targets: rows.map(row => ({id: row.id, appId: row.appId}))};
+        if (workspace !== undefined) request.workspace = workspace;
+        deadline.restart();
+        helper.write(JSON.stringify(request) + "\n");
+        return true;
+    }
+    function windowAction(verb, id, owner, workspace) {
+        return send(verb, windows.filter(row => row.id === id), owner, workspace);
+    }
+    function activateApp(appId, rect, owner) {
+        let output = "";
+        if (rect) for (const screen of Quickshell.screens)
+            if (screen.x === rect.x && screen.y === rect.y) { output = screen.name; break; }
+        const row = Logic.chooseWindow(windows, appId, output);
+        return row !== null && send("activate", [row], owner);
+    }
+    function closeApp(appId, owner) {
+        return send("close", windows.filter(row => row.appId === appId), owner);
+    }
+    readonly property Timer deadline: Timer {
+        interval: 65000
+        onTriggered: monitor.complete(false, "창 작업 응답이 없습니다. 자동 재실행하지 않습니다.")
+    }
+    readonly property string executable: Quickshell.env("MARSHMALLOW_DAEMON") || "marshmallow-daemon"
     readonly property Process helper: Process {
-        command: [monitor.executable]
+        command: [monitor.executable, "--interactive"]
+        stdinEnabled: true
         running: true
-        stdout: SplitParser { onRead: line => monitor.snapshot = Logic.decode(line) }
-        onRunningChanged: if (!running) monitor.snapshot = null
+        stdout: SplitParser { onRead: line => monitor.accept(line) }
+        onRunningChanged: if (!running) {
+            monitor.snapshot = null;
+            monitor.complete(false, "창 데몬이 종료되었습니다.");
+        }
     }
 }
