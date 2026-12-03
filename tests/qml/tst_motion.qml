@@ -78,6 +78,37 @@ Item {
             compare(TestFileStore.reentrantOperations, 0, "native FileView callbacks are never reentered");
         }
 
+        function test_nonlinear_damping_and_axis_recipes() {
+            const linear = Motion.mechanicalCurve(2, 1, 1, 1, 0.3, 1, 0);
+            compare(linear, Motion.mechanicalCurve(2, 1, 1, 1, 0.3, 1));
+            const nonlinear = Motion.mechanicalCurve(2, 1, 1, 1, 0.3, 1, 1);
+            verify(JSON.stringify(linear) !== JSON.stringify(nonlinear));
+            let peakLinear = 0, peakNonlinear = 0;
+            for (let i = 0; i <= 240; i++) {
+                const t = i / 240;
+                peakLinear = Math.max(peakLinear, Motion.sampleKinetic(linear, t) - 1);
+                peakNonlinear = Math.max(peakNonlinear, Motion.sampleKinetic(nonlinear, t) - 1);
+            }
+            verify(peakNonlinear < peakLinear);
+            compare(Motion.sampleKinetic(nonlinear, 0), 0);
+            compare(Motion.sampleKinetic(nonlinear, 1), 1);
+            const theme = config({motionOverrides: {gestureHorizontalSpring: 0, gestureVerticalSpring: 2,
+                gestureScaleSpring: 0, gestureNonlinearDamping: 0.5, gestureSpringModel: "mechanical"}});
+            const motion = style(theme, "dock");
+            const plans = motion.coupledGesturePlans([0, 40, 40, 0.9], [1, 0, 0, 1], [0, 0, 0, 0], "enter", 0);
+            compare(plans[1].duration, plans[2].duration);
+            for (const plan of [plans[1], plans[3]]) {
+                let previous = plan.from;
+                for (let i = 1; i <= 48; ++i) {
+                    const sample = Motion.samplePlan(plan, plan.duration * i / 48);
+                    verify(plan.from > plan.to ? sample <= previous + 1e-6 : sample >= previous - 1e-6);
+                    previous = sample;
+                }
+            }
+            compare(Motion.axisRecipe(motion.resolved, "x").gestureSpring, 0);
+            compare(Motion.axisRecipe(motion.resolved, "y").gestureSpring, motion.resolved.gestureSpring * 2);
+            compare(Motion.resolve(theme, "notifications").gestureHorizontalSpring, 1);
+        }
         function test_coupled_pose_has_one_settlement_time() {
             const theme = config({motionOverrides: {gestureVelocityTiming: 1, gestureExitFactor: 1.4}});
             const motion = style(theme, "dock");

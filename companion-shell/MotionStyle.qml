@@ -111,7 +111,8 @@ QtObject {
         const milliseconds = anchor < 0 ? 0 : gestureTime(from[anchor], to[anchor], velocity[anchor], role, true, anchor === 0 || anchor === 3 ? 1 : 88);
         // The old curve derivative already includes the momentum multiplier.
         const recipe = inherited === true ? Object.assign({}, resolved, {gestureMomentum: 1}) : resolved;
-        return from.map((start, i) => Motion.kineticPlan(recipe, start, to[i], velocity[i], milliseconds, role));
+        return from.map((start, i) => Motion.kineticPlan(Motion.axisRecipe(recipe, ["reveal", "x", "y", "scale"][i]),
+            start, to[i], velocity[i], milliseconds, role));
     }
 
     function stagger(index) {

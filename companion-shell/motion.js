@@ -34,6 +34,10 @@ var controls = [
     { key: "stagger", label: "차례로 나타나기", description: "앱 카드 사이의 간격입니다. 전체 대기는 180ms 이하입니다.", min: 0, max: 60, step: 5, defaultValue: 18, unit: "ms", group: "전환" },
     { key: "gestureMass", label: "기계 스프링 질량", description: "기계 스프링 모델에서 높은 값은 더 느리고 묵직한 움직임입니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
     { key: "gestureStiffness", label: "기계 스프링 강성", description: "기계 스프링 모델에서 높은 값은 더 빠른 복원력을 제공합니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
+    { key: "gestureNonlinearDamping", label: "비선형 속도 감쇠", description: "기계 스프링에서 빠른 움직임에 추가 감쇠를 적용합니다. 0이면 기존 해석적 모델입니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "제스처 물리" },
+    { key: "gestureHorizontalSpring", label: "가로축 반동", description: "다축 전환의 X 좌표 반동 배수입니다.", min: 0, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "축별 물리" },
+    { key: "gestureVerticalSpring", label: "세로축 반동", description: "다축 전환의 Y 좌표 반동 배수입니다.", min: 0, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "축별 물리" },
+    { key: "gestureScaleSpring", label: "크기 반동", description: "다축 전환의 크기 반동 배수입니다.", min: 0, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "축별 물리" },
     { key: "gestureDampingRatio", label: "기계 스프링 감쇠비", description: "1 미만 진동, 1 임계 감쇠, 1 초과 과감쇠. 기계 스프링 모델에서 사용합니다.", min: 0.1, max: 1.6, step: 0.05, defaultValue: 0.65, unit: "", group: "제스처 물리" },
     { key: "pressRipple", label: "터치 리플", description: "누른 위치에서 표면 안쪽으로 퍼지는 가벼운 파동입니다. 0이면 꺼집니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "질감" },
     { key: "gestureElevation", label: "제스처 그림자", description: "독과 패널을 움직이면 깊이와 그림자가 변합니다. 0이면 고정 그림자입니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "질감" },
@@ -310,7 +314,7 @@ function gestureDuration(resolved, from, to, velocity, milliseconds, role, refer
 // Normalized mass-spring-damper solution for all three damping regimes.
 // R'' + 2*zeta*omega*R' + omega²*R = 0; R(0)=1, R'(0)=-slope.
 // Time is normalized to the finite plan, not real hardware seconds.
-function mechanicalCurve(initialSlope, rebound, mass, stiffness, dampingRatio, frequency) {
+function mechanicalCurve(initialSlope, rebound, mass, stiffness, dampingRatio, frequency, nonlinear) {
     rebound = bounded(rebound, 0, 0, 3);
     if (rebound === 0) return kineticCurve(initialSlope, 0, 0, 1);
     var m = bounded(mass, 1, 0.5, 2), k = bounded(stiffness, 1, 0.5, 2);
@@ -320,9 +324,36 @@ function mechanicalCurve(initialSlope, rebound, mass, stiffness, dampingRatio, f
     // must not send the card more than its available displacement away.
     var slope = bounded(initialSlope, 0, -Math.min(1.5, omega * 0.5), Math.min(5, omega * 0.5));
     var alpha = zeta * omega;
+    var extra = bounded(nonlinear, 0, 0, 1);
+    // For nonzero extra damping, integrate the normalized residual once at
+    // plan creation, not on the render thread at every frame. RK4 with 16
+    // substeps per Hermite segment is deterministic and bounded for this
+    // stiffness range. The force opposes velocity: v*abs(v).
+    var states = null;
+    if (extra > 0) {
+        states = [[1, -slope]];
+        var q = 1, v = -slope, dt = 1 / (24 * 16);
+        function force(x, speed) {
+            return -omega * omega * x - 2 * alpha * speed
+                - extra * 1.5 * speed * Math.abs(speed);
+        }
+        for (var n = 1; n <= 24 * 16; n++) {
+            var a = force(q, v);
+            var b = force(q + v * dt / 2, v + a * dt / 2);
+            var c = force(q + (v + a * dt / 2) * dt / 2, v + b * dt / 2);
+            var d = force(q + (v + b * dt / 2) * dt, v + c * dt);
+            q += dt / 6 * (v + 2 * (v + a * dt / 2) + 2 * (v + b * dt / 2) + v + c * dt);
+            v += dt / 6 * (a + 2 * b + 2 * c + d);
+            if (n % 16 === 0) states.push([q, v]);
+        }
+    }
     function sample(t) {
         var residual, derivative;
-        if (Math.abs(zeta - 1) < 0.00001) {
+        if (states) {
+            var state = states[Math.round(t * 24)];
+            residual = state[0];
+            derivative = state[1];
+        } else if (Math.abs(zeta - 1) < 0.00001) {
             var b = omega - slope, decay = Math.exp(-omega * t);
             residual = decay * (1 + b * t);
             derivative = decay * (b - omega * (1 + b * t));
@@ -439,6 +470,13 @@ function gestureShape(offset, detent, strength, spatial) {
     return { along: along, cross: 1 / along };
 }
 
+function axisRecipe(resolved, axis) {
+    var key = axis === "x" ? "gestureHorizontalSpring" : axis === "y" ? "gestureVerticalSpring"
+        : axis === "scale" ? "gestureScaleSpring" : "";
+    var factor = key ? bounded(resolved[key], 1, 0, 2) : 1;
+    return factor === 1 ? resolved : Object.assign({}, resolved, {gestureSpring: resolved.gestureSpring * factor});
+}
+
 function gestureCurve(resolved, from, to, velocity, milliseconds, role) {
     var delta = to - from;
     var slope = Math.abs(delta) > 0.0001 && Number.isFinite(velocity)
@@ -447,7 +485,7 @@ function gestureCurve(resolved, from, to, velocity, milliseconds, role) {
     if (resolved.curveChoice === "smooth" || resolved.curveChoice === "snappy") rebound = 0;
     if (resolved.gestureSpringModel === "mechanical" && rebound > 0)
         return mechanicalCurve(slope, rebound, resolved.gestureMass, resolved.gestureStiffness,
-            resolved.gestureDampingRatio, resolved.springFrequency);
+            resolved.gestureDampingRatio, resolved.springFrequency, resolved.gestureNonlinearDamping);
     return kineticCurve(slope, rebound, resolved.damping, resolved.springFrequency);
 }
 
@@ -701,6 +739,10 @@ function resolve(settings, channel) {
         gestureMass: value(settings, "gestureMass"),
         gestureStiffness: value(settings, "gestureStiffness"),
         gestureDampingRatio: value(settings, "gestureDampingRatio"),
+        gestureNonlinearDamping: value(settings, "gestureNonlinearDamping"),
+        gestureHorizontalSpring: ["dock", "sheet", "ambient"].includes(channel) ? value(settings, "gestureHorizontalSpring") : 1,
+        gestureVerticalSpring: ["dock", "sheet", "ambient"].includes(channel) ? value(settings, "gestureVerticalSpring") : 1,
+        gestureScaleSpring: ["dock", "sheet"].includes(channel) ? value(settings, "gestureScaleSpring") : 1,
         gestureDeformation: value(settings, "gestureDeformation"),
         gestureMomentum: value(settings, "gestureMomentum"),
         // Only this channel's overrides enter its signature. Editing the
