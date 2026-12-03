@@ -247,7 +247,7 @@ function panelSession() {
         portrait: false, ratio: "1:1", ratios: ["1:1", "2:1", "1:2"], pending: "", message: "",
         refreshAfterAction: false, completionMessage: "",
         uuid: /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/,
-        helper: {running: false, command: []}, refreshTimer: {restart() { state.refreshes++; }}, refreshes: 0};
+        helper: {running: false, command: []}, refreshTimer: {restart() { state.refreshes++; }}, helperDeadline: {restart() {}, stop() {}}, refreshes: 0};
     state.panel = {capability: true, visible: true, helperPath: "/fixture/pairctl.py",
         get busy() { return state.pending !== "" || state.helper.running || state.refreshAfterAction; }};
     vm.createContext(state);

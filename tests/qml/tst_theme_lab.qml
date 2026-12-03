@@ -99,7 +99,7 @@ Item {
                 theme: config, materialOverride: "milk", decorationOverride: "none",
                 effectLayersOverride: [], effectStrengthOverride: 100});
             verify(waitForRendering(surface));
-            wait(30);
+            wait(400);
             const plain = grabImage(surface);
             const images = [];
             for (const effect of ["prism", "aurora", "sugar", "bubbles", "stitches", "foil"]) {
