@@ -104,3 +104,17 @@ test("completed compositor gestures map to fixed idempotent shell actions", () =
     assert.equal(context.gesturePlan("dismiss").kind,"close");
     for (const value of ["toggleApps","close","session","__proto__","apps; exec",null]) assert.equal(context.gesturePlan(value),null);
 });
+
+test("standard foreign toplevel list is strictly read-only", () => {
+    const w = {id:"ext-toplevel:42",appId:"firefox",output:null,active:false};
+    const v = {...base,backend:"ext-toplevel",outputs:[],windows:[w]};
+    const result = decode(v);
+    assert.equal(result.windows[0].id,"ext-toplevel:42");
+    assert.equal(result.activeAppId,"");
+    assert.equal(context.dockAction(result.windows,"firefox","",result.capabilities),null);
+    assert.equal(context.canWindowAction(w,"close",result.capabilities),false);
+    for (const patch of [{active:true},{output:"DP-1"},{fullscreen:true},{id:"0xabc"},{id:"ext-toplevel:0"}])
+        assert.equal(decode({...v,windows:[{...w,...patch}]}),null);
+    assert.equal(decode({...v,capabilities:["window-list","window-focus"]}),null);
+    assert.equal(decode({...v,outputs:["DP-1"]}),null);
+});

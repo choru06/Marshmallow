@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: MIT
+//! Read-only standard Wayland foreign-toplevel-list adapter.
+use crate::{invalid, WindowBackend};
+use serde_json::{json, Value};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::{self, BufRead, BufReader, Read},
+    sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}},
+};
+use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, protocol::wl_registry};
+use wayland_protocols::ext::foreign_toplevel_list::v1::client::{
+    ext_foreign_toplevel_list_v1 as list, ext_foreign_toplevel_handle_v1 as handle,
+};
+
+const MAX_WINDOWS: usize = 4096;
+fn transport(error: impl std::fmt::Display) -> io::Error { io::Error::other(error.to_string()) }
+fn unavailable() -> io::Error {
+    io::Error::new(io::ErrorKind::PermissionDenied, "ext foreign toplevel list unavailable")
+}
+
+#[derive(Clone, Default)]
+struct Data { app: String, title: String, identifier: Option<String> }
+struct Entry { serial: u64, pending: Data, current: Option<Data> }
+impl Entry {
+    fn new(serial: u64) -> Self { Self { serial, pending: Data::default(), current: None } }
+    fn done(&mut self) -> io::Result<()> {
+        if !self.pending.identifier.as_deref().is_some_and(valid_identifier) { return Err(invalid()); }
+        self.current = Some(self.pending.clone());
+        Ok(())
+    }
+}
+fn valid_identifier(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 32 && id.bytes().all(|b| (0x20..=0x7e).contains(&b))
+}
+fn snapshot(entries: &BTreeMap<u32, Entry>) -> io::Result<Value> {
+    let mut identifiers = BTreeSet::new();
+    let mut rows = BTreeMap::new();
+    for entry in entries.values() {
+        let Some(data) = &entry.current else { continue; };
+        if !identifiers.insert(data.identifier.as_deref().ok_or_else(invalid)?) { return Err(invalid()); }
+        let app = data.app.strip_suffix(".desktop").unwrap_or(&data.app).to_lowercase();
+        // The protocol has no focus, output, workspace or window actions.
+        rows.insert(entry.serial, json!({"id":format!("ext-toplevel:{}",entry.serial),
+            "appId":app,"title":data.title,"active":false,"output":null,"workspace":null}));
+    }
+    Ok(json!({"version":1,"backend":"ext-toplevel","ok":true,
+        "windows":rows.into_values().collect::<Vec<_>>(),"outputs":[],"capabilities":["window-list"]}))
+}
+
+struct State {
+    manager: Option<(u32, list::ExtForeignToplevelListV1)>,
+    entries: BTreeMap<u32, Entry>,
+    serial: Arc<AtomicU64>,
+    failed: bool,
+}
+impl Dispatch<wl_registry::WlRegistry, ()> for State {
+    fn event(s: &mut Self, registry: &wl_registry::WlRegistry, e: wl_registry::Event, _: &(), _: &Connection, q: &QueueHandle<Self>) {
+        match e {
+            wl_registry::Event::Global { name, interface, version }
+                if interface == "ext_foreign_toplevel_list_v1" && version >= 1 && s.manager.is_none() => {
+                    s.manager = Some((name, registry.bind::<list::ExtForeignToplevelListV1, _, _>(name, 1, q, ())));
+                }
+            wl_registry::Event::GlobalRemove { name } if s.manager.as_ref().is_some_and(|(id,_)| *id == name) => {
+                s.manager = None; s.entries.clear(); s.failed = true;
+            }
+            _ => ()
+        }
+    }
+}
+impl Dispatch<list::ExtForeignToplevelListV1, ()> for State {
+    fn event(s: &mut Self, _: &list::ExtForeignToplevelListV1, e: list::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        match e {
+            list::Event::Toplevel { toplevel } => {
+                let id = toplevel.id().protocol_id();
+                if s.entries.len() >= MAX_WINDOWS || s.entries.contains_key(&id) {
+                    s.failed = true; return;
+                }
+                let Ok(serial) = s.serial.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1)) else {
+                    s.failed = true; return;
+                };
+                s.entries.insert(id, Entry::new(serial));
+            }
+            list::Event::Finished => { s.manager = None; s.entries.clear(); s.failed = true; }
+            _ => ()
+        }
+    }
+    wayland_client::event_created_child!(State,list::ExtForeignToplevelListV1,[0=>(handle::ExtForeignToplevelHandleV1,())]);
+}
+impl Dispatch<handle::ExtForeignToplevelHandleV1, ()> for State {
+    fn event(s: &mut Self, proxy: &handle::ExtForeignToplevelHandleV1, e: handle::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        let id = proxy.id().protocol_id();
+        if matches!(e, handle::Event::Closed) { s.entries.remove(&id); proxy.destroy(); return; }
+        let Some(entry) = s.entries.get_mut(&id) else { return; };
+        match e {
+            handle::Event::Title { title } => entry.pending.title = title.chars().filter(|c| !c.is_control()).take(512).collect(),
+            handle::Event::AppId { app_id } => entry.pending.app = app_id.chars().filter(|c| !c.is_control()).take(256).collect(),
+            handle::Event::Identifier { identifier } => {
+                if !valid_identifier(&identifier) || entry.pending.identifier.as_ref().is_some_and(|old| old != &identifier) { s.failed = true; }
+                else { entry.pending.identifier = Some(identifier); }
+            }
+            handle::Event::Done => { if entry.done().is_err() { s.failed = true; } }
+            _ => ()
+        }
+    }
+}
+
+pub struct ExtToplevelBackend { shared: Arc<Mutex<Option<Value>>>, serial: Arc<AtomicU64> }
+impl ExtToplevelBackend {
+    pub fn new() -> Self { Self { shared: Arc::new(Mutex::new(None)), serial: Arc::new(AtomicU64::new(1)) } }
+}
+struct Feed { queue: EventQueue<State>, state: State, shared: Arc<Mutex<Option<Value>>>, _registry: wl_registry::WlRegistry }
+impl Feed {
+    fn update(&self) -> io::Result<()> {
+        if self.state.manager.is_none() { return Err(unavailable()); }
+        if self.state.failed { return Err(invalid()); }
+        *self.shared.lock().map_err(|_| invalid())? = Some(snapshot(&self.state.entries)?);
+        Ok(())
+    }
+}
+impl Drop for Feed {
+    fn drop(&mut self) { if let Ok(mut value) = self.shared.lock() { *value = None; } }
+}
+impl Read for Feed {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        if bytes.is_empty() { return Ok(0); }
+        loop {
+            let n = self.queue.blocking_dispatch(&mut self.state).map_err(transport)?;
+            self.update()?;
+            if n > 0 { bytes[0] = b'\n'; return Ok(1); }
+        }
+    }
+}
+impl WindowBackend for ExtToplevelBackend {
+    fn name(&self) -> &'static str { "ext-toplevel" }
+    fn validate_action(&self, _: &str, _: &str, _: Option<i64>) -> io::Result<()> { Err(invalid()) }
+    fn snapshot(&self) -> io::Result<Value> {
+        self.shared.lock().map_err(|_| invalid())?.clone().ok_or_else(unavailable)
+    }
+    fn next_change(&self, reader: &mut dyn BufRead) -> io::Result<()> { reader.read_exact(&mut [0u8; 1]) }
+    fn subscribe(&self) -> io::Result<Box<dyn BufRead>> {
+        let connection = Connection::connect_to_env().map_err(transport)?;
+        let mut queue = connection.new_event_queue::<State>();
+        let registry = connection.display().get_registry(&queue.handle(), ());
+        let mut state = State { manager: None, entries: BTreeMap::new(), serial: self.serial.clone(), failed: false };
+        queue.roundtrip(&mut state).map_err(transport)?;
+        if state.manager.is_none() { return Err(unavailable()); }
+        queue.roundtrip(&mut state).map_err(transport)?;
+        let feed = Feed { queue, state, shared: self.shared.clone(), _registry: registry };
+        feed.update()?;
+        Ok(Box::new(BufReader::new(feed)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn publishes_only_committed_properties_and_never_invents_capabilities() {
+        let mut entry = Entry::new(42);
+        entry.pending.identifier = Some("opaque-id".into());
+        entry.pending.app = "Firefox.desktop".into();
+        let mut entries = BTreeMap::from([(1, entry)]);
+        assert_eq!(snapshot(&entries).unwrap()["windows"], json!([]));
+        entries.get_mut(&1).unwrap().done().unwrap();
+        entries.get_mut(&1).unwrap().pending.title = "new".into();
+        let v = snapshot(&entries).unwrap();
+        assert_eq!(v["capabilities"], json!(["window-list"]));
+        assert_eq!(v["windows"], json!([{"id":"ext-toplevel:42","appId":"firefox","title":"","active":false,"output":null,"workspace":null}]));
+        entries.get_mut(&1).unwrap().done().unwrap();
+        assert_eq!(snapshot(&entries).unwrap()["windows"][0]["title"], "new");
+        entries.clear();
+        assert_eq!(snapshot(&entries).unwrap()["windows"], json!([]));
+    }
+    #[test]
+    fn refuses_invalid_or_duplicate_identifiers_and_actions() {
+        for id in ["", "é", "\n"] { assert!(!valid_identifier(id)); }
+        assert!(!valid_identifier(&"a".repeat(33)));
+        assert!(Entry::new(1).done().is_err());
+        let mut entries = BTreeMap::new();
+        for id in [1,2] {
+            let mut e = Entry::new(id as u64);
+            e.pending.identifier = Some("same".into()); e.done().unwrap();
+            entries.insert(id, e);
+        }
+        assert!(snapshot(&entries).is_err());
+        let backend = ExtToplevelBackend::new();
+        assert!(backend.snapshot().is_err());
+        assert!(backend.validate_action("activate", "ext-toplevel:42", None).is_err());
+        assert!(backend.dispatch("close", "ext-toplevel:42", None).is_err());
+    }
+}

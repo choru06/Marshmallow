@@ -3,8 +3,19 @@
 use crate::{invalid, WindowBackend, LIMIT, TIMEOUT};
 use serde_json::{json, Value};
 use std::{collections::{BTreeMap, BTreeSet}, io::{self, BufRead, BufReader, Read, Write},
-          os::unix::net::UnixStream, path::PathBuf};
+          os::unix::net::UnixStream, path::PathBuf, time::Instant};
 
+struct DeadlineSocket { socket: UnixStream, start: Option<Instant> }
+impl Read for DeadlineSocket {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if let Some(start) = self.start {
+            let remaining = TIMEOUT.checked_sub(start.elapsed()).filter(|d| !d.is_zero())
+                .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "Niri IPC deadline"))?;
+            self.socket.set_read_timeout(Some(remaining))?;
+        }
+        self.socket.read(buf)
+    }
+}
 pub struct NiriBackend { path: PathBuf }
 
 impl NiriBackend {
@@ -13,15 +24,17 @@ impl NiriBackend {
         Ok(Self { path })
     }
 
-    fn exchange(&self, request: &Value) -> io::Result<(Value, BufReader<UnixStream>)> {
+    fn exchange(&self, request: &Value) -> io::Result<(Value, BufReader<DeadlineSocket>)> {
+        let start = Instant::now();
         let mut socket = UnixStream::connect(&self.path)?;
         socket.set_read_timeout(Some(TIMEOUT))?;
         socket.set_write_timeout(Some(TIMEOUT))?;
         serde_json::to_writer(&mut socket, request).map_err(io::Error::other)?;
         socket.write_all(b"\n")?;
-        let mut reader = BufReader::new(socket);
+        let mut reader = BufReader::new(DeadlineSocket { socket, start: Some(start) });
         let reply = read_record(&mut reader)?;
-        let value = reply.get("Ok").cloned().ok_or_else(invalid)?;
+        let envelope = reply.as_object().filter(|obj| obj.len() == 1).ok_or_else(invalid)?;
+        let value = envelope.get("Ok").cloned().ok_or_else(invalid)?;
         Ok((value, reader))
     }
 
@@ -80,9 +93,10 @@ impl WindowBackend for NiriBackend {
         normalize(&w["Windows"], &s["Workspaces"], &o["Outputs"])
     }
     fn subscribe(&self) -> io::Result<Box<dyn BufRead>> {
-        let (reply, reader) = self.exchange(&json!("EventStream"))?;
+        let (reply, mut reader) = self.exchange(&json!("EventStream"))?;
         if reply != json!("Handled") { return Err(invalid()); }
-        reader.get_ref().set_read_timeout(None)?;
+        reader.get_mut().socket.set_read_timeout(None)?;
+        reader.get_mut().start = None;
         Ok(Box::new(reader))
     }
     fn next_change(&self, reader: &mut dyn BufRead) -> io::Result<()> {
@@ -122,6 +136,41 @@ mod tests {
         assert_eq!(action("activate","niri:42",None).unwrap(),json!({"Action":{"FocusWindow":{"id":42}}}));
         assert!(action("close","niri:42;evil",None).is_err());
         assert!(action("close","0xabc",None).is_err());
+    }
+    #[test]
+    fn deadline_cannot_be_extended_by_fragmented_reads() {
+        let (socket, _peer) = UnixStream::pair().unwrap();
+        let mut reader = DeadlineSocket { socket, start: Some(Instant::now() - TIMEOUT) };
+        assert_eq!(reader.read(&mut [0]).unwrap_err().kind(), io::ErrorKind::TimedOut);
+    }
+    #[test]
+    fn event_ack_preserves_buffered_events_and_uses_separate_action_socket() {
+        use std::{os::unix::net::UnixListener, thread};
+        let dir = std::env::temp_dir().join(format!("mm-niri-event-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+        let _cleanup = Cleanup(dir.clone());
+        let path = dir.join("ipc");
+        let listener = UnixListener::bind(&path).unwrap();
+        let worker = thread::spawn(move || {
+            let (events, _) = listener.accept().unwrap();
+            events.set_read_timeout(Some(TIMEOUT)).unwrap();
+            let mut reader = BufReader::new(events);
+            assert_eq!(read_record(&mut reader).unwrap(), json!("EventStream"));
+            reader.get_mut().write_all(b"{\"Ok\":\"Handled\"}\n{\"WindowFocusChanged\":{\"id\":42}}\n").unwrap();
+            let (action_socket, _) = listener.accept().unwrap();
+            action_socket.set_read_timeout(Some(TIMEOUT)).unwrap();
+            let mut action_reader = BufReader::new(action_socket);
+            assert_eq!(read_record(&mut action_reader).unwrap(), json!({"Action":{"CloseWindow":{"id":42}}}));
+            action_reader.get_mut().write_all(b"{\"Ok\":\"Handled\"}\n").unwrap();
+        });
+        let backend = NiriBackend::new(path).unwrap();
+        let mut events = backend.subscribe().unwrap();
+        backend.next_change(events.as_mut()).unwrap();
+        backend.dispatch("close", "niri:42", None).unwrap();
+        worker.join().unwrap();
+        assert_eq!(backend.next_change(events.as_mut()).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
     }
     #[test]
     fn ignores_unrelated_events_and_detects_eof() {

@@ -5,18 +5,20 @@
 function decode(line) {
     try {
         const v = JSON.parse(String(line));
-        if (!v || v.version !== 1 || !["hyprland", "niri", "wayfire", "kwin", "labwc"].includes(v.backend) || v.ok !== true ||
+        if (!v || v.version !== 1 || !["hyprland", "niri", "wayfire", "kwin", "labwc", "ext-toplevel"].includes(v.backend) || v.ok !== true ||
                 !Array.isArray(v.windows) || !Array.isArray(v.outputs) ||
                 !Array.isArray(v.capabilities) || !v.capabilities.includes("window-list"))
             return null;
+        if (v.backend === "ext-toplevel" && (v.capabilities.length !== 1 || v.capabilities[0] !== "window-list" || v.outputs.length !== 0)) return null;
         const counts = Object.create(null), seen = Object.create(null);
         let active = null;
         const windows = [];
         for (const row of v.windows) {
-            if (!row || typeof row.id !== "string" || !(v.backend === "hyprland" ? /^0x[0-9a-fA-F]+$/ : v.backend === "niri" ? /^niri:[0-9]+$/ : v.backend === "wayfire" ? /^wayfire:[0-9]+$/ : v.backend === "labwc" ? /^labwc:[1-9][0-9]*$/ : /^kwin:(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\{[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\})$/).test(row.id) ||
+            if (!row || typeof row.id !== "string" || !(v.backend === "hyprland" ? /^0x[0-9a-fA-F]+$/ : v.backend === "niri" ? /^niri:[0-9]+$/ : v.backend === "wayfire" ? /^wayfire:[0-9]+$/ : v.backend === "labwc" ? /^labwc:[1-9][0-9]*$/ : v.backend === "ext-toplevel" ? /^ext-toplevel:[1-9][0-9]{0,19}$/ : /^kwin:(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\{[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\})$/).test(row.id) ||
                     seen[row.id] || typeof row.appId !== "string" ||
                     !(row.output === null || typeof row.output === "string") ||
                     typeof row.active !== "boolean") return null;
+            if (v.backend === "ext-toplevel" && (row.active || row.output !== null || ["minimized","minimizable","maximized","fullscreen","maximizable","fullscreenable","closeable","geometry"].some(key => key in row))) return null;
             seen[row.id] = true;
             windows.push({id: row.id, appId: row.appId, output: row.output, active: row.active, title: typeof row.title === "string" && row.title ? row.title : row.appId || "창", icon: row.appId, ...(typeof row.minimized === "boolean" ? {minimized: row.minimized} : {}), ...(typeof row.minimizable === "boolean" ? {minimizable: row.minimizable} : {}), ...(typeof row.maximized === "boolean" ? {maximized: row.maximized} : {}), ...(typeof row.fullscreen === "boolean" ? {fullscreen: row.fullscreen} : {}), ...(typeof row.maximizable === "boolean" ? {maximizable: row.maximizable} : {}), ...(typeof row.fullscreenable === "boolean" ? {fullscreenable: row.fullscreenable} : {}), ...(v.backend === "kwin" ? {geometry: validGeometry(row.geometry), closeable: row.closeable === true} : {})});
             if (row.appId) counts[row.appId] = (counts[row.appId] || 0) + 1;
@@ -91,7 +93,7 @@ function dockAction(windows, appId, output, capabilities) {
     const matches = windows.filter(w => w.appId === appId);
     if (matches.length === 1 && row.active && row.minimized === false && row.minimizable !== false && capabilities.includes("window-minimize"))
         return {verb: "minimize", row: row};
-    return {verb: "activate", row: row};
+    return capabilities.includes("window-focus") ? {verb: "activate", row: row} : null;
 }
 
 // Only the active application can establish current output expansion. A window

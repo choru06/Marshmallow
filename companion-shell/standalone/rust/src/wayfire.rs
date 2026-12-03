@@ -32,9 +32,10 @@ impl Read for TimedRead<'_> {
     }
 }
 fn request_on(socket:&mut UnixStream,method:&str,data:Value)->io::Result<Value>{
+    let start=Instant::now();
     socket.set_write_timeout(Some(TIMEOUT))?;
     write_frame(socket,&json!({"method":method,"data":data}))?;
-    let reply=read_frame(&mut TimedRead{socket,start:Instant::now()})?;
+    let reply=read_frame(&mut TimedRead{socket,start})?;
     if reply.get("error").is_some() || reply.get("event").is_some(){return Err(invalid());}
     Ok(reply)
 }
@@ -60,7 +61,7 @@ fn normalize(views:&Value,outputs:&Value,focused:&Value,methods:&Value)->io::Res
     for view in views.as_array().ok_or_else(invalid)?{
         if !view.is_object(){return Err(invalid());}
         if view["role"].as_str()!=Some("toplevel") || view["mapped"].as_bool()!=Some(true){continue;}
-        let id=view["id"].as_u64().ok_or_else(invalid)?;
+        let id=view["id"].as_u64().filter(|n|*n<=u32::MAX as u64).ok_or_else(invalid)?;
         let app=view["app-id"].as_str().unwrap_or("");
         let app=app.strip_suffix(".desktop").unwrap_or(app).to_lowercase();
         let title=view["title"].as_str().unwrap_or("").chars().filter(|c|!c.is_control()).take(512).collect::<String>();
@@ -130,6 +131,18 @@ mod tests{
         assert_eq!(read_frame(&mut io::Cursor::new(bytes)).unwrap(),value);
         assert!(read_frame(&mut io::Cursor::new(((LIMIT+1)as u32).to_le_bytes())).is_err());
         assert!(read_frame(&mut io::Cursor::new([8,0,0,0,b'{'])).is_err());
+    }
+    #[test]fn fragmented_frames_and_little_endian_header(){
+        struct Fragmented<R>(R);
+        impl<R:Read> Read for Fragmented<R>{
+            fn read(&mut self,b:&mut[u8])->io::Result<usize>{
+                let n=b.len().min(1);self.0.read(&mut b[..n])
+            }
+        }
+        let value=json!({"event":"view-focused","title":"한글"});
+        let mut bytes=Vec::new();write_frame(&mut bytes,&value).unwrap();
+        assert_eq!(u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize,bytes.len()-4);
+        assert_eq!(read_frame(&mut Fragmented(io::Cursor::new(bytes))).unwrap(),value);
     }
     #[test]fn snapshot_filters_shell_and_advertises_available_actions(){
         let views=json!([{"id":9,"role":"toplevel","mapped":true,"app-id":"Firefox.desktop","title":"Browser","output-id":1},

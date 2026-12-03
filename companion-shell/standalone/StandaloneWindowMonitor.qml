@@ -28,19 +28,24 @@ QtObject {
     }
     property int serial: 0
     property int pending: 0
+    property int pendingCount: 0
+    property int failures: 0
     property var pendingOwner: null
     property string pendingVerb: ""
     signal actionFinished(var owner, string verb, bool ok, string message)
     function complete(ok, message) {
         if (!pending) return;
         const owner = pendingOwner, verb = pendingVerb;
-        pending = 0; pendingOwner = null; pendingVerb = "";
+        pending = 0; pendingCount = 0; pendingOwner = null; pendingVerb = "";
         deadline.stop();
         actionFinished(owner, verb, ok, message);
     }
     function accept(line) {
+        if (!helper.running) return;
         let value;
-        try { value = JSON.parse(line); } catch (_) { snapshot = null; return; }
+        try { value = JSON.parse(line); } catch (_) {
+            snapshot = null; complete(false, "창 데몬 응답이 잘못되었습니다."); return;
+        }
         if (value && value.kind === "device") {
             const record = Logic.decodeDevice(value);
             if (record) deviceRecords = Object.assign({}, deviceRecords, {[record.service]: record.value});
@@ -48,10 +53,14 @@ QtObject {
         }
         if (value && value.kind === "action") {
             if (pending && value.version === 1 && snapshot && value.backend === snapshot.backend && value.requestId === pending)
-                complete(value.ok === true, value.ok === true ? "" : "창 작업을 완료하지 못했습니다. 열린 창을 확인하세요.");
+            {
+                const ok = value.ok === true && value.completed === pendingCount;
+                complete(ok, ok ? "" : "창 작업을 완료하지 못했습니다. 열린 창을 확인하세요.");
+            }
             return;
         }
         snapshot = Logic.decode(line);
+        if (snapshot) failures = 0;
         if (!snapshot) complete(false, value && value.error === "window-protocol-unavailable" ? "컴포지터 창 관리 프로토콜 또는 권한을 확인하세요." : "컴포지터 연결이 끊겼습니다.");
     }
     function send(verb, rows, owner, workspace) {
@@ -59,6 +68,7 @@ QtObject {
         if (!rows.every(row => Logic.canWindowAction(row, verb, capabilities))) return false;
         serial = serial >= 2147483646 ? 1 : serial + 1;
         pending = serial;
+        pendingCount = rows.length;
         pendingOwner = owner || null;
         pendingVerb = verb;
         const request = {version: 1, requestId: serial, verb: verb,
@@ -85,6 +95,10 @@ QtObject {
         interval: 65000
         onTriggered: monitor.complete(false, "창 작업 응답이 없습니다. 자동 재실행하지 않습니다.")
     }
+    readonly property Timer restartTimer: Timer {
+        interval: Math.min(30000, 1000 * Math.pow(2, monitor.failures))
+        onTriggered: if (!helper.running) helper.running = true
+    }
     readonly property string executable: Quickshell.env("MARSHMALLOW_DAEMON") || "marshmallow-daemon"
     readonly property Process helper: Process {
         command: [monitor.executable, "--interactive", "--devices"]
@@ -95,6 +109,8 @@ QtObject {
             monitor.snapshot = null;
             monitor.deviceRecords = ({});
             monitor.complete(false, "창 데몬이 종료되었습니다.");
+            monitor.failures = Math.min(5, monitor.failures + 1);
+            restartTimer.restart();
         }
     }
 }

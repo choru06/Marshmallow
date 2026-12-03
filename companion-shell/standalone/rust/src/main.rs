@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 mod services;
 
-use marshmallow_daemon::{action_reply, detect_backend, error_record, hyprland_path, stream, HyprlandBackend, WindowBackend, niri::NiriBackend, wayfire::WayfireBackend, kwin::KwinBackend, labwc::LabwcBackend};
+use marshmallow_daemon::{action_reply, detect_backend, error_record, hyprland_path, stream, HyprlandBackend, WindowBackend, niri::NiriBackend, wayfire::WayfireBackend, kwin::KwinBackend, labwc::LabwcBackend, ext_toplevel::ExtToplevelBackend};
 use serde_json::Value;
 use std::{env, io::{self, BufRead, Read, Write}, path::{Path, PathBuf}, process::ExitCode, sync::Arc, thread, time::Duration};
 
@@ -36,6 +36,7 @@ fn run() -> io::Result<u8> {
         },
         "kwin" => Arc::new(KwinBackend::new()),
         "labwc" => Arc::new(LabwcBackend::new()),
+        "ext-toplevel" => Arc::new(ExtToplevelBackend::new()),
         _ => { emit(&error_record(name,"adapter-unimplemented"))?; return Ok(2); }
     };
     if env::args().any(|arg| arg == "--probe") {

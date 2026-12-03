@@ -26,6 +26,7 @@ pub fn detect_backend(env: impl Fn(&str) -> String) -> io::Result<&'static str> 
             "wayfire" => Ok("wayfire"),
             "labwc" => Ok("labwc"),
             "kwin" => Ok("kwin"),
+            "ext-toplevel" => Ok("ext-toplevel"),
             _ => Err(invalid()),
         };
     }
@@ -65,6 +66,7 @@ pub mod niri;
 pub mod wayfire;
 pub mod kwin;
 pub mod labwc;
+pub mod ext_toplevel;
 
 pub trait WindowBackend: Send + Sync {
     fn name(&self) -> &'static str { "hyprland" }
@@ -290,6 +292,7 @@ mod tests {
     fn detects_and_validates_session() {
         assert_eq!(detect_backend(|k| if k == "HYPRLAND_INSTANCE_SIGNATURE" { "abc".into() } else { "".into() }).unwrap(), "hyprland");
         assert!(detect_backend(|_| "bogus".into()).is_err());
+        assert_eq!(detect_backend(|k| if k == "MARSHMALLOW_COMPOSITOR" { "ext-toplevel".into() } else { "".into() }).unwrap(), "ext-toplevel");
         assert!(hyprland_path(Path::new("/tmp"), "../bad").is_err());
         assert!(hyprland_path(Path::new("tmp"), "abc").is_err());
     }
