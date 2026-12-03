@@ -116,8 +116,9 @@ def generate(backend, destination, repo, hypr_format="lua"):
     safe_path(repo)
     start = safe_path(repo / "companion-shell/standalone/start.sh")
     gesture = safe_path(repo / "companion-shell/standalone/gesture.sh")
+    supervisor = safe_path(repo / "companion-shell/standalone/session_supervisor.py")
     daemon = safe_path(repo / "build/standalone-rust/release/marshmallow-daemon")
-    if not Path(start).is_file() or not Path(gesture).is_file():
+    if not Path(start).is_file() or not Path(gesture).is_file() or not Path(supervisor).is_file():
         raise ValueError("Incomplete Marshmallow source directory")
     # Existing directories (even empty ones), symlinks and files are refused.
     # Restrict creation to one new private leaf in an existing parent.
@@ -143,10 +144,10 @@ command -v qs >/dev/null && command -v python3 >/dev/null && command -v busctl >
     login += "export XDG_CONFIG_HOME=" + shlex.quote(root + "/config") + "\n"
     login += "export XDG_CURRENT_DESKTOP=" + desktop + "\nexport XDG_SESSION_DESKTOP=" + desktop + "\nexport XDG_SESSION_TYPE=wayland\n"
     login += "export MARSHMALLOW_STANDALONE=1\nexport MARSHMALLOW_COMPOSITOR=" + backend + "\nexport MARSHMALLOW_DAEMON=" + shlex.quote(daemon) + "\n"
-    login += "unset KDE_FULL_SESSION HYPRLAND_INSTANCE_SIGNATURE NIRI_SOCKET WAYFIRE_SOCKET\n"
+    login += "unset KDE_FULL_SESSION HYPRLAND_INSTANCE_SIGNATURE NIRI_SOCKET WAYFIRE_SOCKET MARSHMALLOW_SESSION_CONTROL\n"
     # Never propagate stale compositor sockets. Use existing login bus if
     # provided; no global activation-environment mutation from this script.
-    command = " ".join(shlex.quote(arg) for arg in cmd)
+    command = " ".join(shlex.quote(arg) for arg in ["python3", "-B", supervisor, "--", *cmd])
     login += 'if [ -z "$' + '{DBUS_SESSION_BUS_ADDRESS:-}" ]; then\n    exec dbus-run-session -- ' + command + '\nfi\nexec ' + command + '\n'
     write_new(dest / "login.sh", login, True)
     (dest / "config").mkdir(mode=0o700)

@@ -9,6 +9,8 @@ import os
 from pathlib import Path
 import re
 import shutil
+import socket
+import stat
 import subprocess
 import sys
 import time
@@ -634,11 +636,40 @@ def shortcut_names():
     return [name for name in names if isinstance(name, str)]
 
 
+def managed_session_request(command):
+    """Only contact the supervisor socket inherited from the generated session."""
+    if command not in ("probe", "logout"):
+        return False
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "")
+    endpoint = os.environ.get("MARSHMALLOW_SESSION_CONTROL", "")
+    if not runtime or not endpoint:
+        return False
+    path = Path(endpoint)
+    try:
+        if (not path.is_absolute() or path.name != "control"
+                or not path.parent.name.startswith("mm-session-")
+                or path.parent.parent != Path(runtime)
+                or path.parent.is_symlink() or path.is_symlink()):
+            return False
+        parent, info = path.parent.stat(), path.stat()
+        if (parent.st_uid != os.getuid() or parent.st_mode & 0o077
+                or info.st_uid != os.getuid() or not stat.S_ISSOCK(info.st_mode)):
+            return False
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(1)
+            client.connect(endpoint)
+            client.sendall((command + "\n").encode("ascii"))
+            return client.recv(32) == (b"ready\n" if command == "probe" else b"accepted\n")
+    except OSError:
+        return False
+
+
 def capabilities():
     if os.environ.get("MARSHMALLOW_STANDALONE") == "1":
         kwin = os.environ.get("MARSHMALLOW_COMPOSITOR") == "kwin"
         pairing = pairing_available() if kwin else False
-        return {"shortcuts": [], "homeAction": "", "session": ["lock"] if standalone_locker() else [],
+        session = (["lock"] if standalone_locker() else []) + (["logout"] if managed_session_request("probe") else [])
+        return {"shortcuts": [], "homeAction": "", "session": session,
                 "capture": bool(shutil.which("spectacle")) if os.environ.get("MARSHMALLOW_COMPOSITOR") == "kwin"
                 else bool(shutil.which("grim") and shutil.which("slurp")),
                 "modules": [], "pairing": pairing is True, "notifications": False,
@@ -750,9 +781,12 @@ def main(args):
         return dbus("org.kde.KWin", "/WindowsRunner", "org.kde.krunner1", "Run", "ss", "1_" + args[1][2:], "")
     if len(args) == 2 and args[0] == "session" and args[1] in SESSION:
         if os.environ.get("MARSHMALLOW_STANDALONE") == "1":
-            if args[1] != "lock":
-                raise BridgeError("session-unsupported", "독립 세션 종료 기능은 아직 지원하지 않습니다.")
-            lock_standalone()
+            if args[1] == "lock":
+                lock_standalone()
+            elif args[1] == "logout" and managed_session_request("logout"):
+                return None
+            else:
+                raise BridgeError("session-unsupported", "독립 세션 종료 기능을 사용할 수 없습니다.")
         elif args[1] == "lock":
             lock_session()
         else:

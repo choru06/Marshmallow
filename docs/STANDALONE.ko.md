@@ -173,3 +173,5 @@ The resident system-bus thread accepts bounded, typed device-action requests for
 독립 모드의 밝기 조회는 sysfs의 backlight metadata를 직접 읽고 firmware/platform/raw 우선순위를 적용한다. logind Session.SetBrightness는 호출 프로세스의 세션에만 요청하며 5% 하한과 실제 커널 값 확인을 유지한다. 권한 거절/미확인 후 다른 도구로 재실행하지 않는다. sysfs가 없을 때 기존 brightnessctl 경로를 유지한다. Plasma의 DND 조회는 독립 모드에서 제거했다.
 
 최신 power-profiles-daemon의 org.freedesktop.UPower.PowerProfiles를 이벤트 기반으로 조회하고 실제 제공된 전원 모드(절전/균형/성능)만 제어 센터에 표시한다. 설정 요청 후 ActiveProfile을 확인한다. 이전 net.hadess 전용 버전에서는 전원 모드 UI를 표시하지 않는다. 시스템의 권한 정책을 유지한다.
+
+관리형 실험 로그인 프로필은 private session supervisor를 통해 로그아웃을 요청할 수 있다. 기존 compositor 세션에 붙여 실행하면 로그아웃 기능이 없다. 명시적으로 저장 경고를 확인해야 하며 전체 시스템 전원 종료 및 재부팅은 여전히 차단한다.

@@ -32,6 +32,7 @@ class SessionProfileTests(unittest.TestCase):
                 self.assertEqual(data["command"][0], {"kwin":"kwin_wayland","hyprland":"Hyprland"}.get(backend, backend))
                 login = (dest / "login.sh").read_text()
                 self.assertIn("MARSHMALLOW_COMPOSITOR=" + backend, login)
+                self.assertIn("session_supervisor.py -- ", login)
                 self.assertIn("XDG_CONFIG_HOME=" + str(dest / "config"), login)
                 self.assertIn("Exec=" + str(dest / "login.sh"), (dest / ("marshmallow-" + backend + ".desktop")).read_text())
                 for name in ("login.sh", "shell.sh"):

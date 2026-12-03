@@ -609,7 +609,7 @@ Scope {
         Qt.callLater(nextAction);
     }
     function runAction(verb, arg) {
-        if (standaloneMode && (["home", "shortcut", "settings", "notifier", "dnd"].includes(verb) || (verb === "session" && arg !== "lock"))) {
+        if (standaloneMode && (["home", "shortcut", "settings", "notifier", "dnd"].includes(verb) || (verb === "session" && arg !== "lock" && (arg !== "logout" || !sessionActions.includes("logout"))))) {
             actionMessage = "이 독립 세션에서 아직 지원하지 않는 작업입니다.";
             return;
         }

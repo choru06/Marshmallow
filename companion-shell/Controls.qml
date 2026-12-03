@@ -33,6 +33,8 @@ Item {
     readonly property bool hasBrightness: !!device && typeof device.brightness === "number" && Number.isFinite(device.brightness)
     readonly property var modules: stateModel.modules || []
     readonly property var sessionActions: stateModel.sessionActions || []
+    property bool logoutConfirmation: false
+    Timer { id: logoutDeadline; interval: 15000; onTriggered: controls.logoutConfirmation = false }
     // System Settings modules offered by name, when installed.
     readonly property var systemPages: [["kcm_kscreen", "화면", "display"], ["kcm_networkmanagement", "인터넷", "wifi"],
                                         ["kcm_pulseaudio", "소리", "audio-volume-high"], ["kcm_bluetooth", "블루투스", "bluetooth"]]
@@ -40,7 +42,7 @@ Item {
     // Cards follow the roundness setting like every Group on this sheet.
     readonly property real cardRadius: typeof theme.surfaceRoundness === "number" ? theme.surfaceRoundness : theme.radius
 
-    onVisibleChanged: if (!visible) radioDrawer.expanded = false
+    onVisibleChanged: if (!visible) { radioDrawer.expanded = false; logoutConfirmation = false; logoutDeadline.stop(); }
     onWifiChanged: if (!wifi && radioDrawer.isWifi) radioDrawer.expanded = false
     onBluetoothChanged: if (!bluetooth && !radioDrawer.isWifi) radioDrawer.expanded = false
 
@@ -893,7 +895,35 @@ Item {
                     }
                 }
             }
-            // Leaving the session. Log out, restart and shut down open KDE's own confirmation.
+            Group {
+                theme: controls.theme
+                visible: controls.logoutConfirmation && controls.sessionActions.includes("logout")
+                Text {
+                    Layout.fillWidth: true
+                    Layout.margins: 12
+                    text: "로그아웃하면 이 실험 세션의 창이 종료됩니다. 저장하지 않은 작업을 먼저 저장하세요."
+                    wrapMode: Text.WordWrap
+                    color: controls.theme.ink
+                    font.pixelSize: controls.theme.typeScale.body
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    TouchButton { theme: controls.theme; Layout.fillWidth: true; text: "취소"; plain: true; onClicked: { controls.logoutConfirmation = false; logoutDeadline.stop(); } }
+                    TouchButton {
+                        objectName: "confirmStandaloneLogout"
+                        theme: controls.theme
+                        Layout.fillWidth: true
+                        text: "로그아웃 확인"
+                        plain: true
+                        onClicked: {
+                            controls.logoutConfirmation = false;
+                            logoutDeadline.stop();
+                            controls.stateModel.runAction("session", "logout");
+                        }
+                    }
+                }
+            }
+            // Plasma retains its own confirmation. Managed sessions use an explicit shell confirmation.
             RowLayout {
                 Layout.fillWidth: true
                 visible: controls.sessionActions.length > 0
@@ -920,7 +950,12 @@ Item {
                                 curve: 24
                                 symbol: leave.modelData[2]
                                 label: leave.modelData[1]
-                                onClicked: controls.stateModel.runAction("session", leave.modelData[0])
+                                onClicked: {
+                                    if (leave.modelData[0] === "logout" && controls.stateModel.standaloneMode === true) {
+                                        controls.logoutConfirmation = true;
+                                        logoutDeadline.restart();
+                                    } else controls.stateModel.runAction("session", leave.modelData[0]);
+                                }
                             }
                             Text {
                                 Layout.alignment: Qt.AlignHCenter

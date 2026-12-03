@@ -78,3 +78,7 @@ https://niri-wm.github.io/niri/Important-Software.html
 https://github.com/emersion/xdg-desktop-portal-wlr
 https://wiki.hypr.land/hypr-ecosystem/user/xdg-desktop-portal-hyprland/
 https://fcitx-im.org/wiki/Using_Fcitx_5_on_Wayland
+
+## 관리형 로그아웃
+
+새 프로필의 login.sh는 전용 supervisor가 직접 시작한 compositor PID를 관리한다. 사용자 전용 0700 runtime 디렉터리의 소켓으로 probe/logout만 수신한다. 제어 센터는 명시 확인 후 로그아웃을 요청하며 compositor에 SIGTERM을 한 번 전달한다. 일반 기존 세션에서는 해당 기능을 노출하지 않는다. 앱의 미저장 상태를 자동으로 저장하지 않으며 강제 SIGKILL·다른 로그인 세션 종료·공유 사용자 bus 종료는 하지 않는다. compositor 종료 시 전용 소켓은 제거된다. 실제 compositor 및 하위 앱 종료 동작은 실기기에서 검증한다.

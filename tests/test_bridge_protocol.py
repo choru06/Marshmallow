@@ -46,6 +46,15 @@ class BridgeProtocolTests(unittest.TestCase):
                         bridge.main(["brightness","80"])
                     self.assertEqual(output.call_count,1)
 
+    def test_managed_session_logout_is_capability_gated(self):
+        env = {"MARSHMALLOW_STANDALONE":"1","MARSHMALLOW_COMPOSITOR":"wayfire"}
+        with patch.dict(os.environ,env,clear=True), patch.object(bridge,"standalone_locker",return_value=None), patch.object(bridge,"managed_session_request",side_effect=[True,True,False]) as request:
+            self.assertEqual(bridge.capabilities()["session"],["logout"])
+            self.assertIsNone(bridge.main(["session","logout"]))
+            with self.assertRaises(bridge.BridgeError):
+                bridge.main(["session","logout"])
+            self.assertEqual([call.args[0] for call in request.call_args_list],["probe","logout","logout"])
+
     def test_standalone_pairing_probes_kwin_only_and_retries_pending(self):
         env = {"MARSHMALLOW_STANDALONE": "1", "MARSHMALLOW_COMPOSITOR": "kwin"}
         with patch.dict(os.environ, env, clear=True), patch.object(bridge, "pairing_available", side_effect=[None, True, False]) as pairing, patch.object(bridge, "standalone_locker", return_value=None):
