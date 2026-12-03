@@ -130,6 +130,9 @@ def capture(mode, pointer):
                 break
             except subprocess.TimeoutExpired:
                 continue
+        # A cancellation may arrive during the final successful wait().
+        if CANCEL_REQUESTED:
+            raise CaptureCancelled()
         if exit_code != 0:
             raise CaptureError("capture-failed", "캡처하지 못했습니다. Spectacle과 화면 연결을 확인하세요.")
         # Escape in Spectacle's region selector exits normally without an image.
@@ -138,6 +141,8 @@ def capture(mode, pointer):
         image_info(target)
         # Spectacle may replace the reservation when saving. Keep results private.
         os.chmod(target, 0o600, follow_symlinks=False)
+        if CANCEL_REQUESTED:
+            raise CaptureCancelled()
         keep = True
         return {"file": target.name, "path": str(target), "folder": str(folder), "url": target.as_uri()}
     finally:

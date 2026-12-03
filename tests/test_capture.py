@@ -158,6 +158,32 @@ class CaptureTests(unittest.TestCase):
         process.assert_not_called()
         self.assertFalse(self.folder.exists())
 
+    def test_cancel_during_final_wait_discards_completed_capture(self):
+        self.install_process()
+
+        def finish(timeout):
+            capture.cancel_signal(signal.SIGTERM, None)
+            return 0
+
+        self.process.wait.side_effect = finish
+        with self.assertRaises(capture.CaptureCancelled):
+            capture.capture("full", "false")
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+    def test_cancel_during_image_validation_discards_capture(self):
+        self.install_process()
+        validate = capture.image_info
+
+        def finish(path):
+            result = validate(path)
+            capture.cancel_signal(signal.SIGTERM, None)
+            return result
+
+        self.patch(capture, "image_info", side_effect=finish)
+        with self.assertRaises(capture.CaptureCancelled):
+            capture.capture("full", "false")
+        self.assertEqual(list(self.folder.iterdir()), [])
+
     def make_result(self):
         self.folder.mkdir(parents=True, exist_ok=True)
         target = self.folder / "marshmallow-20261202-123456-Ab_123.png"
