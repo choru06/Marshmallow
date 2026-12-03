@@ -511,8 +511,13 @@ Scope {
     readonly property var editingOptions: queuedOptions || pendingOptions || savedOptions()
     // Every persisted key, computed once.
     readonly property var optionKeys: Object.keys(normalized({}))
-    // Plain holder (no notifications): the last snapshot handed out as saved.
-    readonly property var savedSnapshot: ({value: null})
+    // A private closure, not a QML property mutation during binding evaluation.
+    // Writing savedSnapshot.value inside savedOptions() could notify bindings
+    // which are already evaluating editingOptions on Qt's QV4 engine.
+    readonly property var savedSnapshot: (() => {
+        let value = null;
+        return {get: () => value, set: next => { value = next; }};
+    })()
     readonly property var themeRecipes: ThemeCatalog.recipes
     readonly property var materialCatalog: ThemeCatalog.materials
     readonly property var decorationCatalog: ThemeCatalog.decorations
@@ -553,10 +558,10 @@ Scope {
     // The saved values, keeping the previous object while every value is equal.
     function savedOptions() {
         const fresh = propertyOptions();
-        const last = savedSnapshot.value;
+        const last = savedSnapshot.get();
         if (last && optionKeys.every(key => last[key] === fresh[key] || SettingsSchema.sameValue(last[key], fresh[key])))
             return last;
-        savedSnapshot.value = fresh;
+        savedSnapshot.set(fresh);
         return fresh;
     }
     function copyOptions(values) {
@@ -616,7 +621,7 @@ Scope {
         }
         // Keep optimistic task models alive until their saved snapshot is installed.
         applyOptions(saved);
-        savedSnapshot.value = saved;
+        savedSnapshot.set(saved);
         pendingOptions = null;
         pendingText = "";
         pendingUndoGeneration = 0;
