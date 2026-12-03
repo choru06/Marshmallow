@@ -94,6 +94,7 @@ def screen_fixture(source):
     parts.extend([
         block(source, r"^    BridgeProcess \{\n        id: action\b"),
         block(source, r"^    Connections \{\n        target: scene\.deviceState\b"),
+        block(source, r"^    Connections \{\n        target: scene\.standaloneMonitor \? scene\.taskMonitor : null"),
         block(source, r"^    onPageChanged: \{"),
         block(source, r"^    Component\.onDestruction: \{"),
     ])
@@ -126,6 +127,7 @@ Scope {
     function probeCapabilities() {}
     function refreshWindows() { windowRefreshes++; }
     function showNotice(text) { notices = notices.concat([text]); }
+    function closeSheet() { page = ""; return true; }
     Timer { id: closeRefresh; interval: 450; onTriggered: scene.refreshWindows() }
 """ + "\n".join(declarations + parts) + "\n}\n"
 
@@ -140,17 +142,21 @@ class ScreenActionTests(unittest.TestCase):
         io.mkdir(parents=True)
         (quickshell / "qmldir").write_text("module Quickshell\nsingleton Quickshell 1.0 Quickshell.qml\nScope 1.0 Scope.qml\n")
         (quickshell / "Quickshell.qml").write_text(
-            'pragma Singleton\nimport QtQml\nQtObject { function shellPath(path) { return "/fixture/" + path; } }\n')
+            'pragma Singleton\nimport QtQml\nQtObject { property var screens: []; function env(key) { return key === "MARSHMALLOW_COMPOSITOR" ? "hyprland" : ""; } function shellPath(path) { return "/fixture/" + path; } }\n')
         (quickshell / "Scope.qml").write_text(
             'import QtQml\nQtObject { default property list<QtObject> data }\n')
-        (io / "qmldir").write_text("module Quickshell.Io\nProcess 1.0 Process.qml\nStdioCollector 1.0 StdioCollector.qml\n")
+        (io / "qmldir").write_text("module Quickshell.Io\nProcess 1.0 Process.qml\nStdioCollector 1.0 StdioCollector.qml\nSplitParser 1.0 SplitParser.qml\n")
+        (io / "SplitParser.qml").write_text("import QtQml\nQtObject { signal read(string line) }\n")
         (io / "StdioCollector.qml").write_text(
             'import QtQml\nQtObject { property string text: ""; signal streamFinished() }\n')
         (io / "Process.qml").write_text("""import QtQml
 QtObject {
     property var command: []
     property bool running: false
+    property bool stdinEnabled: false
     property QtObject stdout
+    property var writes: []
+    function write(line) { writes = writes.concat([line]); }
     property int starts: 0
     property var commands: []
     signal exited(int code, int status)
@@ -166,14 +172,17 @@ QtObject {
 """)
         for name in ("DeviceState.qml", "BridgeProcess.qml", "ActionQueue.js"):
             shutil.copy2(ROOT / "companion-shell" / name, work / name)
+        for name in ("StandaloneWindowMonitor.qml", "StandaloneLogic.js"):
+            shutil.copy2(ROOT / "companion-shell/standalone" / name, work / name)
         source = (ROOT / "companion-shell/ScreenShell.qml").read_text(encoding="utf-8")
         (work / "ActionScreen.qml").write_text(screen_fixture(source), encoding="utf-8")
         (work / "Harness.qml").write_text("""import QtQml
 QtObject {
     id: harness
-    property QtObject shared: DeviceState {}
-    property QtObject first: ActionScreen { deviceState: harness.shared }
-    property QtObject second: ActionScreen { deviceState: harness.shared }
+    property QtObject monitor: StandaloneWindowMonitor {}
+    property QtObject shared: DeviceState { eventFields: harness.monitor.deviceFields }
+    property QtObject first: ActionScreen { deviceState: harness.shared; taskMonitor: harness.monitor }
+    property QtObject second: ActionScreen { deviceState: harness.shared; taskMonitor: harness.monitor }
 }
 """, encoding="utf-8")
         self.warnings = []
@@ -187,6 +196,8 @@ QtObject {
         self.harness = self.component.create()
         self.assertIsNotNone(self.harness)
         self.state = self.harness.property("shared")
+        self.monitor = self.harness.property("monitor")
+        self.daemon = self.monitor.findChild(QObject, "standaloneDaemon")
         self.a = self.harness.property("first")
         self.b = self.harness.property("second")
         self.action_a = self.a.property("actionBridge")
@@ -218,6 +229,48 @@ QtObject {
 
     def command(self, worker):
         return value(worker, "command")[2:]
+
+    def enable_native_radios(self):
+        for screen in (self.a,self.b):
+            screen.setProperty("standaloneMode",True)
+            screen.setProperty("standaloneMonitor",True)
+        call(self.monitor,"accept",json.dumps({"version":1,"kind":"device","service":"network","ok":True,
+            "value":{"wifi":{"enabled":True,"name":"Example network"},"radioControl":True,"radioSetting":True}}))
+        QTest.qWait(10)
+
+    def reply_radio(self,ok,error="",enabled=False):
+        request = json.loads(value(self.daemon,"writes")[-1])
+        call(self.monitor,"accept",json.dumps({"version":1,"kind":"device-action","service":"network",
+             "requestId":request["requestId"],"ok":ok,"error":error,
+             "value":{"wifi":{"enabled":enabled,"name":""},"radioControl":True,"radioSetting":enabled}}))
+        QTest.qWait(10)
+
+    def test_native_radio_serializes_other_screen_and_never_spawns_cli(self):
+        self.enable_native_radios()
+        call(self.a,"runAction","wifi","off")
+        self.assertTrue(self.monitor.property("radioBusy"))
+        self.assertTrue(self.state.property("mutationBusy"))
+        self.assertEqual(self.worker_a.property("starts"),0)
+        call(self.b,"runAction","volume","65")
+        QTest.qWait(10)
+        self.assertEqual(value(self.b,"actionQueue"),[["volume","65"]])
+        self.assertEqual(self.worker_b.property("starts"),0)
+        self.reply_radio(True)
+        self.assertFalse(self.monitor.property("radioBusy"))
+        self.assertTrue(self.state.property("mutationBusy"))
+        self.assertEqual(self.command(self.worker_b),["volume","65"])
+        self.assertFalse(value(self.state,"displayValue")["wifi"]["enabled"])
+        self.assertEqual(self.worker_a.property("starts"),0)
+
+    def test_rejected_native_radio_does_not_fall_back_to_cli(self):
+        self.enable_native_radios()
+        call(self.a,"runAction","wifi","off")
+        self.reply_radio(False,"rejected",True)
+        self.assertFalse(self.state.property("mutationBusy"))
+        self.assertEqual(self.worker_a.property("starts"),0)
+        self.assertEqual(len(value(self.daemon,"writes")),1)
+        self.assertIn("권한",self.a.property("actionMessage"))
+        self.assertTrue(value(self.state,"displayValue")["wifi"]["enabled"])
 
     def test_queued_volume_keeps_priority_over_later_home_action(self):
         call(self.a, "runAction", "brightness", "80")
