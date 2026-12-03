@@ -6,7 +6,17 @@ import "WindowStateLogic.js" as Logic
 QtObject {
     required property ShellScreen screen
     readonly property var appIds: ActiveWindowMonitor.appIds
-    readonly property string activeAppId: ActiveWindowMonitor.activeAppId
+    // The active app belongs to the output its window is on. Another output's
+    // app chip shows the desktop instead of an app that is not there. When
+    // Plasma does not know the window's screen, the app is shown everywhere.
+    readonly property bool activeOnScreen: {
+        const rect = ActiveWindowMonitor.activeScreen
+        if (!screen || !(rect.width > 0 && rect.height > 0))
+            return true
+        const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2
+        return x >= screen.x && x < screen.x + screen.width && y >= screen.y && y < screen.y + screen.height
+    }
+    readonly property string activeAppId: activeOnScreen ? ActiveWindowMonitor.activeAppId : ""
     function activateApp(id) { return ActiveWindowMonitor.activateApp(id) }
     // Fallback only: the active task, when it fills exactly this screen.
     readonly property bool activeExpanded: {

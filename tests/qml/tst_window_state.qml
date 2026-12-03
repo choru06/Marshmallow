@@ -31,6 +31,21 @@ Item {
             root.tasks.expanded = false;
             root.tasks.fullscreen = false;
             root.tasks.activeScreen = Qt.rect(0, 0, 0, 0);
+            root.tasks.activeAppId = "";
+        }
+
+        // C20: each output's app chip shows the app active on that output only.
+        function test_active_app_belongs_to_its_own_output() {
+            root.tasks.activeAppId = "org.kde.dolphin";
+            root.tasks.activeScreen = Qt.rect(1280, 0, 1920, 1080);
+            compare(first.activeAppId, "", "the app is on the other output");
+            compare(second.activeAppId, "org.kde.dolphin");
+            root.tasks.activeScreen = Qt.rect(0, 0, 1280, 800);
+            compare(first.activeAppId, "org.kde.dolphin");
+            compare(second.activeAppId, "");
+            root.tasks.activeScreen = Qt.rect(0, 0, 0, 0);
+            compare(first.activeAppId, "org.kde.dolphin", "an unknown screen keeps the single-output behaviour");
+            compare(second.activeAppId, "org.kde.dolphin");
         }
 
         function test_parse_rejects_unusable_lines() {
