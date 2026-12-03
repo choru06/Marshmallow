@@ -307,7 +307,7 @@ Item {
                     session = true;
                 }
                 function updatePose() {
-                    if (!pinching || !motion.spatial) return;
+                    if (!pinch.active || !session || !motion.spatial) return;
                     pose = Motion.pinchPose(anchorPose, pinch.activeScale, pinch.activeRotation,
                         pinch.activeTranslation.x, pinch.activeTranslation.y,
                         motion.resolved.pinchZoom, motion.resolved.pinchTwist, motion.resolved.pinchPan, limitX, limitY);
@@ -383,8 +383,10 @@ Item {
                     minimumPointCount: 2
                     maximumPointCount: 2
                     onActiveChanged: {
-                        if (active) pinchStage.beginPose();
-                        else if (pinchStage.session) pinchStage.settlePose();
+                        if (active) {
+                            pinchStage.beginPose();
+                            pinchStage.updatePose();
+                        } else if (pinchStage.session) pinchStage.settlePose();
                     }
                     onScaleChanged: pinchStage.updatePose()
                     onRotationChanged: pinchStage.updatePose()

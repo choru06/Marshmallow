@@ -706,8 +706,12 @@ Item {
             wait(30);
             touch.move(0, stage, x - 58, y - 14).move(1, stage, x + 58, y + 14).commit();
             tryCompare(stage, "pinching", true);
-            verify(stage.scaleFactor > 1 && stage.scaleFactor <= 1.45);
-            touch.release(0, stage, x - 58, y - 14).release(1, stage, x + 58, y + 14).commit();
+            // PinchHandler defines its scale origin when the grab becomes
+            // active, not at the first press. Test a post-grab sample.
+            touch.move(0, stage, x - 76, y - 18).move(1, stage, x + 76, y + 18).commit();
+            tryVerify(() => stage.scaleFactor > 1.01 && stage.scaleFactor <= 1.450001, 1000,
+                "scale after grab: " + stage.scaleFactor);
+            touch.release(0, stage, x - 76, y - 18).release(1, stage, x + 76, y + 18).commit();
             tryCompare(stage, "returning", false, 2000);
             compare(stage.pose, [0,0,0,0]);
             config.setOption("reducedMotion", true);

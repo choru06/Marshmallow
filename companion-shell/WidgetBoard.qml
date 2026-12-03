@@ -98,7 +98,8 @@ FocusScope {
         for (let i = 0; i < cards.count; ++i) {
             const card = cards.itemAt(i);
             if (card && card.place && card.item)
-                before[card.modelData] = {x: card.x + card.offsetX, y: card.y + card.offsetY};
+                before[card.modelData] = {x: card.x + card.offsetX, y: card.y + card.offsetY,
+                    targetX: card.x, targetY: card.y};
         }
         const measured = measuredHeights();
         const cache = Object.assign({}, compact ? compactHeights : comfortableHeights, measured);
@@ -254,12 +255,16 @@ FocusScope {
                     offsetY = 0;
                 }
                 function relocate(old, extentWidth, extentHeight) {
-                    const strength = widgetMotion.resolved.widgetReflow;
+                    const sameTarget = Math.abs(old.targetX - x) < 0.01 && Math.abs(old.targetY - y) < 0.01;
+                    // An unrelated height notification cannot attenuate or
+                    // restart an existing curve. Re-clamp only if its current
+                    // pose would be outside the new native bounds.
+                    if (sameTarget && old.x >= 0 && old.y >= 0
+                            && old.x + width <= extentWidth + 0.01
+                            && old.y + item.implicitHeight <= extentHeight + 0.01) return;
+                    const strength = sameTarget ? 1 : widgetMotion.resolved.widgetReflow;
                     const dx = Motion.reflowOffset(old.x, x, width, extentWidth, strength);
                     const dy = Motion.reflowOffset(old.y, y, item.implicitHeight, extentHeight, strength);
-                    // An unrelated height notification should not restart an
-                    // existing curve with the same logical target.
-                    if (reflow.running && Math.abs(dx - offsetX) < 0.01 && Math.abs(dy - offsetY) < 0.01) return;
                     reflow.stop();
                     const time = widgetMotion.duration("settle");
                     reflow.start([
