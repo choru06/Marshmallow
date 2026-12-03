@@ -27,6 +27,18 @@ class SessionExtrasTests(unittest.TestCase):
                 extras.set_power("performance")
             command.assert_not_called()
 
+    def test_paste_refuses_wrong_focus_and_invalid_wayland_id(self):
+        with patch.dict(extras.os.environ, {"XDG_SESSION_TYPE": "x11"}, clear=True), \
+                patch.object(extras, "command", return_value="999\n") as command:
+            with self.assertRaises(ValueError):
+                extras.paste_key("42")
+            command.assert_called_once_with(["xdotool", "getwindowfocus"], timeout=1)
+        with patch.dict(extras.os.environ, {"WAYLAND_DISPLAY": "wayland-0"}, clear=True), \
+                patch.object(extras, "command") as command:
+            with self.assertRaises(ValueError):
+                extras.paste_key("invalid")
+            command.assert_not_called()
+
     def test_local_image_only(self):
         self.assertEqual(extras.local_path("file:///tmp/my%20cover.png"), Path("/tmp/my cover.png"))
         for url in ["https://example.org/x.png", "file://other/tmp/x.png", "file:relative.png", "file:///tmp/x?y"]:
