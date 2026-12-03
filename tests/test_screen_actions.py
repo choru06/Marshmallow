@@ -111,11 +111,18 @@ Scope {
     property string helper: "/fixture/bridge.py"
     property string page: ""
     property string displayedPage: ""
+    property bool standaloneMode: false
+    property bool standaloneMonitor: false
+    property var taskMonitor: null
+    property bool capabilitiesComplete: true
+    property var sheetOwner: null
+    property var progressMedia: null
     property bool countedFocus: false
     property QtObject shellFocus: QtObject { property int count: 0 }
     property int windowRefreshes: 0
     property var notices: []
     property QtObject actionBridge: action
+    function probeCapabilities() {}
     function refreshWindows() { windowRefreshes++; }
     function showNotice(text) { notices = notices.concat([text]); }
     Timer { id: closeRefresh; interval: 450; onTriggered: scene.refreshWindows() }
