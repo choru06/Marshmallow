@@ -39,6 +39,7 @@ Scope {
     readonly property bool powerVisible: powerViewers.length > 0
     property bool powerWatchReady: false
     property bool powerWatchFailed: false
+    property bool powerWatchStopping: false
     property bool powerRefreshPending: false
 
     function watchPower(owner, wanted) {
@@ -55,21 +56,25 @@ Scope {
             powerWatchReady = false;
             powerRefreshPending = false;
             powerWatchStart.stop();
-            if (powerWatcher.running) powerWatcher.signal(15);
+            if (powerWatcher.running) {
+                powerWatchStopping = true;
+                powerWatcher.signal(15);
+            }
         }
     }
     function startPowerWatcher() {
-        if (!powerVisible || powerWatchFailed || powerWatcher.running) return;
+        if (!powerVisible || powerWatchFailed || powerWatcher.running || powerWatchStopping) return;
         powerWatcher.running = true;
         powerWatchStart.restart();
     }
     Process {
         id: powerWatcher
+        objectName: "powerWatcher"
         command: ["python3", extras.helper, "power-watch"]
         stdout: SplitParser {
             onRead: line => {
                 const value = extras.parse(line);
-                if (!extras.powerVisible || !value) return;
+                if (!extras.powerVisible || extras.powerWatchStopping || !value) return;
                 if (value.ready === true) {
                     extras.powerWatchReady = true;
                     powerWatchStart.stop();
@@ -80,8 +85,12 @@ Scope {
         onExited: {
             powerWatchStart.stop();
             extras.powerWatchReady = false;
-            // An unavailable optional watcher must not enter a restart loop.
-            if (extras.powerVisible) extras.powerWatchFailed = true;
+            const expected = extras.powerWatchStopping;
+            extras.powerWatchStopping = false;
+            // A page reopened while its previous watcher was draining can
+            // restart exactly once; real startup failure uses the fallback.
+            if (extras.powerVisible && expected) Qt.callLater(extras.startPowerWatcher);
+            else if (extras.powerVisible) extras.powerWatchFailed = true;
         }
     }
     Timer {
@@ -129,6 +138,7 @@ Scope {
     }
     Process {
         id: clipboardWatcher
+        objectName: "clipboardWatcher"
         command: ["python3", extras.helper, "clipboard-watch"]
         stdout: SplitParser {
             onRead: line => {
@@ -161,7 +171,7 @@ Scope {
     }
 
     function setAwake(wanted) {
-        if (wanted && awakeLease.running) return;
+        if (wanted && (awakeLease.running || ![0, 15, 30, 60].includes(awakeMinutes))) return;
         awakeRequested = wanted;
         awakeMessage = wanted ? "준비 중…" : "";
         if (wanted) {
@@ -179,6 +189,7 @@ Scope {
     }
     Process {
         id: awakeLease
+        objectName: "awakeLease"
         command: ["python3", extras.helper, "keep-awake", "30"]
         stdout: SplitParser {
             onRead: line => {
@@ -222,6 +233,7 @@ Scope {
     }
     BridgeProcess {
         id: powerRequest
+        objectName: "powerRequest"
         timeoutMs: 20000
         onFinished: result => {
             if (result && result.ok && Logic.validPower(result.value)) {

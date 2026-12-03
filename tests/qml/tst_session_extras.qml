@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: MIT
+import QtQuick
+import QtTest
+import Quickshell
+import "shell" as Shell
+
+Item {
+    id: root
+    width: 600
+    height: 400
+    Component { id: extrasComponent; Shell.SessionExtras {} }
+    QtObject { id: first }
+    QtObject { id: second }
+    TestCase {
+        name: "SessionExtras"
+        when: windowShown
+        property var extras
+        function init() {
+            failOnWarning(/.*/);
+            extras = createTemporaryObject(extrasComponent, root);
+            verify(extras !== null);
+            Quickshell.clipboardText = "";
+        }
+        function process(name) {
+            const result = findChild(extras, name);
+            verify(result !== null, name);
+            return result;
+        }
+        function send(worker, payload) { worker.stdout.read(JSON.stringify(payload)); }
+        function stop(worker) {
+            worker.running = false;
+            worker.exited(0, 0);
+        }
+        function test_clipboard_opt_in_delete_and_ignore_late_data() {
+            const watcher = process("clipboardWatcher");
+            send(watcher, {text: "private"});
+            compare(extras.history.length, 0);
+            extras.setRecording(true);
+            compare(watcher.running, true);
+            send(watcher, {ready: true});
+            send(watcher, {text: "첫째"});
+            send(watcher, {text: "둘째"});
+            send(watcher, {text: "첫째"});
+            compare(extras.history.length, 2);
+            compare(extras.history[0], "첫째");
+            extras.copy("둘째");
+            compare(Quickshell.clipboardText, "둘째");
+            extras.forgetText("둘째");
+            compare(extras.history.length, 1);
+            extras.setRecording(false);
+            send(watcher, {text: "late"});
+            compare(extras.history.length, 0);
+            compare(watcher.sentSignals[0], 15);
+            stop(watcher);
+            compare(extras.recordingReady, false);
+        }
+        function test_awake_stops_and_ignores_late_ready() {
+            const lease = process("awakeLease");
+            extras.awakeMinutes = 15;
+            extras.setAwake(true);
+            compare(lease.command[lease.command.length - 1], "15");
+            verify(extras.awakeDeadline > Date.now());
+            send(lease, {ready: true});
+            verify(extras.awake);
+            extras.setAwake(false);
+            send(lease, {ready: true});
+            verify(!extras.awake);
+            compare(extras.awakeDeadline, 0);
+            compare(lease.sentSignals[0], 15);
+            stop(lease);
+        }
+        function test_shared_power_watch_and_reopen_during_stop() {
+            const watcher = process("powerWatcher");
+            extras.watchPower(first, true);
+            extras.watchPower(second, true);
+            verify(watcher.running);
+            compare(extras.powerViewers.length, 2);
+            send(watcher, {ready: true});
+            verify(extras.powerWatchReady);
+            extras.watchPower(first, false);
+            compare(watcher.sentSignals.length, 0);
+            extras.watchPower(second, false);
+            compare(watcher.sentSignals[0], 15);
+            extras.watchPower(first, true);
+            verify(extras.powerWatchStopping);
+            stop(watcher);
+            tryCompare(watcher, "running", true);
+            send(watcher, {ready: true});
+            verify(extras.powerWatchReady);
+            extras.watchPower(first, false);
+            stop(watcher);
+        }
+    }
+}

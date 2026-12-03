@@ -100,6 +100,7 @@ Item {
     property string page: ""
     property string actionMessage: ""
     property bool calendarOpen: false
+    property int sessionExtrasRequest: 0
     property string initialQuery: ""
     property string homeAction: "home"
     property var pinnedEntries: []
