@@ -76,11 +76,12 @@ def prepare_dock_fixture(source_path: Path, destination: Path) -> None:
     begin = source.index("    readonly property bool dockPinned:")
     end = source.index("    IpcHandler {", begin)
     state = source[begin:end]
-    methods = "\n".join(function(source, name) for name in ("openPage", "togglePage", "openCalendar", "openAppSearch", "closeSheet", "retireStartHint", "refreshWindows", "launchPinned", "togglePinned"))
+    methods = "\n".join(function(source, name) for name in ("captureSheetSource", "openPage", "togglePage", "openCalendar", "openAppSearch", "closeSheet", "retireStartHint", "refreshWindows", "launchPinned", "togglePinned"))
     destination.write_text('''import QtQuick
 import QtQuick.Controls as QQC
 import QtQuick.Layouts
 import "design.js" as Design
+import "motion.js" as Motion
 import "ListSync.js" as ListSync
 import "icons/Fluent.js" as Fluent
 import "app-icons" as Artwork
@@ -98,6 +99,12 @@ Item {
     property bool blurAvailable: false
     property bool pairingRequested: false
     property string page: ""
+    property rect sheetSourceRect: Qt.rect(0, 0, 0, 0)
+    property real sheetSourceRadius: 0
+    MotionStyle { id: panelMotion; theme: scene.theme; channel: "sheet" }
+    // Native chip windows are not part of this dock-only fixture.
+    QtObject { id: lead; property bool visible: false }
+    QtObject { id: top; property bool visible: false }
     property string actionMessage: ""
     property bool calendarOpen: false
     property string initialQuery: ""

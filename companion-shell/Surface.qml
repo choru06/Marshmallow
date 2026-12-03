@@ -68,6 +68,7 @@ FocusScope {
         sharedProgress = 0;
         sharedStart.restart();
     }
+    onSharedAvailableChanged: if (!sharedAvailable && sharedReady) stopSharedEntry()
     onClosingChanged: if (sharedReady) {
         if (closing) stopSharedEntry();
         else requestSharedEntry();
@@ -82,6 +83,7 @@ FocusScope {
     }
     NumberAnimation {
         id: sharedClock
+        objectName: "sheetSharedClock"
         target: view
         property: "sharedProgress"
         from: 0

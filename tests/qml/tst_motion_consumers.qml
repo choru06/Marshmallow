@@ -139,9 +139,8 @@ Item {
             const pull = part(face, "pressPointerPull");
             const ring = part(face, "pressRippleRing");
             tryCompare(face, "rippleRunning", true);
-            wait(20);
-            verify(pull.contactPosition.x > 0.5);
-            verify(ring.width > 0);
+            tryVerify(() => pull.contactPosition.x > 0.5, 500);
+            tryVerify(() => ring.width > 0, 500, "wait for the first nonzero rendered animation sample");
             theme.setOption("reducedMotion", true);
             settleSettings();
             compare(face.rippleRunning, false);

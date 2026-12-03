@@ -41,7 +41,7 @@ MaterialSurface {
     readonly property bool rippleRunning: rippleMotion.running
     readonly property var ripplePose: Motion.rippleGeometry(width, height, radius, pull.contactPosition.x,
         pull.contactPosition.y, ripplePhase, motion.resolved.pressRipple)
-    function stopRipple() { rippleMotion.stop(); ripplePhase = 1; }
+    function stopRipple() { if (rippleMotion) rippleMotion.stop(); ripplePhase = 1; }
     function startRipple() {
         if (!rippleEnabled || pull.suppressed || !visible || !enabled) return;
         rippleMotion.stop();

@@ -124,6 +124,31 @@ Item {
             touch.finger.release(0, root, touch.x, touch.y).commit();
             wait(0);
         }
+        function test_shared_source_is_captured_before_dock_hides() {
+            testTheme.motionOverrides = {sheetSharedElement: 1};
+            const app = part("dockApps");
+            const topLeft = app.mapToItem(root, 0, 0);
+            mouseClick(app);
+            compare(scene.page, "apps");
+            verify(scene.sheetSourceRect.width > 0 && scene.sheetSourceRect.height > 0);
+            fuzzyCompare(scene.sheetSourceRect.x, topLeft.x, 2);
+            fuzzyCompare(scene.sheetSourceRect.y, topLeft.y, 2);
+            compare(scene.sheetSourceRadius, app.curve);
+            scene.closeSheet();
+            scene.openPage("controls");
+            compare(scene.sheetSourceRect.width, 0, "keyboard/IPC has no stale dock origin");
+        }
+        function test_gesture_shadow_keeps_dock_padding_and_input_stable() {
+            testTheme.motionOverrides = {gestureElevation: 1};
+            const shadow = part("dockGestureShadow");
+            const padding = shadow.padding;
+            const touch = begin(part("dockApps"), 0, -40);
+            verify(shadow.depth > 1);
+            compare(shadow.padding, padding);
+            testTheme.reducedMotion = true;
+            compare(shadow.depth, 1);
+            release(touch);
+        }
         function test_opening_a_page_retires_the_first_start_hint() {
             testTheme.startHintShown = false;
             scene.islandNotice = "오른쪽 위 시계 → 처음 쓰는 법에서 시작해 보세요";
