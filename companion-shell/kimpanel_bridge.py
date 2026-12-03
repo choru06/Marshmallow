@@ -1,0 +1,279 @@
+# SPDX-License-Identifier: MIT
+"""Opt-in Fcitx5 Kimpanel frontend, using the documented session-bus protocol.
+
+No Fcitx configuration edits, replacement/queue of an existing panel, or
+persistent candidate text. The name is released when this connection closes.
+"""
+import json
+import os
+import re
+import sys
+import time
+
+import session_extras as lifecycle
+
+PANEL = "org.kde.impanel"
+PANEL2 = "org.kde.impanel2"
+PANEL_PATH = "/org/kde/impanel"
+INPUT = "org.kde.kimpanel.inputmethod"
+INPUT_PATH = "/kimpanel"
+FCITX = "org.fcitx.Fcitx5"
+MAX_CANDIDATES = 32
+
+
+def bounded(value, maximum=256):
+    return str(value).replace("\x00", "")[:maximum]
+
+
+def candidate_rows(labels, texts):
+    if len(labels) != len(texts):
+        return []
+    return [{"index": index, "label": bounded(label, 20), "text": bounded(text)}
+            for index, (label, text) in enumerate(zip(labels, texts))
+            if index < MAX_CANDIDATES]
+
+
+def method_label(value):
+    value = str(value)
+    if not value.startswith("/Fcitx/im:"):
+        return ""
+    match = re.search(r"(?:^|,)label=([^,:]{1,24})", value.split(":")[-1])
+    return bounded(match[1] if match else value.split(":")[1], 24)
+
+
+def valid_action(payload, revision, visible, rows, previous, following):
+    if not isinstance(payload, dict) or type(payload.get("revision")) is not int:
+        return False
+    if payload["revision"] != revision or not visible:
+        return False
+    action = payload.get("action")
+    if action == "select":
+        index = payload.get("index")
+        return type(index) is int and any(row["index"] == index and row["label"] for row in rows)
+    return (action == "prev" and previous) or (action == "next" and following)
+
+
+def run():
+    lifecycle.parent_guard()
+    import dbus
+    import dbus.bus
+    import dbus.service
+    from dbus.mainloop.glib import DBusGMainLoop
+    from gi.repository import GLib
+
+    DBusGMainLoop(set_as_default=True)
+    bus = dbus.SessionBus(private=True)
+    loop = GLib.MainLoop()
+    # Do not activate a new input method, nor displace Plasma's panel.
+    if not bus.name_has_owner(FCITX) or bus.name_has_owner(PANEL):
+        lifecycle.emit({"error": "busy-or-unavailable"})
+        bus.close()
+        return 1
+    state = {"revision": 0, "rows": [], "cursor": -1, "lookup": False,
+             "previous": False, "following": False, "aux": "", "preedit": "",
+             "auxVisible": False, "preeditVisible": False,
+             "rect": [0, 0, 0, 0], "label": "", "labelRevision": 0}
+    queued = False
+
+    def flush():
+        nonlocal queued
+        queued = False
+        if not lifecycle.stopping:
+            lifecycle.emit({"state": state})
+        return False
+
+    def publish():
+        nonlocal queued
+        if not queued:
+            queued = True
+            GLib.idle_add(flush)
+
+    def from_input(sender):
+        try:
+            return sender == bus.get_name_owner(INPUT)
+        except dbus.DBusException:
+            return False
+
+    class Panel(dbus.service.Object):
+        @dbus.service.method(PANEL2, in_signature="iiii", out_signature="", sender_keyword="sender")
+        def SetSpotRect(self, x, y, w, h, sender=None):
+            if not from_input(sender):
+                return
+            state["rect"] = [max(-65536, min(65536, int(x))), max(-65536, min(65536, int(y))),
+                             max(0, min(4096, int(w))), max(0, min(4096, int(h)))]
+            publish()
+
+        # Do not advertise relative-rect methods: the compositor, not this
+        # shell, knows the surface-local transform. Fcitx falls back to its
+        # Classic UI for KDE native Wayland and XWayland contexts it handles.
+        @dbus.service.method(PANEL2, in_signature="asasasbbii", out_signature="", sender_keyword="sender")
+        def SetLookupTable(self, labels, texts, attributes, previous, following, cursor, layout, sender=None):
+            if not from_input(sender):
+                return
+            state["revision"] += 1
+            state["rows"] = candidate_rows(labels, texts)
+            state["cursor"] = int(cursor)
+            state["previous"] = bool(previous)
+            state["following"] = bool(following)
+            publish()
+
+        @dbus.service.signal(PANEL2, signature="")
+        def PanelCreated2(self):
+            pass
+
+        @dbus.service.signal(PANEL, signature="i")
+        def SelectCandidate(self, index):
+            pass
+
+        @dbus.service.signal(PANEL, signature="")
+        def LookupTablePageUp(self):
+            pass
+
+        @dbus.service.signal(PANEL, signature="")
+        def LookupTablePageDown(self):
+            pass
+
+    panel = Panel(bus, PANEL_PATH)
+
+    def show_lookup(visible):
+        state["lookup"] = bool(visible)
+        if not visible:
+            state["rows"] = []
+            state["revision"] += 1
+            state["previous"] = state["following"] = False
+        publish()
+
+    def show_text(key, visible):
+        state[key + "Visible"] = bool(visible)
+        if not visible:
+            state[key] = ""
+        publish()
+
+    def update_text(key, value, attributes):
+        state[key] = bounded(value)
+        publish()
+
+    def update_cursor(cursor):
+        state["cursor"] = int(cursor)
+        publish()
+
+    def update_property(value):
+        label = method_label(value)
+        if label and label != state["label"]:
+            # The initial method does not pop up on every new focus.
+            if state["label"]:
+                state["labelRevision"] += 1
+            state["label"] = label
+            publish()
+
+    def register_properties(values):
+        for value in values:
+            update_property(value)
+
+    def enabled(value):
+        if not value:
+            show_lookup(False)
+            show_text("aux", False)
+            show_text("preedit", False)
+
+    receivers = {"ShowLookupTable": show_lookup,
+                 "UpdateLookupTableCursor": update_cursor,
+                 "ShowAux": lambda visible: show_text("aux", visible),
+                 "ShowPreedit": lambda visible: show_text("preedit", visible),
+                 "UpdateAux": lambda value, attrs: update_text("aux", value, attrs),
+                 "UpdatePreeditText": lambda value, attrs: update_text("preedit", value, attrs),
+                 "UpdateProperty": update_property, "RegisterProperties": register_properties,
+                 "Enable": enabled}
+    for name, callback in receivers.items():
+        bus.add_signal_receiver(callback, signal_name=name, dbus_interface=INPUT,
+                                bus_name=INPUT, path=INPUT_PATH)
+
+    # Atomic name acquisition: a race with another panel never queues or
+    # replaces it. The private connection owns the name for its lifetime.
+    reply = bus.request_name(PANEL, dbus.bus.NAME_FLAG_DO_NOT_QUEUE)
+    if reply != dbus.bus.REQUEST_NAME_REPLY_PRIMARY_OWNER:
+        lifecycle.emit({"error": "busy-or-unavailable"})
+        bus.close()
+        return 1
+    started = time.monotonic()
+    announced = False
+
+    def check():
+        nonlocal announced
+        if lifecycle.stopping or not bus.name_has_owner(FCITX):
+            loop.quit()
+            return False
+        if bus.name_has_owner(INPUT):
+            if not announced:
+                announced = True
+                panel.PanelCreated2()
+                lifecycle.emit({"ready": True})
+                publish()
+        elif announced or time.monotonic() - started > 5:
+            loop.quit()
+            return False
+        return True
+
+    # Commands come only from our parent over stdin. They are bounded,
+    # revision-checked and mapped to exactly three allowed signals.
+    fd = sys.stdin.fileno()
+    os.set_blocking(fd, False)
+    buffer = bytearray()
+
+    def read_input(_source, condition):
+        if condition & (GLib.IO_HUP | GLib.IO_ERR):
+            loop.quit()
+            return False
+        try:
+            chunk = os.read(fd, 4096)
+        except BlockingIOError:
+            return True
+        if not chunk:
+            loop.quit()
+            return False
+        buffer.extend(chunk)
+        if len(buffer) > 8192:
+            buffer.clear()
+            return True
+        while b"\n" in buffer:
+            line, _, remainder = buffer.partition(b"\n")
+            buffer[:] = remainder
+            try:
+                payload = json.loads(line)
+            except (ValueError, UnicodeError):
+                continue
+            if not valid_action(payload, state["revision"], state["lookup"],
+                                state["rows"], state["previous"], state["following"]):
+                continue
+            if payload["action"] == "select":
+                panel.SelectCandidate(payload["index"])
+                # Disallow double-click dispatch before Fcitx updates its table.
+                show_lookup(False)
+            elif payload["action"] == "prev":
+                panel.LookupTablePageUp()
+            else:
+                panel.LookupTablePageDown()
+        return True
+
+    GLib.io_add_watch(fd, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, read_input)
+    GLib.timeout_add(200, check)
+    try:
+        if not lifecycle.stopping:
+            loop.run()
+    finally:
+        try:
+            bus.release_name(PANEL)
+        finally:
+            bus.close()
+    return 0 if announced else 1
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(run())
+    except lifecycle.StopRequested:
+        sys.exit(0)
+    except Exception:
+        # Never log composing text or candidate data.
+        lifecycle.emit({"error": "unavailable"})
+        sys.exit(1)

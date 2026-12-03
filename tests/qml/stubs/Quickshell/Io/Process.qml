@@ -4,6 +4,9 @@ import QtQml
 QtObject {
     property var command: []
     property bool running: false
+    property bool stdinEnabled: false
+    property var writes: []
+    function write(data) { writes = writes.concat([data]); }
     property var sentSignals: []
     property QtObject stdout: null
     property QtObject stderr: null

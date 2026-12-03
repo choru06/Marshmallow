@@ -107,6 +107,15 @@ ShellRoot {
         }
         return best;
     }
+    readonly property string imeOutput: {
+        const state = sharedSessionExtras.ime.state;
+        if (state && (state.rect[0] || state.rect[1] || state.rect[2] || state.rect[3])) {
+            const rect = state.rect;
+            const output = outputAt(Qt.rect(rect[0], rect[1], Math.max(1, rect[2]), Math.max(1, rect[3])));
+            if (output) return output;
+        }
+        return activeOutput;
+    }
     readonly property string activeOutput: {
         const screens = Quickshell.screens;
         for (let i = 0; i < screens.length; ++i) if (screens[i].name === lastActiveOutput) return lastActiveOutput;
@@ -171,6 +180,7 @@ ShellRoot {
             sheetOwner: openSheet
             taskMonitor: root.taskMonitor
             activeOutput: root.activeOutput
+            imeOutput: root.imeOutput
         }
     }
 }

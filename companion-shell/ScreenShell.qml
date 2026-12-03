@@ -1023,6 +1023,13 @@ Scope {
         }
     }
     ToastStack { shell: scene }
+    property string imeOutput: ""
+    ImePopup {
+        theme: scene.theme
+        targetScreen: scene.targetScreen
+        ime: scene.sessionExtras ? scene.sessionExtras.ime : null
+        ownerOutput: scene.imeOutput
+    }
     // Centre: the island for a timer, music, or a level that just changed.
     PanelWindow {
         id: islandWindow

@@ -85,6 +85,18 @@ Group {
             onClicked: card.extras.liveThumbnails = !card.extras.liveThumbnails
         }
         ToolLabel { theme: card.theme; text: "지원되는 Plasma/PipeWire에서 독에 열린 창을 표시합니다. 보호된 창은 제외합니다." }
+        TouchButton {
+            theme: card.theme
+            Layout.fillWidth: true
+            text: card.extras.ime.ready ? "셸 입력 후보창 끄기" : card.extras.ime.requested ? "연결 취소" : "Fcitx5 후보창 켜기"
+            accent: card.extras.ime.ready
+            enabled: !card.extras.ime.stopping
+            onClicked: card.extras.ime.setEnabled(!card.extras.ime.requested)
+        }
+        ToolLabel {
+            theme: card.theme
+            text: card.extras.ime.message || "기존 입력 패널을 대체하지 않습니다. Fcitx5가 제공하는 후보와 입력 언어 상태만 표시합니다."
+        }
         ToolLabel { theme: card.theme; heading: true; text: "클립보드 기록"; Layout.fillWidth: true }
         ToolLabel {
             theme: card.theme
