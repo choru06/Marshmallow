@@ -92,7 +92,7 @@ Item {
             }
             Caption {
                 objectName: "captureOutputHint"
-                visible: panel.captureState.standaloneMode && panel.captureState.mode === "current"
+                visible: panel.captureState.standaloneMode === true && panel.captureState.mode === "current"
                 text: panel.requestingOutput ? "캡처할 화면: " + panel.requestingOutput : "화면을 확인할 수 없습니다."
             }
             Caption {
