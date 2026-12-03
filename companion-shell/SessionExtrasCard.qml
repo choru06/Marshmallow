@@ -11,13 +11,9 @@ Group {
     function profileLabel(name) {
         return name === "power-saver" ? "절전" : name === "performance" ? "성능" : "균형";
     }
-    Component.onCompleted: extras.refreshPower()
-    Timer {
-        interval: 5000
-        repeat: true
-        running: card.visible && !!card.extras
-        onTriggered: card.extras.refreshPower()
-    }
+    Component.onCompleted: extras.watchPower(card, visible)
+    Component.onDestruction: if (extras) extras.watchPower(card, false)
+    onVisibleChanged: if (extras) extras.watchPower(card, visible)
     ColumnLayout {
         Layout.fillWidth: true
         Layout.margins: 12

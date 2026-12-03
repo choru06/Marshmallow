@@ -131,6 +131,70 @@ def watch_clipboard():
                 child.wait()
 
 
+POWER_SERVICES = (
+    ("org.freedesktop.UPower.PowerProfiles", "/org/freedesktop/UPower/PowerProfiles"),
+    ("net.hadess.PowerProfiles", "/net/hadess/PowerProfiles"),
+)
+
+
+def power_signal_relevant(interface, changed, invalidated):
+    return any(interface == name for name, _ in POWER_SERVICES) and any(
+        field in changed or field in invalidated
+        for field in ("ActiveProfile", "Profiles", "PerformanceDegraded", "PerformanceInhibited"))
+
+
+def watch_power():
+    """Forward only power-service changes while a control panel is open."""
+    parent_guard()
+    import dbus
+    from dbus.mainloop.glib import DBusGMainLoop
+    from gi.repository import GLib
+    DBusGMainLoop(set_as_default=True)
+    bus = dbus.SystemBus()
+    loop = GLib.MainLoop()
+    pending = False
+
+    def flush():
+        nonlocal pending
+        pending = False
+        if not stopping:
+            emit({"changed": True})
+        return False
+
+    def schedule():
+        nonlocal pending
+        if not pending and not stopping:
+            pending = True
+            GLib.timeout_add(100, flush)
+
+    def properties(interface, changed, invalidated):
+        if power_signal_relevant(interface, changed, invalidated):
+            schedule()
+
+    def owner_changed(name, old, new):
+        schedule()
+
+    for service, path in POWER_SERVICES:
+        bus.add_signal_receiver(properties, signal_name="PropertiesChanged",
+                                dbus_interface="org.freedesktop.DBus.Properties",
+                                bus_name=service, path=path, arg0=service)
+        bus.add_signal_receiver(owner_changed, signal_name="NameOwnerChanged",
+                                dbus_interface="org.freedesktop.DBus",
+                                bus_name="org.freedesktop.DBus",
+                                path="/org/freedesktop/DBus", arg0=service)
+
+    def check_stop():
+        if stopping:
+            loop.quit()
+            return False
+        return True
+
+    GLib.timeout_add(250, check_stop)
+    if not stopping:
+        emit({"ready": True})
+        loop.run()
+
+
 def keep_awake(minutes):
     if minutes not in (0, 15, 30, 60):
         raise ValueError("Invalid lease duration")
@@ -239,6 +303,8 @@ if __name__ == "__main__":
             clipboard_event()
         elif args == ["clipboard-watch"]:
             sys.exit(watch_clipboard())
+        elif args == ["power-watch"]:
+            watch_power()
         elif len(args) == 2 and args[0] == "keep-awake":
             keep_awake(int(args[1]))
         else:

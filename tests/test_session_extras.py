@@ -37,6 +37,13 @@ class SessionExtrasTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             extras.palette_from_pixels([(0, 0, 0, 0)])
 
+    def test_only_relevant_power_signals_trigger_refresh(self):
+        for service, _ in extras.POWER_SERVICES:
+            self.assertTrue(extras.power_signal_relevant(service, {"ActiveProfile": "balanced"}, []))
+            self.assertTrue(extras.power_signal_relevant(service, {}, ["Profiles"]))
+            self.assertFalse(extras.power_signal_relevant(service, {"Unrelated": 1}, []))
+        self.assertFalse(extras.power_signal_relevant("org.example.Other", {"ActiveProfile": "balanced"}, []))
+
     def test_invalid_lease_does_not_touch_bus(self):
         with patch.object(extras, "parent_guard") as guard:
             for minutes in (-1, 1, 999):

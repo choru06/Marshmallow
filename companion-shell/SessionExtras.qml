@@ -35,6 +35,71 @@ Scope {
     property var power: null
     property string powerMessage: ""
     readonly property bool powerBusy: powerRequest.running
+    property var powerViewers: []
+    readonly property bool powerVisible: powerViewers.length > 0
+    property bool powerWatchReady: false
+    property bool powerWatchFailed: false
+    property bool powerRefreshPending: false
+
+    function watchPower(owner, wanted) {
+        const present = powerViewers.includes(owner);
+        if (wanted && !present) powerViewers = powerViewers.concat([owner]);
+        else if (!wanted && present) powerViewers = powerViewers.filter(viewer => viewer !== owner);
+    }
+    onPowerVisibleChanged: {
+        if (powerVisible) {
+            powerWatchFailed = false;
+            refreshPower();
+            startPowerWatcher();
+        } else {
+            powerWatchReady = false;
+            powerRefreshPending = false;
+            powerWatchStart.stop();
+            if (powerWatcher.running) powerWatcher.signal(15);
+        }
+    }
+    function startPowerWatcher() {
+        if (!powerVisible || powerWatchFailed || powerWatcher.running) return;
+        powerWatcher.running = true;
+        powerWatchStart.restart();
+    }
+    Process {
+        id: powerWatcher
+        command: ["python3", extras.helper, "power-watch"]
+        stdout: SplitParser {
+            onRead: line => {
+                const value = extras.parse(line);
+                if (!extras.powerVisible || !value) return;
+                if (value.ready === true) {
+                    extras.powerWatchReady = true;
+                    powerWatchStart.stop();
+                    extras.refreshPower();
+                } else if (value.changed === true) extras.refreshPower();
+            }
+        }
+        onExited: {
+            powerWatchStart.stop();
+            extras.powerWatchReady = false;
+            // An unavailable optional watcher must not enter a restart loop.
+            if (extras.powerVisible) extras.powerWatchFailed = true;
+        }
+    }
+    Timer {
+        id: powerWatchStart
+        interval: 4000
+        onTriggered: {
+            if (extras.powerWatchReady) return;
+            extras.powerWatchFailed = true;
+            if (powerWatcher.running) powerWatcher.signal(15);
+        }
+    }
+    Timer {
+        // A rare reconciliation read even with signals, faster only on fallback.
+        interval: extras.powerWatchReady ? 60000 : 5000
+        repeat: true
+        running: extras.powerVisible
+        onTriggered: extras.refreshPower()
+    }
 
     function parse(line) {
         try { return JSON.parse(line); } catch (_) { return null; }
@@ -143,7 +208,12 @@ Scope {
     }
 
     function refreshPower() {
-        if (!powerBusy) powerRequest.start(["python3", helper, "power"]);
+        if (powerBusy) {
+            powerRefreshPending = true;
+            return;
+        }
+        powerRefreshPending = false;
+        powerRequest.start(["python3", helper, "power"]);
     }
     function choosePower(name) {
         if (powerBusy || !Logic.validPower(power) || !power.profiles.includes(name) || power.active === name) return;
@@ -161,6 +231,8 @@ Scope {
                 extras.powerMessage = "전원 프로필을 읽거나 변경하지 못했습니다.";
                 extras.power = null;
             }
+            if (extras.powerRefreshPending && extras.powerVisible)
+                Qt.callLater(() => { if (extras.powerVisible && extras.powerRefreshPending) extras.refreshPower(); });
         }
     }
 }
