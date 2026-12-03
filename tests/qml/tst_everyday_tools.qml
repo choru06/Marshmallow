@@ -353,12 +353,15 @@ Item {
             const choice = child("unitFrom"), scroll = toolPage(choice).scroller;
             choice.forceActiveFocus(Qt.MouseFocusReason);
             settleLayout();
-            const before = scroll.contentY;
+            // The wheel scroll is animated: wait for its effect that matters (the
+            // choice leaves the view), not for the first frame past some offset,
+            // which may still show the whole choice depending on frame timing.
             mouseWheel(scroll, scroll.width - 3, scroll.height / 2, 0, -960, Qt.NoButton);
-            tryVerify(() => scroll.contentY > before + 50);
+            tryVerify(() => !fullyVisible(choice), 3000, "the wheel scrolls the focused choice out of view");
             scroll.cancelFlick();
-            verify(choice.activeFocus);
-            verify(!fullyVisible(choice));
+            settleLayout();
+            verify(choice.activeFocus, "focus stays on the choice");
+            verify(!fullyVisible(choice), "focus tracking does not undo a manual scroll");
             keyClick(Qt.Key_Down);
             compare(choice.currentValue, "cm");
             tryVerify(() => fullyVisible(choice), 1000, "Choosing a unit with an arrow key resumes tracking");
