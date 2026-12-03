@@ -369,6 +369,44 @@ TestCase {
         store.finishSave();
         compare(config.widgetOrder.join(","), "clock,timer,media,memo,calendar,tasks,weather");
     }
+    function test_keyboard_reorder_keeps_focus_on_the_arrow() {
+        appearance.selectedSection = "widgets";
+        appearance.visible = true;
+        waitForRendering(appearance);
+        findChild(appearance, "widgetUp_weather").forceActiveFocus(Qt.TabFocusReason);
+        for (let step = 0; step < 3; step++) {
+            keyClick(Qt.Key_Space);
+            tryVerify(() => { const item = findChild(appearance, "widgetUp_weather"); return item && item.activeFocus; }, 1000,
+                      "focus stays on the moved widget's arrow, step " + step);
+            store.finishSave();
+            tryVerify(() => { const item = findChild(appearance, "widgetUp_weather"); return item && item.activeFocus; }, 1000,
+                      "and stays there once the order is saved, step " + step);
+        }
+        compare(config.widgetOrder.join(","), "clock,timer,memo,weather,media,calendar,tasks");
+    }
+    function test_widget_position_choices_are_never_cut_off() {
+        appearance.selectedSection = "widgets";
+        appearance.width = 700;
+        appearance.visible = true;
+        waitForRendering(appearance);
+        for (const name of ["widgetPositionVertical", "widgetPositionHorizontal"]) {
+            const control = findChild(appearance, name);
+            verify(control.width < 400, "a half-width column");
+            const texts = [];
+            const collect = item => { for (const child of item.children) { if (child.hasOwnProperty("truncated")) texts.push(child); collect(child); } };
+            collect(control);
+            verify(texts.length >= 2);
+            for (const text of texts) compare(text.truncated, false, text.text);
+        }
+        const horizontal = findChild(appearance, "widgetPositionHorizontal");
+        mouseClick(horizontal, horizontal.width * 3 / 4, horizontal.height / 2);
+        compare(config.editingOptions.widgetPosition, "top-right");
+        const vertical = findChild(appearance, "widgetPositionVertical");
+        mouseClick(vertical, vertical.width * 3 / 4, vertical.height / 2);
+        compare(config.editingOptions.widgetPosition, "bottom-right");
+        flushAll();
+        appearance.width = test.width;
+    }
     function test_named_profile_can_be_saved_from_keyboard() {
         appearance.selectedSection = "profiles";
         appearance.visible = true;
