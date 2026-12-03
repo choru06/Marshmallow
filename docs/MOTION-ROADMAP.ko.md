@@ -125,3 +125,5 @@
 - T02 위젯: keyed ListModel로 기존 위젯 인스턴스 유지, 재배치 시 현재 표시 좌표에서 새 위치로 제한된 단조 이동. 최종 화면 경계에 맞춘 출발 좌표와 동일 paint/input transform, 숨김·절전·접근성 변경 시 즉시 정착. 기본 0. 실기기 검증 필요.
 
 - G04 멀티터치 초기: 스튜디오의 분리된 두 손가락 PinchHandler 모드(확대·회전·이동), 로그 확대 좌표의 재접촉 인계, 4축 공통 시간 단조 복귀, 각 축 독립 강도 및 접근성/취소. 실제 셸 실행 매핑은 후속으로 남깁니다.
+
+- V04 GPU 초기: 실제 Qt ShaderEffect용 GLSL 440 메타볼(rounded smooth-min distance, 경계 하이라이트, premultiplied alpha), 스와이프 견본의 실제 offset에 연동. 선택형 qsb 오프라인 빌드, software/미준비/절전/동작 줄이기 폴백. CI에서 셰이더 패키지 컴파일 및 software 폴백 검사. 외부 배경 굴절 및 생산 셸 표면 연결, 실제 GPU 렌더링 검증은 후속.

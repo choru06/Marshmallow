@@ -275,3 +275,7 @@ Qt 회귀 검사는 실제 Qt 포인터·키보드 이벤트, 실제 QML 컨트�
 ### 두 손가락 실험실
 
 스와이프 미리보기의 `두 손가락` 모드에서 핀치 확대·회전·평행 이동을 함께 체험합니다. 확대 0.65–1.45배, 회전 ±32°, 이동은 화면에 맞춰 최대 36px로 제한하며 각 축 강도를 0–1로 조절합니다. 확대는 로그 좌표로 합성하고 손을 놓으면 네 축이 같은 시간에 단조롭게 복귀합니다. 기존 한 손가락 제스처와 분리되어 있고 실제 셸 동작을 실행하지 않습니다. 키보드 사용자는 다시 재생으로 체험할 수 있습니다. Qt 6.5 이상의 PinchHandler activeScale/activeRotation/activeTranslation을 사용합니다 (https://doc.qt.io/qt-6/qml-qtquick-pinchhandler.html).
+
+### GPU 액체 연결 실험
+
+`GPU 액체 연결 실험`(0–1, 기본 0)은 스와이프 견본의 출발점과 이동한 카드 뒤를 거리 함수의 부드러운 합집합으로 연결합니다. Qt 6 ShaderEffect는 QSB 파일이 필요하므로 Qt Shader Tools의 qsb가 설치된 환경에서 `sh companion-shell/start.sh --bake-shaders`를 명시적으로 실행한 뒤 셸을 시작합니다. 시작 시 컴파일하지 않으며, 셰이더가 없거나 software 렌더러·절전·움직임 줄이기를 사용하면 기존 견본으로 자동 폴백합니다. 화면이나 창의 텍스처를 캡처하지 않는 절차적 효과이며 실제 바탕화면 굴절은 아닙니다. Qt 문서: https://doc.qt.io/qt-6/qml-qtquick-shadereffect.html 및 https://doc.qt.io/qt-6/qtshadertools-qsb.html.

@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import Quickshell
 import "motion.js" as Motion
 import "gesture.js" as Gesture
 
@@ -67,6 +68,9 @@ Item {
     property real recordedPaintedVelocity: 0
     readonly property var shape: style.gestureShape(offset, swipe.effectiveCommitDistance, paintedVelocity)
     readonly property real layerOffset: style.layerLag(offset, paintedVelocity, 8)
+    readonly property bool gpuLiquidAvailable: Quickshell.env("MARSHMALLOW_LIQUID_SHADER") === "1"
+        && GraphicsInfo.api !== GraphicsInfo.Software && GraphicsInfo.api !== GraphicsInfo.Unknown
+    readonly property bool liquidEnabled: gpuLiquidAvailable && style.spatial && style.resolved.liquidBridge > 0
     readonly property bool running: driver.running || recordedClock.running
     readonly property real feedback: swipe.active ? swipe.progress
             : Math.min(1, Math.abs(offset) / Math.max(1, swipe.effectiveCommitDistance))
@@ -233,6 +237,22 @@ Item {
             color: swipe.releaseCandidate === modelData
                 ? demo.theme.berry : demo.theme.secondary
             opacity: swipe.active ? 0.9 : 0.35
+        }
+    }
+    // The shader is local procedural paint only: no desktop sampling,
+    // offscreen texture or frame callback. Software/unprepared runtimes keep
+    // the existing track and sample with no shader resource lookup.
+    Loader {
+        objectName: "motionLiquidShader"
+        anchors.fill: parent
+        active: demo.visible && demo.liquidEnabled && Math.abs(demo.offset) > 1
+        sourceComponent: ShaderEffect {
+            property vector2d resolution: Qt.vector2d(width, height)
+            property real displacement: demo.offset
+            property real strength: demo.style.resolved.liquidBridge
+            property color ink: demo.theme.berry
+            fragmentShader: Qt.resolvedUrl("shaders/liquid.frag.qsb")
+            Accessible.ignored: true
         }
     }
     Rectangle {

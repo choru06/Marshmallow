@@ -145,10 +145,14 @@ jobs:
       - name: Qt Quick 테스트 런타임 / Qt Quick test runtime
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y libgl1 libegl1
+          sudo apt-get install --no-install-recommends -y libgl1 libegl1 qt6-shader-baker
           python3 -m venv "$RUNNER_TEMP/marshmallow-components-qt"
           "$RUNNER_TEMP/marshmallow-components-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1
           echo "$RUNNER_TEMP/marshmallow-components-qt/bin" >> "$GITHUB_PATH"
+      - name: GPU 셰이더 팩 컴파일 / Bake optional GPU shader
+        run: |
+          sh companion-shell/shaders/bake.sh
+          test -s companion-shell/shaders/liquid.frag.qsb
       - name: 설정 스키마와 가져오기 / Settings schema and imports
         run: |
           node tests/test_settings_schema.js

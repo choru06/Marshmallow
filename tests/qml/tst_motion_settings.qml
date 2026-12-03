@@ -673,6 +673,24 @@ Item {
             sample.seek(0.2);
             compare(sample.offset, 0);
         }
+        function test_liquid_shader_has_safe_software_fallback() {
+            const preview = part("motionPreview");
+            preview.mode = "gesture";
+            preview.gestureKind = "swipe";
+            config.setMotionOption("liquidBridge", 1);
+            settleSettings();
+            const sample = part("motionGesturePreview");
+            const loader = part("motionLiquidShader");
+            sample.replay(0);
+            sample.seek(0);
+            verify(Math.abs(sample.offset) > 0);
+            compare(sample.gpuLiquidAvailable, false);
+            compare(loader.active, false);
+            compare(loader.item, null);
+            config.setMotionOption("motionQuality", "economy");
+            settleSettings();
+            compare(sample.style.resolved.liquidBridge, 0);
+        }
         function test_two_finger_preview_returns_on_shared_clock() {
             const preview = part("motionPreview");
             preview.mode = "gesture";

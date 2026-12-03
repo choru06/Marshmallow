@@ -3,13 +3,16 @@ set -eu
 base=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 
 usage() {
-    echo '사용법: start.sh [--check | --dry-run | --doctor | --run | --restart]' >&2
+    echo '사용법: start.sh [--check | --dry-run | --doctor | --bake-shaders | --run | --restart]' >&2
     exit 2
 }
 
 [ "$#" -le 1 ] || usage
 mode=${1:---check}
-case "$mode" in --check|--dry-run|--doctor|--run|--restart) ;; *) usage ;; esac
+case "$mode" in --check|--dry-run|--doctor|--bake-shaders|--run|--restart) ;; *) usage ;; esac
+if [ "$mode" = "--bake-shaders" ]; then
+    exec sh "$base/shaders/bake.sh"
+fi
 if [ "$mode" = "--doctor" ]; then
     command -v python3 >/dev/null || { echo '환경 점검에는 Python 3가 필요합니다.' >&2; exit 1; }
     [ -r "$base/doctor.py" ] || { echo '배포 파일을 읽을 수 없습니다: doctor.py' >&2; exit 1; }
@@ -100,5 +103,11 @@ try:
 except (OSError, ValueError) as error:
     sys.exit(f"셸을 다시 시작하지 못했습니다. {error}")
 ' "$base/shell.qml"
+fi
+# Optional, locally baked shader pack. Never compile during shell launch.
+# The QML loader checks this flag and the rendering API before loading.
+unset MARSHMALLOW_LIQUID_SHADER
+if [ -s "$base/shaders/liquid.frag.qsb" ] && [ -r "$base/shaders/liquid.frag.qsb" ]; then
+    export MARSHMALLOW_LIQUID_SHADER=1
 fi
 exec qs --no-duplicate --path "$base/shell.qml"

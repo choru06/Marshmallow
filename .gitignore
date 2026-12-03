@@ -21,3 +21,6 @@ __pycache__/
 .marshmallow-*.receipt.json
 /marshmallow-*.tar.*
 /marshmallow-*.zip
+
+# Optional locally baked Qt shader pack
+/companion-shell/shaders/*.qsb
