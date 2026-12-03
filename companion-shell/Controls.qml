@@ -874,6 +874,17 @@ Item {
                 }
             }
 
+            Loader {
+                Layout.fillWidth: true
+                active: !!controls.stateModel.sessionExtras
+                visible: active
+                sourceComponent: SessionExtrasCard {
+                    theme: controls.theme
+                    extras: controls.stateModel.sessionExtras
+                    artwork: controls.stateModel.shellMedia ? controls.stateModel.shellMedia.artworkUrl || "" : ""
+                }
+            }
+
             // Leaving the session. Log out, restart and shut down open KDE's own confirmation.
             RowLayout {
                 Layout.fillWidth: true

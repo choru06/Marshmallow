@@ -107,6 +107,7 @@ Scope {
     required property var shellFocus
     required property var shellTimer
     required property var deviceState
+    property var sessionExtras: null
     property var notificationState: null
     property var appLab: null
     property var weather: null

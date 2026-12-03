@@ -511,6 +511,10 @@ ColumnLayout {
                     onClicked: studio.applyColors()
                 }
             }
+            PalettePicker {
+                theme: studio.theme
+                Layout.fillWidth: true
+            }
             Caption {
                 objectName: "themeColorValidation"
                 visible: !studio.validColorDraft

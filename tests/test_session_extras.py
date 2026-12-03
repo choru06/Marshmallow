@@ -1,0 +1,47 @@
+"""Pure helper regressions; no real power, clipboard or D-Bus operations."""
+import importlib.util
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+SPEC = importlib.util.spec_from_file_location("session_extras", Path(__file__).resolve().parents[1] / "companion-shell/session_extras.py")
+extras = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(extras)
+
+
+class SessionExtrasTests(unittest.TestCase):
+    def test_profiles_are_allowlisted_and_current(self):
+        self.assertEqual(extras.parse_profiles("* balanced:\n  Driver: x\n power-saver:\n unknown:\n", "balanced\n"),
+                         {"profiles": ["power-saver", "balanced"], "active": "balanced"})
+        with self.assertRaises(ValueError):
+            extras.parse_profiles("balanced:", "performance")
+
+    def test_invalid_profile_never_written(self):
+        with patch.object(extras, "power_status", return_value={"profiles": ["balanced"], "active": "balanced"}), \
+                patch.object(extras, "command") as command:
+            with self.assertRaises(ValueError):
+                extras.set_power("performance")
+            command.assert_not_called()
+
+    def test_local_image_only(self):
+        self.assertEqual(extras.local_path("file:///tmp/my%20cover.png"), Path("/tmp/my cover.png"))
+        for url in ["https://example.org/x.png", "file://other/tmp/x.png", "file:relative.png", "file:///tmp/x?y"]:
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                extras.local_path(url)
+
+    def test_palette_ignores_transparent_pixels(self):
+        result = extras.palette_from_pixels([(0, 0, 255, 0)] * 100 + [(220, 35, 65, 255)] * 20)
+        self.assertRegex(result["accent"], r"^#[0-9A-F]{6}$")
+        self.assertRegex(result["tint"], r"^#[0-9A-F]{6}$")
+        self.assertGreater(int(result["accent"][1:3], 16), int(result["accent"][5:7], 16))
+        with self.assertRaises(ValueError):
+            extras.palette_from_pixels([(0, 0, 0, 0)])
+
+    def test_sensitive_clipboard_not_read(self):
+        with patch.dict(extras.os.environ, {"CLIPBOARD_STATE": "sensitive"}), patch.object(extras.sys, "stdin") as stdin:
+            extras.clipboard_event()
+            stdin.buffer.read.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
