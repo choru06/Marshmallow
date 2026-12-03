@@ -437,6 +437,32 @@ Item {
             compare(sample.offset, 0);
             compare(preview.playing, false);
         }
+        function test_frame_diagnostics_runs_only_for_opt_in_visible_playback() {
+            const preview = part("motionPreview");
+            preview.mode = "gesture";
+            waitForRendering(studio);
+            const sample = part("motionGesturePreview");
+            sample.playbackRate = 0.25;
+            sample.replay(0);
+            compare(sample.measuringFrames, false);
+            sample.frameDiagnostics = true;
+            verify(sample.measuringFrames);
+            wait(100);
+            sample.seek(0.5);
+            compare(sample.measuringFrames, false);
+            // CI may use a software renderer; the callback count is not a
+            // performance threshold. Verify the bounded collection separately.
+            sample.frameIntervals = [];
+            for (let i = 0; i < 300; ++i) sample.noteFrame(i + 1);
+            compare(sample.frameIntervals.length, 240);
+            sample.lastFrameIntervals = sample.frameIntervals.slice();
+            sample.targetRefresh = 120;
+            compare(sample.frameReport.count, 240);
+            sample.replay(0);
+            verify(sample.measuringFrames);
+            preview.mode = "sheet";
+            compare(sample.measuringFrames, false);
+        }
         function test_curve_comparison_preserves_baseline_across_recipe_changes() {
             const preview = part("motionPreview");
             preview.mode = "gesture";

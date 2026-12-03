@@ -522,6 +522,59 @@ Item {
                 font.pixelSize: preview.theme.typeScale.caption
                 wrapMode: Text.Wrap
             }
+            RowLayout {
+                Layout.fillWidth: true
+                Text {
+                    Layout.fillWidth: true
+                    text: "프레임 진단"
+                    color: preview.theme.ink
+                    font.family: preview.theme.fontFamily
+                    font.pixelSize: preview.theme.typeScale.control
+                }
+                Switch {
+                    objectName: "motionFrameDiagnostics"
+                    checked: gesturePreview.frameDiagnostics
+                    Accessible.name: "미리보기 프레임 진단"
+                    onToggled: gesturePreview.frameDiagnostics = checked
+                }
+            }
+            ColumnLayout {
+                visible: gesturePreview.frameDiagnostics
+                Layout.fillWidth: true
+                spacing: 4
+                Segmented {
+                    objectName: "motionFrameBudget"
+                    theme: preview.theme
+                    Layout.fillWidth: true
+                    label: "목표 주사율 (측정 기준)"
+                    options: [["60", "60"], ["90", "90"], ["120", "120"], ["144", "144"], ["240", "240"]]
+                    current: String(gesturePreview.targetRefresh)
+                    onChosen: value => gesturePreview.targetRefresh = Number(value)
+                }
+                Text {
+                    objectName: "motionFrameReport"
+                    Layout.fillWidth: true
+                    text: gesturePreview.measuringFrames ? "Qt 애니메이션 프레임 수집 중"
+                        : gesturePreview.frameReport.count === 0 ? "재생하여 프레임 간격을 수집하세요."
+                        : gesturePreview.frameReport.count + "점 · p50 " + gesturePreview.frameReport.p50.toFixed(1)
+                            + " · p95 " + gesturePreview.frameReport.p95.toFixed(1)
+                            + " · p99 " + gesturePreview.frameReport.p99.toFixed(1) + " ms · 예산 "
+                            + gesturePreview.frameReport.budget.toFixed(2) + " ms 초과 "
+                            + gesturePreview.frameReport.overBudget + "점"
+                    color: preview.theme.secondary
+                    font.family: preview.theme.fontFamily
+                    font.pixelSize: preview.theme.typeScale.caption
+                    wrapMode: Text.Wrap
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: "Qt 콜백 간격 기준 · GPU 표시 시각이나 실제 터치 지연은 아님"
+                    color: preview.theme.secondary
+                    font.family: preview.theme.fontFamily
+                    font.pixelSize: preview.theme.typeScale.caption
+                    wrapMode: Text.Wrap
+                }
+            }
             Text {
                 objectName: "motionCurveMetrics"
                 Layout.fillWidth: true

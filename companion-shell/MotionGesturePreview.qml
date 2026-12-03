@@ -28,6 +28,29 @@ Item {
     property bool captureOverflow: false
     property real recordedPhase: 0
     readonly property bool replayingInput: recordedClock.running
+    // Only run frame callbacks for an explicitly enabled, visible playback.
+    // Keep a private mutable ring; publish once at the end, not every frame.
+    property bool frameDiagnostics: false
+    property int targetRefresh: 60
+    property var frameIntervals: []
+    property var lastFrameIntervals: []
+    readonly property var frameReport: Motion.frameStats(lastFrameIntervals, targetRefresh)
+    readonly property bool measuringFrames: frameProbe.running
+    function noteFrame(ms) {
+        if (!Number.isFinite(ms) || ms <= 0 || ms > 10000) return;
+        if (frameIntervals.length >= 240) frameIntervals.shift();
+        frameIntervals.push(ms);
+    }
+    FrameAnimation {
+        id: frameProbe
+        running: demo.frameDiagnostics && demo.visible && demo.style.spatial && demo.running
+        onRunningChanged: {
+            if (running) demo.frameIntervals = [];
+            else demo.lastFrameIntervals = demo.frameIntervals.slice();
+        }
+        // Ignore the first callback: it can include time before playback.
+        onTriggered: if (currentFrame > 1) demo.noteFrame(frameTime * 1000)
+    }
     property real playbackRate: 1
     property real playhead: 0
     readonly property real modelTime: lastPlan ? playhead * lastPlan.duration : 0

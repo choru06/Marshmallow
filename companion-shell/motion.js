@@ -384,6 +384,22 @@ function gestureShadowDepth(offset, detent, strength, spatial) {
     return 1 + 0.35 * bounded(strength, 0, 0, 1) * t * (2 - t);
 }
 
+// Diagnostics are the Qt animation-frame intervals, not compositor present
+// timestamps. Use bounded samples and nearest-rank percentiles.
+function frameStats(samples, refreshRate) {
+    var hz = bounded(refreshRate, 60, 30, 360), budget = 1000 / hz;
+    var valid = (Array.isArray(samples) ? samples : []).filter(function(ms) {
+        return Number.isFinite(ms) && ms > 0 && ms <= 10000;
+    }).slice(-240);
+    if (!valid.length) return {count: 0, budget: budget, p50: 0, p95: 0, p99: 0, max: 0, mean: 0, overBudget: 0};
+    var ordered = valid.slice().sort(function(a, b) { return a - b; });
+    function percentile(p) { return ordered[Math.max(0, Math.ceil(p * ordered.length) - 1)]; }
+    return {count: valid.length, budget: budget, p50: percentile(0.5), p95: percentile(0.95),
+        p99: percentile(0.99), max: ordered[ordered.length - 1],
+        mean: valid.reduce(function(sum, ms) { return sum + ms; }, 0) / valid.length,
+        overBudget: valid.filter(function(ms) { return ms > budget + 0.5; }).length};
+}
+
 function backPreviewPose(offset, detent, strength) {
     var progress = bounded(Math.max(0, offset) / bounded(detent, 88, 1, 4096), 0, 0, 1);
     var amount = bounded(strength, 0.8, 0, 1);

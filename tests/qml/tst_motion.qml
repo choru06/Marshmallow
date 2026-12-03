@@ -158,6 +158,57 @@ Item {
             compare(fadeOnly.duration("exit"), 0);
             verify(fadeOnly.gesturePlan(20, 240, 500, "exit").duration > 0);
         }
+        function test_frame_statistics_are_bounded_and_use_nearest_rank() {
+            const report = Motion.frameStats([1, 2, 3, 4, 50, NaN, -1, 0], 120);
+            compare(report.count, 5);
+            compare(report.p50, 3);
+            compare(report.p95, 50);
+            compare(report.p99, 50);
+            compare(report.max, 50);
+            compare(report.mean, 12);
+            compare(report.overBudget, 1);
+            fuzzyCompare(report.budget, 1000 / 120, 0.0001);
+            compare(Motion.frameStats(Array(300).fill(10), 60).count, 240);
+            compare(Motion.frameStats([], 60).count, 0);
+        }
+        function test_randomized_drag_and_kinetic_stress() {
+            // Reproducible PRNG: cover interleaved directions and different
+            // settings without a flaky test seed.
+            let seed = 7331;
+            function next() {
+                seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+                return seed / 4294967296;
+            }
+            for (let n = 0; n < 400; ++n) {
+                const r = Motion.resolve({motionOverrides: {
+                    gestureSpringModel: n % 2 ? "mechanical" : "auto",
+                    gestureSpring: next() * 2, gestureResistance: next() * 2,
+                    gestureMass: 0.5 + next() * 1.5, gestureStiffness: 0.5 + next() * 1.5,
+                    gestureDampingRatio: 0.1 + next() * 1.5,
+                    springFrequency: 0.5 + next() * 1.5,
+                    gestureDistanceTiming: next(), gestureVelocityTiming: next()
+                }}, "sheet");
+                const detent = 30 + next() * 120;
+                const a = (next() - 0.5) * 1000;
+                const b = (next() - 0.5) * 400;
+                const first = Motion.dragResponse(a, detent, r.gestureResistance);
+                const anchor = Motion.anchoredDragResponse(0, detent, r.gestureResistance, first.offset);
+                fuzzyCompare(anchor.offset, first.offset, 0.00001);
+                const second = Motion.anchoredDragResponse(b, detent, r.gestureResistance, first.offset);
+                verify(Number.isFinite(second.offset) && second.gain >= 0 && second.gain <= 1);
+                const velocity = (next() - 0.5) * 8000 * second.gain;
+                const duration = Motion.gestureDuration(r, second.offset, 0, velocity, 300, "settle");
+                const plan = Motion.kineticPlan(r, second.offset, 0, velocity, duration, "settle");
+                compare(Motion.samplePlan(plan, plan.duration), 0);
+                compare(Motion.samplePlanVelocity(plan, plan.duration), 0);
+                for (let i = 0; i <= 16; ++i) {
+                    const t = plan.duration * i / 16;
+                    verify(Number.isFinite(Motion.samplePlan(plan, t)));
+                    verify(Number.isFinite(Motion.samplePlanVelocity(plan, t)));
+                    verify(Number.isFinite(Motion.samplePlanAcceleration(plan, t)));
+                }
+            }
+        }
         function test_ripple_and_elevation_respect_bounds_and_channel() {
             for (const width of [12, 48, 180]) {
                 for (const height of [12, 48, 72]) {

@@ -246,6 +246,36 @@ Item {
             compare(clicked.count, 0);
             compare(swipe.pressed, false);
         }
+        function test_rapid_alternating_pointer_sessions_never_double_dispatch() {
+            let seed = 317;
+            let expectedCommit = 0, expectedCancel = 0;
+            for (let n = 0; n < 20; ++n) {
+                seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+                const sign = (seed & 1) ? -1 : 1;
+                const x = 240;
+                const target = x + sign * 130;
+                mousePress(area, x, 80);
+                mouseMove(area, x + sign * 40, 80, 10, Qt.LeftButton);
+                mouseMove(area, target, 80, 10, Qt.LeftButton);
+                verify(swipe.active);
+                if (n % 3 === 0) {
+                    swipe.enabled = false;
+                    expectedCancel++;
+                } else if (n % 3 === 1) {
+                    swipe.cancel();
+                    expectedCancel++;
+                } else expectedCommit++;
+                mouseRelease(area, target, 80);
+                swipe.enabled = true;
+                compare(committed.count, expectedCommit);
+                compare(canceled.count, expectedCancel);
+                compare(swipe.active, false);
+                compare(swipe.translation, 0);
+                compare(clicked.count, 0);
+            }
+            mouseClick(area, 240, 80);
+            compare(clicked.count, 1);
+        }
         function test_recorded_input_interpolates_and_preserves_held_pause() {
             const samples = [{time: 0, distance: 0}, {time: 20, distance: 40},
                 {time: 40, distance: 80}, {time: 200, distance: 80}];
