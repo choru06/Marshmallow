@@ -20,7 +20,8 @@ backend=${MARSHMALLOW_COMPOSITOR:-}
 if [ -z "$backend" ]; then
     if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then backend=hyprland
     elif [ -n "${NIRI_SOCKET:-}" ]; then backend=niri
-    else fail 'Hyprland 또는 Niri 세션을 감지하지 못했습니다.'
+    elif [ -n "${WAYFIRE_SOCKET:-}" ]; then backend=wayfire
+    else fail '지원하는 Wayland compositor 세션을 감지하지 못했습니다.'
     fi
 fi
 case "$backend" in
@@ -33,6 +34,10 @@ case "$backend" in
     niri)
         case ${NIRI_SOCKET:-} in /*) ;; *) fail 'NIRI_SOCKET에 절대 경로가 필요합니다.' ;; esac
         [ -S "$NIRI_SOCKET" ] || fail 'Niri IPC 소켓을 찾을 수 없습니다.'
+        ;;
+    wayfire)
+        case ${WAYFIRE_SOCKET:-} in /*) ;; *) fail 'WAYFIRE_SOCKET에 절대 경로가 필요합니다.' ;; esac
+        [ -S "$WAYFIRE_SOCKET" ] || fail 'Wayfire IPC 소켓이 없습니다. ipc, ipc-rules 플러그인을 확인하세요.'
         ;;
     *) fail "아직 지원하지 않는 compositor: $backend" ;;
 esac

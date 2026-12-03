@@ -94,3 +94,9 @@ CLI 주기 조회 대신 사용한다. 기기 변경 명령, 저장된 Wi-Fi 프
 배터리 Rust 레코드는 후속 fallback/진단용이며 현재 기존 UPower QML 표시를 유지한다.
 
 Rust 의존성은 Cargo.lock에 고정하며 CI는 cargo test --locked로 검사한다.
+
+## Wayfire (우선 지원 대상)
+
+Wayfire 0.9 이상에서 ipc 및 ipc-rules 플러그인이 필요하다. 기존 [core] plugins 목록을 보존하고 ipc를 앞에, ipc-rules를 추가한다. WAYFIRE_SOCKET 환경 변수로 감지한다. 길이 접두사 JSON IPC로 창 목록/출력/활성화/닫기와 이벤트 구독을 제공한다. 목록에 나타난 IPC 메서드만 capability로 노출한다. 작업공간 이동과 창 분할은 후속이다. 실제 Wayfire 구동 검증 필요.
+
+참고: https://github.com/WayfireWM/wayfire/wiki/IPC-for-developers

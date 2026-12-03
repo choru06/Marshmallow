@@ -5,7 +5,7 @@
 function decode(line) {
     try {
         const v = JSON.parse(String(line));
-        if (!v || v.version !== 1 || !["hyprland", "niri"].includes(v.backend) || v.ok !== true ||
+        if (!v || v.version !== 1 || !["hyprland", "niri", "wayfire"].includes(v.backend) || v.ok !== true ||
                 !Array.isArray(v.windows) || !Array.isArray(v.outputs) ||
                 !Array.isArray(v.capabilities) || !v.capabilities.includes("window-list"))
             return null;
@@ -13,7 +13,7 @@ function decode(line) {
         let active = null;
         const windows = [];
         for (const row of v.windows) {
-            if (!row || typeof row.id !== "string" || !(v.backend === "hyprland" ? /^0x[0-9a-fA-F]+$/ : /^niri:[0-9]+$/).test(row.id) ||
+            if (!row || typeof row.id !== "string" || !(v.backend === "hyprland" ? /^0x[0-9a-fA-F]+$/ : v.backend === "niri" ? /^niri:[0-9]+$/ : /^wayfire:[0-9]+$/).test(row.id) ||
                     seen[row.id] || typeof row.appId !== "string" ||
                     !(row.output === null || typeof row.output === "string") ||
                     typeof row.active !== "boolean") return null;

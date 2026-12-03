@@ -43,3 +43,9 @@ test("device records are separate from compositor snapshots and clear on failure
     assert.equal(context.decodeDevice({...r,value:{wifi:{enabled:1,name:"home"}}}),null);
     assert.deepEqual(JSON.parse(JSON.stringify(context.deviceFields({network:{wifi},bluetooth:null}))),{wifi});
 });
+
+test("Wayfire IDs are backend scoped", () => {
+ const v={...base,backend:"wayfire",windows:[{...row,id:"wayfire:42"}]};
+ assert.equal(decode(v).windows[0].id,"wayfire:42");
+ assert.equal(decode({...v,windows:[row]}),null);
+});

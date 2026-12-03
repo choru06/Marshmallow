@@ -23,6 +23,7 @@ pub fn detect_backend(env: impl Fn(&str) -> String) -> io::Result<&'static str> 
         return match requested.as_str() {
             "hyprland" => Ok("hyprland"),
             "niri" => Ok("niri"),
+            "wayfire" => Ok("wayfire"),
             "labwc" => Ok("labwc"),
             "kwin" => Ok("kwin"),
             _ => Err(invalid()),
@@ -34,9 +35,10 @@ pub fn detect_backend(env: impl Fn(&str) -> String) -> io::Result<&'static str> 
     if !env("NIRI_SOCKET").is_empty() {
         return Ok("niri");
     }
+    if !env("WAYFIRE_SOCKET").is_empty() { return Ok("wayfire"); }
     let desktop = env("XDG_CURRENT_DESKTOP").to_ascii_lowercase();
     for (key, backend) in [
-        ("hyprland", "hyprland"), ("niri", "niri"), ("labwc", "labwc"),
+        ("hyprland", "hyprland"), ("niri", "niri"), ("wayfire", "wayfire"), ("labwc", "labwc"),
         ("kde", "kwin"), ("plasma", "kwin"),
     ] {
         if desktop.split(':').any(|item| item == key) {
@@ -60,6 +62,7 @@ pub fn error_record(backend: &str, code: &str) -> Value {
 }
 
 pub mod niri;
+pub mod wayfire;
 
 pub trait WindowBackend: Send + Sync {
     fn name(&self) -> &'static str { "hyprland" }
