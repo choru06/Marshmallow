@@ -1,6 +1,7 @@
 import QtQuick
 
-// Static, cached paint: no timers, shaders, random noise or input handlers.
+// Static, cached paint: no shaders, random noise or input handlers. Its only
+// timer throttles repaints while the surface is being resized.
 // Texture lives at the edges so text and symbols keep a quiet centre.
 Canvas {
     id: finish
@@ -20,10 +21,42 @@ Canvas {
     readonly property color tint: theme.tint
     readonly property color ink: theme.ink
     antialiasing: true
-    onWidthChanged: requestPaint()
-    onHeightChanged: requestPaint()
-    onCornerRadiusChanged: requestPaint()
-    onSurfaceColorChanged: requestPaint()
+    // The paint reads the fill only through `dark` and whether there is a fill
+    // at all, so press and hover colour fades never repaint the texture.
+    readonly property bool filled: surfaceColor.a > 0
+    // The canvas takes the size of what it decorates only in throttled steps
+    // and is stretched in between: Qt repaints a Canvas on every geometry
+    // change, which would otherwise mean every frame of a resize animation.
+    property real targetWidth: parent ? parent.width : 0
+    property real targetHeight: parent ? parent.height : 0
+    property size rasterSize: Qt.size(0, 0)
+    width: rasterSize.width
+    height: rasterSize.height
+    transform: Scale {
+        xScale: finish.rasterSize.width > 0 ? finish.targetWidth / finish.rasterSize.width : 1
+        yScale: finish.rasterSize.height > 0 ? finish.targetHeight / finish.rasterSize.height : 1
+    }
+    function syncRaster() {
+        rasterSize = Qt.size(Math.max(0, targetWidth), Math.max(0, targetHeight));
+        requestPaint();
+    }
+    // A one-off size change paints at once; during a resize animation the
+    // raster follows at most every 90 ms, and once more at the final size.
+    property bool resizePending: false
+    function resized() {
+        if (resizePaint.running) { resizePending = true; return; }
+        syncRaster();
+        resizePaint.start();
+    }
+    Timer {
+        id: resizePaint
+        interval: 90
+        onTriggered: if (finish.resizePending) { finish.resizePending = false; finish.syncRaster(); restart(); }
+    }
+    onTargetWidthChanged: resized()
+    onTargetHeightChanged: resized()
+    onCornerRadiusChanged: resized()
+    onFilledChanged: requestPaint()
     onMaterialChanged: requestPaint()
     onDecorationChanged: requestPaint()
     onEffectLayersChanged: requestPaint()
@@ -45,9 +78,9 @@ Canvas {
     onPaint: {
         const p = getContext("2d");
         p.reset();
-        p.clearRect(0, 0, width, height);
-        if (width <= 0 || height <= 0 || surfaceColor.a <= 0) return;
-        const w = width, h = height;
+        const w = rasterSize.width, h = rasterSize.height;
+        p.clearRect(0, 0, w, h);
+        if (w <= 0 || h <= 0 || !filled) return;
         const r = Math.max(0, Math.min(cornerRadius, w / 2, h / 2));
         const small = h < 72 || w < 100;
         const white = Qt.rgba(1, 1, 1, 1);

@@ -70,7 +70,7 @@ def prepare_dock_fixture(source_path: Path, destination: Path) -> None:
     # Names expose real controls to the test without changing their behavior.
     for name in ("dock", "dockBody", "dockRow", "dockApps", "dockHome", "dockWindows", "pinnedScroll", "pinnedRow", "edgeArea", "edgeSwipe", "dockSwipe", "bubble"):
         dock = dock.replace("id: " + name + "\n", "id: " + name + '\n' + ' ' * 16 + 'objectName: "' + name + '"\n', 1)
-    dock = dock.replace("id: pinned\n", 'id: pinned\n                        objectName: "pinned-" + modelData.entry.id\n', 1)
+    dock = dock.replace("id: pinned\n", 'id: pinned\n                        objectName: "pinned-" + row.entry.id\n', 1)
     dock = dock.replace("id: choice\n", 'id: choice\n                            objectName: "dockMenuChoice-" + index\n', 1)
 
     begin = source.index("    readonly property bool dockPinned:")
@@ -81,6 +81,7 @@ def prepare_dock_fixture(source_path: Path, destination: Path) -> None:
 import QtQuick.Controls as QQC
 import QtQuick.Layouts
 import "design.js" as Design
+import "ListSync.js" as ListSync
 import "icons/Fluent.js" as Fluent
 import "app-icons" as Artwork
 import "app-launch" as AppLaunch
@@ -113,6 +114,7 @@ Item {
     QtObject { id: statusSwipe; function cancel() {} }
     QtObject { id: island; function collapse() {} }
     property string islandNotice: ""
+    function showNotice(text) { islandNotice = text; }
     Timer { id: firstNotice; interval: 9000; onTriggered: scene.islandNotice = "" }
     property alias firstNoticeTimer: firstNotice
     AppLaunch.AppLauncher { id: pinnedLauncher }

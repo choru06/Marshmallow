@@ -31,48 +31,6 @@ function cleanText(text) {
         });
 }
 
-// Steps that turn the rows of a keyed list model into `next`, keeping every
-// row whose key stays so views keep its delegate, scroll position and timers.
-function keyedPatch(current, next) {
-    const rows = Array.from(current);
-    const wanted = [];
-    for (const key of next) if (!wanted.includes(key)) wanted.push(key);
-    const steps = [];
-    for (let index = rows.length - 1; index >= 0; --index) {
-        if (!wanted.includes(rows[index])) {
-            steps.push({op: "remove", index: index});
-            rows.splice(index, 1);
-        }
-    }
-    for (let index = 0; index < wanted.length; ++index) {
-        if (rows[index] === wanted[index]) continue;
-        const from = rows.indexOf(wanted[index]);
-        if (from > index) {
-            steps.push({op: "move", from: from, to: index});
-            rows.splice(index, 0, rows.splice(from, 1)[0]);
-        } else {
-            steps.push({op: "insert", index: index, key: wanted[index]});
-            rows.splice(index, 0, wanted[index]);
-        }
-    }
-    return steps;
-}
-
-// Applies keyedPatch to a ListModel whose rows carry `role` as their key.
-function syncKeyed(model, role, keys) {
-    const current = [];
-    for (let index = 0; index < model.count; ++index) current.push(model.get(index)[role]);
-    for (const step of keyedPatch(current, keys)) {
-        if (step.op === "remove") model.remove(step.index, 1);
-        else if (step.op === "move") model.move(step.from, step.to, 1);
-        else {
-            const row = {};
-            row[role] = step.key;
-            model.insert(step.index, row);
-        }
-    }
-}
-
 function noteKey(note) {
     return note && note.id !== undefined && note.id !== null ? String(note.id) : "";
 }

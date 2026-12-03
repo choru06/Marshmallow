@@ -18,6 +18,7 @@ Item {
         property var shellMedia: sharedMedia
         property var clock: clock
         property var device: null
+        property var liveVolume: null
         property var modules: []
         property var sessionActions: []
         property var notify: null
@@ -33,6 +34,7 @@ Item {
         function captureScreen() {}
         function runAction(action, value) { actions = actions.concat([{action: action, value: value}]); }
     }
+    QtObject { id: pipewire; property int percent: 30; property bool muted: false }
     Shell.Controls {
         id: controls
         width: 300
@@ -53,6 +55,9 @@ Item {
             scene.modules = [];
             scene.page = "controls";
             scene.device = null;
+            scene.liveVolume = null;
+            pipewire.percent = 30;
+            pipewire.muted = false;
             scene.actions = [];
             wait(20);
         }
@@ -218,6 +223,89 @@ Item {
             keyRelease(Qt.Key_Space);
             compare(scene.actions.length, 1);
             compare(scene.actions[0].action, "wifi");
+        }
+        function volumeActions() { return scene.actions.filter(item => item.action === "volume"); }
+        // C11: hardware keys and output changes show in the open control center at once.
+        function test_volume_follows_the_live_output() {
+            scene.device = {sound: {value: 10, muted: false}};
+            scene.liveVolume = pipewire;
+            const bar = findChild(controls, "volumeBar");
+            compare(bar.value, 30, "the live reading wins over the polled snapshot");
+            pipewire.percent = 55;
+            compare(bar.value, 55, "same turn, no poll");
+            pipewire.muted = true;
+            compare(findChild(controls, "muteToggle").on, true);
+            scene.liveVolume = null;
+            compare(bar.value, 10, "the snapshot remains the fallback");
+        }
+        // C10: readings of writes sent mid-drag must not pull the bar back after release.
+        function test_released_level_ignores_stale_readings() {
+            scene.liveVolume = pipewire;
+            const bar = findChild(controls, "volumeBar");
+            compare(bar.value, 30);
+            const y = bar.height / 2;
+            // A tap first: it never moves the level, and it settles the test
+            // window's pointer state so the following touch reaches the bar.
+            mouseClick(bar, 60, y);
+            compare(bar.value, 30, "a tap does not change the level");
+            const finger = touchEvent(bar);
+            finger.press(0, bar, 60, y).commit();
+            wait(20);
+            for (let step = 1; step <= 10; ++step) {
+                finger.move(0, bar, 60 + step * bar.width / 20, y).commit();
+                wait(40);
+            }
+            finger.release(0, bar, 60 + bar.width / 2, y).commit();
+            compare(bar.value, 80);
+            verify(volumeActions().length >= 2, "levels were sent while dragging");
+            compare(volumeActions()[volumeActions().length - 1].value, "80");
+            const stale = Number(volumeActions()[0].value);
+            verify(stale > 30 && stale < 80);
+            pipewire.percent = stale;
+            compare(bar.value, 80, "an older write's reading does not move the bar");
+            pipewire.percent = 80;
+            compare(bar.value, 80);
+            pipewire.percent = 60;
+            compare(bar.value, 60, "later changes, such as hardware keys, show again");
+        }
+        function test_failed_write_shows_the_actual_level_after_waiting() {
+            scene.liveVolume = pipewire;
+            const bar = findChild(controls, "volumeBar");
+            bar.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Right);
+            compare(bar.value, 35);
+            // The write fails: the device never reports 35.
+            wait(1000);
+            compare(bar.value, 35, "the bar waits for the device's answer");
+            tryCompare(bar, "value", 30, 4000, "the device's own level returns when no echo arrives");
+        }
+        // C12: a vertical scroll that starts on the bar scrolls the sheet.
+        function test_vertical_drag_on_the_bar_scrolls_instead_of_changing_volume() {
+            controls.height = 220;
+            scene.liveVolume = pipewire;
+            const bar = findChild(controls, "volumeBar");
+            let flick = bar;
+            while (flick && flick.contentY === undefined) flick = flick.parent;
+            verify(flick !== null);
+            flick.contentY = 0;
+            wait(20);
+            verify(bar.mapToItem(controls, 0, 0).y + bar.height <= controls.height, "the bar starts in view");
+            const y = bar.height / 2;
+            mouseClick(bar, 100, y);
+            const before = flick.contentY;
+            const finger = touchEvent(bar);
+            finger.press(0, bar, 100, y).commit();
+            // A thumb starts diagonally before the scroll becomes clearly vertical.
+            const path = [[9, -9], [12, -30], [14, -50], [16, -70], [18, -90]];
+            for (const [dx, dy] of path) {
+                finger.move(0, bar, 100 + dx, y + dy).commit();
+                wait(20);
+            }
+            finger.release(0, bar, 118, y - 90).commit();
+            wait(50);
+            compare(bar.value, 30, "the level is unchanged");
+            compare(volumeActions().length, 0);
+            verify(flick.contentY > before, "the sheet scrolled");
         }
     }
 }

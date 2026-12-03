@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import "icons/Fluent.js" as Fluent
+import "gesture.js" as Gesture
 
 // A wide draggable level, used for volume and brightness.
 Slider {
@@ -27,7 +28,31 @@ Slider {
     signal settled(int amount)
     // True while a finger or the pointer is dragging the bar.
     property bool held: false
-    onLevelChanged: if (!held) { value = level; sent = Math.round(level); }
+    // Levels sent while dragging are answered after the finger has lifted.
+    // Those late readings of earlier writes must not pull the bar back; any
+    // other reading (hardware keys, another app) shows at once. If the last
+    // write is never confirmed, the bar returns to the device's actual level.
+    property var unconfirmed: []
+    readonly property bool awaitingEcho: unconfirmed.length > 0
+    function near(a, b) { return Math.abs(a - b) <= 1; }
+    onLevelChanged: {
+        if (held) return;
+        if (awaitingEcho && !near(level, sent)) {
+            if (unconfirmed.some(amount => near(level, amount))) return;
+        }
+        unconfirmed = [];
+        echoWait.stop();
+        value = level;
+        sent = Math.round(level);
+    }
+    Timer {
+        id: echoWait
+        interval: 2500
+        onTriggered: {
+            bar.unconfirmed = [];
+            if (!bar.held) { bar.value = bar.level; bar.sent = Math.round(bar.level); }
+        }
+    }
     Component.onCompleted: { value = level; sent = Math.round(level); }
 
     implicitHeight: 48
@@ -43,6 +68,8 @@ Slider {
         const amount = Math.round(value);
         if (amount !== sent) {
             sent = amount;
+            unconfirmed = unconfirmed.concat([amount]);
+            echoWait.restart();
             settled(amount);
         }
     }
@@ -58,18 +85,28 @@ Slider {
         anchors.fill: parent
         z: 1
         property real startX: 0
+        property real startY: 0
         property real startValue: 0
         property bool dragging: false
+        // A mostly vertical movement is a scroll of the sheet around the bar.
+        property bool scrolling: false
         preventStealing: dragging
         onPressed: mouse => {
             startX = mouse.x;
+            startY = mouse.y;
             startValue = bar.value;
             dragging = false;
+            scrolling = false;
             bar.forceActiveFocus(Qt.MouseFocusReason);
         }
         onPositionChanged: mouse => {
             const moved = mouse.x - startX;
-            if (!dragging && Math.abs(moved) < 8) return;
+            if (!dragging) {
+                if (scrolling) return;
+                const intent = Gesture.intent(moved, mouse.y - startY, 0, 8);
+                if (intent < 0) scrolling = true;
+                if (intent <= 0) return;
+            }
             dragging = true;
             bar.held = true;
             bar.value = Math.max(bar.from, Math.min(bar.to, startValue + moved / Math.max(1, width) * (bar.to - bar.from)));

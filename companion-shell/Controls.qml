@@ -11,7 +11,11 @@ Item {
     readonly property var theme: stateModel.theme
     MotionStyle { id: motion; theme: controls.theme; channel: "controls" }
     readonly property var device: stateModel.device
-    readonly property var sound: device ? device.sound : null
+    // PipeWire's default output, read live so hardware keys and a new output show
+    // at once. The polled snapshot is the fallback where PipeWire is unavailable.
+    readonly property var liveVolume: stateModel.liveVolume || null
+    readonly property var sound: liveVolume ? {value: liveVolume.percent, muted: liveVolume.muted === true}
+                                            : device ? device.sound : null
     readonly property var wifi: device ? device.wifi : null
     readonly property var bluetooth: device ? device.bluetooth : null
     readonly property var dnd: device ? device.dnd : null

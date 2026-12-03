@@ -347,5 +347,41 @@ Item {
             compare(pose.poseScale, 1);
             compare(part("dockBody").visible, true);
         }
+        // C8: windows opening or closing must not rebuild the dock icons.
+        function test_window_changes_keep_icons_and_the_open_menu() {
+            const second = part("pinned-test.app1");
+            const third = part("pinned-test.app2");
+            second.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Menu);
+            const bubble = part("bubble");
+            tryCompare(bubble, "visible", true);
+            wait(100);
+            const x = bubble.x;
+            const entries = scene.pinnedEntries.map(row => Object.assign({}, row));
+            entries[1].running = "test.app1";
+            entries.splice(9, 1);
+            scene.pinnedEntries = entries;
+            wait(20);
+            compare(part("pinned-test.app1"), second, "the icon with the menu is the same delegate");
+            compare(part("pinned-test.app2"), third, "its neighbours too");
+            compare(findChild(scene, "pinned-test.app9"), null, "a closed app's icon leaves");
+            compare(bubble.visible, true, "the menu stays open");
+            compare(bubble.x, x, "and stays above its icon");
+            compare(second.row.running, "test.app1", "the running state updates in place");
+            const renamed = scene.pinnedEntries.slice();
+            renamed[2] = {entry: {id: "test.app2", name: "새 이름"}, pinned: true, running: ""};
+            scene.pinnedEntries = renamed;
+            compare(part("pinned-test.app2"), third);
+            compare(third.row.entry.name, "새 이름", "a replaced entry is read again");
+        }
+        // C23: a full dock says so instead of ignoring the request.
+        function test_pinning_a_ninth_app_explains_the_limit() {
+            testTheme.pinnedApps = ["test.app0", "test.app1", "test.app2", "test.app3",
+                                    "test.app4", "test.app5", "test.app6", "test.app7"];
+            scene.togglePinned({id: "test.app9", name: "테스트 앱 9"});
+            compare(testTheme.pinnedApps.length, 8);
+            testTheme.pinnedApps = [];
+            verify(scene.islandNotice.indexOf("여덟 개") >= 0);
+        }
     }
 }

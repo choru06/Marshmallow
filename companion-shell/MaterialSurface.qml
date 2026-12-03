@@ -45,7 +45,7 @@ Rectangle {
     antialiasing: radius > 0
 
     MaterialDecoration {
-        anchors.fill: parent
+        objectName: "materialFinish"
         theme: surface.theme
         cornerRadius: surface.radius
         surfaceColor: surface.color

@@ -179,6 +179,12 @@ def main():
         start_shell()
 
         expect("시작할 때 이미 최대화된 창", True, False, windows=3)
+        # The flat bar is drawn 32px tall, but its chips stay full-size touch targets.
+        targets = report("Virtual-0").get("targets", {})
+        ok = report("Virtual-0").get("flatBar") is True and bool(targets) and min(targets.values()) >= 44
+        print(("통과" if ok else "실패"), "납작한 막대의 칩도 44px 이상 누를 수 있음", "" if ok else targets)
+        if not ok:
+            failures.append("flat bar touch targets")
         kwin('workspace.activeWindow = win("mm-small");')
         expect("작은 창이 활성이고 최대화 창은 뒤에", True, False, windows=3)
         ipc("call", "dock-Virtual-0", "showControls")

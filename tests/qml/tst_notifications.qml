@@ -456,5 +456,13 @@ Item {
             compare(list.itemAtIndex(19), kept);
             compare(kept.y - list.contentY, shownAt, "the card being read stays where it is");
         }
+        // C13: a touch-synthesized hover must not hold the reading time forever.
+        function test_only_a_real_pointer_pauses_reading_time() {
+            const card = makeCard({floating: true});
+            const hover = findChild(card, "notificationHover");
+            verify(hover !== null);
+            compare(hover.acceptedDevices & PointerDevice.TouchScreen, 0);
+            verify(hover.acceptedDevices & PointerDevice.Mouse);
+        }
     }
 }

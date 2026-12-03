@@ -4,6 +4,7 @@ import QtQuick.Controls
 import Quickshell
 import Quickshell.Wayland
 import "NotificationPolicy.js" as Policy
+import "ListSync.js" as ListSync
 
 // Notification popups, stacked under the status chip on the first screen.
 PanelWindow {
@@ -22,7 +23,7 @@ PanelWindow {
             noteByKey[key] = note;
             keys.push(key);
         }
-        Policy.syncKeyed(cards, "noteKey", keys);
+        ListSync.syncKeyed(cards, "noteKey", keys);
         for (const key of Object.keys(noteByKey)) if (!keys.includes(key)) delete noteByKey[key];
     }
     onNotesChanged: syncCards()

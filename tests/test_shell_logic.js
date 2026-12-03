@@ -57,3 +57,23 @@ test('malformed or unrelated helper output becomes a controlled failure', () => 
     assert.deepEqual(plain(queue.response('{"ok":true,"value":{"brightness":70}}')),
         {ok: true, value: {brightness: 70}});
 });
+
+test('capability answers only add features and report whether shortcuts are known', () => {
+    const early = queue.capabilities({}, {ok: true, value: {shortcuts: [], homeAction: '', modules: ['kcm_kscreen'],
+        session: ['lock'], capture: true, pairing: false, windowState: true, notifications: true}});
+    assert.equal(early.complete, false, 'kglobalaccel not ready yet: try again');
+    assert.equal(early.windowState, true);
+    const failed = queue.capabilities(early, {ok: false});
+    assert.deepEqual(plain(failed.modules), ['kcm_kscreen'], 'a failed answer keeps what was known');
+    assert.equal(failed.capture, true);
+    const ready = queue.capabilities(failed, {ok: true, value: {shortcuts: ['Overview', 3, 'Show Desktop'],
+        homeAction: 'Show Desktop', modules: 'kcm_kscreen', session: ['lock', 'logout'], pairing: true,
+        windowState: false}});
+    assert.equal(ready.complete, true);
+    assert.deepEqual(plain(ready.shortcuts), ['Overview', 'Show Desktop'], 'non-string names are dropped');
+    assert.deepEqual(plain(ready.modules), ['kcm_kscreen'], 'a malformed list does not erase modules');
+    assert.equal(ready.windowState, true, 'a found module is never turned off');
+    assert.equal(ready.pairing, true);
+    assert.deepEqual(plain(queue.capabilities(null, null)), {shortcuts: [], homeAction: '', modules: [], session: [],
+        capture: false, pairing: false, windowState: false, notifications: false, complete: false});
+});

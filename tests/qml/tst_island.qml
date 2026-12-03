@@ -442,5 +442,30 @@ Item {
             mouseClick(collapse);
             compare(island.expanded, false);
         }
+        // C19: the fading pill keeps what it showed instead of an older notice.
+        function test_ended_level_fades_out_unchanged() {
+            island.notice = "배터리 사용 · 80%";
+            island.notice = "";
+            island.level = 50;
+            compare(island.compactLabel, "50%");
+            const width = island.targetWidth;
+            island.level = -1;
+            compare(island.active, false);
+            compare(island.compactLabel, "50%", "no stale notice text while fading");
+            compare(island.compactSymbol, "speaker");
+            compare(island.targetWidth, width, "no width change while fading");
+            compare(island.displayLevel, 50, "the level bar does not drain");
+            island.notice = "새 알림";
+            compare(island.compactLabel, "새 알림");
+            island.notice = "";
+            wait(350);
+        }
+        // C13: a touch-synthesized hover must not keep the island open.
+        function test_only_a_real_pointer_pauses_auto_collapse() {
+            const hover = findChild(island, "islandHover");
+            verify(hover !== null);
+            compare(hover.acceptedDevices & PointerDevice.TouchScreen, 0);
+            verify(hover.acceptedDevices & PointerDevice.Mouse);
+        }
     }
 }

@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import "NotificationPolicy.js" as Policy
+import "ListSync.js" as ListSync
 
 // Everything that has arrived and was not dismissed, newest first.
 Item {
@@ -23,7 +24,7 @@ Item {
             noteByKey[key] = note;
             keys.push(key);
         }
-        Policy.syncKeyed(rows, "noteKey", keys);
+        ListSync.syncKeyed(rows, "noteKey", keys);
         for (const key of Object.keys(noteByKey)) if (!keys.includes(key)) delete noteByKey[key];
     }
     onNotesChanged: syncRows()

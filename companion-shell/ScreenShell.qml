@@ -7,6 +7,7 @@ import Quickshell.Io
 import Quickshell.Wayland
 import "design.js" as Design
 import "ActionQueue.js" as ActionQueue
+import "ListSync.js" as ListSync
 import "icons/Fluent.js" as Fluent
 import "app-icons" as Artwork
 import "app-launch" as AppLaunch
@@ -30,6 +31,7 @@ Scope {
         // "프리셋을 적용했습니다." belongs to the sheet it was shown on, not to the next one.
         else if (typeof theme.dismissNotice === "function") theme.dismissNotice();
         if (deviceState) deviceState.watch(scene, page === "controls" || page === "appearance");
+        if (page !== "" && !capabilitiesComplete) probeCapabilities();
     }
     property var shortcuts: []
     property string homeAction: ""
@@ -151,6 +153,9 @@ Scope {
         when: mediaState.item !== null
     }
     Loader { id: volumeState; source: Qt.resolvedUrl("VolumeState.qml") }
+    // The control center's volume and mute follow this live reading.
+    readonly property var liveVolume: volumeState.item && volumeState.item.ready === true
+        && volumeState.item.percent >= 0 ? volumeState.item : null
     property int shownLevel: -1
     property string islandNotice: ""
     // Optional single action for the notice: {kind, label, name, run}.
@@ -274,7 +279,11 @@ Scope {
         const at = pins.findIndex(id => String(id).toLowerCase() === String(entry.id).toLowerCase());
         if (at >= 0) pins.splice(at, 1);
         else if (pins.length < 8) pins.push(entry.id);
-        else return;
+        else {
+            // The same limit the app library explains; the dock says it on the island.
+            showNotice("독에는 앱을 여덟 개까지 고정할 수 있습니다.");
+            return;
+        }
         theme.setOption("pinnedApps", pins);
     }
     function launchPinned(row) {
@@ -400,7 +409,10 @@ Scope {
             return JSON.stringify({screen: scene.targetScreen.name, source: live ? live.source : "none",
                                    maximized: scene.expandedWindow, fullscreen: scene.fullscreenWindow,
                                    flatBar: scene.flatClock, showingDesktop: live ? live.report.showingDesktop : false,
-                                   windows: live ? live.report.windows : -1});
+                                   windows: live ? live.report.windows : -1,
+                                   // Height of each chip's input: the drawn chip plus its reach below.
+                                   targets: {clock: statusBody.height + statusReach.height, apps: leadBody.height + leadReach.height,
+                                             clockButton: status.height, appsButton: leadButton.height}});
         }
         function startTimer(minutes: int): void { if (minutes > 0 && minutes <= 180) scene.shellTimer.start(minutes); }
         function cancelTimer(): void { scene.shellTimer.cancel(); }
@@ -558,24 +570,48 @@ Scope {
         }
     }
 
+    // KDE services can still be starting when the shell starts at login.
+    // Until the shortcuts are known, ask again a little later each time, and
+    // when a sheet opens. A later answer never turns a found feature off.
+    property bool capabilitiesComplete: false
+    property int capabilityAttempts: 0
+    readonly property var capabilityBackoff: [2000, 5000, 15000, 60000]
+    function probeCapabilities() {
+        if (capabilitiesComplete || capabilityProbe.running) return;
+        capabilityAttempts += 1;
+        capabilityProbe.running = true;
+    }
+    property var capabilityState: ({})
+    function applyCapabilities(text) {
+        const known = ActionQueue.capabilities(capabilityState, parse(text));
+        capabilityState = known;
+        shortcuts = known.shortcuts;
+        homeAction = known.homeAction;
+        modules = known.modules;
+        sessionActions = known.session;
+        captureReady = known.capture;
+        if (captureTool) captureTool.available = captureReady;
+        pairingVerified = known.pairing;
+        windowStateModule = known.windowState;
+        notificationModule = known.notifications;
+        capabilitiesComplete = known.complete;
+    }
+    function capabilityProbeEnded() {
+        if (capabilitiesComplete || capabilityProbe.running) return;
+        if (capabilityAttempts <= capabilityBackoff.length) {
+            capabilityRetry.interval = capabilityBackoff[capabilityAttempts - 1];
+            capabilityRetry.restart();
+        }
+    }
+    Timer { id: capabilityRetry; onTriggered: scene.probeCapabilities() }
     Process {
+        id: capabilityProbe
         command: ["python3", scene.helper, "capabilities"]
-        running: true
+        Component.onCompleted: scene.probeCapabilities()
+        // The answer and the exit can arrive in either order.
+        onRunningChanged: if (!running) Qt.callLater(scene.capabilityProbeEnded)
         stdout: StdioCollector {
-            onStreamFinished: {
-                const result = scene.parse(text);
-                if (result.ok) {
-                    scene.shortcuts = result.value.shortcuts;
-                    scene.homeAction = result.value.homeAction || "";
-                    scene.modules = result.value.modules;
-                    scene.sessionActions = result.value.session || [];
-                    scene.captureReady = result.value.capture === true;
-                    if (scene.captureTool) scene.captureTool.available = scene.captureReady;
-                    scene.pairingVerified = result.value.pairing === true;
-                    scene.windowStateModule = result.value.windowState === true;
-                    scene.notificationModule = result.value.notifications === true;
-                }
-            }
+            onStreamFinished: scene.applyCapabilities(text)
         }
     }
     Process {
@@ -701,11 +737,14 @@ Scope {
         anchors.left: true
         margins.left: scene.flatClock ? 0 : 2
         implicitWidth: leadButton.implicitWidth + 2 * leadShadow.padding
-        implicitHeight: scene.flatClock ? leadBody.height : 32 + 2 * leadShadow.padding
+        // The flat bar is drawn 32px tall, but its chips keep a full touch
+        // target that reaches 16px below the bar (see the mask).
+        implicitHeight: scene.flatClock ? Design.touchTarget : 32 + 2 * leadShadow.padding
         color: "transparent"
         mask: Region {
             Region { item: leadBody; radius: leadBody.radius }
             Region {
+                id: leadReach
                 x: leadBody.x + leadBody.radius
                 y: scene.flatClock ? leadBody.height : leadButton.y
                 width: leadBody.width - 2 * leadBody.radius
@@ -787,7 +826,7 @@ Scope {
             y: scene.flatClock ? 0 : leadBody.y + leadBody.height - height
             implicitWidth: Math.max(Design.touchTarget + 24, leadRow.implicitWidth + 28)
             width: implicitWidth
-            height: scene.flatClock ? leadBody.height : Design.touchTarget
+            height: Design.touchTarget
             Accessible.name: "열린 창 보기, " + (scene.activeEntry ? scene.activeEntry.name : "바탕 화면")
             hoverEnabled: true
             contentItem: null
@@ -828,6 +867,20 @@ Scope {
             width: island.active ? island.body.width : 0
             height: island.active ? island.body.height : 0
             radius: island.body.radius
+            Region { item: islandReach }
+        }
+        // On the flat bar the folded pill is drawn 32px tall. A tap just under
+        // it still opens it, so the target stays a full 48px.
+        Item {
+            id: islandReach
+            objectName: "islandReach"
+            readonly property bool wanted: scene.flatClock && !islandWindow.separateRow && island.active
+                && !island.expanded && island.body.height < Design.touchTarget
+            x: Math.round(island.x + island.body.x + island.body.radius)
+            y: island.y + island.body.height
+            width: wanted ? Math.max(0, island.body.width - 2 * island.body.radius) : 0
+            height: wanted ? Design.touchTarget - island.body.height : 0
+            TapHandler { onTapped: island.expand() }
         }
         exclusionMode: ExclusionMode.Ignore
         WlrLayershell.namespace: "dock"
@@ -866,8 +919,9 @@ Scope {
         margins.top: 0
         margins.right: scene.flatClock ? 0 : 2
         implicitWidth: status.implicitWidth + 2 * statusShadow.padding
-        // The flat bar stays inside the reserved 32px so it never covers a maximized title bar.
-        implicitHeight: scene.flatClock ? statusBody.height : 32 + 2 * statusShadow.padding
+        // The flat bar is drawn inside the reserved 32px. Only the chip's own touch
+        // target reaches 16px further, over the app's title bar under the chip.
+        implicitHeight: scene.flatClock ? Design.touchTarget : 32 + 2 * statusShadow.padding
         color: "transparent"
         mask: Region {
             Region {
@@ -878,6 +932,7 @@ Scope {
             // Extend the middle of the target upwards. Its visible cutouts
             // and the shadow below the chip still pass through to other apps.
             Region {
+                id: statusReach
                 x: status.x + statusBody.radius
                 y: scene.flatClock ? statusBody.height : status.y
                 width: status.width - 2 * statusBody.radius
@@ -1004,7 +1059,7 @@ Scope {
             y: scene.flatClock ? 0 : statusBody.y + statusBody.height - height
             implicitWidth: Math.max(Design.touchTarget + 32, statusRow.implicitWidth + 28)
             width: implicitWidth
-            height: scene.flatClock ? statusBody.height : Design.touchTarget
+            height: Design.touchTarget
             text: Qt.formatTime(scene.clock.date, "HH:mm")
             Accessible.name: "제어 센터 열기, " + text
             focusPolicy: Qt.StrongFocus
@@ -1069,6 +1124,51 @@ Scope {
             bubbleByKey = false;
         }
         function leaveBubble(item) { if (bubbleItem === item && !bubbleMenu) hideBubble(); }
+        // Dock icons are rows keyed by app. A window opening or closing, or a
+        // settings save, updates only the rows it changes, so the other icons
+        // keep their press, keyboard focus and long-press menu.
+        ListModel { id: pinnedRows }
+        readonly property var entryByKey: ({})
+        property int entryVersion: 0
+        function rowFor(key, running, pinnedApp, version) {
+            return {entry: entryByKey[key] || null, pinned: pinnedApp === true, running: running || ""};
+        }
+        function syncPinned() {
+            const keys = [];
+            const values = {};
+            for (const row of scene.pinnedEntries) {
+                const key = String(row.entry.id).toLowerCase();
+                if (keys.includes(key)) continue;
+                // A changed entry (an app lab override) gets a new version, so
+                // its row re-reads it without being rebuilt.
+                if (entryByKey[key] !== row.entry) {
+                    entryByKey[key] = row.entry;
+                    entryVersion += 1;
+                    values[key] = {entryVersion: entryVersion};
+                }
+                keys.push(key);
+                values[key] = Object.assign({entryVersion: pinnedVersion(key)}, values[key] || {},
+                                            {running: row.running || "", isPinned: row.pinned === true});
+            }
+            ListSync.syncKeyed(pinnedRows, "appKey", keys, values);
+            for (const key of Object.keys(entryByKey)) if (!keys.includes(key)) delete entryByKey[key];
+            if (bubbleRow && bubbleRow.entry) {
+                const key = String(bubbleRow.entry.id).toLowerCase();
+                if (values[key]) bubbleRow = rowFor(key, values[key].running, values[key].isPinned);
+            }
+        }
+        function pinnedVersion(key) {
+            for (let index = 0; index < pinnedRows.count; ++index) {
+                const row = pinnedRows.get(index);
+                if (row.appKey === key) return row.entryVersion;
+            }
+            return 0;
+        }
+        Connections {
+            target: scene
+            function onPinnedEntriesChanged() { dock.syncPinned(); }
+        }
+        Component.onCompleted: syncPinned()
         Timer { id: bubbleRest; interval: 5000; onTriggered: dock.hideBubble() }
         Connections {
             target: scene
@@ -1228,27 +1328,31 @@ Scope {
                         width: implicitWidth
                         spacing: 4
                         Repeater {
-                            model: scene.pinnedEntries
+                            model: pinnedRows
                             QQC.Button {
                                 id: pinned
-                                required property var modelData
+                                required property string appKey
+                                required property string running
+                                required property bool isPinned
+                                required property int entryVersion
                                 required property int index
+                                readonly property var row: dock.rowFor(appKey, running, isPinned, entryVersion)
                                 Layout.preferredWidth: dock.buttonSize
                                 Layout.preferredHeight: dock.buttonSize
                                 padding: 0
                                 focusPolicy: Qt.StrongFocus
-                                Accessible.name: modelData.entry.name + (modelData.running ? ", 실행 중" : "")
-                                Keys.onReturnPressed: scene.launchPinned(modelData)
-                                Keys.onEnterPressed: scene.launchPinned(modelData)
-                                Keys.onMenuPressed: dock.showBubble(modelData.entry.name, pinned, modelData, "key")
-                                onClicked: dock.bubbleMenu ? dock.hideBubble() : scene.launchPinned(modelData)
-                                onPressAndHold: dock.showBubble(modelData.entry.name, pinned, modelData, true)
-                                onHoveredChanged: hovered ? dock.showBubble(modelData.entry.name, pinned, modelData, false) : dock.leaveBubble(pinned)
+                                Accessible.name: row.entry.name + (row.running ? ", 실행 중" : "")
+                                Keys.onReturnPressed: scene.launchPinned(row)
+                                Keys.onEnterPressed: scene.launchPinned(row)
+                                Keys.onMenuPressed: dock.showBubble(row.entry.name, pinned, row, "key")
+                                onClicked: dock.bubbleMenu ? dock.hideBubble() : scene.launchPinned(row)
+                                onPressAndHold: dock.showBubble(row.entry.name, pinned, row, true)
+                                onHoveredChanged: hovered ? dock.showBubble(row.entry.name, pinned, row, false) : dock.leaveBubble(pinned)
                                 onVisualFocusChanged: {
                                     if (visualFocus) {
                                         pinnedScroll.contentX = Math.max(0, Math.min(pinnedScroll.contentWidth - pinnedScroll.width,
                                             Math.max(x + width - pinnedScroll.width, Math.min(pinnedScroll.contentX, x))));
-                                        dock.showBubble(modelData.entry.name, pinned, modelData, false);
+                                        dock.showBubble(row.entry.name, pinned, row, false);
                                     } else dock.leaveBubble(pinned);
                                 }
                                 background: PressSurface {
@@ -1264,7 +1368,7 @@ Scope {
                                     transform: Translate { x: pinnedFace.contentOffsetX; y: pinnedFace.contentOffset }
                                     Image {
                                         id: pinnedImage
-                                        objectName: "pinnedImage-" + pinned.modelData.entry.id
+                                        objectName: "pinnedImage-" + pinned.row.entry.id
                                         property bool snappingMotion: false
                                         readonly property real delayFraction: Math.min(0.6, dockMotion.stagger(pinned.index) / Math.max(1, dockMotion.duration("enter")))
                                         readonly property real itemReveal: !scene.dockShown ? 1 : Math.max(0, Math.min(1, (dock.reveal - delayFraction) / (1 - delayFraction)))
@@ -1274,7 +1378,7 @@ Scope {
                                         height: 44
                                         sourceSize: Qt.size(64, 64)
                                         fillMode: Image.PreserveAspectFit
-                                        source: Artwork.AppIcons.source(pinned.modelData.entry, "", "application-x-executable")
+                                        source: Artwork.AppIcons.source(pinned.row.entry, "", "application-x-executable")
                                         scale: pressScale * (dockMotion.entryScale + (1 - dockMotion.entryScale) * itemReveal)
                                         transform: Translate { y: (1 - pinnedImage.itemReveal) * dockMotion.entryY * 0.5 }
                                         Behavior on pressScale {
@@ -1303,8 +1407,8 @@ Scope {
                                         anchors.horizontalCenter: parent.horizontalCenter
                                         anchors.bottom: parent.bottom
                                         anchors.bottomMargin: 1
-                                        opacity: pinned.modelData.running !== "" ? 1 : 0
-                                        width: pinned.modelData.running !== "" ? 14 : 4
+                                        opacity: pinned.row.running !== "" ? 1 : 0
+                                        width: pinned.row.running !== "" ? 14 : 4
                                         Behavior on width {
                                             enabled: dockMotion.spatial && !runningIndicator.snappingMotion
                                             NumberAnimation { duration: dockMotion.duration("settle"); easing.type: dockMotion.easing("settle"); easing.bezierCurve: dockMotion.bezierCurve("settle"); easing.overshoot: dockMotion.overshoot }
@@ -1320,8 +1424,8 @@ Scope {
                                             target: dockMotion
                                             function onSignatureChanged() {
                                                 runningIndicator.snappingMotion = true;
-                                                runningIndicator.width = Qt.binding(() => pinned.modelData.running !== "" ? 14 : 4);
-                                                runningIndicator.opacity = Qt.binding(() => pinned.modelData.running !== "" ? 1 : 0);
+                                                runningIndicator.width = Qt.binding(() => pinned.row.running !== "" ? 14 : 4);
+                                                runningIndicator.opacity = Qt.binding(() => pinned.row.running !== "" ? 1 : 0);
                                                 runningIndicator.snappingMotion = false;
                                             }
                                         }

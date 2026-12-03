@@ -366,7 +366,9 @@ FocusScope {
             }
         }
     }
-    HoverHandler { id: hover }
+    // Only a real pointer pauses the reading time: touch can leave a synthesized
+    // hover behind after the finger lifts.
+    HoverHandler { id: hover; objectName: "notificationHover"; acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad }
     // A vertical scroll or canceled drag must never turn into a notification action.
     PointHandler {
         id: contact

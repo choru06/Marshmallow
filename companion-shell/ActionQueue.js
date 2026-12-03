@@ -22,3 +22,32 @@ function response(text) {
     } catch (_) {}
     return {ok: false};
 }
+
+// What the shell knows about this session after a `capabilities` answer.
+// KDE services can still be starting at login, so a later answer only adds:
+// a feature that was found is never turned off, and malformed fields are ignored.
+function capabilities(previous, answer) {
+    const known = previous || {};
+    const names = list => Array.isArray(list) ? list.filter(item => typeof item === "string") : [];
+    const before = key => names(known[key]);
+    const value = answer && answer.ok === true && answer.value && typeof answer.value === "object"
+        && !Array.isArray(answer.value) ? answer.value : {};
+    const longer = (key, field) => {
+        const next = names(value[field || key]);
+        return next.length >= before(key).length ? next : before(key);
+    };
+    const result = {
+        shortcuts: longer("shortcuts"),
+        homeAction: typeof value.homeAction === "string" && value.homeAction ? value.homeAction
+            : typeof known.homeAction === "string" ? known.homeAction : "",
+        modules: longer("modules"),
+        session: longer("session"),
+        capture: known.capture === true || value.capture === true,
+        pairing: known.pairing === true || value.pairing === true,
+        windowState: known.windowState === true || value.windowState === true,
+        notifications: known.notifications === true || value.notifications === true
+    };
+    // Shortcuts come from kglobalaccel, the last service to be ready at login.
+    result.complete = result.shortcuts.length > 0 && result.homeAction !== "";
+    return result;
+}

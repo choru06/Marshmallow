@@ -22,7 +22,6 @@ FocusScope {
     property string noticeAction: ""
     property string noticeActionName: ""
     signal noticeActionTriggered()
-    property string lastNotice: ""
     property int level: -1
     property bool levelMuted: false
     property real availableWidth: 480
@@ -42,7 +41,6 @@ FocusScope {
     readonly property bool compactAction: !expanded && primaryKind === "notice" && hasNoticeAction
     readonly property real compactActionWidth: compactAction ? actionMetrics.width + 32 + 8 : 0
     readonly property bool active: theme.islandEnabled !== false && (hasTimer || hasMedia || hasLevel || hasNotice)
-    readonly property bool canExpand: active
     readonly property int activityCount: (hasTimer ? 1 : 0) + (hasMedia ? 1 : 0)
     // Completion must stay visible even when the volume keys are pressed. Other
     // feedback gets a brief turn ahead of the ongoing timer and music.
@@ -50,13 +48,35 @@ FocusScope {
         : hasLevel ? "volume" : hasNotice ? "notice" : hasTimer ? "timer" : hasMedia ? "media" : ""
     readonly property int otherActivities: Math.max(0, activityCount
         - (["timer", "finished", "media"].includes(primaryKind) ? 1 : 0))
-    readonly property string compactLabel: primaryKind === "finished" ? (timer.lastWasFocus ? "집중 끝" : "타이머 끝")
+    readonly property string liveLabel: primaryKind === "finished" ? (timer.lastWasFocus ? "집중 끝" : "타이머 끝")
         : primaryKind === "volume" ? (levelMuted ? "음소거" : Math.max(0, Math.min(100, level)) + "%")
         : primaryKind === "notice" ? notice
         : primaryKind === "timer" ? (timer.paused === true ? "일시 정지 · " : "") + clock(timer.remaining)
-        : primaryKind === "media" ? (media.playing ? "" : "일시 정지 · ") + media.title : lastNotice
-    readonly property string compactSymbol: primaryKind === "volume" ? "speaker"
+        : primaryKind === "media" ? (media.playing ? "" : "일시 정지 · ") + media.title : ""
+    readonly property string liveSymbol: primaryKind === "volume" ? "speaker"
         : primaryKind === "notice" ? "bell" : primaryKind === "media" ? (media.playing ? "play" : "pause") : "timer"
+    readonly property bool liveMediaPlaying: primaryKind === "media" && media.playing === true
+    // When the last activity ends, the pill fades out showing what it showed,
+    // at the same width, instead of switching to an older notice mid-fade.
+    property string heldKind: ""
+    property string heldLabel: ""
+    property string heldSymbol: "timer"
+    property bool heldMediaPlaying: false
+    function holdShown() {
+        if (primaryKind === "") return;
+        heldKind = primaryKind;
+        heldLabel = liveLabel;
+        heldSymbol = liveSymbol;
+        heldMediaPlaying = liveMediaPlaying;
+    }
+    onPrimaryKindChanged: holdShown()
+    onLiveLabelChanged: holdShown()
+    onLiveSymbolChanged: holdShown()
+    onLiveMediaPlayingChanged: holdShown()
+    readonly property string shownKind: primaryKind !== "" ? primaryKind : heldKind
+    readonly property string compactLabel: primaryKind !== "" ? liveLabel : heldLabel
+    readonly property string compactSymbol: primaryKind !== "" ? liveSymbol : heldSymbol
+    readonly property bool shownMediaPlaying: primaryKind !== "" ? liveMediaPlaying : heldMediaPlaying
     readonly property real widthLimit: Math.max(0, Math.min(availableWidth,
         Number.isFinite(theme.islandWidth) ? Math.max(280, Math.min(480, theme.islandWidth)) : 360))
     readonly property int autoCollapseMs: (Number.isFinite(theme.islandAutoCollapseSeconds)
@@ -88,7 +108,7 @@ FocusScope {
     readonly property color text: theme.isDark ? theme.ink : theme.paper
     readonly property color faint: Qt.rgba(text.r, text.g, text.b, 0.74)
     readonly property real targetWidth: expanded ? widthLimit : Math.min(widthLimit,
-        primaryKind === "volume" ? 240 : Math.max(104, compactMetrics.width + 68 + (otherActivities > 0 ? 32 : 0) + compactActionWidth))
+        shownKind === "volume" ? 240 : Math.max(104, compactMetrics.width + 68 + (otherActivities > 0 ? 32 : 0) + compactActionWidth))
     readonly property real expandedHeight: openHeader.implicitHeight + 14 + activities.implicitHeight + 28
     readonly property real targetHeight: Math.min(Math.max(0, availableHeight),
         expanded ? expandedHeight : Math.max(32, compactHeight))
@@ -147,7 +167,7 @@ FocusScope {
         displayScale = 1;
         displayOpacity = active ? 1 : 0;
         contentMix = expanded ? 1 : 0;
-        displayLevel = Math.max(0, Math.min(100, levelMuted ? 0 : level));
+        if (level >= 0) displayLevel = Math.max(0, Math.min(100, levelMuted ? 0 : level));
     }
     function scheduleMorph() {
         if (!motionReady || morphPending) return;
@@ -191,12 +211,14 @@ FocusScope {
     }
     function updateLevel() {
         if (!motionReady) return;
+        // The level that just ended stays drawn while the pill fades out.
+        if (level < 0) return;
         levelChange.stop();
         levelChange.to = Math.max(0, Math.min(100, levelMuted ? 0 : level));
         if (moving && presentationVisible) levelChange.restart();
         else displayLevel = Math.max(0, Math.min(100, levelMuted ? 0 : level));
     }
-    function expand() { if (canExpand && presentationVisible) expanded = true; }
+    function expand() { if (active && presentationVisible) expanded = true; }
     function collapse() { expanded = false; pinned = false; }
     function toggleExpanded() { if (expanded) collapse(); else expand(); }
     function restartRest() {
@@ -243,7 +265,6 @@ FocusScope {
     onTargetHeightChanged: scheduleMorph()
     onLevelChanged: updateLevel()
     onLevelMutedChanged: updateLevel()
-    onNoticeChanged: if (notice !== "") lastNotice = notice
     onActiveChanged: { if (!active) collapse(); present(); }
     onExpandedChanged: {
         if (motionReady && expanded && !presentationVisible) { collapse(); return; }
@@ -267,7 +288,14 @@ FocusScope {
     onPinnedChanged: restartRest()
     onAutoCollapseMsChanged: restartRest()
     Timer { id: rest; interval: island.autoCollapseMs; onTriggered: island.collapse() }
-    HoverHandler { id: pointer; onHoveredChanged: island.restartRest() }
+    // Touch can leave a synthesized hover behind after the finger lifts, which
+    // would hold the island open. Only a real pointer pauses auto-collapse.
+    HoverHandler {
+        id: pointer
+        objectName: "islandHover"
+        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+        onHoveredChanged: island.restartRest()
+    }
     TextMetrics {
         id: actionMetrics
         text: island.noticeAction
@@ -510,7 +538,7 @@ FocusScope {
             objectName: "islandExpand"
             anchors.fill: parent
             visible: !island.expanded
-            enabled: island.canExpand
+            enabled: island.active
             focusPolicy: Qt.StrongFocus
             Accessible.name: island.compactLabel + " · 자세히 보기"
             onClicked: island.expand()
@@ -532,22 +560,22 @@ FocusScope {
             visible: opacity > 0
             enabled: false
             ShellGlyph {
-                visible: !(island.primaryKind === "media" && island.media.playing)
+                visible: !(island.shownKind === "media" && island.shownMediaPlaying)
                 theme: island.theme
                 tone: island.text
                 source: Fluent.urlFor(island.compactSymbol)
                 Layout.preferredWidth: 18
                 Layout.preferredHeight: 18
             }
-            Bars { visible: island.primaryKind === "media" && island.media.playing }
+            Bars { visible: island.shownKind === "media" && island.shownMediaPlaying }
             ProgressTrack {
-                visible: island.primaryKind === "volume"
+                visible: island.shownKind === "volume"
                 Layout.fillWidth: true
                 Layout.preferredHeight: 5
                 progress: island.displayLevel / 100
             }
             Label {
-                Layout.fillWidth: island.primaryKind !== "volume"
+                Layout.fillWidth: island.shownKind !== "volume"
                 text: island.compactLabel
                 textWeight: Font.DemiBold
             }
