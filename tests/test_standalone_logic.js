@@ -57,3 +57,10 @@ test("KWin UUIDs and logical geometry map to the largest output overlap", () => 
  assert.equal(context.outputForGeometry(r.windows[0].geometry,[{name:"left",x:0,y:0,width:1000,height:1000},{name:"right",x:1000,y:0,width:1000,height:1000}]),"right");
  assert.equal(decode({...v,windows:[{...row,id:"kwin:bad"}]}),null);
 });
+
+test("Labwc window identifiers are not interchangeable with other backends", () => {
+ const v={...base,backend:"labwc",windows:[{...row,id:"labwc:42"}]};
+ assert.equal(decode(v).windows[0].id,"labwc:42");
+ assert.equal(decode({...v,windows:[row]}),null);
+ assert.equal(decode({...v,windows:[{...row,id:"labwc:0"}]}),null);
+});

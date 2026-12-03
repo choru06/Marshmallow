@@ -41,4 +41,4 @@ QML UX와 시스템 서비스는 공통 유지한다. 컴포지터 고유 동작
 | Wayfire | IPC adapter | 미검증 | plugin 버전, 타일링/제스처, portal |
 | Hyprland | IPC adapter | 미검증 | 멀티모니터/태블릿, 잠금 |
 | Niri | IPC adapter | 미검증 | 플로팅/분할 UX, 태블릿 |
-| Labwc | 후속 | 미검증 | foreign toplevel adapter 및 seat 정책 |
+| Labwc | foreign-toplevel adapter | 미검증 | seat 정책, 플로팅/분할, portal |

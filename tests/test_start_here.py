@@ -226,6 +226,8 @@ class StandalonePreflightTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("compositor: niri", result.stdout)
                 env["MARSHMALLOW_COMPOSITOR"] = "labwc"
+                self.assertEqual(check().returncode, 0)
+                env["MARSHMALLOW_COMPOSITOR"] = "unknown"
                 self.assertNotEqual(check().returncode, 0)
                 env["MARSHMALLOW_COMPOSITOR"] = "hyprland"
                 env["HYPRLAND_INSTANCE_SIGNATURE"] = "../bad"

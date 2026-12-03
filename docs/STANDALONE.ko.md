@@ -5,7 +5,7 @@ Rust 데몬과 opt-in QML 창 상태/제어 연동을 추가한다. 기본 Plasm
 
 ## 결정
 
-- Quickshell UI 유지. Hyprland 및 Niri 네이티브 어댑터를 제공한다. Labwc는 후속이다.
+- Quickshell UI 유지. Hyprland, Niri, Wayfire, KWin, Labwc 네이티브 창 어댑터를 실험한다.
 - 상주 데몬은 Rust로 확정. Python Phase 0 프로토타입은 계약 비교용으로만 남긴다.
   Rust 표준 라이브러리와 serde_json으로 버전 1 JSON Lines 계약을 유지한다.
 - KWin/Plasma 기존 경로는 롤백 기준이다. KWin-only 세션 지원은 아직 구현되지 않았다.
@@ -47,7 +47,7 @@ grim/slurp가 있으면 전체, 현재 출력, 영역 캡처를 지원한다. �
 기기 제어 등의 다른 bridge 서비스는 아직 남아 있다.
 
 Niri는 NIRI_SOCKET을 통해 감지하며 창 목록·활성화·닫기를 지원한다.
-작업공간 이동 명령은 Hyprland 전용이다. KWin, Labwc 및 unknown은 adapter-unimplemented 상태를 반환하고 종료한다.
+작업공간 이동 명령은 Hyprland 전용이다. unknown은 adapter-unimplemented 상태를 반환하고 종료한다.
 프로토콜: version=1, backend, ok, windows, outputs, capabilities; 실패는 error.
 stdout은 JSON Lines 전용이다. --interactive 모드에서는 stdin의 검증된 JSON 요청만 받고
 kind=action, requestId, ok, completed, error 응답을 보낸다. 자동 재시도하지 않는다.
@@ -74,7 +74,7 @@ compositor 종료/재시작 및 idle CPU를 검증해야 한다. 성능 수치�
 4. SurfaceShadow.qml의 GPU 효과를 비교 측정하고 저사양 fallback을 유지한다.
 5. 독립 세션 패키징: notification ownership, session lock, portal, fcitx5,
    display/rotation, XWayland, GTK/Qt theme 적용을 검증한다.
-6. Niri 실제 세션 검증 및 Labwc 어댑터를 추가한다.
+6. 다섯 후보의 실제 세션 검증 및 공통 기능 확대를 진행한다.
 
 IPC 참고: https://wiki.hypr.land/ipc/ · https://niri-wm.github.io/niri/niri_ipc/
 
@@ -103,8 +103,12 @@ Wayfire 0.9 이상에서 ipc 및 ipc-rules 플러그인이 필요하다. 기존 
 
 ## KWin (독립 세션 후보)
 
-Plasma taskmanager 또는 plasmashell 대신 KWin의 org_kde_plasma_window_management Wayland 프로토콜로 창 목록, 상태, 활성화, 닫기를 제공하는 실험 어댑터를 추가했다. UUID는 문자열이며, 창 geometry를 Quickshell 출력 영역과 비교한다. KWin이 restricted global을 제공하지 않으면 fail-closed 상태로 유지한다. 실제 버전별 권한 등록과 세션 검증이 필요하다. 권한 검사를 끄지 않는다. KWin 캡처는 grim 호환을 전제로 하지 않으며 기존 Spectacle/portal 경로를 별도 검증해야 한다.
+Plasma taskmanager 또는 plasmashell 대신 KWin의 org_kde_plasma_window_management Wayland 프로토콜로 창 목록, 상태, 활성화, 닫기를 제공하는 실험 어댑터를 추가했다. UUID는 문자열이며, 창 geometry를 Quickshell 출력 영역과 비교한다. KWin이 restricted global을 제공하지 않으면 fail-closed 상태로 유지한다. 실제 버전별 권한 등록과 세션 검증이 필요하다. 권한 검사를 끄지 않는다. KWin 캡처는 grim 호환을 전제로 하지 않으며 Spectacle이 설치돼 있으면 기존 Spectacle 경로를 사용한다. 독립 세션에서의 실제 캡처는 검증이 필요하다.
 
 ## 후보 선택 정책
 
 Rust를 강제하지 않는다. 공통 JSON Lines 계약과 capability를 지키면 Qt/C++ 보조 프로세스, KWin 스크립트 또는 compositor 플러그인도 가능하다. 기존 Hyprland/Niri 지원을 유지하며 KWin/Wayfire/Labwc를 비교한다. 기능 및 실측 기준은 docs/COMPOSITOR-EVALUATION.ko.md에 정의한다. 최종 후보는 실제 기기 검증 후 결정한다.
+
+## Labwc
+
+zwlr_foreign_toplevel_manager_v1 프로토콜로 창 목록, 앱 ID, 제목, 활성 상태, 닫기 및 출력 정보를 받는다. done 단위의 스냅샷만 노출하며 활성화는 Wayland seat가 하나일 때만 제공한다. 창 ID는 프로세스에서 단조 증가하며 연결 재시작 후 재사용하지 않는다. 작업공간 이동과 분할은 아직 없다. 실제 Labwc에서 검증해야 한다.

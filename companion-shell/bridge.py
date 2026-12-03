@@ -528,7 +528,8 @@ def shortcut_names():
 def capabilities():
     if os.environ.get("MARSHMALLOW_STANDALONE") == "1":
         return {"shortcuts": [], "homeAction": "", "session": [],
-                "capture": bool(shutil.which("grim") and shutil.which("slurp")),
+                "capture": bool(shutil.which("spectacle")) if os.environ.get("MARSHMALLOW_COMPOSITOR") == "kwin"
+                else bool(shutil.which("grim") and shutil.which("slurp")),
                 "modules": [], "pairing": False, "notifications": False,
                 "windowState": False, "pending": []}
     # At login this can run before kglobalaccel or KWin's scripting answer on the bus.

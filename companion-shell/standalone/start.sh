@@ -24,6 +24,7 @@ if [ -z "$backend" ]; then
     else
         case ":$(printf %s "${XDG_CURRENT_DESKTOP:-}" | tr "[:upper:]" "[:lower:]"):" in
             *:kde:*|*:plasma:*|*:kwin:*) backend=kwin ;;
+            *:labwc:*) backend=labwc ;;
             *) fail '지원하는 Wayland compositor 세션을 감지하지 못했습니다.' ;;
         esac
     fi
@@ -46,6 +47,9 @@ case "$backend" in
     kwin)
         [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] || fail 'KWin 세션 버스가 없습니다.'
         printf "%s\n" 'KWin은 허용된 창 관리 프로토콜이 필요합니다. 권한 확인은 실제 실행 시 수행됩니다.'
+        ;;
+    labwc)
+        printf "%s\n" 'Labwc foreign-toplevel 프로토콜 확인은 실제 실행 시 수행됩니다.'
         ;;
     *) fail "아직 지원하지 않는 compositor: $backend" ;;
 esac

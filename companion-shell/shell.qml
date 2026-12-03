@@ -63,7 +63,7 @@ ShellRoot {
         }
     }
     SystemClock { id: minuteClock; precision: SystemClock.Minutes }
-    CaptureState { id: sharedCapture; standaloneMode: root.standaloneMode; outputName: root.activeOutput }
+    CaptureState { id: sharedCapture; standaloneMode: root.standaloneMode && Quickshell.env("MARSHMALLOW_COMPOSITOR") !== "kwin"; outputName: root.activeOutput }
     // One player choice for every output. A missing MPRIS service only hides media.
     Loader { id: playerChoice; source: Quickshell.shellPath("MediaState.qml") }
     // Plasma's task model for the dock (window cycling, counts, closing) and

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 mod services;
 
-use marshmallow_daemon::{action_reply, detect_backend, error_record, hyprland_path, stream, HyprlandBackend, WindowBackend, niri::NiriBackend, wayfire::WayfireBackend, kwin::KwinBackend};
+use marshmallow_daemon::{action_reply, detect_backend, error_record, hyprland_path, stream, HyprlandBackend, WindowBackend, niri::NiriBackend, wayfire::WayfireBackend, kwin::KwinBackend, labwc::LabwcBackend};
 use serde_json::Value;
 use std::{env, io::{self, BufRead, Read, Write}, path::{Path, PathBuf}, process::ExitCode, sync::Arc, thread, time::Duration};
 
@@ -35,6 +35,7 @@ fn run() -> io::Result<u8> {
             Err(_) => { emit(&error_record(name,"invalid-session-or-response"))?; return Ok(2); }
         },
         "kwin" => Arc::new(KwinBackend::new()),
+        "labwc" => Arc::new(LabwcBackend::new()),
         _ => { emit(&error_record(name,"adapter-unimplemented"))?; return Ok(2); }
     };
     if env::args().any(|arg| arg == "--interactive") {
