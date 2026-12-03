@@ -24,6 +24,117 @@ GridLayout {
     columnSpacing: 28
     rowSpacing: 20
 
+    // Shown only while the settings file could not be used. Nothing is written
+    // until the user picks one of these; both keep the problem file as a copy.
+    component RecoveryLine: Text {
+        required property var theme
+        Layout.fillWidth: true
+        textFormat: Text.PlainText
+        wrapMode: Text.Wrap
+        color: theme.ink
+        font.family: theme.fontFamily
+        font.variableAxes: theme.fontAxes(Font.Normal)
+        font.pixelSize: theme.typeScale.caption + 1
+    }
+    component SettingsRecovery: Rectangle {
+        id: card
+        objectName: "settingsRecovery"
+        required property var theme
+        readonly property bool needed: theme.settingsQuarantined === true
+        // The second tap within a few seconds confirms starting over.
+        property bool confirmFresh: false
+        visible: needed
+        Layout.fillWidth: true
+        implicitHeight: needed ? column.implicitHeight + 32 : 0
+        radius: Math.max(4, Math.min(theme.radius, 20))
+        color: theme.card
+        border.width: 2
+        border.color: theme.berry
+        onNeededChanged: confirmFresh = false
+        Timer { id: confirmTimeout; interval: 5000; onTriggered: card.confirmFresh = false }
+
+        ColumnLayout {
+            id: column
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: 16
+            spacing: 10
+            Text {
+                Layout.fillWidth: true
+                text: "설정 파일 복구"
+                textFormat: Text.PlainText
+                color: card.theme.berry
+                font.family: card.theme.fontFamily
+                font.variableAxes: card.theme.fontAxes(Font.Bold)
+                font.pixelSize: card.theme.typeScale.control
+                font.bold: true
+                Accessible.role: Accessible.Heading
+            }
+            RecoveryLine {
+                theme: card.theme
+                objectName: "settingsRecoveryProblem"
+                text: card.needed ? card.theme.settingsMessage || card.theme.problemMessage(card.theme.settingsProblem) : ""
+                Accessible.role: Accessible.AlertMessage
+            }
+            RecoveryLine {
+                theme: card.theme
+                text: "지금 보이는 모양은 기본값입니다. 메모·할 일·고정한 앱·프리셋은 원래 파일 안에 그대로 있습니다."
+                color: card.theme.secondary
+            }
+            RecoveryLine {
+                theme: card.theme
+                text: card.needed ? "파일 위치: " + card.theme.settingsPath : ""
+                color: card.theme.secondary
+                wrapMode: Text.WrapAnywhere
+            }
+            RecoveryLine {
+                theme: card.theme
+                visible: card.theme.lastGoodAvailable === true
+                text: "마지막으로 정상 저장된 백업" + (card.theme.lastGoodSavedAt ? " (" + card.theme.lastGoodSavedAt + ")" : "")
+                      + "이 있습니다. 되살리면 문제가 있던 파일은 옆에 따로 보관합니다."
+            }
+            Flow {
+                Layout.fillWidth: true
+                spacing: 8
+                TouchButton {
+                    objectName: "restoreLastGood"
+                    theme: card.theme
+                    visible: card.theme.lastGoodAvailable === true
+                    text: "백업 되살리기"
+                    label: "마지막으로 정상 저장된 설정 백업 되살리기"
+                    accent: true
+                    enabled: !card.theme.rescueBusy
+                    onClicked: card.theme.restoreLastGood()
+                }
+                TouchButton {
+                    objectName: "startFresh"
+                    theme: card.theme
+                    text: card.confirmFresh ? "정말 새로 시작" : "기본값으로 새로 시작"
+                    label: card.confirmFresh ? "문제가 있던 파일을 따로 보관하고 기본값으로 새로 시작하기, 확인"
+                                             : "문제가 있던 파일을 따로 보관하고 기본값으로 새로 시작하기"
+                    strong: card.confirmFresh
+                    enabled: !card.theme.rescueBusy
+                    onClicked: {
+                        if (!card.confirmFresh) {
+                            card.confirmFresh = true;
+                            confirmTimeout.restart();
+                            return;
+                        }
+                        card.confirmFresh = false;
+                        confirmTimeout.stop();
+                        card.theme.startFresh();
+                    }
+                }
+            }
+            RecoveryLine {
+                theme: card.theme
+                text: "직접 고치려면 셸을 끈 뒤 위 파일을 편집기로 열어 고치고 다시 시작하세요."
+                color: card.theme.secondary
+            }
+        }
+    }
+
     component Caption: Text {
         Layout.fillWidth: true
         Layout.leftMargin: 4
@@ -36,6 +147,12 @@ GridLayout {
     component Section: ColumnLayout {
         Layout.fillWidth: true
         spacing: 10
+    }
+
+    // An unreadable settings file comes first: nothing below can be saved until then.
+    SettingsRecovery {
+        theme: settings.theme
+        Layout.columnSpan: settings.columns
     }
 
     Segmented {

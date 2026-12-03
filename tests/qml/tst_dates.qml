@@ -75,6 +75,20 @@ Item {
                 && position.y >= -1 && position.y + item.height <= scroller.height + 1
                 && position.x >= -1 && position.x + item.width <= scroller.width + 1;
         }
+        function test_typed_dates_survive_the_minute_clock() {
+            create(dateComponent);
+            compare(child("dateStart").text, "2026-12-02");
+            compare(child("dateEnd").text, "2026-12-09");
+            replaceText(child("dateStart"), "2027-05-01");
+            replaceText(child("dateEnd"), "2027-0");
+            // The shell's minute clock ticks, then the date changes at midnight.
+            widget.today = new Date(2026, 11, 2, 0, 1);
+            widget.today = new Date(2026, 11, 3);
+            compare(child("dateStart").text, "2027-05-01", "a typed date is never reset by the clock");
+            compare(child("dateEnd").text, "2027-0", "a half-typed date is not wiped");
+            clickVisible(child("dateUseToday"));
+            compare(child("dateStart").text, "2026-12-03", "오늘 follows the clock on request");
+        }
         function useWeekdays() {
             const mode = child("dateCountingMode");
             mode.forceActiveFocus(Qt.TabFocusReason);

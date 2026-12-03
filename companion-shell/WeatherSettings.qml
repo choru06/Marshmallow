@@ -18,6 +18,14 @@ ColumnLayout {
     // the settings file (data/.../contents/ui/ShellSettings.qml).
     signal openWallpaperSettings()
     spacing: 16
+    // Search results live in the shared provider; a reopened page starts clean.
+    Component.onDestruction: {
+        if (!weather) return;
+        if (typeof weather.abortSearch === "function") weather.abortSearch();
+        weather.results = [];
+        weather.searchError = "";
+        weather.searchedQuery = "";
+    }
 
     function chooseLocation(location) {
         if (!location || !WeatherLogic.validCoordinates(location.latitude, location.longitude)) return false;
@@ -164,8 +172,9 @@ ColumnLayout {
                 objectName: "weatherUnits"
                 theme: settings.theme
                 Layout.fillWidth: true
-                label: "기온 단위"
-                options: [["celsius", "섭씨 °C"], ["fahrenheit", "화씨 °F"]]
+                // Covers wind and rain/snow too (WeatherLogic.windText/amountText).
+                label: "단위"
+                options: [["celsius", "°C · km/h · mm"], ["fahrenheit", "°F · mph · in"]]
                 current: settings.options.weatherUnits
                 onChosen: value => settings.theme.setOption("weatherUnits", value)
             }

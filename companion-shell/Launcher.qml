@@ -131,7 +131,13 @@ ColumnLayout {
     readonly property var recents: {
         const lookup = Object.create(null);
         for (const record of searchIndex) lookup[record.entry.id] = record.entry;
-        return (theme.recentApps || []).map(id => lookup[id]).filter(Boolean);
+        return (library.savedList("recentApps")).map(id => lookup[id]).filter(Boolean);
+    }
+    // Recents and pins are edited from the newest requested list (Config's
+    // editingOptions), so two quick launches or pins never drop the first one.
+    function savedList(key) {
+        const options = theme.editingOptions && typeof theme.editingOptions === "object" ? theme.editingOptions : theme;
+        return Array.isArray(options[key]) ? options[key] : [];
     }
     readonly property bool browsing: category === "" && search.text.trim() === ""
     // The search field also runs the shell's own actions: "타이머 10", "어둡게", "메모", "캡처".
@@ -141,9 +147,12 @@ ColumnLayout {
         const s = stateModel;
         const found = [];
         // One letter ("c", "d") must not fill the list with unrelated actions:
-        // a prefix counts from two characters, a whole word always does.
+        // a prefix counts from two characters, a whole word always does. A
+        // one-syllable keyword ("비", "눈", "창", "색") must be the whole word:
+        // "비디오" or "창원" are not about the weather or windows.
         const offer = (words, label, hint, symbol, run) => {
-            if (found.length < 3 && words.some(word => typed.startsWith(word)
+            if (found.length < 3 && words.some(word => typed === word || typed.startsWith(word + " ")
+                    || (word.length >= 2 && typed.startsWith(word))
                     || (typed.length >= 2 && word.startsWith(typed))))
                 found.push({label: label, hint: hint, symbol: symbol, run: run});
         };
@@ -190,18 +199,18 @@ ColumnLayout {
         if (!entry) return;
         appLauncher.launch(entry, theme.styleApps, theme.flavour);
         if (/^[\w.-]{1,120}$/.test(entry.id)) {
-            const recent = (theme.recentApps || []).filter(id => id !== entry.id);
+            const recent = savedList("recentApps").filter(id => id !== entry.id);
             recent.unshift(entry.id);
             theme.setOption("recentApps", recent.slice(0, 7));
         }
         stateModel.page = "";
     }
     function isPinned(entry) {
-        return !!entry && (theme.pinnedApps || []).includes(entry.id);
+        return !!entry && savedList("pinnedApps").includes(entry.id);
     }
     function togglePin(entry) {
         if (!entry) return;
-        const pins = (theme.pinnedApps || []).slice();
+        const pins = savedList("pinnedApps").slice();
         const at = pins.indexOf(entry.id);
         if (at >= 0) pins.splice(at, 1);
         else if (pins.length < 8) pins.push(entry.id);
@@ -210,6 +219,23 @@ ColumnLayout {
             return;
         }
         theme.setOption("pinnedApps", pins);
+    }
+    // Keyboard order of the result rows above the grid: [sum?, action 0, action 1, …].
+    function resultRows() {
+        const rows = [];
+        if (sum.visible) rows.push(sum);
+        for (let index = 0; index < actionRepeater.count; index++) {
+            const item = actionRepeater.itemAt(index);
+            if (item) rows.push(item);
+        }
+        return rows;
+    }
+    // Focus result row `index`; past the last row, the first app; before the first, the search field.
+    function focusResult(index) {
+        const rows = resultRows();
+        if (index < 0) search.forceActiveFocus(Qt.TabFocusReason);
+        else if (index < rows.length) rows[index].forceActiveFocus(Qt.TabFocusReason);
+        else if (grid.count > 0) focusEntry(0);
     }
     function focusEntry(index) {
         if (grid.count === 0) return;
@@ -387,18 +413,20 @@ ColumnLayout {
                     library.stateModel.initialQuery = "";
                 }
             }
+            // Down walks the results in the order they are shown: the calculator
+            // answer, the shell actions, then the app grid.
             Keys.onDownPressed: event => {
                 if (inputMethodComposing) { event.accepted = false; return; }
-                if (library.entries.length) library.focusEntry(0);
-                else if (actionRepeater.count) actionRepeater.itemAt(0).forceActiveFocus(Qt.TabFocusReason);
-                else if (sum.visible) sum.forceActiveFocus(Qt.TabFocusReason);
+                library.focusResult(0);
             }
             onTextChanged: { appMenu.close(); library.settleAppearances(); }
             onAccepted: {
                 if (inputMethodComposing) return;
-                // An app that matches comes first. With none, Enter runs the first shell action.
-                if (library.entries.length) library.launch(library.entries[0]);
+                // Enter does what is shown first: the calculator answer (copy),
+                // then the first shell action, then the first app.
+                if (sum.visible) sum.clicked();
                 else if (library.actions.length) library.actions[0].run();
+                else if (library.entries.length) library.launch(library.entries[0]);
             }
         }
         TouchButton {
@@ -471,6 +499,8 @@ ColumnLayout {
         }
         Keys.onReturnPressed: sum.clicked()
         Keys.onEnterPressed: sum.clicked()
+        Keys.onUpPressed: library.focusResult(-1)
+        Keys.onDownPressed: library.focusResult(1)
         Timer { id: copied; interval: 1600 }
         background: PressSurface {
             id: sumFace
@@ -529,6 +559,8 @@ ColumnLayout {
                 onClicked: modelData.run()
                 Keys.onReturnPressed: modelData.run()
                 Keys.onEnterPressed: modelData.run()
+                Keys.onUpPressed: library.focusResult(library.resultRows().indexOf(act) - 1)
+                Keys.onDownPressed: library.focusResult(library.resultRows().indexOf(act) + 1)
                 background: PressSurface {
                     id: actFace
                     theme: library.theme
@@ -815,7 +847,7 @@ ColumnLayout {
                     Keys.onLeftPressed: library.focusEntry(cell.index - 1)
                     Keys.onRightPressed: library.focusEntry(cell.index + 1)
                     Keys.onUpPressed: {
-                        if (cell.index < grid.columns) search.forceActiveFocus(Qt.TabFocusReason);
+                        if (cell.index < grid.columns) library.focusResult(library.resultRows().length - 1);
                         else library.focusEntry(cell.index - grid.columns);
                     }
                     Keys.onDownPressed: library.focusEntry(cell.index + grid.columns)

@@ -34,13 +34,20 @@ Item {
         property var typeScale: ({caption: 13, control: 15, body: 16})
         property var recentApps: []
         property var pinnedApps: []
+        property var editingOptions: null
         property bool styleApps: false
         property string flavour: "Strawberry"
         property var flavours: ["Strawberry"]
         property var lightPalettes: ({Strawberry: {name: "딸기우유"}})
         function fontAxes(weight) { return {}; }
         function duration(ms) { return 0; }
-        function setOption(key, value) { colors[key] = value; }
+        // With editingOptions set, a write stays pending like Config's queue.
+        function setOption(key, value) {
+            if (!editingOptions) { colors[key] = value; return; }
+            const next = Object.assign({}, editingOptions);
+            next[key] = value;
+            editingOptions = next;
+        }
     }
     QtObject {
         id: model
@@ -159,6 +166,73 @@ Item {
             keyClick(Qt.Key_Down);
             keyClick(Qt.Key_Return);
             compare(model.page, "motion");
+        }
+        function test_enter_runs_what_is_shown_first() {
+            const original = DesktopEntries.applications;
+            DesktopEntries.applications = {values: Array.from(original.values).concat([
+                {id: "systemsettings", name: "시스템 설정", genericName: "설정", keywords: [], categories: ["Settings"]}])};
+            search.text = "설정";
+            tryCompare(grid, "count", 1);
+            compare(launcher.actions[0].label, "제어 센터 열기", "the action row is drawn above the grid");
+            search.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(model.page, "controls", "Enter opens what is shown first");
+            compare(Quickshell.testLastLaunch, "");
+            DesktopEntries.applications = original;
+        }
+        function test_calculator_answer_is_first_for_enter_and_down() {
+            search.text = "12*2";
+            const result = findChild(launcher, "calculatorResult");
+            tryCompare(result, "visible", true);
+            search.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(Quickshell.clipboardText, "24");
+            keyClick(Qt.Key_Down);
+            verify(result.activeFocus, "Down reaches the answer before anything else");
+            keyClick(Qt.Key_Up);
+            verify(search.activeFocus);
+        }
+        function test_down_and_up_walk_actions_before_the_grid() {
+            const original = DesktopEntries.applications;
+            DesktopEntries.applications = {values: Array.from(original.values).concat([
+                {id: "timer.app", name: "타이머 앱", genericName: "", keywords: [], categories: ["Utility"]}])};
+            search.text = "타이머";
+            tryCompare(grid, "count", 1);
+            verify(launcher.actions.length > 0);
+            search.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            const rows = launcher.resultRows();
+            verify(rows[0].activeFocus, "the first action, not the first app");
+            for (let index = 1; index < rows.length; index++) keyClick(Qt.Key_Down);
+            keyClick(Qt.Key_Down);
+            tryVerify(() => grid.currentItem && grid.currentItem.children[0].activeFocus);
+            keyClick(Qt.Key_Up);
+            verify(rows[rows.length - 1].activeFocus, "Up from the first app returns to the last action");
+            DesktopEntries.applications = original;
+        }
+        function test_one_syllable_keywords_need_the_whole_word() {
+            for (const typed of ["비디오", "비발디", "눈금", "색칠", "창원"]) {
+                search.text = typed;
+                compare(launcher.actions.length, 0, typed + " offers no unrelated action");
+            }
+            search.text = "창원";
+            search.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(model.page, "apps");
+            search.text = "비";
+            verify(launcher.actions.some(action => action.label === "날씨와 배경"));
+            search.text = "날씨 정보";
+            verify(launcher.actions.some(action => action.label === "날씨와 배경"), "longer keywords still match as a prefix");
+        }
+        function test_two_quick_launches_keep_both_recents() {
+            colors.recentApps = ["org.kde.dolphin"];
+            colors.editingOptions = {recentApps: ["org.kde.dolphin"], pinnedApps: []};
+            // The first launch's write is still pending: the next one starts from it.
+            launcher.launch(launcher.searchIndex.find(record => record.entry.id === "firefox").entry);
+            launcher.launch(launcher.searchIndex.find(record => record.entry.id === "org.kde.kate").entry);
+            compare(colors.editingOptions.recentApps.join(","), "org.kde.kate,firefox,org.kde.dolphin");
+            compare(colors.recentApps.join(","), "org.kde.dolphin", "nothing saved yet");
+            colors.editingOptions = null;
         }
     }
 }

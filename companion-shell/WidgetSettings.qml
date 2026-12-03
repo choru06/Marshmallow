@@ -16,6 +16,18 @@ ColumnLayout {
         return options.widgetOrder.filter(id => ids.includes(id));
     }
     spacing: 16
+    // {id, offset} of a widget just moved from the keyboard, until its write settles.
+    property var refocus: null
+    function move(id, offset, fromKeyboard) {
+        refocus = fromKeyboard ? {id: id, offset: offset} : null;
+        theme.moveWidget(id, offset);
+    }
+    Connections {
+        target: settings.theme
+        ignoreUnknownSignals: true
+        function onSettingsCommitted() { if (!settings.theme.savingSettings) Qt.callLater(() => settings.refocus = null); }
+        function onOptionsSaveFailed() { Qt.callLater(() => settings.refocus = null); }
+    }
 
     component Caption: Text {
         Layout.fillWidth: true
@@ -46,10 +58,20 @@ ColumnLayout {
         enabled: settings.options.desktopWidget
         Repeater {
             model: settings.options.widgetOrder
+            // Reordering rebuilds the rows (once queued, once saved); keep the
+            // keyboard on the arrow that was used so a widget can move several places.
+            onItemAdded: (index, item) => {
+                if (settings.refocus && item.modelData === settings.refocus.id) Qt.callLater(() => item.focusArrow(settings.refocus));
+            }
             RowLayout {
                 id: widgetRow
                 required property string modelData
                 required property int index
+                function focusArrow(request) {
+                    if (!request || request.id !== modelData) return;
+                    const preferred = request.offset < 0 ? upArrow : downArrow;
+                    (preferred.enabled ? preferred : request.offset < 0 ? downArrow : upArrow).forceActiveFocus(Qt.TabFocusReason);
+                }
                 Layout.fillWidth: true
                 spacing: 6
                 ListRow {
@@ -64,6 +86,7 @@ ColumnLayout {
                     onClicked: settings.theme.toggleWidget(widgetRow.modelData)
                 }
                 TouchButton {
+                    id: upArrow
                     theme: settings.theme
                     objectName: "widgetUp_" + widgetRow.modelData
                     text: "↑"
@@ -71,9 +94,10 @@ ColumnLayout {
                     Layout.preferredWidth: 48
                     implicitWidth: 48
                     enabled: widgetRow.index > 0
-                    onClicked: settings.theme.moveWidget(widgetRow.modelData, -1)
+                    onClicked: settings.move(widgetRow.modelData, -1, activeFocus)
                 }
                 TouchButton {
+                    id: downArrow
                     theme: settings.theme
                     objectName: "widgetDown_" + widgetRow.modelData
                     text: "↓"
@@ -81,7 +105,7 @@ ColumnLayout {
                     Layout.preferredWidth: 48
                     implicitWidth: 48
                     enabled: widgetRow.index < settings.options.widgetOrder.length - 1
-                    onClicked: settings.theme.moveWidget(widgetRow.modelData, 1)
+                    onClicked: settings.move(widgetRow.modelData, 1, activeFocus)
                 }
             }
         }
@@ -115,13 +139,25 @@ ColumnLayout {
                 enabled: settings.options.desktopWidget
                 opacity: enabled ? 1 : 0.48
             Caption { text: "위치"; Accessible.role: Accessible.Heading }
+            // Two short choices instead of four long ones: "오른쪽 위" and
+            // "오른쪽 아래" were cut to "오른쪽…" in a half-width column.
             Segmented {
+                objectName: "widgetPositionVertical"
                 theme: settings.theme
                 Layout.fillWidth: true
-                label: "위젯 위치"
-                options: [["top-left", "왼쪽 위"], ["top-right", "오른쪽 위"], ["bottom-left", "왼쪽 아래"], ["bottom-right", "오른쪽 아래"]]
-                current: settings.options.widgetPosition
-                onChosen: value => settings.theme.setOption("widgetPosition", value)
+                label: "위젯 세로 위치"
+                options: [["top", "위"], ["bottom", "아래"]]
+                current: settings.options.widgetPosition.split("-")[0]
+                onChosen: value => settings.theme.setOption("widgetPosition", value + "-" + settings.options.widgetPosition.split("-")[1])
+            }
+            Segmented {
+                objectName: "widgetPositionHorizontal"
+                theme: settings.theme
+                Layout.fillWidth: true
+                label: "위젯 가로 위치"
+                options: [["left", "왼쪽"], ["right", "오른쪽"]]
+                current: settings.options.widgetPosition.split("-")[1]
+                onChosen: value => settings.theme.setOption("widgetPosition", settings.options.widgetPosition.split("-")[0] + "-" + value)
             }
             Caption { text: "카드 크기"; Accessible.role: Accessible.Heading }
             Segmented {

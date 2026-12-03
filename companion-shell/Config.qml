@@ -75,6 +75,10 @@ Scope {
     property string memo: ""
     property bool tipsSeen: false
     property bool startHintShown: false
+    // A running countdown (TimerState), so a restart resumes it. Private.
+    property var timerSession: null
+    // Runtime only, never saved: memo text whose save failed or was refused (Memo.qml).
+    property var memoDraft: null
     // Runtime only, never saved: screen name -> desktop widgets that did not fit there.
     property var widgetOverflow: ({})
     readonly property var defaultPinned: ["org.kde.dolphin", "firefox", "org.kde.konsole", "org.kde.kate", "systemsettings"]
@@ -228,11 +232,17 @@ Scope {
         atomicWrites: true
         printErrors: false
         onLoadFailed: error => {
-            if (config.recoveringStore) config.finishStoreRecovery();
+            if (!config.settingsLoaded) config.storeLoadState = error === FileViewError.FileNotFound ? "missing" : "error";
+            else if (config.reloadingRestored) config.finishRestoredReload(error === FileViewError.FileNotFound ? "missing" : "error");
+            else if (config.recoveringStore) config.finishStoreRecovery();
             else if (error !== FileViewError.FileNotFound)
                 config.warn("설정 파일을 읽을 수 없습니다.");
         }
-        onLoaded: if (config.recoveringStore) config.finishStoreRecovery()
+        onLoaded: {
+            if (!config.settingsLoaded) config.storeLoadState = "loaded";
+            else if (config.reloadingRestored) config.finishRestoredReload("loaded");
+            else if (config.recoveringStore) config.finishStoreRecovery();
+        }
         onSaveFailed: {
             // FileView caches the attempted text even when the disk write
             // fails. Reload before retrying, or an identical retry is silently
@@ -254,6 +264,156 @@ Scope {
             Qt.callLater(config.reloadStoreAfterFailure);
         }
         onSaved: config.finishSettingsWrite()
+    }
+
+    // ---- Keeping the settings file safe -------------------------------------
+    // A file that could not be read, parsed or validated (or is from a newer
+    // shell) is never written over: settingsWritable stays false and the file
+    // stays exactly as it is until the user picks a way forward. Moving it
+    // aside, restoring the last good copy and refreshing that copy are done by
+    // SettingsSchema.rescueHelper (Python), which keeps every write atomic and private.
+    // "", "unreadable", "empty", "invalid", "version" or "newer".
+    property string settingsProblem: ""
+    readonly property bool settingsQuarantined: settingsProblem !== ""
+    property bool settingsLoaded: false
+    property string storeLoadState: ""
+    property bool reloadingRestored: false
+    property bool lastGoodAvailable: false
+    property string lastGoodSavedAt: ""
+    property string brokenCopyPath: ""
+    property string rescueAction: ""
+    readonly property bool rescueBusy: rescueAction !== ""
+    readonly property string lastGoodPath: settingsPath + ".last-good"
+    function problemMessage(problem) {
+        const reason = {
+            unreadable: "설정 파일을 열 수 없습니다.",
+            empty: "설정 파일이 비어 있습니다. 저장 중에 전원이 꺼졌을 수 있습니다.",
+            invalid: "설정 파일의 내용이 손상되어 읽을 수 없습니다.",
+            version: "설정 파일의 버전 정보를 확인할 수 없습니다.",
+            newer: "더 새로운 버전의 셸이 만든 설정 파일입니다."
+        }[problem] || "설정 파일을 저장할 수 없는 상태입니다.";
+        return reason + " 원래 파일은 그대로 두었고, 해결할 때까지 바꾼 설정·메모·할 일을 저장하지 않습니다."
+            + " 모양 설정 맨 위의 ‘설정 파일 복구’에서 백업을 되살리거나 새로 시작할 수 있습니다.";
+    }
+    function quarantineSettings(problem) {
+        settingsProblem = problem;
+        settingsWritable = false;
+        warn(problemMessage(problem));
+        runRescue("status");
+    }
+    function runRescue(action) {
+        if (rescueBusy || ["status", "backup", "quarantine", "restore"].indexOf(action) < 0) return false;
+        rescueAction = action;
+        rescue.reply = "";
+        rescue.outputDone = false;
+        rescue.exitDone = false;
+        rescue.exitCode = -1;
+        rescue.command = ["python3", "-B", "-c", SettingsSchema.rescueHelper, action, settingsPath, String(SettingsSchema.schemaVersion)];
+        rescue.running = true;
+        rescueDeadline.restart();
+        rescueLaunch.restart();
+        return true;
+    }
+    function finishRescue() {
+        if (!rescueBusy) return;
+        const action = rescueAction;
+        rescueAction = "";
+        rescueDeadline.stop();
+        rescueLaunch.stop();
+        rescueDrain.stop();
+        let result = null;
+        try { result = JSON.parse(rescue.reply.trim().split("\n").pop()); } catch (_) { result = null; }
+        const ok = rescue.exitCode === 0 && SettingsSchema.isObject(result) && result.ok === true;
+        if (action === "status") {
+            lastGoodAvailable = ok && result.lastGood === true;
+            lastGoodSavedAt = lastGoodAvailable && typeof result.savedAt === "string" ? result.savedAt : "";
+        } else if (action === "backup") {
+            if (ok) { lastGoodAvailable = true; lastGoodSavedAt = Qt.formatDateTime(new Date(), "yyyy-MM-dd HH:mm"); }
+        } else if (!ok) {
+            warn((action === "restore" ? "백업을 되살리지 못했습니다." : "설정 파일을 옮겨 두지 못해 새로 시작하지 않았습니다.")
+                 + " 원래 파일은 그대로입니다. 설정 폴더의 쓰기 권한을 확인하세요.");
+        } else if (action === "quarantine") {
+            brokenCopyPath = typeof result.path === "string" ? result.path : "";
+            settingsProblem = "";
+            settingsWritable = true;
+            applyOptions(normalized({}));
+            showMessage("기본값으로 새로 시작했습니다." + (brokenCopyPath ? " 읽을 수 없던 파일은 " + brokenCopyPath + "에 보관했습니다." : ""));
+        } else {
+            brokenCopyPath = typeof result.path === "string" ? result.path : "";
+            reloadingRestored = true;
+            store.reload();
+        }
+    }
+    function finishRestoredReload(state) {
+        reloadingRestored = false;
+        if (!loadSettings(store.text(), state)) return;
+        showMessage("마지막으로 정상 저장된 설정을 되살렸습니다." + (brokenCopyPath ? " 문제가 있던 파일은 " + brokenCopyPath + "에 보관했습니다." : ""));
+    }
+    // Explicit user actions only. Each moves the problem file aside first.
+    function startFresh() { return settingsQuarantined && runRescue("quarantine"); }
+    function restoreLastGood() { return settingsQuarantined && lastGoodAvailable && runRescue("restore"); }
+    function scheduleBackup() {
+        if (!settingsQuarantined && !backupTimer.running) backupTimer.start();
+    }
+    Timer {
+        id: backupTimer
+        objectName: "settingsBackupTimer"
+        // At most one refresh of the last-good copy per half minute of saving.
+        interval: 30000
+        onTriggered: if (config.settingsQuarantined || !config.runRescue("backup")) { if (!config.settingsQuarantined) restart(); }
+    }
+    Process {
+        id: rescue
+        objectName: "settingsRescue"
+        property string reply: ""
+        property bool outputDone: false
+        property bool exitDone: false
+        property int exitCode: -1
+        stdout: StdioCollector {
+            onStreamFinished: {
+                rescue.reply = text;
+                rescue.outputDone = true;
+                if (rescue.exitDone) config.finishRescue();
+            }
+        }
+        onExited: (exitCode, exitStatus) => {
+            rescue.exitCode = exitCode;
+            rescue.exitDone = true;
+            if (rescue.outputDone) Qt.callLater(config.finishRescue);
+            else rescueDrain.restart();
+        }
+    }
+    // The last output can arrive after the exit; wait for it a little.
+    Timer { id: rescueDrain; interval: 2000; onTriggered: config.finishRescue() }
+    Timer {
+        id: rescueLaunch
+        interval: 2000
+        onTriggered: if (config.rescueBusy && !rescue.running && !rescue.exitDone) config.finishRescue()
+    }
+    Timer {
+        id: rescueDeadline
+        interval: 15000
+        onTriggered: {
+            if (!config.rescueBusy) return;
+            if (rescue.running) rescue.signal(9);
+            config.finishRescue();
+        }
+    }
+    function loadSettings(raw, state) {
+        const verdict = SettingsSchema.inspectStoreText(raw, state);
+        if (verdict.problem) {
+            quarantineSettings(verdict.problem);
+            return false;
+        }
+        const wasQuarantined = settingsQuarantined;
+        settingsProblem = "";
+        settingsWritable = true;
+        if (wasQuarantined && messageSticky) showMessage("");
+        if (verdict.data) {
+            applyOptions(normalized(verdict.data));
+            scheduleBackup();
+        }
+        return true;
     }
 
     property var pendingOptions: null
@@ -280,7 +440,11 @@ Scope {
         && pendingUndoGeneration !== themeUndoGeneration && queuedUndoGeneration !== themeUndoGeneration
     // Controls show the newest requested choices while surfaces keep the last
     // successfully saved appearance. This also lets a quick edit be reversed.
-    readonly property var editingOptions: currentOptions()
+    // A snapshot to read, never to modify: the queued or in-flight request, or
+    // the saved values themselves. No copy is made, so reading it is cheap.
+    readonly property var editingOptions: queuedOptions || pendingOptions || propertyOptions()
+    // Every persisted key, computed once.
+    readonly property var optionKeys: Object.keys(normalized({}))
     readonly property var themeRecipes: ThemeCatalog.recipes
     readonly property var materialCatalog: ThemeCatalog.materials
     readonly property var decorationCatalog: ThemeCatalog.decorations
@@ -300,9 +464,23 @@ Scope {
         return SettingsSchema.normalize(data, {travel: Design.travel, displayRadius: Design.displayRadius});
     }
     function applyOptions(values) {
-        if (values) {
-            for (const key of Object.keys(values)) config[key] = key === "tasks" ? values[key] : SettingsSchema.clone(values[key]);
+        if (!values) return;
+        // Only changed values are assigned: an unrelated save (memo, a recent
+        // app) must not hand every array and object a new identity and wake
+        // every binding, repaint and MotionStyle that reads them.
+        for (const key of Object.keys(values)) {
+            if (key === "tasks") {
+                // Task delegates follow the identity of the queued list.
+                if (config.tasks !== values.tasks) config.tasks = values.tasks;
+            } else if (!SettingsSchema.sameValue(config[key], values[key])) {
+                config[key] = SettingsSchema.clone(values[key]);
+            }
         }
+    }
+    function propertyOptions() {
+        const options = {};
+        for (const name of optionKeys) options[name] = config[name];
+        return options;
     }
     function copyOptions(values) {
         const copy = SettingsSchema.clone(values);
@@ -311,12 +489,9 @@ Scope {
         if (Array.isArray(values.tasks)) copy.tasks = values.tasks;
         return copy;
     }
+    // A private copy of the newest requested options, safe to modify.
     function currentOptions() {
-        const source = queuedOptions || pendingOptions;
-        if (source) return copyOptions(source);
-        const options = {};
-        for (const name of Object.keys(normalized({}))) options[name] = name === "tasks" ? config[name] : SettingsSchema.clone(config[name]);
-        return options;
+        return copyOptions(queuedOptions || pendingOptions || propertyOptions());
     }
     function flushOptions() {
         if (pendingOptions || !queuedOptions) return;
@@ -373,7 +548,9 @@ Scope {
         // not clear the history of a newer recipe still in the queue.
         if (undoGeneration > 0 && undoGeneration === themeUndoGeneration)
             themeUndoOptions = null;
+        if (memoDraft !== null && saved.memo === memoDraft) memoDraft = null;
         showMessage(pendingMessage);
+        scheduleBackup();
         optionsSaved(saved);
         settingsCommitted();
         // Never start another FileView operation inside its completion callback.
@@ -392,7 +569,7 @@ Scope {
     }
     function setOptions(values, message, undoGeneration, historyAction) {
         if (!settingsWritable) {
-            warn("더 새로운 버전의 설정 파일입니다. 해당 버전의 셸에서 변경해 주세요.");
+            warn(problemMessage(settingsProblem));
             return false;
         }
         if (!SettingsSchema.isObject(values)) return false;
@@ -436,10 +613,11 @@ Scope {
         return setOptions(values);
     }
     function toggleOption(key) {
-        const value = currentOptions()[key];
+        const value = editingOptions[key];
         return typeof value === "boolean" ? setOption(key, !value) : false;
     }
     function applyPreset(id) {
+        // Presets carry no accessibility/behaviour keys (SettingsSchema.behaviourKeys).
         const values = SettingsSchema.preset(id);
         return values ? replaceCustomization(values, "프리셋을 적용했습니다.") : false;
     }
@@ -501,23 +679,30 @@ Scope {
     }
     function applyProfile(name) {
         const found = currentOptions().customProfiles.find(p => p.name === name);
-        return found ? replaceCustomization(found.settings, "프리셋을 적용했습니다.") : false;
+        return found ? replaceCustomization(SettingsSchema.lookOnly(found.settings), "프리셋을 적용했습니다.") : false;
     }
     function removeProfile(name) {
         return setOptions({customProfiles: currentOptions().customProfiles.filter(p => p.name !== name)}, "프리셋을 삭제했습니다.");
     }
-    function exportCustomization() { return SettingsSchema.exportProfile(currentOptions()); }
-    function importCustomization(text) {
+    function exportCustomization() { return SettingsSchema.exportProfile(editingOptions); }
+    function importCustomization(text, message) {
         try {
             const values = SettingsSchema.importProfile(text, {travel: Design.travel, displayRadius: Design.displayRadius});
-            return replaceCustomization(values, "가져온 설정을 적용했습니다.");
+            return replaceCustomization(values, message || "가져온 설정을 적용했습니다.");
         } catch (error) {
             showMessage(error.message);
             return false;
         }
     }
+    // Undo of a preset, reset or import: puts back the exported snapshot.
+    function restoreCustomization(text) {
+        return importCustomization(text, "이전 설정으로 되돌렸습니다.");
+    }
+    // Look, widgets and island only. Motion accessibility, gestures, dock
+    // auto-hide and units stay as the user set them.
     function resetCustomization() {
-        return replaceCustomization(SettingsSchema.profile(normalized({})), "모양·위젯·아일랜드를 기본값으로 되돌렸습니다.");
+        return replaceCustomization(SettingsSchema.lookOnly(SettingsSchema.profile(normalized({}))),
+            "모양·위젯·아일랜드를 기본값으로 되돌렸습니다. 움직임 줄이기·제스처·독·단위 설정은 그대로입니다.");
     }
     function reportWidgetOverflow(screen, ids) {
         const next = Object.assign({}, widgetOverflow);
@@ -618,25 +803,9 @@ Scope {
         return setOption("motionRecipes", recipes);
     }
     Component.onCompleted: {
+        // The blocking read reports loaded/loadFailed before text() returns.
         const raw = store.text();
-        if (raw) {
-            try {
-                const data = JSON.parse(raw);
-                if (data === null || typeof data !== "object" || Array.isArray(data))
-                    throw new Error("Invalid settings");
-                if (Object.prototype.hasOwnProperty.call(data, "schemaVersion")
-                    && (typeof data.schemaVersion !== "number" || !Number.isInteger(data.schemaVersion) || data.schemaVersion < 0)) {
-                    settingsWritable = false;
-                    warn("설정 파일의 버전 정보를 확인할 수 없습니다. 파일을 확인해 주세요.");
-                } else if (typeof data.schemaVersion === "number" && data.schemaVersion > SettingsSchema.schemaVersion) {
-                    settingsWritable = false;
-                    warn("더 새로운 버전의 설정 파일입니다. 기본 모양으로 실행합니다.");
-                } else {
-                    applyOptions(normalized(data));
-                }
-            } catch (err) {
-                warn("설정 파일을 읽을 수 없어 기본값을 사용합니다.");
-            }
-        }
+        loadSettings(raw, storeLoadState);
+        settingsLoaded = true;
     }
 }

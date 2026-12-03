@@ -13,6 +13,8 @@ ColumnLayout {
     // A saved preset is deleted only on a second tap within a few seconds.
     property string pendingDelete: ""
     property bool backupOpen: false
+    // The newest requested list, so a just-saved preset counts at once.
+    readonly property var profiles: theme.editingOptions ? theme.editingOptions.customProfiles : theme.customProfiles
     readonly property bool canUndo: previousSettings !== "" && theme.exportCustomization() !== previousSettings
     spacing: 14
 
@@ -98,12 +100,16 @@ ColumnLayout {
                 // Keep the snapshot until another successful change replaces it.
                 // A failed write makes undo available again without losing its target.
                 enabled: settings.canUndo
-                onClicked: settings.theme.importCustomization(settings.previousSettings)
+                onClicked: settings.theme.restoreCustomization(settings.previousSettings)
             }
         }
     }
 
     Caption { text: "추천"; Accessible.role: Accessible.Heading }
+    Caption {
+        objectName: "presetScope"
+        text: "프리셋은 모양·위젯·아일랜드를 바꿉니다. 움직임 줄이기, 터치 제스처, 독 자동 숨기기, 날씨 단위는 그대로 둡니다."
+    }
     GridLayout {
         Layout.fillWidth: true
         columns: width >= 560 ? 3 : 2
@@ -129,7 +135,7 @@ ColumnLayout {
                 rightPadding: 12
                 focusPolicy: Qt.StrongFocus
                 Accessible.name: modelData.name
-                Accessible.description: modelData.note + ". 모양·위젯·아일랜드를 함께 바꿉니다."
+                Accessible.description: modelData.note + ". 모양·위젯·아일랜드를 함께 바꿉니다. 움직임 줄이기와 제스처 같은 사용 설정은 그대로입니다."
                 onClicked: settings.applyWithUndo(() => settings.theme.applyPreset(modelData.key), modelData.name)
                 background: Rectangle {
                     radius: Math.max(4, Math.min(settings.theme.radius, 18))
@@ -175,7 +181,7 @@ ColumnLayout {
 
     Caption { text: "내 프리셋"; Accessible.role: Accessible.Heading; Layout.topMargin: 6 }
     Repeater {
-        model: settings.theme.customProfiles
+        model: settings.profiles
         RowLayout {
             id: savedRow
             required property var modelData
@@ -206,8 +212,8 @@ ColumnLayout {
         Field {
             id: profileName
             objectName: "profileName"
-            placeholderText: settings.theme.customProfiles.length >= 8 ? "8개까지 저장할 수 있습니다" : "지금 설정을 저장할 이름"
-            enabled: settings.theme.customProfiles.length < 8
+            placeholderText: settings.profiles.length >= 8 ? "8개까지 저장할 수 있습니다" : "지금 설정을 저장할 이름"
+            enabled: settings.profiles.length < 8
             maximumLength: 32
             Accessible.name: "새 프리셋 이름"
             onAccepted: if (settings.theme.saveProfile(text)) clear()
@@ -219,7 +225,7 @@ ColumnLayout {
             label: "현재 설정을 새 프리셋으로 저장"
             baseHeight: 52
             accent: enabled
-            enabled: profileName.text.trim() !== "" && settings.theme.customProfiles.length < 8
+            enabled: profileName.text.trim() !== "" && settings.profiles.length < 8
             onClicked: if (settings.theme.saveProfile(profileName.text)) profileName.clear()
         }
     }
@@ -240,6 +246,7 @@ ColumnLayout {
         Layout.fillWidth: true
         spacing: 10
         Caption { text: "메모·할 일 내용과 앱 사용 기록은 포함되지 않습니다." }
+        Caption { text: "‘기본값으로’는 모양·위젯·아일랜드만 되돌립니다. 움직임 줄이기, 터치 제스처, 독 자동 숨기기, 날씨 단위는 그대로입니다." }
         Flow {
             Layout.fillWidth: true
             spacing: 8
@@ -307,7 +314,7 @@ ColumnLayout {
                 objectName: "resetCustomization"
                 theme: settings.theme
                 text: "기본값으로"
-                label: "모양·위젯·아일랜드를 기본값으로 되돌리기"
+                label: "모양·위젯·아일랜드를 기본값으로 되돌리기. 움직임 줄이기·제스처·독 자동 숨기기·날씨 단위는 그대로 둡니다."
                 onClicked: settings.applyWithUndo(() => settings.theme.resetCustomization(), "기본값")
             }
         }

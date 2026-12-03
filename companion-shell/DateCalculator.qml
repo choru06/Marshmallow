@@ -17,7 +17,15 @@ ToolPage {
     readonly property var offset: CivilDate.parseDays(offsetField.text)
     readonly property var shiftedDate: weekdaysOnly ? CivilDate.addWeekdays(startDate, offset) : CivilDate.addDays(startDate, offset)
     signal copyRequested(string text)
-    Component.onCompleted: scroller.objectName = "dateCalculatorScroll"
+    // The fields start at today and today + 7 once. They never follow the
+    // clock afterwards: a minute tick must not overwrite a typed date.
+    // "오늘" is the explicit way to move the start date to the current day.
+    Component.onCompleted: {
+        scroller.objectName = "dateCalculatorScroll";
+        const start = CivilDate.fromLocalDate(today);
+        startField.text = CivilDate.formatIso(start);
+        endField.text = CivilDate.formatIso(CivilDate.addDays(start, 7));
+    }
 
     component Caption: Text {
         Layout.fillWidth: true
@@ -86,7 +94,6 @@ ToolPage {
             Input {
                 id: startField
                 objectName: "dateStart"
-                text: CivilDate.formatIso(CivilDate.fromLocalDate(calculator.today))
                 placeholderText: "2026-12-02"
                 inputMethodHints: Qt.ImhDate
                 Accessible.name: "기준 날짜, 연-월-일"
@@ -113,7 +120,6 @@ ToolPage {
             Input {
                 id: endField
                 objectName: "dateEnd"
-                text: CivilDate.formatIso(CivilDate.addDays(CivilDate.fromLocalDate(calculator.today), 7))
                 placeholderText: "2026-12-09"
                 inputMethodHints: Qt.ImhDate
                 Accessible.name: "비교 날짜, 연-월-일"
@@ -195,7 +201,7 @@ ToolPage {
             objectName: "dateOffsetError"
             visible: !calculator.shiftedDate
             text: !calculator.startDate ? "기준 날짜를 먼저 확인하세요."
-                : calculator.offset === null ? "일수는 정수로 입력하세요. 빼려면 −를 붙이세요."
+                : calculator.offset === null ? "일수는 정수로 입력하세요. 빼려면 -를 붙이세요."
                 : "0001년~9999년 범위를 벗어납니다."
             color: calculator.theme.berry
         }

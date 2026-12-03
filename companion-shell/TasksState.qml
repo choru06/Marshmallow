@@ -18,16 +18,31 @@ QtObject {
     readonly property int completedCount: items.length - remainingCount
     readonly property bool saving: theme.optionsSaving === true
     readonly property bool writable: theme.settingsWritable !== false
+    // A task edit was accepted and its write has not finished yet. Only then
+    // is a failed save this list's business (other pages' messages are not).
+    property bool awaitingSave: false
+    property Connections saves: Connections {
+        target: tasks.theme
+        ignoreUnknownSignals: true
+        function onOptionsSaved(snapshot) { if (tasks.theme.optionsSaving !== true) tasks.awaitingSave = false; }
+        function onOptionsSaveFailed() {
+            if (!tasks.awaitingSave) return;
+            tasks.awaitingSave = false;
+            tasks.message = "할 일을 저장하지 못했습니다. 설정 폴더의 쓰기 권한을 확인하세요.";
+        }
+    }
 
     function currentItems() {
-        const options = typeof theme.currentOptions === "function" ? theme.currentOptions() : theme;
+        // editingOptions is Config's newest request, read without a copy.
+        const options = theme.editingOptions && typeof theme.editingOptions === "object" ? theme.editingOptions : theme;
         return Array.isArray(options.tasks) ? options.tasks : [];
     }
     function save(items) {
         if (!writable) { message = "현재 설정 파일에는 할 일을 저장할 수 없습니다."; return false; }
         const accepted = theme.setOption("tasks", items);
-        if (!accepted) { message = theme.settingsMessage || "할 일을 저장하지 못했습니다."; return false; }
+        if (!accepted) { message = "할 일을 저장하지 못했습니다."; return false; }
         message = "";
+        awaitingSave = theme.optionsSaving === true;
         return true;
     }
     function add(text) {

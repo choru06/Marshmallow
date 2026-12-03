@@ -25,6 +25,9 @@ var profileKeys = [
     "focusMinutes", "breakMinutes", "islandEnabled", "islandShowMedia", "islandShowTimer",
     "islandShowVolume", "islandShowNotices", "islandAutoCollapseSeconds", "islandWidth"
 ];
+// Accessibility and behaviour choices. Presets, saved presets and "기본값으로"
+// change the look; they never switch these, which stay the user's own.
+var behaviourKeys = ["animationsEnabled", "reducedMotion", "fades", "touchGesturesEnabled", "dockAutoHide", "weatherUnits"];
 
 function isObject(value) {
     return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -157,6 +160,41 @@ function isNightHour(hour, start, end) {
     if (start === end) return false;
     return start > end ? hour >= start || hour < end : hour >= start && hour < end;
 }
+// A running countdown, kept so a restarted shell resumes it (or completes it
+// once) and gives back the quiet mode it turned on. Private, never in a profile.
+function timerSession(value) {
+    if (!isObject(value)) return null;
+    var total = value.total;
+    if (typeof total !== "number" || !Number.isInteger(total) || total < 1 || total > 180 * 60) return null;
+    var paused = value.paused === true;
+    var endsAt = value.endsAt, left = value.pausedMilliseconds;
+    if (paused ? typeof left !== "number" || !Number.isFinite(left) || left <= 0 || left > total * 1000
+               : typeof endsAt !== "number" || !Number.isFinite(endsAt) || endsAt <= 0) return null;
+    var focus = value.focus === true;
+    var owned = focus && value.quietOwned === true;
+    return {endsAt: paused ? 0 : endsAt, total: total, paused: paused, pausedMilliseconds: paused ? left : 0,
+            focus: focus, quietOwned: owned, quietBefore: owned ? false : value.quietBefore === true};
+}
+// What the settings file holds, decided before anything may be written to it.
+// loadState is "missing" (no file: a fresh install), "error" (the file exists
+// but could not be read), "loaded", or "" when the reader gave no answer.
+function inspectStoreText(raw, loadState) {
+    if (loadState === "error") return {problem: "unreadable", data: null};
+    var text = typeof raw === "string" ? raw : "";
+    if (text.trim() === "") {
+        // A zero-length or blank file (power loss during a write) is damage, not a fresh install.
+        return loadState === "loaded" ? {problem: "empty", data: null} : {problem: "", data: null};
+    }
+    var data;
+    try { data = JSON.parse(text); } catch (_) { return {problem: "invalid", data: null}; }
+    if (!isObject(data)) return {problem: "invalid", data: null};
+    if (own(data, "schemaVersion")) {
+        var version = data.schemaVersion;
+        if (typeof version !== "number" || !Number.isInteger(version) || version < 0) return {problem: "version", data: null};
+        if (version > schemaVersion) return {problem: "newer", data: null};
+    }
+    return {problem: "", data: data};
+}
 function normalize(data, design) {
     data = isObject(data) ? data : {};
     design = design || {travel: 12, displayRadius: 16};
@@ -240,6 +278,7 @@ function normalize(data, design) {
         tipsSeen: flag(data.tipsSeen, false),
         // The first-start hint is shown once; private like tipsSeen, never in a profile.
         startHintShown: flag(data.startHintShown, false),
+        timerSession: timerSession(data.timerSession),
         pinnedApps: appIds(data.pinnedApps, ["org.kde.dolphin", "firefox", "org.kde.konsole", "org.kde.kate", "systemsettings"], 8),
         recentApps: appIds(data.recentApps, [], 7),
         fontChoice: font,
@@ -266,6 +305,14 @@ function profile(values) {
     var result = {};
     profileKeys.forEach(function (key) {
         if (own(values, key)) result[key] = clone(values[key]);
+    });
+    return result;
+}
+// The look of a profile without the user's accessibility/behaviour choices.
+function lookOnly(values) {
+    var result = {};
+    Object.keys(isObject(values) ? values : {}).forEach(function (key) {
+        if (behaviourKeys.indexOf(key) < 0) result[key] = clone(values[key]);
     });
     return result;
 }
@@ -324,16 +371,15 @@ function importProfile(text, design) {
 function preset(id) {
     var presets = {
         soft: {flavour: "Strawberry", accentMode: "palette", appearanceMode: "system", material: "milk", fontChoice: "rounded",
-               animationsEnabled: true, reducedMotion: false, speed: 1, motionStrength: 1, motionDistance: 12,
+               speed: 1, motionStrength: 1, motionDistance: 12,
                desktopWidget: true, widgetEnabled: ["clock", "timer"], widgetSize: "comfortable", islandEnabled: true},
-        focus: {flavour: "Mint", accentMode: "palette", appearanceMode: "system", material: "milk", dockAutoHide: true,
-                animationsEnabled: true, reducedMotion: true, desktopWidget: true, widgetEnabled: ["timer", "memo"],
+        focus: {flavour: "Mint", accentMode: "palette", appearanceMode: "system", material: "milk", desktopWidget: true, widgetEnabled: ["timer", "memo"],
                 widgetOrder: ["timer", "memo", "clock", "media", "calendar", "tasks", "weather"], islandEnabled: true, islandShowTimer: true},
         evening: {flavour: "Lavender", accentMode: "palette", appearanceMode: "evening", material: "milk", nightStartHour: 19, nightEndHour: 7,
-                  fontChoice: "rounded", animationsEnabled: true, reducedMotion: true, desktopWidget: true,
+                  fontChoice: "rounded", desktopWidget: true,
                   widgetEnabled: ["clock", "media"], islandEnabled: true, islandShowMedia: true},
-        minimal: {flavour: "Cream", accentMode: "palette", appearanceMode: "system", material: "milk", dockAutoHide: true,
-                  reducedMotion: true, desktopWidget: true, widgetEnabled: ["clock"], widgetSize: "compact",
+        minimal: {flavour: "Cream", accentMode: "palette", appearanceMode: "system", material: "milk",
+                  desktopWidget: true, widgetEnabled: ["clock"], widgetSize: "compact",
                   widgetShowMascot: false, islandEnabled: true, islandWidth: 300, islandAutoCollapseSeconds: 3},
         planner: {flavour: "Mint", accentMode: "palette", appearanceMode: "system", material: "milk", desktopWidget: true,
                   widgetEnabled: ["calendar", "tasks", "clock"], widgetOrder: ["calendar", "tasks", "clock", "timer", "memo", "media", "weather"],
@@ -343,5 +389,146 @@ function preset(id) {
                     widgetSize: "comfortable", islandEnabled: true, islandShowMedia: true, islandWidth: 420,
                     islandAutoCollapseSeconds: 0, mediaArtworkMode: "local", mediaSeekStep: 10}
     };
-    return own(presets, id) ? normalizePatch(presets[id]) : null;
+    return own(presets, id) ? normalizePatch(lookOnly(presets[id])) : null;
 }
+
+// settings-rescue: run as `python3 -B -c rescueHelper <command> <settings path> <schema>`.
+// Config.qml never writes over a settings file it could not read; these are
+// the few file operations a FileView cannot do safely (atomic, private, and
+// never deleting anything but broken copies beyond the newest five).
+// Kept here as text so the shell ships no extra file; tests run it directly.
+var rescueHelper = [
+    "\"\"\"Keep the shell's settings file recoverable.",
+    "",
+    "Config.qml never writes over a settings file it could not read. This helper",
+    "does the few file operations a QML FileView cannot do safely:",
+    "",
+    "  status     PATH  report whether a usable last-known-good backup exists",
+    "  backup     PATH  copy a valid PATH to PATH.last-good (atomic, mode 0600)",
+    "  quarantine PATH  move PATH aside to PATH.broken-<timestamp> (mode 0600)",
+    "  restore    PATH  move PATH aside, then put PATH.last-good in its place",
+    "",
+    "Every command prints one JSON object: {\"ok\": bool, ...}. Nothing is ever",
+    "deleted except broken copies beyond the newest KEEP_BROKEN.",
+    "\"\"\"",
+    "import json",
+    "import os",
+    "import sys",
+    "import tempfile",
+    "import time",
+    "",
+    "KEEP_BROKEN = 5",
+    "LIMIT = 4 * 1024 * 1024",
+    "",
+    "",
+    "def reply(ok, **values):",
+    "    print(json.dumps(dict(values, ok=ok), ensure_ascii=False))",
+    "    return 0 if ok else 1",
+    "",
+    "",
+    "def usable(path, newest):",
+    "    \"\"\"Parse PATH; it must be a JSON object this shell version can read.\"\"\"",
+    "    try:",
+    "        with open(path, \"rb\") as source:",
+    "            raw = source.read(LIMIT + 1)",
+    "    except OSError:",
+    "        return False",
+    "    if not raw.strip() or len(raw) > LIMIT:",
+    "        return False",
+    "    try:",
+    "        data = json.loads(raw.decode(\"utf-8\"))",
+    "    except (UnicodeDecodeError, ValueError):",
+    "        return False",
+    "    if not isinstance(data, dict):",
+    "        return False",
+    "    version = data.get(\"schemaVersion\", 0)",
+    "    return isinstance(version, int) and not isinstance(version, bool) and 0 <= version <= newest",
+    "",
+    "",
+    "def write_private(target, raw):",
+    "    folder = os.path.dirname(target) or \".\"",
+    "    handle, temporary = tempfile.mkstemp(prefix=\".marshmallow-rescue-\", dir=folder)",
+    "    try:",
+    "        os.fchmod(handle, 0o600)",
+    "        with os.fdopen(handle, \"wb\") as output:",
+    "            output.write(raw)",
+    "            output.flush()",
+    "            os.fsync(output.fileno())",
+    "        os.replace(temporary, target)",
+    "    except BaseException:",
+    "        try:",
+    "            os.unlink(temporary)",
+    "        except OSError:",
+    "            pass",
+    "        raise",
+    "",
+    "",
+    "def broken_copies(path):",
+    "    folder, name = os.path.split(path)",
+    "    prefix = name + \".broken-\"",
+    "    try:",
+    "        entries = [entry for entry in os.listdir(folder or \".\") if entry.startswith(prefix)]",
+    "    except OSError:",
+    "        return []",
+    "    return sorted(os.path.join(folder, entry) for entry in entries)",
+    "",
+    "",
+    "def quarantine(path):",
+    "    \"\"\"Move PATH aside unchanged. Returns the new path, or \"\" if PATH is absent.\"\"\"",
+    "    if not os.path.lexists(path):",
+    "        return \"\"",
+    "    # Names sort by time (microseconds included), so pruning keeps the newest.",
+    "    now = time.time_ns() // 1000",
+    "    while True:",
+    "        stamp = time.strftime(\"%Y%m%d-%H%M%S\", time.localtime(now // 1000000)) + \"-%06d\" % (now % 1000000)",
+    "        target = f\"{path}.broken-{stamp}\"",
+    "        if not os.path.lexists(target):",
+    "            break",
+    "        now += 1",
+    "    os.rename(path, target)",
+    "    try:",
+    "        os.chmod(target, 0o600)",
+    "    except OSError:",
+    "        pass",
+    "    # Bounded: the oldest copies beyond KEEP_BROKEN go, the new one always stays.",
+    "    for old in [copy for copy in broken_copies(path) if copy != target][:-(KEEP_BROKEN - 1) or None]:",
+    "        try:",
+    "            os.unlink(old)",
+    "        except OSError:",
+    "            pass",
+    "    return target",
+    "",
+    "",
+    "def main(argv):",
+    "    if len(argv) not in (3, 4) or argv[1] not in (\"status\", \"backup\", \"quarantine\", \"restore\"):",
+    "        return reply(False, error=\"usage\")",
+    "    command, path = argv[1], os.path.abspath(argv[2])",
+    "    newest = int(argv[3]) if len(argv) == 4 and argv[3].isdigit() else 5",
+    "    backup = path + \".last-good\"",
+    "    try:",
+    "        if command == \"status\":",
+    "            available = usable(backup, newest)",
+    "            saved = time.strftime(\"%Y-%m-%d %H:%M\", time.localtime(os.stat(backup).st_mtime)) if available else \"\"",
+    "            return reply(True, lastGood=available, savedAt=saved, broken=len(broken_copies(path)))",
+    "        if command == \"backup\":",
+    "            if not usable(path, newest):",
+    "                return reply(False, error=\"invalid\")",
+    "            with open(path, \"rb\") as source:",
+    "                write_private(backup, source.read(LIMIT + 1))",
+    "            return reply(True, path=backup)",
+    "        if command == \"quarantine\":",
+    "            return reply(True, path=quarantine(path))",
+    "        if not usable(backup, newest):",
+    "            return reply(False, error=\"no-backup\")",
+    "        with open(backup, \"rb\") as source:",
+    "            raw = source.read(LIMIT + 1)",
+    "        moved = quarantine(path)",
+    "        write_private(path, raw)",
+    "        return reply(True, path=moved)",
+    "    except OSError as error:",
+    "        return reply(False, error=error.strerror or str(error))",
+    "",
+    "",
+    "if __name__ == \"__main__\":",
+    "    sys.exit(main(sys.argv))"
+].join("\n") + "\n";

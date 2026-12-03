@@ -10,13 +10,24 @@ Item {
     readonly property var theme: stateModel.theme
     implicitHeight: 300
     property bool saveFailed: false
+    readonly property bool writable: theme.settingsWritable !== false
+    // Text whose save failed lives on in Config (runtime only) so closing the
+    // sheet never loses it; reopening shows it again and retries the save.
+    readonly property bool draftKept: typeof theme.memoDraft === "string"
+    function keepDraft(value) {
+        if ("memoDraft" in theme) theme.memoDraft = value === theme.memo ? null : value;
+    }
     // Set once the sheet starts closing; the text then stops following the
     // saved memo so a hand-merged syllable is never shown or saved twice.
     property bool closing: false
     Connections {
         target: page.theme
         ignoreUnknownSignals: true
-        function onOptionsSaveFailed() { page.saveFailed = true; }
+        function onOptionsSaveFailed() {
+            page.saveFailed = true;
+            page.keepDraft(note.text);
+        }
+        // Config drops the kept draft itself once that text is saved.
         function onOptionsSaved(snapshot) { page.saveFailed = false; }
     }
     Connections {
@@ -47,11 +58,13 @@ Item {
                     readonly property int limit: 2000
                     property bool trimming: false
                     Binding on text {
-                        value: page.theme.memo
+                        value: page.draftKept ? page.theme.memoDraft : page.theme.memo
                         when: !page.closing
                         restoreMode: Binding.RestoreNone
                     }
                     placeholderText: "메모"
+                    // A settings file this shell may not write: nothing typed could be kept.
+                    readOnly: !page.writable
                     placeholderTextColor: page.theme.secondary
                     wrapMode: TextEdit.Wrap
                     textFormat: TextEdit.PlainText
@@ -69,7 +82,11 @@ Item {
                     background: null
                     Accessible.name: "메모"
                     Accessible.description: "최대 2000자. 자동으로 저장합니다."
-                    Component.onCompleted: forceActiveFocus(Qt.OtherFocusReason)
+                    Component.onCompleted: {
+                        forceActiveFocus(Qt.OtherFocusReason);
+                        // An unsaved draft from before is saved again right away.
+                        if (page.draftKept && page.writable) save.restart();
+                    }
                     // Saved a moment after typing stops, and when the sheet closes.
                     onTextChanged: {
                         if (trimming || inputMethodComposing) return;
@@ -129,7 +146,15 @@ Item {
                             value = text;
                         }
                         if (closing) page.closing = true;
-                        if (value !== page.theme.memo) page.theme.setOption("memo", value);
+                        if (value === page.theme.memo && !page.draftKept) return;
+                        if (!page.writable || !page.theme.setOption("memo", value)) {
+                            // Refused (unwritable settings file): say so, keep the text.
+                            page.saveFailed = true;
+                            page.keepDraft(value);
+                        } else if (page.draftKept) {
+                            // Newest text until its write lands (or nothing, if already saved).
+                            page.keepDraft(value);
+                        }
                     }
                     Component.onDestruction: store(true)
                 }
@@ -144,12 +169,15 @@ Item {
                 objectName: "memoStatus"
                 Layout.fillWidth: true
                 // Real save state only; another page's settings message never shows here.
-                text: page.saveFailed ? (page.theme.settingsMessage || "메모를 저장하지 못했습니다.")
+                text: !page.writable ? "설정 파일을 읽지 못한 상태라 메모를 저장할 수 없습니다. 모양 설정의 ‘설정 파일 복구’를 먼저 진행하세요."
+                    : page.saveFailed ? "메모를 저장하지 못했습니다. 쓴 내용은 남겨 두었고, 계속 쓰거나 다시 열면 다시 저장합니다."
                     : save.running || page.theme.optionsSaving === true ? "저장 중…"
                     : note.text !== "" && note.text === page.theme.memo ? "저장됨" : ""
+                readonly property bool alert: !page.writable || page.saveFailed
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
-                color: page.theme.secondary
+                color: alert ? page.theme.berry : page.theme.secondary
+                Accessible.role: alert ? Accessible.AlertMessage : Accessible.StaticText
                 font.family: page.theme.fontFamily
                 font.variableAxes: page.theme.fontAxes(Font.Normal)
                 font.pixelSize: page.theme.typeScale.caption

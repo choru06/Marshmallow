@@ -228,4 +228,24 @@ test("input errors name the actual problem in one short sentence", () => {
     assert.equal(math.percent("", "10", "part").error, "값을 입력하세요.");
     assert.ok(math.percent("10", "x", "part").error.startsWith("숫자를 확인하세요."));
 });
+test("results are written out in plain digits with the unit symbols the pickers show (P20, P24)", () => {
+    assert.equal(math.format(1e-7), "0.0000001");
+    assert.equal(math.format(123456789012345), "123456789012345");
+    assert.equal(math.format(1.073741824e21), "1073741824000000000000");
+    assert.equal(math.format(1 / 3), "0.333333333333");
+    assert.ok(!/e/.test(math.format(3.33333333333e-8)));
+    assert.equal(math.format(-2.5e-20), "-2.5 × 10⁻²⁰");
+    assert.equal(math.copy(-2.5e-20), "-2.5e-20");
+    assert.equal(math.convert("1", "angle", "rad", "deg").symbol, "°");
+    assert.equal(math.convert("0", "temperature", "C", "F").symbol, "°F");
+    assert.equal(math.convert("0", "temperature", "C", "F").text, "32");
+    assert.equal(math.convert("1", "angle", "rad", "turn").symbol, "회전");
+    assert.equal(math.convert("1", "length", "m", "cm").symbol, "cm");
+    assert.equal(math.convert("1e12", "data", "GiB", "B").text, "1073741824000000000000");
+});
+test("HSL fields accept the degree and percent signs they are labelled with (P21)", () => {
+    assert.equal(math.hslColor("120°", "50%", "50%").hex, math.hslColor("120", "50", "50").hex);
+    assert.equal(math.hslColor("120deg", " 50 %", "50％").hex, math.hslColor("120", "50", "50").hex);
+    assert.equal(math.hslColor("120%", "50", "50"), null);
+});
 console.log(`${count} calculation cases passed`);

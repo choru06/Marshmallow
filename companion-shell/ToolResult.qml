@@ -22,11 +22,14 @@ Rectangle {
         anchors.margins: 16
         spacing: 10
         Text {
+            objectName: "toolResultText"
             Layout.fillWidth: true
             text: result.valid ? result.value : result.error
             textFormat: Text.PlainText
             wrapMode: Text.WrapAnywhere
-            color: result.theme.ink
+            // An input problem reads and is announced as one, like other pages' errors.
+            color: result.valid ? result.theme.ink : result.theme.berry
+            Accessible.role: result.valid ? Accessible.StaticText : Accessible.AlertMessage
             font.family: result.theme.fontFamily
             font.variableAxes: result.theme.fontAxes(result.valid ? Font.Bold : Font.Normal)
             font.weight: result.valid ? Font.Bold : Font.Normal

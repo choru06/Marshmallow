@@ -259,7 +259,24 @@ function textBackgrounds(palette, options) {
     });
     return backgrounds.filter(function (colour, index) { return backgrounds.indexOf(colour) === index; });
 }
+// Accent and custom colours search for readable shades against every
+// surface, which takes milliseconds. The live theme and each preview ask
+// again on every related change, so recent answers are kept. Results are
+// shared: treat them as read-only.
+var paletteCache = [];
+var paletteKeys = ["colorMode", "accentMode", "customColorsEnabled", "customAccent", "customTint", "material", "opacityPercent", "surfaceMaterials"];
 function resolvePalette(base, options, dark) {
+    if (!options) return Object.assign({}, base);
+    var key = JSON.stringify([base, dark === true, paletteKeys.map(function (name) { return options[name]; })]);
+    for (var index = 0; index < paletteCache.length; ++index) {
+        if (paletteCache[index].key === key) return paletteCache[index].value;
+    }
+    var value = computePalette(base, options, dark);
+    paletteCache.unshift({key: key, value: value});
+    if (paletteCache.length > 24) paletteCache.length = 24;
+    return value;
+}
+function computePalette(base, options, dark) {
     var result = Object.assign({}, base);
     if (!options) return result;
     var mode = ["palette", "accent", "custom"].indexOf(options.colorMode) >= 0 ? options.colorMode

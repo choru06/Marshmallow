@@ -57,6 +57,9 @@ ToolPage {
             model: tool.category.units
             currentIndex: tool.fromIndex
             onActivated: index => tool.fromIndex = index
+            // Re-bind as soon as the new list arrives (keyboard choice breaks the
+            // binding and ComboBox resets it), not one event-loop turn later.
+            onModelChanged: currentIndex = Qt.binding(() => tool.fromIndex)
         }
     }
     RowLayout {
@@ -83,14 +86,15 @@ ToolPage {
             model: tool.category.units
             currentIndex: tool.toIndex
             onActivated: index => tool.toIndex = index
+            onModelChanged: currentIndex = Qt.binding(() => tool.toIndex)
         }
     }
     ToolResult {
         objectName: "unitResult"
         theme: tool.theme
         valid: tool.result.ok
-        value: valid ? tool.result.text + " " + tool.result.unit : ""
-        copyValue: valid ? tool.result.text : ""
+        value: valid ? tool.result.text + " " + tool.result.symbol : ""
+        copyValue: valid ? tool.result.copy : ""
         error: tool.result.error || ""
         onCopyRequested: text => tool.copyRequested(text)
     }

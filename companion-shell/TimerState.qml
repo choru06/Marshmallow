@@ -2,6 +2,9 @@ import QtQuick
 
 // One wall-clock countdown shared by every screen, widget and island. A delayed
 // frame (or resume from suspend) catches up instead of making the timer drift.
+// The countdown and the quiet mode it owns are saved with the settings
+// (timerSession), so a restarted or crashed shell resumes it, or completes it
+// once and gives back the quiet mode exactly as it was before the focus.
 QtObject {
     id: countdown
     required property var theme
@@ -24,31 +27,53 @@ QtObject {
     function validMinutes(value) {
         return typeof value === "number" && Number.isFinite(value) && value >= 1 && value <= 180;
     }
+    property bool restored: false
     function desiredOption(key) {
         // Config applies values after an atomic save succeeds. Read its latest
         // queued intent when starting/restoring focus, including a mute write
         // that has not committed yet (start followed immediately by cancel).
-        return typeof theme.currentOptions === "function" ? theme.currentOptions()[key] : theme[key];
+        const options = theme.editingOptions;
+        return options && typeof options === "object" && key in options ? options[key] : theme[key];
     }
-    function endFocus() {
+    function session() {
+        if (!running && !paused) return null;
+        return {endsAt: running ? endsAt : 0, total: total, paused: paused, pausedMilliseconds: paused ? pausedMilliseconds : 0,
+                focus: focus, quietOwned: quietOwned, quietBefore: quietBefore};
+    }
+    // One write carries the countdown and any quiet-mode change together, so a
+    // crash can never leave quiet mode on without the session that owns it.
+    function persist(extra) {
+        if (typeof theme.setOptions !== "function") {
+            if (extra && typeof theme.setOption === "function")
+                for (const key of Object.keys(extra)) theme.setOption(key, extra[key]);
+            return;
+        }
+        const values = extra || {};
+        values.timerSession = session();
+        theme.setOptions(values);
+    }
+    function endFocus(extra) {
+        const values = extra || {};
         focus = false;
         // Restore only the quiet mode that this countdown enabled. A session
         // that was already quiet, or was manually unmuted, is left alone.
         if (quietOwned && desiredOption("doNotDisturb") === true)
-            theme.setOption("doNotDisturb", quietBefore);
+            values.doNotDisturb = quietBefore;
         quietOwned = false;
+        return values;
     }
     function start(minutes, asFocus) {
         if (!validMinutes(minutes)) return false;
         const continuingFocus = focus && asFocus === true;
-        if (!continuingFocus) endFocus();
+        const values = continuingFocus ? {} : endFocus();
         total = Math.round(minutes * 60);
         remaining = total;
         focus = asFocus === true;
         if (focus && !continuingFocus) {
-            quietBefore = desiredOption("doNotDisturb") === true;
+            // The restore above is queued already; read the state it leads to.
+            quietBefore = "doNotDisturb" in values ? values.doNotDisturb === true : desiredOption("doNotDisturb") === true;
             quietOwned = desiredOption("shellNotifications") === true && !quietBefore;
-            if (quietOwned) theme.setOption("doNotDisturb", true);
+            if (quietOwned) values.doNotDisturb = true;
         }
         lastTickAt = Date.now();
         endsAt = lastTickAt + total * 1000;
@@ -58,6 +83,7 @@ QtObject {
         paused = false;
         pausedMilliseconds = 0;
         lastWasFocus = false;
+        persist(values);
         return true;
     }
     function startFocus(minutes) {
@@ -76,6 +102,7 @@ QtObject {
         remaining = Math.ceil(left / 1000);
         paused = true;
         endsAt = 0;
+        persist();
     }
     function resume() {
         if (!paused || pausedMilliseconds <= 0) return;
@@ -84,6 +111,7 @@ QtObject {
         paused = false;
         pausedMilliseconds = 0;
         tick();
+        if (running) persist();
     }
     function togglePause() {
         if (paused) resume();
@@ -103,6 +131,7 @@ QtObject {
             endsAt += extra * 1000;
             tick();
         }
+        if (active) persist();
     }
     function cancel() {
         endsAt = 0;
@@ -113,7 +142,7 @@ QtObject {
         total = 0;
         finished = false;
         lastWasFocus = false;
-        endFocus();
+        persist(endFocus());
     }
     function tick(now) {
         if (!running) return;
@@ -128,7 +157,7 @@ QtObject {
         lastWasFocus = focus;
         finished = true;
         endsAt = 0;
-        endFocus();
+        persist(endFocus());
         // Completion stays visible until acknowledged or another timer starts.
         completed(lastWasFocus);
     }
@@ -138,5 +167,39 @@ QtObject {
         repeat: true
         onTriggered: countdown.tick()
     }
-    Component.onDestruction: endFocus()
+    // Resume what the saved settings say was running. A countdown that ended
+    // while the shell was away completes now, once: its completion write
+    // clears the session together with the quiet mode it gives back.
+    function restore() {
+        if (restored) return;
+        restored = true;
+        if (active) return;
+        const saved = desiredOption("timerSession");
+        if (!saved || typeof saved !== "object" || !(saved.total > 0)) return;
+        total = saved.total;
+        focus = saved.focus === true;
+        quietOwned = focus && saved.quietOwned === true;
+        quietBefore = quietOwned ? false : saved.quietBefore === true;
+        finished = false;
+        lastWasFocus = false;
+        if (saved.paused === true && saved.pausedMilliseconds > 0) {
+            pausedMilliseconds = Math.min(saved.pausedMilliseconds, total * 1000);
+            remaining = Math.ceil(pausedMilliseconds / 1000);
+            paused = true;
+            endsAt = 0;
+            return;
+        }
+        // Wall-clock time: a restart (or a night switched off) is caught up.
+        lastTickAt = 0;
+        endsAt = saved.endsAt;
+        remaining = total;
+        tick();
+    }
+    property Connections settingsLoad: Connections {
+        target: countdown.theme
+        ignoreUnknownSignals: true
+        function onSettingsLoadedChanged() { if (countdown.theme.settingsLoaded) countdown.restore(); }
+    }
+    // A shell being torn down keeps its session: the next start resumes it.
+    Component.onCompleted: if (theme.settingsLoaded === true) restore()
 }
