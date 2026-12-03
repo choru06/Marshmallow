@@ -374,6 +374,30 @@ Item {
             compare(part("pinned-test.app2"), third);
             compare(third.row.entry.name, "새 이름", "a replaced entry is read again");
         }
+        // C24: a busy sheet (두 창 나란히) refuses every open and close, and a
+        // refused open leaves no calendar or search text for a later one.
+        function test_busy_sheet_refuses_ipc_open_and_close_without_leftovers() {
+            scene.page = "windows";
+            scene.pageContent.item = {operationBusy: true};
+            compare(scene.closeSheet(), false);
+            compare(scene.page, "windows", "closePage waits for the operation");
+            scene.openCalendar();
+            compare(scene.calendarOpen, false);
+            scene.openAppSearch("메모");
+            compare(scene.initialQuery, "");
+            compare(scene.page, "windows");
+            scene.pageContent.item = null;
+            scene.openAppSearch("메모");
+            compare(scene.page, "apps");
+            compare(scene.initialQuery, "메모");
+            scene.openCalendar();
+            compare(scene.page, "controls");
+            compare(scene.calendarOpen, true);
+            compare(scene.closeSheet(), true);
+            compare(scene.page, "");
+            scene.initialQuery = "";
+            scene.calendarOpen = false;
+        }
         // C23: a full dock says so instead of ignoring the request.
         function test_pinning_a_ninth_app_explains_the_limit() {
             testTheme.pinnedApps = ["test.app0", "test.app1", "test.app2", "test.app3",

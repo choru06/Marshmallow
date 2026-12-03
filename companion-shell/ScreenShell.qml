@@ -377,7 +377,7 @@ Scope {
         function showDock(): void { scene.showDockFromControls(true); }
         function showControls(): void { scene.openPage("controls"); }
         function showApps(): void { scene.openPage("apps"); }
-        function searchApps(text: string): void { scene.initialQuery = text; scene.openPage("apps"); }
+        function searchApps(text: string): void { scene.openAppSearch(text); }
         function showWindows(): void { scene.openPage("windows"); }
         function showAppearance(): void { scene.openPage("appearance"); }
         function showWidgets(): void { scene.openCustomization("widgets"); }
@@ -391,13 +391,13 @@ Scope {
         function showTips(): void { scene.openPage("tips"); }
         function showTools(): void { scene.openTools("units"); }
         function showCapture(): void { scene.openPage("capture"); }
-        function showCalendar(): void { scene.openPage("controls"); scene.calendarOpen = true; }
+        function showCalendar(): void { scene.openCalendar(); }
         function showNotifications(): void { scene.openPage(scene.notify ? "notifications" : "controls"); }
         function showPairing(): void {
             scene.pairingRequested = scene.pairingVerified;
             scene.openPage("windows");
         }
-        function closePage(): void { if (!scene.notificationBusy) scene.page = ""; }
+        function closePage(): void { scene.closeSheet(); }
         // For checks: the open page, and whether its sheet has actually been built.
         function pageState(): string { return scene.page + ":" + (content.item ? "ready" : "empty"); }
         // For checks: the window state this screen follows, and where it came from.
@@ -424,8 +424,10 @@ Scope {
         appearanceSection = ["appearance", "widgets", "island", "profiles"].includes(section) ? section : "appearance";
         openPage("appearance");
     }
+    // Opens a sheet unless an operation on this output must finish first.
+    // Returns whether the sheet opened.
     function openPage(name) {
-        if (notificationBusy || (content.item && content.item.operationBusy)) return;
+        if (notificationBusy || (content.item && content.item.operationBusy)) return false;
         island.collapse();
         dockPending = false;
         dismissDock();
@@ -437,6 +439,21 @@ Scope {
         actionMessage = "";
         if (name === "windows") refreshWindows();
         if (name !== "controls") calendarOpen = false;
+        return true;
+    }
+    // A refused open leaves no calendar or search text behind for a later one.
+    function openCalendar() {
+        if (openPage("controls")) calendarOpen = true;
+    }
+    function openAppSearch(text) {
+        initialQuery = text;
+        if (!openPage("apps")) initialQuery = "";
+    }
+    // Like every other way of closing, this waits for a busy operation (두 창 나란히).
+    function closeSheet() {
+        if (notificationBusy || (content.item && content.item.operationBusy)) return false;
+        page = "";
+        return true;
     }
     Timer { id: closeRefresh; interval: 450; onTriggered: scene.refreshWindows() }
     function refreshWindows() {
