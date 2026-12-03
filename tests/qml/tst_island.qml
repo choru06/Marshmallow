@@ -118,6 +118,7 @@ Item {
             theme.motionEnabled = false;
             theme.reducedMotion = false;
             theme.fades = false;
+            theme.travel = 0;
             theme.motionOverrides = {};
             countdown.cancel();
             countdown.remaining = 300;
@@ -160,6 +161,7 @@ Item {
         }
         function test_kinetic_island_retargets_and_settles_on_accessibility_change() {
             theme.motionEnabled = true;
+            theme.travel = 12;
             theme.fades = true;
             theme.motionOverrides = {islandMorphMomentum: 1, islandContentBlend: 1, ambientFactor: 2};
             countdown.running = true;
@@ -169,7 +171,7 @@ Item {
             wait(80);
             verify(island.displayWidth > 0 && island.displayHeight > 0);
             const before = island.body.width;
-            island.availableWidth = Math.max(160, before - 10);
+            island.availableWidth = Math.max(120, before - 10);
             wait(20);
             verify(island.body.width <= island.availableWidth + 0.001);
             verify(island.morphing);

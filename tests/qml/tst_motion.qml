@@ -90,13 +90,18 @@ Item {
             verify(!exported.includes("reducedMotion"));
             const invalid = JSON.parse(exported);
             invalid.recipe.motionOverrides.gestureMass = 999;
-            verifyException(function() { Motion.importRecipe(JSON.stringify(invalid)); });
+            function rejected(input) {
+                try { Motion.importRecipe(input); }
+                catch (_) { return true; }
+                return false;
+            }
+            verify(rejected(JSON.stringify(invalid)));
             invalid.recipe.motionOverrides = {unknown: 1};
-            verifyException(function() { Motion.importRecipe(JSON.stringify(invalid)); });
+            verify(rejected(JSON.stringify(invalid)));
             invalid.recipe.motionOverrides = {};
             invalid.recipe.reducedMotion = true;
-            verifyException(function() { Motion.importRecipe(JSON.stringify(invalid)); });
-            verifyException(function() { Motion.importRecipe(" ".repeat(17000)); });
+            verify(rejected(JSON.stringify(invalid)));
+            verify(rejected(" ".repeat(17000)));
             compare(Motion.changedControls(settings).length, 4);
         }
         function test_island_axes_and_bounded_pose_velocity() {

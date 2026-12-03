@@ -217,26 +217,33 @@ FocusScope {
         morph.stop();
         kineticMorph.stop();
         if (displayWidth === targetWidth && displayHeight === targetHeight) return;
+        if (!moving || !active || !presentationVisible) {
+            displayWidth = targetWidth;
+            displayHeight = targetHeight;
+            morphStartWidth = targetWidth;
+            morphStartHeight = targetHeight;
+            return;
+        }
+        const amount = islandMotion.resolved.islandMorphMomentum;
+        if (amount <= 0) {
+            // Preserve the original default morph exactly.
+            morphStartWidth = displayWidth;
+            morphStartHeight = displayHeight;
+            morph.restart();
+            return;
+        }
         // Start from the painted dimensions, not the hidden overshoot of a
-        // bounded previous plan. A resized screen cannot leak stale geometry.
+        // bounded previous plan. Discard a tangent that points out of the
+        // available screen space even when the previous plan hit it exactly.
         const startW = pill.width, startH = pill.height;
-        const vx = Motion.boundedPoseVelocity(displayWidth, inherited[0] || 0, startW, startW);
-        const vy = Motion.boundedPoseVelocity(displayHeight, inherited[1] || 0, startH, startH);
-        // Equality with the painted size means it was not clipped. Preserve
-        // the tangent only if the displayed value is truly visible.
-        const actualVx = Math.abs(displayWidth - startW) < 0.001 ? inherited[0] || 0 : vx;
-        const actualVy = Math.abs(displayHeight - startH) < 0.001 ? inherited[1] || 0 : vy;
+        const actualVx = Math.abs(displayWidth - startW) < 0.001
+            ? Motion.boundedPoseVelocity(startW, inherited[0] || 0, 0, availableWidth) : 0;
+        const actualVy = Math.abs(displayHeight - startH) < 0.001
+            ? Motion.boundedPoseVelocity(startH, inherited[1] || 0, 0, availableHeight) : 0;
         displayWidth = startW;
         displayHeight = startH;
         morphStartWidth = startW;
         morphStartHeight = startH;
-        if (!moving || !active || !presentationVisible) {
-            displayWidth = targetWidth;
-            displayHeight = targetHeight;
-            return;
-        }
-        const amount = islandMotion.resolved.islandMorphMomentum;
-        if (amount <= 0) { morph.restart(); return; }
         const duration = islandMotion.duration("settle");
         const recipe = Object.assign({}, islandMotion.resolved, {gestureMomentum: 1});
         kineticMorph.start([
