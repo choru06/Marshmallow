@@ -1039,6 +1039,17 @@ Scope {
     }
     function resetMotionOption(key) {
         const defaultValue = Motion.defaultValue(key);
+        if (key === "curveX1" || key === "curveX2") {
+            const points = Motion.customBezier(currentOptions()).slice(0, 4);
+            if (key === "curveX1") {
+                points[0] = defaultValue;
+                points[2] = Math.max(points[2], defaultValue);
+            } else {
+                points[2] = defaultValue;
+                points[0] = Math.min(points[0], defaultValue);
+            }
+            return setCustomBezier(points);
+        }
         return defaultValue !== undefined && setMotionOption(key, defaultValue);
     }
     function exportMotionRecipe(name) { return Motion.exportRecipe(currentOptions(), name); }

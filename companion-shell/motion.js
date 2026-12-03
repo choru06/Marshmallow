@@ -152,6 +152,15 @@ function normalizeOverrides(input) {
         if (value !== "auto") result[item.key] = value;
     });
     if (input.ambientEnabled === false) result.ambientEnabled = false;
+    // Preserve the effective ordered control points in saved/shared recipes.
+    if (result.curveX1 !== undefined || result.curveX2 !== undefined) {
+        var first = result.curveX1 === undefined ? 0.22 : result.curveX1;
+        var second = result.curveX2 === undefined ? 0.28 : result.curveX2;
+        if (first > second) {
+            if (second === 0.22) delete result.curveX1; else result.curveX1 = second;
+            if (first === 0.28) delete result.curveX2; else result.curveX2 = first;
+        }
+    }
     return result;
 }
 

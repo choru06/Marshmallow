@@ -95,10 +95,10 @@ Item {
             show(input);
             verify(editor.visible && editor.enabled);
             const p = editor.points;
-            mousePress(input, editor.x(p[0]), editor.y(p[1]));
-            mouseMove(input, editor.x(0.15), editor.y(0.25), 30, Qt.LeftButton);
+            mousePress(input, editor.plotX(p[0]), editor.plotY(p[1]));
+            mouseMove(input, editor.plotX(0.15), editor.plotY(0.25), 30, Qt.LeftButton);
             compare(config.motionValue("curveY1"), 0.7, "drag must not persist every frame");
-            mouseRelease(input, editor.x(0.15), editor.y(0.25));
+            mouseRelease(input, editor.plotX(0.15), editor.plotY(0.25));
             settleSettings();
             fuzzyCompare(config.motionValue("curveX1"), 0.15, 0.02);
             fuzzyCompare(config.motionValue("curveY1"), 0.25, 0.02);

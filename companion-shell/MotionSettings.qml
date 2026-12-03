@@ -573,28 +573,28 @@ Item {
                         property var draft: null
                         property int grabbed: -1
                         readonly property var points: draft || Recipes.customBezier(studio.options)
-                        readonly property real left: 20
-                        readonly property real right: Math.max(left + 1, width - 20)
-                        readonly property real top: 12
-                        readonly property real bottom: Math.max(top + 1, height - 12)
+                        readonly property real plotLeft 20
+                        readonly property real plotRight Math.max(plotLeft + 1, width - 20)
+                        readonly property real plotTop 12
+                        readonly property real plotBottom Math.max(plotTop + 1, height - 12)
                         readonly property color curveColor: studio.theme.berry
                         readonly property color gridColor: studio.theme.secondary
-                        function x(value) { return left + value * (right - left); }
-                        function y(value) { return top + (1.3 - value) / 1.6 * (bottom - top); }
+                        function plotX(value) { return plotLeft + value * (plotRight - plotLeft); }
+                        function plotY(value) { return plotTop + (1.3 - value) / 1.6 * (plotBottom - plotTop); }
                         function editPoint(px, py) {
                             if (grabbed < 0 || !draft) return;
                             const next = draft.slice();
-                            const rawX = Math.round(100 * (px - left) / (right - left)) / 100;
-                            const rawY = Math.round(100 * (1.3 - 1.6 * (py - top) / (bottom - top))) / 100;
+                            const rawX = Math.round(100 * (px - plotLeft) / (plotRight - plotLeft)) / 100;
+                            const rawY = Math.round(100 * (1.3 - 1.6 * (py - plotTop) / (plotBottom - plotTop))) / 100;
                             next[grabbed] = Recipes.bounded(rawX, 0, grabbed === 0 ? 0 : next[0], grabbed === 0 ? next[2] : 1);
                             next[grabbed + 1] = Recipes.bounded(rawY, 0, -0.3, 1.3);
                             draft = next;
                         }
                         function cancelEdit() { grabbed = -1; draft = null; }
-                        onPointsChanged: curveCanvas.requestPaint()
-                        onCurveColorChanged: curveCanvas.requestPaint()
-                        onGridColorChanged: curveCanvas.requestPaint()
-                        onVisibleChanged: { if (!visible) cancelEdit(); else curveCanvas.requestPaint(); }
+                        onPointsChanged: if (curveCanvas) curveCanvas.requestPaint()
+                        onCurveColorChanged: if (curveCanvas) curveCanvas.requestPaint()
+                        onGridColorChanged: if (curveCanvas) curveCanvas.requestPaint()
+                        onVisibleChanged: { if (!visible) cancelEdit(); else if (curveCanvas) curveCanvas.requestPaint(); }
                         onEnabledChanged: if (!enabled) cancelEdit()
                         Canvas {
                             id: curveCanvas
@@ -609,23 +609,23 @@ Item {
                                 ctx.globalAlpha = 0.25;
                                 ctx.lineWidth = 1;
                                 for (const level of [0, 0.5, 1]) {
-                                    ctx.beginPath(); ctx.moveTo(editor.x(0), editor.y(level));
-                                    ctx.lineTo(editor.x(1), editor.y(level)); ctx.stroke();
+                                    ctx.beginPath(); ctx.moveTo(editor.plotX(0), editor.plotY(level));
+                                    ctx.lineTo(editor.plotX(1), editor.plotY(level)); ctx.stroke();
                                 }
                                 ctx.beginPath();
-                                ctx.moveTo(editor.x(0), editor.y(0)); ctx.lineTo(editor.x(p[0]), editor.y(p[1]));
-                                ctx.moveTo(editor.x(1), editor.y(1)); ctx.lineTo(editor.x(p[2]), editor.y(p[3]));
+                                ctx.moveTo(editor.plotX(0), editor.plotY(0)); ctx.lineTo(editor.plotX(p[0]), editor.plotY(p[1]));
+                                ctx.moveTo(editor.plotX(1), editor.plotY(1)); ctx.lineTo(editor.plotX(p[2]), editor.plotY(p[3]));
                                 ctx.stroke();
                                 ctx.globalAlpha = 1;
                                 ctx.strokeStyle = editor.curveColor;
                                 ctx.lineWidth = 2;
                                 ctx.beginPath();
-                                ctx.moveTo(editor.x(0), editor.y(0));
-                                ctx.bezierCurveTo(editor.x(p[0]), editor.y(p[1]), editor.x(p[2]), editor.y(p[3]), editor.x(1), editor.y(1));
+                                ctx.moveTo(editor.plotX(0), editor.plotY(0));
+                                ctx.bezierCurveTo(editor.plotX(p[0]), editor.plotY(p[1]), editor.plotX(p[2]), editor.plotY(p[3]), editor.plotX(1), editor.plotY(1));
                                 ctx.stroke();
                                 ctx.fillStyle = editor.curveColor;
                                 for (const i of [0, 2]) {
-                                    ctx.beginPath(); ctx.arc(editor.x(p[i]), editor.y(p[i + 1]), 7, 0, Math.PI * 2); ctx.fill();
+                                    ctx.beginPath(); ctx.arc(editor.plotX(p[i]), editor.plotY(p[i + 1]), 7, 0, Math.PI * 2); ctx.fill();
                                 }
                             }
                         }
@@ -636,8 +636,8 @@ Item {
                             preventStealing: true
                             onPressed: mouse => {
                                 const p = curveEditor.points;
-                                const a = Math.hypot(mouse.x - curveEditor.x(p[0]), mouse.y - curveEditor.y(p[1]));
-                                const b = Math.hypot(mouse.x - curveEditor.x(p[2]), mouse.y - curveEditor.y(p[3]));
+                                const a = Math.hypot(mouse.x - curveEditor.plotX(p[0]), mouse.y - curveEditor.plotY(p[1]));
+                                const b = Math.hypot(mouse.x - curveEditor.plotX(p[2]), mouse.y - curveEditor.plotY(p[3]));
                                 if (Math.min(a, b) > 26) { mouse.accepted = false; return; }
                                 curveEditor.grabbed = a <= b ? 0 : 2;
                                 curveEditor.draft = p.slice();
