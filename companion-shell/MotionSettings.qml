@@ -573,10 +573,10 @@ Item {
                         property var draft: null
                         property int grabbed: -1
                         readonly property var points: draft || Recipes.customBezier(studio.options)
-                        readonly property real plotLeft 20
-                        readonly property real plotRight Math.max(plotLeft + 1, width - 20)
-                        readonly property real plotTop 12
-                        readonly property real plotBottom Math.max(plotTop + 1, height - 12)
+                        readonly property real plotLeft: 20
+                        readonly property real plotRight: Math.max(plotLeft + 1, width - 20)
+                        readonly property real plotTop: 12
+                        readonly property real plotBottom: Math.max(plotTop + 1, height - 12)
                         readonly property color curveColor: studio.theme.berry
                         readonly property color gridColor: studio.theme.secondary
                         function plotX(value) { return plotLeft + value * (plotRight - plotLeft); }
