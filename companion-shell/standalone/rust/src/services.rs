@@ -575,6 +575,163 @@ mod tests {
         drop(server);
     }
 
+    const FAKE_WIFI:&str="/org/freedesktop/NetworkManager/Devices/1";
+    const FAKE_PROFILE:&str="/org/freedesktop/NetworkManager/Settings/1";
+    const FAKE_DUPLICATE:&str="/org/freedesktop/NetworkManager/Settings/2";
+    const FAKE_ACTIVE:&str="/org/freedesktop/NetworkManager/ActiveConnection/1";
+    fn path(value:&str)->OwnedObjectPath{OwnedObjectPath::try_from(value).unwrap()}
+    fn text(value:&str)->OwnedValue{OwnedValue::try_from(zbus::zvariant::Value::from(value)).unwrap()}
+    #[derive(Clone)]
+    struct FakeActivation{active:Arc<AtomicBool>,writes:Arc<AtomicUsize>}
+    #[zbus::interface(name="org.freedesktop.NetworkManager")]
+    impl FakeActivation{
+        #[zbus(property)]fn wireless_enabled(&self)->bool{true}
+        #[zbus(property)]fn wireless_hardware_enabled(&self)->bool{true}
+        fn get_devices(&self)->Vec<OwnedObjectPath>{vec![path(FAKE_WIFI)]}
+        #[zbus(property)]fn active_connections(&self)->Vec<OwnedObjectPath>{
+            if self.active.load(Ordering::SeqCst){vec![path(FAKE_ACTIVE)]}else{vec![]}
+        }
+        fn activate_connection(&self,connection:OwnedObjectPath,device:OwnedObjectPath,specific:OwnedObjectPath)->zbus::fdo::Result<OwnedObjectPath>{
+            if connection.as_str()!=FAKE_PROFILE||device.as_str()!="/"||specific.as_str()!="/"{return Err(zbus::fdo::Error::InvalidArgs("wrong profile".into()));}
+            self.writes.fetch_add(1,Ordering::SeqCst);self.active.store(true,Ordering::SeqCst);Ok(path(FAKE_ACTIVE))
+        }
+    }
+    struct FakeSettings(Arc<AtomicBool>);
+    #[zbus::interface(name="org.freedesktop.NetworkManager.Settings")]
+    impl FakeSettings{
+        fn list_connections(&self)->Vec<OwnedObjectPath>{
+            let mut paths=vec![path(FAKE_PROFILE)];
+            if self.0.load(Ordering::SeqCst){paths.push(path(FAKE_DUPLICATE));}paths
+        }
+    }
+    struct FakeProfile;
+    #[zbus::interface(name="org.freedesktop.NetworkManager.Settings.Connection")]
+    impl FakeProfile{
+        fn get_settings(&self)->Settings{
+            HashMap::from([("connection".into(),HashMap::from([("id".into(),text("Saved WiFi")),("type".into(),text("802-11-wireless"))]))])
+        }
+    }
+    struct FakeConnectedDevice(Arc<AtomicBool>);
+    #[zbus::interface(name="org.freedesktop.NetworkManager.Device")]
+    impl FakeConnectedDevice{
+        #[zbus(property)]fn device_type(&self)->u32{2}
+        #[zbus(property)]fn state(&self)->u32{if self.0.load(Ordering::SeqCst){100}else{30}}
+        #[zbus(property)]fn active_connection(&self)->OwnedObjectPath{if self.0.load(Ordering::SeqCst){path(FAKE_ACTIVE)}else{path("/")}}
+    }
+    struct FakeActive;
+    #[zbus::interface(name="org.freedesktop.NetworkManager.Connection.Active")]
+    impl FakeActive{
+        #[zbus(property)]fn connection(&self)->OwnedObjectPath{path(FAKE_PROFILE)}
+        #[zbus(property)]fn state(&self)->u32{2}
+        #[zbus(property)]fn id(&self)->String{"Saved WiFi".into()}
+    }
+
+    fn request(verb:&str,setting:&str)->RadioRequest{
+        RadioRequest::parse(&json!({"version":1,"kind":"device-action","requestId":1,"verb":verb,"setting":setting})).unwrap()
+    }
+    #[tokio::test(flavor="current_thread")]
+    #[ignore = "requires private dbus-daemon"]
+    async fn private_bus_wifi_saved_profile_activation(){
+        let bus=PrivateBus::start();
+        let active=Arc::new(AtomicBool::new(false));
+        let duplicate=Arc::new(AtomicBool::new(false));
+        let writes=Arc::new(AtomicUsize::new(0));
+        let _server=zbus::connection::Builder::address(bus.address.as_str()).unwrap().name(NM).unwrap()
+            .serve_at(NM_PATH,FakeActivation{active:active.clone(),writes:writes.clone()}).unwrap()
+            .serve_at(SETTINGS_PATH,FakeSettings(duplicate.clone())).unwrap()
+            .serve_at(FAKE_PROFILE,FakeProfile).unwrap().serve_at(FAKE_DUPLICATE,FakeProfile).unwrap()
+            .serve_at(FAKE_WIFI,FakeConnectedDevice(active)).unwrap()
+            .serve_at(FAKE_ACTIVE,FakeActive).unwrap().build().await.unwrap();
+        let client=bus.client().await;
+        assert_eq!(radio_action(&client,&request("wifi-connect","Not saved")).await.1,"target-unavailable");
+        duplicate.store(true,Ordering::SeqCst);
+        assert_eq!(radio_action(&client,&request("wifi-connect","Saved WiFi")).await.1,"ambiguous-target");
+        assert_eq!(writes.load(Ordering::SeqCst),0);
+        duplicate.store(false,Ordering::SeqCst);
+        let (value,error)=radio_action(&client,&request("wifi-connect","Saved WiFi")).await;
+        assert_eq!(error,"");
+        assert_eq!(value.unwrap()["wifi"]["name"],"Saved WiFi");
+        assert_eq!(radio_action(&client,&request("wifi-connect","Saved WiFi")).await.1,"");
+        assert_eq!(writes.load(Ordering::SeqCst),1);
+    }
+
+    const FAKE_BT:&str="/org/bluez/hci0/dev_00_11_22_33_44_55";
+    struct FakeAdapter;
+    #[zbus::interface(name="org.bluez.Adapter1")]
+    impl FakeAdapter{#[zbus(property)]fn powered(&self)->bool{true}}
+    #[derive(Clone)]
+    struct FakeBt{connected:Arc<AtomicBool>,paired:Arc<AtomicBool>,writes:Arc<AtomicUsize>}
+    #[zbus::interface(name="org.bluez.Device1")]
+    impl FakeBt{
+        #[zbus(property)]fn paired(&self)->bool{self.paired.load(Ordering::SeqCst)}
+        #[zbus(property)]fn connected(&self)->bool{self.connected.load(Ordering::SeqCst)}
+        #[zbus(property)]fn address(&self)->String{"00:11:22:33:44:55".into()}
+        #[zbus(property)]fn alias(&self)->String{"Fixture headset".into()}
+        fn connect(&self){self.writes.fetch_add(1,Ordering::SeqCst);self.connected.store(true,Ordering::SeqCst);}
+        fn disconnect(&self){self.writes.fetch_add(1,Ordering::SeqCst);self.connected.store(false,Ordering::SeqCst);}
+    }
+    struct FakeBluezManager(FakeBt);
+    #[zbus::interface(name="org.freedesktop.DBus.ObjectManager")]
+    impl FakeBluezManager{
+        fn get_managed_objects(&self)->zbus::fdo::ManagedObjects{
+            let mut result=zbus::fdo::ManagedObjects::new();
+            result.insert(path("/org/bluez/hci0"),HashMap::from([("org.bluez.Adapter1".try_into().unwrap(),HashMap::from([("Powered".into(),OwnedValue::from(true))]))]));
+            result.insert(path(FAKE_BT),HashMap::from([("org.bluez.Device1".try_into().unwrap(),HashMap::from([
+                ("Address".into(),text("00:11:22:33:44:55")),("Alias".into(),text("Fixture headset")),
+                ("Paired".into(),OwnedValue::from(self.0.paired.load(Ordering::SeqCst))),
+                ("Connected".into(),OwnedValue::from(self.0.connected.load(Ordering::SeqCst)))
+            ]))]));
+            result
+        }
+    }
+    #[tokio::test(flavor="current_thread")]
+    #[ignore = "requires private dbus-daemon"]
+    async fn private_bus_bluetooth_paired_device_only(){
+        let bus=PrivateBus::start();
+        let state=FakeBt{connected:Arc::new(AtomicBool::new(false)),paired:Arc::new(AtomicBool::new(false)),writes:Arc::new(AtomicUsize::new(0))};
+        let _server=zbus::connection::Builder::address(bus.address.as_str()).unwrap().name(BLUEZ).unwrap()
+            .serve_at("/",FakeBluezManager(state.clone())).unwrap()
+            .serve_at("/org/bluez/hci0",FakeAdapter).unwrap().serve_at(FAKE_BT,state.clone()).unwrap().build().await.unwrap();
+        let client=bus.client().await;
+        let address="00:11:22:33:44:55";
+        assert_eq!(radio_action(&client,&request("bt-connect",address)).await.1,"target-unavailable");
+        assert_eq!(state.writes.load(Ordering::SeqCst),0);
+        state.paired.store(true,Ordering::SeqCst);
+        let (value,error)=radio_action(&client,&request("bt-connect",address)).await;
+        assert_eq!(error,"");assert_eq!(value.unwrap()["btDevices"][0]["connected"],true);
+        assert_eq!(radio_action(&client,&request("bt-connect",address)).await.1,"");
+        assert_eq!(radio_action(&client,&request("bt-disconnect",address)).await.1,"");
+        assert_eq!(state.writes.load(Ordering::SeqCst),2);
+    }
+
+    struct FakeProfiles{active:Arc<std::sync::Mutex<String>>,writes:Arc<AtomicUsize>}
+    #[zbus::interface(name="org.freedesktop.UPower.PowerProfiles")]
+    impl FakeProfiles{
+        #[zbus(property)]fn active_profile(&self)->String{self.active.lock().unwrap().clone()}
+        #[zbus(property)]fn set_active_profile(&self,value:String)->zbus::Result<()>{
+            self.writes.fetch_add(1,Ordering::SeqCst);*self.active.lock().unwrap()=value;Ok(())
+        }
+        #[zbus(property)]fn profiles(&self)->Vec<Properties>{
+            ["balanced","power-saver"].into_iter().map(|name|HashMap::from([("Profile".into(),text(name))])).collect()
+        }
+    }
+    #[tokio::test(flavor="current_thread")]
+    #[ignore = "requires private dbus-daemon"]
+    async fn private_bus_power_profile_supported_values_only(){
+        let bus=PrivateBus::start();
+        let writes=Arc::new(AtomicUsize::new(0));
+        let _server=zbus::connection::Builder::address(bus.address.as_str()).unwrap().name(PPD).unwrap()
+            .serve_at(PPD_PATH,FakeProfiles{active:Arc::new(std::sync::Mutex::new("balanced".into())),writes:writes.clone()}).unwrap()
+            .build().await.unwrap();
+        let client=bus.client().await;
+        assert_eq!(radio_action(&client,&request("power-profile","performance")).await.1,"target-unavailable");
+        assert_eq!(writes.load(Ordering::SeqCst),0);
+        let (value,error)=radio_action(&client,&request("power-profile","power-saver")).await;
+        assert_eq!(error,"");assert_eq!(value.unwrap()["powerProfile"],"power-saver");
+        assert_eq!(radio_action(&client,&request("power-profile","power-saver")).await.1,"");
+        assert_eq!(writes.load(Ordering::SeqCst),1);
+    }
+
     #[test]
     fn radio_protocol_only_accepts_absolute_allowlisted_actions(){
         let request=json!({"version":1,"kind":"device-action","requestId":1,"verb":"wifi","setting":"on"});

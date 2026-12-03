@@ -177,3 +177,5 @@ The resident system-bus thread accepts bounded, typed device-action requests for
 관리형 실험 로그인 프로필은 private session supervisor를 통해 로그아웃을 요청할 수 있다. 기존 compositor 세션에 붙여 실행하면 로그아웃 기능이 없다. 명시적으로 저장 경고를 확인해야 하며 전체 시스템 전원 종료 및 재부팅은 여전히 차단한다.
 
 독립 모드의 PipeWire 상태/추적기는 출력별 인스턴스 대신 공통 인스턴스를 우선 사용한다. 볼륨과 음소거 요청은 native QML audio 속성으로 전달하고 같은 sink의 관측값을 제한 시간 동안 확인한다(서버의 별도 ACK는 아니다). 요청 후 CLI 재시도는 없다. BlueZ 목록이 살아 있으면 bt-list는 새 프로세스를 시작하지 않으며, Wi-Fi 이벤트가 살아 있으면 idle glance Python 호출을 생략한다. 전체 조회에서는 live sound의 wpctl 호출도 생략한다. 실제 CPU/메모리 절감량은 아직 측정 전이다.
+
+격리된 D-Bus 회귀 테스트를 저장된 Wi-Fi 연결, 페어링된 BlueZ 기기 및 전원 프로필까지 확대했다. 실제 서비스 대신 메모리의 fixture만 변경하며 중복 대상/미등록 기기/미지원 전원 프로필은 호출하지 않는지 검증한다.

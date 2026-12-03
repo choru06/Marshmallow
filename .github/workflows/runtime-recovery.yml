@@ -23,7 +23,7 @@ jobs:
       - name: Private D-Bus radio write regression
         run: |
           command -v dbus-daemon
-          cargo test --locked --manifest-path companion-shell/standalone/rust/Cargo.toml --target-dir "$RUNNER_TEMP/marshmallow-rust" private_bus_wifi_roundtrip -- --ignored
+          cargo test --locked --manifest-path companion-shell/standalone/rust/Cargo.toml --target-dir "$RUNNER_TEMP/marshmallow-rust" private_bus_ -- --ignored
       - name: Standalone QML protocol
         run: node --test tests/test_standalone_logic.js
 
