@@ -11,7 +11,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 
 
 UUID = r"[\da-fA-F]{8}-[\da-fA-F]{4}-[\da-fA-F]{4}-[\da-fA-F]{4}-[\da-fA-F]{12}"
@@ -21,8 +20,16 @@ SHELL_DIR = Path(__file__).resolve().parent
 SESSION = {"lock": "", "logout": "promptLogout", "reboot": "promptReboot", "shutdown": "promptShutDown"}
 
 
-class WindowClosedError(ValueError):
-    pass
+class BridgeError(ValueError):
+    """A failure the shell can explain: a stable code plus a user-facing message."""
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code, self.message = code, message
+
+
+class WindowClosedError(BridgeError):
+    def __init__(self):
+        super().__init__("window-closed", "선택한 창이 닫혔습니다. 다른 창을 고르세요.")
 
 
 def output(args):
@@ -59,6 +66,14 @@ def window_app_id(window_id):
         if isinstance(value, str) and value:
             return Path(value).name.removesuffix(".desktop")
     return ""
+
+
+def window_exists(window_id):
+    """One KWin call: getWindowInfo answers with an empty map for a window that is gone."""
+    fields = dbus("org.kde.KWin", "/KWin", "org.kde.KWin", "getWindowInfo", "s", window_id.removeprefix("0_"))
+    if fields is not None and not isinstance(fields, dict):
+        raise ValueError("Invalid window info")
+    return bool(fields)
 
 
 def windows():
@@ -107,11 +122,41 @@ def quiet(args):
         return ""
 
 
+SYS_BACKLIGHT = Path("/sys/class/backlight")
+# PowerDevil's order: firmware (ACPI) before platform before raw GPU interfaces.
+BACKLIGHT_TYPES = {"firmware": 0, "platform": 1, "raw": 2}
+
+
+def backlight_device():
+    """The backlight KDE would drive, or None to let brightnessctl pick its default."""
+    names = []
+    for line in quiet(["brightnessctl", "-l", "-m", "-c", "backlight"]).splitlines():
+        fields = line.split(",")
+        if len(fields) >= 5 and fields[1] == "backlight" and re.fullmatch(r"[\w.:-]+", fields[0]):
+            names.append(fields[0])
+    if len(names) < 2:
+        return names[0] if names else None
+
+    def rank(name):
+        try:
+            kind = (SYS_BACKLIGHT / name / "type").read_text(encoding="ascii").strip()
+        except (OSError, UnicodeError):
+            kind = ""
+        return BACKLIGHT_TYPES.get(kind, len(BACKLIGHT_TYPES)), names.index(name)
+
+    return min(names, key=rank)
+
+
+def device_args(device):
+    return ["-d", device] if device else []
+
+
 def brightness():
     if not shutil.which("brightnessctl"):
         return None
-    # Machine-readable form: device,class,current,percent%,max
-    fields = quiet(["brightnessctl", "-m"]).strip().split(",")
+    # Machine-readable form: device,class,current,percent%,max. With several backlights
+    # (hybrid GPUs) the default device can be one that does nothing.
+    fields = quiet(["brightnessctl", *device_args(backlight_device()), "-m"]).strip().split(",")
     if len(fields) < 5 or fields[1] != "backlight" or not fields[3].endswith("%"):
         return None
     try:
@@ -123,17 +168,24 @@ def brightness():
 def wifi():
     if not shutil.which("nmcli"):
         return None
-    radio = quiet(["nmcli", "-t", "-f", "WIFI", "radio"]).strip()
-    if radio not in ("enabled", "disabled"):
+    # NetworkManager reports the software switch as enabled even without any
+    # Wi-Fi hardware; a desktop without it must not show a Wi-Fi tile.
+    hardware, _, radio = quiet(["nmcli", "-t", "-f", "WIFI-HW,WIFI", "radio"]).strip().partition(":")
+    if radio not in ("enabled", "disabled") or hardware == "missing":
         return None
-    name = ""
+    name, present = "", False
     for line in quiet(["nmcli", "-t", "-f", "TYPE,STATE,CONNECTION", "device"]).splitlines():
         kind, _, rest = line.partition(":")
         state, _, connection = rest.partition(":")
-        if kind == "wifi" and state == "connected":
+        if kind != "wifi":
+            continue
+        present = True
+        # "connected (externally)" and other "connected (...)" states still name a network.
+        if state.startswith("connected") and not name:
             name = re.sub(r"\\([\\:])", r"\1", connection)
-            break
-    return {"enabled": radio == "enabled", "name": name}
+    if not present:
+        return None
+    return {"enabled": radio == "enabled" and hardware != "disabled", "name": name}
 
 
 def bluetooth():
@@ -150,7 +202,13 @@ def dnd():
     # Plasma keeps "do not disturb until" in its notification settings and watches the file.
     if not (shutil.which("kreadconfig6") and shutil.which("kwriteconfig6")):
         return None
-    until = quiet(["kreadconfig6", *DND]).strip()
+    try:
+        until = output(["kreadconfig6", *DND]).strip()
+    except (OSError, subprocess.SubprocessError):
+        # A failed read is unknown, not "off": the switch must not claim DND is off.
+        return None
+    if not until:
+        return {"enabled": False}
     try:
         # KConfig writes a date as "year,month,day,hour,minute,second".
         if "," in until:
@@ -182,7 +240,13 @@ print(removed + " " + panels().length);
 """
 
 
-def switch_notifier(target):
+def dropped_widgets(reply):
+    """(removed, panels) from the script's printed line, or (None, None) when unreadable."""
+    counts = re.search(r"(\d+) (\d+)", reply or "")
+    return (int(counts[1]), int(counts[2])) if counts else (None, None)
+
+
+def switch_notifier(target, *, startup=False):
     if target == "plasma":
         helper = SHELL_DIR / "notification-center/open_history.py"
         if not helper.is_file():
@@ -191,17 +255,38 @@ def switch_notifier(target):
         return
     if notifier() != "plasma":
         return
-    output(["busctl", "--user", "--auto-start=no", "call", "org.kde.plasmashell", "/PlasmaShell",
-            "org.kde.PlasmaShell", "evaluateScript", "s", DROP_PLASMA_WIDGETS])
+    removed, panels = dropped_widgets(output([
+        "busctl", "--user", "--auto-start=no", "call", "org.kde.plasmashell", "/PlasmaShell",
+        "org.kde.PlasmaShell", "evaluateScript", "s", DROP_PLASMA_WIDGETS]))
     # A running plasmashell keeps the service it already claimed. Restarting it lets the
     # waiting shell take over. Without the widget it does not claim the service again.
-    if quiet(["systemctl", "--user", "is-active", "plasma-plasmashell.service"]).strip() == "active":
-        subprocess.run(["systemctl", "--user", "restart", "plasma-plasmashell.service"],
-                       capture_output=True, timeout=30, check=True)
+    # A panel's system tray hosts its own notifications applet, which the script cannot
+    # reach: restarting then only flashes the desktop and Plasma claims the service again.
+    if startup:
+        # Every shell start runs this. Restart only when a widget was actually removed.
+        if not removed:
+            return
+    elif removed == 0 and panels:
+        raise BridgeError("plasma-panel", "Plasma 패널의 시스템 트레이가 알림을 표시하고 있습니다. "
+                                          "시스템 트레이 설정에서 '알림' 항목을 끄거나 패널을 지운 뒤 다시 시도하세요.")
+    if quiet(["systemctl", "--user", "is-active", "plasma-plasmashell.service"]).strip() != "active":
+        if startup:
+            return
+        # plasmashell runs outside systemd (systemdBoot off, or restarted by hand).
+        raise BridgeError("plasma-not-systemd", "Plasma를 다시 시작해야 셸 알림으로 바뀝니다. "
+                                                "로그아웃했다가 다시 로그인한 뒤 다시 시도하세요.")
+    subprocess.run(["systemctl", "--user", "restart", "plasma-plasmashell.service"],
+                   capture_output=True, timeout=30, check=True)
+
+
+def xdg_home(name, default):
+    """The XDG spec and Qt ignore a relative value; so must every helper reading the same files."""
+    value = os.environ.get(name)
+    return Path(value) if value and Path(value).is_absolute() else Path.home() / default
 
 
 def shell_notifications():
-    config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "marshmallow-touch.json"
+    config = xdg_home("XDG_CONFIG_HOME", ".config") / "marshmallow-touch.json"
     try:
         return json.loads(config.read_text(encoding="utf-8")).get("shellNotifications") is True
     except (OSError, ValueError, AttributeError):
@@ -219,27 +304,23 @@ def status():
         return {key: future.result() for key, future in futures.items()}
 
 
-def capture():
-    if not shutil.which("spectacle"):
-        raise ValueError("Capture tool unavailable")
-    pictures = quiet(["xdg-user-dir", "PICTURES"]).strip() if shutil.which("xdg-user-dir") else ""
-    folder = Path(pictures if pictures and Path(pictures).is_absolute() else Path.home() / "Pictures") / "Screenshots"
-    folder.mkdir(parents=True, exist_ok=True)
-    # Reserve a private, unique file before invoking Spectacle. Two quick taps
-    # must not replace a previous capture or follow a predictable target symlink.
-    fd, name = tempfile.mkstemp(prefix=datetime.now().strftime("marshmallow-%Y%m%d-%H%M%S-"),
-                                suffix=".png", dir=folder)
-    os.close(fd)
-    target = Path(name)
-    try:
-        subprocess.run(["spectacle", "--background", "--nonotify", "--fullscreen", "--output", str(target)],
-                       capture_output=True, timeout=20, check=True)
-        if target.is_symlink() or not target.is_file() or target.stat().st_size == 0:
-            raise ValueError("Capture failed")
-        return {"file": target.name}
-    except BaseException:
-        target.unlink(missing_ok=True)
-        raise
+def lock_session():
+    """Lock the screen. Without a session ID, loginctl resolves the caller's session,
+    which a systemd user unit (Plasma's autostart) does not have before systemd 256."""
+    attempts = []
+    session = os.environ.get("XDG_SESSION_ID", "")
+    if re.fullmatch(r"[\w-]{1,64}", session):
+        attempts.append(["loginctl", "lock-session", session])
+    attempts.append(["busctl", "--user", "call", "org.freedesktop.ScreenSaver", "/ScreenSaver",
+                     "org.freedesktop.ScreenSaver", "Lock"])
+    attempts.append(["loginctl", "lock-session"])
+    for index, command in enumerate(attempts):
+        try:
+            output(command)
+            return
+        except (OSError, subprocess.SubprocessError):
+            if index == len(attempts) - 1:
+                raise
 
 
 def percent(text):
@@ -256,9 +337,16 @@ def shortcut_names():
 
 
 def capabilities():
+    # At login this can run before kglobalaccel or KWin's scripting answer on the bus.
+    # "pending" lists probes that could not be answered yet, as opposed to a feature
+    # that is absent, so the shell can ask again instead of hiding it for the session.
+    pending = []
     try:
         shortcuts = shortcut_names()
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError):
+        shortcuts = []
+        pending.append("shortcuts")
+    except ValueError:
         shortcuts = []
     roots = os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share").split(":")
     modules = [mod for mod in ("kcm_kscreen", "kcm_pulseaudio", "kcm_networkmanagement", "kcm_bluetooth")
@@ -272,13 +360,17 @@ def capabilities():
         ("lock", bool(shutil.which("loginctl"))),
         *((name, any(os.path.isfile(os.path.join(root, "dbus-1/services/org.kde.LogoutPrompt.service")) for root in roots))
           for name in ("logout", "reboot", "shutdown"))) if ready]
+    pairing = pairing_available()
+    if pairing is None:
+        pending.append("pairing")
     return {"shortcuts": [name for name in SHORTCUTS if name in shortcuts], "homeAction": home, "session": session,
             "capture": bool(shutil.which("spectacle")),
-            "modules": modules, "pairing": pairing_available(), "notifications": notification_module,
-            "windowState": window_state_module}
+            "modules": modules, "pairing": pairing is True, "notifications": notification_module,
+            "windowState": window_state_module, "pending": pending}
 
 
 def pairing_available():
+    """True or False, or None while KWin's scripting service does not answer yet."""
     files = ("PairingPanel.qml", "pairing/backend/pairctl.py", "pairing/backend/windowpair.js")
     if not (os.environ.get("WAYLAND_DISPLAY") and os.environ.get("DBUS_SESSION_BUS_ADDRESS")
             and all((SHELL_DIR / path).is_file() for path in files)
@@ -289,6 +381,8 @@ def pairing_available():
         methods = output(["busctl", "--user", "--auto-start=no", "introspect",
                           "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting"])
         return ".loadScript" in methods and ".unloadScript" in methods
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        return None
     except (OSError, subprocess.SubprocessError):
         return False
 
@@ -299,8 +393,8 @@ def main(args):
             # Make sure a Plasma widget left from before does not take the service back.
             if notifier() in ("plasma", ""):
                 try:
-                    switch_notifier("shell")
-                except (OSError, subprocess.SubprocessError):
+                    switch_notifier("shell", startup=True)
+                except (OSError, ValueError, subprocess.SubprocessError):
                     pass
             return None
         helper = SHELL_DIR / "notification-center/open_history.py"
@@ -323,17 +417,18 @@ def main(args):
             raise ValueError("Desktop action unavailable")
         return dbus("org.kde.kglobalaccel", "/component/kwin", "org.kde.kglobalaccel.Component", "invokeShortcut", "s", home)
     if len(args) == 2 and args[0] == "activate" and WINDOW_ID.fullmatch(args[1]):
-        if not any(window["id"] == args[1] for window in windows()):
+        # Validating with a full window list cost several runner queries per tap.
+        if not window_exists(args[1]):
             raise WindowClosedError()
         return dbus("org.kde.KWin", "/WindowsRunner", "org.kde.krunner1", "Run", "ss", args[1], "")
     if len(args) == 2 and args[0] == "close" and WINDOW_ID.fullmatch(args[1]):
-        if not any(window["id"] == args[1] for window in windows()):
+        if not window_exists(args[1]):
             raise WindowClosedError()
         # The runner encodes its action in the ID prefix: 0 activates, 1 asks the window to close.
         return dbus("org.kde.KWin", "/WindowsRunner", "org.kde.krunner1", "Run", "ss", "1_" + args[1][2:], "")
     if len(args) == 2 and args[0] == "session" and args[1] in SESSION:
         if args[1] == "lock":
-            output(["loginctl", "lock-session"])
+            lock_session()
         else:
             # KDE shows its own confirmation screen. Nothing ends without the user's answer there.
             output(["busctl", "--user", "call", "org.kde.LogoutPrompt", "/LogoutPrompt",
@@ -352,13 +447,12 @@ def main(args):
         return status()
     if len(args) == 2 and args[0] == "brightness":
         # Never go close to dark from a touch slider. The screen has to stay readable.
-        output(["brightnessctl", "-q", "set", f"{max(5, percent(args[1]))}%"])
+        level = max(5, percent(args[1]))
+        output(["brightnessctl", "-q", *device_args(backlight_device()), "set", f"{level}%"])
         return status()
     if len(args) == 2 and args[0] == "wifi" and args[1] in ("on", "off"):
         output(["nmcli", "radio", "wifi", args[1]])
         return status()
-    if args in (["capture"], ["capture", ""]):
-        return capture()
     if len(args) == 2 and args[0] == "notifier" and args[1] in ("shell", "plasma"):
         switch_notifier(args[1])
         return status()
@@ -373,6 +467,13 @@ def main(args):
         return status()
     if len(args) == 2 and args[0] == "bluetooth" and args[1] in ("on", "off"):
         output(["bluetoothctl", "power", args[1]])
+        # Several bluez versions exit 0 after "Failed to set power on: org.bluez.Error.Blocked".
+        state = bluetooth()
+        if state is None:
+            raise BridgeError("bluetooth-unavailable", "블루투스 어댑터를 찾을 수 없습니다.")
+        if state["enabled"] != (args[1] == "on"):
+            raise BridgeError("bluetooth-blocked", "블루투스를 켜지 못했습니다. 비행기 모드나 무선 차단 스위치를 확인하세요."
+                              if args[1] == "on" else "블루투스를 끄지 못했습니다. 잠시 후 다시 시도하세요.")
         return status()
     raise ValueError("Unknown action")
 
@@ -380,9 +481,8 @@ def main(args):
 if __name__ == "__main__":
     try:
         print(json.dumps({"ok": True, "value": main(sys.argv[1:])}, ensure_ascii=False))
-    except WindowClosedError:
-        print(json.dumps({"ok": False, "error": "window-closed",
-                          "message": "선택한 창이 닫혔습니다. 다른 창을 고르세요."}, ensure_ascii=False))
+    except BridgeError as err:
+        print(json.dumps({"ok": False, "error": err.code, "message": err.message}, ensure_ascii=False))
         sys.exit(1)
     except (ValueError, IndexError, KeyError, OSError, subprocess.SubprocessError) as err:
         print(json.dumps({"ok": False, "error": type(err).__name__}))

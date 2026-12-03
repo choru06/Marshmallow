@@ -136,6 +136,101 @@ class PairingJournalTests(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), original)
         self.assertEqual(list(self.directory.glob(".pending-*")), [])
 
+    def test_new_journals_carry_a_format_and_unknown_formats_are_refused(self):
+        pairctl.write_state(self.path, self.state)
+        self.assertEqual(json.loads(self.path.read_bytes())["format"], 1)
+        data = copy.deepcopy(self.state)
+        data["format"] = 2
+        self.raw(data)
+        with self.assertRaises(ValueError):
+            pairctl.read_state(self.path, ":1.42")
+
+    def test_unusable_journal_is_set_aside_instead_of_blocking_every_action(self):
+        for bad in ({"owner": ":1.42", "allowed": "x", "active": None}, "symlink"):
+            with self.subTest(bad=bad):
+                for leftover in self.directory.iterdir():
+                    leftover.unlink()
+                target = self.directory / "elsewhere.json"
+                if bad == "symlink":
+                    target.write_text("keep", encoding="utf-8")
+                    self.path.symlink_to(target)
+                    original = None
+                else:
+                    self.raw(bad)
+                    original = self.path.read_bytes()
+                state, aside = pairctl.open_state(self.path, ":1.42")
+                self.assertEqual(state, {"owner": ":1.42", "allowed": [], "active": None})
+                self.assertFalse(os.path.lexists(self.path))
+                self.assertTrue(aside.name.startswith("journal.json.bad-"))
+                if original is not None:
+                    self.assertEqual(aside.read_bytes(), original)
+                else:
+                    self.assertTrue(aside.is_symlink())
+                    self.assertEqual(target.read_text(), "keep")
+        self.assertEqual(pairctl.open_state(self.path, ":1.42")[1], None)
+
+    def test_output_argument_is_validated_and_list_only(self):
+        self.assertEqual(pairctl.parse(["--output", "HDMI-A-1", "list", "2:1"]),
+                         {"action": "list", "ratio": "2:1", "output": "HDMI-A-1"})
+        for args in (["--output", "bad name", "list"], ["--output", "DP-1", "restore"], ["--output"],
+                     ["--output", "-x", "list"]):
+            with self.subTest(args=args):
+                self.assertFalse(pairctl.parse(args)["ok"])
+
+    def test_dbus_failures_anywhere_reply_with_json(self):
+        import sys
+        import types
+        from unittest import mock
+
+        class DBusException(Exception):
+            pass
+
+        class NameExistsException(DBusException):
+            pass
+
+        class BusConnection:
+            def __init__(self, address):
+                pass
+
+            def get_name_owner(self, name):
+                return ":1.5"
+
+            def get_object(self, *args, **kwargs):
+                return object()
+
+        class Interface:
+            def __init__(self, *args):
+                pass
+
+            def GetId(self, timeout=None):
+                return "session"
+
+        def bus_name(*args, **kwargs):
+            raise DBusException("org.freedesktop.DBus.Error.AccessDenied")
+
+        dbus = types.ModuleType("dbus")
+        dbus.DBusException = DBusException
+        dbus.exceptions = types.SimpleNamespace(NameExistsException=NameExistsException, DBusException=DBusException)
+        dbus.bus = types.SimpleNamespace(BusConnection=BusConnection)
+        dbus.Interface = Interface
+        dbus.service = types.ModuleType("dbus.service")
+        dbus.service.BusName = bus_name
+        mainloop = types.ModuleType("dbus.mainloop")
+        glib = types.ModuleType("dbus.mainloop.glib")
+        glib.DBusGMainLoop = lambda set_as_default=False: None
+        gi = types.ModuleType("gi")
+        repository = types.ModuleType("gi.repository")
+        repository.GLib = types.SimpleNamespace()
+        modules = {"dbus": dbus, "dbus.service": dbus.service, "dbus.mainloop": mainloop,
+                   "dbus.mainloop.glib": glib, "gi": gi, "gi.repository": repository}
+        runtime = self.directory / "runtime"
+        runtime.mkdir(mode=0o700)
+        with mock.patch.dict(sys.modules, modules), mock.patch.dict(
+                os.environ, {"XDG_RUNTIME_DIR": str(runtime), "DBUS_SESSION_BUS_ADDRESS": "unix:path=/x"}):
+            result = pairctl.run({"action": "list"})
+        self.assertEqual(result["ok"], False)
+        self.assertEqual(result["code"], "kwin")
+
 
 if __name__ == "__main__":
     unittest.main()

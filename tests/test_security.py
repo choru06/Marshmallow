@@ -43,7 +43,7 @@ class DeviceBridgeTests(unittest.TestCase):
 
     def test_wifi_unescapes_colons_and_backslashes(self):
         with patch.object(bridge.shutil, "which", return_value="nmcli"):
-            with patch.object(bridge, "quiet", side_effect=["enabled\n", r"wifi:connected:작업실\:NAS\\공유" + "\n"]):
+            with patch.object(bridge, "quiet", side_effect=["enabled:enabled\n", r"wifi:connected:작업실\:NAS\\공유" + "\n"]):
                 self.assertEqual(bridge.wifi(), {"enabled": True, "name": "작업실:NAS\\공유"})
 
     def test_malformed_volume_does_not_break_other_status_fields(self):
@@ -61,63 +61,16 @@ class DeviceBridgeTests(unittest.TestCase):
     def test_dnd_accepts_kconfig_and_iso_timestamps(self):
         with patch.object(bridge.shutil, "which", return_value="config-tool"):
             for value in ("9999,1,1,0,0,0", "9999-01-01T00:00:00", "9999-01-01T00:00:00+09:00"):
-                with self.subTest(value=value), patch.object(bridge, "quiet", return_value=value):
+                with self.subTest(value=value), patch.object(bridge, "output", return_value=value):
                     self.assertEqual(bridge.dnd(), {"enabled": True})
 
-    def test_invalid_capture_arguments_have_no_side_effect(self):
-        with patch.object(bridge, "capture") as capture:
-            with self.assertRaises(ValueError):
-                bridge.main(["capture", "unexpected"])
-            capture.assert_not_called()
-
-
-class CaptureTests(unittest.TestCase):
-    def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix="marshmallow-capture-test-")
-        self.addCleanup(temporary.cleanup)
-        self.folder = Path(temporary.name) / "Screenshots"
-        self.folder.mkdir()
-        self.clock = self.enterContext(patch.object(bridge, "datetime"))
-        self.clock.now.return_value = datetime(2026, 12, 2, 12, 0, 0)
-        self.enterContext(patch.object(bridge.shutil, "which", return_value="installed"))
-        self.enterContext(patch.object(bridge, "quiet", return_value=str(self.folder.parent)))
-
-    def write_capture(self, args, **kwargs):
-        target = Path(args[-1])
-        self.assertTrue(target.is_file())
-        self.assertEqual(target.stat().st_mode & 0o777, 0o600)
-        target.write_bytes(b"capture")
-        return subprocess.CompletedProcess(args, 0)
-
-    def test_same_second_captures_are_unique_and_preserve_existing_files(self):
-        old = self.folder / "marshmallow-20261202-120000.png"
-        old.write_bytes(b"previous capture")
-        with patch.object(bridge.subprocess, "run", side_effect=self.write_capture):
-            first = bridge.main(["capture", ""])
-            second = bridge.main(["capture", ""])
-        self.assertNotEqual(first["file"], second["file"])
-        self.assertEqual(old.read_bytes(), b"previous capture")
-        self.assertEqual((self.folder / first["file"]).read_bytes(), b"capture")
-        self.assertEqual((self.folder / second["file"]).read_bytes(), b"capture")
-
-    def test_predictable_symlink_target_is_not_followed(self):
-        victim = self.folder.parent / "keep.txt"
-        victim.write_bytes(b"user document")
-        (self.folder / "marshmallow-20261202-120000.png").symlink_to(victim)
-        with patch.object(bridge.subprocess, "run", side_effect=self.write_capture):
-            bridge.capture()
-        self.assertEqual(victim.read_bytes(), b"user document")
-
-    def test_failed_or_empty_captures_remove_reserved_files(self):
-        def fail(args, **kwargs):
-            Path(args[-1]).write_bytes(b"incomplete")
-            raise subprocess.CalledProcessError(1, args)
-
-        for response in (fail, lambda args, **kwargs: subprocess.CompletedProcess(args, 0)):
-            with self.subTest(response=response), patch.object(bridge.subprocess, "run", side_effect=response):
-                with self.assertRaises((ValueError, subprocess.CalledProcessError)):
-                    bridge.capture()
-            self.assertEqual(list(self.folder.iterdir()), [])
+    def test_capture_is_not_a_bridge_command(self):
+        # capture.py is the only capture implementation; the bridge never runs Spectacle.
+        with patch.object(bridge.subprocess, "run") as run:
+            for args in (["capture"], ["capture", ""], ["capture", "unexpected"]):
+                with self.subTest(args=args), self.assertRaises(ValueError):
+                    bridge.main(args)
+            run.assert_not_called()
 
 
 class RecoveryValidationTests(unittest.TestCase):

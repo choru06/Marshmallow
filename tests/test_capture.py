@@ -294,6 +294,25 @@ class ProcessCancellationTest(unittest.TestCase):
                     process.wait(timeout=5)
 
 
+class ScreenshotFolderTests(unittest.TestCase):
+    def folder(self, reply, home):
+        from unittest import mock
+        result = subprocess.CompletedProcess([], 0, stdout=reply + "\n")
+        with mock.patch.dict(os.environ, {"HOME": str(home)}), \
+                mock.patch.object(capture.shutil, "which", return_value="/usr/bin/xdg-user-dir"), \
+                mock.patch.object(capture.subprocess, "run", return_value=result):
+            return capture.screenshot_folder()
+
+    def test_missing_pictures_entry_falls_back_to_the_pictures_folder(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp).resolve()
+            # xdg-user-dir prints $HOME when user-dirs.dirs has no PICTURES entry.
+            self.assertEqual(self.folder(str(home), home), home / "Pictures/Screenshots")
+            self.assertEqual(self.folder(str(home) + "/", home), home / "Pictures/Screenshots")
+            self.assertEqual(self.folder("relative", home), home / "Pictures/Screenshots")
+            self.assertEqual(self.folder(str(home / "사진"), home), home / "사진/Screenshots")
+
+
 class ScreenWiringTests(unittest.TestCase):
     """The per-output hide handler is production QML; keep its guards in place.
 

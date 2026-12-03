@@ -29,11 +29,13 @@ Scope {
         killDeadline.stop();
         process.command = ["python3", Quickshell.shellPath("../apps/lab/cli.py"), "--request", JSON.stringify(request)];
         process.running = true;
+        launchCheck.restart();
         deadline.restart();
         return true;
     }
     function finish() {
         if (!draining || timingOut || !processFinished || !outputFinished) return;
+        launchCheck.stop();
         deadline.stop();
         killDeadline.stop();
         const requestToken = token;
@@ -74,6 +76,21 @@ Scope {
             transport.exitCode = code;
             transport.exitStatus = status;
             transport.processFinished = true;
+            transport.finish();
+        }
+    }
+    Timer {
+        // A failed executable start (python3 missing from PATH, EAGAIN, E2BIG)
+        // emits neither exited nor streamFinished. Without this the transport
+        // would stay draining, and App Lab unavailable, until the shell restarts.
+        id: launchCheck
+        objectName: "appLabLaunchCheck"
+        interval: 1000
+        onTriggered: {
+            if (!transport.draining || process.running || transport.processFinished) return;
+            transport.exitCode = -1;
+            transport.processFinished = true;
+            transport.outputFinished = true;
             transport.finish();
         }
     }

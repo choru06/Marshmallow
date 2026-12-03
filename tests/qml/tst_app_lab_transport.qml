@@ -22,6 +22,7 @@ Item {
             process.sentSignals = [];
             findChild(transport, "appLabDeadline").stop();
             findChild(transport, "appLabKillDeadline").stop();
+            findChild(transport, "appLabLaunchCheck").stop();
             completed.clear();
         }
         function test_requests_are_an_argument_array_not_a_shell_command() {
@@ -148,6 +149,28 @@ Item {
             process.exited(0, 0);
             compare(completed.count, 2);
             verify(completed.signalArguments[1][1].ok);
+        }
+        function test_failed_start_reports_an_error_and_frees_the_transport() {
+            const check = findChild(transport, "appLabLaunchCheck");
+            verify(transport.run(80, {op: "list"}));
+            verify(check.running);
+            check.triggered();
+            compare(completed.count, 0, "a helper that is still running is left alone");
+            process.running = false;  // The executable never started: no exited, no stream.
+            check.triggered();
+            compare(completed.count, 1);
+            compare(completed.signalArguments[0][0], 80);
+            verify(!completed.signalArguments[0][1].ok);
+            verify(completed.signalArguments[0][1].message.length > 0);
+            verify(transport.available);
+            verify(transport.run(81, {op: "list"}));
+            process.stdout.text = '{"ok":true,"apps":[]}';
+            process.stdout.streamFinished();
+            process.running = false;
+            process.exited(0, 0);
+            compare(completed.count, 2);
+            verify(completed.signalArguments[1][1].ok);
+            verify(!check.running);
         }
         function test_normal_timeout_drain_cancels_the_force_kill() {
             verify(transport.run(70, {op: "list"}));

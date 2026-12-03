@@ -193,7 +193,7 @@ python3 manage.py remove --apply
 python3 touch_session.py remove --apply
 ```
 
-같은 이름의 기존 파일이 있으면 설치를 멈춥니다. 설치 뒤 사용자가 직접 수정하거나 더한 파일이 있으면 제거를 멈추고 해당 경로를 보여줍니다. 선택형 셸 환경설정은 `$XDG_CONFIG_HOME/marshmallow-touch.json`(기본 `~/.config/marshmallow-touch.json`)에 저장합니다. 보관할 필요가 없을 때 이 파일과 압축을 푼 폴더를 지울 수 있습니다.
+같은 이름의 기존 파일이 있으면 설치를 멈춥니다. 설치 뒤 사용자가 직접 수정하거나 파일을 더한 항목(시스템 설정의 색상 편집 포함)은 `보존`으로 표시하고 지우지 않은 채 나머지만 제거합니다. 시스템 설정에서 이미 삭제한 항목은 `이미 없음`으로 표시하고 건너뜁니다. 제거하지 않고 삭제한 항목만 되살리려면 `python3 manage.py install --apply`를 다시 실행하세요. 선택형 셸 환경설정은 `$XDG_CONFIG_HOME/marshmallow-touch.json`(기본 `~/.config/marshmallow-touch.json`)에 저장합니다. 보관할 필요가 없을 때 이 파일과 압축을 푼 폴더를 지울 수 있습니다.
 
 ## 호환성
 

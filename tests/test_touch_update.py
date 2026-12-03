@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
@@ -99,6 +100,15 @@ class TouchUpdateTests(unittest.TestCase):
         self.assertIn("복구할 중단 작업이 없습니다", self.cli("recover").stdout)
         self.cli("recover", "--apply")
         self.assertFalse(self.profile.exists())
+
+    def test_relative_xdg_values_fall_back_like_qt_instead_of_stopping(self):
+        self.install()
+        self.env.update(XDG_DATA_HOME="relative/data", XDG_CONFIG_HOME="relative/config")
+        result = self.cli("status")
+        self.assertIn("설치되지 않음", result.stdout)
+        self.env.update(HOME=str(self.root / "elsewhere"))
+        self.assertIn("설치되지 않음", self.cli("status").stdout)
+        self.cli("status", "--data-home", "relative", code=2)
 
     def test_installed_status_needs_no_distribution_even_with_all_options(self):
         self.install("--autostart", "--desktop-font", "--gtk3")
@@ -682,6 +692,270 @@ session.run()
         self.layout.bundle.rmdir()
         self.cli("update", "--apply")
         self.assert_no_journal()
+
+    def test_autostart_changed_in_system_settings_is_reported_not_fatal(self):
+        # System Settings → Autostart disables an entry by adding Hidden=true,
+        # its properties dialog rewrites it, and its Remove button deletes it.
+        changes = {
+            "hidden": lambda path: path.write_bytes(path.read_bytes() + b"Hidden=true\n"),
+            "chmod": lambda path: path.chmod(0o600 if path.stat().st_mode & 0o7777 != 0o600 else 0o644),
+            "deleted": lambda path: path.unlink(),
+        }
+        for label, change in changes.items():
+            with self.subTest(label):
+                self.install("--autostart", "--desktop-font")
+                change(self.layout.autostart)
+                edited = self.layout.autostart.read_bytes() if label != "deleted" else None
+                before = self.snapshot()
+                status = self.cli("status").stdout
+                self.assertIn("자동 시작", status)
+                self.assertIn("설치 이후 지워진 항목" if label == "deleted" else "설치 이후 바뀐 항목", status)
+                self.assertNotIn("기록과 내용·권한이 일치합니다", status)
+                self.assertIn(str(self.layout.autostart), status)
+                self.assertIn("설치 기록에서 뺌", self.cli("remove").stdout)
+                self.assertEqual(self.snapshot(), before)
+                self.cli("remove", "--apply")
+                self.assertFalse(self.layout.bundle.exists())
+                self.assertFalse(self.layout.fonts.exists())
+                self.assertFalse(self.layout.receipt.exists())
+                if edited is None:
+                    self.assertFalse(self.layout.autostart.exists())
+                else:
+                    self.assertEqual(self.layout.autostart.read_bytes(), edited)
+                    self.layout.autostart.unlink()
+                self.assert_no_journal()
+
+    def test_deleted_autostart_can_be_reinstalled_or_forgotten(self):
+        self.install("--autostart")
+        original = self.layout.autostart.read_bytes()
+        self.layout.autostart.unlink()
+        preview = self.cli("install", "--autostart").stdout
+        self.assertIn("다시 설치 " + str(self.layout.autostart), preview)
+        self.cli("install", "--autostart", "--apply")
+        self.assertEqual(self.layout.autostart.read_bytes(), original)
+        self.assertIn("기록과 내용·권한이 일치합니다", self.cli("status").stdout)
+        # Without the option, an update with nothing else to do only forgets it.
+        self.layout.autostart.unlink()
+        self.cli("update", "--apply")
+        self.assertEqual(set(self.receipt()["units"]), {"bundle"})
+        self.assertIn("기록과 내용·권한이 일치합니다", self.cli("status").stdout)
+        self.assert_no_journal()
+
+    def test_update_keeps_modified_optional_unit_and_updates_the_rest(self):
+        self.install("--autostart", "--gtk3")
+        self.layout.autostart.write_bytes(self.layout.autostart.read_bytes() + b"X-KDE-autostart-phase=2\n")
+        edited = self.layout.autostart.read_bytes()
+        self.write_source("companion-shell/Fixture.qml", "next\n")
+        preview = self.cli("update").stdout
+        self.assertIn("갱신 " + str(self.layout.bundle), preview)
+        self.assertIn("설치 기록에서 뺌 " + str(self.layout.autostart), preview)
+        self.cli("update", "--apply")
+        self.assertEqual(self.layout.autostart.read_bytes(), edited)
+        self.assertEqual((self.layout.bundle / "companion-shell/Fixture.qml").read_text(), "next\n")
+        self.assertNotIn("autostart", self.receipt()["units"])
+        # The user's file is now protected like any other existing file.
+        self.assertIn("사용자 파일을 보존합니다", self.cli("install", "--autostart", "--apply", code=1).stderr)
+        self.cli("remove", "--apply")
+        self.assertEqual(self.layout.autostart.read_bytes(), edited)
+        self.assert_no_journal()
+
+    def test_deleted_bundle_is_reinstalled_and_removable(self):
+        self.install("--desktop-font")
+        shutil.rmtree(self.layout.bundle)
+        status = self.cli("status").stdout
+        self.assertIn("설치 이후 지워진 항목: 터치 셸", status)
+        self.assertIn("다시 설치 " + str(self.layout.bundle), self.cli("update").stdout)
+        self.cli("update", "--apply")
+        self.assertTrue(self.layout.start.is_file())
+        self.assertIn("현재 배포 원본과 같습니다", self.cli("status").stdout)
+        shutil.rmtree(self.layout.bundle)
+        self.cli("remove", "--apply")
+        self.assertFalse(self.layout.fonts.exists())
+        self.assertFalse(self.layout.receipt.exists())
+        self.assert_no_journal()
+
+    def test_receipt_from_earlier_code_is_still_read(self):
+        # Receipts written before this change may also carry an "identity".
+        self.install("--autostart")
+        record = self.receipt()
+        record["units"]["bundle"]["identity"] = [1, 2]
+        self.layout.receipt.write_bytes(session.json_bytes(record))
+        self.assertIn("기록과 내용·권한이 일치합니다", self.cli("status").stdout)
+        self.layout.autostart.unlink()
+        self.cli("remove", "--apply")
+        self.assertFalse(self.layout.bundle.exists())
+        self.assert_no_journal()
+
+    def shift_devices(self, record, boot):
+        def shift(value):
+            return [value[0] + 7, value[1]]
+        record["base"] = shift(record["base"])
+        record["stores"] = {path: shift(value) for path, value in record["stores"].items()}
+        for step in record["steps"]:
+            step["item"]["identity"] = shift(step["item"]["identity"])
+        if boot is None:
+            record.pop("boot", None)
+        else:
+            record["boot"] = boot
+        self.layout.journal.write_bytes(session.json_bytes(record))
+
+    def test_recovery_after_a_reboot_that_renumbers_the_device(self):
+        # Btrfs subvolumes get an anonymous device number in mount order.
+        self.install("--autostart", "--desktop-font")
+        old = self.snapshot(metadata=False)
+        for boot in ("00000000-0000-0000-0000-000000000000", None):
+            with self.subTest(boot=boot):
+                self.write_source("companion-shell/Fixture.qml", str(boot) + "\n")
+                self.interrupt_update("add")
+                record = json.loads(self.layout.journal.read_bytes())
+                self.assertEqual(record["boot"], session.boot_id())
+                same_boot = json.loads(json.dumps(record))
+                self.shift_devices(same_boot, record["boot"])
+                before = self.snapshot()
+                self.cli("recover", "--apply", code=1)
+                self.assertEqual(self.snapshot(), before)
+                self.shift_devices(record, boot)
+                self.cli("recover", "--apply")
+                self.assertEqual(self.snapshot(metadata=False), old)
+                self.assert_no_journal()
+        self.write_source("companion-shell/Fixture.qml", "inode\n")
+        self.interrupt_update("add")
+        record = json.loads(self.layout.journal.read_bytes())
+        record["boot"] = "00000000-0000-0000-0000-000000000000"
+        record["base"][1] += 1
+        self.layout.journal.write_bytes(session.json_bytes(record))
+        self.cli("recover", "--apply", code=1)
+
+    def test_empty_journal_has_a_way_out(self):
+        self.install("--autostart")
+        self.write_source("companion-shell/Fixture.qml", "next\n")
+        self.interrupt_update("remove")
+        stores = sorted(self.profile.rglob(".marshmallow-touch-*"))
+        self.assertTrue(stores)
+        self.layout.journal.write_bytes(b"")
+        before = self.snapshot()
+        for arguments in (("status",), ("recover",), ("recover", "--apply"), ("update", "--apply")):
+            result = self.cli(*arguments, code=1)
+            self.assertIn("비어 있거나 손상", result.stderr)
+            self.assertIn("--discard-damaged-journal", result.stderr)
+            self.assertNotIn("Expecting value", result.stderr)
+            self.assertEqual(self.snapshot(), before)
+        self.cli("recover", "--discard-damaged-journal", code=2)
+        result = self.cli("recover", "--apply", "--discard-damaged-journal")
+        self.assertIn("손상된 복구 기록을 보관했습니다", result.stdout)
+        self.assertFalse(self.layout.journal.exists())
+        self.assertTrue(list(self.layout.base.glob(session.JOURNAL + ".damaged-*")))
+        # The staging folders may hold the previous installation: keep them.
+        self.assertEqual(sorted(self.profile.rglob(".marshmallow-touch-*")), stores)
+        self.assertIn("설치 이후 지워진 항목: 터치 셸", self.cli("status").stdout)
+        self.cli("update", "--apply")
+        self.assertEqual((self.layout.bundle / "companion-shell/Fixture.qml").read_text(), "next\n")
+        self.assertEqual(sorted(self.profile.rglob(".marshmallow-touch-*")), stores)
+        for store in stores:
+            shutil.rmtree(store)
+        # A readable journal is never discarded.
+        self.write_source("companion-shell/Fixture.qml", "later\n")
+        self.interrupt_update("remove")
+        self.cli("recover", "--apply", "--discard-damaged-journal", code=1)
+        self.assertTrue(self.layout.journal.exists())
+
+    def test_copy_killed_before_the_journal_leaves_no_orphan(self):
+        self.install("--desktop-font")
+        self.write_source("companion-shell/Fixture.qml", "next\n")
+        script = """
+import os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import touch_session as session
+real = session.copy_payload
+def copy(payload, dest):
+    real(payload, dest)
+    os._exit(73)
+session.copy_payload = copy
+sys.argv = ['touch_session.py', 'update', '--apply']
+session.run()
+"""
+        result = subprocess.run([sys.executable, "-B", "-c", script, str(self.source)],
+                                env=self.env, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 73, result.stderr)
+        self.assertFalse(self.layout.journal.exists())
+        orphans = list(self.profile.rglob(".marshmallow-touch-*"))
+        self.assertTrue(orphans)
+        personal = self.layout.base / (".marshmallow-touch-" + "f" * 32)
+        personal.mkdir(mode=0o700)
+        (personal / "notes").write_text("keep")
+        intent = self.layout.base / (session.INTENT + "f" * 32)
+        intent.write_bytes(b"")
+        result = self.cli("update", "--apply")
+        self.assertIn(str(personal), result.stderr)
+        self.assertEqual((personal / "notes").read_text(), "keep")
+        self.assertTrue(intent.exists())
+        self.assertFalse(any(path.exists() for path in orphans))
+        self.assertEqual((self.layout.bundle / "companion-shell/Fixture.qml").read_text(), "next\n")
+
+    def test_metadata_reaches_the_disk_before_it_is_published(self):
+        self.install()
+        self.write_source("companion-shell/Fixture.qml", "next\n")
+        events = []
+        real_fsync, real_move, real_replace = os.fsync, session.move_new, os.replace
+        def fsync(fd):
+            events.append(("fsync", os.readlink(f"/proc/self/fd/{fd}")))
+            return real_fsync(fd)
+        def move(src, dst):
+            events.append(("move", str(dst)))
+            return real_move(src, dst)
+        def replace(src, dst):
+            events.append(("replace", str(dst)))
+            return real_replace(src, dst)
+        added, removed, units, raw = self.update_plan()
+        with mock.patch.object(os, "fsync", side_effect=fsync), \
+                mock.patch.object(os, "sync", side_effect=lambda: events.append(("sync",))), \
+                mock.patch.object(os, "replace", side_effect=replace), \
+                mock.patch.object(session, "move_new", side_effect=move):
+            session.transact(self.layout, added, removed, units, raw)
+        journal = str(self.layout.journal)
+        published = events.index(("move", journal))
+        self.assertIn(("sync",), events[:published])
+        self.assertTrue(any(e[0] == "fsync" and "new-journal" in e[1] for e in events[:published]))
+        receipt_slot = str(session.store_for(self.layout, "receipt", "")) + r"[0-9a-f]{32}/\d+"
+        self.assertTrue(any(e[0] == "fsync" and re.fullmatch(receipt_slot, e[1]) for e in events[:published]))
+        self.assertEqual(events[published + 1], ("fsync", str(self.layout.base)))
+        committed = events.index(("replace", journal))
+        self.assertIn(("sync",), events[published + 1:committed])
+        self.assertTrue(events[committed - 1][0] == "fsync")
+        self.assert_no_journal()
+
+    def test_update_and_remove_refuse_while_the_installed_shell_runs(self):
+        self.install("--autostart")
+        self.write_source("companion-shell/Fixture.qml", "next\n")
+        proc = self.root / "proc"
+        def process(pid, *argv):
+            (proc / str(pid)).mkdir(parents=True)
+            (proc / str(pid) / "cmdline").write_bytes(b"\0".join(os.fsencode(a) for a in argv) + b"\0")
+        process(100, "/usr/bin/qs", "--no-duplicate", "--path", str(self.layout.bundle / "companion-shell/shell.qml"))
+        process(200, "/usr/bin/kate", str(self.layout.bundle / "companion-shell/shell.qml"))
+        process(300, "/usr/bin/qs", "--path", str(self.source / "companion-shell/shell.qml"))
+        (proc / "self").mkdir()
+        before = self.snapshot()
+        # In-process runs must never fall back to the developer's own XDG directories.
+        roots = ["--data-home", str(self.layout.data), "--config-home", str(self.layout.config)]
+        with mock.patch.object(session, "PROC", proc), mock.patch.dict(os.environ, {
+                "HOME": str(self.profile), "XDG_DATA_HOME": str(self.layout.data),
+                "XDG_CONFIG_HOME": str(self.layout.config)}):
+            self.assertEqual(session.running_shells(self.layout), [100])
+            for action in ("update", "remove"):
+                with self.subTest(action=action), mock.patch.object(sys, "argv", ["touch_session.py", action, "--apply", *roots]):
+                    with self.assertRaisesRegex(ValueError, "PID 100"):
+                        session.run()
+                    self.assertEqual(self.snapshot(), before)
+            # Changes that leave the bundle alone are not blocked.
+            self.write_source("companion-shell/Fixture.qml", "import QtQuick\nItem {}\n")
+            self.layout.autostart.unlink()
+            with mock.patch.object(sys, "argv", ["touch_session.py", "install", "--autostart", "--apply", *roots]):
+                session.run()
+            self.assertTrue(self.layout.autostart.exists())
+        self.write_source("companion-shell/Fixture.qml", "next\n")
+        self.cli("update", "--apply")
 
 
 if __name__ == "__main__":

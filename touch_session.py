@@ -14,10 +14,12 @@ import shlex
 import shutil
 import sys
 import tempfile
+import time
 import uuid
 
 sys.dont_write_bytecode = True
-from manage import fingerprint, identity, move_new, valid_fingerprint, valid_identity
+from manage import (boot_id, fingerprint, flush_to_disk, identity, move_new, same_boot, same_identity,
+                    sync_directory, valid_fingerprint, valid_identity, write_synced, xdg_home)
 
 SOURCE = Path(__file__).resolve().parent
 VERSION = "0.1.0"
@@ -33,9 +35,16 @@ BUNDLE_FILES = (
 )
 RECEIPT = f".{VERSION}.touch-receipt.json"
 JOURNAL = f".{VERSION}.touch-transaction.json"
+# Written before the first staging folder exists and removed after the
+# transaction ends. One left behind names staging folders from a run that was
+# killed before its journal was published: they hold copies only.
+INTENT = f".{VERSION}.touch-intent-"
+KEPT_INTENT = f".{VERSION}.touch-kept-"
 OPTIONS = {"autostart", "desktop-font", "gtk3"}
 UNIT_LABELS = {"bundle": "터치 셸", "autostart": "자동 시작", "desktop-font": "사용자 글꼴",
                **{"gtk3-" + flavour: "GTK 3 · " + flavour for flavour in FLAVOURS}}
+UNIT_OPTIONS = {"autostart": "--autostart", "desktop-font": "--desktop-font",
+                **{"gtk3-" + flavour: "--gtk3" for flavour in FLAVOURS}}
 
 
 def json_bytes(value):
@@ -191,6 +200,60 @@ def valid_item(item, *, transaction=False):
             and all(type(mode) is int and 0 <= mode <= 0o7777 for mode in item["modes"].values()))
 
 
+def unit_drift(key, path, item):
+    """None while an installed unit matches its receipt, else ("missing"|"modified", signature).
+
+    System Settings rewrites or deletes the autostart entry, and its font and
+    style pages delete user fonts and themes. Those optional units are reported
+    and left to the user. The shell bundle is the installer's own: a change in
+    it still stops every command, but a bundle that is gone can be reinstalled."""
+    if not present(path):
+        return "missing", None
+    if key == "bundle":
+        verify_installed(path, item)
+        return None
+    try:
+        actual = recorded(signature(path))
+    except (OSError, ValueError):  # A symlink or special file took its place.
+        return "modified", None
+    return None if actual == recorded(item) else ("modified", actual)
+
+
+def receipt_drift(layout, units):
+    result = {}
+    for key, item in units.items():
+        state = unit_drift(key, layout.targets[key], item)
+        if state:
+            result[key] = state
+    return result
+
+
+def format_drift(layout, units, drift, details):
+    lines = []
+    for key in layout.targets:
+        if key not in drift:
+            continue
+        state, actual = drift[key]
+        label, path = UNIT_LABELS[key], layout.targets[key]
+        if state == "missing":
+            lines.append(f"설치 이후 지워진 항목: {label} {path}")
+            if key == "bundle":
+                lines.append("  install --apply 또는 update --apply로 다시 설치하거나 remove --apply로 남은 항목을 제거하세요.")
+            else:
+                lines.append(f"  다시 설치하려면 install {UNIT_OPTIONS[key]} --apply를 실행하세요. "
+                             "update --apply와 remove --apply는 이 항목을 설치 기록에서 뺍니다.")
+            continue
+        lines.append(f"설치 이후 바뀐 항목: {label} {path}")
+        if actual is not None:
+            try:
+                lines.append(format_changes(units[key], actual, details, limit=8))
+            except (AttributeError, KeyError, TypeError, ValueError):
+                pass
+        lines.append("  사용자 파일로 보고 덮어쓰거나 지우지 않습니다. "
+                     "update --apply와 remove --apply는 이 항목을 남긴 채 설치 기록에서 뺍니다.")
+    return "\n".join(lines)
+
+
 def verify_installed(path, item):
     actual = recorded(signature(path))
     if actual != recorded(item):
@@ -205,6 +268,10 @@ def verify_installed(path, item):
 
 
 class ConfigurationMismatch(ValueError):
+    pass
+
+
+class DamagedJournal(ValueError):
     pass
 
 
@@ -236,7 +303,7 @@ def sources(layout, requested):
 
 def copy_payload(payload, dest):
     if isinstance(payload, bytes):
-        dest.write_bytes(payload)
+        write_synced(dest, payload)
     elif isinstance(payload, dict):
         dest.mkdir()
         for relative, source in payload.items():
@@ -274,9 +341,9 @@ def load_receipt(layout):
             or any(not valid_item(item) for item in units.values())):
         raise ValueError(f"예상하지 않은 설치 기록입니다. {layout.receipt}")
     for key, item in units.items():
-        path = layout.targets[key]
-        check_parent(path)
-        verify_installed(path, item)
+        check_parent(layout.targets[key])
+    # Only the bundle must be intact; receipt_drift() verifies it.
+    receipt_drift(layout, {"bundle": units["bundle"]})
     return units, raw
 
 
@@ -284,8 +351,10 @@ def plan(layout, action, flags):
     if action == "update":
         require_distribution(layout)
     units, old_receipt = load_receipt(layout)
+    drift = receipt_drift(layout, units)
     if action == "remove":
-        return {}, [key for key in reversed(layout.targets) if key in units], units, old_receipt
+        # Units that are gone or now belong to the user stay as they are.
+        return {}, [key for key in reversed(layout.targets) if key in units and key not in drift], units, old_receipt
     if action in ("update", "status"):
         if not units:
             if action == "update":
@@ -302,25 +371,37 @@ def plan(layout, action, flags):
             installed_options.add("gtk3")
         changed = {}
         for key, payload in sources(layout, installed_options).items():
-            if key not in units:
+            if key not in units or (key in drift and key != "bundle"):
                 continue
             item = source_item(payload)
-            if not matches_source(units[key], item):
+            if key in drift or not matches_source(units[key], item):
                 changed[key] = (payload, item)
-        return changed, list(changed), units, old_receipt
+        # A deleted bundle is reinstalled; there is nothing to move aside.
+        return changed, [key for key in changed if key not in drift], units, old_receipt
     added = {}
     for key, payload in sources(layout, flags).items():
         path = layout.targets[key]
         check_parent(path)
         item = source_item(payload)
-        if key in units:
+        if key in units and key not in drift:
             if not matches_source(units[key], item):
                 raise ValueError(f"배포 원본이 설치된 베타와 다릅니다. 새 배포 폴더에서 update로 갱신하세요. {path}")
             continue
         if present(path):
+            if key in drift:
+                raise ValueError(f"설치 이후 바뀐 파일을 보존합니다. {path}\n"
+                                 "다시 설치하려면 이 파일을 다른 곳에 보관한 뒤 실행하세요.")
             raise ValueError(f"같은 이름의 사용자 파일을 보존합니다. {path}")
+        # Not installed, or installed and then deleted by the user: (re)install it.
         added[key] = (payload, item)
     return added, [], units, old_receipt
+
+
+def forgotten(action, units, drift):
+    """Units an update or install drops from the receipt: gone or taken over by the user."""
+    if action != "update":
+        return set()
+    return {key for key in drift if key in units and key != "bundle"}
 
 
 def store_for(layout, target, token):
@@ -328,16 +409,17 @@ def store_for(layout, target, token):
     return layout.targets[target].parent / (".marshmallow-touch-" + token)
 
 
-def verify_item(path, item):
-    if signature(path) != item:
+def verify_item(path, item, strict=True):
+    actual = signature(path)
+    if recorded(actual) != recorded(item) or not same_identity(actual["identity"], item["identity"], strict):
         raise ValueError(f"내용, 권한 또는 파일 식별 정보가 변경됐습니다. {path}")
 
 
-def stage_item(source, dest, item):
-    verify_item(source, item)
+def stage_item(source, dest, item, strict=True):
+    verify_item(source, item, strict)
     move_new(source, dest)
     try:
-        verify_item(dest, item)
+        verify_item(dest, item, strict)
     except BaseException:
         move_new(dest, source)
         raise
@@ -362,17 +444,43 @@ def remaining(path, item, subpath="."):
     yield path, identity(path)
 
 
+def leftover_stores(layout):
+    parents = {path.parent for path in layout.targets.values()}
+    return sorted(store for parent in parents if parent.is_dir() and not parent.is_symlink()
+                  for store in parent.glob(".marshmallow-touch-*"))
+
+
+def damaged_journal(layout):
+    mark = layout.journal
+    lines = [f"복구 기록이 비어 있거나 손상됐습니다. 기록을 쓰는 도중 전원이 꺼졌을 수 있습니다. {mark}",
+             "어느 단계에서 멈췄는지 알 수 없어 파일을 옮기지 않았습니다."]
+    stores = leftover_stores(layout)
+    if stores:
+        lines.append("임시 폴더(이전 설치본이나 새 파일이 들어 있을 수 있습니다):")
+        lines.extend("  " + str(store) for store in stores)
+    lines.append("손상된 기록을 옆에 보관하고 현재 설치 상태를 다시 점검하려면 새로 받은 배포 폴더에서 실행하세요:")
+    lines.append("  " + shlex.join(["python3", "touch_session.py", "recover", "--apply", "--discard-damaged-journal",
+                                    "--data-home", str(layout.data), "--config-home", str(layout.config)]))
+    return DamagedJournal("\n".join(lines))
+
+
 def recover(layout, *, apply=True):
     mark = layout.journal
     if not present(mark):
         return
     if mark.is_symlink() or not mark.is_file():
         raise ValueError(f"확인할 수 없는 복구 기록입니다. {mark}")
-    record = json.loads(mark.read_bytes())
+    try:
+        record = json.loads(mark.read_bytes())
+    except ValueError:  # Includes an empty file and undecodable bytes.
+        raise damaged_journal(layout) from None
     if isinstance(record, dict) and record.get("format") == "marshmallow-touch-transaction-1":
         check_configuration(layout, record, mark)
+    strict = isinstance(record, dict) and same_boot(record)
     if (not isinstance(record, dict) or record.get("format") != "marshmallow-touch-transaction-1"
-            or record.get("config") != str(layout.config) or record.get("base") != identity(layout.base)
+            or record.get("config") != str(layout.config) or not valid_identity(record.get("base"))
+            or not same_identity(identity(layout.base), record["base"], strict)
+            or not isinstance(record.get("boot", ""), str)
             or not isinstance(record.get("token"), str)
             or not re.fullmatch(r"[0-9a-f]{32}", record["token"])
             or not isinstance(record.get("steps"), list) or not isinstance(record.get("stores"), dict)
@@ -397,7 +505,7 @@ def recover(layout, *, apply=True):
     for store in stores:
         check_parent(store)
         if present(store) and (store.is_symlink() or not store.is_dir()
-                               or identity(store) != record["stores"][str(store)]):
+                               or not same_identity(identity(store), record["stores"][str(store)], strict)):
             raise ValueError(f"다른 임시 디렉터리가 생겼습니다. 보존합니다. {store}")
     for store in stores:
         allowed = {str(i) for i, s in enumerate(steps) if store_for(layout, s["key"], token) == store}
@@ -413,11 +521,12 @@ def recover(layout, *, apply=True):
         check_parent(target)
         if not record["committed"]:
             if step["direction"] == "add" and not present(saved):
-                stage_item(target, saved, item)
+                stage_item(target, saved, item, strict)
             elif step["direction"] == "remove" and present(saved):
-                stage_item(saved, target, item)
+                stage_item(saved, target, item, strict)
     if not record["committed"]:
         # Recovery has finished; cleanup below is independently retryable.
+        flush_to_disk()
         record["committed"] = True
         publish_update(mark, record)
     for i, step in enumerate(steps):
@@ -425,7 +534,7 @@ def recover(layout, *, apply=True):
         if not present(saved):
             continue
         item = step["item"]
-        if identity(saved) != item["identity"]:
+        if not same_identity(identity(saved), item["identity"], strict):
             raise ValueError(f"다른 파일이 임시 경로에 있습니다. 보존합니다. {saved}")
         for entry, original in list(remaining(saved, item)):
             if identity(entry) != original:
@@ -438,22 +547,74 @@ def recover(layout, *, apply=True):
         if present(store):
             store.rmdir()
     mark.unlink()
+    (layout.base / (INTENT + token)).unlink(missing_ok=True)
 
 
 def publish_update(path, record):
     with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".touch-marker-", delete=False) as handle:
         new = Path(handle.name)
         handle.write(json_bytes(record))
+        handle.flush()
+        os.fsync(handle.fileno())
     try:
         os.replace(new, path)
+        sync_directory(path.parent)
     finally:
         new.unlink(missing_ok=True)
 
 
-def transact(layout, added, removed, current, old_receipt):
+def unpublished_store(store):
+    if store.is_symlink() or not store.is_dir():
+        return False
+    info = store.lstat()
+    return (info.st_uid == os.getuid() and info.st_mode & 0o7777 == 0o700
+            and all(re.fullmatch(r"\d+|new-journal", entry.name) for entry in store.iterdir()))
+
+
+def clean_orphans(layout):
+    """Remove staging folders of a run killed before its journal was published.
+
+    Returns the paths kept because they no longer look like this tool's copies."""
+    if present(layout.journal) or not layout.base.is_dir() or layout.base.is_symlink():
+        return []
+    kept = []
+    for intent in sorted(layout.base.iterdir()):
+        if not re.fullmatch(re.escape(INTENT) + r"[0-9a-f]{32}", intent.name):
+            continue
+        if intent.is_symlink() or not intent.is_file():
+            kept.append(intent)
+            continue
+        token = intent.name[len(INTENT):]
+        clean = True
+        for store in sorted({store_for(layout, key, token) for key in layout.targets}):
+            check_parent(store)
+            if not present(store):
+                continue
+            if unpublished_store(store):
+                shutil.rmtree(store)
+            else:
+                clean = False
+                kept.append(store)
+        if clean:
+            intent.unlink()
+    return kept
+
+
+def discard_damaged_journal(layout):
+    """Set an unreadable journal aside. Staging folders are kept for the user to inspect."""
+    aside = layout.journal.with_name(layout.journal.name + time.strftime(".damaged-%Y%m%d-%H%M%S"))
+    move_new(layout.journal, aside)
+    # Staging folders of that run may hold the previous installation: never clean them automatically.
+    for intent in sorted(layout.base.glob(INTENT + "*")):
+        move_new(intent, intent.with_name(KEPT_INTENT + intent.name[len(INTENT):]))
+    sync_directory(layout.base)
+    return aside, leftover_stores(layout)
+
+
+def transact(layout, added, removed, current, old_receipt, forget=()):
     token = uuid.uuid4().hex
     stores, steps = {}, []
-    units = dict(current)
+    units = {key: item for key, item in current.items() if key not in forget}
     if old_receipt is not None:
         previous = signature(layout.receipt)
         if previous["contents"] != content_item(old_receipt):
@@ -461,9 +622,13 @@ def transact(layout, added, removed, current, old_receipt):
     specs = [(k, "remove") for k in removed] + [(k, "add") for k in added]
     if old_receipt is not None:
         specs.append(("receipt", "remove"))
-    if added:
+    if added or forget:
         specs.append(("receipt", "add"))
     published = False
+    layout.base.mkdir(parents=True, exist_ok=True)
+    intent = layout.base / (INTENT + token)
+    write_synced(intent, b"")
+    sync_directory(layout.base)
     try:
         for i, (key, direction) in enumerate(specs):
             destination = layout.targets[key]
@@ -499,9 +664,15 @@ def transact(layout, added, removed, current, old_receipt):
         record = {"format": "marshmallow-touch-transaction-1", "token": token,
                   "base": identity(layout.base), "config": str(layout.config), "steps": steps,
                   "stores": {str(p): original for p, original in stores.items()}, "committed": False}
+        boot = boot_id()
+        if boot:
+            record["boot"] = boot
         draft = store_for(layout, "receipt", token) / "new-journal"
-        draft.write_bytes(json_bytes(record))
+        write_synced(draft, json_bytes(record))
+        # Every staged copy must be on disk before the journal can point at it.
+        flush_to_disk()
         move_new(draft, layout.journal)
+        sync_directory(layout.journal.parent)
         published = True
         for i, step in enumerate(steps):
             key = step["key"]
@@ -509,6 +680,7 @@ def transact(layout, added, removed, current, old_receipt):
             check_parent(target)
             source, dest = (saved, target) if step["direction"] == "add" else (target, saved)
             stage_item(source, dest, step["item"])
+        flush_to_disk()
         record["committed"] = True
         publish_update(layout.journal, record)
     finally:
@@ -518,6 +690,7 @@ def transact(layout, added, removed, current, old_receipt):
             for store, original in stores.items():
                 if identity(store) == original:
                     shutil.rmtree(store)
+            intent.unlink(missing_ok=True)
 
 
 @contextmanager
@@ -544,14 +717,56 @@ def recovery_hint(layout):
 def recovery_guidance(layout):
     try:
         yield
-    except ConfigurationMismatch:
-        # This error already identifies the recorded config root. Do not append
-        # a retry command containing the caller's mismatched config root.
+    except (ConfigurationMismatch, DamagedJournal):
+        # These errors already name their own next step. Do not append a retry
+        # command containing the caller's mismatched config root, or a plain
+        # recover command that would stop on the same damaged journal.
         raise
     except (OSError, ValueError) as error:
         if present(layout.journal):
             raise ValueError(str(error) + "\n" + recovery_hint(layout)) from None
         raise
+
+
+PROC = Path("/proc")
+
+
+def running_shells(layout):
+    """PIDs of Quickshell processes started from the installed bundle."""
+    prefix = str(layout.bundle) + "/"
+    found = []
+    try:
+        entries = list(PROC.iterdir())
+    except OSError:
+        return found
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        try:
+            argv = (entry / "cmdline").read_bytes().split(b"\0")
+        except OSError:
+            continue  # Gone, or another user's process.
+        words = [os.fsdecode(word) for word in argv if word]
+        if words and Path(words[0]).name in ("qs", "quickshell") and any(
+                word.startswith(prefix) for word in words[1:]):
+            found.append(int(entry.name))
+    return sorted(found)
+
+
+def check_shell_stopped(layout, keys):
+    # Quickshell live-reloads its files: replacing the bundle under a running
+    # shell can reload a half-moved tree or mix old QML with new helpers.
+    if "bundle" not in keys:
+        return
+    pids = running_shells(layout)
+    if pids:
+        raise ValueError("설치된 터치 셸이 실행 중입니다 (PID " + ", ".join(map(str, pids)) + "). "
+                         "셸을 종료한 뒤 다시 실행하세요.")
+
+
+def report_kept(kept):
+    for path in kept:
+        print(f"이 도구가 만든 임시 파일로 확인되지 않아 보존했습니다: {path}", file=sys.stderr)
 
 
 def run():
@@ -562,8 +777,10 @@ def run():
     parser.add_argument("--autostart", action="store_true", help="KDE 로그인 자동 시작 설치")
     parser.add_argument("--desktop-font", action="store_true", help="나눔스퀘어라운드 사용자 글꼴 설치")
     parser.add_argument("--gtk3", action="store_true", help="GTK 3 사용자 테마 네 가지 설치")
-    parser.add_argument("--data-home", type=Path, default=Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share"))
-    parser.add_argument("--config-home", type=Path, default=Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"))
+    parser.add_argument("--discard-damaged-journal", action="store_true",
+                        help="recover --apply 전용: 비어 있거나 손상된 복구 기록을 옆에 보관하고 임시 폴더는 남김")
+    parser.add_argument("--data-home", type=Path, default=xdg_home("XDG_DATA_HOME", ".local/share"))
+    parser.add_argument("--config-home", type=Path, default=xdg_home("XDG_CONFIG_HOME", ".config"))
     args = parser.parse_args()
     if not args.data_home.is_absolute() or not args.config_home.is_absolute():
         parser.error("XDG 경로에는 절대 경로를 사용하세요.")
@@ -578,6 +795,8 @@ def run():
         parser.error("status는 읽기 전용입니다. --apply 없이 실행하세요.")
     if args.details and args.action not in ("status", "update"):
         parser.error("--details는 status와 update의 변경 내역을 보여줍니다.")
+    if args.discard_damaged_journal and not (args.action == "recover" and args.apply):
+        parser.error("--discard-damaged-journal은 recover --apply와 함께 사용합니다.")
     layout = Layout(args.data_home.resolve(), args.config_home.resolve())
     if args.action == "update":
         # Reject a self-update before even recovering a pending transaction.
@@ -589,8 +808,24 @@ def run():
     with recovery_guidance(layout), locks(layout, args.apply):
         check_parent(layout.receipt)
         if args.action == "recover":
-            record = recover(layout, apply=False)
+            try:
+                record = recover(layout, apply=False)
+            except DamagedJournal:
+                if not args.discard_damaged_journal:
+                    raise
+                aside, stores = discard_damaged_journal(layout)
+                print("손상된 복구 기록을 보관했습니다:", aside)
+                if stores:
+                    print("임시 폴더는 지우지 않았습니다. 내용을 확인한 뒤 직접 정리하세요:")
+                    for store in stores:
+                        print(" ", store)
+                print("python3 touch_session.py status로 현재 설치 상태를 확인하세요.")
+                return
+            if args.discard_damaged_journal:
+                raise ValueError("복구 기록이 손상되지 않았습니다. --discard-damaged-journal 없이 실행하세요.")
             if record is None:
+                if args.apply:
+                    report_kept(clean_orphans(layout))
                 print("복구할 중단 작업이 없습니다.")
                 return
             print("복구 기록", layout.journal)
@@ -599,6 +834,7 @@ def run():
             print("새 설치·업데이트·제거를 시작하지 않습니다.")
             if args.apply:
                 recover(layout)
+                report_kept(clean_orphans(layout))
                 print("중단 작업의 복구를 완료했습니다.")
             else:
                 print("미리보기입니다. 복구만 적용하려면 recover --apply를 실행하세요.")
@@ -608,17 +844,25 @@ def run():
                 recover(layout, apply=False)
                 raise ValueError(f"중단된 변경이 있습니다. {layout.journal}")
             recover(layout)
+        if args.apply:
+            report_kept(clean_orphans(layout))
         added, removed, current, previous = plan(layout, args.action, flags)
+        drift = receipt_drift(layout, current)
+        forget = forgotten(args.action, current, drift)
         if args.action == "status":
             print("설치 상태:", "설치됨" if current else "설치되지 않음")
             print("대상 버전:", VERSION)
             if current:
                 print("설치 항목:", ", ".join(UNIT_LABELS[key] for key in layout.targets if key in current))
-                print("설치 파일: 기록과 내용·권한이 일치합니다.")
+                if drift:
+                    print(format_drift(layout, current, drift, args.details))
+                else:
+                    print("설치 파일: 기록과 내용·권한이 일치합니다.")
                 print("셸 실행 명령", shlex.join([str(layout.start), "--run"]))
                 for key in added:
                     print("업데이트 가능", layout.targets[key])
-                    print_changes(current[key], added[key][1], args.details)
+                    if key not in drift:
+                        print_changes(current[key], added[key][1], args.details)
                 if SOURCE == layout.bundle:
                     print("설치된 번들의 파일만 검증했습니다. 새 배포본과 비교하지 않았습니다.")
                     print("새로 받은 배포 폴더에서 python3 touch_session.py status --details로 비교하세요.")
@@ -627,18 +871,27 @@ def run():
                 elif not args.details:
                     print("변경 경로는 --details로 확인할 수 있습니다.")
             return
+        if drift:
+            print(format_drift(layout, current, drift, args.details))
         print("셸 실행 명령", shlex.join([str(layout.start), "--run"]))
         for key in added or removed:
-            verb = "갱신" if args.action == "update" else "추가" if added else "제거"
+            reinstall = key in drift and drift[key][0] == "missing"
+            verb = ("다시 설치" if reinstall else "갱신" if args.action == "update"
+                    else "추가" if added else "제거")
             print(verb, layout.targets[key])
-            if args.action == "update":
+            if args.action == "update" and not reinstall:
                 print_changes(current[key], added[key][1], args.details)
+        for key in layout.targets:
+            if key in forget or (args.action == "remove" and key in drift):
+                print("설치 기록에서 뺌", layout.targets[key])
         if args.action == "update" and added and not args.details:
             print("변경 경로는 --details로 확인할 수 있습니다.")
-        if not added and not removed:
+        # A remove always retires the receipt, even when every unit is already gone.
+        if not added and not removed and not forget and not (args.action == "remove" and current):
             print("변경할 설치 항목이 없습니다.")
         elif args.apply:
-            transact(layout, added, removed, current, previous)
+            check_shell_stopped(layout, set(added) | set(removed))
+            transact(layout, added, removed, current, previous, forget)
             print("업데이트를 완료했습니다." if args.action == "update" else "설치를 완료했습니다." if added else "제거를 완료했습니다.")
         else:
             print("미리보기입니다. 실행하려면 --apply를 추가하세요.")

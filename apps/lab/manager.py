@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 
 from . import catalog
 from .file_io import read_regular
@@ -225,6 +226,25 @@ class Manager:
         except OSError:
             pass
 
+    @staticmethod
+    def prune_themes(folder, current, keep=64, min_age=24 * 3600):
+        # One theme folder per profile, palette and template combination: without
+        # pruning the cache grows with every tweak. Keep the most recent ones and
+        # anything used in the last day, which a running app may still read.
+        try:
+            folder = folder.resolve()
+            used = next(parent for parent in current.parents if parent.parent == folder)
+            os.utime(used)
+            themes = [path for path in folder.iterdir()
+                      if re.fullmatch(r"theme-[0-9a-f]{24}", path.name) and not path.is_symlink() and path.is_dir()]
+            themes.sort(key=lambda path: path.stat().st_mtime, reverse=True)
+            cutoff = time.time() - min_age
+            for path in themes[keep:]:
+                if path != used and path.stat().st_mtime < cutoff:
+                    shutil.rmtree(path, ignore_errors=True)
+        except (OSError, StopIteration):
+            pass
+
     def apply_icon(self, entry, token):
         target = self.store.icon_path(token)
         folder = checked_path(self.store.cache / "previews")
@@ -258,10 +278,12 @@ class Manager:
         else:
             if profile["engine"] not in self.support(entry)[0]:
                 raise LabError("unsupported-profile", self.support(entry)[2])
-            plan = build_launch_plan(entry, profile, private_dir(self.store.cache / "themes"),
+            themes = private_dir(self.store.cache / "themes")
+            plan = build_launch_plan(entry, profile, themes,
                                      dark=resolved_dark(profile, dark), palette=palette_for(profile, dark), environment=self.env)
             argv, cwd = plan["argv"], plan.get("cwd") or None
             environment = {**self.env, **plan["env"]}
+            self.prune_themes(themes, Path(plan["styleFile"]))
         try:
             self.spawn(argv, env=environment, cwd=cwd, stdin=subprocess.DEVNULL,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)

@@ -19,7 +19,9 @@ jobs:
           persist-credentials: false
 
       - name: 디자인 생성물 일치 / Generated design
-        run: python3 source/build_design.py --check
+        run: |
+          python3 source/build_design.py --check
+          python3 -B tests/test_build_design.py
 
       - name: 보안과 입력 회귀 검사 / Security and input regressions
         run: |
@@ -125,28 +127,28 @@ jobs:
               fi
             done
 
-      - name: 네이티브 셸 화면 / Native shell sheets
-        # Requires Quickshell and KWin; component coverage runs in the dedicated job below.
-        run: python3 -B tests/shell_smoke.py
+      # tests/shell_smoke.py needs Quickshell and kwin_wayland, which ubuntu-24.04
+      # does not ship; it skipped green here. Run it locally (or with
+      # --require-runtime where both exist). Component coverage runs below.
+
+      - name: 테스트 목록과 Python 3.9 문법 / Test inventory and Python 3.9 syntax
+        run: python3 -B tests/test_ci_coverage.py
 
   shell-components:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      # Pinned like the other jobs; the runner's own Python 3.12 and Node are used.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
       - name: Qt Quick 테스트 런타임 / Qt Quick test runtime
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y libgl1 libegl1
-          python -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1
+          python3 -m venv "$RUNNER_TEMP/marshmallow-components-qt"
+          "$RUNNER_TEMP/marshmallow-components-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1
+          echo "$RUNNER_TEMP/marshmallow-components-qt/bin" >> "$GITHUB_PATH"
       - name: 설정 스키마와 가져오기 / Settings schema and imports
         run: |
           node tests/test_settings_schema.js

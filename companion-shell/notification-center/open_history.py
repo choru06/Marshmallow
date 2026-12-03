@@ -18,8 +18,14 @@ ACCEL = "org.kde.kglobalaccel"
 COMPONENT = "org.kde.kglobalaccel.Component"
 
 
+def xdg_home(name, default):
+    """The XDG spec and Qt ignore a relative value; read the same files Plasma does."""
+    value = os.environ.get(name)
+    return Path(value) if value and Path(value).is_absolute() else Path.home() / default
+
+
 def notification_widget_ids():
-    config_home = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    config_home = xdg_home("XDG_CONFIG_HOME", ".config")
     config = configparser.RawConfigParser(interpolation=None, strict=False)
     try:
         config.read(config_home / "plasma-org.kde.plasma.desktop-appletsrc", encoding="utf-8")
@@ -62,7 +68,7 @@ def applet_labels():
     # A panel's locale can differ from the launcher's. Use the localized names
     # of this exact plugin as installed by Plasma. No translated button guessing.
     labels = {"Notifications"}
-    data_home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+    data_home = xdg_home("XDG_DATA_HOME", ".local/share")
     roots = [data_home, *(Path(root) for root in
              (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":") if root)]
     for root in dict.fromkeys(root for root in roots if root.is_absolute()):

@@ -41,6 +41,10 @@ for file in shell.qml ScreenShell.qml Surface.qml SurfaceShadow.qml Corner.qml C
             weather/VideoWallpaper.qml weather/WallpaperMedia.js \
             ../apps/__init__.py ../apps/lab/__init__.py ../apps/lab/cli.py ../apps/lab/catalog.py ../apps/lab/file_io.py \
             ../apps/lab/icon_renderer.py ../apps/lab/manager.py ../apps/lab/storage.py ../apps/lab/theme_adapter.py \
+            ../apps/run_app.py ../apps/gtk3/gtk.css.in ../source/palettes.json ../source/dark-palettes.json \
+            ../apps/styles/Strawberry.qss ../apps/styles/StrawberryDark.qss ../apps/styles/Cream.qss ../apps/styles/CreamDark.qss \
+            ../apps/styles/Lavender.qss ../apps/styles/LavenderDark.qss ../apps/styles/Mint.qss ../apps/styles/MintDark.qss \
+            ../native-notifications/desktop_history.py \
             icons/apps.svg icons/home.svg icons/windows.svg icons/settings.svg icons/search.svg icons/bell.svg \
             icons/wifi.svg icons/bluetooth.svg icons/next.svg icons/back.svg icons/display.svg icons/battery.svg icons/moon.svg icons/pin.svg icons/lock.svg icons/logout.svg \
             icons/restart.svg icons/power.svg icons/play.svg icons/pause.svg icons/skip-next.svg icons/skip-back.svg icons/timer.svg icons/camera.svg icons/edit.svg icons/help.svg \
@@ -75,5 +79,12 @@ case ${WAYLAND_DISPLAY:-} in
     *) socket=${XDG_RUNTIME_DIR:-}/$WAYLAND_DISPLAY ;;
 esac
 [ -S "$socket" ] || { echo '현재 세션의 Wayland 소켓을 열 수 없습니다.' >&2; exit 1; }
-export QT_QPA_PLATFORM=wayland
+# Apps started from the shell inherit this environment. Pinning plain "wayland"
+# makes Qt 5 apps without qt5-wayland and AppImages with a bundled Qt abort, so
+# keep the user's value, or Qt 6's own Wayland choice, and only add a fallback.
+case ${QT_QPA_PLATFORM:-} in
+    wayland|wayland\;*) ;;
+    "") [ "${XDG_SESSION_TYPE:-}" = wayland ] || export QT_QPA_PLATFORM='wayland;xcb' ;;
+    *) export QT_QPA_PLATFORM="wayland;$QT_QPA_PLATFORM" ;;
+esac
 exec qs --no-duplicate --path "$base/shell.qml"
