@@ -22,7 +22,7 @@ for file in shell.qml ScreenShell.qml Surface.qml SurfaceShadow.qml Corner.qml C
             AppearanceSettings.qml InteractionPreview.qml MotionSettings.qml MotionPreview.qml MotionStyle.qml MotionTransition.qml Launcher.qml Windows.qml TouchButton.qml PointerPull.qml ShellGlyph.qml GlyphCache.js PressSurface.qml Config.qml \
             MaterialSurface.qml MaterialDecoration.qml ThemeStudio.qml ThemeRecipeCard.qml ThemePreview.qml ThemeCatalog.js SettingsSchema.js \
             ThemeEffectsSettings.qml ThemeRoleSettings.qml \
-            AccentSettings.qml AccentPreview.qml AppearanceColors.js CalendarWidget.qml TasksWidget.qml TasksState.qml \
+            AccentPreview.qml AppearanceColors.js CalendarWidget.qml TasksWidget.qml TasksState.qml \
             TimerState.qml DesktopWidgets.qml WidgetBoard.qml WidgetLayout.js WidgetSettings.qml IslandSettings.qml PresetSettings.qml \
             MediaArtwork.qml MediaSeekBar.qml FocusScrollView.qml SheetHandle.qml SwipeGesture.qml gesture.js \
             LauncherLogic.js SettingsLogic.js ActionQueue.js NotificationPolicy.js \

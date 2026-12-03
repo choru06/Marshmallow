@@ -113,7 +113,9 @@ Item {
         }
         pairPanel.setSource(Qt.resolvedUrl("PairingPanel.qml"), {
             theme: theme,
-            capability: true
+            capability: true,
+            // The panel lists the windows of the screen it is shown on.
+            outputName: page.stateModel.targetScreen ? String(page.stateModel.targetScreen.name) : ""
         });
     }
 

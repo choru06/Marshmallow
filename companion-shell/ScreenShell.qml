@@ -281,7 +281,9 @@ Scope {
         onLaunchFailed: message => scene.showNotice(message)
     }
     function togglePinned(entry) {
-        const pins = (theme.pinnedApps || []).slice();
+        // The pending list, so two quick pins keep both.
+        const pending = theme.editingOptions && Array.isArray(theme.editingOptions.pinnedApps) ? theme.editingOptions.pinnedApps : theme.pinnedApps;
+        const pins = (pending || []).slice();
         const at = pins.findIndex(id => String(id).toLowerCase() === String(entry.id).toLowerCase());
         if (at >= 0) pins.splice(at, 1);
         else if (pins.length < 8) pins.push(entry.id);

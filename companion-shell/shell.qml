@@ -21,6 +21,7 @@ ShellRoot {
         longitude: palette.weatherLongitude
         locationName: palette.weatherLocationName
         units: palette.weatherUnits
+        cache: palette.weatherCache
     }
     Process {
         id: prepareNotifications
