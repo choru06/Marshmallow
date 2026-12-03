@@ -437,6 +437,31 @@ Item {
             compare(sample.offset, 0);
             compare(preview.playing, false);
         }
+        function test_timeline_seek_slow_motion_and_accessibility() {
+            const preview = part("motionPreview");
+            preview.mode = "gesture";
+            waitForRendering(studio);
+            const sample = part("motionGesturePreview");
+            verify(part("motionTimeline").visible);
+            verify(part("motionPlaybackRates").visible);
+            sample.playbackRate = 0.25;
+            sample.replay(0);
+            verify(sample.running && sample.trace.duration > 0);
+            const duration = sample.trace.duration;
+            sample.seek(0.5);
+            compare(sample.running, false);
+            compare(sample.playhead, 0.5);
+            fuzzyCompare(sample.modelTime, duration / 2, 0.01);
+            fuzzyCompare(sample.offset, Recipes.samplePlan(sample.lastPlan, duration / 2), 0.01);
+            sample.seek(1);
+            compare(sample.offset, 0);
+            config.setOption("reducedMotion", true);
+            settleSettings();
+            sample.replay(0);
+            compare(sample.running, false);
+            sample.seek(0.2);
+            compare(sample.offset, 0);
+        }
         function test_gesture_preview_real_touch_records_release_without_shell_action() {
             const preview = part("motionPreview");
             preview.mode = "gesture";

@@ -82,7 +82,7 @@ QtObject {
         return Motion.anchoredDragResponse(distance, detent, resolved.gestureResistance, anchor);
     }
 
-    function gestureTime(from, to, velocity, role, applyFactor) {
+    function gestureTime(from, to, velocity, role, applyFactor, referenceDistance) {
         let milliseconds = spatial ? duration(role) : 0;
         if (spatial && applyFactor !== false) {
             // The release is a spatial operation even if ordinary entry/exit
@@ -90,7 +90,7 @@ QtObject {
             const raw = resolved.durations[role] || resolved.durations.settle;
             const scaled = theme && typeof theme.duration === "function"
                 ? theme.duration(raw) : raw / resolved.speed;
-            milliseconds = Motion.gestureDuration(resolved, from, to, velocity, scaled, role);
+            milliseconds = Motion.gestureDuration(resolved, from, to, velocity, scaled, role, referenceDistance);
         }
         return milliseconds;
     }
@@ -105,7 +105,7 @@ QtObject {
         let anchor = reference;
         if (!(Math.abs(to[anchor] - from[anchor]) >= 0.0001))
             anchor = from.findIndex((value, i) => Math.abs(to[i] - value) >= 0.0001);
-        const milliseconds = anchor < 0 ? 0 : gestureTime(from[anchor], to[anchor], velocity[anchor], role);
+        const milliseconds = anchor < 0 ? 0 : gestureTime(from[anchor], to[anchor], velocity[anchor], role, true, anchor === 0 || anchor === 3 ? 1 : 88);
         return from.map((start, i) => Motion.kineticPlan(resolved, start, to[i], velocity[i], milliseconds, role));
     }
 

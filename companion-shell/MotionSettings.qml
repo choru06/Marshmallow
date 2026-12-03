@@ -47,7 +47,7 @@ Item {
         return (base ? base.label : "마시멜로") + " · " + (dessert ? dessert.label : "마시멜로");
     }
     function positionControl(key) {
-        return ["motionStrength", "motionDistance", "elasticity", "damping", "stretch", "pressDepth", "follow", "stagger", "gestureMomentum", "gestureSpring", "springFrequency", "gestureResistance", "gestureSettleFactor", "gestureVelocitySmoothing", "gestureVelocityTiming", "gestureExitFactor"].includes(key) || /Gesture(Spring|Resistance)$/.test(key);
+        return ["motionStrength", "motionDistance", "elasticity", "damping", "stretch", "pressDepth", "follow", "stagger", "gestureMomentum", "gestureSpring", "springFrequency", "gestureResistance", "gestureSettleFactor", "gestureVelocitySmoothing", "gestureDistanceTiming", "gestureVelocityTiming", "gestureExitFactor"].includes(key) || /Gesture(Spring|Resistance)$/.test(key);
     }
     function formatValue(value, unit) {
         return Number(Number(value).toFixed(2)) + (unit || "");

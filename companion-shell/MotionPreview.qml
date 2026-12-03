@@ -325,7 +325,7 @@ Item {
                 theme: preview.theme
                 Layout.fillWidth: true
                 label: "곡선 표시"
-                options: [["position", "위치"], ["velocity", "속도"]]
+                options: [["position", "위치"], ["velocity", "속도"], ["acceleration", "가속도"]]
                 current: inspector.plotMode
                 onChosen: value => inspector.plotMode = value
             }
@@ -335,8 +335,10 @@ Item {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 96
                 readonly property var trace: inspector.trace
-                readonly property bool velocityMode: inspector.plotMode === "velocity"
-                onVelocityModeChanged: if (visible) requestPaint()
+                readonly property string plotMode: inspector.plotMode
+                readonly property bool velocityMode: plotMode === "velocity"
+                readonly property bool accelerationMode: plotMode === "acceleration"
+                onPlotModeChanged: if (visible) requestPaint()
                 readonly property color plotColor: preview.theme.berry
                 readonly property color guideColor: preview.theme.secondary
                 onTraceChanged: if (visible) requestPaint()
@@ -350,17 +352,17 @@ Item {
                     ctx.clearRect(0, 0, width, height);
                     if (!trace || width <= 16 || height <= 16) return;
                     const left = 8, top = 8, w = width - 16, h = height - 16;
-                    const lower = velocityMode ? trace.minVelocity : trace.min;
-                    const upper = velocityMode ? trace.maxVelocity : trace.max;
-                    const samples = velocityMode ? trace.velocities : trace.values;
+                    const lower = accelerationMode ? trace.minAcceleration : velocityMode ? trace.minVelocity : trace.min;
+                    const upper = accelerationMode ? trace.maxAcceleration : velocityMode ? trace.maxVelocity : trace.max;
+                    const samples = accelerationMode ? trace.accelerations : velocityMode ? trace.velocities : trace.values;
                     const span = Math.max(1, upper - lower);
                     function y(value) { return top + h * (upper - value) / span; }
                     ctx.strokeStyle = guideColor;
                     ctx.globalAlpha = 0.32;
                     ctx.lineWidth = 1;
                     ctx.beginPath();
-                    ctx.moveTo(left, y(velocityMode ? 0 : trace.target));
-                    ctx.lineTo(left + w, y(velocityMode ? 0 : trace.target));
+                    ctx.moveTo(left, y(velocityMode || accelerationMode ? 0 : trace.target));
+                    ctx.lineTo(left + w, y(velocityMode || accelerationMode ? 0 : trace.target));
                     ctx.stroke();
                     for (let i = 0; i <= 4; i++) {
                         const x = left + i * w / 4;
@@ -380,7 +382,7 @@ Item {
                         else ctx.lineTo(x, y(samples[i]));
                     }
                     ctx.stroke();
-                    if (trace.duration > 0 && (velocityMode || trace.overshoot > 0)) {
+                    if (trace.duration > 0 && !accelerationMode && (velocityMode || trace.overshoot > 0)) {
                         const time = velocityMode ? trace.peakTime : trace.overshootTime;
                         const value = velocityMode
                             ? (Math.abs(trace.minVelocity) >= Math.abs(trace.maxVelocity) ? trace.minVelocity : trace.maxVelocity)
@@ -392,11 +394,46 @@ Item {
                     }
                 }
             }
+            // Keep the plot static during playback; the lightweight slider
+            // below tracks time without repainting the entire Canvas.
+            Slider {
+                id: timeline
+                objectName: "motionTimeline"
+                Layout.fillWidth: true
+                from: 0
+                to: 1
+                stepSize: 0.001
+                value: gesturePreview.playhead
+                enabled: inspector.trace !== null && inspector.trace.duration > 0
+                Accessible.name: "모션 시간 탐색"
+                onMoved: gesturePreview.seek(value)
+            }
+            Text {
+                Layout.fillWidth: true
+                objectName: "motionTimelineReadout"
+                text: inspector.trace ? Math.round(gesturePreview.modelTime) + " / " + inspector.trace.duration
+                    + " ms · " + Math.round(gesturePreview.modelVelocity) + " px/s · "
+                    + Math.round(gesturePreview.modelAcceleration) + " px/s²" : "재생 후 시간을 탐색할 수 있습니다."
+                color: preview.theme.secondary
+                font.family: preview.theme.fontFamily
+                font.pixelSize: preview.theme.typeScale.caption
+                wrapMode: Text.Wrap
+            }
+            Segmented {
+                objectName: "motionPlaybackRates"
+                theme: preview.theme
+                Layout.fillWidth: true
+                label: "미리보기 재생 속도"
+                options: [["0.1", "0.1×"], ["0.25", "0.25×"], ["0.5", "0.5×"], ["1", "1×"], ["2", "2×"]]
+                current: String(gesturePreview.playbackRate)
+                onChosen: value => gesturePreview.playbackRate = Number(value)
+            }
             Text {
                 objectName: "motionCurveMetrics"
                 Layout.fillWidth: true
                 text: inspector.trace ? "최대 반동 " + inspector.trace.overshoot.toFixed(1) + " px · 최대 속도 "
-                    + Math.round(inspector.trace.peakSpeed) + " px/s (" + Math.round(inspector.trace.peakTime) + " ms)" : "스와이프하거나 재생하여 곡선을 확인하세요."
+                    + Math.round(inspector.trace.peakSpeed) + " px/s (" + Math.round(inspector.trace.peakTime) + " ms)"
+                    + " · 가속도 경계 최대 차이 " + Math.round(inspector.trace.maxAccelerationJump) + " px/s²" : "스와이프하거나 재생하여 곡선을 확인하세요."
                 color: preview.theme.secondary
                 font.family: preview.theme.fontFamily
                 font.pixelSize: preview.theme.typeScale.caption

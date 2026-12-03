@@ -38,6 +38,7 @@ var controls = [
     { key: "gestureResistance", label: "당김 저항", description: "완료 거리를 넘은 움직임을 고무줄처럼 부드럽게 제한합니다. 0이면 선형입니다.", min: 0, max: 2, step: 0.1, defaultValue: 0.4, unit: "×", group: "제스처 물리" },
     { key: "gestureSettleFactor", label: "제스처 정착 시간", description: "손을 놓은 뒤의 이동 시간만 조절합니다. 제스처 판정에는 영향을 주지 않습니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
     { key: "gestureVelocitySmoothing", label: "속도 필터 시간", description: "시각적 관성의 속도 필터입니다. 낮을수록 손끝 반응이 빠르고 높을수록 흔들림이 줄어듭니다. 실제 실행 판정은 그대로입니다.", min: 8, max: 80, step: 4, defaultValue: 32, unit: "ms", group: "제스처 물리" },
+    { key: "gestureDistanceTiming", label: "거리 연동 시간", description: "짧은 복귀는 빠르게, 긴 이동은 여유 있게 정착합니다. 0이면 기존 시간입니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "제스처 물리" },
     { key: "gestureVelocityTiming", label: "속도 연동 시간", description: "목표로 빠르게 움직일수록 정착 시간을 줄입니다. 0이면 정해진 시간을 유지합니다.", min: 0, max: 1, step: 0.05, defaultValue: 0.35, unit: "", group: "제스처 물리" },
     { key: "gestureExitFactor", label: "제스처 퇴장 시간", description: "스와이프로 닫을 때의 이동 시간을 별도로 조절합니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
     { key: "dockGestureSpring", label: "독 반동", description: "이 영역의 제스처 반동에만 적용하는 배수.", min: 0, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 영역별" },
@@ -272,12 +273,20 @@ function sampleKinetic(points, phase) {
 // dimensionless and therefore works for px, scale and reveal progress alike.
 // Keep at least 55% of the configured duration; very fast input must not
 // disappear in a single frame. Moving away never shortens a return.
-function gestureDuration(resolved, from, to, velocity, milliseconds, role) {
+function gestureDuration(resolved, from, to, velocity, milliseconds, role, referenceDistance) {
     var base = bounded(milliseconds, 0, 0, 1600);
     var factor = bounded(resolved.gestureSettleFactor, 1, 0.5, 2);
     if (role === "exit") factor *= bounded(resolved.gestureExitFactor, 1, 0.5, 2);
     base = Math.min(1600, base * factor);
     var delta = to - from;
+    // Bounded square-root distance scaling; referenceDistance is expressed
+    // in the same units as the animated property (px or reveal fraction).
+    var reference = bounded(referenceDistance, 88, 0.0001, 4096);
+    var distanceWeight = bounded(resolved.gestureDistanceTiming, 0, 0, 1);
+    if (distanceWeight > 0 && Number.isFinite(delta)) {
+        var distanceScale = bounded(Math.sqrt(Math.abs(delta) / reference), 1, 0.6, 1.6);
+        base = Math.min(1600, base * (1 + distanceWeight * (distanceScale - 1)));
+    }
     var ratio = Number.isFinite(delta) && Math.abs(delta) > 0.0001 && Number.isFinite(velocity)
         ? Math.min(10000, Math.max(0, (velocity / delta) * (base / 1000))) : 0;
     if (!Number.isFinite(ratio)) ratio = 0;
@@ -365,6 +374,21 @@ function samplePlanVelocity(plan, milliseconds) {
     return derivative * (plan.to - plan.from) * 1000 / plan.duration;
 }
 
+// One-sided, analytic acceleration of the piecewise cubic, in units/s².
+// At a join use the next segment; at completion the stationary pose is zero.
+function samplePlanAcceleration(plan, milliseconds) {
+    if (!plan || plan.duration === 0 || milliseconds >= plan.duration) return 0;
+    var points = plan.curve, segments = points.length / 6;
+    var position = Math.max(0, milliseconds) / plan.duration * segments;
+    var segment = Math.min(segments - 1, Math.floor(position));
+    var t = position - segment, i = segment * 6;
+    var a = segment === 0 ? 0 : points[i - 1];
+    var b = points[i + 1], c = points[i + 3], d = points[i + 5];
+    var second = 6 * ((1 - t) * (c - 2 * b + a) + t * (d - 2 * c + b));
+    var rate = segments * 1000 / plan.duration;
+    return second * (plan.to - plan.from) * rate * rate;
+}
+
 // Stable roots of a quadratic on a unit segment. A near-linear derivative
 // is handled without dividing by a tiny leading coefficient.
 function unitRoots(a, b, c) {
@@ -382,7 +406,9 @@ function unitRoots(a, b, c) {
 // No device frame-rate claim: these are the extrema of the planned curve.
 function planTrace(plan) {
     if (!plan) return null;
-    var values = [], velocities = [];
+    var values = [], velocities = [], accelerations = [];
+    var minAcceleration = 0, maxAcceleration = 0, maxAccelerationJump = 0;
+    var previousEndAcceleration = null;
     var min = Math.min(plan.from, plan.to), max = Math.max(plan.from, plan.to);
     var minVelocity = 0, maxVelocity = 0, peakTime = 0, peak = 0, overshootTime = plan.duration;
     var direction = plan.to >= plan.from ? 1 : -1, overshoot = 0;
@@ -390,6 +416,7 @@ function planTrace(plan) {
         var time = i / 96 * plan.duration;
         values.push(samplePlan(plan, time));
         velocities.push(samplePlanVelocity(plan, time));
+        accelerations.push(samplePlanAcceleration(plan, time));
     }
     if (plan.duration > 0) {
         var points = plan.curve, segments = points.length / 6, delta = plan.to - plan.from;
@@ -399,6 +426,16 @@ function planTrace(plan) {
             var b = points[k + 1], c = points[k + 3], d = points[k + 5];
             // Power basis P(t) = a + B*t + C*t² + D*t³.
             var B = 3 * (b - a), C = 3 * (c - 2 * b + a), D = d - 3 * c + 3 * b - a;
+            var rate = segments * 1000 / plan.duration;
+            var initialAcceleration = 2 * C * delta * rate * rate;
+            var endAcceleration = (2 * C + 6 * D) * delta * rate * rate;
+            minAcceleration = Math.min(minAcceleration, initialAcceleration, endAcceleration);
+            maxAcceleration = Math.max(maxAcceleration, initialAcceleration, endAcceleration);
+            if (previousEndAcceleration !== null)
+                maxAccelerationJump = Math.max(maxAccelerationJump, Math.abs(initialAcceleration - previousEndAcceleration));
+            previousEndAcceleration = endAcceleration;
+            if (segment === segments - 1)
+                maxAccelerationJump = Math.max(maxAccelerationJump, Math.abs(endAcceleration));
             var roots = [0, 1].concat(unitRoots(3 * D, 2 * C, B));
             for (var j = 0; j < roots.length; ++j) {
                 var t = roots[j];
@@ -428,7 +465,9 @@ function planTrace(plan) {
             }
         }
     }
-    return { values: values, velocities: velocities, min: min, max: max, target: plan.to,
+    return { values: values, velocities: velocities, accelerations: accelerations,
+        minAcceleration: minAcceleration, maxAcceleration: maxAcceleration, maxAccelerationJump: maxAccelerationJump,
+        min: min, max: max, target: plan.to,
         minVelocity: minVelocity, maxVelocity: maxVelocity, peakTime: peakTime, overshootTime: overshootTime,
         duration: plan.duration, peakSpeed: peak, overshoot: overshoot,
         initialVelocity: samplePlanVelocity(plan, 0) };
@@ -514,6 +553,7 @@ function resolve(settings, channel) {
         springFrequency: value(settings, "springFrequency"),
         gestureSettleFactor: value(settings, "gestureSettleFactor"),
         gestureVelocitySmoothing: value(settings, "gestureVelocitySmoothing"),
+        gestureDistanceTiming: value(settings, "gestureDistanceTiming"),
         gestureVelocityTiming: value(settings, "gestureVelocityTiming"),
         gestureExitFactor: value(settings, "gestureExitFactor"),
         ambientAmplitude: spatial && value(settings, "ambientEnabled") ? Math.min(0.08, 0.03 * strength * base.ambient * dessert.ambient) : 0,

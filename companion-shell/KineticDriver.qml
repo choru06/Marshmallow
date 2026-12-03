@@ -9,6 +9,7 @@ QtObject {
     id: root
     property real phase: 0
     property int milliseconds: 0
+    property int playbackMilliseconds: 0
     property var plans: []
     readonly property bool running: clock.running
     signal sampled(var values)
@@ -26,13 +27,15 @@ QtObject {
         clock.stop();
         plans = [];
         milliseconds = 0;
+        playbackMilliseconds = 0;
     }
-    function start(nextPlans) {
+    function start(nextPlans, rate) {
         stop();
         const run = generation;
         phase = 0;
         plans = nextPlans.slice();
         milliseconds = plans.reduce((largest, plan) => Math.max(largest, plan.duration), 0);
+        playbackMilliseconds = Math.round(milliseconds / Motion.bounded(rate, 1, 0.1, 2));
         sample(0);
         if (generation !== run) return;
         if (milliseconds > 0) clock.start();
@@ -45,7 +48,7 @@ QtObject {
         property: "phase"
         from: 0
         to: 1
-        duration: root.milliseconds
+        duration: root.playbackMilliseconds
         easing.type: Easing.Linear
         onFinished: {
             const run = root.generation;

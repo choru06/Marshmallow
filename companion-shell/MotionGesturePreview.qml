@@ -17,6 +17,11 @@ Item {
     property real startOffset: 0
     property real lastVelocity: 0
     property var lastPlan: null
+    property real playbackRate: 1
+    property real playhead: 0
+    readonly property real modelTime: lastPlan ? playhead * lastPlan.duration : 0
+    readonly property real modelVelocity: lastPlan ? Motion.samplePlanVelocity(lastPlan, modelTime) : 0
+    readonly property real modelAcceleration: lastPlan ? Motion.samplePlanAcceleration(lastPlan, modelTime) : 0
     readonly property var trace: lastPlan ? Motion.planTrace(lastPlan) : null
     property string status: "좌우로 밀어 보세요"
     readonly property real limit: Math.max(0, (width - sample.width) / 2 - 6)
@@ -37,6 +42,7 @@ Item {
         startOffset = 0;
         lastVelocity = 0;
         lastPlan = null;
+        playhead = 0;
         status = "좌우로 밀어 보세요";
     }
     function release(velocity, committed, direction) {
@@ -47,7 +53,17 @@ Item {
         status = departing ? "완료 · 단조 퇴장" : committed ? "완료 · 체험용 복귀" : "취소 · 정착";
         parkedAtExit = departing && target !== 0;
         lastPlan = style.gesturePlan(resting, target, lastVelocity, departing ? "exit" : "settle");
-        driver.start([lastPlan]);
+        playhead = lastPlan.duration > 0 ? 0 : 1;
+        driver.start([lastPlan], playbackRate);
+    }
+    // Scrubbing never changes settings or sends an actual shell action.
+    function seek(fraction) {
+        if (!lastPlan || swipe.pressed) return;
+        releaseFallback.stop();
+        driver.stop();
+        playhead = Motion.bounded(fraction, 0, 0, 1);
+        resting = style.spatial ? Motion.samplePlan(lastPlan, modelTime) : 0;
+        status = "시간 탐색";
     }
     function finish(committed) {
         const velocity = Math.abs(resting) >= limit ? 0 : swipe.visualVelocity * response.gain;
@@ -71,7 +87,10 @@ Item {
     }
     KineticDriver {
         id: driver
-        onSampled: values => demo.resting = values[0]
+        onSampled: values => {
+            demo.resting = values[0];
+            demo.playhead = demo.lastPlan && demo.lastPlan.duration > 0 ? phase : 1;
+        }
     }
     Rectangle {
         x: 12

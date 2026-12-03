@@ -158,6 +158,38 @@ Item {
             compare(fadeOnly.duration("exit"), 0);
             verify(fadeOnly.gesturePlan(20, 240, 500, "exit").duration > 0);
         }
+        function test_distance_timing_and_analytic_acceleration() {
+            const r = Motion.resolve({motionOverrides: {gestureDistanceTiming: 1, gestureVelocityTiming: 0}}, "sheet");
+            compare(Motion.gestureDuration(r, 88, 0, 0, 300, "settle"), 300);
+            compare(Motion.gestureDuration(r, 8, 0, 0, 300, "settle"), 180);
+            compare(Motion.gestureDuration(r, 880, 0, 0, 300, "settle"), 480);
+            compare(Motion.gestureDuration(r, 0, 1, 0, 300, "enter", 1), 300);
+            const plan = Motion.kineticPlan(r, 88, 0, -400, 300, "settle");
+            const trace = Motion.planTrace(plan);
+            compare(trace.accelerations.length, 97);
+            compare(Motion.samplePlanAcceleration(plan, 300), 0);
+            verify(trace.maxAccelerationJump >= 0);
+            for (let t = 0.5; t < 299; t += 3) {
+                // Skip segment joins, where the cubic acceleration is one-sided.
+                if (Math.abs(t / 12.5 - Math.round(t / 12.5)) < 0.001) continue;
+                const finite = (Motion.samplePlanVelocity(plan, t + 0.001) - Motion.samplePlanVelocity(plan, t - 0.001)) * 500000;
+                const acceleration = Motion.samplePlanAcceleration(plan, t);
+                fuzzyCompare(acceleration, finite, 0.1);
+                verify(acceleration >= trace.minAcceleration - 0.0001 && acceleration <= trace.maxAcceleration + 0.0001);
+            }
+        }
+        function test_kinetic_driver_playback_rate_changes_clock_not_model() {
+            const driver = createTemporaryObject(kineticFactory, root);
+            const plan = Motion.kineticPlan(Motion.resolve({}, "sheet"), 40, 0, 0, 200, "settle");
+            driver.start([plan], 0.25);
+            compare(driver.milliseconds, 200);
+            compare(driver.playbackMilliseconds, 800);
+            driver.stop();
+            driver.start([plan], 2);
+            compare(driver.milliseconds, 200);
+            compare(driver.playbackMilliseconds, 100);
+            tryCompare(driver, "running", false, 500);
+        }
         function test_analytic_trace_bounds_dense_samples() {
             for (const velocity of [-4000, -600, 0, 300, 4000]) {
                 const r = Motion.resolve({motionOverrides: {gestureSpring: 2, damping: 0, springFrequency: 2}}, "sheet");
