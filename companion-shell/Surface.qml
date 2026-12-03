@@ -43,7 +43,7 @@ FocusScope {
     readonly property bool closing: stateModel.page === ""
     readonly property real motionOffset: sheetTransition.poseY
     readonly property real motionOffsetX: sheetTransition.poseX
-    readonly property bool presentationAnimating: sheetTransition.running
+    readonly property bool presentationAnimating: sheetTransition.running || gestureDeparture.running
     MotionTransition {
         id: sheetTransition
         objectName: "sheetMotionTransition"
@@ -114,6 +114,12 @@ FocusScope {
         id: horizontalRebound
         onSampled: values => view.restingX = values[0]
     }
+    // Keep the presentation alive until the pulled sheet has actually cleared
+    // its edge, even if its independent opacity/reveal finished earlier.
+    KineticDriver {
+        id: gestureDeparture
+        onSampled: values => view.closingOffset = values[0]
+    }
     Connections {
         target: view.dismissGesture
         function onPressedChanged() {
@@ -154,6 +160,7 @@ FocusScope {
         if (lowerGrip) lowerGrip.gesture.cancel();
         if (backSwipe) backSwipe.cancel();
         gestureClosing = false;
+        gestureDeparture.stop();
         closingOffset = 0;
         verticalRebound.stop();
         horizontalRebound.stop();
@@ -164,12 +171,35 @@ FocusScope {
     }
     function dismissFromGrip() {
         if (operationBusy) return;
+        const fromSwipe = dismissGesture.finishing && dismissGesture.translation !== 0;
+        const velocity = dismissGesture.visualVelocity * verticalResponse.gain;
         closingOffset = liveY;
         gestureClosing = true;
+        verticalRebound.stop();
+        if (fromSwipe && positionalMotion) {
+            // Start at the exact released pose and fly toward the same edge.
+            // A swipe remains directional even with a zoom/fade entry recipe.
+            const distance = Math.max(Math.abs(closingOffset), panel.height + inset + shadowPadding);
+            const destination = (fromTop ? -1 : 1) * distance;
+            gestureDeparture.start([motion.gesturePlan(closingOffset, destination, velocity, "exit")]);
+        }
         closePage();
     }
-    function goBack() {
-        if (sub && !operationBusy) stateModel.openPage(backPage);
+    function goBack(fromSwipe) {
+        if (!sub || operationBusy) return;
+        const previousPage = stateModel.page;
+        const carry = fromSwipe === true && positionalMotion ? liveX : 0;
+        const velocity = carry > 0 && carry < panel.width * 0.35 ? backSwipe.visualVelocity * horizontalResponse.gain : 0;
+        stateModel.openPage(backPage);
+        // Changing pages cancels old gestures synchronously. Hand the released
+        // horizontal pose back to the *new* page, rather than replaying a second
+        // canned slide from a different position.
+        if (fromSwipe === true && stateModel.page !== previousPage && positionalMotion) {
+            pageSlide.stop();
+            pageOffset = 0;
+            restingX = carry;
+            returnHorizontal(velocity);
+        }
     }
     // Rotation, interruption and a new page never complete an old gesture.
     onWidthChanged: cancelGestures()
@@ -331,7 +361,7 @@ FocusScope {
                         axis: Qt.Horizontal
                         direction: 1
                         commitDistance: Math.min(100, panel.width * 0.25)
-                        onCommitted: view.goBack()
+                        onCommitted: view.goBack(true)
                     }
                     ColumnLayout {
                         id: titleColumn

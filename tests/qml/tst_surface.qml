@@ -158,6 +158,24 @@ Item {
             compare(state.page, "");
             verify(surface.closingOffset < -80, "release position is preserved during exit");
         }
+        function test_committed_pull_keeps_pose_and_clears_its_own_edge() {
+            theme.durationLimit = 1200;
+            theme.motionOverrides = {sheetFactor: 2, gestureSettleFactor: 1.5};
+            const touch = begin(grip(), 0, -120);
+            const held = surface.dragY;
+            wait(180);
+            release(touch);
+            compare(state.page, "");
+            fuzzyCompare(surface.closingOffset, held, 2);
+            verify(surface.presentationAnimating, "the closing surface stays alive");
+            wait(80);
+            verify(surface.closingOffset < held, "the sheet continues toward the pull edge");
+            tryVerify(() => !surface.presentationAnimating, 2500);
+            verify(surface.closingOffset <= -surface.panelBounds.height, "the sheet is fully off its edge");
+            state.openPage("controls");
+            compare(surface.closingOffset, 0);
+            compare(surface.dragY, 0);
+        }
         function test_downward_app_sheet_dismisses() {
             state.openPage("apps");
             wait(100);
@@ -172,8 +190,11 @@ Item {
             const back = findChild(surface, "sheetBackGesture");
             const touch = begin(back, 125, 0);
             verify(surface.dragX > 30);
+            const held = surface.dragX;
             release(touch);
             compare(state.page, "controls");
+            fuzzyCompare(surface.dragX, held, 2);
+            tryCompare(surface, "dragX", 0, 2000);
         }
         function test_reduced_motion_keeps_the_gesture() {
             theme.reducedMotion = true;
