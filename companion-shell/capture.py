@@ -92,15 +92,54 @@ def stop_child(process):
         process.wait(timeout=2)
 
 
-def capture(mode, pointer):
+def select_region(executable):
+    """Read slurp's rectangle only; never interpolate it into a shell command."""
+    process = subprocess.Popen([executable], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, start_new_session=True)
+    expires = time.monotonic() + CAPTURE_TIMEOUT
+    try:
+        while True:
+            if CANCEL_REQUESTED:
+                raise CaptureCancelled()
+            remaining = expires - time.monotonic()
+            if remaining <= 0:
+                raise CaptureError("timeout", "2분 안에 영역을 선택하지 못했습니다.")
+            try:
+                data, _ = process.communicate(timeout=min(0.2, remaining))
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        if process.returncode != 0:
+            raise CaptureCancelled()
+        try:
+            geometry = data.decode("ascii").strip()
+        except UnicodeError as error:
+            raise CaptureError("invalid-region", "선택한 영역을 확인하지 못했습니다.") from error
+        if not re.fullmatch(r"-?\d{1,6},-?\d{1,6} [1-9]\d{0,5}x[1-9]\d{0,5}", geometry):
+            raise CaptureError("invalid-region", "선택한 영역을 확인하지 못했습니다.")
+        return geometry
+    finally:
+        stop_child(process)
+
+
+def capture(mode, pointer, *, standalone=False, output_name=""):
     # Validate before looking up commands, creating folders, or allocating files.
     if mode not in MODES or pointer not in ("true", "false"):
         raise CaptureError("invalid-options", "캡처 범위와 포인터 설정을 다시 선택하세요.")
     if CANCEL_REQUESTED:
         raise CaptureCancelled()
-    executable = shutil.which("spectacle")
-    if not executable:
-        raise CaptureError("unavailable", "Spectacle을 설치한 뒤 다시 시도하세요.")
+    if standalone:
+        if mode == "window" or (mode == "current" and (not output_name or len(output_name) > 128
+                or any(ord(char) < 32 or ord(char) == 127 for char in output_name))):
+            raise CaptureError("invalid-options", "독립 세션의 캡처 범위를 확인하세요.")
+        executable = shutil.which("grim")
+        selector = shutil.which("slurp") if mode == "region" else None
+        if not executable or (mode == "region" and not selector):
+            raise CaptureError("unavailable", "grim과 slurp를 설치한 뒤 다시 시도하세요.")
+    else:
+        executable = shutil.which("spectacle")
+        if not executable:
+            raise CaptureError("unavailable", "Spectacle을 설치한 뒤 다시 시도하세요.")
     folder = screenshot_folder()
     folder.mkdir(parents=True, exist_ok=True)
     fd, name = tempfile.mkstemp(prefix=datetime.now().strftime("marshmallow-%Y%m%d-%H%M%S-"),
@@ -112,10 +151,20 @@ def capture(mode, pointer):
     try:
         # --new-instance keeps this job independent of an already-open Spectacle.
         # Otherwise a client can forward the request and exit before the file exists.
-        command = [executable, "--new-instance", "--background", "--nonotify", MODES[mode]]
-        if pointer == "true":
-            command.append("--pointer")
-        command.extend(["--output", str(target)])
+        if standalone:
+            command = [executable]
+            if pointer == "true":
+                command.append("-c")
+            if mode == "current":
+                command.extend(["-o", output_name])
+            elif mode == "region":
+                command.extend(["-g", select_region(selector)])
+            command.append(str(target))
+        else:
+            command = [executable, "--new-instance", "--background", "--nonotify", MODES[mode]]
+            if pointer == "true":
+                command.append("--pointer")
+            command.extend(["--output", str(target)])
         process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                    stderr=subprocess.DEVNULL, start_new_session=True)
         expires = time.monotonic() + CAPTURE_TIMEOUT
@@ -131,7 +180,7 @@ def capture(mode, pointer):
             except subprocess.TimeoutExpired:
                 continue
         if exit_code != 0:
-            raise CaptureError("capture-failed", "캡처하지 못했습니다. Spectacle과 화면 연결을 확인하세요.")
+            raise CaptureError("capture-failed", "캡처하지 못했습니다. 캡처 도구와 화면 연결을 확인하세요.")
         # Escape in Spectacle's region selector exits normally without an image.
         if mode == "region" and target.is_file() and not target.is_symlink() and target.stat().st_size == 0:
             raise CaptureCancelled()
@@ -238,6 +287,8 @@ def copy_image(filename):
 
 
 def main(args):
+    if len(args) == 4 and args[0] == "capture-wayland":
+        return capture(args[1], args[2], standalone=True, output_name=args[3])
     if len(args) == 3 and args[0] == "capture":
         return capture(args[1], args[2])
     if len(args) == 3 and args[0] == "open":

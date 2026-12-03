@@ -59,7 +59,7 @@ Item {
             Caption {
                 objectName: "captureUnavailable"
                 visible: !panel.captureState.available
-                text: "Spectacle이 없어 캡처할 수 없습니다. 설치한 뒤 셸을 다시 여세요."
+                text: panel.captureState.standaloneMode ? "grim과 slurp를 설치한 뒤 셸을 다시 여세요." : "Spectacle이 없어 캡처할 수 없습니다. 설치한 뒤 셸을 다시 여세요."
                 color: panel.theme.ink
             }
             Caption { text: "범위" }
@@ -69,7 +69,7 @@ Item {
                 columnSpacing: 8
                 rowSpacing: 8
                 Repeater {
-                    model: [["full", "전체 화면"], ["current", "현재 화면"], ["region", "영역 선택"], ["window", "활성 창"]]
+                    model: [["full", "전체 화면"], ["current", "현재 화면"], ["region", "영역 선택"], ["window", "활성 창"]].filter(row => !panel.captureState.standaloneMode || row[0] !== "window")
                     TouchButton {
                         required property var modelData
                         objectName: "captureMode_" + modelData[0]

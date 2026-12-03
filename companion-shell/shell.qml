@@ -26,7 +26,7 @@ ShellRoot {
     Process {
         id: prepareNotifications
         command: ["python3", Quickshell.shellPath("bridge.py"), "prepare-notifications"]
-        running: true
+        running: !root.standaloneMode
     }
     BlurMonitor { id: blurMonitor; wanted: palette.usesBackdropBlur }
     QtObject { id: focusHold; property int count: 0 }
@@ -43,6 +43,7 @@ ShellRoot {
     }
     NotifierState {
         id: notifier
+        standaloneMode: root.standaloneMode
         theme: palette
         deviceState: devices
         preparing: prepareNotifications.running
@@ -62,7 +63,7 @@ ShellRoot {
         }
     }
     SystemClock { id: minuteClock; precision: SystemClock.Minutes }
-    CaptureState { id: sharedCapture }
+    CaptureState { id: sharedCapture; standaloneMode: root.standaloneMode; outputName: root.activeOutput }
     // One player choice for every output. A missing MPRIS service only hides media.
     Loader { id: playerChoice; source: Quickshell.shellPath("MediaState.qml") }
     // Plasma's task model for the dock (window cycling, counts, closing) and

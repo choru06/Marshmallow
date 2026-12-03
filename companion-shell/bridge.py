@@ -526,6 +526,11 @@ def shortcut_names():
 
 
 def capabilities():
+    if os.environ.get("MARSHMALLOW_STANDALONE") == "1":
+        return {"shortcuts": [], "homeAction": "", "session": [],
+                "capture": bool(shutil.which("grim") and shutil.which("slurp")),
+                "modules": [], "pairing": False, "notifications": False,
+                "windowState": False, "pending": []}
     # At login this can run before kglobalaccel or KWin's scripting answer on the bus.
     # "pending" lists probes that could not be answered yet, as opposed to a feature
     # that is absent, so the shell can ask again instead of hiding it for the session.
@@ -578,6 +583,8 @@ def pairing_available():
 
 def main(args):
     if args == ["prepare-notifications"]:
+        if os.environ.get("MARSHMALLOW_STANDALONE") == "1":
+            return None
         if shell_notifications():
             # Make sure a Plasma widget left from before does not take the service back.
             if notifier() in ("plasma", ""):

@@ -585,6 +585,10 @@ Scope {
         runAction("settings", moduleName);
     }
     function runAction(verb, arg) {
+        if (standaloneMode && ["home", "shortcut", "settings", "session", "notifier", "dnd"].includes(verb)) {
+            actionMessage = "이 독립 세션에서 아직 지원하지 않는 작업입니다.";
+            return;
+        }
         if (standaloneMode && (verb === "activate" || verb === "close")) {
             if (!standaloneMonitor || !taskMonitor.windowAction(verb, arg, scene))
                 actionMessage = "창 작업을 시작할 수 없습니다.";

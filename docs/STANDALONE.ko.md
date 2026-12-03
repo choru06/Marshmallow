@@ -1,8 +1,7 @@
 # 독립 Wayland 셸 전환 — Phase 2 — Rust 창 제어
 
 기준: main @ 4c5c224 (2026-12-03). 기존 Plasma 세션은 계속 기본 경로로 유지한다.
-Rust 데몬과 opt-in QML 창 상태/제어 연동을 추가한다. 기본 Plasma 실행 경로,
-설치 및 알림 소유권은 유지한다. 독립 로그인 세션은 아직 아니다.
+Rust 데몬과 opt-in QML 창 상태/제어 연동을 추가한다. 기본 Plasma 실행 경로와 설치를 유지한다. opt-in 모드에서만 Plasma 알림 인계를 생략한다. 독립 로그인 세션은 아직 아니다.
 
 ## 결정
 
@@ -15,7 +14,7 @@ Rust 데몬과 opt-in QML 창 상태/제어 연동을 추가한다. 기본 Plasm
   백오프로 재시도한다. 동일 스냅샷은 재전송하지 않는다.
 - 창 제목은 로컬 파이프에만 제한된 길이로 전송한다. 창 ID는 compositor session scoped opaque ID이며
   다른 세션에 보존하지 않는다. 창 목록, 활성 창/출력, 활성화/닫기, 작업공간 이동 IPC를 지원한다.
-  최대화/최소화/타일링/캡처는 미지원이다. 작업공간 이동은 IPC만 구현하며 UI는 후속이다.
+  최대화/최소화/타일링은 미지원이다. 작업공간 이동은 IPC만 구현하며 UI는 후속이다.
 - j/clients, j/monitors, j/activewindow 조회는 원자적이지 않으며 이후 이벤트로 보정한다.
   기존 KWin per-output visibility 계약과 동일하다고 가정하지 않는다.
 
@@ -37,7 +36,10 @@ Hyprland 세션에서 (설치나 세션 종료 없이):
 MARSHMALLOW_DAEMON으로 실행 파일 경로를 지정한다 (또는 PATH에 marshmallow-daemon을 설치한다).
 빌드 출력은 배포 파일 트리 밖의 build/에 둔다. 이 모드는 앱 ID, 창 개수,
 활성 앱/출력, 창 목록, 활성화·닫기 및 도크 창 순환을 연동한다. 최소화·분할은 미지원이다.
-실행 중인 앱의 창 전환이 실패하면 새 인스턴스를 자동 실행하지 않는다. KDE 관련 다른 bridge 서비스는 아직 남아 있다.
+실행 중인 앱의 창 전환이 실패하면 새 인스턴스를 자동 실행하지 않는다. KDE 알림 인계와 세션 종료/설정/단축키 호출을 독립 모드에서는 차단한다.
+Quickshell 알림 서버를 켜되 기존 알림 소유자를 강제 종료하지 않는다.
+grim/slurp가 있으면 전체, 현재 출력, 영역 캡처를 지원한다. 활성 창 캡처는 미지원이다.
+기기 제어 등의 다른 bridge 서비스는 아직 남아 있다.
 
 Niri는 NIRI_SOCKET을 통해 감지하며 창 목록·활성화·닫기를 지원한다.
 작업공간 이동 명령은 Hyprland 전용이다. KWin, Labwc 및 unknown은 adapter-unimplemented 상태를 반환하고 종료한다.
@@ -61,8 +63,7 @@ compositor 종료/재시작 및 idle CPU를 검증해야 한다. 성능 수치�
 ## 후속 순서
 
 1. 창 활성화/닫기와 Windows 목록 연동 완료. 다음은 PairingPanel 및 작업공간 UI다.
-2. SessionBackend/CaptureBackend의 인터페이스 및 안전한 동작 확인 시트를 설계한다.
-   grim/slurp/portal은 기능 감지 후 사용; 기존 PNG 검증 및 취소 로직을 유지한다.
+2. grim/slurp 캡처 경로와 안전한 취소를 추가했다. 다음은 SessionBackend와 잠금화면/확인 시트 및 portal이다.
 3. DeviceState/VolumeState에서 이벤트 기반 NetworkManager/BlueZ/UPower/PipeWire
    구독을 검증하고 bridge.py의 CLI 호출을 단계별로 제거한다.
 4. SurfaceShadow.qml의 GPU 효과를 비교 측정하고 저사양 fallback을 유지한다.
