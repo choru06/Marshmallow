@@ -25,6 +25,7 @@ TestCase {
     SignalSpy { id: paletteSpy; target: config; signalName: "paletteChanged" }
     SignalSpy { id: editingSpy; target: config; signalName: "editingOptionsChanged" }
     function init() {
+        failOnWarning(/Binding loop detected/);
         config.pendingOptions = null;
         config.queuedOptions = null;
         config.settingsWritable = true;
@@ -36,6 +37,23 @@ TestCase {
         appearance.visible = false;
         appearance.selectedSection = "appearance";
     }
+    function test_direct_batch_publishes_one_complete_editing_snapshot() {
+        const snapshots = [];
+        const observe = () => snapshots.push([config.editingOptions.flavour, config.editingOptions.islandWidth]);
+        config.editingOptionsChanged.connect(observe);
+        try {
+            config.applyOptions({flavour: "Mint", islandWidth: 420});
+            compare(snapshots.length, 1);
+            compare(snapshots[0], ["Mint", 420]);
+            compare(config.editingOptions.flavour, "Mint");
+            compare(config.editingOptions.islandWidth, 420);
+            config.flavour = "Cream";
+            compare(config.editingOptions.flavour, "Cream", "direct updates remain synchronous");
+        } finally {
+            config.editingOptionsChanged.disconnect(observe);
+        }
+    }
+
     function test_batch_is_atomic_and_applied_only_after_success() {
         verify(config.setOptions({flavour: "Mint", islandWidth: 420, widgetEnabled: ["memo"]}));
         compare(store.writeCount, 1);

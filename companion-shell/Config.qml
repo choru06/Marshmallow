@@ -508,11 +508,34 @@ Scope {
     // the saved values themselves. No copy is made, so reading it is cheap.
     // After a save it stays the very snapshot that was written, so readers see
     // one change per save (the request), not a second one when it lands.
-    readonly property var editingOptions: queuedOptions || pendingOptions || savedOptions()
-    // Every persisted key, computed once.
+    // Publish snapshots explicitly rather than updating a binding during
+    // dependent focus, field and layout callbacks.
+    property var editingOptions: normalized({})
+    property bool publishingEditingOptions: false
+    property bool applyingOptions: false
     readonly property var optionKeys: Object.keys(normalized({}))
-    // Plain holder (no notifications): the last successfully committed snapshot.
+    readonly property var committedProperties: propertyOptions()
     readonly property var savedSnapshot: ({value: null})
+    onCommittedPropertiesChanged: if (!applyingOptions && !queuedOptions && !pendingOptions) publishEditingOptions()
+    onQueuedOptionsChanged: publishEditingOptions()
+    onPendingOptionsChanged: publishEditingOptions()
+    function publishEditingOptions() {
+        if (applyingOptions) return;
+        if (publishingEditingOptions) {
+            Qt.callLater(publishEditingOptions);
+            return;
+        }
+        const pending = queuedOptions || pendingOptions;
+        const next = pending || savedOptions();
+        if (!next || editingOptions === next
+                || (!pending && SettingsSchema.sameValue(editingOptions, next))) return;
+        publishingEditingOptions = true;
+        try {
+            editingOptions = next;
+        } finally {
+            publishingEditingOptions = false;
+        }
+    }
     readonly property var themeRecipes: ThemeCatalog.recipes
     readonly property var materialCatalog: ThemeCatalog.materials
     readonly property var decorationCatalog: ThemeCatalog.decorations
@@ -536,14 +559,21 @@ Scope {
         // Only changed values are assigned: an unrelated save (memo, a recent
         // app) must not hand every array and object a new identity and wake
         // every binding, repaint and MotionStyle that reads them.
-        for (const key of Object.keys(values)) {
-            if (key === "tasks") {
-                // Task delegates follow the identity of the queued list.
-                if (config.tasks !== values.tasks) config.tasks = values.tasks;
-            } else if (!SettingsSchema.sameValue(config[key], values[key])) {
-                config[key] = SettingsSchema.clone(values[key]);
+        const wasApplying = applyingOptions;
+        applyingOptions = true;
+        try {
+            for (const key of Object.keys(values)) {
+                if (key === "tasks") {
+                    // Task delegates follow the identity of the queued list.
+                    if (config.tasks !== values.tasks) config.tasks = values.tasks;
+                } else if (!SettingsSchema.sameValue(config[key], values[key])) {
+                    config[key] = SettingsSchema.clone(values[key]);
+                }
             }
+        } finally {
+            applyingOptions = wasApplying;
         }
+        if (!wasApplying) publishEditingOptions();
     }
     function propertyOptions() {
         const options = {};
@@ -552,7 +582,7 @@ Scope {
     }
     // Reuse the committed snapshot when equal; keep binding evaluation read-only.
     function savedOptions() {
-        const fresh = propertyOptions();
+        const fresh = committedProperties || propertyOptions();
         const last = savedSnapshot.value;
         if (last && optionKeys.every(key => last[key] === fresh[key] || SettingsSchema.sameValue(last[key], fresh[key])))
             return last;
@@ -677,10 +707,10 @@ Scope {
         // intent (undo/redo) of the write it is composed over.
         const action = historyAction || (JSON.stringify(Motion.snapshot(previous)) === JSON.stringify(Motion.snapshot(requested))
                 ? inheritedAction : "change");
-        queuedOptions = requested;
         queuedMessage = message || "";
         queuedUndoGeneration = typeof undoGeneration === "number" ? undoGeneration : inheritedUndo;
         queuedHistoryAction = action;
+        queuedOptions = requested;
         flushOptions();
         return true;
     }
@@ -887,6 +917,7 @@ Scope {
         const raw = store.text();
         loadSettings(raw, storeLoadState);
         settingsLoaded = true;
+        publishEditingOptions();
         checkDarkPalettes();
     }
 }
