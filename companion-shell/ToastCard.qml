@@ -16,6 +16,35 @@ FocusScope {
     property bool floating: false
     // Popup owners pause the reading window while the card is clipped or scrolling.
     property bool expiryPaused: false
+    // Expansion is a reading affordance, not a gesture or activation.
+    // Keep it independent of motion preferences and bound the visible text.
+    property bool bodyExpanded: false
+    property real bodyReveal: 1
+    property real collapsedBodyHeight: 0
+    readonly property bool expandingBody: bodyRevealMotion.running
+    readonly property bool canExpandBody: bodyExpanded || bodyText.truncated
+    function toggleBody() {
+        if (activationBlocked || dismissing || swipe.active || !canExpandBody) return;
+        bodyRevealMotion.stop();
+        if (bodyExpanded) {
+            bodyExpanded = false;
+            bodyReveal = 1;
+        } else {
+            collapsedBodyHeight = bodyText.implicitHeight;
+            bodyExpanded = true;
+            bodyReveal = 1;
+            const amount = notificationMotion.resolved.notificationExpandReveal;
+            if (moving && amount > 0 && notificationMotion.duration("settle") > 0) {
+                bodyReveal = 1 - amount;
+                bodyRevealMotion.start();
+            }
+        }
+    }
+    onNoteChanged: {
+        bodyExpanded = false;
+        bodyRevealMotion.stop();
+        bodyReveal = 1;
+    }
     // Shown after the app name in the list, such as "3분 전".
     property string when: ""
     signal closeRequested()
@@ -132,6 +161,8 @@ FocusScope {
         // Preference changes settle the requested state, including an in-flight dismissal.
         finishEntrance();
         finishRestack();
+        bodyRevealMotion.stop();
+        bodyReveal = 1;
         rebound.stop();
         departure.stop();
         departurePlan = null;
@@ -177,7 +208,7 @@ FocusScope {
         if (departurePlan.duration === 0) restingOffset = destination;
     }
     function expirePopup() {
-        if (dismissing || interacting || expiryPaused) return;
+        if (dismissing || interacting || expiryPaused || bodyExpanded) return;
         // Stop the return writer before starting a programmatic departure.
         rebound.stop();
         dismissing = true;
@@ -354,18 +385,34 @@ FocusScope {
                         font.pixelSize: card.theme.typeScale.control
                         color: card.theme.ink
                     }
-                    Text {
+                    Item {
+                        id: bodySlot
                         Layout.fillWidth: true
-                        visible: text !== ""
-                        text: card.center.clean(card.note.body)
-                        textFormat: Text.PlainText
-                        wrapMode: Text.Wrap
-                        maximumLineCount: card.floating ? 3 : 6
-                        elide: Text.ElideRight
-                        font.family: card.theme.fontFamily
-                        font.variableAxes: card.theme.fontAxes(Font.Normal)
-                        font.pixelSize: card.theme.typeScale.caption + 1
-                        color: card.theme.ink
+                        implicitHeight: bodyText.implicitHeight
+                        visible: bodyText.text !== ""
+                        // Layout reaches the final size immediately. Only the
+                        // non-interactive text is clipped during expansion.
+                        Item {
+                            width: parent.width
+                            height: Math.min(parent.height, card.bodyExpanded
+                                ? card.collapsedBodyHeight + Math.max(0, parent.height - card.collapsedBodyHeight) * card.bodyReveal
+                                : parent.height)
+                            clip: true
+                            Text {
+                                id: bodyText
+                                objectName: "notificationBody"
+                                width: parent.width
+                                text: card.center.clean(card.note.body)
+                                textFormat: Text.PlainText
+                                wrapMode: Text.Wrap
+                                maximumLineCount: card.bodyExpanded ? 24 : card.floating ? 3 : 6
+                                elide: Text.ElideRight
+                                font.family: card.theme.fontFamily
+                                font.variableAxes: card.theme.fontAxes(Font.Normal)
+                                font.pixelSize: card.theme.typeScale.caption + 1
+                                color: card.theme.ink
+                            }
+                        }
                     }
                 }
                 TouchButton {
@@ -382,6 +429,18 @@ FocusScope {
                     label: "알림 지우기"
                     onClicked: if (!card.activationBlocked && !card.dismissing) card.closeRequested()
                 }
+            }
+            TouchButton {
+                objectName: "notificationExpandBody"
+                theme: card.theme
+                Layout.fillWidth: true
+                visible: card.canExpandBody
+                enabled: !card.dismissing
+                plain: true
+                text: card.bodyExpanded ? "본문 접기" : "본문 더 보기"
+                Accessible.checkable: true
+                Accessible.checked: card.bodyExpanded
+                onClicked: card.toggleBody()
             }
             Flow {
                 id: actionFlow
@@ -473,6 +532,14 @@ FocusScope {
         onSampled: values => card.restingOffset = values[0]
     }
     NumberAnimation {
+        id: bodyRevealMotion
+        target: card
+        property: "bodyReveal"
+        to: 1
+        duration: notificationMotion.duration("settle")
+        easing.type: Easing.OutCubic
+    }
+    NumberAnimation {
         id: restack
         target: card
         property: "stackOffsetY"
@@ -540,7 +607,7 @@ FocusScope {
     Timer {
         objectName: "notificationExpiry"
         interval: Policy.popupDuration(card.note.expireTimeout)
-        running: card.floating && !card.critical && interval > 0 && !card.expiryPaused && !card.interacting && !card.dismissing && !card.arriving && !card.returning
+        running: card.floating && !card.critical && interval > 0 && !card.expiryPaused && !card.interacting && !card.dismissing && !card.arriving && !card.returning && !card.bodyExpanded && !card.expandingBody
         onTriggered: card.expirePopup()
     }
 }

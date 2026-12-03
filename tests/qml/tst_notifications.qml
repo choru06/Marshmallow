@@ -209,6 +209,34 @@ Item {
             compare(root.defaultCalls, 0);
         }
 
+        function test_long_notification_expansion_is_accessible_and_does_not_activate() {
+            const value = root.note(81);
+            value.body = "길게 작성된 알림 본문입니다. ".repeat(45);
+            value.expireTimeout = 2000;
+            const card = makeCard({floating: true, note: value});
+            card.finishEntrance();
+            const expand = findChild(card, "notificationExpandBody");
+            const body = findChild(card, "notificationBody");
+            const timer = findChild(card, "notificationExpiry");
+            tryCompare(expand, "visible", true);
+            const collapsed = card.height;
+            compare(body.maximumLineCount, 3);
+            mouseClick(expand);
+            compare(card.bodyExpanded, true);
+            compare(body.maximumLineCount, 24);
+            tryVerify(() => card.height > collapsed);
+            compare(timer.running, false);
+            compare(root.defaultCalls, 0);
+            tryCompare(card, "expandingBody", false, 2000);
+            compare(card.bodyReveal, 1);
+            notificationTheme.reducedMotion = true;
+            compare(card.bodyExpanded, true);
+            mouseClick(expand);
+            compare(card.bodyExpanded, false);
+            tryVerify(() => Math.abs(card.height - collapsed) < 1);
+            compare(root.defaultCalls, 0);
+            compare(swiped.count, 0);
+        }
         function test_actions_and_close_have_large_touch_targets() {
             const card = makeCard();
             const close = findChild(card, "notificationClose");
