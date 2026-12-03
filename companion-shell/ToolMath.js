@@ -12,9 +12,9 @@ var categories = [
         {id: "ft", label: "ft · 피트", scale: 0.3048}
     ]},
     {id: "angle", label: "각도", units: [
-        {id: "deg", label: "° · 도", scale: Math.PI / 180},
+        {id: "deg", symbol: "°", label: "° · 도", scale: Math.PI / 180},
         {id: "rad", label: "rad · 라디안", scale: 1},
-        {id: "turn", label: "회전", scale: 2 * Math.PI}
+        {id: "turn", symbol: "회전", label: "회전", scale: 2 * Math.PI}
     ]},
     {id: "mass", label: "질량", units: [
         {id: "g", label: "g · 그램", scale: 0.001},
@@ -23,8 +23,8 @@ var categories = [
         {id: "lb", label: "lb · 파운드", scale: 0.45359237}
     ]},
     {id: "temperature", label: "온도", units: [
-        {id: "C", label: "°C · 섭씨", scale: 1, offset: 273.15},
-        {id: "F", label: "°F · 화씨", scale: 5 / 9, offset: 459.67},
+        {id: "C", symbol: "°C", label: "°C · 섭씨", scale: 1, offset: 273.15},
+        {id: "F", symbol: "°F", label: "°F · 화씨", scale: 5 / 9, offset: 459.67},
         {id: "K", label: "K · 켈빈", scale: 1, offset: 0}
     ]},
     {id: "data", label: "데이터 용량", units: [
@@ -56,9 +56,35 @@ function numberError(text) {
     return "숫자를 확인하세요. 절댓값 1조까지 계산합니다.";
 }
 
+var superscripts = {"-": "\u207b", "0": "\u2070", "1": "\u00b9", "2": "\u00b2", "3": "\u00b3", "4": "\u2074",
+                    "5": "\u2075", "6": "\u2076", "7": "\u2077", "8": "\u2078", "9": "\u2079"};
+// Plain digits, never "1e-7" or "1.07e+21". Whole numbers keep every digit
+// (up to 2^53); fractions keep 12 significant digits. Only values too small
+// to write out (below 1e-15) use "× 10⁻ⁿ"; copy() gives them in JS notation.
 function format(n) {
     if (!Number.isFinite(n)) return "";
-    return String(Number(n.toPrecision(12)));
+    if (n === 0) return "0";
+    var abs = Math.abs(n);
+    if (Number.isInteger(n) && abs <= 9007199254740991) return String(n);
+    var rounded = Number(n.toPrecision(12));
+    var text = String(rounded);
+    if (!/e/.test(text)) return text;
+    if (abs >= 1) {
+        // 1.07374182400e+21 -> 1073741824000000000000 (no BigInt in every JS engine the shell uses).
+        var parts = Math.abs(rounded).toExponential(11).split("e");
+        var digits = parts[0].replace(".", ""), places = Number(parts[1]) + 1;
+        return (rounded < 0 ? "-" : "") + digits + "0".repeat(Math.max(0, places - digits.length));
+    }
+    if (abs >= 1e-15) return rounded.toFixed(12 - Math.floor(Math.log10(abs)) - 1).replace(/0+$/, "");
+    var exponent = Math.floor(Math.log10(abs));
+    var mantissa = Number((rounded / Math.pow(10, exponent)).toPrecision(12));
+    if (Math.abs(mantissa) >= 10) { mantissa /= 10; exponent += 1; }
+    return String(mantissa) + " × 10" + String(exponent).split("").map(function (c) { return superscripts[c]; }).join("");
+}
+// The same value as text other programs read back.
+function copy(n) {
+    var text = format(n);
+    return text.indexOf("×") >= 0 ? String(Number(n.toPrecision(12))) : text;
 }
 
 function convert(text, categoryId, fromId, toId) {
@@ -84,7 +110,7 @@ function convert(text, categoryId, fromId, toId) {
         if (value !== 0 && result === 0) return failure("결과가 표현 가능한 숫자 범위보다 작습니다.");
     }
     if (!Number.isFinite(result)) return failure("결과가 계산 가능한 범위를 벗어났습니다.");
-    return {ok: true, value: result, text: format(result), unit: to.id};
+    return {ok: true, value: result, text: format(result), copy: copy(result), unit: to.id, symbol: to.symbol || to.id};
 }
 
 function gcd(a, b) { while (b) { var rest = a % b; a = b; b = rest; } return a; }
@@ -155,8 +181,12 @@ function rgbColor(r, g, b) {
     return color(values.map(function(n) { return n.toString(16).padStart(2, "0"); }).join(""));
 }
 
+// "120°", "120deg", "50%" are accepted: the fields are labelled H° S% L%.
+function unitless(text, suffix) {
+    return typeof text === "string" ? text.normalize("NFKC").trim().replace(suffix, "").trim() : text;
+}
 function hslColor(h, s, l) {
-    var hue = number(h), saturation = number(s), lightness = number(l);
+    var hue = number(unitless(h, /(?:°|deg)$/i)), saturation = number(unitless(s, /%$/)), lightness = number(unitless(l, /%$/));
     if (hue === null || saturation === null || lightness === null
             || saturation < 0 || saturation > 100 || lightness < 0 || lightness > 100) return null;
     hue = ((hue % 360) + 360) % 360;

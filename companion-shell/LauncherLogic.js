@@ -43,6 +43,10 @@ function matches(index, text, category) {
 function calculate(text) {
     const input = String(text || "").trim().replace(/×/g, "*").replace(/÷/g, "/").replace(/−/g, "-");
     if (input.length < 3 || input.length > 60 || !/[+\-*/%^]/.test(input)) return "";
+    // Dates (2026-12-03, 2026.12.03, 12/03/2026) and phone numbers
+    // (010-1234-5678) are searched for, not subtracted.
+    if (/^\d{4}\s*[-./]\s*\d{1,2}\s*[-./]\s*\d{1,2}\.?$/.test(input) || /^\d{1,2}[-./]\d{1,2}[-./]\d{4}$/.test(input)
+        || /^0\d{1,2}-\d{3,4}-\d{4}$/.test(input) || /^\+\d{1,3}-\d{1,4}-\d{3,4}-\d{4}$/.test(input)) return "";
     const tokens = [];
     let offset = 0;
     while (offset < input.length) {

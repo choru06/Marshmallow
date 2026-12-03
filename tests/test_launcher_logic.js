@@ -32,6 +32,15 @@ test('calculator rejects executable syntax, malformed expressions and non-finite
     for (const expression of invalid) assert.equal(logic.calculate(expression), '', expression);
 });
 
+test('dates and phone numbers are not arithmetic (P23)', () => {
+    for (const text of ['2026-12-03', '2026.12.03', '12/03/2026', '2026-1-5', '010-1234-5678', '02-123-4567', '+82-10-1234-5678'])
+        assert.equal(logic.calculate(text), '', text);
+    assert.equal(logic.calculate('10-3'), '7');
+    assert.equal(logic.calculate('100-20-5'), '75');
+    assert.equal(logic.calculate('12/3'), '4');
+    assert.equal(logic.calculate('12/3/2'), '2');
+});
+
 const applications = [
     {id: 'browser', name: 'Firefox', genericName: '웹 브라우저', keywords: ['인터넷', 'web'], categories: ['Network']},
     {id: 'editor', name: 'Kate', genericName: '텍스트 편집기', keywords: ['editor', 'firefox'], categories: ['Utility']},
