@@ -10,7 +10,7 @@ Rectangle {
     id: card
     required property var theme
     property var media: null
-    readonly property var playback: media || localMedia
+    readonly property var playback: media || ownMedia.item || ({})
     readonly property var player: playback.player || null
     readonly property bool present: playback.present === true
     readonly property int seekStep: Number.isFinite(theme.mediaSeekStep)
@@ -19,9 +19,12 @@ Rectangle {
     radius: Math.min(typeof theme.surfaceRoundness === "number" ? theme.surfaceRoundness : 20, height / 2)
     color: theme.card
 
-    MediaState {
-        id: localMedia
-        trackProgress: !card.media && card.visible
+    // Only a card without a host's MediaState watches MPRIS itself.
+    Loader {
+        id: ownMedia
+        objectName: "ownMediaState"
+        active: card.media === null
+        sourceComponent: MediaState { trackProgress: card.visible }
     }
     ColumnLayout {
         id: content

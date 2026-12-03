@@ -140,15 +140,22 @@ Scope {
     onLiveSteadyChanged: syncWindowState()
 
     // Island sources. Each loads on its own so a missing service only hides its part.
-    Loader { id: mediaState; source: Qt.resolvedUrl("MediaState.qml") }
-    readonly property var shellMedia: mediaState.item
-    Binding {
-        target: mediaState.item
-        property: "trackProgress"
-        value: (island.expanded && islandWindow.visible && island.hasMedia)
-            || (scene.page === "controls" && overlay.visible)
-        when: mediaState.item !== null
+    // One player choice for every output (shell.qml), so "다른 플레이어" on one
+    // output changes the island and widgets on the others too. This output's
+    // own MediaState is only a fallback when none is shared.
+    property var sharedMedia: null
+    Loader { id: mediaState; active: scene.sharedMedia === null; source: Qt.resolvedUrl("MediaState.qml") }
+    readonly property var shellMedia: sharedMedia || mediaState.item
+    readonly property bool mediaProgressWanted: (island.expanded && islandWindow.visible && island.hasMedia)
+        || (scene.page === "controls" && overlay.visible)
+    property var progressMedia: null
+    function followMediaProgress() {
+        if (progressMedia && progressMedia !== shellMedia) progressMedia.watchProgress(scene, false);
+        progressMedia = shellMedia;
+        if (shellMedia) shellMedia.watchProgress(scene, mediaProgressWanted);
     }
+    onMediaProgressWantedChanged: followMediaProgress()
+    onShellMediaChanged: followMediaProgress()
     Loader { id: volumeState; source: Qt.resolvedUrl("VolumeState.qml") }
     // The control center's volume and mute follow this live reading.
     readonly property var liveVolume: volumeState.item && volumeState.item.ready === true
@@ -236,6 +243,7 @@ Scope {
     Timer { id: releaseHold; interval: 250; onTriggered: scene.syncWindowState() }
     Component.onCompleted: syncWindowState()
     Component.onDestruction: {
+        if (progressMedia) progressMedia.watchProgress(scene, false);
         if (countedFocus) shellFocus.count -= 1;
         if (deviceState) deviceState.forget(scene);
     }
@@ -727,7 +735,7 @@ Scope {
         knownNotes = noteCount;
     }
     Timer { id: calmDown; interval: 3200; onTriggered: scene.cheering = false }
-    DesktopWidgets { id: desktopWidgets; shell: scene; media: mediaState.item }
+    DesktopWidgets { id: desktopWidgets; shell: scene; media: scene.shellMedia }
     // The flat bar behind the chips while a window is maximized. It sits one layer below them.
     PanelWindow {
         screen: scene.targetScreen
@@ -914,7 +922,7 @@ Scope {
             compactHeight: scene.flatClock && !islandWindow.separateRow ? 32 : 48
             presentationActive: islandWindow.visible
             timer: scene.shellTimer
-            media: mediaState.item
+            media: scene.shellMedia
             level: scene.shownLevel
             levelMuted: volumeState.item ? volumeState.item.muted === true : false
             notice: scene.islandNotice

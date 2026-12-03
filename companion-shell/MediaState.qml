@@ -7,6 +7,14 @@ QtObject {
     id: media
     property string preferredPlayer: ""
     property bool trackProgress: false
+    // Every output's island and control center share this player choice.
+    // Each one that shows the progress bar asks for it here.
+    property var progressWatchers: []
+    function watchProgress(owner, wanted) {
+        const others = progressWatchers.filter(item => item !== owner);
+        const next = wanted ? others.concat([owner]) : others;
+        if (next.length !== progressWatchers.length) progressWatchers = next;
+    }
     readonly property var players: Mpris.players.values.filter(p => p &&
         (p.isPlaying || p.playbackState === MprisPlaybackState.Paused))
     readonly property var player: players.find(p => p.dbusName === preferredPlayer)
@@ -43,7 +51,7 @@ QtObject {
     property Timer progressClock: Timer {
         interval: 1000
         repeat: true
-        running: media.trackProgress && media.playing && media.positionSupported
+        running: (media.trackProgress || media.progressWatchers.length > 0) && media.playing && media.positionSupported
         onTriggered: if (media.player) media.player.positionChanged()
     }
     function rememberPlayer() {

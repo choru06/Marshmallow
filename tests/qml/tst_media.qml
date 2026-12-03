@@ -105,6 +105,25 @@ Item {
             mouseMove(root, 700, 780);
             wait(20);
         }
+        // C27: every output shares one MediaState; each asks for the progress
+        // clock on its own, and a card given a MediaState builds no other one.
+        function test_shared_media_state_watchers_and_no_private_copy() {
+            compare(findChild(card, "ownMediaState").active, false, "the host's MediaState is used");
+            const a = {}, b = {};
+            compare(media.progressClock.running, false);
+            media.watchProgress(a, true);
+            media.watchProgress(b, true);
+            media.watchProgress(b, true);
+            compare(media.progressWatchers.length, 2);
+            compare(media.progressClock.running, true);
+            media.watchProgress(a, false);
+            compare(media.progressClock.running, true, "another output still shows the progress");
+            media.watchProgress(b, false);
+            compare(media.progressClock.running, false);
+            card.media = null;
+            compare(findChild(card, "ownMediaState").active, true);
+            card.media = media;
+        }
         function sliderX(fraction) {
             const slider = progress.slider;
             return slider.leftPadding + slider.handle.width / 2
