@@ -513,13 +513,11 @@ Scope {
     readonly property var editingOptions: queuedOptions || pendingOptions || savedOptions()
     // Every persisted key, computed once.
     readonly property var optionKeys: Object.keys(normalized({}))
-    // A private closure, not a QML property mutation during binding evaluation.
-    // Writing savedSnapshot.value inside savedOptions() could notify bindings
-    // which are already evaluating editingOptions on Qt's QV4 engine.
-    readonly property var savedSnapshot: (() => {
-        let value = null;
-        return {get: () => value, set: next => { value = next; }};
-    })()
+    // Explicitly committed snapshots are assigned only by the write completion
+    // handler, never by a binding evaluation. Direct property edits are exposed
+    // through a separate pure binding, without mutating either snapshot.
+    property var savedSnapshot: null
+    readonly property var liveOptions: propertyOptions()
     readonly property var themeRecipes: ThemeCatalog.recipes
     readonly property var materialCatalog: ThemeCatalog.materials
     readonly property var decorationCatalog: ThemeCatalog.decorations
@@ -557,13 +555,12 @@ Scope {
         for (const name of optionKeys) options[name] = config[name];
         return options;
     }
-    // The saved values, keeping the previous object while every value is equal.
+    // Pure read: keep the last committed object while every persisted value is equal.
     function savedOptions() {
-        const fresh = propertyOptions();
-        const last = savedSnapshot.get();
+        const fresh = liveOptions;
+        const last = savedSnapshot;
         if (last && optionKeys.every(key => last[key] === fresh[key] || SettingsSchema.sameValue(last[key], fresh[key])))
             return last;
-        savedSnapshot.set(fresh);
         return fresh;
     }
     function copyOptions(values) {
@@ -623,7 +620,7 @@ Scope {
         }
         // Keep optimistic task models alive until their saved snapshot is installed.
         applyOptions(saved);
-        savedSnapshot.set(saved);
+        savedSnapshot = saved;
         pendingOptions = null;
         pendingText = "";
         pendingUndoGeneration = 0;
