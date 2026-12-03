@@ -1,4 +1,5 @@
 import QtQuick
+import "motion.js" as Motion
 
 MaterialSurface {
     id: surface
@@ -25,6 +26,7 @@ MaterialSurface {
         channel: "controls"
         onSignatureChanged: {
             if (!pull) return;
+            surface.stopRipple();
             surface.snappingMotion = true;
             surface.pressure = Qt.binding(() => surface.targetPressure);
             surface.hoverPresence = Qt.binding(() => surface.targetHoverPresence);
@@ -34,6 +36,31 @@ MaterialSurface {
     }
 
     readonly property bool animatePress: motion.spatial
+    readonly property bool rippleEnabled: animatePress && motion.resolved.pressRipple > 0
+    property real ripplePhase: 1
+    readonly property bool rippleRunning: rippleMotion.running
+    readonly property var ripplePose: Motion.rippleGeometry(width, height, radius, pull.contactPosition.x,
+        pull.contactPosition.y, ripplePhase, motion.resolved.pressRipple)
+    function stopRipple() { rippleMotion.stop(); ripplePhase = 1; }
+    function startRipple() {
+        if (!rippleEnabled || pull.suppressed || !visible || !enabled) return;
+        rippleMotion.stop();
+        ripplePhase = 0;
+        rippleMotion.restart();
+    }
+    onPressedChanged: if (pressed) startRipple()
+    onRippleEnabledChanged: if (!rippleEnabled) stopRipple()
+    onVisibleChanged: if (!visible) stopRipple()
+    onEnabledChanged: if (!enabled) stopRipple()
+    NumberAnimation {
+        id: rippleMotion
+        target: surface
+        property: "ripplePhase"
+        from: 0
+        to: 1
+        duration: Math.max(1, motion.duration("release"))
+        easing.type: Easing.Linear
+    }
     readonly property real targetPressure: animatePress && pressed ? 1 : 0
     readonly property real targetHoverPresence: animatePress && hovered && !pressed ? 1 : 0
     property real pressure: targetPressure
@@ -89,6 +116,20 @@ MaterialSurface {
         control: surface.parent
         theme: surface.theme
         pressed: surface.pressed
+        onSuppressedChanged: if (suppressed) surface.stopRipple()
+    }
+    Rectangle {
+        objectName: "pressRippleRing"
+        visible: surface.rippleEnabled && surface.rippleRunning && surface.ripplePose.radius > 0
+        x: surface.ripplePose.x - width / 2
+        y: surface.ripplePose.y - height / 2
+        width: 2 * surface.ripplePose.radius
+        height: width
+        radius: width / 2
+        color: "transparent"
+        border.width: Math.min(2, width / 2)
+        border.color: surface.foreground
+        opacity: surface.ripplePose.opacity
     }
     Behavior on pressure {
         id: pressureBehavior

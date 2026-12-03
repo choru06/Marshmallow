@@ -35,6 +35,8 @@ var controls = [
     { key: "gestureMass", label: "기계 스프링 질량", description: "기계 스프링 모델에서 높은 값은 더 느리고 묵직한 움직임입니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
     { key: "gestureStiffness", label: "기계 스프링 강성", description: "기계 스프링 모델에서 높은 값은 더 빠른 복원력을 제공합니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
     { key: "gestureDampingRatio", label: "기계 스프링 감쇠비", description: "1 미만 진동, 1 임계 감쇠, 1 초과 과감쇠. 기계 스프링 모델에서 사용합니다.", min: 0.1, max: 1.6, step: 0.05, defaultValue: 0.65, unit: "", group: "제스처 물리" },
+    { key: "pressRipple", label: "터치 리플", description: "누른 위치에서 표면 안쪽으로 퍼지는 가벼운 파동입니다. 0이면 꺼집니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "질감" },
+    { key: "gestureElevation", label: "제스처 그림자", description: "독과 패널을 움직이면 깊이와 그림자가 변합니다. 0이면 고정 그림자입니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "질감" },
     { key: "sheetBackPreview", label: "뒤로가기 미리보기", description: "패널 뒤에서 이전 페이지가 드러나는 정도입니다. 0이면 기존 방식입니다.", min: 0, max: 1, step: 0.05, defaultValue: 0.8, unit: "", group: "제스처 물리" },
     { key: "gestureDeformation", label: "당김 형태 변형", description: "알림과 스와이프 견본의 이동 방향 늘어남 및 수직 압축. 0이면 꺼집니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "제스처 물리" },
     { key: "gestureMomentum", label: "제스처 관성 전달", description: "손을 놓는 순간의 속도를 복귀와 퇴장에 얼마나 전달할지 조절합니다.", min: 0, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
@@ -357,6 +359,31 @@ function mechanicalCurve(initialSlope, rebound, mass, stiffness, dampingRatio, f
 
 // Bounded area-preserving stretch; the input plane remains untransformed.
 // Preview geometry is bounded independently of the commit decision.
+// Fixed conservative interior of a rounded rectangle. The ring cannot
+// bleed into the corners even on the software renderer, without a GPU mask.
+function rippleGeometry(width, height, radius, nx, ny, phase, strength) {
+    var w = bounded(width, 0, 0, 16384), h = bounded(height, 0, 0, 16384);
+    var inset = Math.min(w / 2, h / 2, Math.max(0, radius) * (1 - Math.SQRT1_2) + 2);
+    if (!Number.isFinite(inset)) inset = Math.min(w, h) / 2;
+    var cx = bounded(bounded(nx, 0.5, 0, 1) * w, w / 2, inset, w - inset);
+    var cy = bounded(bounded(ny, 0.5, 0, 1) * h, h / 2, inset, h - inset);
+    var maxRadius = Math.max(0, Math.min(cx - inset, w - inset - cx, cy - inset, h - inset - cy));
+    // Near the edge move the centre inward just enough to keep a visible ring.
+    var safe = Math.min(w / 2, h / 2, inset + Math.min(10, Math.min(w, h) * 0.12));
+    cx = bounded(cx, w / 2, safe, w - safe);
+    cy = bounded(cy, h / 2, safe, h - safe);
+    maxRadius = Math.max(0, Math.min(cx - inset, w - inset - cx, cy - inset, h - inset - cy));
+    var t = bounded(phase, 0, 0, 1);
+    var r = maxRadius * (1 - Math.pow(1 - t, 3));
+    return {x: cx, y: cy, radius: r, opacity: 0.34 * bounded(strength, 0, 0, 1) * Math.sin(Math.PI * t)};
+}
+
+function gestureShadowDepth(offset, detent, strength, spatial) {
+    if (!spatial || !Number.isFinite(offset)) return 1;
+    var t = bounded(Math.abs(offset) / bounded(detent, 88, 1, 4096), 0, 0, 1);
+    return 1 + 0.35 * bounded(strength, 0, 0, 1) * t * (2 - t);
+}
+
 function backPreviewPose(offset, detent, strength) {
     var progress = bounded(Math.max(0, offset) / bounded(detent, 88, 1, 4096), 0, 0, 1);
     var amount = bounded(strength, 0.8, 0, 1);
@@ -625,6 +652,8 @@ function resolve(settings, channel) {
         exitY: exitMoves && exitStyle === "sink" ? travel : 0,
         entryOpacity: fade ? 1 - opacity : 1, exitOpacity: fade ? 1 - opacity : 1,
         overshoot: overshoot, damping: damping, curveChoice: choice,
+        pressRipple: channel === "controls" ? value(settings, "pressRipple") : 0,
+        gestureElevation: ["dock", "sheet"].includes(channel) ? value(settings, "gestureElevation") : 0,
         sheetBackPreview: channel === "sheet" ? value(settings, "sheetBackPreview") : 0,
         gestureSpringModel: value(settings, "gestureSpringModel"),
         gestureMass: value(settings, "gestureMass"),

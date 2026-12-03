@@ -158,6 +158,30 @@ Item {
             compare(fadeOnly.duration("exit"), 0);
             verify(fadeOnly.gesturePlan(20, 240, 500, "exit").duration > 0);
         }
+        function test_ripple_and_elevation_respect_bounds_and_channel() {
+            for (const width of [12, 48, 180]) {
+                for (const height of [12, 48, 72]) {
+                    for (const x of [0, 0.25, 0.5, 0.75, 1]) {
+                        for (const y of [0, 0.5, 1]) {
+                            for (const phase of [0, 0.25, 0.5, 1]) {
+                                const r = Motion.rippleGeometry(width, height, 16, x, y, phase, 1);
+                                verify(r.radius >= 0 && r.x - r.radius >= -0.0001 && r.x + r.radius <= width + 0.0001);
+                                verify(r.y - r.radius >= -0.0001 && r.y + r.radius <= height + 0.0001);
+                                verify(r.opacity >= 0 && r.opacity <= 0.34);
+                            }
+                        }
+                    }
+                }
+            }
+            compare(Motion.gestureShadowDepth(0, 88, 1, true), 1);
+            compare(Motion.gestureShadowDepth(88, 88, 1, true), 1.35);
+            compare(Motion.gestureShadowDepth(1000, 88, 1, false), 1);
+            const options = {motionOverrides: {pressRipple: 1, gestureElevation: 1}};
+            compare(Motion.resolve(options, "controls").pressRipple, 1);
+            compare(Motion.resolve(options, "dock").pressRipple, 0);
+            compare(Motion.resolve(options, "controls").gestureElevation, 0);
+            compare(Motion.resolve(options, "sheet").gestureElevation, 1);
+        }
         function test_predictive_preview_pose_is_bounded_and_isolated() {
             for (const strength of [0, 0.2, 0.8, 1]) {
                 for (let x = -100; x <= 400; x += 2) {

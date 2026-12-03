@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import "motion.js" as Motion
 import QtQuick.Controls as QQC
 import QtQuick.Layouts
 import Quickshell
@@ -1513,7 +1514,15 @@ Scope {
                 opacity: dockSwipe.active ? 1 : feedback
                 visible: dockSwipe.active || feedback > 0.01
             }
-            SurfaceShadow { id: dockShadow; theme: scene.theme; dark: scene.theme.isDark; cornerRadius: dockBody.radius }
+            SurfaceShadow {
+                id: dockShadow
+                objectName: "dockGestureShadow"
+                theme: scene.theme
+                dark: scene.theme.isDark
+                cornerRadius: dockBody.radius
+                paddingDepth: dockMotion.spatial && dockMotion.resolved.gestureElevation > 0 ? 1.35 : 1
+                depth: Motion.gestureShadowDepth(dock.swipeOffset, 64, dockMotion.resolved.gestureElevation, dockMotion.spatial)
+            }
             RowLayout {
                 id: dockRow
                 anchors.fill: parent

@@ -7,12 +7,15 @@ Item {
     required property real cornerRadius
     property var theme: null
     property real depth: 1
+    // Callers whose depth changes during a gesture reserve a fixed maximum
+    // padding; native input geometry must not resize on every sample.
+    property real paddingDepth: depth
     property real strength: theme && typeof theme.shadowStrength === "number" ? Math.max(0, Math.min(100, theme.shadowStrength)) / 100 : 1
     property bool dark: false
     readonly property color tone: dark ? "#09060a" : "#51313c"
     // Keep the surrounding layer geometry steady during a press animation.
     readonly property int padding: Math.ceil((Design.elevation.panel.blur + Design.elevation.panel.y)
-                                             * Math.max(1, Math.min(1.5, depth) * 2 - 1)) + 1
+                                             * Math.max(1, Math.min(1.5, paddingDepth) * 2 - 1)) + 1
     anchors.fill: parent
     anchors.margins: -padding
     z: -1

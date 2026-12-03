@@ -416,7 +416,15 @@ FocusScope {
             anchors.fill: parent
             active: !view.full
             z: -1
-            sourceComponent: SurfaceShadow { theme: view.theme; dark: view.theme.isDark; cornerRadius: view.panelRadius }
+            sourceComponent: SurfaceShadow {
+                objectName: "sheetGestureShadow"
+                theme: view.theme
+                dark: view.theme.isDark
+                cornerRadius: view.panelRadius
+                paddingDepth: motion.spatial && motion.resolved.gestureElevation > 0 ? 1.35 : 1
+                depth: Motion.gestureShadowDepth(Math.hypot(view.dragY, view.paintedDragX),
+                    88, motion.resolved.gestureElevation, motion.spatial)
+            }
         }
         MouseArea { anchors.fill: parent }
         ColumnLayout {
