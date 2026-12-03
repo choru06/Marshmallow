@@ -78,3 +78,21 @@ test('capability answers only add features and report whether shortcuts are know
     assert.deepEqual(plain(queue.capabilities(null, null)), {shortcuts: [], homeAction: '', modules: [], session: [],
         capture: false, pairing: false, windowState: false, notifications: false, complete: false});
 });
+
+test('a helper that lists pending probes is asked again until nothing is pending', () => {
+    const base = {shortcuts: [], homeAction: '', modules: [], session: ['lock'], capture: false,
+        windowState: true, notifications: true};
+    const early = queue.capabilities({}, {ok: true, value: Object.assign({}, base, {pairing: false, pending: ['shortcuts', 'pairing']})});
+    assert.equal(early.complete, false, 'kglobalaccel and KWin scripting have not answered yet');
+    const half = queue.capabilities(early, {ok: true, value: Object.assign({}, base, {shortcuts: ['Overview'],
+        homeAction: 'Overview', pairing: false, pending: ['pairing']})});
+    assert.equal(half.complete, false, 'shortcuts alone are not enough while pairing is pending');
+    assert.equal(half.homeAction, 'Overview');
+    const done = queue.capabilities(half, {ok: true, value: Object.assign({}, base, {pairing: true, pending: []})});
+    assert.equal(done.complete, true);
+    assert.equal(done.pairing, true, 'a probe that answers later turns its feature on');
+    assert.deepEqual(plain(done.shortcuts), ['Overview'], 'an emptier answer keeps what was found');
+    const none = queue.capabilities({}, {ok: true, value: Object.assign({}, base, {pairing: false, pending: []})});
+    assert.equal(none.complete, true, 'a session without global shortcuts is a final answer, not a reason to retry');
+    assert.equal(queue.capabilities({}, {ok: false, value: {pending: []}}).complete, false);
+});

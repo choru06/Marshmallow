@@ -47,7 +47,14 @@ function capabilities(previous, answer) {
         windowState: known.windowState === true || value.windowState === true,
         notifications: known.notifications === true || value.notifications === true
     };
-    // Shortcuts come from kglobalaccel, the last service to be ready at login.
-    result.complete = result.shortcuts.length > 0 && result.homeAction !== "";
+    // The helper lists the probes that got no answer yet ("pending"), as
+    // opposed to a feature that is absent. An older helper does not, and then
+    // the shortcuts from kglobalaccel, the last service to be ready at login,
+    // decide. A failed or malformed answer is never complete.
+    const answered = answer && answer.ok === true && value === answer.value;
+    const pending = answered && Array.isArray(value.pending) ? value.pending : null;
+    result.complete = !answered ? false
+        : pending !== null ? pending.length === 0
+        : result.shortcuts.length > 0 && result.homeAction !== "";
     return result;
 }

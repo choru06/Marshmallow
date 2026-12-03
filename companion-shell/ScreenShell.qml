@@ -47,9 +47,6 @@ Scope {
     }
     // Capture is shared by every output (CaptureState in shell.qml). Each
     // output reports when its own sheet, dock, island and focus have settled.
-    function captureScreen() {
-        if (captureTool) captureTool.start("full", 0, false);
-    }
     readonly property bool sheetOperationBusy: notificationBusy || (!!content.item && content.item.operationBusy === true)
     CaptureSurface {
         captureState: scene.captureTool
@@ -253,7 +250,7 @@ Scope {
     readonly property var sound: device ? device.sound : null
     readonly property bool quiet: notify ? theme.doNotDisturb === true
                                          : !!device && !!device.dnd && device.dnd.enabled === true
-    readonly property var deviceVerbs: ["notifier", "sound", "volume", "brightness", "wifi", "bluetooth", "dnd"]
+    readonly property var deviceVerbs: ["sound", "volume", "brightness", "wifi", "bluetooth", "dnd"]
     readonly property var runningIds: windowState.item && windowState.item.appIds ? windowState.item.appIds : []
     // Pinned apps first, then other apps that have a window open.
     readonly property var pinnedEntries: {
@@ -575,7 +572,8 @@ Scope {
     // when a sheet opens. A later answer never turns a found feature off.
     property bool capabilitiesComplete: false
     property int capabilityAttempts: 0
-    readonly property var capabilityBackoff: [2000, 5000, 15000, 60000]
+    // Waits before each retry while a probe is pending, growing to a minute.
+    readonly property var capabilityBackoff: [2000, 4000, 8000, 15000, 30000, 60000]
     function probeCapabilities() {
         if (capabilitiesComplete || capabilityProbe.running) return;
         capabilityAttempts += 1;
@@ -643,8 +641,6 @@ Scope {
                 if (verb === "activate" || verb === "close") scene.refreshWindows();
             } else if (scene.deviceVerbs.includes(verb)) {
                 // DeviceState publishes this result on every output.
-            } else if (verb === "capture") {
-                scene.showNotice("화면을 저장했습니다");
             } else if (verb === "close") {
                 // The window needs a moment to go, or to ask about unsaved work.
                 closeRefresh.restart();
