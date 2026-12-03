@@ -336,7 +336,7 @@ GridLayout {
                 }
                 AdjustRow {
                     theme: settings.theme
-                    visible: settings.theme.editingOptions.roundedEdges
+                    enabled: settings.theme.editingOptions.roundedEdges
                     title: "반경"
                     keyName: "edgeRadius"
                     value: settings.theme.editingOptions.edgeRadius
@@ -348,6 +348,27 @@ GridLayout {
                     onSettled: amount => settings.theme.setOption("edgeRadius", amount)
                 }
             }
+        }
+    }
+    ColumnLayout {
+        visible: settings.selectedSection === "appearance"
+        Layout.fillWidth: true
+        Layout.columnSpan: settings.columns
+        spacing: 8
+        Caption { text: "그래픽 품질" }
+        Segmented {
+            objectName: "graphicsQuality"
+            theme: settings.theme
+            Layout.fillWidth: true
+            label: "그래픽 품질"
+            options: [["simple", "간소화"], ["balanced", "균형"], ["detail", "정밀"]]
+            current: settings.theme.editingOptions.graphicsQuality || "balanced"
+            onChosen: value => settings.theme.setOption("graphicsQuality", value)
+        }
+        Caption {
+            text: "간소화는 장식과 그림자 래스터를 쉬게 합니다. 균형은 기존 품질, 정밀은 크기가 바뀔 때 더 자주 갱신합니다. 움직임 설정은 그대로 유지됩니다."
+            wrapMode: Text.Wrap
+            font.pixelSize: settings.theme.typeScale.caption
         }
     }
     Loader {

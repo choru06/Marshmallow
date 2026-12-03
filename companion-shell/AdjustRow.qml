@@ -22,8 +22,10 @@ Item {
     property bool syncingValue: false
     onValueChanged: reconcile()
     Component.onCompleted: reconcile()
+    onVisibleChanged: slider.cancelPointer()
+    onEnabledChanged: slider.cancelPointer()
     function reconcile() {
-        if (slider.pressed) return;
+        if (slider.pressed || slider.releasePending) return;
         syncingValue = true;
         slider.value = value;
         syncingValue = false;
@@ -71,7 +73,14 @@ Item {
             // keyboard moves remain synchronous.
             property bool pointerArmed: false
             property bool releasePending: false
+            function cancelPointer() {
+                if (!pointerArmed && !releasePending) return;
+                pointerArmed = false;
+                releasePending = false;
+                Qt.callLater(row.reconcile);
+            }
             function finishRelease() {
+                if (!releasePending) return;
                 releasePending = false;
                 if (!pressed && !pointerArmed) commit();
             }

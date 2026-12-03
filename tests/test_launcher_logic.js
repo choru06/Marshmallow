@@ -159,7 +159,7 @@ test('settings namespace is explicit and never exposes executable actions', () =
     assert.equal(logic.settingQuery('설정 밝기'), '밝기');
     assert.equal(logic.settingQuery('Firefox'), null);
     assert.equal(logic.settingMatches('font', {})[0].id, 'font');
-    assert.equal(logic.settingMatches('ㄱㄹ', {})[0].id, 'font');
+    assert.equal(logic.settingMatches('ㄱㄲ', {})[0].id, 'font');
     assert.equal(logic.settingMatches('brightness', {})[0].page, 'controls');
     assert.equal(logic.settingMatches('backup', {})[0].section, 'profiles');
     assert.equal(logic.settingMatches('capture', {}).length, 0);

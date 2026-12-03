@@ -37,6 +37,21 @@ TestCase {
         appearance.visible = false;
         appearance.selectedSection = "appearance";
     }
+    function test_graphics_quality_persists_and_presets_leave_it_alone() {
+        verify(config.setOption("graphicsQuality", "simple"));
+        compare(config.editingOptions.graphicsQuality, "simple");
+        compare(config.graphicsQuality, "balanced");
+        store.finishSave();
+        compare(config.graphicsQuality, "simple");
+        verify(config.applyPreset("focus"));
+        flushAll();
+        compare(config.graphicsQuality, "simple");
+        verify(config.resetCustomization());
+        flushAll();
+        compare(config.graphicsQuality, "simple");
+        compare(config.animationsEnabled, true);
+    }
+
     function test_direct_batch_publishes_one_complete_editing_snapshot() {
         const snapshots = [];
         const observe = () => snapshots.push([config.editingOptions.flavour, config.editingOptions.islandWidth]);

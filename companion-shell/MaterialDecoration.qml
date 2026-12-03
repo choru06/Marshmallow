@@ -46,7 +46,7 @@ Canvas {
     property bool resizePending: false
     // How long the last paint took, and the cost above which resizes are throttled.
     property real paintMs: 0
-    property real throttleAboveMs: 4
+    property real throttleAboveMs: theme.graphicsQuality === "detail" ? 8 : 4
     property double paintStarted: 0
     onPainted: paintMs = Date.now() - paintStarted
     function resized() {
@@ -59,7 +59,7 @@ Canvas {
     }
     Timer {
         id: resizePaint
-        interval: 90
+        interval: finish.theme.graphicsQuality === "detail" ? 60 : 90
         onTriggered: if (finish.resizePending) { finish.resizePending = false; finish.syncRaster(); restart(); }
     }
     onTargetWidthChanged: resized()

@@ -163,7 +163,7 @@ Item {
             verify(launcher.actions.some(action => action.label === "날씨와 배경"), "a whole one-syllable word still matches");
         }
         function test_settings_search_is_navigation_only_and_supports_korean_initials() {
-            search.text = "설정: ㄱㄹ";
+            search.text = "설정: ㄱㄲ";
             tryCompare(grid, "count", 0);
             compare(launcher.actions[0].label, "글꼴");
             search.forceActiveFocus(Qt.TabFocusReason);

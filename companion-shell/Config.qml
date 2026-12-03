@@ -29,6 +29,7 @@ Scope {
     property string customTint: "#F5CEDB"
     property var effectLayers: []
     property int effectStrength: 55
+    property string graphicsQuality: "balanced"
     property var surfaceMaterials: ({panel: "inherit", dock: "inherit", widget: "inherit", control: "inherit"})
     property var favoriteThemes: []
     property bool styleApps: false
