@@ -81,6 +81,7 @@ OPTIONAL_TOOLS = (
     ("settings", "KDE 설정 열기", ("systemsettings",), "Plasma 시스템 설정과 해당 설정 모듈을 확인하세요."),
     ("capture", "화면 캡처", ("spectacle",), "KDE Spectacle을 설치한 뒤 셸을 다시 여세요."),
     ("open", "캡처 결과 열기", ("xdg-open",), "xdg-utils를 확인하세요. 파일 경로 복사는 계속 사용할 수 있습니다."),
+    ("copy-image", "캡처 이미지 복사", ("wl-copy",), "wl-clipboard를 설치하세요. 파일 경로 복사는 계속 사용할 수 있습니다."),
     ("lock", "화면 잠금", ("loginctl",), "systemd의 loginctl이 필요합니다."),
     ("timer", "타이머 시스템 알림", ("notify-send",), "libnotify의 notify-send가 필요합니다."),
 )
@@ -158,7 +159,7 @@ def collect(shell_dir=SHELL_DIR, environ=None):
     add("python", "필수 실행 환경", "Python 3.9 이상", "pass" if python_ready else "fail",
         "필요한 Python 버전을 사용합니다." if python_ready else "현재 Python은 셸 helper에 필요한 버전보다 오래됐습니다.",
         "python3 명령이 Python 3.9 이상을 실행하는지 확인하세요.")
-    commands = {name: shutil.which(name) for name in
+    commands = {name: shutil.which(name, path=environ.get("PATH", os.environ.get("PATH", os.defpath))) for name in
                 {"qs", "busctl", *(tool for _, _, names, _ in OPTIONAL_TOOLS for tool in names)}}
     for name, hint in (("qs", "Quickshell을 설치하고 qs 명령이 PATH에 있는지 확인하세요."),
                        ("busctl", "systemd의 busctl 명령을 확인하세요.")):

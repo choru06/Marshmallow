@@ -20,6 +20,8 @@ Scope {
         active = true;
         timedOut = false;
         worker.reply = "";
+        worker.outputDone = false;
+        worker.exitDone = false;
         worker.ticket = ++serial;
         worker.command = command;
         worker.running = true;
@@ -31,6 +33,7 @@ Scope {
         if (!active || ticket !== worker.ticket) return;
         launchCheck.stop();
         deadline.stop();
+        drain.stop();
         let result = null;
         try { result = JSON.parse(worker.reply); } catch (_) {}
         const valid = result !== null && typeof result === "object" && !Array.isArray(result)
@@ -50,11 +53,36 @@ Scope {
         objectName: "bridgeWorker"
         property string reply: ""
         property int ticket: 0
-        stdout: StdioCollector { onStreamFinished: worker.reply = text }
-        onExited: (exitCode, exitStatus) => {
-            const completed = ticket;
-            Qt.callLater(() => request.complete(completed, exitCode, exitStatus));
+        property bool outputDone: false
+        property bool exitDone: false
+        property int resultCode: -1
+        property int resultStatus: 0
+        stdout: StdioCollector {
+            onStreamFinished: {
+                if (!request.active) return;
+                worker.reply = text;
+                worker.outputDone = true;
+                if (worker.exitDone) request.finishWhenReady();
+            }
         }
+        onExited: (exitCode, exitStatus) => {
+            if (!request.active) return;
+            worker.resultCode = exitCode;
+            worker.resultStatus = exitStatus;
+            worker.exitDone = true;
+            launchCheck.stop();
+            if (worker.outputDone || request.timedOut || exitStatus !== 0) request.finishWhenReady();
+            else drain.restart();
+        }
+    }
+    function finishWhenReady() {
+        const ticket = worker.ticket, code = worker.resultCode, status = worker.resultStatus;
+        Qt.callLater(() => request.complete(ticket, code, status));
+    }
+    Timer {
+        id: drain
+        interval: 500
+        onTriggered: request.finishWhenReady()
     }
     Timer {
         id: launchCheck

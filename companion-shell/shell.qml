@@ -85,10 +85,9 @@ ShellRoot {
     // task, so the last known output stays until another window is activated.
     property string lastActiveOutput: ""
     readonly property rect activeWindowScreen: taskMonitor ? taskMonitor.activeScreen : Qt.rect(0, 0, 0, 0)
-    onActiveWindowScreenChanged: {
-        const name = outputAt(activeWindowScreen);
-        if (name) lastActiveOutput = name;
-    }
+    // Track geometry and output-list changes as well as new active windows.
+    readonly property string currentActiveOutput: outputAt(activeWindowScreen)
+    onCurrentActiveOutputChanged: if (currentActiveOutput) lastActiveOutput = currentActiveOutput
     // The output containing a rectangle's centre, else the one it overlaps most.
     function outputAt(rect) {
         if (!rect || !(rect.width > 0 && rect.height > 0)) return "";

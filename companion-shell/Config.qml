@@ -511,7 +511,7 @@ Scope {
     readonly property var editingOptions: queuedOptions || pendingOptions || savedOptions()
     // Every persisted key, computed once.
     readonly property var optionKeys: Object.keys(normalized({}))
-    // Plain holder (no notifications): the last snapshot handed out as saved.
+    // Plain holder (no notifications): the last successfully committed snapshot.
     readonly property var savedSnapshot: ({value: null})
     readonly property var themeRecipes: ThemeCatalog.recipes
     readonly property var materialCatalog: ThemeCatalog.materials
@@ -550,13 +550,12 @@ Scope {
         for (const name of optionKeys) options[name] = config[name];
         return options;
     }
-    // The saved values, keeping the previous object while every value is equal.
+    // Reuse the committed snapshot when equal; keep binding evaluation read-only.
     function savedOptions() {
         const fresh = propertyOptions();
         const last = savedSnapshot.value;
         if (last && optionKeys.every(key => last[key] === fresh[key] || SettingsSchema.sameValue(last[key], fresh[key])))
             return last;
-        savedSnapshot.value = fresh;
         return fresh;
     }
     function copyOptions(values) {
