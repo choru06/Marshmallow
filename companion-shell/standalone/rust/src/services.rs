@@ -20,27 +20,32 @@ fn label(service: &str) -> &str {
     match service { NM => "network", BLUEZ => "bluetooth", POWER => "power", _ => "unknown" }
 }
 
-async fn owned(conn: &Connection, service: &str) -> zbus::Result<bool> {
+async fn unique_owner(conn: &Connection, service: &str) -> zbus::Result<Option<String>> {
     let proxy = Proxy::new(conn, BUS, "/org/freedesktop/DBus", BUS).await?;
-    proxy.call("NameHasOwner", &(service,)).await
+    let present: bool = proxy.call("NameHasOwner", &(service,)).await?;
+    if !present {return Ok(None);}
+    let owner: String = proxy.call("GetNameOwner", &(service,)).await?;
+    // Never address a well-known activatable name after an ownership race.
+    if !owner.starts_with(':') {return Err(zbus::Error::Failure("expected unique bus owner".into()));}
+    Ok(Some(owner))
 }
 
-async fn network(conn: &Connection) -> zbus::Result<Value> {
-    let nm = Proxy::new(conn, NM, NM_PATH, NM).await?;
+async fn network(conn: &Connection, owner: &str) -> zbus::Result<Value> {
+    let nm = Proxy::new(conn, owner, NM_PATH, NM).await?;
     let enabled: bool = nm.get_property("WirelessEnabled").await?;
     let hardware: bool = nm.get_property("WirelessHardwareEnabled").await?;
     let devices: Vec<OwnedObjectPath> = nm.call("GetDevices", &()).await?;
     let mut present = false;
     let mut name = String::new();
     for path in devices.iter().take(128) {
-        let device = Proxy::new(conn, NM, path.as_str(), "org.freedesktop.NetworkManager.Device").await?;
+        let device = Proxy::new(conn, owner, path.as_str(), "org.freedesktop.NetworkManager.Device").await?;
         if device.get_property::<u32>("DeviceType").await? != 2 { continue; }
         present = true;
         let state: u32 = device.get_property("State").await?;
         if state == 100 && name.is_empty() {
             let active: OwnedObjectPath = device.get_property("ActiveConnection").await?;
             if active.as_str() != "/" {
-                let connection = Proxy::new(conn, NM, active.as_str(), "org.freedesktop.NetworkManager.Connection.Active").await?;
+                let connection = Proxy::new(conn, owner, active.as_str(), "org.freedesktop.NetworkManager.Connection.Active").await?;
                 name = connection.get_property::<String>("Id").await?;
             }
         }
@@ -63,8 +68,8 @@ fn valid_mac(value: &str) -> bool {
         value.split(':').all(|part| part.len() == 2 && part.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-async fn bluetooth(conn: &Connection) -> zbus::Result<Value> {
-    let proxy = Proxy::new(conn, BLUEZ, "/", "org.freedesktop.DBus.ObjectManager").await?;
+async fn bluetooth(conn: &Connection, owner: &str) -> zbus::Result<Value> {
+    let proxy = Proxy::new(conn, owner, "/", "org.freedesktop.DBus.ObjectManager").await?;
     let objects: zbus::fdo::ManagedObjects = proxy.call("GetManagedObjects", &()).await?;
     let mut adapters = 0;
     let mut powered = false;
@@ -91,10 +96,10 @@ async fn bluetooth(conn: &Connection) -> zbus::Result<Value> {
               "btDevices":paired.into_values().collect::<Vec<_>>()}))
 }
 
-async fn power(conn: &Connection) -> zbus::Result<Value> {
-    let up = Proxy::new(conn, POWER, POWER_PATH, POWER).await?;
+async fn power(conn: &Connection, owner: &str) -> zbus::Result<Value> {
+    let up = Proxy::new(conn, owner, POWER_PATH, POWER).await?;
     let path: OwnedObjectPath = up.call("GetDisplayDevice",&()).await?;
-    let dev = Proxy::new(conn, POWER, path.as_str(), "org.freedesktop.UPower.Device").await?;
+    let dev = Proxy::new(conn, owner, path.as_str(), "org.freedesktop.UPower.Device").await?;
     let on_battery: bool = up.get_property("OnBattery").await?;
     let present: bool = dev.get_property("IsPresent").await?;
     let kind: u32 = dev.get_property("Type").await?;
@@ -105,16 +110,44 @@ async fn power(conn: &Connection) -> zbus::Result<Value> {
     Ok(json!({"battery":battery}))
 }
 
-async fn read_service(conn: &Connection, service: &str) -> Option<Value> {
-    tokio::time::timeout(DEADLINE, async {
-        if !owned(conn,service).await.ok()? {return None;}
-        match service {
-            NM => network(conn).await.ok(),
-            BLUEZ => bluetooth(conn).await.ok(),
-            POWER => power(conn).await.ok(),
-            _ => None
+#[derive(Debug)]
+enum Reading { Absent, Failed, Ready(Value) }
+
+async fn read_service(conn: &Connection, service: &str) -> Reading {
+    let read = tokio::time::timeout(DEADLINE, async {
+        let Some(owner) = unique_owner(conn,service).await? else {return Ok::<_, zbus::Error>(Reading::Absent);};
+        let value = match service {
+            NM => network(conn,&owner).await?,
+            BLUEZ => bluetooth(conn,&owner).await?,
+            POWER => power(conn,&owner).await?,
+            _ => return Ok(Reading::Failed),
+        };
+        // The original service may have disappeared while answering queries.
+        if unique_owner(conn,service).await?.as_deref() != Some(owner.as_str()) {
+            return Ok(Reading::Failed);
         }
-    }).await.ok().flatten()
+        Ok(Reading::Ready(value))
+    }).await;
+    match read {Ok(Ok(v))=>v, _=>Reading::Failed}
+}
+
+#[derive(Default)]
+struct Recovery {
+    failures: u32,
+    next: Option<tokio::time::Instant>,
+}
+impl Recovery {
+    fn observe(&mut self, result: Reading, now: tokio::time::Instant) -> Option<Value> {
+        match result {
+            Reading::Ready(value) => {self.failures=0;self.next=None;Some(value)}
+            Reading::Absent => {self.failures=0;self.next=None;None}
+            Reading::Failed => {
+                let seconds=(2u64 << self.failures.min(4)).min(30);
+                self.failures=self.failures.saturating_add(1);
+                self.next=Some(now+Duration::from_secs(seconds));None
+            }
+        }
+    }
 }
 
 fn record(service: &str, value: Option<Value>) -> Value {
@@ -155,26 +188,41 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>) -> Option<()> {
     let rule = MatchRule::builder().msg_type(Type::Signal).sender(BUS).ok()?.interface(BUS).ok()?.member("NameOwnerChanged").ok()?.build();
     let mut owners = MessageStream::for_match_rule(rule,&conn,Some(128)).await.ok()?;
     let mut last = BTreeMap::new();
+    let mut recovery: BTreeMap<&str,Recovery> = SERVICES.into_iter().map(|s|(s,Recovery::default())).collect();
     // Subscribe before initial reads, so changes during startup are not lost.
     let (network, bluetooth, battery) = tokio::join!(read_service(&conn,NM),read_service(&conn,BLUEZ),read_service(&conn,POWER));
-    for (service,value) in [(NM,network),(BLUEZ,bluetooth),(POWER,battery)] {
-        let v = record(service,value);
+    for (service,reading) in [(NM,network),(BLUEZ,bluetooth),(POWER,battery)] {
+        let v = record(service,recovery.get_mut(service)?.observe(reading,tokio::time::Instant::now()));
         publish(&v).ok()?;
         last.insert(service,v);
     }
     loop {
-        let service = tokio::select! {
-            m = nm.next() => { let m = m?.ok()?; if !relevant(NM,&m) {continue;} NM },
-            m = bt.next() => { let m = m?.ok()?; if !relevant(BLUEZ,&m) {continue;} BLUEZ },
-            m = up.next() => { let m = m?.ok()?; if !relevant(POWER,&m) {continue;} POWER },
+        let next = recovery.values().filter_map(|r|r.next).min();
+        let deadline = next.unwrap_or_else(||tokio::time::Instant::now()+Duration::from_secs(3600));
+        let (service,owner_changed) = tokio::select! {
+            m = nm.next() => { let m = m?.ok()?; if !relevant(NM,&m) {continue;} (NM,false) },
+            m = bt.next() => { let m = m?.ok()?; if !relevant(BLUEZ,&m) {continue;} (BLUEZ,false) },
+            m = up.next() => { let m = m?.ok()?; if !relevant(POWER,&m) {continue;} (POWER,false) },
             m = owners.next() => {
                 let m = m?.ok()?;
                 let Ok((name,_,_)) = m.body().deserialize::<(String,String,String)>() else {continue};
                 let Some(service) = SERVICES.iter().find(|s| **s == name) else {continue};
-                *service
+                (*service,true)
+            }
+            _ = tokio::time::sleep_until(deadline), if next.is_some() => {
+                let Some((service,_))=recovery.iter().filter(|(_,r)|r.next.is_some_and(|t|t<=tokio::time::Instant::now())).min_by_key(|(_,r)|r.next) else {continue;};
+                (*service,false)
             }
         };
-        let v = record(service,read_service(&conn,service).await);
+        if owner_changed {
+            // Invalidate the old owner before a potentially slow new read.
+            let v=record(service,None);
+            if last.get(service)!=Some(&v){publish(&v).ok()?;last.insert(service,v);}
+            *recovery.get_mut(service)?=Recovery::default();
+        }
+        let reading=read_service(&conn,service).await;
+        let value=recovery.get_mut(service)?.observe(reading,tokio::time::Instant::now());
+        let v = record(service,value);
         if last.get(service) != Some(&v) {
             publish(&v).ok()?;
             last.insert(service,v);
@@ -198,6 +246,24 @@ pub fn run(publish: fn(&Value) -> io::Result<()>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retry_only_transient_failures_and_reset_after_recovery() {
+        let now=tokio::time::Instant::now();
+        let mut state=Recovery::default();
+        assert!(state.observe(Reading::Absent,now).is_none());
+        assert_eq!(state.next,None);
+        for expected in [2,4,8,16,30,30] {
+            assert!(state.observe(Reading::Failed,now).is_none());
+            assert_eq!(state.next,Some(now+Duration::from_secs(expected)));
+        }
+        assert_eq!(state.observe(Reading::Ready(json!({"wifi":null})),now),Some(json!({"wifi":null})));
+        assert_eq!(state.next,None);
+        assert_eq!(state.failures,0);
+        state.observe(Reading::Failed,now);
+        assert_eq!(state.next,Some(now+Duration::from_secs(2)));
+        state.observe(Reading::Absent,now);
+        assert_eq!(state.next,None);
+    }
     #[test]
     fn validates_bluetooth_addresses_and_missing_service_records() {
         assert!(valid_mac("00:11:22:AA:bb:cc"));

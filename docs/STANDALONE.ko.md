@@ -154,3 +154,5 @@ KWin 독립 세션에서 기존 PairingPanel을 재활용한다. KWin Scripting 
 독립 로그인 실험용 프로필 생성과 수동 등록은 [SESSION-PROFILES.ko.md](SESSION-PROFILES.ko.md)를 참고한다. 다섯 후보를 서로 다른 XDG_CONFIG_HOME으로 생성하며, 생성 단계에서는 실행·설치하지 않는다.
 
 데몬 프로세스가 종료되거나 최초 응답/작업 ACK가 타임아웃되면 QML은 상태를 비우고 제한된 지수 backoff로 재실행한다. 이전 창 작업은 재전송하지 않는다. ACK는 요청 수와 전달 수를 검증하고 부분 성공을 구분한다. 비정상 device 레코드는 해당 서비스의 상태만 비운다. 실제 Quickshell 프로세스 복구는 추가 실기기 검증 대상이다.
+
+시스템 서비스는 D-Bus unique owner로 직접 조회하여 이름 재할당 시 자동 활성화 경합을 피한다. 소유권 변경 시 이전 상태를 즉시 무효화하며, 일시 오류에만 2~30초 backoff 재조회한다. 서비스가 없거나 정상 상태에서는 주기적 조회를 하지 않는다. 실제 NetworkManager/BlueZ/UPower 재시작 검증은 필요하다.
