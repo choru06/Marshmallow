@@ -9,7 +9,7 @@ ShellRoot {
     id: root
     Config { id: palette }
     DeviceState { id: devices }
-    SessionExtras { id: sessionExtras }
+    SessionExtras { id: sharedSessionExtras }
     AppLabState {
         id: appLaboratory
         theme: palette
@@ -154,7 +154,7 @@ ShellRoot {
             shellFocus: focusHold
             shellTimer: countdown
             deviceState: devices
-            sessionExtras: sessionExtras
+            sessionExtras: sharedSessionExtras
             notificationState: notifier
             appLab: appLaboratory
             weather: currentWeather
