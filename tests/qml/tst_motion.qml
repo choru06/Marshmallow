@@ -78,6 +78,17 @@ Item {
             compare(TestFileStore.reentrantOperations, 0, "native FileView callbacks are never reentered");
         }
 
+        function test_island_axes_and_bounded_pose_velocity() {
+            compare(Motion.boundedPoseVelocity(0, -20, 0, 100), 0);
+            compare(Motion.boundedPoseVelocity(0, 20, 0, 100), 20);
+            compare(Motion.boundedPoseVelocity(100, 20, 0, 100), 0);
+            compare(Motion.boundedPoseVelocity(50, -20, 0, 100), -20);
+            const options = {motionOverrides: {islandMorphMomentum: 1, islandContentBlend: 0.8, gestureHorizontalSpring: 0}};
+            compare(Motion.resolve(options, "ambient").islandMorphMomentum, 1);
+            compare(Motion.resolve(options, "sheet").islandMorphMomentum, 0);
+            compare(Motion.resolve(options, "ambient").islandContentBlend, 0.8);
+            compare(Motion.axisRecipe(Motion.resolve(options, "ambient"), "x").gestureSpring, 0);
+        }
         function test_velocity_deformation_is_area_preserving_and_bounded() {
             for (const distance of [-500, -88, 0, 88, 500])
                 for (const speed of [-4000, -650, 0, 650, 4000]) {
