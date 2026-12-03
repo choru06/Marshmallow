@@ -104,3 +104,13 @@ test("completed compositor gestures map to fixed idempotent shell actions", () =
     assert.equal(context.gesturePlan("dismiss").kind,"close");
     for (const value of ["toggleApps","close","session","__proto__","apps; exec",null]) assert.equal(context.gesturePlan(value),null);
 });
+
+test("restart backoff is bounded and action acknowledgements require exact counts", () => {
+ assert.equal(context.nextRestartDelay(1000,1000,30000),2000);
+ assert.equal(context.nextRestartDelay(16000,1000,30000),30000);
+ assert.equal(context.nextRestartDelay(30000,1000,30000),30000);
+ assert.equal(context.actionResult({version:1,ok:true,completed:1},2),null);
+ assert.equal(context.actionResult({version:1,ok:true,completed:2},2).ok,true);
+ assert.equal(context.actionResult({version:1,ok:false,completed:1,error:"dispatch-failed"},2).message.includes("1/2"),true);
+ assert.equal(context.actionResult({version:1,ok:false,completed:3},2),null);
+});

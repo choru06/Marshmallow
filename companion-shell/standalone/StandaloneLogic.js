@@ -138,3 +138,14 @@ function gesturePlan(action) {
     default: return null;
     }
 }
+
+function nextRestartDelay(delay, minimum, maximum) {
+    return Math.max(minimum, Math.min(maximum, delay * 2));
+}
+function actionResult(value, count) {
+    if (!value || value.version !== 1 || typeof value.ok !== "boolean" || !Number.isInteger(value.completed) || value.completed < 0 || value.completed > count || (value.ok && value.completed !== count)) return null;
+    if (value.ok) return {ok:true,message:""};
+    const reasons = {"window-closed":"대상 창이 이미 닫혔습니다.","unsupported-action":"이 컴포지터에서 지원하지 않는 작업입니다.","unsupported-window-action":"이 창에서는 지원하지 않는 작업입니다.","disconnected":"컴포지터 연결이 끊겼습니다.","invalid-action":"창 작업 요청이 올바르지 않습니다.","dispatch-failed":"컴포지터가 창 작업 요청을 처리하지 못했습니다."};
+    const reason = Object.prototype.hasOwnProperty.call(reasons,value.error) ? reasons[value.error] : "창 작업을 완료하지 못했습니다.";
+    return {ok:false,message:reason + (value.completed > 0 ? " (" + value.completed + "/" + count + "개 요청 전달됨)" : "")};
+}
