@@ -278,7 +278,7 @@ Scope {
     property string notificationPhase: "idle"
     readonly property bool notificationBusy: notificationPhase !== "idle"
     // Volume, brightness and radios, read while the control center is open.
-    readonly property var device: deviceState.value
+    readonly property var device: standaloneMode && deviceState.displayValue !== undefined ? deviceState.displayValue : deviceState.value
     readonly property string deviceMessage: deviceState.message
     readonly property var sound: device ? device.sound : null
     // The live PipeWire reading wins; the bridge's snapshot only stands in for it.

@@ -8,7 +8,7 @@ import "weather" as Weather
 ShellRoot {
     id: root
     Config { id: palette }
-    DeviceState { id: devices }
+    DeviceState { id: devices; eventFields: root.taskMonitor && root.taskMonitor.standalone === true ? root.taskMonitor.deviceFields : ({}) }
     AppLabState {
         id: appLaboratory
         theme: palette

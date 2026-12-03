@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+mod services;
+
 use marshmallow_daemon::{action_reply, detect_backend, error_record, hyprland_path, stream, HyprlandBackend, WindowBackend, niri::NiriBackend};
 use serde_json::Value;
 use std::{env, io::{self, BufRead, Read, Write}, path::{Path, PathBuf}, process::ExitCode, sync::Arc, thread, time::Duration};
@@ -48,6 +50,9 @@ fn run() -> io::Result<u8> {
                 if emit(&reply).is_err() { std::process::exit(0); }
             }
         });
+    }
+    if env::args().any(|arg| arg == "--devices") {
+        thread::spawn(|| services::run(emit));
     }
     let mut delay = Duration::from_millis(250);
     loop {

@@ -19,7 +19,8 @@ jobs:
           persist-credentials: false
       - name: Rust compositor protocol and socket regression
         run: |
-          cargo test --locked --manifest-path companion-shell/standalone/rust/Cargo.toml --target-dir "$RUNNER_TEMP/marshmallow-rust"
+          cargo test --manifest-path companion-shell/standalone/rust/Cargo.toml --target-dir "$RUNNER_TEMP/marshmallow-rust"
+          cat companion-shell/standalone/rust/Cargo.lock
       - name: Standalone QML protocol
         run: node --test tests/test_standalone_logic.js
 

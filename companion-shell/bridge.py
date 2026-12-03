@@ -482,15 +482,15 @@ def shell_notifications():
         return False
 
 
-def status():
+def status(skip=()):
     # Each probe is a separate CLI with its own 4 s limit. bluetoothctl waits
     # for a missing bluetoothd and nmcli for a stopped NetworkManager, so run
     # them side by side: one slow tool no longer stalls the others in turn.
     probes = {"sound": volume, "brightness": brightness, "wifi": wifi, "bluetooth": bluetooth,
               "dnd": dnd, "notifier": notifier}
     with ThreadPoolExecutor(max_workers=len(probes)) as pool:
-        futures = {key: pool.submit(probe) for key, probe in probes.items()}
-        return {key: future.result() for key, future in futures.items()}
+        futures = {key: pool.submit(probe) for key, probe in probes.items() if key not in skip}
+        return {key: futures[key].result() if key in futures else None for key in probes}
 
 
 def lock_session():
@@ -603,6 +603,12 @@ def main(args):
         return capabilities()
     if args == ["status"]:
         return status()
+    if args and args[0] in ("status-live", "glance-live"):
+        if os.environ.get("MARSHMALLOW_STANDALONE") != "1" or not args[1:] or any(key not in ("wifi", "bluetooth") for key in args[1:]):
+            raise ValueError("Invalid live device fields")
+        if args[0] == "status-live":
+            return status(skip=args[1:])
+        return {"wifi": None if "wifi" in args[1:] else wifi(), "dnd": dnd()}
     if args in (["sinks"], ["sinks", ""]):
         return sinks()
     if args in (["wifi-list"], ["wifi-list", ""]):

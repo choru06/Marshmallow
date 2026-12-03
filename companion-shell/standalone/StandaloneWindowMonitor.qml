@@ -9,6 +9,8 @@ QtObject {
     readonly property bool standalone: true
     readonly property bool ready: snapshot !== null
     property var snapshot: null
+    property var deviceRecords: ({})
+    readonly property var deviceFields: Logic.deviceFields(deviceRecords)
     readonly property var appIds: ready ? snapshot.appIds : []
     readonly property var appCounts: ready ? snapshot.appCounts : ({})
     readonly property var windows: ready ? snapshot.windows : []
@@ -38,6 +40,11 @@ QtObject {
     function accept(line) {
         let value;
         try { value = JSON.parse(line); } catch (_) { snapshot = null; return; }
+        if (value && value.kind === "device") {
+            const record = Logic.decodeDevice(value);
+            if (record) deviceRecords = Object.assign({}, deviceRecords, {[record.service]: record.value});
+            return;
+        }
         if (value && value.kind === "action") {
             if (pending && value.version === 1 && snapshot && value.backend === snapshot.backend && value.requestId === pending)
                 complete(value.ok === true, value.ok === true ? "" : "창 작업을 완료하지 못했습니다. 열린 창을 확인하세요.");
@@ -80,12 +87,13 @@ QtObject {
     }
     readonly property string executable: Quickshell.env("MARSHMALLOW_DAEMON") || "marshmallow-daemon"
     readonly property Process helper: Process {
-        command: [monitor.executable, "--interactive"]
+        command: [monitor.executable, "--interactive", "--devices"]
         stdinEnabled: true
         running: true
         stdout: SplitParser { onRead: line => monitor.accept(line) }
         onRunningChanged: if (!running) {
             monitor.snapshot = null;
+            monitor.deviceRecords = ({});
             monitor.complete(false, "창 데몬이 종료되었습니다.");
         }
     }

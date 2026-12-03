@@ -34,3 +34,12 @@ test("Niri opaque IDs remain strings and cannot be mixed with Hyprland IDs", () 
     assert.equal(decode(v).windows[0].id,"niri:18446744073709551615");
     assert.equal(decode({...v,windows:[row]}),null);
 });
+
+test("device records are separate from compositor snapshots and clear on failure", () => {
+    const wifi = {enabled:true,name:"home"};
+    const r = {version:1,kind:"device",service:"network",ok:true,value:{wifi}};
+    assert.deepEqual(JSON.parse(JSON.stringify(context.decodeDevice(r))),{service:"network",value:{wifi}});
+    assert.deepEqual(JSON.parse(JSON.stringify(context.decodeDevice({...r,ok:false}))),{service:"network",value:null});
+    assert.equal(context.decodeDevice({...r,value:{wifi:{enabled:1,name:"home"}}}),null);
+    assert.deepEqual(JSON.parse(JSON.stringify(context.deviceFields({network:{wifi},bluetooth:null}))),{wifi});
+});

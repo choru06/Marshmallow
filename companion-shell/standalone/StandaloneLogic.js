@@ -38,3 +38,32 @@ function chooseWindow(windows, appId, output) {
     const active = rows.findIndex(row => row.active);
     return rows[(active + 1) % rows.length];
 }
+
+function decodeDevice(record) {
+    if (!record || record.version !== 1 || record.kind !== "device" ||
+            !["network", "bluetooth", "power"].includes(record.service) || typeof record.ok !== "boolean") return null;
+    const value = record.value;
+    if (!record.ok) return {service: record.service, value: null};
+    if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+    if (record.service === "network") {
+        const wifi = value.wifi;
+        if (!(wifi === null || (wifi && typeof wifi.enabled === "boolean" && typeof wifi.name === "string" &&
+            (wifi.blocked === undefined || typeof wifi.blocked === "boolean")))) return null;
+        return {service: "network", value: {wifi: wifi}};
+    }
+    if (record.service === "bluetooth") {
+        const bt = value.bluetooth;
+        if (!(bt === null || (bt && typeof bt.enabled === "boolean")) || !Array.isArray(value.btDevices) ||
+            !value.btDevices.every(row => row && typeof row.address === "string" && /^(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/.test(row.address)
+                && typeof row.name === "string" && typeof row.connected === "boolean")) return null;
+        return {service: "bluetooth", value: {bluetooth: bt, btDevices: value.btDevices}};
+    }
+    const b = value.battery;
+    if (!(b === null || (b && b.present === true && typeof b.plugged === "boolean" &&
+        Number.isInteger(b.percent) && b.percent >= 0 && b.percent <= 100))) return null;
+    return {service: "power", value: {battery: b}};
+}
+
+function deviceFields(records) {
+    return Object.assign({}, records.network || {}, records.bluetooth || {}, records.power || {});
+}

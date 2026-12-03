@@ -77,3 +77,13 @@ IPC 참고: https://wiki.hypr.land/ipc/ · https://niri-wm.github.io/niri/niri_i
 
 일반 설치 manifest에는 Python Phase 0 참조 파일 및 독립 QML 파일을 명시한다.
 Rust 바이너리는 별도 빌드/설치 대상이며 Plasma 실행 시 필요하지 않다.
+
+## Rust 시스템 서비스 (Phase 3)
+
+--devices 옵션에서 별도 스레드의 Tokio 런타임과 zbus system bus 연결을 사용한다.
+NetworkManager의 Wi-Fi 장치/연결, BlueZ의 어댑터와 페어링 기기, UPower의 표시 배터리
+상태를 D-Bus 신호로 읽는다. 서비스를 강제로 실행하거나 무선 스캔·시크릿 조회를 하지 않는다.
+실패/소유권 변경 시 해당 필드를 폐기한다. QML에서 성공한 Wi-Fi/Bluetooth 상태는 기존
+CLI 주기 조회 대신 사용한다. 기기 변경 명령, 저장된 Wi-Fi 프로필 목록, 밝기 등은 아직
+기존 helper 경로를 유지한다. PipeWire는 기존 Quickshell 네이티브 연동을 유지한다.
+배터리 Rust 레코드는 후속 fallback/진단용이며 현재 기존 UPower QML 표시를 유지한다.

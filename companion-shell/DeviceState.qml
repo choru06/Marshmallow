@@ -9,6 +9,12 @@ Scope {
     id: state
     property string helper: Quickshell.shellPath("bridge.py")
     property var value: null
+    property var eventFields: ({})
+    readonly property var displayValue: value === null && Object.keys(eventFields).length === 0 ? null : Object.assign({}, value || {}, eventFields)
+    readonly property var liveRadios: ["wifi", "bluetooth"].filter(key => Object.keys(eventFields).includes(key))
+    onLiveRadiosChanged: if (liveRadios.length < lastLiveRadios) refresh(true)
+    property int lastLiveRadios: 0
+    onEventFieldsChanged: lastLiveRadios = liveRadios.length
     property bool stale: false
     property string message: ""
     property var viewers: []
@@ -123,7 +129,9 @@ Scope {
         activeRead = reader.ticket;
         pending = false;
         pendingFull = false;
-        reader.start(["python3", helper, reader.full ? "status" : "glance"]);
+        const verb = reader.full ? "status" : "glance";
+        // Live fields are overlaid independently, not written into an in-flight mutation.
+        reader.start(["python3", helper, liveRadios.length ? verb + "-live" : verb].concat(liveRadios));
     }
     function finishRead(ticket, result) {
         if (activeRead !== ticket || ticket === 0) return;
