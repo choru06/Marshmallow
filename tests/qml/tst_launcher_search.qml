@@ -61,7 +61,9 @@ Item {
             function start(minutes) {}
             function startFocus(minutes) {}
         }
-        function openPage(page) { model.page = page; }
+        property bool refuse: false
+        property var togglePinned: null
+        function openPage(page) { if (refuse) return false; model.page = page; return true; }
     }
     Shell.Launcher {
         id: launcher
@@ -252,6 +254,31 @@ Item {
             launcher.menuEntry = null;
             colors.editingOptions = null;
             colors.pinnedApps = [];
+        }
+        function test_pins_go_through_the_scene_and_ignore_case() {
+            const entry = launcher.searchIndex.find(record => record.entry.id === "firefox").entry;
+            colors.pinnedApps = ["FireFox"];
+            verify(launcher.isPinned(entry), "the dock compares ids without case");
+            let delegated = null;
+            model.togglePinned = e => { delegated = e; };
+            launcher.togglePin(entry);
+            compare(delegated, entry, "the scene's pinning is used when it has one");
+            compare(colors.pinnedApps.join(","), "FireFox");
+            model.togglePinned = null;
+            launcher.togglePin(entry);
+            compare(colors.pinnedApps.length, 0, "fallback unpins the same app");
+        }
+        function test_calendar_action_only_when_the_page_opened() {
+            search.text = "달력";
+            model.refuse = true;
+            model.calendarOpen = false;
+            launcher.actions[0].run();
+            compare(model.calendarOpen, false);
+            model.refuse = false;
+            launcher.actions[0].run();
+            compare(model.calendarOpen, true);
+            model.calendarOpen = false;
+            search.text = "";
         }
     }
 }

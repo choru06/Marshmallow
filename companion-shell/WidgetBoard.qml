@@ -113,7 +113,11 @@ FocusScope {
         const value = Math.max(0, Math.ceil(seconds));
         return String(Math.floor(value / 60)).padStart(2, "0") + ":" + String(value % 60).padStart(2, "0");
     }
-    function open(page) { shell.openPage(page); }
+    function open(page) { return shell.openPage(page) !== false; }
+    function openCalendar() {
+        if (typeof shell.openCalendar === "function") shell.openCalendar();
+        else if (open("controls")) shell.calendarOpen = true;
+    }
 
     component Label: Text {
         Layout.fillWidth: true
@@ -314,7 +318,7 @@ FocusScope {
                 baseHeight: 48
                 plain: true
                 text: "달력"
-                onClicked: { board.shell.calendarOpen = true; board.open("controls"); }
+                onClicked: board.openCalendar()
             }
         }
     }
