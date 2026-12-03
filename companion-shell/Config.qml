@@ -272,6 +272,41 @@ Scope {
         onSaved: config.finishSettingsWrite()
     }
 
+    // ---- Last weather reading ----------------------------------------------
+    // The weather provider's cache (shell.qml passes it as WeatherProvider.cache):
+    // one small file in the cache folder, never in the settings file or a profile.
+    readonly property string weatherCachePath: {
+        const xdg = Quickshell.env("XDG_CACHE_HOME") || "";
+        return (xdg.startsWith("/") ? xdg : Quickshell.env("HOME") + "/.cache") + "/marshmallow-touch-weather.json";
+    }
+    FileView {
+        id: weatherCacheFile
+        objectName: "weatherCacheFile"
+        path: config.weatherCachePath
+        preload: true
+        blockLoading: true
+        atomicWrites: true
+        printErrors: false
+    }
+    readonly property var weatherCache: ({
+        load: function (key) {
+            if (typeof key !== "string" || key === "") return null;
+            try {
+                const saved = JSON.parse(weatherCacheFile.text());
+                return SettingsSchema.isObject(saved) && saved.version === 1 && saved.location === key ? saved.reading : null;
+            } catch (_) {
+                return null;
+            }
+        },
+        save: function (key, reading) {
+            const forget = typeof key !== "string" || key === "" || !SettingsSchema.isObject(reading);
+            // Nothing to forget: no file is created just to say so.
+            if (forget && weatherCacheFile.text() === "") return;
+            const text = forget ? "{}\n" : JSON.stringify({version: 1, location: key, reading: reading}) + "\n";
+            if (text !== weatherCacheFile.text()) weatherCacheFile.setText(text);
+        }
+    })
+
     // ---- Keeping the settings file safe -------------------------------------
     // A file that could not be read, parsed or validated (or is from a newer
     // shell) is never written over: settingsWritable stays false and the file

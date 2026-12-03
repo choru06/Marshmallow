@@ -74,6 +74,22 @@ function parseCurrent(body, now) {
         wind: optionalNumber(current.wind_speed_10m, 0, 500), updatedAt: timestamp, fetchedAt: now,
         sourceUnits: "celsius", windUnits: "kmh", snowfallUnits: "cm"};
 }
+// A reading kept from an earlier start (a cache file the host keeps), checked
+// as strictly as a fresh one: same fields, same ranges, no future times.
+function restoreReading(value, now) {
+    now = typeof now === "number" && Number.isFinite(now) ? now : Date.now();
+    if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+    if (!finite(value.temperature, -100, 70) || !Number.isInteger(value.code)
+        || !Object.prototype.hasOwnProperty.call(labels, value.code) || typeof value.isDay !== "boolean"
+        || !finite(value.updatedAt, 0, 4102444800000) || !finite(value.fetchedAt, 0, 4102444800000)
+        || value.updatedAt > now + 60 * 60 * 1000 || value.fetchedAt > now + 60 * 60 * 1000
+        || value.updatedAt < now - 7 * 24 * 60 * 60 * 1000) return null;
+    return {temperature: value.temperature, apparent: optionalNumber(value.apparent, -130, 90),
+        code: value.code, isDay: value.isDay,
+        precipitation: optionalNumber(value.precipitation, 0, 1000), snowfall: optionalNumber(value.snowfall, 0, 1000),
+        wind: optionalNumber(value.wind, 0, 500), updatedAt: value.updatedAt, fetchedAt: value.fetchedAt,
+        sourceUnits: "celsius", windUnits: "kmh", snowfallUnits: "cm"};
+}
 function safeText(value, length) {
     return typeof value === "string" ? value.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, length) : "";
 }

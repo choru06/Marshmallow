@@ -15,6 +15,10 @@ QtObject {
     property string units: "celsius"
     // Injectable get(url, callback(status, body)) -> {abort()} transport.
     property var transport: null
+    // Optional host cache of the last reading, so a restart shows it at once
+    // (marked old by the usual age rules) instead of only "받는 중":
+    // load(locationKey) -> reading or null; save(locationKey, reading); save("", null) forgets it.
+    property var cache: null
     property var data: null
     readonly property bool dataValid: data !== null
     property bool loading: false
@@ -80,6 +84,7 @@ QtObject {
             data = null;
             error = "";
             loadedLocation = locationKey;
+            if (enabled && locationValid) data = cachedReading();
         }
         if (enabled && locationValid && (changed || !data)) refresh();
     }
@@ -103,6 +108,7 @@ QtObject {
                 const parsed = status >= 200 && status < 300 ? Logic.parseCurrent(body, weather.clockNow) : null;
                 if (parsed) {
                     weather.data = parsed;
+                    weather.storeReading(key, parsed);
                     weather.error = "";
                     weather.wakeRetry = -1;
                 } else {
@@ -179,6 +185,14 @@ QtObject {
         }
         return true;
     }
+    function cachedReading() {
+        if (!cache || typeof cache.load !== "function") return null;
+        try { return Logic.restoreReading(cache.load(locationKey), Date.now()); } catch (_) { return null; }
+    }
+    function storeReading(key, reading) {
+        if (!cache || typeof cache.save !== "function") return;
+        try { cache.save(key, reading); } catch (_) {}
+    }
     function scheduleConfigure() { if (ready) Qt.callLater(weather.configure); }
     onLocationKeyChanged: scheduleConfigure()
     onEnabledChanged: {
@@ -191,6 +205,8 @@ QtObject {
             results = [];
             error = "";
             searchError = "";
+            // Turned off: the device keeps no reading of that place.
+            if (ready) storeReading("", null);
         }
         scheduleConfigure();
     }

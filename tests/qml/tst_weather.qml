@@ -36,6 +36,24 @@ Item {
         Shell.WeatherSettings { id: settings; width: scroll.availableWidth; theme: config; weather: weather }
     }
     Component { id: settingsFactory; Shell.WeatherSettings { width: 400 } }
+    QtObject {
+        id: memoryCache
+        property var saved: ({})
+        property var saves: []
+        function load(key) { return saved[key] || null; }
+        function save(key, reading) { saves = saves.concat([key]); const next = {}; if (key) next[key] = reading; saved = next; }
+    }
+    Component {
+        id: cachedProviderFactory
+        Weather.WeatherProvider {
+            enabled: true
+            latitude: 37.566
+            longitude: 126.978
+            locationName: "서울"
+            transport: network
+            cache: memoryCache
+        }
+    }
     SignalSpy { id: lockSettings; target: settings; signalName: "openLockScreenSettings" }
     SignalSpy { id: wallpaperSettings; target: settings; signalName: "openWallpaperSettings" }
     TestCase {
@@ -109,6 +127,69 @@ Item {
             wait(30);
             compare(network.requests.length, 2);
             verify(network.requests[1].url.startsWith("https://api.open-meteo.com/"));
+        }
+        function test_last_reading_is_shown_after_a_restart_until_a_new_one_arrives() {
+            memoryCache.saved = {};
+            memoryCache.saves = [];
+            let provider = createTemporaryObject(cachedProviderFactory, root);
+            wait(30);
+            compare(provider.dataValid, false);
+            compare(network.requests.length, 1);
+            network.respond(0, forecast(61, 4));
+            verify(provider.dataValid);
+            compare(memoryCache.saves.length, 1);
+            const key = provider.locationKey;
+            verify(memoryCache.saved[key].temperature === 4);
+            // A restart: the kept reading is shown at once while a new one is fetched.
+            provider.destroy();
+            wait(0);
+            network.requests = [];
+            provider = createTemporaryObject(cachedProviderFactory, root);
+            wait(30);
+            verify(provider.dataValid, "no empty 받는 중 after a restart");
+            compare(provider.data.temperature, 4);
+            compare(provider.stale, false, "a reading from minutes ago is current");
+            compare(network.requests.length, 1, "and a fresh reading is still requested");
+            provider.destroy();
+            wait(0);
+            // An hour-old reading is shown but marked old; a tampered one is ignored.
+            const old = Object.assign({}, memoryCache.saved[key]);
+            old.fetchedAt = Date.now() - 2 * 60 * 60 * 1000;
+            old.updatedAt = old.fetchedAt;
+            memoryCache.saved = ({[key]: old});
+            network.requests = [];
+            provider = createTemporaryObject(cachedProviderFactory, root);
+            wait(30);
+            verify(provider.dataValid);
+            compare(provider.stale, true);
+            provider.destroy();
+            wait(0);
+            memoryCache.saved = ({[key]: {temperature: "4", code: 61, isDay: true, updatedAt: Date.now(), fetchedAt: Date.now()}});
+            network.requests = [];
+            provider = createTemporaryObject(cachedProviderFactory, root);
+            wait(30);
+            compare(provider.dataValid, false, "a reading that does not validate is not shown");
+            // Turning weather off forgets the kept reading.
+            provider.enabled = false;
+            compare(memoryCache.saves[memoryCache.saves.length - 1], "");
+            compare(Object.keys(memoryCache.saved).length, 0);
+            network.requests = [];
+        }
+        function test_config_keeps_the_reading_in_its_own_cache_file() {
+            const file = findChild(config, "weatherCacheFile");
+            verify(file.path.endsWith("/marshmallow-touch-weather.json"));
+            verify(file.path !== config.settingsPath);
+            compare(config.weatherCache.load("37.56600,126.97800:서울"), null);
+            const reading = {temperature: 3, code: 0, isDay: true, updatedAt: Date.now(), fetchedAt: Date.now()};
+            config.weatherCache.save("37.56600,126.97800:서울", reading);
+            file.finishSave();
+            compare(config.weatherCache.load("37.56600,126.97800:서울").temperature, 3);
+            compare(config.weatherCache.load("0.00000,0.00000:다른 곳"), null, "only for the same place");
+            compare(JSON.parse(store.persistedText || "{}").weatherCache, undefined, "never in the settings file");
+            config.weatherCache.save("", null);
+            file.finishSave();
+            compare(config.weatherCache.load("37.56600,126.97800:서울"), null);
+            file.persistedText = "";
         }
         function test_current_values_are_celsius_and_units_only_change_the_display() {
             selectSaved();
