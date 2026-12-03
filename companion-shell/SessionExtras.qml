@@ -10,6 +10,9 @@ Scope {
     id: extras
     readonly property string helper: Quickshell.shellPath("session_extras.py")
     property var history: []
+    // Session opt-in: capturing windows is never enabled merely by hovering.
+    property bool liveThumbnails: false
+    property bool automaticPaste: false
     property bool recording: false
     property bool recordingReady: false
     property int recordingMinutes: 30

@@ -899,6 +899,7 @@ Item {
                 sourceComponent: SessionExtrasCard {
                     theme: controls.theme
                     extras: controls.stateModel.sessionExtras
+                    stateModel: controls.stateModel
                     artwork: controls.stateModel.shellMedia ? controls.stateModel.shellMedia.artworkUrl || "" : ""
                 }
             }

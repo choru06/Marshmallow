@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: MIT
+pragma ComponentBehavior: Bound
+import QtQuick
+import Quickshell
+
+// An explicit "paste into previous window" gesture, never a global keyboard
+// hook. Cancel if any different task is activated, the clipboard changes,
+// or focus did not actually leave the shell and return within two seconds.
+QtObject {
+    id: gate
+    property string activeKey: ""
+    property bool shellFocused: false
+    property string target: ""
+    property string expected: ""
+    property bool pending: false
+    property bool observedLoss: false
+    property string message: ""
+    readonly property bool busy: pending || worker.running
+
+    function arm(key, value) {
+        if (busy || !key || typeof value !== "string" || !value || !shellFocused || activeKey !== "") return false;
+        target = key;
+        expected = value;
+        observedLoss = true;
+        pending = true;
+        message = "";
+        deadline.restart();
+        return true;
+    }
+    function cancel(reason) {
+        if (!pending) return;
+        pending = false;
+        target = "";
+        expected = "";
+        observedLoss = false;
+        deadline.stop();
+        message = reason || "자동 붙여넣기를 취소했습니다. 직접 붙여넣으세요.";
+    }
+    function check() {
+        if (!pending) return;
+        if (activeKey && activeKey !== target) { cancel("다른 창이 활성화되어 붙여넣기를 취소했습니다."); return; }
+        if (shellFocused || !observedLoss || activeKey !== target) return;
+        if (Quickshell.clipboardText !== expected) { cancel("클립보드가 바뀌어 붙여넣기를 취소했습니다."); return; }
+        const key = target;
+        pending = false;
+        expected = "";
+        target = "";
+        observedLoss = false;
+        deadline.stop();
+        if (!worker.start(["python3", Quickshell.shellPath("session_extras.py"), "paste-key", key]))
+            message = "붙여넣기 도구를 실행하지 못했습니다.";
+    }
+    onActiveKeyChanged: check()
+    onShellFocusedChanged: check()
+    readonly property Timer deadline: Timer {
+        interval: 2000
+        onTriggered: gate.cancel("이전 창에 포커스가 돌아오지 않았습니다. 직접 붙여넣으세요.")
+    }
+    readonly property BridgeProcess worker: BridgeProcess {
+        timeoutMs: 3000
+        onFinished: result => gate.message = result.ok ? "이전 창에 붙여넣기 단축키를 보냈습니다."
+            : "붙여넣기 도구를 사용할 수 없습니다. 직접 붙여넣으세요."
+    }
+}

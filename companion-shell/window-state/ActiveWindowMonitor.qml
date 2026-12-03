@@ -15,6 +15,7 @@ QtObject {
     // Open windows per application ID, for the dock's one or two dots.
     property var appCounts: ({})
     property string activeAppId: ""
+    property string activeKey: ""
     property int windowRevision: 0
 
     readonly property TaskManager.TasksModel tasks: TaskManager.TasksModel {
@@ -28,7 +29,7 @@ QtObject {
         onDataChanged: function(first, last, roles) {
             const role = TaskManager.AbstractTasksModel
             // Do not rebuild preview rows for unrelated task metadata changes.
-            if (!roles.length || [0, role.AppId, role.WinIdList, role.IsMinimized, role.ScreenGeometry]
+            if (!roles.length || [0, role.AppId, role.WinIdList, role.IsMinimized, role.ScreenGeometry, role.IsExcludedFromCapture]
                     .some(value => roles.indexOf(value) !== -1))
                 ++monitor.windowRevision
             // Wayland may report a window before its desktop/app identity is known.
@@ -40,7 +41,7 @@ QtObject {
             const index = activeTask
             if (!index.valid || index.row < first.row || index.row > last.row)
                 return
-            if (identityChanged || roles.indexOf(TaskManager.AbstractTasksModel.IsActive) !== -1 ||
+            if (identityChanged || !roles.length || roles.indexOf(role.WinIdList) !== -1 || roles.indexOf(TaskManager.AbstractTasksModel.IsActive) !== -1 ||
                     roles.indexOf(TaskManager.AbstractTasksModel.IsFullScreen) !== -1 ||
                     roles.indexOf(TaskManager.AbstractTasksModel.IsMaximized) !== -1 ||
                     roles.indexOf(TaskManager.AbstractTasksModel.IsMinimized) !== -1 ||
@@ -56,10 +57,12 @@ QtObject {
             fullscreen = false
             activeScreen = Qt.rect(0, 0, 0, 0)
             activeAppId = ""
+            activeKey = ""
             return
         }
         const index = tasks.activeTask
         const role = TaskManager.AbstractTasksModel
+        activeKey = tasks.data(index, role.IsActive) === true ? windowKey(index.row) : ""
         const bounds = tasks.data(index, role.ScreenGeometry)
         const full = tasks.data(index, role.IsFullScreen)
         const isLarge = full || tasks.data(index, role.IsMaximized)
@@ -146,7 +149,8 @@ QtObject {
             seen.add(key)
             const index = tasks.makeModelIndex(row)
             cards.push({key: key, title: String(tasks.data(index, 0) || "제목 없는 창").slice(0, 160),
-                minimized: tasks.data(index, role.IsMinimized) === true})
+                minimized: tasks.data(index, role.IsMinimized) === true,
+                captureAllowed: role.IsExcludedFromCapture !== undefined && tasks.data(index, role.IsExcludedFromCapture) === false})
         }
         return cards.filter(card => !duplicates.has(card.key)).slice(0, 24)
     }

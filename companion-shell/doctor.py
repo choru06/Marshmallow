@@ -87,6 +87,7 @@ OPTIONAL_TOOLS = (
     ("power-profiles", "전원 프로필", ("powerprofilesctl",), "전원 프로필 서비스 및 CLI를 확인하세요."),
     ("image-palette", "사진 색 추천", ("kdialog",), "KDialog와 Python Pillow가 필요합니다."),
     ("desktop-shortcut", "바탕 화면 바로가기", ("xdg-user-dir",), "xdg-user-dirs와 바탕 화면 폴더를 확인하세요."),
+    ("auto-paste", "Wayland 자동 붙여넣기", ("ydotool",), "이미 설정된 사용자 입력 서비스를 사용합니다. 기본은 복사만 합니다."),
 )
 SERVICES = (
     ("kwin", "KWin 세션", "org.kde.KWin", True),

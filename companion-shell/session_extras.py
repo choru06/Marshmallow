@@ -357,7 +357,32 @@ def image_palette(path):
             return palette_from_pixels(image.convert("RGBA").getdata())
 
 
+def paste_key(key):
+    # Only an explicit QML focus-return gate invokes this helper. No clipboard
+    # content is passed on argv, no new input daemon or elevated rights.
+    if os.environ.get("XDG_SESSION_TYPE", "").lower() == "x11":
+        if not re.fullmatch(r"[0-9]+|0x[0-9a-fA-F]+", key):
+            raise ValueError("Invalid X11 window")
+        expected = int(key, 16 if key.startswith("0x") else 10)
+        current = int(command(["xdotool", "getwindowfocus"], timeout=1).strip())
+        if expected != current:
+            raise ValueError("Focus changed")
+        command(["xdotool", "key", "--window", str(expected), "ctrl+v"], timeout=1)
+    elif os.environ.get("WAYLAND_DISPLAY"):
+        if not re.fullmatch(r"\{?[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\}?", key):
+            raise ValueError("Invalid Wayland window")
+        # ydotool is optional and uses an already configured input service.
+        # It cannot target a window atomically; the QML gate is fail-closed
+        # on observed focus changes, but a compositor race remains possible.
+        command(["ydotool", "key", "29:1", "47:1", "47:0", "29:0"], timeout=1)
+    else:
+        raise ValueError("No supported session")
+    return {"sent": True}
+
+
 def main(args):
+    if len(args) == 2 and args[0] == "paste-key":
+        return paste_key(args[1])
     if args == ["power"]:
         return power_status()
     if len(args) == 2 and args[0] == "power-set":

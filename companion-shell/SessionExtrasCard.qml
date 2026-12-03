@@ -8,6 +8,7 @@ Group {
     id: card
     required property var extras
     property string artwork: ""
+    property var stateModel: null
     function profileLabel(name) {
         return name === "power-saver" ? "절전" : name === "performance" ? "성능" : "균형";
     }
@@ -76,6 +77,14 @@ Group {
                 ? "약 " + card.extras.awakeRemaining + "분 뒤 자동 해제됩니다."
                 : "자동 화면 보호기/절전 요청만 막습니다. 수동 잠금과 절전은 그대로입니다.")
         }
+        TouchButton {
+            theme: card.theme
+            Layout.fillWidth: true
+            text: card.extras.liveThumbnails ? "실시간 창 미리보기 끄기" : "실시간 창 미리보기 켜기"
+            accent: card.extras.liveThumbnails
+            onClicked: card.extras.liveThumbnails = !card.extras.liveThumbnails
+        }
+        ToolLabel { theme: card.theme; text: "지원되는 Plasma/PipeWire에서 독에 열린 창을 표시합니다. 보호된 창은 제외합니다." }
         ToolLabel { theme: card.theme; heading: true; text: "클립보드 기록"; Layout.fillWidth: true }
         ToolLabel {
             theme: card.theme
@@ -140,6 +149,15 @@ Group {
             wrapMode: Text.Wrap
             Accessible.role: Accessible.AlertMessage
         }
+        TouchButton {
+            theme: card.theme
+            Layout.fillWidth: true
+            visible: card.extras.recording && !!card.stateModel
+            text: card.extras.automaticPaste ? "자동 붙여넣기 끄기" : "자동 붙여넣기 켜기"
+            accent: card.extras.automaticPaste
+            onClicked: card.extras.automaticPaste = !card.extras.automaticPaste
+        }
+        ToolLabel { theme: card.theme; visible: card.extras.automaticPaste; text: "이전 창이 실제로 포커스를 되찾은 경우만 Ctrl+V를 요청합니다. 별도 입력 도구가 필요합니다." }
         Repeater {
             model: card.extras.recording ? card.extras.history.filter(value =>
                 value.toLowerCase().includes(filter.text.toLowerCase())).slice(0, 40) : []
@@ -154,6 +172,13 @@ Group {
                     text: record.modelData.replace(/\s+/g, " ").slice(0, 100)
                     label: "클립보드 항목 복사: " + text
                     onClicked: card.extras.copy(record.modelData)
+                }
+                TouchButton {
+                    theme: card.theme
+                    visible: card.extras.automaticPaste && !!card.stateModel && typeof card.stateModel.pastePrevious === "function"
+                    text: "붙여넣기"
+                    label: "이전 창에 붙여넣기"
+                    onClicked: card.stateModel.pastePrevious(record.modelData)
                 }
                 TouchButton {
                     theme: card.theme

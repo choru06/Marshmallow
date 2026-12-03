@@ -113,6 +113,25 @@ Scope {
     required property var shellTimer
     required property var deviceState
     property var sessionExtras: null
+    property string focusReturnKey: ""
+    ClipboardPasteGate {
+        id: pasteGate
+        activeKey: scene.taskMonitor ? String(scene.taskMonitor.activeKey || "") : ""
+        shellFocused: scene.shellFocused || scene.shellHeld
+        onMessageChanged: if (message) scene.showNotice(message)
+    }
+    function rememberFocusReturn() {
+        if (page === "") focusReturnKey = taskMonitor ? String(taskMonitor.activeKey || "") : "";
+    }
+    function pastePrevious(value) {
+        if (!sessionExtras || !sessionExtras.recording || !sessionExtras.automaticPaste || !sessionExtras.history.includes(value)) return;
+        sessionExtras.copy(value);
+        if (!pasteGate.arm(focusReturnKey, value)) {
+            showNotice("이전 창을 확인할 수 없어 복사만 했습니다. 직접 붙여넣으세요.");
+            return;
+        }
+        if (!closeSheet()) pasteGate.cancel("열린 작업이 끝나면 다시 시도하세요.");
+    }
     readonly property var trayParentWindow: overlay
     property int sessionExtrasRequest: 0
     property int sessionExtrasSerial: 0
@@ -420,6 +439,7 @@ Scope {
                                         || (dockKeyboard && (dockApps.visualFocus || dockHome.visualFocus || dockWindows.visualFocus))
                                         || (!dockTouch && (edgeHover.hovered || dockHover.hovered))
     function revealDock(keyboard, touch) {
+        finishStartup();
         if (page !== "" || overlay.visible || notificationBusy) return;
         dockTouch = touch === true;
         dockKeyboard = keyboard === true;
@@ -530,6 +550,7 @@ Scope {
     function openPage(name, origin) {
         finishStartup();
         if (notificationBusy || (content.item && content.item.operationBusy)) return false;
+        rememberFocusReturn();
         island.collapse();
         dockPending = false;
         dismissDock();
@@ -1349,7 +1370,7 @@ Scope {
             const values = Object.create(null);
             for (const row of previewRows) {
                 keys.push(row.key);
-                values[row.key] = {windowTitle: row.title, minimized: row.minimized};
+                values[row.key] = {windowTitle: row.title, minimized: row.minimized, captureAllowed: row.captureAllowed === true};
             }
             ListSync.syncKeyed(windowCardRows, "windowKey", keys, values);
         }
@@ -1884,7 +1905,7 @@ Scope {
                     visible: dock.bubbleMenu && dock.previewRows.length > 0
                     width: parent.width
                     implicitWidth: visible ? Math.min(360, dock.previewRows.length * 168 + Math.max(0, dock.previewRows.length - 1) * 6) : 0
-                    height: visible ? 108 : 0
+                    height: visible ? (scene.sessionExtras && scene.sessionExtras.liveThumbnails ? 186 : 108) : 0
                     contentWidth: previewCards.implicitWidth
                     contentHeight: height
                     clip: true
@@ -1900,6 +1921,7 @@ Scope {
                                 required property string windowKey
                                 required property string windowTitle
                                 required property bool minimized
+                                required property bool captureAllowed
                                 width: Math.min(168, previewStrip.width)
                                 height: previewStrip.height
                                 radius: 14
@@ -1908,6 +1930,19 @@ Scope {
                                     anchors.fill: parent
                                     anchors.margins: 6
                                     spacing: 4
+                                    Loader {
+                                        id: livePreview
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: visible ? 74 : 0
+                                        visible: !!scene.sessionExtras && scene.sessionExtras.liveThumbnails
+                                        asynchronous: true
+                                        active: visible && dock.bubbleShown && windowCard.captureAllowed && !windowCard.minimized
+                                            && /^\{?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\}?$/i.test(windowCard.windowKey)
+                                            && windowCard.x >= previewStrip.contentX - 2
+                                            && windowCard.x < previewStrip.contentX + previewStrip.width
+                                        source: active ? Qt.resolvedUrl("DockLiveThumbnail.qml") : ""
+                                        onLoaded: if (item) item.windowId = windowCard.windowKey
+                                    }
                                     RowLayout {
                                         Layout.fillWidth: true
                                         Image {
