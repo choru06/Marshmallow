@@ -4,6 +4,7 @@ import Quickshell
 import Quickshell.Io
 import "app-icons" as Artwork
 import "weather" as Weather
+import "standalone/StandaloneLogic.js" as Standalone
 
 ShellRoot {
     id: root
@@ -134,8 +135,28 @@ ShellRoot {
         const scene = sceneFor(page);
         if (scene) scene.togglePage(page, "");
     }
+    // Compositor-owned gestures send only completed semantic actions. No raw
+    // input-device access and no interception of another app\'s touches.
+    function gestureAction(action, output) {
+        if (!standaloneMode || !palette.touchGesturesEnabled) return "disabled";
+        const plan = Standalone.gesturePlan(action);
+        if (!plan) return "invalid-action";
+        const scenes = Array.from(outputs.instances);
+        const scene = output ? scenes.find(s => s.targetScreen && s.targetScreen.name === output) : sceneFor("");
+        if (!scene) return "no-output";
+        const owner = openSheet.owner;
+        if (scene.sheetOperationBusy || (owner && owner !== scene && owner.sheetOperationBusy)) return "busy";
+        if (plan.kind === "close") return scene.closeSheet() ? "accepted" : "busy";
+        if (plan.kind === "dock") {
+            scene.showDockFromControls(false);
+            return "accepted";
+        }
+        if (scene.page === plan.page) return "accepted";
+        return scene.openPage(plan.page) ? "accepted" : "busy";
+    }
     IpcHandler {
         target: "marshmallow"
+        function gesture(action: string, output: string): string { return root.gestureAction(action, output); }
         function toggleApps(): void { root.togglePage("apps"); }
         function toggleControls(): void { root.togglePage("controls"); }
         function toggleWindows(): void { root.togglePage("windows"); }

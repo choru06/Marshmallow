@@ -69,3 +69,9 @@ CI는 `--require-runtime`으로 실행해 Qt 런타임이 없을 때 검사를 �
 - [Apple Human Interface Guidelines — Gestures](https://developer.apple.com/design/human-interface-guidelines/gestures): 익숙한 동작, 즉각적인 피드백, 버튼 대안과 시스템 제스처 충돌 방지.
 - [Apple Human Interface Guidelines — Motion](https://developer.apple.com/design/human-interface-guidelines/motion): 손동작과 일치하는 방향, 간결한 움직임, 취소 가능성.
 - [Qt Quick DragHandler](https://doc.qt.io/qt-6/qml-qtquick-draghandler.html), [PointHandler](https://doc.qt.io/qt-6/qml-qtquick-pointhandler.html): 수동 관찰과 독점 입력 처리.
+
+## 독립 세션의 compositor 제스처 연결
+
+공통 셸 내부의 한 손가락 제스처는 다섯 후보에 그대로 적용된다. 컴포지터가 인식한 전역 제스처는 standalone/gesture.sh apps|windows|controls|dock|dismiss [출력명]으로 전달한다. 두 번 호출해도 패널을 토글해 닫지 않는다. 출력 미지정은 활성 창의 출력이며 터치 출력과 다를 수 있다. 터치 제스처 옵션을 끄거나 작업 중이면 요청을 거절한다. 컴포지터가 잠금 상태에서 명령을 실행하지 않도록 설정해야 한다. 명령은 인식 완료 후만 호출한다.
+
+Wayfire command 플러그인의 터치 swipe binding, Hyprland 버전별 trackpad gesture action에 연결할 수 있다. Labwc의 문서상 touchpad gesture와 touchscreen은 다르다. Niri 내장 gesture 및 KWin screen edge/gesture 기능은 전역 임의 명령 연결을 가정하지 않고 검증한다. 기본 전역 제스처를 덮어쓰지 않는다. 예시 및 설치 절차는 별도의 독립 세션 문서를 참고한다.

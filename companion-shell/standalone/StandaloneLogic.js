@@ -119,3 +119,14 @@ function layoutActions(row,caps) {
     if (row.fullscreen !== true && row.minimized !== true) choices.push(["snap-left","왼쪽 절반"],["snap-right","오른쪽 절반"]);
     return choices.filter(choice=>canWindowAction(row,choice[0],caps));
 }
+
+// Semantic actions are idempotent (show, never toggle). The compositor owns
+// recognition, lock-screen policy and gesture cancellation.
+function gesturePlan(action) {
+    switch (action) {
+    case "apps": case "windows": case "controls": return {kind:"page",page:action};
+    case "dock": return {kind:"dock"};
+    case "dismiss": return {kind:"close"};
+    default: return null;
+    }
+}

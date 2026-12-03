@@ -95,3 +95,12 @@ test("layout choices are capability and per-window gated",()=>{
  assert.deepEqual(verbs(row,["window-maximize","window-fullscreen"]),[]);
  assert.equal(context.actionCapability("__proto__"),"");
 });
+
+test("completed compositor gestures map to fixed idempotent shell actions", () => {
+    assert.equal(context.gesturePlan("apps").page,"apps");
+    assert.equal(context.gesturePlan("windows").page,"windows");
+    assert.equal(context.gesturePlan("controls").page,"controls");
+    assert.equal(context.gesturePlan("dock").kind,"dock");
+    assert.equal(context.gesturePlan("dismiss").kind,"close");
+    for (const value of ["toggleApps","close","session","__proto__","apps; exec",null]) assert.equal(context.gesturePlan(value),null);
+});

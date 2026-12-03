@@ -199,6 +199,23 @@ class StartHereTests(unittest.TestCase):
 
 
 class StandalonePreflightTests(unittest.TestCase):
+    def test_gesture_uses_fixed_ipc_target_and_rejects_unknown_actions(self):
+        with tempfile.TemporaryDirectory() as folder:
+            bin_dir = Path(folder)
+            qs = bin_dir / "qs"
+            qs.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
+            qs.chmod(0o755)
+            env = {"PATH": str(bin_dir) + os.pathsep + os.defpath, "MARSHMALLOW_STANDALONE": "1"}
+            script = ROOT / "companion-shell/standalone/gesture.sh"
+            def call(*args):
+                return subprocess.run(["/bin/sh", str(script), *args], env=env, capture_output=True, text=True)
+            result = call("windows", "DP-1")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines(), ["ipc", "--path", str(ROOT / "companion-shell/shell.qml"), "call", "marshmallow", "gesture", "windows", "DP-1"])
+            self.assertEqual(call("session").returncode, 2)
+            env.pop("MARSHMALLOW_STANDALONE")
+            self.assertEqual(call("windows").returncode, 1)
+
     def test_preflight_rejects_regular_file_and_accepts_session_sockets(self):
         import socket
         with tempfile.TemporaryDirectory(prefix="mm-preflight-") as directory:
