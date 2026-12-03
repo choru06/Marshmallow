@@ -8,6 +8,9 @@ ColumnLayout {
     objectName: "presetSettings"
     required property var theme
     property string previousSettings: ""
+    // A preset or reset is undone without its behaviour keys (see
+    // SettingsSchema.behaviourKeys); an import is undone completely.
+    property bool previousLookOnly: false
     // The name of what was applied last, shown next to its undo.
     property string lastApplied: ""
     // A saved preset is deleted only on a second tap within a few seconds.
@@ -15,13 +18,15 @@ ColumnLayout {
     property bool backupOpen: false
     // The newest requested list, so a just-saved preset counts at once.
     readonly property var profiles: theme.editingOptions ? theme.editingOptions.customProfiles : theme.customProfiles
-    readonly property bool canUndo: previousSettings !== "" && theme.exportCustomization() !== previousSettings
+    readonly property bool canUndo: previousSettings !== "" && theme.exportCustomization(previousLookOnly) !== previousSettings
     spacing: 14
 
-    function applyWithUndo(action, name) {
-        const before = theme.exportCustomization();
+    function applyWithUndo(action, name, everything) {
+        const look = everything !== true;
+        const before = theme.exportCustomization(look);
         if (!action()) return false;
         previousSettings = before;
+        previousLookOnly = look;
         lastApplied = name || "";
         return true;
     }
@@ -108,7 +113,7 @@ ColumnLayout {
     Caption { text: "추천"; Accessible.role: Accessible.Heading }
     Caption {
         objectName: "presetScope"
-        text: "프리셋은 모양·위젯·아일랜드를 바꿉니다. 움직임 줄이기, 터치 제스처, 독 자동 숨기기, 날씨 단위는 그대로 둡니다."
+        text: "프리셋은 모양·위젯·아일랜드(일부는 움직임 빠르기)를 바꿉니다. 움직임 줄이기, 애니메이션, 터치 제스처, 독 자동 숨기기, 날씨 단위는 그대로 둡니다."
     }
     GridLayout {
         Layout.fillWidth: true
@@ -246,7 +251,7 @@ ColumnLayout {
         Layout.fillWidth: true
         spacing: 10
         Caption { text: "메모·할 일 내용과 앱 사용 기록은 포함되지 않습니다." }
-        Caption { text: "‘기본값으로’는 모양·위젯·아일랜드만 되돌립니다. 움직임 줄이기, 터치 제스처, 독 자동 숨기기, 날씨 단위는 그대로입니다." }
+        Caption { text: "‘기본값으로’는 모양·글꼴·움직임 스타일·위젯(타이머 시간 포함)·아일랜드를 되돌립니다. 움직임 줄이기, 애니메이션, 터치 제스처, 독 자동 숨기기, 날씨 단위와 메모·할 일·고정한 앱·저장한 프리셋은 그대로입니다." }
         Flow {
             Layout.fillWidth: true
             spacing: 8
@@ -308,13 +313,13 @@ ColumnLayout {
                 label: "붙여 넣은 설정 적용"
                 enabled: transfer.text.trim() !== ""
                 accent: true
-                onClicked: settings.applyWithUndo(() => settings.theme.importCustomization(transfer.text), "가져온 설정")
+                onClicked: settings.applyWithUndo(() => settings.theme.importCustomization(transfer.text), "가져온 설정", true)
             }
             TouchButton {
                 objectName: "resetCustomization"
                 theme: settings.theme
                 text: "기본값으로"
-                label: "모양·위젯·아일랜드를 기본값으로 되돌리기. 움직임 줄이기·제스처·독 자동 숨기기·날씨 단위는 그대로 둡니다."
+                label: "모양·글꼴·움직임 스타일·위젯·아일랜드를 기본값으로 되돌리기. 움직임 줄이기·애니메이션·제스처·독 자동 숨기기·날씨 단위는 그대로 둡니다."
                 onClicked: settings.applyWithUndo(() => settings.theme.resetCustomization(), "기본값")
             }
         }

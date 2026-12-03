@@ -196,6 +196,39 @@ TestCase {
         compare(config.settingsMessage, "이전 설정으로 되돌렸습니다.");
         compare(config.flavour, "Strawberry");
     }
+    function test_undoing_a_preset_or_reset_keeps_behaviour_changed_since() {
+        appearance.selectedSection = "profiles";
+        appearance.visible = true;
+        wait(20);
+        const presets = findChild(appearance, "presetSettings");
+        for (const apply of [() => config.applyPreset("soft"), () => config.resetCustomization()]) {
+            config.setOptions({flavour: "Lavender", reducedMotion: false, touchGesturesEnabled: true});
+            flushAll();
+            verify(presets.applyWithUndo(apply, "x"));
+            flushAll();
+            // Turned on after the preset: undo must not switch it back off.
+            config.setOptions({reducedMotion: true, touchGesturesEnabled: false});
+            flushAll();
+            verify(presets.canUndo);
+            mouseClick(findChild(appearance, "undoCustomization"));
+            flushAll();
+            compare(config.flavour, "Lavender", "the look comes back");
+            compare(config.reducedMotion, true);
+            compare(config.touchGesturesEnabled, false);
+            compare(presets.canUndo, false);
+        }
+        // An import is undone completely, behaviour included.
+        config.setOptions({flavour: "Mint", reducedMotion: false});
+        flushAll();
+        const imported = JSON.stringify({format: "marshmallow-customization", version: 1, settings: {flavour: "Cream", reducedMotion: true}});
+        verify(presets.applyWithUndo(() => config.importCustomization(imported), "가져온 설정", true));
+        flushAll();
+        compare(config.reducedMotion, true);
+        mouseClick(findChild(appearance, "undoCustomization"));
+        flushAll();
+        compare(config.flavour, "Mint");
+        compare(config.reducedMotion, false);
+    }
     function test_unrelated_save_notifies_only_what_changed() {
         config.setOptions({effectLayers: ["prism"], pinnedApps: ["firefox"], colorMode: "accent", customAccent: "#3978BA"});
         store.finishSave();

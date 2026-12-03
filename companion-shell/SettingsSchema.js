@@ -330,8 +330,10 @@ function normalizeProfiles(values, design) {
     });
     return result;
 }
-function exportProfile(values) {
-    return JSON.stringify({format: "marshmallow-customization", version: profileVersion, settings: profile(values)}, null, 2) + "\n";
+// look: leave out behaviourKeys, as the undo of a preset or reset does.
+function exportProfile(values, look) {
+    var settings = look === true ? lookOnly(profile(values)) : profile(values);
+    return JSON.stringify({format: "marshmallow-customization", version: profileVersion, settings: settings}, null, 2) + "\n";
 }
 function importProfile(text, design) {
     if (typeof text !== "string" || text.length > 65536) throw new Error("설정은 64KB 이하의 JSON으로 가져와 주세요.");

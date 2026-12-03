@@ -718,7 +718,9 @@ Scope {
     function removeProfile(name) {
         return setOptions({customProfiles: currentOptions().customProfiles.filter(p => p.name !== name)}, "프리셋을 삭제했습니다.");
     }
-    function exportCustomization() { return SettingsSchema.exportProfile(editingOptions); }
+    // look === true leaves out reduced motion, gestures, dock auto-hide and
+    // units, so undoing a preset never switches them back.
+    function exportCustomization(look) { return SettingsSchema.exportProfile(editingOptions, look === true); }
     function importCustomization(text, message) {
         try {
             const values = SettingsSchema.importProfile(text, {travel: Design.travel, displayRadius: Design.displayRadius});
@@ -732,11 +734,12 @@ Scope {
     function restoreCustomization(text) {
         return importCustomization(text, "이전 설정으로 되돌렸습니다.");
     }
-    // Look, widgets and island only. Motion accessibility, gestures, dock
-    // auto-hide and units stay as the user set them.
+    // Look, font, motion style, widgets (with timer lengths) and island only.
+    // Reduced motion, animations, gestures, dock auto-hide and units stay as
+    // the user set them; memo, tasks, pins and saved presets are not touched.
     function resetCustomization() {
         return replaceCustomization(SettingsSchema.lookOnly(SettingsSchema.profile(normalized({}))),
-            "모양·위젯·아일랜드를 기본값으로 되돌렸습니다. 움직임 줄이기·제스처·독·단위 설정은 그대로입니다.");
+            "모양·글꼴·움직임 스타일·위젯·아일랜드를 기본값으로 되돌렸습니다. 움직임 줄이기·애니메이션·제스처·독 자동 숨기기·날씨 단위와 메모·할 일은 그대로입니다.");
     }
     function reportWidgetOverflow(screen, ids) {
         const next = Object.assign({}, widgetOverflow);
