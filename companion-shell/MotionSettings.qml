@@ -32,10 +32,10 @@ Item {
         return false;
     }
     Timer { id: removalTimeout; interval: 4000; onTriggered: studio.pendingRemoval = -1 }
-    readonly property int existingRecipeIndex: theme.motionRecipes.findIndex(recipe => recipe.name === recipeName.text.trim())
+    readonly property int existingRecipeIndex: options.motionRecipes.findIndex(recipe => recipe.name === recipeName.text.trim())
     readonly property bool spatial: theme.animationsEnabled && !theme.reducedMotion
-    readonly property var currentBase: Recipes.bases.find(item => item.id === theme.motionBase) || Recipes.bases[0]
-    readonly property var currentDessert: Recipes.desserts.find(item => item.id === theme.motionDessert) || Recipes.desserts[0]
+    readonly property var currentBase: Recipes.bases.find(item => item.id === options.motionBase) || Recipes.bases[0]
+    readonly property var currentDessert: Recipes.desserts.find(item => item.id === options.motionDessert) || Recipes.desserts[0]
     readonly property var groups: {
         const result = [];
         for (const control of Recipes.controls) if (!result.includes(control.group)) result.push(control.group);
@@ -72,7 +72,7 @@ Item {
         return JSON.stringify(current) === JSON.stringify(saved);
     }
     function loadRecipe(index) {
-        const saved = theme.motionRecipes[index];
+        const saved = options.motionRecipes[index];
         if (!saved) return;
         requestedRecipe = {name: saved.name, previousText: recipeName.text};
         if (!theme.applyMotionRecipe(index)) requestedRecipe = null;
@@ -442,7 +442,7 @@ Item {
                                 required property var modelData
                                 choice: modelData
                                 objectName: "motionBase-" + choice.id
-                                selected: studio.theme.motionBase === choice.id
+                                selected: studio.options.motionBase === choice.id
                                 onClicked: studio.theme.applyStyle(choice.id)
                             }
                         }
@@ -464,7 +464,7 @@ Item {
                                 required property var modelData
                                 choice: modelData
                                 objectName: "motionDessert-" + choice.id
-                                selected: studio.theme.motionDessert === choice.id
+                                selected: studio.options.motionDessert === choice.id
                                 dessert: true
                                 onClicked: studio.theme.applyDessert(choice.id)
                             }
@@ -607,7 +607,7 @@ Item {
                         Layout.fillWidth: true
                         implicitHeight: 52
                         maximumLength: 40
-                        placeholderText: studio.theme.motionRecipes.length >= 4 ? "4개까지 저장됩니다. 같은 이름이면 덮어씁니다." : "조합 이름"
+                        placeholderText: studio.options.motionRecipes.length >= 4 ? "4개까지 저장됩니다. 같은 이름이면 덮어씁니다." : "조합 이름"
                         Accessible.name: "저장할 움직임 레시피 이름"
                         font.family: studio.theme.fontFamily
                         font.pixelSize: studio.theme.typeScale.control
@@ -637,7 +637,7 @@ Item {
                         columnSpacing: 12
                         rowSpacing: 12
                         Repeater {
-                            model: studio.theme.motionRecipes
+                            model: studio.options.motionRecipes
                             Rectangle {
                                 id: saved
                                 required property var modelData

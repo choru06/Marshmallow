@@ -123,6 +123,19 @@ Item {
             verify(config.motionValue("motionStrength") > original);
             compare(strength.value, config.motionValue("motionStrength"));
         }
+        function test_recipe_chips_show_the_pending_choice_with_the_switches() {
+            TestFileStore.deferWrites = true;
+            verify(config.applyStyle("apple"));
+            tryVerify(() => TestFileStore.pending.length === 1);
+            verify(part("motionBase-apple").selected, "the chosen base shows at once, like the switches");
+            compare(part("motionBase-house").selected, false);
+            compare(config.motionBase, "house", "nothing is applied before the write lands");
+            TestFileStore.finishOne();
+            settleSettings();
+            TestFileStore.deferWrites = false;
+            verify(config.applyStyle("house"));
+            settleSettings();
+        }
         function test_slider_keeps_latest_thumb_until_save_finishes_or_fails() {
             const speed = part("motion-speed");
             show(speed);
