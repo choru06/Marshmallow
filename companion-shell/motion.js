@@ -267,8 +267,9 @@ function gestureDuration(resolved, from, to, velocity, milliseconds, role) {
     if (role === "exit") factor *= bounded(resolved.gestureExitFactor, 1, 0.5, 2);
     base = Math.min(1600, base * factor);
     var delta = to - from;
-    var ratio = Math.abs(delta) > 0.0001 && Number.isFinite(velocity)
-        ? Math.max(0, velocity * base / (1000 * delta)) : 0;
+    var ratio = Number.isFinite(delta) && Math.abs(delta) > 0.0001 && Number.isFinite(velocity)
+        ? Math.min(10000, Math.max(0, (velocity / delta) * (base / 1000))) : 0;
+    if (!Number.isFinite(ratio)) ratio = 0;
     var adaptation = bounded(resolved.gestureVelocityTiming, 0.35, 0, 1);
     return Math.round(base * (1 - 0.45 * adaptation * ratio / (1 + ratio)));
 }
@@ -380,6 +381,10 @@ function resolve(settings, channel) {
     });
     var curves = {};
     var choice = value(settings, "curve");
+    // The three physical geometry roles share a curve for this resolved
+    // recipe. Compute its trigonometric segments once, not once per role.
+    var physicalPoints = choice === "physics" && spatial
+        ? kineticCurve(0, overshoot, damping, value(settings, "springFrequency")) : null;
     roles.forEach(function(role) {
         // All curves use BezierSpline. Qt's bezierCurve setter changes the
         // easing type itself, so mixing OutBack with a bezierCurve binding would
@@ -389,7 +394,7 @@ function resolve(settings, channel) {
         else if (role === "fade" || !spatial) curves[role] = { type: "cubic", points: [1 / 3, 1, 2 / 3, 1, 1, 1] };
         else if (choice === "smooth") curves[role] = { type: "cubic", points: [1 / 3, 1, 2 / 3, 1, 1, 1] };
         else if (choice === "snappy") curves[role] = { type: "quint", points: [0.16, 1, 0.3, 1, 1, 1] };
-        else if (choice === "physics" && role !== "press" && role !== "exit") curves[role] = { type: "physics", points: kineticCurve(0, overshoot, damping, value(settings, "springFrequency")) };
+        else if (physicalPoints && role !== "press" && role !== "exit") curves[role] = { type: "physics", points: physicalPoints };
         else if (choice === "spring" && role !== "press" && role !== "exit") curves[role] = { type: "back", points: [1 / 3, 1 + overshoot / 3, 2 / 3, 1, 1, 1] };
         else if (role === "press") curves[role] = { type: "bezier", points: [0.2, 0, 0.4, 1, 1, 1] };
         else if (role === "exit") curves[role] = { type: "bezier", points: [0.4, 0, 0.8, 1, 1, 1] };

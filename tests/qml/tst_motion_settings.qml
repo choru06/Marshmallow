@@ -379,6 +379,42 @@ Item {
             compare(sample.offset, 0);
             compare(preview.playing, false);
         }
+        function test_gesture_preview_real_touch_records_release_without_shell_action() {
+            const preview = part("motionPreview");
+            preview.mode = "gesture";
+            waitForRendering(studio);
+            const input = part("motionGestureInput");
+            const sample = part("motionGesturePreview");
+            verify(input.visible);
+            const x = input.width / 2, y = input.height / 2;
+            const touch = touchEvent(input);
+            touch.press(0, input, x, y).commit();
+            wait(20);
+            touch.move(0, input, x + 30, y).commit();
+            wait(20);
+            touch.move(0, input, x + 78, y).commit();
+            wait(20);
+            verify(input.active && sample.offset > 0);
+            wait(180);
+            touch.release(0, input, x + 78, y).commit();
+            verify(sample.trace !== null);
+            compare(sample.lastVelocity, 0, "held release has no stale momentum");
+            compare(sample.trace.values[96], 0);
+            tryCompare(sample, "offset", 0, 2000);
+            config.setOption("reducedMotion", true);
+            settleSettings();
+            const next = touchEvent(input);
+            next.press(0, input, x, y).commit();
+            wait(20);
+            next.move(0, input, x + 32, y).commit();
+            wait(20);
+            next.move(0, input, x + 78, y).commit();
+            wait(20);
+            verify(input.active);
+            compare(sample.offset, 0);
+            next.release(0, input, x + 78, y).commit();
+            compare(sample.offset, 0);
+        }
         function test_preview_is_finite_and_obeys_motion_disable() {
             const preview = part("motionPreview");
             preview.mode = "press";

@@ -31,7 +31,9 @@ Item {
     property real reveal: 1
     property bool initialized: false
     property bool restingClosed: false
-    readonly property bool running: movement.running || kineticMovement.running || fade.running
+    // A terminal input signal and its deferred release form one presentation.
+    // Keep the surface alive between the two, including a cancelled dock reveal.
+    readonly property bool running: releasePending || movement.running || kineticMovement.running || fade.running
 
     function stop() {
         movement.stop();
@@ -46,7 +48,6 @@ Item {
         anchorFade = fresh ? style.entryOpacity : Math.max(0, Math.min(1, fadeAmount));
     }
     function follow() {
-        stop();
         restingClosed = false;
         const progress = Math.max(0, Math.min(1, trackProgress));
         reveal = anchorReveal + (1 - anchorReveal) * progress;
@@ -57,6 +58,7 @@ Item {
     }
     function settle() {
         stop();
+        releaseTurn.stop();
         releasePending = false;
         releaseVelocity = 0;
         if (tracking) {
@@ -76,7 +78,7 @@ Item {
         if (tracking) { follow(); return; }
         const kinetic = releasePending && !restartEntry;
         const velocity = releaseVelocity;
-        releasePending = false;
+        releaseTurn.stop();
         releaseVelocity = 0;
         const freshEntry = !kinetic && shown && (restartEntry === true || restingClosed);
         stop();
@@ -115,6 +117,7 @@ Item {
         else movement.restart();
         if (style.fade) fade.restart();
         else fadeAmount = 1;
+        releasePending = false;
     }
     function replay() { if (shown) moveToTarget(true); }
     onShownChanged: if (!releasePending) moveToTarget(false)
@@ -123,6 +126,8 @@ Item {
             releasePending = false;
             releaseTurn.stop();
             captureAnchor(restingClosed);
+            // Stop only when the gesture takes ownership, not on every move.
+            stop();
             follow();
         } else {
             // SwipeGesture emits commit/cancel synchronously after active=false.

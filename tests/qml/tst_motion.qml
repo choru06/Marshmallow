@@ -84,6 +84,8 @@ Item {
             compare(Motion.gestureDuration(resolved, 60, 0, 900, 300, "settle"), 300);
             const fast = Motion.gestureDuration(resolved, 60, 0, -4000, 300, "settle");
             verify(fast >= 165 && fast < 240);
+            const extreme = Motion.gestureDuration(resolved, 60, 0, -Number.MAX_VALUE, 300, "settle");
+            verify(Number.isFinite(extreme) && extreme >= 165 && extreme <= 300);
             compare(Motion.gestureDuration(resolved, 60, 0, 0, 300, "exit"), 450);
             const fixed = Motion.resolve({motionOverrides: {gestureVelocityTiming: 0}}, "sheet");
             compare(Motion.gestureDuration(fixed, 60, 0, -4000, 300, "settle"), 300);
@@ -126,7 +128,9 @@ Item {
             pose.trackProgress = 0.5;
             fuzzyCompare(pose.poseY, before[1] * 0.5, 0.0001);
             pose.tracking = false;
+            verify(pose.running, "the pending release must keep the surface alive");
             pose.shown = true;
+            tryCompare(pose, "releasePending", false);
             tryCompare(pose, "running", false, 2500);
             compare(pose.poseY, 0);
             compare(pose.poseScale, 1);

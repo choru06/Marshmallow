@@ -60,6 +60,7 @@ Item {
             cancel();
             return;
         }
+        lostGrabCheck.stop();
         clearFeedback();
         primaryPoint = handler;
         origin = point.scenePosition;
@@ -98,6 +99,7 @@ Item {
     }
     function finish(handler, point) {
         if (!tracking || finishing || handler !== primaryPoint) return;
+        lostGrabCheck.stop();
         // eventPoint is still valid here even though handlerPoint has reset.
         update(point);
         const hadGrab = claimed && !rejected;
@@ -117,6 +119,7 @@ Item {
     }
     function cancel() {
         if (finishing) return;
+        lostGrabCheck.stop();
         const hadGrab = claimed;
         // System interruption (second finger, rotation, lost grab) has no fling.
         visualSpeed = 0;
@@ -137,6 +140,13 @@ Item {
     onWidthChanged: if (tracking) cancel()
     onHeightChanged: if (tracking) cancel()
 
+    // Owned by the recognizer: a destroyed delegate cannot leave a deferred
+    // closure referring to its old pointer handlers or cancel the next press.
+    Timer {
+        id: lostGrabCheck
+        interval: 0
+        onTriggered: if (swipe.tracking && swipe.claimed && !drag.active) swipe.cancel()
+    }
     PointHandler {
         id: pointer
         target: null
@@ -180,12 +190,13 @@ Item {
         yAxis.enabled: swipe.axis === Qt.Vertical
         onActiveChanged: {
             if (active && swipe.tracking && !swipe.rejected) {
+                lostGrabCheck.stop();
                 swipe.claimed = true;
                 swipe.update(centroid);
             } else if (!active && swipe.claimed && !swipe.finishing) {
                 // Normal release is finalized by the passive point above. Any
                 // other loss of the exclusive grab must never commit an action.
-                Qt.callLater(() => { if (swipe.tracking && swipe.claimed && !drag.active) swipe.cancel(); });
+                lostGrabCheck.restart();
             }
         }
         onCanceled: swipe.cancel()
