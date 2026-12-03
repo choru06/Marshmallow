@@ -16,6 +16,9 @@ FocusScope {
     property real fitHeight: 0
     // Columns hang from the bottom edge when the board sits at the bottom.
     property bool alignBottom: false
+    // False while the board cannot be seen (a maximized window covers the
+    // desktop): its ambient decoration (the mascot's breathing) then rests.
+    property bool presentationActive: true
     readonly property bool fitting: fitWidth > 0 && fitHeight > 0
     readonly property bool userCompact: theme.widgetSize === "compact"
     // Cards compact themselves when the chosen size cannot hold every card.
@@ -275,7 +278,9 @@ FocusScope {
                     }
                 }
                 Mascot {
+                    objectName: "boardMascot"
                     visible: board.theme.widgetShowMascot
+                    presentationActive: board.presentationActive
                     theme: board.theme
                     mood: board.shell.mood
                     Layout.alignment: Qt.AlignVCenter

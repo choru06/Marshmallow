@@ -257,6 +257,16 @@ Item {
             theme.widgetEnabled = ["media"];
             compare(board.widgetIds.join(","), "media");
         }
+        function test_covered_board_rests_its_mascot() {
+            const mascot = findChild(board, "boardMascot");
+            verify(mascot !== null);
+            compare(mascot.presentationActive, true);
+            board.presentationActive = false;
+            compare(mascot.presentationVisible, false, "no breathing or blinking behind a maximized window");
+            compare(findChild(mascot, "mascotBreathing").running, false);
+            board.presentationActive = true;
+            compare(mascot.presentationActive, true);
+        }
         function test_clock_format_and_plain_text_memo() {
             theme.widgetEnabled = ["clock", "memo"];
             wait(20);
