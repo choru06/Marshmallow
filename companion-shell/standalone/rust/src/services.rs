@@ -357,6 +357,101 @@ pub fn run(publish: fn(&Value) -> io::Result<()>,mut requests:mpsc::Receiver<Rad
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Use a newly spawned private D-Bus server, not the user's session or
+    // system bus. All writes target synthetic interfaces and memory only.
+    struct PrivateBus {
+        child: std::process::Child,
+        address: String,
+    }
+    impl Drop for PrivateBus {
+        fn drop(&mut self){let _=self.child.kill();let _=self.child.wait();}
+    }
+    impl PrivateBus {
+        fn start()->Self{
+            use std::{io::{BufRead,BufReader},process::{Command,Stdio}};
+            let child=Command::new("dbus-daemon")
+                .args(["--session","--nofork","--nopidfile","--address=unix:tmpdir=/tmp","--print-address=1"])
+                .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
+                .spawn().expect("private dbus-daemon required");
+            let mut bus=Self{child,address:String::new()};
+            let stdout=bus.child.stdout.take().expect("private bus stdout");
+            BufReader::new(stdout).read_line(&mut bus.address).expect("private bus address");
+            bus.address=bus.address.trim().to_string();
+            assert!(bus.address.starts_with("unix:"),"private bus did not start");
+            bus
+        }
+        async fn client(&self)->Connection{
+            zbus::connection::Builder::address(self.address.as_str()).unwrap().build().await.unwrap()
+        }
+    }
+
+    use std::sync::{Arc,atomic::{AtomicBool,AtomicUsize,Ordering}};
+    #[derive(Clone)]
+    struct FakeNetwork {
+        enabled:Arc<AtomicBool>, hardware:Arc<AtomicBool>,
+        rejected:Arc<AtomicBool>, writes:Arc<AtomicUsize>,
+    }
+    #[zbus::interface(name="org.freedesktop.NetworkManager")]
+    impl FakeNetwork {
+        #[zbus(property)]
+        fn wireless_enabled(&self)->bool{self.enabled.load(Ordering::SeqCst)}
+        #[zbus(property)]
+        fn set_wireless_enabled(&self,value:bool)->zbus::fdo::Result<()>{
+            self.writes.fetch_add(1,Ordering::SeqCst);
+            if self.rejected.load(Ordering::SeqCst){
+                return Err(zbus::fdo::Error::AccessDenied("test rejection".into()));
+            }
+            self.enabled.store(value,Ordering::SeqCst);Ok(())
+        }
+        #[zbus(property)]
+        fn wireless_hardware_enabled(&self)->bool{self.hardware.load(Ordering::SeqCst)}
+        fn get_devices(&self)->Vec<OwnedObjectPath>{vec![OwnedObjectPath::try_from("/org/freedesktop/NetworkManager/Devices/1").unwrap()]}
+    }
+    struct FakeWifiDevice;
+    #[zbus::interface(name="org.freedesktop.NetworkManager.Device")]
+    impl FakeWifiDevice {
+        #[zbus(property)]fn device_type(&self)->u32{2}
+        #[zbus(property)]fn state(&self)->u32{30}
+    }
+    #[tokio::test(flavor="current_thread")]
+    #[ignore = "requires a private dbus-daemon executable; explicitly run in CI"]
+    async fn private_bus_wifi_roundtrip_never_repeats_writes(){
+        let bus=PrivateBus::start();
+        let state=FakeNetwork{
+            enabled:Arc::new(AtomicBool::new(true)),hardware:Arc::new(AtomicBool::new(true)),
+            rejected:Arc::new(AtomicBool::new(false)),writes:Arc::new(AtomicUsize::new(0))
+        };
+        let server=zbus::connection::Builder::address(bus.address.as_str()).unwrap()
+            .name(NM).unwrap().serve_at(NM_PATH,state.clone()).unwrap()
+            .serve_at("/org/freedesktop/NetworkManager/Devices/1",FakeWifiDevice).unwrap()
+            .build().await.unwrap();
+        let client=bus.client().await;
+        let request=|setting:&str|RadioRequest::parse(&json!({"version":1,"kind":"device-action","requestId":1,"verb":"wifi","setting":setting})).unwrap();
+        let (value,error)=radio_action(&client,&request("off")).await;
+        assert_eq!(error,"");assert_eq!(value.unwrap()["wifi"]["enabled"],false);
+        assert_eq!(state.writes.load(Ordering::SeqCst),1);
+        assert_eq!(radio_action(&client,&request("off")).await.1,"");
+        assert_eq!(state.writes.load(Ordering::SeqCst),1,"already off must not write");
+        assert_eq!(radio_action(&client,&request("on")).await.1,"");
+        state.hardware.store(false,Ordering::SeqCst);
+        assert_eq!(radio_action(&client,&request("on")).await.1,"blocked");
+        assert_eq!(state.writes.load(Ordering::SeqCst),2,"rfkill must not retry");
+        // Effective state is already false but software setting is still on.
+        let (value,error)=radio_action(&client,&request("off")).await;
+        assert_eq!(error,"");assert_eq!(value.unwrap()["radioSetting"],false);
+        assert_eq!(state.writes.load(Ordering::SeqCst),3);
+        state.hardware.store(true,Ordering::SeqCst);
+        state.rejected.store(true,Ordering::SeqCst);
+        let (value,error)=radio_action(&client,&request("on")).await;
+        assert_eq!(error,"rejected");assert_eq!(value.unwrap()["wifi"]["enabled"],false);
+        assert_eq!(state.writes.load(Ordering::SeqCst),4);
+        let mut expired=request("on");
+        expired.expires=Instant::now()-Duration::from_secs(1);
+        assert_eq!(radio_action(&client,&expired).await.1,"expired");
+        assert_eq!(state.writes.load(Ordering::SeqCst),4);
+        drop(server);
+    }
+
     #[test]
     fn radio_protocol_only_accepts_absolute_allowlisted_actions(){
         let request=json!({"version":1,"kind":"device-action","requestId":1,"verb":"wifi","setting":"on"});
