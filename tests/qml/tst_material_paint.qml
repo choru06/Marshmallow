@@ -94,6 +94,18 @@ Item {
             tryCompare(raster, "width", shadow.width);
             compare(raster.rasterRadius, shadow.cornerRadius);
         }
+        function test_finish_radius_is_cached_with_the_raster_geometry() {
+            const surface = make();
+            const finish = findChild(surface, "materialFinish");
+            finish.throttleAboveMs = -1;
+            finish.cornerRadius = 20;
+            finish.targetWidth = 360;
+            finish.cornerRadius = 8;
+            tryCompare(finish, "width", 360);
+            tryCompare(finish, "rasterRadius", 8);
+            finish.cornerRadius = -1;
+            tryCompare(finish, "rasterRadius", 0);
+        }
         function test_press_depth_repaints_the_shadow_in_steps() {
             const surface = make();
             let shadow = null;

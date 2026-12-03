@@ -38,16 +38,18 @@ ScrollView {
         // Ignore focus in another surface, in this view's scrollbar, or in its frame.
         if (ancestor !== canvas || focused === canvas) return;
 
-        const position = focused.mapToItem(canvas, 0, 0);
+        // Map the full rectangle: a scaled or rotated control's painted bounds
+        // are not its untransformed height (e.g. an animated widget card).
+        const position = focused.mapToItem(canvas, 0, 0, focused.width, focused.height);
         let top = position.y;
-        let bottom = top + focused.height;
+        let bottom = top + position.height;
         // A nested editor has its own scrolling. Reveal its visible viewport,
         // not the entire JSON document inside it, and leave its cursor alone.
         for (ancestor = focused.parent; ancestor && ancestor !== canvas; ancestor = ancestor.parent) {
             if (ancestor.clip && ancestor.height > 0) {
-                const clipTop = ancestor.mapToItem(canvas, 0, 0).y;
-                top = Math.max(top, clipTop);
-                bottom = Math.min(bottom, clipTop + ancestor.height);
+                const bounds = ancestor.mapToItem(canvas, 0, 0, ancestor.width, ancestor.height);
+                top = Math.max(top, bounds.y);
+                bottom = Math.min(bottom, bounds.y + bounds.height);
             }
         }
         if (!Number.isFinite(top) || !Number.isFinite(bottom) || bottom <= top) return;
@@ -73,7 +75,12 @@ ScrollView {
     Connections {
         target: view.focusedItem
         function onHeightChanged() { view.scheduleReveal(); }
+        function onWidthChanged() { view.scheduleReveal(); }
         function onYChanged() { view.scheduleReveal(); }
+        function onXChanged() { view.scheduleReveal(); }
+        function onScaleChanged() { view.scheduleReveal(); }
+        function onRotationChanged() { view.scheduleReveal(); }
+        function onParentChanged() { view.scheduleReveal(); }
     }
     Binding {
         target: view.flickable

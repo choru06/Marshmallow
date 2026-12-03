@@ -38,3 +38,10 @@
 - 실제 Wayland 컴포지터·태블릿·RDP 세션 테스트는 위 단위 검사와 별도로 수행한다.
 
 참고: [Wayland background effect](https://wayland.app/protocols/ext-background-effect-v1), [Quickshell PanelWindow](https://quickshell.org/docs/types/Quickshell/PanelWindow), [Qt ShaderEffect](https://doc.qt.io/qt-6/qml-qtquick-shadereffect.html), [Fcitx 5 Wayland](https://fcitx-im.org/wiki/Using_Fcitx_5_on_Wayland), [FreeRDP #10689](https://github.com/FreeRDP/FreeRDP/issues/10689).
+
+## 추가 안정성 보강
+
+- App Lab IPC: 요청 토큰과 JSON 직렬화 가능 여부를 실행 전에 검증하여 잘못된 요청이 전송 큐를 잠그지 않도록 한다.
+- 아이콘 인덱스: `index.theme`과 desktop 파일을 공통 크기 제한·일반 파일 검사로 읽는다. FIFO나 손상된 인덱스가 앱 아이콘 탐색을 정지시키지 않도록 다음 정상 인덱스 또는 기본 디렉터리 구조를 사용한다.
+- 포커스 스크롤: 확대 및 회전된 컨트롤의 실제 렌더링 사각형을 기준으로 가시성을 판정한다. 입력 이벤트를 가로채거나 IME 조합을 강제 종료하지 않는다.
+- 재질: 리사이즈로 지연된 Canvas의 반경도 해당 캐시 크기와 함께 갱신한다. 최종 크기·반경을 회귀 검사한다.

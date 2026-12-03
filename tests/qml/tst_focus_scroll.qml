@@ -76,6 +76,25 @@ Item {
         }
     }
 
+    Shell.FocusScrollView {
+        id: transformedScroll
+        width: 300
+        height: 240
+        visible: root.panel === "transformed"
+        Item {
+            width: transformedScroll.availableWidth
+            height: 620
+            Button {
+                id: transformedButton
+                x: 10; y: 190
+                width: 100; height: 40
+                transformOrigin: Item.TopLeft
+                scale: 2
+                text: "확대된 버튼"
+            }
+        }
+    }
+
     TestCase {
         name: "KeyboardFocusScrolling"
         when: windowShown
@@ -92,6 +111,8 @@ Item {
             widgetsScroll.scrollToTop();
             appearanceScroll.scrollToTop();
             tallScroll.scrollToTop();
+            transformedButton.scale = 2;
+            transformedScroll.scrollToTop();
             wait(30);
         }
         function visibleIn(item, viewport) {
@@ -150,6 +171,19 @@ Item {
             tryVerify(() => Math.abs(tallEditor.mapToItem(tallScroll, 0, 0).y - tallScroll.focusPadding) < 1);
             tallScroll.scrollToTop();
             compare(tallScroll.flickable.contentY, tallScroll.flickable.originY);
+        }
+        function test_transformed_focus_reveals_painted_bounds() {
+            root.panel = "transformed";
+            wait(20);
+            transformedButton.forceActiveFocus(Qt.TabFocusReason);
+            function fullyVisible() {
+                const bounds = transformedButton.mapToItem(transformedScroll, 0, 0,
+                                                           transformedButton.width, transformedButton.height);
+                return bounds.y >= -1 && bounds.y + bounds.height <= transformedScroll.height + 1;
+            }
+            tryVerify(fullyVisible);
+            transformedButton.scale = 3;
+            tryVerify(fullyVisible);
         }
         function test_hidden_section_focus_does_not_override_scroll_to_top() {
             root.panel = "appearance";

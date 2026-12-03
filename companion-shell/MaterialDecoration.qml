@@ -31,6 +31,7 @@ Canvas {
     property real targetWidth: parent ? parent.width : 0
     property real targetHeight: parent ? parent.height : 0
     property size rasterSize: Qt.size(0, 0)
+    property real rasterRadius: 0
     width: rasterSize.width
     height: rasterSize.height
     transform: Scale {
@@ -38,6 +39,8 @@ Canvas {
         yScale: finish.rasterSize.height > 0 ? finish.targetHeight / finish.rasterSize.height : 1
     }
     function syncRaster() {
+        // A throttled resize must paint the old size with its old corner radius.
+        rasterRadius = Number.isFinite(cornerRadius) ? Math.max(0, cornerRadius) : 0;
         rasterSize = Qt.size(Math.max(0, targetWidth), Math.max(0, targetHeight));
         requestPaint();
     }
@@ -88,7 +91,7 @@ Canvas {
         const w = rasterSize.width, h = rasterSize.height;
         p.clearRect(0, 0, w, h);
         if (w <= 0 || h <= 0 || !filled) return;
-        const r = Math.max(0, Math.min(cornerRadius, w / 2, h / 2));
+        const r = Math.min(rasterRadius, w / 2, h / 2);
         const small = h < 72 || w < 100;
         const white = Qt.rgba(1, 1, 1, 1);
         const shine = gloss * (dark ? 0.45 : 1);
