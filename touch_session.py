@@ -10,8 +10,11 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import shlex
 import shutil
+import signal
+import subprocess
 import sys
 import tempfile
 import time
@@ -731,26 +734,93 @@ def recovery_guidance(layout):
 PROC = Path("/proc")
 
 
-def running_shells(layout):
-    """PIDs of Quickshell processes started from the installed bundle."""
-    prefix = str(layout.bundle) + "/"
+def is_shell_process(entry, shell, *, include_directory=False):
+    try:
+        if entry.stat().st_uid != os.getuid():
+            return False
+        executable = Path(os.readlink(entry / "exe").removesuffix(" (deleted)")).name
+        words = [os.fsdecode(word) for word in (entry / "cmdline").read_bytes().split(b"\0") if word]
+    except OSError:
+        return False
+    if executable not in ("qs", "quickshell", ".quickshell-wrapped") or not words:
+        return False
+    # Recognize launch arguments only. The list, log, kill and IPC commands
+    # can name a configuration without running its shell.
+    config = None
+    arguments = iter(words[1:])
+    for word in arguments:
+        if word in ("--path", "-p"):
+            config = next(arguments, None)
+        elif word.startswith("--path="):
+            config = word.partition("=")[2]
+        elif word in ("list", "log", "kill", "ipc", "msg", "--", "--help", "-h", "--version", "-V"):
+            return False
+    return config == str(shell) or (include_directory and config == str(shell.parent))
+
+
+def shell_pids(shell, *, include_directory=False):
     found = []
     try:
         entries = list(PROC.iterdir())
     except OSError:
         return found
     for entry in entries:
-        if not entry.name.isdigit():
-            continue
-        try:
-            argv = (entry / "cmdline").read_bytes().split(b"\0")
-        except OSError:
-            continue  # Gone, or another user's process.
-        words = [os.fsdecode(word) for word in argv if word]
-        if words and Path(words[0]).name in ("qs", "quickshell") and any(
-                word.startswith(prefix) for word in words[1:]):
+        if entry.name.isdigit() and is_shell_process(entry, shell, include_directory=include_directory):
             found.append(int(entry.name))
     return sorted(found)
+
+
+def running_shells(layout):
+    return shell_pids(layout.start.with_name("shell.qml"), include_directory=True)
+
+
+def stop_shells(shell, *, include_directory=False):
+    pids = shell_pids(shell, include_directory=include_directory)
+    poll = select.poll()
+    waiting = set()
+    with ExitStack() as handles:
+        for pid in pids:
+            try:
+                # A pidfd pins the process identity across the argv recheck,
+                # the signal, and the wait, even if Linux reuses its PID.
+                fd = os.pidfd_open(pid)
+                handles.callback(os.close, fd)
+                if not is_shell_process(PROC / str(pid), shell, include_directory=include_directory):
+                    continue
+                signal.pidfd_send_signal(fd, signal.SIGTERM)
+            except ProcessLookupError:
+                continue
+            poll.register(fd, select.POLLIN)
+            waiting.add(fd)
+        deadline = time.monotonic() + 5
+        while waiting:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ValueError("실행 중인 터치 셸이 종료되지 않았습니다. 셸을 종료한 뒤 다시 실행하세요.")
+            for fd, _ in poll.poll(max(1, int(remaining * 1000))):
+                poll.unregister(fd)
+                waiting.remove(fd)
+    if shell_pids(shell, include_directory=include_directory):
+        raise ValueError("터치 셸이 다시 시작되었습니다. 셸을 종료한 뒤 다시 실행하세요.")
+    return bool(pids)
+
+
+def relaunch_shell(layout):
+    command = ["/bin/sh", str(layout.start), "--run"]
+    try:
+        process = subprocess.Popen(command, start_new_session=True, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        code = process.wait(timeout=1)
+    except subprocess.TimeoutExpired:
+        return
+    except OSError as error:
+        detail = str(error)
+    else:
+        if code == 0 and running_shells(layout):
+            return
+        detail = f"종료 코드 {code}"
+    raise ValueError(f"업데이트는 완료했지만 터치 셸을 다시 시작하지 못했습니다 ({detail}).\n"
+                     "셸 실행 명령 " + shlex.join(command))
 
 
 def check_shell_stopped(layout, keys):
@@ -773,6 +843,7 @@ def run():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("action", choices=("install", "update", "status", "remove", "recover"))
     parser.add_argument("--apply", action="store_true", help="실제 설치, 업데이트, 제거 또는 중단 작업 복구")
+    parser.add_argument("--restart", action="store_true", help="update --apply 중 실행 중인 터치 셸을 다시 시작")
     parser.add_argument("--details", action="store_true", help="status/update의 추가·수정·제거·권한 변경 경로 표시")
     parser.add_argument("--autostart", action="store_true", help="KDE 로그인 자동 시작 설치")
     parser.add_argument("--desktop-font", action="store_true", help="나눔스퀘어라운드 사용자 글꼴 설치")
@@ -795,6 +866,8 @@ def run():
         parser.error("status는 읽기 전용입니다. --apply 없이 실행하세요.")
     if args.details and args.action not in ("status", "update"):
         parser.error("--details는 status와 update의 변경 내역을 보여줍니다.")
+    if args.restart and not (args.action == "update" and args.apply):
+        parser.error("--restart는 update --apply와 함께 사용합니다.")
     if args.discard_damaged_journal and not (args.action == "recover" and args.apply):
         parser.error("--discard-damaged-journal은 recover --apply와 함께 사용합니다.")
     layout = Layout(args.data_home.resolve(), args.config_home.resolve())
@@ -806,6 +879,7 @@ def run():
         if args.autostart:
             layout.config.mkdir(parents=True, exist_ok=True)
     with recovery_guidance(layout), locks(layout, args.apply):
+        restart_shell = False
         check_parent(layout.receipt)
         if args.action == "recover":
             try:
@@ -840,9 +914,14 @@ def run():
                 print("미리보기입니다. 복구만 적용하려면 recover --apply를 실행하세요.")
             return
         if present(layout.journal):
+            record = recover(layout, apply=False)
             if not args.apply:
-                recover(layout, apply=False)
                 raise ValueError(f"중단된 변경이 있습니다. {layout.journal}")
+            keys = {step["key"] for step in record["steps"]}
+            if args.restart and "bundle" in keys:
+                restart_shell = stop_shells(layout.start.with_name("shell.qml"), include_directory=True)
+            elif args.action == "update":
+                check_shell_stopped(layout, keys)
             recover(layout)
         if args.apply:
             report_kept(clean_orphans(layout))
@@ -890,11 +969,18 @@ def run():
         if not added and not removed and not forget and not (args.action == "remove" and current):
             print("변경할 설치 항목이 없습니다.")
         elif args.apply:
-            check_shell_stopped(layout, set(added) | set(removed))
+            if args.restart:
+                stopped = stop_shells(layout.start.with_name("shell.qml"), include_directory=True)
+                restart_shell = restart_shell or stopped
+            else:
+                check_shell_stopped(layout, set(added) | set(removed))
             transact(layout, added, removed, current, previous, forget)
             print("업데이트를 완료했습니다." if args.action == "update" else "설치를 완료했습니다." if added else "제거를 완료했습니다.")
         else:
             print("미리보기입니다. 실행하려면 --apply를 추가하세요.")
+        if restart_shell:
+            relaunch_shell(layout)
+            print("터치 셸을 다시 시작했습니다.")
 
 
 if __name__ == "__main__":

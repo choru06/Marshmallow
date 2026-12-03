@@ -26,7 +26,11 @@ ROOT = Path(__file__).resolve().parent
 THEME_RECEIPT = ".marshmallow-0.1.0.receipt.json"
 TOUCH_VERSION = "0.1.0"
 TOUCH_RECEIPT = f"marshmallow-touch/.{TOUCH_VERSION}.touch-receipt.json"
-ACTIONS = ("theme-install", "touch-install", "theme-remove", "touch-remove")
+ACTIONS = ("theme-install", "touch-install", "theme-remove", "touch-remove", "touch-update")
+# Lines touch_session.py prints; the tests run the real tool to keep them in step.
+TOUCH_UNCHANGED = "변경할 설치 항목이 없습니다."
+TOUCH_UPDATED = "업데이트를 완료했습니다."
+TOUCH_RESTARTED = "터치 셸을 다시 시작했습니다."
 
 
 @dataclass(frozen=True)
@@ -56,6 +60,7 @@ class Plan:
     summary: str
     command: tuple[str, ...]
     cwd: str
+    apply_flags: tuple[str, ...] = ("--apply",)
 
 
 @dataclass(frozen=True)
@@ -66,6 +71,14 @@ class Result:
     message: str
     output: str
     returncode: int
+    pending: bool = False  # A touch update preview found something to apply.
+
+
+@dataclass(frozen=True)
+class TouchUpdate:
+    installed: bool
+    pending: bool
+    preview: Result | None
 
 
 def homes(env: Mapping[str, str] | None = None) -> tuple[Path, Path]:
@@ -156,9 +169,9 @@ def build_plan(action: str, *, root: Path = ROOT, env: Mapping[str, str] | None 
         raise ValueError("알 수 없는 작업이에요.")
     data, config = homes(env)
     is_touch = action.startswith("touch-")
-    operation = "remove" if action.endswith("-remove") else "install"
-    if operation == "remove" and (autostart or desktop_font or gtk3):
-        raise ValueError("제거할 항목은 설치 기록에서 확인해요. 추가 옵션은 사용할 수 없어요.")
+    operation = action.rpartition("-")[2]
+    if operation != "install" and (autostart or desktop_font or gtk3):
+        raise ValueError("제거하거나 업데이트할 항목은 설치 기록에서 확인해요. 추가 옵션은 사용할 수 없어요.")
     command = [sys.executable, "-B", str(root / ("touch_session.py" if is_touch else "manage.py")),
                operation, "--data-home", str(data)]
     if is_touch:
@@ -169,15 +182,20 @@ def build_plan(action: str, *, root: Path = ROOT, env: Mapping[str, str] | None 
             command.append("--desktop-font")
         if gtk3:
             command.append("--gtk3")
+    apply_flags = ("--apply",)
+    if operation == "update":
+        command.append("--details")
+        apply_flags = ("--apply", "--restart")
     titles = {"theme-install": "테마 파일 추가", "touch-install": "터치 셸 추가",
-              "theme-remove": "테마 파일 제거", "touch-remove": "터치 셸 제거"}
+              "theme-remove": "테마 파일 제거", "touch-remove": "터치 셸 제거", "touch-update": "터치 셸 업데이트"}
     summaries = {
         "theme-install": "색상·아이콘·배경·창 장식을 사용자 폴더에 추가해요. 이어서 모양을 선택해 주세요.",
         "touch-install": "터치 셸을 사용자 폴더에 추가해요. 자동 시작은 직접 선택한 경우에만 켜져요.",
         "theme-remove": "설치 기록에 있는 테마 파일을 제거해요. 먼저 다른 테마와 배경을 선택해 주세요.",
         "touch-remove": "터치 셸과 함께 설치했던 선택 항목을 제거해요. 개인 설정은 보관해요.",
+        "touch-update": "설치된 터치 셸을 이 폴더의 파일로 갱신해요. 실행 중이었다면 다시 시작해요.",
     }
-    return Plan(action, titles[action], summaries[action], tuple(command), str(root))
+    return Plan(action, titles[action], summaries[action], tuple(command), str(root), apply_flags)
 
 
 def run_plan(plan: Plan, *, apply: bool = False, confirmed_removal: bool = False,
@@ -187,7 +205,7 @@ def run_plan(plan: Plan, *, apply: bool = False, confirmed_removal: bool = False
         return Result(False, False, "confirmation", "다른 테마를 선택하고 터치 셸을 닫았는지 확인해 주세요.", "", 2)
     output: list[str] = []
     for phase in (("preview", "apply") if apply else ("preview",)):
-        command = list(plan.command) + (["--apply"] if phase == "apply" else [])
+        command = list(plan.command) + (list(plan.apply_flags) if phase == "apply" else [])
         try:
             result = runner(command, cwd=plan.cwd, env=None if env is None else dict(env),
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -197,14 +215,57 @@ def run_plan(plan: Plan, *, apply: bool = False, confirmed_removal: bool = False
                           "\n".join(output + [str(error)]), 1)
         output.append(result.stdout or "")
         if result.returncode != 0:
+            if plan.action == "touch-update" and TOUCH_UPDATED in output[-1].splitlines():
+                # The files were replaced; only starting the shell again failed.
+                return Result(False, True, phase,
+                              "파일은 업데이트했지만 터치 셸을 다시 시작하지 못했어요. 아래 실행 명령을 확인해 주세요.",
+                              "\n".join(output), result.returncode)
             return Result(False, False, phase,
                           "파일을 확인하다 멈췄어요. 아래 내용을 확인하고 다시 시도해 주세요." if phase == "preview"
                           else "작업이 끝나지 않았어요. 설치 기록과 복구 안내를 확인해 주세요.",
                           "\n".join(output), result.returncode)
+    if plan.action == "touch-update":
+        return _touch_update_result(apply, output)
     message = "파일 준비가 끝났어요. 다음으로 원하는 모양을 선택해 주세요." if plan.action == "theme-install" else "작업을 마쳤어요."
     return Result(True, apply, "apply" if apply else "preview",
                   message if apply else "추가하거나 제거할 파일을 확인했어요. 아직 바뀐 것은 없어요.",
                   "\n".join(output), 0)
+
+
+def _touch_update_result(apply: bool, output: list[str]) -> Result:
+    lines = output[-1].splitlines()
+    pending = not apply and TOUCH_UNCHANGED not in lines
+    if TOUCH_UNCHANGED in lines:
+        message = "설치된 터치 셸이 이 폴더의 파일과 같아요. 바꿀 것이 없어요."
+    elif not apply:
+        message = "업데이트할 내용을 확인했어요. 아직 바뀐 것은 없어요."
+    elif TOUCH_RESTARTED in lines:
+        message = "터치 셸을 업데이트하고 다시 시작했어요."
+    else:
+        message = "터치 셸을 업데이트했어요. 다음에 열 때부터 적용돼요."
+    return Result(True, apply, "apply" if apply else "preview", message, "\n".join(output), 0, pending)
+
+
+def preview_touch_update(*, root: Path = ROOT, env: Mapping[str, str] | None = None,
+                         runner: Callable = subprocess.run) -> Result:
+    """``touch_session.py update --details``: reads and compares, writes nothing."""
+    return run_plan(build_plan("touch-update", root=root, env=env), runner=runner, env=env)
+
+
+def apply_touch_update(*, root: Path = ROOT, env: Mapping[str, str] | None = None,
+                       runner: Callable = subprocess.run) -> Result:
+    """A fresh preview, then ``update --apply --restart``; all safety checks are the installer's."""
+    return run_plan(build_plan("touch-update", root=root, env=env), apply=True, runner=runner, env=env)
+
+
+def check_touch_update(*, root: Path = ROOT, env: Mapping[str, str] | None = None,
+                       runner: Callable = subprocess.run) -> TouchUpdate:
+    """Whether the touch shell has an install record and this folder would change it."""
+    data, _ = homes(env)
+    if not (data / TOUCH_RECEIPT).is_file():
+        return TouchUpdate(False, False, None)
+    preview = preview_touch_update(root=root, env=env, runner=runner)
+    return TouchUpdate(True, preview.pending, preview)
 
 
 def settings_command(which: Callable = shutil.which) -> list[str] | None:

@@ -51,13 +51,13 @@ class StartHereUiTests(unittest.TestCase):
         self.window.worker.start(sys.executable, ["-c", code])
         self.wait_for_worker()
 
-    def report(self, recorded=False):
+    def report(self, recorded=False, touch_recorded=False):
         return asdict(Report((Check("linux", "운영체제", "ready", "Linux"),
                               Check("plasma", "바탕화면", "ready", "Plasma 6"),
                               Check("source", "파일", "ready", "파일 준비"),
                               Check("paths", "위치", "ready", "사용자 폴더"),
                               Check("touch", "터치 셸", "optional", "선택 기능")),
-                             True, False, True, recorded, False, "/tmp/test-data", "/tmp/test-config"))
+                             True, False, True, recorded, touch_recorded, "/tmp/test-data", "/tmp/test-config"))
 
     def test_primary_flow_and_optional_choices(self):
         self.assertFalse(self.window.autostart.isChecked())
@@ -85,6 +85,22 @@ class StartHereUiTests(unittest.TestCase):
         self.assertFalse(self.window.remove_theme_button.isEnabled())
         self.window.removal_confirm.setChecked(True)
         self.assertTrue(self.window.remove_theme_button.isEnabled())
+
+    def test_touch_update_appears_only_when_installed_and_arms_only_with_changes(self):
+        self.feed_result(self.report(), "check")
+        self.assertTrue(self.window.update_card.isHidden())
+        self.feed_result(self.report(touch_recorded=True), "check")
+        self.assertFalse(self.window.update_card.isHidden())
+        self.assertEqual(self.window.update_button.text(), "업데이트 확인")
+        self.feed_result({"ok": True, "message": "바꿀 것이 없어요.", "output": "", "pending": False}, "touch-update")
+        self.assertIsNone(self.window.pending)
+        self.assertEqual(self.window.update_state.text(), "바꿀 것이 없어요.")
+        self.assertFalse(self.window.details_toggle.isChecked())
+        self.feed_result({"ok": True, "message": "업데이트할 내용을 확인했어요.", "output": "갱신", "pending": True},
+                         "touch-update")
+        self.assertEqual(self.window.pending, "touch-update")
+        self.assertEqual(self.window.update_button.text(), "업데이트 적용하고 다시 시작")
+        self.assertTrue(self.window.details_toggle.isChecked())
 
     def test_narrow_layout_keeps_primary_controls_accessible(self):
         self.window.resize(360, 480)
