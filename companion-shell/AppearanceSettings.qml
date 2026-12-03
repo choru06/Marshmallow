@@ -335,18 +335,26 @@ GridLayout {
                     divider: settings.theme.editingOptions.roundedEdges
                     onClicked: settings.theme.toggleOption("roundedEdges")
                 }
-                AdjustRow {
-                    theme: settings.theme
-                    visible: settings.theme.editingOptions.roundedEdges
-                    title: "반경"
-                    keyName: "edgeRadius"
-                    value: settings.theme.editingOptions.edgeRadius
-                    minimum: 0
-                    maximum: 48
-                    increment: 4
-                    unit: "px"
-                    divider: false
-                    onSettled: amount => settings.theme.setOption("edgeRadius", amount)
+                // A hidden slider must not keep an inherited visible/focus
+                // binding alive while settings are restored or queued.
+                Loader {
+                    id: radiusEditor
+                    objectName: "edgeRadiusEditor"
+                    Layout.fillWidth: true
+                    active: settings.theme.editingOptions.roundedEdges === true
+                    visible: active
+                    sourceComponent: AdjustRow {
+                        theme: settings.theme
+                        title: "반경"
+                        keyName: "edgeRadius"
+                        value: settings.theme.editingOptions.edgeRadius
+                        minimum: 0
+                        maximum: 48
+                        increment: 4
+                        unit: "px"
+                        divider: false
+                        onSettled: amount => settings.theme.setOption("edgeRadius", amount)
+                    }
                 }
             }
         }
