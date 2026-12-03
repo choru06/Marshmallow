@@ -183,9 +183,12 @@ Scope {
         if (!busy || phase === "waiting" || phase === "settling" || ticket !== serial) return;
         launchCheck.stop(); deadline.stop(); cancellation.stop(); resultDrain.stop();
         let result = decode(worker.reply, exitCode, exitStatus);
-        if (timedOut)
+        // A file the helper saved and reported counts, even when it reported
+        // only after the deadline stopped it: the picture is in Pictures.
+        if (result.ok && validImage(result.value)) {}
+        else if (timedOut)
             result = {ok: false, error: "timeout", message: "캡처 시간이 초과되었습니다. 다시 시도하세요."};
-        else if (result.ok && !validImage(result.value))
+        else if (result.ok)
             result = {ok: false, error: "invalid-response", message: "저장된 파일 경로를 확인하지 못했습니다."};
         else if (cancelRequested && !result.ok)
             result = {ok: false, cancelled: true};
