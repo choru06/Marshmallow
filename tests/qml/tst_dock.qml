@@ -55,6 +55,16 @@ Item {
         property string name: "test"
     }
     Component { id: sheetOwnerComponent; QtObject { property var owner: null } }
+    // Stand-in for Plasma's task model (window-state/ActiveWindowMonitor.qml).
+    QtObject {
+        id: tasks
+        property var appCounts: ({})
+        property var activated: []
+        property var closed: []
+        property var lastRect: null
+        function activateApp(id, rect) { activated = activated.concat([id]); lastRect = rect; return true; }
+        function closeApp(id) { closed = closed.concat([id]); return true; }
+    }
     Component {
         id: dockComponent
         Shell.DockFixture { anchors.fill: parent; theme: testTheme; targetScreen: output }
@@ -85,6 +95,11 @@ Item {
             wait(120);
         }
         function cleanup() {
+            mouseMove(root, root.width / 2, 10);
+            tasks.appCounts = {};
+            tasks.activated = [];
+            tasks.closed = [];
+            tasks.lastRect = null;
             if (scene) scene.destroy();
             scene = null;
             wait(0);
@@ -347,6 +362,111 @@ Item {
             compare(pose.poseY, 0);
             compare(pose.poseScale, 1);
             compare(part("dockBody").visible, true);
+        }
+        // A mouse passing over the bottom of a video or a terminal must not
+        // pop the dock up: only resting on the last pixels of the screen does.
+        function test_mouse_reveals_only_from_the_bottom_strip_after_resting() {
+            scene.dismissDock();
+            wait(120);
+            const grip = part("edgeArea");
+            compare(grip.height, 48, "touch keeps its whole grip");
+            const strip = part("edgeHoverStrip");
+            verify(strip.height <= 8 && strip.height > 0);
+            const above = grip.mapToItem(root, grip.width / 2, 12);
+            mouseMove(root, above.x, above.y);
+            wait(400);
+            compare(scene.dockRequested, false, "hovering above the strip does nothing");
+            const edge = strip.mapToItem(root, strip.width / 2, strip.height / 2);
+            mouseMove(root, edge.x, edge.y);
+            wait(60);
+            compare(scene.dockRequested, false, "the dock waits for the pointer to rest");
+            tryCompare(scene, "dockRequested", true, 1000);
+            compare(scene.dockTouch, false);
+        }
+        function test_leaving_the_strip_cancels_the_reveal() {
+            scene.dismissDock();
+            wait(120);
+            const strip = part("edgeHoverStrip");
+            const edge = strip.mapToItem(root, strip.width / 2, strip.height / 2);
+            mouseMove(root, edge.x, edge.y);
+            wait(60);
+            mouseMove(root, edge.x, edge.y - 30);
+            wait(400);
+            compare(scene.dockRequested, false);
+        }
+        function test_fullscreen_waits_longer_before_revealing() {
+            compare(part("edgeDwell").interval, 180);
+            scene.fullscreenWindow = true;
+            compare(part("edgeDwell").interval, 360);
+            scene.fullscreenWindow = false;
+        }
+        function test_right_click_opens_the_menu_and_middle_click_starts_a_window() {
+            const icon = part("pinned-test.app0");
+            mouseClick(icon, icon.width / 2, icon.height / 2, Qt.RightButton);
+            const bubble = part("bubble");
+            tryCompare(bubble, "visible", true);
+            compare(part("dock").bubbleMenu, true);
+            compare(scene.launches, 0, "a right click never launches");
+            mouseClick(icon, icon.width / 2, icon.height / 2, Qt.MiddleButton);
+            compare(scene.launches, 1, "a middle click starts a new window");
+            compare(part("dock").bubbleMenu, false);
+        }
+        function test_several_windows_show_two_dots_and_can_be_closed() {
+            scene.taskMonitor = tasks;
+            tasks.appCounts = {"test.app1": 3, "test.app2": 1};
+            const entries = scene.pinnedEntries.map(row => Object.assign({}, row));
+            entries[1].running = "test.app1";
+            entries[2].running = "test.app2";
+            scene.pinnedEntries = entries;
+            tryCompare(part("secondWindowDot-test.app1"), "opacity", 1);
+            compare(part("runningIndicator-test.app1").width, 6);
+            compare(part("secondWindowDot-test.app2").opacity, 0, "one window keeps one bar");
+            tryCompare(part("runningIndicator-test.app2"), "width", 14);
+            compare(part("secondWindowDot-test.app0").opacity, 0);
+            // A tap on a running app goes to the task model with this output's bounds.
+            scene.revealDock(false, true);
+            wait(120);
+            mouseClick(part("pinned-test.app1"));
+            compare(JSON.stringify(tasks.activated), JSON.stringify(["test.app1"]));
+            compare(tasks.lastRect.width, root.width);
+            compare(scene.launches, 0);
+            // The menu of a running app closes its windows.
+            scene.revealDock(false, true);
+            wait(120);
+            part("pinned-test.app1").forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Menu);
+            tryCompare(part("bubble"), "visible", true);
+            const close = part("dockMenuChoice-1");
+            compare(close.modelData[0], "close");
+            compare(close.modelData[1], "창 닫기");
+            verify(close.height >= 48);
+            close.clicked();
+            compare(JSON.stringify(tasks.closed), JSON.stringify(["test.app1"]));
+            // An app without a window offers no close.
+            scene.revealDock(false, true);
+            wait(120);
+            part("pinned-test.app0").forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Menu);
+            tryCompare(part("bubble"), "visible", true);
+            compare(part("dockMenuChoice-1").modelData[0], "pin");
+            scene.taskMonitor = null;
+        }
+        function test_toggles_open_and_close_with_their_origin() {
+            compare(scene.togglePage("apps"), true);
+            compare(scene.page, "apps");
+            compare(scene.togglePage("apps"), true);
+            compare(scene.page, "");
+            scene.togglePage("windows", "lead");
+            compare(scene.sheetOrigin, "lead");
+            scene.togglePage("controls");
+            compare(scene.page, "controls");
+            compare(scene.sheetOrigin, "", "a sheet from anywhere else is not placed by the chip");
+            scene.page = "";
+            scene.dismissDock();
+            scene.toggleDock();
+            tryCompare(scene, "dockRequested", true);
+            scene.toggleDock();
+            compare(scene.dockRequested, false);
         }
         // C8: windows opening or closing must not rebuild the dock icons.
         function test_window_changes_keep_icons_and_the_open_menu() {

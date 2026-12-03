@@ -135,6 +135,23 @@ def main():
                 failures.append(call)
                 break  # a stalled shell answers nothing further
         if not failures:
+            # Global toggles reach the output in use and close what they opened.
+            ipc("call", target, "closePage")
+            time.sleep(0.5)
+            output = ipc("call", "marshmallow", "activeOutput")
+            ok = output == target[len("dock-"):]
+            for call, page in (("toggleApps", "apps"), ("toggleControls", "controls"), ("toggleWindows", "windows")):
+                ipc("call", "marshmallow", call)
+                ok = ok and wait(lambda: ipc("call", target, "pageState") == page + ":ready", 5)
+                ipc("call", "marshmallow", call)
+                ok = ok and wait(lambda: ipc("call", target, "pageState") == ":empty", 5)
+            log = (work / "qs.log").read_text(errors="replace")
+            # The dock's window cycling needs Plasma's task model to have loaded.
+            ok = ok and "task model unavailable" not in log
+            print("통과" if ok else "실패", "전역 단축 동작", "" if ok else output)
+            if not ok:
+                failures.append("global toggles")
+        if not failures:
             # Close the last sheet and show and hide the island so their windows
             # hide after their own animations, where binding loops used to appear.
             ipc("call", target, "closePage")
