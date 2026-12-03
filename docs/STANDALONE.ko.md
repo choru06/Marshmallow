@@ -23,7 +23,7 @@ Rust 데몬과 opt-in QML 창 상태 연동을 추가한다. 기본 Plasma 실�
 
 Hyprland 세션에서 (설치나 세션 종료 없이):
 
-    cargo build --release --manifest-path companion-shell/standalone/rust/Cargo.toml --target-dir build/standalone-rust
+    cargo build --locked --release --manifest-path companion-shell/standalone/rust/Cargo.toml --target-dir build/standalone-rust
     build/standalone-rust/release/marshmallow-daemon
 
 자동 감지 대신 명시적으로:
@@ -45,7 +45,7 @@ stdout은 JSON Lines 전용이다. UI 연결 시 실패/종료에서 스냅샷�
 
 ## 검증
 
-    cargo test --manifest-path companion-shell/standalone/rust/Cargo.toml --target-dir build/standalone-rust
+    cargo test --locked --manifest-path companion-shell/standalone/rust/Cargo.toml --target-dir build/standalone-rust
     node --test tests/test_standalone_logic.js
     python3 -B tests/test_window_state_feed.py
     python3 -B tests/test_ci_coverage.py
