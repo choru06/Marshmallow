@@ -112,6 +112,12 @@ Scope {
     property string page: ""
     property string displayedPage: ""
     property bool countedFocus: false
+    // Other screen services are absent in this headless fixture. Keep the
+    // real page subscription and destruction handlers executable.
+    property var sheetOwner: null
+    property var progressMedia: null
+    property bool capabilitiesComplete: true
+    property var theme: ({})
     property QtObject shellFocus: QtObject { property int count: 0 }
     property int windowRefreshes: 0
     property var notices: []
@@ -211,14 +217,17 @@ QtObject {
     def command(self, worker):
         return value(worker, "command")[2:]
 
-    def test_queued_volume_keeps_priority_over_later_capture(self):
+    def test_queued_volume_keeps_priority_over_later_settings(self):
+        # Capture now has its own state machine; use a supported sheet action
+        # to exercise the production queue boundary.
+        self.b.setProperty("page", "controls")
         call(self.a, "runAction", "brightness", "80")
         call(self.b, "runAction", "volume", "65")
-        call(self.b, "runAction", "capture", "")
+        call(self.b, "runAction", "settings", "kcm_kscreen")
         QTest.qWait(10)
         self.assertEqual(self.worker_a.property("starts"), 1)
         self.assertEqual(self.worker_b.property("starts"), 0)
-        self.assertEqual(value(self.b, "actionQueue"), [["volume", "65"], ["capture", ""]])
+        self.assertEqual(value(self.b, "actionQueue"), [["volume", "65"], ["settings", "kcm_kscreen"]])
         changed = copy.deepcopy(FULL)
         changed["brightness"] = 80
         self.complete(self.worker_a, {"ok": True, "value": changed})
@@ -227,11 +236,11 @@ QtObject {
         self.assertEqual(self.worker_b.property("starts"), 1)
         changed["sound"]["value"] = 65
         self.complete(self.worker_b, {"ok": True, "value": changed})
-        self.assertEqual(self.command(self.worker_b), ["capture", ""])
+        self.assertEqual(self.command(self.worker_b), ["settings", "kcm_kscreen"])
         self.assertFalse(self.state.property("mutationBusy"))
         self.assertEqual(self.worker_b.property("starts"), 2)
-        self.complete(self.worker_b, {"ok": True, "value": "/fixture/screenshot.png"})
-        self.assertEqual(len(value(self.b, "notices")), 1)
+        self.complete(self.worker_b, {"ok": True, "value": None})
+        self.assertEqual(self.b.property("page"), "")
         self.assertEqual(value(self.b, "actionQueue"), [])
         self.assertEqual(value(self.state, "value"), changed)
 
@@ -239,7 +248,7 @@ QtObject {
         call(self.a, "runAction", "brightness", "80")
         for volume in ("10", "20", "35"):
             call(self.b, "runAction", "volume", volume)
-        call(self.b, "runAction", "capture", "")
+        call(self.b, "runAction", "settings", "kcm_kscreen")
         for volume in ("45", "60"):
             call(self.b, "runAction", "volume", volume)
         QTest.qWait(10)
@@ -248,19 +257,19 @@ QtObject {
         self.assertTrue(self.state.property("mutationBusy"))
         self.assertEqual(self.worker_b.property("starts"), 0)
         self.assertEqual(value(self.b, "actionQueue"),
-                         [["volume", "35"], ["capture", ""], ["volume", "60"]])
+                         [["volume", "35"], ["settings", "kcm_kscreen"], ["volume", "60"]])
 
         changed = copy.deepcopy(FULL)
         changed["brightness"] = 80
         self.complete(self.worker_a, {"ok": True, "value": changed})
         self.assertEqual(self.command(self.worker_b), ["volume", "35"])
         self.assertTrue(self.state.property("mutationBusy"))
-        self.assertEqual(value(self.b, "actionQueue"), [["capture", ""], ["volume", "60"]])
+        self.assertEqual(value(self.b, "actionQueue"), [["settings", "kcm_kscreen"], ["volume", "60"]])
         changed["sound"]["value"] = 35
         self.complete(self.worker_b, {"ok": True, "value": changed})
-        self.assertEqual(self.command(self.worker_b), ["capture", ""])
+        self.assertEqual(self.command(self.worker_b), ["settings", "kcm_kscreen"])
         self.assertFalse(self.state.property("mutationBusy"))
-        self.complete(self.worker_b, {"ok": True, "value": "/fixture/screenshot.png"})
+        self.complete(self.worker_b, {"ok": True, "value": None})
         self.assertEqual(self.command(self.worker_b), ["volume", "60"])
         self.assertTrue(self.state.property("mutationBusy"))
         changed["sound"]["value"] = 60
@@ -279,7 +288,7 @@ QtObject {
         queued = [["sound", "toggle"]] * 7 + [["volume", "65"]]
         self.assertEqual(value(self.b, "actionQueue"), queued)
         token = self.state.property("mutationToken")
-        call(self.b, "runAction", "capture", "")
+        call(self.b, "runAction", "settings", "kcm_kscreen")
         QTest.qWait(10)
         self.assertEqual(value(self.b, "actionQueue"), queued)
         self.assertIn("앞선 작업", self.b.property("actionMessage"))
@@ -313,7 +322,7 @@ QtObject {
 
     def test_failure_clears_its_queue_and_releases_other_screen(self):
         call(self.a, "runAction", "volume", "72")
-        call(self.a, "runAction", "capture", "")
+        call(self.a, "runAction", "settings", "kcm_kscreen")
         call(self.b, "runAction", "brightness", "50")
         self.complete(self.worker_a, {"ok": False, "message": "Device unavailable"}, code=1)
         self.assertEqual(value(self.a, "actionQueue"), [])
