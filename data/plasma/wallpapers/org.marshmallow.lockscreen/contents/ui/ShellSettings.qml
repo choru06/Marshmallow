@@ -15,7 +15,6 @@ Item {
     id: shell
     visible: false
     // Off: no watcher and no values.
-    property bool enabled: true
     readonly property bool watching: enabled && fileUrl.toString().startsWith("file:///")
     // The host passes $XDG_CONFIG_HOME/marshmallow-touch.json; empty disables.
     property url fileUrl: ""

@@ -9,6 +9,7 @@ import gzip
 import importlib.util
 from pathlib import Path
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -170,6 +171,69 @@ class LocalIconTests(unittest.TestCase):
     def test_stylesheet_expansion_is_bounded(self):
         rules = ''.join(f'.c{index}{{fill:#ff0000}}' for index in range(257))
         self.assertIconError("svg-complexity", self.source, f'<svg width="20" height="20"><style>{rules}</style><path d="M0 0h20v20z"/></svg>'.encode())
+
+    def test_unterminated_stylesheet_cannot_exhaust_the_worker_deadline(self):
+        path = self.directory / "unterminated.svg"
+        path.write_bytes(b'<svg width="40" height="40"><style>' + b'a' * 131072
+                         + b'</style><path d="M0 0h1v1z"/></svg>')
+        code = ("import sys\nfrom apps.lab import icon_renderer as icons\n"
+                "try:\n    icons.load_icon(sys.argv[1])\n"
+                "except icons.IconError as error:\n    print(error.code)\n")
+        # Use a subprocess so a pathological parser is killed instead of
+        # wedging this entire regression suite or relying on timing ratios.
+        result = subprocess.run([sys.executable, "-B", "-c", code, str(path)],
+                                cwd=ROOT, capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "unsupported-svg")
+
+    def test_malformed_urls_and_comments_cannot_exhaust_the_worker_deadline(self):
+        samples = (
+            ('<path fill="' + 'url(' * 32768 + '"/>', "external-reference"),
+            ('<path fill="url(' + ' ' * 131068 + '"/>', "external-reference"),
+            ('<path style="' + '/*a' * 40000 + '"/>', "invalid-svg"),
+            ('<style>' + '/*a' * 40000 + '</style>', "invalid-svg"),
+        )
+        paths = []
+        for index, (body, _) in enumerate(samples):
+            path = self.directory / f"malformed-{index}.svg"
+            path.write_text('<svg width="40" height="40">' + body + '</svg>', encoding="utf-8")
+            paths.append(str(path))
+        code = ("import sys\nfrom apps.lab import icon_renderer as icons\n"
+                "for path in sys.argv[1:]:\n"
+                "    try:\n        icons.load_icon(path)\n"
+                "    except icons.IconError as error:\n        print(error.code)\n")
+        result = subprocess.run([sys.executable, "-B", "-c", code, *paths],
+                                cwd=ROOT, capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [code for _, code in samples])
+
+    def test_svg_reference_depth_does_not_depend_on_definition_order(self):
+        for tag in ("linearGradient", "use"):
+            for reverse in (False, True):
+                for edges in (icons.MAX_DEPTH, icons.MAX_DEPTH + 1):
+                    definitions = ['<path id="a0" d="M0 0h1v1z"/>' if tag == "use"
+                                   else '<linearGradient id="a0"><stop stop-color="#ff0000"/></linearGradient>']
+                    definitions.extend(f'<{tag} id="a{i}" href="#a{i - 1}"/>'
+                                       for i in range(1, edges + 1))
+                    if reverse:
+                        definitions.reverse()
+                    drawing = (f'<use href="#a{edges}"/>' if tag == "use" else
+                               f'<rect width="40" height="40" fill="url(#a{edges})"/>')
+                    source = ('<svg width="40" height="40"><defs>' + ''.join(definitions)
+                              + '</defs>' + drawing + '</svg>').encode()
+                    with self.subTest(tag=tag, reverse=reverse, edges=edges):
+                        if edges > icons.MAX_DEPTH:
+                            self.assertIconError("svg-complexity", self.source, source)
+                        else:
+                            self.assertEqual(self.source(source).kind, "svg")
+
+    def test_saved_svg_reference_depth_uses_the_generated_icon_budget(self):
+        definitions = '<linearGradient id="a0"><stop stop-color="#ff0000"/></linearGradient>'
+        definitions += ''.join(f'<linearGradient id="a{i}" href="#a{i - 1}"/>'
+                               for i in range(1, icons.MAX_DEPTH + 6))
+        rendered = ('<svg width="256" height="256" viewBox="0 0 64 64"><defs>' + definitions
+                    + f'</defs><rect width="64" height="64" fill="url(#a{icons.MAX_DEPTH + 5})"/></svg>').encode()
+        self.assertIconError("svg-complexity", icons.validate_rendered_svg, rendered)
 
     def test_numeric_limits_apply_to_attributes_inline_styles_and_stylesheets(self):
         for property_name in ("stroke-width", "font-size", "stroke-dasharray"):

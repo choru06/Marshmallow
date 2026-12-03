@@ -25,6 +25,10 @@ class WindowClosedError(ValueError):
     pass
 
 
+class NotifierSwitchError(ValueError):
+    pass
+
+
 def output(args):
     # Device CLIs translate status words in the desktop locale. Their output is
     # a protocol here; retain UTF-8 for SSIDs/window titles, but stable C labels.
@@ -172,13 +176,33 @@ def notifier():
 
 
 # Plasma only claims the notification service while one of its notification widgets is loaded.
-# The shell adds such a widget to a panel-free desktop, so handing over means removing those.
+# The shell adds its own widget to a panel-free desktop. Never remove a user's
+# widget (including unmarked widgets from older versions), even on a failed handoff.
 DROP_PLASMA_WIDGETS = """
-var removed = 0;
-desktops().forEach(function (desktop) {
-    desktop.widgets("org.kde.plasma.notifications").forEach(function (widget) { widget.remove(); removed += 1; });
-});
-print(removed + " " + panels().length);
+(function () {
+    if (panels().length > 0) {
+        print(JSON.stringify({status: "panels"}));
+        return;
+    }
+    const widgets = [];
+    for (const desktop of desktops()) {
+        for (const widget of desktop.widgets("org.kde.plasma.notifications")) {
+            const group = widget.currentConfigGroup;
+            widget.currentConfigGroup = ["Marshmallow"];
+            const managed = widget.readConfig("createdBy", "") === "org.marshmallow";
+            widget.currentConfigGroup = group;
+            if (!managed) {
+                print(JSON.stringify({status: "unmanaged"}));
+                return;
+            }
+            widgets.push(widget);
+        }
+    }
+    // Inspect every desktop before deleting anything: a later unmanaged
+    // widget must not leave an earlier desktop partially changed.
+    for (const widget of widgets) widget.remove();
+    print(JSON.stringify({status: "ready", removed: widgets.length}));
+})()
 """
 
 
@@ -191,13 +215,25 @@ def switch_notifier(target):
         return
     if notifier() != "plasma":
         return
-    output(["busctl", "--user", "--auto-start=no", "call", "org.kde.plasmashell", "/PlasmaShell",
-            "org.kde.PlasmaShell", "evaluateScript", "s", DROP_PLASMA_WIDGETS])
+    if quiet(["systemctl", "--user", "is-active", "plasma-plasmashell.service"]).strip() != "active":
+        raise NotifierSwitchError("Plasma 알림 서비스를 전환할 수 없어 기존 알림 위젯을 유지했습니다.")
+    reply = dbus("org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell",
+                 "evaluateScript", "s", DROP_PLASMA_WIDGETS)
+    try:
+        result = json.loads(reply)
+    except (TypeError, ValueError):
+        raise NotifierSwitchError("알림 위젯의 전환 상태를 확인할 수 없습니다.") from None
+    status = result.get("status") if isinstance(result, dict) else None
+    if status == "panels":
+        raise NotifierSwitchError("기존 Plasma 패널이 있어 셸 알림으로 전환하지 않았습니다. 패널의 알림을 이용하세요.")
+    if status == "unmanaged":
+        raise NotifierSwitchError("기존 바탕 화면 알림 위젯을 보존하기 위해 전환하지 않았습니다. 해당 위젯을 직접 정리한 뒤 다시 시도하세요.")
+    if status != "ready":
+        raise NotifierSwitchError("알림 위젯의 전환 상태를 확인할 수 없습니다.")
     # A running plasmashell keeps the service it already claimed. Restarting it lets the
     # waiting shell take over. Without the widget it does not claim the service again.
-    if quiet(["systemctl", "--user", "is-active", "plasma-plasmashell.service"]).strip() == "active":
-        subprocess.run(["systemctl", "--user", "restart", "plasma-plasmashell.service"],
-                       capture_output=True, timeout=30, check=True)
+    subprocess.run(["systemctl", "--user", "restart", "plasma-plasmashell.service"],
+                   capture_output=True, timeout=30, check=True)
 
 
 def shell_notifications():
@@ -383,6 +419,9 @@ if __name__ == "__main__":
     except WindowClosedError:
         print(json.dumps({"ok": False, "error": "window-closed",
                           "message": "선택한 창이 닫혔습니다. 다른 창을 고르세요."}, ensure_ascii=False))
+        sys.exit(1)
+    except NotifierSwitchError as err:
+        print(json.dumps({"ok": False, "error": "notifier-unavailable", "message": str(err)}, ensure_ascii=False))
         sys.exit(1)
     except (ValueError, IndexError, KeyError, OSError, subprocess.SubprocessError) as err:
         print(json.dumps({"ok": False, "error": type(err).__name__}))

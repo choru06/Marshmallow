@@ -29,11 +29,13 @@ Scope {
         killDeadline.stop();
         process.command = ["python3", Quickshell.shellPath("../apps/lab/cli.py"), "--request", JSON.stringify(request)];
         process.running = true;
+        launchCheck.restart();
         deadline.restart();
         return true;
     }
     function finish() {
         if (!draining || timingOut || !processFinished || !outputFinished) return;
+        launchCheck.stop();
         deadline.stop();
         killDeadline.stop();
         const requestToken = token;
@@ -56,6 +58,17 @@ Scope {
         if (requestToken >= 0) completed(requestToken, result);
         draining = false;
     }
+    function finishFailedStart() {
+        if (!draining || processFinished || process.running) return false;
+        // FailedToStart has neither exited nor EOF. With no live child there
+        // is nothing left to drain, including after the request timed out.
+        exitCode = -1;
+        processFinished = true;
+        outputFinished = true;
+        output = JSON.stringify({ok: false, message: "실험실 도구를 시작하지 못했습니다. Python 설치와 실행 권한을 확인한 뒤 다시 시도해 주세요."});
+        finish();
+        return true;
+    }
     Process {
         id: process
         objectName: "appLabProcess"
@@ -76,6 +89,18 @@ Scope {
             transport.processFinished = true;
             transport.finish();
         }
+        onRunningChanged: {
+            // Executable lookup can fail after the initial one-second probe.
+            // Normal exits have already emitted exited before runningChanged.
+            if (!running && transport.draining && !transport.processFinished)
+                launchCheck.restart();
+        }
+    }
+    Timer {
+        id: launchCheck
+        objectName: "appLabLaunchCheck"
+        interval: 1000
+        onTriggered: transport.finishFailedStart()
     }
     Timer {
         id: deadline
@@ -84,6 +109,8 @@ Scope {
         onTriggered: {
             if (transport.token < 0) return;
             if (transport.processFinished && transport.outputFinished) { transport.finish(); return; }
+            if (transport.finishFailedStart()) return;
+            launchCheck.stop();
             const requestToken = transport.token;
             transport.token = -1;
             transport.timingOut = true;

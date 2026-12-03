@@ -230,7 +230,7 @@ Scope {
         onLoadFailed: error => {
             if (config.recoveringStore) config.finishStoreRecovery();
             else if (error !== FileViewError.FileNotFound)
-                config.warn("설정 파일을 읽을 수 없습니다.");
+                config.lockSettings("설정 파일을 읽을 수 없어 변경을 저장하지 않습니다. 파일을 복구한 뒤 셸을 다시 시작해 주세요.");
         }
         onLoaded: if (config.recoveringStore) config.finishStoreRecovery()
         onSaveFailed: {
@@ -261,6 +261,7 @@ Scope {
     property string pendingMessage: ""
     property string queuedMessage: ""
     property bool settingsWritable: true
+    property string settingsReadOnlyMessage: ""
     property string pendingText: ""
     property string pendingHistoryAction: "change"
     property string queuedHistoryAction: "change"
@@ -298,6 +299,14 @@ Scope {
     ]
     function normalized(data) {
         return SettingsSchema.normalize(data, {travel: Design.travel, displayRadius: Design.displayRadius});
+    }
+    function lockSettings(message) {
+        // A default-valued UI is not a recovered settings snapshot. Refuse
+        // writes until restart so an ordinary edit cannot erase private data
+        // from a malformed or temporarily unreadable file.
+        settingsWritable = false;
+        settingsReadOnlyMessage = message;
+        warn(message);
     }
     function applyOptions(values) {
         if (values) {
@@ -392,7 +401,7 @@ Scope {
     }
     function setOptions(values, message, undoGeneration, historyAction) {
         if (!settingsWritable) {
-            warn("더 새로운 버전의 설정 파일입니다. 해당 버전의 셸에서 변경해 주세요.");
+            warn(settingsReadOnlyMessage || "현재 설정 파일에는 변경을 저장할 수 없습니다.");
             return false;
         }
         if (!SettingsSchema.isObject(values)) return false;
@@ -626,16 +635,14 @@ Scope {
                     throw new Error("Invalid settings");
                 if (Object.prototype.hasOwnProperty.call(data, "schemaVersion")
                     && (typeof data.schemaVersion !== "number" || !Number.isInteger(data.schemaVersion) || data.schemaVersion < 0)) {
-                    settingsWritable = false;
-                    warn("설정 파일의 버전 정보를 확인할 수 없습니다. 파일을 확인해 주세요.");
+                    lockSettings("설정 파일의 버전 정보를 확인할 수 없습니다. 파일을 확인해 주세요.");
                 } else if (typeof data.schemaVersion === "number" && data.schemaVersion > SettingsSchema.schemaVersion) {
-                    settingsWritable = false;
-                    warn("더 새로운 버전의 설정 파일입니다. 기본 모양으로 실행합니다.");
+                    lockSettings("더 새로운 버전의 설정 파일입니다. 기본 모양으로 실행합니다. 해당 버전의 셸에서 변경해 주세요.");
                 } else {
                     applyOptions(normalized(data));
                 }
             } catch (err) {
-                warn("설정 파일을 읽을 수 없어 기본값을 사용합니다.");
+                lockSettings("설정 파일이 손상되어 기본값으로 실행합니다. 원본을 보존하기 위해 변경을 저장하지 않습니다. 파일을 복구한 뒤 셸을 다시 시작해 주세요.");
             }
         }
     }

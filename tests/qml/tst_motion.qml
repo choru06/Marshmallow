@@ -117,6 +117,65 @@ Item {
             compare(safe.motionOverrides.ambientEnabled, false);
         }
 
+        function test_unreadable_settings_are_never_replaced_by_an_edit() {
+            TestFileStore.failReads = true;
+            const original = JSON.stringify({memo: "keep my notes", tasks: [{id: "keep", text: "keep my task", done: false}]});
+            const theme = config(original);
+            const accepted = theme.setOption("flavour", "Mint");
+            wait(0);
+            compare(TestFileStore.files[theme.settingsPath], original);
+            verify(!accepted);
+            verify(!theme.settingsWritable);
+            verify(!theme.setOption("memo", "new note"));
+            compare(TestFileStore.writes.length, 0);
+            verify(theme.settingsMessage.indexOf("읽을 수") >= 0, "keep the actual read error after refused edits");
+        }
+
+        function test_corrupt_settings_are_preserved_after_preference_changes_data() {
+            return [
+                {tag: "truncated-object", raw: '{"memo":"recover this note","tasks":['},
+                {tag: "null-root", raw: "null"},
+                {tag: "array-root", raw: '[{"memo":"recover this note"}]'},
+                {tag: "scalar-root", raw: '"recover this note"'}
+            ];
+        }
+
+        function test_corrupt_settings_are_preserved_after_preference_changes(data) {
+            const theme = config(data.raw);
+            const diagnostic = theme.settingsMessage;
+            const accepted = theme.setOption("flavour", "Mint");
+            wait(0);
+            compare(TestFileStore.files[theme.settingsPath], data.raw);
+            verify(!accepted);
+            verify(!theme.settingsWritable);
+            verify(!theme.resetCustomization());
+            compare(TestFileStore.writes.length, 0);
+            compare(theme.settingsMessage, diagnostic);
+        }
+
+        function test_missing_settings_can_be_created_normally() {
+            const theme = config();
+            verify(theme.settingsWritable);
+            verify(theme.setOptions({memo: "my first note", flavour: "Mint"}));
+            settle(theme);
+            compare(JSON.parse(TestFileStore.files[theme.settingsPath]).memo, "my first note");
+            compare(theme.flavour, "Mint");
+        }
+
+        function test_repaired_settings_can_be_edited_after_restart() {
+            const damaged = config('{"memo":"recover this note",');
+            verify(!damaged.settingsWritable);
+            const recovered = config({memo: "recover this note", tasks: [{id: "kept", text: "keep this task", done: true}]});
+            verify(recovered.settingsWritable);
+            verify(recovered.setOption("flavour", "Mint"));
+            settle(recovered);
+            const saved = JSON.parse(TestFileStore.files[recovered.settingsPath]);
+            compare(saved.memo, "recover this note");
+            compare(saved.tasks[0].text, "keep this task");
+            compare(saved.tasks[0].done, true);
+            verify(!damaged.settingsWritable, "an old default-valued instance must not resume writing");
+        }
+
         function test_base_and_dessert_compose_independently() {
             const theme = config();
             const motion = style(theme, "sheet");

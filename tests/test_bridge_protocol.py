@@ -101,12 +101,53 @@ class BridgeProtocolTests(unittest.TestCase):
 
     def test_failed_plasma_restart_is_not_reported_as_success(self):
         with patch.object(bridge, "notifier", return_value="plasma"), \
-                patch.object(bridge, "output", return_value=""), \
+                patch.object(bridge, "dbus", return_value='{"status":"ready","removed":1}'), \
                 patch.object(bridge, "quiet", return_value="active\n"), \
                 patch.object(bridge.subprocess, "run", side_effect=subprocess.CalledProcessError(1, ["systemctl"])) as run:
             with self.assertRaises(subprocess.CalledProcessError):
                 bridge.switch_notifier("shell")
             self.assertTrue(run.call_args.kwargs["check"])
+
+    def test_unmanaged_widgets_and_panels_block_restart(self):
+        for status in ("unmanaged", "panels"):
+            with self.subTest(status=status), patch.object(bridge, "notifier", return_value="plasma"), \
+                    patch.object(bridge, "quiet", return_value="active\n"), \
+                    patch.object(bridge, "dbus", return_value=json.dumps({"status": status})), \
+                    patch.object(bridge.subprocess, "run") as restart:
+                with self.assertRaises(bridge.NotifierSwitchError):
+                    bridge.switch_notifier("shell")
+                restart.assert_not_called()
+
+    def test_inactive_plasma_service_does_not_remove_widgets(self):
+        with patch.object(bridge, "notifier", return_value="plasma"), \
+                patch.object(bridge, "quiet", return_value="inactive\n"), \
+                patch.object(bridge, "dbus") as script, \
+                patch.object(bridge.subprocess, "run") as restart:
+            with self.assertRaises(bridge.NotifierSwitchError):
+                bridge.switch_notifier("shell")
+            script.assert_not_called()
+            restart.assert_not_called()
+
+    def test_malformed_widget_handoff_response_never_restarts_plasma(self):
+        for reply in (None, "", "[]", "null", "false", "{}", '{"status":"unknown"}'):
+            with self.subTest(reply=reply), patch.object(bridge, "notifier", return_value="plasma"), \
+                    patch.object(bridge, "quiet", return_value="active\n"), \
+                    patch.object(bridge, "dbus", return_value=reply), \
+                    patch.object(bridge.subprocess, "run") as restart:
+                with self.assertRaises(bridge.NotifierSwitchError):
+                    bridge.switch_notifier("shell")
+                restart.assert_not_called()
+
+    def test_managed_widget_handoff_restarts_plasma(self):
+        with patch.object(bridge, "notifier", return_value="plasma"), \
+                patch.object(bridge, "quiet", return_value="active\n"), \
+                patch.object(bridge, "dbus", return_value='{"status":"ready","removed":1}') as script, \
+                patch.object(bridge.subprocess, "run") as restart:
+            bridge.switch_notifier("shell")
+            self.assertEqual(script.call_args.args[-1], bridge.DROP_PLASMA_WIDGETS)
+            restart.assert_called_once_with(
+                ["systemctl", "--user", "restart", "plasma-plasmashell.service"],
+                capture_output=True, timeout=30, check=True)
 
 
 if __name__ == "__main__":

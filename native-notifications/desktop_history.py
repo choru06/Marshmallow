@@ -31,6 +31,7 @@ PREPARE_WIDGET = """
     }
     const plugin = "org.kde.plasma.notifications";
     let widget = primary.widgets(plugin)[0];
+    let created = false;
     if (!widget) {
         const others = desktopsForActivity(currentActivity());
         for (const desktop of others) {
@@ -49,10 +50,19 @@ PREPARE_WIDGET = """
         const x = Math.max(0, screenGeometry(0).width - size - 16);
         // Leave the shell's top-right clock and its touch area clear.
         widget = primary.addWidget(plugin, x, 80, size, size);
+        created = true;
     }
     if (!widget || widget.type !== plugin) {
         print(JSON.stringify({status: "widget"}));
         return;
+    }
+    if (created) {
+        // Only widgets we create may be removed during a later handoff.
+        // Reused desktop widgets and their settings still belong to the user.
+        const group = widget.currentConfigGroup;
+        widget.currentConfigGroup = ["Marshmallow"];
+        widget.writeConfig("createdBy", "org.marshmallow");
+        widget.currentConfigGroup = group;
     }
     // Plasma registers "activate widget <id>" even with an empty key sequence.
     // An assigned shortcut already owns the same action.

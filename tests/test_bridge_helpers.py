@@ -55,6 +55,19 @@ class BridgeHelperTests(unittest.TestCase):
         for key in ("sound", "brightness", "wifi", "bluetooth", "dnd"):
             self.assertIsNone(reply["value"][key], key)
 
+    def test_notifier_refusal_keeps_its_user_facing_reason_in_cli_reply(self):
+        response = json.dumps({"type": "s", "data": [json.dumps({"status": "unmanaged"})]})
+        tools = {
+            "busctl": "case \"$3\" in status) echo 'Comm=plasmashell';; *) printf '%s\\n' '" + response + "';; esac",
+            "systemctl": "case \"$*\" in *is-active*) echo active;; *) exit 99;; esac",
+        }
+        result, _ = self.run_bridge(tools, "notifier", "shell")
+        reply = json.loads(result.stdout)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(reply["error"], "notifier-unavailable")
+        self.assertFalse(reply["ok"])
+        self.assertIn("알림 위젯을 보존", reply["message"])
+
     def test_unexpected_errors_still_reply_with_json(self):
         # Any exception type outside the expected list used to end in a bare
         # traceback; force one (TypeError) through the real entry point.

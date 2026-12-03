@@ -124,9 +124,22 @@ QtObject {
     function due(now) {
         return now - lastAttemptAt >= refreshInterval || now < lastAttemptAt;
     }
+    function observeWake(now) {
+        const slept = enabled && locationValid && lastTickAt > 0
+            && (now - lastTickAt > 3 * clockTimer.interval || now < lastTickAt);
+        if (slept) {
+            // Visibility can refresh before the minute tick. Consume this
+            // wake once so its failure gets retries without resetting their
+            // budget on later visibility changes or clock ticks.
+            lastTickAt = now;
+            wakeRetry = 0;
+        }
+        return slept;
+    }
     function refreshIfDue() {
         const now = Date.now();
         clockNow = now;
+        observeWake(now);
         if (!enabled || !locationValid || loading || !due(now)) return false;
         return refresh();
     }
@@ -134,10 +147,9 @@ QtObject {
     // the device slept (or the clock moved); arm the short wake retries.
     function tick() {
         const now = Date.now();
-        const slept = lastTickAt > 0 && (now - lastTickAt > 3 * clockTimer.interval || now < lastTickAt);
+        const slept = observeWake(now);
         lastTickAt = now;
-        if (slept) wakeRetry = 0;
-        else if (!wakeRetryTimer.running && !loading) wakeRetry = -1;
+        if (!slept && !wakeRetryTimer.running && !loading) wakeRetry = -1;
         refreshIfDue();
     }
     function retryAfterWake() {
