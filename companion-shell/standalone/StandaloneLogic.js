@@ -49,7 +49,7 @@ function chooseWindow(windows, appId, output) {
 
 function decodeDevice(record) {
     if (!record || record.version !== 1 || record.kind !== "device" ||
-            !["network", "bluetooth", "power"].includes(record.service) || typeof record.ok !== "boolean") return null;
+            !["network", "bluetooth", "power", "power-profiles"].includes(record.service) || typeof record.ok !== "boolean") return null;
     const value = record.value;
     if (!record.ok) return {service: record.service, value: null};
     if (!value || typeof value !== "object" || Array.isArray(value)) return null;
@@ -66,6 +66,11 @@ function decodeDevice(record) {
                 && typeof row.name === "string" && typeof row.connected === "boolean")) return null;
         return {service: "bluetooth", value: {bluetooth: bt, btDevices: value.btDevices}};
     }
+    if (record.service === "power-profiles") {
+        const allowed = ["power-saver","balanced","performance"];
+        if (!Array.isArray(value.powerProfiles) || !value.powerProfiles.every(p => allowed.includes(p)) || !value.powerProfiles.includes(value.powerProfile)) return null;
+        return {service:record.service,value:{powerProfile:value.powerProfile,powerProfiles:value.powerProfiles}};
+    }
     const b = value.battery;
     if (!(b === null || (b && b.present === true && typeof b.plugged === "boolean" &&
         Number.isInteger(b.percent) && b.percent >= 0 && b.percent <= 100))) return null;
@@ -73,7 +78,7 @@ function decodeDevice(record) {
 }
 
 function deviceFields(records) {
-    return Object.assign({}, records.network || {}, records.bluetooth || {}, records.power || {});
+    return Object.assign({}, records.network || {}, records.bluetooth || {}, records.power || {}, records["power-profiles"] || {});
 }
 
 function validGeometry(g) {
@@ -151,10 +156,11 @@ function actionResult(value, count) {
 }
 
 function radioService(verb) {
-    return ["wifi","wifi-connect"].includes(verb) ? "network" : ["bluetooth","bt-connect","bt-disconnect"].includes(verb) ? "bluetooth" : "";
+    return ["wifi","wifi-connect"].includes(verb) ? "network" : ["bluetooth","bt-connect","bt-disconnect"].includes(verb) ? "bluetooth" : verb === "power-profile" ? "power-profiles" : "";
 }
 function validDeviceSetting(verb, setting) {
     if (typeof setting !== "string") return false;
+    if (verb === "power-profile") return ["power-saver","balanced","performance"].includes(setting);
     if (verb === "wifi-connect") return setting.length > 0 && setting.length <= 256 && !/[\x00-\x1f\x7f]/.test(setting);
     if (verb === "bt-connect" || verb === "bt-disconnect") return /^(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/.test(setting);
     return ["wifi","bluetooth"].includes(verb) && ["on","off"].includes(setting);
@@ -165,6 +171,7 @@ function radioResult(record, verb, setting) {
     const decoded = decodeDevice({version:1,kind:"device",service:service,ok:record.value !== null,value:record.value});
     if (!decoded) return null;
     const state = decoded.value && decoded.value[verb];
+    if (record.ok && verb === "power-profile" && (!decoded.value || decoded.value.powerProfile !== setting)) return null;
     if (record.ok && verb === "wifi-connect" && (!decoded.value || (decoded.value.wifi && decoded.value.wifi.enabled) !== true || decoded.value.wifi.name !== setting)) return null;
     if (record.ok && ["bt-connect","bt-disconnect"].includes(verb) && (!decoded.value || !decoded.value.btDevices.some(row => row.address.toUpperCase() === setting.toUpperCase() && row.connected === (verb === "bt-connect")))) return null;
     if (record.ok && ["wifi","bluetooth"].includes(verb) && (!state || record.value.radioControl !== true || state.enabled !== (setting === "on") || (verb === "wifi" && record.value.radioSetting !== (setting === "on")) || (setting === "on" && state.blocked === true))) return null;

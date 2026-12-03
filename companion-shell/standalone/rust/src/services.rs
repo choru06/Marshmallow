@@ -14,11 +14,13 @@ const BLUEZ: &str = "org.bluez";
 const POWER: &str = "org.freedesktop.UPower";
 const POWER_PATH: &str = "/org/freedesktop/UPower";
 const BUS: &str = "org.freedesktop.DBus";
-const SERVICES: [&str; 3] = [NM, BLUEZ, POWER];
+const PPD: &str = "org.freedesktop.UPower.PowerProfiles";
+const PPD_PATH: &str = "/org/freedesktop/UPower/PowerProfiles";
+const SERVICES: [&str; 4] = [NM, BLUEZ, POWER, PPD];
 const DEADLINE: Duration = Duration::from_secs(4);
 
 fn label(service: &str) -> &str {
-    match service { NM => "network", BLUEZ => "bluetooth", POWER => "power", _ => "unknown" }
+    match service { NM => "network", BLUEZ => "bluetooth", POWER => "power", PPD => "power-profiles", _ => "unknown" }
 }
 
 async fn unique_owner(conn: &Connection, service: &str) -> zbus::Result<Option<String>> {
@@ -111,6 +113,20 @@ async fn power(conn: &Connection, owner: &str) -> zbus::Result<Value> {
     Ok(json!({"battery":battery}))
 }
 
+fn valid_power_profile(value:&str)->bool{
+    ["power-saver","balanced","performance"].contains(&value)
+}
+async fn power_profiles(conn:&Connection,owner:&str)->zbus::Result<Value>{
+    let proxy=Proxy::new(conn,owner,PPD_PATH,PPD).await?;
+    let active:String=proxy.get_property("ActiveProfile").await?;
+    let profiles:Vec<Properties>=proxy.get_property("Profiles").await?;
+    let mut supported:Vec<String>=profiles.iter().filter_map(|p|string(p,"Profile"))
+        .filter(|name|valid_power_profile(name)).map(str::to_owned).collect();
+    supported.sort();supported.dedup();
+    if !supported.contains(&active){return Err(zbus::Error::Failure("invalid power profile".into()));}
+    Ok(json!({"powerProfile":active,"powerProfiles":supported,"profileControl":true}))
+}
+
 #[derive(Debug)]
 enum Reading { Absent, Failed, Ready(Value) }
 
@@ -121,6 +137,7 @@ async fn read_service(conn: &Connection, service: &str) -> Reading {
             NM => network(conn,&owner).await?,
             BLUEZ => bluetooth(conn,&owner).await?,
             POWER => power(conn,&owner).await?,
+            PPD => power_profiles(conn,&owner).await?,
             _ => return Ok(Reading::Failed),
         };
         // The original service may have disappeared while answering queries.
@@ -173,6 +190,7 @@ impl RadioRequest {
         let (service,enabled,target)=match v["verb"].as_str()?{
             "wifi"|"bluetooth" => (if v["verb"]=="wifi"{NM}else{BLUEZ},match setting{"on"=>true,"off"=>false,_=>return None},None),
             "wifi-connect" if valid_profile_name(setting)=>(NM,true,Some(setting.to_owned())),
+            "power-profile" if valid_power_profile(setting)=>(PPD,true,Some(setting.to_owned())),
             "bt-connect"|"bt-disconnect" if valid_mac(setting)=>(BLUEZ,v["verb"]=="bt-connect",Some(setting.to_ascii_uppercase())),
             _=>return None
         };
@@ -187,7 +205,7 @@ impl RadioRequest {
 
 pub fn invalid_radio(v:&Value)->Value{
     json!({"version":1,"kind":"device-action","requestId":v["requestId"].as_u64(),
-           "service":match v["verb"].as_str(){Some("wifi"|"wifi-connect")=>"network",Some("bluetooth"|"bt-connect"|"bt-disconnect")=>"bluetooth",_=>"unknown"},
+           "service":match v["verb"].as_str(){Some("wifi"|"wifi-connect")=>"network",Some("bluetooth"|"bt-connect"|"bt-disconnect")=>"bluetooth",Some("power-profile")=>"power-profiles",_=>"unknown"},
            "ok":false,"error":"invalid-action","value":null})
 }
 
@@ -274,13 +292,28 @@ fn matches_request(req:&RadioRequest,value:&Value)->bool{
     match req.target.as_deref(){
         None=>matches_radio(req.service,value,req.enabled),
         Some(name) if req.service==NM=>value["wifi"]["enabled"]==true&&value["wifi"]["name"]==name,
+        Some(name) if req.service==PPD=>value["powerProfile"]==name,
         Some(address)=>value["btDevices"].as_array().is_some_and(|rows|rows.iter().any(|row|row["address"]==address&&row["connected"].as_bool()==Some(req.enabled)))
     }
 }
 
 async fn set_radio(conn:&Connection,req:&RadioRequest,owner:&str)->Result<(),&'static str>{
     if req.expires<=Instant::now(){return Err("expired");}
-    if let Some(target)=req.target.as_deref(){return if req.service==NM{wifi_connect(conn,req,owner,target).await}else{bt_connect(conn,req,owner,target).await};}
+    if let Some(target)=req.target.as_deref(){
+        return match req.service{
+            NM=>wifi_connect(conn,req,owner,target).await,
+            BLUEZ=>bt_connect(conn,req,owner,target).await,
+            PPD=>{
+                let value=power_profiles(conn,owner).await.map_err(|_|"unavailable")?;
+                if !value["powerProfiles"].as_array().is_some_and(|rows|rows.iter().any(|p|p==target)){return Err("target-unavailable");}
+                if value["powerProfile"]==target{return Ok(());}
+                let proxy=Proxy::new(conn,owner,PPD_PATH,PPD).await.map_err(|_|"unavailable")?;
+                if req.expires<=Instant::now(){return Err("expired");}
+                proxy.set_property("ActiveProfile",target).await.map_err(|_|"rejected")
+            }
+            _=>Err("invalid-action")
+        };
+    }
     if req.service==NM{
         let current=network(conn,owner).await.map_err(|_|"unavailable")?;
         if current["radioControl"]!=true{return Err("unavailable");}
@@ -315,7 +348,7 @@ async fn radio_action(conn:&Connection,req:&RadioRequest)->(Option<Value>,&'stat
             if unique_owner(conn,req.service).await.map_err(|_|"unavailable")?.as_deref()!=Some(owner.as_str()){
                 return Err("unavailable");
             }
-            value=match req.service{NM=>network(conn,&owner).await.ok(),_=>bluetooth(conn,&owner).await.ok()};
+            value=match req.service{NM=>network(conn,&owner).await.ok(),PPD=>power_profiles(conn,&owner).await.ok(),_=>bluetooth(conn,&owner).await.ok()};
             if write.is_err() || value.as_ref().is_some_and(|v|matches_request(req,v)) || attempt==3{break;}
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
@@ -348,6 +381,7 @@ fn relevant(service: &str, message: &Message) -> bool {
         (BLUEZ,"org.bluez.Device1") => &["Alias","Address","Connected","Paired"],
         (POWER,"org.freedesktop.UPower") => &["OnBattery"],
         (POWER,"org.freedesktop.UPower.Device") => &["IsPresent","Percentage","Type"],
+        (PPD,PPD) => &["ActiveProfile","Profiles"],
         _ => &[],
     };
     fields.iter().any(|field| changed.contains_key(*field) || invalidated.iter().any(|s| s == *field))
@@ -363,13 +397,14 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
     let mut nm = subscribe(&conn,NM).await.ok()?;
     let mut bt = subscribe(&conn,BLUEZ).await.ok()?;
     let mut up = subscribe(&conn,POWER).await.ok()?;
+    let mut ppd = subscribe(&conn,PPD).await.ok()?;
     let rule = MatchRule::builder().msg_type(Type::Signal).sender(BUS).ok()?.interface(BUS).ok()?.member("NameOwnerChanged").ok()?.build();
     let mut owners = MessageStream::for_match_rule(rule,&conn,Some(128)).await.ok()?;
     let mut last = BTreeMap::new();
     let mut recovery: BTreeMap<&str,Recovery> = SERVICES.into_iter().map(|s|(s,Recovery::default())).collect();
     // Subscribe before initial reads, so changes during startup are not lost.
-    let (network, bluetooth, battery) = tokio::join!(read_service(&conn,NM),read_service(&conn,BLUEZ),read_service(&conn,POWER));
-    for (service,reading) in [(NM,network),(BLUEZ,bluetooth),(POWER,battery)] {
+    let (network, bluetooth, battery, profiles) = tokio::join!(read_service(&conn,NM),read_service(&conn,BLUEZ),read_service(&conn,POWER),read_service(&conn,PPD));
+    for (service,reading) in [(NM,network),(BLUEZ,bluetooth),(POWER,battery),(PPD,profiles)] {
         let v = record(service,recovery.get_mut(service)?.observe(reading,tokio::time::Instant::now()));
         publish(&v).ok()?;
         last.insert(service,v);
@@ -391,6 +426,7 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
             m = nm.next() => { let m = m?.ok()?; if !relevant(NM,&m) {continue;} (NM,false) },
             m = bt.next() => { let m = m?.ok()?; if !relevant(BLUEZ,&m) {continue;} (BLUEZ,false) },
             m = up.next() => { let m = m?.ok()?; if !relevant(POWER,&m) {continue;} (POWER,false) },
+            m = ppd.next() => { let m = m?.ok()?; if !relevant(PPD,&m) {continue;} (PPD,false) },
             m = owners.next() => {
                 let m = m?.ok()?;
                 let Ok((name,_,_)) = m.body().deserialize::<(String,String,String)>() else {continue};

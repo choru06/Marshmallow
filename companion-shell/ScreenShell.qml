@@ -294,7 +294,7 @@ Scope {
                                          : !!device && !!device.dnd && device.dnd.enabled === true
     // Device, network and audio verbs: each keeps the control center open and
     // hands its (possibly partial) answer to DeviceState for every output.
-    readonly property var deviceVerbs: ["sound", "volume", "brightness", "wifi", "bluetooth", "dnd", "mic", "set-sink", "sinks", "wifi-list", "wifi-connect", "bt-list", "bt-connect", "bt-disconnect"]
+    readonly property var deviceVerbs: ["sound", "volume", "brightness", "wifi", "bluetooth", "dnd", "mic", "set-sink", "sinks", "wifi-list", "wifi-connect", "bt-list", "bt-connect", "bt-disconnect", "power-profile"]
     readonly property var runningIds: standaloneMonitor ? taskMonitor.appIds : windowState.item && windowState.item.appIds ? windowState.item.appIds : []
     // Pinned apps first, then other apps that have a window open.
     readonly property var pinnedEntries: {
@@ -632,6 +632,10 @@ Scope {
         actionMessage = "";
         action.verb = verb;
         action.mutationToken = deviceVerbs.includes(verb) ? deviceState.beginMutation(scene) : 0;
+        if (verb === "power-profile" && !nativeRadio(verb)) {
+            finishNativeRadio({ok:false,message:"전원 프로필 서비스를 사용할 수 없습니다."});
+            return;
+        }
         if (nativeRadio(verb)) {
             if (!action.mutationToken || !taskMonitor.sendRadio(verb, arg, scene))
                 finishNativeRadio({ok:false,message:"무선 제어를 시작할 수 없습니다."});

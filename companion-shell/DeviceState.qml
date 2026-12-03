@@ -57,6 +57,8 @@ Scope {
     }
     readonly property var onDemandFields: ["mic", "sinks", "defaultSink", "wifiList", "btDevices"]
     readonly property var snapshotFields: ({
+        powerProfile: item => ["power-saver","balanced","performance"].includes(item),
+        powerProfiles: item => Array.isArray(item) && item.every(profile => ["power-saver","balanced","performance"].includes(profile)),
         wifi: item => item === null || (object(item) && typeof item.enabled === "boolean"
             && typeof item.name === "string" && (item.blocked === undefined || typeof item.blocked === "boolean")),
         wifiList: item => Array.isArray(item) && item.every(profile => object(profile)

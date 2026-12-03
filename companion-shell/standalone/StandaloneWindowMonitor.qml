@@ -69,13 +69,13 @@ QtObject {
     }
     function updateDevice(value) {
         const record = Logic.decodeDevice(value);
-        if (!record && !["network", "bluetooth", "power"].includes(value.service)) return;
+        if (!record && !["network", "bluetooth", "power", "power-profiles"].includes(value.service)) return;
         const service = record ? record.service : value.service;
         const next = Object.assign({}, deviceRecords);
         next[service] = record ? record.value : null;
         deviceRecords = next;
         const controls = Object.assign({}, radioControls);
-        controls[service] = !!record && !!record.value && value.value.radioControl === true;
+        controls[service] = !!record && !!record.value && (value.value.radioControl === true || (service === "power-profiles" && value.value.profileControl === true));
         controls[service + "Connection"] = !!record && !!record.value && value.value.connectionControl === true;
         radioControls = controls;
     }

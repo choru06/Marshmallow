@@ -874,6 +874,25 @@ Item {
                 }
             }
 
+            Group {
+                theme: controls.theme
+                visible: !!controls.device && Array.isArray(controls.device.powerProfiles) && controls.device.powerProfiles.length > 0
+                Caption { text: "전원 모드"; Layout.fillWidth: true }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Repeater {
+                        model: controls.device && controls.device.powerProfiles ? controls.device.powerProfiles : []
+                        TouchButton {
+                            required property string modelData
+                            theme: controls.theme
+                            Layout.fillWidth: true
+                            text: (controls.device && controls.device.powerProfile === modelData ? "✓ " : "") + ({"power-saver":"절전","balanced":"균형","performance":"성능"})[modelData]
+                            plain: true
+                            onClicked: controls.stateModel.runAction("power-profile", modelData)
+                        }
+                    }
+                }
+            }
             // Leaving the session. Log out, restart and shut down open KDE's own confirmation.
             RowLayout {
                 Layout.fillWidth: true

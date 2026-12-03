@@ -132,3 +132,10 @@ test("saved connection requests validate targets and observed state",()=>{
  assert.equal(context.radioResult(r,"wifi-connect","Saved profile").ok,true);
  assert.equal(context.radioResult(r,"wifi-connect","Other"),null);
 });
+
+test("power profiles use advertised supported values",()=>{
+ const r={version:1,kind:"device-action",service:"power-profiles",ok:true,value:{powerProfile:"balanced",powerProfiles:["balanced","power-saver"],profileControl:true}};
+ assert.equal(context.radioResult(r,"power-profile","balanced").ok,true);
+ assert.equal(context.radioResult(r,"power-profile","performance"),null);
+ assert.equal(context.validDeviceSetting("power-profile","arbitrary"),false);
+});
