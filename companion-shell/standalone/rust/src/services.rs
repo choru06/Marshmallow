@@ -396,10 +396,10 @@ mod tests {
         #[zbus(property)]
         fn wireless_enabled(&self)->bool{self.enabled.load(Ordering::SeqCst)}
         #[zbus(property)]
-        fn set_wireless_enabled(&self,value:bool)->zbus::fdo::Result<()>{
+        fn set_wireless_enabled(&self,value:bool)->zbus::Result<()>{
             self.writes.fetch_add(1,Ordering::SeqCst);
             if self.rejected.load(Ordering::SeqCst){
-                return Err(zbus::fdo::Error::AccessDenied("test rejection".into()));
+                return Err(zbus::Error::Failure("test rejection".into()));
             }
             self.enabled.store(value,Ordering::SeqCst);Ok(())
         }
