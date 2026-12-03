@@ -26,7 +26,11 @@ QtObject {
         onRowsInserted: { monitor.refreshApps(); ++monitor.windowRevision }
         onRowsRemoved: { monitor.refreshApps(); ++monitor.windowRevision }
         onDataChanged: function(first, last, roles) {
-            ++monitor.windowRevision
+            const role = TaskManager.AbstractTasksModel
+            // Do not rebuild preview rows for unrelated task metadata changes.
+            if (!roles.length || [0, role.AppId, role.WinIdList, role.IsMinimized, role.ScreenGeometry]
+                    .some(value => roles.indexOf(value) !== -1))
+                ++monitor.windowRevision
             // Wayland may report a window before its desktop/app identity is known.
             // An identity update on an inactive row must also update the dock; it
             // does not change the task count or necessarily activate the window.

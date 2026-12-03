@@ -44,6 +44,13 @@ class SessionExtrasTests(unittest.TestCase):
             self.assertFalse(extras.power_signal_relevant(service, {"Unrelated": 1}, []))
         self.assertFalse(extras.power_signal_relevant("org.example.Other", {"ActiveProfile": "balanced"}, []))
 
+    def test_invalid_clipboard_duration_does_not_start_child(self):
+        with patch.object(extras, "parent_guard") as guard:
+            for minutes in (-1, 1, 999):
+                with self.assertRaises(ValueError):
+                    extras.watch_clipboard(minutes)
+            guard.assert_not_called()
+
     def test_invalid_lease_does_not_touch_bus(self):
         with patch.object(extras, "parent_guard") as guard:
             for minutes in (-1, 1, 999):

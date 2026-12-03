@@ -477,9 +477,12 @@ Item {
             tryCompare(part("dockWindowCards"), "visible", true);
             part("dockWindowClose-102").clicked();
             compare(JSON.stringify(tasks.cardActions), JSON.stringify([{id: "test.app1", key: "102", close: true}]));
-            tasks.cards = [tasks.cards[0]];
+            const survivingButton = part("dockWindowOpen-101");
+            tasks.cards = [{key: "101", title: "변경한 제목", minimized: false}];
             ++tasks.windowRevision;
             tryVerify(() => part("dock").previewRows.length === 1);
+            compare(part("dockWindowOpen-101"), survivingButton, "a surviving card must preserve its delegate");
+            tryCompare(survivingButton, "label", "변경한 제목 열기");
             part("dock").windowAction("102", true);
             compare(tasks.cardActions.length, 1, "a stale card must not act on another window");
             part("dockWindowOpen-101").clicked();

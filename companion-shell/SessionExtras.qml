@@ -12,6 +12,9 @@ Scope {
     property var history: []
     property bool recording: false
     property bool recordingReady: false
+    property int recordingMinutes: 30
+    property real recordingDeadline: 0
+    readonly property int recordingRemaining: recordingDeadline > 0 ? Math.max(0, Math.ceil((recordingDeadline - now) / 60000)) : 0
     property string clipboardMessage: ""
     property bool awakeRequested: false
     property bool awake: false
@@ -23,9 +26,13 @@ Scope {
     Timer {
         interval: 1000
         repeat: true
-        running: extras.awakeRequested
+        running: extras.awakeRequested || extras.recording
         onTriggered: {
             extras.now = Date.now();
+            if (extras.recording && extras.recordingDeadline > 0 && extras.now >= extras.recordingDeadline) {
+                extras.setRecording(false);
+                extras.clipboardMessage = "설정한 시간이 지나 기록을 중지하고 지웠습니다.";
+            }
             if (extras.awakeDeadline > 0 && extras.now >= extras.awakeDeadline) {
                 extras.setAwake(false);
                 extras.awakeMessage = "설정한 시간이 지나 화면 꺼짐 방지를 해제했습니다.";
@@ -114,15 +121,19 @@ Scope {
         try { return JSON.parse(line); } catch (_) { return null; }
     }
     function setRecording(wanted) {
-        if (wanted && clipboardWatcher.running) return;
+        if (wanted && (clipboardWatcher.running || ![15, 30, 60, 0].includes(recordingMinutes))) return;
         recording = wanted;
         recordingReady = false;
         clipboardMessage = wanted ? "준비 중…" : "";
         if (!wanted) {
             clipboardStart.stop();
+            recordingDeadline = 0;
             history = [];
             if (clipboardWatcher.running) clipboardWatcher.signal(15);
         } else {
+            now = Date.now();
+            recordingDeadline = recordingMinutes > 0 ? now + recordingMinutes * 60000 : 0;
+            clipboardWatcher.command = ["python3", helper, "clipboard-watch", String(recordingMinutes)];
             clipboardWatcher.running = true;
             clipboardStart.restart();
         }
@@ -139,7 +150,7 @@ Scope {
     Process {
         id: clipboardWatcher
         objectName: "clipboardWatcher"
-        command: ["python3", extras.helper, "clipboard-watch"]
+        command: ["python3", extras.helper, "clipboard-watch", "30"]
         stdout: SplitParser {
             onRead: line => {
                 if (!extras.recording) return;
@@ -148,7 +159,10 @@ Scope {
                     extras.recordingReady = true;
                     extras.clipboardMessage = "";
                     clipboardStart.stop();
-                } else if (value && typeof value.text === "string") {
+                } else if (value && value.expired === true) {
+                    extras.setRecording(false);
+                    extras.clipboardMessage = "설정한 시간이 지나 기록을 중지하고 지웠습니다.";
+                } else if (extras.recordingReady && value && typeof value.text === "string") {
                     extras.history = Logic.addText(extras.history, value.text);
                 }
             }
@@ -157,6 +171,7 @@ Scope {
             clipboardStart.stop();
             if (extras.recording) extras.clipboardMessage = "클립보드 감시를 시작할 수 없습니다. wl-clipboard와 Wayland 지원을 확인하세요.";
             extras.recording = false;
+            extras.recordingDeadline = 0;
             extras.recordingReady = false;
             extras.history = [];
         }

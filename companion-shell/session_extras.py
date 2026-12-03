@@ -98,8 +98,12 @@ def parent_guard():
         raise StopRequested()
 
 
-def watch_clipboard():
+def watch_clipboard(minutes=30):
+    if minutes not in (0, 15, 30, 60):
+        raise ValueError("Invalid recording duration")
     parent_guard()
+    clock = lambda: time.clock_gettime(time.CLOCK_BOOTTIME)
+    deadline = clock() + minutes * 60 if minutes else None
     child = None
     try:
         child = subprocess.Popen(
@@ -109,6 +113,9 @@ def watch_clipboard():
         if not stopping:
             emit({"ready": True})
         while not stopping:
+            if deadline is not None and clock() >= deadline:
+                emit({"expired": True})
+                return 0
             try:
                 return child.wait(timeout=0.5)
             except subprocess.TimeoutExpired:
@@ -301,8 +308,8 @@ if __name__ == "__main__":
         args = sys.argv[1:]
         if args == ["clipboard-event"]:
             clipboard_event()
-        elif args == ["clipboard-watch"]:
-            sys.exit(watch_clipboard())
+        elif len(args) == 2 and args[0] == "clipboard-watch":
+            sys.exit(watch_clipboard(int(args[1])))
         elif args == ["power-watch"]:
             watch_power()
         elif len(args) == 2 and args[0] == "keep-awake":

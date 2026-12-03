@@ -83,6 +83,29 @@ Group {
             wrapMode: Text.Wrap
             text: "선택한 동안 최대 40개 텍스트를 메모리에만 보관합니다. 비밀번호를 복사하기 전에는 기록을 끄세요. 앱이 민감한 내용을 표시하지 않을 수 있습니다."
         }
+        Flow {
+            Layout.fillWidth: true
+            visible: !card.extras.recording
+            spacing: 4
+            Repeater {
+                model: [[15, "15분"], [30, "30분"], [60, "1시간"], [0, "직접 끌 때까지"]]
+                TouchButton {
+                    required property var modelData
+                    theme: card.theme
+                    text: modelData[1]
+                    label: "클립보드 기록 " + text
+                    accent: card.extras.recordingMinutes === modelData[0]
+                    Accessible.checkable: true
+                    Accessible.checked: accent
+                    onClicked: card.extras.recordingMinutes = modelData[0]
+                }
+            }
+        }
+        ToolLabel {
+            theme: card.theme
+            visible: card.extras.recording && card.extras.recordingDeadline > 0
+            text: "약 " + card.extras.recordingRemaining + "분 뒤 기록을 중지하고 지웁니다."
+        }
         TouchButton {
             objectName: "clipboardRecordingToggle"
             theme: card.theme

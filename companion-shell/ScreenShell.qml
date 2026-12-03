@@ -1335,6 +1335,17 @@ Scope {
             const revision = scene.taskMonitor.windowRevision;
             return scene.taskMonitor.windowCards(bubbleRow.running, scene.outputRect);
         }
+        ListModel { id: windowCardRows }
+        function syncPreview() {
+            const keys = [];
+            const values = Object.create(null);
+            for (const row of previewRows) {
+                keys.push(row.key);
+                values[row.key] = {windowTitle: row.title, minimized: row.minimized};
+            }
+            ListSync.syncKeyed(windowCardRows, "windowKey", keys, values);
+        }
+        onPreviewRowsChanged: syncPreview()
         readonly property bool bubbleShown: bubbleText !== "" && scene.dockShown
         function showBubble(text, item, row, menu) {
             bubbleRest.stop();
@@ -1367,6 +1378,11 @@ Scope {
             previewDwell.stop();
             if (bubbleAuto) previewLeave.restart();
             else if (!bubbleMenu) hideBubble();
+        }
+        function restoreBubbleFocus() {
+            const from = bubbleItem;
+            hideBubble();
+            if (from) from.forceActiveFocus(Qt.BacktabFocusReason);
         }
         function windowAction(key, close) {
             const row = bubbleRow;
@@ -1429,6 +1445,7 @@ Scope {
             if (bubbleRow && bubbleRow.entry) {
                 const key = String(bubbleRow.entry.id).toLowerCase();
                 if (values[key]) bubbleRow = rowFor(key, values[key].running, values[key].isPinned);
+                else hideBubble();
             }
         }
         function pinnedVersion(key) {
@@ -1442,7 +1459,7 @@ Scope {
             target: scene
             function onPinnedEntriesChanged() { dock.syncPinned(); }
         }
-        Component.onCompleted: syncPinned()
+        Component.onCompleted: { syncPinned(); syncPreview(); }
         Timer { id: bubbleRest; interval: 5000; onTriggered: if (!bubbleHover.hovered) dock.hideBubble() }
         Connections {
             target: scene
@@ -1869,10 +1886,12 @@ Scope {
                         id: previewCards
                         spacing: 6
                         Repeater {
-                            model: dock.previewRows
+                            model: windowCardRows
                             Rectangle {
                                 id: windowCard
-                                required property var modelData
+                                required property string windowKey
+                                required property string windowTitle
+                                required property bool minimized
                                 width: Math.min(168, previewStrip.width)
                                 height: previewStrip.height
                                 radius: 14
@@ -1893,7 +1912,7 @@ Scope {
                                         Text {
                                             Layout.fillWidth: true
                                             Layout.fillHeight: true
-                                            text: windowCard.modelData.title + (windowCard.modelData.minimized ? " · 최소화" : "")
+                                            text: windowCard.windowTitle + (windowCard.minimized ? " · 최소화" : "")
                                             color: scene.theme.ink
                                             textFormat: Text.PlainText
                                             font.family: scene.theme.fontFamily
@@ -1907,21 +1926,23 @@ Scope {
                                         Layout.fillWidth: true
                                         spacing: 2
                                         TouchButton {
-                                            objectName: "dockWindowOpen-" + windowCard.modelData.key
+                                            objectName: "dockWindowOpen-" + windowCard.windowKey
                                             theme: scene.theme
                                             Layout.fillWidth: true
                                             Layout.preferredWidth: 1
                                             text: "열기"
-                                            label: windowCard.modelData.title + " 열기"
-                                            onClicked: dock.windowAction(windowCard.modelData.key, false)
+                                            label: windowCard.windowTitle + " 열기"
+                                            Keys.onEscapePressed: dock.restoreBubbleFocus()
+                                            onClicked: dock.windowAction(windowCard.windowKey, false)
                                         }
                                         TouchButton {
-                                            objectName: "dockWindowClose-" + windowCard.modelData.key
+                                            objectName: "dockWindowClose-" + windowCard.windowKey
                                             theme: scene.theme
                                             Layout.preferredWidth: 48
                                             symbol: "window-close"
-                                            label: windowCard.modelData.title + " 닫기"
-                                            onClicked: dock.windowAction(windowCard.modelData.key, true)
+                                            label: windowCard.windowTitle + " 닫기"
+                                            Keys.onEscapePressed: dock.restoreBubbleFocus()
+                                            onClicked: dock.windowAction(windowCard.windowKey, true)
                                         }
                                     }
                                 }
@@ -1948,7 +1969,7 @@ Scope {
                             // Reachable with Tab and the arrow keys once the menu key has opened the menu.
                             focusPolicy: Qt.StrongFocus
                             Accessible.name: modelData[1]
-                            Keys.onEscapePressed: { const from = dock.bubbleItem; dock.hideBubble(); if (from) from.forceActiveFocus(Qt.BacktabFocusReason); }
+                            Keys.onEscapePressed: dock.restoreBubbleFocus()
                             Keys.onLeftPressed: nextItemInFocusChain(false).forceActiveFocus(Qt.BacktabFocusReason)
                             Keys.onRightPressed: nextItemInFocusChain(true).forceActiveFocus(Qt.TabFocusReason)
                             Component.onCompleted: if (index === 0 && dock.bubbleByKey) forceActiveFocus(Qt.TabFocusReason)

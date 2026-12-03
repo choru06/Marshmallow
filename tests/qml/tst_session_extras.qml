@@ -54,6 +54,25 @@ Item {
             stop(watcher);
             compare(extras.recordingReady, false);
         }
+        function test_clipboard_expiry_clears_history_and_blocks_late_data() {
+            const watcher = process("clipboardWatcher");
+            extras.recordingMinutes = 15;
+            extras.setRecording(true);
+            compare(watcher.command[watcher.command.length - 1], "15");
+            verify(extras.recordingDeadline > Date.now());
+            send(watcher, {text: "before ready"});
+            compare(extras.history.length, 0);
+            send(watcher, {ready: true});
+            send(watcher, {text: "record"});
+            compare(extras.history.length, 1);
+            send(watcher, {expired: true});
+            compare(extras.recording, false);
+            compare(extras.recordingDeadline, 0);
+            compare(extras.history.length, 0);
+            send(watcher, {text: "late"});
+            compare(extras.history.length, 0);
+            stop(watcher);
+        }
         function test_awake_stops_and_ignores_late_ready() {
             const lease = process("awakeLease");
             extras.awakeMinutes = 15;
