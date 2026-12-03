@@ -18,7 +18,15 @@ function decode(line) {
                     !(row.output === null || typeof row.output === "string") ||
                     typeof row.active !== "boolean") return null;
             seen[row.id] = true;
-            windows.push({id: row.id, appId: row.appId, output: row.output, active: row.active, title: typeof row.title === "string" && row.title ? row.title : row.appId || "창", icon: row.appId, ...(typeof row.minimized === "boolean" ? {minimized: row.minimized} : {}), ...(typeof row.minimizable === "boolean" ? {minimizable: row.minimizable} : {}), ...(typeof row.maximized === "boolean" ? {maximized: row.maximized} : {}), ...(typeof row.fullscreen === "boolean" ? {fullscreen: row.fullscreen} : {}), ...(typeof row.maximizable === "boolean" ? {maximizable: row.maximizable} : {}), ...(typeof row.fullscreenable === "boolean" ? {fullscreenable: row.fullscreenable} : {}), ...(v.backend === "kwin" ? {geometry: validGeometry(row.geometry), closeable: row.closeable === true} : {})});
+            const normalized = {id: row.id, appId: row.appId, output: row.output, active: row.active,
+                title: typeof row.title === "string" && row.title ? row.title : row.appId || "창", icon: row.appId};
+            for (const flag of ["minimized", "minimizable", "maximized", "fullscreen", "maximizable", "fullscreenable"])
+                if (typeof row[flag] === "boolean") normalized[flag] = row[flag];
+            if (v.backend === "kwin") {
+                normalized.geometry = validGeometry(row.geometry);
+                normalized.closeable = row.closeable === true;
+            }
+            windows.push(normalized);
             if (row.appId) counts[row.appId] = (counts[row.appId] || 0) + 1;
             if (row.active) {
                 if (active !== null) return null;

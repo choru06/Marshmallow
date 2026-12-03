@@ -132,14 +132,14 @@ Item {
             const padding = shadow.padding;
             shadow.sceneGraphEnabled = true;
             tryVerify(() => findChild(shadow, "shadowSceneGraph") !== null);
-            compare(findChild(shadow, "shadowRaster"), null);
+            tryVerify(() => findChild(shadow, "shadowRaster") === null);
             compare(shadow.padding, padding);
             const layer = findChild(shadow, "shadowGeometryLayer-8");
             verify(layer !== null);
             compare(layer.width, 200);
             compare(layer.height, 100);
             fixture.width = 300;
-            compare(layer.width, 300);
+            tryCompare(layer, "width", 300);
             shadow.depth = 0;
             compare(findChild(shadow, "shadowSceneGraph").visible, false);
             shadow.sceneGraphEnabled = false;

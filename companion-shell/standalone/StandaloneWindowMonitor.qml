@@ -43,7 +43,11 @@ QtObject {
         try { value = JSON.parse(line); } catch (_) { snapshot = null; return; }
         if (value && value.kind === "device") {
             const record = Logic.decodeDevice(value);
-            if (record) deviceRecords = Object.assign({}, deviceRecords, {[record.service]: record.value});
+            if (record) {
+                const next = Object.assign({}, deviceRecords);
+                next[record.service] = record.value;
+                deviceRecords = next;
+            }
             return;
         }
         if (value && value.kind === "action") {
