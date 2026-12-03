@@ -104,12 +104,11 @@ Item {
         xAnimation.to = shown ? 0 : exitX;
         yAnimation.to = shown ? 0 : exitY;
         scaleAnimation.to = shown ? 1 : exitScale;
-        const plans = kinetic && style.spatial ? [
-            style.gesturePlan(reveal, progressAnimation.to, (1 - anchorReveal) * velocity, role),
-            style.gesturePlan(poseX, xAnimation.to, -anchorX * velocity, role),
-            style.gesturePlan(poseY, yAnimation.to, -anchorY * velocity, role),
-            style.gesturePlan(poseScale, scaleAnimation.to, (1 - anchorScale) * velocity, role)
-        ] : null;
+        const plans = kinetic && style.spatial ? style.coupledGesturePlans(
+            [reveal, poseX, poseY, poseScale],
+            [progressAnimation.to, xAnimation.to, yAnimation.to, scaleAnimation.to],
+            [(1 - anchorReveal) * velocity, -anchorX * velocity, -anchorY * velocity, (1 - anchorScale) * velocity],
+            role, 0) : null;
         fade.to = shown ? 1 : style.exitOpacity;
         fade.duration = style.duration("fade");
         fade.easing.bezierCurve = style.bezierCurve("fade");

@@ -171,6 +171,27 @@ Item {
             compare(root.defaultCalls, 1, "a fresh tap works after cancellation");
         }
 
+        function test_recipe_change_during_claimed_swipe_does_not_dismiss() {
+            const card = makeCard();
+            const swipe = findChild(card, "notificationSwipe");
+            const touch = touchEvent(card);
+            touch.press(0, card, 90, 36).commit();
+            wait(20);
+            touch.move(0, card, 130, 36).commit();
+            wait(20);
+            touch.move(0, card, 260, 36).commit();
+            wait(20);
+            verify(swipe.active && card.dragOffset > 100);
+            notificationTheme.motionOverrides = {notificationsGestureSpring: 0};
+            compare(swipe.active, false);
+            compare(card.dragOffset, 0);
+            touch.release(0, card, 260, 36).commit();
+            wait(100);
+            compare(swiped.count, 0);
+            compare(root.defaultCalls, 0);
+            horizontalDrag(card, 260, 70);
+            tryCompare(swiped, "count", 1);
+        }
         function test_animated_cancellation_returns_to_rest() {
             notificationTheme.motionEnabled = true;
             notificationTheme.travel = 12;

@@ -9,6 +9,10 @@ Item {
     required property var theme
     required property var style
     property bool ready: false
+    property string scenario: "settle"
+    readonly property bool exitMode: scenario === "exit"
+    property int exitDirection: 1
+    property bool parkedAtExit: false
     property real resting: 0
     property real startOffset: 0
     property real lastVelocity: 0
@@ -28,35 +32,42 @@ Item {
         releaseFallback.stop();
         swipe.cancel();
         driver.stop();
+        parkedAtExit = false;
         resting = 0;
         startOffset = 0;
         lastVelocity = 0;
         lastPlan = null;
         status = "좌우로 밀어 보세요";
     }
-    function release(velocity, committed) {
+    function release(velocity, committed, direction) {
         lastVelocity = Number.isFinite(velocity) ? velocity : 0;
-        status = committed ? "완료 · 체험용 복귀" : "취소 · 정착";
-        lastPlan = style.gesturePlan(resting, 0, lastVelocity, "settle");
+        const departing = exitMode && committed;
+        exitDirection = direction < 0 ? -1 : 1;
+        const target = departing && style.spatial ? exitDirection * limit : 0;
+        status = departing ? "완료 · 단조 퇴장" : committed ? "완료 · 체험용 복귀" : "취소 · 정착";
+        parkedAtExit = departing && target !== 0;
+        lastPlan = style.gesturePlan(resting, target, lastVelocity, departing ? "exit" : "settle");
         driver.start([lastPlan]);
     }
     function finish(committed) {
         const velocity = Math.abs(resting) >= limit ? 0 : swipe.visualVelocity * response.gain;
-        release(velocity, committed);
+        release(velocity, committed, swipe.translation < 0 ? -1 : 1);
     }
     function replay(velocity) {
         reset();
-        resting = style.spatial ? Math.min(limit, swipe.commitDistance * 0.8) : 0;
-        release(style.spatial ? (Number.isFinite(velocity) ? velocity : -500) : 0, false);
+        resting = style.spatial ? Math.min(limit * (exitMode ? 0.25 : 1), swipe.commitDistance * 0.8) : 0;
+        const speed = Number.isFinite(velocity) ? Math.abs(velocity) : 500;
+        release(style.spatial ? speed * (exitMode ? 1 : -1) : 0, exitMode, 1);
     }
+    onScenarioChanged: if (ready) reset()
     Component.onCompleted: ready = true
     onVisibleChanged: if (ready && !visible) reset()
 
     Timer {
         id: releaseFallback
         interval: 0
-        onTriggered: if (!swipe.pressed && !swipe.active && !driver.running && demo.resting !== 0)
-            demo.release(0, false)
+        onTriggered: if (!swipe.pressed && !swipe.active && !driver.running && demo.resting !== 0 && !demo.parkedAtExit)
+            demo.release(0, false, 1)
     }
     KineticDriver {
         id: driver
@@ -138,6 +149,7 @@ Item {
         commitDistance: Math.min(72, Math.max(40, width * 0.22))
         onPressedChanged: if (pressed) {
             driver.stop();
+            demo.parkedAtExit = false;
             demo.startOffset = demo.resting;
         } else if (!active && !driver.running && demo.resting !== 0) {
             // The terminal signal may still be in flight; do not overwrite

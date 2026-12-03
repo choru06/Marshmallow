@@ -9,6 +9,7 @@ Item {
     required property var theme
     property string mode: "sheet"
     property string gestureChannel: "sheet"
+    property string gestureScenario: "settle"
     property bool compact: false
     property bool open: true
     property real reveal: 1
@@ -156,6 +157,16 @@ Item {
             current: preview.gestureChannel
             onChosen: value => preview.gestureChannel = value
         }
+        Segmented {
+            objectName: "motionGestureScenarios"
+            theme: preview.theme
+            Layout.fillWidth: true
+            visible: preview.mode === "gesture"
+            label: "체험 동작"
+            options: [["settle", "복귀"], ["exit", "퇴장"]]
+            current: preview.gestureScenario
+            onChosen: value => preview.gestureScenario = value
+        }
         Rectangle {
             id: stage
             objectName: "motionPreviewStage"
@@ -251,6 +262,7 @@ Item {
                 anchors.fill: parent
                 theme: preview.theme
                 style: motion
+                scenario: preview.gestureScenario
                 visible: preview.mode === "gesture"
             }
             Button {
@@ -294,7 +306,7 @@ Item {
                 Layout.fillWidth: true
                 Text {
                     Layout.fillWidth: true
-                    text: "정착 곡선"
+                    text: preview.gestureScenario === "exit" ? "퇴장 곡선" : "정착 곡선"
                     color: preview.theme.ink
                     font.family: preview.theme.fontFamily
                     font.pixelSize: preview.theme.typeScale.control
@@ -370,13 +382,13 @@ Item {
                 TouchButton {
                     theme: preview.theme
                     Layout.fillWidth: true
-                    text: "느린 복귀"
+                    text: preview.gestureScenario === "exit" ? "느린 퇴장" : "느린 복귀"
                     onClicked: gesturePreview.replay(0)
                 }
                 TouchButton {
                     theme: preview.theme
                     Layout.fillWidth: true
-                    text: "빠른 복귀"
+                    text: preview.gestureScenario === "exit" ? "빠른 퇴장" : "빠른 복귀"
                     onClicked: gesturePreview.replay(-1400)
                 }
             }

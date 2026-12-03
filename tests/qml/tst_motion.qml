@@ -78,6 +78,23 @@ Item {
             compare(TestFileStore.reentrantOperations, 0, "native FileView callbacks are never reentered");
         }
 
+        function test_coupled_pose_has_one_settlement_time() {
+            const theme = config({motionOverrides: {gestureVelocityTiming: 1, gestureExitFactor: 1.4}});
+            const motion = style(theme, "dock");
+            const plans = motion.coupledGesturePlans([0.4, 20, -40, 0.96], [1, 0, 0, 1],
+                [2, -50, 10, 0.02], "enter", 0);
+            verify(plans[0].duration > 0);
+            for (const plan of plans) {
+                compare(plan.duration, plans[0].duration);
+                compare(Motion.samplePlan(plan, plan.duration), plan.to);
+                compare(Motion.samplePlanVelocity(plan, plan.duration), 0);
+            }
+            const staticAxis = motion.coupledGesturePlans([0.4, 20, 0, 1], [1, 0, 0, 1],
+                [2, -50, 0, 0], "enter", 0);
+            compare(staticAxis[2].duration, 0);
+            compare(staticAxis[3].duration, 0);
+            compare(staticAxis[0].duration, staticAxis[1].duration);
+        }
         function test_channel_gesture_tuning_isolated_and_round_trips() {
             const theme = config({motionOverrides: {gestureSpring: 1.2, gestureResistance: 0.6}});
             const dock = style(theme, "dock");

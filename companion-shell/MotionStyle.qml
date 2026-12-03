@@ -82,7 +82,7 @@ QtObject {
         return Motion.anchoredDragResponse(distance, detent, resolved.gestureResistance, anchor);
     }
 
-    function gesturePlan(from, to, velocity, role, applyFactor) {
+    function gestureTime(from, to, velocity, role, applyFactor) {
         let milliseconds = spatial ? duration(role) : 0;
         if (spatial && applyFactor !== false) {
             // The release is a spatial operation even if ordinary entry/exit
@@ -92,7 +92,18 @@ QtObject {
                 ? theme.duration(raw) : raw / resolved.speed;
             milliseconds = Motion.gestureDuration(resolved, from, to, velocity, scaled, role);
         }
-        return Motion.kineticPlan(resolved, from, to, velocity, milliseconds, role);
+        return milliseconds;
+    }
+
+    function gesturePlan(from, to, velocity, role, applyFactor) {
+        return Motion.kineticPlan(resolved, from, to, velocity, gestureTime(from, to, velocity, role, applyFactor), role);
+    }
+
+    // A vector pose has one clock. Different coordinate deltas may have
+    // different velocity tangents, but must share the same settlement time.
+    function coupledGesturePlans(from, to, velocity, role, reference) {
+        const milliseconds = gestureTime(from[reference], to[reference], velocity[reference], role);
+        return from.map((start, i) => Motion.kineticPlan(resolved, start, to[i], velocity[i], milliseconds, role));
     }
 
     function stagger(index) {

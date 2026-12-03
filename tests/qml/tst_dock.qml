@@ -227,6 +227,22 @@ Item {
             compare(scene.page, "");
             compare(grip.width, 0, "edge overlay relinquishes input once dock is visible");
         }
+        function test_recipe_change_cancels_edge_swipe_without_opening() {
+            scene.dismissDock();
+            wait(120);
+            const grip = part("edgeArea");
+            const touch = begin(grip, 0, -48);
+            verify(part("dock").reveal > 0);
+            testTheme.motionOverrides = {dockGestureResistance: 1.5};
+            release(touch);
+            wait(100);
+            compare(scene.dockRequested, false);
+            compare(scene.page, "");
+            tryCompare(part("dock"), "reveal", 0);
+            const next = begin(grip, 0, -48);
+            release(next);
+            compare(scene.dockRequested, true);
+        }
         function test_edge_short_pull_stays_hidden_after_release() {
             scene.dismissDock();
             wait(120);

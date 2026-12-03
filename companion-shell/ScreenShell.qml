@@ -1293,6 +1293,8 @@ Scope {
                 if (!bubble) return;
                 dock.snappingMotion = true;
                 if (dockSwipe) dockSwipe.cancel();
+                if (edgeSwipe) edgeSwipe.cancel();
+                if (edgeDwell) edgeDwell.stop();
                 dockReboundMotion.stop();
                 dock.restingSwipeOffset = 0;
                 dock.swipeStartOffset = 0;

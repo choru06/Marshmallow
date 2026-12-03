@@ -119,6 +119,10 @@ FocusScope {
         else swiped();
     }
     function finishMotion() {
+        // Cancel the old pointer session before settling the recipe. A held
+        // notification must never be dismissed by lifting after a style change.
+        swipe.cancel();
+        releaseFallback.stop();
         // Preference changes settle the requested state, including an in-flight dismissal.
         finishEntrance();
         finishRestack();
@@ -126,6 +130,7 @@ FocusScope {
         departure.stop();
         departurePlan = null;
         restingOffset = 0;
+        gestureStartOffset = 0;
         dismissalY = 0;
         dismissalScale = 1;
         if (dismissing) finishDismissal();
@@ -425,7 +430,7 @@ FocusScope {
                 card.gestureStartOffset = card.restingOffset;
                 card.activationBlocked = false;
             } else if (!active && !card.dismissing) {
-                Qt.callLater(() => { if (!swipe.pressed && !swipe.active) card.returnToRest(); });
+                releaseFallback.restart();
             }
         }
         onActiveChanged: {
@@ -434,6 +439,11 @@ FocusScope {
         }
         onCanceled: card.returnToRest(swipe.visualVelocity * card.dragResponse.gain)
         onCommitted: direction => card.dismissWithSwipe(direction)
+    }
+    Timer {
+        id: releaseFallback
+        interval: 0
+        onTriggered: if (!swipe.pressed && !swipe.active) card.returnToRest()
     }
     KineticDriver {
         id: rebound

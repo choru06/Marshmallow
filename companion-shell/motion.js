@@ -223,8 +223,10 @@ function kineticCurve(initialSlope, rebound, damping, frequency) {
         var residual = exponential * (c + b * s);
         var derivative = exponential * (-omega * s + b * omega * c) - decay * residual;
         var u = Math.max(0, (t - 0.8) / 0.2);
-        var tail = 1 - u * u * (3 - 2 * u);
-        var tailDerivative = -6 * u * (1 - u) / 0.2;
+        // Quintic smootherstep has zero first AND second derivatives at
+        // both ends of the taper, avoiding an acceleration kink at 80%.
+        var tail = 1 - u * u * u * (10 + u * (-15 + 6 * u));
+        var tailDerivative = -30 * u * u * (1 - u) * (1 - u) / 0.2;
         // The zero-bounce limit is monotone even for reversed or excessively
         // fast input. Blend its clamped tangent continuously into the true
         // signed spring tangent, rather than jumping at bounce=0.
