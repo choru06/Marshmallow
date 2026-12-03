@@ -12,6 +12,8 @@ const MINIMIZED:u32=0x2;
 const MAXIMIZED:u32=0x4;
 const FULLSCREEN:u32=0x8;
 const MINIMIZABLE:u32=0x200;
+const MAXIMIZABLE:u32=0x400;
+const FULLSCREENABLE:u32=0x800;
 const CLOSEABLE:u32=0x100;
 const SKIP_TASKBAR:u32=0x1000;
 const SKIP_SWITCHER:u32=0x40000;
@@ -32,7 +34,7 @@ impl Entry{
         let app=self.app.strip_suffix(".desktop").unwrap_or(&self.app).to_lowercase();
         let geometry=self.geometry.map(|(x,y,w,h)|json!({"x":x,"y":y,"width":w,"height":h}));
         json!({"id":format!("kwin:{id}"),"appId":app,"title":self.title,"output":null,
-            "workspace":null,"active":active,"geometry":geometry,"closeable":self.flags&CLOSEABLE!=0,"minimized":self.flags&MINIMIZED!=0,"minimizable":self.flags&MINIMIZABLE!=0,"maximized":self.flags&MAXIMIZED!=0,"fullscreen":self.flags&FULLSCREEN!=0})
+            "workspace":null,"active":active,"geometry":geometry,"closeable":self.flags&CLOSEABLE!=0,"minimized":self.flags&MINIMIZED!=0,"minimizable":self.flags&MINIMIZABLE!=0,"maximized":self.flags&MAXIMIZED!=0,"fullscreen":self.flags&FULLSCREEN!=0,"maximizable":self.flags&MAXIMIZABLE!=0,"fullscreenable":self.flags&FULLSCREENABLE!=0})
     }
 }
 #[derive(Default)]
@@ -135,10 +137,10 @@ impl WindowBackend for KwinBackend{
         let active=shared.entries.iter().find(|(_,e)|e.visible()&&e.flags&ACTIVE!=0).map(|(id,_)|id);
         let rows:Vec<_>=shared.entries.iter().filter(|(_,e)|e.visible()).map(|(id,e)|e.row(id,active==Some(id))).collect();
         Ok(json!({"version":1,"backend":"kwin","ok":true,"windows":rows,"outputs":shared.outputs,
-            "capabilities":["window-list","active-window","output-list","window-focus","window-close","window-minimize"]}))
+            "capabilities":["window-list","active-window","output-list","window-focus","window-close","window-minimize","window-maximize","window-fullscreen"]}))
     }
     fn validate_action(&self,verb:&str,id:&str,workspace:Option<i64>)->io::Result<()>{
-        if workspace.is_none() && ["activate","close","minimize","restore"].contains(&verb) && id.strip_prefix("kwin:").is_some_and(uuid_valid){Ok(())}else{Err(invalid())}
+        if workspace.is_none() && ["activate","close","minimize","restore","maximize","unmaximize","fullscreen","unfullscreen"].contains(&verb) && id.strip_prefix("kwin:").is_some_and(uuid_valid){Ok(())}else{Err(invalid())}
     }
     fn dispatch(&self,verb:&str,id:&str,workspace:Option<i64>)->io::Result<()>{
         self.validate_action(verb,id,workspace)?;
@@ -148,6 +150,10 @@ impl WindowBackend for KwinBackend{
             "activate"=>entry.proxy.set_state(ACTIVE,ACTIVE),
             "minimize" if entry.flags&MINIMIZABLE!=0=>entry.proxy.set_state(MINIMIZED,MINIMIZED),
             "restore" if entry.flags&MINIMIZABLE!=0=>entry.proxy.set_state(MINIMIZED,0),
+            "maximize" if entry.flags&MAXIMIZABLE!=0=>entry.proxy.set_state(MAXIMIZED,MAXIMIZED),
+            "unmaximize" if entry.flags&MAXIMIZABLE!=0=>entry.proxy.set_state(MAXIMIZED,0),
+            "fullscreen" if entry.flags&FULLSCREENABLE!=0=>entry.proxy.set_state(FULLSCREEN,FULLSCREEN),
+            "unfullscreen" if entry.flags&FULLSCREENABLE!=0=>entry.proxy.set_state(FULLSCREEN,0),
             "close" if entry.flags&CLOSEABLE!=0=>entry.proxy.close(),
             _=>return Err(invalid())
         }
@@ -163,6 +169,9 @@ mod tests{
         let b=KwinBackend::new();
         assert!(b.validate_action("activate",id,None).is_ok());
         assert!(b.validate_action("close",id,None).is_ok());
+        assert!(b.validate_action("maximize",id,None).is_ok());
+        assert!(b.validate_action("unfullscreen",id,None).is_ok());
+        assert!(b.validate_action("snap-left",id,None).is_err());
         assert!(b.validate_action("close","kwin:bad",None).is_err());
         assert!(b.validate_action("close","wayfire:1",None).is_err());
         assert!(b.validate_action("move-workspace",id,Some(1)).is_err());

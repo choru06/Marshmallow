@@ -15,7 +15,7 @@ struct Data{app:String,title:String,outputs:BTreeSet<u32>,active:bool,minimized:
 #[derive(Clone)]
 struct Entry{proxy:handle::ZwlrForeignToplevelHandleV1,serial:u64,pending:Data,current:Option<Data>}
 #[derive(Default)]
-struct Shared{connection:Option<Connection>,windows:BTreeMap<u32,Entry>,outputs:BTreeMap<u32,String>,seats:Vec<wl_seat::WlSeat>}
+struct Shared{connection:Option<Connection>,windows:BTreeMap<u32,Entry>,outputs:BTreeMap<u32,String>,seats:Vec<wl_seat::WlSeat>,manager_version:u32}
 struct State{
     manager:Option<(u32,manager::ZwlrForeignToplevelManagerV1)>,
     windows:BTreeMap<u32,Entry>,
@@ -101,6 +101,7 @@ impl Feed{
         shared.windows=self.state.windows.clone();
         shared.outputs=self.state.outputs.values().filter(|(_,name)|!name.is_empty()).map(|(output,name)|(output.id().protocol_id(),name.clone())).collect();
         shared.seats=self.state.seats.values().cloned().collect();
+        shared.manager_version=self.state.manager.as_ref().map(|(_,p)|p.version()).unwrap_or(0);
         Ok(())
     }
 }
@@ -138,13 +139,14 @@ impl WindowBackend for LabwcBackend{
             let output=if outputs.len()==1{outputs.iter().next().copied()}else{None};
             Some(json!({"id":format!("labwc:{}",w.serial),"appId":app,"title":d.title,"output":output,"workspace":null,"active":active==Some(w.serial),"minimized":d.minimized,"minimizable":true,"maximized":d.maximized,"fullscreen":d.fullscreen}))
         }).collect();
-        let mut caps=vec!["window-list","active-window","output-list","window-close","window-minimize"];
+        let mut caps=vec!["window-list","active-window","output-list","window-close","window-minimize","window-maximize"];
+        if s.manager_version>=2{caps.push("window-fullscreen");}
         if s.seats.len()==1{caps.push("window-focus");}
         let outputs:BTreeSet<_>=s.outputs.values().collect();
         Ok(json!({"version":1,"backend":"labwc","ok":true,"windows":rows,"outputs":outputs,"capabilities":caps}))
     }
     fn validate_action(&self,verb:&str,id:&str,workspace:Option<i64>)->io::Result<()>{
-        if workspace.is_none()&&["activate","close","minimize","restore"].contains(&verb)&&parse_id(id).is_some(){Ok(())}else{Err(invalid())}
+        if workspace.is_none()&&["activate","close","minimize","restore","maximize","unmaximize","fullscreen","unfullscreen"].contains(&verb)&&parse_id(id).is_some(){Ok(())}else{Err(invalid())}
     }
     fn dispatch(&self,verb:&str,id:&str,workspace:Option<i64>)->io::Result<()>{
         self.validate_action(verb,id,workspace)?;
@@ -156,6 +158,10 @@ impl WindowBackend for LabwcBackend{
             "close"=>entry.proxy.close(),
             "minimize"=>entry.proxy.set_minimized(),
             "restore"=>entry.proxy.unset_minimized(),
+            "maximize"=>entry.proxy.set_maximized(),
+            "unmaximize"=>entry.proxy.unset_maximized(),
+            "fullscreen" if entry.proxy.version()>=2=>entry.proxy.set_fullscreen(None),
+            "unfullscreen" if entry.proxy.version()>=2=>entry.proxy.unset_fullscreen(),
             _=>return Err(invalid())
         }
         s.connection.as_ref().ok_or_else(invalid)?.flush().map_err(transport)

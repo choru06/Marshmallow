@@ -6,6 +6,7 @@ import Quickshell
 import "app-icons" as Artwork
 import "icons/Fluent.js" as Fluent
 import "LauncherLogic.js" as Logic
+import "standalone/StandaloneLogic.js" as Standalone
 
 Item {
     id: page
@@ -20,6 +21,13 @@ Item {
         channel: "sheet"
         onSignatureChanged: if (page.motionReady) page.finishMotion()
     }
+    readonly property var layoutCapabilities: stateModel.standaloneWindowCapabilities || []
+    readonly property var selectedWindow: {
+        if (list.currentIndex < 0 || list.currentIndex >= windowModel.count) return null;
+        const id = windowModel.get(list.currentIndex).windowId;
+        return (stateModel.windows || []).find(row => String(row.id) === id) || null;
+    }
+    readonly property var availableLayouts: Standalone.layoutActions(selectedWindow, layoutCapabilities)
     property bool choosingPair: false
     readonly property bool operationBusy: !!(choosingPair && pairPanel.item && pairPanel.item.busy)
     readonly property real slideDistance: motion.spatial ? Math.min(width / 5, motion.travel * 4) : 0
@@ -51,7 +59,7 @@ Item {
     // typing never makes it jump.
     implicitHeight: choosingPair || slide !== 0 || pairFade !== 0 ? 500
                   : Math.max(168, Math.min(420, filtering ? heldListHeight : list.contentHeight))
-                    + actions.implicitHeight + filterBar.Layout.preferredHeight + 10
+                    + actions.implicitHeight + (layoutBar.visible ? layoutBar.implicitHeight + 10 : 0) + filterBar.Layout.preferredHeight + 10
     Behavior on slide {
         id: pairSlideBehavior
         enabled: page.slideDistance > 0 && !page.snappingMotion
@@ -613,6 +621,36 @@ Item {
             }
         }
 
+        ColumnLayout {
+            id: layoutBar
+            Layout.fillWidth: true
+            visible: page.availableLayouts.length > 0
+            Text {
+                Layout.fillWidth: true
+                text: page.selectedWindow ? qsTr("선택한 창: %1").arg(page.selectedWindow.title || page.selectedWindow.appId) : ""
+                textFormat: Text.PlainText
+                font.family: page.theme.fontFamily
+                font.pixelSize: 13
+                color: page.theme.secondary
+                elide: Text.ElideRight
+            }
+            GridLayout {
+                Layout.fillWidth: true
+                columns: width >= 520 ? 4 : 2
+                uniformCellWidths: true
+                Repeater {
+                    model: page.availableLayouts
+                    TouchButton {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        theme: page.theme
+                        text: modelData[1]
+                        plain: true
+                        onClicked: if (page.selectedWindow) page.stateModel.runAction(modelData[0], page.selectedWindow.id)
+                    }
+                }
+            }
+        }
         GridLayout {
             id: actions
             Layout.fillWidth: true

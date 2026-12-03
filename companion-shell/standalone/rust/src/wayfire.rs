@@ -74,9 +74,10 @@ fn normalize(views:&Value,outputs:&Value,focused:&Value,methods:&Value)->io::Res
     let mut caps=vec!["window-list","active-window","output-list"];
     // Upstream list-methods wraps the array in a methods object.
     let methods=methods["methods"].as_array().ok_or_else(invalid)?;
-    for (method,cap) in [("window-rules/focus-view","window-focus"),("window-rules/close-view","window-close"),("wm-actions/set-minimized","window-minimize")]{
+    for (method,cap) in [("window-rules/focus-view","window-focus"),("window-rules/close-view","window-close"),("wm-actions/set-minimized","window-minimize"),("wm-actions/set-fullscreen","window-fullscreen"),("grid/slot_l","window-snap-left"),("grid/slot_r","window-snap-right")]{
         if methods.iter().any(|m|m.as_str()==Some(method)){caps.push(cap);}
     }
+    if ["grid/slot_c","grid/restore"].iter().all(|method|methods.iter().any(|m|m.as_str()==Some(*method))){caps.push("window-maximize");}
     let outputs:BTreeSet<_>=names.values().copied().collect();
     Ok(json!({"version":1,"backend":"wayfire","ok":true,"windows":rows.into_values().collect::<Vec<_>>(),"outputs":outputs,"capabilities":caps}))
 }
@@ -84,7 +85,8 @@ fn action(verb:&str,id:&str,workspace:Option<i64>)->io::Result<(&'static str,Val
     let id=id.strip_prefix("wayfire:").filter(|s|!s.is_empty()&&s.bytes().all(|b|b.is_ascii_digit()))
         .and_then(|s|s.parse::<u32>().ok()).ok_or_else(invalid)?;
     if workspace.is_none() && ["minimize","restore"].contains(&verb){return Ok(("wm-actions/set-minimized",json!({"id":id,"state":verb=="minimize"})));}
-    let method=match (verb,workspace){("activate",None)=>"window-rules/focus-view",("close",None)=>"window-rules/close-view",_=>return Err(invalid())};
+    if workspace.is_none() && ["fullscreen","unfullscreen"].contains(&verb){return Ok(("wm-actions/set-fullscreen",json!({"id":id,"state":verb=="fullscreen"})));}
+    let method=match (verb,workspace){("maximize",None)=>"grid/slot_c",("unmaximize",None)=>"grid/restore",("snap-left",None)=>"grid/slot_l",("snap-right",None)=>"grid/slot_r",("activate",None)=>"window-rules/focus-view",("close",None)=>"window-rules/close-view",_=>return Err(invalid())};
     Ok((method,json!({"id":id})))
 }
 fn success(reply:&Value)->bool{reply["result"]=="ok"}
@@ -144,6 +146,9 @@ mod tests{
         assert_eq!(action("activate","wayfire:9",None).unwrap().0,"window-rules/focus-view");
         assert_eq!(action("minimize","wayfire:9",None).unwrap(),("wm-actions/set-minimized",json!({"id":9,"state":true})));
         assert_eq!(action("restore","wayfire:9",None).unwrap(),("wm-actions/set-minimized",json!({"id":9,"state":false})));
+        assert_eq!(action("snap-left","wayfire:9",None).unwrap(),("grid/slot_l",json!({"id":9})));
+        assert_eq!(action("snap-right","wayfire:9",None).unwrap(),("grid/slot_r",json!({"id":9})));
+        assert_eq!(action("unfullscreen","wayfire:9",None).unwrap(),("wm-actions/set-fullscreen",json!({"id":9,"state":false})));
         assert!(action("close","wayfire:9;exec",None).is_err());
         assert!(action("close","niri:9",None).is_err());
     }

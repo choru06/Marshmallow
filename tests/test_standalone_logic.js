@@ -84,3 +84,14 @@ test("only known active fullscreen/maximized windows change output layout", () =
    assert.equal(context.activeWindowState(rows,"DP-1").expanded,false);
  assert.equal(context.activeWindowState([a],"DP-2").expanded,false);
 });
+
+test("layout choices are capability and per-window gated",()=>{
+ const a={...row,maximized:false,fullscreen:false,maximizable:true,fullscreenable:true};
+ const caps=["window-maximize","window-fullscreen","window-snap-left","window-snap-right"];
+ const verbs=(r,c)=>Array.from(context.layoutActions(r,c),x=>x[0]);
+ assert.deepEqual(verbs(a,caps),["maximize","fullscreen","snap-left","snap-right"]);
+ assert.deepEqual(verbs({...a,maximized:true,fullscreen:true},caps),["unfullscreen"]);
+ assert.deepEqual(verbs({...a,maximizable:false},["window-maximize"]),[]);
+ assert.deepEqual(verbs(row,["window-maximize","window-fullscreen"]),[]);
+ assert.equal(context.actionCapability("__proto__"),"");
+});

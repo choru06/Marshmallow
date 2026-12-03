@@ -56,11 +56,7 @@ QtObject {
     }
     function send(verb, rows, owner, workspace) {
         if (!ready || !helper.running || pending || !rows.length || rows.length > 16) return false;
-        const cap = ({activate:"window-focus", close:"window-close", minimize:"window-minimize", restore:"window-minimize", "move-workspace":"window-move-workspace"})[verb];
-        if (!cap) return false;
-        if (verb === "close" && rows.some(row => row.closeable === false)) return false;
-        if ((verb === "minimize" || verb === "restore") && rows.some(row => row.minimizable === false)) return false;
-        if (!capabilities.includes(cap)) return false;
+        if (!rows.every(row => Logic.canWindowAction(row, verb, capabilities))) return false;
         serial = serial >= 2147483646 ? 1 : serial + 1;
         pending = serial;
         pendingOwner = owner || null;

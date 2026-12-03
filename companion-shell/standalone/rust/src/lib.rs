@@ -205,7 +205,7 @@ pub fn action_reply(backend: &dyn WindowBackend, request: &Value) -> Value {
     // Addresses remain session-local; no action is retried automatically.
     let Ok(snapshot) = backend.snapshot() else { return reply(false, "disconnected", 0); };
     let Some(windows) = snapshot["windows"].as_array() else { return reply(false, "disconnected", 0); };
-    let capability = match verb { "activate" => "window-focus", "close" => "window-close", "minimize" | "restore" => "window-minimize", "move-workspace" => "window-move-workspace", _ => "" };
+    let capability = match verb { "activate" => "window-focus", "close" => "window-close", "minimize" | "restore" => "window-minimize", "maximize" | "unmaximize" => "window-maximize", "fullscreen" | "unfullscreen" => "window-fullscreen", "snap-left" => "window-snap-left", "snap-right" => "window-snap-right", "move-workspace" => "window-move-workspace", _ => "" };
     if !snapshot["capabilities"].as_array().is_some_and(|caps| caps.iter().any(|cap| cap.as_str() == Some(capability))) {
         return reply(false, "unsupported-action", 0);
     }
@@ -213,7 +213,7 @@ pub fn action_reply(backend: &dyn WindowBackend, request: &Value) -> Value {
         return reply(false, "window-closed", 0);
     }
     // Refuse unsupported per-window operations before any member of a batch is changed.
-    let allowed = match verb { "close" => "closeable", "minimize" | "restore" => "minimizable", _ => "" };
+    let allowed = match verb { "close" => "closeable", "minimize" | "restore" => "minimizable", "maximize" | "unmaximize" => "maximizable", "fullscreen" | "unfullscreen" => "fullscreenable", _ => "" };
     if !allowed.is_empty() && commands.iter().any(|(id, _)| windows.iter().any(|w| w["id"].as_str() == Some(*id) && w[allowed].as_bool() == Some(false))) {
         return reply(false, "unsupported-window-action", 0);
     }

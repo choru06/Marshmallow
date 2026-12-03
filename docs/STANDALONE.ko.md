@@ -134,3 +134,5 @@ KWin/Labwc는 네이티브 상태 요청으로, Wayfire는 wm-actions/set-minimi
 최대화·전체화면 상태: KWin/Labwc native state, Hyprland의 fullscreen bitmask, Wayfire의 fullscreen 및 전체 tiled-edges를 읽는다. Niri와 알 수 없는 상태는 미지원으로 남긴다. 독립 모드의 도크와 상단바는 현재 활성 창과 출력이 확인될 때만 레이아웃을 변경한다. 비활성 작업공간에 대한 정확한 가시성 판정은 후속이다.
 
 Wayfire list-methods의 실제 객체 응답(`{"methods":[...]}`)을 검증하는 소켓 회귀 테스트를 추가했다. KWin의 wl_output v4 이상에서 출력 이름 목록을 구독하며, 개별 창의 출력은 여전히 geometry 기반 추정이다.
+
+창 배치 UI: KWin/Labwc는 최대화 및 전체화면 상태 요청, Wayfire는 wm-actions 및 grid 메서드가 확인될 때 최대화/복원, 좌우 절반 배치를 지원한다. 창 목록에서 선택된 창의 지원 동작만 표시한다. 좌우 절반은 각각의 창에 개별 요청하며 원자적인 두 창 배치는 아직 구현하지 않았다. Wayfire grid는 compositor 버전에 따라 메서드가 없을 수 있다.
