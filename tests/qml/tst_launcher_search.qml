@@ -8,6 +8,8 @@ Item {
     id: fixture
     width: 900
     height: 760
+    // Stands in for the sheet around the launcher: an unhandled Esc closes it.
+    Keys.onEscapePressed: model.page = ""
 
     QtObject {
         id: colors
@@ -37,6 +39,7 @@ Item {
         property var editingOptions: null
         property bool styleApps: false
         property string flavour: "Strawberry"
+        property string appearanceMode: "light"
         property var flavours: ["Strawberry"]
         property var lightPalettes: ({Strawberry: {name: "딸기우유"}})
         function fontAxes(weight) { return {}; }
@@ -58,7 +61,8 @@ Item {
         property var notify: null
         property bool calendarOpen: false
         property var shellTimer: QtObject {
-            function start(minutes) {}
+            property int started: 0
+            function start(minutes) { started = minutes; }
             function startFocus(minutes) {}
         }
         property bool refuse: false
@@ -90,6 +94,7 @@ Item {
             model.page = "apps";
             Quickshell.testLastLaunch = "";
             Quickshell.clipboardText = "";
+            model.shellTimer.started = 0;
             colors.recentApps = [];
             fixture.width = 900;
             fixture.height = 760;
@@ -145,7 +150,9 @@ Item {
                 compare(launcher.actions.length, 0, "one letter offers no shell actions: " + letter);
             }
             search.text = "da";
-            verify(launcher.actions.some(action => action.label === "어둡게 표시"));
+            compare(launcher.actions.length, 0, "a short prefix never offers a mode change");
+            search.text = "dark";
+            verify(launcher.actions.some(action => action.label === "어둡게 표시"), "the whole word still does");
             search.text = "타이머 10";
             compare(launcher.actions[0].label, "10분 타이머 시작");
             search.text = "눈";
@@ -279,6 +286,134 @@ Item {
             compare(model.calendarOpen, true);
             model.calendarOpen = false;
             search.text = "";
+        }
+            function withApps(extra, body) {
+            const original = DesktopEntries.applications;
+            DesktopEntries.applications = {values: Array.from(original.values).concat(extra)};
+            try { body(); } finally { DesktopEntries.applications = original; }
+        }
+        readonly property var desktopApps: [
+            {id: "libreoffice-startcenter", name: "LibreOffice", genericName: "오피스", keywords: [], categories: ["Office"]},
+            {id: "darktable", name: "darktable", genericName: "사진 현상", keywords: [], categories: ["Graphics"]},
+            {id: "code", name: "Code", genericName: "코드 편집기", keywords: [], categories: ["Development"]},
+            {id: "thunderbird", name: "Thunderbird", genericName: "메일", keywords: [], categories: ["Network"]},
+            {id: "calibre", name: "calibre", genericName: "전자책", keywords: [], categories: ["Office"]},
+            {id: "systemsettings", name: "시스템 설정", genericName: "설정", keywords: [], categories: ["Settings"]},
+            {id: "org.kde.kcalc", name: "계산기", genericName: "", keywords: ["calculator"], categories: ["Utility"]}
+        ]
+        function test_short_app_prefixes_launch_apps_not_shell_actions_data() {
+            return [
+                {tag: "li", typed: "li", app: "libreoffice-startcenter"},
+                {tag: "da", typed: "da", app: "darktable"},
+                {tag: "co", typed: "co", app: "code"},
+                {tag: "th", typed: "th", app: "thunderbird"},
+                {tag: "ca", typed: "ca", app: "calibre"},
+                {tag: "dar", typed: "dar", app: "darktable"},
+                {tag: "cal", typed: "cal", app: "calibre"},
+                {tag: "초성", typed: "ㄱㅅㄱ", app: "org.kde.kcalc"},
+                {tag: "korean-ime", typed: "ㅊㅐㅇㄷ", app: "code"},
+                {tag: "korean-ime-composed", typed: "소ㅕ", app: "thunderbird"}
+            ];
+        }
+        function test_short_app_prefixes_launch_apps_not_shell_actions(data) {
+            withApps(desktopApps, () => {
+                colors.appearanceMode = "light";
+                search.text = data.typed;
+                tryVerify(() => grid.count > 0);
+                compare(launcher.entries[0].id, data.app);
+                compare(launcher.enterTarget, "app");
+                search.forceActiveFocus(Qt.TabFocusReason);
+                keyClick(Qt.Key_Return);
+                compare(Quickshell.testLastLaunch, data.app);
+                compare(colors.appearanceMode, "light", "Enter never changes the theme");
+                compare(model.shellTimer.started, 0, "Enter never starts a timer");
+            });
+        }
+        function test_exact_commands_outrank_weaker_app_matches() {
+            withApps(desktopApps, () => {
+                // "시스템 설정" only contains the word; "설정" is the control center's own name.
+                search.text = "설정";
+                tryCompare(grid, "count", 1);
+                compare(launcher.enterTarget, "action");
+                // "dark" begins darktable's name, so the app keeps Enter there.
+                search.text = "dark";
+                compare(launcher.enterTarget, "app");
+                compare(launcher.entries[0].id, "darktable");
+                // A whole mode keyword with no app named like it changes the mode.
+                colors.appearanceMode = "light";
+                search.text = "어둡게";
+                compare(launcher.enterTarget, "action");
+                compare(launcher.actions[0].label, "어둡게 표시");
+                search.forceActiveFocus(Qt.TabFocusReason);
+                keyClick(Qt.Key_Return);
+                compare(colors.appearanceMode, "dark");
+                colors.appearanceMode = "light";
+            });
+        }
+        function test_navigation_prefixes_need_three_characters() {
+            for (const typed of ["we", "ca", "me", "co"]) {
+                search.text = typed;
+                compare(launcher.actions.length, 0, typed);
+            }
+            search.text = "wea";
+            verify(launcher.actions.some(action => action.label === "날씨와 배경"));
+            compare(launcher.enterTarget, "action", "with no app, the guess still runs on Enter");
+            search.text = "cal";
+            verify(launcher.actions.some(action => action.label === "달력 보기"));
+        }
+        function test_timer_needs_explicit_syntax() {
+            for (const typed of ["5", "10", "120"]) {
+                search.text = typed;
+                compare(launcher.actions.length, 0, "a bare number is not a timer: " + typed);
+            }
+            for (const typed of ["5분", "10m", "10 min", "타이머 10", "timer 10", "타이머10"]) {
+                search.text = typed;
+                verify(launcher.actions.length > 0, typed);
+                compare(launcher.actions[0].exact, true, typed);
+                verify(launcher.actions[0].label.endsWith("분 타이머 시작"), typed);
+            }
+            search.text = "10m";
+            search.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(model.shellTimer.started, 10);
+            compare(model.page, "");
+        }
+        function test_enter_target_is_marked_only_from_the_search_field() {
+            withApps(desktopApps, () => {
+                search.text = "li";
+                tryVerify(() => grid.count > 0);
+                search.forceActiveFocus(Qt.TabFocusReason);
+                const tile = findChild(launcher, "appTile-0");
+                tryVerify(() => launcher.showEnterTarget);
+                // A tinted tile with a thin accent ring; no badge over the icon.
+                compare(findChild(tile, "enterKeyCap"), null);
+                compare(findChild(tile, "enterRing").visible, true);
+                compare(findChild(tile, "enterRing").border.width, 2);
+                compare(findChild(tile, "enterGlyph"), null, "app tiles carry no arrow");
+                compare(tile.background.selected, true);
+                search.text = "설정";
+                tryVerify(() => findChild(launcher, "quickAction-0") !== null);
+                const action = findChild(launcher, "quickAction-0");
+                compare(findChild(action, "enterRing").visible, true);
+                compare(findChild(action, "enterGlyph").visible, true, "rows end in a quiet arrow");
+                compare(findChild(action, "enterGlyph").tone, launcher.theme.secondary);
+                compare(findChild(findChild(launcher, "appTile-0"), "enterRing").visible, false);
+                keyClick(Qt.Key_Down);
+                verify(action.activeFocus);
+                compare(findChild(action, "enterRing").visible, false, "focus elsewhere: Enter runs the focused row");
+                compare(findChild(action, "enterGlyph").visible, false);
+                keyClick(Qt.Key_Up);
+            });
+        }
+        function test_escape_clears_then_closes() {
+            search.text = "firefox";
+            search.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Escape);
+            compare(search.text, "");
+            verify(search.activeFocus, "typing can continue at once");
+            compare(model.page, "apps", "the first Esc only clears");
+            keyClick(Qt.Key_Escape);
+            compare(model.page, "", "Esc on an empty field closes the sheet");
         }
     }
 }
