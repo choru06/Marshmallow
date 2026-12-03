@@ -436,14 +436,16 @@ Item {
             waitForRendering(history);
             const list = findChild(history, "notificationHistory");
             list.positionViewAtEnd();
-            wait(0);
+            list.forceLayout();
             const bottom = list.contentY;
             verify(bottom > 300);
             const kept = list.itemAtIndex(18);
             verify(kept !== null);
             kept.restingOffset = 30;
             notificationCenter.list = notificationCenter.list.slice(0, 19);
-            wait(0);
+            // ListView applies model changes in its next polish, which wait(0)
+            // does not always reach (the first run of a cold suite often missed it).
+            list.forceLayout();
             compare(list.count, 19);
             compare(list.itemAtIndex(18), kept, "the neighbour keeps its delegate");
             compare(kept.restingOffset, 30, "and its gesture state");
@@ -451,7 +453,7 @@ Item {
             // A new arrival at the top neither rebuilds nor jumps the scrolled view.
             const shownAt = kept.y - list.contentY;
             notificationCenter.list = [root.note(99)].concat(notificationCenter.list);
-            wait(0);
+            list.forceLayout();
             compare(list.count, 20);
             compare(list.itemAtIndex(19), kept);
             compare(kept.y - list.contentY, shownAt, "the card being read stays where it is");
