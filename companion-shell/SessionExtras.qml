@@ -29,6 +29,7 @@ Scope {
         recordingReady = false;
         clipboardMessage = wanted ? "준비 중…" : "";
         if (!wanted) {
+            clipboardStart.stop();
             history = [];
             if (clipboardWatcher.running) clipboardWatcher.signal(15);
         } else {
@@ -83,6 +84,7 @@ Scope {
             awakeLease.running = true;
             awakeStart.restart();
         } else {
+            awakeStart.stop();
             awake = false;
             if (awakeLease.running) awakeLease.signal(15);
         }

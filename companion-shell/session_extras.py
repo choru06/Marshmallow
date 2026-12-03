@@ -77,8 +77,12 @@ class StopRequested(BaseException):
     pass
 
 
+stopping = False
+
+
 def stop_requested(*_):
-    raise StopRequested()
+    global stopping
+    stopping = True
 
 
 def parent_guard():
@@ -102,8 +106,14 @@ def watch_clipboard():
             ["wl-paste", "--type", "text", "--watch", sys.executable,
              str(Path(__file__).resolve()), "clipboard-event"],
             stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-        emit({"ready": True})
-        return child.wait()
+        if not stopping:
+            emit({"ready": True})
+        while not stopping:
+            try:
+                return child.wait(timeout=0.5)
+            except subprocess.TimeoutExpired:
+                pass
+        return 0
     finally:
         if child is not None:
             # Include a clipboard-event child still waiting for its input.
@@ -125,17 +135,22 @@ def keep_awake():
     parent_guard()
     import dbus  # Optional Plasma/system python3-dbus, never installed automatically.
     bus = dbus.SessionBus()
-    interface = dbus.Interface(bus.get_object("org.freedesktop.ScreenSaver", "/ScreenSaver"),
-                               "org.freedesktop.ScreenSaver")
+    service = "org.freedesktop.ScreenSaver"
+    owner = bus.get_name_owner(service)
+    interface = dbus.Interface(bus.get_object(owner, "/ScreenSaver"),
+                               service)
     cookie = interface.Inhibit("Marshmallow", "User requested screen idle inhibition", timeout=5)
     try:
-        emit({"ready": True})
-        while True:
-            # Stop if the service vanished or was restarted, rather than
-            # presenting a stale lease as active.
-            time.sleep(10)
-            if not bus.name_has_owner("org.freedesktop.ScreenSaver"):
-                break
+        if not stopping:
+            emit({"ready": True})
+        next_check = time.monotonic() + 5
+        while not stopping:
+            time.sleep(0.25)
+            # Compare the unique bus owner; a restarted service has lost its lease.
+            if time.monotonic() >= next_check:
+                if not bus.name_has_owner(service) or bus.get_name_owner(service) != owner:
+                    break
+                next_check = time.monotonic() + 5
     finally:
         try:
             interface.UnInhibit(cookie, timeout=3)

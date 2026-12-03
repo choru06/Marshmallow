@@ -62,6 +62,15 @@ Item {
         property var activated: []
         property var closed: []
         property var lastRect: null
+        property int windowRevision: 0
+        property var cards: []
+        property var cardActions: []
+        function windowCards(id, rect) { return cards; }
+        function requestWindow(id, key, close) {
+            if (!cards.some(card => card.key === key)) return false;
+            cardActions = cardActions.concat([{id: id, key: key, close: close}]);
+            return true;
+        }
         function activateApp(id, rect) { activated = activated.concat([id]); lastRect = rect; return true; }
         function closeApp(id) { closed = closed.concat([id]); return true; }
     }
@@ -100,6 +109,9 @@ Item {
             tasks.activated = [];
             tasks.closed = [];
             tasks.lastRect = null;
+            tasks.cards = [];
+            tasks.cardActions = [];
+            ++tasks.windowRevision;
             if (scene) scene.destroy();
             scene = null;
             wait(0);
@@ -450,6 +462,30 @@ Item {
             tryCompare(part("bubble"), "visible", true);
             compare(part("dockMenuChoice-1").modelData[0], "pin");
             scene.taskMonitor = null;
+        }
+        function test_window_cards_use_individual_keys_and_handle_stale_windows() {
+            scene.taskMonitor = tasks;
+            tasks.appCounts = {"test.app1": 2};
+            const entries = scene.pinnedEntries.map(row => Object.assign({}, row));
+            entries[1].running = "test.app1";
+            scene.pinnedEntries = entries;
+            tasks.cards = [{key: "101", title: "첫 창", minimized: false},
+                           {key: "102", title: "둘째 창", minimized: true}];
+            ++tasks.windowRevision;
+            const icon = part("pinned-test.app1");
+            mouseClick(icon, icon.width / 2, icon.height / 2, Qt.RightButton);
+            tryCompare(part("dockWindowCards"), "visible", true);
+            part("dockWindowClose-102").clicked();
+            compare(JSON.stringify(tasks.cardActions), JSON.stringify([{id: "test.app1", key: "102", close: true}]));
+            tasks.cards = [tasks.cards[0]];
+            ++tasks.windowRevision;
+            tryVerify(() => part("dock").previewRows.length === 1);
+            part("dock").windowAction("102", true);
+            compare(tasks.cardActions.length, 1, "a stale card must not act on another window");
+            part("dockWindowOpen-101").clicked();
+            compare(tasks.cardActions.length, 2);
+            compare(tasks.cardActions[1].key, "101");
+            compare(tasks.cardActions[1].close, false);
         }
         function test_toggles_open_and_close_with_their_origin() {
             compare(scene.togglePage("apps"), true);

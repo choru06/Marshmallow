@@ -1307,25 +1307,78 @@ Scope {
         property Item bubbleItem: null
         property bool bubbleMenu: false
         property bool bubbleByKey: false
+        property bool bubbleAuto: false
+        readonly property bool previewAvailable: !!scene.taskMonitor
+            && typeof scene.taskMonitor.windowCards === "function"
+            && typeof scene.taskMonitor.requestWindow === "function"
+        readonly property var previewRows: {
+            if (!bubbleMenu || !previewAvailable || !bubbleRow || !bubbleRow.running) return [];
+            const revision = scene.taskMonitor.windowRevision;
+            return scene.taskMonitor.windowCards(bubbleRow.running, scene.outputRect);
+        }
         readonly property bool bubbleShown: bubbleText !== "" && scene.dockShown
         function showBubble(text, item, row, menu) {
             bubbleRest.stop();
+            previewDwell.stop();
+            previewLeave.stop();
             bubbleText = text;
             bubbleItem = item;
             bubbleRow = row;
             bubbleByKey = menu === "key";
+            bubbleAuto = false;
             bubbleMenu = (menu === true || menu === "key") && row !== null;
             if (bubbleMenu) bubbleRest.restart();
+            else if (previewAvailable && row && row.running && item.hovered
+                     && Number(scene.runningCounts[row.running]) >= 2)
+                previewDwell.restart();
         }
         function hideBubble() {
             bubbleRest.stop();
+            previewDwell.stop();
+            previewLeave.stop();
             bubbleText = "";
             bubbleRow = null;
             bubbleItem = null;
             bubbleMenu = false;
             bubbleByKey = false;
+            bubbleAuto = false;
         }
-        function leaveBubble(item) { if (bubbleItem === item && !bubbleMenu) hideBubble(); }
+        function leaveBubble(item) {
+            if (bubbleItem !== item) return;
+            previewDwell.stop();
+            if (bubbleAuto) previewLeave.restart();
+            else if (!bubbleMenu) hideBubble();
+        }
+        function windowAction(key, close) {
+            const row = bubbleRow;
+            if (!row || !row.running || !previewAvailable
+                    || !scene.taskMonitor.requestWindow(row.running, key, close)) {
+                scene.showNotice("해당 창이 이미 닫혔거나 사용할 수 없습니다.");
+                return;
+            }
+            if (!close) {
+                hideBubble();
+                scene.dismissDock();
+            }
+        }
+        Timer {
+            id: previewDwell
+            interval: 360
+            onTriggered: {
+                if (!dock.bubbleItem || !dock.bubbleItem.hovered || !dock.bubbleRow
+                        || !dock.previewAvailable || Number(scene.runningCounts[dock.bubbleRow.running]) < 2)
+                    return;
+                dock.bubbleAuto = true;
+                dock.bubbleMenu = true;
+                if (!dock.previewRows.length) dock.hideBubble();
+            }
+        }
+        Timer {
+            id: previewLeave
+            interval: 160
+            onTriggered: if (dock.bubbleAuto && !bubbleHover.hovered
+                && (!dock.bubbleItem || !dock.bubbleItem.hovered)) dock.hideBubble()
+        }
         // Dock icons are rows keyed by app. A window opening or closing, or a
         // settings save, updates only the rows it changes, so the other icons
         // keep their press, keyboard focus and long-press menu.
@@ -1371,7 +1424,7 @@ Scope {
             function onPinnedEntriesChanged() { dock.syncPinned(); }
         }
         Component.onCompleted: syncPinned()
-        Timer { id: bubbleRest; interval: 5000; onTriggered: dock.hideBubble() }
+        Timer { id: bubbleRest; interval: 5000; onTriggered: if (!bubbleHover.hovered) dock.hideBubble() }
         Connections {
             target: scene
             function onDockShownChanged() { if (!scene.dockShown) dock.hideBubble(); }
@@ -1552,7 +1605,10 @@ Scope {
                                 Keys.onReturnPressed: scene.launchPinned(row)
                                 Keys.onEnterPressed: scene.launchPinned(row)
                                 Keys.onMenuPressed: dock.showBubble(row.entry.name, pinned, row, "key")
-                                onClicked: dock.bubbleMenu ? dock.hideBubble() : scene.launchPinned(row)
+                                onClicked: {
+                                    if (dock.bubbleMenu && !dock.bubbleAuto) dock.hideBubble();
+                                    else { dock.hideBubble(); scene.launchPinned(row); }
+                                }
                                 onPressAndHold: dock.showBubble(row.entry.name, pinned, row, true)
                                 // A mouse's right button opens the same menu as a long
                                 // press; its middle button always starts a new window.
@@ -1736,7 +1792,7 @@ Scope {
             visible: dock.bubbleShown
             x: Math.max(4, Math.min(parent.width - width - 4, anchorX - width / 2))
             y: dockBody.y - height - 10
-            width: Math.min(parent.width - 8, Math.max(bubbleTitle.implicitWidth, bubbleActions.implicitWidth) + 24)
+            width: Math.min(parent.width - 8, Math.max(bubbleTitle.implicitWidth, bubbleActions.implicitWidth, previewStrip.implicitWidth) + 24)
             height: bubbleColumn.implicitHeight + (dock.bubbleMenu ? 20 : 14)
             radius: dock.bubbleMenu ? 18 : height / 2
             color: scene.theme.isDark ? scene.theme.card : scene.theme.ink
@@ -1746,6 +1802,18 @@ Scope {
             Behavior on scale {
                 enabled: dockMotion.spatial && !dock.snappingMotion
                 NumberAnimation { id: bubbleMotion; duration: dockMotion.duration("enter"); easing.type: dockMotion.easing("enter"); easing.bezierCurve: dockMotion.bezierCurve("enter"); easing.overshoot: dockMotion.overshoot }
+            }
+            HoverHandler {
+                id: bubbleHover
+                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                enabled: dock.bubbleMenu
+                onHoveredChanged: {
+                    if (hovered) {
+                        previewLeave.stop();
+                        bubbleRest.stop();
+                    } else if (dock.bubbleAuto) previewLeave.restart();
+                    else if (dock.bubbleMenu) bubbleRest.restart();
+                }
             }
             Column {
                 id: bubbleColumn
@@ -1766,6 +1834,82 @@ Scope {
                     font.weight: Font.Bold
                     font.pixelSize: 14
                 }
+                Flickable {
+                    id: previewStrip
+                    objectName: "dockWindowCards"
+                    visible: dock.bubbleMenu && dock.previewRows.length > 0
+                    width: parent.width
+                    implicitWidth: visible ? Math.min(360, dock.previewRows.length * 168 + Math.max(0, dock.previewRows.length - 1) * 6) : 0
+                    height: visible ? 108 : 0
+                    contentWidth: previewCards.implicitWidth
+                    contentHeight: height
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    flickableDirection: Flickable.HorizontalFlick
+                    Row {
+                        id: previewCards
+                        spacing: 6
+                        Repeater {
+                            model: dock.previewRows
+                            Rectangle {
+                                id: windowCard
+                                required property var modelData
+                                width: Math.min(168, previewStrip.width)
+                                height: previewStrip.height
+                                radius: 14
+                                color: scene.theme.card
+                                ColumnLayout {
+                                    anchors.fill: parent
+                                    anchors.margins: 6
+                                    spacing: 4
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        Image {
+                                            Layout.preferredWidth: 24
+                                            Layout.preferredHeight: 24
+                                            sourceSize: Qt.size(48, 48)
+                                            fillMode: Image.PreserveAspectFit
+                                            source: dock.bubbleRow ? Artwork.AppIcons.source(dock.bubbleRow.entry, "", "application-x-executable") : ""
+                                        }
+                                        Text {
+                                            Layout.fillWidth: true
+                                            Layout.fillHeight: true
+                                            text: windowCard.modelData.title + (windowCard.modelData.minimized ? " · 최소화" : "")
+                                            color: scene.theme.ink
+                                            textFormat: Text.PlainText
+                                            font.family: scene.theme.fontFamily
+                                            font.pixelSize: 13
+                                            elide: Text.ElideRight
+                                            wrapMode: Text.Wrap
+                                            maximumLineCount: 2
+                                        }
+                                    }
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 2
+                                        TouchButton {
+                                            objectName: "dockWindowOpen-" + windowCard.modelData.key
+                                            theme: scene.theme
+                                            Layout.fillWidth: true
+                                            Layout.preferredWidth: 1
+                                            text: "열기"
+                                            label: windowCard.modelData.title + " 열기"
+                                            onClicked: dock.windowAction(windowCard.modelData.key, false)
+                                        }
+                                        TouchButton {
+                                            objectName: "dockWindowClose-" + windowCard.modelData.key
+                                            theme: scene.theme
+                                            Layout.preferredWidth: 48
+                                            symbol: "window-close"
+                                            label: windowCard.modelData.title + " 닫기"
+                                            onClicked: dock.windowAction(windowCard.modelData.key, true)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 Row {
                     id: bubbleActions
                     visible: dock.bubbleMenu
@@ -1773,7 +1917,7 @@ Scope {
                     spacing: 6
                     Repeater {
                         model: !dock.bubbleMenu ? [] : [["new", "새 창"]].concat(
-                            !!dock.bubbleRow && dock.bubbleRow.running && scene.canCloseApps ? [["close", "창 닫기"]] : [],
+                            !!dock.bubbleRow && dock.bubbleRow.running && scene.canCloseApps ? [["close", dock.previewRows.length ? "모두 닫기" : "창 닫기"]] : [],
                             [["pin", bubble.pinnedApp ? "독에서 빼기" : "독에 고정"]])
                         QQC.Button {
                             id: choice
