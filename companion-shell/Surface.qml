@@ -199,7 +199,18 @@ FocusScope {
         transform: Translate { y: view.full ? view.motionOffset + view.dragY : 0 }
         radius: view.theme.roundedEdges ? view.theme.edgeRadius : 0
         antialiasing: radius > 0
-        MouseArea { anchors.fill: parent; onClicked: view.closePage() }
+        // Only a tap closes: a scroll or drag that starts beside the sheet does not.
+        MouseArea {
+            objectName: "sheetBackdrop"
+            anchors.fill: parent
+            property point start
+            property bool moved: false
+            onPressed: mouse => { start = Qt.point(mouse.x, mouse.y); moved = false; }
+            onPositionChanged: mouse => {
+                if (Math.hypot(mouse.x - start.x, mouse.y - start.y) > Qt.styleHints.startDragDistance) moved = true;
+            }
+            onClicked: if (!moved) view.closePage()
+        }
     }
     MaterialSurface {
         id: panel

@@ -104,6 +104,17 @@ Item {
             return pendingTouch;
         }
         function release(touch) { touch.sequence.release(0, root, touch.x, touch.y).commit(); pendingTouch = null; wait(30); }
+        // C17: a scroll attempt beside the sheet must not close it on release.
+        function test_backdrop_drag_keeps_the_sheet_open() {
+            const backdrop = findChild(surface, "sheetBackdrop");
+            verify(backdrop !== null);
+            mousePress(backdrop, 40, 300);
+            for (let step = 1; step <= 6; ++step) mouseMove(backdrop, 40, 300 + step * 10);
+            mouseRelease(backdrop, 40, 360);
+            compare(state.page, "controls", "a drag is not a tap");
+            mouseClick(backdrop, 40, 300);
+            compare(state.page, "", "a tap still closes the sheet");
+        }
         function test_standalone_handle() {
             const handle = createTemporaryObject(standaloneHandle, root, {theme: theme});
             waitForRendering(handle);
