@@ -43,3 +43,36 @@ function commitDirection(distance, velocity, direction, threshold, minimumFlickD
     if (Math.abs(distance) >= threshold) return sign;
     return Math.abs(distance) >= minimumFlickDistance && velocity * sign >= flickVelocity ? sign : 0;
 }
+
+// Recorded motion is local to the preview. Interpolate timestamped raw
+// translations, not rendered positions, so resistance can be changed on replay.
+// The caller bounds recording size and duration; binary search is O(log n).
+function recordedTranslation(samples, time) {
+    if (!Array.isArray(samples) || !samples.length) return 0;
+    if (!Number.isFinite(time) || time <= samples[0].time) return samples[0].distance;
+    var last = samples.length - 1;
+    if (time >= samples[last].time) return samples[last].distance;
+    var low = 0, high = last;
+    while (high - low > 1) {
+        var mid = (low + high) >> 1;
+        if (samples[mid].time <= time) low = mid;
+        else high = mid;
+    }
+    var a = samples[low], b = samples[high];
+    var span = b.time - a.time;
+    return span <= 0 ? b.distance : a.distance + (b.distance - a.distance) * (time - a.time) / span;
+}
+
+// The same velocity filter and pause policy used in the recognizer. A
+// recording includes a final held sample, which must not renew its momentum.
+function recordedVisualVelocity(samples, smoothing) {
+    if (!Array.isArray(samples) || samples.length < 2) return 0;
+    var speed = 0, last = samples[0];
+    for (var i = 1; i < samples.length; ++i) {
+        var next = samples[i];
+        if (next.distance === last.distance) continue;
+        speed = visualVelocitySample(speed, next.distance - last.distance, next.time - last.time, smoothing);
+        last = next;
+    }
+    return releaseVisualVelocity(speed, samples[samples.length - 1].time - last.time);
+}

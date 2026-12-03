@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import "motion.js" as Motion
+import "gesture.js" as Gesture
 
 // An isolated sandbox: identical drag/velocity policy and rebound engine,
 // but committing a demonstration never opens an app or dismisses a panel.
@@ -17,6 +18,16 @@ Item {
     property real startOffset: 0
     property real lastVelocity: 0
     property var lastPlan: null
+    // At most 512 points / 8 seconds, no pointer IDs or absolute coordinates.
+    // The last completed gesture is memory-only and survives a recipe edit.
+    property var recorded: null
+    property var captureSamples: []
+    property double captureStart: 0
+    property real captureAnchor: 0
+    property bool capturing: false
+    property bool captureOverflow: false
+    property real recordedPhase: 0
+    readonly property bool replayingInput: recordedClock.running
     property real playbackRate: 1
     property real playhead: 0
     readonly property real modelTime: lastPlan ? playhead * lastPlan.duration : 0
@@ -28,13 +39,16 @@ Item {
     readonly property var response: style.dragResponse(swipe.translation, swipe.commitDistance, startOffset)
     readonly property real live: Math.max(-limit, Math.min(limit, response.offset))
     readonly property real offset: !style.spatial ? 0 : swipe.active ? live : resting
-    readonly property bool running: driver.running
+    readonly property bool running: driver.running || recordedClock.running
     readonly property real feedback: swipe.active ? swipe.progress
             : Math.min(1, Math.abs(offset) / Math.max(1, swipe.commitDistance))
 
     function reset() {
         if (!ready) return;
         releaseFallback.stop();
+        capturing = false;
+        captureSamples = [];
+        recordedClock.stop();
         swipe.cancel();
         driver.stop();
         parkedAtExit = false;
@@ -44,6 +58,75 @@ Item {
         lastPlan = null;
         playhead = 0;
         status = "좌우로 밀어 보세요";
+    }
+    function beginCapture() {
+        captureStart = Date.now();
+        captureAnchor = startOffset;
+        captureSamples = [{time: 0, distance: 0}];
+        captureOverflow = false;
+        capturing = true;
+        addCapture(swipe.translation, false);
+    }
+    function addCapture(distance, terminal) {
+        if (!capturing || captureOverflow || !Number.isFinite(distance)) return;
+        const time = Math.max(1, Math.round(Date.now() - captureStart));
+        if (time > 8000 || captureSamples.length >= 512) {
+            captureOverflow = true;
+            return;
+        }
+        const last = captureSamples[captureSamples.length - 1];
+        if (!terminal && last.distance === distance) return;
+        if (last.time === time) captureSamples[captureSamples.length - 1] = {time: time, distance: distance};
+        else captureSamples.push({time: time, distance: distance});
+    }
+    function finishCapture(committed, direction) {
+        if (!capturing) return;
+        addCapture(swipe.translation, true);
+        if (!captureOverflow && captureSamples.length > 1) {
+            recorded = {samples: captureSamples.slice(), anchor: captureAnchor,
+                committed: committed, direction: direction, duration: captureSamples[captureSamples.length - 1].time};
+        }
+        capturing = false;
+        captureSamples = [];
+    }
+    function clearRecording() {
+        if (recordedClock.running) reset();
+        recorded = null;
+    }
+    function replayRecorded() {
+        if (!recorded || swipe.pressed || !style.spatial) return;
+        reset();
+        startOffset = recorded.anchor;
+        resting = Math.max(-limit, Math.min(limit, recorded.anchor));
+        recordedPhase = 0;
+        status = "기록 입력 재생";
+        recordedClock.duration = Math.max(1, Math.round(recorded.duration / Motion.bounded(playbackRate, 1, 0.1, 2)));
+        recordedClock.start();
+    }
+    function applyRecorded(fraction) {
+        if (!recorded) return;
+        const distance = Gesture.recordedTranslation(recorded.samples, fraction * recorded.duration);
+        const pose = style.dragResponse(distance, swipe.commitDistance, startOffset);
+        resting = Math.max(-limit, Math.min(limit, pose.offset));
+    }
+    function finishRecorded() {
+        if (!recorded) return;
+        applyRecorded(1);
+        const final = recorded.samples[recorded.samples.length - 1];
+        const pose = style.dragResponse(final.distance, swipe.commitDistance, startOffset);
+        const speed = Math.abs(resting) >= limit ? 0 : Gesture.recordedVisualVelocity(recorded.samples,
+            style.resolved.gestureVelocitySmoothing) * pose.gain;
+        release(speed, recorded.committed, recorded.direction);
+    }
+    onRecordedPhaseChanged: if (recordedClock.running) applyRecorded(recordedPhase)
+    NumberAnimation {
+        id: recordedClock
+        target: demo
+        property: "recordedPhase"
+        from: 0
+        to: 1
+        easing.type: Easing.Linear
+        onFinished: demo.finishRecorded()
     }
     function release(velocity, committed, direction) {
         lastVelocity = Number.isFinite(velocity) ? velocity : 0;
@@ -58,7 +141,7 @@ Item {
     }
     // Scrubbing never changes settings or sends an actual shell action.
     function seek(fraction) {
-        if (!lastPlan || swipe.pressed) return;
+        if (!lastPlan || swipe.pressed || recordedClock.running) return;
         releaseFallback.stop();
         driver.stop();
         playhead = Motion.bounded(fraction, 0, 0, 1);
@@ -67,7 +150,9 @@ Item {
     }
     function finish(committed) {
         const velocity = Math.abs(resting) >= limit ? 0 : swipe.visualVelocity * response.gain;
-        release(velocity, committed, swipe.translation < 0 ? -1 : 1);
+        const direction = swipe.translation < 0 ? -1 : 1;
+        finishCapture(committed, direction);
+        release(velocity, committed, direction);
     }
     function replay(velocity) {
         reset();
@@ -82,7 +167,7 @@ Item {
     Timer {
         id: releaseFallback
         interval: 0
-        onTriggered: if (!swipe.pressed && !swipe.active && !driver.running && demo.resting !== 0 && !demo.parkedAtExit)
+        onTriggered: if (!swipe.pressed && !swipe.active && !demo.running && demo.resting !== 0 && !demo.parkedAtExit)
             demo.release(0, false, 1)
     }
     KineticDriver {
@@ -110,7 +195,7 @@ Item {
             width: 3
             height: 22
             radius: 1.5
-            color: swipe.active && swipe.progress >= 1 && swipe.translation * modelData > 0
+            color: swipe.releaseCandidate === modelData
                 ? demo.theme.berry : demo.theme.secondary
             opacity: swipe.active ? 0.9 : 0.35
         }
@@ -145,7 +230,7 @@ Item {
         color: demo.theme.ink
         font.family: demo.theme.fontFamily
         font.pixelSize: demo.theme.typeScale.caption
-        text: swipe.active ? "진행 " + Math.round(swipe.progress * 100) + "%" : demo.status
+        text: swipe.active ? (swipe.releaseCandidate !== 0 ? "놓아서 완료 · " : "진행 ") + Math.round(swipe.progress * 100) + "%" : demo.status
     }
     Text {
         anchors.bottom: parent.bottom
@@ -168,6 +253,7 @@ Item {
         axis: Qt.Horizontal
         commitDistance: Math.min(72, Math.max(40, width * 0.22))
         onPressedChanged: if (pressed) {
+            recordedClock.stop();
             driver.stop();
             demo.parkedAtExit = false;
             demo.startOffset = demo.resting;
@@ -176,7 +262,8 @@ Item {
             // its captured velocity with a synthetic zero-speed return.
             releaseFallback.restart();
         }
-        onActiveChanged: if (!active) demo.resting = demo.live
+        onActiveChanged: if (active) demo.beginCapture(); else demo.resting = demo.live
+        onTranslationChanged: if (active) demo.addCapture(translation, false)
         onCanceled: demo.finish(false)
         onCommitted: demo.finish(true)
     }

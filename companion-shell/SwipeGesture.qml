@@ -25,6 +25,12 @@ Item {
     readonly property real velocity: claimed || finishing ? speed : 0
     // Visual velocity is filtered separately; commit thresholds still use the raw sample.
     readonly property real visualVelocity: claimed || finishing ? visualSpeed : 0
+    // Predict the action if released now, not just the distance detent.
+    // A one-shot timer expires flick momentum while a finger is held still.
+    property bool velocityFresh: false
+    readonly property int releaseCandidate: active ? Gesture.commitDirection(displacement,
+        velocityFresh ? speed : 0, direction, Math.max(1, commitDistance),
+        Math.max(dragThreshold, minimumFlickDistance), Math.max(1, flickVelocity)) : 0
 
     // These signals run with active=false and the final translation/progress/
     // velocity still available. The feedback resets AFTER synchronous handlers
@@ -47,6 +53,8 @@ Item {
     readonly property var hostWindow: Window.window
 
     function clearFeedback() {
+        flickFreshness.stop();
+        velocityFresh = false;
         claimed = false;
         acceptedIntent = false;
         displacement = 0;
@@ -92,6 +100,8 @@ Item {
             visualSpeed = Gesture.visualVelocitySample(visualSpeed, primary - lastPosition, elapsed, visualSmoothing);
             lastPosition = primary;
             lastMoveTime = now;
+            velocityFresh = true;
+            flickFreshness.restart();
         }
         displacement = primary;
     }
@@ -142,6 +152,11 @@ Item {
 
     // Owned by the recognizer: a destroyed delegate cannot leave a deferred
     // closure referring to its old pointer handlers or cancel the next press.
+    Timer {
+        id: flickFreshness
+        interval: 101
+        onTriggered: swipe.velocityFresh = false
+    }
     Timer {
         id: lostGrabCheck
         interval: 0

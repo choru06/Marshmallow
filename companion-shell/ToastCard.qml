@@ -226,7 +226,7 @@ FocusScope {
         radius: typeof card.theme.surfaceRoundness === "number" ? card.theme.surfaceRoundness : 20
         color: card.floating ? card.theme.paper : card.theme.card
         border.width: swipe.active && !card.moving ? 2 : 0
-        border.color: swipe.progress >= 1 ? card.theme.berry : card.theme.secondary
+        border.color: swipe.releaseCandidate !== 0 ? card.theme.berry : card.theme.secondary
         opacity: card.entranceOpacity * card.dismissalOpacity * (notificationMotion.fade ? (1 - Math.min(0.32, Math.abs(card.dragOffset) / Math.max(1, width) * 0.4)) : 1)
         activeFocusOnTab: true
         Accessible.role: Accessible.Button

@@ -428,6 +428,36 @@ Item {
                 current: String(gesturePreview.playbackRate)
                 onChosen: value => gesturePreview.playbackRate = Number(value)
             }
+            RowLayout {
+                Layout.fillWidth: true
+                TouchButton {
+                    objectName: "motionReplayRecorded"
+                    theme: preview.theme
+                    Layout.fillWidth: true
+                    enabled: gesturePreview.recorded !== null && motion.spatial
+                    text: "기록 재생"
+                    onClicked: gesturePreview.replayRecorded()
+                }
+                TouchButton {
+                    objectName: "motionClearRecording"
+                    theme: preview.theme
+                    Layout.fillWidth: true
+                    enabled: gesturePreview.recorded !== null
+                    text: "기록 지우기"
+                    onClicked: gesturePreview.clearRecording()
+                }
+            }
+            Text {
+                objectName: "motionRecordingStatus"
+                Layout.fillWidth: true
+                text: gesturePreview.recorded ? "입력 " + gesturePreview.recorded.samples.length + "점 · "
+                    + gesturePreview.recorded.duration + " ms · 설정 변경 후 동일 입력 재생 가능"
+                    : "스와이프 입력을 메모리에 기록합니다 (최대 8초, 512점)."
+                color: preview.theme.secondary
+                font.family: preview.theme.fontFamily
+                font.pixelSize: preview.theme.typeScale.caption
+                wrapMode: Text.Wrap
+            }
             Text {
                 objectName: "motionCurveMetrics"
                 Layout.fillWidth: true

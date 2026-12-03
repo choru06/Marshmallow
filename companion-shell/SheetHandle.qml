@@ -43,7 +43,7 @@ Button {
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 4
             visible: swipe.active
-            text: swipe.progress >= 1 ? "놓아서 닫기" : handle.direction > 0 ? "아래로 밀어 닫기" : "위로 밀어 닫기"
+            text: swipe.releaseCandidate !== 0 ? "놓아서 닫기" : handle.direction > 0 ? "아래로 밀어 닫기" : "위로 밀어 닫기"
             color: handle.theme.berry
             font.family: handle.theme.fontFamily
             font.pixelSize: handle.theme.typeScale.caption

@@ -75,3 +75,5 @@ CI는 `--require-runtime`으로 실행해 Qt 런타임이 없을 때 검사를 �
 - [Apple Human Interface Guidelines — Gestures](https://developer.apple.com/design/human-interface-guidelines/gestures): 익숙한 동작, 즉각적인 피드백, 버튼 대안과 시스템 제스처 충돌 방지.
 - [Apple Human Interface Guidelines — Motion](https://developer.apple.com/design/human-interface-guidelines/motion): 손동작과 일치하는 방향, 간결한 움직임, 취소 가능성.
 - [Qt Quick DragHandler](https://doc.qt.io/qt-6/qml-qtquick-draghandler.html), [PointHandler](https://doc.qt.io/qt-6/qml-qtquick-pointhandler.html): 수동 관찰과 독점 입력 처리.
+
+손잡이의 `놓아서 닫기` 표시는 거리를 넘었는지뿐 아니라 현재 플릭 속도와 방향을 함께 고려합니다. 실제 입력이 계속 바뀌면 표시도 바뀌며, 최종 실행은 릴리스 시점의 판정으로 결정합니다.

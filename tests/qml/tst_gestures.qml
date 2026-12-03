@@ -246,6 +246,18 @@ Item {
             compare(clicked.count, 0);
             compare(swipe.pressed, false);
         }
+        function test_recorded_input_interpolates_and_preserves_held_pause() {
+            const samples = [{time: 0, distance: 0}, {time: 20, distance: 40},
+                {time: 40, distance: 80}, {time: 200, distance: 80}];
+            compare(Gesture.recordedTranslation(samples, -5), 0);
+            compare(Gesture.recordedTranslation(samples, 10), 20);
+            compare(Gesture.recordedTranslation(samples, 30), 60);
+            compare(Gesture.recordedTranslation(samples, 100), 80);
+            compare(Gesture.recordedTranslation(samples, 400), 80);
+            compare(Gesture.recordedVisualVelocity(samples, 32), 0);
+            const fresh = [{time: 0, distance: 0}, {time: 20, distance: 10}, {time: 40, distance: 40}];
+            verify(Gesture.recordedVisualVelocity(fresh, 8) > Gesture.recordedVisualVelocity(fresh, 80));
+        }
         function test_visual_velocity_handles_bursts_reversals_and_pause() {
             compare(Gesture.visualVelocitySample(0, 16, 0), 2000);
             compare(Gesture.visualVelocitySample(2000, -16, 8), -2000);
