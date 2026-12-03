@@ -123,12 +123,7 @@ Scope {
     readonly property real travel: motionEnabled && !reducedMotion ? Math.max(0, Math.min(48, motionDistance)) : 0
     readonly property int radius: surfaceRoundness
     readonly property int touchTarget: Design.touchTarget
-    readonly property int pressMs: Design.pressMs
-    readonly property int releaseMs: Design.releaseMs
-    readonly property int openMs: Design.openMs
-    readonly property int closeMs: Design.closeMs
     readonly property real overshoot: Design.overshoot
-    readonly property var elevation: Design.elevation
     readonly property var typeScale: Design.typeScale
     readonly property bool roundedFontReady: roundedRegular.status === FontLoader.Ready && roundedBold.status === FontLoader.Ready
     readonly property string fontFamily: useSystemFont ? Application.font.family : fontChoice === "rounded" && roundedFontReady ? roundedRegular.name : suit.status === FontLoader.Ready ? suit.name : Application.font.family
@@ -176,15 +171,24 @@ Scope {
     readonly property bool requestedDark: appearanceMode === "dark" || (appearanceMode === "evening" && evening)
                                           || (appearanceMode === "system" && Application.styleHints.colorScheme === Qt.ColorScheme.Dark)
     readonly property bool isDark: requestedDark && darkPalettes !== null
+    // Dark asked for but its colours could not be read: say so, never silently light.
+    readonly property string darkUnavailableMessage: "어두운 색 파일을 읽을 수 없어 밝은 색으로 표시합니다."
+    function checkDarkPalettes() {
+        if (requestedDark && darkPalettes === null) {
+            // A settings-file problem is more important and stays shown.
+            if (!messageSticky) warn(darkUnavailableMessage);
+        } else if (settingsMessage === darkUnavailableMessage) {
+            showMessage("");
+        }
+    }
+    // After the save that changed it has shown its own result.
+    onRequestedDarkChanged: Qt.callLater(checkDarkPalettes)
     readonly property var palettes: isDark ? darkPalettes : lightPalettes
     readonly property var palette: ThemeCatalog.resolvePalette(palettes[flavour] || palettes.Strawberry,
         {colorMode: colorMode, accentMode: accentMode, customColorsEnabled: customColorsEnabled, customAccent: customAccent, customTint: customTint,
          material: material, opacityPercent: opacityPercent, surfaceMaterials: surfaceMaterials}, isDark)
     readonly property color paper: palette.paper
     readonly property color wallpaper: palette.wallpaper
-    // Day uses the wallpaper’s middle foreground band, night uses the native dark window tone.
-    readonly property color wallpaperTint: Qt.tint(paper, Qt.rgba(wallpaper.r, wallpaper.g, wallpaper.b, 0.32))
-    readonly property color materialBodyColor: ThemeCatalog.surfaceTone(palette, material)
     readonly property real translucentOpacity: opacityPercent / 100
     readonly property var materialOptions: ({material: material, surfaceMaterials: surfaceMaterials})
     // Only panel and dock own native blur regions. Their overrides can enable
@@ -884,5 +888,6 @@ Scope {
         const raw = store.text();
         loadSettings(raw, storeLoadState);
         settingsLoaded = true;
+        checkDarkPalettes();
     }
 }

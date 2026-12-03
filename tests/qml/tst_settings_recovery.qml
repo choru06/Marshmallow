@@ -230,6 +230,22 @@ Item {
             verify(theme.setOption("memo", "이어서"));
             compare(JSON.parse(TestFileStore.files[path]).tasks[0].id, "keep");
         }
+        function test_dark_mode_without_its_colours_says_so() {
+            // This store holds no source/dark-palettes.json: the dark colours cannot be read.
+            const theme = config(JSON.stringify({schemaVersion: 5, appearanceMode: "dark"}));
+            compare(theme.darkPalettes, null);
+            compare(theme.isDark, false);
+            compare(theme.settingsMessage, theme.darkUnavailableMessage);
+            verify(theme.setOption("appearanceMode", "light"));
+            tryCompare(theme, "settingsMessage", "");
+            verify(theme.setOption("appearanceMode", "dark"));
+            tryCompare(theme, "settingsMessage", theme.darkUnavailableMessage);
+            // A settings-file problem is not hidden by it.
+            TestFileStore.reset();
+            const broken = config("{");
+            compare(broken.settingsProblem, "invalid");
+            verify(broken.settingsMessage.indexOf("설정 파일 복구") >= 0);
+        }
         function test_memo_says_it_cannot_save_and_keeps_text() {
             const theme = config("{oops");
             const state = createTemporaryObject(memoState, root, {theme: theme});
