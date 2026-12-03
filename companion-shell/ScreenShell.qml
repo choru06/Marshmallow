@@ -339,6 +339,7 @@ Scope {
     readonly property bool dockPinned: theme.dockAutoHide === false
     // Plasma's task model (window-state/ActiveWindowMonitor.qml), shared by
     // every output through shell.qml. Null where it is not available.
+    property bool standaloneMode: false
     property var taskMonitor: null
     readonly property bool standaloneMonitor: !!taskMonitor && taskMonitor.standalone === true
     readonly property var runningCounts: taskMonitor && taskMonitor.appCounts ? taskMonitor.appCounts : ({})
@@ -675,7 +676,7 @@ Scope {
     }
     Loader {
         id: windowState
-        active: scene.windowStateModule && !scene.standaloneMonitor
+        active: scene.windowStateModule && !scene.standaloneMode && !scene.standaloneMonitor
         Binding {
             target: windowState.item
             property: "screen"

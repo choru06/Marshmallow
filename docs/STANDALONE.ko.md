@@ -23,18 +23,19 @@ Rust 데몬과 opt-in QML 창 상태 연동을 추가한다. 기본 Plasma 실�
 
 Hyprland 세션에서 (설치나 세션 종료 없이):
 
-    cargo build --release --manifest-path companion-shell/standalone/rust/Cargo.toml
-    companion-shell/standalone/rust/target/release/marshmallow-daemon
+    cargo build --release --manifest-path companion-shell/standalone/rust/Cargo.toml --target-dir build/standalone-rust
+    build/standalone-rust/release/marshmallow-daemon
 
 자동 감지 대신 명시적으로:
 
-    MARSHMALLOW_COMPOSITOR=hyprland companion-shell/standalone/rust/target/release/marshmallow-daemon
+    MARSHMALLOW_COMPOSITOR=hyprland build/standalone-rust/release/marshmallow-daemon
 
 기존 셸에서 읽기 전용 창 상태 연동을 실험하려면 (Hyprland 세션에서):
 
-    MARSHMALLOW_STANDALONE=1 companion-shell/start.sh --run
+    MARSHMALLOW_DAEMON="$PWD/build/standalone-rust/release/marshmallow-daemon" MARSHMALLOW_STANDALONE=1 companion-shell/start.sh --run
 
-MARSHMALLOW_DAEMON으로 실행 파일 경로를 지정할 수 있다. 이 모드는 앱 ID, 창 개수,
+MARSHMALLOW_DAEMON으로 실행 파일 경로를 지정한다 (또는 PATH에 marshmallow-daemon을 설치한다).
+빌드 출력은 배포 파일 트리 밖의 build/에 둔다. 이 모드는 앱 ID, 창 개수,
 활성 앱/출력만 연동하며 활성화·닫기·분할은 미지원이다. 창 전환 대신 새 인스턴스를
 자동 실행하지 않는다. KDE 관련 다른 bridge 서비스는 아직 남아 있다.
 
@@ -44,7 +45,7 @@ stdout은 JSON Lines 전용이다. UI 연결 시 실패/종료에서 스냅샷�
 
 ## 검증
 
-    cargo test --manifest-path companion-shell/standalone/rust/Cargo.toml
+    cargo test --manifest-path companion-shell/standalone/rust/Cargo.toml --target-dir build/standalone-rust
     node --test tests/test_standalone_logic.js
     python3 -B tests/test_window_state_feed.py
     python3 -B tests/test_ci_coverage.py

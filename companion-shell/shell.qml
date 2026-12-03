@@ -68,9 +68,10 @@ ShellRoot {
     // Plasma's task model for the dock (window cycling, counts, closing) and
     // for which output is in use. Created at run time so that a session
     // without org.kde.taskmanager still starts, only without these.
+    readonly property bool standaloneMode: Quickshell.env("MARSHMALLOW_STANDALONE") === "1"
     property var taskMonitor: null
     function loadTaskMonitor() {
-        if (Quickshell.env("MARSHMALLOW_STANDALONE") === "1") {
+        if (standaloneMode) {
             const component = Qt.createComponent(Qt.resolvedUrl("standalone/StandaloneWindowMonitor.qml"));
             if (component.status === Component.Ready)
                 taskMonitor = component.createObject(root);
@@ -169,6 +170,7 @@ ShellRoot {
             captureTool: sharedCapture
             sharedMedia: playerChoice.item
             sheetOwner: openSheet
+            standaloneMode: root.standaloneMode
             taskMonitor: root.taskMonitor
             activeOutput: root.activeOutput
         }

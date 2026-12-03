@@ -21,7 +21,7 @@ QtObject {
         return Qt.rect(0, 0, 0, 0);
     }
     readonly property string executable: Quickshell.env("MARSHMALLOW_DAEMON") ||
-        Quickshell.shellPath("standalone/rust/target/release/marshmallow-daemon")
+        "marshmallow-daemon"
     readonly property Process helper: Process {
         command: [monitor.executable]
         running: true

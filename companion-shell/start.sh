@@ -34,6 +34,7 @@ for file in shell.qml ScreenShell.qml Surface.qml SurfaceShadow.qml Corner.qml C
             app-icons/AppIcons.qml app-icons/qmldir app-icons/originals.py \
             BridgeProcess.qml DeviceState.qml NotifierState.qml PairingPanel.qml ClockWindowState.qml window-state/ActiveWindowState.qml window-state/ActiveWindowMonitor.qml window-state/qmldir \
             window-state/KWinWindowFeed.qml window-state/WindowStateLogic.js window-state/windowstate.py window-state/windowstate.js \
+            standalone/StandaloneWindowMonitor.qml standalone/StandaloneLogic.js \
             NotificationAction.qml notification-center/NotificationCenter.qml notification-center/qmldir notification-center/open_history.py \
             pairing/backend/pairctl.py pairing/backend/windowpair.js \
             AppLab.qml AppLabState.qml AppLabTransport.qml WeatherSettings.qml WeatherWidget.qml \
@@ -71,6 +72,14 @@ print("알림 센터 연결 모듈:", "있음" if v["notifications"] else "없�
 print("두 창 나란히:", "사용 가능" if v["pairing"] else "현재 세션에서 사용할 수 없음")'
     echo '점검 완료. 셸을 열려면 --run을 사용하세요.'
     exit 0
+fi
+
+if [ "${MARSHMALLOW_STANDALONE:-}" = 1 ]; then
+    daemon=${MARSHMALLOW_DAEMON:-marshmallow-daemon}
+    command -v "$daemon" >/dev/null || {
+        echo 'Rust 데몬을 빌드하고 MARSHMALLOW_DAEMON에 실행 파일 경로를 지정하세요.' >&2
+        exit 1
+    }
 fi
 
 case ${WAYLAND_DISPLAY:-} in
