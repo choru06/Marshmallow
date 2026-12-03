@@ -234,5 +234,24 @@ Item {
             compare(colors.recentApps.join(","), "org.kde.dolphin", "nothing saved yet");
             colors.editingOptions = null;
         }
+        function test_two_quick_pins_keep_both_and_the_limit_counts_pending_pins() {
+            colors.pinnedApps = [];
+            colors.editingOptions = {recentApps: [], pinnedApps: []};
+            const entry = id => launcher.searchIndex.find(record => record.entry.id === id).entry;
+            launcher.togglePin(entry("firefox"));
+            launcher.togglePin(entry("org.kde.kate"));
+            compare(colors.editingOptions.pinnedApps.join(","), "firefox,org.kde.kate");
+            compare(colors.pinnedApps.length, 0, "nothing saved yet");
+            // Seven saved, an eighth on its way: the menu already says the dock is full.
+            colors.pinnedApps = ["a", "b", "c", "d", "e", "f", "g"];
+            colors.editingOptions = {recentApps: [], pinnedApps: ["a", "b", "c", "d", "e", "f", "g", "h"]};
+            launcher.menuEntry = entry("firefox");
+            const pin = findChild(launcher, "pinAppAction");
+            compare(pin.enabled, false);
+            compare(pin.text, "독이 가득 찼습니다 (8/8)");
+            launcher.menuEntry = null;
+            colors.editingOptions = null;
+            colors.pinnedApps = [];
+        }
     }
 }

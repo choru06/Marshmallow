@@ -360,8 +360,8 @@ ColumnLayout {
         AppMenuItem {
             objectName: "pinAppAction"
             text: library.isPinned(library.menuEntry) ? "독에서 빼기"
-                : (library.theme.pinnedApps || []).length >= 8 ? "독이 가득 찼습니다 (8/8)" : "독에 고정"
-            enabled: library.isPinned(library.menuEntry) || (library.theme.pinnedApps || []).length < 8
+                : library.savedList("pinnedApps").length >= 8 ? "독이 가득 찼습니다 (8/8)" : "독에 고정"
+            enabled: library.isPinned(library.menuEntry) || library.savedList("pinnedApps").length < 8
             onTriggered: library.togglePin(library.menuEntry)
         }
     }
