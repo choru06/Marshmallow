@@ -181,6 +181,19 @@ QtObject {
         self.complete(FULL)
         self.assertEqual(value(self.state, "value"), {**FULL, "mic": mic})
 
+    def test_standalone_idle_glance_is_skipped_when_wifi_is_live(self):
+        self.initialize()
+        self.state.setProperty("standaloneMode",True)
+        self.state.setProperty("eventFields",{"wifi":{"enabled":True,"name":"fixture"},"sound":{"value":55,"muted":False}})
+        QTest.qWait(10)
+        starts=self.reader.property("starts")
+        call(self.state,"refresh",False)
+        self.assertEqual(self.reader.property("starts"),starts)
+        call(self.state,"refresh",True)
+        self.assertEqual(value(self.reader,"command")[-3:],["status-live","wifi","sound"])
+        self.complete({**FULL,"wifi":None,"sound":None})
+        self.assertEqual(value(self.state,"displayValue")["sound"]["value"],55)
+
     def test_live_radio_overlay_and_fallback_read(self):
         self.initialize()
         self.state.setProperty("eventFields", {"wifi": {"enabled": False, "name": ""}})

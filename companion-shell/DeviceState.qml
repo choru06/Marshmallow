@@ -10,6 +10,7 @@ Scope {
     property string helper: Quickshell.shellPath("bridge.py")
     property var value: null
     property var eventFields: ({})
+    property bool standaloneMode: false
     readonly property var displayValue: {
         if (value === null && Object.keys(eventFields).length === 0) return null;
         const merged = Object.assign({}, value || {}, eventFields);
@@ -20,7 +21,7 @@ Scope {
         }
         return merged;
     }
-    readonly property var liveRadios: ["wifi", "bluetooth"].filter(key => Object.keys(eventFields).includes(key))
+    readonly property var liveRadios: ["wifi", "bluetooth", "sound"].filter(key => Object.keys(eventFields).includes(key))
     property var previousLiveRadios: []
     onLiveRadiosChanged: {
         const lost = previousLiveRadios.some(key => !liveRadios.includes(key));
@@ -133,6 +134,8 @@ Scope {
     }
     function refresh(full) {
         const needFull = full === true || value === null || stale;
+        // Native notification and Wi-Fi events already own idle glance fields.
+        if (standaloneMode && !needFull && liveRadios.includes("wifi") && !pending && !activeRead && !mutationBusy) return;
         // A current full read also satisfies another screen opening its controls.
         // A glance cannot satisfy that request, so remember the full follow-up.
         if (activeRead && reader.generation === revision && !mutationBusy

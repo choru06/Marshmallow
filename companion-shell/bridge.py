@@ -747,7 +747,7 @@ def main(args):
     if args == ["status"]:
         return status()
     if args and args[0] in ("status-live", "glance-live"):
-        if os.environ.get("MARSHMALLOW_STANDALONE") != "1" or not args[1:] or any(key not in ("wifi", "bluetooth") for key in args[1:]):
+        if os.environ.get("MARSHMALLOW_STANDALONE") != "1" or not args[1:] or any(key not in ("wifi", "bluetooth", "sound") for key in args[1:]):
             raise ValueError("Invalid live device fields")
         if args[0] == "status-live":
             return status(skip=args[1:])

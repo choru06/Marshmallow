@@ -90,9 +90,10 @@ def screen_fixture(source):
     if len(queue_import) != 1:
         raise AssertionError("Expected the production ActionQueue import")
     parts = [block(source, r"^    function " + name + r"\([^\n]*\) \{")
-             for name in ("nativeRadio", "deviceActionBlocked", "finishNativeRadio", "runAction", "startAction", "nextAction")]
+             for name in ("nativeAudio", "startNativeAudio", "nativeRadio", "deviceActionBlocked", "finishNativeRadio", "runAction", "startAction", "nextAction")]
     parts.extend([
         block(source, r"^    BridgeProcess \{\n        id: action\b"),
+        block(source, r"^    Timer \{\n        id: audioConfirm\b"),
         block(source, r"^    Connections \{\n        target: scene\.deviceState\b"),
         block(source, r"^    Connections \{\n        target: scene\.standaloneMonitor \? scene\.taskMonitor : null"),
         block(source, r"^    onPageChanged: \{"),
@@ -115,6 +116,8 @@ Scope {
     property bool standaloneMode: false
     property bool standaloneMonitor: false
     property var taskMonitor: null
+    property var sessionActions: []
+    property var liveVolume: null
     property bool capabilitiesComplete: true
     property QtObject theme: QtObject { function dismissNotice() {} }
     property var sheetOwner: null
@@ -244,6 +247,15 @@ QtObject {
              "requestId":request["requestId"],"ok":ok,"error":error,
              "value":{"wifi":{"enabled":enabled,"name":""},"radioControl":True,"radioSetting":enabled}}))
         QTest.qWait(10)
+
+    def test_paired_device_list_reuses_live_record(self):
+        self.enable_native_radios()
+        call(self.monitor,"accept",json.dumps({"version":1,"kind":"device","service":"bluetooth","ok":True,
+            "value":{"bluetooth":{"enabled":True},"btDevices":[{"address":"00:11:22:33:44:55","name":"Speaker","connected":True}],"radioControl":True}}))
+        call(self.a,"runAction","bt-list","")
+        self.assertEqual(self.worker_a.property("starts"),0)
+        self.assertFalse(self.state.property("mutationBusy"))
+        self.assertEqual(value(self.state,"displayValue")["btDevices"][0]["name"],"Speaker")
 
     def test_native_radio_serializes_other_screen_and_never_spawns_cli(self):
         self.enable_native_radios()

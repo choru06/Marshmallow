@@ -175,3 +175,5 @@ The resident system-bus thread accepts bounded, typed device-action requests for
 최신 power-profiles-daemon의 org.freedesktop.UPower.PowerProfiles를 이벤트 기반으로 조회하고 실제 제공된 전원 모드(절전/균형/성능)만 제어 센터에 표시한다. 설정 요청 후 ActiveProfile을 확인한다. 이전 net.hadess 전용 버전에서는 전원 모드 UI를 표시하지 않는다. 시스템의 권한 정책을 유지한다.
 
 관리형 실험 로그인 프로필은 private session supervisor를 통해 로그아웃을 요청할 수 있다. 기존 compositor 세션에 붙여 실행하면 로그아웃 기능이 없다. 명시적으로 저장 경고를 확인해야 하며 전체 시스템 전원 종료 및 재부팅은 여전히 차단한다.
+
+독립 모드의 PipeWire 상태/추적기는 출력별 인스턴스 대신 공통 인스턴스를 우선 사용한다. 볼륨과 음소거 요청은 native QML audio 속성으로 전달하고 같은 sink의 관측값을 제한 시간 동안 확인한다(서버의 별도 ACK는 아니다). 요청 후 CLI 재시도는 없다. BlueZ 목록이 살아 있으면 bt-list는 새 프로세스를 시작하지 않으며, Wi-Fi 이벤트가 살아 있으면 idle glance Python 호출을 생략한다. 전체 조회에서는 live sound의 wpctl 호출도 생략한다. 실제 CPU/메모리 절감량은 아직 측정 전이다.

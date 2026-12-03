@@ -177,7 +177,9 @@ Scope {
     }
     onMediaProgressWantedChanged: followMediaProgress()
     onShellMediaChanged: followMediaProgress()
-    Loader { id: volumeState; source: Qt.resolvedUrl("VolumeState.qml") }
+    property var sharedVolume: null
+    Loader { id: volumeState; active: scene.sharedVolume === null; source: Qt.resolvedUrl("VolumeState.qml") }
+    readonly property var audioState: sharedVolume || volumeState.item
     // The bridge's last reading stands in while PipeWire has no default sink.
     Binding {
         target: volumeState.item
@@ -186,8 +188,8 @@ Scope {
         when: volumeState.item !== null
     }
     // The control center's volume and mute follow this live reading.
-    readonly property var liveVolume: volumeState.item && volumeState.item.ready === true
-        && volumeState.item.percent >= 0 ? volumeState.item : null
+    readonly property var liveVolume: audioState && audioState.ready === true
+        && audioState.percent >= 0 ? audioState : null
     property int shownLevel: -1
     property string islandNotice: ""
     // Optional single action for the notice: {kind, label, name, run}.
@@ -237,15 +239,15 @@ Scope {
         if (chosen) chosen.run();
     }
     Connections {
-        target: volumeState.item
+        target: scene.audioState
         ignoreUnknownSignals: true
         function onPercentChanged() { scene.flashLevel(); }
         function onMutedChanged() { scene.flashLevel(); }
     }
     function flashLevel() {
         // Skip the first reading at start, and readings while the control center shows the bar itself.
-        if (!levelArmed || page === "controls" || !volumeState.item || volumeState.item.percent < 0) return;
-        shownLevel = volumeState.item.percent;
+        if (!levelArmed || page === "controls" || !audioState || audioState.percent < 0) return;
+        shownLevel = audioState.percent;
         levelRest.restart();
     }
     Connections {
@@ -592,6 +594,34 @@ Scope {
     function openModule(moduleName) {
         runAction("settings", moduleName);
     }
+    function nativeAudio(verb) {
+        return standaloneMode && liveVolume && liveVolume.sinkReady === true && ["sound","volume"].includes(verb);
+    }
+    function startNativeAudio(verb,arg) {
+        let expected = null;
+        try { expected = liveVolume.requestSound(verb,arg); } catch (_) {}
+        if (!expected) { finishNativeRadio({ok:false,message:"소리 설정을 시작하지 못했습니다."}); return; }
+        audioConfirm.expected = expected;
+        audioConfirm.attempts = 0;
+        audioConfirm.restart();
+    }
+    Timer {
+        id: audioConfirm
+        interval: 150
+        repeat: true
+        property var expected: null
+        property int attempts: 0
+        onTriggered: {
+            attempts++;
+            const observed = scene.liveVolume ? scene.liveVolume.soundObservation(expected) : null;
+            if ((observed && observed.matches) || attempts >= 12 || !observed) {
+                stop();
+                expected = null;
+                scene.finishNativeRadio({ok:!!observed && observed.matches,value:observed ? observed.value : null,
+                    message:"소리 설정 결과를 확인하지 못했습니다."});
+            }
+        }
+    }
     function nativeRadio(verb) {
         return standaloneMonitor && taskMonitor.canRadio(verb);
     }
@@ -632,6 +662,11 @@ Scope {
         actionMessage = "";
         action.verb = verb;
         action.mutationToken = deviceVerbs.includes(verb) ? deviceState.beginMutation(scene) : 0;
+        if (nativeAudio(verb)) { startNativeAudio(verb,arg); return; }
+        if (standaloneMonitor && verb === "bt-list" && Array.isArray(taskMonitor.deviceFields.btDevices)) {
+            finishNativeRadio({ok:true,value:{btDevices:taskMonitor.deviceFields.btDevices}});
+            return;
+        }
         if (verb === "power-profile" && !nativeRadio(verb)) {
             finishNativeRadio({ok:false,message:"전원 프로필 서비스를 사용할 수 없습니다."});
             return;
@@ -1098,7 +1133,7 @@ Scope {
             timer: scene.shellTimer
             media: scene.shellMedia
             level: scene.shownLevel
-            levelMuted: volumeState.item ? volumeState.item.muted === true : false
+            levelMuted: audioState ? audioState.muted === true : false
             notice: scene.islandNotice
             noticeAction: scene.islandNoticeAction ? scene.islandNoticeAction.label : ""
             noticeActionName: scene.islandNoticeAction ? scene.islandNoticeAction.name || "" : ""
