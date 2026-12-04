@@ -33,6 +33,24 @@ def valid_report(data):
     return True
 
 
+def decode_report(payload):
+    """Bound UTF-8 bytes and reject malformed/ambiguous JSON before publication."""
+    if len(payload) > REPORT_LIMIT or len(payload.encode("utf-8")) > REPORT_LIMIT:
+        return None
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate report key")
+            result[key] = value
+        return result
+    try:
+        data = json.loads(payload, object_pairs_hook=unique)
+    except (ValueError, RecursionError):
+        return None
+    return data if valid_report(data) else None
+
+
 def combine(report, showing_desktop):
     """What the shell follows. While Show Desktop hides the windows, nothing fills a screen."""
     screens = {}
@@ -119,15 +137,16 @@ def main():
     class Receiver(dbus.service.Object):
         @dbus.service.method(INTERFACE, in_signature="s", out_signature="", sender_keyword="sender")
         def Update(self, payload, sender=None):
-            if not state["owner"] or sender != state["owner"] or len(payload) > REPORT_LIMIT:
+            if not state["owner"] or sender != state["owner"]:
                 raise dbus.exceptions.DBusException(name="org.freedesktop.DBus.Error.AccessDenied")
-            try:
-                data = json.loads(str(payload))
-            except ValueError:
+            data = decode_report(str(payload))
+            if data is None:
+                # Do not retain fullscreen or maximized state after a corrupt
+                # report from the authorized compositor.
+                fail("invalid-report")
                 return
-            if valid_report(data):
-                state["report"] = data
-                publish()
+            state["report"] = data
+            publish()
 
     receiver = Receiver(name, OBJECT)
 

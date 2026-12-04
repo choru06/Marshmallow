@@ -142,6 +142,21 @@ class BlurProtocolTests(unittest.TestCase):
         self.assertEqual(emitted, [0, 1, 0])
 
 
+class WindowReportTests(unittest.TestCase):
+    def test_window_reports_are_bounded_and_unambiguous(self):
+        decode = runpy.run_path(str(ROOT / "companion-shell/window-state/windowstate.py"))["decode_report"]
+        valid = '{"screens":{"DP-1":{"maximized":true,"fullscreen":false,"windows":1}}}'
+        self.assertEqual(decode(valid)["screens"]["DP-1"]["windows"], 1)
+        for bad in ('{"screens":{},"screens":{}}',
+                    valid.replace('"windows":1', '"windows":true'),
+                    valid.replace('"windows":1', '"windows":1,"windows":2'),
+                    '{"screens":{},"unused":"' + '한' * 24000 + '"}',
+                    '[' * 2000 + '0' + ']' * 2000,
+                    'not json'):
+            with self.subTest(length=len(bad)):
+                self.assertIsNone(decode(bad))
+
+
 class CornerGeometryTests(unittest.TestCase):
     def test_invalid_radii_rejected(self):
         for value in (-1, float("nan"), float("inf"), -float("inf")):
