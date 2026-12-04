@@ -105,6 +105,51 @@ function pairUpdate(previous, points) {
         candidate: change <= -detent ? -1 : change >= detent ? 1 : 0, action: 0};
 }
 
+// Three-finger local horizontal swipe. Separate from pinch so an extra
+// contact can never promote an already tracking two-finger gesture.
+// Reject replacement, partial release/regrab, diagonal travel and spread.
+function tripleUpdate(previous, points) {
+    var old=previous||pairIdle(),n=points.length;
+    if(!n) {
+        var result=pairIdle();
+        if(old.stage==="tracking"||old.stage==="releasing") result.action=old.candidate;
+        return result;
+    }
+    if(n>3||old.stage==="blocked") return pairBlocked();
+    if(!points.every(function(p){return Number.isFinite(p.id)&&Number.isFinite(p.x)&&Number.isFinite(p.y);}))
+        return pairBlocked();
+    var ids=points.map(function(p){return p.id;}).sort(function(a,b){return a-b;});
+    if(ids.some(function(id,i){return i>0&&id===ids[i-1];})) return pairBlocked();
+    if(old.stage==="tracking"||old.stage==="releasing"){
+        if(!ids.every(function(id){return old.ids.indexOf(id)>=0;})) return pairBlocked();
+        if(n<3){
+            if(old.stage==="releasing" && n>old.remaining.length) return pairBlocked();
+            if(old.stage==="releasing" && !ids.every(function(id){return old.remaining.indexOf(id)>=0;})) return pairBlocked();
+            return Object.assign({},old,{stage:"releasing",remaining:ids,action:0});
+        }
+        if(old.stage==="releasing") return pairBlocked();
+    }else if(old.stage==="waiting"){
+        if(!old.ids.every(function(id){return ids.indexOf(id)>=0;})) return pairBlocked();
+    }
+    if(n<3) return Object.assign(pairIdle(),{stage:"waiting",ids:ids});
+    var sorted=points.slice().sort(function(a,b){return a.id-b.id;});
+    if(old.stage!=="tracking"){
+        for(var i=0;i<3;i++) for(var j=i+1;j<3;j++)
+            if(Math.hypot(sorted[i].x-sorted[j].x,sorted[i].y-sorted[j].y)<18) return pairBlocked();
+        return Object.assign(pairIdle(),{stage:"tracking",ids:ids,origin:sorted.map(function(p){return {x:p.x,y:p.y};})});
+    }
+    var dx=[],dy=[];
+    for(var i=0;i<3;i++){dx.push(sorted[i].x-old.origin[i].x);dy.push(sorted[i].y-old.origin[i].y);}
+    var x=(dx[0]+dx[1]+dx[2])/3,y=(dy[0]+dy[1]+dy[2])/3;
+    // Every contact must travel coherently. A rotation, pinch, or drift
+    // cannot trigger this swipe; the candidate can return to neutral.
+    var coherent=dx.every(function(v,i){return Math.abs(v-x)<=18&&Math.abs(dy[i]-y)<=18;});
+    var horizontal=Math.abs(y)<=Math.max(16,Math.abs(x)*0.45);
+    var sign=x<0?-1:1, candidate=coherent&&horizontal&&Math.abs(x)>=40
+        && dx.every(function(v){return v*sign>=28;})?sign:0;
+    return Object.assign({},old,{progress:Math.max(-1,Math.min(1,x/40)),candidate:candidate,action:0});
+}
+
 function commitDirection(distance, velocity, direction, threshold, minimumFlickDistance, flickVelocity) {
     if (!Number.isFinite(distance) || !Number.isFinite(velocity)) return 0;
     const sign = distance < 0 ? -1 : 1;

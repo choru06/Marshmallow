@@ -380,10 +380,24 @@ FocusScope {
         readonly property real leftSpace: Math.max(0, panel.x - 2*view.inset)
         readonly property real rightSpace: Math.max(0, view.width - panel.x - panel.width - 2*view.inset)
         readonly property bool useLeft: leftSpace >= rightSpace
-        readonly property string inAction: motion.resolved.sheetPinchInAction
-        readonly property string outAction: motion.resolved.sheetPinchOutAction
-        readonly property bool inAvailable: inAction === "close" || (inAction === "back" && view.sub)
-        readonly property bool outAvailable: outAction === "apps" || (outAction === "controls" && view.shown !== "controls")
+        readonly property bool triple: motion.resolved.sheetContactMode==="three"
+        readonly property string inAction: triple ? motion.resolved.sheetThreeLeftAction : motion.resolved.sheetPinchInAction
+        readonly property string outAction: triple ? motion.resolved.sheetThreeRightAction : motion.resolved.sheetPinchOutAction
+        function available(action) {
+            return action==="close" || (action==="back" && view.sub)
+                || (["apps","windows","controls"].includes(action) && view.shown!==action);
+        }
+        readonly property bool inAvailable: available(inAction)
+        readonly property bool outAvailable: !triple && outAction==="apps" ? true : available(outAction)
+        function actionLabel(action) {
+            return ({close:"닫기",back:"뒤로가기",apps:"앱 보관함",windows:"열린 창",controls:"제어 센터"})[action] || "";
+        }
+        function dispatch(action) {
+            if(!available(action) && !(!triple && action==="apps")) return;
+            if(action==="close") view.closePage();
+            else if(action==="back") view.goBack(false);
+            else if(["apps","windows","controls"].includes(action)) view.stateModel.openPage(action);
+        }
         property var session: Gesture.pairIdle()
         readonly property int candidate: session.candidate
         readonly property bool engaged: session.stage !== "idle" && session.stage !== "blocked"
@@ -407,19 +421,17 @@ FocusScope {
         }
         function update(points) {
             if (!ready) { abort(); return; }
-            const next = Gesture.pairUpdate(session, Array.from(points, p => ({id: p.pointId, x: p.x, y: p.y})));
-            session = next;
-            if (next.action < 0 && inAvailable) {
-                if (inAction === "close") view.closePage();
-                else if (inAction === "back") view.goBack(false);
-            } else if (next.action > 0 && outAvailable) {
-                if (outAction === "apps" || outAction === "controls") view.stateModel.openPage(outAction);
-            }
+            const contacts=Array.from(points,p=>({id:p.pointId,x:p.x,y:p.y}));
+            const next=triple ? Gesture.tripleUpdate(session,contacts) : Gesture.pairUpdate(session,contacts);
+            session=next;
+            if(next.action<0 && inAvailable) dispatch(inAction);
+            else if(next.action>0 && outAvailable) dispatch(outAction);
         }
         onReadyChanged: if (!ready) abort()
         onWidthChanged: abort()
         onXChanged: abort()
         onYChanged: abort()
+        onTripleChanged: abort()
         onInActionChanged: abort()
         onOutActionChanged: abort()
         Column {
@@ -429,7 +441,7 @@ FocusScope {
             Text {
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
-                text: "두 손가락 제스처"
+                text: pairPad.triple ? "세 손가락 제스처" : "두 손가락 제스처"
                 color: view.theme.ink
                 font.family: view.theme.fontFamily
                 font.pixelSize: view.theme.typeScale.control
@@ -438,9 +450,9 @@ FocusScope {
             Text {
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
-                text: (pairPad.inAvailable ? "오므리기 · " + (pairPad.inAction === "close" ? "닫기" : "뒤로가기") : "")
+                text: (pairPad.inAvailable ? (pairPad.triple?"왼쪽 · ":"오므리기 · ")+pairPad.actionLabel(pairPad.inAction) : "")
                     + (pairPad.inAvailable && pairPad.outAvailable ? "\n" : "")
-                    + (pairPad.outAvailable ? "벌리기 · " + (pairPad.outAction === "apps" ? "앱 보관함" : "제어 센터") : "")
+                    + (pairPad.outAvailable ? (pairPad.triple?"오른쪽 · ":"벌리기 · ")+pairPad.actionLabel(pairPad.outAction) : "")
                 color: view.theme.secondary
                 font.family: view.theme.fontFamily
                 font.pixelSize: view.theme.typeScale.caption
@@ -449,7 +461,7 @@ FocusScope {
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
                 text: (pairPad.candidate < 0 && pairPad.inAvailable) || (pairPad.candidate > 0 && pairPad.outAvailable)
-                    ? "두 손가락을 놓아 실행" : "두 손가락을 함께 이동"
+                    ? "모든 손가락을 놓아 실행" : (pairPad.triple?"세 손가락을 함께 이동":"두 손가락을 함께 이동")
                 color: view.theme.berry
                 font.family: view.theme.fontFamily
                 font.pixelSize: view.theme.typeScale.caption

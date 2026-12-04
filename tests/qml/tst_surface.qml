@@ -152,6 +152,31 @@ Item {
             tryCompare(state, "page", "apps");
             compare(pad.visible, false);
         }
+        function test_local_three_finger_pad_is_exclusive_and_release_only() {
+            const pad=findChild(surface,"sheetPairPad");
+            theme.reducedMotion=true;
+            theme.motionOverrides={sheetContactMode:"three",sheetThreeLeftAction:"close",sheetThreeRightAction:"apps",
+                sheetPinchInAction:"close",sheetPinchOutAction:"apps"};
+            tryCompare(pad,"visible",true);
+            verify(pad.triple);
+            const x=pad.width/2-25,y=pad.height/2;
+            let touch=touchEvent(pad);
+            // Two contacts cannot trigger the pinch action in triple mode.
+            touch.press(0,pad,x-24,y).press(1,pad,x+24,y).commit();
+            touch.move(0,pad,x-8,y).move(1,pad,x+8,y).commit();
+            touch.release(0,pad,x-8,y).release(1,pad,x+8,y).commit();
+            compare(state.page,"controls");
+            touch=touchEvent(pad);
+            touch.press(0,pad,x-24,y).press(1,pad,x+24,y).press(2,pad,x,y+24).commit();
+            touch.move(0,pad,x+26,y).move(1,pad,x+74,y).move(2,pad,x+50,y+24).commit();
+            tryCompare(pad,"candidate",1);
+            touch.release(0,pad,x+26,y).stationary(1).stationary(2).commit();
+            compare(state.page,"controls");
+            touch.release(1,pad,x+74,y).stationary(2).commit();
+            compare(state.page,"controls");
+            touch.release(2,pad,x+50,y+24).commit();
+            tryCompare(state,"page","apps");
+        }
         function test_standalone_handle() {
             const handle = createTemporaryObject(standaloneHandle, root, {theme: theme});
             waitForRendering(handle);

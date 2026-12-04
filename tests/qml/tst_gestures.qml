@@ -353,6 +353,29 @@ Item {
             compare(Gesture.deviceSensitivity(1.5, 0.75, "touch", factors), {distance: 1.5, flick: 0.75});
             compare(Gesture.deviceSensitivity(NaN, Infinity, "touch", {touchDistance: NaN}), {distance: 1, flick: 1});
         }
+        function test_triple_swipe_coherence_reversal_and_release_policy() {
+            function points(dx,dy) { return [0,1,2].map(i=>({id:i,x:30+i*24+dx,y:40+dy})); }
+            const start=points(0,0), right=points(50,0), left=points(-50,0);
+            let s=Gesture.tripleUpdate(Gesture.pairIdle(),start.slice(0,1));
+            s=Gesture.tripleUpdate(s,start.slice(0,2));
+            s=Gesture.tripleUpdate(s,start);
+            s=Gesture.tripleUpdate(s,right);
+            compare(s.candidate,1);
+            s=Gesture.tripleUpdate(s,points(5,0));
+            compare(s.candidate,0);
+            s=Gesture.tripleUpdate(s,left);
+            compare(s.candidate,-1);
+            let release=Gesture.tripleUpdate(s,left.slice(0,2));
+            compare(release.action,0);
+            release=Gesture.tripleUpdate(release,left.slice(0,1));
+            compare(release.action,0);
+            compare(Gesture.tripleUpdate(release,[]).action,-1);
+            compare(Gesture.tripleUpdate(Gesture.tripleUpdate(release,left.slice(0,2)),[]).action,0);
+            compare(Gesture.tripleUpdate(Gesture.tripleUpdate(s,left.concat([{id:9,x:0,y:0}])),[]).action,0);
+            compare(Gesture.tripleUpdate(s,points(50,50)).candidate,0);
+            let spread=points(50,0); spread[0].x-=45;
+            compare(Gesture.tripleUpdate(s,spread).candidate,0);
+        }
         function test_pair_policy_requires_both_releases_and_rejects_extra_contacts() {
             function point(id,x,y) { return {id:id,x:x,y:y}; }
             const a = point(1,0,0), b = point(2,60,0), c = point(3,30,30);
