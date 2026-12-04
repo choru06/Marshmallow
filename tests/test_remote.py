@@ -8,7 +8,11 @@ import json
 import os
 from pathlib import Path
 import stat
+import subprocess
+import sys
 import tempfile
+import threading
+from collections import deque
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -174,6 +178,26 @@ class RemoteHelperTests(unittest.TestCase):
         self.assertNotIn("+f", cmd_win)
         self.assertIn("/w:1440", cmd_win)
         self.assertIn("/h:900", cmd_win)
+
+    def test_stderr_drain_does_not_block_verbose_child_and_keeps_bounded_tail(self):
+        tail = deque(maxlen=16)
+        child = subprocess.Popen(
+            [sys.executable, "-c",
+             "import sys; sys.stderr.write('x' * 1048576 + 'final error')"],
+            stderr=subprocess.PIPE, text=True, encoding="utf-8")
+        reader = threading.Thread(target=remote.drain_stderr, args=(child.stderr, tail),
+                                  daemon=True)
+        reader.start()
+        try:
+            self.assertEqual(child.wait(timeout=5), 0)
+            reader.join(timeout=2)
+            self.assertFalse(reader.is_alive())
+            self.assertLessEqual(len("".join(tail)), 65536)
+            self.assertTrue("".join(tail).endswith("final error"))
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=2)
 
     def test_connect_applies_and_restores_hdr_brightness_and_strips_payload_env(self):
         monitors = remote.merge_monitors(

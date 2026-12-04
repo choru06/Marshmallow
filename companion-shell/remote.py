@@ -7,6 +7,7 @@ keyboard shortcut forwarding, and optional per-output brightness compensation
 for Windows HDR hosts viewed on non-HDR screens. Passwords are never written to
 disk by this helper; they are read from stdin or stored via libsecret.
 """
+from collections import deque
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 sys.dont_write_bytecode = True
@@ -506,6 +508,19 @@ def explain_exit(exit_code, stderr_text):
     return False, "rdp-exit", f"원격 연결이 종료되었습니다 (코드 {exit_code})."
 
 
+def drain_stderr(stream, tail):
+    """Drain continuously so a verbose child cannot block on a full pipe."""
+    try:
+        with stream:
+            while True:
+                chunk = stream.read(4096)
+                if not chunk:
+                    break
+                tail.append(chunk)
+    except (OSError, ValueError):
+        pass
+
+
 def stop_child(process):
     if process is None or process.poll() is not None:
         return
@@ -630,7 +645,8 @@ def cmd_connect():
                 applied_brightness = wanted_brightness
 
     process = None
-    stderr_chunks = []
+    stderr_chunks = deque(maxlen=16)
+    stderr_reader = None
     brightness_restored = False
     try:
         emit({
@@ -654,6 +670,10 @@ def cmd_connect():
             env=env,
             start_new_session=True,
         )
+        if process.stderr is not None:
+            stderr_reader = threading.Thread(target=drain_stderr,
+                                             args=(process.stderr, stderr_chunks), daemon=True)
+            stderr_reader.start()
         try:
             process.stdin.write(password + "\n")
             process.stdin.flush()
@@ -686,11 +706,6 @@ def cmd_connect():
                 })
             time.sleep(0.15)
 
-        if process.stderr is not None:
-            try:
-                stderr_chunks.append(process.stderr.read() or "")
-            except OSError:
-                pass
         exit_code = process.wait(timeout=2) if process.poll() is None else process.returncode
     finally:
         try:
@@ -698,8 +713,11 @@ def cmd_connect():
         finally:
             if original_brightness is not None and target_output:
                 brightness_restored = set_output_brightness(target_output, original_brightness)
+            if stderr_reader is not None:
+                # A descendant might retain the pipe; cleanup must stay bounded.
+                stderr_reader.join(timeout=2)
 
-    stderr_text = "".join(stderr_chunks)
+    stderr_text = "".join(stderr_chunks.copy())
     if STOP_REQUESTED:
         ok, code, message = True, "disconnected", "원격 연결을 종료했습니다."
     else:
