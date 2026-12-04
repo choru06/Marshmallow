@@ -1017,7 +1017,7 @@ Scope {
                 return setOption(key, value);
             if (key === "curveX1") value = Math.min(value, Motion.value(currentOptions(), "curveX2"));
             if (key === "curveX2") value = Math.max(value, Motion.value(currentOptions(), "curveX1"));
-            if (key === "timelineCount") value = Math.round(value);
+            if (/^timeline(?:X|Y|Scale|Rotation|Opacity)?Count$/.test(key)) value = Math.round(value);
             const opacityMatch=/^timelineOpacityValue([1-6])$/.exec(key);
             if(opacityMatch){
                 const points=Motion.timelineTrackHandles(currentOptions(),"opacity");
@@ -1027,10 +1027,11 @@ Scope {
                     value=Motion.bounded(value,points[i+1],low,high);
                 }
             }
-            const match = /^timelineTime([1-6])$/.exec(key);
+            const match = /^timeline(X|Y|Scale|Rotation|Opacity)?Time([1-6])$/.exec(key);
             if (match) {
-                const handles = Motion.timelineHandles(currentOptions());
-                const i = (Number(match[1])-1)*2;
+                const axis=match[1] ? match[1].toLowerCase() : "master";
+                const handles = Motion.timelineTrackHandles(currentOptions(),axis);
+                const i = (Number(match[2])-1)*2;
                 if (i < handles.length) {
                     const low = i > 0 ? handles[i-2]+0.04 : 0.04;
                     const high = i+2 < handles.length ? handles[i+2]-0.04 : 0.96;
@@ -1063,6 +1064,10 @@ Scope {
         if (axis !== undefined && axis !== "master" && !Motion.timelineAxisKey(axis)) return false;
         const overrides = Motion.timelineEdit(currentOptions(), points, axis || "master", operation, index);
         return overrides !== null && setOption("motionOverrides", overrides);
+    }
+    function setMotionTimelineTiming(axis,detach) {
+        const next=Motion.timelineRetiming(currentOptions(),axis,detach===true);
+        return next!==null && setOption("motionOverrides",next);
     }
     function linkMotionTimeline(axis) {
         const key = Motion.timelineAxisKey(axis);

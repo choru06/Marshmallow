@@ -249,6 +249,31 @@ Item {
             compare(s.resolved.timelineEntryRotation,0);
             compare(s.fadeCurve(true),s.bezierCurve("fade"));
         }
+        function test_detached_timeline_times_counts_and_relink() {
+            let settings={motionOverrides:{curve:"timeline"}};
+            const master=Motion.timelineHandles(settings);
+            settings.motionOverrides=Motion.timelineEdit(settings,master,"x");
+            const linked=Motion.timelineTrackHandles(settings,"x");
+            settings.motionOverrides=Motion.timelineRetiming(settings,"x",true);
+            verify(Motion.timelineDetached(settings,"x"));
+            compare(Motion.timelineTrackHandles(settings,"x"),linked);
+            const custom=[0.12,0.4,0.32,1.2,0.65,0.8,0.9,1.05];
+            settings.motionOverrides=Motion.timelineEdit(settings,custom,"x");
+            compare(Motion.timelineTrackHandles(settings,"x"),custom);
+            compare(Motion.timelineHandles(settings),master);
+            const added=Motion.addTimelineKey(master);
+            settings.motionOverrides=Motion.timelineEdit(settings,added.points,"master","insert",added.index/2);
+            compare(Motion.timelineTrackHandles(settings,"x"),custom);
+            const before=Motion.timelineCurve(custom);
+            settings.motionOverrides=Motion.timelineRetiming(settings,"x",false);
+            verify(!Motion.timelineDetached(settings,"x"));
+            const relink=Motion.timelineTrackHandles(settings,"x");
+            for(let i=0;i<relink.length;i+=2){
+                compare(relink[i],added.points[i]);
+                fuzzyCompare(relink[i+1],Motion.timelineSample(before,relink[i]),0.000001);
+            }
+            compare(Motion.importRecipe(Motion.exportRecipe(settings,"tracks")).motionOverrides,settings.motionOverrides);
+        }
         function test_independent_timeline_tracks_share_keys_and_keep_role_isolation() {
             let settings = {motionOverrides:{curve:"timeline"}};
             const base = Motion.timelineHandles(settings);

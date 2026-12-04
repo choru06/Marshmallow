@@ -179,6 +179,37 @@ Item {
             tryCompare(preview,"playing",false,2500);
             compare(preview.poseRotation,0);
         }
+        function test_detached_timeline_editor_add_drag_and_undo() {
+            config.setMotionOption("curve","timeline");
+            settleSettings();
+            const editor=part("motionCustomCurveEditor"), input=part("motionCurveEditorInput");
+            const master=editor.points.slice();
+            editor.trackAxis="x";
+            config.setMotionTimeline(editor.points,"x");
+            settleSettings();
+            tap("motionTimelineTimeLink");
+            verify(editor.detached);
+            tap("motionTimelineAdd");
+            compare(editor.handleCount,4);
+            const old=editor.points.slice();
+            show(input);
+            mousePress(input,editor.plotX(old[0]),editor.plotY(old[1]));
+            mouseMove(input,editor.plotX(0.12),editor.plotY(-0.1),30,Qt.LeftButton);
+            mouseRelease(input,editor.plotX(0.12),editor.plotY(-0.1));
+            settleSettings();
+            fuzzyCompare(editor.points[0],0.12,0.02);
+            editor.trackAxis="master";
+            compare(editor.points,master);
+            editor.trackAxis="x";
+            tap("motionTimelineTimeLink");
+            verify(!editor.detached);
+            compare(editor.handleCount,3);
+            config.undoMotion();
+            settleSettings();
+            verify(editor.detached);
+            compare(editor.handleCount,4);
+            fuzzyCompare(editor.points[0],0.12,0.02);
+        }
         function test_independent_timeline_track_edit_and_link_history() {
             config.setMotionOption("curve","timeline");
             settleSettings();
@@ -1158,6 +1189,10 @@ Item {
                 settleSettings();
                 waitForRendering(studio);
                 verify(editor.independent);
+                config.setMotionTimelineTiming(axis,true);
+                settleSettings();
+                waitForRendering(studio);
+                verify(editor.detached);
                 for (const entry of Recipes.controls.filter(e=>e.group===group)) {
                     const slider=part("motion-"+entry.key), p=slider.mapToItem(studio,0,0);
                     verify(slider.visible && slider.width>=48 && slider.height>=48,entry.key);
