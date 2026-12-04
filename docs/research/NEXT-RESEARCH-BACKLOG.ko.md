@@ -2,7 +2,7 @@
 
 2026-12-04 · [상위 전략](../OS-TECHNOLOGY-STRATEGY.ko.md) · [연구 목록](README.ko.md)
 
-현재까지 22개 후속 연구는 공개 자료와 기존 소스, 제한된 산술/합성/로컬 fixture를 비교했다. 본 문서는 다음 연구 후보와 착수/중단 기준이며, 아래 진행 기록으로 완료 수준을 구분한다. 실제 구현·벤치마크를 완료했다고 표시하지 않는다.
+현재까지 27개 후속 연구는 공개 자료와 기존 소스, 제한된 산술/합성/로컬 fixture를 비교했다. 본 문서는 다음 연구 후보와 착수/중단 기준이며, 아래 진행 기록으로 완료 수준을 구분한다. 실제 구현·벤치마크를 완료했다고 표시하지 않는다.
 
 ## 1. 다음 연구 순위 — REA 없이 진행 가능
 
@@ -49,6 +49,18 @@
 | [터미널](TERMINAL-PTY-STREAM-LIFECYCLE.ko.md) | 실제 PTY resize/exit 및 incremental UTF-8 | 공개 terminal engine 선택, parser corpus, QML·IME/접근성 |
 
 다음 독립 연구로는 실제 #15/#16 app contract를 사용한 integration fixture, persistent SQLite index의 update/crash/rebuild, 입력 시간축 및 좌표/pen pressure, QML binding/cache lifetime, 테마 패키지/서명과 path traversal, compositor API 비교 및 libcosmic/libadwaita responsive toolkit을 추천한다. 실제 Qt/Wayland 환경이 없는 상태에서는 물리 화면·GPU·Orca·pen 성능의 결과를 만들어 내지 않는다.
+
+## 2.2. 5차 연구 진행 상태
+
+| 연구 | 추가 증거 | 다음 gate |
+| --- | --- | --- |
+| [FTS5 일관성](FTS-PERSISTENCE-CONSISTENCY.ko.md) | 실제 persistent WAL/reader snapshot/rollback/child 종료/rebuild | watcher reconcile, 실제 provider 및 disk/동시성 측정 |
+| [테마 ZIP](THEME-ARCHIVE-PREFLIGHT.ko.md) | 실제 12개 ZIP 사전 판정 | bounded extractor, asset parser, TUF trust 및 원복 |
+| [Native Intent](NATIVE-INTENT-SOURCE-VERIFICATION.ko.md) | #16 실제 두 원본 파일 blob hash 확인 후 19/19 시험 | #15와 실제 app IPC, 승인 UI/권한 격리 |
+| [펜 입력](PEN-INPUT-PREDICTION.ko.md) | prediction/pressure/rotation 모델, 급반전 worst-case 확인 | 실제 pen/Qt/libinput, visual-only A/B, compositor presentation |
+| [텍스처 캐시](TEXTURE-CACHE-RESOURCE-LIFETIME.ko.md) | 실제 PNG decoded bytes, 2/4MiB LRU 모델 | Qt/QSG renderer 수명, 실제 GPU/RSS/PSS, 24시간 시험 |
+
+다음 독립 연구 우선순위: (1) #15 실제 strict protocol parser와 기존 theme approval/undo 검증 및 #16 transport adapter RFC, (2) 실제 #16 NotesStore 동시 편집·revision 충돌/복구 테스트, (3) MallowKit 실제 theme token/대비 및 adaptive layout 계약과 libadwaita/libcosmic 비교, (4) Compositor capability/API source matrix (KWin/Niri/Hyprland/Wayfire/Labwc) 및 #14 최신 변경 반영, (5) Linux inotify overflow/rename/watch lifetime와 파일 검색 동기화, (6) ICC/OCIO 색 변환의 독립 fixture, (7) systemd 서비스 장애 복구 및 Linux PSS 계측 fixture. 물리 GPU·태블릿·Wayland/Orca는 실제 환경이 필요한 별도 gate로 유지한다.
 
 ## 3. 공개 소스 연구의 깊이를 올리는 방식
 
