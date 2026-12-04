@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! wl_output v4 read-only telemetry. Publish only complete done batches.
-use crate::display_detail;
-use serde_json::Value;
-use std::collections::BTreeSet;
-use wayland_client::{WEnum,protocol::wl_output};
+use crate::{display_detail,invalid};
+use serde_json::{json,Value};
+use std::{collections::{BTreeMap,BTreeSet},io};
+use wayland_client::{Connection,Dispatch,QueueHandle,WEnum,protocol::{wl_output,wl_registry}};
 
 #[derive(Clone,Default)]
 struct Data {
@@ -66,6 +66,59 @@ pub(crate) fn details<'a>(outputs:impl Iterator<Item=&'a OutputState>)->Option<V
     rows.sort_by(|a,b|a["name"].as_str().cmp(&b["name"].as_str()));
     Some(rows)
 }
+#[derive(Default)]
+struct Feed {
+    outputs:BTreeMap<u32,(wl_output::WlOutput,OutputState)>,
+    failed:bool,
+}
+impl Dispatch<wl_registry::WlRegistry,()> for Feed {
+    fn event(s:&mut Self,r:&wl_registry::WlRegistry,event:wl_registry::Event,_:&(),_:&Connection,q:&QueueHandle<Self>) {
+        match event {
+            wl_registry::Event::Global{name,interface,version} if interface=="wl_output" && version>=4 => {
+                if s.outputs.len()>=128 || s.outputs.contains_key(&name) {s.failed=true;return;}
+                s.outputs.insert(name,(r.bind::<wl_output::WlOutput,_,_>(name,4,q,name),OutputState::default()));
+            }
+            wl_registry::Event::GlobalRemove{name} => {
+                if let Some((output,_))=s.outputs.remove(&name) {output.release();}
+            }
+            _=>()
+        }
+    }
+}
+impl Dispatch<wl_output::WlOutput,u32> for Feed {
+    fn event(s:&mut Self,_:&wl_output::WlOutput,event:wl_output::Event,name:&u32,_:&Connection,_:&QueueHandle<Self>) {
+        if let Some((_,output))=s.outputs.get_mut(name){output.event(event);}
+    }
+}
+fn display_record<'a>(outputs:impl Iterator<Item=&'a OutputState>)->Value {
+    // A newly announced output is not visible until its first done.
+    match details(outputs.filter(|state|state.current.is_some())) {
+        Some(rows)=>json!({"version":1,"kind":"display","ok":true,"displays":rows}),
+        None=>json!({"version":1,"kind":"display","ok":false,"displays":[]})
+    }
+}
+/// Event-driven display service, independent of any privileged window protocol.
+/// A separate connection is necessary to keep output telemetry alive even if
+/// a window-management adapter disconnects or is denied permission.
+pub fn stream_displays(mut emit:impl FnMut(&Value)->io::Result<()>)->io::Result<()> {
+    let transport=|error:wayland_client::DispatchError|io::Error::other(error.to_string());
+    let connection=Connection::connect_to_env().map_err(|e|io::Error::other(e.to_string()))?;
+    let mut queue=connection.new_event_queue::<Feed>();
+    let _registry=connection.display().get_registry(&queue.handle(),());
+    let mut state=Feed::default();
+    queue.roundtrip(&mut state).map_err(transport)?;
+    queue.roundtrip(&mut state).map_err(transport)?;
+    let mut last=None;
+    loop {
+        if state.failed{return Err(invalid());}
+        let next=display_record(state.outputs.values().map(|(_,output)|output));
+        if last.as_ref()!=Some(&next) {
+            emit(&next)?;
+            last=Some(next);
+        }
+        queue.blocking_dispatch(&mut state).map_err(transport)?;
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -89,6 +142,10 @@ mod tests {
         assert_eq!(output.detail().unwrap()["scale"],1.0);
         assert_eq!(output.detail().unwrap()["width"],2560);
         assert!(details([&output,&output].into_iter()).is_none());
+        let pending=OutputState::default();
+        assert_eq!(display_record([&output,&pending].into_iter())["displays"].as_array().unwrap().len(),1);
+        assert_eq!(display_record([&pending].into_iter())["displays"],json!([]));
+        assert_eq!(display_record([&output,&output].into_iter())["ok"],false);
         output.event(wl_output::Event::Mode{flags:WEnum::Value(wl_output::Mode::Current),width:0,height:0,refresh:0});
         output.event(wl_output::Event::Done);
         assert!(output.detail().is_none());

@@ -253,3 +253,17 @@ test("Wayland output buffer scale is explicitly distinguished from fractional UI
         assert.equal(decode({...record,displays:[{...display,scale:1.5}]}).displays,undefined);
     }
 });
+
+
+test("standalone display feed remains separate and topology wins over stale native rows",()=>{
+    const standard={name:"DP-1",width:1920,height:1080,refreshHz:60,scale:2,transform:"normal",scaleKind:"integer-buffer"};
+    const native={name:"DP-1",width:1920,height:1080,refreshHz:60.01,scale:1.25,transform:"normal"};
+    const service={version:1,kind:"display",ok:true,displays:[standard]};
+    assert.equal(context.decodeDisplayService(service)[0].scaleKind,"integer-buffer");
+    assert.equal(context.decodeDisplayService({...service,ok:false}),null);
+    assert.equal(context.decodeDisplayService({...service,displays:[{...standard,scale:1.5}]}),null);
+    assert.equal(context.mergeDisplayRows([native],[standard])[0].scale,1.25);
+    assert.equal(context.mergeDisplayRows([{...native,width:2560}],[standard])[0].scale,2);
+    assert.equal(context.mergeDisplayRows([native],[]).length,0);
+    assert.equal(context.mergeDisplayRows([native],null)[0].scale,1.25);
+});

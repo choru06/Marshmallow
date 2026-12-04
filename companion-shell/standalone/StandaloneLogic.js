@@ -159,18 +159,24 @@ function canWindowAction(row, verb, caps) {
     return !flags[verb] || row[flags[verb]] !== false;
 }
 function decodeDisplays(v) {
-    if (!v.capabilities.includes("display-details") || !["hyprland","niri","kwin","labwc"].includes(v.backend)
-            || !Array.isArray(v.displays) || v.displays.length > 128) return null;
+    if (!v.capabilities.includes("display-details") || !["hyprland","niri","kwin","labwc"].includes(v.backend)) return null;
+    return decodeDisplayRows(v.displays,v.outputs,["kwin","labwc"].includes(v.backend));
+}
+function decodeDisplayService(v) {
+    if (!v || v.version !== 1 || v.kind !== "display" || v.ok !== true) return null;
+    return decodeDisplayRows(v.displays,null,true);
+}
+function decodeDisplayRows(displays,outputs,integerBuffer) {
+    if (!Array.isArray(displays) || displays.length > 128) return null;
     const names = new Set(), rows = [];
-    for (const row of v.displays) {
+    for (const row of displays) {
         if (!row || typeof row.name !== "string" || !row.name || row.name.length > 128
-                || /[\x00-\x1f\x7f]/.test(row.name) || names.has(row.name) || !v.outputs.includes(row.name)
+                || /[\x00-\x1f\x7f]/.test(row.name) || names.has(row.name) || (outputs !== null && !outputs.includes(row.name))
                 || ![row.width,row.height].every(n=>Number.isInteger(n) && n>=1 && n<=65535)
                 || !Number.isFinite(row.scale) || row.scale<0.1 || row.scale>16
                 || !Number.isFinite(row.refreshHz) || row.refreshHz<0.1 || row.refreshHz>1000
                 || !["normal","90","180","270","flipped","flipped-90","flipped-180","flipped-270"].includes(row.transform)) return null;
         names.add(row.name);
-        const integerBuffer = ["kwin","labwc"].includes(v.backend);
         if (integerBuffer && (row.scaleKind !== "integer-buffer" || !Number.isInteger(row.scale))) return null;
         if (!integerBuffer && row.scaleKind !== undefined) return null;
         const normalized={name:row.name,width:row.width,height:row.height,scale:row.scale,refreshHz:row.refreshHz,transform:row.transform};
@@ -178,6 +184,16 @@ function decodeDisplays(v) {
         rows.push(normalized);
     }
     return rows;
+}
+// The independent Wayland feed establishes the live output topology. Use
+// compositor-specific fractional scale only when the reported mode agrees.
+function mergeDisplayRows(native,wayland) {
+    if (wayland === null) return native;
+    return wayland.map(row=>{
+        const match=native.find(n=>n.name===row.name && n.width===row.width && n.height===row.height
+            && n.transform===row.transform && Math.abs(n.refreshHz-row.refreshHz)<0.05);
+        return match || row;
+    });
 }
 function validWorkspaceRef(id, backend) {
     if (typeof id !== "string") return false;

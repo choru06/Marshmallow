@@ -68,6 +68,7 @@ pub mod kwin;
 pub mod labwc;
 pub mod ext_toplevel;
 mod wayland_outputs;
+pub use wayland_outputs::stream_displays;
 
 pub trait WindowBackend: Send + Sync {
     fn name(&self) -> &'static str { "hyprland" }

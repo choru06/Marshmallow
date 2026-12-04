@@ -119,6 +119,24 @@ fn run() -> io::Result<u8> {
     if devices {
         thread::spawn(move || services::run(emit,radio_receiver));
     }
+    if env::args().any(|arg|arg=="--displays") {
+        thread::spawn(|| {
+            let mut delay=RETRY_MIN;
+            loop {
+                let start=Instant::now();
+                let mut broken=false;
+                let _=marshmallow_daemon::stream_displays(|record| {
+                    let result=emit(record);
+                    broken=result.is_err();
+                    result
+                });
+                if broken || emit(&serde_json::json!({"version":1,"kind":"display","ok":false,"displays":[]})).is_err(){return;}
+                let (wait,next)=reconnect_delays(delay,start.elapsed()>=STABLE_CONNECTION);
+                thread::sleep(wait);
+                delay=next;
+            }
+        });
+    }
     let mut delay = RETRY_MIN;
     let mut epoch = 0u32;
     loop {

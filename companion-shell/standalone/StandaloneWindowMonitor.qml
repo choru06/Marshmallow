@@ -24,7 +24,8 @@ QtObject {
     readonly property var windows: ready ? snapshot.windows.map(row => Object.assign({}, row, {output: row.output || Logic.outputForGeometry(row.geometry, Quickshell.screens)})) : []
     readonly property var capabilities: ready ? snapshot.capabilities : []
     readonly property var workspaces: ready ? (snapshot.workspaces || []) : []
-    readonly property var displays: ready ? (snapshot.displays || []) : []
+    property var displayRecords: null
+    readonly property var displays: Logic.mergeDisplayRows(ready ? (snapshot.displays || []) : [],displayRecords)
     readonly property string activeAppId: ready ? snapshot.activeAppId : ""
     readonly property string activeOutput: ready ? (snapshot.activeOutput || (windows.find(row => row.active) || {}).output || "") : ""
     function stateForOutput(output) { return Logic.activeWindowState(windows, output); }
@@ -109,6 +110,7 @@ QtObject {
         terminating = true;
         connectionState = "restarting";
         connectionDetail = message;
+        displayRecords = null;
         deviceRecords = ({});
         radioControls = ({});
         invalidate(message);
@@ -132,6 +134,7 @@ QtObject {
         initialDeadline.stop();
         stableTimer.stop();
         launchCheck.stop();
+        displayRecords = null;
         deviceRecords = ({});
         radioControls = ({});
         connectionState = "restarting";
@@ -158,6 +161,7 @@ QtObject {
         }
         let value;
         try { value = JSON.parse(line); } catch (_) { stopUnresponsive("창 데몬 응답 형식이 올바르지 않습니다."); return; }
+        if (value && value.kind === "display") { displayRecords = Logic.decodeDisplayService(value); return; }
         if (value && value.kind === "device") { updateDevice(value); return; }
         if (value && value.kind === "device-action") {
             if (radioBusy && value.requestId === pending && value.service === pendingService) {
@@ -303,7 +307,7 @@ QtObject {
     readonly property string expectedBackend: Quickshell.env("MARSHMALLOW_COMPOSITOR") || ""
     readonly property string executable: Quickshell.env("MARSHMALLOW_DAEMON") || "marshmallow-daemon"
     readonly property Process helper: Process {
-        command: [monitor.executable, "--interactive", "--devices"]
+        command: [monitor.executable, "--interactive", "--devices", "--displays"]
         stdinEnabled: true
         objectName: "standaloneDaemon"
         running: false

@@ -77,6 +77,23 @@ QtObject {
     def action(self):
         return call(self.monitor, "windowAction", "close", "0xabc", None, None)
 
+    def test_display_feed_survives_window_protocol_failure_and_clears_on_daemon_exit(self):
+        display={"name":"DP-1","width":1920,"height":1080,"refreshHz":60,"scale":2,
+                 "transform":"normal","scaleKind":"integer-buffer"}
+        self.accept({"version":1,"kind":"display","ok":True,"displays":[display]})
+        self.assertFalse(prop(self.monitor,"ready"))
+        self.assertEqual(prop(self.monitor,"displays"),[display])
+        self.accept({**SNAPSHOT,"sessionEpoch":1})
+        self.accept({"version":1,"backend":"hyprland","ok":False,
+                     "error":"window-protocol-unavailable","sessionEpoch":1})
+        self.assertFalse(prop(self.monitor,"ready"))
+        self.assertEqual(prop(self.monitor,"displays"),[display])
+        self.accept({"version":1,"kind":"display","ok":True,"displays":[{**display,"scale":1.5}]})
+        self.assertEqual(prop(self.monitor,"displays"),[])
+        self.accept({"version":1,"kind":"display","ok":True,"displays":[display]})
+        self.worker.setProperty("running",False)
+        self.assertEqual(prop(self.monitor,"displays"),[])
+
     def test_crash_clears_snapshot_and_never_replays_action(self):
         self.accept(SNAPSHOT)
         self.assertTrue(prop(self.monitor,"ready"))
