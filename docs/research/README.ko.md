@@ -38,8 +38,13 @@ REA나 폐쇄 바이너리 없이 공개 소스, 공식 API, 명세 및 마시�
 | [30 inotify 파일 감시](INOTIFY-INDEX-RECONCILIATION.ko.md) | 실제 kernel rename/one-sided move/watch lifetime/queue overflow | WATCH-01–04: scope 및 재대조/FTS 동기화 |
 | [31 컴포지터 기능 매트릭스](COMPOSITOR-CAPABILITY-SOURCE-MATRIX.ko.md) | #14 최신 26b9c16 Rust 6개 모듈의 정적 계약 | COMP-S01–05: cargo/실제 5개 세션 |
 | [32 ICC 색 관리](COLOR-PIPELINE-ICC-FIXTURE.ko.md) | 실제 LittleCMS 8색 RGB→LAB→RGB, PNG ICC 보존, transfer 계산 | COLOR-01–04: 고정밀도/OCIO/실제 출력 |
+| [33 실제 AI 도메인 통합](AI-DOMAIN-INTEGRATION-FIXTURE.ko.md) | #15/#16 원본 재검증, Runtime/CalculatorSession 함께 실행 14/14 | AI-I02: authenticated IPC 및 UI 승인 |
+| [34 inotify→FTS 통합](SEARCH-WATCHER-INTEGRATION-FIXTURE.ko.md) | 실제 폴더·WAL·FTS, queue overflow 후 최종 파일 검색 성공 | WATCH-I01–03: 동시 scan·scope·대규모 실험 |
+| [35 Landlock 지원 탐지](LANDLOCK-RUNTIME-CAPABILITY.ko.md) | 실제 ABI probe ENOSYS, child no_new_privs=1 | AI-B05: 지원 환경에서 실제 enforcement |
+| [36 pidfd 프로세스 수명](PROCESS-SUPERVISION-PIDFD.ko.md) | 실제 child 정상/오류 종료 및 SIGTERM | REC-P01–04: systemd 및 실제 서비스 supervision |
+| [37 PSS/RSS 계측](MEMORY-PSS-BASELINE-FIXTURE.ko.md) | 실제 32MiB child 할당 전후 smaps_rollup | RES-M01–03: 실제 shell/GPU 및 장시간 측정 |
 
-**[다음 기술 연구 백로그](NEXT-RESEARCH-BACKLOG.ko.md)** — 17개 공개 연구 후보 및 이번 후속 검증 이후의 상태 및 6차 연구 후 남은 과제의 우선순위/환경/완료 증거 및 나중에 REA가 유용할 수 있는 상용 기술 후보.
+**[다음 기술 연구 백로그](NEXT-RESEARCH-BACKLOG.ko.md)** — 17개 공개 연구 후보 및 이번 후속 검증 이후의 상태 및 7차 연구 후 남은 과제의 우선순위/환경/완료 증거 및 나중에 REA가 유용할 수 있는 상용 기술 후보.
 
 ## 착수 순서
 
