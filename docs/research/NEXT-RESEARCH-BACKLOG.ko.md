@@ -2,7 +2,7 @@
 
 2026-12-04 · [상위 전략](../OS-TECHNOLOGY-STRATEGY.ko.md) · [연구 목록](README.ko.md)
 
-현재까지 17개 후속 연구는 공개 자료와 기존 소스, 제한된 산술/합성/로컬 fixture를 비교했다. 본 문서는 다음 연구 후보와 착수/중단 기준이며, 아래 진행 기록으로 완료 수준을 구분한다. 실제 구현·벤치마크를 완료했다고 표시하지 않는다.
+현재까지 22개 후속 연구는 공개 자료와 기존 소스, 제한된 산술/합성/로컬 fixture를 비교했다. 본 문서는 다음 연구 후보와 착수/중단 기준이며, 아래 진행 기록으로 완료 수준을 구분한다. 실제 구현·벤치마크를 완료했다고 표시하지 않는다.
 
 ## 1. 다음 연구 순위 — REA 없이 진행 가능
 
@@ -37,6 +37,18 @@
 | [프레임](FRAME-SCHEDULING-AND-JANK.ko.md) | KWin 공개 소스와 AOSP/Qt/Wayland, queue 모델 | 실제 Qt/compositor 로그, #11 진단 연동, 물리 출력·입력 지연 |
 
 이 다섯 항목은 문헌/소스 및 일부 독립 fixture 단계까지 진전했으며 통합 및 실기기 단계는 아직 열려 있다. 나머지 연구 후보는 이 문서의 우선순위를 유지한다. 다음 독립 연구 후보는 MallowKit 접근성/IME, 실제 shader/asset parser fixture, Live Activities producer 상태 계약 및 배포 failure harness를 우선한다.
+
+## 2.1. 4차 연구 진행 상태
+
+| 연구 | 추가 증거 | 다음 gate |
+| --- | --- | --- |
+| [재질·블러](MATERIAL-BLUR-ALPHA-BUDGET.ko.md) | 실제 SciPy CPU direct/separable 비교, premultiplied alpha | 기존 #11 QSB pixel fixture에서 투명 경계·분수 DPR, GPU 및 native blur A/B |
+| [접근성](ACCESSIBILITY-SEMANTICS-GRAPHEMES.ko.md) | #16 표준 Control 및 adaptive 구조 확인, 7개 Unicode segmentation | 실제 Qt tree/Orca/IME/focus, semantic broker |
+| [아일랜드](ISLAND-ACTIVITY-LIFECYCLE.ko.md) | 12개 producer lifecycle assertion | 기존 Timer/Media/Island adapter 통합, 실제 KDE/Blender producer |
+| [3D](GLTF-ACCESSOR-VALIDATION.ko.md) | 실제 GLB CPU decode + 10개 제한 검사 | 참조 validator와 corpus, 외부 URI/worker sandbox, GPU 렌더 |
+| [터미널](TERMINAL-PTY-STREAM-LIFECYCLE.ko.md) | 실제 PTY resize/exit 및 incremental UTF-8 | 공개 terminal engine 선택, parser corpus, QML·IME/접근성 |
+
+다음 독립 연구로는 실제 #15/#16 app contract를 사용한 integration fixture, persistent SQLite index의 update/crash/rebuild, 입력 시간축 및 좌표/pen pressure, QML binding/cache lifetime, 테마 패키지/서명과 path traversal, compositor API 비교 및 libcosmic/libadwaita responsive toolkit을 추천한다. 실제 Qt/Wayland 환경이 없는 상태에서는 물리 화면·GPU·Orca·pen 성능의 결과를 만들어 내지 않는다.
 
 ## 3. 공개 소스 연구의 깊이를 올리는 방식
 
