@@ -329,7 +329,7 @@ Scope {
     AppLaunch.AppLauncher {
         id: pinnedLauncher
         dark: scene.theme.isDark === true
-        onLaunchFailed: message => scene.showNotice(message)
+        onLaunchFailed: message => { scene.clearLaunchAnchor(); scene.showNotice(message); }
     }
     function togglePinned(entry) {
         // The pending list, so two quick pins keep both.
@@ -360,6 +360,7 @@ Scope {
                 : !!windowState.item && windowState.item.activateApp(row.running);
             if (shown) return;
         }
+        scene.trackFirstLaunch(row,source);
         pinnedLauncher.launch(row.entry, scene.theme.styleApps, scene.theme.flavour);
     }
     Loader { id: battery; source: Qt.resolvedUrl("BatteryState.qml") }
@@ -372,6 +373,54 @@ Scope {
     // every output through shell.qml. Null where it is not available.
     property var taskMonitor: null
     readonly property var runningCounts: taskMonitor && taskMonitor.appCounts ? taskMonitor.appCounts : ({})
+    // One bounded in-memory observation per output. Only a permanently
+    // visible dock can safely publish a new task's delegate after launch.
+    property var pendingLaunchAnchor: null
+    readonly property bool launchAnchorAvailable: dockPinned && dockShown && !fullscreenWindow
+        && page==="" && dockMotion.resolved.dockWindowAnchor && !!taskMonitor
+        && typeof taskMonitor.publishAppAnchor==="function"
+    function clearLaunchAnchor() {
+        pendingLaunchAnchor=null;
+        launchAnchorExpiry.stop();
+    }
+    function trackFirstLaunch(row,source) {
+        clearLaunchAnchor();
+        const id=Motion.launchAnchorId(row && row.entry && row.entry.id);
+        if(!launchAnchorAvailable || !source || !source.visible || !id || row.running
+            || Motion.launchAnchorDecision({id:id,until:Date.now()+5000},runningCounts,Date.now(),true)!=="wait")
+            return;
+        pendingLaunchAnchor={id:id,until:Date.now()+5000,source:source,monitor:taskMonitor,
+            output:[outputRect.x,outputRect.y,outputRect.width,outputRect.height]};
+        launchAnchorExpiry.restart();
+    }
+    function observeLaunchAnchor() {
+        const request=pendingLaunchAnchor;
+        if(!request) return;
+        const decision=Motion.launchAnchorDecision(request,runningCounts,Date.now(),launchAnchorAvailable
+            && request.monitor===taskMonitor && JSON.stringify(request.output)===JSON.stringify(
+                [outputRect.x,outputRect.y,outputRect.width,outputRect.height]));
+        if(decision==="wait") return;
+        clearLaunchAnchor();
+        if(decision!=="observed") return;
+        const source=request.source;
+        if(!source || !source.visible || !source.row || Motion.launchAnchorId(source.row.entry.id)!==request.id
+            || source.width<=0 || source.height<=0) return;
+        const point=source.mapToItem(pinnedScroll,0,0);
+        if(point.x<0 || point.y<0 || point.x+source.width>pinnedScroll.width+0.01
+            || point.y+source.height>pinnedScroll.height+0.01) return;
+        taskMonitor.publishAppAnchor(request.id,outputRect,source);
+    }
+    onRunningCountsChanged: observeLaunchAnchor()
+    onLaunchAnchorAvailableChanged: if (!launchAnchorAvailable) clearLaunchAnchor()
+    onTaskMonitorChanged: clearLaunchAnchor()
+    onOutputRectChanged: clearLaunchAnchor()
+    Timer {
+        id: launchAnchorExpiry
+        objectName: "dockLaunchAnchorExpiry"
+        interval: 5000
+        repeat: false
+        onTriggered: scene.clearLaunchAnchor()
+    }
     readonly property bool canCloseApps: !!taskMonitor && typeof taskMonitor.closeApp === "function"
     readonly property rect outputRect: Qt.rect(Number(targetScreen.x) || 0, Number(targetScreen.y) || 0,
                                                Number(targetScreen.width) || 0, Number(targetScreen.height) || 0)
@@ -1660,12 +1709,14 @@ Scope {
                                 readonly property int windowCount: row.running === "" ? 0
                                     : Math.max(1, Number(scene.runningCounts[row.running]) || 1)
                                 readonly property real indicatorWidth: windowCount >= 2 ? 6 : windowCount === 1 ? 14 : 4
+                                readonly property bool launchPending: !!scene.pendingLaunchAnchor
+                                    && scene.pendingLaunchAnchor.id===Motion.launchAnchorId(row.entry.id)
                                 Layout.preferredWidth: dock.buttonSize
                                 Layout.preferredHeight: dock.buttonSize
                                 padding: 0
                                 focusPolicy: Qt.StrongFocus
                                 Accessible.name: row.entry.name + (windowCount >= 2 ? ", 창 " + windowCount + "개 열림"
-                                                                   : row.running ? ", 실행 중" : "")
+                                                                   : row.running ? ", 실행 중" : launchPending ? ", 실행 요청 중" : "")
                                 Keys.onReturnPressed: scene.launchPinned(row, pinned)
                                 Keys.onEnterPressed: scene.launchPinned(row, pinned)
                                 Keys.onMenuPressed: dock.showBubble(row.entry.name, pinned, row, "key")
@@ -1745,7 +1796,7 @@ Scope {
                                         anchors.horizontalCenterOffset: pinned.windowCount >= 2 ? -5 : 0
                                         anchors.bottom: parent.bottom
                                         anchors.bottomMargin: 1
-                                        opacity: pinned.row.running !== "" ? 1 : 0
+                                        opacity: pinned.row.running !== "" ? 1 : pinned.launchPending ? 0.55 : 0
                                         width: pinned.indicatorWidth
                                         Behavior on width {
                                             enabled: dockMotion.spatial && !runningIndicator.snappingMotion

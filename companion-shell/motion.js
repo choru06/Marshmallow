@@ -931,6 +931,20 @@ function boundaryVelocity(response, velocity) {
 // Only known local shell actions can be selected. No commands or arguments
 // are accepted from a recipe. Unknown values fall back to the old action.
 // Map only fixed native KWin action IDs, never user-supplied commands.
+// Match only the desktop entry's exact normalized task identity. Unknown
+// aliases are deliberately not guessed. First-window launch observation
+// is not a success report or proof of causation.
+function launchAnchorId(entryId) {
+    if(typeof entryId!=="string" || entryId.length>255) return "";
+    var id=entryId.toLowerCase().replace(/\.desktop$/,"");
+    return /^[a-z0-9][a-z0-9._-]*$/.test(id) ? id : "";
+}
+function launchAnchorDecision(pending,counts,now,available) {
+    if(!pending || !launchAnchorId(pending.id) || !Number.isFinite(pending.until)
+        || !Number.isFinite(now) || now>=pending.until || !available) return "cancel";
+    var count=counts && Object.prototype.hasOwnProperty.call(counts,pending.id) ? counts[pending.id] : 0;
+    return Number.isInteger(count)&&count>0 ? "observed" : "wait";
+}
 function workspaceShortcut(action) {
     return action==="workspacePrevious" ? "Switch to Previous Desktop"
         : action==="workspaceNext" ? "Switch to Next Desktop" : "";

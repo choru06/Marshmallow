@@ -583,6 +583,39 @@ Item {
             compare(part("dockMenuChoice-1").modelData[0], "pin");
             scene.taskMonitor = null;
         }
+        function test_first_launch_anchor_waits_for_exact_task_and_cancels() {
+            scene.taskMonitor=tasks;
+            testTheme.dockAutoHide=false;
+            testTheme.motionOverrides={dockWindowAnchor:"on"};
+            wait(120);
+            const source=part("pinned-test.app1");
+            mouseClick(source);
+            compare(scene.launches,1);
+            compare(tasks.anchorCalls.length,0);
+            verify(source.launchPending);
+            tasks.appCounts={"unrelated.app":1};
+            compare(tasks.anchorCalls.length,0);
+            verify(source.launchPending);
+            tasks.appCounts={"unrelated.app":1,"test.app1":1};
+            compare(tasks.anchorCalls.length,1);
+            compare(tasks.anchorCalls[0].id,"test.app1");
+            compare(source.launchPending,false);
+            tasks.appCounts={"test.app1":2};
+            compare(tasks.anchorCalls.length,1);
+            const second=part("pinned-test.app0");
+            mouseClick(second);
+            verify(second.launchPending);
+            testTheme.reducedMotion=true;
+            compare(second.launchPending,false);
+            tasks.appCounts={"test.app0":1,"test.app1":2};
+            compare(tasks.anchorCalls.length,1);
+            testTheme.reducedMotion=false;
+            testTheme.dockAutoHide=true;
+            scene.revealDock(false,true);
+            wait(120);
+            mouseClick(part("pinned-test.app2"));
+            compare(scene.pendingLaunchAnchor,null,"hidden dock must not publish late geometry");
+        }
         function test_native_window_anchor_precedes_activation_and_preserves_defaults() {
             scene.taskMonitor=tasks;
             tasks.appCounts={"test.app1":1};
