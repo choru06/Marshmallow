@@ -33,8 +33,13 @@ REA나 폐쇄 바이너리 없이 공개 소스, 공식 API, 명세 및 마시�
 | [25 실제 Native Intent 검증](NATIVE-INTENT-SOURCE-VERIFICATION.ko.md) | #16 두 원본 blob hash 일치, 19/19 실제 offline 시험 | AI-I01–03: #15 transport 및 host-only approval 연결 |
 | [26 펜·입력 예측](PEN-INPUT-PREDICTION.ko.md) | 3개 경로 23 sample, 7개 pressure, 24개 좌표 왕복 | INPUT-P01–05: visual-only 예측 및 실제 태블릿 |
 | [27 텍스처 캐시 수명](TEXTURE-CACHE-RESOURCE-LIFETIME.ko.md) | 실제 PNG decode 및 2/4MiB LRU 모델 | CACHE-01–05: Qt resource lifetime 및 실제 GPU/메모리 |
+| [28 실제 NotesStore 검증](NOTES-STORE-SOURCE-VERIFICATION.ko.md) | #16 원본 blob 일치, 실제 SQLite 두 연결 18/18 | NOTE-01–04: host/QML 초안 보존, backup/migration |
+| [29 실제 AI 프로토콜 검증](AI-PROTOCOL-SOURCE-VERIFICATION.ko.md) | #15 원본 3개 blob 일치, 실제 serve/Runtime 22/22 | AI-I01/02: #16과 host-only IPC 통합 |
+| [30 inotify 파일 감시](INOTIFY-INDEX-RECONCILIATION.ko.md) | 실제 kernel rename/one-sided move/watch lifetime/queue overflow | WATCH-01–04: scope 및 재대조/FTS 동기화 |
+| [31 컴포지터 기능 매트릭스](COMPOSITOR-CAPABILITY-SOURCE-MATRIX.ko.md) | #14 최신 26b9c16 Rust 6개 모듈의 정적 계약 | COMP-S01–05: cargo/실제 5개 세션 |
+| [32 ICC 색 관리](COLOR-PIPELINE-ICC-FIXTURE.ko.md) | 실제 LittleCMS 8색 RGB→LAB→RGB, PNG ICC 보존, transfer 계산 | COLOR-01–04: 고정밀도/OCIO/실제 출력 |
 
-**[다음 기술 연구 백로그](NEXT-RESEARCH-BACKLOG.ko.md)** — 17개 공개 연구 후보 및 이번 후속 검증 이후의 상태 및 5차 연구 후 남은 과제의 우선순위/환경/완료 증거 및 나중에 REA가 유용할 수 있는 상용 기술 후보.
+**[다음 기술 연구 백로그](NEXT-RESEARCH-BACKLOG.ko.md)** — 17개 공개 연구 후보 및 이번 후속 검증 이후의 상태 및 6차 연구 후 남은 과제의 우선순위/환경/완료 증거 및 나중에 REA가 유용할 수 있는 상용 기술 후보.
 
 ## 착수 순서
 
