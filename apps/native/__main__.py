@@ -7,7 +7,7 @@ from .core import FLAVOURS, ROOT
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("app", choices=("calculator", "gallery"))
+    parser.add_argument("app", choices=("calculator", "gallery", "notes"))
     parser.add_argument("--flavour", choices=FLAVOURS, default="Strawberry")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--dark", action="store_true")
@@ -19,7 +19,7 @@ def main(argv=None):
 
     from PySide6.QtGui import QFontDatabase, QGuiApplication
     from PySide6.QtQuickControls2 import QQuickStyle
-    from .host import AppHost, create_engine
+    from .host import make_host, create_engine
 
     QQuickStyle.setStyle("Basic")
     app = QGuiApplication([sys.argv[0]])
@@ -34,12 +34,16 @@ def main(argv=None):
             family = families[0] if families else ""
     family = family or app.font().family()
 
-    host = AppHost(options.flavour, options.dark, options.radius, options.reduced_motion, family, ai_demo=options.ai_demo)
+    host = make_host(options.app, options.flavour, options.dark, options.radius, options.reduced_motion, family, ai_demo=options.ai_demo)
     engine, url = create_engine(options.app, host)
     engine.load(url)
     if not engine.rootObjects():
         return 1
-    return app.exec()
+    try:
+        return app.exec()
+    finally:
+        if options.app == "notes":
+            host.close_store()
 
 
 if __name__ == "__main__":

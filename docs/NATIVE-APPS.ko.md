@@ -81,3 +81,7 @@ AI #15는 모델이 아니라 신뢰된 host가 app action을 승인/검증/실�
 
 공통 release gate: 한국어 IME, 스크린리더, 키보드, 마우스, 물리 터치, 100/125/150/200% 배율, 다중 출력, 재시작·절전·저장 실패, reduced motion, 성능 측정.
 CI/offscreen은 물리 기기 인증이 아니다. 기존 KDE 앱·기본 연결·고정 앱은 자동 변경하지 않는다.
+
+## 후속 구현 (Phase 1 일부 / AI Native Intent)
+[앱 AI 연동 계약](NATIVE-APP-AI.ko.md): #15 최신 CU0/승인 모델에 맞춘 계산기 native intent와 redacted semantic observation. 실제 provider/transport 미연결. 모델 승인·임의 조작 금지.
+메모 MVP는 명시적 저장으로 시작하며 자동 저장과 기존 셸 메모 migration은 별도 검증 후 진행한다. SQLite CAS revision, 다중 문서, 제목 검색, 휴지통/복원, 720px 반응형 탐색. 메모 host에는 AI intent API를 등록하지 않는다. 제목/본문은 앱 안에서만 처리하며 외부 전송 없음. 

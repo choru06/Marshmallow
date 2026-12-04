@@ -3,11 +3,13 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 import unittest
+import tempfile
+from pathlib import Path
 from PySide6.QtCore import Qt, QPoint
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtTest import QTest
-from apps.native.host import AppHost, create_engine
+from apps.native.host import make_host, create_engine
 from apps.native.core import FLAVOURS
 
 
@@ -18,7 +20,9 @@ class QmlTests(unittest.TestCase):
         cls.app = QGuiApplication.instance() or QGuiApplication([])
 
     def load(self, name):
-        self.host = AppHost(reduced_motion=True)
+        self.notes_temp = tempfile.TemporaryDirectory() if name == "notes" else None
+        self.host = make_host(name, reduced_motion=True,
+                              notes_path=Path(self.notes_temp.name) / "notes.sqlite3" if self.notes_temp else None)
         self.engine, url = create_engine(name, self.host)
         self.warnings = []
         self.engine.warnings.connect(lambda errors: self.warnings.extend(e.toString() for e in errors))
@@ -34,6 +38,9 @@ class QmlTests(unittest.TestCase):
         self.window.close()
         self.engine.deleteLater()
         QTest.qWait(30)
+        if self.notes_temp:
+            self.host.close_store()
+            self.notes_temp.cleanup()
 
     def item(self, name):
         # Repeater delegates are visual children of the layout, not necessarily
@@ -110,6 +117,40 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(self.item("proposalText").property("visible"))
         self.click("toggleAssistant")
         self.assertFalse(self.host.assistant["active"])
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_notes(self):
+        self.load("notes")
+        self.assertFalse(hasattr(self.host, "intent_prepare"))
+        self.click("newNote")
+        title = self.item("noteTitle")
+        body = self.item("noteBody")
+        title.setProperty("text", "프로젝트")
+        body.setProperty("text", "작업 초안")
+        self.assertTrue(self.window.property("dirty"))
+        self.window.resize(840, 700)
+        QTest.qWait(50)
+        self.assertEqual(body.property("text"), "작업 초안")
+        self.window.resize(320, 700)
+        QTest.qWait(50)
+        self.assertEqual(body.property("text"), "작업 초안")
+        self.click("saveNote")
+        self.assertFalse(self.window.property("dirty"))
+        note_id = self.window.property("noteId")
+        self.assertEqual(self.host.readNote(note_id)["value"]["body"], "작업 초안")
+        body.setProperty("text", "미저장")
+        self.assertTrue(self.window.property("dirty"))
+        self.assertFalse(self.item("newNote").property("enabled"))
+        self.click("discardNote")
+        self.assertEqual(body.property("text"), "작업 초안")
+        self.click("moveTrash")
+        self.click("confirmButton")
+        self.assertEqual(self.host.listNotes("", True)["value"][0]["id"], note_id)
+        self.click("restoreNote")
+        self.assertEqual(self.host.listNotes("", False)["value"][0]["id"], note_id)
+        self.click("backToNotes")
+        self.click("note_" + note_id)
+        self.assertEqual(body.property("text"), "작업 초안")
         self.assertFalse(self.warnings, self.warnings)
 
     def test_gallery(self):

@@ -32,3 +32,16 @@ QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software python -m unittest discover 
 | MallowConfirmDialog | 모달, 취소 기본 포커스, Esc, 명시적 확인/취소 |
 
 컨트롤은 `required property var theme`으로 검증한 snapshot을 받는다. `MallowWindow`는 host의 `theme` 속성을 사용한다. 앱별 기능은 host/backend에서 구현하고 공통 컨트롤에 넣지 않는다. 텍스트가 없는 버튼·입력은 Accessible.name을 명시한다. 새 컨트롤은 갤러리에 추가하고 실제 키보드/클릭 검증을 연결한다. 아직 SDK API의 호환성 고정/패키징 전 단계다.
+
+## AI와 메모 앱 (후속 개발)
+```sh
+python -m apps.native calculator --ai-demo
+python -m apps.native notes
+```
+계산 제안은 사용자가 5분 동안 활성화하고 화면의 승인 버튼을 눌러야 적용됩니다. --ai-demo는 고정 식의 오프라인 시연입니다. #15 실제 provider/transport 연결은 아직 없습니다. [연동 계약](../../docs/NATIVE-APP-AI.ko.md).
+메모는 여러 문서·제목 검색·명시적 저장·변경 취소·휴지통·복원을 지원하며 720px 기준 반응형 앱 내비게이션을 사용합니다. 저장 전 원본을 유지하고 충돌 시 기존/새 초안을 덮어쓰지 않습니다. 저장소는 `$XDG_DATA_HOME/marshmallow/notes/notes.sqlite3` (기본 ~/.local/share)이며 Phase 0에서 기존 셸 메모의 migration/자동 저장은 하지 않습니다. 영구 삭제 없음. 앱 내부에 AI 메모 도구 없음. XDG 전용 디렉터리 0700 및 파일 0600, schema version 검증. 앱별 데이터는 테마와 분리합니다.
+새 공통 컴포넌트: MallowAdaptivePane (두 영역의 객체 수명 보존), MallowTextArea (평문 편집).
+```sh
+python -m unittest discover -s apps/native/tests -p test_intents.py -v
+python -m unittest discover -s apps/native/tests -p test_notes.py -v
+```
