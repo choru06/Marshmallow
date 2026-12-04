@@ -592,7 +592,8 @@ Item {
             const pose = createTemporaryObject(transitionFactory, root, {style: motion, shown: true});
             verify(pose !== null);
             compare(motion.resolved.transitionMomentum, 1);
-            compare(other.resolved.transitionMomentum, 0);
+            compare(other.resolved.transitionMomentum, 1);
+            compare(Motion.resolve(theme, "notifications").transitionMomentum, 0);
             pose.settle();
             pose.shown = false;
             tryVerify(() => pose.ordinaryPhase > 0.01 && pose.ordinaryPhase < 0.9, 1000);

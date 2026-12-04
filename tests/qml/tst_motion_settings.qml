@@ -853,7 +853,7 @@ Item {
             verify(style.duration("enter") > style.duration("fade") + 50);
             preview.replay();
             let previous = preview.fadeAmount;
-            compare(part("motionPreviewTransition").easing.type, style.easing("enter"));
+            compare(findChild(preview, "motionRevealAnimation").easing.type, style.easing("enter"));
             let overshot = false;
             let independent = false;
             for (let i = 0; i < 120 && preview.playing; ++i) {
@@ -869,6 +869,35 @@ Item {
             compare(preview.fadeAmount, 1);
             verify(overshot, "the selected geometry really uses a spring");
             verify(independent, "opacity settles while the geometry is still moving");
+        }
+        function test_preview_uses_production_momentum_driver_for_both_surfaces() {
+            config.setMotionOption("transitionMomentum", 1);
+            config.setMotionOption("speed", 0.5);
+            config.setMotionOption("dockFactor", 2);
+            config.setMotionOption("sheetFactor", 2);
+            config.setMotionOption("entryStyle", "slide");
+            config.setMotionOption("exitStyle", "sink");
+            config.setMotionOption("curve", "spring");
+            settleSettings();
+            const preview = part("motionPreview");
+            const pose = part("motionPreviewPoseDriver");
+            for (const mode of ["dock", "sheet"]) {
+                preview.mode = mode;
+                preview.reset(true);
+                preview.togglePanel();
+                tryVerify(() => pose.ordinaryPhase > 0.01 && pose.ordinaryPhase < 0.9, 1000);
+                const before = [preview.reveal, preview.poseX, preview.poseY, preview.poseScale];
+                preview.togglePanel();
+                compare([preview.reveal, preview.poseX, preview.poseY, preview.poseScale], before);
+                verify(preview.kineticActive);
+                tryCompare(preview, "playing", false, 2500);
+                compare([preview.reveal, preview.poseX, preview.poseY, preview.poseScale], [1, 0, 0, 1]);
+            }
+            preview.togglePanel();
+            config.setOption("reducedMotion", true);
+            settleSettings();
+            compare(preview.playing, false);
+            compare(preview.reveal, 0);
         }
         function test_preview_setting_change_preserves_closed_target() {
             const preview = part("motionPreview");

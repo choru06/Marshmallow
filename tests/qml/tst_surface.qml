@@ -416,6 +416,23 @@ Item {
             compare(pose.poseScale, 1);
             compare(state.page, "controls");
         }
+        function test_sheet_ordinary_retarget_uses_same_kinetic_pose_driver() {
+            theme.durationLimit = 1200;
+            theme.motionOverrides = {entryStyle: "slide", exitStyle: "sink", sheetFactor: 2,
+                transitionMomentum: 1, curve: "spring", damping: 0};
+            const pose = findChild(surface, "sheetMotionTransition");
+            pose.settle();
+            state.page = "";
+            tryVerify(() => pose.ordinaryPhase > 0.01 && pose.ordinaryPhase < 0.9, 1000);
+            verify(pose.ordinaryVelocities()[2] < 0, "top sheet moves upward on close");
+            const before = [pose.reveal, pose.poseX, pose.poseY, pose.poseScale];
+            state.page = "controls";
+            compare([pose.reveal, pose.poseX, pose.poseY, pose.poseScale], before);
+            verify(pose.kineticActive);
+            tryCompare(pose, "running", false, 2500);
+            compare([pose.reveal, pose.poseX, pose.poseY, pose.poseScale], [1, 0, 0, 1]);
+            compare(state.page, "controls");
+        }
         function test_recipe_change_finishes_a_canceled_pull() {
             theme.durationLimit = 1200;
             const touch = begin(grip(), 0, -36);

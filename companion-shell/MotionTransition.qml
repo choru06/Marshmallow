@@ -8,6 +8,8 @@ Item {
     id: transition
     required property var style
     property bool shown: true
+    // The real shell animates on creation; the laboratory starts at rest.
+    property bool animateOnCompleted: true
     property bool tracking: false
     property real trackProgress: 0
     // Progress velocity is in reveal units per second, not pixels.
@@ -179,7 +181,7 @@ Item {
     onRunningChanged: if (!running && !shown && !tracking) restingClosed = true
     Component.onCompleted: {
         initialized = true;
-        if (shown) moveToTarget(true);
+        if (shown && animateOnCompleted) moveToTarget(true);
         else settle();
     }
     Connections {

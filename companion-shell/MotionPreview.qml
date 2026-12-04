@@ -16,13 +16,14 @@ Item {
     onGestureKindChanged: reset(true)
     property bool compact: false
     property bool open: true
-    property real reveal: 1
-    property real poseX: 0
-    property real poseY: 0
-    property real poseScale: 1
-    property real fadeAmount: 1
+    readonly property real reveal: sampleTransition.reveal
+    readonly property real poseX: sampleTransition.poseX
+    readonly property real poseY: sampleTransition.poseY
+    readonly property real poseScale: sampleTransition.poseScale
+    readonly property real fadeAmount: sampleTransition.fadeAmount
+    readonly property bool kineticActive: sampleTransition.kineticActive
     property bool demoPressed: false
-    readonly property bool playing: transition.running || fadeAnimation.running || releasePress.running || gesturePreview.running || pinchReturn.running
+    readonly property bool playing: sampleTransition.running || releasePress.running || gesturePreview.running || pinchReturn.running
     readonly property string role: open ? "enter" : "exit"
     implicitHeight: content.implicitHeight
 
@@ -35,22 +36,15 @@ Item {
         onSignatureChanged: preview.reset()
     }
     function reset(showSample) {
-        if (transition) transition.stop();
-        if (fadeAnimation) fadeAnimation.stop();
         if (releasePress) releasePress.stop();
         if (gesturePreview && gesturePreview.ready) gesturePreview.reset();
         if (pinchStage && pinchStage.ready) pinchStage.resetPose();
         demoPressed = false;
         if (showSample === true) open = true;
-        reveal = open ? 1 : 0;
-        poseX = open ? 0 : motion.exitX;
-        poseY = open ? 0 : motion.exitY;
-        poseScale = open ? 1 : motion.exitScale;
-        fadeAmount = open ? 1 : motion.exitOpacity;
+        if (sampleTransition && sampleTransition.initialized) sampleTransition.settle();
     }
     function replay() {
-        transition.stop();
-        fadeAnimation.stop();
+        sampleTransition.settle();
         releasePress.stop();
         if (mode === "gesture") {
             if (pinchMode) pinchStage.replay();
@@ -61,82 +55,20 @@ Item {
             releasePress.restart();
         } else {
             open = true;
-            reveal = motion.enabled ? 0 : 1;
-            poseX = motion.entryX;
-            poseY = motion.entryY;
-            poseScale = motion.entryScale;
-            fadeAmount = motion.entryOpacity;
-            if (motion.enabled) moveToTarget();
+            sampleTransition.replay();
         }
     }
-    function moveToTarget() {
-        const nextRole = open ? "enter" : "exit";
-        const destination = open ? [0, 0, 1, 1] : [motion.exitX, motion.exitY, motion.exitScale, 0];
-        const animations = [moveX, moveY, resizeSample, progress];
-        for (let i = 0; i < animations.length; ++i) {
-            animations[i].to = destination[i];
-            animations[i].duration = motion.duration(nextRole);
-            animations[i].easing.type = motion.easing(nextRole);
-            animations[i].easing.bezierCurve = motion.bezierCurve(nextRole);
-        }
-        // Resolve destinations before starting; a changed target must not rely
-        // on the evaluation order of live bindings inside an animation group.
-        transition.restart();
-        fadeAnimation.to = open ? 1 : motion.exitOpacity;
-        fadeAnimation.duration = motion.duration("fade");
-        fadeAnimation.easing.type = motion.easing("fade");
-        fadeAnimation.easing.bezierCurve = motion.bezierCurve("fade");
-        if (motion.fade) fadeAnimation.restart();
-        else fadeAmount = 1;
-    }
-    function togglePanel() {
-        transition.stop();
-        fadeAnimation.stop();
-        open = !open;
-        if (motion.enabled) {
-            moveToTarget();
-        } else {
-            reveal = open ? 1 : 0;
-            poseX = open ? 0 : motion.exitX;
-            poseY = open ? 0 : motion.exitY;
-            poseScale = open ? 1 : motion.exitScale;
-            fadeAmount = 1;
-        }
-    }
+    function togglePanel() { open = !open; }
     onModeChanged: reset(true)
     onVisibleChanged: if (!visible) reset()
-    // The pose is independent from the logical open/closed target. Reversing a
-    // running sample therefore starts at its current position and size.
-    ParallelAnimation {
-        id: transition
-        NumberAnimation {
-            id: moveX
-            objectName: "motionPreviewTransition"
-            target: preview
-            property: "poseX"
-        }
-        NumberAnimation {
-            id: moveY
-            target: preview
-            property: "poseY"
-        }
-        NumberAnimation {
-            id: resizeSample
-            target: preview
-            property: "poseScale"
-        }
-        NumberAnimation {
-            id: progress
-            target: preview
-            property: "reveal"
-        }
-    }
-    // A spring may overshoot its destination; opacity follows a separate,
-    // monotonic fade just as the actual panel and dock do.
-    NumberAnimation {
-        id: fadeAnimation
-        target: preview
-        property: "fadeAmount"
+    // Use the same finite pose driver as the real dock and sheet. The
+    // laboratory now exercises normal retargeting and velocity handoff too.
+    MotionTransition {
+        id: sampleTransition
+        objectName: "motionPreviewPoseDriver"
+        style: motion
+        shown: preview.open
+        animateOnCompleted: false
     }
     Timer { id: releasePress; onTriggered: preview.demoPressed = false }
 
@@ -214,7 +146,7 @@ Item {
             Item {
                 id: animatedSample
                 objectName: "motionAnimatedSample"
-                visible: (preview.mode === "sheet" || preview.mode === "dock") && (preview.open || transition.running || fadeAnimation.running)
+                visible: (preview.mode === "sheet" || preview.mode === "dock") && (preview.open || sampleTransition.running)
                 width: Math.min(stage.width - 32, preview.mode === "dock" ? 232 : 248)
                 height: preview.mode === "dock" ? 72 : preview.compact ? 102 : 126
                 x: (stage.width - width) / 2
