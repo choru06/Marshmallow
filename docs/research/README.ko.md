@@ -13,6 +13,15 @@ REA나 폐쇄 바이너리 없이 공개 소스, 공식 API, 명세 및 마시�
 | [05 배포·복구·공급망](RELEASE-RECOVERY-SUPPLY-CHAIN.ko.md) | 두 합성 ZIP 재현성 모델 A/B | REL-01–06: 실제 release hash, 버전 이전, 복구 및 서명 검증 |
 | [06 시스템 서비스](SYSTEM-SERVICE-EVENT-CONTRACTS.ko.md) | owner/revision 3개, 미디어 진행률 3개 합성 사례 | SYS-01–07: Rust 서비스/DeviceState, 장치·전원·알림·MPRIS |
 
+| [07 파일 트랜잭션·문서 백업](FILE-TRANSACTIONS-AND-DATA.ko.md) | 실제 WAL SQLite backup 및 O_NOFOLLOW fixture | FILE-T01–05: 파일 작업·휴지통·문서 백업 |
+| [08 AI 권한·lease 수명](AI-BROKER-CAPABILITY-LIFETIME.ko.md) | 실제 AF_UNIX SO_PEERCRED/SCM_RIGHTS·파일 교체/삭제 | AI-B01–06: broker transport·revocation·파일 권한 |
+| [09 자원 압력·스케줄링](RESOURCE-PRESSURE-AND-SCHEDULING.ko.md) | PSI delta 및 16개 합성 hysteresis sample | RES-P01–06: 관측·scope·실제 성능 비교 |
+| [10 Creator Workspace](CREATOR-ASSET-PIPELINE.ko.md) | GLB envelope 5개 및 texture budget 4종 | CR-01–06: 안전한 preview·Blender·색 관리 |
+| [11 앱 호환·한글 입력](APP-COMPATIBILITY-AND-INPUT.ko.md) | UTF-8/UTF-16 offset 12개 경계 | APP-C01–03 / IME-C01–03: 실행·활성화·IME·펜 |
+| [12 기기 연동·RDP](CONNECT-REMOTE-SESSION.ko.md) | #9 고정 head 정적 검토 및 밝기 복원 4개 모델 | CON-R01–04 / CON-K01–03: 연결·credential·KDE Connect |
+
+**[다음 기술 연구 백로그](NEXT-RESEARCH-BACKLOG.ko.md)** — 아직 수행하지 않은 17개 공개 연구 후보의 우선순위/환경/완료 증거 및 나중에 REA가 유용할 수 있는 상용 기술 후보.
+
 ## 착수 순서
 
 1. **통합 선행:** 기존 #10, #11, #12, #13, #14의 겹치는 계약/테스트를 합쳐 실제 통합 후보 기준점을 확정한다. 별개로 진행 중인 #15/#16의 AI·MallowKit은 각 PR 승인 및 권한 계약 이후 연결한다.
