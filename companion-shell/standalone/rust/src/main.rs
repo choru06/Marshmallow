@@ -123,15 +123,16 @@ fn run() -> io::Result<u8> {
         thread::spawn(|| {
             let mut delay=RETRY_MIN;
             loop {
-                let start=Instant::now();
+                let mut first_publish=None;
                 let mut broken=false;
                 let _=marshmallow_daemon::stream_displays(|record| {
                     let result=emit(record);
                     broken=result.is_err();
+                    if result.is_ok() && record["ok"]==true && first_publish.is_none(){first_publish=Some(Instant::now());}
                     result
                 });
                 if broken || emit(&serde_json::json!({"version":1,"kind":"display","ok":false,"displays":[]})).is_err(){return;}
-                let (wait,next)=reconnect_delays(delay,start.elapsed()>=STABLE_CONNECTION);
+                let (wait,next)=reconnect_delays(delay,first_publish.is_some_and(|start|start.elapsed()>=STABLE_CONNECTION));
                 thread::sleep(wait);
                 delay=next;
             }

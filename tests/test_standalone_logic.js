@@ -263,6 +263,7 @@ test("standalone display feed remains separate and topology wins over stale nati
     assert.equal(context.decodeDisplayService({...service,ok:false}),null);
     assert.equal(context.decodeDisplayService({...service,displays:[{...standard,scale:1.5}]}),null);
     assert.equal(context.mergeDisplayRows([native],[standard])[0].scale,1.25);
+    assert.equal(context.mergeDisplayRows([{...standard,scale:1}],[standard])[0].scale,2);
     assert.equal(context.mergeDisplayRows([{...native,width:2560}],[standard])[0].scale,2);
     assert.equal(context.mergeDisplayRows([native],[]).length,0);
     assert.equal(context.mergeDisplayRows([native],null)[0].scale,1.25);

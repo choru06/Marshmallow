@@ -69,6 +69,8 @@ pub(crate) fn details<'a>(outputs:impl Iterator<Item=&'a OutputState>)->Option<V
 #[derive(Default)]
 struct Feed {
     outputs:BTreeMap<u32,(wl_output::WlOutput,OutputState)>,
+    legacy:BTreeSet<u32>,
+    seen_v4:bool,
     failed:bool,
 }
 impl Dispatch<wl_registry::WlRegistry,()> for Feed {
@@ -76,9 +78,15 @@ impl Dispatch<wl_registry::WlRegistry,()> for Feed {
         match event {
             wl_registry::Event::Global{name,interface,version} if interface=="wl_output" && version>=4 => {
                 if s.outputs.len()>=128 || s.outputs.contains_key(&name) {s.failed=true;return;}
+                s.seen_v4=true;
                 s.outputs.insert(name,(r.bind::<wl_output::WlOutput,_,_>(name,4,q,name),OutputState::default()));
             }
+            wl_registry::Event::Global{name,interface,..} if interface=="wl_output" => {
+                if s.legacy.len()>=128 {s.failed=true;return;}
+                s.legacy.insert(name);
+            }
             wl_registry::Event::GlobalRemove{name} => {
+                s.legacy.remove(&name);
                 if let Some((output,_))=s.outputs.remove(&name) {output.release();}
             }
             _=>()
@@ -90,9 +98,11 @@ impl Dispatch<wl_output::WlOutput,u32> for Feed {
         if let Some((_,output))=s.outputs.get_mut(name){output.event(event);}
     }
 }
-fn display_record<'a>(outputs:impl Iterator<Item=&'a OutputState>)->Value {
-    // A newly announced output is not visible until its first done.
-    match details(outputs.filter(|state|state.current.is_some())) {
+fn display_record<'a>(outputs:impl Iterator<Item=&'a OutputState>,authoritative:bool)->Value {
+    // Before seeing v4 or when older outputs coexist, the topology is
+    // incomplete; never publish a false empty list as authoritative.
+    let rows=if authoritative {details(outputs.filter(|state|state.current.is_some()))} else {None};
+    match rows {
         Some(rows)=>json!({"version":1,"kind":"display","ok":true,"displays":rows}),
         None=>json!({"version":1,"kind":"display","ok":false,"displays":[]})
     }
@@ -111,7 +121,7 @@ pub fn stream_displays(mut emit:impl FnMut(&Value)->io::Result<()>)->io::Result<
     let mut last=None;
     loop {
         if state.failed{return Err(invalid());}
-        let next=display_record(state.outputs.values().map(|(_,output)|output));
+        let next=display_record(state.outputs.values().map(|(_,output)|output),state.seen_v4 && state.legacy.is_empty());
         if last.as_ref()!=Some(&next) {
             emit(&next)?;
             last=Some(next);
@@ -143,9 +153,12 @@ mod tests {
         assert_eq!(output.detail().unwrap()["width"],2560);
         assert!(details([&output,&output].into_iter()).is_none());
         let pending=OutputState::default();
-        assert_eq!(display_record([&output,&pending].into_iter())["displays"].as_array().unwrap().len(),1);
-        assert_eq!(display_record([&pending].into_iter())["displays"],json!([]));
-        assert_eq!(display_record([&output,&output].into_iter())["ok"],false);
+        assert_eq!(display_record([&output,&pending].into_iter(),true)["displays"].as_array().unwrap().len(),1);
+        assert_eq!(display_record([&pending].into_iter(),true)["displays"],json!([]));
+        assert_eq!(display_record([&output,&output].into_iter(),true)["ok"],false);
+        assert_eq!(display_record(std::iter::empty(),false)["ok"],false);
+        assert_eq!(display_record([&output].into_iter(),false)["ok"],false);
+        assert_eq!(display_record(std::iter::empty(),true)["ok"],true);
         output.event(wl_output::Event::Mode{flags:WEnum::Value(wl_output::Mode::Current),width:0,height:0,refresh:0});
         output.event(wl_output::Event::Done);
         assert!(output.detail().is_none());

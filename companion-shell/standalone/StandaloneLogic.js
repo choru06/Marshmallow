@@ -192,7 +192,9 @@ function mergeDisplayRows(native,wayland) {
     return wayland.map(row=>{
         const match=native.find(n=>n.name===row.name && n.width===row.width && n.height===row.height
             && n.transform===row.transform && Math.abs(n.refreshHz-row.refreshHz)<0.05);
-        return match || row;
+        // A standard integer-buffer row is fresher than another integer
+        // buffer sample from the window adapter; only prefer native UI scale.
+        return match && match.scaleKind !== "integer-buffer" ? match : row;
     });
 }
 function validWorkspaceRef(id, backend) {
