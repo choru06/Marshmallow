@@ -12,7 +12,6 @@ REA나 폐쇄 바이너리 없이 공개 소스, 공식 API, 명세 및 마시�
 | [04 MallowKit·재질·테마](MALLOWKIT-THEME-CONTRACT.ko.md) | 기존 팔레트 8개 × 역할 3 × 표면 3 × 배경 2 × opacity 3 = 432개 대비 계산 | KIT-C01–04 / EXT-C01–02: 공용 theme snapshot, #13 HCT, 안전한 theme package |
 | [05 배포·복구·공급망](RELEASE-RECOVERY-SUPPLY-CHAIN.ko.md) | 두 합성 ZIP 재현성 모델 A/B | REL-01–06: 실제 release hash, 버전 이전, 복구 및 서명 검증 |
 | [06 시스템 서비스](SYSTEM-SERVICE-EVENT-CONTRACTS.ko.md) | owner/revision 3개, 미디어 진행률 3개 합성 사례 | SYS-01–07: Rust 서비스/DeviceState, 장치·전원·알림·MPRIS |
-
 | [07 파일 트랜잭션·문서 백업](FILE-TRANSACTIONS-AND-DATA.ko.md) | 실제 WAL SQLite backup 및 O_NOFOLLOW fixture | FILE-T01–05: 파일 작업·휴지통·문서 백업 |
 | [08 AI 권한·lease 수명](AI-BROKER-CAPABILITY-LIFETIME.ko.md) | 실제 AF_UNIX SO_PEERCRED/SCM_RIGHTS·파일 교체/삭제 | AI-B01–06: broker transport·revocation·파일 권한 |
 | [09 자원 압력·스케줄링](RESOURCE-PRESSURE-AND-SCHEDULING.ko.md) | PSI delta 및 16개 합성 hysteresis sample | RES-P01–06: 관측·scope·실제 성능 비교 |
