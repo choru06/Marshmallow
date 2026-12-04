@@ -79,3 +79,74 @@ test('typing reuses an immutable index without rereading application metadata', 
     assert.equal(index.length, 1);
     assert.equal(index[0].entry, entry);
 });
+
+const desktop = [
+    {id: 'org.libreoffice.writer', name: 'LibreOffice Writer', keywords: ['문서'], categories: ['Office']},
+    {id: 'org.darktable', name: 'darktable', genericName: '사진 현상', categories: ['Graphics']},
+    {id: 'code', name: 'Code', genericName: '코드 편집기', keywords: ['editor'], categories: ['Development']},
+    {id: 'vscode', name: 'Visual Studio Code', keywords: ['editor'], categories: ['Development']},
+    {id: 'decoder', name: 'Decoder', categories: ['Utility']},
+    {id: 'codeblocks', name: 'Code::Blocks', categories: ['Development']},
+    {id: 'firefox', name: 'Firefox', genericName: '웹 브라우저', categories: ['Network']},
+    {id: 'kakaotalk', name: '카카오톡', categories: ['Network']},
+    {id: 'calculator', name: '계산기', keywords: ['calculator'], categories: ['Utility']},
+    {id: 'systemsettings', name: '시스템 설정', genericName: '설정', categories: ['Settings']},
+    {id: 'kolourpaint', name: '컬러 페인트', categories: ['Graphics']}
+];
+
+test('ranking puts exact names before prefixes, word starts and substrings', () => {
+    const index = logic.buildIndex(desktop);
+    assert.deepEqual(ids(logic.matches(index, 'code', '')), ['code', 'codeblocks', 'vscode', 'decoder']);
+    assert.deepEqual(Array.from(logic.ranked(index, 'code', ''), result => result.tier), [0, 1, 2, 3]);
+    assert.equal(logic.ranked(index, 'li', '')[0].entry.id, 'org.libreoffice.writer');
+    assert.equal(logic.ranked(index, 'li', '')[0].tier, 1);
+    assert.equal(logic.ranked(index, 'DA', '')[0].entry.id, 'org.darktable');
+    assert.equal(logic.ranked(index, '설정', '')[0].entry.id, 'systemsettings');
+    assert.equal(logic.ranked(index, '설정', '')[0].tier, 2, 'a word of the name, not its start');
+});
+
+test('초성 finds Korean names by their leading consonants', () => {
+    const index = logic.buildIndex(desktop);
+    assert.deepEqual(ids(logic.matches(index, 'ㅋㅋㅇ', '')), ['kakaotalk']);
+    assert.deepEqual(ids(logic.matches(index, 'ㅋㅋㅇㅌ', '')), ['kakaotalk']);
+    assert.deepEqual(ids(logic.matches(index, 'ㅋㄹ', '')), ['kolourpaint']);
+    assert.deepEqual(ids(logic.matches(index, 'ㅅㅈ', '')), ['systemsettings', 'org.darktable'],
+        'inside a name across a space, then a keyword (사진 현상)');
+    assert.deepEqual(Array.from(logic.ranked(index, 'ㅅㅈ', ''), result => result.tier), [4, 5]);
+    assert.deepEqual(ids(logic.matches(index, 'ㅅㅅㅌ ㅅㅈ', '')), ['systemsettings']);
+    assert.deepEqual(ids(logic.matches(index, 'ㄱㅅㄱ', '')), ['calculator']);
+    assert.deepEqual(ids(logic.matches(index, 'ㅋ', '')), ['kakaotalk', 'kolourpaint'], 'one consonant starts a name');
+    assert.deepEqual(ids(logic.matches(index, 'ㅌ', '')), [], 'one consonant inside a name is too broad');
+    assert.equal(logic.ranked(index, 'ㅋㅋㅇ', '')[0].tier, 4);
+    assert.equal(logic.isInitialsQuery('ㅋㅋ'), true);
+    assert.equal(logic.isInitialsQuery('카ㅋ'), false);
+});
+
+test('Korean input left on still finds Latin app names (2-beolsik)', () => {
+    assert.equal(logic.keyboardText('ㄹㅑㄱㄷ래ㅌ'), 'firefox');
+    assert.equal(logic.keyboardText('략ㄷ랱'), 'firefox', 'what the input method actually composes');
+    assert.equal(logic.keyboardText('ㅊㅐㅇㄷ'), 'code');
+    assert.equal(logic.keyboardText('채ㅇㄷ'), 'code');
+    assert.equal(logic.keyboardText('ㅇㅁ가ㅅㅁㅠㅣㄷ'), 'darktable');
+    assert.equal(logic.keyboardText('ㅃㄸ'), 'qe', 'shifted keys read as letters');
+    assert.equal(logic.keyboardText('뷁'), 'qnpfr', 'compound vowels and finals');
+    assert.equal(logic.keyboardText('firefox'), '', 'no Hangul, nothing to convert');
+    const index = logic.buildIndex(desktop);
+    assert.deepEqual(ids(logic.matches(index, 'ㄹㅑㄱㄷ래ㅌ', '')), ['firefox']);
+    assert.deepEqual(ids(logic.matches(index, '략ㄷ랱', '')), ['firefox']);
+    assert.deepEqual(ids(logic.matches(index, 'ㅊㅐㅇㄷ', '')), ['code', 'codeblocks', 'vscode', 'decoder']);
+    assert.deepEqual(Array.from(logic.ranked(index, 'ㅊㅐㅇㄷ', ''), result => result.tier), [6, 7, 8, 9]);
+    assert.deepEqual(ids(logic.matches(index, 'ㅊ', '')), [], 'one stray key lists nothing');
+    assert.deepEqual(ids(logic.matches(index, 'ㅇㄷ', '')), [], 'a two-key guess must start a name or word');
+    assert.deepEqual(ids(logic.matches(index, '웹', '')), ['firefox'], 'real Korean still wins');
+});
+
+test('ranking keeps category filtering and the index immutable', () => {
+    const index = logic.buildIndex(desktop);
+    const before = JSON.stringify(index.map(record => [record.name, record.search, record.nameInitials]));
+    assert.deepEqual(ids(logic.matches(index, 'code', 'Utility')), ['decoder']);
+    assert.deepEqual(ids(logic.matches(index, 'ㅊㅐㅇㄷ', 'Utility')), ['decoder']);
+    assert.deepEqual(ids(logic.matches(index, 'ㅋㅋㅇ', 'Utility')), []);
+    for (const query of ['ㅋㅋㅇ', 'ㄹㅑㄱㄷ래ㅌ', 'code', '']) logic.matches(index, query, '');
+    assert.equal(JSON.stringify(index.map(record => [record.name, record.search, record.nameInitials])), before);
+});

@@ -35,7 +35,36 @@ FocusScope {
     readonly property bool hasTimer: theme.islandShowTimer !== false && !!timer
         && (timer.running || timer.paused === true || timer.finished)
     readonly property bool hasMedia: theme.islandShowMedia !== false && !!media
-        && (media.present === true || media.playing === true || media.paused === true)
+        && (media.present === true || media.playing === true || media.paused === true) && !pausedRested
+    // A paused tab must not sit at the top of the screen all day. Folded,
+    // untouched and alone, paused music steps aside after pausedHideMs. Play
+    // resuming or another track brings it back; opening or hovering it before
+    // then starts the wait over.
+    property int pausedHideMs: 120000
+    property bool pausedRested: false
+    readonly property bool mediaPlaying: !!media && media.playing === true
+    readonly property string mediaTitle: media ? String(media.title || "") : ""
+    readonly property bool pausedIdle: theme.islandShowMedia !== false && !!media && !mediaPlaying
+        && (media.present === true || media.paused === true)
+        && !expanded && !pinned && !pointer.hovered && !hasTimer && !hasLevel && !hasNotice
+    function wakePausedMedia() {
+        pausedRested = false;
+        restartPausedRest();
+    }
+    function restartPausedRest() {
+        if (pausedIdle && !pausedRested && pausedHideMs > 0) pausedRest.restart();
+        else pausedRest.stop();
+    }
+    onPausedIdleChanged: restartPausedRest()
+    onPausedHideMsChanged: restartPausedRest()
+    onMediaPlayingChanged: if (mediaPlaying) wakePausedMedia()
+    onMediaTitleChanged: wakePausedMedia()
+    onMediaChanged: wakePausedMedia()
+    Timer {
+        id: pausedRest
+        interval: Math.max(1, island.pausedHideMs)
+        onTriggered: if (island.pausedIdle) island.pausedRested = true
+    }
     readonly property bool hasLevel: theme.islandShowVolume !== false && level >= 0
     readonly property bool hasNotice: theme.islandShowNotices !== false && notice !== ""
     readonly property bool hasNoticeAction: hasNotice && noticeAction !== ""
@@ -215,6 +244,27 @@ FocusScope {
         else displayLevel = Math.max(0, Math.min(100, levelMuted ? 0 : level));
     }
     function expand() { if (active && presentationVisible) expanded = true; }
+    // Clicking anywhere else takes the keyboard from the island's window. An
+    // opened, unpinned island then folds at once instead of waiting for its
+    // timer. Only a window that had the keyboard while open can lose it: an
+    // island opened without focus (a shortcut, no compositor grant) keeps
+    // the timer and Esc.
+    readonly property bool windowActive: Window.active
+    property bool heldKeyboard: false
+    function windowActivityChanged(isActive) {
+        if (isActive) { heldKeyboard = expanded; return; }
+        const outside = expanded && heldKeyboard && !pinned;
+        heldKeyboard = false;
+        if (outside) collapse();
+    }
+    onWindowActiveChanged: windowActivityChanged(windowActive)
+    // The folded music pill: a middle click plays or pauses without opening it.
+    readonly property bool compactMediaToggle: !expanded && primaryKind === "media" && media && media.canToggle === true
+    function toggleCompactMedia() {
+        if (!compactMediaToggle) return false;
+        media.toggle();
+        return true;
+    }
     function collapse() { expanded = false; pinned = false; }
     function toggleExpanded() { if (expanded) collapse(); else expand(); }
     function restartRest() {
@@ -263,6 +313,7 @@ FocusScope {
     onLevelMutedChanged: updateLevel()
     onActiveChanged: { if (!active) collapse(); present(); }
     onExpandedChanged: {
+        heldKeyboard = expanded && windowActive;
         if (motionReady && expanded && !presentationVisible) { collapse(); return; }
         if (!expanded) pinned = false;
         else {
@@ -537,7 +588,14 @@ FocusScope {
             enabled: island.active
             focusPolicy: Qt.StrongFocus
             Accessible.name: island.compactLabel + " · 자세히 보기"
+            Accessible.description: island.compactMediaToggle ? "가운데 버튼: 재생 또는 일시 정지" : ""
             onClicked: island.expand()
+            TapHandler {
+                objectName: "islandMiddleClick"
+                acceptedButtons: Qt.MiddleButton
+                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                onTapped: island.toggleCompactMedia()
+            }
             background: Rectangle {
                 color: compactButton.down ? Qt.rgba(island.text.r, island.text.g, island.text.b, 0.10) : "transparent"
                 radius: pill.radius

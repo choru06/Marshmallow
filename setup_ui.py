@@ -46,6 +46,8 @@ QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
 """
 
+UPDATE_HINT = "새로 받은 배포 폴더에서 열면 설치된 터치 셸을 새 파일로 갱신할 수 있어요. 확인만으로는 아무것도 바뀌지 않아요."
+
 
 def label(text: str, name: str = "", *, wrap: bool = True) -> QLabel:
     item = QLabel(text)
@@ -77,6 +79,7 @@ class WelcomeWindow(QMainWindow):
         self.busy = False
         self.close_after_trial = False
         self.trial_stopping = False
+        self.update_note = UPDATE_HINT
         self.worker = QProcess(self)
         self.worker.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         self.worker.finished.connect(self._finished)
@@ -155,6 +158,14 @@ class WelcomeWindow(QMainWindow):
         touch_layout.addWidget(label("시험 실행에서는 기존 패널이 함께 보일 수 있어요. 시작 도구에서 ‘시험 실행 끝내기’를 누르면 이번에 연 셸만 종료해요.", "muted"))
         advanced_layout.addWidget(touch_card)
 
+        self.update_card, update_layout = self._card("터치 셸 업데이트 확인 및 적용")
+        self.update_state = label(UPDATE_HINT, "muted")
+        update_layout.addWidget(self.update_state)
+        self.update_button = button("업데이트 확인", lambda: self.prepare("touch-update"))
+        update_layout.addWidget(self.update_button)
+        self.update_card.setVisible(False)
+        advanced_layout.addWidget(self.update_card)
+
         remove_card, remove_layout = self._card("원래 화면으로 돌아가기")
         remove_layout.addWidget(label("먼저 테마 선택 화면에서 다른 전역 테마와 배경을 골라 주세요. 터치 셸은 종료해 주세요. 파일 제거만으로 화면이 자동 복원되지는 않아요."))
         self.restore_button = button("다른 테마 선택하기", self.open_settings)
@@ -231,6 +242,14 @@ class WelcomeWindow(QMainWindow):
         self.remove_touch_button.setEnabled(allow_remove and touch_recorded)
         self.remove_theme_button.setText("테마 파일 제거하기" if self.pending == "theme-remove" else "테마 제거 항목 확인")
         self.remove_touch_button.setText("터치 셸 제거하기" if self.pending == "touch-remove" else "터치 셸 제거 항목 확인")
+        # Only an installed shell has something to update. A restart would end a
+        # trial run behind this window's back, so the trial is closed first.
+        self.update_card.setVisible(touch_recorded)
+        self.update_button.setEnabled(free and touch_recorded and not running)
+        self.update_button.setText("업데이트 적용하고 다시 시작" if self.pending == "touch-update" else "업데이트 확인")
+        self.update_state.setText("시험 실행을 끝낸 뒤 업데이트할 수 있어요." if running else
+                                  "아래 ‘자세한 작업 내용’에서 바뀔 파일을 확인해 주세요. 적용하면 실행 중이던 터치 셸은 다시 시작돼요."
+                                  if self.pending == "touch-update" else self.update_note)
 
     def _start(self, arguments: list[str], action: str, apply: bool = False) -> None:
         if self.busy:
@@ -243,6 +262,7 @@ class WelcomeWindow(QMainWindow):
 
     def check(self) -> None:
         self.pending = None
+        self.update_note = UPDATE_HINT
         self.status.setText("컴퓨터와 테마 파일을 확인하고 있어요…")
         self._start(["--check"], "check")
 
@@ -264,7 +284,9 @@ class WelcomeWindow(QMainWindow):
             args.append("--apply")
             if action.endswith("-remove"):
                 args.append("--confirm-removal")
-        self.status.setText("파일을 추가하거나 제거하고 있어요. 잠시만 기다려 주세요…" if apply else "바뀔 파일을 확인하고 있어요…")
+        working = ("터치 셸을 업데이트하고 있어요. 잠시만 기다려 주세요…" if action == "touch-update"
+                   else "파일을 추가하거나 제거하고 있어요. 잠시만 기다려 주세요…")
+        self.status.setText(working if apply else "바뀔 파일을 확인하고 있어요…")
         self._start(args, action, apply)
 
     def _process_error(self, error) -> None:
@@ -314,10 +336,17 @@ class WelcomeWindow(QMainWindow):
                 self.details.setPlainText(details)
         else:
             ok = bool(result.get("ok")) and exit_code == 0
-            self.pending = action if ok and not applied else None
+            # An update that found nothing to change leaves nothing to apply.
+            armed = ok and not applied and (action != "touch-update" or bool(result.get("pending")))
+            self.pending = action if armed else None
             self.status.setText(result.get("message", "작업 결과를 확인해 주세요."))
             self.details.setPlainText(result.get("output", raw))
-            if ok and not applied:
+            if action == "touch-update":
+                self.update_note = self.status.text()
+                if armed:
+                    # The change list is the point of this preview, so show it.
+                    self.details_toggle.setChecked(True)
+            if armed:
                 self.status.setText(result["message"] + "\n내용이 맞으면 같은 버튼을 한 번 더 눌러 진행해 주세요.")
             if applied:
                 # Receipt presence is read again after both successful and failed

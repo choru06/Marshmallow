@@ -12,6 +12,8 @@ QtObject {
     property bool expanded: false
     property bool fullscreen: false
     property var appIds: []
+    // Open windows per application ID, for the dock's one or two dots.
+    property var appCounts: ({})
     property string activeAppId: ""
 
     readonly property TaskManager.TasksModel tasks: TaskManager.TasksModel {
@@ -68,25 +70,84 @@ QtObject {
 
     function refreshApps() {
         const ids = []
+        const counts = {}
         for (let row = 0; row < tasks.count; ++row) {
             const id = appIdAt(row)
-            if (id && ids.indexOf(id) === -1)
+            if (!id)
+                continue
+            if (ids.indexOf(id) === -1)
                 ids.push(id)
+            counts[id] = (counts[id] || 0) + 1
         }
         if (ids.join("\n") !== appIds.join("\n"))
             appIds = ids
+        if (JSON.stringify(counts) !== JSON.stringify(appCounts))
+            appCounts = counts
     }
 
-    // Bring the first window of an application to the front. False when it has none.
-    function activateApp(id) {
-        const wanted = String(id || "").toLowerCase()
+    function validRect(rect) {
+        return !!rect && rect.width > 0 && rect.height > 0
+    }
+
+    // Whether a task's window is on the output with these bounds.
+    function rowOnScreen(row, rect) {
+        const bounds = tasks.data(tasks.makeModelIndex(row), TaskManager.AbstractTasksModel.ScreenGeometry)
+        if (!validRect(bounds))
+            return false
+        const x = bounds.x + bounds.width / 2, y = bounds.y + bounds.height / 2
+        return x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height
+    }
+
+    // Task rows of one application; those on the given output first when it has any.
+    function rowsFor(id, screenRect) {
+        const wanted = String(id || "").replace(/\.desktop$/, "").toLowerCase()
+        const rows = []
+        if (!wanted)
+            return rows
         for (let row = 0; row < tasks.count; ++row) {
-            if (appIdAt(row) === wanted) {
-                tasks.requestActivate(tasks.makeModelIndex(row))
-                return true
-            }
+            if (appIdAt(row) === wanted)
+                rows.push(row)
         }
-        return false
+        if (validRect(screenRect)) {
+            const local = rows.filter(row => rowOnScreen(row, screenRect))
+            if (local.length > 0)
+                return local
+        }
+        return rows
+    }
+
+    // A dock tap on an application: activateApp(id[, screenRect]). False when it has no window.
+    // - Its only window is in front: minimize it.
+    // - One of several windows is in front: bring the next one forward.
+    // - Otherwise: bring its first window (on screenRect when given) forward.
+    // The output is an optional second argument, so callers through the
+    // meta-object (and older ones) still call it with the ID alone.
+    function activateApp(id) {
+        const screenRect = arguments.length > 1 ? arguments[1] : null
+        const rows = rowsFor(id, screenRect)
+        if (rows.length === 0)
+            return false
+        const role = TaskManager.AbstractTasksModel
+        const current = rows.findIndex(row => tasks.data(tasks.makeModelIndex(row), role.IsActive) === true)
+        if (current >= 0 && rows.length >= 2) {
+            tasks.requestActivate(tasks.makeModelIndex(rows[(current + 1) % rows.length]))
+            return true
+        }
+        if (current >= 0 && !tasks.data(tasks.makeModelIndex(rows[current]), role.IsMinimized)) {
+            tasks.requestToggleMinimized(tasks.makeModelIndex(rows[current]))
+            return true
+        }
+        tasks.requestActivate(tasks.makeModelIndex(rows[0]))
+        return true
+    }
+
+    // Ask every window of an application to close. Apps may still ask about
+    // unsaved work. False when it has no window.
+    function closeApp(id) {
+        const indexes = rowsFor(id).map(row => tasks.makeModelIndex(row))
+        for (const index of indexes)
+            tasks.requestClose(index)
+        return indexes.length > 0
     }
 
     Component.onCompleted: { refresh(); refreshApps() }

@@ -76,6 +76,8 @@ Item {
             failOnWarning(/.*/);
             Mpris.players.values = [];
             media.preferredPlayer = "";
+            media.recentPlayer = "";
+            media.lastShown = "";
             media.trackProgress = false;
             for (const player of [first, second]) {
                 player.playbackState = MprisPlaybackState.Playing;
@@ -306,6 +308,83 @@ Item {
             card.media = null;
             verify(card.present, "a standalone card supplies its own MediaState");
             compare(card.player, second, "standalone fallback prefers the playing app");
+        }
+            function test_a_newly_playing_player_takes_over_from_a_paused_one() {
+            second.playbackState = MprisPlaybackState.Paused;
+            Mpris.players.values = [first, second];
+            compare(media.player, first);
+            media.toggle();
+            compare(first.isPlaying, false);
+            compare(media.player, first, "the pause button can be pressed again to resume");
+            compare(media.preferredPlayer, "", "using the controls pins nothing");
+            second.playbackState = MprisPlaybackState.Playing;
+            compare(media.player, second, "a player that starts playing is shown");
+            media.toggle();
+            compare(media.player, second);
+            first.playbackState = MprisPlaybackState.Playing;
+            compare(media.player, first);
+        }
+        function test_playing_beats_paused_by_default() {
+            first.playbackState = MprisPlaybackState.Paused;
+            Mpris.players.values = [first, second];
+            compare(media.player, second, "a playing player before a paused one listed first");
+            second.playbackState = MprisPlaybackState.Paused;
+            compare(media.player, second, "nothing jumps when everything is paused");
+        }
+        function test_pausing_one_of_two_playing_keeps_it_until_something_new_plays() {
+            Mpris.players.values = [first, second];
+            compare(media.player, first);
+            media.toggle();
+            compare(media.player, first, "already playing elsewhere does not take over");
+            second.playbackState = MprisPlaybackState.Paused;
+            compare(media.player, first);
+            second.playbackState = MprisPlaybackState.Playing;
+            compare(media.player, second, "playing again is new playback");
+        }
+        function test_next_and_previous_do_not_pin() {
+            second.playbackState = MprisPlaybackState.Paused;
+            Mpris.players.values = [first, second];
+            media.next();
+            media.previous();
+            compare(media.preferredPlayer, "");
+            first.playbackState = MprisPlaybackState.Paused;
+            second.playbackState = MprisPlaybackState.Playing;
+            compare(media.player, second);
+        }
+        function test_explicit_choice_is_kept_until_the_player_goes() {
+            first.playbackState = MprisPlaybackState.Paused;
+            Mpris.players.values = [first, second];
+            compare(media.player, second);
+            verify(media.selectPlayer(first.dbusName));
+            compare(media.player, first);
+            compare(media.pinned, true);
+            second.playbackState = MprisPlaybackState.Paused;
+            second.playbackState = MprisPlaybackState.Playing;
+            compare(media.player, first, "an explicit choice is not overridden by new playback");
+            verify(!media.selectPlayer("org.mpris.MediaPlayer2.missing"));
+            compare(media.player, first);
+            Mpris.players.values = [second];
+            compare(media.preferredPlayer, "", "the choice ends with its player");
+            Mpris.players.values = [first, second];
+            compare(media.player, second, "and does not come back with it");
+            media.cyclePlayer();
+            compare(media.player, first);
+            compare(media.preferredPlayer, first.dbusName, "the swap button is an explicit choice");
+        }
+        function test_card_names_the_position_and_next_player() {
+            Mpris.players.values = [first, second];
+            const status = findChild(card, "mediaCardStatus");
+            const swap = findChild(card, "mediaCardPlayerNext");
+            compare(status.text, "재생 중 · 테스트 재생기 · 1/2");
+            compare(swap.label, "다른 재생기(으)로 전환");
+            verify(swap.width >= 48 && swap.height >= 48);
+            mouseClick(swap);
+            compare(media.player, second);
+            compare(status.text, "재생 중 · 다른 재생기 · 2/2");
+            compare(swap.label, "테스트 재생기(으)로 전환");
+            Mpris.players.values = [first];
+            compare(status.text, "재생 중 · 테스트 재생기");
+            compare(swap.visible, false);
         }
     }
 }

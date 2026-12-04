@@ -50,7 +50,15 @@ Item {
         property string actionMessage: ""
         property var notify: null
         property bool captureReady: false
+        // ScreenShell's output-wide launcher; null runs the page's own.
+        property var appLauncher: null
         function openPage(next) { page = next; }
+    }
+    QtObject {
+        id: sharedLauncher
+        property int launches: 0
+        property string lastId: ""
+        function launch(entry, enabled, flavour) { launches += 1; lastId = entry.id; }
     }
     Component {
         id: launcherComponent
@@ -83,6 +91,8 @@ Item {
             testTheme.fades = false;
             testTheme.touchGesturesEnabled = true;
             scene.page = "apps";
+            scene.appLauncher = null;
+            sharedLauncher.launches = 0;
             DesktopEntries.applications = {values: catalog()};
             launcher = createTemporaryObject(launcherComponent, root);
             verify(launcher !== null);
@@ -125,6 +135,18 @@ Item {
             mouseClick(part("appTile-0"), 35, 55);
             compare(scene.page, "");
             compare(testTheme.recentApps[0], "test.app0");
+        }
+        function test_launches_go_through_the_scene_launcher_that_outlives_the_page() {
+            compare(launcher.appLauncher.launches, 0, "standalone, the page has its own launcher");
+            mouseClick(part("appTile-1"), 35, 55);
+            compare(launcher.appLauncher.launches, 1);
+            scene.page = "apps";
+            scene.appLauncher = sharedLauncher;
+            compare(launcher.appLauncher, sharedLauncher);
+            mouseClick(part("appTile-0"), 35, 55);
+            compare(sharedLauncher.launches, 1, "the scene's launcher runs the launch");
+            compare(sharedLauncher.lastId, "test.app0");
+            compare(scene.page, "", "the sheet still closes at once");
         }
         function test_long_press_requires_an_explicit_pin_action() {
             const tile = part("appTile-0");

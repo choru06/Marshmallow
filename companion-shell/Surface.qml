@@ -33,6 +33,13 @@ FocusScope {
     readonly property bool sub: wide || shown === "notifications" || shown === "memo" || shown === "tasks" || shown === "tips" || shown === "capture"
     readonly property bool wide: shown === "appearance" || shown === "motion" || shown === "app-lab" || shown === "weather" || shown === "tools" || shown === "remote"
     readonly property string backPage: shown === "motion" ? "appearance" : "controls"
+    // Where the sheet was opened from. "lead" (the app chip at the top left)
+    // grows a regular sheet from that corner instead of the dock at the bottom.
+    // Full-screen and status-chip (quick) sheets keep their own places.
+    property string sheetOrigin: ""
+    readonly property bool leading: sheetOrigin === "lead" && !full && !quick
+    // Sheets hanging from the top close by an upward pull on a grip under them.
+    readonly property bool fromTop: quick || leading
     readonly property bool closing: stateModel.page === ""
     readonly property real motionOffset: sheetTransition.poseY
     readonly property real motionOffsetX: sheetTransition.poseX
@@ -42,10 +49,19 @@ FocusScope {
         objectName: "sheetMotionTransition"
         style: motion
         shown: !view.closing
-        entryY: motion.entryY * (view.full ? 1.25 : 1) * (view.quick ? -1 : 1)
-        exitY: motion.exitY * (view.full ? 1.25 : 1) * (view.quick ? -1 : 1)
-        entryScale: view.full ? 1 : motion.entryScale
-        exitScale: view.full ? 1 : motion.exitScale
+        entryY: motion.entryY * (view.full ? 1.25 : 1) * (view.fromTop ? -1 : 1)
+        exitY: motion.exitY * (view.full ? 1.25 : 1) * (view.fromTop ? -1 : 1)
+        entryScale: view.full ? 1 : view.anchoredScale(motion.entryScale)
+        exitScale: view.full ? 1 : view.anchoredScale(motion.exitScale)
+    }
+    // A sheet hanging from a chip grows out of that chip's corner by a small,
+    // fixed amount (with the top slide), so it reads as opened from there:
+    // 0.96 from the app chip at the top left, 0.97 from the status chips at
+    // the top right. The recipe still decides whether there is any scale at
+    // all; a fade-only or reduced recipe keeps 1. Dock sheets rise as the recipe says.
+    function anchoredScale(recipe) {
+        if (!(recipe < 1)) return recipe;
+        return leading ? 0.96 : quick ? 0.97 : recipe;
     }
     readonly property int inset: width < 560 ? 8 : 12
     readonly property int pad: full ? (width < 580 ? 16 : 40) : width < 560 ? 16 : 20
@@ -58,7 +74,7 @@ FocusScope {
     readonly property bool operationBusy: shown === "windows" && pageLoader.item ? pageLoader.item.operationBusy === true : false
     readonly property bool gesturesEnabled: theme.touchGesturesEnabled !== false && !operationBusy
     readonly property bool positionalMotion: motion.spatial
-    readonly property var dismissGesture: quick ? lowerGrip.gesture : upperGrip.gesture
+    readonly property var dismissGesture: fromTop ? lowerGrip.gesture : upperGrip.gesture
     readonly property bool dragging: dismissGesture.active || backSwipe.active
     property bool gestureClosing: false
     property real closingOffset: 0
@@ -217,8 +233,9 @@ FocusScope {
         theme: view.theme
         surfaceRole: "panel"
         readonly property int available: Math.max(1, view.height - 2 * view.inset)
-        x: (view.quick ? view.width - width - view.inset : Math.round((view.width - width) / 2)) + view.dragX + view.motionOffsetX
-        y: (view.full ? 0 : view.quick ? view.inset : view.height - height - view.inset)
+        x: (view.quick ? view.width - width - view.inset : view.leading ? view.inset
+            : Math.round((view.width - width) / 2)) + view.dragX + view.motionOffsetX
+        y: (view.full ? 0 : view.fromTop ? view.inset : view.height - height - view.inset)
            + view.motionOffset + view.dragY
         readonly property real targetWidth: view.full ? Math.min(1120, view.width)
              : Math.min(view.shown === "motion" ? 960 : view.wide ? 780 : view.quick ? 400 : 760, Math.max(1, view.width - 2 * view.inset))
@@ -231,7 +248,7 @@ FocusScope {
         antialiasing: radius > 0
         color: view.full ? "transparent" : view.stateModel.panelColor
         // A sheet grows out of the edge it belongs to: the status chip or the dock.
-        transformOrigin: view.quick ? Item.TopRight : Item.Bottom
+        transformOrigin: view.quick ? Item.TopRight : view.leading ? Item.TopLeft : Item.Bottom
         scale: view.full || !motion.spatial ? 1 : Math.min(1.025, sheetTransition.poseScale)
         // Moving between the control center and its settings resizes the same sheet.
         Behavior on width {
@@ -273,7 +290,7 @@ FocusScope {
                 theme: view.theme
                 feedbackOffset: Qt.point(view.dragX / panel.scale, view.dragY / panel.scale)
                 direction: 1
-                visible: !view.quick && view.theme.touchGesturesEnabled !== false
+                visible: !view.fromTop && view.theme.touchGesturesEnabled !== false
                 enabled: view.gesturesEnabled
                 Layout.alignment: Qt.AlignHCenter
                 Layout.preferredHeight: 48
@@ -502,7 +519,7 @@ FocusScope {
                 theme: view.theme
                 feedbackOffset: Qt.point(view.dragX / panel.scale, view.dragY / panel.scale)
                 direction: -1
-                visible: view.quick && view.theme.touchGesturesEnabled !== false
+                visible: view.fromTop && view.theme.touchGesturesEnabled !== false
                 enabled: view.gesturesEnabled
                 Layout.alignment: Qt.AlignHCenter
                 Layout.preferredHeight: 48

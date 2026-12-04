@@ -21,7 +21,7 @@ SCRIPT_PATH = Path(__file__).resolve().with_name("windowpair.js")
 UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 RATIOS = ("1:1", "2:1", "1:2")
 STATE_LIMIT = 1024 * 1024
-STATE_FORMAT = 1
+STATE_FORMAT = 2
 # KWin output names: "eDP-1", "DP-2", "HDMI-A-1", "Virtual-1", ...
 OUTPUT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,63}")
 
@@ -51,6 +51,11 @@ def valid_ids(value):
             and len(set(value)) == len(value))
 
 
+def scope_key(scope):
+    return json.dumps([scope["output"], scope["desktop"], scope["activity"]],
+                      ensure_ascii=False, separators=(",", ":"))
+
+
 def validate_active(entry):
     if not (isinstance(entry, dict) and valid_ids(entry.get("ids")) and len(entry["ids"]) == 2
             and valid_scope(entry.get("scope"))
@@ -61,35 +66,69 @@ def validate_active(entry):
                     for hints in entry["hints"])
             and entry.get("ratio") in RATIOS and type(entry.get("swapped")) is bool):
         raise ValueError("Invalid window-pair recovery record")
+    if "maximizeModes" in entry:
+        modes = entry["maximizeModes"]
+        if not (isinstance(modes, list) and len(modes) == 2
+                and all(type(mode) is int and 0 <= mode <= 3 for mode in modes)):
+            raise ValueError("Invalid maximize modes in window-pair recovery record")
     return entry
 
 
-def validate_state(data):
-    # Journals written before the format field existed are format 1.
-    if not (isinstance(data, dict) and data.get("format", STATE_FORMAT) == STATE_FORMAT
-            and isinstance(data.get("owner"), str)
-            and valid_ids(data.get("allowed")) and "active" in data):
-        raise ValueError("Invalid window-pair journal")
-    if data["active"] is not None:
-        validate_active(data["active"])
-    if "scope" in data or data["allowed"]:
-        if not valid_scope(data.get("scope")):
-            raise ValueError("Invalid window-list scope")
-    disabled = data.get("disabled", {})
+def validate_listing(listing):
+    if not isinstance(listing, dict) or not valid_ids(listing.get("allowed")):
+        raise ValueError("Invalid window list")
+    if ("scope" in listing or listing["allowed"]) and not valid_scope(listing.get("scope")):
+        raise ValueError("Invalid window-list scope")
+    disabled = listing.get("disabled", {})
     if not isinstance(disabled, dict) or not all(
             isinstance(key, str) and UUID.fullmatch(key) and isinstance(value, dict)
             and isinstance(value.get("code"), str) and isinstance(value.get("reason"), str)
             for key, value in disabled.items()):
         raise ValueError("Invalid disabled-window record")
+
+
+def empty_state(owner):
+    return {"owner": owner, "format": STATE_FORMAT, "pairs": {}, "lists": {}}
+
+
+def validate_state(data):
+    if not isinstance(data, dict) or not isinstance(data.get("owner"), str):
+        raise ValueError("Invalid window-pair journal")
+    # Journals written before the format field existed are format 1.
+    version = data.get("format", 1)
+    if version == 1 and "active" in data:
+        validate_listing(data)
+        legacy_fields = ("active", "allowed", "disabled", "scope")
+        migrated = {key: value for key, value in data.items() if key not in legacy_fields}
+        migrated.update(empty_state(data["owner"]))
+        if "scope" in data:
+            listing = {key: data[key] for key in legacy_fields[1:] if key in data}
+            migrated["lists"][scope_key(listing["scope"])] = listing
+            migrated["lastOutput"] = listing["scope"]["output"]
+        if data["active"] is not None:
+            entry = validate_active(data["active"])
+            migrated["pairs"][scope_key(entry["scope"])] = entry
+            migrated["lastOutput"] = entry["scope"]["output"]
+        return migrated
+    if (version != STATE_FORMAT or not isinstance(data.get("pairs"), dict)
+            or not isinstance(data.get("lists"), dict)
+            or ("lastOutput" in data and not isinstance(data["lastOutput"], str))):
+        raise ValueError("Invalid window-pair journal")
+    for key, entry in data["pairs"].items():
+        if scope_key(validate_active(entry)["scope"]) != key:
+            raise ValueError("Invalid window-pair scope key")
+    for key, listing in data["lists"].items():
+        validate_listing(listing)
+        if "scope" not in listing or scope_key(listing["scope"]) != key:
+            raise ValueError("Invalid window-list scope key")
     return data
 
 
 def read_state(path, owner):
-    empty = {"owner": owner, "allowed": [], "active": None}
     try:
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
-        return empty
+        return empty_state(owner)
     with os.fdopen(descriptor, "rb") as handle:
         info = os.fstat(handle.fileno())
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
@@ -105,7 +144,7 @@ def read_state(path, owner):
     if not isinstance(data, dict) or not isinstance(data.get("owner"), str):
         raise ValueError("Invalid window-pair journal owner")
     # A previous KWin owner cannot own any of the current windows.
-    return validate_state(data) if data["owner"] == owner else empty
+    return validate_state(data) if data["owner"] == owner else empty_state(owner)
 
 
 def open_state(path, owner):
@@ -126,7 +165,7 @@ def open_state(path, owner):
         except FileExistsError:
             continue
         path.unlink()
-        return {"owner": owner, "allowed": [], "active": None}, aside
+        return empty_state(owner), aside
     raise ValueError("Cannot set the window-pair journal aside")
 
 
@@ -137,8 +176,8 @@ def error(code, message):
 def parse(args):
     if args[:1] == ["--output"]:
         # The panel's own output. Touch input does not move KWin's active (pointer) screen.
-        if len(args) < 3 or args[2] != "list" or not OUTPUT.fullmatch(args[1]):
-            return error("arguments", "--output 화면이름 list [비율] 형식으로 사용하세요.")
+        if len(args) < 3 or args[2].startswith("-") or not OUTPUT.fullmatch(args[1]):
+            return error("arguments", "--output 화면이름 명령 형식으로 사용하세요.")
         request = parse(args[2:])
         if "ok" not in request:
             request["output"] = args[1]
@@ -161,8 +200,7 @@ def parse(args):
 
 
 def write_state(path, data):
-    data["format"] = STATE_FORMAT
-    validate_state(data)
+    data = validate_state(data)
     content = json.dumps(data, allow_nan=False, separators=(",", ":"))
     if len(content.encode("utf-8")) > STATE_LIMIT:
         raise ValueError("Window-pair journal is too large")
@@ -177,6 +215,69 @@ def write_state(path, data):
             temp_path.replace(path)
         finally:
             temp_path.unlink(missing_ok=True)
+
+
+def scoped_request(request, data):
+    request = request.copy()
+    # Unqualified CLI mutations still follow the last listed output, even if the pointer moved.
+    if request["action"] != "list" and "output" not in request and data.get("lastOutput"):
+        request["output"] = data["lastOutput"]
+    output = request.get("output")
+    for field in ("pairs", "lists"):
+        request[field] = {key: value for key, value in data[field].items()
+                          if output is None or value["scope"]["output"] == output}
+    return request
+
+
+def save_pair(path, data, request, entry):
+    key = scope_key(entry["scope"])
+    listing = request["lists"].get(key)
+    if (request["action"] != "pair" or key in data["pairs"] or entry["ids"] != request["ids"]
+            or not listing or not all(value in listing["allowed"] for value in entry["ids"])):
+        return False
+    updated = dict(data, pairs=dict(data["pairs"], **{key: entry}))
+    write_state(path, updated)
+    data.update(updated)
+    return True
+
+
+def finish_request(path, data, request, reply):
+    action = request["action"]
+    key = reply.pop("scopeKey", None)
+    clear = reply.pop("expired", False)
+    layout = reply.pop("observedLayout", None)
+    reset = reply.pop("resetPair", False)
+    pairs = data["pairs"].copy()
+    updated = dict(data, pairs=pairs)
+    if action == "list" and reply.get("ok"):
+        scope = reply.pop("scope")
+        key = scope_key(scope)
+        listing = {
+            "scope": scope,
+            "allowed": [row["id"] for row in reply["windows"] if row["eligible"]],
+            "disabled": {row["id"]: {"code": row["code"], "reason": row["reason"]}
+                         for row in reply["windows"] if not row["eligible"]},
+        }
+        updated["lists"] = dict(data["lists"], **{key: listing})
+        updated["lastOutput"] = scope["output"]
+    if clear or (action == "restore" and reply.get("ok")) or (action == "pair" and reset):
+        pairs.pop(key, None)
+    elif layout and key in pairs and layout["ratio"] in RATIOS:
+        pairs[key] = dict(pairs[key], ratio=layout["ratio"], swapped=layout["swapped"])
+    if updated != data:
+        try:
+            write_state(path, updated)
+            data.update(updated)
+        except (OSError, ValueError):
+            reply = error("storage", "배치 기록을 갱신할 수 없습니다. 창과 세션의 저장 공간을 확인하세요.")
+    if key is not None:
+        active = data["pairs"].get(key, {})
+        reply["canRestore"] = bool(active)
+        reply["ratio"] = active.get("ratio", reply.get("selectionRatio", "1:1"))
+        reply["swapped"] = active.get("swapped", False)
+        ids = active.get("ids", [])
+        reply["activeIds"] = ids[::-1] if reply["swapped"] else ids
+    return reply
 
 
 def run(request):
@@ -234,21 +335,7 @@ def session(request, dbus, DBusGMainLoop, GLib, notices):
     data, set_aside = open_state(path, owner)
     if set_aside is not None:
         notices.append(f"읽을 수 없는 이전 창 배치 기록을 따로 보관했습니다: {set_aside.name}")
-    active = data.get("active")
-    action = request["action"]
-    if action == "pair":
-        if active:
-            return dict(error("active-pair", "먼저 기존 두 창을 원래 배치로 복원하세요."), canRestore=True)
-        for value in request["ids"]:
-            if value not in data.get("allowed", []):
-                previous = data.get("disabled", {}).get(value)
-                if previous:
-                    return error(previous["code"], previous["reason"])
-                return error("not-listed", "창 목록을 새로 열고 선택 가능한 두 창을 고르세요.")
-        request["scope"] = data["scope"]
-    elif action in ("restore", "ratio", "swap") and not active:
-        return dict(error("no-pair", "먼저 두 창을 나란히 배치하세요."), canRestore=False, ratio="1:1")
-    request["active"] = active
+    request = scoped_request(request, data)
     request["receiver"] = str(bus.get_unique_name())
     loop = GLib.MainLoop()
     result = None
@@ -271,19 +358,13 @@ def session(request, dbus, DBusGMainLoop, GLib, notices):
         @dbus.service.method(INTERFACE, in_signature="s", out_signature="b", sender_keyword="sender")
         def Save(self, payload, sender=None):
             self.check_sender(sender)
+            if not claimed:
+                return False
             try:
                 entry = validate_active(json.loads(str(payload)))
-            except (ValueError, TypeError):
+                return save_pair(path, data, request, entry)
+            except (OSError, ValueError, TypeError):
                 return False
-            if not claimed or action != "pair" or data.get("active") or entry["ids"] != request["ids"]:
-                return False
-            data["active"] = entry
-            try:
-                write_state(path, data)
-            except (OSError, ValueError):
-                data["active"] = None
-                return False
-            return True
 
         @dbus.service.method(INTERFACE, in_signature="s", out_signature="", sender_keyword="sender")
         def Finish(self, payload, sender=None):
@@ -291,38 +372,7 @@ def session(request, dbus, DBusGMainLoop, GLib, notices):
             self.check_sender(sender)
             if not claimed or result is not None:
                 return
-            reply = json.loads(str(payload))
-            updated = data.copy()
-            clear = reply.pop("expired", False)
-            layout = reply.pop("observedLayout", None)
-            if layout and updated.get("active") and layout["ratio"] in RATIOS:
-                updated["active"] = dict(updated["active"], ratio=layout["ratio"], swapped=layout["swapped"])
-            if action == "list" and reply.get("ok"):
-                updated["allowed"] = [row["id"] for row in reply["windows"] if row["eligible"]]
-                updated["disabled"] = {
-                    row["id"]: {"code": row["code"], "reason": row["reason"]}
-                    for row in reply["windows"] if not row["eligible"]
-                }
-                updated["scope"] = reply.pop("scope")
-            if action == "restore" and reply.get("ok"):
-                clear = True
-            if action == "pair" and reply.pop("resetPair", False):
-                clear = True
-            if clear:
-                updated["active"] = None
-            if updated != data:
-                try:
-                    write_state(path, updated)
-                    data.update(updated)
-                except (OSError, ValueError):
-                    reply = error("storage", "배치 기록을 갱신할 수 없습니다. 창과 세션의 저장 공간을 확인하세요.")
-            reply["canRestore"] = bool(data["active"])
-            active_pair = data["active"] or {}
-            reply["ratio"] = active_pair.get("ratio", reply.get("selectionRatio", "1:1"))
-            reply["swapped"] = active_pair.get("swapped", False)
-            ids = active_pair.get("ids", [])
-            reply["activeIds"] = ids[::-1] if reply["swapped"] else ids
-            result = reply
+            result = finish_request(path, data, request, json.loads(str(payload)))
             loop.quit()
 
     exchange = Exchange(name, OBJECT)
@@ -369,12 +419,10 @@ def session(request, dbus, DBusGMainLoop, GLib, notices):
         GLib.timeout_add(6500, timeout)
         loop.run()
         if result is None:
-            return dict(error("timeout", "두 창의 응답을 확인하지 못했습니다. 창 목록을 다시 열어 주세요."),
-                        canRestore=bool(data.get("active")))
+            return error("timeout", "두 창의 응답을 확인하지 못했습니다. 창 목록을 다시 열어 주세요.")
         return result
     except dbus.DBusException:
-        return dict(error("scripting", "이 KWin 세션에서 창 배치 스크립트를 실행할 수 없습니다."),
-                    canRestore=bool(data.get("active")))
+        return error("scripting", "이 KWin 세션에서 창 배치 스크립트를 실행할 수 없습니다.")
     finally:
         if script_id >= 0:
             try:

@@ -127,16 +127,32 @@ Item {
             tryCompare(slider, "value", 16, 1000);
         }
 
-        function test_level_bar_moves_by_drag_distance_only() {
+        function touchTap(item, x, y) {
+            const finger = touchEvent(item);
+            finger.press(0, item, x, y).commit();
+            finger.release(0, item, x, y).commit();
+            wait(0);
+        }
+        function touchDrag(item, x, y, dx) {
+            const finger = touchEvent(item);
+            finger.press(0, item, x, y).commit();
+            for (let step = 1; step <= 6; ++step) {
+                finger.move(0, item, x + dx * step / 6, y).commit();
+                wait(10);
+            }
+            finger.release(0, item, x + dx, y).commit();
+            wait(0);
+        }
+        function test_level_bar_moves_by_drag_distance_under_a_finger() {
+            bar.level = 20;
             level.clear();
-            mouseClick(bar, 8, 24);
+            touchTap(bar, 8, 24);
             compare(Math.round(bar.value), 20, "a tap does not move the level");
+            touchTap(bar, 390, 24);
+            compare(Math.round(bar.value), 20, "not even at the far end");
             compare(level.count, 0);
-            mousePress(bar, 80, 24);
-            mouseMove(bar, 160, 24);
-            mouseMove(bar, 280, 24);
-            mouseRelease(bar, 280, 24);
-            compare(Math.round(bar.value), 70);
+            touchDrag(bar, 80, 24, 200);
+            compare(Math.round(bar.value), 70, "the level moves by the distance dragged");
             compare(level.signalArguments[level.count - 1][0], 70);
             bar.level = 40;
             compare(Math.round(bar.value), 40, "follows the reported level again after the drag");
@@ -146,6 +162,73 @@ Item {
             tryCompare(grip, "visible", true);
             bar.level = 1;
             tryCompare(grip, "visible", false);
+            bar.level = 40;
+            verify(bar.height >= 48, "touch target");
+        }
+        function test_level_bar_mouse_click_sets_the_level_pointed_at() {
+            bar.level = 20;
+            level.clear();
+            mouseClick(bar, 300, 24);
+            compare(Math.round(bar.value), 75);
+            compare(level.count, 1, "one write for one click");
+            compare(level.signalArguments[0][0], 75);
+            compare(bar.held, false);
+            const writes = level.count;
+            mouseClick(bar, 8, 24);
+            compare(Math.round(bar.value), 75, "a click on the icon or name is not on the track");
+            compare(level.count, writes);
+            // Pressing and dragging continues from the clicked point.
+            mousePress(bar, 200, 24);
+            mouseMove(bar, 260, 24);
+            mouseMove(bar, 300, 24);
+            mouseRelease(bar, 300, 24);
+            compare(Math.round(bar.value), 75);
+            compare(level.signalArguments[level.count - 1][0], 75);
+            mousePress(bar, 200, 24);
+            mouseMove(bar, 150, 24);
+            mouseMove(bar, 120, 24);
+            mouseRelease(bar, 120, 24);
+            compare(Math.round(bar.value), 30);
+            compare(level.signalArguments[level.count - 1][0], 30);
+            // Out at the end of the track, the click reaches 100%.
+            mouseClick(bar, 399, 24);
+            compare(Math.round(bar.value), 100);
+            bar.level = 50;
+        }
+        function test_level_bar_wheel_and_keys_step_and_clamp() {
+            bar.level = 50;
+            level.clear();
+            mouseWheel(bar, 200, 24, 0, 120);
+            compare(Math.round(bar.value), 55);
+            compare(level.signalArguments[level.count - 1][0], 55);
+            mouseWheel(bar, 200, 24, 0, -240);
+            compare(Math.round(bar.value), 45);
+            // Fractions of a notch (a trackpad) add up before moving.
+            const writes = level.count;
+            mouseWheel(bar, 200, 24, 0, 40);
+            mouseWheel(bar, 200, 24, 0, 40);
+            compare(Math.round(bar.value), 45);
+            compare(level.count, writes, "a gentle scroll writes nothing");
+            mouseWheel(bar, 200, 24, 0, 40);
+            compare(Math.round(bar.value), 50);
+            bar.level = 98;
+            mouseWheel(bar, 200, 24, 0, 360);
+            compare(Math.round(bar.value), 100, "clamped at the top");
+            bar.level = 3;
+            mouseWheel(bar, 200, 24, 0, -360);
+            compare(Math.round(bar.value), 0, "clamped at the bottom");
+            bar.level = 40;
+            bar.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Right);
+            compare(Math.round(bar.value), 45);
+            keyClick(Qt.Key_Left);
+            compare(Math.round(bar.value), 40);
+            keyClick(Qt.Key_End);
+            compare(Math.round(bar.value), 100);
+            compare(level.signalArguments[level.count - 1][0], 100);
+            keyClick(Qt.Key_Home);
+            compare(Math.round(bar.value), 0);
+            compare(level.signalArguments[level.count - 1][0], 0);
             bar.level = 40;
         }
 

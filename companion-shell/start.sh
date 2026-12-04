@@ -3,13 +3,13 @@ set -eu
 base=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 
 usage() {
-    echo '사용법: start.sh [--check | --dry-run | --doctor | --run]' >&2
+    echo '사용법: start.sh [--check | --dry-run | --doctor | --run | --restart]' >&2
     exit 2
 }
 
 [ "$#" -le 1 ] || usage
 mode=${1:---check}
-case "$mode" in --check|--dry-run|--doctor|--run) ;; *) usage ;; esac
+case "$mode" in --check|--dry-run|--doctor|--run|--restart) ;; *) usage ;; esac
 if [ "$mode" = "--doctor" ]; then
     command -v python3 >/dev/null || { echo '환경 점검에는 Python 3가 필요합니다.' >&2; exit 1; }
     [ -r "$base/doctor.py" ] || { echo '배포 파일을 읽을 수 없습니다: doctor.py' >&2; exit 1; }
@@ -29,8 +29,7 @@ for file in shell.qml ScreenShell.qml Surface.qml SurfaceShadow.qml Corner.qml C
             Segmented.qml Group.qml ListRow.qml LevelBar.qml ListSync.js Format.js AdjustRow.qml BatteryState.qml MediaCard.qml MediaState.qml VolumeState.qml Island.qml NotifyCenter.qml ToastCard.qml Notifications.qml Mascot.qml Memo.qml Tips.qml ToastStack.qml \
             ToolsPanel.qml ToolPage.qml ToolLabel.qml ToolField.qml ToolChoice.qml ToolResult.qml \
             ToolMath.js UnitTool.qml RatioTool.qml ColorTool.qml CivilDate.js DateCalculator.qml \
-            CaptureState.qml CaptureSurface.qml CapturePanel.qml capture.py \
-            RemoteState.qml RemotePanel.qml remote.py doctor.py \
+            CaptureState.qml CaptureSurface.qml CapturePanel.qml capture.py RemoteState.qml RemotePanel.qml remote.py doctor.py \
             bridge.py blur-capability.py BlurMonitor.qml design.js motion.js app-launch/AppLauncher.qml app-launch/qmldir icons/Fluent.js \
             app-icons/AppIcons.qml app-icons/qmldir app-icons/originals.py \
             BridgeProcess.qml DeviceState.qml NotifierState.qml PairingPanel.qml ClockWindowState.qml window-state/ActiveWindowState.qml window-state/ActiveWindowMonitor.qml window-state/qmldir \
@@ -54,7 +53,7 @@ for file in shell.qml ScreenShell.qml Surface.qml SurfaceShadow.qml Corner.qml C
     [ -f "$base/$file" ] && [ -r "$base/$file" ] || { echo "배포 파일을 읽을 수 없습니다: $file" >&2; exit 1; }
 done
 
-if [ "$mode" != "--run" ]; then
+if [ "$mode" != "--run" ] && [ "$mode" != "--restart" ]; then
     qs --version
     for font in rounded/NanumSquareRoundR.ttf rounded/NanumSquareRoundB.ttf SUIT-Variable.ttf; do
         [ -f "$base/../typography/$font" ] && [ -r "$base/../typography/$font" ] || echo "글꼴을 읽을 수 없어 대체 글꼴을 사용합니다: $font" >&2
@@ -88,4 +87,18 @@ case ${QT_QPA_PLATFORM:-} in
     "") [ "${XDG_SESSION_TYPE:-}" = wayland ] || export QT_QPA_PLATFORM='wayland;xcb' ;;
     *) export QT_QPA_PLATFORM="wayland;$QT_QPA_PLATFORM" ;;
 esac
+if [ "$mode" = "--restart" ]; then
+    [ -r "$base/../touch_session.py" ] || { echo '배포 파일을 읽을 수 없습니다: touch_session.py' >&2; exit 1; }
+    python3 -B -c '
+from pathlib import Path
+import sys
+shell = Path(sys.argv[1])
+sys.path.insert(0, str(shell.parent.parent))
+from touch_session import stop_shells
+try:
+    stop_shells(shell)
+except (OSError, ValueError) as error:
+    sys.exit(f"셸을 다시 시작하지 못했습니다. {error}")
+' "$base/shell.qml"
+fi
 exec qs --no-duplicate --path "$base/shell.qml"

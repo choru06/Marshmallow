@@ -72,7 +72,10 @@ ColumnLayout {
     readonly property var searchIndex: Logic.buildIndex(Array.from(DesktopEntries.applications.values))
     // Typing searches every app; the chips only narrow browsing.
     readonly property bool searching: search.text.trim() !== ""
-    readonly property var entries: Logic.matches(searchIndex, search.text, searching ? "" : category)
+    readonly property var ranking: Logic.ranked(searchIndex, search.text, searching ? "" : category)
+    readonly property var entries: ranking.map(result => result.entry)
+    // The best app is named exactly or by its beginning ("li" → LibreOffice).
+    readonly property bool strongApp: searching && ranking.length > 0 && ranking[0].tier <= 1
     readonly property string categoryName: (categories.find(option => option[0] === category) || categories[0])[1]
     readonly property int categoryIndex: Math.max(0, categories.findIndex(item => item[0] === category))
     property var menuEntry: null
@@ -120,8 +123,12 @@ ColumnLayout {
         appMenu.open();
         if (menuByKeyboard) Qt.callLater(() => appMenu.currentIndex = 1);
     }
+    // The scene keeps one launcher alive while sheets come and go, so closing
+    // this page right after a tap never cuts off a launch still being set up
+    // (App Lab profiles take a moment). Standalone, the page keeps its own.
+    readonly property var appLauncher: (stateModel && stateModel.appLauncher) || localLauncher
     AppLaunch.AppLauncher {
-        id: appLauncher
+        id: localLauncher
         dark: library.theme.isDark === true
         onLaunchFailed: message => {
             if (typeof library.stateModel.showNotice === "function") library.stateModel.showNotice(message);
@@ -140,32 +147,41 @@ ColumnLayout {
         return Array.isArray(options[key]) ? options[key] : [];
     }
     readonly property bool browsing: category === "" && search.text.trim() === ""
-    // The search field also runs the shell's own actions: "타이머 10", "어둡게", "메모", "캡처".
+    // The search field also runs the shell's own actions: "타이머 10분", "어둡게", "메모", "캡처".
+    // Two kinds, matched differently so a short app prefix ("da", "li", "co")
+    // never changes the theme or starts a timer:
+    // - "change" actions alter state (mode, colour, timers, focus): only a whole
+    //   keyword, or explicit timer syntax ("10분", "10m", "타이머 10").
+    // - "open" actions only navigate: a whole keyword, a keyword followed by more
+    //   words ("날씨 정보"), or a prefix of three characters or more ("cal").
+    // A one-syllable keyword ("비", "눈", "창", "색") counts only as the whole word:
+    // "비디오" or "창원" are not about the weather or windows.
     readonly property var actions: {
         const typed = search.text.trim().toLocaleLowerCase();
         if (typed.length === 0) return [];
         const s = stateModel;
         const found = [];
-        // One letter ("c", "d") must not fill the list with unrelated actions:
-        // a prefix counts from two characters, a whole word always does. A
-        // one-syllable keyword ("비", "눈", "창", "색") must be the whole word:
-        // "비디오" or "창원" are not about the weather or windows.
+        const add = (exact, label, hint, symbol, run) =>
+            found.push({label: label, hint: hint, symbol: symbol, run: run, exact: exact});
         const offer = (words, label, hint, symbol, run) => {
-            if (found.length < 3 && words.some(word => typed === word || typed.startsWith(word + " ")
-                    || (word.length >= 2 && typed.startsWith(word))
-                    || (typed.length >= 2 && word.startsWith(typed))))
-                found.push({label: label, hint: hint, symbol: symbol, run: run});
+            const exact = words.some(word => typed === word || typed.startsWith(word + " "));
+            if (exact || words.some(word => (word.length >= 2 && typed.startsWith(word))
+                    || (typed.length >= 3 && word.startsWith(typed))))
+                add(exact, label, hint, symbol, run);
         };
-        const minutes = /^(?:타이머\s*)?(\d{1,3})\s*분?$/.exec(typed);
-        if (minutes && Number(minutes[1]) > 0 && Number(minutes[1]) <= 180)
-            found.push({label: minutes[1] + "분 타이머 시작", hint: "타이머", symbol: "timer",
-                        run: () => { s.shellTimer.start(Number(minutes[1])); s.page = ""; }});
-        if (!minutes) offer(["타이머", "timer"], "5분 타이머 시작", "타이머", "timer", () => { s.shellTimer.start(5); s.page = ""; });
-        offer(["집중", "focus"], theme.focusMinutes + "분 집중 시작",
-              theme.shellNotifications ? "알림 팝업을 숨깁니다" : "설정한 집중 시간", "moon",
-              () => { s.shellTimer.startFocus(); s.page = ""; });
-        offer(["휴식", "break"], theme.breakMinutes + "분 휴식 시작", "", "timer",
-              () => { s.shellTimer.startBreak(); s.page = ""; });
+        const change = (words, label, hint, symbol, run) => {
+            if (words.includes(typed)) add(true, label, hint, symbol, run);
+        };
+        const minutes = /^(?:(?:타이머|timer)\s*(\d{1,3})\s*(?:분|m|min|minutes?)?|(\d{1,3})\s*(?:분|m|min|minutes?))$/.exec(typed);
+        const amount = minutes ? Number(minutes[1] || minutes[2]) : 0;
+        if (amount > 0 && amount <= 180)
+            add(true, amount + "분 타이머 시작", "타이머", "timer", () => { s.shellTimer.start(amount); s.page = ""; });
+        else change(["타이머", "timer"], "5분 타이머 시작", "타이머", "timer", () => { s.shellTimer.start(5); s.page = ""; });
+        change(["집중", "focus", "방해 금지", "방해금지", "dnd"], theme.focusMinutes + "분 집중 시작",
+               theme.shellNotifications ? "알림 팝업을 숨깁니다" : "설정한 집중 시간", "moon",
+               () => { s.shellTimer.startFocus(); s.page = ""; });
+        change(["휴식", "break"], theme.breakMinutes + "분 휴식 시작", "", "timer",
+               () => { s.shellTimer.startBreak(); s.page = ""; });
         offer(["위젯", "widget"], "위젯 꾸미기", "종류·순서·위치", "configure", () => s.openCustomization("widgets"));
         offer(["아일랜드", "island"], "아일랜드 설정", "표시할 활동과 자동 접기", "timer", () => s.openCustomization("island"));
         offer(["프리셋", "preset"], "프리셋 열기", "저장·가져오기·내보내기", "preferences-desktop-color", () => s.openCustomization("profiles"));
@@ -184,25 +200,42 @@ ColumnLayout {
         offer(["열린", "창", "window"], "열린 창 보기", "", "preferences-system-windows", () => s.openPage("windows"));
         if (s.notify) offer(["알림", "notification"], "알림 보기", "", "notifications", () => s.openPage("notifications"));
         if (s.captureReady) offer(["캡처", "스크린샷", "화면", "capture", "screenshot"], "캡처 도구 열기", "영역·창·지연 촬영", "camera", () => s.openPage("capture"));
-        offer(["원격", "원격 데스크톱", "rdp", "windows", "윈도우", "remote"], "원격 데스크톱", "고선명 Windows RDP · HDR 보정", "display", () => s.openPage("remote"));
+        if (s.remoteTool) offer(["원격", "원격 데스크톱", "rdp", "windows", "윈도우", "remote"], "원격 데스크톱", "고선명 Windows RDP · HDR 보정", "display", () => s.openPage("remote"));
         offer(["도구", "tools", "단위", "변환", "unit", "convert"], "단위 변환", "길이·각도·질량·온도·용량", "configure", () => s.openTools("units"));
         offer(["비율", "크기", "퍼센트", "백분율", "ratio", "resize", "percent"], "비율과 백분율 계산", "크기를 비율대로 바꿉니다", "configure", () => s.openTools("ratio"));
         offer(["색상코드", "색상 코드", "대비", "hex", "rgb", "color"], "색상 코드와 대비", "HEX·RGB·HSL", "preferences-desktop-color", () => s.openTools("color"));
         offer(["날짜", "디데이", "평일", "date", "d-day", "weekday"], "날짜 계산", "날짜 차이·평일 수·며칠 뒤 날짜", "configure", () => s.openTools("date"));
-        offer(["어둡게", "다크", "dark"], "어둡게 표시", "화면 모드", "moon", () => { theme.setOption("appearanceMode", "dark"); s.page = ""; });
-        offer(["밝게", "라이트", "light"], "밝게 표시", "화면 모드", "video-display-brightness", () => { theme.setOption("appearanceMode", "light"); s.page = ""; });
+        change(["어둡게", "다크", "다크 모드", "dark", "dark mode"], "어둡게 표시", "화면 모드", "moon", () => { theme.setOption("appearanceMode", "dark"); s.page = ""; });
+        change(["밝게", "라이트", "라이트 모드", "light", "light mode"], "밝게 표시", "화면 모드", "video-display-brightness", () => { theme.setOption("appearanceMode", "light"); s.page = ""; });
         for (const name of theme.flavours) {
             const korean = theme.lightPalettes[name].name;
-            offer([korean, name.toLocaleLowerCase()], korean + " 색으로 바꾸기", "색상", "preferences-desktop-color",
-                  () => { theme.setOptions({flavour: name, accentMode: "palette"}); s.page = ""; });
+            change([korean.toLocaleLowerCase(), name.toLocaleLowerCase()], korean + " 색으로 바꾸기", "색상", "preferences-desktop-color",
+                   () => { theme.setOptions({flavour: name, accentMode: "palette"}); s.page = ""; });
         }
-        return found;
+        // A whole command is listed before a guess; at most three rows.
+        return found.filter(action => action.exact).concat(found.filter(action => !action.exact)).slice(0, 3);
+    }
+    // What Enter in the search field does, shown on that row or tile:
+    // the calculator answer; else an app named exactly or by its beginning;
+    // else a whole shell command; else the best app; else the best guess at an action.
+    readonly property string enterTarget: !searching ? ""
+        : answer !== "" ? "answer"
+        : strongApp ? "app"
+        : actions.length > 0 && actions[0].exact ? "action"
+        : entries.length > 0 ? "app"
+        : actions.length > 0 ? "action" : ""
+    // The hint is drawn only while Enter would reach it: from the search field.
+    readonly property bool showEnterTarget: search.activeFocus && enterTarget !== ""
+    function runEnterTarget() {
+        if (enterTarget === "answer") sum.clicked();
+        else if (enterTarget === "action") actions[0].run();
+        else if (enterTarget === "app") launch(entries[0]);
     }
     // Plain arithmetic typed into the search field is answered in place.
     readonly property string answer: Logic.calculate(search.text)
     function launch(entry) {
         if (!entry) return;
-        appLauncher.launch(entry, theme.styleApps, theme.flavour);
+        library.appLauncher.launch(entry, theme.styleApps, theme.flavour);
         if (/^[\w.-]{1,120}$/.test(entry.id)) {
             const recent = savedList("recentApps").filter(id => id !== entry.id);
             recent.unshift(entry.id);
@@ -310,6 +343,28 @@ ColumnLayout {
         duration: launcherMotion.duration("fade")
     }
 
+    // What Enter in the search field runs is told by place, not by a badge:
+    // the tinted tile or row gets a thin accent ring that follows its shape.
+    component EnterRing: Rectangle {
+        objectName: "enterRing"
+        anchors.fill: parent
+        radius: parent ? parent.radius : 0
+        color: "transparent"
+        border.width: 2
+        border.color: library.theme.berry
+        antialiasing: true
+        Accessible.ignored: true
+    }
+    // Rows also end in a small arrow, quiet enough to read as direction only.
+    component EnterGlyph: ShellGlyph {
+        objectName: "enterGlyph"
+        theme: library.theme
+        tone: library.theme.secondary
+        source: Fluent.urlFor("next")
+        Layout.preferredWidth: 14
+        Layout.preferredHeight: 14
+        Accessible.ignored: true
+    }
     component AppMenuItem: MenuItem {
         id: actionItem
         implicitHeight: 52
@@ -437,11 +492,16 @@ ColumnLayout {
             onTextChanged: { appMenu.close(); library.settleAppearances(); }
             onAccepted: {
                 if (inputMethodComposing) return;
-                // Enter does what is shown first: the calculator answer (copy),
-                // then the first shell action, then the first app.
-                if (sum.visible) sum.clicked();
-                else if (library.actions.length) library.actions[0].run();
-                else if (library.entries.length) library.launch(library.entries[0]);
+                library.runEnterTarget();
+            }
+            // Esc first clears the search and keeps typing here; on an empty
+            // field it is not handled, so the sheet closes as everywhere else.
+            Keys.onEscapePressed: event => {
+                if (inputMethodComposing) { event.accepted = true; return; }
+                if (text.length === 0) { event.accepted = false; return; }
+                clear();
+                forceActiveFocus(Qt.OtherFocusReason);
+                event.accepted = true;
             }
         }
         TouchButton {
@@ -522,8 +582,10 @@ ColumnLayout {
             theme: library.theme
             pressed: sum.down
             hovered: sum.hovered
+            selected: library.showEnterTarget && library.enterTarget === "answer"
             keyboardFocus: sum.visualFocus
             curve: 24
+            EnterRing { visible: sumFace.selected }
         }
         contentItem: RowLayout {
             spacing: 12
@@ -545,6 +607,7 @@ ColumnLayout {
                 font.weight: Font.Bold
                 font.pixelSize: 28
             }
+            EnterGlyph { visible: sumFace.selected }
             Text {
                 text: copied.running ? "복사했습니다" : "누르면 복사"
                 color: library.theme.secondary
@@ -564,13 +627,16 @@ ColumnLayout {
             Button {
                 id: act
                 required property var modelData
+                required property int index
+                readonly property bool enterTarget: library.showEnterTarget && library.enterTarget === "action" && index === 0
+                objectName: "quickAction-" + index
                 Layout.fillWidth: true
                 implicitHeight: 60
                 leftPadding: 20
                 rightPadding: 20
                 focusPolicy: Qt.StrongFocus
                 Accessible.name: modelData.label
-                Accessible.description: modelData.hint
+                Accessible.description: (library.enterTarget === "action" && index === 0 ? "검색창에서 Enter로 실행. " : "") + modelData.hint
                 onClicked: modelData.run()
                 Keys.onReturnPressed: modelData.run()
                 Keys.onEnterPressed: modelData.run()
@@ -581,8 +647,10 @@ ColumnLayout {
                     theme: library.theme
                     pressed: act.down
                     hovered: act.hovered
+                    selected: act.enterTarget
                     keyboardFocus: act.visualFocus
                     curve: 20
+                    EnterRing { visible: act.enterTarget }
                 }
                 contentItem: RowLayout {
                     spacing: 14
@@ -603,6 +671,7 @@ ColumnLayout {
                         font.weight: Font.Bold
                         font.pixelSize: library.theme.typeScale.body
                     }
+                    EnterGlyph { visible: act.enterTarget }
                     Text {
                         visible: text !== ""
                         text: act.modelData.hint
@@ -852,6 +921,7 @@ ColumnLayout {
                 Button {
                     id: tile
                     objectName: "appTile-" + cell.index
+                    readonly property bool enterTarget: library.showEnterTarget && library.enterTarget === "app" && cell.index === 0
                     anchors.fill: parent
                     anchors.margins: 4
                     anchors.leftMargin: 4 + cell.leftAdjust
@@ -876,7 +946,8 @@ ColumnLayout {
                             event.accepted = true;
                         }
                     }
-                    Accessible.description: (library.isPinned(cell.modelData) ? "독에 고정됨. " : "") + "길게 누르거나 메뉴 버튼을 눌러 앱 메뉴를 엽니다."
+                    Accessible.description: (library.enterTarget === "app" && cell.index === 0 ? "검색창에서 Enter로 엽니다. " : "")
+                        + (library.isPinned(cell.modelData) ? "독에 고정됨. " : "") + "길게 누르거나 메뉴 버튼을 눌러 앱 메뉴를 엽니다."
                     TapHandler {
                         acceptedButtons: Qt.RightButton
                         onTapped: library.openAppMenu(cell.modelData, tile, false)
@@ -888,9 +959,11 @@ ColumnLayout {
                         theme: library.theme
                         pressed: tile.down
                         hovered: tile.hovered
+                        selected: tile.enterTarget
                         keyboardFocus: tile.visualFocus
                         baseColor: "transparent"
                         curve: 20
+                        EnterRing { visible: tile.enterTarget }
                     }
                     contentItem: Item {
                         // Text keeps its shape; the icon alone carries the dessert's stretch.

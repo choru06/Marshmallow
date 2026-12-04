@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -932,6 +933,7 @@ session.run()
         def process(pid, *argv):
             (proc / str(pid)).mkdir(parents=True)
             (proc / str(pid) / "cmdline").write_bytes(b"\0".join(os.fsencode(a) for a in argv) + b"\0")
+            (proc / str(pid) / "exe").symlink_to(argv[0])
         process(100, "/usr/bin/qs", "--no-duplicate", "--path", str(self.layout.bundle / "companion-shell/shell.qml"))
         process(200, "/usr/bin/kate", str(self.layout.bundle / "companion-shell/shell.qml"))
         process(300, "/usr/bin/qs", "--path", str(self.source / "companion-shell/shell.qml"))
@@ -956,6 +958,84 @@ session.run()
             self.assertTrue(self.layout.autostart.exists())
         self.write_source("companion-shell/Fixture.qml", "next\n")
         self.cli("update", "--apply")
+
+    def test_restart_stops_only_a_quickshell_launch_with_the_exact_config(self):
+        proc = self.root / "proc"
+        shell = self.layout.start.with_name("shell.qml")
+
+        def process(pid, exe, *args):
+            entry = proc / str(pid)
+            entry.mkdir(parents=True)
+            (entry / "exe").symlink_to(exe)
+            (entry / "cmdline").write_bytes(b"\0".join(map(os.fsencode, ("qs", *args))) + b"\0")
+
+        process(100, "/usr/bin/quickshell", "--no-duplicate", "--path", str(shell))
+        process(200, "/usr/bin/quickshell", "--path", str(shell.with_name("other.qml")))
+        process(300, "/usr/bin/quickshell", "log", "--path", str(shell))
+        process(400, "/usr/bin/python3", "--path", str(shell))
+        process(500, "/usr/bin/quickshell", "--path", str(self.source / "companion-shell/shell.qml"))
+        process(600, "/usr/bin/quickshell", "-p", str(shell.parent))
+        fd = os.open(os.devnull, os.O_RDONLY)
+        with mock.patch.object(session, "PROC", proc), mock.patch.object(session.os, "pidfd_open", return_value=fd) as pin, \
+                mock.patch.object(session.signal, "pidfd_send_signal", side_effect=lambda *_: (proc / "100/cmdline").unlink()) as sent:
+            self.assertTrue(session.stop_shells(shell))
+            pin.assert_called_once_with(100)
+            sent.assert_called_once_with(fd, signal.SIGTERM)
+            self.assertEqual(session.running_shells(self.layout), [600])
+
+    def test_restart_update_stops_before_the_transaction_and_relaunches_after_commit(self):
+        self.install()
+        self.write_source("companion-shell/Fixture.qml", "new contents\n")
+        target = self.layout.bundle / "companion-shell/Fixture.qml"
+        events = []
+
+        def stop(*args, **kwargs):
+            self.assertNotEqual(target.read_text(), "new contents\n")
+            self.assertFalse(self.layout.journal.exists())
+            events.append("stop")
+            return True
+
+        def relaunch(layout):
+            self.assertEqual(layout.start, self.layout.start)
+            self.assertEqual(target.read_text(), "new contents\n")
+            self.assert_no_journal()
+            events.append("relaunch")
+
+        with mock.patch.object(sys, "argv", self.restart_args()), mock.patch.dict(os.environ, self.env), \
+                mock.patch.object(session, "stop_shells", side_effect=stop), \
+                mock.patch.object(session, "relaunch_shell", side_effect=relaunch):
+            session.run()
+        self.assertEqual(events, ["stop", "relaunch"])
+
+    def restart_args(self):
+        return ["touch_session.py", "update", "--apply", "--restart", "--data-home", str(self.layout.data),
+                "--config-home", str(self.layout.config)]
+
+    def test_restart_update_keeps_the_committed_update_when_relaunch_fails(self):
+        self.install()
+        self.write_source("companion-shell/start.sh", "#!/bin/sh\nexit 23\n")
+        with mock.patch.object(sys, "argv", self.restart_args()), mock.patch.dict(os.environ, self.env), \
+                mock.patch.object(session, "stop_shells", return_value=True):
+            with self.assertRaisesRegex(ValueError, "업데이트는 완료했지만.*종료 코드 23"):
+                session.run()
+        self.assertEqual(self.layout.start.read_text(), "#!/bin/sh\nexit 23\n")
+        self.assert_no_journal()
+
+    def test_restart_without_a_running_instance_updates_without_launching(self):
+        self.install()
+        self.write_source("companion-shell/Fixture.qml", "new contents\n")
+        with mock.patch.object(sys, "argv", self.restart_args()), mock.patch.dict(os.environ, self.env), \
+                mock.patch.object(session, "stop_shells", return_value=False), \
+                mock.patch.object(session, "relaunch_shell") as relaunch:
+            session.run()
+            relaunch.assert_not_called()
+        self.assertEqual((self.layout.bundle / "companion-shell/Fixture.qml").read_text(), "new contents\n")
+        self.assert_no_journal()
+
+    def test_restart_requires_update_and_apply(self):
+        self.assertIn("--restart", self.cli("update", "--restart", code=2).stderr)
+        self.assertIn("--restart", self.cli("install", "--apply", "--restart", code=2).stderr)
+        self.assertFalse(self.profile.exists())
 
 
 if __name__ == "__main__":

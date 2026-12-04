@@ -52,6 +52,19 @@ test('a full queue still accepts the latest level but rejects unrelated extra wo
     assert.deepEqual(plain(queue.append(pending, 'brightness', '90', 2)), [['home', ''], ['brightness', '90']]);
 });
 
+test('explicit radio, sink and mic settings can replace a full queue tail while toggles keep their order', () => {
+    for (const [verb, before, after] of [['wifi', 'on', 'off'], ['bluetooth', 'off', 'on'],
+        ['dnd', 'on', 'off'], ['set-sink', '42', '51'], ['mic', 'mute', 'unmute']]) {
+        const original = [['sound', 'up'], [verb, before]];
+        assert.deepEqual(plain(queue.append(original, verb, after, 2)), [['sound', 'up'], [verb, after]]);
+        assert.equal(original[1][1], before);
+    }
+    const toggling = [['mic', 'toggle'], ['mic', 'mute']];
+    assert.equal(queue.append(toggling, 'mic', 'toggle', 2), null);
+    assert.deepEqual(plain(queue.append(toggling, 'mic', 'toggle', 3)), [...toggling, ['mic', 'toggle']]);
+    assert.equal(queue.append([['mic', 'toggle']], 'mic', 'unmute', 1), null);
+});
+
 test('malformed or unrelated helper output becomes a controlled failure', () => {
     for (const output of ['', 'null', '[]', '42', '"text"', '{"ok":"true"}', 'traceback'])
         assert.deepEqual(plain(queue.response(output)), {ok: false}, output);

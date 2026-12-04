@@ -7,11 +7,12 @@ const vm = require("node:vm");
 const root = path.resolve(__dirname, "..");
 const source = fs.readFileSync(path.join(root, "companion-shell/pairing/backend/windowpair.js"), "utf8");
 const copy = value => JSON.parse(JSON.stringify(value));
-const ids = [1, 2, 3].map(n => "00000000-0000-0000-0000-" + String(n).padStart(12, "0"));
+const ids = [1, 2, 3, 4].map(n => "00000000-0000-0000-0000-" + String(n).padStart(12, "0"));
 const output = {name: "Virtual-1", geometry: {x: 0, y: 0, width: 1200, height: 800}};
 const desktop = {id: "desktop-1"};
 const area = {x: 0, y: 32, width: 1200, height: 768};
 const scope = {output: output.name, desktop: desktop.id, activity: "", screen: output.geometry, area};
+const scopeKey = s => JSON.stringify([s.output, s.desktop, s.activity]);
 
 function window(index, overrides = {}) {
     let geometry = {x: 30 + index * 320, y: 100, width: 300, height: 200};
@@ -35,6 +36,17 @@ function window(index, overrides = {}) {
 }
 
 function execute(request, windows, options = {}) {
+    const {active, scope: listedScope, ...action} = request;
+    request = {pairs: {}, lists: {}, ...action};
+    // Supply a scoped journal for the single-pair fixtures as well.
+    if (active) {
+        request.output = active.scope.output;
+        request.pairs[scopeKey(active.scope)] = active;
+    }
+    if (listedScope) {
+        request.output = listedScope.output;
+        request.lists[scopeKey(listedScope)] = {scope: listedScope, allowed: request.ids};
+    }
     const timers = [];
     const replies = [];
     let saved = null;
@@ -94,6 +106,60 @@ test("broken size hints affect only their own row", () => {
     assert.equal(reply.ok, true);
     assert.equal(reply.windows[0].eligible, true);
     assert.equal(reply.windows[1].eligible, false);
+});
+
+function maximizedWindow(index, mode) {
+    const actions = [];
+    const normal = copy(window(index).frameGeometry);
+    const w = window(index, {
+        maximizeMode: mode, actions,
+        frameGeometry: {...normal, ...(mode & 1 ? {y: area.y, height: area.height} : {}),
+                        ...(mode & 2 ? {x: area.x, width: area.width} : {})},
+        setMaximize(vertical, horizontal) {
+            actions.push([vertical, horizontal]);
+            this.maximizeMode = (vertical ? 1 : 0) | (horizontal ? 2 : 0);
+        }
+    });
+    w.afterFrame = () => assert.equal(w.maximizeMode, 0, "KWin must unmaximize before setting the split frame");
+    return w;
+}
+
+test("fully and partially maximized windows are eligible and restore each maximize axis", () => {
+    for (const mode of [1, 2, 3]) {
+        const windows = [maximizedWindow(0, mode), window(1)];
+        const {reply} = execute({action: "list"}, windows);
+        assert.equal(reply.windows[0].eligible, true);
+        assert.equal(reply.windows[0].maximized, true);
+        const {originals, record} = paired(windows);
+        assert.deepEqual(record.maximizeModes, [mode, 0]);
+        assert.equal(windows[0].maximizeMode, 0);
+        assert.deepEqual(windows[0].actions, [[false, false]]);
+        assert.equal(windows[0].frameGeometry.width, 600);
+        const restored = execute({action: "restore", active: record}, windows);
+        assert.equal(restored.reply.ok, true);
+        assert.deepEqual(windows.map(w => w.frameGeometry), originals);
+        assert.deepEqual(windows[0].actions, [[false, false], [Boolean(mode & 1), Boolean(mode & 2)]]);
+        assert.equal(windows[0].maximizeMode, mode);
+    }
+});
+
+test("a failed split rolls back maximization and a surviving window restores its own mode", () => {
+    {
+        const windows = [maximizedWindow(0, 3), window(1, {refuseGeometry: true})];
+        const original = copy(windows[0].frameGeometry);
+        const {reply} = execute({action: "pair", ids: ids.slice(0, 2), scope, ratio: "1:1"}, windows);
+        assert.equal(reply.ok, false);
+        assert.equal(reply.resetPair, true);
+        assert.equal(windows[0].maximizeMode, 3);
+        assert.deepEqual(windows[0].frameGeometry, original);
+    }
+    const {windows, originals, record} = paired([window(0), maximizedWindow(1, 2)]);
+    windows[0].deleted = true;
+    const {reply} = execute({action: "restore", active: record}, windows);
+    assert.equal(reply.ok, true);
+    assert.deepEqual(reply.liveIds, [ids[1]]);
+    assert.deepEqual(windows[1].frameGeometry, originals[1]);
+    assert.equal(windows[1].maximizeMode, 2);
 });
 
 test("listing a surviving window retains its recovery record without moving it", () => {
@@ -236,6 +302,144 @@ test("fractional scaling places both slots on the device-pixel grid", () => {
     }
 });
 
+function dualMonitor() {
+    const external = {name: "DP-1", geometry: {...output.geometry, x: 1200}};
+    const externalScope = {...scope, output: external.name, screen: external.geometry, area: {...area, x: 1200}};
+    const windows = [window(0), window(1), window(2, {output: external}), window(3, {output: external})];
+    windows[2].frameGeometry = {x: 1250, y: 100, width: 300, height: 200};
+    windows[3].frameGeometry = {x: 1600, y: 100, width: 300, height: 200};
+    const workspace = {screens: [output, external], clientArea: (_, screen) => screen === external ? externalScope.area : area};
+    const pairs = {};
+    const lists = {};
+    function run(action, s, args = {}) {
+        return execute({action, output: s.output, pairs, lists, ...args}, windows, {workspace});
+    }
+    function arrange(s) {
+        const listing = run("list", s).reply;
+        assert.equal(listing.ok, true);
+        const allowed = listing.windows.filter(w => w.eligible).map(w => w.id);
+        lists[scopeKey(s)] = {scope: listing.scope, allowed};
+        const {reply, saved} = run("pair", s, {ids: allowed.slice(0, 2), ratio: "1:1"});
+        assert.equal(reply.ok, true, reply.message);
+        pairs[scopeKey(s)] = saved;
+    }
+    return {external, externalScope, windows, workspace, pairs, arrange, run};
+}
+
+test("a second output can apply, swap, change ratio and restore while the first remains paired", () => {
+    const {externalScope, windows, pairs, arrange, run} = dualMonitor();
+    const originals = windows.map(w => copy(w.frameGeometry));
+    arrange(scope);
+    const leftPair = windows.slice(0, 2).map(w => copy(w.frameGeometry));
+    arrange(externalScope);
+    const key = scopeKey(externalScope);
+    const record = copy(pairs[scopeKey(scope)]);
+    assert.deepEqual(run("list", externalScope).reply.liveIds, ids.slice(2));
+    assert.equal(run("list", scope).reply.canAdjust, true);
+
+    const swap = run("swap", externalScope).reply;
+    assert.equal(swap.scopeKey, key);
+    assert.deepEqual(swap.observedLayout, {ratio: "1:1", swapped: true});
+    assert.deepEqual(windows.slice(2).map(w => w.frameGeometry.x), [1800, 1200]);
+    assert.deepEqual(windows.slice(0, 2).map(w => w.frameGeometry), leftPair);
+
+    const ratio = run("ratio", externalScope, {ratio: "2:1"}).reply;
+    assert.deepEqual(ratio.observedLayout, {ratio: "2:1", swapped: true});
+    assert.deepEqual(windows.slice(2).map(w => w.frameGeometry.width), [400, 800]);
+    assert.equal(run("list", externalScope).reply.selectionRatio, "2:1");
+    assert.equal(run("list", scope).reply.selectionRatio, "1:1");
+    assert.deepEqual(windows.slice(0, 2).map(w => w.frameGeometry), leftPair);
+
+    const restore = run("restore", externalScope).reply;
+    assert.equal(restore.ok, true);
+    assert.equal(restore.scopeKey, key);
+    assert.deepEqual(windows.slice(2).map(w => w.frameGeometry), originals.slice(2));
+    assert.deepEqual(windows.slice(0, 2).map(w => w.frameGeometry), leftPair);
+    assert.deepEqual(pairs[scopeKey(scope)], record);
+});
+
+test("an unplugged output's record can be cleared without touching the remaining pair or relocated windows", () => {
+    const {external, externalScope, windows, workspace, arrange, run} = dualMonitor();
+    arrange(scope);
+    windows.slice(0, 2).forEach(w => { w.output = external; });
+    workspace.activeScreen = external;
+    workspace.screens = [external];
+    // Keep the relocated windows off the shortlist so B pairs its own two windows.
+    windows.slice(0, 2).forEach(w => { w.minimized = true; });
+    arrange(externalScope);
+    const before = windows.map(w => copy(w.frameGeometry));
+    const listing = run("list", externalScope).reply;
+    assert.equal(listing.canAdjust, true);
+    assert.deepEqual(listing.liveIds, ids.slice(2));
+    const cleanup = run("restore", scope).reply;
+    assert.equal(cleanup.ok, true);
+    assert.equal(cleanup.expired, true);
+    assert.equal(cleanup.scopeKey, scopeKey(scope));
+    assert.deepEqual(windows.map(w => w.frameGeometry), before);
+    assert.equal(run("swap", externalScope).reply.ok, true);
+});
+
+test("the remaining pair can swap and restore after its output's logical origin shifts", () => {
+    const {external, externalScope, windows, workspace, pairs, arrange, run} = dualMonitor();
+    const shifted = frame => ({...frame, x: frame.x - 1200});
+    const originals = windows.slice(2).map(w => shifted(w.frameGeometry));
+    arrange(scope);
+    arrange(externalScope);
+    workspace.activeScreen = external;
+    workspace.screens = [external];
+    external.geometry = shifted(external.geometry);
+    workspace.clientArea = () => shifted(externalScope.area);
+    windows.slice(2).forEach(w => { w.frameGeometry = shifted(w.frameGeometry); });
+    const saved = copy(pairs[scopeKey(externalScope)]);
+
+    assert.equal(run("list", externalScope).reply.canAdjust, true);
+    assert.equal(run("swap", externalScope).reply.ok, true);
+    assert.equal(run("restore", externalScope).reply.ok, true);
+    assert.deepEqual(windows.slice(2).map(w => w.frameGeometry), originals);
+    assert.deepEqual(pairs[scopeKey(externalScope)], saved);
+});
+
+test("restoring a pair with a moved partner only restores the window still in its scope", () => {
+    const {external, windows, arrange, run} = dualMonitor();
+    const original = copy(windows[0].frameGeometry);
+    arrange(scope);
+    windows[1].output = external;
+    const relocated = copy(windows[1].frameGeometry);
+    const listing = run("list", scope).reply;
+    assert.deepEqual(listing.liveIds, [ids[0]]);
+    assert.equal(listing.canAdjust, false);
+    assert.equal(listing.canClear, false);
+    assert.equal(run("restore", scope).reply.ok, true);
+    assert.deepEqual(windows[0].frameGeometry, original);
+    assert.deepEqual(windows[1].frameGeometry, relocated);
+});
+
+test("a connected output offers to clear a pair whose windows both moved away", () => {
+    const {external, windows, arrange, run} = dualMonitor();
+    arrange(scope);
+    windows.slice(0, 2).forEach(w => { w.output = external; });
+    const listing = run("list", scope).reply;
+    assert.equal(listing.canClear, true);
+    assert.equal(listing.expired, false);
+    const before = windows.map(w => copy(w.frameGeometry));
+    const cleanup = run("restore", scope).reply;
+    assert.equal(cleanup.ok, true);
+    assert.equal(cleanup.expired, true);
+    assert.deepEqual(windows.map(w => w.frameGeometry), before);
+});
+
+test("switching desktop or activity on the same output does not select the previous scope's pair", () => {
+    const {windows, workspace, arrange, run} = dualMonitor();
+    arrange(scope);
+    const before = windows.map(w => copy(w.frameGeometry));
+    workspace.currentDesktopForScreen = () => ({id: "desktop-2"});
+    assert.equal(run("swap", scope).reply.code, "no-pair");
+    workspace.currentDesktopForScreen = () => desktop;
+    workspace.currentActivity = "another-activity";
+    assert.equal(run("restore", scope).reply.code, "no-pair");
+    assert.deepEqual(windows.map(w => w.frameGeometry), before);
+});
+
 // Run the real QML session functions at their process boundary. This checks the
 // asynchronous refresh contract; native Quickshell signal ordering is separate.
 function panelSession() {
@@ -243,7 +447,8 @@ function panelSession() {
     const start = qml.indexOf("        function windowById");
     const end = qml.indexOf("\n    }\n\n    Process", start);
     assert.ok(start >= 0 && end > start);
-    const state = {windows: [], selected: [], listed: false, canRestore: false, activeWindowCount: 0,
+    const state = {windows: [], selected: [], listed: false, listedOutput: "", canRestore: false,
+        canClear: false, layoutObserved: true, activeWindowCount: 0,
         portrait: false, ratio: "1:1", ratios: ["1:1", "2:1", "1:2"], pending: "", message: "",
         refreshAfterAction: false, completionMessage: "",
         uuid: /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/,
@@ -280,7 +485,7 @@ test("restore invalidates old slot fits and queues a fresh 1:1 list", () => {
     assert.equal(s.panel.busy, false);
 });
 
-test("a list names the panel's own output; other verbs and bad names do not", () => {
+test("all pairing verbs name the panel's own output and invalid names are omitted", () => {
     const s = panelSession();
     s.request("list");
     assert.deepEqual(copy(s.helper.command), ["python3", "/fixture/pairctl.py", "list"], "no name: as before");
@@ -295,7 +500,7 @@ test("a list names the panel's own output; other verbs and bad names do not", ()
     s.finish(JSON.stringify({ok: true, capability: true, canRestore: true, ratio: "2:1", windows: []}), true);
     s.refreshAfterAction = false;
     s.request("swap");
-    assert.deepEqual(copy(s.helper.command), ["python3", "/fixture/pairctl.py", "swap"]);
+    assert.deepEqual(copy(s.helper.command), ["python3", "/fixture/pairctl.py", "--output", "DP-1", "swap"]);
     s.helper.running = false;
     s.finish(JSON.stringify({ok: true, ratio: "2:1"}), true);
     s.refreshAfterAction = false;
@@ -303,6 +508,36 @@ test("a list names the panel's own output; other verbs and bad names do not", ()
     s.canRestore = false;
     s.request("list");
     assert.deepEqual(copy(s.helper.command), ["python3", "/fixture/pairctl.py", "list"]);
+});
+
+test("an unnamed panel applies on the output that supplied its choices", () => {
+    const s = panelSession();
+    s.pending = "list";
+    s.finish(JSON.stringify({ok: true, capability: true, output: "DP-1", windows: [
+        {id: ids[0], output: "DP-1", eligible: true},
+        {id: ids[1], output: "DP-1", eligible: true},
+        {id: ids[2], output: "eDP-2", eligible: false}]}), true);
+    assert.deepEqual(copy(s.windows.map(w => w.id)), ids.slice(0, 2));
+    s.toggle(ids[0]);
+    s.toggle(ids[1]);
+    s.request("pair");
+    assert.deepEqual(copy(s.helper.command), ["python3", "/fixture/pairctl.py", "--output", "DP-1", "pair", ...ids.slice(0, 2)]);
+});
+
+test("a panel offering to clear a displaced pair targets that output and drops the old selection", () => {
+    const s = panelSession();
+    s.panel.outputName = "eDP-2";
+    s.pending = "list";
+    s.finish(JSON.stringify({ok: true, capability: true, output: "eDP-2", canRestore: true,
+        canClear: true, canAdjust: false, liveIds: [], activeIds: ids.slice(0, 2), windows: []}), true);
+    assert.equal(s.canClear, true);
+    assert.equal(s.layoutObserved, false);
+    assert.equal(s.selected.length, 0);
+    s.request("restore");
+    assert.deepEqual(copy(s.helper.command), ["python3", "/fixture/pairctl.py", "--output", "eDP-2", "restore"]);
+    s.finish(JSON.stringify({ok: true, canRestore: false, message: "이전 창 배치 기록을 지웠습니다."}), true);
+    assert.equal(s.canClear, false);
+    assert.equal(s.refreshAfterAction, true);
 });
 
 test("ratio and swap refresh their eligibility and preserve the action result", () => {

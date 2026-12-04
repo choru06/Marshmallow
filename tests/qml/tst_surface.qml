@@ -81,6 +81,7 @@ Item {
             theme.motionOverrides = {};
             theme.durationLimit = 60;
             surface.reveal = 1;
+            surface.sheetOrigin = "";
             state.busy = false;
             root.width = 1000;
             root.height = 800;
@@ -89,7 +90,7 @@ Item {
             surface.forceActiveFocus();
             wait(100);
         }
-        function grip() { return findChild(surface, surface.quick ? "sheetTopGrip" : "sheetBottomGrip"); }
+        function grip() { return findChild(surface, surface.fromTop ? "sheetTopGrip" : "sheetBottomGrip"); }
         function point(item) { return item.mapToItem(root, item.width / 2, item.height / 2); }
         function begin(item, dx, dy) {
             const p = point(item);
@@ -346,6 +347,44 @@ Item {
             compare(surface.dragY, 0);
             compare(surface.dragX, 0);
             compare(state.page, "controls");
+        }
+            function test_lead_origin_hangs_the_sheet_from_the_top_left() {
+            state.openPage("windows");
+            wait(100);
+            tryVerify(() => !surface.presentationAnimating, 2000);
+            const centred = surface.panelBounds;
+            verify(centred.y + centred.height >= root.height - 20, "by default it rests on the bottom edge");
+            verify(Math.abs(centred.x + centred.width / 2 - root.width / 2) <= 1);
+            compare(surface.leading, false);
+            surface.sheetOrigin = "lead";
+            tryVerify(() => !surface.presentationAnimating, 2000);
+            compare(surface.leading, true);
+            compare(surface.fromTop, true);
+            const bounds = surface.panelBounds;
+            compare(bounds.x, surface.inset);
+            compare(bounds.y, surface.inset);
+            compare(findChild(surface, "sheetTopGrip").visible, true);
+            compare(findChild(surface, "sheetBottomGrip").visible, false);
+            // The pull that closes it goes up, toward where it came from.
+            let touch = begin(grip(), 0, 120);
+            release(touch);
+            compare(state.page, "windows", "pulling down does not close a sheet hanging from the top");
+            tryCompare(surface, "dragY", 0);
+            touch = begin(grip(), 0, -120);
+            release(touch);
+            compare(state.page, "");
+        }
+        function test_lead_origin_leaves_full_and_quick_sheets_in_place() {
+            surface.sheetOrigin = "lead";
+            state.openPage("controls");
+            wait(100);
+            compare(surface.leading, false);
+            compare(surface.panelBounds.x + surface.panelBounds.width, root.width - surface.inset, "the control center stays at the right");
+            state.openPage("apps");
+            wait(100);
+            compare(surface.leading, false);
+            compare(surface.fromTop, false);
+            compare(findChild(surface, "sheetBottomGrip").visible, true);
         }
     }
 }

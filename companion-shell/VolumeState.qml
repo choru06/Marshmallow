@@ -3,9 +3,49 @@ import Quickshell.Services.Pipewire
 
 // Follows the default output so the island can show a change made with the hardware keys.
 QtObject {
+    id: state
+    // Optional snapshot from the bridge when live PipeWire data is unavailable.
+    property var snapshot: null
     readonly property var sink: Pipewire.defaultAudioSink
-    readonly property bool ready: !!sink && !!sink.audio
-    readonly property int percent: ready ? Math.round(sink.audio.volume * 100) : -1
-    readonly property bool muted: ready && sink.audio.muted === true
-    property PwObjectTracker tracker: PwObjectTracker { objects: [sink] }
+    readonly property var source: Pipewire.defaultAudioSource
+    readonly property bool sinkReady: !!sink && sink.ready === true && !!sink.audio
+    readonly property bool sourceReady: !!source && source.ready === true && !!source.audio
+    readonly property var fallbackSound: snapshot && snapshot.sound ? snapshot.sound : null
+    readonly property bool ready: sinkReady || (fallbackSound !== null && Number.isFinite(fallbackSound.value))
+    readonly property int percent: sinkReady ? Math.round(sink.audio.volume * 100) : ready ? fallbackSound.value : -1
+    readonly property bool muted: sinkReady ? sink.audio.muted === true : ready && fallbackSound.muted === true
+    readonly property var outputNodes: {
+        const outputs = [];
+        const nodes = (Pipewire.nodes && Pipewire.nodes.values) || [];
+        for (let i = 0; i < nodes.length; ++i) {
+            const node = nodes[i];
+            if (node && node.isSink && !node.isStream && node.audio) outputs.push(node);
+        }
+        return outputs;
+    }
+    readonly property var outputs: Pipewire.ready ? outputNodes.map(node => ({
+        id: node.id, name: node.description || node.nickname || node.name
+    })) : snapshot && Array.isArray(snapshot.sinks) ? snapshot.sinks : []
+    readonly property var defaultSink: sink ? sink.id : snapshot && snapshot.defaultSink !== undefined
+                                                         ? snapshot.defaultSink : null
+    readonly property bool micAvailable: sourceReady || !!(snapshot && snapshot.mic && snapshot.mic.available)
+    readonly property bool micMuted: sourceReady ? source.audio.muted === true
+        : !!(snapshot && snapshot.mic && snapshot.mic.available && snapshot.mic.muted)
+
+    function selectSink(id) {
+        const node = outputNodes.find(output => output.id === id);
+        if (!node || !Pipewire.ready) return false;
+        Pipewire.preferredDefaultAudioSink = node;
+        return true;
+    }
+    function setMicMuted(mute) {
+        if (!sourceReady || typeof mute !== "boolean") return false;
+        source.audio.muted = mute;
+        return true;
+    }
+    function toggleMic() { return setMicMuted(!micMuted); }
+
+    property PwObjectTracker tracker: PwObjectTracker {
+        objects: [state.sink, state.source].filter(node => !!node)
+    }
 }

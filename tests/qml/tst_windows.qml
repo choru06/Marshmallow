@@ -1,0 +1,239 @@
+// SPDX-License-Identifier: MIT
+import QtQuick
+import QtTest
+import Quickshell.Io
+import "shell" as Shell
+
+// The window switcher with a keyboard and a mouse: the current window is
+// marked, the keyboard starts on the window to switch back to, arrows walk
+// the grid, Delete / Ctrl+W and a middle click close, touch keeps its button.
+Item {
+    id: root
+    width: 640
+    height: 440
+    Shell.Config { id: theme }
+    QtObject {
+        id: windowState
+        property var theme: root.themeObject
+        property var windows: []
+        property string activeAppId: ""
+        property var shortcuts: ["Overview", "Grid View", "Edit Tiles"]
+        property bool pairingVerified: false
+        property bool pairingRequested: false
+        property string windowMessage: ""
+        property string actionMessage: ""
+        property var calls: []
+        function runAction(action, argument) { calls = calls.concat([{action: action, argument: argument}]); }
+    }
+    readonly property var themeObject: theme
+    // Stands in for the sheet: an Esc the page leaves alone closes it.
+    property int sheetCloses: 0
+    Keys.onEscapePressed: sheetCloses += 1
+    Component { id: windowsComponent; Shell.Windows { anchors.fill: parent; stateModel: windowState } }
+
+    TestCase {
+        name: "WindowSwitcher"
+        when: windowShown
+        property var page: null
+        function windowRow(id, appId) { return {id: id, title: "열린 창 " + id, icon: "", appId: appId || "app." + id}; }
+        function open(rows, activeAppId) {
+            windowState.windows = rows;
+            windowState.activeAppId = activeAppId || "";
+            page = createTemporaryObject(windowsComponent, root);
+            verify(page !== null);
+            waitForRendering(page);
+            wait(0);
+        }
+        function init() {
+            failOnWarning(/.?/);
+            TestFileStore.reset();
+            root.width = 640;
+            root.height = 440;
+            theme.applyOptions(theme.normalized({animationsEnabled: false}));
+            windowState.calls = [];
+            root.sheetCloses = 0;
+        }
+        function cleanup() {
+            if (page) page.destroy();
+            page = null;
+            wait(0);
+        }
+        function part(name) {
+            const found = findChild(page, name);
+            verify(found !== null, name);
+            return found;
+        }
+        function focused(name) {
+            const found = findChild(page, name);
+            return found !== null && found.activeFocus;
+        }
+        function lastCall() { return windowState.calls[windowState.calls.length - 1]; }
+
+        function test_current_window_is_marked_and_focus_starts_on_the_next_one() {
+            open([windowRow("a", "org.mozilla.firefox"), windowRow("b", "kate"), windowRow("c", "dolphin")], "org.mozilla.firefox");
+            compare(part("windowCard-a").current, true, "the desktop id matches the window's short app id");
+            compare(part("windowCurrent-a").visible, true);
+            compare(part("windowCurrent-a").text, "현재 창");
+            compare(part("windowCurrent-a").color, theme.secondary, "a quiet label, not an accent");
+            compare(part("windowCard-b").current, false);
+            compare(part("windowCurrent-b").visible, false);
+            tryVerify(() => part("windowActivate-b").activeFocus, 1000, "Enter switches back, like Alt+Tab");
+            keyClick(Qt.Key_Return);
+            compare(lastCall().action, "activate");
+            compare(lastCall().argument, "b");
+        }
+        function test_a_row_can_say_it_is_active() {
+            const rows = [windowRow("a"), windowRow("b")];
+            rows[1].active = true;
+            open(rows, "");
+            compare(part("windowCard-b").current, true);
+            compare(part("windowCard-a").current, false);
+            tryVerify(() => part("windowActivate-a").activeFocus);
+        }
+        function test_without_an_active_window_the_first_card_has_the_keyboard() {
+            open([windowRow("a"), windowRow("b")], "");
+            tryVerify(() => part("windowActivate-a").activeFocus);
+            compare(part("windowActivate-a").visualFocus, false, "no focus ring until the keyboard is used");
+        }
+        function test_arrows_walk_the_grid() {
+            open([windowRow("a"), windowRow("b"), windowRow("c"), windowRow("d"), windowRow("e")], "");
+            const grid = part("windowGrid");
+            compare(grid.columns, 2);
+            tryVerify(() => part("windowActivate-a").activeFocus);
+            keyClick(Qt.Key_Right);
+            verify(part("windowActivate-b").activeFocus);
+            verify(part("windowActivate-b").visualFocus, "keyboard moves show the focus ring");
+            keyClick(Qt.Key_Down);
+            verify(part("windowActivate-d").activeFocus);
+            keyClick(Qt.Key_Left);
+            verify(part("windowActivate-c").activeFocus);
+            keyClick(Qt.Key_Down);
+            verify(part("windowActivate-e").activeFocus);
+            keyClick(Qt.Key_Down);
+            verify(part("windowActivate-e").activeFocus, "the last row stays put");
+            keyClick(Qt.Key_Up);
+            keyClick(Qt.Key_Up);
+            verify(part("windowActivate-a").activeFocus);
+            keyClick(Qt.Key_Up);
+            verify(part("windowActivate-a").activeFocus, "the first row stays put");
+            compare(windowState.calls.length, 0, "moving never activates or closes");
+            root.width = 400;
+            waitForRendering(page);
+            compare(grid.columns, 1);
+            keyClick(Qt.Key_Down);
+            verify(part("windowActivate-b").activeFocus, "one column: Down is the next window");
+        }
+        function test_delete_and_ctrl_w_close_the_focused_window_and_focus_moves_on() {
+            open([windowRow("a"), windowRow("b"), windowRow("c")], "");
+            tryVerify(() => part("windowActivate-a").activeFocus);
+            keyClick(Qt.Key_Right);
+            keyClick(Qt.Key_Delete);
+            compare(lastCall().action, "close");
+            compare(lastCall().argument, "b");
+            // The bridge reports the window gone: the next one takes the keyboard.
+            windowState.windows = [windowRow("a"), windowRow("c")];
+            tryVerify(() => focused("windowActivate-c"));
+            verify(part("windowActivate-c").visualFocus);
+            keyClick(Qt.Key_W, Qt.ControlModifier);
+            compare(lastCall().action, "close");
+            compare(lastCall().argument, "c");
+            windowState.windows = [windowRow("a")];
+            tryVerify(() => focused("windowActivate-a"), 1000, "the last window takes the place of the last card");
+            keyClick(Qt.Key_W);
+            compare(windowState.calls.length, 2, "a plain W is not a shortcut");
+        }
+        function test_middle_click_closes_and_touch_keeps_its_button() {
+            open([windowRow("a"), windowRow("b")], "");
+            const row = part("windowActivate-b");
+            mouseClick(row, 70, 35, Qt.MiddleButton);
+            compare(windowState.calls.length, 1);
+            compare(lastCall().action, "close");
+            compare(lastCall().argument, "b");
+            mouseClick(row, 70, 35);
+            compare(lastCall().action, "activate", "a left click still switches");
+            const close = part("windowClose-a");
+            verify(close.width >= 48 && close.height >= 48, "touch close target");
+            const finger = touchEvent(close);
+            finger.press(0, close, close.width / 2, close.height / 2).commit();
+            finger.release(0, close, close.width / 2, close.height / 2).commit();
+            compare(lastCall().action, "close");
+            compare(lastCall().argument, "a");
+        }
+        function test_late_window_list_still_gets_the_keyboard_once() {
+            open([], "");
+            windowState.windows = [windowRow("a"), windowRow("b")];
+            tryVerify(() => focused("windowActivate-a"));
+            keyClick(Qt.Key_Right);
+            windowState.windows = [windowRow("z"), windowRow("a"), windowRow("b")];
+            wait(0);
+            verify(part("windowActivate-b").activeFocus, "a refresh never takes the keyboard back");
+        }
+        function namedRows() {
+            return [{id: "a", title: "받은 편지함 — Firefox", icon: "", appId: "org.mozilla.firefox"},
+                    {id: "b", title: "카카오톡", icon: "", appId: "kakaotalk"},
+                    {id: "c", title: "notes.md — Kate", icon: "", appId: "org.kde.kate"}];
+        }
+        function test_typing_reveals_a_filter_that_narrows_the_cards() {
+            open(namedRows(), "");
+            const filter = part("windowFilter");
+            compare(filter.visible, false, "no search box while idle");
+            compare(part("windowGrid").count, 3);
+            tryVerify(() => part("windowActivate-a").activeFocus);
+            keyClick("k");
+            keyClick("a");
+            keyClick("t");
+            tryCompare(filter, "visible", true);
+            compare(part("windowFilterField").text, "kat");
+            verify(part("windowFilterField").activeFocus, "the field takes the keyboard for the input method");
+            compare(part("windowGrid").count, 1);
+            verify(findChild(page, "windowCard-c") !== null);
+            compare(part("windowFilterCount").text, "1개");
+            verify(part("windowEnterRing").visible, "the card Enter opens is marked");
+            keyClick(Qt.Key_Return);
+            compare(lastCall().action, "activate");
+            compare(lastCall().argument, "c");
+        }
+        function test_hangul_initials_and_keys_typed_in_the_wrong_mode_match() {
+            open(namedRows(), "");
+            tryVerify(() => part("windowActivate-a").activeFocus);
+            keyClick("z");
+            compare(part("windowFilterField").text, "z");
+            part("windowFilterField").text = "zkzk";
+            compare(part("windowGrid").count, 1, "Latin keys typed for 카카");
+            verify(findChild(page, "windowCard-b") !== null);
+            part("windowFilterField").text = "ㅋㅋ";
+            compare(part("windowGrid").count, 1, "초성");
+            part("windowFilterField").text = "카카오";
+            compare(part("windowGrid").count, 1);
+            part("windowFilterField").text = "편지";
+            compare(part("windowGrid").count, 1);
+            verify(findChild(page, "windowCard-a") !== null);
+            part("windowFilterField").text = "없는 창";
+            compare(part("windowGrid").count, 0);
+        }
+        function test_backspace_and_escape_clear_the_filter_before_closing() {
+            open(namedRows(), "");
+            tryVerify(() => part("windowActivate-a").activeFocus);
+            keyClick("k");
+            keyClick("a");
+            compare(part("windowGrid").count, 2, "Kate and kakaotalk");
+            keyClick(Qt.Key_Backspace);
+            compare(part("windowFilterField").text, "k");
+            keyClick(Qt.Key_Down);
+            verify(part("windowGrid").currentItem.hasKeyboard, "Down moves from the filter to the cards");
+            keyClick(Qt.Key_Backspace);
+            compare(page.filterText, "", "Backspace on a card still edits the filter");
+            compare(part("windowGrid").count, 3);
+            keyClick("x");
+            compare(page.filterText, "x");
+            keyClick(Qt.Key_Escape);
+            compare(page.filterText, "", "the first Esc clears the filter");
+            compare(root.sheetCloses, 0);
+            tryCompare(part("windowFilter"), "visible", false);
+            tryVerify(() => part("windowGrid").currentItem && part("windowGrid").currentItem.hasKeyboard);
+            keyClick(Qt.Key_Escape);
+            compare(root.sheetCloses, 1, "with no filter, Esc closes the sheet");
+            compare(windowState.calls.length, 0, "filtering never activates or closes a window");
+        }
+    }
+}

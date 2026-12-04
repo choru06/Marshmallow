@@ -60,7 +60,12 @@ class CaptureTests(unittest.TestCase):
             self.assertEqual(value["url"], Path(value["path"]).as_uri())
             self.assertEqual(Path(value["path"]).stat().st_mode & 0o777, 0o600)
             files.append(value["file"])
-        self.assertEqual(len(set(files)), 3)
+        self.assertEqual(len(set(files)), 4)
+
+    def test_current_monitor_uses_spectacle_current_flag(self):
+        self.install_process()
+        capture.capture("current", "false")
+        self.assertIn("--current", self.commands[0][0])
 
     def test_pointer_off_is_absent_from_arguments(self):
         self.install_process()
@@ -178,6 +183,48 @@ class CaptureTests(unittest.TestCase):
         with self.assertRaises(capture.CaptureError):
             capture.open_result("file", target.name)
         spawn.assert_not_called()
+
+    def test_copy_image_sends_only_validated_png_bytes_to_wl_copy(self):
+        target = self.make_result()
+
+        def read_clipboard(argv, *, stdin, **kwargs):
+            self.assertEqual(argv, ["/usr/bin/wl-copy", "--type", "image/png"])
+            self.assertEqual(os.read(stdin, len(PNG) + 1), PNG)
+            self.assertTrue(kwargs["check"])
+
+        run = self.patch(capture.subprocess, "run", side_effect=read_clipboard)
+        self.assertIsNone(capture.main(["copy-image", str(target)]))
+        run.assert_called_once()
+
+    def test_copy_image_rejects_traversal_links_and_non_png_files(self):
+        target = self.make_result()
+        outside = self.folder.parent / target.name
+        outside.write_bytes(PNG)
+        symlink = self.folder / "marshmallow-20261202-123456-symlink.png"
+        symlink.symlink_to(outside)
+        hardlink = self.folder / "marshmallow-20261202-123456-hardlink.png"
+        hardlink.hardlink_to(outside)
+        fifo = self.folder / "marshmallow-20261202-123456-fifo.png"
+        os.mkfifo(fifo)
+        target.write_bytes(b"not a PNG" * 8)
+        run = self.patch(capture.subprocess, "run")
+        for path in (target, outside, symlink, hardlink, fifo, target.name,
+                     self.folder / ".." / "Screenshots" / target.name):
+            with self.subTest(path=path), self.assertRaises(capture.CaptureError):
+                capture.copy_image(str(path))
+        run.assert_not_called()
+
+    def test_copy_image_reports_missing_clipboard_tool_and_failed_handoff(self):
+        target = self.make_result()
+        which = self.patch(capture.shutil, "which", return_value=None)
+        with self.assertRaises(capture.CaptureError) as caught:
+            capture.copy_image(str(target))
+        self.assertEqual(caught.exception.code, "copy-unavailable")
+        which.return_value = "/usr/bin/wl-copy"
+        self.patch(capture.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "wl-copy"))
+        with self.assertRaises(capture.CaptureError) as caught:
+            capture.copy_image(str(target))
+        self.assertEqual(caught.exception.code, "copy-failed")
 
     def test_open_command_failure_is_reported(self):
         target = self.make_result()

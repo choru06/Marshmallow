@@ -19,7 +19,7 @@ import sys
 import tempfile
 import time
 
-MODES = {"full": "--fullscreen", "region": "--region", "window": "--activewindow"}
+MODES = {"full": "--fullscreen", "current": "--current", "region": "--region", "window": "--activewindow"}
 FILENAME = re.compile(r"marshmallow-\d{8}-\d{6}-[a-zA-Z0-9_-]+\.png\Z")
 PNG = b"\x89PNG\r\n\x1a\n"
 CAPTURE_TIMEOUT = 120  # A region selection waits for the user's confirmation.
@@ -54,20 +54,24 @@ def screenshot_folder():
     return (base / "Screenshots").resolve()
 
 
+def validate_image(fd):
+    info = os.fstat(fd)
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+            or info.st_nlink != 1 or info.st_size < 24):
+        raise CaptureError("invalid-image", "저장된 이미지를 확인하지 못했습니다.")
+    header = os.pread(fd, 24, 0)
+    if (header[:8] != PNG or header[12:16] != b"IHDR"
+            or not int.from_bytes(header[16:20], "big")
+            or not int.from_bytes(header[20:24], "big")):
+        raise CaptureError("invalid-image", "저장된 이미지가 PNG 형식이 아닙니다.")
+    return info
+
+
 def image_info(path):
     """Read only the PNG header, without following a replacement symlink/FIFO."""
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
-        info = os.fstat(fd)
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                or info.st_nlink != 1 or info.st_size < 24):
-            raise CaptureError("invalid-image", "저장된 이미지를 확인하지 못했습니다.")
-        header = os.read(fd, 24)
-        if (header[:8] != PNG or header[12:16] != b"IHDR"
-                or not int.from_bytes(header[16:20], "big")
-                or not int.from_bytes(header[20:24], "big")):
-            raise CaptureError("invalid-image", "저장된 이미지가 PNG 형식이 아닙니다.")
-        return info
+        return validate_image(fd)
     finally:
         os.close(fd)
 
@@ -205,11 +209,41 @@ def open_result(kind, filename):
     return None
 
 
+def copy_image(filename):
+    target = Path(filename)
+    folder = screenshot_folder()
+    if target.parent != folder or not FILENAME.fullmatch(target.name):
+        raise CaptureError("invalid-file", "캡처 결과를 다시 선택하세요.")
+    try:
+        directory = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fd = os.open(target.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        finally:
+            os.close(directory)
+    except OSError as error:
+        raise CaptureError("missing-file", "캡처 파일이 이동되었거나 삭제되었습니다.") from error
+    try:
+        validate_image(fd)
+        copier = shutil.which("wl-copy")
+        if not copier:
+            raise CaptureError("copy-unavailable", "이미지를 복사하려면 wl-copy를 설치하세요.")
+        try:
+            # Pass the validated descriptor so a path replacement cannot change what is copied.
+            subprocess.run([copier, "--type", "image/png"], stdin=fd, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=5, check=True)
+        except (OSError, subprocess.SubprocessError) as error:
+            raise CaptureError("copy-failed", "이미지를 복사하지 못했습니다. 화면 연결을 확인한 뒤 다시 시도하세요.") from error
+    finally:
+        os.close(fd)
+
+
 def main(args):
     if len(args) == 3 and args[0] == "capture":
         return capture(args[1], args[2])
     if len(args) == 3 and args[0] == "open":
         return open_result(args[1], args[2])
+    if len(args) == 2 and args[0] == "copy-image":
+        return copy_image(args[1])
     raise CaptureError("invalid-options", "알 수 없는 캡처 요청입니다.")
 
 

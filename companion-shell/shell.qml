@@ -66,7 +66,84 @@ ShellRoot {
     RemoteState { id: sharedRemote }
     // One player choice for every output. A missing MPRIS service only hides media.
     Loader { id: playerChoice; source: Quickshell.shellPath("MediaState.qml") }
+    // Plasma's task model for the dock (window cycling, counts, closing) and
+    // for which output is in use. Created at run time so that a session
+    // without org.kde.taskmanager still starts, only without these.
+    property var taskMonitor: null
+    function loadTaskMonitor() {
+        try {
+            const access = Qt.createQmlObject('import QtQml\nimport "window-state" as WindowState\n'
+                + 'QtObject { readonly property QtObject monitor: WindowState.ActiveWindowMonitor }',
+                root, Qt.resolvedUrl("TaskMonitorAccess.qml"));
+            taskMonitor = access.monitor;
+        } catch (error) {
+            console.info("Marshmallow: Plasma task model unavailable; the dock uses its basic behaviour.");
+            taskMonitor = null;
+        }
+    }
+    Component.onCompleted: loadTaskMonitor()
+    // The output with the active window. Shell surfaces take focus without a
+    // task, so the last known output stays until another window is activated.
+    property string lastActiveOutput: ""
+    readonly property rect activeWindowScreen: taskMonitor ? taskMonitor.activeScreen : Qt.rect(0, 0, 0, 0)
+    onActiveWindowScreenChanged: {
+        const name = outputAt(activeWindowScreen);
+        if (name) lastActiveOutput = name;
+    }
+    // The output containing a rectangle's centre, else the one it overlaps most.
+    function outputAt(rect) {
+        if (!rect || !(rect.width > 0 && rect.height > 0)) return "";
+        const cx = rect.x + rect.width / 2, cy = rect.y + rect.height / 2;
+        let best = "", bestArea = 0;
+        const screens = Quickshell.screens;
+        for (let i = 0; i < screens.length; ++i) {
+            const output = screens[i];
+            if (cx >= output.x && cx < output.x + output.width && cy >= output.y && cy < output.y + output.height)
+                return output.name;
+            const w = Math.min(rect.x + rect.width, output.x + output.width) - Math.max(rect.x, output.x);
+            const h = Math.min(rect.y + rect.height, output.y + output.height) - Math.max(rect.y, output.y);
+            if (w > 0 && h > 0 && w * h > bestArea) { best = output.name; bestArea = w * h; }
+        }
+        return best;
+    }
+    readonly property string activeOutput: {
+        const screens = Quickshell.screens;
+        for (let i = 0; i < screens.length; ++i) if (screens[i].name === lastActiveOutput) return lastActiveOutput;
+        return screens.length > 0 ? screens[0].name : "";
+    }
+    // Global requests (keyboard shortcuts, scripts) go to the output in use.
+    // A request for the page already open closes it where it is open.
+    function sceneFor(page) {
+        const scenes = [];
+        for (let i = 0; i < outputs.instances.length; ++i) scenes.push(outputs.instances[i]);
+        const owner = openSheet.owner;
+        if (page && owner && owner.page === page && scenes.indexOf(owner) >= 0) return owner;
+        return scenes.find(scene => scene.targetScreen && scene.targetScreen.name === activeOutput)
+            || scenes.find(scene => scene.firstScreen) || scenes[0] || null;
+    }
+    function togglePage(page) {
+        const scene = sceneFor(page);
+        if (scene) scene.togglePage(page, "");
+    }
+    IpcHandler {
+        target: "marshmallow"
+        function toggleApps(): void { root.togglePage("apps"); }
+        function toggleControls(): void { root.togglePage("controls"); }
+        function toggleWindows(): void { root.togglePage("windows"); }
+        function toggleNotifications(): void { root.togglePage(notifyCenter.item ? "notifications" : "controls"); }
+        function toggleDock(): void {
+            const scene = root.sceneFor("");
+            if (scene) scene.toggleDock();
+        }
+        function openCapture(): void {
+            const scene = root.sceneFor("capture");
+            if (scene) scene.openPage("capture");
+        }
+        // For checks: the output that global requests go to.
+        function activeOutput(): string { return root.activeOutput; }
+    }
     Variants {
+        id: outputs
         model: Quickshell.screens
         ScreenShell {
             required property var modelData
@@ -86,6 +163,8 @@ ShellRoot {
             remoteTool: sharedRemote
             sharedMedia: playerChoice.item
             sheetOwner: openSheet
+            taskMonitor: root.taskMonitor
+            activeOutput: root.activeOutput
         }
     }
 }

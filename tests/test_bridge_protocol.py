@@ -18,6 +18,32 @@ SECOND = "0_{22222222-2222-2222-2222-222222222222}"
 
 
 class BridgeProtocolTests(unittest.TestCase):
+    def test_invalid_connection_targets_never_reach_a_device_tool(self):
+        with patch.object(bridge, "output") as output:
+            for name in ("", "a" * 257, "bad\0profile", "bad\nprofile", "bad\rprofile", None):
+                with self.subTest(name=name), self.assertRaisesRegex(bridge.BridgeError, "Wi-Fi"):
+                    bridge.main(["wifi-connect", name])
+            for address in ("", "01:23:45:67:89:0G", "01:23:45:67:89:AB\n", "--help", "001122334455", None):
+                for verb in ("bt-connect", "bt-disconnect"):
+                    with self.subTest(verb=verb, address=address), self.assertRaisesRegex(bridge.BridgeError, "블루투스"):
+                        bridge.main([verb, address])
+            for verb in ("wifi-list", "bt-list", "sinks"):
+                with self.subTest(verb=verb), self.assertRaises(ValueError):
+                    bridge.main([verb, "extra"])
+            output.assert_not_called()
+
+    def test_settings_launches_only_known_modules_without_waiting_for_the_window(self):
+        with patch.object(bridge.subprocess, "Popen") as launch:
+            for module in ("kcm_networkmanagement", "kcm_bluetooth"):
+                self.assertIsNone(bridge.main(["settings", module]))
+                launch.assert_called_with(["systemsettings", module], stdin=subprocess.DEVNULL,
+                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                          start_new_session=True)
+            launch.reset_mock()
+            with self.assertRaises(ValueError):
+                bridge.main(["settings", "--help"])
+            launch.assert_not_called()
+
     def reply(self, payload):
         with patch.object(bridge, "output", return_value=json.dumps(payload)):
             return bridge.dbus("service", "/path", "interface", "method")

@@ -11,8 +11,7 @@ ColumnLayout {
     property bool capability: false
     property string helperPath: Quickshell.shellPath("pairing/backend/pairctl.py")
     // The output this panel is shown on (Windows.qml passes its screen's name).
-    // A list is then made for this output, not KWin's pointer screen: touch
-    // input does not move that. Empty: the helper decides, as before.
+    // Touch input does not move KWin's pointer screen.
     property string outputName: ""
     property string flavour: "Strawberry"
     property var theme: stockThemes[flavour] || stockThemes.Strawberry
@@ -52,8 +51,12 @@ ColumnLayout {
         property var windows: []
         property var selected: []
         property bool listed: false
+        property string listedOutput: ""
         property bool canRestore: false
+        property bool canClear: false
+        property bool layoutObserved: true
         property int activeWindowCount: 0
+        readonly property bool canAdjust: canRestore && layoutObserved && activeWindowCount === 2
         property bool portrait: false
         property string ratio: "1:1"
         readonly property var ratios: ["1:1", "2:1", "1:2"]
@@ -106,9 +109,8 @@ ColumnLayout {
                 return;
             }
             const args = ["python3", panel.helperPath];
-            // Only list takes an output; a name pairctl.py would refuse is left out.
-            const output = typeof panel.outputName === "string" ? panel.outputName : "";
-            if (verb === "list" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/.test(output)) args.push("--output", output);
+            const output = panel.outputName || (verb === "list" ? "" : listedOutput);
+            if (/^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/.test(output)) args.push("--output", output);
             args.push(verb);
             if (verb === "pair") {
                 if (!listed || canRestore || selected.length !== 2 || selected[0] === selected[1]) return;
@@ -159,6 +161,7 @@ ColumnLayout {
                 if (reply && typeof reply.canRestore === "boolean") canRestore = reply.canRestore;
                 if (!canRestore) {
                     activeWindowCount = 0;
+                    canClear = false;
                     windows = [];
                     selected = [];
                     listed = false;
@@ -173,14 +176,19 @@ ColumnLayout {
             if (reply.orientation === "landscape" || reply.orientation === "portrait")
                 portrait = reply.orientation === "portrait";
             if (verb === "list") {
-                const previous = canRestore ? [] : selected;
-                windows = reply.windows.filter(w => w && typeof w.id === "string" && uuid.test(w.id));
+                const replyOutput = typeof reply.output === "string" ? reply.output : "";
+                const previous = canRestore || listedOutput !== replyOutput ? [] : selected;
+                listedOutput = replyOutput;
+                windows = reply.windows.filter(w => w && typeof w.id === "string" && uuid.test(w.id)
+                                                && (!listedOutput || w.output === listedOutput));
                 listed = true;
                 canRestore = reply.canRestore === true;
+                canClear = canRestore && reply.canClear === true;
+                layoutObserved = reply.canAdjust !== false;
                 message = (typeof reply.message === "string" && reply.message) || completionMessage;
                 completionMessage = "";
                 if (canRestore) {
-                    selected = Array.isArray(reply.activeIds) && reply.activeIds.length === 2
+                    selected = !canClear && Array.isArray(reply.activeIds) && reply.activeIds.length === 2
                             && reply.activeIds.every(id => typeof id === "string" && uuid.test(id)) ? reply.activeIds.slice() : [];
                 } else {
                     activeWindowCount = 0;
@@ -194,10 +202,13 @@ ColumnLayout {
                 listed = false;
                 ratio = "1:1";
                 canRestore = false;
+                canClear = false;
                 activeWindowCount = 0;
                 message = reply.message || "두 창을 원래 위치와 크기로 복원했습니다.";
             } else {
                 canRestore = true;
+                canClear = false;
+                layoutObserved = true;
                 activeWindowCount = 2;
                 if (verb === "swap") {
                     selected = selected.slice().reverse();
@@ -342,9 +353,11 @@ ColumnLayout {
                 textFormat: Text.PlainText
                 text: {
                     if (panel.busy) return session.pending === "list" ? "열린 창을 확인하고 있습니다…"
+                                        : session.pending === "restore" && session.canClear ? "배치 기록을 지우고 있습니다…"
                                         : session.pending === "restore" ? "원래 배치로 복원하고 있습니다…" : "창 배치를 적용하고 있습니다…";
                     if (session.message) return session.message;
-                    if (session.canRestore) return "두 창을 나란히 놓았습니다.";
+                    if (session.canRestore) return session.canAdjust ? "두 창을 나란히 놓았습니다."
+                                                                     : "이전 창 배치 기록이 있습니다.";
                     if (!session.listed) return "같은 화면과 데스크톱에서 배치할 창 두 개를 고르세요.";
                     if (!session.windows.length) return "현재 선택할 창이 없습니다. 앱 창을 연 뒤 새로고침하세요.";
                     if (session.selected.length === 2) return "두 창을 골랐습니다. 나란히 배치를 누르세요.";
@@ -371,6 +384,8 @@ ColumnLayout {
                     required property var modelData
                     readonly property int slot: session.selected.indexOf(modelData.id)
                     readonly property string unavailable: session.reason(session.windowById(modelData.id) || modelData)
+                    readonly property string detail: unavailable ||
+                        (!session.canRestore && modelData.maximized === true ? "배치하면 최대화가 해제됩니다." : "")
                     readonly property string position: slot === 0 ? (session.portrait ? "위쪽" : "왼쪽")
                                                      : slot === 1 ? (session.portrait ? "아래쪽" : "오른쪽") : ""
                     width: choices.width
@@ -386,7 +401,7 @@ ColumnLayout {
                     Accessible.role: Accessible.CheckBox
                     Accessible.checkable: true
                     Accessible.checked: marked
-                    Accessible.description: unavailable || position
+                    Accessible.description: [detail, position].filter(Boolean).join(" · ")
                     Accessible.onToggleAction: if (enabled) session.toggle(modelData.id)
                     onClicked: session.toggle(modelData.id)
                     onActiveFocusChanged: if (activeFocus) choices.positionViewAtIndex(index, ListView.Contain)
@@ -413,8 +428,8 @@ ColumnLayout {
                                 }
                                 Text {
                                     Layout.fillWidth: true
-                                    visible: row.unavailable !== ""
-                                    text: row.unavailable
+                                    visible: row.detail !== ""
+                                    text: row.detail
                                     textFormat: Text.PlainText
                                     color: panel.theme.secondary
                                     font.family: panel.textFamily
@@ -443,15 +458,6 @@ ColumnLayout {
                     }
                 }
             }
-            Text {
-                Layout.fillWidth: true
-                visible: !session.canRestore
-                color: panel.theme.secondary
-                font.family: panel.textFamily
-                font.pixelSize: Design.typeScale.caption
-                wrapMode: Text.Wrap
-                text: "최대화한 창은 먼저 일반 크기로 돌려 주세요."
-            }
         }
 
         Rectangle {
@@ -468,6 +474,7 @@ ColumnLayout {
                 anchors.margins: 16
                 spacing: 12
                 Rectangle {
+                    visible: !session.canClear
                     Layout.fillWidth: true
                     Layout.preferredHeight: panel.width >= 600 ? 150 : 96
                     radius: 14
@@ -496,6 +503,7 @@ ColumnLayout {
                     }
                 }
                 Text {
+                    visible: !session.canClear
                     text: session.portrait ? "위 : 아래" : "왼쪽 : 오른쪽"
                     color: panel.theme.secondary
                     font.family: panel.textFamily
@@ -503,10 +511,11 @@ ColumnLayout {
                 }
                 Segmented {
                     objectName: "pairRatio"
+                    visible: !session.canClear
                     theme: panel.controlTheme
                     Layout.fillWidth: true
                     color: panel.controlTheme.paper
-                    enabled: !panel.busy && (session.canRestore ? session.activeWindowCount === 2 : session.listed)
+                    enabled: !panel.busy && (session.canRestore ? session.canAdjust : session.listed)
                     opacity: enabled ? 1 : 0.48
                     label: session.portrait ? "위쪽과 아래쪽 비율" : "왼쪽과 오른쪽 비율"
                     options: [["1:1", "1:1"], ["2:1", "2:1"], ["1:2", "1:2"]]
@@ -529,8 +538,8 @@ ColumnLayout {
                         objectName: "pairSwap"
                         Layout.fillWidth: true
                         filled: false
-                        visible: session.canRestore
-                        enabled: !panel.busy && session.activeWindowCount === 2
+                        visible: session.canRestore && !session.canClear
+                        enabled: !panel.busy && session.canAdjust
                         text: "자리 바꾸기"
                         symbol: "swap"
                         onClicked: session.request("swap")
@@ -543,7 +552,7 @@ ColumnLayout {
                     curve: 28
                     strong: true
                     enabled: !panel.busy && (session.canRestore || session.selected.length === 2)
-                    text: session.canRestore ? "원래 배치로 복원" : "나란히 배치"
+                    text: session.canClear ? "배치 기록 지우기" : session.canRestore ? "원래 배치로 복원" : "나란히 배치"
                     symbol: session.canRestore ? "restore" : "columns"
                     onClicked: session.request(session.canRestore ? "restore" : "pair")
                 }

@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,7 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import start_here as welcome
+import touch_session as session
 
 
 class StartHereTests(unittest.TestCase):
@@ -160,6 +162,97 @@ class StartHereTests(unittest.TestCase):
                                     cwd=self.root, capture_output=True, text=True, check=False)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("correct adjacent script", result.stdout)
+
+    def test_update_previews_details_and_restarts_only_on_apply(self):
+        runner = Mock(return_value=subprocess.CompletedProcess([], 0, "미리보기입니다."))
+        preview = welcome.preview_touch_update(root=self.source, env=self.env, runner=runner)
+        self.assertTrue(preview.pending)
+        self.assertFalse(preview.applied)
+        self.assertEqual(runner.call_count, 1)
+        command = runner.call_args.args[0]
+        self.assertEqual(command[2:4], [str(self.source / "touch_session.py"), "update"])
+        self.assertIn("--details", command)
+        self.assertNotIn("--apply", command)
+        self.assertNotIn("--restart", command)
+        runner.reset_mock()
+        welcome.apply_touch_update(root=self.source, env=self.env, runner=runner)
+        self.assertEqual(runner.call_count, 2)
+        self.assertNotIn("--apply", runner.call_args_list[0].args[0])
+        self.assertEqual(runner.call_args_list[1].args[0][-2:], ["--apply", "--restart"])
+        with self.assertRaises(ValueError):
+            welcome.build_plan("touch-update", root=self.source, env=self.env, autostart=True)
+
+    def test_update_reports_restart_outcome_truthfully(self):
+        for marker in (welcome.TOUCH_UNCHANGED, welcome.TOUCH_UPDATED, welcome.TOUCH_RESTARTED):
+            self.assertIn(marker, (ROOT / "touch_session.py").read_text(encoding="utf-8"))
+        for code, output, ok, applied, words in (
+                (0, welcome.TOUCH_UPDATED + "\n" + welcome.TOUCH_RESTARTED, True, True, "다시 시작했어요"),
+                (1, welcome.TOUCH_UPDATED + "\n다시 시작 실패", False, True, "다시 시작하지 못했어요"),
+                (1, "설치 이후 내용이 변경됐습니다.", False, False, "작업이 끝나지 않았어요")):
+            with self.subTest(words=words):
+                runner = Mock(side_effect=[subprocess.CompletedProcess([], 0, "미리보기"),
+                                           subprocess.CompletedProcess([], code, output)])
+                result = welcome.apply_touch_update(root=self.source, env=self.env, runner=runner)
+                self.assertEqual((result.ok, result.applied, result.pending), (ok, applied, False))
+                self.assertIn(words, result.message)
+
+
+class TouchUpdateFlowTests(unittest.TestCase):
+    """The real touch_session.py, run on a disposable distribution and profile."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="marshmallow start update ")
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        self.source = root / "새 배포 폴더"
+        folders = {"companion-shell": "start.sh", "native-notifications": "helper.py", "apps/styles": "a.qss"}
+        for name in session.BUNDLE_FILES:
+            path = self.source / name / folders[name] if name in folders else self.source / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if name in ("touch_session.py", "manage.py"):
+                shutil.copy2(ROOT / name, path)
+            else:
+                path.write_text("fixture\n", encoding="utf-8")
+        self.data = root / "data"
+        self.env = {"PATH": os.defpath, "LC_ALL": "C.UTF-8", "HOME": str(root / "home"),
+                    "XDG_DATA_HOME": str(self.data), "XDG_CONFIG_HOME": str(root / "config")}
+
+    def check(self):
+        return welcome.check_touch_update(root=self.source, env=self.env)
+
+    def test_check_preview_and_apply(self):
+        state = self.check()
+        self.assertEqual((state.installed, state.pending, state.preview), (False, False, None))
+        self.assertFalse(self.data.exists())
+        install = welcome.build_plan("touch-install", root=self.source, env=self.env)
+        result = welcome.run_plan(install, apply=True, env=self.env)
+        self.assertTrue(result.ok, result.output)
+        state = self.check()
+        self.assertTrue(state.installed and state.preview.ok, state.preview.output)
+        self.assertFalse(state.pending)
+
+        (self.source / "companion-shell/New.qml").write_text("new\n", encoding="utf-8")
+        installed = self.data / "marshmallow-touch" / welcome.TOUCH_VERSION / "companion-shell/New.qml"
+        state = self.check()
+        self.assertTrue(state.pending, state.preview.output)
+        self.assertIn("New.qml", state.preview.output)
+        self.assertFalse(installed.exists())
+        result = welcome.apply_touch_update(root=self.source, env=self.env)
+        self.assertTrue(result.ok and result.applied, result.output)
+        self.assertIn(welcome.TOUCH_UPDATED, result.output)
+        # Nothing was running, so nothing is started on the user's behalf.
+        self.assertIn("다음에 열 때부터", result.message)
+        self.assertTrue(installed.is_file())
+        self.assertFalse(self.check().pending)
+
+    def test_changed_installed_shell_is_preserved(self):
+        install = welcome.build_plan("touch-install", root=self.source, env=self.env)
+        self.assertTrue(welcome.run_plan(install, apply=True, env=self.env).ok)
+        mine = self.data / "marshmallow-touch" / welcome.TOUCH_VERSION / "companion-shell/start.sh"
+        mine.write_text("my edit\n", encoding="utf-8")
+        result = welcome.apply_touch_update(root=self.source, env=self.env)
+        self.assertEqual((result.ok, result.applied, result.phase), (False, False, "preview"))
+        self.assertEqual(mine.read_text(encoding="utf-8"), "my edit\n")
 
 
 if __name__ == "__main__":

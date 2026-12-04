@@ -25,16 +25,32 @@ Item {
         property bool quiet: false
         property bool calendarOpen: false
         property bool captureReady: false
+        property bool pairingVerified: false
+        property bool pairingRequested: false
         property bool notificationBusy: false
         property string page: "controls"
+        property string actionMessage: ""
         property var actions: []
         function openPage(name) { page = name; }
         function openNotifications() {}
-        function showDockFromControls(keyboard) {}
+        function showDockFromControls(keyboard) { runAction("dock", keyboard); }
         function captureScreen() {}
+        function openModule(name) { runAction("settings", name); }
         function runAction(action, value) { actions = actions.concat([{action: action, value: value}]); }
     }
-    QtObject { id: pipewire; property int percent: 30; property bool muted: false }
+    QtObject {
+        id: pipewire
+        property int percent: 30
+        property bool muted: false
+        property bool micAvailable: sourceReady
+        property bool micMuted: false
+        property bool sourceReady: false
+        property bool sinkReady: false
+        property var outputs: []
+        property var defaultSink: null
+        function toggleMic() { micMuted = !micMuted; }
+        function selectSink(id) { defaultSink = id; }
+    }
     Shell.Controls {
         id: controls
         width: 300
@@ -51,13 +67,25 @@ Item {
             config.applyOptions(config.normalized({focusMinutes: 40, breakMinutes: 7, animationsEnabled: false}));
             controls.height = 740;
             controls.width = 300;
+            controls.visible = true;
             scene.calendarOpen = false;
+            scene.captureReady = false;
+            scene.pairingVerified = false;
+            scene.pairingRequested = false;
             scene.modules = [];
+            scene.sessionActions = [];
+            scene.notify = null;
             scene.page = "controls";
+            scene.actionMessage = "";
             scene.device = null;
             scene.liveVolume = null;
             pipewire.percent = 30;
             pipewire.muted = false;
+            pipewire.micMuted = false;
+            pipewire.sourceReady = false;
+            pipewire.sinkReady = false;
+            pipewire.outputs = [];
+            pipewire.defaultSink = null;
             scene.actions = [];
             wait(20);
         }
@@ -183,6 +211,226 @@ Item {
             verify(!findChild(controls, "kcm_networkmanagement").visible,
                    "unavailable system modules are not offered");
         }
+        function test_radio_power_and_drawers_have_separate_targets() {
+            scene.device = {wifi: {enabled: false, blocked: true}, bluetooth: {enabled: true}};
+            scene.modules = ["kcm_networkmanagement", "kcm_bluetooth"];
+            wait(20);
+            const wifi = button("wifiToggle");
+            const bluetooth = button("bluetoothToggle");
+            const wifiSettings = button("wifiSettings");
+            const bluetoothSettings = button("bluetoothSettings");
+            compare(wifi.status, "무선 차단됨");
+            compare(wifiSettings.label, "저장된 Wi-Fi");
+            compare(bluetoothSettings.label, "페어링된 블루투스 기기");
+            for (const width of [240, 300, 360, 392]) {
+                controls.width = width;
+                wait(20);
+                for (const [power, settings] of [[wifi, wifiSettings], [bluetooth, bluetoothSettings]]) {
+                    verify(settings.x >= power.x + power.width, "the actions do not overlap");
+                    verify(settings.width >= 48 && settings.height >= 48);
+                    verify(settings.mapToItem(controls, settings.width, 0).x <= width);
+                }
+            }
+            mouseClick(wifi);
+            compare(scene.actions[0], {action: "wifi", value: "on"});
+            wifi.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Tab);
+            verify(wifiSettings.activeFocus, "the drawer chevron follows the toggle in the Tab order");
+            keyClick(Qt.Key_Return);
+            compare(scene.actions[1], {action: "wifi-list", value: ""});
+            compare(findChild(controls, "radioDrawerMessage").text, "Wi-Fi가 차단되어 있습니다");
+            const settings = button("radioDrawerSettings");
+            compare(settings.text, "인터넷 설정 열기");
+            activate("radioDrawerSettings");
+            compare(scene.actions[2], {action: "settings", value: "kcm_networkmanagement"});
+            mouseClick(bluetooth);
+            compare(scene.actions[3], {action: "bluetooth", value: "off"});
+            mouseClick(bluetoothSettings);
+            compare(scene.actions[4], {action: "bt-list", value: ""});
+            compare(settings.text, "블루투스 설정 열기");
+            activate("radioDrawerSettings");
+            compare(scene.actions[5], {action: "settings", value: "kcm_bluetooth"});
+            scene.modules = [];
+            verify(wifiSettings.visible && bluetoothSettings.visible);
+            verify(!settings.visible);
+        }
+        function test_cached_radio_rows_switch_devices_and_close_with_controls() {
+            const address = "00:11:22:AA:BB:CC";
+            scene.device = {
+                wifi: {enabled: true, name: "우리 집"},
+                wifiList: [{name: "우리 집", active: true}, {name: "작업실", active: false}],
+                bluetooth: {enabled: true},
+                btDevices: [{address: address, name: "헤드폰", connected: true}]
+            };
+            activate("wifiSettings");
+            compare(scene.actions[0], {action: "wifi-list", value: ""});
+            const drawer = findChild(controls, "radioDrawer");
+            verify(drawer.visible);
+            const current = button("wifiProfile_우리 집");
+            compare(current.status, "연결됨");
+            mouseClick(current);
+            compare(scene.actions.length, 1);
+            const work = button("wifiProfile_작업실");
+            work.forceActiveFocus(Qt.TabFocusReason);
+            wait(20);
+            const tap = touchEvent(work);
+            tap.press(0, work, work.width / 2, work.height / 2).commit();
+            tap.release(0, work, work.width / 2, work.height / 2).commit();
+            compare(scene.actions[1], {action: "wifi-connect", value: "작업실"});
+            verify(drawer.visible);
+
+            activate("bluetoothSettings");
+            compare(scene.actions[2], {action: "bt-list", value: ""});
+            verify(findChild(controls, "wifiProfile_우리 집") === null);
+            const headphones = activate("btDevice_" + address);
+            compare(headphones.status, "연결됨");
+            compare(scene.actions[3], {action: "bt-disconnect", value: address});
+            scene.device = Object.assign({}, scene.device, {
+                btDevices: [{address: address, name: "헤드폰", connected: false}]
+            });
+            compare(activate("btDevice_" + address).status, "연결");
+            compare(scene.actions[4], {action: "bt-connect", value: address});
+            activate("bluetoothSettings");
+            verify(!drawer.visible);
+            activate("wifiSettings");
+            controls.visible = false;
+            controls.visible = true;
+            verify(!drawer.visible);
+        }
+        function test_radio_drawer_bounds_long_lists_and_follows_focus() {
+            const profiles = Array.from({length: 25}, (_, i) => ({name: "Network " + i, active: i === 0}));
+            scene.device = {wifi: {enabled: true}, wifiList: profiles};
+            scene.modules = ["kcm_networkmanagement"];
+            activate("wifiSettings");
+            const drawer = findChild(controls, "radioDrawer");
+            const list = findChild(controls, "radioDrawerList");
+            const settings = button("radioDrawerSettings");
+            verify(drawer.height <= 360, "the drawer remains bounded");
+            compare(list.height, 240);
+            verify(settings.visible);
+            const listBottom = list.mapToItem(drawer, 0, list.height).y;
+            const settingsTop = settings.mapToItem(drawer, 0, 0).y;
+            verify(Math.abs(settingsTop - listBottom) <= 1, "settings follows the list");
+            const last = button("wifiProfile_Network 24");
+            last.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => list.contentY > 0, 1000, "keyboard focus scrolls the list");
+            verify(last.mapToItem(list, 0, last.height).y <= list.height + 1);
+            settings.forceActiveFocus(Qt.TabFocusReason);
+            verify(settings.activeFocus);
+        }
+        function test_disclosures_rotate_and_finish_when_reduced_motion_changes() {
+            config.applyOptions(config.normalized({animationsEnabled: true, motionDistance: 12}));
+            scene.device = {wifi: {enabled: true, name: "우리 집"}, wifiList: [{name: "우리 집", active: true}]};
+            const disclosure = button("wifiSettings");
+            const glyph = disclosure.contentItem.children[0];
+            const drawer = findChild(controls, "radioDrawer");
+            compare(glyph.rotation, 0);
+            mouseClick(disclosure);
+            tryCompare(glyph, "rotation", 90);
+            tryCompare(drawer, "reveal", 1);
+            mouseClick(disclosure);
+            config.applyOptions(config.normalized({animationsEnabled: true, reducedMotion: true}));
+            compare(glyph.rotation, 0);
+            compare(drawer.reveal, 0);
+            mouseClick(disclosure);
+            compare(glyph.rotation, 90);
+            compare(drawer.reveal, 1);
+        }
+        function test_compact_shortcuts_keep_their_keyboard_routes_and_session_actions() {
+            scene.captureReady = true;
+            scene.pairingVerified = true;
+            scene.notify = {count: 2};
+            scene.sessionActions = ["lock", "logout", "reboot", "shutdown"];
+            controls.width = 240;
+            wait(20);
+            const grid = findChild(controls, "shellPageShortcuts");
+            compare(grid.columns, 2);
+            for (const [index, action] of scene.sessionActions.entries()) {
+                const session = activate("session_" + action);
+                verify(session.mapToItem(controls, session.width, session.height).x <= controls.width);
+                verify(session.mapToItem(controls, 0, session.height).y < grid.mapToItem(controls, 0, 0).y);
+                compare(scene.actions[index], {action: "session", value: action});
+            }
+            const pages = [
+                ["notificationCenter", "알림", "notifications"], ["openMemo", "메모", "memo"],
+                ["openTasks", "할 일", "tasks"], ["captureScreen", "화면 캡처", "capture"],
+                ["openTools", "빠른 도구", "tools"],
+                ["appearanceTab", "모양과 움직임", "appearance"],
+                ["openAppLab", "앱 꾸미기 실험실", "app-lab"], ["openWeather", "날씨와 배경", "weather"],
+                ["openPairing", "두 창 나란히", "windows"], ["openTips", "쓰는 법", "tips"]
+            ];
+            button(pages[0][0]).forceActiveFocus(Qt.TabFocusReason);
+            for (const [name, text, destination] of pages) {
+                const shortcut = button(name);
+                compare(shortcut.text, text);
+                verify(shortcut.activeFocus, name + " receives Tab focus");
+                verify(shortcut.mapToItem(controls, shortcut.width, 0).x <= controls.width);
+                keyClick(Qt.Key_Return);
+                compare(scene.page, destination);
+                keyClick(Qt.Key_Tab);
+            }
+            verify(scene.pairingRequested);
+            const dock = button("openDock");
+            verify(dock.activeFocus);
+            keyClick(Qt.Key_Return);
+            compare(scene.actions[4], {action: "dock", value: true});
+            compare(scene.actions.length, 5);
+        }
+        function test_microphone_and_outputs_use_live_controls_then_snapshot_fallback() {
+            scene.liveVolume = pipewire;
+            scene.device = {mic: {available: true, muted: true},
+                sinks: [{id: 3, name: "스피커"}, {id: 4, name: "헤드폰"}], defaultSink: 3};
+            wait(20);
+            const mic = button("micToggle");
+            const picker = button("audioOutputPicker");
+            compare(mic.text, "마이크 음소거");
+            compare(picker.text, "소리 출력");
+            compare(picker.note, "스피커");
+            mouseClick(mic);
+            compare(scene.actions[0], {action: "mic", value: "toggle"});
+            mouseClick(picker);
+            compare(scene.actions[1], {action: "sinks", value: ""});
+            wait(20);
+            const headphones = button("audioOutput_4");
+            mouseClick(headphones);
+            compare(scene.actions[2], {action: "set-sink", value: "4"});
+            verify(!headphones.visible);
+
+            pipewire.outputs = [{id: 5, name: "내장 출력"}, {id: 6, name: "HDMI"}];
+            pipewire.defaultSink = 5;
+            pipewire.sinkReady = true;
+            pipewire.sourceReady = true;
+            compare(mic.text, "마이크 켜짐");
+            compare(picker.note, "내장 출력");
+            activate("micToggle");
+            compare(pipewire.micMuted, true);
+            compare(mic.text, "마이크 음소거");
+            activate("audioOutputPicker");
+            wait(20);
+            activate("audioOutput_6");
+            compare(pipewire.defaultSink, 6);
+            compare(picker.note, "HDMI");
+            verify(picker.activeFocus, "keyboard focus returns to the collapsed picker");
+            compare(scene.actions.length, 3, "live operations did not use the bridge");
+
+            scene.liveVolume = null;
+            scene.device = {sinks: [{id: 3, name: "스피커"}], defaultSink: 3};
+            verify(!mic.visible);
+            verify(picker.visible);
+            compare(picker.note, "스피커");
+            scene.device = {sinks: [{id: 3}], defaultSink: 3};
+            verify(picker.visible);
+            compare(picker.note, "기본 출력");
+        }
+        function test_audio_picker_can_load_outputs_from_a_basic_status() {
+            scene.device = {sound: {value: 42, muted: false}};
+            const picker = activate("audioOutputPicker");
+            compare(picker.note, "기본 출력");
+            compare(scene.actions[0], {action: "sinks", value: ""});
+            scene.device = Object.assign({}, scene.device, {sinks: [{id: 4, name: "헤드폰"}], defaultSink: 4});
+            tryCompare(picker, "note", "헤드폰");
+            verify(button("audioOutput_4").visible);
+        }
         function test_cards_follow_the_roundness_setting() {
             scene.device = {wifi: {enabled: true, name: "연결됨"}};
             scene.calendarOpen = true;
@@ -225,6 +473,36 @@ Item {
             compare(scene.actions[0].action, "wifi");
         }
         function volumeActions() { return scene.actions.filter(item => item.action === "volume"); }
+        function test_mouse_click_and_wheel_apply_slider_levels_data() {
+            return [
+                {tag: "volume", objectName: "volumeBar", action: "volume"},
+                {tag: "brightness", objectName: "brightnessBar", action: "brightness"}
+            ];
+        }
+        function test_mouse_click_and_wheel_apply_slider_levels(row) {
+            controls.height = 300;
+            scene.device = {sound: {value: 30, muted: false}, brightness: 30};
+            wait(20);
+            const bar = button(row.objectName);
+            bar.forceActiveFocus(Qt.TabFocusReason);
+            wait(20);
+            const x = Math.round(bar.width * 0.7);
+            const y = bar.height / 2;
+            compare(bar.value, 30);
+            mouseClick(bar, 20, y);
+            compare(bar.value, 30, "the label stays a safe click target");
+            compare(scene.actions.length, 0);
+            mouseClick(bar, x, y);
+            compare(bar.value, 70);
+            compare(scene.actions[0], {action: row.action, value: "70"});
+            mouseWheel(bar, x, y, 0, 120);
+            compare(bar.value, 75);
+            compare(scene.actions[1], {action: row.action, value: "75"});
+            mouseWheel(bar, x, y, 0, -240);
+            compare(bar.value, 65);
+            compare(scene.actions[2], {action: row.action, value: "65"});
+            compare(scene.actions.length, 3);
+        }
         // C11: hardware keys and output changes show in the open control center at once.
         function test_volume_follows_the_live_output() {
             scene.device = {sound: {value: 10, muted: false}};
@@ -244,10 +522,9 @@ Item {
             const bar = findChild(controls, "volumeBar");
             compare(bar.value, 30);
             const y = bar.height / 2;
-            // A tap first: it never moves the level, and it settles the test
-            // window's pointer state so the following touch reaches the bar.
-            mouseClick(bar, 60, y);
-            compare(bar.value, 30, "a tap does not change the level");
+            // Settle the test window's pointer state on the icon before sending touch.
+            mouseClick(bar, 20, y);
+            compare(bar.value, 30, "clicking the icon does not change the level");
             const finger = touchEvent(bar);
             finger.press(0, bar, 60, y).commit();
             wait(20);
@@ -291,7 +568,8 @@ Item {
             wait(20);
             verify(bar.mapToItem(controls, 0, 0).y + bar.height <= controls.height, "the bar starts in view");
             const y = bar.height / 2;
-            mouseClick(bar, 100, y);
+            mouseClick(bar, 20, y);
+            compare(bar.value, 30, "clicking the icon leaves the initial level in place");
             const before = flick.contentY;
             const finger = touchEvent(bar);
             finger.press(0, bar, 100, y).commit();
