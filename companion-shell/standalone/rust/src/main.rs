@@ -61,6 +61,10 @@ fn run() -> io::Result<u8> {
             }
         }
     }
+    let (radio_sender,radio_receiver)=tokio::sync::mpsc::channel(1);
+    let devices=env::args().any(|arg|arg=="--devices");
+    // Retain one sender so a read-only --devices process can keep subscribing.
+    let radio_client=radio_sender.clone();
     if env::args().any(|arg| arg == "--interactive") {
         let backend = Arc::clone(&backend);
         thread::spawn(move || {
@@ -72,7 +76,19 @@ fn run() -> io::Result<u8> {
                     Ok(n) if n > 65536 || !line.ends_with(b"\n") => std::process::exit(2),
                     Ok(_) => (),
                 }
-                let reply = match serde_json::from_slice(&line) {
+                let reply = match serde_json::from_slice::<Value>(&line) {
+                    Ok(request) if request["kind"]=="device-action" => {
+                        match services::RadioRequest::parse(&request){
+                            Some(req) if devices=>{
+                                match radio_client.try_send(req){
+                                    Ok(())=>continue,
+                                    Err(error)=>error.into_inner().reply(false,"unavailable",None)
+                                }
+                            }
+                            Some(req)=>req.reply(false,"unavailable",None),
+                            None=>services::invalid_radio(&request)
+                        }
+                    }
                     Ok(request) => action_reply(backend.as_ref(), &request),
                     Err(_) => serde_json::json!({"version":1,"backend":name,"kind":"action","ok":false,"requestId":null,"error":"invalid-action","completed":0}),
                 };
@@ -80,8 +96,8 @@ fn run() -> io::Result<u8> {
             }
         });
     }
-    if env::args().any(|arg| arg == "--devices") {
-        thread::spawn(|| services::run(emit));
+    if devices {
+        thread::spawn(move || services::run(emit,radio_receiver));
     }
     let mut delay = Duration::from_millis(250);
     loop {

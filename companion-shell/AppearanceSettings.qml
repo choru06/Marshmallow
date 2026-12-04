@@ -48,8 +48,9 @@ GridLayout {
         visitedSections = next;
     }
     readonly property string motionSummary: {
-        const base = Recipes.bases.find(item => item.id === optionsSnapshot.motionBase);
-        const dessert = Recipes.desserts.find(item => item.id === optionsSnapshot.motionDessert);
+        const options = optionsSnapshot;
+        const base = Recipes.bases.find(item => item.id === options.motionBase);
+        const dessert = Recipes.desserts.find(item => item.id === options.motionDessert);
         return (base ? base.label : "") + " × " + (dessert ? dessert.label : "");
     }
     signal openMotionSettings()
@@ -354,18 +355,34 @@ GridLayout {
                     divider: settings.optionsSnapshot.roundedEdges
                     onClicked: settings.theme.toggleOption("roundedEdges")
                 }
-                AdjustRow {
-                    theme: settings.theme
-                    visible: settings.optionsSnapshot.roundedEdges
-                    title: "반경"
-                    keyName: "edgeRadius"
-                    value: settings.optionsSnapshot.edgeRadius
-                    minimum: 0
-                    maximum: 48
-                    increment: 4
-                    unit: "px"
-                    divider: false
-                    onSettled: amount => settings.theme.setOption("edgeRadius", amount)
+                // A hidden slider must not keep an inherited visible/focus
+                // binding alive while settings are restored or queued.
+                Loader {
+                    id: radiusEditor
+                    objectName: "edgeRadiusEditor"
+                    Layout.fillWidth: true
+                    // Defer mounting/unmounting to avoid reentering the
+                    // editingOptions evaluation while a slider loses focus.
+                    active: false
+                    visible: active
+                    function sync() { active = settings.optionsSnapshot.roundedEdges === true; }
+                    Component.onCompleted: Qt.callLater(sync)
+                    Connections {
+                        target: settings.theme
+                        function onEditingOptionsChanged() { Qt.callLater(radiusEditor.sync); }
+                    }
+                    sourceComponent: AdjustRow {
+                        theme: settings.theme
+                        title: "반경"
+                        keyName: "edgeRadius"
+                        value: settings.optionsSnapshot.edgeRadius
+                        minimum: 0
+                        maximum: 48
+                        increment: 4
+                        unit: "px"
+                        divider: false
+                        onSettled: amount => settings.theme.setOption("edgeRadius", amount)
+                    }
                 }
             }
         }

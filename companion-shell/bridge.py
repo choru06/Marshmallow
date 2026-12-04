@@ -9,6 +9,8 @@ import os
 from pathlib import Path
 import re
 import shutil
+import socket
+import stat
 import subprocess
 import sys
 import time
@@ -189,7 +191,55 @@ def device_args(device):
     return ["-d", device] if device else []
 
 
+def native_backlight():
+    """Read Linux backlight metadata without starting brightnessctl."""
+    try:
+        paths = sorted(SYS_BACKLIGHT.iterdir(), key=lambda path: path.name)
+    except OSError:
+        return None
+    candidates = []
+    for path in paths:
+        if not re.fullmatch(r"[\w.:-]+", path.name):
+            continue
+        try:
+            kind = (path / "type").read_text(encoding="ascii").strip()
+            maximum = int((path / "max_brightness").read_text(encoding="ascii"))
+            current = int((path / "brightness").read_text(encoding="ascii"))
+            if 0 < maximum <= 2**32 - 1 and 0 <= current <= maximum:
+                candidates.append((BACKLIGHT_TYPES.get(kind, 3), path.name, maximum, current))
+        except (OSError, ValueError, UnicodeError):
+            continue
+    return min(candidates) if candidates else None
+
+
+def native_brightness_value(device):
+    return round(100 * device[3] / device[2]) if device else None
+
+
+def set_native_brightness(level, device):
+    _, name, maximum, _ = device
+    raw = max(1, min(maximum, round(maximum * level / 100)))
+    # No sudo or permission changes. logind resolves the caller's own session,
+    # applies its active-seat checks and accepts the kernel backlight name.
+    try:
+        output(["busctl", "--system", "--auto-start=no", "call",
+                "org.freedesktop.login1", "/org/freedesktop/login1/session/self",
+                "org.freedesktop.login1.Session", "SetBrightness", "ssu",
+                "backlight", name, str(raw)])
+    except (OSError, subprocess.SubprocessError) as error:
+        raise BridgeError("brightness-unconfirmed", "화면 밝기를 변경하지 못했습니다. 세션 권한을 확인하세요.") from error
+    current = native_backlight()
+    if not current or current[1:3] != device[1:3] or current[3] != raw:
+        raise BridgeError("brightness-unconfirmed", "변경된 화면 밝기를 확인하지 못했습니다.",
+                          value={"brightness": native_brightness_value(current)})
+    return {"brightness": native_brightness_value(current)}
+
+
 def brightness():
+    if os.environ.get("MARSHMALLOW_STANDALONE") == "1":
+        native = native_backlight()
+        if native:
+            return native_brightness_value(native)
     if not shutil.which("brightnessctl"):
         return None
     return read_brightness(backlight_device())
@@ -351,6 +401,8 @@ DND = ["--file", "plasmanotifyrc", "--group", "DoNotDisturb", "--key", "Until"]
 
 
 def dnd():
+    if os.environ.get("MARSHMALLOW_STANDALONE") == "1":
+        return None  # Owned by the native notification state, not plasmanotifyrc.
     # Plasma keeps "do not disturb until" in its notification settings and watches the file.
     if not (shutil.which("kreadconfig6") and shutil.which("kwriteconfig6")):
         return None
@@ -584,11 +636,40 @@ def shortcut_names():
     return [name for name in names if isinstance(name, str)]
 
 
+def managed_session_request(command):
+    """Only contact the supervisor socket inherited from the generated session."""
+    if command not in ("probe", "logout"):
+        return False
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "")
+    endpoint = os.environ.get("MARSHMALLOW_SESSION_CONTROL", "")
+    if not runtime or not endpoint:
+        return False
+    path = Path(endpoint)
+    try:
+        if (not path.is_absolute() or path.name != "control"
+                or not path.parent.name.startswith("mm-session-")
+                or path.parent.parent != Path(runtime)
+                or path.parent.is_symlink() or path.is_symlink()):
+            return False
+        parent, info = path.parent.stat(), path.stat()
+        if (parent.st_uid != os.getuid() or parent.st_mode & 0o077
+                or info.st_uid != os.getuid() or not stat.S_ISSOCK(info.st_mode)):
+            return False
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(1)
+            client.connect(endpoint)
+            client.sendall((command + "\n").encode("ascii"))
+            return client.recv(32) == (b"ready\n" if command == "probe" else b"accepted\n")
+    except OSError:
+        return False
+
+
 def capabilities():
     if os.environ.get("MARSHMALLOW_STANDALONE") == "1":
         kwin = os.environ.get("MARSHMALLOW_COMPOSITOR") == "kwin"
         pairing = pairing_available() if kwin else False
-        return {"shortcuts": [], "homeAction": "", "session": ["lock"] if standalone_locker() else [],
+        session = (["lock"] if standalone_locker() else []) + (["logout"] if managed_session_request("probe") else [])
+        return {"shortcuts": [], "homeAction": "", "session": session,
                 "capture": bool(shutil.which("spectacle")) if os.environ.get("MARSHMALLOW_COMPOSITOR") == "kwin"
                 else bool(shutil.which("grim") and shutil.which("slurp")),
                 "modules": [], "pairing": pairing is True, "notifications": False,
@@ -666,7 +747,7 @@ def main(args):
     if args == ["status"]:
         return status()
     if args and args[0] in ("status-live", "glance-live"):
-        if os.environ.get("MARSHMALLOW_STANDALONE") != "1" or not args[1:] or any(key not in ("wifi", "bluetooth") for key in args[1:]):
+        if os.environ.get("MARSHMALLOW_STANDALONE") != "1" or not args[1:] or any(key not in ("wifi", "bluetooth", "sound") for key in args[1:]):
             raise ValueError("Invalid live device fields")
         if args[0] == "status-live":
             return status(skip=args[1:])
@@ -700,9 +781,12 @@ def main(args):
         return dbus("org.kde.KWin", "/WindowsRunner", "org.kde.krunner1", "Run", "ss", "1_" + args[1][2:], "")
     if len(args) == 2 and args[0] == "session" and args[1] in SESSION:
         if os.environ.get("MARSHMALLOW_STANDALONE") == "1":
-            if args[1] != "lock":
-                raise BridgeError("session-unsupported", "독립 세션 종료 기능은 아직 지원하지 않습니다.")
-            lock_standalone()
+            if args[1] == "lock":
+                lock_standalone()
+            elif args[1] == "logout" and managed_session_request("logout"):
+                return None
+            else:
+                raise BridgeError("session-unsupported", "독립 세션 종료 기능을 사용할 수 없습니다.")
         elif args[1] == "lock":
             lock_session()
         else:
@@ -731,6 +815,10 @@ def main(args):
     if len(args) == 2 and args[0] == "brightness":
         # Never go close to dark from a touch slider. The screen has to stay readable.
         level = max(5, percent(args[1]))
+        if os.environ.get("MARSHMALLOW_STANDALONE") == "1":
+            native = native_backlight()
+            if native and shutil.which("busctl"):
+                return set_native_brightness(level, native)
         device = backlight_device()
         output(["brightnessctl", "-q", *device_args(device), "set", f"{level}%"])
         return {"brightness": read_brightness(device)}

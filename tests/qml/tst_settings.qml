@@ -295,6 +295,23 @@ TestCase {
         compare(store.writeCount, 0);
         compare(config.schemaVersion, 5);
     }
+    function test_edge_radius_editor_tracks_pending_and_saved_visibility() {
+        config.applyOptions(config.normalized({roundedEdges:false, edgeRadius:16}));
+        appearance.visible = true;
+        const loader = findChild(appearance, "edgeRadiusEditor");
+        verify(loader !== null);
+        tryCompare(loader, "active", false);
+        verify(config.setOption("roundedEdges", true));
+        tryCompare(loader, "active", true);
+        tryVerify(() => findChild(appearance, "edgeRadiusSlider") !== null);
+        store.finishSave();
+        tryCompare(loader, "active", true);
+        verify(config.setOption("roundedEdges", false));
+        tryCompare(loader, "active", false);
+        store.finishSave();
+        tryCompare(loader, "active", false);
+        compare(config.edgeRadius, 16);
+    }
     function test_two_rapid_toggles_return_to_original_choice() {
         verify(config.toggleOption("islandEnabled"));
         verify(config.toggleOption("islandEnabled"));

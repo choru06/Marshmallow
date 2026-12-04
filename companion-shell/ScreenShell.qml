@@ -54,7 +54,7 @@ Scope {
         // interrupted; CaptureState refuses to start or fails while it runs.
         operationBusy: scene.sheetOperationBusy
         // Device changes queued before the capture finish first, in order.
-        actionBusy: action.running || scene.actionQueue.length > 0
+        actionBusy: action.running || scene.actionQueue.length > 0 || (scene.standaloneMonitor && scene.taskMonitor.actionBusy)
         panelVisible: scene.page !== "" || overlay.visible
         // The pinned dock is intentionally part of the desktop capture.
         dockVisible: dock.bubbleShown || (scene.dockAutomatic && (scene.dockShown || dockTransition.running))
@@ -103,6 +103,11 @@ Scope {
     Connections {
         target: scene.standaloneMonitor ? scene.taskMonitor : null
         function onWindowsChanged() { scene.refreshWindows(); }
+        function onActionBusyChanged() { if (!scene.taskMonitor.actionBusy) Qt.callLater(scene.nextAction); }
+        function onDeviceActionFinished(owner, verb, result) {
+            if (owner !== scene || action.verb !== verb || !action.mutationToken) return;
+            scene.finishNativeRadio(result);
+        }
         function onActionFinished(owner, verb, ok, message) {
             if (owner !== scene) return;
             if (!ok) { scene.actionMessage = message; scene.showNotice(message); }
@@ -172,7 +177,9 @@ Scope {
     }
     onMediaProgressWantedChanged: followMediaProgress()
     onShellMediaChanged: followMediaProgress()
-    Loader { id: volumeState; source: Qt.resolvedUrl("VolumeState.qml") }
+    property var sharedVolume: null
+    Loader { id: volumeState; active: scene.sharedVolume === null; source: Qt.resolvedUrl("VolumeState.qml") }
+    readonly property var audioState: sharedVolume || volumeState.item
     // The bridge's last reading stands in while PipeWire has no default sink.
     Binding {
         target: volumeState.item
@@ -181,8 +188,8 @@ Scope {
         when: volumeState.item !== null
     }
     // The control center's volume and mute follow this live reading.
-    readonly property var liveVolume: volumeState.item && volumeState.item.ready === true
-        && volumeState.item.percent >= 0 ? volumeState.item : null
+    readonly property var liveVolume: audioState && audioState.ready === true
+        && audioState.percent >= 0 ? audioState : null
     property int shownLevel: -1
     property string islandNotice: ""
     // Optional single action for the notice: {kind, label, name, run}.
@@ -232,15 +239,15 @@ Scope {
         if (chosen) chosen.run();
     }
     Connections {
-        target: volumeState.item
+        target: scene.audioState
         ignoreUnknownSignals: true
         function onPercentChanged() { scene.flashLevel(); }
         function onMutedChanged() { scene.flashLevel(); }
     }
     function flashLevel() {
         // Skip the first reading at start, and readings while the control center shows the bar itself.
-        if (!levelArmed || page === "controls" || !volumeState.item || volumeState.item.percent < 0) return;
-        shownLevel = volumeState.item.percent;
+        if (!levelArmed || page === "controls" || !audioState || audioState.percent < 0) return;
+        shownLevel = audioState.percent;
         levelRest.restart();
     }
     Connections {
@@ -289,7 +296,7 @@ Scope {
                                          : !!device && !!device.dnd && device.dnd.enabled === true
     // Device, network and audio verbs: each keeps the control center open and
     // hands its (possibly partial) answer to DeviceState for every output.
-    readonly property var deviceVerbs: ["sound", "volume", "brightness", "wifi", "bluetooth", "dnd", "mic", "set-sink", "sinks", "wifi-list", "wifi-connect", "bt-list", "bt-connect", "bt-disconnect"]
+    readonly property var deviceVerbs: ["sound", "volume", "brightness", "wifi", "bluetooth", "dnd", "mic", "set-sink", "sinks", "wifi-list", "wifi-connect", "bt-list", "bt-connect", "bt-disconnect", "power-profile"]
     readonly property var runningIds: standaloneMonitor ? taskMonitor.appIds : windowState.item && windowState.item.appIds ? windowState.item.appIds : []
     // Pinned apps first, then other apps that have a window open.
     readonly property var pinnedEntries: {
@@ -587,8 +594,52 @@ Scope {
     function openModule(moduleName) {
         runAction("settings", moduleName);
     }
+    function nativeAudio(verb) {
+        return standaloneMode && liveVolume && liveVolume.sinkReady === true && ["sound","volume"].includes(verb);
+    }
+    function startNativeAudio(verb,arg) {
+        let expected = null;
+        try { expected = liveVolume.requestSound(verb,arg); } catch (_) {}
+        if (!expected) { finishNativeRadio({ok:false,message:"소리 설정을 시작하지 못했습니다."}); return; }
+        audioConfirm.expected = expected;
+        audioConfirm.attempts = 0;
+        audioConfirm.restart();
+    }
+    Timer {
+        id: audioConfirm
+        interval: 150
+        repeat: true
+        property var expected: null
+        property int attempts: 0
+        onTriggered: {
+            attempts++;
+            const observed = scene.liveVolume ? scene.liveVolume.soundObservation(expected) : null;
+            if ((observed && observed.matches) || attempts >= 12 || !observed) {
+                stop();
+                expected = null;
+                scene.finishNativeRadio({ok:!!observed && observed.matches,value:observed ? observed.value : null,
+                    message:"소리 설정 결과를 확인하지 못했습니다."});
+            }
+        }
+    }
+    function nativeRadio(verb) {
+        return standaloneMonitor && taskMonitor.canRadio(verb);
+    }
+    function deviceActionBlocked(verb) {
+        return deviceVerbs.includes(verb) && (deviceState.mutationBusy || (standaloneMonitor && (taskMonitor.radioBusy || (nativeRadio(verb) && taskMonitor.actionBusy))));
+    }
+    function finishNativeRadio(result) {
+        const token = action.mutationToken;
+        action.mutationToken = 0;
+        deviceState.finishMutation(token, result);
+        if (!result.ok) {
+            actionQueue = actionQueue.filter(item => deviceVerbs.includes(item[0]));
+            actionMessage = result.message || "무선 제어를 완료하지 못했습니다.";
+        }
+        Qt.callLater(nextAction);
+    }
     function runAction(verb, arg) {
-        if (standaloneMode && (["home", "shortcut", "settings", "notifier", "dnd"].includes(verb) || (verb === "session" && arg !== "lock"))) {
+        if (standaloneMode && (["home", "shortcut", "settings", "notifier", "dnd"].includes(verb) || (verb === "session" && arg !== "lock" && (arg !== "logout" || !sessionActions.includes("logout"))))) {
             actionMessage = "이 독립 세션에서 아직 지원하지 않는 작업입니다.";
             return;
         }
@@ -597,7 +648,7 @@ Scope {
                 actionMessage = "창 작업을 시작할 수 없습니다.";
             return;
         }
-        if (action.running || actionQueue.length > 0 || (deviceVerbs.includes(verb) && deviceState.mutationBusy)) {
+        if (action.running || action.mutationToken || actionQueue.length > 0 || deviceActionBlocked(verb)) {
             // Keep taps made while the helper is busy, such as repeated volume steps.
             const queued = ActionQueue.append(actionQueue, verb, arg, 8);
             if (queued) actionQueue = queued;
@@ -611,6 +662,20 @@ Scope {
         actionMessage = "";
         action.verb = verb;
         action.mutationToken = deviceVerbs.includes(verb) ? deviceState.beginMutation(scene) : 0;
+        if (nativeAudio(verb)) { startNativeAudio(verb,arg); return; }
+        if (standaloneMonitor && verb === "bt-list" && Array.isArray(taskMonitor.deviceFields.btDevices)) {
+            finishNativeRadio({ok:true,value:{btDevices:taskMonitor.deviceFields.btDevices}});
+            return;
+        }
+        if (verb === "power-profile" && !nativeRadio(verb)) {
+            finishNativeRadio({ok:false,message:"전원 프로필 서비스를 사용할 수 없습니다."});
+            return;
+        }
+        if (nativeRadio(verb)) {
+            if (!action.mutationToken || !taskMonitor.sendRadio(verb, arg, scene))
+                finishNativeRadio({ok:false,message:"무선 제어를 시작할 수 없습니다."});
+            return;
+        }
         // One-word verbs ("sinks", "wifi-list") are sent without an empty argument.
         // The bridge still reads "home" as the pair ["home", ""].
         const command = ["python3", helper, verb];
@@ -619,9 +684,9 @@ Scope {
         action.start(command);
     }
     function nextAction() {
-        if (action.running || actionQueue.length === 0) return;
+        if (action.running || action.mutationToken || actionQueue.length === 0) return;
         const next = actionQueue[0];
-        if (deviceVerbs.includes(next[0]) && deviceState.mutationBusy) return;
+        if (deviceActionBlocked(next[0])) return;
         actionQueue = actionQueue.slice(1);
         startAction(next[0], next[1]);
     }
@@ -1068,7 +1133,7 @@ Scope {
             timer: scene.shellTimer
             media: scene.shellMedia
             level: scene.shownLevel
-            levelMuted: volumeState.item ? volumeState.item.muted === true : false
+            levelMuted: audioState ? audioState.muted === true : false
             notice: scene.islandNotice
             noticeAction: scene.islandNoticeAction ? scene.islandNoticeAction.label : ""
             noticeActionName: scene.islandNoticeAction ? scene.islandNoticeAction.name || "" : ""

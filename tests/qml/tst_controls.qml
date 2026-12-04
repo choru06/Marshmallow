@@ -21,6 +21,7 @@ Item {
         property var liveVolume: null
         property var modules: []
         property var sessionActions: []
+        property bool standaloneMode: false
         property var notify: null
         property bool quiet: false
         property bool calendarOpen: false
@@ -74,6 +75,8 @@ Item {
             scene.pairingRequested = false;
             scene.modules = [];
             scene.sessionActions = [];
+            scene.standaloneMode = false;
+            controls.logoutConfirmation = false;
             scene.notify = null;
             scene.page = "controls";
             scene.actionMessage = "";
@@ -335,6 +338,28 @@ Item {
             mouseClick(disclosure);
             compare(glyph.rotation, 90);
             compare(drawer.reveal, 1);
+        }
+        function test_standalone_logout_requires_explicit_confirmation() {
+            scene.standaloneMode = true;
+            scene.sessionActions = ["logout"];
+            activate("session_logout");
+            compare(scene.actions.length, 0);
+            verify(controls.logoutConfirmation);
+            const confirmation = findChild(controls, "confirmStandaloneLogout");
+            verify(confirmation && confirmation.visible);
+            confirmation.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            tryCompare(scene, "actions", [{action:"session",value:"logout"}]);
+            verify(!controls.logoutConfirmation);
+        }
+        function test_power_profile_buttons_follow_supported_values() {
+            scene.device = {powerProfile:"balanced",powerProfiles:["power-saver","balanced"]};
+            const saver = findChild(controls,"powerProfile-power-saver");
+            verify(saver && saver.visible);
+            verify(findChild(controls,"powerProfile-performance") === null);
+            saver.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            compare(scene.actions[0],{action:"power-profile",value:"power-saver"});
         }
         function test_compact_shortcuts_keep_their_keyboard_routes_and_session_actions() {
             scene.captureReady = true;

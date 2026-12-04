@@ -105,6 +105,41 @@ test("completed compositor gestures map to fixed idempotent shell actions", () =
     for (const value of ["toggleApps","close","session","__proto__","apps; exec",null]) assert.equal(context.gesturePlan(value),null);
 });
 
+test("restart backoff is bounded and action acknowledgements require exact counts", () => {
+ assert.equal(context.nextRestartDelay(1000,1000,30000),2000);
+ assert.equal(context.nextRestartDelay(16000,1000,30000),30000);
+ assert.equal(context.nextRestartDelay(30000,1000,30000),30000);
+ assert.equal(context.actionResult({version:1,ok:true,completed:1},2),null);
+ assert.equal(context.actionResult({version:1,ok:true,completed:2},2).ok,true);
+ assert.equal(context.actionResult({version:1,ok:false,completed:1,error:"dispatch-failed"},2).message.includes("1/2"),true);
+ assert.equal(context.actionResult({version:1,ok:false,completed:3},2),null);
+});
+
+test("native radio acknowledgements cannot report mismatched state as success",()=>{
+ const r={version:1,kind:"device-action",service:"network",ok:true,value:{wifi:{enabled:false,name:""},radioControl:true,radioSetting:false}};
+ assert.equal(context.radioResult(r,"wifi","off").ok,true);
+ assert.equal(context.radioResult(r,"wifi","on"),null);
+ assert.equal(context.radioResult(r,"bluetooth","off"),null);
+ assert.equal(context.radioResult({...r,ok:false,error:"blocked"},"wifi","on").ok,false);
+ assert.equal(context.radioResult({...r,value:null},"wifi","off"),null);
+});
+
+test("saved connection requests validate targets and observed state",()=>{
+ assert.equal(context.validDeviceSetting("wifi-connect","Saved profile"),true);
+ assert.equal(context.validDeviceSetting("wifi-connect","bad\nname"),false);
+ assert.equal(context.validDeviceSetting("bt-connect","--help"),false);
+ const r={version:1,kind:"device-action",service:"network",ok:true,value:{wifi:{enabled:true,name:"Saved profile"}}};
+ assert.equal(context.radioResult(r,"wifi-connect","Saved profile").ok,true);
+ assert.equal(context.radioResult(r,"wifi-connect","Other"),null);
+});
+
+test("power profiles use advertised supported values",()=>{
+ const r={version:1,kind:"device-action",service:"power-profiles",ok:true,value:{powerProfile:"balanced",powerProfiles:["balanced","power-saver"],profileControl:true}};
+ assert.equal(context.radioResult(r,"power-profile","balanced").ok,true);
+ assert.equal(context.radioResult(r,"power-profile","performance"),null);
+ assert.equal(context.validDeviceSetting("power-profile","arbitrary"),false);
+});
+
 test("standard foreign toplevel list is strictly read-only", () => {
     const w = {id:"ext-toplevel:42",appId:"firefox",output:null,active:false};
     const v = {...base,backend:"ext-toplevel",outputs:[],windows:[w]};

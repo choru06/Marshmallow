@@ -9,7 +9,23 @@ import "standalone/StandaloneLogic.js" as Standalone
 ShellRoot {
     id: root
     Config { id: palette }
-    DeviceState { id: devices; eventFields: root.taskMonitor && root.taskMonitor.standalone === true ? root.taskMonitor.deviceFields : ({}) }
+    DeviceState {
+        id: devices
+        standaloneMode: root.standaloneMode
+        eventFields: {
+            if (!root.standaloneMode) return {};
+            const fields = Object.assign({}, root.taskMonitor && root.taskMonitor.standalone === true ? root.taskMonitor.deviceFields : {});
+            if (volumeChoice.item && volumeChoice.item.sinkReady)
+                fields.sound = {value:volumeChoice.item.percent,muted:volumeChoice.item.muted === true};
+            return fields;
+        }
+    }
+    Loader {
+        id: volumeChoice
+        active: root.standaloneMode
+        source: Quickshell.shellPath("VolumeState.qml")
+        Binding { target: volumeChoice.item; property: "snapshot"; value: devices.value; when: volumeChoice.item !== null }
+    }
     AppLabState {
         id: appLaboratory
         theme: palette
@@ -191,6 +207,7 @@ ShellRoot {
             firstScreen: Quickshell.screens.length > 0 && modelData.name === Quickshell.screens[0].name
             captureTool: sharedCapture
             sharedMedia: playerChoice.item
+            sharedVolume: volumeChoice.item
             sheetOwner: openSheet
             standaloneMode: root.standaloneMode
             taskMonitor: root.taskMonitor

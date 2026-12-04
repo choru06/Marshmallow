@@ -20,6 +20,10 @@ jobs:
       - name: Rust compositor protocol and socket regression
         run: |
           cargo test --locked --manifest-path companion-shell/standalone/rust/Cargo.toml --target-dir "$RUNNER_TEMP/marshmallow-rust"
+      - name: Private D-Bus radio write regression
+        run: |
+          command -v dbus-daemon
+          cargo test --locked --manifest-path companion-shell/standalone/rust/Cargo.toml --target-dir "$RUNNER_TEMP/marshmallow-rust" private_bus_ -- --ignored
       - name: Standalone QML protocol
         run: node --test tests/test_standalone_logic.js
 
@@ -43,6 +47,12 @@ jobs:
           python3 -B tests/test_desktop_integration.py
           python3 -B tests/test_app_icons.py
           python3 -B tests/test_compositor_benchmark.py
+          python3 -B tests/test_compositor_evaluation.py
+          python3 -B tests/test_session_profile.py
+          python3 -B tests/test_session_diagnostics.py
+          python3 -B tests/test_session_supervisor.py
+          python3 -B tests/test_outputctl.py
+          sh -n companion-shell/standalone/gesture.sh
           sh -n companion-shell/standalone/start.sh
           sh -n companion-shell/start.sh
           git diff --check
@@ -72,4 +82,5 @@ jobs:
           "$qt_python" -B tests/test_device_state.py
           "$qt_python" -B tests/test_bridge_process.py --require-runtime
           "$qt_python" -B tests/test_screen_actions.py
+          "$qt_python" -B tests/test_standalone_monitor.py
           find companion-shell -name '*.qml' -print0 | xargs -0 "$RUNNER_TEMP/marshmallow-recovery-qt/bin/pyside6-qmlformat" --ignore-settings > /dev/null

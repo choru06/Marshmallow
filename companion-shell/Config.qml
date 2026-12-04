@@ -510,8 +510,6 @@ Scope {
     // the saved values themselves. No copy is made, so reading it is cheap.
     // After a save it stays the very snapshot that was written, so readers see
     // one change per save (the request), not a second one when it lands.
-    // Publish snapshots explicitly rather than updating a binding during
-    // dependent focus, field and layout callbacks.
     property var editingOptions: normalized({})
     property bool publishingEditingOptions: false
     property bool applyingOptions: false

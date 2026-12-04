@@ -76,6 +76,9 @@ Scope {
     }
 
     function start(selectedMode, seconds, pointer) {
+        return startForOutput(selectedMode, seconds, pointer, outputName);
+    }
+    function startForOutput(selectedMode, seconds, pointer, selectedOutput) {
         if (busy || opening) return false;
         if (!available) {
             errorMessage = standaloneMode ? "grim과 slurp를 설치한 뒤 다시 시도하세요." : "Spectacle을 설치한 뒤 다시 시도하세요.";
@@ -86,6 +89,10 @@ Scope {
             errorMessage = "캡처 설정을 다시 선택하세요.";
             return false;
         }
+        if (standaloneMode && selectedMode === "current" && (typeof selectedOutput !== "string" || !selectedOutput || selectedOutput.length > 128 || /[\x00-\x1f\x7f]/.test(selectedOutput))) {
+            errorMessage = "캡처할 화면을 확인할 수 없습니다.";
+            return false;
+        }
         // Another output's window arrangement or notification hand-off must not
         // be interrupted by hiding its page. Refuse before touching any screen.
         if (operationBlocked()) {
@@ -93,7 +100,8 @@ Scope {
             return false;
         }
         mode = selectedMode;
-        captureOutput = outputName;
+        // Freeze the panel output at the user gesture, not the current pointer or focus.
+        captureOutput = standaloneMode && selectedMode === "current" ? selectedOutput : "";
         delaySeconds = seconds;
         includePointer = pointer;
         errorMessage = "";

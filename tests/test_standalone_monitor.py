@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Real Qt QML monitor, isolated fake Quickshell process transport."""
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from PySide6.QtCore import QObject, QMetaObject, Q_ARG, Q_RETURN_ARG, QUrl, QEvent, QCoreApplication, qInstallMessageHandler
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQml import QQmlComponent, QQmlEngine
+from PySide6.QtTest import QTest
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = QGuiApplication.instance() or QGuiApplication([])
+ROW = {"id":"0xabc", "appId":"firefox", "output":"DP-1", "active":True}
+SNAPSHOT = {"version":1,"backend":"hyprland","ok":True,"windows":[ROW],"outputs":["DP-1"],"capabilities":["window-list","window-focus","window-close"]}
+
+
+def call(obj, method, *args):
+    return QMetaObject.invokeMethod(obj, method, Q_RETURN_ARG("QVariant"), *[Q_ARG("QVariant", arg) for arg in args])
+
+
+def prop(obj, name):
+    value = obj.property(name)
+    return value.toVariant() if hasattr(value, "toVariant") else value
+
+
+class MonitorTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="mm-monitor-")
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        io = root / "Quickshell/Io"
+        io.mkdir(parents=True)
+        (root / "Quickshell/qmldir").write_text("module Quickshell\nsingleton Quickshell 1.0 Quickshell.qml\n")
+        (root / "Quickshell/Quickshell.qml").write_text('pragma Singleton\nimport QtQml\nQtObject { property var screens: []; function env(key) { return key === "MARSHMALLOW_COMPOSITOR" ? "hyprland" : ""; } }\n')
+        (io / "qmldir").write_text("module Quickshell.Io\nProcess 1.0 Process.qml\nSplitParser 1.0 SplitParser.qml\n")
+        (io / "SplitParser.qml").write_text("import QtQml\nQtObject { signal read(string line) }\n")
+        (io / "Process.qml").write_text("""import QtQml
+QtObject {
+    property var command: []
+    property bool stdinEnabled: false
+    property bool running: false
+    property QtObject stdout
+    property int starts: 0
+    property int kills: 0
+    property var writes: []
+    onRunningChanged: if (running) starts++
+    function write(line) { writes = writes.concat([line]); }
+    function signal(number) { kills++; running = false; }
+}
+""")
+        self.warnings = []
+        previous = qInstallMessageHandler(lambda kind, context, message: self.warnings.append(message))
+        self.addCleanup(lambda: qInstallMessageHandler(previous))
+        self.engine = QQmlEngine()
+        self.engine.addImportPath(str(root))
+        self.component = QQmlComponent(self.engine, QUrl.fromLocalFile(str(ROOT / "companion-shell/standalone/StandaloneWindowMonitor.qml")))
+        self.assertEqual(self.component.status(), QQmlComponent.Ready, "\n".join(e.toString() for e in self.component.errors()))
+        self.monitor = self.component.createWithInitialProperties({"restartMinimumMs":20,"restartMaximumMs":80,"initialTimeoutMs":200,"actionTimeoutMs":50,"stableMs":100})
+        self.assertIsNotNone(self.monitor)
+        self.worker = self.monitor.findChild(QObject, "standaloneDaemon")
+        self.events = []
+        self.monitor.actionFinished.connect(lambda owner, verb, ok, message: self.events.append((verb,ok,message)))
+        QTest.qWait(15)
+
+    def tearDown(self):
+        self.monitor.deleteLater()
+        self.component.deleteLater()
+        self.engine.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        self.assertEqual(self.warnings, [])
+
+    def accept(self, value):
+        call(self.monitor, "accept", json.dumps(value))
+
+    def action(self):
+        return call(self.monitor, "windowAction", "close", "0xabc", None, None)
+
+    def test_crash_clears_snapshot_and_never_replays_action(self):
+        self.accept(SNAPSHOT)
+        self.assertTrue(prop(self.monitor,"ready"))
+        # send() takes undefined workspace; invoke through the real QML method
+        # with a valid explicit request (no workspace field).
+        self.assertTrue(call(self.monitor, "activateApp", "firefox", None, None))
+        self.assertEqual(len(prop(self.worker,"writes")),1)
+        self.worker.setProperty("running",False)
+        self.assertFalse(prop(self.monitor,"ready"))
+        self.assertFalse(self.events[0][1])
+        QTest.qWait(40)
+        self.assertEqual(prop(self.worker,"starts"),2)
+        self.accept(SNAPSHOT)
+        self.assertTrue(prop(self.monitor,"ready"))
+        self.assertEqual(len(prop(self.worker,"writes")),1)
+
+    def test_timeout_and_malformed_ack_restart_without_replay(self):
+        self.accept(SNAPSHOT)
+        self.assertTrue(call(self.monitor,"activateApp","firefox",None,None))
+        QTest.qWait(70)
+        self.assertEqual(prop(self.worker,"kills"),1)
+        self.assertFalse(prop(self.monitor,"ready"))
+        self.assertEqual(len(self.events),1)
+        QTest.qWait(35)
+        self.accept(SNAPSHOT)
+        self.assertTrue(call(self.monitor,"activateApp","firefox",None,None))
+        request = json.loads(prop(self.worker,"writes")[-1])
+        self.accept({"version":1,"kind":"action","backend":"hyprland","requestId":request["requestId"],"ok":True,"completed":0})
+        self.assertEqual(prop(self.worker,"kills"),2)
+        self.assertEqual(len(self.events),2)
+        self.assertTrue(all(not e[1] for e in self.events))
+
+    def test_radio_action_is_separate_from_compositor_and_never_replayed(self):
+        self.accept(SNAPSHOT)
+        self.accept({"version":1,"kind":"device","service":"network","ok":True,"value":{"wifi":{"enabled":True,"name":"test"},"radioControl":True}})
+        replies = []
+        self.monitor.deviceActionFinished.connect(lambda owner, verb, result: replies.append((verb,result.toVariant() if hasattr(result,"toVariant") else result)))
+        self.assertTrue(call(self.monitor,"canRadio","wifi"))
+        self.assertTrue(call(self.monitor,"sendRadio","wifi","off",None))
+        self.assertTrue(prop(self.monitor,"radioBusy"))
+        self.assertFalse(call(self.monitor,"sendRadio","wifi","on",None))
+        req=json.loads(prop(self.worker,"writes")[-1])
+        self.assertEqual(req["kind"],"device-action")
+        self.accept({"version":1,"backend":"hyprland","ok":False,"error":"disconnected"})
+        self.assertTrue(prop(self.monitor,"radioBusy"))
+        self.accept({"version":1,"kind":"device-action","service":"network","requestId":req["requestId"],"ok":True,"error":"","value":{"wifi":{"enabled":False,"name":""},"radioControl":True,"radioSetting":False}})
+        self.assertFalse(prop(self.monitor,"radioBusy"))
+        self.assertEqual(len(replies),1)
+        self.assertTrue(replies[0][1]["ok"])
+        self.assertFalse(prop(self.monitor,"deviceFields")["wifi"]["enabled"])
+        self.assertTrue(call(self.monitor,"sendRadio","wifi","on",None))
+        self.worker.setProperty("running",False)
+        self.assertEqual(len(replies),2)
+        self.assertFalse(replies[1][1]["ok"])
+        QTest.qWait(40)
+        self.assertEqual(len(prop(self.worker,"writes")),2)
+
+    def test_backend_mismatch_invalidates_pending_window_action(self):
+        self.accept(SNAPSHOT)
+        self.assertTrue(call(self.monitor, "activateApp", "firefox", None, None))
+        request = json.loads(prop(self.worker, "writes")[-1])
+        self.accept({"version":1,"backend":"ext-toplevel","ok":True,
+                     "windows":[],"outputs":[],"capabilities":["window-list"]})
+        self.assertFalse(prop(self.monitor,"ready"))
+        self.assertEqual(prop(self.worker,"kills"),1)
+        self.assertEqual(len(self.events),1)
+        self.assertFalse(self.events[0][1])
+        self.accept({"version":1,"kind":"action","backend":"hyprland",
+                     "requestId":request["requestId"],"ok":True,"completed":1})
+        self.assertEqual(len(self.events),1)
+        QTest.qWait(40)
+        self.accept(SNAPSHOT)
+        self.assertTrue(prop(self.monitor,"ready"))
+        self.assertEqual(len(prop(self.worker,"writes")),1)
+
+    def test_invalid_device_record_clears_only_that_service(self):
+        self.accept(SNAPSHOT)
+        self.accept({"version":1,"kind":"device","service":"network","ok":True,"value":{"wifi":{"enabled":True,"name":"test"}}})
+        self.assertIn("wifi",prop(self.monitor,"deviceFields"))
+        self.accept({"version":1,"kind":"device","service":"power-profiles","ok":True,
+                     "value":{"powerProfile":"balanced","powerProfiles":["balanced","power-saver"],"profileControl":True}})
+        self.assertTrue(call(self.monitor,"canRadio","power-profile"))
+        self.accept({"version":1,"kind":"device","service":"network","ok":True,"value":{"wifi":{"enabled":1}}})
+        self.assertNotIn("wifi",prop(self.monitor,"deviceFields"))
+        self.assertEqual(prop(self.monitor,"deviceFields")["powerProfile"],"balanced")
+        self.assertTrue(prop(self.monitor,"ready"))
+        self.accept({"version":1,"kind":"device","service":"power-profiles","ok":True,
+                     "value":{"powerProfile":"invalid","powerProfiles":["balanced"]}})
+        self.assertNotIn("powerProfile",prop(self.monitor,"deviceFields"))
+        self.assertFalse(call(self.monitor,"canRadio","power-profile"))
+
+
+if __name__ == "__main__":
+    unittest.main()

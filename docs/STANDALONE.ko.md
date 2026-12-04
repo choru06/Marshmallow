@@ -150,3 +150,32 @@ KWin 독립 세션에서 기존 PairingPanel을 재활용한다. KWin Scripting 
 기본 Canvas 캐시를 유지한다. MARSHMALLOW_GPU_SHADOWS=1로 시작하면 Canvas 대신 Qt Quick scene graph의 9개 둥근 gradient Rectangle을 사용한다. 패딩·elevation·색·강도 계약은 동일하고 별도 텍스처 업로드 없이 geometry로 표현한다. GPU 실제 성능 및 시각적 동등성은 아직 측정하지 않았으며 소프트웨어 렌더링 환경에서는 기본값을 권장한다.
 
 완료된 전역 제스처를 받을 공통 IPC와 standalone/gesture.sh를 추가했다. 입력을 직접 수집하지 않으며, 실제 컴포지터 설정과 터치 기기 검증이 필요하다. 기존 셸 내부 제스처는 변경하지 않는다.
+
+독립 로그인 실험용 프로필 생성과 수동 등록은 [SESSION-PROFILES.ko.md](SESSION-PROFILES.ko.md)를 참고한다. 다섯 후보를 서로 다른 XDG_CONFIG_HOME으로 생성하며, 생성 단계에서는 실행·설치하지 않는다.
+
+데몬 프로세스가 종료되거나 최초 응답/작업 ACK가 타임아웃되면 QML은 상태를 비우고 제한된 지수 backoff로 재실행한다. 이전 창 작업은 재전송하지 않는다. ACK는 요청 수와 전달 수를 검증하고 부분 성공을 구분한다. 비정상 device 레코드는 해당 서비스의 상태만 비운다. 실제 Quickshell 프로세스 복구는 추가 실기기 검증 대상이다.
+
+시스템 서비스는 D-Bus unique owner로 직접 조회하여 이름 재할당 시 자동 활성화 경합을 피한다. 소유권 변경 시 이전 상태를 즉시 무효화하며, 일시 오류에만 2~30초 backoff 재조회한다. 서비스가 없거나 정상 상태에서는 주기적 조회를 하지 않는다. 실제 NetworkManager/BlueZ/UPower 재시작 검증은 필요하다.
+
+독립 grim 캡처의 '이 화면'은 패널이 열린 출력 이름을 사용자 요청 시점에 고정한다. 지연 중 활성 창이 다른 출력으로 이동해도 캡처 범위를 바꾸지 않는다. 출력이 확인되지 않으면 시작 전 거절한다. KWin Spectacle은 기존 --current 의미를 유지한다. Rust 창 요청이 진행 중이면 캡처는 셸 표면 준비 단계에서 기다린다.
+
+Niri 레이아웃/urgency/focus timestamp와 Wayfire geometry 이벤트는 현재 공통 스냅샷에 포함되지 않으므로 전체 조회를 유발하지 않는다. 창 열기/닫기/포커스/출력 및 상태 이벤트는 계속 처리한다. 실제 CPU 감소량은 측정해야 한다.
+
+### Native radio control (daemon protocol)
+The resident system-bus thread accepts bounded, typed device-action requests for Wi-Fi and single-adapter Bluetooth on/off only. It uses the existing owner, validates hardware, confirms the resulting state and publishes a fresh device record before acknowledgement. It never retries writes, invokes CLI on failure, or escalates privileges. Multi-adapter BlueZ does not advertise native control. A request expires after eight seconds; a timeout does not prove the system service did not apply a change.
+
+독립 UI는 최신 device 레코드의 radioControl capability가 있는 경우만 native 무선 제어를 사용한다. 장치 쓰기 lease는 모든 화면에서 공유하며 진행 중 다른 장치 쓰기를 대기시킨다. compositor 연결 끊김은 별도의 radio ACK를 무효화하지 않는다. 네이티브 작업 전달 이후 실패에는 기존 CLI fallback을 호출하지 않는다. 미지원/이전 daemon에서는 기존 bridge 경로를 유지한다.
+
+무선 제어 CI에는 새 private dbus-daemon을 시작하는 모의 NetworkManager 왕복 테스트를 포함한다. 실제 사용자 system bus나 하드웨어를 건드리지 않는다. 차단/거부/만료/이미 적용된 상태 및 소프트웨어 스위치와 하드웨어 상태의 차이를 검증한다.
+
+저장된 Wi-Fi 프로필 활성화 및 페어링된 BlueZ 장치 연결/해제를 native D-Bus로 수행한다. 중복 이름/주소는 거절하며, GetSecrets·신규 연결 저장·페어링을 수행하지 않는다. UI는 connectionControl capability를 확인한다. 실제 활성화 상태를 확인하고 실패 시 CLI로 자동 재시도하지 않는다. Wi-Fi 프로필 목록은 현재 기존 bridge를 유지한다. 다중 Wi-Fi 환경에서 다른 연결이 대표 상태가 되면 보수적으로 미확인 처리한다.
+
+독립 모드의 밝기 조회는 sysfs의 backlight metadata를 직접 읽고 firmware/platform/raw 우선순위를 적용한다. logind Session.SetBrightness는 호출 프로세스의 세션에만 요청하며 5% 하한과 실제 커널 값 확인을 유지한다. 권한 거절/미확인 후 다른 도구로 재실행하지 않는다. sysfs가 없을 때 기존 brightnessctl 경로를 유지한다. Plasma의 DND 조회는 독립 모드에서 제거했다.
+
+최신 power-profiles-daemon의 org.freedesktop.UPower.PowerProfiles를 이벤트 기반으로 조회하고 실제 제공된 전원 모드(절전/균형/성능)만 제어 센터에 표시한다. 설정 요청 후 ActiveProfile을 확인한다. 이전 net.hadess 전용 버전에서는 전원 모드 UI를 표시하지 않는다. 시스템의 권한 정책을 유지한다.
+
+관리형 실험 로그인 프로필은 private session supervisor를 통해 로그아웃을 요청할 수 있다. 기존 compositor 세션에 붙여 실행하면 로그아웃 기능이 없다. 명시적으로 저장 경고를 확인해야 하며 전체 시스템 전원 종료 및 재부팅은 여전히 차단한다.
+
+독립 모드의 PipeWire 상태/추적기는 출력별 인스턴스 대신 공통 인스턴스를 우선 사용한다. 볼륨과 음소거 요청은 native QML audio 속성으로 전달하고 같은 sink의 관측값을 제한 시간 동안 확인한다(서버의 별도 ACK는 아니다). 요청 후 CLI 재시도는 없다. BlueZ 목록이 살아 있으면 bt-list는 새 프로세스를 시작하지 않으며, Wi-Fi 이벤트가 살아 있으면 idle glance Python 호출을 생략한다. 전체 조회에서는 live sound의 wpctl 호출도 생략한다. 실제 CPU/메모리 절감량은 아직 측정 전이다.
+
+격리된 D-Bus 회귀 테스트를 저장된 Wi-Fi 연결, 페어링된 BlueZ 기기 및 전원 프로필까지 확대했다. 실제 서비스 대신 메모리의 fixture만 변경하며 중복 대상/미등록 기기/미지원 전원 프로필은 호출하지 않는지 검증한다.

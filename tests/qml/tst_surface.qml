@@ -139,7 +139,7 @@ Item {
             compare(layer.width, 200);
             compare(layer.height, 100);
             fixture.width = 300;
-            compare(layer.width, 300);
+            tryCompare(layer, "width", 300);
             shadow.depth = 0;
             compare(findChild(shadow, "shadowSceneGraph").visible, false);
             shadow.sceneGraphEnabled = false;

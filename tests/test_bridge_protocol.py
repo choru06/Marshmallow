@@ -19,6 +19,42 @@ SECOND = "0_{22222222-2222-2222-2222-222222222222}"
 
 
 class BridgeProtocolTests(unittest.TestCase):
+    def test_native_backlight_reads_without_process_and_confirms_logind_write(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name, kind, maximum, current in (("raw0","raw",100,80),("firmware0","firmware",200,100)):
+                device = root / name
+                device.mkdir()
+                for key, val in (("type",kind),("max_brightness",maximum),("brightness",current)):
+                    (device / key).write_text(str(val))
+            with patch.object(bridge,"SYS_BACKLIGHT",root), patch.dict(os.environ,{"MARSHMALLOW_STANDALONE":"1"},clear=True), patch.object(bridge.shutil,"which",return_value="/usr/bin/busctl"):
+                with patch.object(bridge,"output") as output:
+                    self.assertEqual(bridge.brightness(),50)
+                    output.assert_not_called()
+                def apply(args, **kwargs):
+                    self.assertEqual(args[-4:],["ssu","backlight","firmware0","10"])
+                    (root / "firmware0/brightness").write_text("10")
+                    return ""
+                with patch.object(bridge,"output",side_effect=apply):
+                    self.assertEqual(bridge.main(["brightness","0"]),{"brightness":5})
+                with patch.object(bridge,"output",return_value="") as output:
+                    with self.assertRaises(bridge.BridgeError):
+                        bridge.main(["brightness","80"])
+                    self.assertEqual(output.call_count,1)
+                with patch.object(bridge,"output",side_effect=subprocess.CalledProcessError(1,"busctl")) as output:
+                    with self.assertRaises(bridge.BridgeError):
+                        bridge.main(["brightness","80"])
+                    self.assertEqual(output.call_count,1)
+
+    def test_managed_session_logout_is_capability_gated(self):
+        env = {"MARSHMALLOW_STANDALONE":"1","MARSHMALLOW_COMPOSITOR":"wayfire"}
+        with patch.dict(os.environ,env,clear=True), patch.object(bridge,"standalone_locker",return_value=None), patch.object(bridge,"managed_session_request",side_effect=[True,True,False]) as request:
+            self.assertEqual(bridge.capabilities()["session"],["logout"])
+            self.assertIsNone(bridge.main(["session","logout"]))
+            with self.assertRaises(bridge.BridgeError):
+                bridge.main(["session","logout"])
+            self.assertEqual([call.args[0] for call in request.call_args_list],["probe","logout","logout"])
+
     def test_standalone_pairing_probes_kwin_only_and_retries_pending(self):
         env = {"MARSHMALLOW_STANDALONE": "1", "MARSHMALLOW_COMPOSITOR": "kwin"}
         with patch.dict(os.environ, env, clear=True), patch.object(bridge, "pairing_available", side_effect=[None, True, False]) as pairing, patch.object(bridge, "standalone_locker", return_value=None):

@@ -10,8 +10,18 @@ Scope {
     property string helper: Quickshell.shellPath("bridge.py")
     property var value: null
     property var eventFields: ({})
-    readonly property var displayValue: value === null && Object.keys(eventFields).length === 0 ? null : Object.assign({}, value || {}, eventFields)
-    readonly property var liveRadios: ["wifi", "bluetooth"].filter(key => Object.keys(eventFields).includes(key))
+    property bool standaloneMode: false
+    readonly property var displayValue: {
+        if (value === null && Object.keys(eventFields).length === 0) return null;
+        const merged = Object.assign({}, value || {}, eventFields);
+        // Power profile support is live-only; a completed write cannot keep
+        // controls visible after the daemon or profile service disappears.
+        if (!Object.prototype.hasOwnProperty.call(eventFields, "powerProfiles")) {
+            delete merged.powerProfiles; delete merged.powerProfile;
+        }
+        return merged;
+    }
+    readonly property var liveRadios: ["wifi", "bluetooth", "sound"].filter(key => Object.keys(eventFields).includes(key))
     property var previousLiveRadios: []
     onLiveRadiosChanged: {
         const lost = previousLiveRadios.some(key => !liveRadios.includes(key));
@@ -57,6 +67,8 @@ Scope {
     }
     readonly property var onDemandFields: ["mic", "sinks", "defaultSink", "wifiList", "btDevices"]
     readonly property var snapshotFields: ({
+        powerProfile: item => ["power-saver","balanced","performance"].includes(item),
+        powerProfiles: item => Array.isArray(item) && item.every(profile => ["power-saver","balanced","performance"].includes(profile)),
         wifi: item => item === null || (object(item) && typeof item.enabled === "boolean"
             && typeof item.name === "string" && (item.blocked === undefined || typeof item.blocked === "boolean")),
         wifiList: item => Array.isArray(item) && item.every(profile => object(profile)
@@ -122,6 +134,8 @@ Scope {
     }
     function refresh(full) {
         const needFull = full === true || value === null || stale;
+        // Native notification and Wi-Fi events already own idle glance fields.
+        if (standaloneMode && !needFull && liveRadios.includes("wifi") && !pending && !activeRead && !mutationBusy) return;
         // A current full read also satisfies another screen opening its controls.
         // A glance cannot satisfy that request, so remember the full follow-up.
         if (activeRead && reader.generation === revision && !mutationBusy

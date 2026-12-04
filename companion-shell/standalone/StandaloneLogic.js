@@ -20,18 +20,15 @@ function decode(line) {
                     typeof row.active !== "boolean") return null;
             if (v.backend === "ext-toplevel" && (row.active || row.output !== null || (row.workspace !== undefined && row.workspace !== null) || ["minimized","minimizable","maximized","fullscreen","maximizable","fullscreenable","closeable","geometry"].some(key => key in row))) return null;
             seen[row.id] = true;
-            // Qt's QML JavaScript parser does not accept object spread,
-            // even though the same module works under Node.js.
-            const window = {id: row.id, appId: row.appId, output: row.output,
-                            active: row.active, title: typeof row.title === "string" && row.title ? row.title : row.appId || "창",
-                            icon: row.appId};
+            const normalized = {id: row.id, appId: row.appId, output: row.output, active: row.active,
+                title: typeof row.title === "string" && row.title ? row.title : row.appId || "창", icon: row.appId};
             for (const flag of ["minimized", "minimizable", "maximized", "fullscreen", "maximizable", "fullscreenable"])
-                if (typeof row[flag] === "boolean") window[flag] = row[flag];
+                if (typeof row[flag] === "boolean") normalized[flag] = row[flag];
             if (v.backend === "kwin") {
-                window.geometry = validGeometry(row.geometry);
-                window.closeable = row.closeable === true;
+                normalized.geometry = validGeometry(row.geometry);
+                normalized.closeable = row.closeable === true;
             }
-            windows.push(window);
+            windows.push(normalized);
             if (row.appId) counts[row.appId] = (counts[row.appId] || 0) + 1;
             if (row.active) {
                 if (active !== null) return null;
@@ -52,18 +49,19 @@ function chooseWindow(windows, appId, output) {
     return rows[(active + 1) % rows.length];
 }
 
-// A malformed reply for a known service invalidates that service only;
-// never display stale radio or battery state as though it were confirmed.
-function updateDeviceRecords(records, value) {
+// Keep every other service when a known device record is malformed.
+function updateDeviceRecords(records, value, decoded) {
     if (!value || value.kind !== "device" ||
-            !["network", "bluetooth", "power"].includes(value.service)) return records;
-    const record = decodeDevice(value);
-    return Object.assign({}, records, {[value.service]: record ? record.value : null});
+            !["network", "bluetooth", "power", "power-profiles"].includes(value.service)) return records;
+    const record = decoded === undefined ? decodeDevice(value) : decoded;
+    const next = Object.assign({}, records);
+    next[value.service] = record ? record.value : null;
+    return next;
 }
 
 function decodeDevice(record) {
     if (!record || record.version !== 1 || record.kind !== "device" ||
-            !["network", "bluetooth", "power"].includes(record.service) || typeof record.ok !== "boolean") return null;
+            !["network", "bluetooth", "power", "power-profiles"].includes(record.service) || typeof record.ok !== "boolean") return null;
     const value = record.value;
     if (!record.ok) return {service: record.service, value: null};
     if (!value || typeof value !== "object" || Array.isArray(value)) return null;
@@ -82,6 +80,11 @@ function decodeDevice(record) {
         if (new Set(addresses).size !== addresses.length) return null;
         return {service: "bluetooth", value: {bluetooth: bt, btDevices: value.btDevices}};
     }
+    if (record.service === "power-profiles") {
+        const allowed = ["power-saver","balanced","performance"];
+        if (!Array.isArray(value.powerProfiles) || !value.powerProfiles.every(p => allowed.includes(p)) || !value.powerProfiles.includes(value.powerProfile)) return null;
+        return {service:record.service,value:{powerProfile:value.powerProfile,powerProfiles:value.powerProfiles}};
+    }
     const b = value.battery;
     if (!(b === null || (b && b.present === true && typeof b.plugged === "boolean" &&
         Number.isInteger(b.percent) && b.percent >= 0 && b.percent <= 100))) return null;
@@ -89,7 +92,7 @@ function decodeDevice(record) {
 }
 
 function deviceFields(records) {
-    return Object.assign({}, records.network || {}, records.bluetooth || {}, records.power || {});
+    return Object.assign({}, records.network || {}, records.bluetooth || {}, records.power || {}, records["power-profiles"] || {});
 }
 
 function validGeometry(g) {
@@ -153,4 +156,39 @@ function gesturePlan(action) {
     case "dismiss": return {kind:"close"};
     default: return null;
     }
+}
+
+function nextRestartDelay(delay, minimum, maximum) {
+    return Math.max(minimum, Math.min(maximum, delay * 2));
+}
+function actionResult(value, count) {
+    if (!value || value.version !== 1 || typeof value.ok !== "boolean" || !Number.isInteger(value.completed) || value.completed < 0 || value.completed > count || (value.ok && value.completed !== count)) return null;
+    if (value.ok) return {ok:true,message:""};
+    const reasons = {"window-closed":"대상 창이 이미 닫혔습니다.","unsupported-action":"이 컴포지터에서 지원하지 않는 작업입니다.","unsupported-window-action":"이 창에서는 지원하지 않는 작업입니다.","disconnected":"컴포지터 연결이 끊겼습니다.","invalid-action":"창 작업 요청이 올바르지 않습니다.","dispatch-failed":"컴포지터가 창 작업 요청을 처리하지 못했습니다."};
+    const reason = Object.prototype.hasOwnProperty.call(reasons,value.error) ? reasons[value.error] : "창 작업을 완료하지 못했습니다.";
+    return {ok:false,message:reason + (value.completed > 0 ? " (" + value.completed + "/" + count + "개 요청 전달됨)" : "")};
+}
+
+function radioService(verb) {
+    return ["wifi","wifi-connect"].includes(verb) ? "network" : ["bluetooth","bt-connect","bt-disconnect"].includes(verb) ? "bluetooth" : verb === "power-profile" ? "power-profiles" : "";
+}
+function validDeviceSetting(verb, setting) {
+    if (typeof setting !== "string") return false;
+    if (verb === "power-profile") return ["power-saver","balanced","performance"].includes(setting);
+    if (verb === "wifi-connect") return setting.length > 0 && setting.length <= 256 && !/[\x00-\x1f\x7f]/.test(setting);
+    if (verb === "bt-connect" || verb === "bt-disconnect") return /^(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/.test(setting);
+    return ["wifi","bluetooth"].includes(verb) && ["on","off"].includes(setting);
+}
+function radioResult(record, verb, setting) {
+    const service = radioService(verb);
+    if (!service || !record || record.version !== 1 || record.kind !== "device-action" || record.service !== service || typeof record.ok !== "boolean" || !validDeviceSetting(verb,setting)) return null;
+    const decoded = decodeDevice({version:1,kind:"device",service:service,ok:record.value !== null,value:record.value});
+    if (!decoded) return null;
+    const state = decoded.value && decoded.value[verb];
+    if (record.ok && verb === "power-profile" && (!decoded.value || decoded.value.powerProfile !== setting)) return null;
+    if (record.ok && verb === "wifi-connect" && (!decoded.value || (decoded.value.wifi && decoded.value.wifi.enabled) !== true || decoded.value.wifi.name !== setting)) return null;
+    if (record.ok && ["bt-connect","bt-disconnect"].includes(verb) && (!decoded.value || !decoded.value.btDevices.some(row => row.address.toUpperCase() === setting.toUpperCase() && row.connected === (verb === "bt-connect")))) return null;
+    if (record.ok && ["wifi","bluetooth"].includes(verb) && (!state || record.value.radioControl !== true || state.enabled !== (setting === "on") || (verb === "wifi" && record.value.radioSetting !== (setting === "on")) || (setting === "on" && state.blocked === true))) return null;
+    const messages = {"target-unavailable":"저장된 연결 대상을 찾을 수 없습니다.","ambiguous-target":"동일한 이름 또는 주소의 연결이 여러 개입니다.",blocked:"무선 차단 스위치나 비행기 모드를 확인하세요.",rejected:"무선 제어 권한 또는 시스템 상태를 확인하세요.","ambiguous-adapter":"블루투스 어댑터를 하나로 특정할 수 없습니다.",unavailable:"무선 서비스 연결을 확인하세요.",expired:"무선 요청이 만료되었습니다.",unconfirmed:"무선 설정 결과를 확인하지 못했습니다."};
+    return {ok:record.ok,value:decoded.value,message:record.ok ? "" : Object.prototype.hasOwnProperty.call(messages,record.error) ? messages[record.error] : "무선 제어를 완료하지 못했습니다."};
 }

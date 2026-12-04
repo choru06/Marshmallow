@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Own only the compositor launched by a generated experimental profile.
+
+The private, same-UID control socket accepts probe/logout. No arbitrary PIDs,
+shell commands, system-wide kills, or termination of other login sessions.
+"""
+import argparse
+import os
+from pathlib import Path
+import signal
+import socket
+import stat
+import struct
+import subprocess
+import tempfile
+import time
+
+COMPOSITORS = ("kwin_wayland", "wayfire", "labwc", "Hyprland", "niri")
+
+
+def runtime_directory(value):
+    path = Path(value)
+    if not path.is_absolute():
+        raise ValueError("XDG_RUNTIME_DIR must be absolute")
+    metadata = path.stat()
+    if not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid != os.getuid() or metadata.st_mode & 0o077:
+        raise ValueError("XDG_RUNTIME_DIR must be private and owned by this user")
+    return path
+
+
+def supervise(command, runtime):
+    runtime = runtime_directory(runtime)
+    # tempfile's private directory also prevents stale sockets and PID reuse.
+    with tempfile.TemporaryDirectory(prefix="mm-session-", dir=runtime) as directory:
+        endpoint = str(Path(directory) / "control")
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+            server.bind(endpoint)
+            os.chmod(endpoint, 0o600)
+            server.listen(4)
+            server.settimeout(0.25)
+            child = subprocess.Popen(command, env={**os.environ, "MARSHMALLOW_SESSION_CONTROL": endpoint})
+            stopping = False
+            def terminate(_sig=None, _frame=None):
+                nonlocal stopping
+                if not stopping and child.poll() is None:
+                    stopping = True
+                    child.terminate()
+            old = {sig: signal.signal(sig, terminate) for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
+            try:
+                while child.poll() is None:
+                    try:
+                        connection, _ = server.accept()
+                    except socket.timeout:
+                        continue
+                    with connection:
+                        connection.settimeout(0.25)
+                        try:
+                            pid, uid, gid = struct.unpack("3i", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
+                            if uid != os.getuid():
+                                continue
+                            request = connection.recv(32)
+                            if request == b"probe\n" and not stopping:
+                                connection.sendall(b"ready\n")
+                            elif request == b"logout\n" and not stopping:
+                                # Acknowledge the request, not completion. The
+                                # compositor receives SIGTERM only once.
+                                connection.sendall(b"accepted\n")
+                                terminate()
+                            else:
+                                connection.sendall(b"denied\n")
+                        except (OSError, ValueError):
+                            continue
+                return child.returncode if child.returncode >= 0 else (0 if stopping else 128 - child.returncode)
+            finally:
+                for sig, handler in old.items():
+                    signal.signal(sig, handler)
+                if child.poll() is None:
+                    terminate()
+                    # Do not forcibly kill a compositor with SIGKILL.
+                    try:
+                        child.wait(timeout=8)
+                    except subprocess.TimeoutExpired:
+                        pass
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", nargs=argparse.REMAINDER)
+    args = parser.parse_args()
+    command = args.command
+    if command and command[0] == "--":
+        command = command[1:]
+    if not command or command[0] not in COMPOSITORS or os.getuid() == 0:
+        parser.error("Run a generated compositor profile as an ordinary user")
+    if os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY") or os.environ.get("WAYLAND_SOCKET"):
+        parser.error("Do not launch inside an existing graphical session")
+    return supervise(command, os.environ.get("XDG_RUNTIME_DIR", ""))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

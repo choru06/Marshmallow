@@ -10,6 +10,7 @@ QtObject {
     readonly property bool ready: snapshot !== null
     property var snapshot: null
     property var deviceRecords: ({})
+    property var radioControls: ({})
     readonly property var deviceFields: Logic.deviceFields(deviceRecords)
     readonly property var appIds: ready ? snapshot.appIds : []
     readonly property var appCounts: ready ? snapshot.appCounts : ({})
@@ -29,46 +30,151 @@ QtObject {
     property int serial: 0
     property int pending: 0
     property int pendingCount: 0
-    property int failures: 0
+    property bool started: false
+    property bool terminating: false
+    property int restartDelay: 1000
+    property int restartMinimumMs: 1000
+    property int restartMaximumMs: 30000
+    property int initialTimeoutMs: 20000
+    property int actionTimeoutMs: 65000
+    property int stableMs: 30000
+    readonly property bool actionBusy: pending !== 0 || terminating
     property var pendingOwner: null
     property string pendingVerb: ""
+    property string pendingService: ""
+    property string pendingSetting: ""
+    readonly property bool radioBusy: pending !== 0 && pendingService !== ""
     signal actionFinished(var owner, string verb, bool ok, string message)
+    signal deviceActionFinished(var owner, string verb, var result)
     function complete(ok, message) {
         if (!pending) return;
+        if (radioBusy) { completeRadio({ok:false,message:message}); return; }
         const owner = pendingOwner, verb = pendingVerb;
-        pending = 0; pendingCount = 0; pendingOwner = null; pendingVerb = "";
-        deadline.stop();
+        clearPending();
         actionFinished(owner, verb, ok, message);
     }
+    function clearPending() {
+        pending = 0; pendingCount = 0; pendingOwner = null; pendingVerb = ""; pendingService = ""; pendingSetting = "";
+        deadline.stop();
+    }
+    function completeRadio(result) {
+        if (!radioBusy) return;
+        const owner = pendingOwner, verb = pendingVerb;
+        clearPending();
+        deviceActionFinished(owner, verb, result);
+    }
+    function invalidate(message) {
+        snapshot = null;
+        if (!radioBusy) complete(false, message);
+    }
+    function updateDevice(value) {
+        const record = Logic.decodeDevice(value);
+        if (!record && !["network", "bluetooth", "power", "power-profiles"].includes(value.service)) return;
+        const service = record ? record.service : value.service;
+        deviceRecords = Logic.updateDeviceRecords(deviceRecords, value, record);
+        const controls = Object.assign({}, radioControls);
+        controls[service] = !!record && !!record.value && (value.value.radioControl === true || (service === "power-profiles" && value.value.profileControl === true));
+        controls[service + "Connection"] = !!record && !!record.value && value.value.connectionControl === true;
+        radioControls = controls;
+    }
+    function canRadio(verb) {
+        const service = Logic.radioService(verb);
+        return !!service && radioControls[service + (["wifi-connect","bt-connect","bt-disconnect"].includes(verb) ? "Connection" : "")] === true && helper.running && !terminating;
+    }
+    function sendRadio(verb, setting, owner) {
+        if (!canRadio(verb) || actionBusy || !Logic.validDeviceSetting(verb, setting)) return false;
+        serial = serial >= 2147483646 ? 1 : serial + 1;
+        pendingService = Logic.radioService(verb);
+        pendingSetting = setting;
+        pendingOwner = owner || null;
+        pendingVerb = verb;
+        pending = serial;
+        deadline.restart();
+        try { helper.write(JSON.stringify({version:1,kind:"device-action",requestId:serial,verb:verb,setting:setting}) + "\n"); }
+        catch (_) { stopUnresponsive("무선 제어 요청을 전달하지 못했습니다."); }
+        // A failed write might have reached the service. Never fall back/replay.
+        return true;
+    }
+    function stopUnresponsive(message) {
+        if (terminating) return;
+        terminating = true;
+        deviceRecords = ({});
+        radioControls = ({});
+        invalidate(message);
+        complete(false,message);
+        initialDeadline.stop();
+        stableTimer.stop();
+        if (helper.running) helper.signal(9);
+        else helperStopped();
+    }
+    function startHelper() {
+        if (!started || helper.running || terminating) return;
+        initialDeadline.restart();
+        helper.running = true;
+        launchCheck.restart();
+    }
+    function helperStopped() {
+        initialDeadline.stop();
+        stableTimer.stop();
+        launchCheck.stop();
+        deviceRecords = ({});
+        radioControls = ({});
+        invalidate("창 데몬이 종료되었습니다.");
+        complete(false,"시스템 데몬이 종료되었습니다.");
+        terminating = false;
+        if (!started || restartTimer.running) return;
+        restartTimer.interval = restartDelay;
+        restartDelay = Logic.nextRestartDelay(restartDelay, restartMinimumMs, restartMaximumMs);
+        restartTimer.start();
+    }
+    Component.onCompleted: {
+        started = true;
+        restartDelay = restartMinimumMs;
+        Qt.callLater(startHelper);
+    }
+    Component.onDestruction: { started = false; restartTimer.stop(); }
     function accept(line) {
-        if (!helper.running) return;
+        if (!started || terminating || !helper.running) return;
         let value;
-        try { value = JSON.parse(line); } catch (_) {
-            snapshot = null; complete(false, "창 데몬 응답이 잘못되었습니다."); return;
-        }
-        if (value && value.kind === "device") {
-            deviceRecords = Logic.updateDeviceRecords(deviceRecords, value);
-            return;
-        }
-        if (value && value.kind === "action") {
-            if (pending && value.version === 1 && snapshot && value.backend === snapshot.backend && value.requestId === pending)
-            {
-                const ok = value.ok === true && value.completed === pendingCount;
-                complete(ok, ok ? "" : "창 작업을 완료하지 못했습니다. 열린 창을 확인하세요.");
+        try { value = JSON.parse(line); } catch (_) { stopUnresponsive("창 데몬 응답 형식이 올바르지 않습니다."); return; }
+        if (value && value.kind === "device") { updateDevice(value); return; }
+        if (value && value.kind === "device-action") {
+            if (radioBusy && value.requestId === pending && value.service === pendingService) {
+                const result = Logic.radioResult(value, pendingVerb, pendingSetting);
+                if (!result) stopUnresponsive("무선 제어 응답 형식이 올바르지 않습니다.");
+                else {
+                    updateDevice({version:1,kind:"device",service:pendingService,ok:value.value !== null,value:value.value});
+                    completeRadio(result);
+                }
             }
             return;
         }
-        const previousBackend = snapshot ? snapshot.backend : "";
-        snapshot = Logic.decode(line);
-        if (snapshot) {
-            failures = 0;
-            if (pending && previousBackend && previousBackend !== snapshot.backend)
-                complete(false, "컴포지터가 변경되었습니다. 창 작업을 다시 확인하세요.");
+        if (value && value.kind === "action") {
+            if (pending && !radioBusy && snapshot && value.requestId === pending && value.backend === snapshot.backend) {
+                const result = Logic.actionResult(value, pendingCount);
+                if (!result) stopUnresponsive("창 작업 응답 형식이 올바르지 않습니다.");
+                else complete(result.ok, result.message);
+            }
+            return;
         }
-        if (!snapshot) complete(false, value && value.error === "window-protocol-unavailable" ? "컴포지터 창 관리 프로토콜 또는 권한을 확인하세요." : "컴포지터 연결이 끊겼습니다.");
+        const next = Logic.decode(line);
+        if (next && (!expectedBackend || next.backend === expectedBackend)) {
+            // A pending command belongs to the old compositor instance.
+            if (snapshot && snapshot.backend !== next.backend) {
+                stopUnresponsive("컴포지터가 변경되었습니다. 창 작업을 다시 확인하세요.");
+                return;
+            }
+            initialDeadline.stop();
+            snapshot = next;
+            if (!stableTimer.running) stableTimer.start();
+        } else if (value && value.version === 1 && value.ok === false && (!expectedBackend || value.backend === expectedBackend)) {
+            initialDeadline.stop();
+            stableTimer.stop();
+            invalidate(value.error === "window-protocol-unavailable" ? "컴포지터 창 관리 프로토콜 또는 권한을 확인하세요." : "컴포지터 연결이 끊겼습니다.");
+        } else stopUnresponsive("창 데몬 응답 형식이 올바르지 않습니다.");
     }
     function send(verb, rows, owner, workspace) {
-        if (!ready || !helper.running || pending || !rows.length || rows.length > 16) return false;
+        if (!ready || !helper.running || actionBusy || !rows.length || rows.length > 16) return false;
         if (!rows.every(row => Logic.canWindowAction(row, verb, capabilities))) return false;
         serial = serial >= 2147483646 ? 1 : serial + 1;
         pending = serial;
@@ -79,7 +185,8 @@ QtObject {
                          targets: rows.map(row => ({id: row.id, appId: row.appId}))};
         if (workspace !== undefined) request.workspace = workspace;
         deadline.restart();
-        helper.write(JSON.stringify(request) + "\n");
+        try { helper.write(JSON.stringify(request) + "\n"); }
+        catch (_) { stopUnresponsive("창 작업을 전달하지 못했습니다."); return false; }
         return true;
     }
     function windowAction(verb, id, owner, workspace) {
@@ -96,25 +203,30 @@ QtObject {
         return send("close", windows.filter(row => row.appId === appId && row.closeable !== false), owner);
     }
     readonly property Timer deadline: Timer {
-        interval: 65000
-        onTriggered: monitor.complete(false, "창 작업 응답이 없습니다. 자동 재실행하지 않습니다.")
+        interval: monitor.actionTimeoutMs
+        onTriggered: monitor.stopUnresponsive(monitor.radioBusy ? "무선 제어 결과를 확인하지 못했습니다. 자동 재실행하지 않습니다." : "창 작업 응답이 없습니다. 자동 재실행하지 않습니다.")
     }
-    readonly property Timer restartTimer: Timer {
-        interval: Math.min(30000, 1000 * Math.pow(2, monitor.failures))
-        onTriggered: if (!helper.running) helper.running = true
+    readonly property Timer restartTimer: Timer { onTriggered: monitor.startHelper() }
+    readonly property Timer launchCheck: Timer {
+        interval: 1000
+        onTriggered: if (!helper.running) monitor.helperStopped()
     }
+    readonly property Timer initialDeadline: Timer {
+        interval: monitor.initialTimeoutMs
+        onTriggered: monitor.stopUnresponsive("창 데몬의 초기 응답이 없습니다.")
+    }
+    readonly property Timer stableTimer: Timer {
+        interval: monitor.stableMs
+        onTriggered: monitor.restartDelay = monitor.restartMinimumMs
+    }
+    readonly property string expectedBackend: Quickshell.env("MARSHMALLOW_COMPOSITOR") || ""
     readonly property string executable: Quickshell.env("MARSHMALLOW_DAEMON") || "marshmallow-daemon"
     readonly property Process helper: Process {
         command: [monitor.executable, "--interactive", "--devices"]
         stdinEnabled: true
-        running: true
+        objectName: "standaloneDaemon"
+        running: false
         stdout: SplitParser { onRead: line => monitor.accept(line) }
-        onRunningChanged: if (!running) {
-            monitor.snapshot = null;
-            monitor.deviceRecords = ({});
-            monitor.complete(false, "창 데몬이 종료되었습니다.");
-            monitor.failures = Math.min(5, monitor.failures + 1);
-            restartTimer.restart();
-        }
+        onRunningChanged: if (!running && monitor.started) monitor.helperStopped()
     }
 }

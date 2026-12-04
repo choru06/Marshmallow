@@ -14,6 +14,8 @@ Item {
         property var theme: root.themeObject
         property var windows: []
         property var shortcuts: ["Overview", "Grid View", "Edit Tiles"]
+        property bool standaloneMode: false
+        property var standaloneWindowCapabilities: []
         property bool pairingVerified: true
         property bool pairingRequested: false
         property string windowMessage: ""
