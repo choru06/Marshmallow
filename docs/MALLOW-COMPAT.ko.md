@@ -53,6 +53,16 @@ plan은 읽기 전용이며 run만 명시적으로 선택한 대상을 실행한
 
 [런타임 수명·메모리·전력 관리 계약](MALLOW-COMPAT-RESOURCES.ko.md)을 따른다. 엔진은 설치와 실행을 분리하며 기본 자동 시작하지 않는다. 읽기 전용 `budget`은 호스트 가용 메모리와 사용자가 지정한 예상 추가 피크/여유량을 비교한다. 자동 종료나 시스템 정책 적용은 아직 구현하지 않았다.
 
+## 파일 검사 및 등록 앱 보관함 (Phase 0.2)
+
+- `python3 -B -m apps.compat inspect "/path/to/app.exe"` — PE/ELF/CFB/APK 후보 헤더 및 CPU 아키텍처 힌트. 실행하거나 압축을 풀지 않는다. 확장자가 맞아도 서명·안전·호환성은 미검증.
+- `python3 -B -m apps.compat catalog add "내 앱" wine "/path/to/app.exe" --prefix "$HOME/mallow-example-prefix"` — 현재 명령이 설치된 실행 엔진으로 명시적 등록. 설치 작업은 제외한다.
+- `python3 -B -m apps.compat catalog list` — 등록 ID, 이름, 엔진만 확인.
+- `python3 -B -m apps.compat catalog plan APP_ID`, `python3 -B -m apps.compat catalog run APP_ID` — 실행 전 재검증 및 명시적 실행.
+- `python3 -B -m apps.compat catalog remove APP_ID` — 등록 메타데이터만 삭제. 프로그램·Wine prefix·사용자 데이터는 보존한다.
+
+자세한 보안 범위와 제한은 [파일 검사·앱 등록 계약](MALLOW-COMPAT-CATALOG.ko.md) 참조.
+
 ## 목표 구조
 
     기존 앱 보관함 / MallowKit 앱 센터

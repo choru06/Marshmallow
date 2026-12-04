@@ -1,0 +1,115 @@
+# SPDX-License-Identifier: MIT
+"""Bounded local header inspection. No execution, extraction, or trust claims."""
+import os
+from pathlib import Path
+import platform
+import stat
+import struct
+import zipfile
+
+from .core import CompatError
+
+PE_MACHINE = {0x14c: "x86", 0x8664: "x86_64", 0x1c0: "arm", 0x1c4: "arm",
+              0xaa64: "aarch64", 0xa641: "arm64ec", 0xa64e: "arm64x"}
+ELF_MACHINE = {3: "x86", 62: "x86_64", 40: "arm", 183: "aarch64", 243: "riscv"}
+APK_ABI = {"armeabi-v7a", "arm64-v8a", "x86", "x86_64", "riscv64", "armeabi"}
+MAX_CENTRAL = 4 * 1024 * 1024
+MAX_ENTRIES = 10000
+
+
+def apk_details(stream, size):
+    """Only inspect the bounded central directory; never decompress members.
+
+    Standard single-disk ZIP only. ZIP64 or noncanonical layout is unknown.
+    A manifest filename is not proof of a valid/signed Android application.
+    """
+    tail_size = min(size, 65557)
+    stream.seek(size - tail_size)
+    tail = stream.read(tail_size)
+    index = tail.rfind(b"PK\x05\x06")
+    if index < 0 or len(tail) - index < 22:
+        return None
+    disk, central_disk, entries_disk, entries, central_size, offset, comment = struct.unpack_from("<4H2IH", tail, index + 4)
+    if (index + 22 + comment != len(tail) or disk or central_disk
+            or entries != entries_disk or entries > MAX_ENTRIES
+            or central_size > MAX_CENTRAL or offset + central_size != size - tail_size + index
+            or entries == 65535 or offset == 0xffffffff or central_size == 0xffffffff):
+        return None
+    # The bounded EOCD and directory size prevent ZipFile from allocating
+    # according to an attacker-controlled unbounded central-directory size.
+    try:
+        with zipfile.ZipFile(stream) as archive:
+            infos = archive.infolist()
+            if len(infos) != entries:
+                return None
+            names = [item.filename for item in infos]
+            if names.count("AndroidManifest.xml") != 1:
+                return None
+            abis = sorted({parts[1] for name in names
+                           if len(parts := name.split("/")) == 3
+                           and parts[0] == "lib" and parts[1] in APK_ABI
+                           and parts[2].endswith(".so")})
+            return abis
+    except (OSError, ValueError, OverflowError, zipfile.BadZipFile, NotImplementedError):
+        return None
+
+
+def inspect_file(value, host=None):
+    if not isinstance(value, str) or not value or len(value) > 4096 or "\0" in value:
+        raise CompatError("파일 경로를 확인해 주세요.")
+    try:
+        path = Path(value).expanduser().resolve(strict=True)
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                raise CompatError("일반 파일만 검사할 수 있습니다.")
+            head = stream.read(64)
+            kind, architecture, candidate, abis = "unknown", None, None, None
+            if head[:2] == b"MZ":
+                kind = "mz-unclassified"
+                if len(head) >= 64:
+                    offset = struct.unpack_from("<I", head, 60)[0]
+                    if 64 <= offset <= info.st_size - 24 and offset <= 16 * 1024 * 1024:
+                        stream.seek(offset)
+                        pe = stream.read(24)
+                        if len(pe) == 24 and pe[:4] == b"PE\0\0":
+                            kind, candidate = "windows-pe", "wine"
+                            architecture = PE_MACHINE.get(struct.unpack_from("<H", pe, 4)[0], "unknown")
+            elif head[:8] == bytes.fromhex("d0cf11e0a1b11ae1"):
+                kind = "compound-file"
+                if path.suffix.lower() == ".msi":
+                    candidate = "wine"
+            elif head[:4] == b"\x7fELF" and len(head) >= 20 and head[4] in (1, 2) and head[5] in (1, 2):
+                machine = int.from_bytes(head[18:20], "little" if head[5] == 1 else "big")
+                architecture = ELF_MACHINE.get(machine, "unknown")
+                kind = "elf"
+                if head[8:11] in (b"AI\x01", b"AI\x02"):
+                    kind, candidate = "appimage", "appimage"
+            elif head[:4] == b"PK\x03\x04":
+                kind = "zip"
+                if path.suffix.lower() == ".apk":
+                    abis = apk_details(stream, info.st_size)
+                    if abis is not None:
+                        kind, candidate = "apk-candidate", "apk"
+            # Detect mutation during inspection; do not publish mixed evidence.
+            end = os.fstat(stream.fileno())
+            if (info.st_size, info.st_mtime_ns, info.st_ctime_ns) != (end.st_size, end.st_mtime_ns, end.st_ctime_ns):
+                raise CompatError("검사 중 파일이 바뀌었습니다. 다시 선택해 주세요.")
+    except (OSError, RuntimeError, ValueError) as exc:
+        if isinstance(exc, CompatError):
+            raise
+        raise CompatError("선택한 파일을 검사할 수 없습니다.") from exc
+    host = host or platform.machine().lower()
+    host = {"amd64": "x86_64", "arm64": "aarch64", "i386": "x86", "i686": "x86"}.get(host, host)
+    relation = "unknown"
+    if architecture and architecture != "unknown":
+        relation = "same-architecture" if architecture == host else "different-architecture"
+    expected = {"windows-pe": {".exe"}, "compound-file": {".msi"},
+                "appimage": {".appimage"}, "apk-candidate": {".apk"}}
+    return {"format": kind, "architecture": architecture, "host_architecture": host,
+            "architecture_relation": relation, "android_native_abis": abis,
+            "engine_candidate": candidate,
+            "extension_matches": path.suffix.lower() in expected[kind] if kind in expected else None,
+            "verification": "header-hints-only",
+            "warning": "파일 형식과 CPU 힌트입니다. 서명·안전성·설치·호환성은 검증하지 않았습니다."}

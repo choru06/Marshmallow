@@ -122,7 +122,9 @@ class CompatTests(unittest.TestCase):
             self.plan("appimage", invalid)
 
     def test_execute_no_shell_or_root(self):
-        plan = self.plan("wine", self.file("file ; name.exe"), str(self.prefix))
+        binary = self.file("wine-engine")
+        binary.chmod(0o700)
+        plan = core.make_plan("wine", str(self.file("file ; name.exe")), str(self.prefix), lookup=lambda _: str(binary))
         with patch("apps.compat.core.os.geteuid", return_value=1000), \
                 patch("apps.compat.core.subprocess.run") as run:
             run.return_value.returncode = 7

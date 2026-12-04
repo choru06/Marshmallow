@@ -12,6 +12,8 @@ import stat
 import subprocess
 import sys
 
+from .identity import optional_fingerprint
+
 
 class CompatError(ValueError):
     """A user-actionable planning error."""
@@ -55,11 +57,13 @@ class Plan:
     operation: str
     argv: tuple
     environment: tuple = ()
+    identities: tuple = ()
 
     def public(self):
         return {"engine": self.engine, "operation": self.operation,
                 "argv": list(self.argv), "environment": dict(self.environment),
                 "verification": "not-tested",
+                "identity_snapshot": "captured" if self.identities and all(x[2] is not None for x in self.identities) else "incomplete",
                 "warning": "실행 요청은 앱 호환성 또는 보안 격리를 보장하지 않습니다."}
 
 
@@ -141,11 +145,32 @@ def valid_id(pattern, target):
     return target
 
 
+def guarded_plan(engine, operation, argv, environment=(), *, target=None, prefix=None):
+    paths = [(argv[0], False)]
+    if target is not None and str(target) != argv[0]:
+        paths.append((str(target), False))
+    if prefix is not None:
+        paths.append((str(prefix), True))
+    identities = tuple((path, directory, optional_fingerprint(path, directory))
+                       for path, directory in paths)
+    return Plan(engine, operation, argv, environment, identities)
+
+
+def validate_plan_identity(plan):
+    if not plan.identities:
+        raise CompatError("실행 환경을 다시 확인해 주세요.")
+    for path, directory, expected in plan.identities:
+        if expected is None or optional_fingerprint(path, directory) != expected:
+            raise CompatError("실행 파일 또는 환경이 바뀌었습니다. 다시 확인하고 실행해 주세요.")
+    if plan.engine == "wine":
+        checked_prefix(dict(plan.environment).get("WINEPREFIX"))
+
+
 def make_plan(engine, target, prefix=None, lookup=shutil.which):
     """Plan an explicit target; never download, initialize, install, or spawn."""
     if sys.platform != "linux":
         raise CompatError("이 실행 계층은 Linux 호스트용입니다.")
-    if not isinstance(engine, str) or not isinstance(target, str):
+    if not isinstance(engine, str) or not isinstance(target, str) or len(target) > 4096 or "\0" in target:
         raise CompatError("실행 엔진과 대상을 확인해 주세요.")
     if engine == "auto":
         # Extension is a routing hint, not validation or a trust decision.
@@ -159,25 +184,25 @@ def make_plan(engine, target, prefix=None, lookup=shutil.which):
         env = (("WINEPREFIX", checked_prefix(prefix)),)
         binary = command("wine", lookup)
         argv = (binary, "msiexec", "/i", str(path)) if path.suffix.lower() == ".msi" else (binary, str(path))
-        return Plan(engine, "install" if path.suffix.lower() == ".msi" else "launch", argv, env)
+        return guarded_plan(engine, "install" if path.suffix.lower() == ".msi" else "launch", argv, env, target=path, prefix=env[0][1])
     if engine == "apk":
         path = checked_file(target, {".apk"})
-        return Plan(engine, "install", (command("waydroid", lookup), "app", "install", str(path)))
+        return guarded_plan(engine, "install", (command("waydroid", lookup), "app", "install", str(path)), target=path)
     if engine == "appimage":
         path = checked_file(target, {".appimage"})
         checked_appimage(path)
-        return Plan(engine, "launch", (str(path),))
+        return guarded_plan(engine, "launch", (str(path),))
     if engine == "android":
-        return Plan(engine, "launch", (command("waydroid", lookup), "app", "launch", valid_id(PACKAGE, target)))
+        return guarded_plan(engine, "launch", (command("waydroid", lookup), "app", "launch", valid_id(PACKAGE, target)))
     if engine == "flatpak":
-        return Plan(engine, "launch", (command("flatpak", lookup), "run", valid_id(FLATPAK, target)))
+        return guarded_plan(engine, "launch", (command("flatpak", lookup), "run", valid_id(FLATPAK, target)))
     if engine == "snap":
-        return Plan(engine, "launch", (command("snap", lookup), "run", valid_id(SNAP, target)))
+        return guarded_plan(engine, "launch", (command("snap", lookup), "run", valid_id(SNAP, target)))
     if engine == "steam":
         app_id = valid_id(STEAM, target)
         if int(app_id) > 4294967295:
             raise CompatError("Steam 앱 ID 범위를 확인해 주세요.")
-        return Plan(engine, "launch", (command("steam", lookup), "-applaunch", app_id))
+        return guarded_plan(engine, "launch", (command("steam", lookup), "-applaunch", app_id))
     raise CompatError("지원하지 않는 실행 엔진입니다.")
 
 
@@ -185,6 +210,7 @@ def execute(plan):
     """Explicit foreground execution under the user's account, never sudo."""
     if os.geteuid() == 0:
         raise CompatError("관리자(root) 계정에서는 앱을 실행하지 않습니다.")
+    validate_plan_identity(plan)
     env = os.environ.copy()
     env.update(dict(plan.environment))
     try:

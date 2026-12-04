@@ -6,6 +6,8 @@ import sys
 
 from .core import CompatError, RUNTIMES, execute, make_plan, probe
 from .resources import assess_budget, read_host_memory
+from .inspect import inspect_file
+from .catalog import Catalog
 
 
 def main(argv=None):
@@ -15,6 +17,18 @@ def main(argv=None):
     budget = sub.add_parser("budget", help="one-shot host memory advisory, no limits applied")
     budget.add_argument("--peak-mib", type=int, help="measured or explicitly estimated incremental peak")
     budget.add_argument("--reserve-mib", type=int, help="user-selected memory headroom")
+    inspect = sub.add_parser("inspect", help="read-only local file format and architecture hints")
+    inspect.add_argument("target")
+    catalog = sub.add_parser("catalog", help="explicit local app registrations")
+    catalog_sub = catalog.add_subparsers(dest="catalog_action", required=True)
+    catalog_sub.add_parser("list")
+    add = catalog_sub.add_parser("add")
+    add.add_argument("name")
+    add.add_argument("engine", choices=["auto", *RUNTIMES])
+    add.add_argument("target")
+    add.add_argument("--prefix")
+    for action in ("plan", "run", "remove"):
+        catalog_sub.add_parser(action).add_argument("app_id")
     for action in ("plan", "run"):
         cmd = sub.add_parser(action, help="preview" if action == "plan" else "explicitly invoke")
         cmd.add_argument("engine", choices=["auto", *RUNTIMES])
@@ -28,6 +42,26 @@ def main(argv=None):
         if args.action == "budget":
             print(json.dumps(assess_budget(read_host_memory(), args.peak_mib, args.reserve_mib),
                              ensure_ascii=False, indent=2))
+            return 0
+        if args.action == "inspect":
+            print(json.dumps(inspect_file(args.target), ensure_ascii=False, indent=2))
+            return 0
+        if args.action == "catalog":
+            store = Catalog()
+            action = args.catalog_action
+            if action == "list":
+                result = store.list()
+            elif action == "add":
+                result = store.add(args.name, args.engine, args.target, args.prefix)
+            elif action == "remove":
+                result = store.remove(args.app_id)
+            else:
+                plan = store.plan(args.app_id)
+                if action == "run":
+                    returncode = execute(plan)
+                    return returncode if returncode >= 0 else 128 - returncode
+                result = plan.public()
+            print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
         plan = make_plan(args.engine, args.target, args.prefix)
         if args.action == "plan":
