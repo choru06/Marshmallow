@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Niri's newline-delimited JSON IPC; explicit window IDs, no CLI or polling.
-use crate::{invalid, WindowBackend, LIMIT, TIMEOUT};
+use crate::{display_detail, invalid, WindowBackend, LIMIT, TIMEOUT};
 use serde_json::{json, Value};
 use std::{collections::{BTreeMap, BTreeSet}, io::{self, BufRead, BufReader, Read, Write},
           os::unix::net::UnixStream, path::PathBuf, time::Instant};
@@ -51,7 +51,28 @@ fn read_record(reader: &mut dyn BufRead) -> io::Result<Value> {
     serde_json::from_slice(&line).map_err(|_| invalid())
 }
 
+fn display_rows(outputs: &Value) -> io::Result<Value> {
+    let mut rows = Vec::new();
+    for (name,item) in outputs.as_object().filter(|o| o.len() <= 128).ok_or_else(invalid)? {
+        if item.get("current_mode").is_some_and(Value::is_null) { continue; }
+        if item["name"].as_str()!=Some(name.as_str()) { return Err(invalid()); }
+        let index = item["current_mode"].as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(invalid)?;
+        let mode = item["modes"].as_array().and_then(|m| m.get(index)).ok_or_else(invalid)?;
+        let logical = &item["logical"];
+        let transform = match logical["transform"].as_str().ok_or_else(invalid)? {
+            "Normal"=>"normal","90"=>"90","180"=>"180","270"=>"270",
+            "Flipped"=>"flipped","Flipped90"=>"flipped-90","Flipped180"=>"flipped-180","Flipped270"=>"flipped-270",
+            _=>return Err(invalid())
+        };
+        rows.push(display_detail(name,mode["width"].as_u64().ok_or_else(invalid)?,
+            mode["height"].as_u64().ok_or_else(invalid)?,logical["scale"].as_f64().ok_or_else(invalid)?,
+            mode["refresh_rate"].as_u64().ok_or_else(invalid)? as f64 / 1000.0,transform)?);
+    }
+    Ok(json!(rows))
+}
+
 fn normalize(windows: &Value, workspaces: &Value, outputs: &Value) -> io::Result<Value> {
+    let display = display_rows(outputs).ok();
     let mut workspace_outputs = BTreeMap::new();
     let mut workspace_rows = BTreeMap::new();
     let mut complete = true;
@@ -80,6 +101,10 @@ fn normalize(windows: &Value, workspaces: &Value, outputs: &Value) -> io::Result
     }
     let mut result = json!({"version":1,"backend":"niri","ok":true,"windows":rows.into_values().collect::<Vec<_>>(),
               "outputs":outputs,"capabilities":["window-list","active-window","output-list","window-focus","window-close"]});
+    if let Some(rows) = display {
+        result["displays"] = rows;
+        result["capabilities"].as_array_mut().unwrap().push(json!("display-details"));
+    }
     if complete && workspace_rows.len() <= 4096 {
         result["workspaces"] = json!(workspace_rows.into_values().collect::<Vec<_>>());
         result["capabilities"].as_array_mut().unwrap().extend([json!("workspace-list"),json!("workspace-focus"),json!("window-move-workspace-ref")]);
@@ -164,6 +189,18 @@ mod tests {
         assert_eq!(v["windows"][0]["output"], "DP-1");
         assert_eq!(v["windows"][0]["appId"], "firefox");
         assert!(normalize(&json!([w[0].clone(),w[0].clone()]),&ws,&o).is_err());
+    }
+    #[test]
+    fn display_mode_is_resolved_and_millihertz_converted() {
+        let o=json!({"DP-1":{"name":"DP-1","current_mode":1,"modes":[
+            {"width":1920,"height":1080,"refresh_rate":60000},{"width":2560,"height":1440,"refresh_rate":119880}],
+            "logical":{"scale":1.5,"transform":"90"},"serial":"private"},
+            "DP-2":{"current_mode":null}});
+        let rows=display_rows(&o).unwrap();
+        assert_eq!(rows[0],json!({"name":"DP-1","width":2560,"height":1440,"refreshHz":119.88,"scale":1.5,"transform":"90"}));
+        assert_eq!(rows.as_array().unwrap().len(),1);
+        let mut bad=o.clone();bad["DP-1"]["current_mode"]=json!(9);
+        assert!(display_rows(&bad).is_err());
     }
     #[test]
     fn workspace_ids_remain_exact_above_javascript_safe_integer() {

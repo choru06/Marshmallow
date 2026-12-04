@@ -129,6 +129,33 @@ pub fn normalize(clients: &Value, monitors: &Value, active: &Value) -> io::Resul
               "capabilities": ["window-list", "active-window", "output-list", "window-focus", "window-close", "window-move-workspace"]}))
 }
 
+// Display telemetry is optional and never authorizes writes. Do not include
+// EDID serials, manufacturer strings or any physical identifiers.
+pub(crate) fn display_detail(name: &str, width: u64, height: u64, scale: f64, hz: f64, transform: &str) -> io::Result<Value> {
+    if name.is_empty() || name.len() > 128 || name.chars().any(char::is_control)
+        || !(1..=65535).contains(&width) || !(1..=65535).contains(&height)
+        || !scale.is_finite() || !(0.1..=16.0).contains(&scale)
+        || !hz.is_finite() || !(0.1..=1000.0).contains(&hz)
+        || !["normal","90","180","270","flipped","flipped-90","flipped-180","flipped-270"].contains(&transform) {
+        return Err(invalid());
+    }
+    Ok(json!({"name":name,"width":width,"height":height,"scale":scale,"refreshHz":hz,"transform":transform}))
+}
+fn hypr_displays(monitors: &Value) -> io::Result<Value> {
+    let mut rows = BTreeMap::new();
+    let transforms = ["normal","90","180","270","flipped","flipped-90","flipped-180","flipped-270"];
+    for item in monitors.as_array().filter(|rows| rows.len() <= 128).ok_or_else(invalid)? {
+        if item["disabled"] == true { continue; }
+        let name = item["name"].as_str().ok_or_else(invalid)?;
+        let transform = item["transform"].as_u64().and_then(|i| transforms.get(i as usize)).ok_or_else(invalid)?;
+        let row = display_detail(name,item["width"].as_u64().ok_or_else(invalid)?,
+            item["height"].as_u64().ok_or_else(invalid)?,item["scale"].as_f64().ok_or_else(invalid)?,
+            item["refreshRate"].as_f64().ok_or_else(invalid)?,transform)?;
+        if rows.insert(name,row).is_some() { return Err(invalid()); }
+    }
+    Ok(json!(rows.into_values().collect::<Vec<_>>()))
+}
+
 /// Only numbered Hyprland workspaces are addressable through this contract.
 fn hypr_workspace_id(id: &str) -> Option<i64> {
     let raw = id.strip_prefix("hyprland:")?;
@@ -353,6 +380,10 @@ impl WindowBackend for HyprlandBackend {
         let monitors = self.request("j/monitors")?;
         let active = self.request("j/activewindow")?;
         let mut snapshot = normalize(&clients,&monitors,&active)?;
+        if let Ok(rows) = hypr_displays(&monitors) {
+            snapshot["displays"] = rows;
+            snapshot["capabilities"].as_array_mut().unwrap().push(json!("display-details"));
+        }
         // Workspace data is optional: a failed list must not erase working
         // window control. Omit the capabilities until the next valid event.
         if let Ok(rows) = self.request("j/workspaces").and_then(|v| hypr_workspaces(&v,&monitors)) {
@@ -435,6 +466,16 @@ mod tests {
         assert!(normalize(&json!({}), &m, &a).is_err());
     }
 
+    #[test]
+    fn display_details_are_bounded_and_omit_disabled_outputs() {
+        let monitor=json!({"name":"DP-1","width":2560,"height":1440,"refreshRate":143.98,"scale":1.25,"transform":1,
+            "serial":"private"});
+        let rows=hypr_displays(&json!([monitor.clone(),{"disabled":true}])).unwrap();
+        assert_eq!(rows[0],json!({"name":"DP-1","width":2560,"height":1440,"refreshHz":143.98,"scale":1.25,"transform":"90"}));
+        assert!(hypr_displays(&json!([monitor.clone(),monitor])).is_err());
+        assert!(display_detail("bad\n",100,100,1.0,60.0,"normal").is_err());
+        assert!(display_detail("DP-1",100,100,f64::NAN,60.0,"normal").is_err());
+    }
     #[test]
     fn workspace_list_distinguishes_active_and_focused_and_excludes_special() {
         let rows = hypr_workspaces(&json!([{"id":2,"name":"2","monitor":"DP-2"},

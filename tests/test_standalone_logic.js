@@ -233,3 +233,13 @@ test("structured decode matches JSON decode and exposes specific diagnostics",()
     assert.match(context.connectionFailure("window-protocol-unavailable"),/권한/);
     assert.match(context.connectionFailure("disconnected"),/연결/);
 });
+
+
+test("display details are optional, bounded, and omit invalid or private fields",()=>{
+    const rowDisplay={name:"DP-1",width:2560,height:1440,refreshHz:119.88,scale:1.5,transform:"normal",serial:"private"};
+    const record={...base,windows:[row],capabilities:["window-list","display-details"],displays:[rowDisplay]};
+    const result=decode(record);assert.equal(result.displays[0].refreshHz,119.88);assert.equal(result.displays[0].serial,undefined);
+    for(const displays of [[rowDisplay,rowDisplay],[{...rowDisplay,width:0}],[{...rowDisplay,name:"DP-2"}],[{...rowDisplay,scale:"1"}]]) {
+        const invalid=decode({...record,displays});assert.equal(invalid.displays,undefined);assert.deepEqual(invalid.capabilities,["window-list"]);
+    }
+});

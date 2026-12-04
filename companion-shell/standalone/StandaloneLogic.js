@@ -15,8 +15,10 @@ function decodeValue(v) {
         if (v.sessionEpoch !== undefined && (!Number.isInteger(v.sessionEpoch) || v.sessionEpoch < 1 || v.sessionEpoch > 2147483647)) return null;
         if (v.backend === "ext-toplevel" && (v.capabilities.length !== 1 || v.capabilities[0] !== "window-list" || v.outputs.length !== 0)) return null;
         const workspaceRows = decodeWorkspaces(v);
+        const displays = decodeDisplays(v);
         const capabilities = v.capabilities.filter(cap => typeof cap === "string"
-            && (workspaceRows !== null || !["workspace-list","workspace-focus","window-move-workspace-ref"].includes(cap)));
+            && (workspaceRows !== null || !["workspace-list","workspace-focus","window-move-workspace-ref"].includes(cap))
+            && (displays !== null || cap !== "display-details"));
         const counts = Object.create(null), seen = Object.create(null);
         let active = null;
         const windows = [];
@@ -53,6 +55,7 @@ function decodeValue(v) {
         const result = {appIds: Object.keys(counts).sort(), appCounts: counts,
                 activeAppId: active ? active.appId : "", activeOutput: active ? active.output || "" : "", backend: v.backend, sessionEpoch: v.sessionEpoch || 0, windows: windows, capabilities: capabilities};
         if (workspaceRows !== null) result.workspaces = workspaceRows;
+        if (displays !== null) result.displays = displays;
         return result;
     } catch (_) { return null; }
 }
@@ -154,6 +157,22 @@ function canWindowAction(row, verb, caps) {
     if (!row || !actionCapability(verb) || !caps.includes(actionCapability(verb))) return false;
     const flags={close:"closeable",minimize:"minimizable",restore:"minimizable",maximize:"maximizable",unmaximize:"maximizable",fullscreen:"fullscreenable",unfullscreen:"fullscreenable"};
     return !flags[verb] || row[flags[verb]] !== false;
+}
+function decodeDisplays(v) {
+    if (!v.capabilities.includes("display-details") || !["hyprland","niri"].includes(v.backend)
+            || !Array.isArray(v.displays) || v.displays.length > 128) return null;
+    const names = new Set(), rows = [];
+    for (const row of v.displays) {
+        if (!row || typeof row.name !== "string" || !row.name || row.name.length > 128
+                || /[\x00-\x1f\x7f]/.test(row.name) || names.has(row.name) || !v.outputs.includes(row.name)
+                || ![row.width,row.height].every(n=>Number.isInteger(n) && n>=1 && n<=65535)
+                || !Number.isFinite(row.scale) || row.scale<0.1 || row.scale>16
+                || !Number.isFinite(row.refreshHz) || row.refreshHz<0.1 || row.refreshHz>1000
+                || !["normal","90","180","270","flipped","flipped-90","flipped-180","flipped-270"].includes(row.transform)) return null;
+        names.add(row.name);
+        rows.push({name:row.name,width:row.width,height:row.height,scale:row.scale,refreshHz:row.refreshHz,transform:row.transform});
+    }
+    return rows;
 }
 function validWorkspaceRef(id, backend) {
     if (typeof id !== "string") return false;

@@ -22,6 +22,8 @@ Item {
         property var modules: []
         property var sessionActions: []
         property bool standaloneMode: false
+        property var standaloneDisplays: []
+        property var targetScreen: ({name:"DP-1"})
         property var notify: null
         property bool quiet: false
         property bool calendarOpen: false
@@ -76,6 +78,7 @@ Item {
             scene.modules = [];
             scene.sessionActions = [];
             scene.standaloneMode = false;
+            scene.standaloneDisplays = [];
             controls.logoutConfirmation = false;
             scene.notify = null;
             scene.page = "controls";
@@ -338,6 +341,25 @@ Item {
             mouseClick(disclosure);
             compare(glyph.rotation, 90);
             compare(drawer.reveal, 1);
+        }
+        function test_standalone_display_information_is_read_only_and_hides_kde_routes() {
+            scene.standaloneMode = true;
+            scene.modules = ["kcm_kscreen"];
+            scene.standaloneDisplays = [{name:"DP-1",width:2560,height:1440,refreshHz:119.88,scale:1.5,transform:"normal"}];
+            const group=findChild(controls,"standaloneDisplayGroup");
+            verify(group.visible);
+            compare(controls.modules.length,0);
+            const mode=findChild(controls,"standaloneDisplayMode-DP-1");
+            verify(mode!==null);
+            verify(mode.text.includes("2560 × 1440"));
+            verify(mode.text.includes("119.88 Hz"));
+            verify(mode.text.includes("150%"));
+            compare(scene.actions.length,0);
+            scene.standaloneDisplays=[];
+            tryVerify(()=>findChild(controls,"standaloneDisplayMode-DP-1")===null);
+            scene.standaloneMode=false;
+            tryCompare(group,"visible",false);
+            compare(controls.modules.length,1);
         }
         function test_standalone_logout_requires_explicit_confirmation() {
             scene.standaloneMode = true;

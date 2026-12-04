@@ -24,6 +24,7 @@ QtObject {
     readonly property var windows: ready ? snapshot.windows.map(row => Object.assign({}, row, {output: row.output || Logic.outputForGeometry(row.geometry, Quickshell.screens)})) : []
     readonly property var capabilities: ready ? snapshot.capabilities : []
     readonly property var workspaces: ready ? (snapshot.workspaces || []) : []
+    readonly property var displays: ready ? (snapshot.displays || []) : []
     readonly property string activeAppId: ready ? snapshot.activeAppId : ""
     readonly property string activeOutput: ready ? (snapshot.activeOutput || (windows.find(row => row.active) || {}).output || "") : ""
     function stateForOutput(output) { return Logic.activeWindowState(windows, output); }

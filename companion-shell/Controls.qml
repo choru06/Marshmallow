@@ -31,7 +31,8 @@ Item {
     readonly property var bluetooth: (device && device.bluetooth) || null
     readonly property var dnd: (device && device.dnd) || null
     readonly property bool hasBrightness: !!device && typeof device.brightness === "number" && Number.isFinite(device.brightness)
-    readonly property var modules: stateModel.modules || []
+    readonly property var modules: stateModel.standaloneMode === true ? [] : stateModel.modules || []
+    readonly property var displays: stateModel.standaloneMode === true ? (stateModel.standaloneDisplays || []) : []
     readonly property var sessionActions: stateModel.sessionActions || []
     property bool logoutConfirmation: false
     Timer { id: logoutDeadline; interval: 15000; onTriggered: controls.logoutConfirmation = false }
@@ -1065,6 +1066,65 @@ Item {
                 }
             }
 
+            Group {
+                objectName: "standaloneDisplayGroup"
+                theme: controls.theme
+                visible: controls.stateModel.standaloneMode === true
+                Item {
+                    Layout.fillWidth: true
+                    implicitHeight: displayHeading.implicitHeight + 24
+                    Text {
+                        id: displayHeading
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.margins: 14
+                        text: controls.displays.length ? qsTr("연결된 디스플레이 · %1개").arg(controls.displays.length)
+                            : qsTr("디스플레이 정보 · 현재 컴포지터에서 세부 정보를 제공하지 않습니다.")
+                        wrapMode: Text.Wrap
+                        color: controls.theme.ink
+                        font.family: controls.theme.fontFamily
+                        font.pixelSize: controls.theme.typeScale.control
+                        Accessible.role: Accessible.Heading
+                    }
+                }
+                Repeater {
+                    model: controls.displays
+                    Item {
+                        required property var modelData
+                        objectName: "standaloneDisplay-" + modelData.name
+                        Layout.fillWidth: true
+                        implicitHeight: displayInfo.implicitHeight + 20
+                        ColumnLayout {
+                            id: displayInfo
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.margins: 14
+                            spacing: 4
+                            Text {
+                                Layout.fillWidth: true
+                                text: modelData.name + (controls.stateModel.targetScreen && controls.stateModel.targetScreen.name === modelData.name ? qsTr(" · 이 화면") : "")
+                                textFormat: Text.PlainText
+                                color: controls.theme.ink
+                                font.family: controls.theme.fontFamily
+                                font.pixelSize: controls.theme.typeScale.control
+                                elide: Text.ElideRight
+                            }
+                            Text {
+                                objectName: "standaloneDisplayMode-" + modelData.name
+                                Layout.fillWidth: true
+                                text: qsTr("%1 × %2 · %3 Hz · %4%").arg(modelData.width).arg(modelData.height)
+                                    .arg(Math.round(modelData.refreshHz * 100) / 100).arg(Math.round(modelData.scale * 100))
+                                color: controls.theme.secondary
+                                font.family: controls.theme.fontFamily
+                                font.pixelSize: controls.theme.typeScale.caption
+                                wrapMode: Text.Wrap
+                            }
+                        }
+                    }
+                }
+            }
             Group {
                 theme: controls.theme
                 visible: controls.systemPages.some(page => controls.modules.includes(page[0]))
