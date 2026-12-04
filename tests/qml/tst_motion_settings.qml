@@ -1092,18 +1092,34 @@ Item {
                 verify(card.width >= 48 && card.height >= 48);
                 verify(point.x >= 0 && point.x + card.width <= studio.width + 1);
             }
-            for (const mode of ["auto", "custom", "keyframes"]) {
+            for (const mode of ["auto", "custom", "keyframes", "timeline"]) {
                 config.setMotionOption("curve", mode);
+                if (mode === "timeline") config.setMotionOption("timelineCount",6);
                 settleSettings();
                 waitForRendering(studio);
                 for (const entry of Recipes.controls) {
                     if (entry.group === "사용자 곡선" && mode !== "custom") continue;
                     if (entry.group === "키프레임" && mode !== "keyframes") continue;
+                    if (entry.group === "다중 키프레임" && mode !== "timeline") continue;
+                    if (["가로 이동 트랙","세로 이동 트랙","크기 트랙"].includes(entry.group)) continue;
                     const slider = part("motion-" + entry.key);
                     const point = slider.mapToItem(studio, 0, 0);
                     verify(slider.visible, entry.key + " visible in " + mode);
                     verify(slider.width >= 48 && slider.height >= 48, entry.key + " touch target");
                     verify(point.x >= 0 && point.x + slider.width <= studio.width + 1, entry.key + " fits");
+                }
+            }
+            const editor=part("motionCustomCurveEditor");
+            for (const [axis,key,group] of [["x","X","가로 이동 트랙"],["y","Y","세로 이동 트랙"],["scale","Scale","크기 트랙"]]) {
+                editor.trackAxis=axis;
+                config.setMotionTimeline(editor.points,axis);
+                settleSettings();
+                waitForRendering(studio);
+                verify(editor.independent);
+                for (const entry of Recipes.controls.filter(e=>e.group===group)) {
+                    const slider=part("motion-"+entry.key), p=slider.mapToItem(studio,0,0);
+                    verify(slider.visible && slider.width>=48 && slider.height>=48,entry.key);
+                    verify(p.x>=0 && p.x+slider.width<=studio.width+1,entry.key+" fits");
                 }
             }
             const scroll = part("motionSettingsScroll");

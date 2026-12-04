@@ -62,7 +62,15 @@ Item {
         property var activated: []
         property var closed: []
         property var lastRect: null
-        function activateApp(id, rect) { activated = activated.concat([id]); lastRect = rect; return true; }
+        property var anchorCalls: []
+        property var actionOrder: []
+        function publishAppAnchor(id, rect, delegate) {
+            anchorCalls = anchorCalls.concat([{id:id,visible:delegate.visible,width:delegate.width,height:delegate.height,
+                shown:delegate.visible, rect:rect}]);
+            actionOrder = actionOrder.concat(["anchor"]);
+            return true;
+        }
+        function activateApp(id, rect) { actionOrder=actionOrder.concat(["activate"]); activated = activated.concat([id]); lastRect = rect; return true; }
         function closeApp(id) { closed = closed.concat([id]); return true; }
     }
     Component {
@@ -100,6 +108,8 @@ Item {
             tasks.activated = [];
             tasks.closed = [];
             tasks.lastRect = null;
+            tasks.anchorCalls = [];
+            tasks.actionOrder = [];
             if (scene) scene.destroy();
             scene = null;
             wait(0);
@@ -516,6 +526,33 @@ Item {
             tryCompare(part("bubble"), "visible", true);
             compare(part("dockMenuChoice-1").modelData[0], "pin");
             scene.taskMonitor = null;
+        }
+        function test_native_window_anchor_precedes_activation_and_preserves_defaults() {
+            scene.taskMonitor=tasks;
+            tasks.appCounts={"test.app1":1};
+            const entries=scene.pinnedEntries.map(row=>Object.assign({},row));
+            entries[1].running="test.app1";
+            scene.pinnedEntries=entries;
+            wait(30);
+            mouseClick(part("pinned-test.app1"));
+            compare(tasks.anchorCalls.length,0);
+            compare(tasks.actionOrder,["activate"]);
+            scene.revealDock(false,true);
+            wait(120);
+            testTheme.motionOverrides={dockWindowAnchor:"on"};
+            mouseClick(part("pinned-test.app1"));
+            compare(tasks.actionOrder,["activate","anchor","activate"]);
+            compare(tasks.anchorCalls.length,1);
+            verify(tasks.anchorCalls[0].visible && tasks.anchorCalls[0].width>=48);
+            compare(tasks.anchorCalls[0].rect.width,root.width);
+            compare(tasks.anchorCalls[0].id,"test.app1");
+            compare(scene.launches,0);
+            scene.revealDock(false,true);
+            wait(120);
+            testTheme.reducedMotion=true;
+            mouseClick(part("pinned-test.app1"));
+            compare(tasks.anchorCalls.length,1);
+            compare(tasks.activated.length,3);
         }
         function test_toggles_open_and_close_with_their_origin() {
             compare(scene.togglePage("apps"), true);

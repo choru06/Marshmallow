@@ -132,6 +132,7 @@ var controls = [
 ];
 
 var choices = [
+    { key: "dockWindowAnchor", label: "실제 창 전환 연결", options: [{ id: "auto", label: "기존 동작" }, { id: "on", label: "독 아이콘 기준" }] },
     { key: "timelineXMode", label: "가로 이동 트랙", options: [{ id: "auto", label: "공통 곡선" }, { id: "independent", label: "독립 곡선" }] },
     { key: "timelineYMode", label: "세로 이동 트랙", options: [{ id: "auto", label: "공통 곡선" }, { id: "independent", label: "독립 곡선" }] },
     { key: "timelineScaleMode", label: "크기 트랙", options: [{ id: "auto", label: "공통 곡선" }, { id: "independent", label: "독립 곡선" }] },
@@ -1321,6 +1322,7 @@ function resolve(settings, channel) {
         pinchRebound: value(settings, "pinchRebound"),
         sheetPinchInAction: channel === "sheet" ? value(settings, "sheetPinchInAction") : "auto",
         sheetPinchOutAction: channel === "sheet" ? value(settings, "sheetPinchOutAction") : "auto",
+        dockWindowAnchor: spatial && channel === "dock" && value(settings, "dockWindowAnchor") === "on",
         dockSwipeUpAction: channel === "dock" ? value(settings, "dockSwipeUpAction") : "auto",
         dockSwipeDownAction: channel === "dock" ? value(settings, "dockSwipeDownAction") : "auto",
         gestureHorizontalSpring: ["dock", "sheet", "ambient"].includes(channel) ? value(settings, "gestureHorizontalSpring") : 1,

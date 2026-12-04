@@ -345,7 +345,12 @@ Scope {
         }
         theme.setOption("pinnedApps", pins);
     }
-    function launchPinned(row) {
+    function launchPinned(row, source) {
+        // Publish the actual visible delegate BEFORE hiding the dock.
+        // KWin owns the minimize/restore animation and can ignore the hint.
+        if (row.running && source && dockShown && dockMotion.resolved.dockWindowAnchor
+                && taskMonitor && typeof taskMonitor.publishAppAnchor === "function")
+            taskMonitor.publishAppAnchor(row.running, outputRect, source);
         dismissDock();
         // An app that is already open comes to the front instead of starting again.
         // Plasma's task model also cycles its windows and minimizes the one in front.
@@ -1637,10 +1642,10 @@ Scope {
                                 focusPolicy: Qt.StrongFocus
                                 Accessible.name: row.entry.name + (windowCount >= 2 ? ", 창 " + windowCount + "개 열림"
                                                                    : row.running ? ", 실행 중" : "")
-                                Keys.onReturnPressed: scene.launchPinned(row)
-                                Keys.onEnterPressed: scene.launchPinned(row)
+                                Keys.onReturnPressed: scene.launchPinned(row, pinned)
+                                Keys.onEnterPressed: scene.launchPinned(row, pinned)
                                 Keys.onMenuPressed: dock.showBubble(row.entry.name, pinned, row, "key")
-                                onClicked: dock.bubbleMenu ? dock.hideBubble() : scene.launchPinned(row)
+                                onClicked: dock.bubbleMenu ? dock.hideBubble() : scene.launchPinned(row, pinned)
                                 onPressAndHold: dock.showBubble(row.entry.name, pinned, row, true)
                                 // A mouse's right button opens the same menu as a long
                                 // press; its middle button always starts a new window.

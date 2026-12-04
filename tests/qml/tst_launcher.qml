@@ -216,6 +216,9 @@ Item {
             compare(launcher.category, "Office");
             verify(grid.contentY > 20, "a finger can still scroll apps vertically");
             compare(part("appContextMenu").visible, false);
+            // Do not destroy the fixture while Qt's native Flickable driver
+            // is completing the touch scroll. Test the actual settled state.
+            tryCompare(grid,"moving",false,3000);
         }
         function test_category_chips_follow_a_swipe_to_the_last_category() {
             root.width = 360;
