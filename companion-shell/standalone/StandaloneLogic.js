@@ -18,7 +18,7 @@ function decode(line) {
                     seen[row.id] || typeof row.appId !== "string" ||
                     !(row.output === null || typeof row.output === "string") ||
                     typeof row.active !== "boolean") return null;
-            if (v.backend === "ext-toplevel" && (row.active || row.output !== null || ["minimized","minimizable","maximized","fullscreen","maximizable","fullscreenable","closeable","geometry"].some(key => key in row))) return null;
+            if (v.backend === "ext-toplevel" && (row.active || row.output !== null || (row.workspace !== undefined && row.workspace !== null) || ["minimized","minimizable","maximized","fullscreen","maximizable","fullscreenable","closeable","geometry"].some(key => key in row))) return null;
             seen[row.id] = true;
             windows.push({id: row.id, appId: row.appId, output: row.output, active: row.active, title: typeof row.title === "string" && row.title ? row.title : row.appId || "창", icon: row.appId, ...(typeof row.minimized === "boolean" ? {minimized: row.minimized} : {}), ...(typeof row.minimizable === "boolean" ? {minimizable: row.minimizable} : {}), ...(typeof row.maximized === "boolean" ? {maximized: row.maximized} : {}), ...(typeof row.fullscreen === "boolean" ? {fullscreen: row.fullscreen} : {}), ...(typeof row.maximizable === "boolean" ? {maximizable: row.maximizable} : {}), ...(typeof row.fullscreenable === "boolean" ? {fullscreenable: row.fullscreenable} : {}), ...(v.backend === "kwin" ? {geometry: validGeometry(row.geometry), closeable: row.closeable === true} : {})});
             if (row.appId) counts[row.appId] = (counts[row.appId] || 0) + 1;
@@ -41,6 +41,15 @@ function chooseWindow(windows, appId, output) {
     return rows[(active + 1) % rows.length];
 }
 
+// A malformed reply for a known service invalidates that service only;
+// never display stale radio or battery state as though it were confirmed.
+function updateDeviceRecords(records, value) {
+    if (!value || value.kind !== "device" ||
+            !["network", "bluetooth", "power"].includes(value.service)) return records;
+    const record = decodeDevice(value);
+    return Object.assign({}, records, {[value.service]: record ? record.value : null});
+}
+
 function decodeDevice(record) {
     if (!record || record.version !== 1 || record.kind !== "device" ||
             !["network", "bluetooth", "power"].includes(record.service) || typeof record.ok !== "boolean") return null;
@@ -58,6 +67,8 @@ function decodeDevice(record) {
         if (!(bt === null || (bt && typeof bt.enabled === "boolean")) || !Array.isArray(value.btDevices) ||
             !value.btDevices.every(row => row && typeof row.address === "string" && /^(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/.test(row.address)
                 && typeof row.name === "string" && typeof row.connected === "boolean")) return null;
+        const addresses = value.btDevices.map(row => row.address.toUpperCase());
+        if (new Set(addresses).size !== addresses.length) return null;
         return {service: "bluetooth", value: {bluetooth: bt, btDevices: value.btDevices}};
     }
     const b = value.battery;

@@ -113,8 +113,23 @@ test("standard foreign toplevel list is strictly read-only", () => {
     assert.equal(result.activeAppId,"");
     assert.equal(context.dockAction(result.windows,"firefox","",result.capabilities),null);
     assert.equal(context.canWindowAction(w,"close",result.capabilities),false);
-    for (const patch of [{active:true},{output:"DP-1"},{fullscreen:true},{id:"0xabc"},{id:"ext-toplevel:0"}])
+    for (const patch of [{active:true},{output:"DP-1"},{workspace:1},{fullscreen:true},{id:"0xabc"},{id:"ext-toplevel:0"}])
         assert.equal(decode({...v,windows:[{...w,...patch}]}),null);
     assert.equal(decode({...v,capabilities:["window-list","window-focus"]}),null);
     assert.equal(decode({...v,outputs:["DP-1"]}),null);
+});
+
+test("malformed known device records clear only that service", () => {
+    const wifi = {enabled:true,name:"home"};
+    const power = {battery:{present:true,plugged:false,percent:50}};
+    const state = {network:{wifi},power};
+    const plain = x => JSON.parse(JSON.stringify(x));
+    const invalid = {version:1,kind:"device",service:"network",ok:true,value:{wifi:{enabled:1,name:"home"}}};
+    assert.deepEqual(plain(context.updateDeviceRecords(state,invalid)),{network:null,power});
+    assert.deepEqual(plain(context.updateDeviceRecords(state,{...invalid,service:"unknown"})),state);
+    assert.deepEqual(plain(context.updateDeviceRecords(state,{...invalid,value:{wifi}})),state);
+    const bt = {address:"AA:BB:CC:DD:EE:FF",name:"headset",connected:true};
+    const duplicate = {version:1,kind:"device",service:"bluetooth",ok:true,
+        value:{bluetooth:{enabled:true},btDevices:[bt,{...bt,address:bt.address.toLowerCase()}]}};
+    assert.equal(context.decodeDevice(duplicate),null);
 });

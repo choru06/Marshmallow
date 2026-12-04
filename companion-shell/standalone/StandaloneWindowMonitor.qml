@@ -47,8 +47,7 @@ QtObject {
             snapshot = null; complete(false, "창 데몬 응답이 잘못되었습니다."); return;
         }
         if (value && value.kind === "device") {
-            const record = Logic.decodeDevice(value);
-            if (record) deviceRecords = Object.assign({}, deviceRecords, {[record.service]: record.value});
+            deviceRecords = Logic.updateDeviceRecords(deviceRecords, value);
             return;
         }
         if (value && value.kind === "action") {
@@ -59,8 +58,13 @@ QtObject {
             }
             return;
         }
+        const previousBackend = snapshot ? snapshot.backend : "";
         snapshot = Logic.decode(line);
-        if (snapshot) failures = 0;
+        if (snapshot) {
+            failures = 0;
+            if (pending && previousBackend && previousBackend !== snapshot.backend)
+                complete(false, "컴포지터가 변경되었습니다. 창 작업을 다시 확인하세요.");
+        }
         if (!snapshot) complete(false, value && value.error === "window-protocol-unavailable" ? "컴포지터 창 관리 프로토콜 또는 권한을 확인하세요." : "컴포지터 연결이 끊겼습니다.");
     }
     function send(verb, rows, owner, workspace) {
