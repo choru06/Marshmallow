@@ -893,6 +893,47 @@ Item {
             compare(sample.style.resolved.motionBlur, 0);
             compare(loader.active, false);
         }
+        function test_local_gesture_practice_uses_real_release_policy_without_actions() {
+            const preview=part("motionPreview");
+            preview.mode="gesture";
+            preview.gestureKind="local";
+            waitForRendering(studio);
+            const stage=part("motionLocalGesturePractice");
+            show(stage);
+            verify(stage.visible && !part("motionGestureInput").visible);
+            stage.kind="three";
+            const x=stage.width/2-25,y=stage.height/2;
+            const touch=touchEvent(stage);
+            touch.press(0,stage,x-24,y).press(1,stage,x+24,y).press(2,stage,x,y+24).commit();
+            touch.move(0,stage,x+26,y).move(1,stage,x+74,y).move(2,stage,x+50,y+24).commit();
+            tryCompare(stage,"candidate",1);
+            compare(stage.completed,0);
+            touch.release(0,stage,x+26,y).stationary(1).stationary(2).commit();
+            compare(stage.completed,0);
+            touch.release(1,stage,x+74,y).release(2,stage,x+50,y+24).commit();
+            tryCompare(stage,"completed",1);
+            compare(stage.result,1);
+            stage.kind="pair";
+            stage.simulate();
+            compare(stage.result,-1);
+            compare(stage.completed,2);
+            verify(stage.simulated);
+            stage.kind="corner";
+            config.setMotionOption("sheetCornerAction","close");
+            settleSettings();
+            stage.simulate();
+            compare(stage.result,1);
+            compare(stage.completed,3);
+            verify(part("motionLocalGestureFeedback").text.includes("패널 닫기"));
+            compare(preview.mode,"gesture");
+            config.setOption("reducedMotion",true);
+            settleSettings();
+            stage.simulate();
+            compare(stage.completed,4);
+            preview.gestureKind="swipe";
+            compare(stage.visible,false);
+            verify(part("motionGestureInput").visible);
+        }
         function test_two_finger_preview_returns_on_shared_clock() {
             const preview = part("motionPreview");
             preview.mode = "gesture";

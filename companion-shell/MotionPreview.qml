@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import "motion.js" as Motion
+import "gesture.js" as Gesture
 
 // A finite, interactive sample driven by the same motion resolver as the shell.
 Item {
@@ -13,6 +14,8 @@ Item {
     property string gestureScenario: "settle"
     property string gestureKind: "swipe"
     readonly property bool pinchMode: mode === "gesture" && gestureKind === "pinch"
+    readonly property bool practiceMode: mode === "gesture" && gestureKind === "local"
+    readonly property bool singleSwipeMode: mode === "gesture" && !pinchMode && !practiceMode
     onGestureKindChanged: reset(true)
     property bool compact: false
     property bool open: true
@@ -40,6 +43,7 @@ Item {
         if (releasePress) releasePress.stop();
         if (gesturePreview && gesturePreview.ready) gesturePreview.reset();
         if (pinchStage && pinchStage.ready) pinchStage.resetPose();
+        if (practice && practice.ready) practice.abort();
         demoPressed = false;
         if (showSample === true) open = true;
         if (sampleTransition && sampleTransition.initialized) sampleTransition.settle();
@@ -49,6 +53,7 @@ Item {
         releasePress.stop();
         if (mode === "gesture") {
             if (pinchMode) pinchStage.replay();
+            else if (practiceMode) practice.simulate();
             else gesturePreview.replay();
         } else if (mode === "press") {
             demoPressed = true;
@@ -93,7 +98,7 @@ Item {
             Layout.fillWidth: true
             visible: preview.mode === "gesture"
             label: "제스처 실험"
-            options: [["swipe", "한 손가락"], ["pinch", "두 손가락"]]
+            options: [["swipe", "한 손가락"], ["pinch", "두 손가락"], ["local", "실제 판정"]]
             current: preview.gestureKind
             onChosen: value => preview.gestureKind = value
         }
@@ -101,7 +106,7 @@ Item {
             objectName: "motionGestureChannels"
             theme: preview.theme
             Layout.fillWidth: true
-            visible: preview.mode === "gesture"
+            visible: preview.mode === "gesture" && !preview.practiceMode
             label: "제스처 영역"
             options: [["sheet", "패널"], ["dock", "독"], ["launcher", "앱"], ["notifications", "알림"]]
             current: preview.gestureChannel
@@ -111,11 +116,21 @@ Item {
             objectName: "motionGestureScenarios"
             theme: preview.theme
             Layout.fillWidth: true
-            visible: preview.mode === "gesture" && !preview.pinchMode
+            visible: preview.singleSwipeMode
             label: "체험 동작"
             options: [["settle", "복귀"], ["exit", "퇴장"]]
             current: preview.gestureScenario
             onChosen: value => preview.gestureScenario = value
+        }
+        Segmented {
+            objectName: "motionLocalGestureKinds"
+            theme: preview.theme
+            Layout.fillWidth: true
+            visible: preview.practiceMode
+            label: "실제 셸 판정 연습"
+            options: [["pair","두 손가락"],["three","세 손가락"],["corner","모서리"]]
+            current: practice.kind
+            onChosen: value => practice.kind=value
         }
         Rectangle {
             id: stage
@@ -214,7 +229,7 @@ Item {
                 theme: preview.theme
                 style: motion
                 scenario: preview.gestureScenario
-                visible: preview.mode === "gesture" && !preview.pinchMode
+                visible: preview.singleSwipeMode
             }
             Item {
                 id: pinchStage
@@ -334,6 +349,152 @@ Item {
                     onEnabledChanged: if (!enabled) pinchStage.resetPose()
                 }
             }
+            Item {
+                id: practice
+                objectName: "motionLocalGesturePractice"
+                anchors.fill: parent
+                visible: preview.practiceMode
+                property bool ready: false
+                property string kind: "pair"
+                property var session: Gesture.pairIdle()
+                property int contactCount: 0
+                property int result: 0
+                property int completed: 0
+                property bool simulated: false
+                readonly property int candidate: session.candidate
+                readonly property bool touchReady: visible && preview.theme.touchGesturesEnabled !== false
+                    && width>=168 && height>=144
+                readonly property var recipe: Motion.resolve(preview.theme,"sheet")
+                function abort() {
+                    // Do not allow a mode or policy edit to promote an
+                    // existing contact sequence into the new recognizer.
+                    session=contactCount>0 ? Gesture.pairBlocked() : Gesture.pairIdle();
+                    result=0;
+                    simulated=false;
+                }
+                function actionFor(direction) {
+                    if(kind==="corner") return recipe.sheetCornerAction;
+                    if(kind==="three") return direction<0?recipe.sheetThreeLeftAction:recipe.sheetThreeRightAction;
+                    return direction<0?recipe.sheetPinchInAction:recipe.sheetPinchOutAction;
+                }
+                function actionLabel(direction) {
+                    const key=actionFor(direction);
+                    return ({close:"패널 닫기",back:"뒤로가기",apps:"앱 보관함",windows:"열린 창",controls:"제어 센터"})[key]
+                        || "미지정";
+                }
+                function update(points) {
+                    contactCount=points.length;
+                    if(!touchReady) { abort(); return; }
+                    const next=kind==="corner"?Gesture.cornerUpdate(session,points,1,width,height)
+                        : kind==="three"?Gesture.tripleUpdate(session,points):Gesture.pairUpdate(session,points);
+                    session=next;
+                    if(points.length && session.stage==="waiting") result=0;
+                    if(next.action!==0){ result=next.action; completed++; }
+                }
+                function simulate() {
+                    if(!touchReady||contactCount>0) return;
+                    abort();
+                    simulated=true;
+                    const x=width/2-24,y=height/2;
+                    if(kind==="corner"){
+                        update([{id:0,x:16,y:height-16}]);
+                        update([{id:0,x:58,y:height-58}]);
+                    }else if(kind==="three"){
+                        update([{id:0,x:x-24,y:y},{id:1,x:x+24,y:y},{id:2,x:x,y:y+24}]);
+                        update([{id:0,x:x+26,y:y},{id:1,x:x+74,y:y},{id:2,x:x+50,y:y+24}]);
+                    }else{
+                        update([{id:0,x:x-30,y:y},{id:1,x:x+30,y:y}]);
+                        update([{id:0,x:x-10,y:y},{id:1,x:x+10,y:y}]);
+                    }
+                    update([]);
+                }
+                Component.onCompleted: ready=true
+                onKindChanged: if(ready) abort()
+                onWidthChanged: if(ready) abort()
+                onHeightChanged: if(ready) abort()
+                onTouchReadyChanged: if(ready && !touchReady) abort()
+                Text {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.top: parent.top
+                    anchors.topMargin: 8
+                    width: parent.width-16
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                    text: practice.kind==="corner"?"왼쪽 아래에서 오른쪽 위로":practice.kind==="three"?"세 손가락을 함께 좌우로":"두 손가락을 오므리거나 벌리기"
+                    color: preview.theme.ink
+                    font.family: preview.theme.fontFamily
+                    font.pixelSize: preview.theme.typeScale.caption
+                }
+                Row {
+                    anchors.centerIn: parent
+                    spacing: 10
+                    Repeater {
+                        model: practice.kind==="corner"?1:practice.kind==="three"?3:2
+                        Rectangle {
+                            required property int index
+                            width: 32; height: 32; radius: 16
+                            color: index<practice.contactCount?preview.theme.berry:preview.theme.paper
+                            border.width: 2
+                            border.color: preview.theme.berry
+                            // Static state feedback also works in reduced motion.
+                            opacity: practice.session.stage==="blocked"?0.4:1
+                        }
+                    }
+                }
+                Rectangle {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.bottom: feedback.top
+                    anchors.bottomMargin: 8
+                    width: Math.min(160,parent.width-20)
+                    height: 5; radius: 3
+                    color: preview.theme.paper
+                    Rectangle {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        width: Math.abs(practice.session.progress)*parent.width
+                        height: parent.height; radius: 3
+                        color: preview.theme.berry
+                    }
+                }
+                Text {
+                    id: feedback
+                    objectName: "motionLocalGestureFeedback"
+                    anchors.bottom: parent.bottom
+                    anchors.bottomMargin: 8
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: parent.width-12
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                    text: practice.session.stage==="blocked"?"취소 · 모두 놓으세요"
+                        : practice.candidate!==0?"놓아서 판정 · "+practice.actionLabel(practice.candidate)
+                        : practice.result!==0?(practice.simulated?"예시 판정 · ":"판정 성공 · ")+practice.actionLabel(practice.result)
+                        : "접촉 "+practice.contactCount+" · 실제 동작 없음"
+                    color: preview.theme.ink
+                    font.family: preview.theme.fontFamily
+                    font.pixelSize: preview.theme.typeScale.caption
+                }
+                MultiPointTouchArea {
+                    objectName: "motionLocalGestureInput"
+                    anchors.fill: parent
+                    enabled: practice.touchReady
+                    mouseEnabled: false
+                    minimumTouchPoints: 1
+                    onTouchUpdated: points => {
+                        if(practice.contactCount===0 && points.length>0){
+                            practice.simulated=false;
+                            practice.result=0;
+                        }
+                        practice.update(Array.from(points,p=>({id:p.pointId,x:p.x,y:p.y})));
+                    }
+                    onCanceled: points => {
+                        practice.contactCount=0;
+                        practice.abort();
+                    }
+                    onEnabledChanged: if(!enabled){
+                        practice.contactCount=0;
+                        practice.abort();
+                    }
+                }
+            }
             Button {
                 id: sampleButton
                 objectName: "motionPressSample"
@@ -367,7 +528,7 @@ Item {
         ColumnLayout {
             id: inspector
             objectName: "motionCurveInspector"
-            visible: preview.mode === "gesture" && !preview.pinchMode
+            visible: preview.singleSwipeMode
             Layout.fillWidth: true
             spacing: 6
             readonly property var trace: gesturePreview.trace
