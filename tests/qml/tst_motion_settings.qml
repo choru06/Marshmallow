@@ -156,6 +156,32 @@ Item {
             compare(editor.handleCount,4);
             fuzzyCompare(editor.points[1],-0.1,0.02);
         }
+        function test_independent_timeline_track_edit_and_link_history() {
+            config.setMotionOption("curve","timeline");
+            settleSettings();
+            const editor=part("motionCustomCurveEditor"), input=part("motionCurveEditorInput");
+            const master=editor.points.slice();
+            editor.trackAxis="x";
+            compare(editor.points,master);
+            show(input);
+            mousePress(input,editor.plotX(master[0]),editor.plotY(master[1]));
+            mouseMove(input,editor.plotX(0.1),editor.plotY(-0.15),30,Qt.LeftButton);
+            mouseRelease(input,editor.plotX(0.1),editor.plotY(-0.15));
+            settleSettings();
+            verify(editor.independent);
+            compare(editor.points[0],master[0]);
+            fuzzyCompare(editor.points[1],-0.15,0.02);
+            editor.trackAxis="master";
+            compare(editor.points,master);
+            editor.trackAxis="x";
+            tap("motionTimelineTrackLink");
+            compare(editor.independent,false);
+            compare(editor.points,master);
+            config.undoMotion();
+            settleSettings();
+            verify(editor.independent);
+            fuzzyCompare(editor.points[1],-0.15,0.02);
+        }
         function test_custom_bezier_editor_commits_control_points_together() {
             config.setMotionOption("curve", "custom");
             settleSettings();

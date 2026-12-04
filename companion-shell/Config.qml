@@ -1048,16 +1048,16 @@ Scope {
         });
         return setOption("motionOverrides", Motion.normalizeOverrides(overrides));
     }
-    function setMotionTimeline(points) {
+    function setMotionTimeline(points, axis, operation, index) {
         if (!Array.isArray(points) || points.length < 2 || points.length > 12
                 || points.length % 2 !== 0 || !points.every(Number.isFinite)) return false;
-        const handles = Motion.canonicalTimeline(points);
-        const overrides = Object.assign({}, currentOptions().motionOverrides, {timelineCount: handles.length/2});
-        for (let i = 0; i < handles.length/2; i++) {
-            overrides["timelineTime"+(i+1)] = handles[2*i];
-            overrides["timelineValue"+(i+1)] = handles[2*i+1];
-        }
-        return setOption("motionOverrides", Motion.normalizeOverrides(overrides));
+        if (axis !== undefined && axis !== "master" && !Motion.timelineAxisKey(axis)) return false;
+        const overrides = Motion.timelineEdit(currentOptions(), points, axis || "master", operation, index);
+        return overrides !== null && setOption("motionOverrides", overrides);
+    }
+    function linkMotionTimeline(axis) {
+        const key = Motion.timelineAxisKey(axis);
+        return !!key && setMotionOption("timeline"+key+"Mode", "auto");
     }
     function setCustomBezier(points) {
         if (!Array.isArray(points) || points.length !== 4 || !points.every(Number.isFinite)) return false;

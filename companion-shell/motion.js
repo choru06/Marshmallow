@@ -34,6 +34,24 @@ var controls = [
     { key: "stagger", label: "차례로 나타나기", description: "앱 카드 사이의 간격입니다. 전체 대기는 180ms 이하입니다.", min: 0, max: 60, step: 5, defaultValue: 18, unit: "ms", group: "전환" },
     { key: "gestureMass", label: "기계 스프링 질량", description: "기계 스프링 모델에서 높은 값은 더 느리고 묵직한 움직임입니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
     { key: "gestureStiffness", label: "기계 스프링 강성", description: "기계 스프링 모델에서 높은 값은 더 빠른 복원력을 제공합니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
+    { key: "timelineXValue1", label: "가로 이동 키 1", description: "공통 시간축의 독립 위치 값입니다.", min: -0.3, max: 1.3, step: 0.01, defaultValue: 0.28, unit: "", group: "가로 이동 트랙" },
+    { key: "timelineXValue2", label: "가로 이동 키 2", description: "공통 시간축의 독립 위치 값입니다.", min: -0.3, max: 1.3, step: 0.01, defaultValue: 0.75, unit: "", group: "가로 이동 트랙" },
+    { key: "timelineXValue3", label: "가로 이동 키 3", description: "공통 시간축의 독립 위치 값입니다.", min: -0.3, max: 1.3, step: 0.01, defaultValue: 1.04, unit: "", group: "가로 이동 트랙" },
+    { key: "timelineXValue4", label: "가로 이동 키 4", description: "공통 시간축의 독립 위치 값입니다.", min: -0.3, max: 1.3, step: 0.01, defaultValue: 1.02, unit: "", group: "가로 이동 트랙" },
+    { key: "timelineXValue5", label: "가로 이동 키 5", description: "공통 시간축의 독립 위치 값입니다.", min: -0.3, max: 1.3, step: 0.01, defaultValue: 1.005, unit: "", group: "가로 이동 트랙" },
+    { key: "timelineXValue6", label: "가로 이동 키 6", description: "공통 시간축의 독립 위치 값입니다.", min: -0.3, max: 1.3, step: 0.01, defaultValue: 1, unit: "", group: "가로 이동 트랙" },
+    { key: "timelineYValue1", label: "세로 이동 키 1", description: "공통 시간축의 독립 위치 값입니다.", min: -0.3, max: 1.3, step: 0.01, defaultValue: 0.28, unit: "", group: "세로 이동 트랙" },
+    { key: "timelineYValue2", label: "세로 이동 키 2", description: "공통 시간축의 독립 위치 값입니다.", min: -0.3, max: 1.3, step: 0.01, defaultValue: 0.75, unit: "", group: "세로 이동 트랙" },
+    { key: "timelineYValue3", label: "세로 이동 키 3", description: "공통 시간축의 독립 위치 값입니다.", min: -0.3, max: 1.3, step: 0.01, defaultValue: 1.04, unit: "", group: "세로 이동 트랙" },
+    { key: "timelineYValue4", label: "세로 이동 키 4", description: "공통 시간축의 독립 위치 값입니다.", min: -0.3, max: 1.3, step: 0.01, defaultValue: 1.02, unit: "", group: "세로 이동 트랙" },
+    { key: "timelineYValue5", label: "세로 이동 키 5", description: "공통 시간축의 독립 위치 값입니다.", min: -0.3, max: 1.3, step: 0.01, defaultValue: 1.005, unit: "", group: "세로 이동 트랙" },
+    { key: "timelineYValue6", label: "세로 이동 키 6", description: "공통 시간축의 독립 위치 값입니다.", min: -0.3, max: 1.3, step: 0.01, defaultValue: 1, unit: "", group: "세로 이동 트랙" },
+    { key: "timelineScaleValue1", label: "크기 키 1", description: "공통 시간축의 독립 위치 값입니다.", min: -0.3, max: 1.3, step: 0.01, defaultValue: 0.28, unit: "", group: "크기 트랙" },
+    { key: "timelineScaleValue2", label: "크기 키 2", description: "공통 시간축의 독립 위치 값입니다.", min: -0.3, max: 1.3, step: 0.01, defaultValue: 0.75, unit: "", group: "크기 트랙" },
+    { key: "timelineScaleValue3", label: "크기 키 3", description: "공통 시간축의 독립 위치 값입니다.", min: -0.3, max: 1.3, step: 0.01, defaultValue: 1.04, unit: "", group: "크기 트랙" },
+    { key: "timelineScaleValue4", label: "크기 키 4", description: "공통 시간축의 독립 위치 값입니다.", min: -0.3, max: 1.3, step: 0.01, defaultValue: 1.02, unit: "", group: "크기 트랙" },
+    { key: "timelineScaleValue5", label: "크기 키 5", description: "공통 시간축의 독립 위치 값입니다.", min: -0.3, max: 1.3, step: 0.01, defaultValue: 1.005, unit: "", group: "크기 트랙" },
+    { key: "timelineScaleValue6", label: "크기 키 6", description: "공통 시간축의 독립 위치 값입니다.", min: -0.3, max: 1.3, step: 0.01, defaultValue: 1, unit: "", group: "크기 트랙" },
     { key: "timelineCount", label: "내부 키 개수", description: "1–6개 내부 키프레임. 시작·끝은 고정합니다.", min: 1, max: 6, step: 1, defaultValue: 3, unit: "", group: "다중 키프레임" },
     { key: "timelineTime1", label: "키 1 · 시간", description: "이웃 키와 최소 0.04 간격을 유지합니다.", min: 0.04, max: 0.96, step: 0.01, defaultValue: 0.22, unit: "", group: "다중 키프레임" },
     { key: "timelineValue1", label: "키 1 · 위치", description: "정규화된 위치입니다.", min: -0.3, max: 1.3, step: 0.01, defaultValue: 0.28, unit: "", group: "다중 키프레임" },
@@ -114,6 +132,9 @@ var controls = [
 ];
 
 var choices = [
+    { key: "timelineXMode", label: "가로 이동 트랙", options: [{ id: "auto", label: "공통 곡선" }, { id: "independent", label: "독립 곡선" }] },
+    { key: "timelineYMode", label: "세로 이동 트랙", options: [{ id: "auto", label: "공통 곡선" }, { id: "independent", label: "독립 곡선" }] },
+    { key: "timelineScaleMode", label: "크기 트랙", options: [{ id: "auto", label: "공통 곡선" }, { id: "independent", label: "독립 곡선" }] },
     { key: "sheetPinchInAction", label: "패널 두 손가락 오므리기", options: [
         { id: "auto", label: "사용 안 함" }, { id: "close", label: "패널 닫기" },
         { id: "back", label: "뒤로가기" }
@@ -1124,6 +1145,68 @@ function shapePreservingCurve(handles) {
     }
     return out;
 }
+var timelineAxes = ["x", "y", "scale"];
+function timelineAxisKey(axis) {
+    return axis === "x" ? "X" : axis === "y" ? "Y" : axis === "scale" ? "Scale" : "";
+}
+function timelineTrackHandles(settings, axis) {
+    var points = timelineHandles(settings), key = timelineAxisKey(axis);
+    if (!key || value(settings, "timeline"+key+"Mode") !== "independent") return points;
+    for (var i=0; i<points.length/2; i++)
+        points[i*2+1] = value(settings, "timeline"+key+"Value"+(i+1));
+    return points;
+}
+// The selected timeline axis owns values, never times. Master key insertion
+// samples each independent curve at the same time; removal shifts all tracks
+// together. A single normalized override map is persisted by Config.
+function timelineEdit(settings, points, axis, operation, index) {
+    var old = timelineHandles(settings), next = canonicalTimeline(points);
+    var overrides = Object.assign({}, settings && settings.motionOverrides || {});
+    var key = timelineAxisKey(axis);
+    if (key) {
+        if (next.length !== old.length) return null;
+        overrides["timeline"+key+"Mode"] = "independent";
+        for (var i=0;i<next.length/2;i++)
+            overrides["timeline"+key+"Value"+(i+1)] = next[i*2+1];
+        return normalizeOverrides(overrides);
+    }
+    var count = next.length/2;
+    if (operation === "insert" || operation === "remove") {
+        var oldCount = old.length/2;
+        if (!Number.isInteger(index) || index<0 || index>=(operation==="insert"?count:oldCount)
+            || count!==oldCount+(operation==="insert"?1:-1)) return null;
+        timelineAxes.forEach(function(a) {
+            var k = timelineAxisKey(a);
+            if (value(settings,"timeline"+k+"Mode")!=="independent") return;
+            var p = timelineTrackHandles(settings,a), values = [];
+            for(var j=0;j<p.length/2;j++) values.push(p[j*2+1]);
+            if(operation==="insert") {
+                var curve=timelineCurve(p), segment=index*6, left=index===0?0:p[(index-1)*2];
+                var right=index===oldCount?1:p[index*2];
+                var t=bounded((next[index*2]-left)/(right-left),0.5,0,1), u=1-t;
+                var y0=index===0?0:curve[segment-1];
+                var y=u*u*u*y0+3*u*u*t*curve[segment+1]+3*u*t*t*curve[segment+3]+t*t*t*curve[segment+5];
+                values.splice(index,0,y);
+            } else values.splice(index,1);
+            for(var j=0;j<values.length;j++) overrides["timeline"+k+"Value"+(j+1)]=values[j];
+        });
+    }
+    overrides.timelineCount=count;
+    for(var i=0;i<count;i++) {
+        overrides["timelineTime"+(i+1)]=next[2*i];
+        overrides["timelineValue"+(i+1)]=next[2*i+1];
+    }
+    return normalizeOverrides(overrides);
+}
+function timelineTransitionTracks(settings, channel, spatial) {
+    if (!spatial || (channel!=="dock" && channel!=="sheet") || value(settings,"curve")!=="timeline") return {};
+    var result={};
+    timelineAxes.forEach(function(axis) {
+        if(value(settings,"timeline"+timelineAxisKey(axis)+"Mode")==="independent")
+            result[axis]=timelineCurve(timelineTrackHandles(settings,axis));
+    });
+    return result;
+}
 function timelineCurve(handles) {
     return shapePreservingCurve(canonicalTimeline(handles));
 }
@@ -1277,6 +1360,7 @@ function resolve(settings, channel) {
         gestureExitFactor: value(settings, "gestureExitFactor"),
         ambientAmplitude: spatial && !economy && value(settings, "ambientEnabled") ? Math.min(0.08, 0.03 * strength * base.ambient * dessert.ambient) : 0,
         staggerMs: spatial ? value(settings, "stagger") * base.stagger * dessert.stagger : 0,
+        transitionTracks: timelineTransitionTracks(settings, channel, spatial),
         durations: durations, curves: curves
     };
 }

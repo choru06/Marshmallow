@@ -219,6 +219,44 @@ Item {
             verify(r.curves.exit.type !== "timeline");
             verify(Motion.resolve(Object.assign({},theme,{reducedMotion:true}),"sheet").curves.enter.type !== "timeline");
         }
+        function test_independent_timeline_tracks_share_keys_and_keep_role_isolation() {
+            let settings = {motionOverrides:{curve:"timeline"}};
+            const base = Motion.timelineHandles(settings);
+            let x = base.slice();
+            x[1] = -0.2; x[3] = 1.2;
+            settings.motionOverrides = Motion.timelineEdit(settings,x,"x");
+            compare(Motion.timelineTrackHandles(settings,"x"),x);
+            compare(Motion.timelineTrackHandles(settings,"y"),base);
+            let r = Motion.resolve(settings,"dock");
+            compare(r.transitionTracks.x,Motion.timelineCurve(x));
+            compare(r.transitionTracks.y,undefined);
+            compare(Motion.resolve(settings,"notifications").transitionTracks,{});
+            compare(Motion.resolve(Object.assign({},settings,{reducedMotion:true}),"sheet").transitionTracks,{});
+            const added = Motion.addTimelineKey(base);
+            settings.motionOverrides = Motion.timelineEdit(settings,added.points,"master","insert",added.index/2);
+            let expanded = Motion.timelineTrackHandles(settings,"x");
+            compare(expanded.length,8);
+            expanded.splice(added.index,2);
+            compare(expanded,x);
+            settings.motionOverrides = Motion.timelineEdit(settings,base,"master","remove",added.index/2);
+            compare(Motion.timelineTrackHandles(settings,"x"),x);
+            compare(Motion.importRecipe(Motion.exportRecipe(settings,"tracks")).motionOverrides,settings.motionOverrides);
+            const theme = config({speed:0.5,motionOverrides:Object.assign({},settings.motionOverrides,
+                {entryStyle:"slide",exitStyle:"sink",transitionMomentum:1,dockFactor:2})});
+            const style = createTemporaryObject(styleFactory,root,{theme:theme,channel:"dock"});
+            const pose = createTemporaryObject(transitionFactory,root,{style:style,shown:false});
+            compare(style.transitionCurve("exit","x"),style.bezierCurve("exit"));
+            pose.shown=true;
+            tryVerify(()=>pose.ordinaryPhase>0.02 && pose.ordinaryPhase<0.9,1000);
+            compare(pose.ordinaryCurves[1],Motion.timelineCurve(x));
+            const expected=(pose.ordinaryTo[1]-pose.ordinaryFrom[1])*Motion.splineSlope(pose.ordinaryCurves[1],pose.ordinaryPhase)*1000/pose.ordinaryDuration;
+            fuzzyCompare(pose.ordinaryVelocities()[1],expected,0.000001);
+            const before=[pose.reveal,pose.poseX,pose.poseY,pose.poseScale];
+            pose.shown=false;
+            compare([pose.reveal,pose.poseX,pose.poseY,pose.poseScale],before);
+            verify(pose.kineticActive);
+            tryCompare(pose,"running",false,2500);
+        }
         function test_custom_bezier_is_monotone_in_time_and_respects_roles() {
             const settings = {motionOverrides: {curve: "custom", curveX1: 0.9, curveX2: 0.1, curveY1: -0.3, curveY2: 1.3}};
             const points = Motion.customBezier(settings);

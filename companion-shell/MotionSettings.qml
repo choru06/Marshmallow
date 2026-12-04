@@ -51,7 +51,7 @@ Item {
         return (base ? base.label : "마시멜로") + " · " + (dessert ? dessert.label : "마시멜로");
     }
     function positionControl(key) {
-        return ["motionStrength", "motionDistance", "elasticity", "damping", "stretch", "pressDepth", "follow", "stagger", "gestureMass", "gestureStiffness", "gestureDampingRatio", "gestureNonlinearDamping", "curveX1", "curveY1", "curveX2", "curveY2", "keyframeTime1", "keyframeValue1", "keyframeTime2", "keyframeValue2", "gestureHorizontalSpring", "gestureVerticalSpring", "gestureScaleSpring", "gestureRotationSpring", "pinchRebound", "sheetBackPreview", "sheetSharedElement", "pressRipple", "gestureElevation", "gestureParallax", "liquidBridge", "motionBlur", "gestureVelocityDeformation", "notificationExpandReveal", "widgetReflow", "transitionMomentum", "islandMorphMomentum", "islandContentBlend", "gestureDeformation", "gestureMomentum", "gestureSpring", "springFrequency", "gestureResistance", "gestureBoundarySoftness", "gestureCollision", "gestureSettleFactor", "gestureVelocitySmoothing", "pinchZoom", "pinchTwist", "pinchPan", "gestureDistanceTiming", "gestureVelocityTiming", "gestureExitFactor"].includes(key) || /Gesture(Spring|Resistance)$/.test(key) || /^timeline(?:Count|Time[1-6]|Value[1-6])$/.test(key);
+        return ["motionStrength", "motionDistance", "elasticity", "damping", "stretch", "pressDepth", "follow", "stagger", "gestureMass", "gestureStiffness", "gestureDampingRatio", "gestureNonlinearDamping", "curveX1", "curveY1", "curveX2", "curveY2", "keyframeTime1", "keyframeValue1", "keyframeTime2", "keyframeValue2", "gestureHorizontalSpring", "gestureVerticalSpring", "gestureScaleSpring", "gestureRotationSpring", "pinchRebound", "sheetBackPreview", "sheetSharedElement", "pressRipple", "gestureElevation", "gestureParallax", "liquidBridge", "motionBlur", "gestureVelocityDeformation", "notificationExpandReveal", "widgetReflow", "transitionMomentum", "islandMorphMomentum", "islandContentBlend", "gestureDeformation", "gestureMomentum", "gestureSpring", "springFrequency", "gestureResistance", "gestureBoundarySoftness", "gestureCollision", "gestureSettleFactor", "gestureVelocitySmoothing", "pinchZoom", "pinchTwist", "pinchPan", "gestureDistanceTiming", "gestureVelocityTiming", "gestureExitFactor"].includes(key) || /Gesture(Spring|Resistance)$/.test(key) || /^timeline(?:Count|Time[1-6]|(?:X|Y|Scale)?Value[1-6])$/.test(key);
     }
     function inputControl(key) {
         return key === "gestureDistanceSensitivity" || key === "gestureFlickSensitivity" || key === "gestureHoldDuration"
@@ -373,6 +373,8 @@ Item {
         visible: (groupName !== "사용자 곡선" || Recipes.value(studio.options, "curve") === "custom")
             && (groupName !== "키프레임" || Recipes.value(studio.options, "curve") === "keyframes")
             && (groupName !== "다중 키프레임" || Recipes.value(studio.options, "curve") === "timeline")
+            && (!["가로 이동 트랙","세로 이동 트랙","크기 트랙"].includes(groupName)
+                || (curveEditor.timelineMode && curveEditor.independent && groupName === curveEditor.trackGroup))
             && (!studio.changedOnly || studio.changedControls.some(control => control.group === groupName))
         Layout.fillWidth: true
         spacing: 8
@@ -382,7 +384,7 @@ Item {
             Repeater {
                 model: Recipes.controls.filter(control => {
                     if (control.group !== controlGroup.groupName) return false;
-                    const match = /^timeline(?:Time|Value)([1-6])$/.exec(control.key);
+                    const match = /^timeline(?:Time|(?:X|Y|Scale)?Value)([1-6])$/.exec(control.key);
                     return !match || Number(match[1]) <= Recipes.value(studio.options, "timelineCount");
                 })
                 MotionSlider { required property var modelData; definition: modelData }
@@ -539,7 +541,7 @@ Item {
                         text: "변경된 숫자 설정이 없습니다. 위쪽의 방식 선택은 계속 표시됩니다."
                     }
                     Repeater {
-                        model: studio.tuningOpen ? Recipes.choices : []
+                        model: studio.tuningOpen ? Recipes.choices.filter(choice => !/^timeline(?:X|Y|Scale)Mode$/.test(choice.key)) : []
                         ColumnLayout {
                             id: choiceRow
                             required property var modelData
@@ -570,6 +572,31 @@ Item {
                             }
                         }
                     }
+                    Segmented {
+                        objectName: "motionTimelineTrackSelector"
+                        visible: studio.tuningOpen && curveEditor.timelineMode
+                        theme: studio.theme
+                        Layout.fillWidth: true
+                        label: "애니메이션 트랙"
+                        options: [["master","공통"],["x","X"],["y","Y"],["scale","크기"]]
+                        current: curveEditor.trackAxis
+                        onChosen: axis => curveEditor.trackAxis = axis
+                    }
+                    RowLayout {
+                        visible: curveEditor.timelineMode && curveEditor.trackAxis !== "master" && studio.tuningOpen
+                        Layout.fillWidth: true
+                        TouchButton {
+                            objectName: "motionTimelineTrackLink"
+                            theme: studio.theme
+                            Layout.fillWidth: true
+                            text: curveEditor.independent ? "공통 곡선 연결" : "독립 곡선 만들기"
+                            enabled: curveEditor.enabled && !curveEditor.draft
+                            onClicked: {
+                                if (curveEditor.independent) studio.theme.linkMotionTimeline(curveEditor.trackAxis);
+                                else studio.theme.setMotionTimeline(curveEditor.points,curveEditor.trackAxis);
+                            }
+                        }
+                    }
                     Item {
                         id: curveEditor
                         objectName: "motionCustomCurveEditor"
@@ -584,25 +611,31 @@ Item {
                         property var draft: null
                         property int grabbed: -1
                         property int selectedHandle: -1
-                        readonly property var points: draft || (timelineMode ? Recipes.timelineHandles(studio.options)
+                        property string trackAxis: "master"
+                        onTrackAxisChanged: { cancelEdit(); selectedHandle = -1; }
+                        readonly property bool independent: trackAxis !== "master"
+                            && Recipes.value(studio.options,"timeline"+Recipes.timelineAxisKey(trackAxis)+"Mode")==="independent"
+                        readonly property string trackGroup: trackAxis === "x" ? "가로 이동 트랙"
+                            : trackAxis === "y" ? "세로 이동 트랙" : "크기 트랙"
+                        readonly property var points: draft || (timelineMode ? Recipes.timelineTrackHandles(studio.options,trackAxis)
                             : keyframeMode ? Recipes.keyframeHandles(studio.options) : Recipes.customBezier(studio.options))
                         readonly property int handleCount: keyframeMode ? points.length / 2 : 2
                         readonly property var spline: timelineMode ? Recipes.timelineCurve(points)
                             : keyframeMode ? Recipes.keyframeCurve(points) : points
                         function addKey() {
-                            if (!timelineMode || handleCount >= 6 || draft) return;
+                            if (!timelineMode || trackAxis !== "master" || handleCount >= 6 || draft) return;
                             const added = Recipes.addTimelineKey(points);
                             if (added.index < 0) return;
                             selectedHandle = added.index;
-                            studio.theme.setMotionTimeline(added.points);
+                            studio.theme.setMotionTimeline(added.points,"master","insert",added.index/2);
                         }
                         function removeKey() {
-                            if (!timelineMode || handleCount <= 1 || draft) return;
+                            if (!timelineMode || trackAxis !== "master" || handleCount <= 1 || draft) return;
                             const next = points.slice();
                             const index = selectedHandle >= 0 && selectedHandle < next.length ? selectedHandle : next.length-2;
                             next.splice(index,2);
                             selectedHandle = Math.min(index,next.length-2);
-                            studio.theme.setMotionTimeline(next);
+                            studio.theme.setMotionTimeline(next,"master","remove",index/2);
                         }
                         readonly property real plotLeft: 20
                         readonly property real plotRight: Math.max(plotLeft + 1, width - 20)
@@ -617,8 +650,8 @@ Item {
                             const next = draft.slice();
                             const rawX = Math.round(100 * (px - plotLeft) / (plotRight - plotLeft)) / 100;
                             const rawY = Math.round(100 * (1.3 - 1.6 * (py - plotTop) / (plotBottom - plotTop))) / 100;
-                            next[grabbed] = timelineMode
-                                ? Recipes.bounded(rawX, next[grabbed], grabbed > 0 ? next[grabbed-2]+0.04 : 0.04,
+                            next[grabbed] = timelineMode && trackAxis !== "master" ? next[grabbed]
+                                : timelineMode ? Recipes.bounded(rawX, next[grabbed], grabbed > 0 ? next[grabbed-2]+0.04 : 0.04,
                                     grabbed+2 < next.length ? next[grabbed+2]-0.04 : 0.96)
                                 : keyframeMode
                                   ? Recipes.bounded(rawX, 0.25, grabbed === 0 ? 0.1 : 0.55, grabbed === 0 ? 0.45 : 0.9)
@@ -702,7 +735,7 @@ Item {
                             onReleased: mouse => {
                                 if (curveEditor.grabbed < 0 || !curveEditor.draft) return;
                                 curveEditor.editPoint(mouse.x, mouse.y);
-                                if (curveEditor.timelineMode) studio.theme.setMotionTimeline(curveEditor.draft);
+                                if (curveEditor.timelineMode) studio.theme.setMotionTimeline(curveEditor.draft,curveEditor.trackAxis);
                                 else if (curveEditor.keyframeMode) studio.theme.setMotionKeyframes(curveEditor.draft.slice(0, 4));
                                 else studio.theme.setCustomBezier(curveEditor.draft.slice(0, 4));
                                 curveEditor.cancelEdit();
@@ -711,7 +744,7 @@ Item {
                         }
                     }
                     RowLayout {
-                        visible: curveEditor.visible && curveEditor.timelineMode
+                        visible: curveEditor.visible && curveEditor.timelineMode && curveEditor.trackAxis === "master"
                         Layout.fillWidth: true
                         TouchButton {
                             objectName: "motionTimelineAdd"
@@ -733,7 +766,9 @@ Item {
                     Caption {
                         visible: curveEditor.visible
                         text: curveEditor.timelineMode
-                            ? "내부 키 " + curveEditor.handleCount + "/6 · 키 추가는 가장 넓은 간격, 삭제는 선택 키 또는 마지막 키. 시간 간격 0.04 이상."
+                            ? (curveEditor.trackAxis === "master"
+                                ? "내부 키 " + curveEditor.handleCount + "/6 · 키 추가는 가장 넓은 간격, 삭제는 선택 키 또는 마지막 키. 시간 간격 0.04 이상."
+                                : "공통 시간축에 연결된 위치 트랙입니다. 세로로 끌어 독립 곡선을 편집하세요. 독·패널 진입에 적용됩니다.")
                             : curveEditor.keyframeMode
                             ? "두 내부 키프레임을 끌어 위치와 시각을 지정하세요. 시작·끝 고정, 구간 사이 속도 연속."
                             : "두 점을 끌거나 아래 숫자 슬라이더를 조절하세요. 진입·복귀·정착에 적용하고 퇴장·페이드·제스처 물리 모델은 유지합니다."

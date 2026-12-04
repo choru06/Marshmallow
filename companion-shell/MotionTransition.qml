@@ -43,11 +43,12 @@ Item {
     property var ordinaryFrom: []
     property var ordinaryTo: []
     property var ordinaryCurve: []
+    property var ordinaryCurves: []
 
     function ordinaryVelocities() {
         if (!movement.running || ordinaryDuration <= 0) return [0, 0, 0, 0];
-        const slope = Motion.splineSlope(ordinaryCurve, ordinaryPhase) * 1000 / ordinaryDuration;
-        return ordinaryFrom.map((from, i) => (ordinaryTo[i] - from) * slope);
+        return ordinaryFrom.map((from, i) => (ordinaryTo[i] - from)
+            * Motion.splineSlope(ordinaryCurves[i] || ordinaryCurve, ordinaryPhase) * 1000 / ordinaryDuration);
     }
     // A terminal input signal and its deferred release form one presentation.
     // Keep the surface alive between the two, including a cancelled dock reveal.
@@ -122,9 +123,11 @@ Item {
         // before dependent QML bindings have updated their old role/target.
         const role = shown ? "enter" : "exit";
         if (!kinetic || !style.spatial) {
-            for (const animation of [progressAnimation, xAnimation, yAnimation, scaleAnimation]) {
-                animation.duration = style.duration(role);
-                animation.easing.bezierCurve = style.bezierCurve(role);
+            const animations = [progressAnimation, xAnimation, yAnimation, scaleAnimation];
+            const axes = ["master","x","y","scale"];
+            for (let i=0; i<animations.length; i++) {
+                animations[i].duration = style.duration(role);
+                animations[i].easing.bezierCurve = style.transitionCurve(role, axes[i]);
             }
         }
         progressAnimation.to = shown ? 1 : 0;
@@ -144,6 +147,7 @@ Item {
             ordinaryFrom = [reveal, poseX, poseY, poseScale];
             ordinaryTo = [progressAnimation.to, xAnimation.to, yAnimation.to, scaleAnimation.to];
             ordinaryCurve = style.bezierCurve(role).slice();
+            ordinaryCurves = ["master","x","y","scale"].map(axis => style.transitionCurve(role,axis).slice());
             ordinaryDuration = style.spatial && style.resolved.transitionMomentum > 0
                 ? progressAnimation.duration : 0;
             ordinaryPhase = 0;

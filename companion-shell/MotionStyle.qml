@@ -76,6 +76,11 @@ QtObject {
         return (resolved.curves[role] || resolved.curves.settle).points;
     }
 
+    function transitionCurve(role, axis) {
+        return role === "enter" && resolved.transitionTracks[axis]
+            ? resolved.transitionTracks[axis] : bezierCurve(role);
+    }
+
     // Return immutable numbers, never mutate another QML animation's
     // easing value type from a pointer-handler callback.
     function dragResponse(distance, detent, anchor) {
