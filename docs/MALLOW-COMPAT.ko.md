@@ -1,0 +1,102 @@
+# Mallow Compat — 통합 앱 호환성 실행 계층
+
+2026-12-04 · 개발 후보 / Phase 0
+
+목표: 사용자가 운영체제나 실행 엔진 이름을 몰라도 앱을 찾고 열 수 있는 마시멜로.
+호환 엔진은 독립적으로 설치/교체하고, 앱 실행과 설치/권한/테마/창/IME/AI 지원을 구분한다.
+모든 프로그램이 작동한다는 보장은 하지 않는다.
+
+## 기존 개발과 연결
+
+검토 기준 main 4c5c224, 20개 브랜치, PR #1–#17. #9–#17은 열려 있다.
+#1/#5/#7/#8은 merged, #2/#3/#4/#6은 별도 통합 후 closed (각 최신 변경이 모두 들어갔다고 가정하지 않는다).
+backup/pre-author-rewrite는 복구용이며 기능의 base로 사용하지 않는다.
+
+- [#17 기술 전략](https://github.com/choru06/Marshmallow/pull/17)의 APP-C01~03 및 IME-C01~03을 구현 백로그의 근거로 삼는다. 특히 docs/research/APP-COMPATIBILITY-AND-INPUT.ko.md의 실행/테마/AI capability 분리를 유지한다. #17 전체를 merge하거나 해당 연구 문서를 복제하지 않는다.
+- [#9 RDP](https://github.com/choru06/Marshmallow/pull/9)는 실제 Windows 호스트 연결에 사용한다. 새로운 FreeRDP 클라이언트를 만들지 않는다. Wine 실패 시 사용자에게 원격 실행을 선택하도록 한다.
+- [#10](https://github.com/choru06/Marshmallow/pull/10), [#11](https://github.com/choru06/Marshmallow/pull/11), [#12](https://github.com/choru06/Marshmallow/pull/12), [#13](https://github.com/choru06/Marshmallow/pull/13)에서 Launcher/doctor/설정/IME 등 공유 파일을 변경 중이다. Phase 0에서는 기존 셸, 앱 실험실, 설치 파일을 변경하지 않는다.
+- [#14](https://github.com/choru06/Marshmallow/pull/14)는 refactor/standalone 대상. 실행 계획은 compositor와 독립적으로 유지하고 창 활성화/닫기/작업공간은 기존 backend capability에 의존한다.
+- [#15 AI](https://github.com/choru06/Marshmallow/pull/15)와 [#16 MallowKit](https://github.com/choru06/Marshmallow/pull/16)의 승인형 intent 및 UI 계약을 사용한다. AI에 임의 명령, 파일 실행, 패키지 설치 권한을 주지 않는다. UI 연결 전에는 native intent 제공 없음.
+- 기존 [AppLauncher](../companion-shell/app-launch/integration.md)의 native DesktopEntry 실행 및 Qt/GTK3 외형 경로를 보존한다. 외형 프로필과 실행 환경 프로필을 별개 데이터로 유지한다.
+
+## 현재 구현: 명시적으로 선택한 로컬 런타임 호출
+
+Linux + Python 3.9 이상. 필요한 엔진을 배포판 또는 신뢰하는 upstream 경로에서 별도로 설치한다.
+진단은 명령 존재 여부만 확인한다. 버전·GPU·Android 초기화·실제 설치·창 표시·로그인 상태는 검증하지 않는다.
+plan은 읽기 전용이며 run만 명시적으로 선택한 대상을 실행한다. 예시 파일/앱 ID는 실제 소유한 앱으로 바꾼다.
+
+    python3 -B -m apps.compat doctor
+    mkdir -m 700 "$HOME/mallow-example-prefix"
+    python3 -B -m apps.compat plan auto "/path/to/app.exe" --prefix "$HOME/mallow-example-prefix"
+    python3 -B -m apps.compat run wine "/path/to/app.exe" --prefix "$HOME/mallow-example-prefix"
+    python3 -B -m apps.compat plan wine "/path/to/setup.msi" --prefix "$HOME/mallow-example-prefix"
+    python3 -B -m apps.compat plan auto "/path/to/app.apk"
+    python3 -B -m apps.compat run android com.example.app
+    python3 -B -m apps.compat run flatpak org.kde.krita
+    python3 -B -m apps.compat run snap example
+    python3 -B -m apps.compat plan steam 12345
+    python3 -B -m apps.compat plan appimage "/path/to/app.AppImage"
+
+| 대상 | 현재 경로 | 필요 조건 및 제한 |
+| --- | --- | --- |
+| Windows EXE/MSI | Wine, 명시적 prefix | 해당 앱의 API·아키텍처·런타임 지원 필요. MSI는 설치 작업. Wine 자체가 prefix 초기화 가능 |
+| Android APK/앱 ID | Waydroid app install/launch | 이미 사용자가 구성한 Android 환경. binder/kernel/ABI/GPU/session, 앱별 GMS·DRM 제한 |
+| Flatpak | flatpak run | 설치된 앱 및 적합한 runtime |
+| Snap | snap run | 배포판 지원과 설치된 앱 |
+| Steam | steam -applaunch | Steam이 native/Proton을 선택; 임의 EXE를 Proton으로 보내지 않음 |
+| AppImage | 실행 파일 직접 호출 | ELF/AI marker, 실행 권한, 아키텍처/FUSE 등 조건; 헤더는 신뢰 검증이 아님 |
+| Linux native | 기존 AppLauncher | 기존 XDG precedence, DesktopEntry 및 DBusActivatable 흐름 |
+
+파일 확장자는 자동 분류의 힌트일 뿐이다. apk/msi의 plan은 설치임을 표시한다. run은 파일을 실제 실행하거나 설치하며 신뢰하는 파일만 사용한다. EXE도 설치 프로그램일 수 있다. 비공유 prefix는 설정 분리를 돕지만 샌드박스가 아니다. 이 후보는 prefix 파일 시스템 내부 접근이나 Wine의 Z: 매핑을 제한하지 않는다. APK 설치도 별도의 Android 앱 권한을 요구할 수 있다. 명령 인수 배열을 사용하며 shell eval, 자동 다운로드, sudo, chmod, 레지스트리 수정을 하지 않는다. 단, 호출된 엔진 자체의 정상 동작(예: Steam 업데이트, Wine prefix 초기화)을 차단하는 것은 아니다. 파일은 검사 후 실행 사이에 변할 수 있으므로 공격자 제어 디렉터리의 파일을 신뢰하지 않는다. 실행 프로세스의 종료 코드는 앱 창이 나타나거나 기능이 정상이라는 증거가 아니다.
+
+## 목표 구조
+
+    기존 앱 보관함 / MallowKit 앱 센터
+       -> 사용자 명시 선택 / 파일 종류 / 설치된 앱 ID
+       -> AppRecord + CapabilityMatrix + RuntimeProfile
+       -> Mallow Compat planner (읽기 전용)
+       -> 사용자 확인 (설치/권한/환경 변경)
+       -> runtime adapter + supervisor
+       -> KDE / standalone 창 backend
+
+공통 AppRecord는 내부 UUID, exact desktop ID 또는 Android package ID, 출처, 엔진/버전, runtime profile ID를 갖는다. ID namespace로 동일 앱 이름/동일 desktop ID의 충돌을 방지한다. runtime profile에는 engine-specific allowlist 설정만 둔다. 임의 명령, 임의 환경 변수, 자동 fallback 실행은 허용하지 않는다. 실제 런타임/창/파일/IME/테마/펜/GPU/AI/DRM의 지원 여부를 독립적으로 기록하고 테스트 환경과 증거를 남긴다. 앱 목록을 검색한 것만으로 앱을 실행하지 않는다.
+
+상태 계약: unknown → command-found → prerequisites-checked → user-confirmed → starting → invocation-returned / failed / cancelled → (실제 신호가 있을 때만) ready. 공유 서비스와 외부 앱을 임의로 종료하거나 재시도하지 않는다. 실패한 호출의 결과가 불명확할 때 재실행을 자동으로 제안하지 않고 상태를 재조회한다. Phase 0은 command-found와 계획 및 호출 종료 코드까지만 제공한다.
+
+## 구현 순서와 수용 기준
+
+| 단계 | 기능 | 출시 gate |
+| --- | --- | --- |
+| 0 | 독립 Python planner/CLI, 진단, 단위 회귀 검사 | 파일/ID/prefix 검증, dry-run 부작용 없음, no shell, root 차단 |
+| 1 | MallowKit 앱 센터, Wine prefix 생성·관리·복구, Waydroid 상태/설치·앱 카탈로그 | 사용자 확인, 설치 진행률, session 준비 신호, XDG 사용자 폴더 보호, 앱별 제거/백업, 엔진 미설치 안내 |
+| 2 | AppLauncher/독/검색/MIME 연결, 앱별 recipe 및 실제 테스트 DB | 기존 앱 스타일/고정 목록 유지, exact ID, 한글 IME, 파일 권한, 48px 터치/좁은 창, #9~#16 통합 CI |
+| 3 | Wine/DXVK/VKD3D, Gamescope, Bottles/Lutris·Steam 연동, 버전별 엔진 공급 | GPU/드라이버별 실측, 32/64비트, 앱별 Wine 버전, 아티팩트 서명/해시 및 라이선스 검토, 이전 버전으로 rollback |
+| 4 | Distrobox/Podman 등 다른 Linux userspace, Box64/FEX(ARM), QEMU/KVM/libvirt | 호스트/게스트 ABI 및 권한 검증, rootless 기본·파일 공유 명시 승인, 실제 VM/원격 Windows는 별도 계층 |
+| 5 | 기존 #9 기반 원격 Windows, 선택적 다른 원격/웹앱, 레거시 DOSBox/ScummVM | 원격 인증/권한/포커스/복구; 라이선스 있는 게스트와 앱만 사용; 로컬/원격을 명확히 표시 |
+
+Darling(macOS CLI 등 일부) 및 기타 연구용 시스템은 실험 후보로만 검토한다. iOS/macOS 상용 GUI 앱 전체 실행, 커널 드라이버·보안 모듈·DRM·anti-cheat 우회는 약속하지 않는다. 격리된 VM이나 실제 원격 OS가 더 적합하면 사용자에게 별도 선택지를 제공한다. 자체 Wine/Waydroid 포크나 모든 upstream 바이너리를 기본 배포물에 포함하는 방식은 피한다. 재배포가 필요한 구성 요소마다 라이선스·상표·소스 제공·공급망 검증을 별도로 처리한다.
+
+## 대표 실기기 테스트 후보
+
+| 영역 | 후보 | 실제 검증 |
+| --- | --- | --- |
+| 창/입력 | Wine Notepad, 사용자 제공 Windows 앱 | 실행·종료·한글·파일 열기·HiDPI |
+| 창작 | Blender/Krita native, 사용자 보유 Windows 3D 앱 | GPU·펜 압력·파일 입출력·플러그인·안정성, native 우선 |
+| 게임 | 사용자 소유 Steam 게임 | Proton 버전·GPU·전체화면·컨트롤러, anti-cheat 조건 |
+| Android | 테스트용 공개 APK 및 설치 패키지 | 설치·실행·멀티윈도·회전·IME·권한 |
+| 장애 | runtime 없음/잘못된 ID/손상 파일/세션 미초기화 | 오류·취소·재시도·데이터 보존 |
+
+모든 위 항목은 미실측이다. 자동 검사는 실제 런타임이나 그래픽 세션을 설치/실행하지 않으며, 앱 호환성 결과를 주장하지 않는다.
+
+    python3 -B -m unittest discover -s apps/compat/tests -v
+
+## upstream 계약
+
+- https://www.winehq.org/ 및 배포판 Wine man page
+- https://docs.waydro.id/usage/waydroid-command-line-options
+- https://docs.waydro.id/usage/install-and-run-android-applications
+- https://docs.flatpak.org/en/latest/flatpak-command-reference.html
+- https://snapcraft.io/docs
+- https://github.com/ValveSoftware/Proton (Steam Play용; upstream 기여 정책 존중)
+- https://github.com/AppImage/AppImageSpec
+- https://specifications.freedesktop.org/desktop-entry-spec/latest/
