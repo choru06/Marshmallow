@@ -193,6 +193,25 @@ QtObject {
         self.accept({**SNAPSHOT,"sessionEpoch":1})
         self.assertTrue(prop(self.monitor,"ready"),"new daemon process may begin at epoch one")
 
+    def test_existing_workspace_move_requires_current_window_and_destination(self):
+        snapshot={**SNAPSHOT,"sessionEpoch":1,
+            "capabilities":SNAPSHOT["capabilities"]+["workspace-list","workspace-focus","window-move-workspace-ref"],
+            "windows":[{**ROW,"workspace":1}],
+            "workspaces":[{"id":"hyprland:1","index":1,"name":"1","output":"DP-1","active":True,"focused":True},
+                          {"id":"hyprland:2","index":2,"name":"2","output":"DP-1","active":False,"focused":False}]}
+        self.accept(snapshot)
+        for window,destination in (("0xabc","hyprland:1"),("0xabc","hyprland:3"),("0xdef","hyprland:2")):
+            self.assertFalse(call(self.monitor,"moveToWorkspace",window,destination,None))
+        self.assertTrue(call(self.monitor,"moveToWorkspace","0xabc","hyprland:2",None))
+        req=json.loads(prop(self.worker,"writes")[-1])
+        self.assertEqual(req["verb"],"move-workspace-ref")
+        self.assertEqual(req["workspaceRef"],"hyprland:2")
+        self.assertEqual(req["targets"],[{"id":"0xabc","appId":"firefox"}])
+        self.assertFalse(call(self.monitor,"focusWorkspace","hyprland:2",None))
+        self.accept({"version":1,"kind":"action","backend":"hyprland","sessionEpoch":1,
+                     "requestId":req["requestId"],"ok":True,"completed":1})
+        self.assertEqual(self.events[-1][:2],("move-workspace-ref",True))
+
     def test_workspace_focus_uses_existing_id_and_serializes_requests(self):
         snapshot={**SNAPSHOT,"sessionEpoch":1,"capabilities":SNAPSHOT["capabilities"]+["workspace-list","workspace-focus"],
                   "workspaces":[{"id":"hyprland:1","index":1,"name":"1","output":"DP-1","active":True,"focused":True},

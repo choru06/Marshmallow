@@ -112,7 +112,7 @@ Scope {
             if (owner !== scene) return;
             if (!ok) { scene.actionMessage = message; scene.showNotice(message); }
             else if (verb === "activate" && scene.page === "windows") scene.closeSheet();
-            else if (verb === "move-workspace") scene.showNotice("작업공간 이동 요청을 전달했습니다.");
+            else if (verb === "move-workspace" || verb === "move-workspace-ref") scene.showNotice("작업공간 이동 요청을 전달했습니다.");
             else if (verb === "focus-workspace") scene.showNotice("작업공간 전환 요청을 전달했습니다.");
         }
     }
@@ -646,6 +646,15 @@ Scope {
         if (standaloneMode && (["home", "shortcut", "settings", "notifier", "dnd"].includes(verb) || (verb === "session" && arg !== "lock" && (arg !== "logout" || !sessionActions.includes("logout"))))) {
             actionMessage = "이 독립 세션에서 아직 지원하지 않는 작업입니다.";
             return;
+        }
+        if (verb === "move-workspace-ref") {
+            if (!standaloneMode || !standaloneMonitor || !arg || typeof arg.id !== "string"
+                    || typeof arg.workspaceRef !== "string" || !taskMonitor.moveToWorkspace(arg.id,arg.workspaceRef,scene)) {
+                actionMessage = "작업공간 이동을 시작할 수 없습니다.";
+                return false;
+            }
+            actionMessage = "";
+            return true;
         }
         if (verb === "focus-workspace") {
             if (!standaloneMode || !standaloneMonitor || typeof arg !== "string" || !taskMonitor.focusWorkspace(arg,scene)) {

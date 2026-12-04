@@ -22,7 +22,7 @@ Item {
         onSignatureChanged: if (page.motionReady) page.finishMotion()
     }
     readonly property var layoutCapabilities: stateModel.standaloneWindowCapabilities || []
-    readonly property bool canArrange: layoutCapabilities.some(cap => ["window-maximize","window-fullscreen","window-snap-left","window-snap-right","window-move-workspace"].includes(cap))
+    readonly property bool canArrange: layoutCapabilities.some(cap => ["window-maximize","window-fullscreen","window-snap-left","window-snap-right","window-move-workspace","window-move-workspace-ref"].includes(cap))
     readonly property bool canActivateWindows: stateModel.standaloneMode !== true || layoutCapabilities.includes("window-focus")
     readonly property bool readOnlyList: stateModel.standaloneMode === true && layoutCapabilities.includes("window-list")
         && !canActivateWindows && !layoutCapabilities.includes("window-close") && !canArrange
@@ -41,8 +41,24 @@ Item {
         stateModel.runAction("focus-workspace",id);
     }
     readonly property bool canMoveWorkspace: stateModel.standaloneMode === true && layoutCapabilities.includes("window-move-workspace")
-    readonly property string workspaceSelection: selectedWindow ? String(selectedWindow.id) + ":" + String(selectedWindow.workspace || "") : ""
-    onWorkspaceSelectionChanged: if (workspaceField) workspaceField.text = ""
+    readonly property bool canMoveWorkspaceRef: stateModel.standaloneMode === true
+        && layoutCapabilities.includes("window-move-workspace-ref") && workspaceRows.length > 0
+    readonly property var workspaceDestinations: workspaceRows.filter(row=>Standalone.canMoveToWorkspace(
+        selectedWindow,workspaceRows,row.id,layoutCapabilities)).map(row=>({id:row.id,
+            label:(row.name || String(row.index)) + (row.output ? " · " + row.output : "")}))
+    property string chosenWorkspaceRef: ""
+    readonly property string workspaceSelection: selectedWindow ? String(selectedWindow.id) + ":" + String(selectedWindow.workspaceRef || selectedWindow.workspace || "") : ""
+    onWorkspaceSelectionChanged: {
+        if (workspaceField) workspaceField.text = "";
+        chosenWorkspaceRef = "";
+    }
+    onWorkspaceDestinationsChanged: if (!workspaceDestinations.some(row=>row.id===chosenWorkspaceRef)) chosenWorkspaceRef = ""
+    function moveToExistingWorkspace() {
+        if (!canMoveWorkspaceRef || stateModel.standaloneWindowBusy === true
+                || !Standalone.canMoveToWorkspace(selectedWindow,workspaceRows,chosenWorkspaceRef,layoutCapabilities)) return;
+        if (stateModel.runAction("move-workspace-ref",{id:selectedWindow.id,workspaceRef:chosenWorkspaceRef}) === true)
+            chosenWorkspaceRef = "";
+    }
     function moveSelectedWorkspace() {
         const target = Standalone.workspaceTarget(workspaceField.text);
         if (!canMoveWorkspace || stateModel.standaloneWindowBusy === true
@@ -765,6 +781,35 @@ Item {
                         plain: true
                         onClicked: if (page.selectedWindow) page.stateModel.runAction(modelData[0], page.selectedWindow.id)
                     }
+                }
+            }
+            RowLayout {
+                objectName: "windowWorkspaceDestinationRow"
+                Layout.fillWidth: true
+                visible: page.canMoveWorkspaceRef && page.selectedWindow !== null && page.workspaceDestinations.length > 0
+                ComboBox {
+                    id: workspaceDestination
+                    objectName: "windowWorkspaceDestination"
+                    Layout.fillWidth: true
+                    model: page.workspaceDestinations
+                    textRole: "label"
+                    valueRole: "id"
+                    currentIndex: page.workspaceDestinations.findIndex(row=>row.id===page.chosenWorkspaceRef)
+                    displayText: page.chosenWorkspaceRef ? currentText : qsTr("기존 작업공간 선택")
+                    enabled: page.stateModel.standaloneWindowBusy !== true
+                    Accessible.name: qsTr("이동할 기존 작업공간")
+                    onActivated: index => {
+                        page.chosenWorkspaceRef = page.workspaceDestinations[index].id;
+                    }
+                }
+                TouchButton {
+                    objectName: "windowWorkspaceMoveExisting"
+                    theme: page.theme
+                    text: qsTr("이동")
+                    plain: true
+                    enabled: page.stateModel.standaloneWindowBusy !== true
+                        && Standalone.canMoveToWorkspace(page.selectedWindow,page.workspaceRows,page.chosenWorkspaceRef,page.layoutCapabilities)
+                    onClicked: page.moveToExistingWorkspace()
                 }
             }
             RowLayout {

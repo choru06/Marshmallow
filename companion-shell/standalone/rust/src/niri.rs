@@ -82,7 +82,7 @@ fn normalize(windows: &Value, workspaces: &Value, outputs: &Value) -> io::Result
               "outputs":outputs,"capabilities":["window-list","active-window","output-list","window-focus","window-close"]});
     if complete && workspace_rows.len() <= 4096 {
         result["workspaces"] = json!(workspace_rows.into_values().collect::<Vec<_>>());
-        result["capabilities"].as_array_mut().unwrap().extend([json!("workspace-list"),json!("workspace-focus")]);
+        result["capabilities"].as_array_mut().unwrap().extend([json!("workspace-list"),json!("workspace-focus"),json!("window-move-workspace-ref")]);
     }
     Ok(result)
 }
@@ -97,14 +97,24 @@ fn action(verb: &str, id: &str, workspace: Option<i64>) -> io::Result<Value> {
     }
 }
 
-fn focus_request(id: &str) -> io::Result<Value> {
+fn reference_id(id: &str) -> io::Result<u64> {
     let raw = id.strip_prefix("niri:").ok_or_else(invalid)?;
     let number = raw.parse::<u64>().map_err(|_| invalid())?;
     if raw != number.to_string() { return Err(invalid()); }
-    Ok(json!({"Action":{"FocusWorkspace":{"reference":{"Id":number}}}}))
+    Ok(number)
+}
+fn focus_request(id: &str) -> io::Result<Value> {
+    Ok(json!({"Action":{"FocusWorkspace":{"reference":{"Id":reference_id(id)?}}}}))
+}
+fn move_request(window: &str, workspace: &str) -> io::Result<Value> {
+    Ok(json!({"Action":{"MoveWindowToWorkspace":{
+        "window_id":reference_id(window)?,"reference":{"Id":reference_id(workspace)?},"focus":false}}}))
 }
 
 impl WindowBackend for NiriBackend {
+    fn move_to_workspace(&self,window:&str,workspace:&str)->io::Result<()> {
+        if self.request(&move_request(window,workspace)?)? == json!("Handled") { Ok(()) } else { Err(invalid()) }
+    }
     fn focus_workspace(&self,id:&str)->io::Result<()> {
         if self.request(&focus_request(id)?)? == json!("Handled") { Ok(()) } else { Err(invalid()) }
     }
@@ -164,6 +174,9 @@ mod tests {
         assert_eq!(v["workspaces"][0]["id"],"niri:18446744073709551615");
         assert_eq!(v["windows"][0]["workspaceRef"],v["workspaces"][0]["id"]);
         assert_eq!(focus_request("niri:18446744073709551615").unwrap()["Action"]["FocusWorkspace"]["reference"]["Id"],json!(id));
+        assert_eq!(move_request("niri:4","niri:18446744073709551615").unwrap(),
+            json!({"Action":{"MoveWindowToWorkspace":{"window_id":4,"reference":{"Id":id},"focus":false}}}));
+        assert!(move_request("niri:4","hyprland:1").is_err());
         assert!(focus_request("niri:01").is_err());
         assert!(focus_request("niri:18446744073709551616").is_err());
     }

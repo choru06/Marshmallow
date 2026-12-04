@@ -139,6 +139,33 @@ Item {
             windowState.standaloneWindowCapabilities = ["window-focus"];
             tryCompare(part("windowLayoutBar"), "visible", false);
         }
+        function test_existing_workspace_move_keeps_opaque_destination_and_revalidates() {
+            root.height=650;
+            windowState.standaloneMode=true;
+            windowState.standaloneWindowCapabilities=["window-list","workspace-list","workspace-focus","window-move-workspace-ref"];
+            const a=windowRow("a"); a.workspaceRef="niri:1";
+            const b=windowRow("b"); b.workspaceRef="niri:2";
+            const rows=[{id:"niri:1",index:1,name:"one",output:"DP-1",active:true,focused:true},
+                {id:"niri:18446744073709551615",index:2,name:"two",output:"DP-1",active:false,focused:false}];
+            windowState.standaloneWorkspaces=rows;
+            open([a,b],"");
+            tryVerify(()=>focused("windowActivate-a"));
+            verify(part("windowWorkspaceDestinationRow").visible);
+            compare(page.workspaceDestinations.length,1);
+            const move=part("windowWorkspaceMoveExisting");
+            verify(!move.enabled);
+            page.chosenWorkspaceRef=rows[1].id;
+            verify(move.enabled);
+            mouseClick(move);
+            compare(lastCall().action,"move-workspace-ref");
+            compare(lastCall().argument.id,"a");
+            compare(lastCall().argument.workspaceRef,rows[1].id);
+            compare(page.chosenWorkspaceRef,"");
+            page.chosenWorkspaceRef=rows[1].id;
+            windowState.standaloneWorkspaces=[rows[0]];
+            tryCompare(page,"chosenWorkspaceRef","");
+            compare(windowState.calls.length,1);
+        }
         function test_workspace_strip_is_available_without_windows_and_gates_focus() {
             windowState.standaloneMode = true;
             windowState.standaloneWindowCapabilities = ["workspace-list","workspace-focus","window-list"];

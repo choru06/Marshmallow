@@ -203,3 +203,14 @@ test("workspace list isolates malformed optional data and preserves opaque IDs",
         assert.equal(result.windows.length,1);
     }
 });
+
+
+test("existing workspace move requires explicit distinct live target",()=>{
+    const row={workspaceRef:"niri:1"};
+    const rows=[{id:"niri:1"},{id:"niri:18446744073709551615"}];
+    const caps=["window-move-workspace-ref"];
+    assert.equal(context.canMoveToWorkspace(row,rows,rows[1].id,caps),true);
+    assert.equal(context.canMoveToWorkspace(row,rows,rows[0].id,caps),false);
+    assert.equal(context.canMoveToWorkspace(row,rows,"niri:2",caps),false);
+    assert.equal(context.canMoveToWorkspace(row,rows,rows[1].id,[]),false);
+});

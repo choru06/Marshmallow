@@ -76,6 +76,7 @@ pub trait WindowBackend: Send + Sync {
     fn dispatch(&self, _verb: &str, _id: &str, _workspace: Option<i64>) -> io::Result<()> { Err(invalid()) }
     fn next_change(&self, reader: &mut dyn BufRead) -> io::Result<()> { next_change(reader) }
     fn focus_workspace(&self, _id: &str) -> io::Result<()> { Err(invalid()) }
+    fn move_to_workspace(&self, _window: &str, _workspace: &str) -> io::Result<()> { Err(invalid()) }
     fn snapshot(&self) -> io::Result<Value>;
     fn subscribe(&self) -> io::Result<Box<dyn BufRead>>;
 }
@@ -248,6 +249,34 @@ fn guarded_action_reply(backend: &dyn WindowBackend, request: &Value, current: i
         if backend.focus_workspace(id).is_err() { return reply(false,"dispatch-failed",0); }
         return if current() { reply(true,"",1) } else { reply(false,"stale-session",1) };
     }
+    if verb == "move-workspace-ref" {
+        let Some(destination) = request["workspaceRef"].as_str().filter(|s| !s.is_empty() && s.len() <= 64) else {
+            return reply(false,"invalid-action",0);
+        };
+        if request["version"] != 1 || serial.is_none() || targets.len() != 1 || request.get("workspace").is_some() {
+            return reply(false,"invalid-action",0);
+        }
+        let (Some(id),Some(app)) = (targets[0]["id"].as_str(),targets[0]["appId"].as_str()) else {
+            return reply(false,"invalid-action",0);
+        };
+        if !current() { return reply(false,"stale-session",0); }
+        let Ok(snapshot) = backend.snapshot() else { return reply(false,"disconnected",0); };
+        if !snapshot["capabilities"].as_array().is_some_and(|caps| caps.iter().any(|c| c == "window-move-workspace-ref")) {
+            return reply(false,"unsupported-action",0);
+        }
+        if !snapshot["workspaces"].as_array().is_some_and(|rows| rows.iter().any(|w| w["id"] == destination)) {
+            return reply(false,"workspace-unavailable",0);
+        }
+        let Some(row) = snapshot["windows"].as_array().and_then(|rows| rows.iter().find(|w| w["id"] == id && w["appId"] == app)) else {
+            return reply(false,"window-closed",0);
+        };
+        if !current() { return reply(false,"stale-session",0); }
+        let same = row["workspaceRef"] == destination || (backend.name()=="hyprland" &&
+            hypr_workspace_id(destination).is_some_and(|n| row["workspace"] == n));
+        if same { return reply(true,"",1); }
+        if backend.move_to_workspace(id,destination).is_err() { return reply(false,"dispatch-failed",0); }
+        return if current() { reply(true,"",1) } else { reply(false,"stale-session",1) };
+    }
     if request.get("workspaceRef").is_some() { return reply(false,"invalid-action",0); }
     if request["version"] != 1 || serial.is_none() || targets.is_empty() || targets.len() > 16
         || (verb != "close" && targets.len() != 1) ||
@@ -305,6 +334,9 @@ fn guarded_action_reply(backend: &dyn WindowBackend, request: &Value, current: i
 }
 
 impl WindowBackend for HyprlandBackend {
+    fn move_to_workspace(&self, window: &str, workspace: &str) -> io::Result<()> {
+        self.dispatch("move-workspace",window,Some(hypr_workspace_id(workspace).ok_or_else(invalid)?))
+    }
     fn focus_workspace(&self, id: &str) -> io::Result<()> {
         let number = hypr_workspace_id(id).ok_or_else(invalid)?;
         let data = self.request_bytes(&format!("dispatch workspace {number}"))?;
@@ -325,7 +357,7 @@ impl WindowBackend for HyprlandBackend {
         // window control. Omit the capabilities until the next valid event.
         if let Ok(rows) = self.request("j/workspaces").and_then(|v| hypr_workspaces(&v,&monitors)) {
             snapshot["workspaces"] = rows;
-            snapshot["capabilities"].as_array_mut().unwrap().extend([json!("workspace-list"),json!("workspace-focus")]);
+            snapshot["capabilities"].as_array_mut().unwrap().extend([json!("workspace-list"),json!("workspace-focus"),json!("window-move-workspace-ref")]);
         }
         Ok(snapshot)
     }
@@ -433,6 +465,37 @@ mod tests {
         assert_eq!(session_action_reply(&backend,&req,||4)["error"],"stale-session");
         assert_eq!(session_action_reply(&backend,&req,||3)["completed"],1);
         req["workspaceRef"]=json!("hyprland:3");
+        assert_eq!(session_action_reply(&backend,&req,||3)["error"],"workspace-unavailable");
+        assert_eq!(backend.0.load(Ordering::SeqCst),1);
+    }
+
+    #[test]
+    fn workspace_move_ref_revalidates_window_destination_and_session() {
+        use std::sync::atomic::{AtomicU32,Ordering};
+        struct Fake(AtomicU32);
+        impl WindowBackend for Fake {
+            fn name(&self)->&'static str {"niri"}
+            fn snapshot(&self)->io::Result<Value>{Ok(json!({"capabilities":["window-move-workspace-ref"],
+                "workspaces":[{"id":"niri:1"},{"id":"niri:18446744073709551615"}],
+                "windows":[{"id":"niri:4","appId":"browser","workspaceRef":"niri:1"}]}))}
+            fn subscribe(&self)->io::Result<Box<dyn BufRead>>{Err(invalid())}
+            fn move_to_workspace(&self,w:&str,d:&str)->io::Result<()>{
+                assert_eq!(w,"niri:4");assert_eq!(d,"niri:18446744073709551615");
+                self.0.fetch_add(1,Ordering::SeqCst);Ok(())
+            }
+        }
+        let backend=Fake(AtomicU32::new(0));
+        let mut req=json!({"version":1,"requestId":1,"sessionEpoch":3,"verb":"move-workspace-ref",
+            "targets":[{"id":"niri:4","appId":"browser"}],"workspaceRef":"niri:1"});
+        assert_eq!(session_action_reply(&backend,&req,||3)["ok"],true);
+        assert_eq!(backend.0.load(Ordering::SeqCst),0);
+        req["workspaceRef"]=json!("niri:18446744073709551615");
+        assert_eq!(session_action_reply(&backend,&req,||4)["error"],"stale-session");
+        req["targets"][0]["appId"]=json!("different");
+        assert_eq!(session_action_reply(&backend,&req,||3)["error"],"window-closed");
+        req["targets"][0]["appId"]=json!("browser");
+        assert_eq!(session_action_reply(&backend,&req,||3)["ok"],true);
+        req["workspaceRef"]=json!("niri:3");
         assert_eq!(session_action_reply(&backend,&req,||3)["error"],"workspace-unavailable");
         assert_eq!(backend.0.load(Ordering::SeqCst),1);
     }

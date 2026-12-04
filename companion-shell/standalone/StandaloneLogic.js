@@ -13,7 +13,7 @@ function decode(line) {
         if (v.backend === "ext-toplevel" && (v.capabilities.length !== 1 || v.capabilities[0] !== "window-list" || v.outputs.length !== 0)) return null;
         const workspaceRows = decodeWorkspaces(v);
         const capabilities = v.capabilities.filter(cap => typeof cap === "string"
-            && (workspaceRows !== null || !["workspace-list","workspace-focus"].includes(cap)));
+            && (workspaceRows !== null || !["workspace-list","workspace-focus","window-move-workspace-ref"].includes(cap)));
         const counts = Object.create(null), seen = Object.create(null);
         let active = null;
         const windows = [];
@@ -187,6 +187,10 @@ function orderedWorkspaces(rows, output) {
 }
 function canFocusWorkspace(rows,id,caps) {
     return caps.includes("workspace-focus") && rows.some(row=>row.id===id && !row.focused);
+}
+function canMoveToWorkspace(row,rows,id,caps) {
+    return !!row && caps.includes("window-move-workspace-ref") && row.workspaceRef !== id
+        && rows.some(workspace=>workspace.id===id);
 }
 function validWorkspace(value) {
     return Number.isInteger(value) && value >= 1 && value <= 9999;

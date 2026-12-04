@@ -221,6 +221,22 @@ QtObject {
         catch (_) { stopUnresponsive("창 작업을 전달하지 못했습니다."); return false; }
         return true;
     }
+    function moveToWorkspace(windowId,id,owner) {
+        const row = windows.find(w=>w.id===windowId);
+        if (!ready || !helper.running || actionBusy || !Logic.canMoveToWorkspace(row,workspaces,id,capabilities)) return false;
+        serial = serial >= 2147483646 ? 1 : serial + 1;
+        pendingCount = 1;
+        pendingOwner = owner || null;
+        pendingVerb = "move-workspace-ref";
+        pending = serial;
+        const request = {version:1,requestId:serial,verb:"move-workspace-ref",
+            targets:[{id:row.id,appId:row.appId}],workspaceRef:id};
+        if (snapshot.sessionEpoch) request.sessionEpoch = snapshot.sessionEpoch;
+        deadline.restart();
+        try { helper.write(JSON.stringify(request) + "\n"); }
+        catch (_) { stopUnresponsive("작업공간 이동 요청을 전달하지 못했습니다."); return false; }
+        return true;
+    }
     function focusWorkspace(id, owner) {
         if (!ready || !helper.running || actionBusy || !Logic.canFocusWorkspace(workspaces,id,capabilities)) return false;
         serial = serial >= 2147483646 ? 1 : serial + 1;
