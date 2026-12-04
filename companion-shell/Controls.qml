@@ -39,7 +39,13 @@ Item {
     function displayGeometry(name) { return displayLayout.find(row=>row.name===name) || null; }
     readonly property var sessionActions: stateModel.sessionActions || []
     property bool logoutConfirmation: false
+    property bool suspendConfirmation: false
     Timer { id: logoutDeadline; interval: 15000; onTriggered: controls.logoutConfirmation = false }
+    Timer { id: suspendDeadline; interval: 15000; onTriggered: controls.suspendConfirmation = false }
+    onSessionActionsChanged: {
+        if (!sessionActions.includes("logout")) { logoutConfirmation=false; logoutDeadline.stop(); }
+        if (!sessionActions.includes("suspend")) { suspendConfirmation=false; suspendDeadline.stop(); }
+    }
     // System Settings modules offered by name, when installed.
     readonly property var systemPages: [["kcm_kscreen", "화면", "display"], ["kcm_networkmanagement", "인터넷", "wifi"],
                                         ["kcm_pulseaudio", "소리", "audio-volume-high"], ["kcm_bluetooth", "블루투스", "bluetooth"]]
@@ -47,7 +53,7 @@ Item {
     // Cards follow the roundness setting like every Group on this sheet.
     readonly property real cardRadius: typeof theme.surfaceRoundness === "number" ? theme.surfaceRoundness : theme.radius
 
-    onVisibleChanged: if (!visible) { radioDrawer.expanded = false; logoutConfirmation = false; logoutDeadline.stop(); }
+    onVisibleChanged: if (!visible) { radioDrawer.expanded = false; logoutConfirmation = false; logoutDeadline.stop(); suspendConfirmation=false; suspendDeadline.stop(); }
     onWifiChanged: if (!wifi && radioDrawer.isWifi) radioDrawer.expanded = false
     onBluetoothChanged: if (!bluetooth && !radioDrawer.isWifi) radioDrawer.expanded = false
 
@@ -929,13 +935,42 @@ Item {
                     }
                 }
             }
+            Group {
+                theme: controls.theme
+                visible: controls.suspendConfirmation && controls.sessionActions.includes("suspend")
+                Text {
+                    Layout.fillWidth: true
+                    Layout.margins: 12
+                    text: qsTr("화면을 잠근 뒤 컴퓨터 전체를 절전합니다. 다른 세션의 작업도 일시 중지됩니다.")
+                    wrapMode: Text.WordWrap
+                    color: controls.theme.ink
+                    font.pixelSize: controls.theme.typeScale.body
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    TouchButton { objectName:"cancelStandaloneSuspend"; theme:controls.theme; Layout.fillWidth:true; text:qsTr("취소"); plain:true; onClicked:{controls.suspendConfirmation=false; suspendDeadline.stop();} }
+                    TouchButton {
+                        objectName:"confirmStandaloneSuspend"
+                        theme:controls.theme
+                        Layout.fillWidth:true
+                        text:qsTr("잠금 및 절전")
+                        plain:true
+                        enabled:controls.sessionActions.includes("suspend")
+                        onClicked:{
+                            controls.suspendConfirmation=false;
+                            suspendDeadline.stop();
+                            controls.stateModel.runAction("session","suspend");
+                        }
+                    }
+                }
+            }
             // Plasma retains its own confirmation. Managed sessions use an explicit shell confirmation.
             RowLayout {
                 Layout.fillWidth: true
                 visible: controls.sessionActions.length > 0
                 spacing: 0
                 Repeater {
-                    model: [["lock", "잠금", "lock"], ["logout", "로그아웃", "logout"],
+                    model: [["lock", "잠금", "lock"], ["logout", "로그아웃", "logout"], ["suspend", "절전", "power"],
                             ["reboot", "다시 시작", "restart"], ["shutdown", "종료", "power"]]
                     Item {
                         id: leave
@@ -958,8 +993,12 @@ Item {
                                 label: leave.modelData[1]
                                 onClicked: {
                                     if (leave.modelData[0] === "logout" && controls.stateModel.standaloneMode === true) {
+                                        controls.suspendConfirmation=false; suspendDeadline.stop();
                                         controls.logoutConfirmation = true;
                                         logoutDeadline.restart();
+                                    } else if (leave.modelData[0] === "suspend" && controls.stateModel.standaloneMode === true) {
+                                        controls.logoutConfirmation=false; logoutDeadline.stop();
+                                        controls.suspendConfirmation=true; suspendDeadline.restart();
                                     } else controls.stateModel.runAction("session", leave.modelData[0]);
                                 }
                             }

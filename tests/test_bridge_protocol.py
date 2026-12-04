@@ -55,6 +55,38 @@ class BridgeProtocolTests(unittest.TestCase):
                 bridge.main(["session","logout"])
             self.assertEqual([call.args[0] for call in request.call_args_list],["probe","logout","logout"])
 
+    def test_suspend_context_checks_unique_owner_local_session_and_authorization(self):
+        path="/org/freedesktop/login1/session/_32"
+        with patch.object(bridge,"system_bus_scalar",side_effect=[":1.42",path,True,False,"yes"]) as bus:
+            self.assertEqual(bridge.suspend_context(),(":1.42",path))
+            self.assertEqual(bus.call_args.args[0][-1],"CanSuspend")
+        for replies in ([":1.42",path,False],[":1.42",path,True,True],[":1.42",path,True,False,"challenge"],["org.freedesktop.login1"]):
+            with patch.object(bridge,"system_bus_scalar",side_effect=replies):
+                self.assertIsNone(bridge.suspend_context())
+
+    def test_suspend_locks_first_and_rechecks_session_without_replaying(self):
+        context=(":1.42","/org/freedesktop/login1/session/_32")
+        with tempfile.TemporaryDirectory() as tmp:
+            env={"MARSHMALLOW_STANDALONE":"1","MARSHMALLOW_SESSION_CONTROL":str(Path(tmp)/"control")}
+            with patch.dict(os.environ,env,clear=True), patch.object(bridge,"standalone_locker",return_value=("swaylock","/usr/bin/swaylock")), patch.object(bridge,"managed_session_request",return_value=True):
+                with patch.object(bridge,"suspend_context",side_effect=[context,context]),patch.object(bridge,"lock_standalone") as lock,patch.object(bridge,"output") as output:
+                    def suspend(args,**kwargs):
+                        lock.assert_called_once()
+                        self.assertEqual(args[-3:],["Suspend","b","false"])
+                        self.assertIn(":1.42",args)
+                        return ""
+                    output.side_effect=suspend
+                    bridge.main(["session","suspend"])
+                    output.assert_called_once()
+                with patch.object(bridge,"suspend_context",side_effect=[context,None]),patch.object(bridge,"lock_standalone") as lock,patch.object(bridge,"output") as output:
+                    with self.assertRaises(bridge.BridgeError):
+                        bridge.main(["session","suspend"])
+                    lock.assert_called_once(); output.assert_not_called()
+                with patch.object(bridge,"suspend_context",return_value=context),patch.object(bridge,"lock_standalone",side_effect=bridge.BridgeError("lock-unconfirmed","failed")),patch.object(bridge,"output") as output:
+                    with self.assertRaises(bridge.BridgeError):
+                        bridge.main(["session","suspend"])
+                    output.assert_not_called()
+
     def test_standalone_pairing_probes_kwin_only_and_retries_pending(self):
         env = {"MARSHMALLOW_STANDALONE": "1", "MARSHMALLOW_COMPOSITOR": "kwin"}
         with patch.dict(os.environ, env, clear=True), patch.object(bridge, "pairing_available", side_effect=[None, True, False]) as pairing, patch.object(bridge, "standalone_locker", return_value=None):

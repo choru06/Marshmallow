@@ -82,6 +82,7 @@ Item {
             scene.standaloneDisplays = [];
             scene.standaloneScreens = [];
             controls.logoutConfirmation = false;
+            controls.suspendConfirmation = false;
             scene.notify = null;
             scene.page = "controls";
             scene.actionMessage = "";
@@ -396,6 +397,23 @@ Item {
             keyClick(Qt.Key_Space);
             tryCompare(scene, "actions", [{action:"session",value:"logout"}]);
             verify(!controls.logoutConfirmation);
+        }
+        function test_suspend_requires_fresh_confirmation_and_capability() {
+            scene.standaloneMode=true;
+            scene.sessionActions=["lock","logout","suspend"];
+            activate("session_suspend");
+            verify(controls.suspendConfirmation);
+            compare(scene.actions.length,0);
+            activate("cancelStandaloneSuspend");
+            verify(!controls.suspendConfirmation);
+            activate("session_suspend");
+            scene.sessionActions=["lock","logout"];
+            verify(!controls.suspendConfirmation);
+            scene.sessionActions=["lock","logout","suspend"];
+            activate("session_suspend");
+            activate("confirmStandaloneSuspend");
+            tryCompare(scene,"actions",[{action:"session",value:"suspend"}]);
+            verify(!controls.suspendConfirmation);
         }
         function test_power_profile_buttons_follow_supported_values() {
             scene.device = {powerProfile:"balanced",powerProfiles:["power-saver","balanced"]};

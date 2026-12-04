@@ -648,7 +648,7 @@ Scope {
         Qt.callLater(nextAction);
     }
     function runAction(verb, arg) {
-        if (standaloneMode && (["home", "shortcut", "settings", "notifier", "dnd"].includes(verb) || (verb === "session" && arg !== "lock" && (arg !== "logout" || !sessionActions.includes("logout"))))) {
+        if (standaloneMode && (["home", "shortcut", "settings", "notifier", "dnd"].includes(verb) || (verb === "session" && (!["lock","logout","suspend"].includes(arg) || !sessionActions.includes(arg))))) {
             actionMessage = "이 독립 세션에서 아직 지원하지 않는 작업입니다.";
             return;
         }
@@ -683,6 +683,15 @@ Scope {
             if (!standaloneMonitor || !taskMonitor.windowAction(verb, arg, scene))
                 actionMessage = "창 작업을 시작할 수 없습니다.";
             return;
+        }
+        // Power/session operations must never be queued for later delivery.
+        if (standaloneMode && verb === "session") {
+            if (action.running || action.mutationToken || actionQueue.length > 0 || deviceState.mutationBusy) {
+                actionMessage = "앞선 작업을 마친 뒤 다시 시도하세요.";
+                return false;
+            }
+            startAction(verb,arg);
+            return true;
         }
         if (action.running || action.mutationToken || actionQueue.length > 0 || deviceActionBlocked(verb)) {
             // Keep taps made while the helper is busy, such as repeated volume steps.
