@@ -20,6 +20,15 @@ ScrollView {
         flickable.cancelFlick();
         flickable.contentY = flickable.originY;
     }
+    // Map all four corners explicitly for rotation and nested transforms.
+    function verticalBounds(item, target) {
+        const corners = [item.mapToItem(target, 0, 0),
+                         item.mapToItem(target, item.width, 0),
+                         item.mapToItem(target, 0, item.height),
+                         item.mapToItem(target, item.width, item.height)];
+        const ys = corners.map(point => point.y);
+        return {top: Math.min(...ys), bottom: Math.max(...ys)};
+    }
     function ensureFocusVisible() {
         const scroll = flickable;
         const focused = focusedItem;
@@ -40,16 +49,16 @@ ScrollView {
 
         // Map the full rectangle: a scaled or rotated control's painted bounds
         // are not its untransformed height (e.g. an animated widget card).
-        const position = focused.mapToItem(canvas, 0, 0, focused.width, focused.height);
-        let top = position.y;
-        let bottom = top + position.height;
+        const position = verticalBounds(focused, canvas);
+        let top = position.top;
+        let bottom = position.bottom;
         // A nested editor has its own scrolling. Reveal its visible viewport,
         // not the entire JSON document inside it, and leave its cursor alone.
         for (ancestor = focused.parent; ancestor && ancestor !== canvas; ancestor = ancestor.parent) {
             if (ancestor.clip && ancestor.height > 0) {
-                const bounds = ancestor.mapToItem(canvas, 0, 0, ancestor.width, ancestor.height);
-                top = Math.max(top, bounds.y);
-                bottom = Math.min(bottom, bounds.y + bounds.height);
+                const bounds = verticalBounds(ancestor, canvas);
+                top = Math.max(top, bounds.top);
+                bottom = Math.min(bottom, bounds.bottom);
             }
         }
         if (!Number.isFinite(top) || !Number.isFinite(bottom) || bottom <= top) return;

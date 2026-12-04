@@ -83,7 +83,8 @@ Item {
         visible: root.panel === "transformed"
         Item {
             width: transformedScroll.availableWidth
-            height: 620
+            implicitHeight: 620
+            height: implicitHeight
             Button {
                 id: transformedButton
                 x: 10; y: 190
@@ -112,6 +113,7 @@ Item {
             appearanceScroll.scrollToTop();
             tallScroll.scrollToTop();
             transformedButton.scale = 2;
+            transformedButton.rotation = 0;
             transformedScroll.scrollToTop();
             wait(30);
         }
@@ -177,12 +179,21 @@ Item {
             wait(20);
             transformedButton.forceActiveFocus(Qt.TabFocusReason);
             function fullyVisible() {
-                const bounds = transformedButton.mapToItem(transformedScroll, 0, 0,
-                                                           transformedButton.width, transformedButton.height);
-                return bounds.y >= -1 && bounds.y + bounds.height <= transformedScroll.height + 1;
+                const button = transformedButton;
+                const corners = [button.mapToItem(transformedScroll, 0, 0),
+                                 button.mapToItem(transformedScroll, button.width, 0),
+                                 button.mapToItem(transformedScroll, 0, button.height),
+                                 button.mapToItem(transformedScroll, button.width, button.height)];
+                const ys = corners.map(point => point.y);
+                return Math.min(...ys) >= -1 && Math.max(...ys) <= transformedScroll.height + 1;
             }
+            verify(transformedScroll.flickable.contentHeight > transformedScroll.flickable.height);
             tryVerify(fullyVisible);
+            verify(transformedScroll.flickable.contentY > transformedScroll.flickable.originY);
             transformedButton.scale = 3;
+            tryVerify(fullyVisible);
+            transformedButton.scale = 1;
+            transformedButton.rotation = 60;
             tryVerify(fullyVisible);
         }
         function test_hidden_section_focus_does_not_override_scroll_to_top() {
