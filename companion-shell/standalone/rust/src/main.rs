@@ -3,13 +3,22 @@ mod services;
 
 use marshmallow_daemon::{session_action_reply, detect_backend, error_record, hyprland_path, stream, HyprlandBackend, WindowBackend, niri::NiriBackend, wayfire::WayfireBackend, kwin::KwinBackend, labwc::LabwcBackend, ext_toplevel::ExtToplevelBackend};
 use serde_json::Value;
-use std::{env, io::{self, BufRead, Read, Write}, path::{Path, PathBuf}, process::ExitCode, sync::{Arc, atomic::{AtomicU32, Ordering}}, thread, time::Duration};
+use std::{env, io::{self, BufRead, Read, Write}, path::{Path, PathBuf}, process::ExitCode, sync::{Arc, atomic::{AtomicU32, Ordering}}, thread, time::{Duration, Instant}};
 
 fn emit(value: &Value) -> io::Result<()> {
     let mut output = io::stdout().lock();
     serde_json::to_writer(&mut output, value).map_err(io::Error::other)?;
     output.write_all(b"\n")?;
     output.flush()
+}
+
+const RETRY_MIN: Duration = Duration::from_millis(250);
+const RETRY_MAX: Duration = Duration::from_secs(8);
+const STABLE_CONNECTION: Duration = Duration::from_secs(30);
+
+fn reconnect_delays(previous: Duration, stable: bool) -> (Duration, Duration) {
+    let wait = if stable { RETRY_MIN } else { previous.clamp(RETRY_MIN, RETRY_MAX) };
+    (wait, (wait * 2).min(RETRY_MAX))
 }
 
 fn run() -> io::Result<u8> {
@@ -101,12 +110,12 @@ fn run() -> io::Result<u8> {
     if devices {
         thread::spawn(move || services::run(emit,radio_receiver));
     }
-    let mut delay = Duration::from_millis(250);
+    let mut delay = RETRY_MIN;
     let mut epoch = 0u32;
     loop {
         epoch = epoch.checked_add(1).filter(|n| *n <= 2_147_483_647)
             .ok_or_else(|| io::Error::other("session epoch exhausted"))?;
-        let mut published = false;
+        let mut first_publish = None;
         let mut output_failed = false;
         let result = stream(backend.as_ref(), |value| {
             let mut record = value.clone();
@@ -114,7 +123,7 @@ fn run() -> io::Result<u8> {
             active_epoch.store(epoch, Ordering::SeqCst);
             let result = emit(&record);
             output_failed = result.is_err();
-            published = result.is_ok();
+            if result.is_ok() && first_publish.is_none() { first_publish = Some(Instant::now()); }
             result
         });
         active_epoch.store(0, Ordering::SeqCst);
@@ -126,10 +135,15 @@ fn run() -> io::Result<u8> {
             Err(error) if error.kind() == io::ErrorKind::InvalidData => "invalid-session-or-response",
             _ => "disconnected",
         };
-        emit(&error_record(name, code))?;
-        if published { delay = Duration::from_millis(250); }
-        thread::sleep(delay);
-        delay = (delay * 2).min(Duration::from_secs(8));
+        let mut record = error_record(name, code);
+        record["sessionEpoch"] = serde_json::json!(epoch);
+        emit(&record)?;
+        // A connection that publishes once then immediately drops is not
+        // healthy. Only a sustained connection resets the retry budget.
+        let stable = first_publish.is_some_and(|start| start.elapsed() >= STABLE_CONNECTION);
+        let (wait, next) = reconnect_delays(delay, stable);
+        thread::sleep(wait);
+        delay = next;
     }
 }
 
@@ -138,5 +152,20 @@ fn main() -> ExitCode {
         Ok(code) => ExitCode::from(code),
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(_) => ExitCode::FAILURE,
+    }
+}
+
+#[cfg(test)]
+mod reconnect_tests {
+    use super::*;
+    #[test]
+    fn flapping_connections_back_off_until_sustained_recovery() {
+        let mut delay = RETRY_MIN;
+        for millis in [250,500,1000,2000,4000,8000,8000] {
+            let (wait,next) = reconnect_delays(delay,false);
+            assert_eq!(wait,Duration::from_millis(millis));
+            delay = next;
+        }
+        assert_eq!(reconnect_delays(delay,true),(RETRY_MIN,RETRY_MIN*2));
     }
 }

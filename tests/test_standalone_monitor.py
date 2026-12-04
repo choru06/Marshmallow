@@ -174,6 +174,25 @@ QtObject {
         self.assertTrue(self.events[-1][1])
         self.assertEqual(len(prop(self.worker,"writes")),2)
 
+    def test_retired_epochs_cannot_restore_snapshot_or_clear_new_connection(self):
+        self.accept({**SNAPSHOT,"sessionEpoch":1})
+        self.accept({"version":1,"backend":"hyprland","ok":False,"error":"disconnected","sessionEpoch":1})
+        self.assertFalse(prop(self.monitor,"ready"))
+        self.accept({**SNAPSHOT,"sessionEpoch":1})
+        self.assertFalse(prop(self.monitor,"ready"))
+        self.accept({**SNAPSHOT,"sessionEpoch":2})
+        self.assertTrue(prop(self.monitor,"ready"))
+        self.accept({"version":1,"backend":"hyprland","ok":False,"error":"disconnected","sessionEpoch":1})
+        self.assertTrue(prop(self.monitor,"ready"))
+        self.accept({**SNAPSHOT,"sessionEpoch":1})
+        self.assertEqual(prop(self.monitor,"snapshot")["sessionEpoch"],2)
+        self.accept(SNAPSHOT)
+        self.assertFalse(prop(self.monitor,"ready"))
+        self.assertEqual(prop(self.worker,"kills"),1)
+        QTest.qWait(40)
+        self.accept({**SNAPSHOT,"sessionEpoch":1})
+        self.assertTrue(prop(self.monitor,"ready"),"new daemon process may begin at epoch one")
+
     def test_workspace_move_validates_target_and_never_writes_invalid_requests(self):
         snapshot = {**SNAPSHOT, "sessionEpoch": 1,
                     "capabilities": SNAPSHOT["capabilities"] + ["window-move-workspace"],

@@ -9,6 +9,9 @@ QtObject {
     readonly property bool standalone: true
     readonly property bool ready: snapshot !== null
     property var snapshot: null
+    // High-water mark lives for the daemon process, including disconnects.
+    property int observedEpoch: 0
+    property bool epochRetired: false
     property var deviceRecords: ({})
     property var radioControls: ({})
     readonly property var deviceFields: Logic.deviceFields(deviceRecords)
@@ -109,6 +112,8 @@ QtObject {
     }
     function startHelper() {
         if (!started || helper.running || terminating) return;
+        observedEpoch = 0;
+        epochRetired = false;
         initialDeadline.restart();
         helper.running = true;
         launchCheck.restart();
@@ -161,6 +166,11 @@ QtObject {
         }
         const next = Logic.decode(line);
         if (next && (!expectedBackend || next.backend === expectedBackend)) {
+            if (observedEpoch && !next.sessionEpoch) {
+                stopUnresponsive("창 데몬의 연결 세대가 누락되었습니다.");
+                return;
+            }
+            if (next.sessionEpoch < observedEpoch || (epochRetired && next.sessionEpoch === observedEpoch)) return;
             // A pending command belongs to the old compositor instance.
             if (snapshot && snapshot.backend !== next.backend) {
                 stopUnresponsive("컴포지터가 변경되었습니다. 창 작업을 다시 확인하세요.");
@@ -170,10 +180,21 @@ QtObject {
                 stableTimer.stop();
                 invalidate("컴포지터 연결이 변경되었습니다. 창을 다시 선택하세요.");
             }
+            observedEpoch = next.sessionEpoch;
+            epochRetired = false;
             initialDeadline.stop();
             snapshot = next;
             if (!stableTimer.running) stableTimer.start();
         } else if (value && value.version === 1 && value.ok === false && (!expectedBackend || value.backend === expectedBackend)) {
+            const epoch = value.sessionEpoch;
+            if (epoch !== undefined && (!Number.isInteger(epoch) || epoch < 1 || epoch > 2147483647)) {
+                stopUnresponsive("창 데몬의 연결 세대가 잘못되었습니다."); return;
+            }
+            if (observedEpoch && epoch === undefined) {
+                stopUnresponsive("창 데몬의 연결 세대가 누락되었습니다."); return;
+            }
+            if (epoch !== undefined && epoch < observedEpoch) return;
+            if (epoch !== undefined) { observedEpoch = epoch; epochRetired = true; }
             initialDeadline.stop();
             stableTimer.stop();
             invalidate(value.error === "window-protocol-unavailable" ? "컴포지터 창 관리 프로토콜 또는 권한을 확인하세요." : "컴포지터 연결이 끊겼습니다.");
