@@ -37,9 +37,10 @@ Item {
     onWorkspaceSelectionChanged: if (workspaceField) workspaceField.text = ""
     function moveSelectedWorkspace() {
         const target = Standalone.workspaceTarget(workspaceField.text);
-        if (!canMoveWorkspace || !Standalone.canMoveWorkspace(selectedWindow, target, layoutCapabilities)) return;
-        stateModel.runAction("move-workspace", {id: selectedWindow.id, workspace: target});
-        workspaceField.text = "";
+        if (!canMoveWorkspace || stateModel.standaloneWindowBusy === true
+                || !Standalone.canMoveWorkspace(selectedWindow, target, layoutCapabilities)) return;
+        if (stateModel.runAction("move-workspace", {id: selectedWindow.id, workspace: target}) === true)
+            workspaceField.text = "";
     }
     property bool choosingPair: false
     readonly property bool operationBusy: !!(choosingPair && pairPanel.item && pairPanel.item.busy)
@@ -726,6 +727,7 @@ Item {
                     id: workspaceField
                     objectName: "windowWorkspaceField"
                     Layout.fillWidth: true
+                    enabled: page.stateModel.standaloneWindowBusy !== true
                     placeholderText: qsTr("작업공간 번호 (1–9999)")
                     maximumLength: 4
                     validator: IntValidator { bottom: 1; top: 9999 }
@@ -747,7 +749,8 @@ Item {
                     theme: page.theme
                     text: qsTr("이동")
                     plain: true
-                    enabled: page.canMoveWorkspace && Standalone.canMoveWorkspace(page.selectedWindow,
+                    enabled: page.canMoveWorkspace && page.stateModel.standaloneWindowBusy !== true
+                        && Standalone.canMoveWorkspace(page.selectedWindow,
                         Standalone.workspaceTarget(workspaceField.text), page.layoutCapabilities)
                     onClicked: page.moveSelectedWorkspace()
                 }

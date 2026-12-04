@@ -112,6 +112,7 @@ Scope {
             if (owner !== scene) return;
             if (!ok) { scene.actionMessage = message; scene.showNotice(message); }
             else if (verb === "activate" && scene.page === "windows") scene.closeSheet();
+            else if (verb === "move-workspace") scene.showNotice("작업공간 이동 요청을 전달했습니다.");
         }
     }
     onTaskMonitorChanged: if (standaloneMode) refreshWindows()
@@ -364,6 +365,7 @@ Scope {
     readonly property bool standaloneMonitor: !!taskMonitor && taskMonitor.standalone === true
     readonly property var runningCounts: taskMonitor && taskMonitor.appCounts ? taskMonitor.appCounts : ({})
     readonly property var standaloneWindowCapabilities: standaloneMonitor ? taskMonitor.capabilities : []
+    readonly property bool standaloneWindowBusy: standaloneMonitor && taskMonitor.actionBusy
     readonly property bool canCloseApps: !!taskMonitor && typeof taskMonitor.closeApp === "function" && (!standaloneMonitor || taskMonitor.canClose)
     readonly property rect outputRect: Qt.rect(Number(targetScreen.x) || 0, Number(targetScreen.y) || 0,
                                                Number(targetScreen.width) || 0, Number(targetScreen.height) || 0)
@@ -646,9 +648,12 @@ Scope {
         if (verb === "move-workspace") {
             // Never send workspace requests to the legacy Plasma bridge.
             if (!standaloneMode || !standaloneMonitor || !arg || typeof arg.id !== "string"
-                    || !taskMonitor.windowAction(verb, arg.id, scene, arg.workspace))
+                    || !taskMonitor.windowAction(verb, arg.id, scene, arg.workspace)) {
                 actionMessage = "작업공간 이동을 시작할 수 없습니다.";
-            return;
+                return false;
+            }
+            actionMessage = "";
+            return true;
         }
         if (standaloneMode && ["activate", "close", "minimize", "restore", "maximize", "unmaximize", "fullscreen", "unfullscreen", "snap-left", "snap-right"].includes(verb)) {
             if (!standaloneMonitor || !taskMonitor.windowAction(verb, arg, scene))

@@ -20,12 +20,17 @@ Item {
         property var shortcuts: ["Overview", "Grid View", "Edit Tiles"]
         property bool standaloneMode: false
         property var standaloneWindowCapabilities: []
+        property bool standaloneWindowBusy: false
+        property bool acceptWorkspaceMove: true
         property bool pairingVerified: false
         property bool pairingRequested: false
         property string windowMessage: ""
         property string actionMessage: ""
         property var calls: []
-        function runAction(action, argument) { calls = calls.concat([{action: action, argument: argument}]); }
+        function runAction(action, argument) {
+            calls = calls.concat([{action: action, argument: argument}]);
+            return action !== "move-workspace" || acceptWorkspaceMove;
+        }
     }
     readonly property var themeObject: theme
     // Stands in for the sheet: an Esc the page leaves alone closes it.
@@ -56,6 +61,8 @@ Item {
             windowState.calls = [];
             windowState.standaloneMode = false;
             windowState.standaloneWindowCapabilities = [];
+            windowState.standaloneWindowBusy = false;
+            windowState.acceptWorkspaceMove = true;
             root.sheetCloses = 0;
         }
         function cleanup() {
@@ -144,6 +151,15 @@ Item {
             field.text = "2"; verify(!move.enabled);
             field.text = "0"; verify(!move.enabled);
             field.text = "3"; verify(move.enabled);
+            windowState.standaloneWindowBusy = true;
+            verify(!move.enabled);
+            page.moveSelectedWorkspace();
+            compare(windowState.calls.length,0);
+            windowState.standaloneWindowBusy = false;
+            windowState.acceptWorkspaceMove = false;
+            mouseClick(move);
+            compare(field.text,"3");
+            windowState.acceptWorkspaceMove = true;
             mouseClick(move);
             compare(lastCall().action, "move-workspace");
             compare(lastCall().argument.id, "a");
@@ -153,7 +169,7 @@ Item {
             mouseClick(part("windowLayoutNext"));
             compare(page.selectedWindow.id,"b");
             compare(field.text,"");
-            compare(windowState.calls.length,1);
+            compare(windowState.calls.length,2);
             windowState.standaloneWindowCapabilities = ["window-focus"];
             tryCompare(part("windowWorkspaceRow"),"visible",false);
         }

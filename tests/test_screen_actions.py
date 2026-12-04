@@ -263,6 +263,33 @@ QtObject {
              "value":{"wifi":{"enabled":enabled,"name":""},"radioControl":True,"radioSetting":enabled}}))
         QTest.qWait(10)
 
+    def test_workspace_moves_route_to_native_monitor_only(self):
+        self.enable_native_radios()
+        snapshot={"version":1,"backend":"hyprland","ok":True,"sessionEpoch":1,
+                  "windows":[{"id":"0xabc","appId":"firefox","output":"DP-1","active":True,"workspace":2}],
+                  "outputs":["DP-1"],"capabilities":["window-list","window-move-workspace"]}
+        call(self.monitor,"accept",json.dumps(snapshot))
+        for bad in ({"id":"0xabc","workspace":2},{"id":"0xabc","workspace":"3"},{"id":"0xabc"},None):
+            self.assertFalse(call(self.a,"runAction","move-workspace",bad))
+        self.assertEqual(value(self.daemon,"writes"),[])
+        self.assertEqual(self.worker_a.property("starts"),0)
+        self.assertTrue(call(self.a,"runAction","move-workspace",{"id":"0xabc","workspace":3}))
+        req=json.loads(value(self.daemon,"writes")[-1])
+        self.assertEqual(req["verb"],"move-workspace")
+        self.assertEqual(req["workspace"],3)
+        self.assertEqual(req["sessionEpoch"],1)
+        self.assertFalse(call(self.b,"runAction","move-workspace",{"id":"0xabc","workspace":4}))
+        self.assertEqual(len(value(self.daemon,"writes")),1)
+        call(self.monitor,"accept",json.dumps({"version":1,"kind":"action","backend":"hyprland",
+            "sessionEpoch":1,"requestId":req["requestId"],"ok":True,"completed":1}))
+        self.assertEqual(len(value(self.a,"notices")),1)
+        self.assertEqual(value(self.b,"notices"),[])
+        self.assertFalse(self.monitor.property("actionBusy"))
+        self.a.setProperty("standaloneMode",False)
+        self.assertFalse(call(self.a,"runAction","move-workspace",{"id":"0xabc","workspace":4}))
+        self.assertEqual(self.worker_a.property("starts"),0)
+        self.assertEqual(len(value(self.daemon,"writes")),1)
+
     def test_native_volume_holds_lease_until_observed_without_cli(self):
         self.enable_native_radios()
         self.a.setProperty("liveVolume",self.audio)
