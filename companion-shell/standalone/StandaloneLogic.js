@@ -121,6 +121,13 @@ function validGeometry(g) {
 }
 // Geometry comes from the shell's live screen objects, not physical modes.
 // Diagnostics are observations, never authorization to control a service.
+function decodeInputMethods(value) {
+    if (!value || !Array.isArray(value.configured) || value.configured.length>128) return null;
+    const valid=id=>typeof id==="string" && /^[A-Za-z0-9_.+-]{1,128}$/.test(id);
+    if (!value.configured.every(valid) || new Set(value.configured).size!==value.configured.length
+            || !(value.current===null || (valid(value.current) && value.configured.includes(value.current)))) return null;
+    return {current:value.current,configured:value.configured.slice()};
+}
 function diagnosticRows(v) {
     if (!v || v.schema!==1 || !["kwin","wayfire","labwc","hyprland","niri","ext-toplevel","unknown"].includes(v.backend)
             || typeof v.waylandSocket!=="boolean" || typeof v.pipewireSocket!=="boolean"
@@ -135,6 +142,14 @@ function diagnosticRows(v) {
     for (const name of ["portal","fcitx5","screensaver"]) {
         if (!has(stateLabels,v.services[name])) return null;
         rows.push({label:({portal:"Desktop Portal",fcitx5:"Fcitx5",screensaver:"ScreenSaver"})[name],value:stateLabels[v.services[name]]});
+    }
+    // Optional, independently validated Fcitx controller observation.
+    const ime=decodeInputMethods(v.inputMethods);
+    if (ime) {
+        rows.push({label:"Fcitx5 현재 입력기",value:ime.current || "확인 안 됨"});
+        rows.push({label:"현재 그룹 입력기",value:String(ime.configured.length)+"개"});
+        for (const id of ime.configured)
+            rows.push({label:id,value:id===ime.current?"현재 선택":"설정됨"});
     }
     for (const name of ["ScreenCast","Screenshot","FileChooser","GlobalShortcuts"]) {
         const version=v.portalVersions[name];

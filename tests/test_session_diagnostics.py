@@ -36,6 +36,24 @@ class SessionDiagnosticsTests(unittest.TestCase):
             self.assertTrue(all(value is None for value in diagnostics.portal_versions(False).values()))
             self.assertEqual(query.call_count, 1)
 
+    def test_input_method_details_uses_current_group_and_unique_owner_only(self):
+        replies=[{"type":"s","data":["hangul"]},{"type":"s","data":["private group"]},
+                 {"type":"sa(ss)","data":["us",[["keyboard-us",""],["hangul","private override"]]]},
+                 {"type":"s","data":["private group"]},{"type":"s","data":["hangul"]}]
+        with patch.object(diagnostics,"query",side_effect=replies) as query,patch.object(diagnostics,"get_owner",return_value=":1.9"):
+            value=diagnostics.input_method_details(":1.9")
+            self.assertEqual(value,{"current":"hangul","configured":["keyboard-us","hangul"]})
+            self.assertNotIn("private",str(value))
+            self.assertTrue(all(call.args[0][1]==":1.9" for call in query.call_args_list))
+        with patch.object(diagnostics,"query",side_effect=replies),patch.object(diagnostics,"get_owner",return_value=":1.10"):
+            self.assertIsNone(diagnostics.input_method_details(":1.9"))
+        for bad in ([["hangul",""],["hangul",""]],[["<b>hangul</b>",""]],[["hangul",1]]):
+            with patch.object(diagnostics,"query",side_effect=[*replies[:2],{"type":"sa(ss)","data":["us",bad]}]):
+                self.assertIsNone(diagnostics.input_method_details(":1.9"))
+        with patch.object(diagnostics,"query") as query:
+            self.assertIsNone(diagnostics.input_method_details(False))
+            query.assert_not_called()
+
     def test_bridge_envelope_requires_standalone_and_does_not_activate_services(self):
         with patch.dict(os.environ,{},clear=True),patch.object(diagnostics,"diagnose") as read,contextlib.redirect_stdout(io.StringIO()) as stream:
             self.assertEqual(diagnostics.main(["--bridge"]),1)

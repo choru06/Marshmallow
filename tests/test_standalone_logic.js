@@ -305,3 +305,11 @@ test("diagnostics only renders known observation fields and never service identi
     assert.equal(context.diagnosticRows({...v,portalVersions:{...v.portalVersions,ScreenCast:"5"}}),null);
     assert.equal(context.diagnosticRows({...v,imeEnvironment:{...v.imeEnvironment,QT_IM_MODULE:"secret"}}),null);
 });
+
+
+test("Fcitx optional observation rejects unknown selection, duplicate and unsafe IDs",()=>{
+    const input={current:"hangul",configured:["keyboard-us","hangul"]};
+    assert.equal(context.decodeInputMethods(input).current,"hangul");
+    for (const bad of [{...input,current:"unknown"},{...input,configured:["hangul","hangul"]},{...input,configured:["<b>hangul</b>"]},{...input,current:2}]) assert.equal(context.decodeInputMethods(bad),null);
+    assert.equal(context.decodeInputMethods({current:null,configured:[]}).configured.length,0);
+});

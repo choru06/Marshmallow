@@ -86,3 +86,5 @@ wl_output v4가 한 번도 확인되지 않았거나 구형 출력 프로토콜�
 제어 센터에서 15/30/60분 동안 logind Inhibit("idle", ..., "block")를 요청할 수 있습니다. 별도 Rust 프로세스가 실제 파일 디스크립터를 받은 뒤에만 활성 상태를 표시하며 모든 모니터에서 하나의 상태를 공유합니다. 시간 초과, 해제, 프로세스 종료, 부모 stdin EOF 또는 logind 소유자 변경 시 FD를 닫고 자동 재실행하지 않습니다. 이 기능은 컴포지터 화면 꺼짐이나 수동 절전/종료를 차단하지 않으며 실제 logind 권한 및 장비 검증이 필요합니다.
 
 Wayland 화면 유휴 억제는 logind와 별도 모드입니다. 표준 registry에서 idle-inhibit-unstable-v1을 확인하고 Quickshell IdleInhibitor 타입이 로드된 화면에서만 선택할 수 있습니다. 기존 상태 패널에 연결하므로 새 포커스 창을 만들지 않습니다. 15/30/60분 시간 제한, 수동 해제, 프로토콜 제거 및 데몬 종료 시 요청을 철회하며 복구 시 자동 재생하지 않습니다. 컴포지터가 표면 가시성과 자체 정책에 따라 요청을 무시할 수 있으므로 UI는 요청 상태만 표시합니다. 참고: https://quickshell.org/docs/v0.3.0/types/Quickshell.Wayland/IdleInhibitor/ 
+
+Fcitx5 진단은 실행 중인 Controller1의 고유 버스 소유자에 CurrentInputMethod, CurrentInputMethodGroup, InputMethodGroupInfo를 조회해 현재 그룹에 구성된 엔진 ID 및 관측된 선택을 표시합니다. 그룹·현재 엔진·소유자 변경을 재확인하고 잘못된 응답은 해당 항목만 생략합니다. 사용자 정의 그룹 이름/레이아웃, 입력 문자열 및 입력 컨텍스트를 읽거나 표시하지 않습니다. 포커스에 따라 현재 입력기가 달라질 수 있으므로 전역 설정 변경이나 SetCurrentIM 실행은 하지 않습니다. 참고: https://fcitx-im.org/wiki/DBus_Interface 

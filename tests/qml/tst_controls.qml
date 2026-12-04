@@ -502,13 +502,15 @@ Item {
                 services:{portal:"running",fcitx5:"not-running",screensaver:"unknown"},
                 portalVersions:{ScreenCast:5,Screenshot:2,FileChooser:3,GlobalShortcuts:null},
                 imeEnvironment:{GTK_IM_MODULE:"fcitx",QT_IM_MODULE:"unset",XMODIFIERS:"other"},
-                tools:{swaylock:true,grim:true,slurp:false,spectacle:false}};
+                tools:{swaylock:true,grim:true,slurp:false,spectacle:false},
+                inputMethods:{current:"hangul",configured:["keyboard-us","hangul"]}};
             worker.stdout.text=JSON.stringify({ok:true,value:value});
             worker.stdout.streamFinished();
             worker.running=false;
             worker.exited(0,0);
             tryVerify(()=>!request.running);
-            compare(controls.diagnosticRows.length,18);
+            compare(controls.diagnosticRows.length,22);
+            verify(controls.diagnosticRows.some(row=>row.label==="Fcitx5 현재 입력기" && row.value==="hangul"));
             verify(controls.diagnosticMessage.includes("관측"));
             activate("standaloneDiagnosticsToggle");
             verify(!controls.diagnosticsExpanded);
