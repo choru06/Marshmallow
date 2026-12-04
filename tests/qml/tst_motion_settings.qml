@@ -179,6 +179,40 @@ Item {
             tryCompare(preview,"playing",false,2500);
             compare(preview.poseRotation,0);
         }
+        function test_precision_key_buttons_support_linked_and_detached_tracks() {
+            config.setMotionOption("curve","timeline");
+            settleSettings();
+            const editor=part("motionCustomCurveEditor");
+            const original=editor.points.slice();
+            tap("motionPrecision-next");
+            compare(editor.precisionIndex,2);
+            tap("motionPrecision-timePlus");
+            fuzzyCompare(editor.points[2],original[2]+0.01,0.000001);
+            tap("motionPrecision-valueMinus");
+            fuzzyCompare(editor.points[3],original[3]-0.01,0.000001);
+            config.undoMotion();
+            settleSettings();
+            fuzzyCompare(editor.points[3],original[3],0.000001);
+            const master=editor.points.slice();
+            editor.trackAxis="x";
+            compare(part("motionPrecision-timePlus").enabled,false);
+            tap("motionPrecision-valueMinus");
+            verify(editor.independent);
+            fuzzyCompare(editor.points[1],master[1]-0.01,0.000001);
+            tap("motionTimelineTimeLink");
+            verify(editor.detached);
+            tap("motionPrecision-timePlus");
+            fuzzyCompare(editor.points[0],master[0]+0.01,0.000001);
+            editor.trackAxis="master";
+            compare(editor.points,master);
+            root.width=360;
+            waitForRendering(studio);
+            const button=part("motionPrecision-valuePlus");
+            show(button);
+            verify(button.width>=48 && button.height>=48);
+            const pos=button.mapToItem(studio,0,0);
+            verify(pos.x>=0 && pos.x+button.width<=studio.width+1);
+        }
         function test_detached_timeline_editor_add_drag_and_undo() {
             config.setMotionOption("curve","timeline");
             settleSettings();

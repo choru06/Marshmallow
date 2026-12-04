@@ -1467,6 +1467,21 @@ function timelineTransitionTracks(settings, channel, spatial) {
     });
     return result;
 }
+// Precision edits preserve every other handle and the common-time policy.
+function nudgeTimelineKey(handles,index,axis,ownsTimes,dt,dv) {
+    if(!Array.isArray(handles)||handles.length<2||handles.length>12||handles.length%2
+        ||!handles.every(Number.isFinite)||!Number.isInteger(index)||index<0||index%2||index+1>=handles.length
+        ||!Number.isFinite(dt)||!Number.isFinite(dv)) return null;
+    var next=handles.slice();
+    if(ownsTimes && dt!==0) next[index]=bounded(
+        Math.round((next[index]+bounded(dt,0,-0.05,0.05))*100)/100,next[index],
+        index>0?next[index-2]+0.04:0.04,index+2<next.length?next[index+2]-0.04:0.96);
+    if(dv!==0) next[index+1]=bounded(
+        Math.round((next[index+1]+bounded(dv,0,-0.05,0.05))*100)/100,next[index+1],
+        axis==="opacity"?(index>0?next[index-1]:0):-0.3,
+        axis==="opacity"?(index+2<next.length?next[index+3]:1):1.3);
+    return next;
+}
 function timelineCurve(handles) {
     return shapePreservingCurve(canonicalTimeline(handles));
 }

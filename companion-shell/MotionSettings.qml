@@ -652,6 +652,18 @@ Item {
                         readonly property int handleCount: keyframeMode ? points.length / 2 : 2
                         readonly property var spline: timelineMode ? Recipes.timelineCurve(points)
                             : keyframeMode ? Recipes.keyframeCurve(points) : points
+                        readonly property int precisionIndex: selectedHandle>=0 && selectedHandle<points.length ? selectedHandle : 0
+                        function selectKey(step) {
+                            if(!timelineMode || draft || !enabled) return;
+                            selectedHandle=Math.max(0,Math.min(points.length-2,precisionIndex+step*2));
+                        }
+                        function nudgeKey(dt,dv) {
+                            if(!timelineMode || draft || !enabled) return;
+                            const next=Recipes.nudgeTimelineKey(points,precisionIndex,trackAxis,ownsTimes,dt,dv);
+                            if(!next || next.every((v,i)=>v===points[i])) return;
+                            selectedHandle=precisionIndex;
+                            studio.theme.setMotionTimeline(next,trackAxis);
+                        }
                         function addKey() {
                             if (!timelineMode || !ownsTimes || handleCount >= 6 || draft) return;
                             const added = Recipes.addTimelineKey(points);
@@ -743,7 +755,7 @@ Item {
                                 ctx.fillStyle = editor.curveColor;
                                 for (let i = 0; i < editor.handleCount*2; i += 2) {
                                     ctx.beginPath(); ctx.arc(editor.plotX(p[i]), editor.plotY(p[i + 1]),
-                                        editor.timelineMode && editor.selectedHandle === i ? 10 : 7, 0, Math.PI * 2); ctx.fill();
+                                        editor.timelineMode && editor.precisionIndex === i ? 10 : 7, 0, Math.PI * 2); ctx.fill();
                                 }
                             }
                         }
@@ -794,6 +806,59 @@ Item {
                             text: "키 삭제"
                             enabled: curveEditor.enabled && !curveEditor.draft && curveEditor.handleCount > 1
                             onClicked: curveEditor.removeKey()
+                        }
+                    }
+                    ColumnLayout {
+                        objectName: "motionTimelinePrecision"
+                        visible: curveEditor.visible && curveEditor.timelineMode
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Caption {
+                            text: "선택 키 · " + (curveEditor.precisionIndex/2+1) + "/" + curveEditor.handleCount
+                            Accessible.role: Accessible.Heading
+                        }
+                        Text {
+                            objectName: "motionTimelinePrecisionValue"
+                            Layout.fillWidth: true
+                            text: "시간 " + (100*curveEditor.points[curveEditor.precisionIndex]).toFixed(1)
+                                + "% · 값 " + curveEditor.points[curveEditor.precisionIndex+1].toFixed(3)
+                                + (curveEditor.ownsTimes?"":" · 공통 시간 고정")
+                            color: studio.theme.secondary
+                            font.family: studio.theme.fontFamily
+                            font.pixelSize: studio.theme.typeScale.caption
+                            wrapMode: Text.Wrap
+                        }
+                        GridLayout {
+                            Layout.fillWidth: true
+                            columns: 2
+                            columnSpacing: 6
+                            rowSpacing: 6
+                            Repeater {
+                                model: [["previous","이전 키"],["next","다음 키"],["timeMinus","시간 −1%"],["timePlus","시간 +1%"],
+                                    ["valueMinus","값 −0.01"],["valuePlus","값 +0.01"]]
+                                TouchButton {
+                                    required property var modelData
+                                    objectName: "motionPrecision-"+modelData[0]
+                                    theme: studio.theme
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
+                                    text: modelData[1]
+                                    enabled: curveEditor.enabled && !curveEditor.draft
+                                        && (modelData[0]==="previous"?curveEditor.precisionIndex>0
+                                            :modelData[0]==="next"?curveEditor.precisionIndex<curveEditor.points.length-2
+                                            :modelData[0].startsWith("time")?curveEditor.ownsTimes:true)
+                                    onClicked: {
+                                        switch(modelData[0]){
+                                        case "previous": curveEditor.selectKey(-1); break;
+                                        case "next": curveEditor.selectKey(1); break;
+                                        case "timeMinus": curveEditor.nudgeKey(-0.01,0); break;
+                                        case "timePlus": curveEditor.nudgeKey(0.01,0); break;
+                                        case "valueMinus": curveEditor.nudgeKey(0,-0.01); break;
+                                        case "valuePlus": curveEditor.nudgeKey(0,0.01); break;
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                     Caption {

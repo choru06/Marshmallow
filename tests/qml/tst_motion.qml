@@ -249,6 +249,18 @@ Item {
             compare(s.resolved.timelineEntryRotation,0);
             compare(s.fadeCurve(true),s.bezierCurve("fade"));
         }
+        function test_precision_key_edits_keep_other_handles_and_constraints() {
+            const p=[0.2,0.2,0.5,0.6,0.8,0.9];
+            const q=Motion.nudgeTimelineKey(p,2,"master",true,0.01,-0.01);
+            compare(q,[0.2,0.2,0.51,0.59,0.8,0.9]);
+            compare(p,[0.2,0.2,0.5,0.6,0.8,0.9]);
+            compare(Motion.nudgeTimelineKey(p,2,"x",false,0.01,0),p);
+            const bounded=Motion.nudgeTimelineKey([0.2,0.5,0.24,0.5],0,"opacity",true,0.05,0.05);
+            fuzzyCompare(bounded[0],0.2,0.000001);
+            compare(bounded[1],0.5);
+            compare(Motion.nudgeTimelineKey(p,1,"master",true,0.01,0),null);
+            compare(Motion.nudgeTimelineKey(p,0,"master",true,NaN,0),null);
+        }
         function test_detached_timeline_times_counts_and_relink() {
             let settings={motionOverrides:{curve:"timeline"}};
             const master=Motion.timelineHandles(settings);
