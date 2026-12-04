@@ -156,7 +156,9 @@ jobs:
           test -s companion-shell/shaders/motion-blur.frag.qsb
           test -s companion-shell/shaders/glass.frag.qsb
           sh companion-shell/start.sh --shader-status | tee "$RUNNER_TEMP/shader-status"
-          test "$(grep -c ': ready
+          test "$(grep -c ': ready$' "$RUNNER_TEMP/shader-status")" = 3
+      - name: 실제 OpenGL 셰이더 픽셀 회귀 / OpenGL shader pixel regression
+        run: xvfb-run -a python -B tests/test_motion_shaders.py
       - name: 설정 스키마와 가져오기 / Settings schema and imports
         run: |
           node tests/test_settings_schema.js
@@ -181,9 +183,7 @@ jobs:
           python -B tests/test_start_here_ui.py
       - name: QML 구문 / QML syntax
         run: find companion-shell data/kwin/tabbox/org.marshmallow.switcher/contents/ui -name '*.qml' -print0 | xargs -0 pyside6-qmlformat --ignore-settings > /dev/null
- "$RUNNER_TEMP/shader-status")" = 3
-      - name: 실제 OpenGL 셰이더 픽셀 회귀 / OpenGL shader pixel regression
-        run: xvfb-run -a python -B tests/test_motion_shaders.py
+
       - name: 설정 스키마와 가져오기 / Settings schema and imports
         run: |
           node tests/test_settings_schema.js
