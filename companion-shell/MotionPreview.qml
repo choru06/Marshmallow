@@ -639,6 +639,28 @@ Item {
                     font.pixelSize: preview.theme.typeScale.caption
                     wrapMode: Text.Wrap
                 }
+                Text {
+                    objectName: "motionFrameDisplayContext"
+                    Layout.fillWidth: true
+                    readonly property var context: gesturePreview.measuringFrames
+                        ? gesturePreview.frameContext : gesturePreview.lastFrameContext
+                    readonly property var display: context.display
+                    visible: !!display && (gesturePreview.measuringFrames || gesturePreview.frameReport.count>0)
+                    text: display ? display.width + " × " + display.height + " · DPR " + display.dpr
+                        + " · " + display.renderer + " · 수집 기준 " + context.captureTargetHz + "Hz" : ""
+                    color: preview.theme.secondary
+                    font.family: preview.theme.fontFamily
+                    font.pixelSize: preview.theme.typeScale.caption
+                    wrapMode: Text.Wrap
+                }
+                Text {
+                    Layout.fillWidth: true
+                    visible: gesturePreview.frameContextChanged
+                    text: "수집 중 화면 정보 변경: 이번 기록은 제외됩니다."
+                    color: preview.theme.berry
+                    font.pixelSize: preview.theme.typeScale.caption
+                    wrapMode: Text.Wrap
+                }
                 Row {
                     id: timingBands
                     objectName: "motionFrameBands"

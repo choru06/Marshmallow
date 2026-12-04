@@ -710,11 +710,15 @@ Item {
             const sample = part("motionGesturePreview");
             sample.frameDiagnostics = true;
             sample.lastFrameIntervals = [8,9,20,40,8];
-            sample.lastFrameContext = {channel:"dock",source:"drag",scenario:"exit",playbackRate:1};
+            sample.lastFrameContext = {channel:"dock",source:"drag",scenario:"exit",playbackRate:1,
+                captureTargetHz:60,display:{width:1280,height:800,dpr:1.25,orientation:"landscape",renderer:"software"}};
             sample.targetRefresh = 120;
             const report = JSON.parse(sample.frameExport);
             compare(report.context.channel, "dock");
             compare(report.statistics.count, 5);
+            compare(report.context.captureTargetHz,60);
+            compare(report.targetHz,120);
+            verify(part("motionFrameDisplayContext").text.includes("DPR 1.25"));
             verify(part("motionFrameBands").visible);
             const scroll = part("motionPreviewScroll");
             function clickVisible(name) {

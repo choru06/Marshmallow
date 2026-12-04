@@ -662,6 +662,15 @@ Item {
             compare(json.targetHz, 120);
             compare(json.context, {channel:"dock", source:"drag", scenario:"exit", playbackRate:1});
             compare(json.intervals.length, 8);
+            const display={width:1280,height:800,dpr:1.25,renderer:"opengl",serial:"private"};
+            const extended=JSON.parse(Motion.frameReportJSON(samples,120,{display:display,source:"drag",
+                captureTargetHz:60,quality:"economy",inputDevice:"touch"}));
+            compare(extended.context.display,{width:1280,height:800,dpr:1.25,orientation:"landscape",renderer:"opengl"});
+            compare(extended.context.captureTargetHz,60);
+            compare(extended.targetHz,120);
+            compare(extended.context.inputDevice,"touch");
+            verify(!JSON.stringify(extended).includes("private"));
+            compare(Motion.frameDisplayContext(0,800,1,"opengl"),null);
             verify(!JSON.stringify(json).includes("private"));
             verify(!JSON.stringify(json).includes("coordinates"));
             compare(Motion.frameReportJSON([],60,{}), "");

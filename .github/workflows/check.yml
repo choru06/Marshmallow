@@ -29,6 +29,7 @@ jobs:
           python3 -B tests/test_system_surfaces.py
           python3 -B tests/test_start_here.py
           node --test tests/test_*.js
+          python3 -B tests/test_motion_report.py
 
       - name: 설치와 제거 / Install and remove
         shell: bash
