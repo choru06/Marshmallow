@@ -20,6 +20,7 @@ Item {
         property var shortcuts: ["Overview", "Grid View", "Edit Tiles"]
         property bool standaloneMode: false
         property var standaloneWindowCapabilities: []
+        property var standaloneWorkspaces: []
         property bool standaloneWindowBusy: false
         property bool acceptWorkspaceMove: true
         property bool pairingVerified: false
@@ -61,6 +62,7 @@ Item {
             windowState.calls = [];
             windowState.standaloneMode = false;
             windowState.standaloneWindowCapabilities = [];
+            windowState.standaloneWorkspaces = [];
             windowState.standaloneWindowBusy = false;
             windowState.acceptWorkspaceMove = true;
             root.sheetCloses = 0;
@@ -136,6 +138,27 @@ Item {
             compare(lastCall().argument, "b");
             windowState.standaloneWindowCapabilities = ["window-focus"];
             tryCompare(part("windowLayoutBar"), "visible", false);
+        }
+        function test_workspace_strip_is_available_without_windows_and_gates_focus() {
+            windowState.standaloneMode = true;
+            windowState.standaloneWindowCapabilities = ["workspace-list","workspace-focus","window-list"];
+            windowState.standaloneWorkspaces = [
+                {id:"niri:18446744073709551615",index:1,name:"work",output:"DP-1",active:true,focused:true},
+                {id:"niri:2",index:2,name:"",output:"DP-1",active:false,focused:false}];
+            open([], "");
+            verify(part("windowWorkspaceStrip").visible);
+            verify(!part("workspaceFocus-niri:18446744073709551615").enabled);
+            const other = part("workspaceFocus-niri:2");
+            verify(other.enabled);
+            mouseClick(other);
+            compare(lastCall().action,"focus-workspace");
+            compare(lastCall().argument,"niri:2");
+            windowState.standaloneWindowBusy = true;
+            verify(!other.enabled);
+            page.focusWorkspace("niri:2");
+            compare(windowState.calls.length,1);
+            windowState.standaloneWindowCapabilities = ["window-list"];
+            tryCompare(part("windowWorkspaceStrip"),"visible",false);
         }
         function test_numbered_workspace_move_is_capability_gated() {
             root.height = 650;

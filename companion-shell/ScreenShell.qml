@@ -113,6 +113,7 @@ Scope {
             if (!ok) { scene.actionMessage = message; scene.showNotice(message); }
             else if (verb === "activate" && scene.page === "windows") scene.closeSheet();
             else if (verb === "move-workspace") scene.showNotice("작업공간 이동 요청을 전달했습니다.");
+            else if (verb === "focus-workspace") scene.showNotice("작업공간 전환 요청을 전달했습니다.");
         }
     }
     onTaskMonitorChanged: if (standaloneMode) refreshWindows()
@@ -366,6 +367,7 @@ Scope {
     readonly property var runningCounts: taskMonitor && taskMonitor.appCounts ? taskMonitor.appCounts : ({})
     readonly property var standaloneWindowCapabilities: standaloneMonitor ? taskMonitor.capabilities : []
     readonly property bool standaloneWindowBusy: standaloneMonitor && taskMonitor.actionBusy
+    readonly property var standaloneWorkspaces: standaloneMonitor ? taskMonitor.workspaces : []
     readonly property bool canCloseApps: !!taskMonitor && typeof taskMonitor.closeApp === "function" && (!standaloneMonitor || taskMonitor.canClose)
     readonly property rect outputRect: Qt.rect(Number(targetScreen.x) || 0, Number(targetScreen.y) || 0,
                                                Number(targetScreen.width) || 0, Number(targetScreen.height) || 0)
@@ -644,6 +646,14 @@ Scope {
         if (standaloneMode && (["home", "shortcut", "settings", "notifier", "dnd"].includes(verb) || (verb === "session" && arg !== "lock" && (arg !== "logout" || !sessionActions.includes("logout"))))) {
             actionMessage = "이 독립 세션에서 아직 지원하지 않는 작업입니다.";
             return;
+        }
+        if (verb === "focus-workspace") {
+            if (!standaloneMode || !standaloneMonitor || typeof arg !== "string" || !taskMonitor.focusWorkspace(arg,scene)) {
+                actionMessage = "작업공간 전환을 시작할 수 없습니다.";
+                return false;
+            }
+            actionMessage = "";
+            return true;
         }
         if (verb === "move-workspace") {
             // Never send workspace requests to the legacy Plasma bridge.

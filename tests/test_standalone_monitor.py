@@ -193,6 +193,26 @@ QtObject {
         self.accept({**SNAPSHOT,"sessionEpoch":1})
         self.assertTrue(prop(self.monitor,"ready"),"new daemon process may begin at epoch one")
 
+    def test_workspace_focus_uses_existing_id_and_serializes_requests(self):
+        snapshot={**SNAPSHOT,"sessionEpoch":1,"capabilities":SNAPSHOT["capabilities"]+["workspace-list","workspace-focus"],
+                  "workspaces":[{"id":"hyprland:1","index":1,"name":"1","output":"DP-1","active":True,"focused":True},
+                                {"id":"hyprland:2","index":2,"name":"2","output":"DP-1","active":False,"focused":False}]}
+        self.accept(snapshot)
+        for bad in ("hyprland:1","hyprland:3","niri:2",None):
+            self.assertFalse(call(self.monitor,"focusWorkspace",bad,None))
+        self.assertTrue(call(self.monitor,"focusWorkspace","hyprland:2",None))
+        self.assertFalse(call(self.monitor,"focusWorkspace","hyprland:2",None))
+        req=json.loads(prop(self.worker,"writes")[-1])
+        self.assertEqual(req["targets"],[])
+        self.assertEqual(req["workspaceRef"],"hyprland:2")
+        self.assertEqual(req["sessionEpoch"],1)
+        self.accept({"version":1,"kind":"action","backend":"hyprland","sessionEpoch":1,
+                     "requestId":req["requestId"],"ok":True,"completed":1})
+        self.assertEqual(self.events[-1][:2],("focus-workspace",True))
+        self.accept({"version":1,"backend":"hyprland","ok":False,"error":"disconnected","sessionEpoch":1})
+        self.assertEqual(prop(self.monitor,"workspaces"),[])
+        self.assertFalse(call(self.monitor,"focusWorkspace","hyprland:2",None))
+
     def test_workspace_move_validates_target_and_never_writes_invalid_requests(self):
         snapshot = {**SNAPSHOT, "sessionEpoch": 1,
                     "capabilities": SNAPSHOT["capabilities"] + ["window-move-workspace"],

@@ -19,6 +19,7 @@ QtObject {
     readonly property var appCounts: ready ? snapshot.appCounts : ({})
     readonly property var windows: ready ? snapshot.windows.map(row => Object.assign({}, row, {output: row.output || Logic.outputForGeometry(row.geometry, Quickshell.screens)})) : []
     readonly property var capabilities: ready ? snapshot.capabilities : []
+    readonly property var workspaces: ready ? (snapshot.workspaces || []) : []
     readonly property string activeAppId: ready ? snapshot.activeAppId : ""
     readonly property string activeOutput: ready ? (snapshot.activeOutput || (windows.find(row => row.active) || {}).output || "") : ""
     function stateForOutput(output) { return Logic.activeWindowState(windows, output); }
@@ -218,6 +219,20 @@ QtObject {
         deadline.restart();
         try { helper.write(JSON.stringify(request) + "\n"); }
         catch (_) { stopUnresponsive("창 작업을 전달하지 못했습니다."); return false; }
+        return true;
+    }
+    function focusWorkspace(id, owner) {
+        if (!ready || !helper.running || actionBusy || !Logic.canFocusWorkspace(workspaces,id,capabilities)) return false;
+        serial = serial >= 2147483646 ? 1 : serial + 1;
+        pendingCount = 1;
+        pendingOwner = owner || null;
+        pendingVerb = "focus-workspace";
+        pending = serial;
+        const request = {version:1,requestId:serial,verb:"focus-workspace",targets:[],workspaceRef:id};
+        if (snapshot.sessionEpoch) request.sessionEpoch = snapshot.sessionEpoch;
+        deadline.restart();
+        try { helper.write(JSON.stringify(request) + "\n"); }
+        catch (_) { stopUnresponsive("작업공간 전환 요청을 전달하지 못했습니다."); return false; }
         return true;
     }
     function windowAction(verb, id, owner, workspace) {

@@ -189,3 +189,17 @@ test("numbered workspace targets are strict and capability gated", () => {
     for (const bad of ["0","10000","-1","01","1.5","2;exec"," 1",null]) assert.equal(context.workspaceTarget(bad),null);
     assert.equal(decode({...base,backend:"niri",windows:[{...row,id:"niri:1",workspace:18446744073709551615}]}).windows[0].workspace,undefined);
 });
+
+
+test("workspace list isolates malformed optional data and preserves opaque IDs",()=>{
+    const ws={id:"niri:18446744073709551615",index:1,name:"work",output:"DP-1",active:true,focused:true};
+    const record={...base,backend:"niri",windows:[{...row,id:"niri:1",workspaceRef:ws.id}],capabilities:["window-list","workspace-list","workspace-focus"],workspaces:[ws]};
+    assert.equal(decode(record).workspaces[0].id,ws.id);
+    assert.equal(decode(record).windows[0].workspaceRef,ws.id);
+    assert.equal(context.canFocusWorkspace([ws],ws.id,record.capabilities),false);
+    for(const workspaces of [[ws,ws],[{...ws,id:"niri:18446744073709551616"}],[{...ws,active:false}]]) {
+        const result=decode({...record,workspaces});
+        assert.equal(result.workspaces,undefined); assert.deepEqual(result.capabilities,["window-list"]);
+        assert.equal(result.windows.length,1);
+    }
+});

@@ -11,6 +11,9 @@ function decode(line) {
             return null;
         if (v.sessionEpoch !== undefined && (!Number.isInteger(v.sessionEpoch) || v.sessionEpoch < 1 || v.sessionEpoch > 2147483647)) return null;
         if (v.backend === "ext-toplevel" && (v.capabilities.length !== 1 || v.capabilities[0] !== "window-list" || v.outputs.length !== 0)) return null;
+        const workspaceRows = decodeWorkspaces(v);
+        const capabilities = v.capabilities.filter(cap => typeof cap === "string"
+            && (workspaceRows !== null || !["workspace-list","workspace-focus"].includes(cap)));
         const counts = Object.create(null), seen = Object.create(null);
         let active = null;
         const windows = [];
@@ -25,7 +28,12 @@ function decode(line) {
                 title: typeof row.title === "string" && row.title ? row.title : row.appId || "창", icon: row.appId};
             // Hyprland numbered workspaces have a bounded, safe integer contract.
             // Niri workspace IDs are u64 and must not be rounded by JavaScript.
-            if (v.backend === "hyprland" && validWorkspace(row.workspace)) normalized.workspace = row.workspace;
+            if (v.backend === "hyprland" && validWorkspace(row.workspace)) {
+                normalized.workspace = row.workspace;
+                if (workspaceRows !== null) normalized.workspaceRef = "hyprland:" + row.workspace;
+            }
+            if (v.backend === "niri" && validWorkspaceRef(row.workspaceRef, "niri"))
+                normalized.workspaceRef = row.workspaceRef;
             for (const flag of ["minimized", "minimizable", "maximized", "fullscreen", "maximizable", "fullscreenable"])
                 if (typeof row[flag] === "boolean") normalized[flag] = row[flag];
             if (v.backend === "kwin") {
@@ -39,8 +47,10 @@ function decode(line) {
                 active = row;
             }
         }
-        return {appIds: Object.keys(counts).sort(), appCounts: counts,
-                activeAppId: active ? active.appId : "", activeOutput: active ? active.output || "" : "", backend: v.backend, sessionEpoch: v.sessionEpoch || 0, windows: windows, capabilities: v.capabilities.filter(cap => typeof cap === "string")};
+        const result = {appIds: Object.keys(counts).sort(), appCounts: counts,
+                activeAppId: active ? active.appId : "", activeOutput: active ? active.output || "" : "", backend: v.backend, sessionEpoch: v.sessionEpoch || 0, windows: windows, capabilities: capabilities};
+        if (workspaceRows !== null) result.workspaces = workspaceRows;
+        return result;
     } catch (_) { return null; }
 }
 
@@ -142,6 +152,42 @@ function canWindowAction(row, verb, caps) {
     const flags={close:"closeable",minimize:"minimizable",restore:"minimizable",maximize:"maximizable",unmaximize:"maximizable",fullscreen:"fullscreenable",unfullscreen:"fullscreenable"};
     return !flags[verb] || row[flags[verb]] !== false;
 }
+function validWorkspaceRef(id, backend) {
+    if (typeof id !== "string") return false;
+    if (backend === "hyprland") return /^hyprland:[1-9][0-9]{0,3}$/.test(id);
+    if (backend !== "niri" || !/^niri:(0|[1-9][0-9]{0,19})$/.test(id)) return false;
+    const raw = id.slice(5);
+    return raw.length < 20 || raw <= "18446744073709551615";
+}
+function decodeWorkspaces(v) {
+    if (!v.capabilities.includes("workspace-list") || !["hyprland","niri"].includes(v.backend)
+            || !Array.isArray(v.workspaces) || v.workspaces.length > 4096) return null;
+    const ids = new Set(), outputs = new Set();
+    let focused = false;
+    const rows = [];
+    for (const row of v.workspaces) {
+        if (!row || !validWorkspaceRef(row.id,v.backend) || ids.has(row.id) || !validWorkspace(row.index)
+                || (v.backend === "hyprland" && row.id !== "hyprland:" + row.index)
+                || (v.backend === "niri" && row.index > 255)
+                || typeof row.name !== "string" || row.name.length > 256
+                || !(row.output === null || (typeof row.output === "string" && row.output.length > 0))
+                || typeof row.active !== "boolean" || typeof row.focused !== "boolean"
+                || (row.focused && (!row.active || focused))
+                || (row.active && row.output !== null && outputs.has(row.output))) return null;
+        ids.add(row.id);
+        if (row.active && row.output !== null) outputs.add(row.output);
+        if (row.focused) focused = true;
+        rows.push({id:row.id,index:row.index,name:row.name,output:row.output,active:row.active,focused:row.focused});
+    }
+    return rows;
+}
+function orderedWorkspaces(rows, output) {
+    return rows.slice().sort((a,b) => Number(b.output === output) - Number(a.output === output)
+        || String(a.output || "").localeCompare(String(b.output || "")) || a.index-b.index || a.id.localeCompare(b.id));
+}
+function canFocusWorkspace(rows,id,caps) {
+    return caps.includes("workspace-focus") && rows.some(row=>row.id===id && !row.focused);
+}
 function validWorkspace(value) {
     return Number.isInteger(value) && value >= 1 && value <= 9999;
 }
@@ -178,7 +224,7 @@ function nextRestartDelay(delay, minimum, maximum) {
 function actionResult(value, count) {
     if (!value || value.version !== 1 || typeof value.ok !== "boolean" || !Number.isInteger(value.completed) || value.completed < 0 || value.completed > count || (value.ok && value.completed !== count)) return null;
     if (value.ok) return {ok:true,message:""};
-    const reasons = {"window-closed":"대상 창이 이미 닫혔습니다.","unsupported-action":"이 컴포지터에서 지원하지 않는 작업입니다.","unsupported-window-action":"이 창에서는 지원하지 않는 작업입니다.","disconnected":"컴포지터 연결이 끊겼습니다.","invalid-action":"창 작업 요청이 올바르지 않습니다.","dispatch-failed":"컴포지터가 창 작업 요청을 처리하지 못했습니다.","stale-session":"컴포지터 연결이 변경되었습니다. 창을 다시 선택하세요."};
+    const reasons = {"window-closed":"대상 창이 이미 닫혔습니다.","unsupported-action":"이 컴포지터에서 지원하지 않는 작업입니다.","unsupported-window-action":"이 창에서는 지원하지 않는 작업입니다.","disconnected":"컴포지터 연결이 끊겼습니다.","invalid-action":"창 작업 요청이 올바르지 않습니다.","dispatch-failed":"컴포지터가 창 작업 요청을 처리하지 못했습니다.","stale-session":"컴포지터 연결이 변경되었습니다. 창을 다시 선택하세요.","workspace-unavailable":"작업공간이 사라졌습니다. 다시 선택하세요."};
     const reason = Object.prototype.hasOwnProperty.call(reasons,value.error) ? reasons[value.error] : "창 작업을 완료하지 못했습니다.";
     return {ok:false,message:reason + (value.completed > 0 ? " (" + value.completed + "/" + count + "개 요청 전달됨)" : "")};
 }

@@ -44,3 +44,7 @@ node --test tests/test_standalone_logic.js
 Hyprland에서 창 목록의 이전/다음 버튼으로 대상을 고르고, 1–9999의 작업공간 번호를 입력해 창을 이동할 수 있습니다. 현재 번호와 같은 이동 및 잘못된 입력은 전송하지 않습니다. Hyprland의 기존 silent move dispatcher를 사용하므로 현재 화면을 전환하지 않으며, 목적지 생성 여부는 컴포지터 정책에 따릅니다. 다른 백엔드는 이동 capability가 없으면 UI를 표시하지 않습니다. Niri의 64비트 workspace ID를 JS 숫자로 변환해 이동 대상으로 사용하지 않습니다.
 
 데몬의 연결 실패 레코드에도 sessionEpoch를 넣습니다. QML은 연결이 폐기된 세대의 뒤늦은 스냅샷과 이전 세대의 실패 레코드를 무시합니다. 새 데몬 프로세스가 시작되면 세대 검증 기준을 초기화합니다. Rust 내부의 재접속은 연결이 30초 이상 유지되어야 250ms 기본 지연으로 복귀하며, 반복 실패 시 최대 8초까지 늘어납니다.
+
+## 작업공간 목록과 전환
+
+Hyprland의 j/workspaces 및 Niri의 Workspaces 응답을 선택적 workspace-list/workspace-focus capability로 제공합니다. 창이 없는 작업공간도 목록에 표시하며, 모니터별 활성 상태와 전체 포커스 상태를 구별합니다. Niri의 u64 ID는 backend 접두사 문자열로 손실 없이 전달합니다. 전환은 이미 존재하는 ID를 재검증하고 같은 연결 세대에서만 전송하며, 현재 포커스된 작업공간에는 중복 요청을 보내지 않습니다. 목록 읽기가 실패하거나 형식이 잘못되면 작업공간 기능만 숨기고 정상 창 목록은 유지합니다. Hyprland 특수/이름 기반 workspace는 번호 전환 계약에서 제외합니다. 실제 컴포지터 버전별 명령 동작 검증은 필요합니다. 참고: https://github.com/niri-wm/niri/wiki/IPC · https://wiki.hypr.land/ipc/

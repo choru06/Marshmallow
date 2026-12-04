@@ -32,6 +32,14 @@ Item {
         return (stateModel.windows || []).find(row => String(row.id) === id) || null;
     }
     readonly property var availableLayouts: Standalone.layoutActions(selectedWindow, layoutCapabilities)
+    readonly property var workspaceRows: Standalone.orderedWorkspaces(stateModel.standaloneWorkspaces || [],
+        stateModel.targetScreen ? String(stateModel.targetScreen.name) : "")
+    readonly property bool hasWorkspaces: stateModel.standaloneMode === true
+        && layoutCapabilities.includes("workspace-list") && workspaceRows.length > 0
+    function focusWorkspace(id) {
+        if (stateModel.standaloneWindowBusy === true || !Standalone.canFocusWorkspace(workspaceRows,id,layoutCapabilities)) return;
+        stateModel.runAction("focus-workspace",id);
+    }
     readonly property bool canMoveWorkspace: stateModel.standaloneMode === true && layoutCapabilities.includes("window-move-workspace")
     readonly property string workspaceSelection: selectedWindow ? String(selectedWindow.id) + ":" + String(selectedWindow.workspace || "") : ""
     onWorkspaceSelectionChanged: if (workspaceField) workspaceField.text = ""
@@ -75,6 +83,7 @@ Item {
                   : Math.max(168, Math.min(420, filtering ? heldListHeight : list.contentHeight))
                     + (actions.visible ? actions.implicitHeight : 0) + (layoutBar.visible ? layoutBar.implicitHeight + 10 : 0)
                     + (readOnlyHint.visible ? readOnlyHint.implicitHeight + 10 : 0) + filterBar.Layout.preferredHeight + 10
+                    + (workspaceStrip.visible ? workspaceStrip.implicitHeight + 10 : 0)
     Behavior on slide {
         id: pairSlideBehavior
         enabled: page.slideDistance > 0 && !page.snappingMotion
@@ -285,6 +294,45 @@ Item {
         enabled: !page.choosingPair
         opacity: motion.fade ? 1 - page.boundedPairFade * (1 - motion.exitOpacity) : 1
         transform: Translate { x: -page.slideDistance * page.slide }
+        ColumnLayout {
+            id: workspaceStrip
+            objectName: "windowWorkspaceStrip"
+            visible: page.hasWorkspaces
+            Layout.fillWidth: true
+            spacing: 4
+            Text {
+                text: qsTr("작업공간")
+                font.family: page.theme.fontFamily
+                font.pixelSize: 13
+                color: page.theme.secondary
+            }
+            ListView {
+                id: workspaceList
+                objectName: "windowWorkspaceList"
+                Layout.fillWidth: true
+                Layout.preferredHeight: 58
+                orientation: ListView.Horizontal
+                spacing: 6
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                model: page.workspaceRows
+                delegate: TouchButton {
+                    required property var modelData
+                    objectName: "workspaceFocus-" + modelData.id
+                    theme: page.theme
+                    width: 116
+                    height: 54
+                    text: (modelData.focused ? "● " : modelData.active ? "◉ " : "") + (modelData.name || String(modelData.index))
+                        + (modelData.output ? " · " + modelData.output : "")
+                    Accessible.name: qsTr("작업공간 %1").arg(modelData.name || modelData.index)
+                    Accessible.description: modelData.focused ? qsTr("현재 작업공간") : modelData.active ? qsTr("다른 출력의 활성 작업공간") : qsTr("작업공간 전환")
+                    enabled: page.stateModel.standaloneWindowBusy !== true
+                        && Standalone.canFocusWorkspace(page.workspaceRows,modelData.id,page.layoutCapabilities)
+                    plain: true
+                    onClicked: page.focusWorkspace(modelData.id)
+                }
+            }
+        }
         Item {
             id: filterBar
             objectName: "windowFilter"
