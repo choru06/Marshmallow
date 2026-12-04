@@ -55,7 +55,8 @@ class DeviceBridgeTests(unittest.TestCase):
     def test_dnd_rejects_nonfinite_and_invalid_dates(self):
         with patch.object(bridge.shutil, "which", return_value="config-tool"):
             for value in ("inf,1,1,0,0,0", "NaN,1,1,0,0,0", "2026,13,1,0,0,0",
-                          "9999,1,1,0,0", "9999,1,1,0,0,0,123", "9999,1.5,1,0,0,0", "bad", ""):
+                          "9999,1,1,0,0", "9999,1,1,0,0,0,123", "9999,1.5,1,0,0,0",
+                          "9999,1,1,0,0,1e1", "9999,1,1,0,0,60.5", "9999,1,1,0,0,.5", "bad", ""):
                 with self.subTest(value=value), patch.object(bridge, "output", return_value=value):
                     self.assertEqual(bridge.dnd(), {"enabled": False})
 
@@ -67,7 +68,7 @@ class DeviceBridgeTests(unittest.TestCase):
 
     def test_dnd_accepts_kconfig_and_iso_timestamps(self):
         with patch.object(bridge.shutil, "which", return_value="config-tool"):
-            for value in ("9999,1,1,0,0,0", "9999-01-01T00:00:00", "9999-01-01T00:00:00+09:00"):
+            for value in ("9999,1,1,0,0,0", "9999,1,1,0,0,12.345", "9999-01-01T00:00:00", "9999-01-01T00:00:00+09:00"):
                 with self.subTest(value=value), patch.object(bridge, "output", return_value=value):
                     self.assertEqual(bridge.dnd(), {"enabled": True})
 

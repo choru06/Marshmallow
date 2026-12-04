@@ -363,10 +363,12 @@ def dnd():
     try:
         # KConfig writes a date as "year,month,day,hour,minute,second".
         if "," in until:
-            parts = until.split(",")
-            if len(parts) != 6 or any(not re.fullmatch(r"[0-9]{1,4}", part.strip()) for part in parts):
+            parts = [part.strip() for part in until.split(",")]
+            # KConfig stores seconds as "second + msec / 1000", so only that field may be fractional.
+            if (len(parts) != 6 or any(not re.fullmatch(r"[0-9]{1,4}", part) for part in parts[:5])
+                    or not re.fullmatch(r"[0-9]{1,2}(\.[0-9]{1,6})?", parts[5])):
                 return {"enabled": False}
-            moment = datetime(*(int(part) for part in parts))
+            moment = datetime(*(int(part) for part in parts[:5]), int(float(parts[5])))
         else:
             moment = datetime.fromisoformat(until)
         return {"enabled": moment > datetime.now(moment.tzinfo)}
