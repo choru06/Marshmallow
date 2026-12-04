@@ -6,7 +6,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const source = fs.readFileSync(path.join(__dirname,"../companion-shell/gesture.js"),"utf8");
-const G = new Function(source.replace(/^\.pragma library\s*/,"")+"\nreturn {pairIdle,pairBlocked,pairUpdate,tripleUpdate};")();
+const G = new Function(source.replace(/^\.pragma library\s*/,"")+"\nreturn {pairIdle,pairBlocked,pairUpdate,tripleUpdate,cornerUpdate,contactPadGeometry};")();
 
 function exercise(seed,count,iterations) {
     const update=count===2?G.pairUpdate:G.tripleUpdate;
@@ -63,4 +63,54 @@ test("seeded pair and triple session order/reversal/regrab stress",()=>{
     assert.equal(totals.sessions,8000);
     assert.equal(totals.commits,2000);
     console.log("gesture stress",totals);
+});
+
+test("local gesture targets remain inside backdrop on scaled portrait and landscape displays",()=>{
+    let tested=0,available=0;
+    for(const physicalW of [480,720,1080,1440,1920,2560,3840])
+    for(const physicalH of [480,720,1080,1440,1920,2160])
+    for(const dpr of [1,1.25,1.5,2,3])
+    for(const target of [400,760,780,960])
+    for(const side of ["left","center","right"])
+    for(const corner of [false,true]){
+        const w=physicalW/dpr,h=physicalH/dpr,inset=w<560?8:12;
+        const pw=Math.max(1,Math.min(target,w-2*inset));
+        const x=side==="left"?inset:side==="right"?w-pw-inset:Math.round((w-pw)/2);
+        const q=G.contactPadGeometry(w,h,x,pw,inset,corner);
+        tested++;
+        if(!q.available){assert.equal(q.width,0);assert.equal(q.height,0);continue;}
+        available++;
+        const epsilon=1e-8;
+        assert.ok(q.width>=(corner?88:168)&&q.width<=(corner?96:224));
+        assert.ok(q.x>=inset-epsilon&&q.y>=inset-epsilon);
+        assert.ok(q.x+q.width<=w-inset+epsilon&&q.y+q.height<=h-inset+epsilon);
+        assert.ok(q.x+q.width<=x-inset+epsilon||q.x>=x+pw+inset-epsilon);
+        assert.equal(q.height,corner?96:144);
+    }
+    assert.equal(tested,5040);
+    assert.ok(available>0&&available<tested);
+    console.log("scaled local targets",{tested,available});
+});
+test("corner diagonal is mirrored, release-only and cancels on contact changes",()=>{
+    let tested=0,committed=0;
+    for(const sign of [-1,1])for(const dx of [-60,-28,0,27,28,42,60])
+    for(const dy of [-60,-28,0,27,28,42,60])for(const terminal of ["release","reverse","extra","replace"]){
+        const start={id:1,x:sign===1?12:84,y:84};
+        let s=G.cornerUpdate(G.pairIdle(),[start],sign,96,96);
+        const end={id:1,x:start.x+sign*dx,y:start.y-dy};
+        s=G.cornerUpdate(s,[end],sign,96,96);
+        const expected=dx>=28&&dy>=28&&dx<=2*dy&&dy<=2*dx?1:0;
+        assert.equal(s.candidate,expected);
+        assert.equal(s.action,0);
+        if(terminal==="reverse")s=G.cornerUpdate(s,[start],sign,96,96);
+        if(terminal==="extra")s=G.cornerUpdate(s,[end,{id:2,x:0,y:0}],sign,96,96);
+        if(terminal==="replace")s=G.cornerUpdate(s,[{...end,id:2}],sign,96,96);
+        s=G.cornerUpdate(s,[],sign,96,96);
+        assert.equal(s.action,terminal==="release"?expected:0);
+        committed+=s.action;
+        assert.equal(G.cornerUpdate(s,[],sign,96,96).action,0);
+        tested++;
+    }
+    assert.equal(tested,392);
+    console.log("corner sessions",{tested,committed});
 });

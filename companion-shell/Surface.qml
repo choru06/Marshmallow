@@ -408,7 +408,8 @@ FocusScope {
         x: placement.x
         y: placement.y
         visible: view.gesturesEnabled && !view.full && !view.closing && !view.dragging
-            && !sheetTransition.running && !view.sharedAnimating
+            && !view.presentationAnimating && !horizontalRebound.running && !verticalRebound.running
+            && !panelWidthMotion.running && !panelHeightMotion.running && !pageSlide.running
             && placement.available && (inAvailable || outAvailable)
         radius: 20
         color: view.theme.card

@@ -227,6 +227,31 @@ Item {
             root.width=400;
             tryCompare(pad,"visible",false);
         }
+        function test_local_pad_layout_across_orientation_and_page_width() {
+            const pad=findChild(surface,"sheetPairPad");
+            theme.reducedMotion=true;
+            for(const kind of ["auto","three","corner"]){
+                theme.motionOverrides={sheetContactMode:kind,sheetCornerAction:"close",sheetThreeLeftAction:"close",sheetPinchInAction:"close"};
+                for(const size of [[400,800],[800,400],[1000,800],[800,1000],[1280,720]]){
+                    root.width=size[0]; root.height=size[1];
+                    for(const page of ["controls","appearance","apps"]){
+                        state.openPage(page);
+                        wait(100);
+                        if(page==="apps") verify(!pad.visible);
+                        if(!pad.visible) continue;
+                        const b=surface.panelBounds;
+                        verify(pad.x>=surface.inset && pad.y>=surface.inset);
+                        verify(pad.x+pad.width<=root.width-surface.inset+0.01);
+                        verify(pad.y+pad.height<=root.height-surface.inset+0.01);
+                        verify(pad.x+pad.width<=b.x-surface.inset+0.01
+                            || pad.x>=b.x+b.width+surface.inset-0.01);
+                    }
+                }
+            }
+            root.width=400; root.height=800;
+            state.openPage("controls");
+            tryCompare(pad,"visible",false);
+        }
         function test_standalone_handle() {
             const handle = createTemporaryObject(standaloneHandle, root, {theme: theme});
             waitForRendering(handle);
