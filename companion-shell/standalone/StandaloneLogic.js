@@ -120,6 +120,38 @@ function validGeometry(g) {
     return {x:g.x,y:g.y,width:g.width,height:g.height};
 }
 // Geometry comes from the shell's live screen objects, not physical modes.
+// Diagnostics are observations, never authorization to control a service.
+function diagnosticRows(v) {
+    if (!v || v.schema!==1 || !["kwin","wayfire","labwc","hyprland","niri","ext-toplevel","unknown"].includes(v.backend)
+            || typeof v.waylandSocket!=="boolean" || typeof v.pipewireSocket!=="boolean"
+            || !v.services || !v.portalVersions || !v.imeEnvironment || !v.tools) return null;
+    const stateLabels={"running":"실행 중","not-running":"실행되지 않음","unknown":"확인할 수 없음"};
+    const managedLabels={"ready":"관리 세션","unmanaged":"외부 세션","stopping":"종료 중","stalled":"종료 지연","unavailable":"연결 불가"};
+    const has=(obj,key)=>Object.prototype.hasOwnProperty.call(obj,key);
+    if (!has(managedLabels,v.managedSession)) return null;
+    const rows=[{label:"컴포지터",value:v.backend},{label:"세션",value:managedLabels[v.managedSession]},
+        {label:"Wayland 소켓",value:v.waylandSocket?"확인됨":"없음"},
+        {label:"PipeWire 소켓",value:v.pipewireSocket?"확인됨":"없음"}];
+    for (const name of ["portal","fcitx5","screensaver"]) {
+        if (!has(stateLabels,v.services[name])) return null;
+        rows.push({label:({portal:"Desktop Portal",fcitx5:"Fcitx5",screensaver:"ScreenSaver"})[name],value:stateLabels[v.services[name]]});
+    }
+    for (const name of ["ScreenCast","Screenshot","FileChooser","GlobalShortcuts"]) {
+        const version=v.portalVersions[name];
+        if (version!==null && (!Number.isInteger(version)||version<1||version>4294967295)) return null;
+        rows.push({label:name,value:version===null?"확인 안 됨":"v"+version});
+    }
+    for (const name of ["GTK_IM_MODULE","QT_IM_MODULE","XMODIFIERS"]) {
+        const value=v.imeEnvironment[name];
+        if (!["fcitx","fcitx5","ibus","xim","wayland","none","unset","other"].includes(value)) return null;
+        rows.push({label:name,value:value==="unset"?"미설정":value==="other"?"기타":value});
+    }
+    for (const tool of ["swaylock","grim","slurp","spectacle"]) {
+        if (typeof v.tools[tool]!=="boolean") return null;
+        rows.push({label:tool,value:v.tools[tool]?"설치됨":"없음"});
+    }
+    return rows;
+}
 function screenLayout(screens) {
     const rows=[], names=new Set();
     for (const screen of screens || []) {

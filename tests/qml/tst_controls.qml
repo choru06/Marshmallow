@@ -83,6 +83,9 @@ Item {
             scene.standaloneScreens = [];
             controls.logoutConfirmation = false;
             controls.suspendConfirmation = false;
+            controls.diagnosticsExpanded = false;
+            controls.diagnosticRows = [];
+            controls.diagnosticMessage = "";
             scene.notify = null;
             scene.page = "controls";
             scene.actionMessage = "";
@@ -397,6 +400,26 @@ Item {
             keyClick(Qt.Key_Space);
             tryCompare(scene, "actions", [{action:"session",value:"logout"}]);
             verify(!controls.logoutConfirmation);
+        }
+        function test_session_diagnostics_is_on_demand_and_rejects_invalid_reply() {
+            scene.standaloneMode=true;
+            const request=findChild(controls,"standaloneDiagnosticRequest");
+            const worker=findChild(request,"bridgeWorker");
+            verify(!request.running);
+            activate("standaloneDiagnosticsToggle");
+            verify(request.running);
+            compare(worker.command[worker.command.length-1],"--bridge");
+            verify(!findChild(controls,"standaloneDiagnosticsRefresh").enabled);
+            worker.stdout.text=JSON.stringify({ok:true,value:{schema:1,backend:"<b>private</b>"}});
+            worker.stdout.streamFinished();
+            worker.running=false;
+            worker.exited(0,0);
+            tryVerify(()=>!request.running);
+            compare(controls.diagnosticRows.length,0);
+            verify(controls.diagnosticMessage.includes("실패"));
+            activate("standaloneDiagnosticsToggle");
+            verify(!controls.diagnosticsExpanded);
+            compare(scene.actions.length,0);
         }
         function test_suspend_requires_fresh_confirmation_and_capability() {
             scene.standaloneMode=true;

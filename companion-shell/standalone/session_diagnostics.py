@@ -119,8 +119,20 @@ def diagnose():
 
 
 def main(argv=None):
-    argparse.ArgumentParser(description=__doc__).parse_args(argv)
-    print(json.dumps(diagnose(), ensure_ascii=False, indent=2))
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--bridge",action="store_true",help="emit one shell response envelope")
+    args=parser.parse_args(argv)
+    if args.bridge and os.environ.get("MARSHMALLOW_STANDALONE")!="1":
+        print(json.dumps({"ok":False,"error":"unsupported"}))
+        return 1
+    try:
+        value=diagnose()
+    except (OSError,ValueError,subprocess.SubprocessError):
+        if not args.bridge:
+            raise
+        print(json.dumps({"ok":False,"error":"diagnostics-unavailable"}))
+        return 1
+    print(json.dumps({"ok":True,"value":value} if args.bridge else value,ensure_ascii=False,indent=None if args.bridge else 2))
     return 0
 
 

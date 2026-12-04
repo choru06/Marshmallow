@@ -289,3 +289,17 @@ test("display topology preview preserves negative positions, orientation and asp
     assert.ok(p.every(r=>r.x>=0 && r.y>=0 && r.x+r.width<=300.000001 && r.y+r.height<=150.000001));
     assert.equal(context.layoutPreview(rows,10,10,12).length,0);
 });
+
+
+test("diagnostics only renders known observation fields and never service identities",()=>{
+    const v={schema:1,backend:"niri",waylandSocket:true,pipewireSocket:true,managedSession:"ready",
+        services:{portal:"running",fcitx5:"not-running",screensaver:"unknown"},
+        portalVersions:{ScreenCast:5,Screenshot:2,FileChooser:3,GlobalShortcuts:null},
+        imeEnvironment:{GTK_IM_MODULE:"fcitx",QT_IM_MODULE:"unset",XMODIFIERS:"other"},
+        tools:{swaylock:true,grim:true,slurp:false,spectacle:false},private:"/home/user"};
+    const rows=context.diagnosticRows(v);assert.equal(rows.length,18);
+    assert.ok(!JSON.stringify(rows).includes("/home/user"));
+    assert.equal(context.diagnosticRows({...v,managedSession:"__proto__"}),null);
+    assert.equal(context.diagnosticRows({...v,portalVersions:{...v.portalVersions,ScreenCast:"5"}}),null);
+    assert.equal(context.diagnosticRows({...v,imeEnvironment:{...v.imeEnvironment,QT_IM_MODULE:"secret"}}),null);
+});

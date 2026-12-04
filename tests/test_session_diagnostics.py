@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 import importlib.util
+import contextlib
+import io
+import json
 import os
 from pathlib import Path
 import socket
@@ -32,6 +35,15 @@ class SessionDiagnosticsTests(unittest.TestCase):
             self.assertIs(diagnostics.get_owner(diagnostics.PORTAL), False)
             self.assertTrue(all(value is None for value in diagnostics.portal_versions(False).values()))
             self.assertEqual(query.call_count, 1)
+
+    def test_bridge_envelope_requires_standalone_and_does_not_activate_services(self):
+        with patch.dict(os.environ,{},clear=True),patch.object(diagnostics,"diagnose") as read,contextlib.redirect_stdout(io.StringIO()) as stream:
+            self.assertEqual(diagnostics.main(["--bridge"]),1)
+            self.assertFalse(json.loads(stream.getvalue())["ok"])
+            read.assert_not_called()
+        with patch.dict(os.environ,{"MARSHMALLOW_STANDALONE":"1"},clear=True),patch.object(diagnostics,"diagnose",return_value={"schema":1}),contextlib.redirect_stdout(io.StringIO()) as stream:
+            self.assertEqual(diagnostics.main(["--bridge"]),0)
+            self.assertEqual(json.loads(stream.getvalue()),{"ok":True,"value":{"schema":1}})
 
     def test_reports_only_socket_and_environment_status(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -40,6 +40,27 @@ Item {
     readonly property var sessionActions: stateModel.sessionActions || []
     property bool logoutConfirmation: false
     property bool suspendConfirmation: false
+    property bool diagnosticsExpanded: false
+    property var diagnosticRows: []
+    property string diagnosticMessage: ""
+    function refreshDiagnostics() {
+        if (stateModel.standaloneMode !== true || !diagnosticsExpanded || diagnosticsRequest.running) return;
+        diagnosticRows=[];
+        diagnosticMessage=qsTr("세션을 확인하는 중입니다.");
+        if (!diagnosticsRequest.start(["python3","-B",Quickshell.shellPath("standalone/session_diagnostics.py"),"--bridge"]))
+            diagnosticMessage=qsTr("진단을 시작하지 못했습니다.");
+    }
+    BridgeProcess {
+        id: diagnosticsRequest
+        objectName: "standaloneDiagnosticRequest"
+        onFinished: result => {
+            if (!controls.diagnosticsExpanded || controls.stateModel.standaloneMode !== true) return;
+            const rows=result.ok ? Standalone.diagnosticRows(result.value) : null;
+            controls.diagnosticRows=rows || [];
+            controls.diagnosticMessage=rows ? qsTr("현재 관측된 상태입니다. 실제 캡처·입력·잠금 동작을 보장하지 않습니다.")
+                : qsTr("세션 진단에 실패했습니다. 다시 확인하세요.");
+        }
+    }
     Timer { id: logoutDeadline; interval: 15000; onTriggered: controls.logoutConfirmation = false }
     Timer { id: suspendDeadline; interval: 15000; onTriggered: controls.suspendConfirmation = false }
     onSessionActionsChanged: {
@@ -53,7 +74,7 @@ Item {
     // Cards follow the roundness setting like every Group on this sheet.
     readonly property real cardRadius: typeof theme.surfaceRoundness === "number" ? theme.surfaceRoundness : theme.radius
 
-    onVisibleChanged: if (!visible) { radioDrawer.expanded = false; logoutConfirmation = false; logoutDeadline.stop(); suspendConfirmation=false; suspendDeadline.stop(); }
+    onVisibleChanged: if (!visible) { radioDrawer.expanded = false; logoutConfirmation = false; logoutDeadline.stop(); suspendConfirmation=false; suspendDeadline.stop(); diagnosticsExpanded=false; diagnosticRows=[]; diagnosticMessage=""; }
     onWifiChanged: if (!wifi && radioDrawer.isWifi) radioDrawer.expanded = false
     onBluetoothChanged: if (!bluetooth && !radioDrawer.isWifi) radioDrawer.expanded = false
 
@@ -1238,6 +1259,69 @@ Item {
                                 wrapMode: Text.Wrap
                             }
                         }
+                    }
+                }
+            }
+            Group {
+                objectName:"standaloneDiagnosticsGroup"
+                theme:controls.theme
+                visible:controls.stateModel.standaloneMode === true
+                ActionButton {
+                    objectName:"standaloneDiagnosticsToggle"
+                    Layout.fillWidth:true
+                    text:controls.diagnosticsExpanded ? qsTr("세션 진단 닫기") : qsTr("세션 진단")
+                    symbol:"help"
+                    plain:true
+                    onClicked:{
+                        controls.diagnosticsExpanded=!controls.diagnosticsExpanded;
+                        if (controls.diagnosticsExpanded) controls.refreshDiagnostics();
+                        else { controls.diagnosticRows=[]; controls.diagnosticMessage=""; }
+                    }
+                }
+                ColumnLayout {
+                    Layout.fillWidth:true
+                    Layout.margins:12
+                    visible:controls.diagnosticsExpanded
+                    Text {
+                        objectName:"standaloneDiagnosticMessage"
+                        Layout.fillWidth:true
+                        text:controls.diagnosticMessage
+                        wrapMode:Text.Wrap
+                        font.family:controls.theme.fontFamily
+                        font.pixelSize:controls.theme.typeScale.caption
+                        color:controls.theme.secondary
+                        Accessible.role:Accessible.StaticText
+                    }
+                    Repeater {
+                        model:controls.diagnosticRows
+                        RowLayout {
+                            required property var modelData
+                            Layout.fillWidth:true
+                            Text {
+                                Layout.fillWidth:true
+                                text:modelData.label
+                                textFormat:Text.PlainText
+                                elide:Text.ElideRight
+                                color:controls.theme.ink
+                                font.family:controls.theme.fontFamily
+                                font.pixelSize:controls.theme.typeScale.caption
+                            }
+                            Text {
+                                text:modelData.value
+                                textFormat:Text.PlainText
+                                color:controls.theme.secondary
+                                font.family:controls.theme.fontFamily
+                                font.pixelSize:controls.theme.typeScale.caption
+                            }
+                        }
+                    }
+                    ActionButton {
+                        objectName:"standaloneDiagnosticsRefresh"
+                        Layout.fillWidth:true
+                        text:qsTr("다시 확인")
+                        plain:true
+                        enabled:!diagnosticsRequest.running
+                        onClicked:controls.refreshDiagnostics()
                     }
                 }
             }
