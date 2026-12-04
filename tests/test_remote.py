@@ -76,12 +76,39 @@ class RemoteHelperTests(unittest.TestCase):
         self.assertEqual(remote.validate_server("192.168.1.50:3389"), "192.168.1.50:3389")
         self.assertEqual(remote.validate_server("pc.local"), "pc.local")
         self.assertEqual(remote.validate_server("[::1]:3389"), "[::1]:3389")
-        for bad in ("", "-v:evil", "/v:evil", "host with space", "host:99999", "host:0", "host\n/p:x"):
+        for bad in ("", "-v:evil", "/v:evil", "host with space", "host:99999", "host:0", "host:²", "host:１２３", "host\n/p:x"):
             with self.subTest(bad=bad), self.assertRaises(remote.RemoteError):
                 remote.validate_server(bad)
         for bad_user in ("/u:evil", "bad\nuser"):
             with self.subTest(bad_user=bad_user), self.assertRaises(remote.RemoteError):
                 remote.validate_username(bad_user)
+
+    def test_nonfinite_profile_numbers_use_safe_defaults(self):
+        for number in (float("inf"), float("-inf"), float("nan")):
+            with self.subTest(number=number):
+                clean = remote.sanitize_profile({"server": "pc.local", "dpiScale": number,
+                                                 "hdrBrightness": number})
+                self.assertEqual(clean["dpiScale"], 0)
+                self.assertEqual(clean["hdrBrightness"], 65)
+                self.assertEqual(remote.recommended_dpi(number), 100)
+
+    def test_brightness_restored_if_connecting_event_cannot_be_written(self):
+        monitor = {"output": "eDP-2", "label": "Panel", "primary": True,
+                   "brightness": 100, "hdr": "incapable", "recommendedDpi": 125,
+                   "sdlId": "3", "width": 1920, "height": 1200}
+        body = {"profile": {"server": "pc.local", "username": "tester",
+                            "monitor": "eDP-2", "hdrBrightness": 60}, "password": "pw"}
+        with patch.object(remote.shutil, "which", return_value="/usr/bin/sdl-freerdp3"), \
+             patch.object(remote, "read_stdin_json", return_value=body), \
+             patch.object(remote, "detect_monitors", return_value=[monitor]), \
+             patch.object(remote, "set_output_brightness", return_value=True) as brightness, \
+             patch.object(remote, "emit", side_effect=BrokenPipeError), \
+             patch.object(remote.subprocess, "Popen") as popen:
+            with self.assertRaises(BrokenPipeError):
+                remote.cmd_connect()
+        self.assertEqual([call.args for call in brightness.call_args_list],
+                         [("eDP-2", 60), ("eDP-2", 100)])
+        popen.assert_not_called()
 
     def test_profile_persistence_keeps_0600_and_never_stores_password(self):
         payload = {

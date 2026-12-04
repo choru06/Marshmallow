@@ -694,12 +694,17 @@ Scope {
         property string verb: ""
         property int mutationToken: 0
         onFinished: result => {
+            // Queued work that does not belong to an open sheet: device steps.
+            const keep = item => scene.deviceVerbs.includes(item[0]);
             if (mutationToken) {
                 scene.deviceState.finishMutation(mutationToken, result);
                 mutationToken = 0;
             }
             if (!result.ok) {
-                scene.actionQueue = [];
+                // Only this action failed. Volume, mute or microphone steps
+                // queued behind it (a blocked Wi-Fi toggle, say) still run;
+                // a queued capture or window action is dropped with it.
+                scene.actionQueue = scene.actionQueue.filter(keep);
                 scene.actionMessage = result.message || "실행하지 못했습니다. 다시 시도하세요.";
                 if (verb === "activate" || verb === "close") scene.refreshWindows();
             } else if (scene.deviceVerbs.includes(verb)) {
@@ -708,8 +713,9 @@ Scope {
                 // The window needs a moment to go, or to ask about unsaved work.
                 closeRefresh.restart();
             } else {
-                // The sheet closes, so taps queued behind this action no longer apply.
-                scene.actionQueue = [];
+                // The sheet closes, so its own taps queued behind this action no
+                // longer apply. Device changes (volume keys, the wheel) still do.
+                scene.actionQueue = scene.actionQueue.filter(keep);
                 scene.page = "";
             }
             Qt.callLater(scene.nextAction);

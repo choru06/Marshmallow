@@ -84,7 +84,7 @@ def validate_server(raw):
     if not HOST_PART_RE.match(host):
         raise RemoteError("invalid-server", "서버 주소 형식이 올바르지 않습니다.")
     if port is not None:
-        if not port.isdigit() or not (1 <= int(port) <= 65535):
+        if not port.isascii() or not port.isdecimal() or not (1 <= int(port) <= 65535):
             raise RemoteError("invalid-server", "포트 번호는 1~65535 사이여야 합니다.")
         return f"{host}:{int(port)}"
     return host
@@ -102,7 +102,9 @@ def validate_username(raw):
 def recommended_dpi(scale):
     try:
         factor = float(scale)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        return 100
+    if not 0 < factor < float("inf"):
         return 100
     if factor <= 1.05:
         return 100
@@ -133,13 +135,13 @@ def sanitize_profile(raw):
         codec = "rfx"
     try:
         dpi = int(raw.get("dpiScale", 0))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         dpi = 0
     if dpi != 0:
         dpi = max(100, min(300, dpi))
     try:
         hdr_brightness = int(raw.get("hdrBrightness", 65))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         hdr_brightness = 65
     hdr_brightness = max(MIN_BRIGHTNESS, min(MAX_BRIGHTNESS, hdr_brightness))
     return {
@@ -627,21 +629,20 @@ def cmd_connect():
                 original_brightness = current_brightness
                 applied_brightness = wanted_brightness
 
-    emit({
-        "event": "connecting",
-        "server": profile["server"],
-        "monitor": target["label"] if target else "",
-        "output": target_output,
-        "dpi": dpi,
-        "codec": profile["codec"],
-        "brightnessApplied": applied_brightness,
-        "originalBrightness": original_brightness,
-    })
-
     process = None
     stderr_chunks = []
     brightness_restored = False
     try:
+        emit({
+            "event": "connecting",
+            "server": profile["server"],
+            "monitor": target["label"] if target else "",
+            "output": target_output,
+            "dpi": dpi,
+            "codec": profile["codec"],
+            "brightnessApplied": applied_brightness,
+            "originalBrightness": original_brightness,
+        })
         process = subprocess.Popen(
             cmd,
             stdin=subprocess.PIPE,
