@@ -7,6 +7,14 @@ function expiredHistory(notes, popups, limit, criticalUrgency) {
     return ordinary.slice(0, Math.max(0, ordinary.length - limit));
 }
 
+function quietPopups(popups, criticalUrgency) {
+    const retained=[], transientNotes=[];
+    for (const note of popups) {
+        if (note.urgency === criticalUrgency) retained.push(note);
+        else if (note.transient) transientNotes.push(note);
+    }
+    return {retained:retained,expire:transientNotes};
+}
 function retainedTimes(notes, times) {
     const result = Object.create(null);
     for (const note of notes) {

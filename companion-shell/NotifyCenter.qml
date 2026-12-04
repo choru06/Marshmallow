@@ -26,11 +26,11 @@ Scope {
     onQuietChanged: if (quiet) suppressOrdinaryPopups()
     onTrackedChanged: Qt.callLater(pruneHistory)
     function suppressOrdinaryPopups() {
-        const hidden = popups.filter(note => note.urgency !== NotificationUrgency.Critical);
+        const plan=Policy.quietPopups(popups,NotificationUrgency.Critical);
         // Remove cards first: expiry can synchronously change trackedNotifications.
-        popups = popups.filter(note => note.urgency === NotificationUrgency.Critical);
-        for (const note of hidden)
-            if (note.transient && note.tracked && server.trackedNotifications.values.includes(note)) note.expire();
+        popups=plan.retained;
+        for (const note of plan.expire)
+            if (note.tracked && server.trackedNotifications.values.includes(note)) note.expire();
         Qt.callLater(pruneHistory);
     }
     function pruneHistory() {

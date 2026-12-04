@@ -17,7 +17,7 @@ async fn owner(conn:&Connection)->zbus::Result<String>{
     if !name.starts_with(':'){return Err(zbus::Error::Failure("invalid logind owner".into()));}
     Ok(name)
 }
-async fn acquire(conn:&Connection)->zbus::Result<(OwnedFd,String)>{
+pub(crate) async fn acquire(conn:&Connection)->zbus::Result<(OwnedFd,String)>{
     let name=owner(conn).await?;
     let proxy=Proxy::new(conn,name.as_str(),PATH,INTERFACE).await?;
     // The only method and flags are fixed. Never inhibit sleep or shutdown.
@@ -25,7 +25,7 @@ async fn acquire(conn:&Connection)->zbus::Result<(OwnedFd,String)>{
     if owner(conn).await?!=name{return Err(zbus::Error::Failure("logind changed".into()));}
     Ok((fd,name))
 }
-async fn wait_lease(duration:Duration,mut cancel:tokio::sync::oneshot::Receiver<()>,conn:&Connection,name:&str)->&'static str{
+pub(crate) async fn wait_lease(duration:Duration,mut cancel:tokio::sync::oneshot::Receiver<()>,conn:&Connection,name:&str)->&'static str{
     let deadline=tokio::time::sleep(duration);
     tokio::pin!(deadline);
     loop{

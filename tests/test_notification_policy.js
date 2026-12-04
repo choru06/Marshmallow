@@ -69,3 +69,11 @@ test('notification text decodes named and numeric references once', () => {
     assert.equal(policy.cleanText('&#0; &#x110000; &#xD800; &unknown;'), '&#0; &#x110000; &#xD800; &unknown;');
     assert.equal(policy.cleanText(null), '');
 });
+
+
+test("quiet mode retracts ordinary popups and expires only transient ordinary notes",()=>{
+    const normal={id:1,urgency:1},transient={id:2,urgency:1,transient:true},urgent={id:3,urgency:2,transient:true};
+    const plan=policy.quietPopups([normal,transient,urgent],2);
+    assert.deepEqual(Array.from(plan.retained),[urgent]);
+    assert.deepEqual(Array.from(plan.expire),[transient]);
+});
