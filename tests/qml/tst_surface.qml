@@ -177,6 +177,29 @@ Item {
             touch.release(2,pad,x+50,y+24).commit();
             tryCompare(state,"page","apps");
         }
+        function test_multifinger_mode_and_page_change_cancel_pending_candidate() {
+            const pad=findChild(surface,"sheetPairPad");
+            theme.reducedMotion=true;
+            theme.motionOverrides={sheetContactMode:"three",sheetThreeLeftAction:"close",sheetThreeRightAction:"apps",
+                sheetPinchInAction:"close",sheetPinchOutAction:"apps"};
+            tryCompare(pad,"visible",true);
+            const x=pad.width/2-25,y=pad.height/2;
+            let touch=touchEvent(pad);
+            touch.press(0,pad,x-24,y).press(1,pad,x+24,y).press(2,pad,x,y+24).commit();
+            touch.move(0,pad,x+26,y).move(1,pad,x+74,y).move(2,pad,x+50,y+24).commit();
+            tryCompare(pad,"candidate",1);
+            theme.motionOverrides={sheetPinchInAction:"close",sheetPinchOutAction:"apps"};
+            touch.release(0,pad,x+26,y).release(1,pad,x+74,y).release(2,pad,x+50,y+24).commit();
+            compare(state.page,"controls");
+            compare(pad.candidate,0);
+            touch=touchEvent(pad);
+            touch.press(0,pad,x-30,y).press(1,pad,x+30,y).commit();
+            touch.move(0,pad,x-10,y).move(1,pad,x+10,y).commit();
+            tryCompare(pad,"candidate",-1);
+            state.openPage("appearance");
+            touch.release(0,pad,x-10,y).release(1,pad,x+10,y).commit();
+            compare(state.page,"appearance");
+        }
         function test_standalone_handle() {
             const handle = createTemporaryObject(standaloneHandle, root, {theme: theme});
             waitForRendering(handle);

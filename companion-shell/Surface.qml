@@ -434,6 +434,8 @@ FocusScope {
         onTripleChanged: abort()
         onInActionChanged: abort()
         onOutActionChanged: abort()
+        onInAvailableChanged: abort()
+        onOutAvailableChanged: abort()
         Column {
             anchors.centerIn: parent
             width: parent.width - 20

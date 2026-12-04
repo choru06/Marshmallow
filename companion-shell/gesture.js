@@ -81,8 +81,9 @@ function pairUpdate(previous, points) {
     })) return pairBlocked();
     if (n === 1) {
         if (old.stage === "tracking" || old.stage === "releasing") {
-            if (old.ids.indexOf(points[0].id) < 0) return pairBlocked();
-            return Object.assign({}, old, {stage: "releasing", action: 0});
+            if (old.ids.indexOf(points[0].id) < 0
+                    || (old.stage==="releasing" && old.remaining!==points[0].id)) return pairBlocked();
+            return Object.assign({}, old, {stage: "releasing", remaining:points[0].id, action: 0});
         }
         if (old.stage === "waiting" && old.ids[0] !== points[0].id) return pairBlocked();
         return {stage: "waiting", ids: [points[0].id], initial: 0, progress: 0, candidate: 0, action: 0};
@@ -92,6 +93,7 @@ function pairUpdate(previous, points) {
     if (ids[0] === ids[1] || (old.stage === "waiting" && ids.indexOf(old.ids[0]) < 0)
             || (old.stage === "tracking" && (ids[0] !== old.ids[0] || ids[1] !== old.ids[1]))) return pairBlocked();
     var span = Math.hypot(points[0].x-points[1].x, points[0].y-points[1].y);
+    if (!Number.isFinite(span)) return pairBlocked();
     // Two sufficiently separated contacts; reject noisy nearly coincident
     // starts. Relative span and absolute travel must agree.
     if (old.stage !== "tracking") {
@@ -141,6 +143,7 @@ function tripleUpdate(previous, points) {
     var dx=[],dy=[];
     for(var i=0;i<3;i++){dx.push(sorted[i].x-old.origin[i].x);dy.push(sorted[i].y-old.origin[i].y);}
     var x=(dx[0]+dx[1]+dx[2])/3,y=(dy[0]+dy[1]+dy[2])/3;
+    if(!Number.isFinite(x)||!Number.isFinite(y)) return pairBlocked();
     // Every contact must travel coherently. A rotation, pinch, or drift
     // cannot trigger this swipe; the candidate can return to neutral.
     var coherent=dx.every(function(v,i){return Math.abs(v-x)<=18&&Math.abs(dy[i]-y)<=18;});

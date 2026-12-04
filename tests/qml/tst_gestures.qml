@@ -387,6 +387,9 @@ Item {
             s = Gesture.pairUpdate(s, [b]);
             compare(s.action, 0);
             compare(Gesture.pairUpdate(s, []).action, 1);
+            // A lifted original contact reappearing while the other is gone
+            // is still replacement, even though its ID was initially valid.
+            compare(Gesture.pairUpdate(Gesture.pairUpdate(s,[a]),[]).action,0);
             compare(Gesture.pairUpdate(Gesture.pairUpdate(s, [b,c]), []).action, 0);
             s = Gesture.pairUpdate(Gesture.pairIdle(), [a,b]);
             s = Gesture.pairUpdate(s, [point(1,20,0),point(2,40,0)]);
