@@ -8,7 +8,7 @@
 
 ## 형식/아키텍처 검사
 
-PE의 MZ/e_lfanew/PE signature/COFF machine, ELF class/byte order/machine와 AI marker, CFB signature, APK 후보 ZIP central directory의 AndroidManifest.xml 이름 및 lib/<ABI>/*.so를 확인한다. DOS MZ만 있는 파일은 Windows로 단정하지 않는다. ZIP 표준 단일 디스크 central directory의 최대 4 MiB, 10000 entries만 확인하고 ZIP64/비표준/한도 초과는 unknown. 내용을 풀거나 manifest를 해석하지 않는다. 16 MiB 이내의 PE 헤더만 검사하며 나머지는 unknown. 다른 CPU 아키텍처는 변환 필요 가능성을 표시할 뿐, Box64/FEX 설치 여부나 실행 가능성은 판단하지 않는다. APK ABI는 포함된 네이티브 라이브러리의 이름 힌트이며 Java-only/분할 APK/GMS/DRM/서명 검증이 아니다.
+PE의 MZ/e_lfanew/PE signature/COFF machine, ELF class/byte order/machine와 AI marker, CFB signature, APK 후보 ZIP central directory의 AndroidManifest.xml 이름 및 lib/<ABI>/*.so를 확인한다. DOS MZ만 있는 파일은 Windows로 단정하지 않는다. ZIP 표준 단일 디스크 central directory의 최대 4 MiB, 10000 entries만 확인하고 ZIP64/비표준/한도 초과는 unknown. EOCD의 제한된 범위를 별도로 읽어 최대 4 MiB central directory를 자체 파싱하며 archive 객체로 다시 읽지 않는다. 내용을 풀거나 manifest를 해석하지 않는다. 16 MiB 이내의 PE 헤더만 검사하며 나머지는 unknown. 다른 CPU 아키텍처는 변환 필요 가능성을 표시할 뿐, Box64/FEX 설치 여부나 실행 가능성은 판단하지 않는다. APK ABI는 포함된 네이티브 라이브러리의 이름 힌트이며 Java-only/분할 APK/GMS/DRM/서명 검증이 아니다.
 
 이 명령은 진단 조언이다. 기존 plan의 확장자 기반 routing을 바꾸지 않으며, 신뢰하지 않는 파일을 실행해도 안전하다는 뜻이 아니다. 향후 UI는 검사 결과를 보여 주고 불명확한 형식에 대해 확인을 받아야 한다.
 
@@ -20,7 +20,7 @@ PE의 MZ/e_lfanew/PE signature/COFF machine, ELF class/byte order/machine와 AI 
 
 ## 등록 계약
 
-XDG_DATA_HOME/marshmallow-compat-apps (기본 ~/.local/share) 전용 폴더, 0700; 각 immutable v1 JSON 0600, opaque UUID. 파일 이름이 아니라 UUID로 이름 중복을 허용한다. 등록 시 실행 명령/환경 변수는 저장하지 않고 검증한 engine·target·prefix·파일 identity만 기록한다. 설치 작업(MSI/APK)은 등록하지 않는다. 등록할 때 엔진 명령이 있어야 하지만 목록 조회 시 시작하지 않는다. Wine EXE가 실제 설치 프로그램인지 판별하지는 못한다. 실행 파일 변경 시 다시 등록해야 하며 앱 업데이트 이후에도 같은 규칙을 적용한다.
+XDG_DATA_HOME/marshmallow-compat-apps (기본 ~/.local/share) 전용 폴더, 0700; 각 immutable v1 JSON 0600, opaque UUID. 파일 이름이 아니라 UUID로 이름 중복을 허용한다. 등록 시 실행 명령/환경 변수는 저장하지 않고 검증한 engine·target·prefix·파일 및 prefix identity만 기록한다. 설치 작업(MSI/APK)은 등록하지 않는다. 등록할 때 엔진 명령이 있어야 하지만 목록 조회 시 시작하지 않는다. Wine EXE가 실제 설치 프로그램인지 판별하지는 못한다. 실행 파일 또는 Wine prefix 디렉터리 교체·권한 변경 시 다시 등록해야 하며 앱 업데이트 이후에도 같은 규칙을 적용한다.
 
 파일은 O_NOFOLLOW/O_NONBLOCK, 열린 fd owner/mode/type/nlink/size 검사, 32 KiB 상한. atomic hardlink publish(no overwrite), 파일 및 디렉터리 fsync. 손상되거나 링크인 레코드는 목록의 invalid_count에 표시하고 자동 삭제하지 않는다. 삭제는 해당 등록만 지우며 prefix, 원본 앱, 저장 파일을 지우지 않는다. 기존 사용자의 앱 카탈로그/desktop entry는 건드리지 않는다. 등록 폴더 항목 수 제한은 정상 동시 등록의 hard quota가 아니며 다수 외부 writer 및 같은 uid 공격에 대한 보안 격리가 아니다.
 

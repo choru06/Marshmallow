@@ -94,8 +94,18 @@ class InspectTests(Fixture):
         self.assertIsNone(inspect_file(str(path))["engine_candidate"])
         with zipfile.ZipFile(path, "w") as archive:
             archive.writestr("AndroidManifest.xml", "test")
-        with patch("apps.compat.inspect.MAX_CENTRAL", 1), patch("zipfile.ZipFile", side_effect=AssertionError("bounded")):
+        with patch("apps.compat.inspect.MAX_CENTRAL", 1):
             self.assertIsNone(inspect_file(str(path))["engine_candidate"])
+
+    def test_zip64_like_and_malformed_central(self):
+        path = self.root / "app.apk"
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("AndroidManifest.xml", "test")
+        raw = bytearray(path.read_bytes())
+        index = raw.index(b"PK\x01\x02")
+        struct.pack_into("<H", raw, index + 28, 65535)
+        path.write_bytes(raw)
+        self.assertIsNone(inspect_file(str(path))["engine_candidate"])
 
     def test_fifo_and_cli_no_run(self):
         fifo = self.root / "pipe.exe"
@@ -157,6 +167,14 @@ class CatalogTests(Fixture):
         target = self.pe()
         app_id = self.store.add("App", "wine", str(target), str(self.prefix))["id"]
         target.write_bytes(b"modified")
+        with self.assertRaises(core.CompatError):
+            self.store.plan(app_id)
+
+    def test_prefix_replacement_requires_registration(self):
+        target = self.pe()
+        app_id = self.store.add("App", "wine", str(target), str(self.prefix))["id"]
+        self.prefix.rename(self.root / "old-prefix")
+        self.prefix.mkdir(mode=0o700)
         with self.assertRaises(core.CompatError):
             self.store.plan(app_id)
 

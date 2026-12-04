@@ -7,7 +7,7 @@ import re
 import stat
 import uuid
 
-from .core import CompatError, make_plan
+from .core import CompatError, make_plan, validate_plan_identity
 from .identity import optional_fingerprint
 
 ID = re.compile(r"[0-9a-f]{32}")
@@ -31,7 +31,7 @@ def name_value(name):
 
 
 def check_record(record, app_id):
-    fields = {"version", "id", "name", "engine", "target", "prefix", "file_identity"}
+    fields = {"version", "id", "name", "engine", "target", "prefix", "file_identity", "prefix_identity"}
     if (not isinstance(record, dict) or set(record) != fields or type(record["version"]) is not int
             or record["version"] != 1 or record["id"] != app_id
             or not isinstance(record["engine"], str) or record["engine"] not in ENGINES
@@ -43,6 +43,13 @@ def check_record(record, app_id):
             raise CompatError("저장된 Wine prefix가 올바르지 않습니다.")
     elif record["prefix"] is not None:
         raise CompatError("저장된 실행 환경이 올바르지 않습니다.")
+    prefix_identity = record["prefix_identity"]
+    if record["engine"] == "wine":
+        if (not isinstance(prefix_identity, list) or len(prefix_identity) != 5
+                or prefix_identity[0] != record["prefix"] or any(type(x) is not int for x in prefix_identity[1:])):
+            raise CompatError("저장된 Wine prefix 식별 정보가 올바르지 않습니다.")
+    elif prefix_identity is not None:
+        raise CompatError("저장된 Wine prefix 식별 정보가 올바르지 않습니다.")
     identity = record["file_identity"]
     if record["engine"] in FILE_ENGINES:
         if (not os.path.isabs(record["target"]) or not isinstance(identity, list) or len(identity) != 8
@@ -122,12 +129,12 @@ class Catalog:
             apps, invalid = [], 0
             for app_id in self.entries(fd):
                 try:
-                    apps.append(self.read(fd, app_id))
+                    record = self.read(fd, app_id)
+                    apps.append({key: record[key] for key in ("id", "name", "engine")})
                 except CompatError:
                     invalid += 1
             # UI listing excludes local file paths and prefix details.
-            return {"apps": [{"id": x["id"], "name": x["name"], "engine": x["engine"]}
-                             for x in sorted(apps, key=lambda x: (x["name"].casefold(), x["id"]))],
+            return {"apps": sorted(apps, key=lambda x: (x["name"].casefold(), x["id"])),
                     "invalid_count": invalid}
         finally:
             os.close(fd)
@@ -137,9 +144,17 @@ class Catalog:
         plan = self.planner(engine, target, prefix)
         if plan.operation != "launch" or plan.engine not in ENGINES:
             raise CompatError("설치 작업은 앱으로 등록하지 않습니다. 설치 후 앱을 등록해 주세요.")
+        validate_plan_identity(plan)
+        prefix_identity = None
+        if plan.engine == "wine":
+            prefix_path = dict(plan.environment).get("WINEPREFIX")
+            prefix_identity = next((fp for path, directory, fp in plan.identities if directory and path == prefix_path), None)
+            if prefix_identity is None:
+                raise CompatError("Wine prefix 식별 정보를 확인하지 못했습니다.")
+            prefix_identity = list(prefix_identity)
         if plan.engine in FILE_ENGINES:
             target = plan.argv[-1]
-            identity = optional_fingerprint(target)
+            identity = next((fp for path, directory, fp in plan.identities if not directory and path == target), None)
             if identity is None:
                 raise CompatError("실행 파일 식별 정보를 확인하지 못했습니다.")
             # Preserve the canonical file path and fingerprint.
@@ -150,7 +165,7 @@ class Catalog:
         app_id = uuid.uuid4().hex
         record = check_record({"version": 1, "id": app_id, "name": name, "engine": plan.engine,
                                "target": target, "prefix": dict(plan.environment).get("WINEPREFIX"),
-                               "file_identity": identity}, app_id)
+                               "file_identity": identity, "prefix_identity": prefix_identity}, app_id)
         raw = json.dumps(record, ensure_ascii=False).encode("utf-8")
         if len(raw) > MAX_RECORD:
             raise CompatError("등록 정보가 너무 큽니다.")
@@ -197,6 +212,10 @@ class Catalog:
             identity = optional_fingerprint(record["target"])
             if identity is None or list(identity) != record["file_identity"]:
                 raise CompatError("등록한 파일이 변경되었습니다. 확인 후 새로 등록해 주세요.")
+        if record["prefix_identity"] is not None:
+            current = optional_fingerprint(record["prefix"], directory=True)
+            if current is None or list(current) != record["prefix_identity"]:
+                raise CompatError("등록한 Wine prefix가 변경되었습니다. 확인 후 새로 등록해 주세요.")
         plan = self.planner(record["engine"], record["target"], record["prefix"])
         if plan.operation != "launch":
             raise CompatError("등록한 실행 작업이 변경되었습니다.")
@@ -204,6 +223,10 @@ class Catalog:
             expected = tuple(record["file_identity"])
             if not any(not directory and fingerprint == expected for _, directory, fingerprint in plan.identities):
                 raise CompatError("실행 계획을 만드는 동안 파일이 변경되었습니다.")
+        if record["prefix_identity"] is not None:
+            expected = tuple(record["prefix_identity"])
+            if not any(directory and fp == expected for _, directory, fp in plan.identities):
+                raise CompatError("실행 계획을 만드는 동안 Wine prefix가 변경되었습니다.")
         return plan
 
     def remove(self, app_id):

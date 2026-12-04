@@ -16,4 +16,10 @@ jobs:
       - name: Runtime planning and safety regressions
         run: python3 -B -m unittest discover -s apps/compat/tests -v
       - name: Read-only discovery smoke
-        run: python3 -B -m apps.compat doctor
+        run: |
+          python3 -B -m apps.compat doctor
+          python3 -B -m apps.compat budget
+          profile=$(mktemp -d)
+          trap 'rm -rf -- "$profile"' EXIT
+          XDG_DATA_HOME="$profile/data" python3 -B -m apps.compat catalog list
+          test ! -e "$profile/data"

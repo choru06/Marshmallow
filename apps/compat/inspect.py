@@ -5,7 +5,6 @@ from pathlib import Path
 import platform
 import stat
 import struct
-import zipfile
 
 from .core import CompatError
 
@@ -35,23 +34,38 @@ def apk_details(stream, size):
             or central_size > MAX_CENTRAL or offset + central_size != size - tail_size + index
             or entries == 65535 or offset == 0xffffffff or central_size == 0xffffffff):
         return None
-    # The bounded EOCD and directory size prevent ZipFile from allocating
-    # according to an attacker-controlled unbounded central-directory size.
-    try:
-        with zipfile.ZipFile(stream) as archive:
-            infos = archive.infolist()
-            if len(infos) != entries:
-                return None
-            names = [item.filename for item in infos]
-            if names.count("AndroidManifest.xml") != 1:
-                return None
-            abis = sorted({parts[1] for name in names
-                           if len(parts := name.split("/")) == 3
-                           and parts[0] == "lib" and parts[1] in APK_ABI
-                           and parts[2].endswith(".so")})
-            return abis
-    except (OSError, ValueError, OverflowError, zipfile.BadZipFile, NotImplementedError):
+    # Parse a bounded copy of the central directory ourselves. Reopening the
+    # archive with ZipFile could reread a changed EOCD or ZIP64 locator.
+    stream.seek(offset)
+    central = stream.read(central_size)
+    if len(central) != central_size:
         return None
+    pos = 0
+    manifest_count = 0
+    abis = set()
+    for _ in range(entries):
+        if pos + 46 > len(central) or central[pos:pos + 4] != b"PK\x01\x02":
+            return None
+        flags = struct.unpack_from("<H", central, pos + 8)[0]
+        name_size, extra_size, comment_size, disk_start = struct.unpack_from("<4H", central, pos + 28)
+        local_offset = struct.unpack_from("<I", central, pos + 42)[0]
+        next_pos = pos + 46 + name_size + extra_size + comment_size
+        if not name_size or next_pos > len(central) or disk_start or local_offset >= offset:
+            return None
+        name_bytes = central[pos + 46:pos + 46 + name_size]
+        try:
+            name = name_bytes.decode("utf-8" if flags & 0x800 else "cp437")
+        except UnicodeError:
+            return None
+        if "\0" in name:
+            return None
+        if name == "AndroidManifest.xml":
+            manifest_count += 1
+        parts = name.split("/")
+        if len(parts) == 3 and parts[0] == "lib" and parts[1] in APK_ABI and parts[2].endswith(".so"):
+            abis.add(parts[1])
+        pos = next_pos
+    return sorted(abis) if pos == len(central) and manifest_count == 1 else None
 
 
 def inspect_file(value, host=None):
