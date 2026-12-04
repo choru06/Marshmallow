@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! KWin Wayland shell protocol; the compositor must advertise the restricted global.
-use crate::{invalid, WindowBackend};
+use crate::{invalid, WindowBackend, wayland_outputs::{self,OutputState}};
 use serde_json::{json,Value};
 use std::{collections::BTreeMap,io::{self,BufRead,BufReader,Read},sync::{Arc,Mutex}};
 use wayland_client::{Connection,Dispatch,EventQueue,Proxy,QueueHandle,protocol::{wl_registry,wl_output}};
@@ -38,9 +38,9 @@ impl Entry{
     }
 }
 #[derive(Default)]
-struct Shared{connection:Option<Connection>,entries:BTreeMap<String,Entry>,outputs:Vec<String>}
+struct Shared{connection:Option<Connection>,entries:BTreeMap<String,Entry>,outputs:Vec<String>,displays:Option<Vec<Value>>}
 #[derive(Default)]
-struct State{manager:Option<(u32,manager::OrgKdePlasmaWindowManagement)>,entries:BTreeMap<String,Entry>,outputs:BTreeMap<u32,(wl_output::WlOutput,String)>}
+struct State{manager:Option<(u32,manager::OrgKdePlasmaWindowManagement)>,entries:BTreeMap<String,Entry>,outputs:BTreeMap<u32,(wl_output::WlOutput,OutputState)>}
 impl Dispatch<wl_registry::WlRegistry,()> for State{
     fn event(state:&mut Self,registry:&wl_registry::WlRegistry,event:wl_registry::Event,_:&(),_:&Connection,qh:&QueueHandle<Self>){
         match event{
@@ -50,7 +50,7 @@ impl Dispatch<wl_registry::WlRegistry,()> for State{
                 state.manager=Some((name,proxy));
             }
             wl_registry::Event::Global{name,interface,version} if interface=="wl_output" && version>=4=>{
-                state.outputs.insert(name,(registry.bind::<wl_output::WlOutput,_,_>(name,4,qh,name),String::new()));
+                state.outputs.insert(name,(registry.bind::<wl_output::WlOutput,_,_>(name,4,qh,name),OutputState::default()));
             }
             wl_registry::Event::GlobalRemove{name}=>{
                 if state.manager.as_ref().is_some_and(|(id,_)|*id==name){state.manager=None;state.entries.clear();}
@@ -62,9 +62,7 @@ impl Dispatch<wl_registry::WlRegistry,()> for State{
 }
 impl Dispatch<wl_output::WlOutput,u32> for State{
     fn event(state:&mut Self,_:&wl_output::WlOutput,event:wl_output::Event,name:&u32,_:&Connection,_:&QueueHandle<Self>){
-        if let wl_output::Event::Name{name:label}=event{
-            if let Some((_,value))=state.outputs.get_mut(name){*value=label;}
-        }
+        if let Some((_,value))=state.outputs.get_mut(name){value.event(event);}
     }
 }
 impl Dispatch<manager::OrgKdePlasmaWindowManagement,()> for State{
@@ -100,7 +98,8 @@ impl Feed{
         if self.state.manager.is_none(){return Err(denied());}
         let mut shared=self.shared.lock().map_err(|_|invalid())?;
         shared.entries=self.state.entries.clone();shared.connection=Some(self.connection.clone());
-        shared.outputs=self.state.outputs.values().map(|(_,name)|name.clone()).filter(|name|!name.is_empty()).collect();
+        shared.outputs=self.state.outputs.values().filter_map(|(_,data)|data.name().map(str::to_owned)).collect();
+        shared.displays=wayland_outputs::details(self.state.outputs.values().map(|(_,data)|data));
         shared.outputs.sort();shared.outputs.dedup();Ok(())
     }
 }
@@ -136,8 +135,13 @@ impl WindowBackend for KwinBackend{
         if shared.connection.is_none(){return Err(denied());}
         let active=shared.entries.iter().find(|(_,e)|e.visible()&&e.flags&ACTIVE!=0).map(|(id,_)|id);
         let rows:Vec<_>=shared.entries.iter().filter(|(_,e)|e.visible()).map(|(id,e)|e.row(id,active==Some(id))).collect();
-        Ok(json!({"version":1,"backend":"kwin","ok":true,"windows":rows,"outputs":shared.outputs,
-            "capabilities":["window-list","active-window","output-list","window-focus","window-close","window-minimize","window-maximize","window-fullscreen"]}))
+        let mut result=json!({"version":1,"backend":"kwin","ok":true,"windows":rows,"outputs":shared.outputs,
+            "capabilities":["window-list","active-window","output-list","window-focus","window-close","window-minimize","window-maximize","window-fullscreen"]});
+        if let Some(displays)=&shared.displays {
+            result["displays"]=json!(displays);
+            result["capabilities"].as_array_mut().unwrap().push(json!("display-details"));
+        }
+        Ok(result)
     }
     fn validate_action(&self,verb:&str,id:&str,workspace:Option<i64>)->io::Result<()>{
         if workspace.is_none() && ["activate","close","minimize","restore","maximize","unmaximize","fullscreen","unfullscreen"].contains(&verb) && id.strip_prefix("kwin:").is_some_and(uuid_valid){Ok(())}else{Err(invalid())}

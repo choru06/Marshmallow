@@ -159,7 +159,7 @@ function canWindowAction(row, verb, caps) {
     return !flags[verb] || row[flags[verb]] !== false;
 }
 function decodeDisplays(v) {
-    if (!v.capabilities.includes("display-details") || !["hyprland","niri"].includes(v.backend)
+    if (!v.capabilities.includes("display-details") || !["hyprland","niri","kwin","labwc"].includes(v.backend)
             || !Array.isArray(v.displays) || v.displays.length > 128) return null;
     const names = new Set(), rows = [];
     for (const row of v.displays) {
@@ -170,7 +170,12 @@ function decodeDisplays(v) {
                 || !Number.isFinite(row.refreshHz) || row.refreshHz<0.1 || row.refreshHz>1000
                 || !["normal","90","180","270","flipped","flipped-90","flipped-180","flipped-270"].includes(row.transform)) return null;
         names.add(row.name);
-        rows.push({name:row.name,width:row.width,height:row.height,scale:row.scale,refreshHz:row.refreshHz,transform:row.transform});
+        const integerBuffer = ["kwin","labwc"].includes(v.backend);
+        if (integerBuffer && (row.scaleKind !== "integer-buffer" || !Number.isInteger(row.scale))) return null;
+        if (!integerBuffer && row.scaleKind !== undefined) return null;
+        const normalized={name:row.name,width:row.width,height:row.height,scale:row.scale,refreshHz:row.refreshHz,transform:row.transform};
+        if (integerBuffer) normalized.scaleKind="integer-buffer";
+        rows.push(normalized);
     }
     return rows;
 }

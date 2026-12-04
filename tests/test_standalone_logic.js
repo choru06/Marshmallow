@@ -243,3 +243,13 @@ test("display details are optional, bounded, and omit invalid or private fields"
         const invalid=decode({...record,displays});assert.equal(invalid.displays,undefined);assert.deepEqual(invalid.capabilities,["window-list"]);
     }
 });
+
+
+test("Wayland output buffer scale is explicitly distinguished from fractional UI scale",()=>{
+    const display={name:"DP-1",width:2560,height:1440,scale:2,refreshHz:119.88,transform:"90",scaleKind:"integer-buffer"};
+    for(const backend of ["kwin","labwc"]) {
+        const record={...base,backend,windows:[],capabilities:["window-list","display-details"],displays:[display]};
+        assert.equal(decode(record).displays[0].scaleKind,"integer-buffer");
+        assert.equal(decode({...record,displays:[{...display,scale:1.5}]}).displays,undefined);
+    }
+});

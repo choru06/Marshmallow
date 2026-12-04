@@ -67,6 +67,7 @@ pub mod wayfire;
 pub mod kwin;
 pub mod labwc;
 pub mod ext_toplevel;
+mod wayland_outputs;
 
 pub trait WindowBackend: Send + Sync {
     fn name(&self) -> &'static str { "hyprland" }
