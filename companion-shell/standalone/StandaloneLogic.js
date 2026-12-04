@@ -127,7 +127,7 @@ function diagnosticRows(v) {
             || !v.services || !v.portalVersions || !v.imeEnvironment || !v.tools) return null;
     const stateLabels={"running":"실행 중","not-running":"실행되지 않음","unknown":"확인할 수 없음"};
     const managedLabels={"ready":"관리 세션","unmanaged":"외부 세션","stopping":"종료 중","stalled":"종료 지연","unavailable":"연결 불가"};
-    const has=(obj,key)=>Object.prototype.hasOwnProperty.call(obj,key);
+    const has=(obj,key)=>typeof key==="string" && Object.prototype.hasOwnProperty.call(obj,key);
     if (!has(managedLabels,v.managedSession)) return null;
     const rows=[{label:"컴포지터",value:v.backend},{label:"세션",value:managedLabels[v.managedSession]},
         {label:"Wayland 소켓",value:v.waylandSocket?"확인됨":"없음"},

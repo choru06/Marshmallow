@@ -417,6 +417,20 @@ Item {
             tryVerify(()=>!request.running);
             compare(controls.diagnosticRows.length,0);
             verify(controls.diagnosticMessage.includes("실패"));
+            activate("standaloneDiagnosticsRefresh");
+            verify(request.running);
+            const value={schema:1,backend:"niri",waylandSocket:true,pipewireSocket:true,managedSession:"ready",
+                services:{portal:"running",fcitx5:"not-running",screensaver:"unknown"},
+                portalVersions:{ScreenCast:5,Screenshot:2,FileChooser:3,GlobalShortcuts:null},
+                imeEnvironment:{GTK_IM_MODULE:"fcitx",QT_IM_MODULE:"unset",XMODIFIERS:"other"},
+                tools:{swaylock:true,grim:true,slurp:false,spectacle:false}};
+            worker.stdout.text=JSON.stringify({ok:true,value:value});
+            worker.stdout.streamFinished();
+            worker.running=false;
+            worker.exited(0,0);
+            tryVerify(()=>!request.running);
+            compare(controls.diagnosticRows.length,18);
+            verify(controls.diagnosticMessage.includes("관측"));
             activate("standaloneDiagnosticsToggle");
             verify(!controls.diagnosticsExpanded);
             compare(scene.actions.length,0);

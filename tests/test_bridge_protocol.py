@@ -5,8 +5,11 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import tempfile
+import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -45,6 +48,36 @@ class BridgeProtocolTests(unittest.TestCase):
                     with self.assertRaises(bridge.BridgeError):
                         bridge.main(["brightness","80"])
                     self.assertEqual(output.call_count,1)
+
+    def test_managed_session_client_reads_fragmented_status_and_rejects_invalid_frames(self):
+        with tempfile.TemporaryDirectory() as runtime:
+            folder=Path(runtime)/"mm-session-test"
+            folder.mkdir(mode=0o700)
+            endpoint=folder/"control"
+            with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as server:
+                server.bind(str(endpoint)); endpoint.chmod(0o600); server.listen(1)
+                server.settimeout(2)
+                failures=[]
+                def reply():
+                    try:
+                        for parts in ((b"sta",b"lled\n"),(b"ready\naccepted\n",)):
+                            conn,_=server.accept()
+                            with conn:
+                                conn.settimeout(1)
+                                self.assertEqual(conn.recv(32),b"status\n")
+                                for part in parts:
+                                    conn.sendall(part)
+                                    time.sleep(.02)
+                    except BaseException as error:
+                        failures.append(error)
+                worker=threading.Thread(target=reply,daemon=True)
+                worker.start()
+                with patch.dict(os.environ,{"XDG_RUNTIME_DIR":runtime,"MARSHMALLOW_SESSION_CONTROL":str(endpoint)},clear=True):
+                    self.assertEqual(bridge.managed_session_state(),"stalled")
+                    self.assertEqual(bridge.managed_session_state(),"unavailable")
+                worker.join(3)
+                self.assertFalse(worker.is_alive())
+                self.assertEqual(failures,[])
 
     def test_managed_session_logout_is_capability_gated(self):
         env = {"MARSHMALLOW_STANDALONE":"1","MARSHMALLOW_COMPOSITOR":"wayfire"}

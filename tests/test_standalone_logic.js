@@ -300,6 +300,8 @@ test("diagnostics only renders known observation fields and never service identi
     const rows=context.diagnosticRows(v);assert.equal(rows.length,18);
     assert.ok(!JSON.stringify(rows).includes("/home/user"));
     assert.equal(context.diagnosticRows({...v,managedSession:"__proto__"}),null);
+    assert.equal(context.diagnosticRows({...v,managedSession:{toString:null}}),null);
+    assert.equal(context.diagnosticRows({...v,services:{...v.services,portal:{toString:null}}}),null);
     assert.equal(context.diagnosticRows({...v,portalVersions:{...v.portalVersions,ScreenCast:"5"}}),null);
     assert.equal(context.diagnosticRows({...v,imeEnvironment:{...v.imeEnvironment,QT_IM_MODULE:"secret"}}),null);
 });
