@@ -6,7 +6,7 @@ import time
 from dataclasses import dataclass
 from typing import Dict
 
-from .providers import MockProvider, ProviderReply, ToolCall
+from .providers import MockProvider, ProviderError, ProviderReply, ToolCall
 
 MATERIALS = ("milk", "wallpaper", "translucent", "pudding", "glass", "jelly",
              "marshmallow", "porcelain", "paper", "honey", "sorbet", "knit",
@@ -85,7 +85,7 @@ class Runtime:
         self._undo = []
 
     def hello(self):
-        return {"mode": "offline-reference", "providers": sorted(self._providers),
+        return {"mode": "offline-reference" if set(self._providers) == {"mock"} else "connected-preview", "providers": sorted(self._providers),
                 "tools": copy.deepcopy(TOOLS), "systemWrites": False}
 
     def snapshot(self):
@@ -121,6 +121,8 @@ class Runtime:
         try:
             reply = self._providers[provider].respond(
                 prompt, copy.deepcopy(TOOLS), self.snapshot())
+        except ProviderError as exc:
+            raise Rejected(exc.code) from None
         except Exception:
             raise Rejected("provider-failed") from None
         if (not isinstance(reply, ProviderReply) or type(reply.text) is not str

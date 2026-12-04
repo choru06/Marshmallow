@@ -1,4 +1,4 @@
-"""Provider-neutral proposal boundary. No network or credentials in Phase 0."""
+"""Provider-neutral proposal boundary; adapters never execute a tool."""
 from dataclasses import dataclass
 from typing import Any, Dict, Mapping, Optional, Protocol, Sequence
 
@@ -20,6 +20,18 @@ class Provider(Protocol):
                 context: Mapping[str, Any]) -> ProviderReply:
         """Return text and at most one proposed call, never execute a tool."""
         ...
+
+
+# The runtime publishes only this fixed vocabulary; no remote error text.
+PROVIDER_ERRORS = frozenset(("credential-unavailable", "provider-auth",
+    "provider-rate-limit", "provider-timeout", "provider-network",
+    "provider-rejected", "provider-incomplete", "invalid-provider-reply"))
+
+
+class ProviderError(Exception):
+    def __init__(self, code):
+        self.code = code if type(code) is str and code in PROVIDER_ERRORS else "provider-failed"
+        super().__init__(self.code)
 
 
 class MockProvider:

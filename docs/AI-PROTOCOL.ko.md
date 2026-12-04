@@ -18,6 +18,8 @@ chat 응답의 proposal.id와 proposal.baseRevision을 신뢰된 UI에서 표시
     {"version":1,"id":"4","op":"approval.accept","proposalId":"<응답의 id>","revision":0}
     {"version":1,"id":"5","op":"theme.undo","revision":1}
 
+OpenAI opt-in 및 선택형 QML 창 사용법은 [AI 연결](AI-PROVIDERS.ko.md)을 참고한다. hello의 mode는 openai 등록 시 connected-preview가 된다. provider 오류는 credential-unavailable, provider-auth, provider-rate-limit, provider-timeout, provider-network, provider-rejected, provider-incomplete, invalid-provider-reply 등 고정 코드만 전달한다. 현재 동기식 단일 요청이며 취소는 host가 child를 종료한다.
+
 ## 규격
 
 모든 요청: version=1 (정수), id=1~64 ASCII 영숫자/점/하이픈/밑줄, op. 모르는 필드·op, 중복 키, NaN/Infinity, 과대 입력을 거절한다. 응답: version, id (파싱할 수 없을 때 null), ok, result 또는 error.code.
