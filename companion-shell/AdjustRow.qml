@@ -19,9 +19,16 @@ Item {
     Layout.fillWidth: true
     implicitHeight: 60
     opacity: enabled ? 1 : 0.48
-    onValueChanged: if (!slider.pressed) slider.value = value
-    Component.onCompleted: slider.value = value
-    function reconcile() { if (!slider.pressed) slider.value = value; }
+    onValueChanged: reconcile()
+    Component.onCompleted: reconcile()
+    function reconcile() {
+        if (slider.pressed) return;
+        slider.syncing = true;
+        slider.value = value;
+        slider.syncing = false;
+    }
+    onEnabledChanged: if (!enabled) slider.dragMoved = false
+    onVisibleChanged: if (!visible) slider.dragMoved = false
 
     Rectangle {
         visible: row.divider
@@ -60,15 +67,28 @@ Item {
             focusPolicy: Qt.StrongFocus
             Accessible.name: row.title
             Accessible.description: Number(value.toFixed(2)) + row.unit
+            property bool syncing: false
+            property bool dragMoved: false
             function commit() {
-                if (Math.abs(value - row.value) <= 0.0001) return;
+                if (syncing || !row.enabled || !row.visible || Math.abs(value - row.value) <= 0.0001) return;
                 row.settled(value);
                 // An accepted change has already moved row.value (the pending
                 // value). A refused one has not: put the thumb back on what is in effect.
                 Qt.callLater(row.reconcile);
             }
-            onPressedChanged: if (!pressed) commit()
-            onMoved: if (!pressed) commit()
+            onPressedChanged: {
+                if (pressed) dragMoved = false;
+                else if (dragMoved) {
+                    dragMoved = false;
+                    commit();
+                    Qt.callLater(row.reconcile);
+                } else Qt.callLater(row.reconcile);
+            }
+            onMoved: {
+                if (syncing) return;
+                if (pressed) dragMoved = true;
+                else commit(); // keyboard and wheel, not a programmatic assignment
+            }
             background: Item {
                 Rectangle {
                     anchors.fill: parent

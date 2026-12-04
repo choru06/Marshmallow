@@ -7,7 +7,7 @@ Item {
     required property real cornerRadius
     property var theme: null
     property real depth: 1
-    property real strength: theme && typeof theme.shadowStrength === "number" ? Math.max(0, Math.min(100, theme.shadowStrength)) / 100 : 1
+    property real strength: theme && typeof theme.shadowStrength === "number" && isFinite(theme.shadowStrength) ? Math.max(0, Math.min(100, theme.shadowStrength)) / 100 : 1
     property bool dark: false
     readonly property color tone: dark ? "#09060a" : "#51313c"
     // Keep the surrounding layer geometry steady during a press animation.
@@ -27,6 +27,8 @@ Item {
         // quickly follows every frame of a resize; a costly one (a sheet's)
         // takes this item's size only in throttled steps and is stretched in between.
         property size rasterSize: Qt.size(0, 0)
+        property real rasterPadding: 0
+        property real rasterRadius: 0
         width: rasterSize.width
         height: rasterSize.height
         transform: Scale {
@@ -34,6 +36,9 @@ Item {
             yScale: raster.rasterSize.height > 0 ? shadow.height / raster.rasterSize.height : 1
         }
         function syncRaster() {
+            // Keep the radius and padding in the same coordinate system as the cached size.
+            rasterPadding = shadow.padding;
+            rasterRadius = shadow.cornerRadius;
             rasterSize = Qt.size(Math.max(0, shadow.width), Math.max(0, shadow.height));
             requestPaint();
         }
@@ -59,6 +64,7 @@ Item {
             function onWidthChanged() { raster.resized(); }
             function onHeightChanged() { raster.resized(); }
             function onCornerRadiusChanged() { raster.resized(); }
+            function onPaddingChanged() { raster.resized(); }
             function onPaintedDepthChanged() { raster.requestPaint(); }
             function onStrengthChanged() { raster.requestPaint(); }
             function onToneChanged() { raster.requestPaint(); }
@@ -68,10 +74,11 @@ Item {
             const p = getContext("2d");
             p.reset();
             p.clearRect(0, 0, raster.rasterSize.width, raster.rasterSize.height);
-            const bodyWidth = raster.rasterSize.width - 2 * shadow.padding;
-            const bodyHeight = raster.rasterSize.height - 2 * shadow.padding;
+            const padding = raster.rasterPadding;
+            const bodyWidth = raster.rasterSize.width - 2 * padding;
+            const bodyHeight = raster.rasterSize.height - 2 * padding;
             const elevation = shadow.paintedDepth;
-            if (bodyWidth <= 0 || bodyHeight <= 0 || elevation === 0) return;
+            if (bodyWidth <= 0 || bodyHeight <= 0 || elevation === 0 || shadow.strength <= 0) return;
             // The three elevations share one raster path so a pressed control can
             // interpolate without a shader or a second copy of its contents.
             let low, high, t;
@@ -92,7 +99,7 @@ Item {
             const offset = low.y + (high.y - low.y) * t;
             const opacity = (low.opacity + (high.opacity - low.opacity) * t) * Math.max(0, Math.min(1, shadow.strength));
             // Start the penumbra below the top edge so the upper face stays clear.
-            const shade = p.createLinearGradient(0, shadow.padding, 0, shadow.padding + Math.max(1, bodyHeight));
+            const shade = p.createLinearGradient(0, padding, 0, padding + Math.max(1, bodyHeight));
             shade.addColorStop(0, Qt.rgba(shadow.tone.r, shadow.tone.g, shadow.tone.b, 0));
             shade.addColorStop(0.45, Qt.rgba(shadow.tone.r, shadow.tone.g, shadow.tone.b, 0.35));
             shade.addColorStop(1, shadow.tone);
@@ -101,11 +108,11 @@ Item {
             const weightSum = 5.6863;
             for (let layer = 8; layer >= 0; --layer) {
                 const spread = layer * blur / 8;
-                const r = Math.min(shadow.cornerRadius, bodyWidth / 2, bodyHeight / 2) + spread;
+                const r = Math.max(0, Math.min(raster.rasterRadius, bodyWidth / 2, bodyHeight / 2)) + spread;
                 p.globalAlpha = 1 - Math.pow(1 - opacity, Math.exp(-layer * layer / 38) / weightSum);
                 p.beginPath();
                 // Keep the upper tangent at or below the top of the surface.
-                p.roundedRect(shadow.padding - spread, shadow.padding + Math.max(offset, spread) - spread,
+                p.roundedRect(padding - spread, padding + Math.max(offset, spread) - spread,
                               bodyWidth + 2 * spread, bodyHeight + 2 * spread, r, r);
                 p.fill();
             }
