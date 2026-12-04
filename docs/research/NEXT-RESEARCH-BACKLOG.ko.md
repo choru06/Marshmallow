@@ -2,7 +2,7 @@
 
 2026-12-04 · [상위 전략](../OS-TECHNOLOGY-STRATEGY.ko.md) · [연구 목록](README.ko.md)
 
-현재까지 12개 후속 연구는 공개 자료와 기존 소스, 제한된 산술/합성/로컬 fixture를 비교했다. 본 문서는 **아직 수행하지 않은 다음 연구 후보**와 착수/중단 기준이다. 실제 구현·벤치마크를 완료했다고 표시하지 않는다.
+현재까지 17개 후속 연구는 공개 자료와 기존 소스, 제한된 산술/합성/로컬 fixture를 비교했다. 본 문서는 다음 연구 후보와 착수/중단 기준이며, 아래 진행 기록으로 완료 수준을 구분한다. 실제 구현·벤치마크를 완료했다고 표시하지 않는다.
 
 ## 1. 다음 연구 순위 — REA 없이 진행 가능
 
@@ -26,14 +26,26 @@
 | P3 | **OS deployment 비교** — Fedora Atomic, openSUSE transactional, NixOS/Guix | 동일 target에서 이미지 크기/업데이트/롤백/데이터 보존 비교 | VM 및 실제 테스트 기기, 사용자의 host 설치·파티션 변경 금지 |
 | P3 | **독립 compositor 필요성** — Smithay/wlroots/KWin | 기존 backend에서 해결 불가한 요구와 유지 비용/보안 trade-off RFC | 주력 compositor 실측 완료 후. 직접 작성이 필수라는 전제 없음 |
 
-## 2. 공개 소스 연구의 깊이를 올리는 방식
+## 2. 3차 연구 이후 진행 상태 (2026-12-04)
+
+| 연구 | 이번 확보한 증거 | 남은 우선 작업 |
+| --- | --- | --- |
+| [PR 통합](INTEGRATION-REFRESH-20261204.ko.md) | 최신 head 및 파일 교집합 재조회 | 실제 통합 후보의 merge/diff/테스트 |
+| [AI broker](AI-BROKER-LOCAL-FIXTURE.ko.md) | 별도 프로세스 AF_UNIX와 preview-only 정책 fixture 10/10 | #15/#16 실제 app/host 연결, UI 승인, 강제 격리 |
+| [파일 작업](FILE-CRASH-BOUNDARY-FIXTURE.ko.md) | 실제 프로세스 중단 3개 및 no-clobber | 기존 설치/파일 앱에서 장애 주입, VM 전원 장애 |
+| [검색](SEARCH-SCALE-BENCHMARK.ko.md) | 1k/10k/100k SQLite 및 prefix index 비용/속도 측정 | persistent DB, 현실적 corpus, ranking·IME·async |
+| [프레임](FRAME-SCHEDULING-AND-JANK.ko.md) | KWin 공개 소스와 AOSP/Qt/Wayland, queue 모델 | 실제 Qt/compositor 로그, #11 진단 연동, 물리 출력·입력 지연 |
+
+이 다섯 항목은 문헌/소스 및 일부 독립 fixture 단계까지 진전했으며 통합 및 실기기 단계는 아직 열려 있다. 나머지 연구 후보는 이 문서의 우선순위를 유지한다. 다음 독립 연구 후보는 MallowKit 접근성/IME, 실제 shader/asset parser fixture, Live Activities producer 상태 계약 및 배포 failure harness를 우선한다.
+
+## 3. 공개 소스 연구의 깊이를 올리는 방식
 
 - upstream의 stable tag/commit을 고정하고 해당 파일·함수·프로토콜 메시지까지 확인한다. 문서에서 구현 사실과 단순 feature claim을 분리한다.
 - 기존 Marshmallow의 같은 기능이 있는지 먼저 찾고, 현재 head/경로와 API 계약을 비교한다. 기능이 이미 구현된 경우 재작성보다 통합 테스트·경계 검증·성능 계측으로 전환한다.
 - 공개 소스의 라이선스 및 upstream 기여 규칙을 확인한다. 원본 코드를 도입하는 경우 라이선스 호환·고지·배포 조건을 별도 검토한다. 독립 계산/문서 연구는 소스 복사와 구분한다.
 - 실험은 reproducible fixture/입력/환경/정확한 결과와 실패 사례를 기록한다. 합성 모델은 실제 제품 성능·호환성·보안의 증거가 아니다.
 
-## 3. 우선 실행 패키지
+## 4. 우선 실행 패키지
 
 **다음 순서로 작은 검증 가능한 연구를 권고한다.**
 
@@ -43,7 +55,7 @@ C. 합성 한글 검색 benchmark와 GLB/thumbnail 악성 입력 corpus, MallowK
 D. 실기기 한 대에서 기존 Plasma 기준선 → standalone 5종 후보 → GPU/입력/IME/전원 측정 순으로 진행한다.
 E. 위 근거에서 필요성이 확인된 경우만 앱·스토어·OS 배포 연구로 확장한다.
 
-## 4. 나중에 REA/상용 OS 비교가 유용한 지점
+## 5. 나중에 REA/상용 OS 비교가 유용한 지점
 
 공개 문서와 직접 관찰로 충분한 작업은 역공학 없이 진행한다. 상용 플랫폼의 실제 내부 구현이 필수 질문이 된 경우에만, 정당한 접근 권한·라이선스/법적 조건과 독립 구현 경계를 확인한 뒤 별도 연구를 제안한다.
 
@@ -58,6 +70,6 @@ E. 위 근거에서 필요성이 확인된 경우만 앱·스토어·OS 배포 �
 
 이 목록은 상용 바이너리를 분석했다고 주장하지 않는다. 접근 제한 우회, 독점 코드/자산 복사, 비밀 추출을 연구 목표로 삼지 않는다.
 
-## 5. 연구 종료 기준
+## 6. 연구 종료 기준
 
 각 연구를 다음 네 단계로 표시한다: **문헌/소스 확인 → 독립 모델/fixture → 실제 제품 통합 테스트 → 실제 대상 장치 측정**. 검증되지 않은 단계는 미완료로 둔다. 공개 소스의 모든 영역을 완전히 조사했다는 표현은 사용하지 않는다.
