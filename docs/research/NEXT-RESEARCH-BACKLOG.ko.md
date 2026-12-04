@@ -2,7 +2,7 @@
 
 2026-12-04 · [상위 전략](../OS-TECHNOLOGY-STRATEGY.ko.md) · [연구 목록](README.ko.md)
 
-현재까지 37개 후속 연구는 공개 자료와 기존 소스, 제한된 산술/합성/로컬 fixture를 비교했다. 본 문서는 다음 연구 후보와 착수/중단 기준이며, 아래 진행 기록으로 완료 수준을 구분한다. 실제 구현·벤치마크를 완료했다고 표시하지 않는다.
+현재까지 42개 후속 연구는 공개 자료와 기존 소스, 제한된 산술/합성/로컬 fixture를 비교했다. 본 문서는 다음 연구 후보와 착수/중단 기준이며, 아래 진행 기록으로 완료 수준을 구분한다. 실제 구현·벤치마크를 완료했다고 표시하지 않는다.
 
 ## 1. 다음 연구 순위 — REA 없이 진행 가능
 
@@ -85,6 +85,18 @@
 | [PSS 계측](MEMORY-PSS-BASELINE-FIXTURE.ko.md) | 실제 smaps_rollup, 32MiB allocation에 +32780KiB | 실제 Qt/쉘/daemon 및 장시간 반복 |
 
 다음 우선 연구는 (1) #15/#16 실제 별도 프로세스 JSON Lines typed IPC fixture, (2) Candy Store 선언형 패키지의 bounded staging/no-clobber publish 및 실제 trust 검증, (3) MallowKit theme token/SettingsSchema·libadwaita/libcosmic adaptive 계약, (4) inotify→FTS 여러 scope 및 scan 중 변경 재대조, (5) 실제 #14 최신 head capability와 regression의 재검토, (6) D-Bus owner/lease 및 event transport fixture. Landlock, 실제 systemd user session, Wayland/GPU/태블릿/Orca 등의 실험은 지원 환경을 확보한 후 검증한다. 새로운 연구의 상당 부분은 이전 문서의 구현 티켓을 직접 시험하는 방향으로 진행한다.
+
+## 2.5. 8차 연구 진행 상태
+
+| 연구 | 추가 증거 | 다음 gate |
+| --- | --- | --- |
+| [실제 AI 두 프로세스](AI-PROCESS-TRANSPORT-FIXTURE.ko.md) | #15 원본 serve와 #16 실제 CalculatorSession wrapper를 별도 child로 실행, 15/15 | 인증된 model/host 연결, 실제 UI 승인, async/timeout/child exit |
+| [서명·테마 게시](THEME-STAGING-SIGNED-PUBLISH.ko.md) | 실제 Ed25519 유효/변조 및 renameat2 no-clobber 5개 | 전체 archive/manifest validator, TUF library, journal·동시 설치 |
+| [D-Bus owner](DBUS-OWNER-LIFETIME-FIXTURE.ko.md) | 실제 private bus 두 연결의 RequestName/ReleaseName/disconnect | signal 수신·지연 응답·bus epoch 및 실제 서비스 |
+| [MallowKit token](MALLOWKIT-TOKEN-SOURCE-VERIFICATION.ko.md) | 실제 core/JSON 4개 blob 일치, 48 정상/6 거부, tint 포함 대비 | SettingsSchema adapter, 실제 Qt semantic role/focus/IME |
+| [신규 #18](MALLOW-COMPAT-PHASE0-REVIEW.ko.md) | core/CLI/tests 정적 검토, compatibility-contract CI success, 공통 failure | 실제 plan identity 및 engine compatibility, 전체 CI baseline |
+
+다음 연구는 (1) #18 실제 원본 offline tests 및 plan 이후 파일/엔진 identity 변경 fixture, (2) #15/#16 private pipe fixture의 timeout/EOF/oversized/worker restart/approval revocation, (3) MallowKit의 실제 SettingsSchema/ThemeSnapshot mapping 및 libcosmic 세부 코드, (4) D-Bus NameOwnerChanged/late reply 실험, (5) 실제 검색 multi-scope/scan 중 rename/overflow 및 persistent FTS, (6) TUF client/metadata expiry/rollback과 package staging fault injection, (7) #14 최신 head 및 공통 CI 실패 원인 분석. #18의 신규 adapter가 기존 연구 11을 구현하기 시작했으므로 중복 planner 작성은 피한다. 물리 GPU/Wayland/IME 및 강제 격리는 실제 환경에서 계속 별도 검증한다.
 
 ## 3. 공개 소스 연구의 깊이를 올리는 방식
 
