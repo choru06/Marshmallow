@@ -23,8 +23,13 @@ REA나 폐쇄 바이너리 없이 공개 소스, 공식 API, 명세 및 마시�
 | [15 파일 저장 중단 경계](FILE-CRASH-BOUNDARY-FIXTURE.ko.md) | 별도 child 중단 3개 및 no-clobber 1개 실제 시험 | FILE-F01–04: 실제 설치/파일 작업, 장애 주입 |
 | [16 검색 규모 벤치마크](SEARCH-SCALE-BENCHMARK.ko.md) | SQLite 1k/10k/100k 및 prefix index A/B | SR-03/SR-06: persistent DB와 실제 provider |
 | [17 프레임 스케줄링·Jank](FRAME-SCHEDULING-AND-JANK.ko.md) | KWin v6.6.0 소스·AOSP/Qt 명세, 120Hz 합성 queue 모델 | MOT-F01–05: 기존 motion_report와 실제 presentation 계측 |
+| [18 재질 블러·알파·GPU 예산](MATERIAL-BLUR-ALPHA-BUDGET.ko.md) | SciPy 25×25 Gaussian CPU A/B, 알파 합성 및 픽셀 비용 계산 | MAT-B01–05: 기존 4종 QSB, local texture, native blur 구분 |
+| [19 접근성·grapheme](ACCESSIBILITY-SEMANTICS-GRAPHEMES.ko.md) | #16 QML 정적 대조, 실제 Unicode 7개 segmentation | AX-01–06: 실제 Qt tree, Orca, IME, AI scope |
+| [20 아일랜드 Live Activity](ISLAND-ACTIVITY-LIFECYCLE.ko.md) | 독립 Python 상태 모델 12개 assertion | ACT-01–06: 기존 Island/Timer/Media 보존, producer lifecycle |
+| [21 GLB accessor 검증](GLTF-ACCESSOR-VALIDATION.ko.md) | 실제 trimesh box GLB decode, 10개 metadata preflight 사례 | CR-V01–05: 참조 validator, worker 격리 및 GPU preview |
+| [22 터미널 PTY](TERMINAL-PTY-STREAM-LIFECYCLE.ko.md) | 실제 PTY child SIGWINCH/exit/EIO 및 14 byte UTF-8 stream | TERM-01–05: terminal engine, parser, 접근성 및 세션 |
 
-**[다음 기술 연구 백로그](NEXT-RESEARCH-BACKLOG.ko.md)** — 17개 공개 연구 후보 및 이번 후속 검증 이후의 상태의 우선순위/환경/완료 증거 및 나중에 REA가 유용할 수 있는 상용 기술 후보.
+**[다음 기술 연구 백로그](NEXT-RESEARCH-BACKLOG.ko.md)** — 17개 공개 연구 후보 및 이번 후속 검증 이후의 상태 및 4차 연구 후 남은 과제의 우선순위/환경/완료 증거 및 나중에 REA가 유용할 수 있는 상용 기술 후보.
 
 ## 착수 순서
 
