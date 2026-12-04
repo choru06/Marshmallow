@@ -259,6 +259,57 @@ Item {
             compare(Motion.gestureShape(88, 88, 1, false, 650, 1).along, 1);
             compare(Motion.gestureShape(88, 88, 1, true, 650, 0).along, Motion.gestureShape(88, 88, 1, true).along);
         }
+        function test_tiny_axis_retains_exact_initial_pose_on_shared_clock() {
+            const theme = config();
+            const motion = style(theme, "dock");
+            const plans = motion.coupledGesturePlans([0.4, 20, 0, 0.99995],
+                [1, 0, 0, 1], [0, 0, 0, 0], "enter", 0, true);
+            compare(plans[3].duration, plans[0].duration);
+            compare(Motion.samplePlan(plans[3], 0), 0.99995);
+            compare(Motion.samplePlan(plans[3], plans[3].duration), 1);
+            const tiny = motion.coupledGesturePlans([1, 0, 0, 0.99995],
+                [1, 0, 0, 1], [0, 0, 0, 0], "enter", 0, true);
+            verify(tiny[3].duration > 0);
+            compare(Motion.samplePlan(tiny[3], 0), 0.99995);
+        }
+        function test_pinch_spring_preserves_bounds_and_axis_independence() {
+            const r = Motion.resolve({motionOverrides: {pinchRebound: 1, gestureRotationSpring: 0,
+                gestureHorizontalSpring: 2, gestureSpring: 2, damping: 0, curve: "spring"}}, "dock");
+            compare(Motion.axisRecipe(r, "rotation").gestureSpring, 0);
+            compare(Motion.axisRecipe(r, "x").gestureSpring, r.gestureSpring * 2);
+            const spin = Motion.pinchReturnPlan(r, "rotation", 20, 400, -32, 32);
+            const pan = Motion.pinchReturnPlan(r, "x", 20, 400, -36, 36);
+            let previous = 20;
+            for (let i = 0; i <= 100; i++) {
+                const time = 4 * i;
+                const angle = Motion.samplePlan(spin, time);
+                verify(angle >= -0.000001 && angle <= previous + 0.000001);
+                previous = angle;
+                verify(Math.abs(Motion.samplePlan(pan, time)) <= 36.000001);
+            }
+            compare(Motion.samplePlan(pan, 0), 20);
+            compare(Motion.samplePlan(pan, 400), 0);
+            compare(Motion.samplePlanVelocity(pan, 400), 0);
+            const old = Motion.resolve({}, "dock");
+            compare(Motion.pinchReturnPlan(old, "rotation", 20, 400, -32, 32),
+                Motion.kineticPlan(old, 20, 0, 0, 400, "exit"));
+            for (const start of [Math.log(0.65), -0.1, 0.1, Math.log(1.45)]) {
+                const plan = Motion.pinchReturnPlan(r, "scale", start, 400, Math.log(0.65), Math.log(1.45));
+                const trace = Motion.planTrace(plan);
+                verify(trace.min >= Math.log(0.65) - 0.000001);
+                verify(trace.max <= Math.log(1.45) + 0.000001);
+            }
+        }
+        function test_dock_swipe_action_is_whitelisted_and_channel_scoped() {
+            const r = Motion.resolve({motionOverrides: {dockSwipeUpAction: "windows", dockSwipeDownAction: "controls"}}, "dock");
+            compare(Motion.dockSwipeAction(r, -1), "windows");
+            compare(Motion.dockSwipeAction(r, 1), "controls");
+            compare(Motion.dockSwipeAction(r, 0), "none");
+            const invalid = Motion.resolve({motionOverrides: {dockSwipeUpAction: "command", dockSwipeDownAction: "bad"}}, "dock");
+            compare(Motion.dockSwipeAction(invalid, -1), "apps");
+            compare(Motion.dockSwipeAction(invalid, 1), "dismiss");
+            compare(Motion.resolve({motionOverrides: {dockSwipeUpAction: "windows"}}, "sheet").dockSwipeUpAction, "auto");
+        }
         function test_nonlinear_damping_and_axis_recipes() {
             const linear = Motion.mechanicalCurve(2, 1, 1, 1, 0.3, 1, 0);
             compare(linear, Motion.mechanicalCurve(2, 1, 1, 1, 0.3, 1));

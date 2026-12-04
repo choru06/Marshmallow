@@ -121,6 +121,7 @@ QtObject {
         let anchor = reference;
         if (!(Math.abs(to[anchor] - from[anchor]) >= 0.0001))
             anchor = from.findIndex((value, i) => Math.abs(to[i] - value) >= 0.0001);
+        if (anchor < 0) anchor = from.findIndex((value, i) => to[i] !== value);
         const milliseconds = anchor < 0 ? 0 : gestureTime(from[anchor], to[anchor], velocity[anchor], role, true, anchor === 0 || anchor === 3 ? 1 : 88);
         // The old curve derivative already includes the momentum multiplier.
         const recipe = inherited === true ? Object.assign({}, resolved, {gestureMomentum: 1}) : resolved;

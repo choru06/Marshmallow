@@ -739,6 +739,28 @@ Item {
             compare(stage.visible, false);
             compare(part("motionGestureInput").visible, true);
         }
+        function test_two_finger_elastic_preview_keeps_pose_bounds() {
+            config.setMotionOption("pinchRebound", 1);
+            config.setMotionOption("gestureRotationSpring", 2);
+            settleSettings();
+            const preview = part("motionPreview");
+            preview.mode = "gesture";
+            preview.gestureKind = "pinch";
+            waitForRendering(studio);
+            const stage = part("motionPinchPreview");
+            show(stage);
+            stage.replay();
+            verify(stage.returning);
+            for (let i = 0; i < 20 && stage.returning; ++i) {
+                verify(Math.abs(stage.pose[0]) <= stage.limitX + 0.000001);
+                verify(Math.abs(stage.pose[1]) <= stage.limitY + 0.000001);
+                verify(stage.scaleFactor >= 0.649999 && stage.scaleFactor <= 1.450001);
+                verify(Math.abs(stage.pose[3]) <= 32.000001);
+                wait(20);
+            }
+            tryCompare(stage, "returning", false, 2000);
+            compare(stage.pose, [0,0,0,0]);
+        }
         function test_gesture_preview_real_touch_records_release_without_shell_action() {
             const preview = part("motionPreview");
             preview.mode = "gesture";

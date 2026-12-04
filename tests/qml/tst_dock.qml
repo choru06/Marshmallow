@@ -217,6 +217,31 @@ Item {
             compare(scene.page, "apps");
             compare(scene.launches, 0);
         }
+        function test_custom_dock_swipe_mapping_and_cancel_on_change() {
+            testTheme.motionOverrides = {dockSwipeUpAction: "windows"};
+            testTheme.reducedMotion = true;
+            let touch = begin(part("dockApps"), 0, -90);
+            verify(part("dockSwipe").active);
+            compare(scene.page, "");
+            testTheme.motionOverrides = {dockSwipeUpAction: "controls"};
+            release(touch);
+            compare(scene.page, "", "a setting change cancels the original gesture");
+            touch = begin(part("dockApps"), 0, -90);
+            release(touch);
+            compare(scene.page, "controls", "mapping works with reduced motion");
+            scene.closeSheet();
+            scene.revealDock(false, true);
+            wait(120);
+            testTheme.motionOverrides = {dockSwipeUpAction: "none", dockSwipeDownAction: "windows"};
+            touch = begin(part("dockApps"), 0, -90);
+            release(touch);
+            compare(scene.page, "");
+            compare(scene.launches, 0);
+            touch = begin(part("dockApps"), 0, 44);
+            wait(180);
+            release(touch);
+            compare(scene.page, "windows");
+        }
         function test_held_short_pull_returns_without_action() {
             const touch = begin(part("dockApps"), 0, -32);
             wait(180);

@@ -46,6 +46,8 @@ var controls = [
     { key: "gestureHorizontalSpring", label: "가로축 반동", description: "다축 전환의 X 좌표 반동 배수입니다.", min: 0, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "축별 물리" },
     { key: "gestureVerticalSpring", label: "세로축 반동", description: "다축 전환의 Y 좌표 반동 배수입니다.", min: 0, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "축별 물리" },
     { key: "gestureScaleSpring", label: "크기 반동", description: "다축 전환의 크기 반동 배수입니다.", min: 0, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "축별 물리" },
+    { key: "gestureRotationSpring", label: "회전축 반동", description: "두 손가락 실험실의 회전축 반동 배수입니다.", min: 0, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "축별 물리" },
+    { key: "pinchRebound", label: "두 손가락 탄성 복귀", description: "두 손가락 견본의 안전 범위 안에서 탄성 복귀를 혼합합니다. 0이면 기존 단조 복귀입니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "축별 물리" },
     { key: "gestureDampingRatio", label: "기계 스프링 감쇠비", description: "1 미만 진동, 1 임계 감쇠, 1 초과 과감쇠. 기계 스프링 모델에서 사용합니다.", min: 0.1, max: 1.6, step: 0.05, defaultValue: 0.65, unit: "", group: "제스처 물리" },
     { key: "pressRipple", label: "터치 리플", description: "누른 위치에서 표면 안쪽으로 퍼지는 가벼운 파동입니다. 0이면 꺼집니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "질감" },
     { key: "liquidBridge", label: "GPU 액체 연결 실험", description: "스와이프 견본과 출발점을 부드러운 메타볼로 연결합니다. 셰이더가 준비된 GPU에서만 적용됩니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "질감" },
@@ -94,6 +96,15 @@ var controls = [
 ];
 
 var choices = [
+    { key: "dockSwipeUpAction", label: "독 위쪽 스와이프 동작", options: [
+        { id: "auto", label: "앱 보관함 (기본)" }, { id: "windows", label: "열린 창" },
+        { id: "controls", label: "제어 센터" }, { id: "none", label: "동작 없음" }
+    ] },
+    { key: "dockSwipeDownAction", label: "독 아래쪽 스와이프 동작", options: [
+        { id: "auto", label: "독 숨기기 (기본)" }, { id: "apps", label: "앱 보관함" },
+        { id: "windows", label: "열린 창" }, { id: "controls", label: "제어 센터" },
+        { id: "none", label: "동작 없음" }
+    ] },
     { key: "motionQuality", label: "모션 품질", options: [
         { id: "auto", label: "표준" }, { id: "economy", label: "절전" }
     ] },
@@ -602,7 +613,7 @@ function boundedPoseVelocity(value, velocity, lower, upper) {
 
 function axisRecipe(resolved, axis) {
     var key = axis === "x" ? "gestureHorizontalSpring" : axis === "y" ? "gestureVerticalSpring"
-        : axis === "scale" ? "gestureScaleSpring" : "";
+        : axis === "scale" ? "gestureScaleSpring" : axis === "rotation" ? "gestureRotationSpring" : "";
     var factor = key ? bounded(resolved[key], 1, 0, 2) : 1;
     return factor === 1 ? resolved : Object.assign({}, resolved, {gestureSpring: resolved.gestureSpring * factor});
 }
@@ -699,10 +710,52 @@ function boundaryVelocity(response, velocity) {
     return velocity * response.gain;
 }
 
+// Only known local shell actions can be selected. No commands or arguments
+// are accepted from a recipe. Unknown values fall back to the old action.
+function dockSwipeAction(resolved, direction) {
+    if (direction !== -1 && direction !== 1) return "none";
+    var choice = direction < 0 ? resolved.dockSwipeUpAction : resolved.dockSwipeDownAction;
+    var allowed = direction < 0 ? ["windows", "controls", "none"]
+        : ["apps", "windows", "controls", "none"];
+    return allowed.indexOf(choice) >= 0 ? choice : direction < 0 ? "apps" : "dismiss";
+}
+
+// Mix a spring with a C1 monotone cubic on equal segment times.
+// Constrain every Bezier control point: convex hull containment guarantees
+// the entire path without per-frame clamping or boundary velocity jumps.
+function pinchReturnPlan(resolved, axis, from, milliseconds, lower, upper) {
+    var start = bounded(from, 0, lower, upper);
+    var ordinary = kineticPlan(resolved, start, 0, 0, milliseconds, "exit");
+    var strength = bounded(resolved.pinchRebound, 0, 0, 1);
+    if (!strength || !ordinary.duration) return ordinary;
+    var recipe = axisRecipe(resolved, axis);
+    var elastic = kineticPlan(recipe, start, 0, 0, milliseconds, "settle");
+    var points = elastic.curve, segments = points.length / 6;
+    var base = [], weight = strength;
+    function smooth(t) { return t * t * (3 - 2 * t); }
+    function tangent(t) { return 6 * t * (1 - t); }
+    for (var i = 0; i < segments; i++) {
+        var a = i / segments, z = (i + 1) / segments, h = (z - a) / 3;
+        base.push(a + h, smooth(a) + h * tangent(a), z - h,
+            smooth(z) - h * tangent(z), z, smooth(z));
+    }
+    for (var k = 1; k < points.length; k += 2) {
+        var value = start * (1 - base[k]);
+        var delta = -start * (points[k] - base[k]);
+        if (delta > 0) weight = Math.min(weight, (upper - value) / delta);
+        else if (delta < 0) weight = Math.min(weight, (lower - value) / delta);
+    }
+    weight = bounded(weight, 0, 0, 1);
+    elastic.curve = points.map(function(value, i) {
+        return i % 2 === 0 ? value : base[i] + (value - base[i]) * weight;
+    });
+    return elastic;
+}
+
 function kineticPlan(resolved, from, to, velocity, milliseconds, role) {
     var start = Number.isFinite(from) ? from : 0;
     var end = Number.isFinite(to) ? to : 0;
-    var duration = Math.abs(end - start) < 0.0001 ? 0
+    var duration = end === start ? 0
             : Math.round(bounded(milliseconds, 0, 0, 1600));
     return { from: start, to: end, duration: duration,
         curve: gestureCurve(resolved, start, end, velocity, duration, role) };
@@ -1050,6 +1103,10 @@ function resolve(settings, channel) {
         gestureStiffness: value(settings, "gestureStiffness"),
         gestureDampingRatio: value(settings, "gestureDampingRatio"),
         gestureNonlinearDamping: value(settings, "gestureNonlinearDamping"),
+        gestureRotationSpring: value(settings, "gestureRotationSpring"),
+        pinchRebound: value(settings, "pinchRebound"),
+        dockSwipeUpAction: channel === "dock" ? value(settings, "dockSwipeUpAction") : "auto",
+        dockSwipeDownAction: channel === "dock" ? value(settings, "dockSwipeDownAction") : "auto",
         gestureHorizontalSpring: ["dock", "sheet", "ambient"].includes(channel) ? value(settings, "gestureHorizontalSpring") : 1,
         gestureVerticalSpring: ["dock", "sheet", "ambient"].includes(channel) ? value(settings, "gestureVerticalSpring") : 1,
         gestureScaleSpring: ["dock", "sheet"].includes(channel) ? value(settings, "gestureScaleSpring") : 1,

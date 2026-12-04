@@ -1539,8 +1539,9 @@ Scope {
                 onCanceled: dock.returnDockDrag(dockMotion.boundaryVelocity(dock.swipeResponse, visualVelocity))
                 onCommitted: direction => {
                     dock.returnDockDrag(dockMotion.boundaryVelocity(dock.swipeResponse, visualVelocity));
-                    if (direction < 0) scene.openPage("apps");
-                    else scene.dismissDock();
+                    const action = Motion.dockSwipeAction(dockMotion.resolved, direction);
+                    if (action === "dismiss") scene.dismissDock();
+                    else if (action !== "none") scene.openPage(action);
                 }
             }
             Rectangle {

@@ -316,9 +316,13 @@ Item {
                     session = false;
                     if (!motion.spatial) { resetPose(); return; }
                     const time = motion.duration("settle");
-                    // Shared clock; all four axes end at the same time. Use
-                    // bounded monotone return to avoid extra twisting/zoom.
-                    pinchReturn.start(pose.map(value => Motion.kineticPlan(motion.resolved, value, 0, 0, time, "exit")));
+                    // Shared clock and bounded spring in each pose axis.
+                    // The default remains the original monotone return.
+                    const axes = ["x", "y", "scale", "rotation"];
+                    const lower = [-limitX, -limitY, Math.log(0.65), -32];
+                    const upper = [limitX, limitY, Math.log(1.45), 32];
+                    pinchReturn.start(pose.map((value, i) => Motion.pinchReturnPlan(
+                        motion.resolved, axes[i], value, time, lower[i], upper[i])));
                 }
                 function replay() {
                     if (pinch.active) return;
