@@ -438,6 +438,11 @@ Item {
             compare(idleLease.phase,"active");
             activate("idleInhibitStop");
             compare(idleLease.phase,"stopping");
+            verify(worker.sentSignals.includes(15));
+            const watchdog=findChild(idleLease,"idleInhibitShutdown");
+            verify(watchdog.running);
+            watchdog.triggered();
+            verify(worker.sentSignals.includes(9));
             worker.stdout.read(JSON.stringify({version:1,kind:"idle-inhibit",state:"active",minutes:15}));
             compare(idleLease.phase,"stopping");
             worker.running=false;

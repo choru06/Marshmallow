@@ -29,7 +29,7 @@ Scope {
         phase="stopping";
         startup.stop();
         message="유휴 절전 억제를 해제하는 중입니다.";
-        if (worker.running) worker.signal(15);
+        if (worker.running) { worker.signal(15); shutdown.restart(); }
         else finish(ticket);
         return true;
     }
@@ -45,6 +45,7 @@ Scope {
         } else if (["expired","unavailable","cancelled"].includes(value.state)) {
             startup.stop();
             phase="stopping";
+            shutdown.restart();
             message=value.state==="expired"?"유휴 절전 억제가 끝났습니다."
                 :value.state==="unavailable"?"유휴 절전 억제를 사용할 수 없습니다.":"유휴 절전 억제를 해제했습니다.";
         }
@@ -52,6 +53,7 @@ Scope {
     function finish(generation) {
         if (generation!==ticket || worker.running || phase==="idle") return;
         startup.stop();
+        shutdown.stop();
         if (phase==="starting" || phase==="active") message="유휴 절전 억제 연결이 종료되었습니다.";
         else if (message==="유휴 절전 억제를 해제하는 중입니다.") message="유휴 절전 억제를 해제했습니다.";
         phase="idle";
@@ -74,8 +76,14 @@ Scope {
             if (lease.phase!=="starting") return;
             lease.message="유휴 절전 억제 응답이 없습니다.";
             lease.phase="stopping";
-            if (worker.running) worker.signal(15);
+            if (worker.running) { worker.signal(15); shutdown.restart(); }
             else lease.finish(lease.ticket);
         }
+    }
+    Timer {
+        id: shutdown
+        objectName:"idleInhibitShutdown"
+        interval:2000
+        onTriggered:if (worker.running && lease.phase==="stopping") worker.signal(9)
     }
 }
