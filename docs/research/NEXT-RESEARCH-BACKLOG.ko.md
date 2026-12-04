@@ -2,7 +2,7 @@
 
 2026-12-04 · [상위 전략](../OS-TECHNOLOGY-STRATEGY.ko.md) · [연구 목록](README.ko.md)
 
-현재까지 27개 후속 연구는 공개 자료와 기존 소스, 제한된 산술/합성/로컬 fixture를 비교했다. 본 문서는 다음 연구 후보와 착수/중단 기준이며, 아래 진행 기록으로 완료 수준을 구분한다. 실제 구현·벤치마크를 완료했다고 표시하지 않는다.
+현재까지 32개 후속 연구는 공개 자료와 기존 소스, 제한된 산술/합성/로컬 fixture를 비교했다. 본 문서는 다음 연구 후보와 착수/중단 기준이며, 아래 진행 기록으로 완료 수준을 구분한다. 실제 구현·벤치마크를 완료했다고 표시하지 않는다.
 
 ## 1. 다음 연구 순위 — REA 없이 진행 가능
 
@@ -61,6 +61,18 @@
 | [텍스처 캐시](TEXTURE-CACHE-RESOURCE-LIFETIME.ko.md) | 실제 PNG decoded bytes, 2/4MiB LRU 모델 | Qt/QSG renderer 수명, 실제 GPU/RSS/PSS, 24시간 시험 |
 
 다음 독립 연구 우선순위: (1) #15 실제 strict protocol parser와 기존 theme approval/undo 검증 및 #16 transport adapter RFC, (2) 실제 #16 NotesStore 동시 편집·revision 충돌/복구 테스트, (3) MallowKit 실제 theme token/대비 및 adaptive layout 계약과 libadwaita/libcosmic 비교, (4) Compositor capability/API source matrix (KWin/Niri/Hyprland/Wayfire/Labwc) 및 #14 최신 변경 반영, (5) Linux inotify overflow/rename/watch lifetime와 파일 검색 동기화, (6) ICC/OCIO 색 변환의 독립 fixture, (7) systemd 서비스 장애 복구 및 Linux PSS 계측 fixture. 물리 GPU·태블릿·Wayland/Orca는 실제 환경이 필요한 별도 gate로 유지한다.
+
+## 2.3. 6차 연구 진행 상태
+
+| 연구 | 추가 증거 | 다음 gate |
+| --- | --- | --- |
+| [실제 NotesStore](NOTES-STORE-SOURCE-VERIFICATION.ko.md) | #16 원본 Git blob 일치, 두 SQLite 연결 18/18, lock/busy/재개 | notes_host/QML 미저장 초안, 실제 backup/restore |
+| [실제 AI 프로토콜](AI-PROTOCOL-SOURCE-VERIFICATION.ko.md) | #15 원본 3개 Git blob 일치, 22/22 offline 프레임/승인/Undo | #15/#16 실제 app IPC 및 host-only UI 승인 |
+| [inotify](INOTIFY-INDEX-RECONCILIATION.ko.md) | 실제 rename, watch inode 수명 및 큐 16384 초과 | persistent FTS와 scope-aware reconcile 통합 |
+| [컴포지터 매트릭스](COMPOSITOR-CAPABILITY-SOURCE-MATRIX.ko.md) | #14 최신 26b9c16 Rust 6개 모듈 정적 비교 | 실제 Rust build/test 및 동일 장치 5종 비교 |
+| [ICC](COLOR-PIPELINE-ICC-FIXTURE.ko.md) | 실제 Pillow/LittleCMS 8색 왕복 및 PNG profile 보존 | 고정밀도/OCIO/Qt/실제 물리 HDR 출력 |
+
+다음 독립 연구는 (1) #15/#16의 실제 원본 모듈을 함께 로드한 typed host adapter 프로토타입 및 격리된 통합 fixture, (2) MallowKit의 실제 theme_snapshot와 SettingsSchema의 역할/버전 대응 및 libadwaita/libcosmic adaptive layout 비교, (3) Landlock의 실제 ABI·권한 제한 및 시스템 서비스 장애 복구/child supervision, (4) Linux PSS/메모리 수명 측정 및 QML binding/캐시 계측, (5) inotify→SQLite의 end-to-end 합성 인덱스 복구, (6) 안전한 선언형 테마 staging/원자적 publish 및 TUF 라이브러리, (7) D-Bus/Portal의 소유자·권한 실제 세션 검증 순서로 진행할 가치가 있다. native Wayland/GPU/Orca/태블릿/실제 OCIO 미설치 환경은 별도 gate로 둔다.
 
 ## 3. 공개 소스 연구의 깊이를 올리는 방식
 
