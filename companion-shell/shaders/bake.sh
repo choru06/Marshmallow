@@ -10,9 +10,13 @@ if [ -z "$baker" ]; then
     echo 'Qt 6 Shader Tools(qsb)가 필요합니다. 셸 기본 모션은 계속 사용할 수 있습니다.' >&2
     exit 1
 fi
-temporary=$(mktemp "$base/.liquid.XXXXXXXX.qsb")
-trap 'rm -f -- "$temporary"' EXIT HUP INT TERM
-"$baker" --glsl '100 es,120,150' --hlsl 50 --msl 12 -o "$temporary" "$base/liquid.frag"
-test -s "$temporary"
-mv -f -- "$temporary" "$base/liquid.frag.qsb"
-echo 'GPU 액체 연결 셰이더 준비 완료'
+temporary=
+trap 'if [ -n "$temporary" ]; then rm -f -- "$temporary"; fi' EXIT HUP INT TERM
+for shader in liquid motion-blur; do
+    temporary=$(mktemp "$base/.$shader.XXXXXXXX.qsb")
+    "$baker" --glsl '100 es,120,150' --hlsl 50 --msl 12 -o "$temporary" "$base/$shader.frag"
+    test -s "$temporary"
+    mv -f -- "$temporary" "$base/$shader.frag.qsb"
+    temporary=
+done
+echo 'GPU 액체 연결 및 모션 블러 셰이더 준비 완료'

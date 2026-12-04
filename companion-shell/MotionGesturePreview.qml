@@ -71,6 +71,16 @@ Item {
     readonly property bool gpuLiquidAvailable: Quickshell.env("MARSHMALLOW_LIQUID_SHADER") === "1"
         && GraphicsInfo.api !== GraphicsInfo.Software && GraphicsInfo.api !== GraphicsInfo.Unknown
     readonly property bool liquidEnabled: gpuLiquidAvailable && style.spatial && style.resolved.liquidBridge > 0
+    readonly property bool gpuBlurAvailable: Quickshell.env("MARSHMALLOW_MOTION_BLUR_SHADER") === "1"
+        && GraphicsInfo.api !== GraphicsInfo.Software && GraphicsInfo.api !== GraphicsInfo.Unknown
+    // Model velocity is not playback velocity when time is slowed or sped up.
+    // Manual seek is stationary and never produces an artificial trail.
+    readonly property real blurVelocity: swipe.active ? style.boundaryVelocity(response, swipe.visualVelocity)
+        : driver.running && driver.velocities.length ? driver.velocities[0]
+        : recordedClock.running && recorded && recordedClock.duration > 0
+          ? recordedPaintedVelocity * recorded.duration / recordedClock.duration : 0
+    readonly property real blurDistance: Motion.motionBlurDistance(blurVelocity, style.resolved.motionBlur,
+        visible && style.spatial && (swipe.active || running))
     readonly property bool running: driver.running || recordedClock.running
     readonly property real feedback: swipe.active ? swipe.progress
             : Math.min(1, Math.abs(offset) / Math.max(1, swipe.effectiveCommitDistance))
@@ -253,6 +263,24 @@ Item {
             property real strength: demo.style.resolved.liquidBridge
             property color ink: demo.theme.berry
             fragmentShader: Qt.resolvedUrl("shaders/liquid.frag.qsb")
+            Accessible.ignored: true
+        }
+    }
+    // Procedural silhouette exposure behind the crisp original. Fixed
+    // seven-tap kernel, no texture capture, no extra rendering pass at rest.
+    Loader {
+        objectName: "motionBlurShader"
+        anchors.fill: parent
+        active: demo.gpuBlurAvailable && demo.visible && Math.abs(demo.blurDistance) > 0.5
+        sourceComponent: ShaderEffect {
+            property vector2d resolution: Qt.vector2d(width, height)
+            property vector2d cardSize: Qt.vector2d(sample.width * demo.shape.along, sample.height * demo.shape.cross)
+            property real corner: Math.min(sample.radius, cardSize.x / 2, cardSize.y / 2)
+            property real displacement: demo.offset
+            property real trail: demo.blurDistance
+            property real strength: demo.style.resolved.motionBlur
+            property color ink: demo.theme.berry
+            fragmentShader: Qt.resolvedUrl("shaders/motion-blur.frag.qsb")
             Accessible.ignored: true
         }
     }

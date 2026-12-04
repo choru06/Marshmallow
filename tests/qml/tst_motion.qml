@@ -272,6 +272,25 @@ Item {
             verify(tiny[3].duration > 0);
             compare(Motion.samplePlan(tiny[3], 0), 0.99995);
         }
+        function test_motion_blur_distance_is_bounded_symmetric_and_accessible() {
+            compare(Motion.motionBlurDistance(39, 1, true), 0);
+            compare(Motion.motionBlurDistance(1000, 0, true), 0);
+            compare(Motion.motionBlurDistance(1000, 1, false), 0);
+            compare(Motion.motionBlurDistance(Infinity, 1, true), 0);
+            for (const strength of [0, 0.25, 0.5, 1]) {
+                let previous = 0;
+                for (let speed = 0; speed <= 5000; speed += 25) {
+                    const d = Motion.motionBlurDistance(speed, strength, true);
+                    verify(d >= previous && d <= 24 * strength);
+                    fuzzyCompare(Motion.motionBlurDistance(-speed, strength, true), -d, 0.000001);
+                    previous = d;
+                }
+            }
+            const overrides = {motionBlur: 1};
+            compare(Motion.resolve({motionOverrides: overrides}, "sheet").motionBlur, 1);
+            compare(Motion.resolve({motionOverrides: overrides, reducedMotion: true}, "sheet").motionBlur, 0);
+            compare(Motion.resolve({motionOverrides: {motionBlur:1,motionQuality:"economy"}}, "sheet").motionBlur, 0);
+        }
         function test_pinch_spring_preserves_bounds_and_axis_independence() {
             const r = Motion.resolve({motionOverrides: {pinchRebound: 1, gestureRotationSpring: 0,
                 gestureHorizontalSpring: 2, gestureSpring: 2, damping: 0, curve: "spring"}}, "dock");

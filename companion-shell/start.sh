@@ -110,4 +110,8 @@ unset MARSHMALLOW_LIQUID_SHADER
 if [ -s "$base/shaders/liquid.frag.qsb" ] && [ -r "$base/shaders/liquid.frag.qsb" ]; then
     export MARSHMALLOW_LIQUID_SHADER=1
 fi
+unset MARSHMALLOW_MOTION_BLUR_SHADER
+if [ -s "$base/shaders/motion-blur.frag.qsb" ] && [ -r "$base/shaders/motion-blur.frag.qsb" ]; then
+    export MARSHMALLOW_MOTION_BLUR_SHADER=1
+fi
 exec qs --no-duplicate --path "$base/shell.qml"
