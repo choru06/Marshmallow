@@ -76,7 +76,13 @@ def prepare_dock_fixture(source_path: Path, destination: Path) -> None:
     begin = source.index("    readonly property bool dockPinned:")
     end = source.index("    IpcHandler {", begin)
     state = source[begin:end]
-    methods = "\n".join(function(source, name) for name in ("captureSheetSource", "openPage", "togglePage", "openCalendar", "openAppSearch", "closeSheet", "retireStartHint", "refreshWindows", "launchPinned", "togglePinned", "switchWorkspace"))
+    # Some helpers already belong to the extracted state block. Do not add
+    # them twice when a production function moves into that block.
+    names = ("captureSheetSource", "openPage", "togglePage", "openCalendar", "openAppSearch",
+             "closeSheet", "retireStartHint", "refreshWindows", "launchPinned",
+             "togglePinned", "switchWorkspace")
+    methods = "\n".join(function(source, name) for name in names
+                        if not re.search(r"(?m)^    function " + re.escape(name) + r"\(", state))
     destination.write_text('''import QtQuick
 import QtQuick.Controls as QQC
 import QtQuick.Layouts
