@@ -28,8 +28,13 @@ REA나 폐쇄 바이너리 없이 공개 소스, 공식 API, 명세 및 마시�
 | [20 아일랜드 Live Activity](ISLAND-ACTIVITY-LIFECYCLE.ko.md) | 독립 Python 상태 모델 12개 assertion | ACT-01–06: 기존 Island/Timer/Media 보존, producer lifecycle |
 | [21 GLB accessor 검증](GLTF-ACCESSOR-VALIDATION.ko.md) | 실제 trimesh box GLB decode, 10개 metadata preflight 사례 | CR-V01–05: 참조 validator, worker 격리 및 GPU preview |
 | [22 터미널 PTY](TERMINAL-PTY-STREAM-LIFECYCLE.ko.md) | 실제 PTY child SIGWINCH/exit/EIO 및 14 byte UTF-8 stream | TERM-01–05: terminal engine, parser, 접근성 및 세션 |
+| [23 FTS5 일관성·복구](FTS-PERSISTENCE-CONSISTENCY.ko.md) | 실제 WAL DB, 2개 연결, 별도 child 미commit 종료, rebuild | SR-D01–04: migration/index synchronization 및 실제 disk |
+| [24 테마 ZIP 사전 검증](THEME-ARCHIVE-PREFLIGHT.ko.md) | 실제 ZIP 12개 판정 | EXT-Z01–05: 안전한 staging, asset decode 및 TUF |
+| [25 실제 Native Intent 검증](NATIVE-INTENT-SOURCE-VERIFICATION.ko.md) | #16 두 원본 blob hash 일치, 19/19 실제 offline 시험 | AI-I01–03: #15 transport 및 host-only approval 연결 |
+| [26 펜·입력 예측](PEN-INPUT-PREDICTION.ko.md) | 3개 경로 23 sample, 7개 pressure, 24개 좌표 왕복 | INPUT-P01–05: visual-only 예측 및 실제 태블릿 |
+| [27 텍스처 캐시 수명](TEXTURE-CACHE-RESOURCE-LIFETIME.ko.md) | 실제 PNG decode 및 2/4MiB LRU 모델 | CACHE-01–05: Qt resource lifetime 및 실제 GPU/메모리 |
 
-**[다음 기술 연구 백로그](NEXT-RESEARCH-BACKLOG.ko.md)** — 17개 공개 연구 후보 및 이번 후속 검증 이후의 상태 및 4차 연구 후 남은 과제의 우선순위/환경/완료 증거 및 나중에 REA가 유용할 수 있는 상용 기술 후보.
+**[다음 기술 연구 백로그](NEXT-RESEARCH-BACKLOG.ko.md)** — 17개 공개 연구 후보 및 이번 후속 검증 이후의 상태 및 5차 연구 후 남은 과제의 우선순위/환경/완료 증거 및 나중에 REA가 유용할 수 있는 상용 기술 후보.
 
 ## 착수 순서
 
