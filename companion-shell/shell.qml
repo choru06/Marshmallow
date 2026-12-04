@@ -63,6 +63,12 @@ ShellRoot {
         id: idleChoice
         active: root.standaloneMode
         source: Quickshell.shellPath("standalone/IdleInhibitState.qml")
+        Binding {
+            target: idleChoice.item
+            property: "screenAvailable"
+            value: !!root.taskMonitor && root.taskMonitor.idleInhibitAvailable === true && Quickshell.screens.length > 0
+            when: idleChoice.item !== null
+        }
     }
     NotifierState {
         id: notifier

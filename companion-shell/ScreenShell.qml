@@ -127,6 +127,7 @@ Scope {
     required property var deviceState
     property var notificationState: null
     property var idleInhibit: null
+    readonly property bool screenIdleReady: screenIdleAdapter.status === Loader.Ready && top.visible
     property var appLab: null
     property var weather: null
     // The shell's notification service, or null while Plasma serves notifications.
@@ -1187,6 +1188,13 @@ Scope {
             onNoticeActionTriggered: scene.runNoticeAction()
             onExpandedChanged: if (expanded) island.requestControlsFocus()
         }
+    }
+    Loader {
+        id: screenIdleAdapter
+        active: scene.standaloneMode && !!scene.idleInhibit && scene.idleInhibit.screenAvailable
+        source: Qt.resolvedUrl("standalone/ScreenIdleAdapter.qml")
+        Binding { target: screenIdleAdapter.item; property: "window"; value: top; when: screenIdleAdapter.item !== null }
+        Binding { target: screenIdleAdapter.item; property: "enabled"; value: !!scene.idleInhibit && scene.idleInhibit.screenRequested && top.visible; when: screenIdleAdapter.item !== null }
     }
     PanelWindow {
         id: top

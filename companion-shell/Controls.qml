@@ -1271,7 +1271,7 @@ Item {
                 Text {
                     Layout.fillWidth:true
                     Layout.margins:12
-                    text:qsTr("시스템 유휴 절전 억제")
+                    text:qsTr("유휴 절전 및 화면 유지")
                     color:controls.theme.ink
                     font.family:controls.theme.fontFamily
                     font.pixelSize:controls.theme.typeScale.control
@@ -1282,7 +1282,7 @@ Item {
                     Layout.leftMargin:12
                     Layout.rightMargin:12
                     text:controls.idleInhibit && controls.idleInhibit.message ? controls.idleInhibit.message
-                        : qsTr("일정 시간 logind 유휴 절전만 억제합니다. 화면 꺼짐이나 수동 절전은 별도입니다.")
+                        : qsTr("시스템 유휴 절전과 컴포지터 화면 유휴 억제는 서로 별개입니다. 수동 잠금 및 절전은 막지 않습니다.")
                     wrapMode:Text.Wrap
                     color:controls.theme.secondary
                     font.family:controls.theme.fontFamily
@@ -1299,8 +1299,24 @@ Item {
                             theme:controls.theme
                             Layout.fillWidth:true
                             plain:true
-                            text:qsTr("%1분").arg(modelData)
+                            text:qsTr("시스템 %1분").arg(modelData)
                             onClicked:if (controls.idleInhibit) controls.idleInhibit.start(modelData)
+                        }
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth:true
+                    visible:controls.idleInhibit !== null && !controls.idleInhibit.busy && controls.stateModel.screenIdleReady === true
+                    Repeater {
+                        model:[15,30,60]
+                        TouchButton {
+                            required property int modelData
+                            objectName:"screenIdle-"+modelData
+                            theme:controls.theme
+                            Layout.fillWidth:true
+                            plain:true
+                            text:qsTr("화면 %1분").arg(modelData)
+                            onClicked:if (controls.idleInhibit && controls.stateModel.screenIdleReady === true) controls.idleInhibit.startScreen(modelData)
                         }
                     }
                 }

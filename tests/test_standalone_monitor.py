@@ -103,6 +103,15 @@ QtObject {
         self.assertEqual(prop(self.monitor,"displays"),[])
         self.assertEqual(len(display_changes),3)
 
+    def test_idle_protocol_availability_is_independent_and_revocable(self):
+        self.accept({"version":1,"kind":"display","ok":False,"displays":[],"idleInhibitAvailable":True})
+        self.assertTrue(prop(self.monitor,"idleInhibitAvailable"))
+        self.accept({"version":1,"kind":"display","ok":False,"displays":[],"idleInhibitAvailable":"true"})
+        self.assertFalse(prop(self.monitor,"idleInhibitAvailable"))
+        self.accept({"version":1,"kind":"display","ok":False,"displays":[],"idleInhibitAvailable":True})
+        self.worker.setProperty("running",False)
+        self.assertFalse(prop(self.monitor,"idleInhibitAvailable"))
+
     def test_display_feed_survives_window_protocol_failure_and_clears_on_daemon_exit(self):
         display={"name":"DP-1","width":1920,"height":1080,"refreshHz":60,"scale":2,
                  "transform":"normal","scaleKind":"integer-buffer"}

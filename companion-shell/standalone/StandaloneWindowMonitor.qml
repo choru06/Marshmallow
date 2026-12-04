@@ -28,6 +28,7 @@ QtObject {
     readonly property var workspaces: workspaceRows
     readonly property var displays: displayRows
     property var displayRecords: null
+    property bool idleInhibitAvailable: false
     onSnapshotChanged: publishAuxiliary()
     onDisplayRecordsChanged: publishAuxiliary()
     function publishAuxiliary() {
@@ -121,6 +122,7 @@ QtObject {
         connectionState = "restarting";
         connectionDetail = message;
         displayRecords = null;
+        idleInhibitAvailable = false;
         deviceRecords = ({});
         radioControls = ({});
         invalidate(message);
@@ -145,6 +147,7 @@ QtObject {
         stableTimer.stop();
         launchCheck.stop();
         displayRecords = null;
+        idleInhibitAvailable = false;
         deviceRecords = ({});
         radioControls = ({});
         connectionState = "restarting";
@@ -171,7 +174,11 @@ QtObject {
         }
         let value;
         try { value = JSON.parse(line); } catch (_) { stopUnresponsive("창 데몬 응답 형식이 올바르지 않습니다."); return; }
-        if (value && value.kind === "display") { displayRecords = Logic.decodeDisplayService(value); return; }
+        if (value && value.kind === "display") {
+            idleInhibitAvailable = value.version === 1 && value.idleInhibitAvailable === true;
+            displayRecords = Logic.decodeDisplayService(value);
+            return;
+        }
         if (value && value.kind === "device") { updateDevice(value); return; }
         if (value && value.kind === "device-action") {
             if (radioBusy && value.requestId === pending && value.service === pendingService) {

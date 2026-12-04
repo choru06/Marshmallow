@@ -11,11 +11,50 @@ Scope {
     property string phase: "idle"
     property string message: ""
     property int minutes: 0
+    property bool screenAvailable: false
+    property string mode: ""
+    property double screenDeadline: 0
+    property double lastScreenTick: 0
+    readonly property bool screenRequested: mode === "screen" && phase === "active" && screenAvailable
+    onScreenAvailableChanged: if (!screenAvailable && mode === "screen") releaseScreen("화면 유휴 억제 프로토콜 연결이 종료되었습니다.")
+    function startScreen(duration) {
+        if (busy || !screenAvailable || ![15,30,60].includes(duration)) return false;
+        mode="screen";
+        minutes=duration;
+        lastScreenTick=Date.now();
+        screenDeadline=lastScreenTick+duration*60000;
+        phase="active";
+        message=duration+"분 동안 화면 유휴 억제 요청 중 (컴포지터 정책에 따름)";
+        return true;
+    }
+    function releaseScreen(notice) {
+        if (mode!=="screen") return false;
+        phase="idle";
+        mode="";
+        minutes=0;
+        screenDeadline=0;
+        lastScreenTick=0;
+        message=notice;
+        return true;
+    }
+    function tickScreen(now) {
+        if (!screenRequested || !Number.isFinite(now)) return;
+        if (now<lastScreenTick) screenDeadline-=lastScreenTick-now;
+        lastScreenTick=now;
+        if (now>=screenDeadline) releaseScreen("화면 유휴 억제 시간이 끝났습니다.");
+    }
+    Timer {
+        interval:1000
+        repeat:true
+        running:lease.screenRequested
+        onTriggered:lease.tickScreen(Date.now())
+    }
     property int ticket: 0
     readonly property bool busy: phase !== "idle" || worker.running
     function start(duration) {
         if (busy || ![15,30,60].includes(duration)) return false;
         ++ticket;
+        mode="system";
         minutes=duration;
         phase="starting";
         message="유휴 절전 억제를 요청하는 중입니다.";
@@ -25,6 +64,7 @@ Scope {
         return true;
     }
     function stop() {
+        if (mode==="screen") return releaseScreen("화면 유휴 억제 요청을 해제했습니다.");
         if (phase==="idle" || phase==="stopping") return false;
         phase="stopping";
         startup.stop();
@@ -34,7 +74,7 @@ Scope {
         return true;
     }
     function accept(line) {
-        if (phase==="idle" || phase==="stopping") return;
+        if (mode!=="system" || phase==="idle" || phase==="stopping") return;
         let value;
         try {value=JSON.parse(line);} catch (_) {return;}
         if (!value || value.version!==1 || value.kind!=="idle-inhibit") return;
@@ -57,6 +97,7 @@ Scope {
         if (phase==="starting" || phase==="active") message="유휴 절전 억제 연결이 종료되었습니다.";
         else if (message==="유휴 절전 억제를 해제하는 중입니다.") message="유휴 절전 억제를 해제했습니다.";
         phase="idle";
+        mode="";
         minutes=0;
     }
     Process {

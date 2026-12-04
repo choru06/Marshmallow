@@ -25,6 +25,7 @@ Item {
         property var sessionActions: []
         property bool standaloneMode: false
         property var idleInhibit: null
+        property bool screenIdleReady: false
         property var standaloneDisplays: []
         property var standaloneScreens: []
         property var targetScreen: ({name:"DP-1"})
@@ -84,6 +85,8 @@ Item {
             scene.sessionActions = [];
             scene.standaloneMode = false;
             scene.idleInhibit = null;
+            scene.screenIdleReady=false;
+            idleLease.screenAvailable=false;
             const idleWorker=findChild(idleLease,"idleInhibitWorker");
             idleWorker.running=false;
             idleLease.finish(idleLease.ticket);
@@ -422,6 +425,29 @@ Item {
             keyClick(Qt.Key_Space);
             tryCompare(scene, "actions", [{action:"session",value:"logout"}]);
             verify(!controls.logoutConfirmation);
+        }
+        function test_screen_idle_request_is_independent_bounded_and_revocable() {
+            scene.standaloneMode=true;
+            scene.idleInhibit=idleLease;
+            verify(!idleLease.startScreen(15));
+            idleLease.screenAvailable=true;
+            scene.screenIdleReady=true;
+            activate("screenIdle-15");
+            verify(idleLease.screenRequested);
+            compare(idleLease.mode,"screen");
+            verify(!idleLease.start(30));
+            verify(!findChild(idleLease,"idleInhibitWorker").running);
+            idleLease.tickScreen(idleLease.screenDeadline);
+            verify(!idleLease.screenRequested);
+            compare(idleLease.phase,"idle");
+            verify(idleLease.startScreen(30));
+            idleLease.screenAvailable=false;
+            compare(idleLease.phase,"idle");
+            idleLease.screenAvailable=true;
+            verify(!idleLease.screenRequested,"no replay after recovery");
+            verify(idleLease.startScreen(60));
+            activate("idleInhibitStop");
+            verify(!idleLease.screenRequested);
         }
         function test_idle_inhibit_is_shared_bounded_and_requires_active_ack() {
             scene.standaloneMode=true;
