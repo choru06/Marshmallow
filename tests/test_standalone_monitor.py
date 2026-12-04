@@ -174,6 +174,20 @@ QtObject {
         self.assertTrue(self.events[-1][1])
         self.assertEqual(len(prop(self.worker,"writes")),2)
 
+    def test_workspace_move_validates_target_and_never_writes_invalid_requests(self):
+        snapshot = {**SNAPSHOT, "sessionEpoch": 1,
+                    "capabilities": SNAPSHOT["capabilities"] + ["window-move-workspace"],
+                    "windows": [{**ROW,"workspace":2}]}
+        self.accept(snapshot)
+        for target in (0, 2, 10000, "3", 1.5, None):
+            self.assertFalse(call(self.monitor,"windowAction","move-workspace","0xabc",None,target))
+        self.assertEqual(len(prop(self.worker,"writes")),0)
+        self.assertTrue(call(self.monitor,"windowAction","move-workspace","0xabc",None,3))
+        req = json.loads(prop(self.worker,"writes")[-1])
+        self.assertEqual(req["workspace"],3)
+        self.assertEqual(req["sessionEpoch"],1)
+        self.assertEqual(req["targets"],[{"id":"0xabc","appId":"firefox"}])
+
     def test_invalid_device_record_clears_only_that_service(self):
         self.accept(SNAPSHOT)
         self.accept({"version":1,"kind":"device","service":"network","ok":True,"value":{"wifi":{"enabled":True,"name":"test"}}})

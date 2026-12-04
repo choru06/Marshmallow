@@ -130,6 +130,33 @@ Item {
             windowState.standaloneWindowCapabilities = ["window-focus"];
             tryCompare(part("windowLayoutBar"), "visible", false);
         }
+        function test_numbered_workspace_move_is_capability_gated() {
+            root.height = 650;
+            windowState.standaloneMode = true;
+            windowState.standaloneWindowCapabilities = ["window-focus", "window-move-workspace"];
+            const a = windowRow("a"); a.workspace = 2;
+            const b = windowRow("b"); b.workspace = 4;
+            open([a,b], "");
+            tryVerify(() => focused("windowActivate-a"));
+            const field = part("windowWorkspaceField");
+            const move = part("windowWorkspaceMove");
+            verify(part("windowWorkspaceRow").visible);
+            field.text = "2"; verify(!move.enabled);
+            field.text = "0"; verify(!move.enabled);
+            field.text = "3"; verify(move.enabled);
+            mouseClick(move);
+            compare(lastCall().action, "move-workspace");
+            compare(lastCall().argument.id, "a");
+            compare(lastCall().argument.workspace, 3);
+            compare(field.text, "");
+            field.text = "5";
+            mouseClick(part("windowLayoutNext"));
+            compare(page.selectedWindow.id,"b");
+            compare(field.text,"");
+            compare(windowState.calls.length,1);
+            windowState.standaloneWindowCapabilities = ["window-focus"];
+            tryCompare(part("windowWorkspaceRow"),"visible",false);
+        }
         function test_a_row_can_say_it_is_active() {
             const rows = [windowRow("a"), windowRow("b")];
             rows[1].active = true;

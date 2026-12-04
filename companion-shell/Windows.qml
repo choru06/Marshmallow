@@ -22,7 +22,7 @@ Item {
         onSignatureChanged: if (page.motionReady) page.finishMotion()
     }
     readonly property var layoutCapabilities: stateModel.standaloneWindowCapabilities || []
-    readonly property bool canArrange: layoutCapabilities.some(cap => ["window-maximize","window-fullscreen","window-snap-left","window-snap-right"].includes(cap))
+    readonly property bool canArrange: layoutCapabilities.some(cap => ["window-maximize","window-fullscreen","window-snap-left","window-snap-right","window-move-workspace"].includes(cap))
     readonly property bool canActivateWindows: stateModel.standaloneMode !== true || layoutCapabilities.includes("window-focus")
     readonly property bool readOnlyList: stateModel.standaloneMode === true && layoutCapabilities.includes("window-list")
         && !canActivateWindows && !layoutCapabilities.includes("window-close") && !canArrange
@@ -32,6 +32,15 @@ Item {
         return (stateModel.windows || []).find(row => String(row.id) === id) || null;
     }
     readonly property var availableLayouts: Standalone.layoutActions(selectedWindow, layoutCapabilities)
+    readonly property bool canMoveWorkspace: stateModel.standaloneMode === true && layoutCapabilities.includes("window-move-workspace")
+    readonly property string workspaceSelection: selectedWindow ? String(selectedWindow.id) + ":" + String(selectedWindow.workspace || "") : ""
+    onWorkspaceSelectionChanged: if (workspaceField) workspaceField.text = ""
+    function moveSelectedWorkspace() {
+        const target = Standalone.workspaceTarget(workspaceField.text);
+        if (!canMoveWorkspace || !Standalone.canMoveWorkspace(selectedWindow, target, layoutCapabilities)) return;
+        stateModel.runAction("move-workspace", {id: selectedWindow.id, workspace: target});
+        workspaceField.text = "";
+    }
     property bool choosingPair: false
     readonly property bool operationBusy: !!(choosingPair && pairPanel.item && pairPanel.item.busy)
     readonly property real slideDistance: motion.spatial ? Math.min(width / 5, motion.travel * 4) : 0
@@ -682,7 +691,9 @@ Item {
             }
             Text {
                 Layout.fillWidth: true
-                text: page.selectedWindow ? qsTr("선택한 창: %1").arg(page.selectedWindow.title || page.selectedWindow.appId) : ""
+                text: page.selectedWindow ? qsTr("선택한 창: %1").arg(page.selectedWindow.title || page.selectedWindow.appId)
+                    + (page.canMoveWorkspace && Standalone.validWorkspace(page.selectedWindow.workspace)
+                        ? qsTr(" · 작업공간 %1").arg(page.selectedWindow.workspace) : "") : ""
                 textFormat: Text.PlainText
                 font.family: page.theme.fontFamily
                 font.pixelSize: 13
@@ -693,6 +704,7 @@ Item {
                 Layout.fillWidth: true
                 columns: width >= 520 ? 4 : 2
                 uniformCellWidths: true
+                visible: page.availableLayouts.length > 0
                 Repeater {
                     model: page.availableLayouts
                     TouchButton {
@@ -704,6 +716,40 @@ Item {
                         plain: true
                         onClicked: if (page.selectedWindow) page.stateModel.runAction(modelData[0], page.selectedWindow.id)
                     }
+                }
+            }
+            RowLayout {
+                objectName: "windowWorkspaceRow"
+                Layout.fillWidth: true
+                visible: page.canMoveWorkspace && page.selectedWindow !== null
+                TextField {
+                    id: workspaceField
+                    objectName: "windowWorkspaceField"
+                    Layout.fillWidth: true
+                    placeholderText: qsTr("작업공간 번호 (1–9999)")
+                    maximumLength: 4
+                    validator: IntValidator { bottom: 1; top: 9999 }
+                    inputMethodHints: Qt.ImhDigitsOnly
+                    color: page.theme.ink
+                    placeholderTextColor: page.theme.secondary
+                    font.family: page.theme.fontFamily
+                    font.pixelSize: page.theme.typeScale.control
+                    Accessible.name: qsTr("이동할 작업공간 번호")
+                    onAccepted: page.moveSelectedWorkspace()
+                    background: Rectangle {
+                        radius: 12
+                        color: "transparent"
+                        border.color: workspaceField.activeFocus ? page.theme.berry : page.theme.stroke
+                    }
+                }
+                TouchButton {
+                    objectName: "windowWorkspaceMove"
+                    theme: page.theme
+                    text: qsTr("이동")
+                    plain: true
+                    enabled: page.canMoveWorkspace && Standalone.canMoveWorkspace(page.selectedWindow,
+                        Standalone.workspaceTarget(workspaceField.text), page.layoutCapabilities)
+                    onClicked: page.moveSelectedWorkspace()
                 }
             }
         }

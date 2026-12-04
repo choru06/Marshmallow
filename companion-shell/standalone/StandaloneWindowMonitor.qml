@@ -182,6 +182,9 @@ QtObject {
     function send(verb, rows, owner, workspace) {
         if (!ready || !helper.running || actionBusy || !rows.length || rows.length > 16) return false;
         if (!rows.every(row => Logic.canWindowAction(row, verb, capabilities))) return false;
+        if (verb === "move-workspace") {
+            if (rows.length !== 1 || !Logic.canMoveWorkspace(rows[0], workspace, capabilities)) return false;
+        } else if (workspace !== undefined) return false;
         serial = serial >= 2147483646 ? 1 : serial + 1;
         pending = serial;
         pendingCount = rows.length;

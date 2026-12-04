@@ -176,3 +176,16 @@ test("connection epochs are bounded integers and preserved in decoded snapshots"
     for (const epoch of [0,-1,1.5,2147483648,"1",null])
         assert.equal(decode({...base,windows:[row],sessionEpoch:epoch}),null);
 });
+
+
+test("numbered workspace targets are strict and capability gated", () => {
+    const moved = decode({...base,windows:[{...row,workspace:2}]}).windows[0];
+    assert.equal(moved.workspace,2);
+    const caps = ["window-move-workspace"];
+    assert.equal(context.canMoveWorkspace(moved,3,caps),true);
+    assert.equal(context.canMoveWorkspace(moved,2,caps),false);
+    assert.equal(context.canMoveWorkspace(moved,3,[]),false);
+    assert.equal(context.workspaceTarget("9999"),9999);
+    for (const bad of ["0","10000","-1","01","1.5","2;exec"," 1",null]) assert.equal(context.workspaceTarget(bad),null);
+    assert.equal(decode({...base,backend:"niri",windows:[{...row,id:"niri:1",workspace:18446744073709551615}]}).windows[0].workspace,undefined);
+});

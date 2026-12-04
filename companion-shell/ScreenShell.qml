@@ -643,6 +643,13 @@ Scope {
             actionMessage = "이 독립 세션에서 아직 지원하지 않는 작업입니다.";
             return;
         }
+        if (verb === "move-workspace") {
+            // Never send workspace requests to the legacy Plasma bridge.
+            if (!standaloneMode || !standaloneMonitor || !arg || typeof arg.id !== "string"
+                    || !taskMonitor.windowAction(verb, arg.id, scene, arg.workspace))
+                actionMessage = "작업공간 이동을 시작할 수 없습니다.";
+            return;
+        }
         if (standaloneMode && ["activate", "close", "minimize", "restore", "maximize", "unmaximize", "fullscreen", "unfullscreen", "snap-left", "snap-right"].includes(verb)) {
             if (!standaloneMonitor || !taskMonitor.windowAction(verb, arg, scene))
                 actionMessage = "창 작업을 시작할 수 없습니다.";

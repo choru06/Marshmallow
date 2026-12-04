@@ -23,6 +23,9 @@ function decode(line) {
             seen[row.id] = true;
             const normalized = {id: row.id, appId: row.appId, output: row.output, active: row.active,
                 title: typeof row.title === "string" && row.title ? row.title : row.appId || "창", icon: row.appId};
+            // Hyprland numbered workspaces have a bounded, safe integer contract.
+            // Niri workspace IDs are u64 and must not be rounded by JavaScript.
+            if (v.backend === "hyprland" && validWorkspace(row.workspace)) normalized.workspace = row.workspace;
             for (const flag of ["minimized", "minimizable", "maximized", "fullscreen", "maximizable", "fullscreenable"])
                 if (typeof row[flag] === "boolean") normalized[flag] = row[flag];
             if (v.backend === "kwin") {
@@ -138,6 +141,16 @@ function canWindowAction(row, verb, caps) {
     if (!row || !actionCapability(verb) || !caps.includes(actionCapability(verb))) return false;
     const flags={close:"closeable",minimize:"minimizable",restore:"minimizable",maximize:"maximizable",unmaximize:"maximizable",fullscreen:"fullscreenable",unfullscreen:"fullscreenable"};
     return !flags[verb] || row[flags[verb]] !== false;
+}
+function validWorkspace(value) {
+    return Number.isInteger(value) && value >= 1 && value <= 9999;
+}
+function canMoveWorkspace(row, target, caps) {
+    return canWindowAction(row, "move-workspace", caps) && validWorkspace(target)
+        && row.workspace !== target;
+}
+function workspaceTarget(text) {
+    return typeof text === "string" && /^[1-9][0-9]{0,3}$/.test(text) ? Number(text) : null;
 }
 function layoutActions(row,caps) {
     if (!row) return [];
