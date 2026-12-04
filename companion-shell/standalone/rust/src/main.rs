@@ -5,12 +5,21 @@ use marshmallow_daemon::{session_action_reply, detect_backend, error_record, hyp
 use serde_json::Value;
 use std::{env, io::{self, BufRead, Read, Write}, path::{Path, PathBuf}, process::ExitCode, sync::{Arc, atomic::{AtomicU32, Ordering}}, thread, time::{Duration, Instant}};
 
-fn emit(value: &Value) -> io::Result<()> {
+const MAX_RECORD_BYTES: usize = 8 * 1024 * 1024;
+fn encode_record(value: &Value) -> io::Result<Vec<u8>> {
+    let bytes = serde_json::to_vec(value).map_err(io::Error::other)?;
+    if bytes.len() > MAX_RECORD_BYTES {
+        return Err(io::Error::new(io::ErrorKind::InvalidData,"daemon record too large"));
+    }
+    Ok(bytes)
+}
+fn emit_encoded(bytes: &[u8]) -> io::Result<()> {
     let mut output = io::stdout().lock();
-    serde_json::to_writer(&mut output, value).map_err(io::Error::other)?;
+    output.write_all(bytes)?;
     output.write_all(b"\n")?;
     output.flush()
 }
+fn emit(value: &Value) -> io::Result<()> { emit_encoded(&encode_record(value)?) }
 
 const RETRY_MIN: Duration = Duration::from_millis(250);
 const RETRY_MAX: Duration = Duration::from_secs(8);
@@ -120,8 +129,9 @@ fn run() -> io::Result<u8> {
         let result = stream(backend.as_ref(), |value| {
             let mut record = value.clone();
             record["sessionEpoch"] = serde_json::json!(epoch);
+            let bytes = encode_record(&record)?;
             active_epoch.store(epoch, Ordering::SeqCst);
-            let result = emit(&record);
+            let result = emit_encoded(&bytes);
             output_failed = result.is_err();
             if result.is_ok() && first_publish.is_none() { first_publish = Some(Instant::now()); }
             result
@@ -158,6 +168,13 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod reconnect_tests {
     use super::*;
+    #[test]
+    fn bounded_records_reject_excess_before_stdout() {
+        let good=serde_json::json!({"ok":true});
+        assert_eq!(encode_record(&good).unwrap(),br#"{"ok":true}"#);
+        let huge=serde_json::json!({"title":"한".repeat(MAX_RECORD_BYTES / 3 + 1)});
+        assert_eq!(encode_record(&huge).unwrap_err().kind(),io::ErrorKind::InvalidData);
+    }
     #[test]
     fn flapping_connections_back_off_until_sustained_recovery() {
         let mut delay = RETRY_MIN;

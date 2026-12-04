@@ -103,6 +103,7 @@ Scope {
     Connections {
         target: scene.standaloneMonitor ? scene.taskMonitor : null
         function onWindowsChanged() { scene.refreshWindows(); }
+        function onConnectionMessageChanged() { scene.refreshWindows(); }
         function onActionBusyChanged() { if (!scene.taskMonitor.actionBusy) Qt.callLater(scene.nextAction); }
         function onDeviceActionFinished(owner, verb, result) {
             if (owner !== scene || action.verb !== verb || !action.mutationToken) return;
@@ -580,7 +581,8 @@ Scope {
     function refreshWindows() {
         if (standaloneMode) {
             windows = standaloneMonitor ? taskMonitor.windows : [];
-            windowMessage = standaloneMonitor && taskMonitor.ready ? "열린 창이 없습니다." : "창 데몬이 연결되지 않았습니다.";
+            windowMessage = standaloneMonitor ? (taskMonitor.ready ? "열린 창이 없습니다." : taskMonitor.connectionMessage)
+                : "창 데몬이 연결되지 않았습니다.";
             return;
         }
         if (!readWindows.running) readWindows.running = true;

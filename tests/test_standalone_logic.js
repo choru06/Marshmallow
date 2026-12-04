@@ -224,3 +224,12 @@ test("workspace filter does not infer unknown membership or mutate the global li
     assert.equal(context.workspaceLabel(rows[0],[{id:"niri:1",name:"work",index:1}]),"work");
     assert.equal(context.workspaceLabel(rows[2],[]),"");
 });
+
+
+test("structured decode matches JSON decode and exposes specific diagnostics",()=>{
+    const record={...base,windows:[row]};
+    assert.deepEqual(JSON.parse(JSON.stringify(context.decodeValue(record))),decode(record));
+    assert.equal(context.decodeValue(null),null);
+    assert.match(context.connectionFailure("window-protocol-unavailable"),/권한/);
+    assert.match(context.connectionFailure("disconnected"),/연결/);
+});

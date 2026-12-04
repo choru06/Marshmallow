@@ -174,6 +174,32 @@ QtObject {
         self.assertTrue(self.events[-1][1])
         self.assertEqual(len(prop(self.worker,"writes")),2)
 
+    def test_connection_messages_distinguish_unavailable_protocol_and_recovery(self):
+        self.assertEqual(prop(self.monitor,"connectionState"),"connecting")
+        self.assertTrue(prop(self.monitor,"connectionMessage"))
+        self.accept({"version":1,"backend":"hyprland","ok":False,
+                     "error":"window-protocol-unavailable","sessionEpoch":1})
+        self.assertEqual(prop(self.monitor,"connectionState"),"unavailable")
+        self.assertIn("권한",prop(self.monitor,"connectionMessage"))
+        self.accept({**SNAPSHOT,"sessionEpoch":2})
+        self.assertEqual(prop(self.monitor,"connectionState"),"ready")
+        self.assertEqual(prop(self.monitor,"connectionMessage"),"")
+        self.accept({"version":1,"backend":"hyprland","ok":False,
+                     "error":"disconnected","sessionEpoch":2})
+        self.assertEqual(prop(self.monitor,"connectionState"),"reconnecting")
+        self.assertIn("연결",prop(self.monitor,"connectionMessage"))
+        self.worker.setProperty("running",False)
+        self.assertEqual(prop(self.monitor,"connectionState"),"restarting")
+        QTest.qWait(40)
+        self.assertEqual(prop(self.monitor,"connectionState"),"connecting")
+
+    def test_oversized_record_is_rejected_before_parsing(self):
+        self.accept(SNAPSHOT)
+        call(self.monitor,"accept","x"*(8*1024*1024+1))
+        self.assertFalse(prop(self.monitor,"ready"))
+        self.assertEqual(prop(self.worker,"kills"),1)
+        self.assertIn("크기",prop(self.monitor,"connectionMessage"))
+
     def test_retired_epochs_cannot_restore_snapshot_or_clear_new_connection(self):
         self.accept({**SNAPSHOT,"sessionEpoch":1})
         self.accept({"version":1,"backend":"hyprland","ok":False,"error":"disconnected","sessionEpoch":1})

@@ -8,6 +8,10 @@ QtObject {
     id: monitor
     readonly property bool standalone: true
     readonly property bool ready: snapshot !== null
+    property string connectionState: "starting"
+    property string connectionDetail: ""
+    readonly property string connectionMessage: ready ? "" :
+        connectionDetail || (connectionState === "restarting" ? "창 데몬을 다시 시작하는 중입니다." : "창 데몬에 연결하는 중입니다.")
     property var snapshot: null
     // High-water mark lives for the daemon process, including disconnects.
     property int observedEpoch: 0
@@ -102,6 +106,8 @@ QtObject {
     function stopUnresponsive(message) {
         if (terminating) return;
         terminating = true;
+        connectionState = "restarting";
+        connectionDetail = message;
         deviceRecords = ({});
         radioControls = ({});
         invalidate(message);
@@ -115,6 +121,8 @@ QtObject {
         if (!started || helper.running || terminating) return;
         observedEpoch = 0;
         epochRetired = false;
+        connectionState = "connecting";
+        connectionDetail = "";
         initialDeadline.restart();
         helper.running = true;
         launchCheck.restart();
@@ -125,6 +133,8 @@ QtObject {
         launchCheck.stop();
         deviceRecords = ({});
         radioControls = ({});
+        connectionState = "restarting";
+        if (!connectionDetail) connectionDetail = "창 데몬이 종료되었습니다. 다시 시작하는 중입니다.";
         invalidate("창 데몬이 종료되었습니다.");
         complete(false,"시스템 데몬이 종료되었습니다.");
         terminating = false;
@@ -141,6 +151,10 @@ QtObject {
     Component.onDestruction: { started = false; restartTimer.stop(); }
     function accept(line) {
         if (!started || terminating || !helper.running) return;
+        // Bound parsing work and avoid parsing each snapshot twice.
+        if (typeof line !== "string" || line.length > 8 * 1024 * 1024) {
+            stopUnresponsive("창 데몬의 응답 크기가 제한을 초과했습니다."); return;
+        }
         let value;
         try { value = JSON.parse(line); } catch (_) { stopUnresponsive("창 데몬 응답 형식이 올바르지 않습니다."); return; }
         if (value && value.kind === "device") { updateDevice(value); return; }
@@ -165,7 +179,7 @@ QtObject {
             }
             return;
         }
-        const next = Logic.decode(line);
+        const next = Logic.decodeValue(value);
         if (next && (!expectedBackend || next.backend === expectedBackend)) {
             if (observedEpoch && !next.sessionEpoch) {
                 stopUnresponsive("창 데몬의 연결 세대가 누락되었습니다.");
@@ -185,6 +199,8 @@ QtObject {
             epochRetired = false;
             initialDeadline.stop();
             snapshot = next;
+            connectionState = "ready";
+            connectionDetail = "";
             if (!stableTimer.running) stableTimer.start();
         } else if (value && value.version === 1 && value.ok === false && (!expectedBackend || value.backend === expectedBackend)) {
             const epoch = value.sessionEpoch;
@@ -198,7 +214,9 @@ QtObject {
             if (epoch !== undefined) { observedEpoch = epoch; epochRetired = true; }
             initialDeadline.stop();
             stableTimer.stop();
-            invalidate(value.error === "window-protocol-unavailable" ? "컴포지터 창 관리 프로토콜 또는 권한을 확인하세요." : "컴포지터 연결이 끊겼습니다.");
+            connectionState = value.error === "window-protocol-unavailable" ? "unavailable" : "reconnecting";
+            connectionDetail = Logic.connectionFailure(value.error);
+            invalidate(connectionDetail);
         } else stopUnresponsive("창 데몬 응답 형식이 올바르지 않습니다.");
     }
     function send(verb, rows, owner, workspace) {

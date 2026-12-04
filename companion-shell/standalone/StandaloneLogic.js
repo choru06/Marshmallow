@@ -3,8 +3,11 @@
 
 // Never preserve stale compositor state after a failed or malformed record.
 function decode(line) {
+    try { return decodeValue(JSON.parse(String(line))); }
+    catch (_) { return null; }
+}
+function decodeValue(v) {
     try {
-        const v = JSON.parse(String(line));
         if (!v || v.version !== 1 || !["hyprland", "niri", "wayfire", "kwin", "labwc", "ext-toplevel"].includes(v.backend) || v.ok !== true ||
                 !Array.isArray(v.windows) || !Array.isArray(v.outputs) ||
                 !Array.isArray(v.capabilities) || !v.capabilities.includes("window-list"))
@@ -229,6 +232,15 @@ function gesturePlan(action) {
     }
 }
 
+function connectionFailure(code) {
+    switch (code) {
+    case "window-protocol-unavailable": return "컴포지터의 창 관리 프로토콜 또는 접근 권한을 확인하세요.";
+    case "invalid-session-or-response": return "컴포지터의 세션 정보 또는 응답이 올바르지 않습니다.";
+    case "adapter-unimplemented": return "이 컴포지터의 창 관리 어댑터는 지원되지 않습니다.";
+    case "invalid-override": return "설정한 컴포지터 이름이 올바르지 않습니다.";
+    default: return "컴포지터 연결이 끊겼습니다. 다시 연결하는 중입니다.";
+    }
+}
 function nextRestartDelay(delay, minimum, maximum) {
     return Math.max(minimum, Math.min(maximum, delay * 2));
 }

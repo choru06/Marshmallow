@@ -52,3 +52,5 @@ Hyprland의 j/workspaces 및 Niri의 Workspaces 응답을 선택적 workspace-li
 기존 작업공간으로 이동할 때는 window-move-workspace-ref capability를 사용합니다. 선택한 창의 명시적 ID 및 appId, 존재하는 목적지 ID, 연결 세대를 데몬이 다시 확인합니다. Niri는 MoveWindowToWorkspace의 명시적 window_id/reference와 focus=false를 사용하고, Hyprland는 기존 번호 기반 silent 이동을 사용합니다. 사용자 입력으로 새 번호를 지정하는 Hyprland 경로도 유지합니다.
 
 작업공간 필터는 창 목록의 표시 범위만 변경하며 실제 포커스를 바꾸지 않습니다. 제목 검색과 동시에 사용할 수 있고, 목적 작업공간이 사라지거나 데몬 연결이 끊기면 모든 창으로 돌아갑니다. 알려지지 않은 창 소속은 특정 작업공간 필터에 포함하지 않습니다.
+
+창 데몬 응답은 UTF-8 8MiB 이내로 제한하고 출력 전에 직렬화 크기를 검사합니다. QML도 파싱 전에 응답 길이를 제한하며 이미 파싱한 객체를 재사용합니다. 권한 미지원, 응답 오류, 연결 중, 재시작 중 상태를 구분하여 창 목록의 안내에 표시합니다. 제한을 초과하면 기존 창 상태를 폐기하고 자동 복구를 시도합니다.
