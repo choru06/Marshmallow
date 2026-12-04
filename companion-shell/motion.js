@@ -1477,7 +1477,7 @@ function nudgeTimelineKey(handles,index,axis,ownsTimes,dt,dv) {
         Math.round((next[index]+bounded(dt,0,-0.05,0.05))*100)/100,next[index],
         index>0?next[index-2]+0.04:0.04,index+2<next.length?next[index+2]-0.04:0.96);
     if(dv!==0) next[index+1]=bounded(
-        Math.round((next[index+1]+bounded(dv,0,-0.05,0.05))*100)/100,next[index+1],
+        Math.round((next[index+1]+bounded(dv,0,-0.05,0.05))*1000000000000)/1000000000000,next[index+1],
         axis==="opacity"?(index>0?next[index-1]:0):-0.3,
         axis==="opacity"?(index+2<next.length?next[index+3]:1):1.3);
     return next;
@@ -1503,6 +1503,18 @@ function addTimelineKey(handles) {
     return {points: canonicalTimeline(points), index: best*2};
 }
 
+function localContactRecipe(settings) {
+    return {
+        sheetPairSensitivity:value(settings,"sheetPairSensitivity"),
+        sheetThreeSensitivity:value(settings,"sheetThreeSensitivity"),
+        sheetCornerSensitivity:value(settings,"sheetCornerSensitivity"),
+        sheetPinchInAction:value(settings,"sheetPinchInAction"),
+        sheetPinchOutAction:value(settings,"sheetPinchOutAction"),
+        sheetThreeLeftAction:value(settings,"sheetThreeLeftAction"),
+        sheetThreeRightAction:value(settings,"sheetThreeRightAction"),
+        sheetCornerAction:value(settings,"sheetCornerAction")
+    };
+}
 function resolve(settings, channel) {
     settings = settings || {};
     channel = normalizeChannel(channel);

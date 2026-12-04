@@ -205,6 +205,13 @@ Item {
             fuzzyCompare(editor.points[0],master[0]+0.01,0.000001);
             editor.trackAxis="master";
             compare(editor.points,master);
+            // The visible selected handle and remove action must agree.
+            editor.selectedHandle=-1;
+            compare(editor.precisionIndex,0);
+            tap("motionTimelineRemove");
+            compare(editor.points[0],master[2]);
+            config.undoMotion(); settleSettings();
+            compare(editor.points,master);
             root.width=360;
             waitForRendering(studio);
             const button=part("motionPrecision-valuePlus");

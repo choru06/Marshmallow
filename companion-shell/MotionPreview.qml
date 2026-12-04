@@ -364,7 +364,9 @@ Item {
                 readonly property int candidate: session.candidate
                 readonly property bool touchReady: visible && preview.theme.touchGesturesEnabled !== false
                     && width>=168 && height>=144
-                readonly property var recipe: Motion.resolve(preview.theme,"sheet")
+                readonly property var recipe: visible ? Motion.localContactRecipe(preview.theme) : Motion.localContactRecipe({})
+                readonly property string policyKey: JSON.stringify(recipe)
+                onPolicyKeyChanged: if (ready) abort()
                 readonly property real sensitivity: kind==="corner"?recipe.sheetCornerSensitivity
                     : kind==="three"?recipe.sheetThreeSensitivity:recipe.sheetPairSensitivity
                 readonly property real distanceDetent: Gesture.localDetents(kind,sensitivity,session.initial).distance

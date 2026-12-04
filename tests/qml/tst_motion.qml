@@ -249,12 +249,22 @@ Item {
             compare(s.resolved.timelineEntryRotation,0);
             compare(s.fadeCurve(true),s.bezierCurve("fade"));
         }
+        function test_local_contact_recipe_matches_sheet_without_spatial_resolution() {
+            const settings={reducedMotion:true,motionOverrides:{sheetPairSensitivity:1.5,sheetThreeSensitivity:0.75,
+                sheetCornerSensitivity:1.25,sheetPinchInAction:"close",sheetThreeRightAction:"apps",sheetCornerAction:"windows"}};
+            const local=Motion.localContactRecipe(settings);
+            const sheet=Motion.resolve(settings,"sheet");
+            for(const key of Object.keys(local)) compare(local[key],sheet[key],key);
+            compare(Object.keys(local).length,8);
+            verify(!Object.prototype.hasOwnProperty.call(local,"curves"));
+        }
         function test_precision_key_edits_keep_other_handles_and_constraints() {
             const p=[0.2,0.2,0.5,0.6,0.8,0.9];
             const q=Motion.nudgeTimelineKey(p,2,"master",true,0.01,-0.01);
             compare(q,[0.2,0.2,0.51,0.59,0.8,0.9]);
             compare(p,[0.2,0.2,0.5,0.6,0.8,0.9]);
             compare(Motion.nudgeTimelineKey(p,2,"x",false,0.01,0),p);
+            fuzzyCompare(Motion.nudgeTimelineKey([0.22,0.2875],0,"x",false,0,0.01)[1],0.2975,0.000001);
             const bounded=Motion.nudgeTimelineKey([0.2,0.5,0.24,0.5],0,"opacity",true,0.05,0.05);
             fuzzyCompare(bounded[0],0.2,0.000001);
             compare(bounded[1],0.5);

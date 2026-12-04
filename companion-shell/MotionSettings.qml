@@ -674,7 +674,7 @@ Item {
                         function removeKey() {
                             if (!timelineMode || !ownsTimes || handleCount <= 1 || draft) return;
                             const next = points.slice();
-                            const index = selectedHandle >= 0 && selectedHandle < next.length ? selectedHandle : next.length-2;
+                            const index = precisionIndex;
                             next.splice(index,2);
                             selectedHandle = Math.min(index,next.length-2);
                             studio.theme.setMotionTimeline(next,trackAxis,"remove",index/2);
@@ -705,14 +705,15 @@ Item {
                             draft = next;
                         }
                         function cancelEdit() { grabbed = -1; draft = null; }
-                        onSplineChanged: if (curveCanvas) curveCanvas.requestPaint()
+                        function repaintIfVisible() { if (visible && curveCanvas) curveCanvas.requestPaint(); }
+                        onSplineChanged: repaintIfVisible()
                         onPointsChanged: {
                             if (selectedHandle >= handleCount*2) selectedHandle = -1;
-                            if (curveCanvas) curveCanvas.requestPaint();
+                            repaintIfVisible();
                         }
-                        onSelectedHandleChanged: if (curveCanvas) curveCanvas.requestPaint()
-                        onCurveColorChanged: if (curveCanvas) curveCanvas.requestPaint()
-                        onGridColorChanged: if (curveCanvas) curveCanvas.requestPaint()
+                        onSelectedHandleChanged: repaintIfVisible()
+                        onCurveColorChanged: repaintIfVisible()
+                        onGridColorChanged: repaintIfVisible()
                         onVisibleChanged: { if (!visible) cancelEdit(); else if (curveCanvas) curveCanvas.requestPaint(); }
                         onEnabledChanged: if (!enabled) cancelEdit()
                         Canvas {
@@ -865,7 +866,7 @@ Item {
                         visible: curveEditor.visible
                         text: curveEditor.timelineMode
                             ? (curveEditor.ownsTimes
-                                ? "내부 키 " + curveEditor.handleCount + "/6 · 키 추가는 가장 넓은 간격, 삭제는 선택 키 또는 마지막 키. 시간 간격 0.04 이상."
+                                ? "내부 키 " + curveEditor.handleCount + "/6 · 키 추가는 가장 넓은 간격, 삭제는 표시된 선택 키. 시간 간격 0.04 이상."
                                 : curveEditor.trackAxis==="rotation" ? "견본 전용 회전입니다. 시작 회전각을 지정하고 키 값을 편집하세요."
                                 : curveEditor.trackAxis==="opacity" ? "실제 독·패널 진입 페이드입니다. 값은 0–1, 단조 증가로 제한합니다."
                                 : "공통 시간축에 연결된 위치 트랙입니다. 세로로 끌어 독립 곡선을 편집하세요. 독·패널 진입에 적용됩니다.")
