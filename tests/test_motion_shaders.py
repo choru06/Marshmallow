@@ -11,13 +11,17 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import faulthandler
 
 os.environ["QT_QPA_PLATFORM"] = "xcb"
 os.environ["QSG_RHI_BACKEND"] = "opengl"
+# Basic loop avoids a Python/Qt render-thread GIL cycle during grabWindow().
+os.environ["QSG_RENDER_LOOP"] = "basic"
+os.environ["QT_SCALE_FACTOR"] = "1"
 os.environ["LIBGL_ALWAYS_SOFTWARE"] = "1"
 os.environ.pop("QT_QUICK_BACKEND", None)
 
-from PySide6.QtCore import QUrl, Qt, qInstallMessageHandler, QtMsgType
+from PySide6.QtCore import QUrl
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQuick import QQuickView, QSGRendererInterface
 from PySide6.QtTest import QTest
@@ -116,12 +120,11 @@ class ShaderPackTests(unittest.TestCase):
 class ShaderPixelTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        print("shader harness: QApplication", flush=True)
         cls.app = QGuiApplication.instance() or QGuiApplication([])
-        cls.warnings = []
-        def handler(kind, context, message):
-            if kind in (QtMsgType.QtWarningMsg, QtMsgType.QtCriticalMsg, QtMsgType.QtFatalMsg):
-                cls.warnings.append(message)
-        cls.old_handler = qInstallMessageHandler(handler)
+        # Do not install a Python Qt message callback: Mesa/Qt can log from a
+        # render thread while the GUI thread is blocked in a native grab.
+        # The workflow checks the process's native diagnostic output instead.
         cls.folder = tempfile.TemporaryDirectory(prefix="mm-shader-pixels-")
         path = Path(cls.folder.name)
         for name in ("liquid", "motion-blur", "glass"):
@@ -129,9 +132,11 @@ class ShaderPixelTests(unittest.TestCase):
         source = path / "Harness.qml"
         source.write_text(QML, encoding="utf-8")
         cls.view = QQuickView()
+        print("shader harness: load QML", flush=True)
         cls.view.setSource(QUrl.fromLocalFile(str(source)))
         if cls.view.status() == QQuickView.Status.Error:
             raise AssertionError("\n".join(str(e) for e in cls.view.errors()))
+        print("shader harness: expose window", flush=True)
         cls.view.show()
         QTest.qWait(200)
         cls.root = cls.view.rootObject()
@@ -144,9 +149,7 @@ class ShaderPixelTests(unittest.TestCase):
         cls.view.deleteLater()
         cls.app.processEvents()
         cls.folder.cleanup()
-        qInstallMessageHandler(cls.old_handler)
-        if cls.warnings:
-            raise AssertionError("Qt shader warnings: " + "\n".join(cls.warnings))
+
 
     def frame(self, mode, **props):
         for key, value in props.items():
@@ -154,8 +157,10 @@ class ShaderPixelTests(unittest.TestCase):
         self.root.setProperty("mode", mode)
         self.view.update()
         QTest.qWait(100)
+        print("shader harness: grab mode", mode, props, flush=True)
         image = self.view.grabWindow()
         self.assertFalse(image.isNull())
+        self.assertEqual((image.width(), image.height()), (256, 128))
         return image
 
     @staticmethod
@@ -197,4 +202,9 @@ class ShaderPixelTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    faulthandler.enable()
+    faulthandler.dump_traceback_later(30, repeat=False)
+    try:
+        unittest.main()
+    finally:
+        faulthandler.cancel_dump_traceback_later()

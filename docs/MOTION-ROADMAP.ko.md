@@ -169,3 +169,5 @@
 - S01: 978019b의 워크플로 잘못된 줄 삽입으로 native CI 미생성 확인, 문법 및 중복 스텝 정리. c7f40a3 전체 51/51 확인.
 
 - T04 작업 공간: KWin kglobalaccel의 실제 Switch to Previous/Next Desktop을 capability/실행 직전 재검증 후 호출. 열린 창의 키보드/터치 버튼 및 독 위/아래 스와이프 선택형 매핑, release 한 번만 실행, 기존 기본 매핑 유지. busy/미지원은 실행하지 않음, 전역 키/제스처 및 KWin 효과 설정을 수정하지 않음. 독 메뉴 창 닫기에도 동일 출력의 기존 네이티브 delegate geometry 힌트 전달(실제 종료 효과 강제하지 않음). 물리 Wayland 검증 필요.
+
+- S01/O02: 셰이더 픽셀 검사 중 출력 없는 장시간 정지(32111e6의 CI 취소)를 발견. Python 메시지 핸들러 제거, QSG_RENDER_LOOP=basic 및 명시적인 Xvfb 스케일/로그, 30초 스택 진단·60초 프로세스 타임아웃. GPU 픽셀 검사를 독립 CI job으로 분리하여 실패해도 51 QML 회귀는 별도 진행. 셰이더 소스/qsb 스탬프 3종 ready는 중간 CI에서 확인. 실제 픽셀 결과는 최신 CI 확인 필요.

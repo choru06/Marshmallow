@@ -145,7 +145,7 @@ jobs:
       - name: Qt Quick 테스트 런타임 / Qt Quick test runtime
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y libgl1 libegl1 qt6-shader-baker xvfb xauth libgl1-mesa-dri libxcb-cursor0 libxkbcommon-x11-0 libxcb-icccm4 libxcb-keysyms1 libxcb-image0 libxcb-render-util0
+          sudo apt-get install --no-install-recommends -y libgl1 libegl1 qt6-shader-baker
           python3 -m venv "$RUNNER_TEMP/marshmallow-components-qt"
           "$RUNNER_TEMP/marshmallow-components-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1
           echo "$RUNNER_TEMP/marshmallow-components-qt/bin" >> "$GITHUB_PATH"
@@ -157,8 +157,6 @@ jobs:
           test -s companion-shell/shaders/glass.frag.qsb
           sh companion-shell/start.sh --shader-status | tee "$RUNNER_TEMP/shader-status"
           test "$(grep -c ': ready$' "$RUNNER_TEMP/shader-status")" = 3
-      - name: 실제 OpenGL 셰이더 픽셀 회귀 / OpenGL shader pixel regression
-        run: xvfb-run -a python -B tests/test_motion_shaders.py
       - name: 설정 스키마와 가져오기 / Settings schema and imports
         run: |
           node tests/test_settings_schema.js
@@ -183,3 +181,30 @@ jobs:
           python -B tests/test_start_here_ui.py
       - name: QML 구문 / QML syntax
         run: find companion-shell data/kwin/tabbox/org.marshmallow.switcher/contents/ui -name '*.qml' -print0 | xargs -0 pyside6-qmlformat --ignore-settings > /dev/null
+
+  shader-pixels:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Mesa OpenGL 및 Qt / Mesa OpenGL and Qt
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libgl1 libegl1 qt6-shader-baker xvfb xauth libgl1-mesa-dri libxcb-cursor0 libxkbcommon-x11-0 libxcb-icccm4 libxcb-keysyms1 libxcb-image0 libxcb-render-util0
+          python3 -m venv "$RUNNER_TEMP/marshmallow-shaders-qt"
+          "$RUNNER_TEMP/marshmallow-shaders-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1
+          echo "$RUNNER_TEMP/marshmallow-shaders-qt/bin" >> "$GITHUB_PATH"
+      - name: 실제 OpenGL 셰이더 픽셀 회귀 / OpenGL shader pixel regression
+        shell: bash
+        run: |
+          sh companion-shell/shaders/bake.sh
+          sh companion-shell/start.sh --shader-status
+          export XDG_RUNTIME_DIR="$(mktemp -d "$RUNNER_TEMP/mm-shader-runtime.XXXXXXXX")"
+          trap 'rm -rf -- "$XDG_RUNTIME_DIR"' EXIT
+          xvfb-run -a -s '-screen 0 1024x768x24' timeout --kill-after=5s 60s python -u -B tests/test_motion_shaders.py -v 2>&1 | tee "$RUNNER_TEMP/shader-pixels.log"
+          if grep -Ei 'QML.*(error|warning)|ShaderEffect:|Failed to (build|create|compile|link).*shader|QSG.*failed' "$RUNNER_TEMP/shader-pixels.log"; then
+            echo 'Qt shader warnings are regressions' >&2
+            exit 1
+          fi
