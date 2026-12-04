@@ -172,16 +172,37 @@ class CaptureTests(unittest.TestCase):
 
     def test_cancel_during_image_validation_discards_capture(self):
         self.install_process()
-        validate = capture.image_info
+        validate = capture.validate_image
 
-        def finish(path):
-            result = validate(path)
+        def finish(fd):
+            result = validate(fd)
             capture.cancel_signal(signal.SIGTERM, None)
             return result
 
-        self.patch(capture, "image_info", side_effect=finish)
+        self.patch(capture, "validate_image", side_effect=finish)
         with self.assertRaises(capture.CaptureCancelled):
             capture.capture("full", "false")
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+    def test_replacement_after_validation_does_not_chmod_unrelated_inode(self):
+        self.install_process()
+        outside = Path(self.temp.name) / "other.png"
+        outside.write_bytes(PNG)
+        outside.chmod(0o644)
+        validate = capture.validate_image
+
+        def replace_after_validation(fd):
+            result = validate(fd)
+            target = next(self.folder.iterdir())
+            target.unlink()
+            target.hardlink_to(outside)
+            return result
+
+        self.patch(capture, "validate_image", side_effect=replace_after_validation)
+        with self.assertRaises(capture.CaptureError):
+            capture.capture("full", "false")
+        self.assertEqual(outside.stat().st_mode & 0o777, 0o644)
+        self.assertEqual(outside.read_bytes(), PNG)
         self.assertEqual(list(self.folder.iterdir()), [])
 
     def make_result(self):
