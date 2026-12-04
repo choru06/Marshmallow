@@ -35,8 +35,17 @@ Item {
     property int targetRefresh: 60
     property var frameIntervals: []
     property var lastFrameIntervals: []
+    property var frameContext: ({})
+    property var lastFrameContext: ({})
+    property bool skipFrame: true
     readonly property var frameReport: Motion.frameStats(lastFrameIntervals, targetRefresh)
+    readonly property string frameExport: Motion.frameReportJSON(lastFrameIntervals, targetRefresh, lastFrameContext)
     readonly property bool measuringFrames: frameProbe.running
+    function clearFrameReport() {
+        if (measuringFrames) return;
+        lastFrameIntervals = [];
+        lastFrameContext = {};
+    }
     function noteFrame(ms) {
         if (!Number.isFinite(ms) || ms <= 0 || ms > 10000) return;
         if (frameIntervals.length >= 240) frameIntervals.shift();
@@ -44,13 +53,27 @@ Item {
     }
     FrameAnimation {
         id: frameProbe
-        running: demo.frameDiagnostics && demo.visible && demo.style.spatial && demo.running
+        running: demo.frameDiagnostics && demo.visible && demo.style.spatial && (demo.running || swipe.active)
         onRunningChanged: {
-            if (running) demo.frameIntervals = [];
-            else demo.lastFrameIntervals = demo.frameIntervals.slice();
+            if (running) {
+                demo.frameIntervals = [];
+                demo.skipFrame = true;
+                demo.frameContext = {channel: demo.style.channel, scenario: demo.scenario,
+                    source: swipe.active ? "drag" : demo.replayingInput ? "recorded" : "curve",
+                    playbackRate: swipe.active ? 1 : demo.playbackRate};
+            } else {
+                // A quick zero-frame gesture must not erase a useful report.
+                if (demo.frameIntervals.length > 0) {
+                    demo.lastFrameIntervals = demo.frameIntervals.slice();
+                    demo.lastFrameContext = demo.frameContext;
+                }
+            }
         }
-        // Ignore the first callback: it can include time before playback.
-        onTriggered: if (currentFrame > 1) demo.noteFrame(frameTime * 1000)
+        // Explicit per-run first-frame exclusion, independent of Qt's frame counter.
+        onTriggered: {
+            if (demo.skipFrame) demo.skipFrame = false;
+            else demo.noteFrame(frameTime * 1000);
+        }
     }
     property real playbackRate: 1
     property real playhead: 0

@@ -531,18 +531,49 @@ function gestureShadowDepth(offset, detent, strength, spatial) {
 
 // Diagnostics are the Qt animation-frame intervals, not compositor present
 // timestamps. Use bounded samples and nearest-rank percentiles.
-function frameStats(samples, refreshRate) {
-    var hz = bounded(refreshRate, 60, 30, 360), budget = 1000 / hz;
-    var valid = (Array.isArray(samples) ? samples : []).filter(function(ms) {
+function frameSamples(samples) {
+    return (Array.isArray(samples) ? samples : []).filter(function(ms) {
         return Number.isFinite(ms) && ms > 0 && ms <= 10000;
     }).slice(-240);
-    if (!valid.length) return {count: 0, budget: budget, p50: 0, p95: 0, p99: 0, max: 0, mean: 0, overBudget: 0};
+}
+function frameStats(samples, refreshRate) {
+    var hz = bounded(refreshRate, 60, 30, 360), budget = 1000 / hz;
+    var valid = frameSamples(samples);
+    // Four exclusive timing bands, not measured dropped frames.
+    var bands = [0,0,0,0], streak = 0, longest = 0;
+    valid.forEach(function(ms) {
+        if (ms <= budget + 0.5) { bands[0]++; streak = 0; }
+        else {
+            bands[ms <= 2*budget + 0.5 ? 1 : ms <= 4*budget + 0.5 ? 2 : 3]++;
+            streak++;
+            longest = Math.max(longest, streak);
+        }
+    });
+    var late = valid.length - bands[0];
+    var extra = {count: valid.length, budget: budget, overBudget: late,
+        overBudgetRatio: valid.length ? late / valid.length : 0, longestLateRun: longest, bands: bands};
+    if (!valid.length) return Object.assign(extra, {p50:0,p95:0,p99:0,max:0,mean:0});
     var ordered = valid.slice().sort(function(a, b) { return a - b; });
     function percentile(p) { return ordered[Math.max(0, Math.ceil(p * ordered.length) - 1)]; }
-    return {count: valid.length, budget: budget, p50: percentile(0.5), p95: percentile(0.95),
+    return Object.assign(extra, {p50: percentile(0.5), p95: percentile(0.95),
         p99: percentile(0.99), max: ordered[ordered.length - 1],
-        mean: valid.reduce(function(sum, ms) { return sum + ms; }, 0) / valid.length,
-        overBudget: valid.filter(function(ms) { return ms > budget + 0.5; }).length};
+        mean: valid.reduce(function(sum, ms) { return sum + ms; }, 0) / valid.length});
+}
+// Export only bounded callback intervals and enumerated capture context.
+// No timestamps, coordinates, device identifiers, user options or files.
+function frameReportJSON(samples, refreshRate, context) {
+    var valid = frameSamples(samples);
+    if (!valid.length) return "";
+    var hz = bounded(refreshRate, 60, 30, 360);
+    var c = context || {};
+    var channel = ["dock","sheet","launcher","notifications"].indexOf(c.channel) >= 0 ? c.channel : "sheet";
+    var source = ["drag","curve","recorded"].indexOf(c.source) >= 0 ? c.source : "curve";
+    var report = {format: "marshmallow-frame-callback-report", version: 1,
+        source: "qt-frame-animation", unit: "ms", targetHz: hz,
+        context: {channel: channel, source: source, scenario: c.scenario === "exit" ? "exit" : "settle",
+            playbackRate: bounded(c.playbackRate, 1, 0.1, 2)},
+        intervals: valid, statistics: frameStats(valid, hz)};
+    return JSON.stringify(report, null, 2);
 }
 
 function validSharedRect(rect, screenWidth, screenHeight) {

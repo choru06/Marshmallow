@@ -605,6 +605,8 @@ Item {
                 }
             }
             ColumnLayout {
+                id: frameDetails
+                property bool showExport: false
                 visible: gesturePreview.frameDiagnostics
                 Layout.fillWidth: true
                 spacing: 4
@@ -626,11 +628,79 @@ Item {
                             + " · p95 " + gesturePreview.frameReport.p95.toFixed(1)
                             + " · p99 " + gesturePreview.frameReport.p99.toFixed(1) + " ms · 예산 "
                             + gesturePreview.frameReport.budget.toFixed(2) + " ms 초과 "
-                            + gesturePreview.frameReport.overBudget + "점"
+                            + gesturePreview.frameReport.overBudget + "점 ("
+                            + Math.round(100 * gesturePreview.frameReport.overBudgetRatio) + "%) · 최장 연속 "
+                            + gesturePreview.frameReport.longestLateRun + "점"
                     color: preview.theme.secondary
                     font.family: preview.theme.fontFamily
                     font.pixelSize: preview.theme.typeScale.caption
                     wrapMode: Text.Wrap
+                }
+                Row {
+                    id: timingBands
+                    objectName: "motionFrameBands"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 10
+                    visible: gesturePreview.frameReport.count > 0
+                    Accessible.name: "프레임 간격 분포"
+                    spacing: 0
+                    Repeater {
+                        model: gesturePreview.frameReport.bands
+                        Rectangle {
+                            required property int index
+                            required property int modelData
+                            width: timingBands.width * modelData / Math.max(1, gesturePreview.frameReport.count)
+                            height: timingBands.height
+                            color: [preview.theme.secondary, preview.theme.tint, preview.theme.berry, preview.theme.ink][index]
+                        }
+                    }
+                }
+                Text {
+                    Layout.fillWidth: true
+                    visible: timingBands.visible
+                    text: "예산 이내 " + gesturePreview.frameReport.bands[0] + " · 1–2배 "
+                        + gesturePreview.frameReport.bands[1] + " · 2–4배 " + gesturePreview.frameReport.bands[2]
+                        + " · 4배 초과 " + gesturePreview.frameReport.bands[3]
+                    color: preview.theme.secondary
+                    font.family: preview.theme.fontFamily
+                    font.pixelSize: preview.theme.typeScale.caption
+                    wrapMode: Text.Wrap
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    visible: gesturePreview.frameReport.count > 0 && !gesturePreview.measuringFrames
+                    TouchButton {
+                        objectName: "motionFrameExportToggle"
+                        theme: preview.theme
+                        Layout.fillWidth: true
+                        text: frameDetails.showExport ? "JSON 닫기" : "진단 JSON"
+                        onClicked: frameDetails.showExport = !frameDetails.showExport
+                    }
+                    TouchButton {
+                        objectName: "motionFrameClear"
+                        theme: preview.theme
+                        Layout.fillWidth: true
+                        text: "기록 지우기"
+                        onClicked: {
+                            frameDetails.showExport = false;
+                            gesturePreview.clearFrameReport();
+                        }
+                    }
+                }
+                ScrollView {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 132
+                    visible: frameDetails.showExport && gesturePreview.frameReport.count > 0 && !gesturePreview.measuringFrames
+                    TextArea {
+                        objectName: "motionFrameExportText"
+                        readOnly: true
+                        selectByMouse: true
+                        wrapMode: TextEdit.WrapAnywhere
+                        text: gesturePreview.frameExport
+                        color: preview.theme.ink
+                        font.pixelSize: preview.theme.typeScale.caption
+                        Accessible.name: "프레임 진단 JSON"
+                    }
                 }
                 Text {
                     Layout.fillWidth: true

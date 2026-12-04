@@ -478,6 +478,27 @@ Item {
             compare(Motion.frameStats(Array(300).fill(10), 60).count, 240);
             compare(Motion.frameStats([], 60).count, 0);
         }
+        function test_frame_distribution_and_export_are_bounded_and_private() {
+            const samples = [8,9,18,30,90,8,20,20,NaN,0];
+            const stats = Motion.frameStats(samples, 120);
+            compare(stats.count, 8);
+            compare(stats.bands, [2,1,4,1]);
+            compare(stats.overBudget, 6);
+            compare(stats.longestLateRun, 4);
+            fuzzyCompare(stats.overBudgetRatio, 0.75, 0.000001);
+            const json = JSON.parse(Motion.frameReportJSON(samples, 120, {
+                channel:"dock", source:"drag", scenario:"exit", playbackRate:1,
+                timestamp:1234, name:"private", coordinates:[10,20]}));
+            compare(json.version, 1);
+            compare(json.targetHz, 120);
+            compare(json.context, {channel:"dock", source:"drag", scenario:"exit", playbackRate:1});
+            compare(json.intervals.length, 8);
+            verify(!JSON.stringify(json).includes("private"));
+            verify(!JSON.stringify(json).includes("coordinates"));
+            compare(Motion.frameReportJSON([],60,{}), "");
+            const limited = JSON.parse(Motion.frameReportJSON(Array(400).fill(8), 60, {}));
+            compare(limited.intervals.length, 240);
+        }
         function test_randomized_drag_and_kinetic_stress() {
             // Reproducible PRNG: cover interleaved directions and different
             // settings without a flaky test seed.

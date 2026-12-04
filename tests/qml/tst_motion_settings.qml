@@ -592,6 +592,25 @@ Item {
             preview.mode = "sheet";
             compare(sample.measuringFrames, false);
         }
+        function test_frame_report_export_uses_capture_context_and_clear() {
+            const preview = part("motionPreview");
+            preview.mode = "gesture";
+            const sample = part("motionGesturePreview");
+            sample.frameDiagnostics = true;
+            sample.lastFrameIntervals = [8,9,20,40,8];
+            sample.lastFrameContext = {channel:"dock",source:"drag",scenario:"exit",playbackRate:1};
+            sample.targetRefresh = 120;
+            const report = JSON.parse(sample.frameExport);
+            compare(report.context.channel, "dock");
+            compare(report.statistics.count, 5);
+            verify(part("motionFrameBands").visible);
+            mouseClick(part("motionFrameExportToggle"));
+            verify(part("motionFrameExportText").readOnly);
+            compare(JSON.parse(part("motionFrameExportText").text).context.source, "drag");
+            mouseClick(part("motionFrameClear"));
+            compare(sample.frameReport.count, 0);
+            compare(sample.frameExport, "");
+        }
         function test_curve_comparison_preserves_baseline_across_recipe_changes() {
             const preview = part("motionPreview");
             preview.mode = "gesture";
