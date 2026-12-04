@@ -44,6 +44,7 @@ fn stale_epoch_cannot_dispatch_to_reused_window_id() {
                 b"j/clients" => r#"[{"address":"0xabc","mapped":true,"class":"Browser","monitor":2}]"#,
                 b"j/monitors" => r#"[{"id":2,"name":"DP-1"}]"#,
                 b"j/activewindow" => r#"{"address":"0xabc"}"#,
+                b"j/workspaces" => r#"[{"id":1,"name":"1","monitor":"DP-1"}]"#,
                 b"dispatch closewindow address:0xabc" => { writes.fetch_add(1, Ordering::SeqCst); "ok" }
                 other => panic!("unexpected command: {other:?}"),
             };

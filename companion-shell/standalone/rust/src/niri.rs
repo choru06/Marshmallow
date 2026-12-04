@@ -53,9 +53,16 @@ fn read_record(reader: &mut dyn BufRead) -> io::Result<Value> {
 
 fn normalize(windows: &Value, workspaces: &Value, outputs: &Value) -> io::Result<Value> {
     let mut workspace_outputs = BTreeMap::new();
+    let mut workspace_rows = BTreeMap::new();
+    let mut complete = true;
     for ws in workspaces.as_array().ok_or_else(invalid)? {
         let id = ws["id"].as_u64().ok_or_else(invalid)?;
         if workspace_outputs.insert(id, ws["output"].as_str()).is_some() { return Err(invalid()); }
+        if let (Some(index),Some(active),Some(focused)) = (ws["idx"].as_u64().filter(|n| (1..=255).contains(n)), ws["is_active"].as_bool(), ws["is_focused"].as_bool()) {
+            let name: String = ws["name"].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(128).collect();
+            workspace_rows.insert(id,json!({"id":format!("niri:{id}"),"index":index,"name":name,
+                "output":ws["output"].as_str(),"active":active,"focused":focused}));
+        } else { complete = false; }
     }
     let outputs: BTreeSet<_> = outputs.as_object().ok_or_else(invalid)?.keys().collect();
     let mut rows = BTreeMap::new();
@@ -67,11 +74,17 @@ fn normalize(windows: &Value, workspaces: &Value, outputs: &Value) -> io::Result
         let output = workspace.and_then(|id| workspace_outputs.get(&id).copied().flatten());
         let active = win["is_focused"].as_bool().ok_or_else(invalid)?;
         let title = win["title"].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(512).collect::<String>();
-        let row = json!({"id":format!("niri:{id}"),"appId":app,"output":output,"workspace":workspace,"active":active,"title":title});
+        let mut row = json!({"id":format!("niri:{id}"),"appId":app,"output":output,"workspace":workspace,"active":active,"title":title});
+        if let Some(id) = workspace { row["workspaceRef"] = json!(format!("niri:{id}")); }
         if rows.insert(id, row).is_some() { return Err(invalid()); }
     }
-    Ok(json!({"version":1,"backend":"niri","ok":true,"windows":rows.into_values().collect::<Vec<_>>(),
-              "outputs":outputs,"capabilities":["window-list","active-window","output-list","window-focus","window-close"]}))
+    let mut result = json!({"version":1,"backend":"niri","ok":true,"windows":rows.into_values().collect::<Vec<_>>(),
+              "outputs":outputs,"capabilities":["window-list","active-window","output-list","window-focus","window-close"]});
+    if complete && workspace_rows.len() <= 4096 {
+        result["workspaces"] = json!(workspace_rows.into_values().collect::<Vec<_>>());
+        result["capabilities"].as_array_mut().unwrap().extend([json!("workspace-list"),json!("workspace-focus")]);
+    }
+    Ok(result)
 }
 
 fn action(verb: &str, id: &str, workspace: Option<i64>) -> io::Result<Value> {
@@ -84,7 +97,17 @@ fn action(verb: &str, id: &str, workspace: Option<i64>) -> io::Result<Value> {
     }
 }
 
+fn focus_request(id: &str) -> io::Result<Value> {
+    let raw = id.strip_prefix("niri:").ok_or_else(invalid)?;
+    let number = raw.parse::<u64>().map_err(|_| invalid())?;
+    if raw != number.to_string() { return Err(invalid()); }
+    Ok(json!({"Action":{"FocusWorkspace":{"reference":{"Id":number}}}}))
+}
+
 impl WindowBackend for NiriBackend {
+    fn focus_workspace(&self,id:&str)->io::Result<()> {
+        if self.request(&focus_request(id)?)? == json!("Handled") { Ok(()) } else { Err(invalid()) }
+    }
     fn name(&self) -> &'static str { "niri" }
     fn snapshot(&self) -> io::Result<Value> {
         let w = self.request(&json!("Windows"))?;
@@ -131,6 +154,18 @@ mod tests {
         assert_eq!(v["windows"][0]["output"], "DP-1");
         assert_eq!(v["windows"][0]["appId"], "firefox");
         assert!(normalize(&json!([w[0].clone(),w[0].clone()]),&ws,&o).is_err());
+    }
+    #[test]
+    fn workspace_ids_remain_exact_above_javascript_safe_integer() {
+        let id=u64::MAX;
+        let w=json!([{"id":1,"app_id":"browser","workspace_id":id,"is_focused":true}]);
+        let ws=json!([{"id":id,"idx":1,"name":"work","output":"DP-1","is_active":true,"is_focused":true}]);
+        let v=normalize(&w,&ws,&json!({"DP-1":{}})).unwrap();
+        assert_eq!(v["workspaces"][0]["id"],"niri:18446744073709551615");
+        assert_eq!(v["windows"][0]["workspaceRef"],v["workspaces"][0]["id"]);
+        assert_eq!(focus_request("niri:18446744073709551615").unwrap()["Action"]["FocusWorkspace"]["reference"]["Id"],json!(id));
+        assert!(focus_request("niri:01").is_err());
+        assert!(focus_request("niri:18446744073709551616").is_err());
     }
     #[test]
     fn action_is_explicit_and_never_targets_current_focus() {
