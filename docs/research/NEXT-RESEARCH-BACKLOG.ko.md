@@ -2,7 +2,7 @@
 
 2026-12-04 · [상위 전략](../OS-TECHNOLOGY-STRATEGY.ko.md) · [연구 목록](README.ko.md)
 
-현재까지 32개 후속 연구는 공개 자료와 기존 소스, 제한된 산술/합성/로컬 fixture를 비교했다. 본 문서는 다음 연구 후보와 착수/중단 기준이며, 아래 진행 기록으로 완료 수준을 구분한다. 실제 구현·벤치마크를 완료했다고 표시하지 않는다.
+현재까지 37개 후속 연구는 공개 자료와 기존 소스, 제한된 산술/합성/로컬 fixture를 비교했다. 본 문서는 다음 연구 후보와 착수/중단 기준이며, 아래 진행 기록으로 완료 수준을 구분한다. 실제 구현·벤치마크를 완료했다고 표시하지 않는다.
 
 ## 1. 다음 연구 순위 — REA 없이 진행 가능
 
@@ -73,6 +73,18 @@
 | [ICC](COLOR-PIPELINE-ICC-FIXTURE.ko.md) | 실제 Pillow/LittleCMS 8색 왕복 및 PNG profile 보존 | 고정밀도/OCIO/Qt/실제 물리 HDR 출력 |
 
 다음 독립 연구는 (1) #15/#16의 실제 원본 모듈을 함께 로드한 typed host adapter 프로토타입 및 격리된 통합 fixture, (2) MallowKit의 실제 theme_snapshot와 SettingsSchema의 역할/버전 대응 및 libadwaita/libcosmic adaptive layout 비교, (3) Landlock의 실제 ABI·권한 제한 및 시스템 서비스 장애 복구/child supervision, (4) Linux PSS/메모리 수명 측정 및 QML binding/캐시 계측, (5) inotify→SQLite의 end-to-end 합성 인덱스 복구, (6) 안전한 선언형 테마 staging/원자적 publish 및 TUF 라이브러리, (7) D-Bus/Portal의 소유자·권한 실제 세션 검증 순서로 진행할 가치가 있다. native Wayland/GPU/Orca/태블릿/실제 OCIO 미설치 환경은 별도 gate로 둔다.
+
+## 2.4. 7차 연구 진행 상태
+
+| 연구 | 추가 증거 | 다음 gate |
+| --- | --- | --- |
+| [AI 도메인 통합](AI-DOMAIN-INTEGRATION-FIXTURE.ko.md) | 실제 Runtime/CalculatorSession을 동시에 실행, 14/14 | 별도 프로세스 typed transport, UI 승인/인증 |
+| [검색 watcher 통합](SEARCH-WATCHER-INTEGRATION-FIXTURE.ko.md) | 실제 inotify→persistent FTS5, overflow 후 정확한 재대조 및 reopen | 여러 scope·동시 scan·권한·대규모 benchmark |
+| [Landlock](LANDLOCK-RUNTIME-CAPABILITY.ko.md) | ABI probe ENOSYS, child no_new_privs 적용 성공 | 지원되는 실제 환경에서 파일 권한 enforcement; 미지원 시 fail closed |
+| [pidfd supervision](PROCESS-SUPERVISION-PIDFD.ko.md) | 실제 child 종료 0/7, timeout 후 SIGTERM -15 | 실제 systemd user session/daemon readiness·재시작 |
+| [PSS 계측](MEMORY-PSS-BASELINE-FIXTURE.ko.md) | 실제 smaps_rollup, 32MiB allocation에 +32780KiB | 실제 Qt/쉘/daemon 및 장시간 반복 |
+
+다음 우선 연구는 (1) #15/#16 실제 별도 프로세스 JSON Lines typed IPC fixture, (2) Candy Store 선언형 패키지의 bounded staging/no-clobber publish 및 실제 trust 검증, (3) MallowKit theme token/SettingsSchema·libadwaita/libcosmic adaptive 계약, (4) inotify→FTS 여러 scope 및 scan 중 변경 재대조, (5) 실제 #14 최신 head capability와 regression의 재검토, (6) D-Bus owner/lease 및 event transport fixture. Landlock, 실제 systemd user session, Wayland/GPU/태블릿/Orca 등의 실험은 지원 환경을 확보한 후 검증한다. 새로운 연구의 상당 부분은 이전 문서의 구현 티켓을 직접 시험하는 방향으로 진행한다.
 
 ## 3. 공개 소스 연구의 깊이를 올리는 방식
 
