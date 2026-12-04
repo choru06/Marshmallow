@@ -67,7 +67,7 @@ SQLite는 앱별 XDG data, 설정은 XDG config, 캐시는 XDG cache. 개인 데
 AI #15는 모델이 아니라 신뢰된 host가 app action을 승인/검증/실행한다. 임의 코드·명령 실행이나 숨은 데이터 읽기는 제공하지 않는다.
 
 ## Phase 0 포함 및 제외
-포함: 독립 QML 모듈, 토큰 검증·명시적 색/반경/모션 선택, 컨트롤 갤러리, 독립 계산기, 오프라인 테스트·offscreen Qt smoke.
+포함: 독립 QML 모듈(Window/Button/Field/Card/Label/Switch/TabBar/TabButton/ConfirmDialog), 토큰 검증·명시적 색/반경/모션 선택, 컨트롤 갤러리, 독립 계산기, 오프라인 테스트·offscreen Qt smoke.
 제외: 실제 테마 service, 셸 코드 수정, 전역 설치/MIME 기본값 변경, 재질/제스처 이식, 앱 스토어, AI 실행, C++ 배포.
 계산기는 런처용 검색 parser와 구분한다. 전용 식은 날짜처럼 보이는 뺄셈도 계산해야 하며, 소수 연산·중간 overflow·입력 상한과 오류를 명시한다.
 

@@ -17,6 +17,19 @@ MallowWindow {
             statusText = qsTr("이 창에 적용했습니다.")
     }
 
+    MallowConfirmDialog {
+        id: confirmation
+        parent: Overlay.overlay
+        theme: root.theme
+        anchors.centerIn: parent
+        width: Math.min(420, parent.width - 32)
+        title: qsTr("예제 확인")
+        message: qsTr("이 대화상자는 실제 파일이나 설정을 바꾸지 않습니다.")
+        confirmationText: qsTr("계속")
+        onAccepted: root.statusText = qsTr("계속하기를 선택했습니다.")
+        onRejected: root.statusText = qsTr("취소했습니다.")
+    }
+
     ScrollView {
         id: scroll
         anchors.fill: parent
@@ -39,7 +52,25 @@ MallowWindow {
                 Layout.leftMargin: 12
                 Layout.rightMargin: 12
             }
+            MallowTabBar {
+                id: tabs
+                theme: root.theme
+                Layout.fillWidth: true
+                Layout.leftMargin: 12
+                Layout.rightMargin: 12
+                MallowTabButton {
+                    objectName: "tabControls"
+                    theme: root.theme
+                    text: qsTr("컨트롤")
+                }
+                MallowTabButton {
+                    objectName: "tabDialogs"
+                    theme: root.theme
+                    text: qsTr("대화상자")
+                }
+            }
             GridLayout {
+                visible: tabs.currentIndex === 0
                 columns: 2
                 Layout.fillWidth: true
                 Layout.leftMargin: 12
@@ -57,21 +88,27 @@ MallowWindow {
                         onClicked: root.choose(modelData.id, root.theme.dark, root.theme.radius, root.theme.reducedMotion)
                     }
                 }
-                MallowButton {
+                MallowSwitch {
                     theme: root.theme
-                    text: root.theme.dark ? qsTr("밝게") : qsTr("어둡게")
+                    text: qsTr("밤 테마")
                     objectName: "toggleDark"
+                    checked: root.theme.dark
+                    Layout.columnSpan: 2
                     Layout.fillWidth: true
-                    onClicked: root.choose(root.theme.flavour, !root.theme.dark, root.theme.radius, root.theme.reducedMotion)
+                    onToggled: root.choose(root.theme.flavour, checked, root.theme.radius, root.theme.reducedMotion)
                 }
-                MallowButton {
+                MallowSwitch {
                     theme: root.theme
-                    text: root.theme.reducedMotion ? qsTr("모션 켜기") : qsTr("모션 줄이기")
+                    text: qsTr("모션 줄이기")
+                    objectName: "toggleMotion"
+                    checked: root.theme.reducedMotion
+                    Layout.columnSpan: 2
                     Layout.fillWidth: true
-                    onClicked: root.choose(root.theme.flavour, root.theme.dark, root.theme.radius, !root.theme.reducedMotion)
+                    onToggled: root.choose(root.theme.flavour, root.theme.dark, root.theme.radius, checked)
                 }
             }
             MallowCard {
+                visible: tabs.currentIndex === 0
                 theme: root.theme
                 Layout.fillWidth: true
                 Layout.leftMargin: 12
@@ -131,6 +168,33 @@ MallowWindow {
                             enabled: root.theme.radius < 40
                             onClicked: root.choose(root.theme.flavour, root.theme.dark, Math.min(40, root.theme.radius + 4), root.theme.reducedMotion)
                         }
+                    }
+                    MallowLabel { theme: root.theme; text: root.statusText; Layout.fillWidth: true }
+                }
+            }
+            MallowCard {
+                visible: tabs.currentIndex === 1
+                theme: root.theme
+                Layout.fillWidth: true
+                Layout.leftMargin: 12
+                Layout.rightMargin: 12
+                implicitHeight: dialogSamples.implicitHeight + 24
+                ColumnLayout {
+                    id: dialogSamples
+                    anchors.fill: parent
+                    anchors.margins: 12
+                    MallowLabel {
+                        theme: root.theme
+                        heading: true
+                        text: qsTr("확인 대화상자")
+                        Layout.fillWidth: true
+                    }
+                    MallowButton {
+                        objectName: "openConfirm"
+                        theme: root.theme
+                        text: qsTr("예제 대화상자 열기")
+                        Layout.fillWidth: true
+                        onClicked: confirmation.open()
                     }
                     MallowLabel { theme: root.theme; text: root.statusText; Layout.fillWidth: true }
                 }

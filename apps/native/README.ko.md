@@ -20,3 +20,15 @@ python -m unittest discover -s apps/native/tests -p 'test_core.py' -v
 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software python -m unittest discover -s apps/native/tests -p 'test_qml.py' -v
 ```
 실제 Wayland/물리 터치/IME/스크린리더/분수 배율/전체 기존 CI는 별도 검증. QML 모듈 `Marshmallow.Kit 1.0`은 일반 Qt Quick Controls 기반; 외부 앱은 import path에 `apps/native/qml`을 추가하고 theme 계약을 주입한다. Python host는 참조 구현이며 C++ 배포/설치, 테마 IPC, 네이티브 재질은 후속이다.
+
+## 모듈 API (1.0 개발 후보)
+| 구성 | 용도 |
+| --- | --- |
+| MallowWindow | 시스템 창 장식, 공통 배경·글꼴, host.theme |
+| MallowButton / MallowField | 실제 Qt Controls 버튼·입력, 네이티브 포커스와 키보드 |
+| MallowCard / MallowLabel | 조용한 데이터 표면·제목·본문 |
+| MallowSwitch | 실제 Switch 상태, 키보드·터치·텍스트 이름 |
+| MallowTabBar / MallowTabButton | 선택 상태와 네이티브 탭 탐색 |
+| MallowConfirmDialog | 모달, 취소 기본 포커스, Esc, 명시적 확인/취소 |
+
+컨트롤은 `required property var theme`으로 검증한 snapshot을 받는다. `MallowWindow`는 host의 `theme` 속성을 사용한다. 앱별 기능은 host/backend에서 구현하고 공통 컨트롤에 넣지 않는다. 텍스트가 없는 버튼·입력은 Accessible.name을 명시한다. 새 컨트롤은 갤러리에 추가하고 실제 키보드/클릭 검증을 연결한다. 아직 SDK API의 호환성 고정/패키징 전 단계다.
