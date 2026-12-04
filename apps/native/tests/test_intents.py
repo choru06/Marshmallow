@@ -91,6 +91,18 @@ class IntentTests(unittest.TestCase):
                 self.prepare(session, expr)
         self.assertIsNone(self.calc.pending())
 
+    def test_composition_invalidates_preview(self):
+        session = self.open()
+        self.prepare(session)
+        proposal = self.calc.pending()
+        self.calc.set_composing(True)
+        self.assertIsNone(self.calc.pending())
+        self.check("user-editing", self.prepare, session)
+        self.check("user-editing", self.calc.accept, proposal["id"], proposal["baseRevision"])
+        self.calc.set_composing(False)
+        self.prepare(session)
+        self.assertIsNotNone(self.calc.pending())
+
     def test_history_falls_back_to_full(self):
         session = self.open()
         old = self.calc.revision

@@ -10,6 +10,7 @@ TabButton {
     focusPolicy: Qt.StrongFocus
     font.pixelSize: theme.body
     contentItem: Text {
+        textFormat: Text.PlainText
         text: control.text
         font: control.font
         color: control.checked ? control.theme.onAccent : control.theme.ink

@@ -11,6 +11,15 @@ MAX_NOTES = 2000
 MAX_TITLE = 120
 MAX_BODY = 65536
 NOTE_ID = re.compile(r"[0-9a-f]{32}\Z")
+MAX_REVISION = 2**53 - 1
+SCHEMA = """CREATE TABLE notes (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    title TEXT NOT NULL CHECK(length(title)<=120),
+                    body TEXT NOT NULL CHECK(length(body)<=65536),
+                    revision INTEGER NOT NULL CHECK(revision>=1),
+                    updated INTEGER NOT NULL,
+                    trashed INTEGER NOT NULL CHECK(trashed IN (0,1))
+                )"""
 
 
 class NotesError(ValueError):
@@ -51,6 +60,7 @@ class NotesStore:
         self.path = private_path(path)
         self.db = sqlite3.connect(self.path, timeout=0.2, isolation_level=None)
         self.db.row_factory = sqlite3.Row
+        self.db.execute("PRAGMA trusted_schema=OFF")
         try:
             self._initialize()
         except BaseException:
@@ -65,18 +75,17 @@ class NotesStore:
                 # Never reinterpret an arbitrary existing database as our own.
                 if self.db.execute("SELECT name FROM sqlite_master LIMIT 1").fetchone():
                     raise NotesError("unsupported-schema")
-                self.db.execute("""CREATE TABLE notes (
-                    id TEXT PRIMARY KEY NOT NULL,
-                    title TEXT NOT NULL CHECK(length(title)<=120),
-                    body TEXT NOT NULL CHECK(length(body)<=65536),
-                    revision INTEGER NOT NULL CHECK(revision>=1),
-                    updated INTEGER NOT NULL,
-                    trashed INTEGER NOT NULL CHECK(trashed IN (0,1))
-                )""")
+                self.db.execute(SCHEMA)
                 self.db.execute("PRAGMA user_version=1")
             elif version != 1:
                 raise NotesError("unsupported-schema")
-            # Explicit schema probe; do not repair/overwrite unknown schemas.
+            # Schema version alone is not enough: unexpected tables, views,
+            # triggers or altered columns must not be treated as writable notes.
+            objects = self.db.execute(
+                "SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").fetchall()
+            if (len(objects) != 1 or objects[0]["type"] != "table" or objects[0]["name"] != "notes"
+                    or " ".join((objects[0]["sql"] or "").split()) != " ".join(SCHEMA.split())):
+                raise NotesError("unsupported-schema")
             self.db.execute("SELECT id,title,body,revision,updated,trashed FROM notes LIMIT 0")
             self.db.execute("COMMIT")
         except BaseException:
@@ -93,7 +102,7 @@ class NotesStore:
 
     @staticmethod
     def _revision(value):
-        if type(value) is not int or not 1 <= value < 2**62:
+        if type(value) is not int or not 1 <= value < MAX_REVISION:
             raise NotesError("invalid-revision")
 
     @staticmethod

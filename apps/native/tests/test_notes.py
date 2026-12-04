@@ -72,6 +72,12 @@ class NotesTests(unittest.TestCase):
         with sqlite3.connect(another) as db:
             self.assertEqual(db.execute("SELECT value FROM existing").fetchone()[0], "keep")
 
+    def test_modified_schema_with_matching_version_is_rejected(self):
+        self.store.db.execute("CREATE TRIGGER unexpected AFTER INSERT ON notes BEGIN DELETE FROM notes; END")
+        with self.assertRaisesRegex(NotesError, "unsupported-schema"):
+            NotesStore(self.path)
+        self.assertEqual(self.store.db.execute("SELECT name FROM sqlite_master WHERE type='trigger'").fetchone()[0], "unexpected")
+
     def test_links_and_permissions_rejected(self):
         link = Path(self.temp.name) / "link.sqlite3"
         link.symlink_to(self.path)

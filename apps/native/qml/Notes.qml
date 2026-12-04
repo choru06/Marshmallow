@@ -19,8 +19,9 @@ MallowWindow {
     property string statusText: host.notesStatus
     property bool navigating: false
     property bool closeConfirmed: false
+    readonly property bool composing: titleField.inputMethodComposing || editor.inputMethodComposing
     readonly property bool dirty: selected && !noteTrashed &&
-        (titleField.text !== originalTitle || editor.text !== originalBody)
+        (composing || titleField.text !== originalTitle || editor.text !== originalBody)
 
     function refresh() {
         const result = host.listNotes(searchField.text, trashView)
@@ -62,12 +63,12 @@ MallowWindow {
         refresh()
         titleField.forceActiveFocus()
     }
-    function save() {
+    function save(asCopy = false) {
         if (!selected || noteTrashed || titleField.inputMethodComposing || editor.inputMethodComposing) {
             statusText = qsTr("입력 중인 글자를 먼저 확정하세요.")
             return
         }
-        const result = host.saveNote(noteId, revision, titleField.text, editor.text)
+        const result = host.saveNote(asCopy ? "" : noteId, asCopy ? 0 : revision, titleField.text, editor.text)
         if (!result.ok) {
             statusText = result.error
             return
@@ -77,10 +78,14 @@ MallowWindow {
         revision = result.value.revision
         originalTitle = result.value.title
         originalBody = result.value.body
-        statusText = qsTr("저장했습니다.")
+        statusText = asCopy ? qsTr("별도 메모로 저장했습니다.") : qsTr("저장했습니다.")
         refresh()
     }
     function discard() {
+        if (composing) {
+            statusText = qsTr("입력 중인 글자를 먼저 확정하세요.")
+            return
+        }
         titleField.text = originalTitle
         editor.text = originalBody
         statusText = qsTr("저장하지 않은 변경을 취소했습니다.")
@@ -142,6 +147,7 @@ MallowWindow {
                 objectName: "backToNotes"
                 text: qsTr("뒤로")
                 visible: pane.compact && pane.detailSelected
+                enabled: !root.dirty
                 onClicked: pane.detailSelected = false
             }
             MallowLabel {
@@ -282,7 +288,7 @@ MallowWindow {
                                 theme: root.theme
                                 objectName: "discardNote"
                                 text: qsTr("변경 취소")
-                                enabled: root.dirty
+                                enabled: root.dirty && !root.composing
                                 Layout.fillWidth: true
                                 onClicked: root.discard()
                             }
@@ -291,10 +297,19 @@ MallowWindow {
                                 objectName: "saveNote"
                                 text: qsTr("저장")
                                 primary: true
-                                enabled: root.host.notesAvailable && (root.dirty || !root.noteId)
+                                enabled: root.host.notesAvailable && !root.composing && (root.dirty || !root.noteId)
                                 Layout.fillWidth: true
                                 onClicked: root.save()
                             }
+                        }
+                        MallowButton {
+                            theme: root.theme
+                            objectName: "saveCopy"
+                            visible: root.selected && !root.noteTrashed && root.noteId.length > 0 && root.dirty
+                            enabled: root.host.notesAvailable && !root.composing
+                            text: qsTr("복사본으로 저장")
+                            Layout.fillWidth: true
+                            onClicked: root.save(true)
                         }
                         MallowButton {
                             theme: root.theme

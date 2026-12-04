@@ -12,6 +12,7 @@ Button {
     hoverEnabled: true
     font.pixelSize: theme.body
     contentItem: Text {
+        textFormat: Text.PlainText
         text: control.text
         font: control.font
         color: control.primary && control.enabled ? control.theme.onAccent : control.theme.ink

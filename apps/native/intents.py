@@ -27,6 +27,7 @@ class CalculatorSession:
         self._expression = ""
         self._answer = ""
         self._error = ""
+        self._composing = False
         self._proposal = None
         self._history = OrderedDict()
 
@@ -54,6 +55,13 @@ class CalculatorSession:
             raise Rejected("invalid-expression")
         if expression != self._expression:
             self._expression, self._answer, self._error = expression, "", ""
+            self._changed()
+
+    def set_composing(self, composing):
+        if type(composing) is not bool:
+            raise Rejected("invalid-value")
+        if composing != self._composing:
+            self._composing = composing
             self._changed()
 
     def evaluate(self):
@@ -134,6 +142,8 @@ class CalculatorSession:
         self._check(session)
         if type(revision) is not int or revision != self._revision:
             raise Rejected("stale-revision")
+        if self._composing:
+            raise Rejected("user-editing")
         if name != "calculator.preview" or type(name) is not str:
             raise Rejected("unknown-tool")
         if type(arguments) is not dict or set(arguments) != {"expression"}:
@@ -166,6 +176,8 @@ class CalculatorSession:
         return {key: value for key, value in self._proposal.items() if key != "expires"}
 
     def accept(self, proposal_id, revision):
+        if self._composing:
+            raise Rejected("user-editing")
         proposal = self.pending()
         if proposal is None or type(proposal_id) is not str or proposal_id != proposal["id"]:
             raise Rejected("proposal-unavailable")

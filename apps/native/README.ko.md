@@ -39,7 +39,7 @@ python -m apps.native calculator --ai-demo
 python -m apps.native notes
 ```
 계산 제안은 사용자가 5분 동안 활성화하고 화면의 승인 버튼을 눌러야 적용됩니다. --ai-demo는 고정 식의 오프라인 시연입니다. #15 실제 provider/transport 연결은 아직 없습니다. [연동 계약](../../docs/NATIVE-APP-AI.ko.md).
-메모는 여러 문서·제목 검색·명시적 저장·변경 취소·휴지통·복원을 지원하며 720px 기준 반응형 앱 내비게이션을 사용합니다. 저장 전 원본을 유지하고 충돌 시 기존/새 초안을 덮어쓰지 않습니다. 저장소는 `$XDG_DATA_HOME/marshmallow/notes/notes.sqlite3` (기본 ~/.local/share)이며 Phase 0에서 기존 셸 메모의 migration/자동 저장은 하지 않습니다. 영구 삭제 없음. 앱 내부에 AI 메모 도구 없음. XDG 전용 디렉터리 0700 및 파일 0600, schema version 검증. 앱별 데이터는 테마와 분리합니다.
+메모는 여러 문서·제목 검색·명시적 저장·변경 취소·휴지통·복원을 지원하며 720px 기준 반응형 앱 내비게이션을 사용합니다. 저장 전 원본을 유지하고 충돌 시 기존/새 초안을 덮어쓰지 않습니다. 충돌한 초안은 '복사본으로 저장'으로 별도 보관할 수 있습니다. 미저장 상태에서 좁은 창의 뒤로가기 및 다른 문서 선택을 막습니다. 저장소는 `$XDG_DATA_HOME/marshmallow/notes/notes.sqlite3` (기본 ~/.local/share)이며 Phase 0에서 기존 셸 메모의 migration/자동 저장은 하지 않습니다. 영구 삭제 없음. 앱 내부에 AI 메모 도구 없음. XDG 전용 디렉터리 0700 및 파일 0600, schema version 및 실제 schema/예상하지 못한 trigger 검증. 앱별 데이터는 테마와 분리합니다.
 새 공통 컴포넌트: MallowAdaptivePane (두 영역의 객체 수명 보존), MallowTextArea (평문 편집).
 ```sh
 python -m unittest discover -s apps/native/tests -p test_intents.py -v

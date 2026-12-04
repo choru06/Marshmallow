@@ -16,8 +16,8 @@ model-facing 도구와 host-only 승인/세션 생성/종료는 분리한다. �
 - discovery: version=1, scope=calculator, sessionId, capabilities, strict `calculator.preview` schema. 다른 도구는 모두 거부.
 - observe: #15 CU0와 같은 sessionId/revision/kind/baseRevision/nodes/removed 구조. scope 내 식/결과의 역할과 이름만, 값·클립보드·선택·오류 내용 제외. 식 편집/계산 시 revision 증가. 16개 revision 이후 full fallback. semanticAct=false (임의 클릭/타이핑 미구현).
 - prepare(sessionId, revision, name, arguments): 유한 길이 가시적 식과 유효한 결과를 확인. 현재 식/결과는 바꾸지 않고 UI에 대체할 식과 결과 표시. 기존 pending 덮어쓰기 금지. 반환은 approval-required/baseRevision만, 승인 토큰과 사용자 입력은 모델에 반환하지 않는다.
-- 사용자 적용: 내부 제안 ID + revision + 만료(최대 120초, lease 이내) 검증 후 한 번 소비. 같은 모델을 통한 상태 변경으로 UI에 반영. 거절/사람의 편집/계산/연결 종료/만료는 제안 폐기.
-- UI는 '연결 종료'와 '거절'을 제공하고 승인을 자동 실행하지 않는다. 모델에게 승인 슬롯을 노출하지 않는다.
+- 사용자 적용: 내부 제안 ID + revision + 만료(최대 120초, lease 이내) 검증 후 한 번 소비. 같은 모델을 통한 상태 변경으로 UI에 반영. 거절/사람의 편집/IME 조합 시작·종료/계산/연결 종료/만료는 제안 폐기.
+- UI는 '연결 종료'와 '거절'을 제공하고 승인을 자동 실행하지 않는다. 모델에게 승인 슬롯을 노출하지 않는다. IME 조합 중에는 새 제안과 적용을 모두 거부한다. UI에 노출되는 문자열은 평문으로 렌더링한다.
 - `python -m apps.native calculator --ai-demo`: 사용자 허용 후 '오프라인 예제 제안' 버튼. 로컬 고정 식이며 LLM 호출을 가장하지 않는다. 일반 실행에서 예제 버튼 없음.
 
 ## #15 통합 다음 단계

@@ -141,6 +141,7 @@ class QmlTests(unittest.TestCase):
         body.setProperty("text", "미저장")
         self.assertTrue(self.window.property("dirty"))
         self.assertFalse(self.item("newNote").property("enabled"))
+        self.assertFalse(self.item("backToNotes").property("enabled"))
         self.click("discardNote")
         self.assertEqual(body.property("text"), "작업 초안")
         self.click("moveTrash")
@@ -151,6 +152,24 @@ class QmlTests(unittest.TestCase):
         self.click("backToNotes")
         self.click("note_" + note_id)
         self.assertEqual(body.property("text"), "작업 초안")
+        # Another process updates the saved note. Our draft is preserved and
+        # can be saved as a separate note, never silently overwrite it.
+        from apps.native.notes_store import NotesStore
+        other = NotesStore(Path(self.notes_temp.name) / "notes.sqlite3")
+        try:
+            latest = other.get(note_id)
+            other.save(note_id, latest["revision"], latest["title"], "외부 수정")
+            body.setProperty("text", "내 초안")
+            self.click("saveNote")
+            self.assertEqual(body.property("text"), "내 초안")
+            self.assertTrue(self.window.property("dirty"))
+            self.assertEqual(other.get(note_id)["body"], "외부 수정")
+            self.click("saveCopy")
+            self.assertFalse(self.window.property("dirty"))
+            self.assertNotEqual(self.window.property("noteId"), note_id)
+            self.assertEqual(other.get(self.window.property("noteId"))["body"], "내 초안")
+        finally:
+            other.close()
         self.assertFalse(self.warnings, self.warnings)
 
     def test_gallery(self):

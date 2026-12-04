@@ -76,6 +76,11 @@ class CalculatorHost(AppHost):
             self.calculatorChanged.emit()
             self.assistantChanged.emit()
 
+    @Slot(bool)
+    def setCalculatorComposing(self, composing):
+        self._calculator.set_composing(composing)
+        self.assistantChanged.emit()
+
     @Slot()
     def evaluateCalculator(self):
         self._calculator.evaluate()

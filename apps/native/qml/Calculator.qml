@@ -72,6 +72,7 @@ MallowWindow {
                         placeholderText: qsTr("예: (128 + 64) × 1.5")
                         Accessible.name: qsTr("계산할 식")
                         onAccepted: root.evaluate()
+                        onInputMethodComposingChanged: root.host.setCalculatorComposing(inputMethodComposing)
                         text: root.host.calculator.expression
                         onTextChanged: {
                             if (text !== root.host.calculator.expression)
@@ -158,15 +159,15 @@ MallowWindow {
                     anchors.margins: 12
                     MallowLabel {
                         theme: root.theme
-                        text: qsTr("Mallow AI 연결")
+                        text: qsTr("Mallow AI 제안 · 개발용")
                         heading: true
                         Layout.fillWidth: true
                     }
                     MallowLabel {
                         theme: root.theme
                         text: root.host.assistant.active
-                              ? qsTr("5분 동안 계산 제안만 허용합니다. 입력과 결과는 공유하지 않습니다.")
-                              : qsTr("기본 꺼짐 · 승인 전에는 계산기에 변경을 적용하지 않습니다.")
+                              ? qsTr("5분 동안 이 계산기의 제안만 허용합니다. 입력과 결과는 공유하지 않습니다. 현재 실제 AI 연결은 준비 중입니다.")
+                              : qsTr("기본 꺼짐 · 로컬 연동 개발용입니다. 승인 전에는 계산기가 바뀌지 않습니다.")
                         Layout.fillWidth: true
                     }
                     MallowButton {
@@ -220,6 +221,7 @@ MallowWindow {
                             objectName: "acceptProposal"
                             Layout.fillWidth: true
                             text: qsTr("적용")
+                            enabled: !expression.inputMethodComposing
                             onClicked: root.host.acceptAssistant(root.host.assistant.pending.id,
                                                                 root.host.assistant.pending.baseRevision)
                         }

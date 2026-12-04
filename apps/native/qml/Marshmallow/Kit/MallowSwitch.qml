@@ -30,6 +30,7 @@ Switch {
         }
     }
     contentItem: Text {
+        textFormat: Text.PlainText
         text: control.text
         font: control.font
         color: control.theme.ink
