@@ -1017,6 +1017,17 @@ Scope {
                 return setOption(key, value);
             if (key === "curveX1") value = Math.min(value, Motion.value(currentOptions(), "curveX2"));
             if (key === "curveX2") value = Math.max(value, Motion.value(currentOptions(), "curveX1"));
+            if (key === "timelineCount") value = Math.round(value);
+            const match = /^timelineTime([1-6])$/.exec(key);
+            if (match) {
+                const handles = Motion.timelineHandles(currentOptions());
+                const i = (Number(match[1])-1)*2;
+                if (i < handles.length) {
+                    const low = i > 0 ? handles[i-2]+0.04 : 0.04;
+                    const high = i+2 < handles.length ? handles[i+2]-0.04 : 0.96;
+                    value = Motion.bounded(value, handles[i], low, high);
+                }
+            }
         } else if (key === "ambientEnabled") {
             if (typeof value !== "boolean") return false;
         } else {
@@ -1035,6 +1046,17 @@ Scope {
             keyframeTime2: Motion.bounded(points[2], 0.7, 0.55, 0.9),
             keyframeValue2: Motion.bounded(points[3], 1.05, -0.3, 1.3)
         });
+        return setOption("motionOverrides", Motion.normalizeOverrides(overrides));
+    }
+    function setMotionTimeline(points) {
+        if (!Array.isArray(points) || points.length < 2 || points.length > 12
+                || points.length % 2 !== 0 || !points.every(Number.isFinite)) return false;
+        const handles = Motion.canonicalTimeline(points);
+        const overrides = Object.assign({}, currentOptions().motionOverrides, {timelineCount: handles.length/2});
+        for (let i = 0; i < handles.length/2; i++) {
+            overrides["timelineTime"+(i+1)] = handles[2*i];
+            overrides["timelineValue"+(i+1)] = handles[2*i+1];
+        }
         return setOption("motionOverrides", Motion.normalizeOverrides(overrides));
     }
     function setCustomBezier(points) {

@@ -124,6 +124,38 @@ Item {
             settleSettings();
             compare(config.motionValue("keyframeValue1"), 0.45);
         }
+        function test_timeline_editor_add_drag_remove_and_atomic_history() {
+            config.setMotionOption("curve", "timeline");
+            settleSettings();
+            const editor = part("motionCustomCurveEditor");
+            const input = part("motionCurveEditorInput");
+            compare(editor.handleCount,3);
+            const before = editor.points.slice();
+            tap("motionTimelineAdd");
+            compare(editor.handleCount,4);
+            const added = editor.points.slice();
+            config.undoMotion();
+            settleSettings();
+            compare(editor.points,before);
+            config.redoMotion();
+            settleSettings();
+            compare(editor.points,added);
+            show(input);
+            mousePress(input,editor.plotX(added[0]),editor.plotY(added[1]));
+            mouseMove(input,editor.plotX(0.12),editor.plotY(-0.1),30,Qt.LeftButton);
+            compare(config.motionValue("timelineValue1"),added[1]);
+            mouseRelease(input,editor.plotX(0.12),editor.plotY(-0.1));
+            settleSettings();
+            fuzzyCompare(config.motionValue("timelineTime1"),0.12,0.02);
+            fuzzyCompare(config.motionValue("timelineValue1"),-0.1,0.02);
+            tap("motionTimelineRemove");
+            compare(editor.handleCount,3);
+            verify(editor.points[0]>0.12);
+            config.undoMotion();
+            settleSettings();
+            compare(editor.handleCount,4);
+            fuzzyCompare(editor.points[1],-0.1,0.02);
+        }
         function test_custom_bezier_editor_commits_control_points_together() {
             config.setMotionOption("curve", "custom");
             settleSettings();
@@ -604,10 +636,19 @@ Item {
             compare(report.context.channel, "dock");
             compare(report.statistics.count, 5);
             verify(part("motionFrameBands").visible);
-            mouseClick(part("motionFrameExportToggle"));
+            const scroll = part("motionPreviewScroll");
+            function clickVisible(name) {
+                const button = part(name);
+                waitForRendering(studio);
+                const point = button.mapToItem(scroll.contentItem,0,0);
+                scroll.contentY = Math.max(0,Math.min(scroll.contentHeight-scroll.height,point.y-12));
+                wait(30);
+                mouseClick(button);
+            }
+            clickVisible("motionFrameExportToggle");
             verify(part("motionFrameExportText").readOnly);
             compare(JSON.parse(part("motionFrameExportText").text).context.source, "drag");
-            mouseClick(part("motionFrameClear"));
+            clickVisible("motionFrameClear");
             compare(sample.frameReport.count, 0);
             compare(sample.frameExport, "");
         }

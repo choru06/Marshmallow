@@ -34,6 +34,19 @@ var controls = [
     { key: "stagger", label: "차례로 나타나기", description: "앱 카드 사이의 간격입니다. 전체 대기는 180ms 이하입니다.", min: 0, max: 60, step: 5, defaultValue: 18, unit: "ms", group: "전환" },
     { key: "gestureMass", label: "기계 스프링 질량", description: "기계 스프링 모델에서 높은 값은 더 느리고 묵직한 움직임입니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
     { key: "gestureStiffness", label: "기계 스프링 강성", description: "기계 스프링 모델에서 높은 값은 더 빠른 복원력을 제공합니다.", min: 0.5, max: 2, step: 0.1, defaultValue: 1, unit: "×", group: "제스처 물리" },
+    { key: "timelineCount", label: "내부 키 개수", description: "1–6개 내부 키프레임. 시작·끝은 고정합니다.", min: 1, max: 6, step: 1, defaultValue: 3, unit: "", group: "다중 키프레임" },
+    { key: "timelineTime1", label: "키 1 · 시간", description: "이웃 키와 최소 0.04 간격을 유지합니다.", min: 0.04, max: 0.96, step: 0.01, defaultValue: 0.22, unit: "", group: "다중 키프레임" },
+    { key: "timelineValue1", label: "키 1 · 위치", description: "정규화된 위치입니다.", min: -0.3, max: 1.3, step: 0.01, defaultValue: 0.28, unit: "", group: "다중 키프레임" },
+    { key: "timelineTime2", label: "키 2 · 시간", description: "이웃 키와 최소 0.04 간격을 유지합니다.", min: 0.04, max: 0.96, step: 0.01, defaultValue: 0.48, unit: "", group: "다중 키프레임" },
+    { key: "timelineValue2", label: "키 2 · 위치", description: "정규화된 위치입니다.", min: -0.3, max: 1.3, step: 0.01, defaultValue: 0.75, unit: "", group: "다중 키프레임" },
+    { key: "timelineTime3", label: "키 3 · 시간", description: "이웃 키와 최소 0.04 간격을 유지합니다.", min: 0.04, max: 0.96, step: 0.01, defaultValue: 0.76, unit: "", group: "다중 키프레임" },
+    { key: "timelineValue3", label: "키 3 · 위치", description: "정규화된 위치입니다.", min: -0.3, max: 1.3, step: 0.01, defaultValue: 1.04, unit: "", group: "다중 키프레임" },
+    { key: "timelineTime4", label: "키 4 · 시간", description: "이웃 키와 최소 0.04 간격을 유지합니다.", min: 0.04, max: 0.96, step: 0.01, defaultValue: 0.84, unit: "", group: "다중 키프레임" },
+    { key: "timelineValue4", label: "키 4 · 위치", description: "정규화된 위치입니다.", min: -0.3, max: 1.3, step: 0.01, defaultValue: 1.02, unit: "", group: "다중 키프레임" },
+    { key: "timelineTime5", label: "키 5 · 시간", description: "이웃 키와 최소 0.04 간격을 유지합니다.", min: 0.04, max: 0.96, step: 0.01, defaultValue: 0.91, unit: "", group: "다중 키프레임" },
+    { key: "timelineValue5", label: "키 5 · 위치", description: "정규화된 위치입니다.", min: -0.3, max: 1.3, step: 0.01, defaultValue: 1.005, unit: "", group: "다중 키프레임" },
+    { key: "timelineTime6", label: "키 6 · 시간", description: "이웃 키와 최소 0.04 간격을 유지합니다.", min: 0.04, max: 0.96, step: 0.01, defaultValue: 0.96, unit: "", group: "다중 키프레임" },
+    { key: "timelineValue6", label: "키 6 · 위치", description: "정규화된 위치입니다.", min: -0.3, max: 1.3, step: 0.01, defaultValue: 1, unit: "", group: "다중 키프레임" },
     { key: "keyframeTime1", label: "키프레임 1 · 시간", description: "첫 내부 키프레임의 시간입니다.", min: 0.1, max: 0.45, step: 0.01, defaultValue: 0.25, unit: "", group: "키프레임" },
     { key: "keyframeValue1", label: "키프레임 1 · 위치", description: "첫 내부 키프레임의 위치입니다.", min: -0.3, max: 1.3, step: 0.01, defaultValue: 0.45, unit: "", group: "키프레임" },
     { key: "keyframeTime2", label: "키프레임 2 · 시간", description: "두 번째 내부 키프레임의 시간입니다.", min: 0.55, max: 0.9, step: 0.01, defaultValue: 0.7, unit: "", group: "키프레임" },
@@ -124,7 +137,7 @@ var choices = [
     { key: "curve", label: "움직임 곡선", options: [
         { id: "auto", label: "조합에 맞게" }, { id: "smooth", label: "부드럽게" },
         { id: "spring", label: "탄성 있게" }, { id: "snappy", label: "또렷하게" },
-        { id: "physics", label: "물리 스프링" }, { id: "custom", label: "직접 편집" }, { id: "keyframes", label: "키프레임" }
+        { id: "physics", label: "물리 스프링" }, { id: "custom", label: "직접 편집" }, { id: "keyframes", label: "키프레임" }, { id: "timeline", label: "다중 키프레임" }
     ] },
     { key: "gestureSpringModel", label: "제스처 스프링 모델", options: [
         { id: "auto", label: "기존 레시피" }, { id: "mechanical", label: "질량·강성" }
@@ -203,6 +216,18 @@ function normalizeOverrides(input) {
             if (first === 0.28) delete result.curveX2; else result.curveX2 = first;
         }
     }
+    // Canonicalize active timeline times together. Round in integer
+    // hundredths to avoid floating-point gaps just below the minimum.
+    if (Object.keys(result).some(function(key) { return /^timeline/.test(key); })) {
+        var handles = timelineHandles({motionOverrides: result});
+        var count = handles.length / 2;
+        if (count === 3) delete result.timelineCount; else result.timelineCount = count;
+        for (var i = 0; i < count; i++) {
+            var key = "timelineTime" + (i+1);
+            if (handles[2*i] === definition(key).defaultValue) delete result[key];
+            else result[key] = handles[2*i];
+        }
+    }
     return result;
 }
 
@@ -213,7 +238,8 @@ function value(settings, key) {
         var candidate = ["speed", "motionStrength", "motionDistance"].indexOf(key) !== -1
                 ? settings[key] : (record(settings.motionOverrides) ? settings.motionOverrides[key] : undefined);
         if (key === "motionDistance" && candidate === undefined) candidate = settings.travel;
-        return bounded(candidate, item.defaultValue, item.min, item.max);
+        var result = bounded(candidate, item.defaultValue, item.min, item.max);
+        return key === "timelineCount" ? Math.round(result) : result;
     }
     var custom = record(settings.motionOverrides) ? settings.motionOverrides : {};
     if (key === "ambientEnabled") return custom.ambientEnabled !== false;
@@ -273,7 +299,8 @@ function importRecipe(text) {
         fail("레시피 이름 또는 기본 조합이 올바르지 않습니다.");
     function valid(key, candidate) {
         var d = definition(key);
-        if (d) return typeof candidate === "number" && Number.isFinite(candidate) && candidate >= d.min && candidate <= d.max;
+        if (d) return typeof candidate === "number" && Number.isFinite(candidate) && candidate >= d.min && candidate <= d.max
+            && (key !== "timelineCount" || Number.isInteger(candidate));
         if (key === "ambientEnabled") return typeof candidate === "boolean";
         var c = choices.find(function(item) { return item.key === key; });
         return !!c && c.options.some(function(item) { return item.id === candidate; });
@@ -1048,25 +1075,74 @@ function keyframeHandles(settings) {
 // prevent additional overshoot between keys; sign reversals have zero slope.
 // Convert each nonuniform time interval into Qt's native cubic spline.
 function keyframeCurve(handles) {
-    var t = [0, bounded(handles[0], 0.25, 0.1, 0.45), bounded(handles[2], 0.7, 0.55, 0.9), 1];
-    var y = [0, bounded(handles[1], 0.45, -0.3, 1.3), bounded(handles[3], 1.05, -0.3, 1.3), 1];
-    var d = [], h = [], m = [0, 0, 0, 0], out = [];
-    for (var i = 0; i < 3; ++i) {
+    return shapePreservingCurve([bounded(handles[0], 0.25, 0.1, 0.45),
+        bounded(handles[1], 0.45, -0.3, 1.3), bounded(handles[2], 0.7, 0.55, 0.9),
+        bounded(handles[3], 1.05, -0.3, 1.3)]);
+}
+function canonicalTimeline(handles) {
+    if (!Array.isArray(handles) || handles.length < 2 || handles.length > 12 || handles.length % 2 !== 0)
+        return [0.22,0.28,0.48,0.75,0.76,1.04];
+    var count = handles.length / 2, last = 0, out = [];
+    for (var i = 0; i < count; i++) {
+        var time = Math.round(bounded(handles[2*i], (i+1)/(count+1), 0.04, 0.96)*100);
+        time = Math.max(last+4, Math.min(100-4*(count-i),time));
+        out.push(time/100, bounded(handles[2*i+1], time/100, -0.3, 1.3));
+        last = time;
+    }
+    return out;
+}
+function timelineHandles(settings) {
+    var count = value(settings, "timelineCount"), points = [];
+    for (var i = 1; i <= count; i++)
+        points.push(value(settings, "timelineTime"+i), value(settings, "timelineValue"+i));
+    return canonicalTimeline(points);
+}
+// Generalize the same PCHIP/Hermite model without changing the old two-key
+// representation. Endpoints are fixed and all segment X coordinates linear.
+function shapePreservingCurve(handles) {
+    var t = [0], y = [0], d = [], h = [], m = [], out = [];
+    for (var i = 0; i < handles.length; i += 2) {
+        t.push(handles[i]); y.push(handles[i+1]);
+    }
+    t.push(1); y.push(1);
+    var count = t.length - 1;
+    for (var i = 0; i <= count; i++) m.push(0);
+    for (var i = 0; i < count; ++i) {
         h[i] = t[i + 1] - t[i];
         d[i] = (y[i + 1] - y[i]) / h[i];
     }
-    for (var i = 1; i < 3; ++i) {
+    for (var i = 1; i < count; ++i) {
         if (d[i - 1] * d[i] > 0) {
             var w1 = 2 * h[i] + h[i - 1], w2 = h[i] + 2 * h[i - 1];
             m[i] = (w1 + w2) / (w1 / d[i - 1] + w2 / d[i]);
         }
     }
-    for (var i = 0; i < 3; ++i) {
+    for (var i = 0; i < count; ++i) {
         var third = h[i] / 3;
         out.push(t[i] + third, y[i] + third * m[i], t[i + 1] - third,
             y[i + 1] - third * m[i + 1], t[i + 1], y[i + 1]);
     }
     return out;
+}
+function timelineCurve(handles) {
+    return shapePreservingCurve(canonicalTimeline(handles));
+}
+// Insert at the widest interval, sampling the current spline at its midpoint.
+// Return the new flattened handles and selected index; nothing is persisted here.
+function addTimelineKey(handles) {
+    var points = canonicalTimeline(handles);
+    if (points.length >= 12) return {points: points, index: -1};
+    var curve = timelineCurve(points), left = 0, widest = -1, best = 0, midpoint = 0;
+    for (var i = 0; i <= points.length/2; i++) {
+        var right = i*2 < points.length ? points[2*i] : 1;
+        if (right-left > widest) { widest = right-left; best = i; midpoint = (left+right)/2; }
+        left = right;
+    }
+    var k = best*6, a = best === 0 ? 0 : curve[k-1];
+    var b = curve[k+1], c = curve[k+3], d = curve[k+5];
+    var valueAtMid = (a+3*b+3*c+d)/8;
+    points.splice(best*2,0,midpoint,valueAtMid);
+    return {points: canonicalTimeline(points), index: best*2};
 }
 
 function resolve(settings, channel) {
@@ -1119,6 +1195,7 @@ function resolve(settings, channel) {
         else if (choice === "snappy") curves[role] = { type: "quint", points: [0.16, 1, 0.3, 1, 1, 1] };
         else if (choice === "custom" && role !== "press" && role !== "exit") curves[role] = {type: "custom", points: customBezier(settings)};
         else if (choice === "keyframes" && role !== "press" && role !== "exit") curves[role] = {type: "keyframes", points: keyframeCurve(keyframeHandles(settings))};
+        else if (choice === "timeline" && role !== "press" && role !== "exit") curves[role] = {type: "timeline", points: timelineCurve(timelineHandles(settings))};
         else if (physicalPoints && role !== "press" && role !== "exit") curves[role] = { type: "physics", points: physicalPoints };
         else if (choice === "spring" && role !== "press" && role !== "exit") curves[role] = { type: "back", points: [1 / 3, 1 + overshoot / 3, 2 / 3, 1, 1, 1] };
         else if (role === "press") curves[role] = { type: "bezier", points: [0.2, 0, 0.4, 1, 1, 1] };

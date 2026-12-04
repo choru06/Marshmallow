@@ -189,6 +189,36 @@ Item {
             verify(resolved.curves.exit.type !== "keyframes");
             compare(Motion.importRecipe(Motion.exportRecipe(settings, "keyframes")).motionOverrides.keyframeValue2, 1.2);
         }
+        function test_multi_key_timeline_interpolates_and_bounds_free_count() {
+            for (let count = 1; count <= 6; count++) {
+                let handles = [];
+                for (let i=0; i<count; i++) handles.push((i+1)/(count+1), i%2 ? 1.2 : -0.2);
+                handles = Motion.canonicalTimeline(handles);
+                const curve = Motion.timelineCurve(handles);
+                compare(curve.length, (count+1)*6);
+                for (let i=0; i<count; i++) {
+                    compare(curve[i*6+4], handles[2*i]);
+                    compare(curve[i*6+5], handles[2*i+1]);
+                    const time = handles[2*i];
+                    verify(Math.abs(Motion.splineSlope(curve,time-1e-6)-Motion.splineSlope(curve,time+1e-6)) < 0.002);
+                }
+                compare(curve[curve.length-1], 1);
+                const added = Motion.addTimelineKey(handles);
+                compare(added.points.length, Math.min(6,count+1)*2);
+            }
+            const bad = Motion.canonicalTimeline([0.95,0.2,0.1,2,0.01,-4,0.2,0.8,0.3,1,0.4,1]);
+            for (let i=2;i<bad.length;i+=2) verify(bad[i]-bad[i-2]>=0.039999);
+            compare(bad[3],1.3);
+            compare(bad[5],-0.3);
+            const theme = {motionOverrides:{curve:"timeline",timelineCount:5,timelineTime1:0.9,timelineTime2:0.1}};
+            const normalized = Motion.normalizeOverrides(theme.motionOverrides);
+            const roundTrip = Motion.importRecipe(Motion.exportRecipe(theme,"timeline"));
+            compare(roundTrip.motionOverrides,normalized);
+            const r = Motion.resolve(theme,"sheet");
+            compare(r.curves.enter.points.length,36);
+            verify(r.curves.exit.type !== "timeline");
+            verify(Motion.resolve(Object.assign({},theme,{reducedMotion:true}),"sheet").curves.enter.type !== "timeline");
+        }
         function test_custom_bezier_is_monotone_in_time_and_respects_roles() {
             const settings = {motionOverrides: {curve: "custom", curveX1: 0.9, curveX2: 0.1, curveY1: -0.3, curveY2: 1.3}};
             const points = Motion.customBezier(settings);
