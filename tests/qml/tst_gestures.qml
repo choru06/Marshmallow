@@ -353,6 +353,25 @@ Item {
             compare(Gesture.deviceSensitivity(1.5, 0.75, "touch", factors), {distance: 1.5, flick: 0.75});
             compare(Gesture.deviceSensitivity(NaN, Infinity, "touch", {touchDistance: NaN}), {distance: 1, flick: 1});
         }
+        function test_pair_policy_requires_both_releases_and_rejects_extra_contacts() {
+            function point(id,x,y) { return {id:id,x:x,y:y}; }
+            const a = point(1,0,0), b = point(2,60,0), c = point(3,30,30);
+            let s = Gesture.pairUpdate(Gesture.pairIdle(), [a]);
+            s = Gesture.pairUpdate(s, [a,b]);
+            compare(s.candidate, 0);
+            s = Gesture.pairUpdate(s, [point(1,-20,0),point(2,80,0)]);
+            compare(s.candidate, 1);
+            s = Gesture.pairUpdate(s, [b]);
+            compare(s.action, 0);
+            compare(Gesture.pairUpdate(s, []).action, 1);
+            compare(Gesture.pairUpdate(Gesture.pairUpdate(s, [b,c]), []).action, 0);
+            s = Gesture.pairUpdate(Gesture.pairIdle(), [a,b]);
+            s = Gesture.pairUpdate(s, [point(1,20,0),point(2,40,0)]);
+            compare(s.candidate, -1);
+            compare(Gesture.pairUpdate(Gesture.pairUpdate(s, [a,b,c]), []).action, 0);
+            compare(Gesture.pairUpdate(Gesture.pairUpdate(s, [a,b]), []).action, 0);
+            compare(Gesture.pairUpdate(Gesture.pairBlocked(), []).action, 0);
+        }
         function test_rapid_alternating_pointer_sessions_never_double_dispatch() {
             let seed = 317;
             let expectedCommit = 0, expectedCancel = 0;

@@ -118,6 +118,40 @@ Item {
             mouseClick(backdrop, 40, 300);
             compare(state.page, "", "a tap still closes the sheet");
         }
+        function test_local_pair_pad_commits_on_last_release_and_is_opt_in() {
+            const pad = findChild(surface, "sheetPairPad");
+            verify(pad !== null);
+            compare(pad.visible, false);
+            theme.motionOverrides = {sheetPinchInAction: "close", sheetPinchOutAction: "apps"};
+            theme.reducedMotion = true;
+            tryCompare(pad, "visible", true);
+            const x = pad.width/2, y = pad.height/2;
+            let touch = touchEvent(pad);
+            touch.press(0,pad,x-30,y).press(1,pad,x+30,y).commit();
+            touch.move(0,pad,x-10,y).move(1,pad,x+10,y).commit();
+            tryCompare(pad, "candidate", -1);
+            compare(state.page, "controls");
+            touch.release(0,pad,x-10,y).stationary(1).commit();
+            compare(state.page, "controls");
+            touch.release(1,pad,x+10,y).commit();
+            tryCompare(state, "page", "");
+            state.openPage("controls");
+            tryCompare(pad, "visible", true);
+            touch = touchEvent(pad);
+            touch.press(0,pad,x-30,y).press(1,pad,x+30,y).commit();
+            touch.move(0,pad,x-56,y).move(1,pad,x+56,y).commit();
+            tryCompare(pad, "candidate", 1);
+            touch.stationary(0).stationary(1).press(2,pad,x,y+30).commit();
+            touch.release(0,pad,x-56,y).release(1,pad,x+56,y).release(2,pad,x,y+30).commit();
+            compare(state.page, "controls");
+            touch = touchEvent(pad);
+            touch.press(0,pad,x-30,y).press(1,pad,x+30,y).commit();
+            touch.move(0,pad,x-56,y).move(1,pad,x+56,y).commit();
+            tryCompare(pad, "candidate", 1);
+            touch.release(0,pad,x-56,y).release(1,pad,x+56,y).commit();
+            tryCompare(state, "page", "apps");
+            compare(pad.visible, false);
+        }
         function test_standalone_handle() {
             const handle = createTemporaryObject(standaloneHandle, root, {theme: theme});
             waitForRendering(handle);

@@ -4,6 +4,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import Quickshell
 import "motion.js" as Motion
+import "gesture.js" as Gesture
 
 FocusScope {
     id: view
@@ -247,6 +248,7 @@ FocusScope {
         if (upperGrip) upperGrip.gesture.cancel();
         if (lowerGrip) lowerGrip.gesture.cancel();
         if (backSwipe) backSwipe.cancel();
+        if (pairPad) pairPad.abort();
         gestureClosing = false;
         gestureDeparture.stop();
         closingOffset = 0;
@@ -366,6 +368,104 @@ FocusScope {
                 if (Math.hypot(mouse.x - start.x, mouse.y - start.y) > Qt.styleHints.startDragDistance) moved = true;
             }
             onClicked: if (!moved) view.closePage()
+        }
+    }
+    // Explicit local touch target in unused backdrop space. It does not
+    // overlap a page, grip, or scrolling control. Full/narrow screens keep
+    // their original input policy. Physical input is independent of motion.
+    Rectangle {
+        id: pairPad
+        objectName: "sheetPairPad"
+        readonly property real leftSpace: Math.max(0, panel.x - 2*view.inset)
+        readonly property real rightSpace: Math.max(0, view.width - panel.x - panel.width - 2*view.inset)
+        readonly property bool useLeft: leftSpace >= rightSpace
+        readonly property string inAction: motion.resolved.sheetPinchInAction
+        readonly property string outAction: motion.resolved.sheetPinchOutAction
+        readonly property bool inAvailable: inAction === "close" || (inAction === "back" && view.sub)
+        readonly property bool outAvailable: outAction === "apps" || (outAction === "controls" && view.shown !== "controls")
+        property var session: Gesture.pairIdle()
+        readonly property int candidate: session.candidate
+        readonly property bool engaged: session.stage !== "idle" && session.stage !== "blocked"
+        readonly property bool ready: visible && view.gesturesEnabled && !view.closing
+            && !view.operationBusy && !view.dragging
+        width: Math.min(224, useLeft ? leftSpace : rightSpace)
+        height: 144
+        x: useLeft ? view.inset + (leftSpace-width)/2
+            : panel.x + panel.width + view.inset + (rightSpace-width)/2
+        y: Math.max(view.inset, (view.height-height)/2)
+        visible: view.gesturesEnabled && !view.full && !view.closing && !view.dragging
+            && !sheetTransition.running && !view.sharedAnimating
+            && width >= 168 && view.height >= height + 2*view.inset && (inAvailable || outAvailable)
+        radius: 20
+        color: view.theme.card
+        border.width: 1
+        border.color: candidate !== 0 ? view.theme.berry : view.theme.tint
+        Accessible.ignored: true
+        function abort() {
+            session = engaged ? Gesture.pairBlocked() : Gesture.pairIdle();
+        }
+        function update(points) {
+            if (!ready) { abort(); return; }
+            const next = Gesture.pairUpdate(session, Array.from(points, p => ({id: p.pointId, x: p.x, y: p.y})));
+            session = next;
+            if (next.action < 0 && inAvailable) {
+                if (inAction === "close") view.closePage();
+                else if (inAction === "back") view.goBack(false);
+            } else if (next.action > 0 && outAvailable) {
+                if (outAction === "apps" || outAction === "controls") view.stateModel.openPage(outAction);
+            }
+        }
+        onReadyChanged: if (!ready) abort()
+        onWidthChanged: abort()
+        onXChanged: abort()
+        onYChanged: abort()
+        onInActionChanged: abort()
+        onOutActionChanged: abort()
+        Column {
+            anchors.centerIn: parent
+            width: parent.width - 20
+            spacing: 7
+            Text {
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                text: "두 손가락 제스처"
+                color: view.theme.ink
+                font.family: view.theme.fontFamily
+                font.pixelSize: view.theme.typeScale.control
+                font.weight: Font.DemiBold
+            }
+            Text {
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                text: (pairPad.inAvailable ? "오므리기 · " + (pairPad.inAction === "close" ? "닫기" : "뒤로가기") : "")
+                    + (pairPad.inAvailable && pairPad.outAvailable ? "\n" : "")
+                    + (pairPad.outAvailable ? "벌리기 · " + (pairPad.outAction === "apps" ? "앱 보관함" : "제어 센터") : "")
+                color: view.theme.secondary
+                font.family: view.theme.fontFamily
+                font.pixelSize: view.theme.typeScale.caption
+            }
+            Text {
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                text: (pairPad.candidate < 0 && pairPad.inAvailable) || (pairPad.candidate > 0 && pairPad.outAvailable)
+                    ? "두 손가락을 놓아 실행" : "두 손가락을 함께 이동"
+                color: view.theme.berry
+                font.family: view.theme.fontFamily
+                font.pixelSize: view.theme.typeScale.caption
+            }
+        }
+        // Keep mouse clicks transparent. Touch is explicitly owned by this
+        // pad, so a single tap inside it cannot trigger the backdrop close.
+        MultiPointTouchArea {
+            anchors.fill: parent
+            enabled: pairPad.ready
+            mouseEnabled: false
+            minimumTouchPoints: 1
+            onTouchUpdated: points => pairPad.update(points)
+            onCanceled: points => pairPad.abort()
+            onEnabledChanged: {
+                if (!enabled) pairPad.session = Gesture.pairIdle();
+            }
         }
     }
     // A painted surface connects the caller to the actual panel without

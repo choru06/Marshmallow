@@ -100,6 +100,14 @@ var controls = [
 ];
 
 var choices = [
+    { key: "sheetPinchInAction", label: "패널 두 손가락 오므리기", options: [
+        { id: "auto", label: "사용 안 함" }, { id: "close", label: "패널 닫기" },
+        { id: "back", label: "뒤로가기" }
+    ] },
+    { key: "sheetPinchOutAction", label: "패널 두 손가락 벌리기", options: [
+        { id: "auto", label: "사용 안 함" }, { id: "apps", label: "앱 보관함" },
+        { id: "controls", label: "제어 센터" }
+    ] },
     { key: "dockSwipeUpAction", label: "독 위쪽 스와이프 동작", options: [
         { id: "auto", label: "앱 보관함 (기본)" }, { id: "windows", label: "열린 창" },
         { id: "controls", label: "제어 센터" }, { id: "none", label: "동작 없음" }
@@ -1109,6 +1117,8 @@ function resolve(settings, channel) {
         gestureNonlinearDamping: value(settings, "gestureNonlinearDamping"),
         gestureRotationSpring: value(settings, "gestureRotationSpring"),
         pinchRebound: value(settings, "pinchRebound"),
+        sheetPinchInAction: channel === "sheet" ? value(settings, "sheetPinchInAction") : "auto",
+        sheetPinchOutAction: channel === "sheet" ? value(settings, "sheetPinchOutAction") : "auto",
         dockSwipeUpAction: channel === "dock" ? value(settings, "dockSwipeUpAction") : "auto",
         dockSwipeDownAction: channel === "dock" ? value(settings, "dockSwipeDownAction") : "auto",
         gestureHorizontalSpring: ["dock", "sheet", "ambient"].includes(channel) ? value(settings, "gestureHorizontalSpring") : 1,

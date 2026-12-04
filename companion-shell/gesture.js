@@ -58,6 +58,53 @@ function thresholds(distance, minimum, velocity, dragThreshold, distanceSensitiv
     };
 }
 
+// Dedicated local two-finger area. Freeze the last candidate at the first
+// lift, commit only when both fingers have lifted, reject replacement or
+// additional contacts. No velocity, commands, or global gestures involved.
+function pairIdle() {
+    return {stage: "idle", ids: [], initial: 0, progress: 0, candidate: 0, action: 0};
+}
+function pairBlocked() {
+    return {stage: "blocked", ids: [], initial: 0, progress: 0, candidate: 0, action: 0};
+}
+function pairUpdate(previous, points) {
+    var old = previous || pairIdle();
+    var n = points.length;
+    if (!n) {
+        var result = pairIdle();
+        if (old.stage === "tracking" || old.stage === "releasing") result.action = old.candidate;
+        return result;
+    }
+    if (n > 2 || old.stage === "blocked") return pairBlocked();
+    if (!points.every(function(p) {
+        return Number.isFinite(p.id) && Number.isFinite(p.x) && Number.isFinite(p.y);
+    })) return pairBlocked();
+    if (n === 1) {
+        if (old.stage === "tracking" || old.stage === "releasing") {
+            if (old.ids.indexOf(points[0].id) < 0) return pairBlocked();
+            return Object.assign({}, old, {stage: "releasing", action: 0});
+        }
+        if (old.stage === "waiting" && old.ids[0] !== points[0].id) return pairBlocked();
+        return {stage: "waiting", ids: [points[0].id], initial: 0, progress: 0, candidate: 0, action: 0};
+    }
+    if (old.stage === "releasing") return pairBlocked();
+    var ids = [points[0].id, points[1].id].sort(function(a,b) {return a-b;});
+    if (ids[0] === ids[1] || (old.stage === "waiting" && ids.indexOf(old.ids[0]) < 0)
+            || (old.stage === "tracking" && (ids[0] !== old.ids[0] || ids[1] !== old.ids[1]))) return pairBlocked();
+    var span = Math.hypot(points[0].x-points[1].x, points[0].y-points[1].y);
+    // Two sufficiently separated contacts; reject noisy nearly coincident
+    // starts. Relative span and absolute travel must agree.
+    if (old.stage !== "tracking") {
+        if (span < 20) return pairBlocked();
+        return {stage: "tracking", ids: ids, initial: span, progress: 0, candidate: 0, action: 0};
+    }
+    var change = span-old.initial;
+    var detent = Math.max(24, old.initial*0.28);
+    var progress = Math.max(-1, Math.min(1, change/detent));
+    return {stage: "tracking", ids: ids, initial: old.initial, progress: progress,
+        candidate: change <= -detent ? -1 : change >= detent ? 1 : 0, action: 0};
+}
+
 function commitDirection(distance, velocity, direction, threshold, minimumFlickDistance, flickVelocity) {
     if (!Number.isFinite(distance) || !Number.isFinite(velocity)) return 0;
     const sign = distance < 0 ? -1 : 1;
