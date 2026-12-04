@@ -8,6 +8,7 @@ import QtQuick
 QtObject {
     id: countdown
     required property var theme
+    property bool standaloneMode: false
     property double endsAt: 0
     property double pausedMilliseconds: 0
     property double lastTickAt: 0
@@ -104,7 +105,7 @@ QtObject {
         if (focus && !continuingFocus) {
             // The restore above is queued already; read the state it leads to.
             quietBefore = "doNotDisturb" in values ? values.doNotDisturb === true : desiredOption("doNotDisturb") === true;
-            quietOwned = desiredOption("shellNotifications") === true && !quietBefore;
+            quietOwned = (standaloneMode || desiredOption("shellNotifications") === true) && !quietBefore;
             if (quietOwned) values.doNotDisturb = true;
         }
         lastTickAt = Date.now();

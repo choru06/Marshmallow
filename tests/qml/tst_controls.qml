@@ -69,6 +69,7 @@ Item {
             config.pendingOptions = null;
             config.queuedOptions = null;
             config.applyOptions(config.normalized({focusMinutes: 40, breakMinutes: 7, animationsEnabled: false}));
+            countdown.standaloneMode = false;
             controls.height = 740;
             controls.width = 300;
             controls.visible = true;
@@ -114,6 +115,17 @@ Item {
             wait(20);
             keyClick(Qt.Key_Space);
             return item;
+        }
+        function test_standalone_focus_owns_quiet_even_without_plasma_preference() {
+            scene.standaloneMode=true;
+            countdown.standaloneMode=true;
+            config.applyOptions(config.normalized({shellNotifications:false,doNotDisturb:false,animationsEnabled:false}));
+            verify(!config.shellNotifications);
+            verify(countdown.startFocus(5));
+            verify(countdown.quietOwned);
+            countdown.cancel();
+            verify(!countdown.quietOwned);
+            verify(!countdown.active);
         }
         function test_configured_focus_pause_resume_cancel() {
             activate("focusStart");
@@ -354,10 +366,13 @@ Item {
                 {name:"HDMI-A-1",x:-1080,y:-100,width:1080,height:1920}];
             const map=findChild(controls,"standaloneDisplayLayout");
             verify(map.visible);
+            // Qt Quick lays out the newly visible group and creates delegates
+            // on a later polish pass, rather than synchronously on assignment.
+            tryVerify(()=>findChild(controls,"displayLayout-HDMI-A-1")!==null
+                && findChild(controls,"displayLayout-DP-1")!==null);
             const left=findChild(controls,"displayLayout-HDMI-A-1");
             const right=findChild(controls,"displayLayout-DP-1");
-            verify(left!==null && right!==null);
-            verify(left.x<right.x && left.height>right.height);
+            tryVerify(()=>left.x<right.x && left.height>right.height);
             verify(findChild(controls,"standaloneDisplayFallback-HDMI-A-1")!==null);
             scene.standaloneDisplays=[{name:"DP-1",width:2560,height:1440,scale:2,refreshHz:60,transform:"normal"}];
             tryVerify(()=>findChild(controls,"standaloneDisplayFallback-DP-1")===null);

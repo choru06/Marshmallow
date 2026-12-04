@@ -856,7 +856,7 @@ Item {
                             curve: 24
                             strong: true
                             text: "집중 " + controls.theme.focusMinutes + "분"
-                            label: text + (controls.theme.shellNotifications ? ", 끝날 때까지 알림 팝업을 숨깁니다" : " 시작")
+                            label: text + (controls.stateModel.standaloneMode === true || controls.theme.shellNotifications ? ", 끝날 때까지 알림 팝업을 숨깁니다" : " 시작")
                             onClicked: timerCard.timer.startFocus()
                         }
                         TouchButton {
@@ -1158,6 +1158,7 @@ Item {
                     objectName: "standaloneDisplayLayout"
                     Layout.fillWidth: true
                     visible: controls.displayLayout.length > 0
+                    Layout.preferredHeight: visible ? 154 : 0
                     implicitHeight: visible ? 154 : 0
                     Accessible.role: Accessible.Graphic
                     Accessible.name: qsTr("디스플레이 논리적 배치")

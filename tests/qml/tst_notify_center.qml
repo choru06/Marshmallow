@@ -21,6 +21,7 @@ Item {
             property var server: null
             property bool tracked: false
             property bool resident: false
+            property bool transient: false
             property int urgency: 1
             property string appName: "메신저"
             property string summary: "새 메시지 3개"
@@ -75,6 +76,22 @@ Item {
             first.body = "50%";
             compare(center.popups.length, 2, "no duplicate card");
             verify(center.popups[0] === second, "a card already on screen keeps its place");
+        }
+        function test_enabling_quiet_retracts_ordinary_popups_without_losing_history() {
+            const ordinary=deliver();
+            const transientNote=deliver({transient:true});
+            const urgent=deliver({urgency:2});
+            compare(center.popups.length,3);
+            center.quiet=true;
+            compare(center.popups.length,1);
+            verify(center.popups[0]===urgent);
+            compare(transientNote.expireCalls,1);
+            verify(center.list.includes(ordinary));
+            verify(center.list.includes(urgent));
+            center.quiet=false;
+            compare(center.popups.length,1,"old notifications are not replayed");
+            ordinary.summary="new update";
+            compare(center.popups.length,2);
         }
         function test_update_respects_do_not_disturb() {
             center.quiet = true;
