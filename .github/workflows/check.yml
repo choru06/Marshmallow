@@ -145,7 +145,7 @@ jobs:
       - name: Qt Quick 테스트 런타임 / Qt Quick test runtime
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y libgl1 libegl1 qt6-shader-baker
+          sudo apt-get install --no-install-recommends -y libgl1 libegl1 qt6-shader-baker xvfb xauth libgl1-mesa-dri libxcb-cursor0 libxkbcommon-x11-0 libxcb-icccm4 libxcb-keysyms1 libxcb-image0 libxcb-render-util0
           python3 -m venv "$RUNNER_TEMP/marshmallow-components-qt"
           "$RUNNER_TEMP/marshmallow-components-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1
           echo "$RUNNER_TEMP/marshmallow-components-qt/bin" >> "$GITHUB_PATH"
@@ -155,6 +155,35 @@ jobs:
           test -s companion-shell/shaders/liquid.frag.qsb
           test -s companion-shell/shaders/motion-blur.frag.qsb
           test -s companion-shell/shaders/glass.frag.qsb
+          sh companion-shell/start.sh --shader-status | tee "$RUNNER_TEMP/shader-status"
+          test "$(grep -c ': ready
+      - name: 설정 스키마와 가져오기 / Settings schema and imports
+        run: |
+          node tests/test_settings_schema.js
+          node tests/test_theme_catalog.js
+      - name: 앱 아이콘·테마·저장 / App icons, profiles and persistence
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -B tests/test_lab_icons.py
+          python -B tests/test_lab_themes.py
+          python -B tests/test_app_lab.py
+          python -B tests/test_lab_install.py
+          python -B tests/test_wallpaper_manifest.py
+      - name: 포인터·키보드·저장 경합 / Pointer, keyboard and persistence
+        run: python -B tests/shell_components.py --require-runtime
+      - name: 한글 입력과 시작 화면 / Korean input and welcome window
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          python -B tests/test_memo_input.py --require-runtime
+          python -B tests/test_start_here_ui.py
+      - name: QML 구문 / QML syntax
+        run: find companion-shell data/kwin/tabbox/org.marshmallow.switcher/contents/ui -name '*.qml' -print0 | xargs -0 pyside6-qmlformat --ignore-settings > /dev/null
+ "$RUNNER_TEMP/shader-status")" = 3
+      - name: 실제 OpenGL 셰이더 픽셀 회귀 / OpenGL shader pixel regression
+        run: xvfb-run -a python -B tests/test_motion_shaders.py
       - name: 설정 스키마와 가져오기 / Settings schema and imports
         run: |
           node tests/test_settings_schema.js

@@ -227,6 +227,10 @@ Item {
             const s=style(theme,"dock");
             const opacity=Motion.timelineTrackHandles(theme,"opacity");
             verify(opacity[1]<=opacity[3] && opacity[3]<=opacity[5]);
+            compare(theme.motionValue("timelineOpacityValue2"),opacity[3]);
+            theme.setMotionOption("timelineOpacityValue2",0.1);
+            settle(theme);
+            compare(theme.motionValue("timelineOpacityValue2"),opacity[3]);
             compare(s.fadeCurve(true),Motion.timelineCurve(opacity));
             compare(s.fadeCurve(false),s.bezierCurve("fade"));
             const ordinary=createTemporaryObject(transitionFactory,root,{style:s,shown:false});
@@ -382,6 +386,7 @@ Item {
         }
         function test_surface_trail_vector_and_rotation_hull_bounds() {
             compare(Motion.motionBlurVector(0,0,1,true,30),[0,0]);
+            fuzzyCompare(Math.hypot(...Motion.motionBlurVector(10000,10000,1,true,30)),24,0.000001);
             compare(Motion.motionBlurVector(1000,1000,1,false,30),[0,0]);
             const v=Motion.motionBlurVector(10000,-10000,1,true,14);
             fuzzyCompare(Math.hypot(v[0],v[1]),12,0.000001);

@@ -1018,6 +1018,15 @@ Scope {
             if (key === "curveX1") value = Math.min(value, Motion.value(currentOptions(), "curveX2"));
             if (key === "curveX2") value = Math.max(value, Motion.value(currentOptions(), "curveX1"));
             if (key === "timelineCount") value = Math.round(value);
+            const opacityMatch=/^timelineOpacityValue([1-6])$/.exec(key);
+            if(opacityMatch){
+                const points=Motion.timelineTrackHandles(currentOptions(),"opacity");
+                const i=(Number(opacityMatch[1])-1)*2;
+                if(i<points.length){
+                    const low=i>0?points[i-1]:0, high=i+2<points.length?points[i+3]:1;
+                    value=Motion.bounded(value,points[i+1],low,high);
+                }
+            }
             const match = /^timelineTime([1-6])$/.exec(key);
             if (match) {
                 const handles = Motion.timelineHandles(currentOptions());

@@ -266,6 +266,14 @@ function normalizeOverrides(input) {
             if (handles[2*i] === definition(key).defaultValue) delete result[key];
             else result[key] = handles[2*i];
         }
+        if (result.timelineOpacityMode === "independent") {
+            var fadePoints=timelineTrackHandles({motionOverrides:result},"opacity");
+            for(var i=0;i<count;i++){
+                var key="timelineOpacityValue"+(i+1);
+                if(fadePoints[2*i+1]===definition(key).defaultValue) delete result[key];
+                else result[key]=fadePoints[2*i+1];
+            }
+        }
     }
     return result;
 }
@@ -700,7 +708,7 @@ function motionBlurVector(vx,vy,strength,active,padding) {
     if(!Number.isFinite(vx)||!Number.isFinite(vy)||!active) return [0,0];
     var speed=Math.hypot(vx,vy);
     if(!Number.isFinite(speed)||speed<=40) return [0,0];
-    var length=Math.min(motionBlurDistance(speed,strength,true),Math.max(0,bounded(padding,0,0,24)-2));
+    var length=Math.min(motionBlurDistance(speed,strength,true),Math.max(0,bounded(padding,0,0,26)-2));
     return [vx/speed*length,vy/speed*length];
 }
 function motionBlurDistance(velocity, strength, active) {

@@ -343,3 +343,7 @@ Qt 회귀 검사는 실제 Qt 포인터·키보드 이벤트, 실제 QML 컨트�
 ### 실제 독·패널 GPU 잔상
 
 `독·패널 GPU 잔상`(0–1, 기본 0)을 켜면 이동 중 실제 독과 비전체화면 패널의 기존 그림자 여백 안에 7탭 방향성 외곽 잔상을 그립니다. X/Y 이동 속도에 따라 벡터를 계산하고 최대 24px 및 그림자 여백보다 2px 작은 값으로 제한합니다. 논리 렌더 면적이 100만 px²를 넘는 표면은 제외합니다. 실제 콘텐츠·히트 영역을 복제하거나 데스크톱을 캡처하지 않습니다. 정지 시 셰이더 로더는 비활성화되며 소프트웨어/절전/reduced motion/미준비 GPU에서는 기존 그림자만 유지합니다. `sh companion-shell/start.sh --bake-shaders` 후 재시작이 필요합니다. 실제 GPU 성능은 별도 실기기 확인이 필요합니다.
+
+### 셰이더 준비 상태 및 실제 렌더 검사
+
+`sh companion-shell/start.sh --shader-status`는 셰이더별 ready/unavailable을 출력합니다. 소스와 바이너리의 SHA-256 스탬프가 일치해야 활성화되므로 이전 버전에서 빌드했거나 중단된 팩은 다시 `--bake-shaders`로 준비해야 합니다. `xvfb-run -a python -B tests/test_motion_shaders.py`는 Mesa OpenGL에서 실제 픽셀을 검사합니다. 물리 GPU 성능/전력/Wayland present 측정은 아닙니다.
