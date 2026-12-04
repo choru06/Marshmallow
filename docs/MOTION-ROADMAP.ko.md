@@ -156,3 +156,5 @@
 
 - T04 초기 네이티브 연결: 선택형 독 아이콘 기준 창 전환. 실제 보이는 QQC.Button을 Plasma TasksModel.requestPublishDelegateGeometry에 넘겨 실행 중인 동일 출력 앱의 최소화/복원 힌트를 전달. X11 전역 QRect/Wayland QQuickItem API 사용, 독 숨기기 전에 실행, 다른 출력 및 신규 실행/강제 효과/외부 API 미지원은 기존 경로. reduced motion 및 기본 설정에서 미사용. 실제 KWin 효과 표시 여부는 플랫폼 설정 및 실기기 확인 필요. Qt 모델 스텁과 독 회귀 테스트 추가.
 - S01: 9173914 CI의 compact 모드 레이아웃 테스트가 비활성 타임라인 슬라이더까지 요구하던 가정을 수정하고 6키+3트랙 좁은 화면 검증 추가. LauncherTouch의 Qt native Flickable 타이머 경고가 발생한 테스트에 실제 스크롤 정착 확인 추가(경고 무시하지 않음), 재검증 필요.
+
+- V04 초기 실제 로컬 배경 굴절: 선택형 GPU 유리 렌즈(0–1, 기본 0). 스와이프 견본 뒤의 독립 로컬 패턴을 ShaderEffectSource로 캡처해 실제 텍스처를 3탭 샘플링. 512×256 최대 텍스처, 정적 source(live:false)와 크기·팔레트 변경 때만 갱신, 스케일/위치에 맞춘 렌즈 좌표 및 18px 최대 굴절. software/절전/reduced/미컴파일에서 소스 및 셰이더 미할당. 새 qsb 빌드 및 수학/폴백 회귀. 실제 GPU 렌더 및 컴포지터 배경 굴절은 미검증/후속이며 데스크톱·실제 창은 캡처하지 않음.

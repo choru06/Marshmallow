@@ -340,6 +340,20 @@ Item {
             verify(tiny[3].duration > 0);
             compare(Motion.samplePlan(tiny[3], 0), 0.99995);
         }
+        function test_glass_lens_geometry_and_texture_budget() {
+            compare(Motion.glassLensGeometry(40,20,100,60,1,1),[40,20,100,60]);
+            compare(Motion.glassLensGeometry(40,20,100,60,1.2,0.8),[30,26,120,48]);
+            compare(Motion.glassTextureSize(320,160),[320,160]);
+            compare(Motion.glassTextureSize(4096,2048),[512,256]);
+            compare(Motion.glassTextureSize(300,1200),[64,256]);
+            compare(Motion.glassRefractionDistance(1,true),18);
+            compare(Motion.glassRefractionDistance(100,true),18);
+            compare(Motion.glassRefractionDistance(1,false),0);
+            compare(Motion.glassRefractionDistance(NaN,true),0);
+            compare(Motion.resolve({motionOverrides:{glassRefraction:1}},"sheet").glassRefraction,1);
+            compare(Motion.resolve({motionOverrides:{glassRefraction:1},reducedMotion:true},"sheet").glassRefraction,0);
+            compare(Motion.resolve({motionOverrides:{glassRefraction:1,motionQuality:"economy"}},"sheet").glassRefraction,0);
+        }
         function test_motion_blur_distance_is_bounded_symmetric_and_accessible() {
             compare(Motion.motionBlurDistance(39, 1, true), 0);
             compare(Motion.motionBlurDistance(1000, 0, true), 0);

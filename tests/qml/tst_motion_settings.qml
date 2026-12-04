@@ -794,6 +794,25 @@ Item {
             settleSettings();
             compare(sample.style.resolved.liquidBridge, 0);
         }
+        function test_glass_refraction_does_not_allocate_in_software_or_economy() {
+            const preview=part("motionPreview");
+            preview.mode="gesture";
+            preview.gestureKind="swipe";
+            config.setMotionOption("glassRefraction",1);
+            settleSettings();
+            const sample=part("motionGesturePreview");
+            const backdrop=part("motionGlassBackdrop"), lens=part("motionGlassShader");
+            compare(sample.gpuGlassAvailable,false);
+            compare(sample.glassEnabled,false);
+            compare(backdrop.active,false);
+            compare(backdrop.item,null);
+            compare(lens.active,false);
+            compare(lens.item,null);
+            config.setMotionOption("motionQuality","economy");
+            settleSettings();
+            compare(sample.style.resolved.glassRefraction,0);
+            compare(lens.item,null);
+        }
         function test_motion_blur_shader_has_safe_software_and_seek_fallback() {
             const preview = part("motionPreview");
             preview.mode = "gesture";

@@ -154,6 +154,7 @@ jobs:
           sh companion-shell/shaders/bake.sh
           test -s companion-shell/shaders/liquid.frag.qsb
           test -s companion-shell/shaders/motion-blur.frag.qsb
+          test -s companion-shell/shaders/glass.frag.qsb
       - name: 설정 스키마와 가져오기 / Settings schema and imports
         run: |
           node tests/test_settings_schema.js

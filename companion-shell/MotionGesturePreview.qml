@@ -94,6 +94,11 @@ Item {
     readonly property bool gpuLiquidAvailable: Quickshell.env("MARSHMALLOW_LIQUID_SHADER") === "1"
         && GraphicsInfo.api !== GraphicsInfo.Software && GraphicsInfo.api !== GraphicsInfo.Unknown
     readonly property bool liquidEnabled: gpuLiquidAvailable && style.spatial && style.resolved.liquidBridge > 0
+    readonly property bool gpuGlassAvailable: Quickshell.env("MARSHMALLOW_GLASS_SHADER") === "1"
+        && GraphicsInfo.api !== GraphicsInfo.Software && GraphicsInfo.api !== GraphicsInfo.Unknown
+    readonly property bool glassEnabled: gpuGlassAvailable && visible && style.spatial && style.resolved.glassRefraction > 0
+    readonly property var glassLens: Motion.glassLensGeometry(sample.x,sample.y,sample.width,sample.height,
+        shape.along,shape.cross)
     readonly property bool gpuBlurAvailable: Quickshell.env("MARSHMALLOW_MOTION_BLUR_SHADER") === "1"
         && GraphicsInfo.api !== GraphicsInfo.Software && GraphicsInfo.api !== GraphicsInfo.Unknown
     // Model velocity is not playback velocity when time is slowed or sped up.
@@ -250,6 +255,73 @@ Item {
             demo.playhead = demo.lastPlan && demo.lastPlan.duration > 0 ? phase : 1;
         }
     }
+    // Capture only the isolated, non-interactive background of this
+    // laboratory. The actual background is also painted under the lens.
+    // The texture is never a window/desktop screenshot. The static source
+    // is refreshed only when geometry or palette changes.
+    Loader {
+        id: glassBackdrop
+        objectName: "motionGlassBackdrop"
+        anchors.fill: parent
+        active: demo.glassEnabled
+        sourceComponent: Item {
+            id: glassScene
+            property alias texture: glassTexture
+            readonly property color baseColor: demo.theme.tint
+            readonly property color accentColor: demo.theme.berry
+            readonly property color lightColor: demo.theme.paper
+            readonly property var captureSize: Motion.glassTextureSize(width,height)
+            function refresh() { if (glassTexture) glassTexture.scheduleUpdate(); }
+            onWidthChanged: refresh()
+            onHeightChanged: refresh()
+            onBaseColorChanged: refresh()
+            onAccentColorChanged: refresh()
+            onLightColorChanged: refresh()
+            Component.onCompleted: refresh()
+            Item {
+                id: glassPattern
+                anchors.fill: parent
+                clip: true
+                Rectangle {
+                    anchors.fill: parent
+                    color: glassScene.lightColor
+                }
+                Repeater {
+                    model: 9
+                    Rectangle {
+                        required property int index
+                        x: (index % 3) * glassScene.width / 3 + glassScene.width / 12 - width/2
+                        y: Math.floor(index/3)*glassScene.height/3 + glassScene.height/6 - height/2
+                        width: Math.min(64,glassScene.width/4)
+                        height: width
+                        radius: width/2
+                        color: index%2 ? glassScene.baseColor : glassScene.accentColor
+                        opacity: index%2 ? 0.65 : 0.24
+                    }
+                }
+                Repeater {
+                    model: 11
+                    Rectangle {
+                        required property int index
+                        x: index*glassScene.width/10 - 1
+                        width: 2
+                        height: glassScene.height
+                        color: glassScene.accentColor
+                        opacity: 0.16
+                    }
+                }
+            }
+            ShaderEffectSource {
+                id: glassTexture
+                sourceItem: glassPattern
+                textureSize: Qt.size(glassScene.captureSize[0],glassScene.captureSize[1])
+                live: false
+                hideSource: false
+                visible: false
+                recursive: false
+            }
+        }
+    }
     Rectangle {
         x: 12
         width: Math.max(0, parent.width - 24)
@@ -325,6 +397,25 @@ Item {
         border.width: swipe.active ? 2 : 1
         border.color: swipe.active ? demo.theme.berry : demo.theme.tint
         SurfaceShadow { dark: demo.theme.isDark; cornerRadius: sample.radius; depth: 0.55 }
+        // Only the lens surface is refracted. Content and hit testing remain
+        // crisp and independent; the source is static while the lens moves.
+        Loader {
+            objectName: "motionGlassShader"
+            anchors.fill: parent
+            active: demo.glassEnabled && glassBackdrop.item !== null
+            sourceComponent: ShaderEffect {
+                property var backdrop: glassBackdrop.item ? glassBackdrop.item.texture : null
+                property vector2d sourceSize: Qt.vector2d(demo.width,demo.height)
+                property vector2d lensSize: Qt.vector2d(sample.width,sample.height)
+                property vector4d lensRect: Qt.vector4d(demo.glassLens[0],demo.glassLens[1],demo.glassLens[2],demo.glassLens[3])
+                property real corner: sample.radius
+                property real distortion: Motion.glassRefractionDistance(demo.style.resolved.glassRefraction,demo.glassEnabled)
+                property real strength: demo.style.resolved.glassRefraction
+                property color tint: demo.theme.paper
+                fragmentShader: Qt.resolvedUrl("shaders/glass.frag.qsb")
+                Accessible.ignored: true
+            }
+        }
         Rectangle {
             width: demo.style.spatial ? 28 + 24 * demo.feedback : 28
             height: 5

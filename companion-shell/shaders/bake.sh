@@ -12,11 +12,11 @@ if [ -z "$baker" ]; then
 fi
 temporary=
 trap 'if [ -n "$temporary" ]; then rm -f -- "$temporary"; fi' EXIT HUP INT TERM
-for shader in liquid motion-blur; do
+for shader in liquid motion-blur glass; do
     temporary=$(mktemp "$base/.$shader.XXXXXXXX.qsb")
     "$baker" --glsl '100 es,120,150' --hlsl 50 --msl 12 -o "$temporary" "$base/$shader.frag"
     test -s "$temporary"
     mv -f -- "$temporary" "$base/$shader.frag.qsb"
     temporary=
 done
-echo 'GPU 액체 연결 및 모션 블러 셰이더 준비 완료'
+echo 'GPU 액체 연결·모션 블러·유리 굴절 셰이더 준비 완료'
