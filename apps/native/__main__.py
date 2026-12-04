@@ -1,9 +1,8 @@
 """Run a single independent QML application; no shell process required."""
 import argparse
 import sys
-from pathlib import Path
 
-from .core import FLAVOURS, ROOT, theme_snapshot, calculate
+from .core import FLAVOURS, ROOT
 
 
 def main(argv=None):
@@ -17,10 +16,9 @@ def main(argv=None):
     parser.add_argument("--reduced-motion", action="store_true")
     options = parser.parse_args(argv)
 
-    from PySide6.QtCore import QObject, Property, Signal, Slot, QUrl
     from PySide6.QtGui import QFontDatabase, QGuiApplication
-    from PySide6.QtQml import QQmlApplicationEngine
     from PySide6.QtQuickControls2 import QQuickStyle
+    from .host import AppHost, create_engine
 
     QQuickStyle.setStyle("Basic")
     app = QGuiApplication([sys.argv[0]])
@@ -35,44 +33,9 @@ def main(argv=None):
             family = families[0] if families else ""
     family = family or app.font().family()
 
-    class Host(QObject):
-        themeChanged = Signal()
-
-        def __init__(self):
-            super().__init__()
-            self._theme = theme_snapshot(options.flavour, options.dark, options.radius, options.reduced_motion)
-
-        @Property("QVariantMap", notify=themeChanged)
-        def theme(self):
-            return dict(self._theme, fontFamily=family)
-
-        @Slot(str, bool, int, bool, result=bool)
-        def selectTheme(self, flavour, dark, radius, reduced_motion):
-            try:
-                new = theme_snapshot(flavour, dark, radius, reduced_motion)
-            except (ValueError, KeyError, OSError):
-                return False
-            if new != self._theme:
-                self._theme = new
-                self.themeChanged.emit()
-            return True
-
-        @Slot(str, result="QVariantMap")
-        def calculate(self, expression):
-            return calculate(expression)
-
-        @Slot(str)
-        def copyText(self, text):
-            if len(text) <= 256:
-                app.clipboard().setText(text)
-
-    host = Host()
-    engine = QQmlApplicationEngine()
-    directory = Path(__file__).resolve().parent / "qml"
-    engine.addImportPath(str(directory))
-    engine.setInitialProperties({"host": host})
-    filename = {"calculator": "Calculator.qml", "gallery": "Gallery.qml"}[options.app]
-    engine.load(QUrl.fromLocalFile(str(directory / filename)))
+    host = AppHost(options.flavour, options.dark, options.radius, options.reduced_motion, family)
+    engine, url = create_engine(options.app, host)
+    engine.load(url)
     if not engine.rootObjects():
         return 1
     return app.exec()
