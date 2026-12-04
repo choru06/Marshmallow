@@ -48,8 +48,13 @@ REA나 폐쇄 바이너리 없이 공개 소스, 공식 API, 명세 및 마시�
 | [40 D-Bus owner 수명](DBUS-OWNER-LIFETIME-FIXTURE.ko.md) | 실제 private bus, 두 연결, owner 교체/종료 | SYS-01: 실제 signal/late reply 및 장치 서비스 |
 | [41 MallowKit 디자인 토큰](MALLOWKIT-TOKEN-SOURCE-VERIFICATION.ko.md) | 원본 4개 blob 일치, 실제 theme_snapshot 54개 및 대비 | KIT-T01–04: semantic role·QML·SettingsSchema 연동 |
 | [42 Mallow Compat #18](MALLOW-COMPAT-PHASE0-REVIEW.ko.md) | 신규 planner/CLI/tests 정적 분석 및 실제 GitHub CI 조회 | COMPAT-T01–05: 실행 identity·catalog·실제 호환성 |
+| [43 Compat 실행 계획 identity](COMPAT-PLAN-IDENTITY-FIXTURE.ko.md) | 실제 core.py blob 일치, 12/12, 동일 경로 교체 시 동일 plan | COMPAT-ID01–03: 승인 대상 identity 및 실제 엔진 |
+| [44 Compat 메모리/유휴 정책](COMPAT-RESOURCE-HEADROOM-FIXTURE.ko.md) | 실제 resources.py blob 일치, 18/18 및 host/cgroup 읽기 | RES-C01–04: scope/ancestor 및 trusted supervisor |
+| [45 AI IPC 장애 복구](AI-IPC-FAILURE-RECOVERY-FIXTURE.ko.md) | 실제 #15 child 및 합성 늦은 응답 12/12 | AI-F01–03: generation, async I/O 및 unknown outcome |
+| [46 공통 CI 실패 분석](CI-BASELINE-FAILURE-TRIAGE.ko.md) | main/#17/#18 9개 실제 실패 job 로그, #18 19 tests 성공 | CI-T01–04: DND, DeviceState, QML binding 및 전체 회귀 |
+| [47 D-Bus owner signal](DBUS-NAME-OWNER-SIGNAL-FIXTURE.ko.md) | 실제 private bus NameOwnerChanged 4개 수신 | SYS-E01–03: typed stream, late reply/reconnect, 실제 서비스 |
 
-**[다음 기술 연구 백로그](NEXT-RESEARCH-BACKLOG.ko.md)** — 17개 공개 연구 후보 및 이번 후속 검증 이후의 상태 및 8차 연구 후 남은 과제의 우선순위/환경/완료 증거 및 나중에 REA가 유용할 수 있는 상용 기술 후보.
+**[다음 기술 연구 백로그](NEXT-RESEARCH-BACKLOG.ko.md)** — 17개 공개 연구 후보 및 이번 후속 검증 이후의 상태 및 9차 연구 후 남은 과제의 우선순위/환경/완료 증거 및 나중에 REA가 유용할 수 있는 상용 기술 후보.
 
 ## 착수 순서
 
