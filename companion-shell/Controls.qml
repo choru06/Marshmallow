@@ -1114,8 +1114,11 @@ Item {
                             Text {
                                 objectName: "standaloneDisplayMode-" + modelData.name
                                 Layout.fillWidth: true
-                                text: qsTr("%1 × %2 · %3 Hz · %4%").arg(modelData.width).arg(modelData.height)
-                                    .arg(Math.round(modelData.refreshHz * 100) / 100).arg(Math.round(modelData.scale * 100))
+                                text: qsTr("%1 × %2 · %3 Hz").arg(modelData.width).arg(modelData.height)
+                                    .arg(Math.round(modelData.refreshHz * 100) / 100)
+                                    + (modelData.scaleKind === "integer-buffer" ? qsTr(" · 버퍼 배율 %1×").arg(modelData.scale)
+                                        : qsTr(" · %1%").arg(Math.round(modelData.scale * 100)))
+                                    + (modelData.transform && modelData.transform !== "normal" ? qsTr(" · 변환 %1").arg(modelData.transform) : "")
                                 color: controls.theme.secondary
                                 font.family: controls.theme.fontFamily
                                 font.pixelSize: controls.theme.typeScale.caption

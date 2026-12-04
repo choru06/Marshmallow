@@ -355,6 +355,10 @@ Item {
             verify(mode.text.includes("119.88 Hz"));
             verify(mode.text.includes("150%"));
             compare(scene.actions.length,0);
+            scene.standaloneDisplays=[{name:"DP-1",width:2560,height:1440,refreshHz:119.88,scale:2,scaleKind:"integer-buffer",transform:"90"}];
+            tryVerify(()=>findChild(controls,"standaloneDisplayMode-DP-1").text.includes("버퍼 배율 2×"));
+            verify(findChild(controls,"standaloneDisplayMode-DP-1").text.includes("변환 90"));
+            verify(!findChild(controls,"standaloneDisplayMode-DP-1").text.includes("200%"));
             scene.standaloneDisplays=[];
             tryVerify(()=>findChild(controls,"standaloneDisplayMode-DP-1")===null);
             scene.standaloneMode=false;

@@ -15,7 +15,9 @@ from pathlib import Path
 import re
 import select
 import signal
+import stat
 import subprocess
+import termios
 import sys
 import time
 
@@ -180,9 +182,15 @@ def single_output(backend,name):
     return states[0]
 
 
+def check_identity(backend,original,state):
+    if state["name"]!=original["name"] or (backend=="kwin" and state["id"]!=original["id"]):
+        raise ValueError("output identity changed; manual recovery required")
+
+
 def verify(backend,original,scale,rotation):
     for _ in range(4):
         state=single_output(backend,original["name"])
+        check_identity(backend,original,state)
         if abs(state["scale"]-scale)<0.015 and state["rotation"]==rotation:
             if backend=="hyprland" and (state["mode"]!=original["mode"] or state["position"]!=original["position"]):
                 raise ValueError("mode/position changed unexpectedly")
@@ -200,10 +208,27 @@ def managed_socket():
     return Path(os.environ["MARSHMALLOW_SESSION_CONTROL"])
 
 
+def open_output_lock(endpoint):
+    """Open only an owned, private regular lock file, never a symlink."""
+    fd=os.open(endpoint.parent/"output.lock",os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW|os.O_CLOEXEC|os.O_NONBLOCK,0o600)
+    try:
+        metadata=os.fstat(fd)
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid!=os.getuid() or metadata.st_nlink!=1 or metadata.st_mode&0o077:
+            raise ValueError("invalid output lock file")
+        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        return os.fdopen(fd,"r+")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 def transact(backend,original,scale,rotation,hypr_format,confirm):
     name=original["name"]
     commands=plan(backend,original,scale,rotation,hypr_format)
     restore=plan(backend,original,original["scale"],original["rotation"],hypr_format)
+    if scale==original["scale"] and rotation==original["rotation"]:
+        verify(backend,original,scale,rotation)
+        return True
     if backend in ("wayfire","labwc"):
         run(["wlr-randr","--dryrun",*commands[0][1:]])
     changed=False
@@ -212,6 +237,8 @@ def transact(backend,original,scale,rotation,hypr_format,confirm):
         apply_commands(commands)
         verify(backend,original,scale,rotation)
         if confirm():
+            # The output may have changed while the confirmation was visible.
+            verify(backend,original,scale,rotation)
             changed=False
             return True
         return False
@@ -219,16 +246,34 @@ def transact(backend,original,scale,rotation,hypr_format,confirm):
         if changed:
             # Do not target a newly attached different output or guess an ID.
             current=single_output(backend,name)
-            if backend=="kwin" and current["id"]!=original["id"]:
-                raise ValueError("output ID changed; rollback needs manual recovery")
+            check_identity(backend,original,current)
             apply_commands(restore)
             verify(backend,original,original["scale"],original["rotation"])
 
 
+def read_confirmation(fd,timeout=15):
+    """A fixed deadline also bounds fragmented input and missing newlines."""
+    expires=time.monotonic()+timeout
+    data=bytearray()
+    while len(data)<32:
+        remaining=expires-time.monotonic()
+        if remaining<=0 or not select.select([fd],[],[],remaining)[0]:
+            return False
+        chunk=os.read(fd,32-len(data))
+        if not chunk:
+            return False
+        data.extend(chunk)
+        if b"\n" in data:
+            return bytes(data) in (b"KEEP\n",b"KEEP\r\n")
+    return False
+
+
 def confirm_tty():
+    fd=sys.stdin.fileno()
+    # Discard pre-existing keystrokes; confirmation must follow the prompt.
+    termios.tcflush(fd,termios.TCIFLUSH)
     print("Type KEEP and press Enter within 15 seconds to retain the change.",flush=True)
-    ready,_,_=select.select([sys.stdin],[],[],15)
-    return bool(ready) and sys.stdin.readline().strip()=="KEEP"
+    return read_confirmation(fd)
 
 
 def main(argv=None):
@@ -265,14 +310,23 @@ def main(argv=None):
         if not sys.stdin.isatty():
             raise ValueError("interactive terminal required for safe confirmation")
         endpoint=managed_socket()
-        with (endpoint.parent/"output.lock").open("a") as lock:
-            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            original=single_output(backend,args.output)
+        with open_output_lock(endpoint):
+            # A competing tool may have changed scale/rotation since preview.
+            # Refuse rather than overwrite an unrequested attribute.
+            current=single_output(backend,args.output)
+            if current!=original:
+                raise ValueError("output changed before transaction; run again with current state")
+            if managed_socket()!=endpoint:
+                raise ValueError("managed session changed before transaction")
+            interrupted_once=False
             def interrupted(*_):
-                raise KeyboardInterrupt
-            previous={sig:signal.signal(sig,interrupted) for sig in (signal.SIGTERM,signal.SIGHUP)}
+                nonlocal interrupted_once
+                if not interrupted_once:
+                    interrupted_once=True
+                    raise KeyboardInterrupt
+            previous={sig:signal.signal(sig,interrupted) for sig in (signal.SIGTERM,signal.SIGHUP,signal.SIGINT)}
             try:
-                kept=transact(backend,original,scale,rotation,hypr_format,confirm_tty)
+                kept=transact(backend,current,scale,rotation,hypr_format,confirm_tty)
             finally:
                 for sig,handler in previous.items():
                     signal.signal(sig,handler)
