@@ -160,6 +160,21 @@ Item {
             release(touch);
         }
         // C31: the grip follows the sheet's motion recipe, like every other control.
+        function test_actual_sheet_gpu_trail_has_software_fallback() {
+            const shadow=findChild(surface,"sheetGestureShadow");
+            verify(shadow!==null);
+            const pad=shadow.padding;
+            theme.motionOverrides={surfaceMotionBlur:1};
+            compare(shadow.motionBlurStrength,1);
+            compare(shadow.gpuTrailAvailable,false);
+            compare(findChild(shadow,"surfaceMotionBlurShader").active,false);
+            const touch=begin(grip(),0,-40);
+            compare(shadow.trailVector,[0,0]);
+            compare(shadow.padding,pad);
+            release(touch);
+            theme.reducedMotion=true;
+            compare(shadow.motionBlurStrength,0);
+        }
         function test_grip_does_not_stretch_without_spatial_motion() {
             const handle = createTemporaryObject(standaloneHandle, root, {theme: theme});
             waitForRendering(handle);

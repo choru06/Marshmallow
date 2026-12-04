@@ -1,4 +1,6 @@
 import QtQuick
+import Quickshell
+import "motion.js" as Motion
 import "design.js" as Design
 
 // A cached raster shadow also works with the Qt Quick software renderer.
@@ -21,6 +23,32 @@ Item {
     z: -1
     // A press animates depth every frame. The raster follows it in steps of
     // 0.05, a few repaints per press instead of one per frame.
+    // Optional real shell trail. The loader lives behind the surface and
+    // fits the existing padding; no additional native input or blur mask.
+    property real motionBlurStrength: 0
+    property real velocityX: 0
+    property real velocityY: 0
+    readonly property bool gpuTrailAvailable: motionBlurStrength>0 && visible && width>0 && height>0
+        && width*height<=1000000 && Quickshell.env("MARSHMALLOW_MOTION_BLUR_SHADER")==="1"
+        && GraphicsInfo.api!==GraphicsInfo.Software && GraphicsInfo.api!==GraphicsInfo.Unknown
+    readonly property var trailVector: Motion.motionBlurVector(velocityX,velocityY,motionBlurStrength,gpuTrailAvailable,padding)
+    Loader {
+        objectName: "surfaceMotionBlurShader"
+        anchors.fill: parent
+        enabled: false
+        active: shadow.gpuTrailAvailable && Math.hypot(shadow.trailVector[0],shadow.trailVector[1])>0.5
+        sourceComponent: ShaderEffect {
+            property vector2d resolution: Qt.vector2d(width,height)
+            property vector2d cardSize: Qt.vector2d(Math.max(1,width-2*shadow.padding),Math.max(1,height-2*shadow.padding))
+            property real corner: shadow.cornerRadius
+            property real displacement: 0
+            property vector2d trailVector: Qt.vector2d(shadow.trailVector[0],shadow.trailVector[1])
+            property real strength: shadow.motionBlurStrength
+            property color ink: shadow.tone
+            fragmentShader: Qt.resolvedUrl("shaders/motion-blur.frag.qsb")
+            Accessible.ignored: true
+        }
+    }
     readonly property real paintedDepth: Math.round(Math.max(0, Math.min(1.5, depth)) * 20) / 20
     Canvas {
         id: raster

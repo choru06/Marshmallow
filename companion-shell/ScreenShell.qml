@@ -1434,6 +1434,7 @@ Scope {
             tracking: edgeSwipe.active
             trackProgress: Math.min(1, Math.max(0, -edgeSwipe.translation) / 64)
             trackVelocity: trackProgress >= 1 ? 0 : -edgeSwipe.visualVelocity / 64
+            measurePaintVelocity: dockShadow.gpuTrailAvailable
         }
         readonly property real reveal: dockTransition.reveal
         readonly property real fadeAmount: dockTransition.fadeAmount
@@ -1572,6 +1573,11 @@ Scope {
                 cornerRadius: dockBody.radius
                 paddingDepth: dockMotion.spatial && dockMotion.resolved.gestureElevation > 0 ? 1.35 : 1
                 depth: Motion.gestureShadowDepth(dock.swipeOffset, 64, dockMotion.resolved.gestureElevation, dockMotion.spatial)
+                motionBlurStrength: dockMotion.resolved.surfaceMotionBlur
+                velocityX: gpuTrailAvailable ? dockTransition.paintVelocity[0] : 0
+                velocityY: gpuTrailAvailable ? dockTransition.paintVelocity[1] + (dockSwipe.active
+                    ? dockMotion.boundaryVelocity(dock.swipeResponse,dockSwipe.visualVelocity)
+                    : dockReboundMotion.running ? dockReboundMotion.velocities[0] || 0 : 0) : 0
             }
             RowLayout {
                 id: dockRow

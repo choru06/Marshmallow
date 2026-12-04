@@ -380,6 +380,24 @@ Item {
             compare(Motion.resolve({motionOverrides:{glassRefraction:1},reducedMotion:true},"sheet").glassRefraction,0);
             compare(Motion.resolve({motionOverrides:{glassRefraction:1,motionQuality:"economy"}},"sheet").glassRefraction,0);
         }
+        function test_surface_trail_vector_and_rotation_hull_bounds() {
+            compare(Motion.motionBlurVector(0,0,1,true,30),[0,0]);
+            compare(Motion.motionBlurVector(1000,1000,1,false,30),[0,0]);
+            const v=Motion.motionBlurVector(10000,-10000,1,true,14);
+            fuzzyCompare(Math.hypot(v[0],v[1]),12,0.000001);
+            verify(v[0]>0 && v[1]<0);
+            const r=Motion.resolve({motionOverrides:{surfaceMotionBlur:1,gestureSpring:2,damping:0}},"dock");
+            compare(r.surfaceMotionBlur,1);
+            compare(Motion.resolve({motionOverrides:{surfaceMotionBlur:1}},"controls").surfaceMotionBlur,0);
+            compare(Motion.resolve({motionOverrides:{surfaceMotionBlur:1},reducedMotion:true},"dock").surfaceMotionBlur,0);
+            for(const from of [-10.4,-8,8,10.4]) for(const velocity of [-10000,0,10000]){
+                const plan=Motion.limitKineticPlan(Motion.kineticPlan(r,from,0,velocity,400,"enter"),-12,12,1);
+                const trace=Motion.planTrace(plan);
+                verify(trace.min>=-12.000001 && trace.max<=12.000001);
+                compare(Motion.samplePlan(plan,0),from);
+                compare(Motion.samplePlan(plan,400),0);
+            }
+        }
         function test_motion_blur_distance_is_bounded_symmetric_and_accessible() {
             compare(Motion.motionBlurDistance(39, 1, true), 0);
             compare(Motion.motionBlurDistance(1000, 0, true), 0);

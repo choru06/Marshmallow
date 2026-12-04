@@ -148,6 +148,19 @@ Item {
             scene.openPage("controls");
             compare(scene.sheetSourceRect.width, 0, "keyboard/IPC has no stale dock origin");
         }
+        function test_actual_dock_gpu_trail_has_software_fallback() {
+            const shadow=part("dockGestureShadow"),pad=shadow.padding;
+            testTheme.motionOverrides={surfaceMotionBlur:1};
+            compare(shadow.motionBlurStrength,1);
+            compare(shadow.gpuTrailAvailable,false);
+            compare(part("surfaceMotionBlurShader").active,false);
+            const touch=begin(part("dockApps"),0,-40);
+            compare(shadow.trailVector,[0,0]);
+            compare(shadow.padding,pad);
+            release(touch);
+            testTheme.reducedMotion=true;
+            compare(shadow.motionBlurStrength,0);
+        }
         function test_gesture_shadow_keeps_dock_padding_and_input_stable() {
             testTheme.motionOverrides = {gestureElevation: 1};
             const shadow = part("dockGestureShadow");

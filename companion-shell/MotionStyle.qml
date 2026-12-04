@@ -136,7 +136,7 @@ QtObject {
         const recipe = inherited === true ? Object.assign({}, resolved, {gestureMomentum: 1}) : resolved;
         return from.map((start,i)=>{
             const axis=Motion.axisRecipe(recipe,["reveal","x","y","scale","rotation"][i]);
-            return i===4 ? Motion.boundedKineticPlan(axis,start,to[i],velocity[i],milliseconds,role,-12,12)
+            return i===4 ? Motion.limitKineticPlan(Motion.kineticPlan(axis,start,to[i],velocity[i],milliseconds,role),-12,12,1)
                 : Motion.kineticPlan(axis,start,to[i],velocity[i],milliseconds,role);
         });
     }

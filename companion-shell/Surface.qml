@@ -103,6 +103,7 @@ FocusScope {
         exitY: motion.exitY * (view.full ? 1.25 : 1) * (view.fromTop ? -1 : 1)
         entryScale: view.full ? 1 : view.anchoredScale(motion.entryScale)
         exitScale: view.full ? 1 : view.anchoredScale(motion.exitScale)
+        measurePaintVelocity: !!panelShadow.item && panelShadow.item.gpuTrailAvailable
     }
     // A sheet hanging from a chip grows out of that chip's corner by a small,
     // fixed amount (with the top slide), so it reads as opened from there:
@@ -604,6 +605,14 @@ FocusScope {
                 paddingDepth: motion.spatial && motion.resolved.gestureElevation > 0 ? 1.35 : 1
                 depth: Motion.gestureShadowDepth(Math.hypot(view.dragY, view.paintedDragX),
                     88, motion.resolved.gestureElevation, motion.spatial)
+                motionBlurStrength: motion.resolved.surfaceMotionBlur
+                velocityX: gpuTrailAvailable ? sheetTransition.paintVelocity[0] + (backSwipe.active
+                    ? motion.boundaryVelocity(view.horizontalResponse,backSwipe.visualVelocity)
+                    : horizontalRebound.running ? horizontalRebound.velocities[0] || 0 : 0) : 0
+                velocityY: gpuTrailAvailable ? sheetTransition.paintVelocity[1] + (gestureDeparture.running
+                    ? gestureDeparture.velocities[0] || 0 : view.dismissGesture.active
+                    ? view.dismissGesture.visualVelocity*view.verticalResponse.gain
+                    : verticalRebound.running ? verticalRebound.velocities[0] || 0 : 0) : 0
             }
         }
         MouseArea { anchors.fill: parent }

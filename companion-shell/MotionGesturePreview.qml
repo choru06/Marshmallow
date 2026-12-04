@@ -372,7 +372,7 @@ Item {
             property vector2d cardSize: Qt.vector2d(sample.width * demo.shape.along, sample.height * demo.shape.cross)
             property real corner: Math.min(sample.radius, cardSize.x / 2, cardSize.y / 2)
             property real displacement: demo.offset
-            property real trail: demo.blurDistance
+            property vector2d trailVector: Qt.vector2d(demo.blurDistance,0)
             property real strength: demo.style.resolved.motionBlur
             property color ink: demo.theme.berry
             fragmentShader: Qt.resolvedUrl("shaders/motion-blur.frag.qsb")

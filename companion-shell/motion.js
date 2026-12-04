@@ -95,6 +95,7 @@ var controls = [
     { key: "gestureDampingRatio", label: "기계 스프링 감쇠비", description: "1 미만 진동, 1 임계 감쇠, 1 초과 과감쇠. 기계 스프링 모델에서 사용합니다.", min: 0.1, max: 1.6, step: 0.05, defaultValue: 0.65, unit: "", group: "제스처 물리" },
     { key: "pressRipple", label: "터치 리플", description: "누른 위치에서 표면 안쪽으로 퍼지는 가벼운 파동입니다. 0이면 꺼집니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "질감" },
     { key: "glassRefraction", label: "GPU 유리 굴절 실험", description: "실제 견본 내부의 배경 텍스처를 굴절시키는 선택형 유리 렌즈입니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "질감" },
+    { key: "surfaceMotionBlur", label: "독·패널 GPU 잔상", description: "실제 독과 패널 이동의 짧은 외곽 잔상입니다. 기존 그림자 영역에서만 GPU로 표시합니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "질감" },
     { key: "motionBlur", label: "GPU 모션 블러 실험", description: "움직이는 견본 외곽의 짧은 방향성 잔상을 속도에 따라 표시합니다. 셰이더가 준비된 GPU에서만 적용됩니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "질감" },
     { key: "liquidBridge", label: "GPU 액체 연결 실험", description: "스와이프 견본과 출발점을 부드러운 메타볼로 연결합니다. 셰이더가 준비된 GPU에서만 적용됩니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "질감" },
     { key: "gestureParallax", label: "레이어 패럴랙스", description: "패널 제목·알림 아이콘·견본 장식이 제스처 방향에 살짝 지연되어 따라옵니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "질감" },
@@ -693,6 +694,15 @@ function glassTextureSize(width,height) {
 function glassRefractionDistance(strength,active) {
     return active ? 18*bounded(strength,0,0,1) : 0;
 }
+// Directional exposure in logical pixels. Keep the entire vector in the
+// already reserved shadow margin; no native geometry or texture changes.
+function motionBlurVector(vx,vy,strength,active,padding) {
+    if(!Number.isFinite(vx)||!Number.isFinite(vy)||!active) return [0,0];
+    var speed=Math.hypot(vx,vy);
+    if(!Number.isFinite(speed)||speed<=40) return [0,0];
+    var length=Math.min(motionBlurDistance(speed,strength,true),Math.max(0,bounded(padding,0,0,24)-2));
+    return [vx/speed*length,vy/speed*length];
+}
 function motionBlurDistance(velocity, strength, active) {
     if (!active || !Number.isFinite(velocity)) return 0;
     var amount = bounded(strength, 0, 0, 1);
@@ -857,6 +867,31 @@ function dockSwipeAction(resolved, direction) {
 // Mix a spring with a C1 monotone cubic on equal segment times.
 // Constrain every Bezier control point: convex hull containment guarantees
 // the entire path without per-frame clamping or boundary velocity jumps.
+// Constrain a precomputed finite spring using its Bezier control hull.
+ // Blend towards a C1 monotone reference only as much as necessary.
+ // All kinetic curves have linear X in each segment.
+function limitKineticPlan(plan, lower, upper, strength) {
+    var start=plan.from,end=plan.to,points=plan.curve,delta=end-start;
+    if(!plan.duration||!points.length||!delta) return plan;
+    var base=[],weight=bounded(strength,1,0,1),left=0;
+    function smooth(t){return t*t*(3-2*t);}
+    function tangent(t){return 6*t*(1-t);}
+    for(var i=0;i<points.length;i+=6){
+        var right=points[i+4],h=(right-left)/3;
+        base.push(points[i],smooth(left)+h*tangent(left),points[i+2],
+            smooth(right)-h*tangent(right),right,smooth(right));
+        left=right;
+    }
+    for(var k=1;k<points.length;k+=2){
+        var value=start+delta*base[k],shift=delta*(points[k]-base[k]);
+        if(shift>0) weight=Math.min(weight,(upper-value)/shift);
+        else if(shift<0) weight=Math.min(weight,(lower-value)/shift);
+    }
+    weight=bounded(weight,0,0,1);
+    return Object.assign({},plan,{curve:points.map(function(value,i){
+        return i%2===0?value:base[i]+(value-base[i])*weight;
+    })});
+}
 function pinchReturnPlan(resolved, axis, from, milliseconds, lower, upper) {
     var start = bounded(from, 0, lower, upper);
     var ordinary = kineticPlan(resolved, start, 0, 0, milliseconds, "exit");
@@ -1352,6 +1387,7 @@ function resolve(settings, channel) {
         gestureElevation: !economy && ["dock", "sheet"].includes(channel) ? value(settings, "gestureElevation") : 0,
         liquidBridge: economy ? 0 : value(settings, "liquidBridge"),
         motionBlur: spatial && !economy ? value(settings, "motionBlur") : 0,
+        surfaceMotionBlur: spatial && !economy && ["dock","sheet"].includes(channel) ? value(settings,"surfaceMotionBlur") : 0,
         glassRefraction: spatial && !economy ? value(settings, "glassRefraction") : 0,
         gestureParallax: !economy && ["sheet", "notifications", "launcher", "dock"].includes(channel) ? value(settings, "gestureParallax") : 0,
         sheetSharedElement: channel === "sheet" ? value(settings, "sheetSharedElement") : 0,

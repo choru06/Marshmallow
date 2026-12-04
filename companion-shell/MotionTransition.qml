@@ -47,6 +47,14 @@ Item {
     property var ordinaryTo: []
     property var ordinaryCurve: []
     property var ordinaryCurves: []
+    property bool measurePaintVelocity: false
+    readonly property var paintVelocity: !measurePaintVelocity || !style.spatial ? [0,0]
+        : tracking ? [-anchorX*trackVelocity,-anchorY*trackVelocity]
+        : kineticMovement.running ? [kineticMovement.velocities[1] || 0,kineticMovement.velocities[2] || 0]
+        : movement.running && ordinaryDuration>0 ? [ordinaryAxisVelocity(1),ordinaryAxisVelocity(2)] : [0,0]
+    function ordinaryAxisVelocity(i) {
+        return (ordinaryTo[i]-ordinaryFrom[i])*Motion.splineSlope(ordinaryCurves[i]||ordinaryCurve,ordinaryPhase)*1000/ordinaryDuration;
+    }
 
     function ordinaryVelocities() {
         if (!movement.running || ordinaryDuration <= 0) return [0, 0, 0, 0, 0];
@@ -156,7 +164,7 @@ Item {
             ordinaryTo = [progressAnimation.to, xAnimation.to, yAnimation.to, scaleAnimation.to, 0];
             ordinaryCurve = style.bezierCurve(role).slice();
             ordinaryCurves = ["master","x","y","scale","rotation"].map(axis => style.transitionCurve(role,axis).slice());
-            ordinaryDuration = style.spatial && style.resolved.transitionMomentum > 0
+            ordinaryDuration = style.spatial && (style.resolved.transitionMomentum > 0 || measurePaintVelocity)
                 ? progressAnimation.duration : 0;
             ordinaryPhase = 0;
             ordinaryClock.duration = ordinaryDuration;
