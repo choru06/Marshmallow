@@ -26,6 +26,22 @@ class KimpanelProtocolTests(unittest.TestCase):
         self.assertFalse(panel.valid_action({"action": "Exit", "revision": 4}, 4, True, rows, True, True))
         self.assertTrue(panel.valid_action({"action": "next", "revision": 4}, 4, True, rows, False, True))
 
+    def test_page_and_selection_commands_consume_revision_before_dispatch(self):
+        for action in ("prev", "next", "select"):
+            with self.subTest(action=action):
+                rows = panel.candidate_rows(["1"], ["한"])
+                state = {"revision": 4, "lookup": True, "rows": rows, "cursor": 0,
+                         "previous": True, "following": True}
+                payload = {"action": action, "revision": 4, "index": 0}
+                self.assertEqual(panel.consume_lookup_action(payload, state), action)
+                self.assertEqual(state["revision"], 5)
+                self.assertEqual(state["rows"], [])
+                self.assertFalse(state["previous"])
+                self.assertFalse(state["following"])
+                self.assertEqual(state["lookup"], action != "select")
+                self.assertIsNone(panel.consume_lookup_action(payload, state))
+                self.assertIsNone(panel.consume_lookup_action({**payload, "revision": 5}, state))
+
     def test_status_label(self):
         self.assertEqual(panel.method_label("/Fcitx/im:Hangul:icon:description:menu,label=한"), "한")
         self.assertEqual(panel.method_label("/Fcitx/im:English:icon::menu"), "English")

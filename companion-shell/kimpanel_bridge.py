@@ -53,6 +53,21 @@ def valid_action(payload, revision, visible, rows, previous, following):
     return (action == "prev" and previous) or (action == "next" and following)
 
 
+def consume_lookup_action(payload, state):
+    """Retire the displayed revision before issuing any candidate/page command."""
+    if not valid_action(payload, state["revision"], state["lookup"], state["rows"],
+                        state["previous"], state["following"]):
+        return None
+    action = payload["action"]
+    state["revision"] += 1
+    state["rows"] = []
+    state["cursor"] = -1
+    state["previous"] = state["following"] = False
+    if action == "select":
+        state["lookup"] = False
+    return action
+
+
 def run():
     lifecycle.parent_guard()
     import dbus
@@ -197,14 +212,24 @@ def run():
         return 1
     started = time.monotonic()
     announced = False
+    input_owner = None
 
     def check():
-        nonlocal announced
+        nonlocal announced, input_owner
         if lifecycle.stopping or not bus.name_has_owner(FCITX):
             loop.quit()
             return False
         if bus.name_has_owner(INPUT):
+            try:
+                owner = bus.get_name_owner(INPUT)
+            except dbus.DBusException:
+                loop.quit()
+                return False
+            if announced and owner != input_owner:
+                loop.quit()
+                return False
             if not announced:
+                input_owner = owner
                 announced = True
                 panel.PanelCreated2()
                 lifecycle.emit({"ready": True})
@@ -242,14 +267,17 @@ def run():
                 payload = json.loads(line)
             except (ValueError, UnicodeError):
                 continue
-            if not valid_action(payload, state["revision"], state["lookup"],
-                                state["rows"], state["previous"], state["following"]):
+            # A restarted input method must never receive an old selection.
+            if not announced or not from_input(input_owner):
+                loop.quit()
+                return False
+            action = consume_lookup_action(payload, state)
+            if action is None:
                 continue
-            if payload["action"] == "select":
+            publish()
+            if action == "select":
                 panel.SelectCandidate(payload["index"])
-                # Disallow double-click dispatch before Fcitx updates its table.
-                show_lookup(False)
-            elif payload["action"] == "prev":
+            elif action == "prev":
                 panel.LookupTablePageUp()
             else:
                 panel.LookupTablePageDown()
