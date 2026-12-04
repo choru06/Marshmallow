@@ -50,3 +50,5 @@ Hyprland에서 창 목록의 이전/다음 버튼으로 대상을 고르고, 1�
 Hyprland의 j/workspaces 및 Niri의 Workspaces 응답을 선택적 workspace-list/workspace-focus capability로 제공합니다. 창이 없는 작업공간도 목록에 표시하며, 모니터별 활성 상태와 전체 포커스 상태를 구별합니다. Niri의 u64 ID는 backend 접두사 문자열로 손실 없이 전달합니다. 전환은 이미 존재하는 ID를 재검증하고 같은 연결 세대에서만 전송하며, 현재 포커스된 작업공간에는 중복 요청을 보내지 않습니다. 목록 읽기가 실패하거나 형식이 잘못되면 작업공간 기능만 숨기고 정상 창 목록은 유지합니다. Hyprland 특수/이름 기반 workspace는 번호 전환 계약에서 제외합니다. 실제 컴포지터 버전별 명령 동작 검증은 필요합니다. 참고: https://github.com/niri-wm/niri/wiki/IPC · https://wiki.hypr.land/ipc/
 
 기존 작업공간으로 이동할 때는 window-move-workspace-ref capability를 사용합니다. 선택한 창의 명시적 ID 및 appId, 존재하는 목적지 ID, 연결 세대를 데몬이 다시 확인합니다. Niri는 MoveWindowToWorkspace의 명시적 window_id/reference와 focus=false를 사용하고, Hyprland는 기존 번호 기반 silent 이동을 사용합니다. 사용자 입력으로 새 번호를 지정하는 Hyprland 경로도 유지합니다.
+
+작업공간 필터는 창 목록의 표시 범위만 변경하며 실제 포커스를 바꾸지 않습니다. 제목 검색과 동시에 사용할 수 있고, 목적 작업공간이 사라지거나 데몬 연결이 끊기면 모든 창으로 돌아갑니다. 알려지지 않은 창 소속은 특정 작업공간 필터에 포함하지 않습니다.

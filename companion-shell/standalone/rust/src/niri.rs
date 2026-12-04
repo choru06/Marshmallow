@@ -214,11 +214,23 @@ mod tests {
             let mut action_reader = BufReader::new(action_socket);
             assert_eq!(read_record(&mut action_reader).unwrap(), json!({"Action":{"CloseWindow":{"id":42}}}));
             action_reader.get_mut().write_all(b"{\"Ok\":\"Handled\"}\n").unwrap();
+            for expected in [
+                json!({"Action":{"FocusWorkspace":{"reference":{"Id":u64::MAX}}}}),
+                json!({"Action":{"MoveWindowToWorkspace":{"window_id":42,"reference":{"Id":u64::MAX},"focus":false}}})
+            ] {
+                let (socket,_) = listener.accept().unwrap();
+                socket.set_read_timeout(Some(TIMEOUT)).unwrap();
+                let mut reader = BufReader::new(socket);
+                assert_eq!(read_record(&mut reader).unwrap(), expected);
+                reader.get_mut().write_all(b"{\"Ok\":\"Handled\"}\n").unwrap();
+            }
         });
         let backend = NiriBackend::new(path).unwrap();
         let mut events = backend.subscribe().unwrap();
         backend.next_change(events.as_mut()).unwrap();
         backend.dispatch("close", "niri:42", None).unwrap();
+        backend.focus_workspace("niri:18446744073709551615").unwrap();
+        backend.move_to_workspace("niri:42","niri:18446744073709551615").unwrap();
         worker.join().unwrap();
         assert_eq!(backend.next_change(events.as_mut()).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
     }

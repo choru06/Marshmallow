@@ -214,3 +214,13 @@ test("existing workspace move requires explicit distinct live target",()=>{
     assert.equal(context.canMoveToWorkspace(row,rows,"niri:2",caps),false);
     assert.equal(context.canMoveToWorkspace(row,rows,rows[1].id,[]),false);
 });
+
+
+test("workspace filter does not infer unknown membership or mutate the global list",()=>{
+    const rows=[{id:"1",workspaceRef:"niri:1"},{id:"2",workspaceRef:"niri:2"},{id:"3"}];
+    assert.equal(context.workspaceFilterRows(rows,"").length,3);
+    assert.equal(context.workspaceFilterRows(rows,"niri:1")[0].id,"1");
+    assert.equal(context.workspaceFilterRows(rows,"niri:3").length,0);
+    assert.equal(context.workspaceLabel(rows[0],[{id:"niri:1",name:"work",index:1}]),"work");
+    assert.equal(context.workspaceLabel(rows[2],[]),"");
+});

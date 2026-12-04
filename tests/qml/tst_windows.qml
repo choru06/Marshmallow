@@ -139,6 +139,29 @@ Item {
             windowState.standaloneWindowCapabilities = ["window-focus"];
             tryCompare(part("windowLayoutBar"), "visible", false);
         }
+        function test_workspace_filter_is_independent_of_switching_and_search() {
+            windowState.standaloneMode=true;
+            windowState.standaloneWindowCapabilities=["window-list","workspace-list","workspace-focus"];
+            const rows=[{id:"hyprland:1",index:1,name:"one",output:"DP-1",active:true,focused:true},
+                {id:"hyprland:2",index:2,name:"two",output:"DP-1",active:false,focused:false}];
+            windowState.standaloneWorkspaces=rows;
+            const a=windowRow("a","browser"); a.workspaceRef=rows[0].id;
+            const b=windowRow("b","editor"); b.workspaceRef=rows[1].id;
+            const c=windowRow("c","browser");
+            open([a,b,c],"");
+            compare(part("windowGrid").count,3);
+            page.selectWorkspaceFilter(rows[1].id);
+            tryCompare(part("windowGrid"),"count",1);
+            compare(windowState.calls.length,0);
+            page.filterText="browser";
+            tryCompare(part("windowGrid"),"count",0);
+            page.filterText="";
+            tryCompare(part("windowGrid"),"count",1);
+            windowState.standaloneWorkspaces=[rows[0]];
+            tryCompare(page,"workspaceFilter","");
+            tryCompare(part("windowGrid"),"count",3);
+            compare(windowState.calls.length,0);
+        }
         function test_existing_workspace_move_keeps_opaque_destination_and_revalidates() {
             root.height=650;
             windowState.standaloneMode=true;

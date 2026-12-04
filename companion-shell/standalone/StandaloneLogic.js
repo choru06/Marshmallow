@@ -185,6 +185,13 @@ function orderedWorkspaces(rows, output) {
     return rows.slice().sort((a,b) => Number(b.output === output) - Number(a.output === output)
         || String(a.output || "").localeCompare(String(b.output || "")) || a.index-b.index || a.id.localeCompare(b.id));
 }
+function workspaceFilterRows(windows,id) {
+    return id === "" ? windows : windows.filter(row=>row.workspaceRef===id);
+}
+function workspaceLabel(row,workspaces) {
+    const workspace = row && workspaces.find(ws=>ws.id===row.workspaceRef);
+    return workspace ? (workspace.name || String(workspace.index)) : "";
+}
 function canFocusWorkspace(rows,id,caps) {
     return caps.includes("workspace-focus") && rows.some(row=>row.id===id && !row.focused);
 }

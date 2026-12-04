@@ -36,6 +36,18 @@ Item {
         stateModel.targetScreen ? String(stateModel.targetScreen.name) : "")
     readonly property bool hasWorkspaces: stateModel.standaloneMode === true
         && layoutCapabilities.includes("workspace-list") && workspaceRows.length > 0
+    property string workspaceFilter: ""
+    readonly property var workspaceFilterOptions: [{id:"",label:qsTr("모든 작업공간")}].concat(
+        workspaceRows.map(row=>({id:row.id,label:(row.name || String(row.index)) + (row.output ? " · " + row.output : "")})))
+    onWorkspaceRowsChanged: {
+        if (workspaceFilter && !workspaceRows.some(row=>row.id===workspaceFilter)) workspaceFilter = "";
+        else if (motionReady) syncWindows();
+    }
+    onHasWorkspacesChanged: if (!hasWorkspaces) workspaceFilter = ""
+    onWorkspaceFilterChanged: if (motionReady) syncWindows()
+    function selectWorkspaceFilter(id) {
+        if (id === "" || (hasWorkspaces && workspaceRows.some(row=>row.id===id))) workspaceFilter = id;
+    }
     function focusWorkspace(id) {
         if (stateModel.standaloneWindowBusy === true || !Standalone.canFocusWorkspace(workspaceRows,id,layoutCapabilities)) return;
         stateModel.runAction("focus-workspace",id);
@@ -224,6 +236,7 @@ Item {
         const command = event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier);
         if (event.key === Qt.Key_Escape) {
             if (clearFilter()) event.accepted = true;
+            else if (workspaceFilter) { workspaceFilter = ""; event.accepted = true; }
         } else if (event.key === Qt.Key_Backspace && !command) {
             if (filtering) {
                 filterText = filterText.slice(0, -1);
@@ -240,7 +253,7 @@ Item {
     // whenever one caption changes.
     ListModel { id: windowModel }
     function syncWindows() {
-        const rows = (stateModel.windows || []).filter(row => matchesFilter(row));
+        const rows = Standalone.workspaceFilterRows(stateModel.windows || [],workspaceFilter).filter(row => matchesFilter(row));
         let lostFocusAt = -1;
         for (let i = windowModel.count - 1; i >= 0; --i) {
             const id = windowModel.get(i).windowId;
@@ -253,7 +266,7 @@ Item {
         for (let i = 0; i < rows.length; ++i) {
             const row = {windowId: String(rows[i].id), caption: String(rows[i].title || ""),
                          iconName: String(rows[i].icon || ""), appId: String(rows[i].appId || ""),
-                         active: rows[i].active === true};
+                         active: rows[i].active === true, workspaceName: Standalone.workspaceLabel(rows[i],workspaceRows)};
             let at = -1;
             for (let j = i; j < windowModel.count && at < 0; ++j)
                 if (windowModel.get(j).windowId === row.windowId) at = j;
@@ -316,11 +329,25 @@ Item {
             visible: page.hasWorkspaces
             Layout.fillWidth: true
             spacing: 4
-            Text {
-                text: qsTr("작업공간")
-                font.family: page.theme.fontFamily
-                font.pixelSize: 13
-                color: page.theme.secondary
+            RowLayout {
+                Layout.fillWidth: true
+                Text {
+                    text: qsTr("작업공간")
+                    font.family: page.theme.fontFamily
+                    font.pixelSize: 13
+                    color: page.theme.secondary
+                }
+                Item { Layout.fillWidth: true }
+                ComboBox {
+                    objectName: "windowWorkspaceFilter"
+                    Layout.maximumWidth: 240
+                    model: page.workspaceFilterOptions
+                    textRole: "label"
+                    valueRole: "id"
+                    currentIndex: Math.max(0,page.workspaceFilterOptions.findIndex(row=>row.id===page.workspaceFilter))
+                    Accessible.name: qsTr("창 목록의 작업공간 필터")
+                    onActivated: index => page.selectWorkspaceFilter(page.workspaceFilterOptions[index].id)
+                }
             }
             ListView {
                 id: workspaceList
@@ -449,6 +476,7 @@ Item {
                 required property string iconName
                 required property string appId
                 required property bool active
+                required property string workspaceName
                 objectName: "windowCard-" + windowId
                 // The window in front right now, drawn selected.
                 readonly property bool current: page.isCurrent({active: active, appId: appId, iconName: iconName})
@@ -660,6 +688,16 @@ Item {
                                 elide: Text.ElideRight
                             }
                             Text {
+                                visible: card.workspaceName !== "" && !card.current
+                                text: qsTr("작업공간 %1").arg(card.workspaceName)
+                                Layout.fillWidth: true
+                                textFormat: Text.PlainText
+                                font.family: page.theme.fontFamily
+                                font.pixelSize: 12
+                                elide: Text.ElideRight
+                                color: page.theme.secondary
+                            }
+                            Text {
                                 objectName: "windowCurrent-" + card.windowId
                                 visible: card.current
                                 text: "현재 창"
@@ -706,7 +744,7 @@ Item {
                 width: Math.max(0, parent.width - 20)
                 horizontalAlignment: Text.AlignHCenter
                 visible: list.count === 0
-                text: page.filtering ? "맞는 창이 없습니다." : page.stateModel.windowMessage || qsTr("창 목록을 읽는 중…")
+                text: page.filtering ? "맞는 창이 없습니다." : page.workspaceFilter ? qsTr("이 작업공간에 열린 창이 없습니다.") : page.stateModel.windowMessage || qsTr("창 목록을 읽는 중…")
                 color: page.theme.secondary
                 font.family: page.theme.fontFamily
                 font.variableAxes: page.theme.fontAxes(Font.Normal)
