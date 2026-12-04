@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import "motion.js" as Motion
 
 // A finite pose transition. Coordinates are animated independently so changing
 // direction never reinterprets a partially completed reveal on another axis.
@@ -31,6 +32,21 @@ Item {
     property real reveal: 1
     property bool initialized: false
     property bool restingClosed: false
+    // The ordinary Qt easing remains authoritative until interrupted.
+    // A linear sibling in the same finite animation group supplies its
+    // normalized time; snapshots prevent changed targets from altering
+    // the outgoing derivative.
+    property real ordinaryPhase: 0
+    property int ordinaryDuration: 0
+    property var ordinaryFrom: []
+    property var ordinaryTo: []
+    property var ordinaryCurve: []
+
+    function ordinaryVelocities() {
+        if (!movement.running || ordinaryDuration <= 0) return [0, 0, 0, 0];
+        const slope = Motion.splineSlope(ordinaryCurve, ordinaryPhase) * 1000 / ordinaryDuration;
+        return ordinaryFrom.map((from, i) => (ordinaryTo[i] - from) * slope);
+    }
     // A terminal input signal and its deferred release form one presentation.
     // Keep the surface alive between the two, including a cancelled dock reveal.
     readonly property bool running: releasePending || movement.running || kineticMovement.running || fade.running
@@ -77,8 +93,14 @@ Item {
     function moveToTarget(restartEntry) {
         if (!initialized) return;
         if (tracking) { follow(); return; }
-        const inherited = !restartEntry && !releasePending && kineticMovement.running
+        let inherited = !restartEntry && !releasePending && kineticMovement.running
             ? kineticMovement.currentVelocities() : null;
+        if (inherited === null && !restartEntry && !releasePending && movement.running
+                && style.spatial && style.resolved.transitionMomentum > 0 && ordinaryDuration > 0) {
+            const weight = style.resolved.transitionMomentum;
+            const velocities = ordinaryVelocities().map(value => value * weight);
+            if (velocities.some(value => Math.abs(value) > 0.000001)) inherited = velocities;
+        }
         const kinetic = (releasePending || inherited !== null) && !restartEntry;
         const velocity = releaseVelocity;
         releaseTurn.stop();
@@ -116,7 +138,16 @@ Item {
         fade.duration = style.duration("fade");
         fade.easing.bezierCurve = style.bezierCurve("fade");
         if (plans) kineticMovement.start(plans);
-        else movement.restart();
+        else {
+            ordinaryFrom = [reveal, poseX, poseY, poseScale];
+            ordinaryTo = [progressAnimation.to, xAnimation.to, yAnimation.to, scaleAnimation.to];
+            ordinaryCurve = style.bezierCurve(role).slice();
+            ordinaryDuration = style.spatial && style.resolved.transitionMomentum > 0
+                ? progressAnimation.duration : 0;
+            ordinaryPhase = 0;
+            ordinaryClock.duration = ordinaryDuration;
+            movement.restart();
+        }
         if (style.fade) fade.restart();
         else fadeAmount = 1;
         releasePending = false;
@@ -166,6 +197,12 @@ Item {
     }
     ParallelAnimation {
         id: movement
+        NumberAnimation {
+            id: ordinaryClock
+            target: transition; property: "ordinaryPhase"
+            from: 0; to: 1
+            easing.type: Easing.Linear
+        }
         NumberAnimation {
             id: progressAnimation
             objectName: "motionRevealAnimation"

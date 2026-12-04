@@ -513,6 +513,60 @@ Item {
             compare(motion.gestureShape(100, 88).along, 1);
             compare(motion.gestureShape(100, 88).cross, 1);
         }
+        function test_ordinary_spline_velocity_matches_time_domain_derivative() {
+            const cubic = [1 / 3, 1, 2 / 3, 1, 1, 1];
+            for (let i = 1; i < 100; ++i) {
+                const p = i / 100;
+                fuzzyCompare(Motion.splineSlope(cubic, p), 3 * Math.pow(1 - p, 2), 0.00001);
+            }
+            const custom = [0.1, 0.7, 0.8, 1.2, 1, 1];
+            for (let i = 1; i < 100; ++i) {
+                const t = i / 100, h = 0.000001;
+                const left = Motion.bezierPoint(custom, t - h);
+                const right = Motion.bezierPoint(custom, t + h);
+                const point = Motion.bezierPoint(custom, t);
+                fuzzyCompare(Motion.splineSlope(custom, point.x), (right.y - left.y) / (right.x - left.x), 0.0001);
+            }
+            const keys = Motion.keyframeCurve([0.2, 0.3, 0.8, 1.1]);
+            verify(Math.abs(Motion.splineSlope(keys, 0.2 - 0.000001) - Motion.splineSlope(keys, 0.2 + 0.000001)) < 0.001);
+            compare(Motion.splineSlope(cubic, 1), 0);
+            verify(Math.abs(Motion.splineSlope([0, 1, 0, 1, 1, 1], 0)) <= 32);
+        }
+
+        function test_ordinary_dock_retarget_inherits_momentum_only_when_enabled() {
+            const theme = config({speed: 0.5, motionOverrides: {dockFactor: 2, entryStyle: "slide",
+                exitStyle: "sink", curve: "spring", damping: 0, transitionMomentum: 1}});
+            const motion = style(theme, "dock");
+            const other = style(theme, "sheet");
+            const pose = createTemporaryObject(transitionFactory, root, {style: motion, shown: true});
+            verify(pose !== null);
+            compare(motion.resolved.transitionMomentum, 1);
+            compare(other.resolved.transitionMomentum, 0);
+            pose.settle();
+            pose.shown = false;
+            tryVerify(() => pose.ordinaryPhase > 0.01 && pose.ordinaryPhase < 0.9, 1000);
+            verify(pose.ordinaryVelocities()[2] > 0);
+            const before = [pose.reveal, pose.poseX, pose.poseY, pose.poseScale];
+            pose.shown = true;
+            compare([pose.reveal, pose.poseX, pose.poseY, pose.poseScale], before);
+            verify(pose.kineticActive, "an ordinary close/open can hand its outgoing velocity to the spring");
+            theme.setOption("reducedMotion", true);
+            settle(theme);
+            compare(pose.running, false);
+            compare([pose.reveal, pose.poseX, pose.poseY, pose.poseScale], [1, 0, 0, 1]);
+            theme.setOption("reducedMotion", false);
+            settle(theme);
+            theme.setMotionOption("transitionMomentum", 0);
+            settle(theme);
+            pose.shown = false;
+            wait(40);
+            verify(pose.running);
+            pose.shown = true;
+            compare(pose.kineticActive, false, "default preserves the existing ordinary curve");
+            tryCompare(pose, "running", false, 2500);
+            compare(pose.reveal, 1);
+        }
+
         function test_kinetic_target_change_keeps_current_pose_and_settles() {
             const theme = config({speed: 0.5, motionOverrides: {dockFactor: 2, entryStyle: "slide", exitStyle: "sink"}});
             const motion = style(theme, "dock");
