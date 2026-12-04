@@ -200,6 +200,33 @@ Item {
             touch.release(0,pad,x-10,y).release(1,pad,x+10,y).commit();
             compare(state.page,"appearance");
         }
+        function test_local_corner_pad_never_overlaps_panel_and_commits_on_release() {
+            const pad=findChild(surface,"sheetPairPad");
+            theme.reducedMotion=true;
+            theme.motionOverrides={sheetContactMode:"corner",sheetCornerAction:"close"};
+            tryCompare(pad,"visible",true);
+            verify(pad.corner);
+            const panel=surface.panelBounds;
+            verify(pad.x+pad.width<=panel.x || pad.x>=panel.x+panel.width);
+            const x=pad.useLeft?12:pad.width-12, y=pad.height-12,dx=pad.useLeft?42:-42;
+            let touch=touchEvent(pad);
+            touch.press(0,pad,x,y).commit();
+            touch.move(0,pad,x+dx,y-42).commit();
+            tryCompare(pad,"candidate",1);
+            compare(state.page,"controls");
+            touch.move(0,pad,x,y).commit();
+            touch.release(0,pad,x,y).commit();
+            compare(state.page,"controls");
+            touch=touchEvent(pad);
+            touch.press(0,pad,x,y).commit();
+            touch.move(0,pad,x+dx,y-42).commit();
+            tryCompare(pad,"candidate",1);
+            touch.release(0,pad,x+dx,y-42).commit();
+            tryCompare(state,"page","");
+            state.openPage("controls");
+            root.width=400;
+            tryCompare(pad,"visible",false);
+        }
         function test_standalone_handle() {
             const handle = createTemporaryObject(standaloneHandle, root, {theme: theme});
             waitForRendering(handle);

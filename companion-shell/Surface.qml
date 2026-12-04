@@ -377,23 +377,23 @@ FocusScope {
     Rectangle {
         id: pairPad
         objectName: "sheetPairPad"
-        readonly property real leftSpace: Math.max(0, panel.x - 2*view.inset)
-        readonly property real rightSpace: Math.max(0, view.width - panel.x - panel.width - 2*view.inset)
-        readonly property bool useLeft: leftSpace >= rightSpace
         readonly property bool triple: motion.resolved.sheetContactMode==="three"
-        readonly property string inAction: triple ? motion.resolved.sheetThreeLeftAction : motion.resolved.sheetPinchInAction
-        readonly property string outAction: triple ? motion.resolved.sheetThreeRightAction : motion.resolved.sheetPinchOutAction
+        readonly property bool corner: motion.resolved.sheetContactMode==="corner"
+        readonly property var placement: Gesture.contactPadGeometry(view.width,view.height,panel.x,panel.width,view.inset,corner)
+        readonly property bool useLeft: placement.left
+        readonly property string inAction: corner ? "auto" : triple ? motion.resolved.sheetThreeLeftAction : motion.resolved.sheetPinchInAction
+        readonly property string outAction: corner ? motion.resolved.sheetCornerAction : triple ? motion.resolved.sheetThreeRightAction : motion.resolved.sheetPinchOutAction
         function available(action) {
             return action==="close" || (action==="back" && view.sub)
                 || (["apps","windows","controls"].includes(action) && view.shown!==action);
         }
         readonly property bool inAvailable: available(inAction)
-        readonly property bool outAvailable: !triple && outAction==="apps" ? true : available(outAction)
+        readonly property bool outAvailable: !triple && !corner && outAction==="apps" ? true : available(outAction)
         function actionLabel(action) {
             return ({close:"닫기",back:"뒤로가기",apps:"앱 보관함",windows:"열린 창",controls:"제어 센터"})[action] || "";
         }
         function dispatch(action) {
-            if(!available(action) && !(!triple && action==="apps")) return;
+            if(!available(action) && !(!triple && !corner && action==="apps")) return;
             if(action==="close") view.closePage();
             else if(action==="back") view.goBack(false);
             else if(["apps","windows","controls"].includes(action)) view.stateModel.openPage(action);
@@ -403,26 +403,26 @@ FocusScope {
         readonly property bool engaged: session.stage !== "idle" && session.stage !== "blocked"
         readonly property bool ready: visible && view.gesturesEnabled && !view.closing
             && !view.operationBusy && !view.dragging
-        width: Math.min(224, useLeft ? leftSpace : rightSpace)
-        height: 144
-        x: useLeft ? view.inset + (leftSpace-width)/2
-            : panel.x + panel.width + view.inset + (rightSpace-width)/2
-        y: Math.max(view.inset, (view.height-height)/2)
+        width: placement.width
+        height: placement.height
+        x: placement.x
+        y: placement.y
         visible: view.gesturesEnabled && !view.full && !view.closing && !view.dragging
             && !sheetTransition.running && !view.sharedAnimating
-            && width >= 168 && view.height >= height + 2*view.inset && (inAvailable || outAvailable)
+            && placement.available && (inAvailable || outAvailable)
         radius: 20
         color: view.theme.card
         border.width: 1
         border.color: candidate !== 0 ? view.theme.berry : view.theme.tint
         Accessible.ignored: true
         function abort() {
-            session = engaged ? Gesture.pairBlocked() : Gesture.pairIdle();
+            session = (engaged || session.stage==="blocked") ? Gesture.pairBlocked() : Gesture.pairIdle();
         }
         function update(points) {
             if (!ready) { abort(); return; }
             const contacts=Array.from(points,p=>({id:p.pointId,x:p.x,y:p.y}));
-            const next=triple ? Gesture.tripleUpdate(session,contacts) : Gesture.pairUpdate(session,contacts);
+            const next=corner ? Gesture.cornerUpdate(session,contacts,useLeft?1:-1,width,height)
+                : triple ? Gesture.tripleUpdate(session,contacts) : Gesture.pairUpdate(session,contacts);
             session=next;
             if(next.action<0 && inAvailable) dispatch(inAction);
             else if(next.action>0 && outAvailable) dispatch(outAction);
@@ -432,6 +432,9 @@ FocusScope {
         onXChanged: abort()
         onYChanged: abort()
         onTripleChanged: abort()
+        onCornerChanged: abort()
+        onHeightChanged: abort()
+        onUseLeftChanged: abort()
         onInActionChanged: abort()
         onOutActionChanged: abort()
         onInAvailableChanged: abort()
@@ -443,7 +446,7 @@ FocusScope {
             Text {
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
-                text: pairPad.triple ? "세 손가락 제스처" : "두 손가락 제스처"
+                text: pairPad.corner ? (pairPad.useLeft?"↗ 모서리":"↖ 모서리") : pairPad.triple ? "세 손가락 제스처" : "두 손가락 제스처"
                 color: view.theme.ink
                 font.family: view.theme.fontFamily
                 font.pixelSize: view.theme.typeScale.control
@@ -454,7 +457,7 @@ FocusScope {
                 horizontalAlignment: Text.AlignHCenter
                 text: (pairPad.inAvailable ? (pairPad.triple?"왼쪽 · ":"오므리기 · ")+pairPad.actionLabel(pairPad.inAction) : "")
                     + (pairPad.inAvailable && pairPad.outAvailable ? "\n" : "")
-                    + (pairPad.outAvailable ? (pairPad.triple?"오른쪽 · ":"벌리기 · ")+pairPad.actionLabel(pairPad.outAction) : "")
+                    + (pairPad.outAvailable ? (pairPad.corner?"":pairPad.triple?"오른쪽 · ":"벌리기 · ")+pairPad.actionLabel(pairPad.outAction) : "")
                 color: view.theme.secondary
                 font.family: view.theme.fontFamily
                 font.pixelSize: view.theme.typeScale.caption
@@ -463,7 +466,7 @@ FocusScope {
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
                 text: (pairPad.candidate < 0 && pairPad.inAvailable) || (pairPad.candidate > 0 && pairPad.outAvailable)
-                    ? "모든 손가락을 놓아 실행" : (pairPad.triple?"세 손가락을 함께 이동":"두 손가락을 함께 이동")
+                    ? (pairPad.corner?"놓아 실행":"모든 손가락을 놓아 실행") : (pairPad.corner?"안쪽 위로":pairPad.triple?"세 손가락을 함께 이동":"두 손가락을 함께 이동")
                 color: view.theme.berry
                 font.family: view.theme.fontFamily
                 font.pixelSize: view.theme.typeScale.caption

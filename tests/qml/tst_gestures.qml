@@ -353,6 +353,21 @@ Item {
             compare(Gesture.deviceSensitivity(1.5, 0.75, "touch", factors), {distance: 1.5, flick: 0.75});
             compare(Gesture.deviceSensitivity(NaN, Infinity, "touch", {touchDistance: NaN}), {distance: 1, flick: 1});
         }
+        function test_local_corner_requires_inward_diagonal_and_release() {
+            const start={id:1,x:12,y:84},end={id:1,x:55,y:41};
+            let state=Gesture.cornerUpdate(Gesture.pairIdle(),[start],1,96,96);
+            state=Gesture.cornerUpdate(state,[end],1,96,96);
+            compare(state.candidate,1);
+            compare(state.action,0);
+            compare(Gesture.cornerUpdate(state,[],1,96,96).action,1);
+            compare(Gesture.cornerUpdate(Gesture.cornerUpdate(state,[start],1,96,96),[],1,96,96).action,0);
+            compare(Gesture.cornerUpdate(Gesture.cornerUpdate(state,[end,{id:2,x:40,y:20}],1,96,96),[],1,96,96).action,0);
+            compare(Gesture.cornerUpdate(Gesture.cornerUpdate(state,[{id:1,x:60,y:80}],1,96,96),[],1,96,96).action,0);
+            compare(Gesture.cornerUpdate(Gesture.pairIdle(),[{id:1,x:60,y:84}],1,96,96).stage,"blocked");
+            const g=Gesture.contactPadGeometry(1000,800,260,480,12,true);
+            verify(g.available && g.x+g.width<=260-12 && g.y+g.height<=788);
+            compare(Gesture.contactPadGeometry(400,800,12,376,12,true).available,false);
+        }
         function test_triple_swipe_coherence_reversal_and_release_policy() {
             function points(dx,dy) { return [0,1,2].map(i=>({id:i,x:30+i*24+dx,y:40+dy})); }
             const start=points(0,0), right=points(50,0), left=points(-50,0);

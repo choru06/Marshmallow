@@ -153,6 +153,47 @@ function tripleUpdate(previous, points) {
     return Object.assign({},old,{progress:Math.max(-1,Math.min(1,x/40)),candidate:candidate,action:0});
 }
 
+// Explicit local corner target only. The caller owns the painted region;
+// this policy never observes screen edges or another app's input.
+function cornerUpdate(previous,points,inward,width,height) {
+    var old=previous||pairIdle();
+    if(!points.length){
+        var result=pairIdle();
+        if(old.stage==="tracking") result.action=old.candidate;
+        return result;
+    }
+    if(old.stage==="blocked"||points.length!==1||![-1,1].includes(inward)
+        ||!Number.isFinite(width)||!Number.isFinite(height)||width<88||height<88) return pairBlocked();
+    var p=points[0];
+    if(![p.id,p.x,p.y].every(Number.isFinite)) return pairBlocked();
+    if(old.stage!=="tracking"){
+        // Begin in the lower, outward half of the visible local square.
+        if(p.x<0||p.x>width||p.y<height/2||p.y>height
+            ||(inward===1?p.x>width/2:p.x<width/2)) return pairBlocked();
+        return Object.assign(pairIdle(),{stage:"tracking",ids:[p.id],origin:{x:p.x,y:p.y}});
+    }
+    if(old.ids[0]!==p.id) return pairBlocked();
+    var x=(p.x-old.origin.x)*inward,y=old.origin.y-p.y;
+    if(!Number.isFinite(x)||!Number.isFinite(y)) return pairBlocked();
+    var progress=Math.max(0,Math.min(1,Math.min(x,y)/28));
+    var candidate=x>=28&&y>=28&&x<=2*y&&y<=2*x?1:0;
+    return Object.assign({},old,{progress:progress,candidate:candidate,action:0});
+}
+// Keep the target outside the entire logical panel, with an inset on both
+// sides. Invalid geometry returns an empty target instead of a hit region.
+function contactPadGeometry(width,height,panelX,panelWidth,inset,corner) {
+    var empty={x:0,y:0,width:0,height:0,left:true,available:false};
+    if(![width,height,panelX,panelWidth,inset].every(Number.isFinite)
+        ||width<=0||height<=0||panelWidth<=0||panelX<0||panelX+panelWidth>width||inset<0) return empty;
+    var left=Math.max(0,panelX-2*inset),right=Math.max(0,width-panelX-panelWidth-2*inset);
+    var useLeft=left>=right,space=useLeft?left:right;
+    var w=Math.min(corner?96:224,space),h=corner?96:144;
+    if(w<(corner?88:168)||height<h+2*inset) return empty;
+    var x=corner?(useLeft?inset:width-inset-w)
+        :(useLeft?inset+(space-w)/2:panelX+panelWidth+inset+(space-w)/2);
+    var y=corner?height-h-inset:Math.max(inset,(height-h)/2);
+    return {x:x,y:y,width:w,height:h,left:useLeft,available:true};
+}
 function commitDirection(distance, velocity, direction, threshold, minimumFlickDistance, flickVelocity) {
     if (!Number.isFinite(distance) || !Number.isFinite(velocity)) return 0;
     const sign = distance < 0 ? -1 : 1;

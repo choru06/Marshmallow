@@ -195,7 +195,13 @@ var choices = [
     { key: "timelineYMode", label: "세로 이동 트랙", options: [{ id: "auto", label: "공통 곡선" }, { id: "independent", label: "독립 곡선" }] },
     { key: "timelineScaleMode", label: "크기 트랙", options: [{ id: "auto", label: "공통 곡선" }, { id: "independent", label: "독립 곡선" }] },
     { key: "sheetContactMode", label: "패널 다중 손가락 모드", options: [
-        { id: "auto", label: "두 손가락 (기본)" }, { id: "three", label: "세 손가락 스와이프" }
+        { id: "auto", label: "두 손가락 (기본)" }, { id: "three", label: "세 손가락 스와이프" },
+        { id: "corner", label: "모서리 대각선" }
+    ] },
+    { key: "sheetCornerAction", label: "패널 모서리 대각선", options: [
+        { id: "auto", label: "사용 안 함" }, { id: "close", label: "패널 닫기" },
+        { id: "back", label: "뒤로가기" }, { id: "apps", label: "앱 보관함" },
+        { id: "windows", label: "열린 창" }, { id: "controls", label: "제어 센터" }
     ] },
     { key: "sheetThreeLeftAction", label: "패널 세 손가락 왼쪽", options: [
         { id: "auto", label: "사용 안 함" }, { id: "close", label: "패널 닫기" },
@@ -1573,6 +1579,7 @@ function resolve(settings, channel) {
         gestureNonlinearDamping: value(settings, "gestureNonlinearDamping"),
         gestureRotationSpring: value(settings, "gestureRotationSpring"),
         pinchRebound: value(settings, "pinchRebound"),
+        sheetCornerAction: channel==="sheet" ? value(settings,"sheetCornerAction") : "auto",
         sheetContactMode: channel==="sheet" ? value(settings,"sheetContactMode") : "auto",
         sheetThreeLeftAction: channel==="sheet" ? value(settings,"sheetThreeLeftAction") : "auto",
         sheetThreeRightAction: channel==="sheet" ? value(settings,"sheetThreeRightAction") : "auto",
