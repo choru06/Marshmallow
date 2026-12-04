@@ -214,7 +214,13 @@ Scope {
         stdout: SplitParser {
             onRead: line => {
                 const value = extras.parse(line);
-                if (extras.awakeRequested && value && value.ready === true) {
+                if (!extras.awakeRequested || !value) return;
+                if (value.expired === true) {
+                    // The helper uses CLOCK_BOOTTIME, so it can expire first
+                    // after a suspend or a wall-clock change.
+                    extras.setAwake(false);
+                    extras.awakeMessage = "설정한 시간이 지나 화면 꺼짐 방지를 해제했습니다.";
+                } else if (value.ready === true) {
                     extras.awake = true;
                     extras.awakeMessage = "";
                     awakeStart.stop();

@@ -88,6 +88,23 @@ Item {
             compare(lease.sentSignals[0], 15);
             stop(lease);
         }
+        function test_helper_awake_expiry_is_not_reported_as_failure() {
+            const lease = process("awakeLease");
+            extras.awakeMinutes = 15;
+            extras.setAwake(true);
+            send(lease, {ready: true});
+            verify(extras.awake);
+            send(lease, {expired: true});
+            verify(!extras.awakeRequested);
+            verify(!extras.awake);
+            compare(extras.awakeDeadline, 0);
+            const message = extras.awakeMessage;
+            verify(message.includes("시간이 지나"));
+            send(lease, {ready: true});
+            stop(lease);
+            compare(extras.awakeMessage, message);
+            verify(!extras.awake);
+        }
         function test_ime_opt_in_selection_and_stale_reply() {
             const ime = extras.ime;
             const worker = process("imeWorker");

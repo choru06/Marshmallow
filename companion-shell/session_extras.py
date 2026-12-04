@@ -215,6 +215,7 @@ def keep_awake(minutes):
     interface = dbus.Interface(bus.get_object(owner, "/ScreenSaver"),
                                service)
     cookie = interface.Inhibit("Marshmallow", "User requested screen idle inhibition", timeout=5)
+    expired = False
     try:
         if not stopping:
             emit({"ready": True})
@@ -222,7 +223,10 @@ def keep_awake(minutes):
         # CLOCK_BOOTTIME includes time spent suspended on Linux.
         clock = lambda: time.clock_gettime(time.CLOCK_BOOTTIME)
         deadline = clock() + minutes * 60 if minutes else None
-        while not stopping and (deadline is None or clock() < deadline):
+        while not stopping:
+            if deadline is not None and clock() >= deadline:
+                expired = True
+                break
             time.sleep(0.25)
             # Compare the unique bus owner; a restarted service has lost its lease.
             if time.monotonic() >= next_check:
@@ -234,6 +238,8 @@ def keep_awake(minutes):
             interface.UnInhibit(cookie, timeout=3)
         except dbus.DBusException:
             pass
+    if expired and not stopping:
+        emit({"expired": True})
 
 
 def local_path(url):
