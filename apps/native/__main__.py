@@ -14,6 +14,7 @@ def main(argv=None):
     modes.add_argument("--light", action="store_true")
     parser.add_argument("--radius", type=int, choices=range(8, 41), metavar="8..40")
     parser.add_argument("--reduced-motion", action="store_true")
+    parser.add_argument("--ai-demo", action="store_true", help="show offline calculator proposal demo")
     options = parser.parse_args(argv)
 
     from PySide6.QtGui import QFontDatabase, QGuiApplication
@@ -33,7 +34,7 @@ def main(argv=None):
             family = families[0] if families else ""
     family = family or app.font().family()
 
-    host = AppHost(options.flavour, options.dark, options.radius, options.reduced_motion, family)
+    host = AppHost(options.flavour, options.dark, options.radius, options.reduced_motion, family, ai_demo=options.ai_demo)
     engine, url = create_engine(options.app, host)
     engine.load(url)
     if not engine.rootObjects():

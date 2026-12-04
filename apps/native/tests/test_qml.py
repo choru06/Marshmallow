@@ -81,6 +81,37 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(self.item("copy").property("enabled"))
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_ai_calculator(self):
+        self.load("calculator")
+        self.window.resize(390, 1100)
+        QTest.qWait(80)
+        field = self.item("expression")
+        field.setProperty("text", "12+1")
+        self.click("toggleAssistant")
+        hello = self.host.intent_hello()
+        scope = hello["sessionId"]
+        revision = self.host.intent_observe(scope)["revision"]
+        self.host.intent_prepare(scope, revision, "calculator.preview", {"expression":"5*6"})
+        QTest.qWait(80)
+        self.assertEqual(field.property("text"), "12+1")
+        self.assertEqual(self.item("proposalText").property("text"), "5*6 = 30")
+        self.click("acceptProposal")
+        self.assertEqual(field.property("text"), "5*6")
+        self.assertEqual(self.item("result").property("text"), "30")
+        self.host.intent_prepare(scope, self.host.intent_observe(scope)["revision"],
+                                 "calculator.preview", {"expression":"8*8"})
+        QTest.qWait(50)
+        self.click("rejectProposal")
+        self.assertEqual(field.property("text"), "5*6")
+        self.host.intent_prepare(scope, self.host.intent_observe(scope)["revision"],
+                                 "calculator.preview", {"expression":"7*7"})
+        field.setProperty("text", "3+4")
+        QTest.qWait(50)
+        self.assertFalse(self.item("proposalText").property("visible"))
+        self.click("toggleAssistant")
+        self.assertFalse(self.host.assistant["active"])
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_gallery(self):
         self.load("gallery")
         self.click("paletteMint")

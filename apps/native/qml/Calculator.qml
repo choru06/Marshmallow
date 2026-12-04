@@ -8,13 +8,12 @@ MallowWindow {
     title: qsTr("마시멜로 계산기")
     width: 390
     height: 620
-    property string answer: ""
-    property string errorText: ""
+    readonly property string answer: host.calculator.answer
+    readonly property string errorText: host.calculator.error
+    onClosing: host.disableAssistant()
 
     function evaluate() {
-        const result = host.calculate(expression.text)
-        answer = result.ok ? result.text : ""
-        errorText = result.error
+        host.evaluateCalculator()
     }
     function key(text) {
         if (text === "AC") {
@@ -73,9 +72,10 @@ MallowWindow {
                         placeholderText: qsTr("예: (128 + 64) × 1.5")
                         Accessible.name: qsTr("계산할 식")
                         onAccepted: root.evaluate()
+                        text: root.host.calculator.expression
                         onTextChanged: {
-                            root.answer = ""
-                            root.errorText = ""
+                            if (text !== root.host.calculator.expression)
+                                root.host.editCalculator(text)
                         }
                         Keys.onEscapePressed: clear()
                     }
@@ -143,6 +143,86 @@ MallowWindow {
                                          : modelData === "AC" ? qsTr("모두 지우기")
                                          : modelData === "=" ? qsTr("계산") : text
                         onClicked: root.key(modelData)
+                    }
+                }
+            }
+            MallowCard {
+                theme: root.theme
+                Layout.fillWidth: true
+                Layout.leftMargin: 12
+                Layout.rightMargin: 12
+                implicitHeight: assistantPanel.implicitHeight + 24
+                ColumnLayout {
+                    id: assistantPanel
+                    anchors.fill: parent
+                    anchors.margins: 12
+                    MallowLabel {
+                        theme: root.theme
+                        text: qsTr("Mallow AI 연결")
+                        heading: true
+                        Layout.fillWidth: true
+                    }
+                    MallowLabel {
+                        theme: root.theme
+                        text: root.host.assistant.active
+                              ? qsTr("5분 동안 계산 제안만 허용합니다. 입력과 결과는 공유하지 않습니다.")
+                              : qsTr("기본 꺼짐 · 승인 전에는 계산기에 변경을 적용하지 않습니다.")
+                        Layout.fillWidth: true
+                    }
+                    MallowButton {
+                        objectName: "toggleAssistant"
+                        theme: root.theme
+                        text: root.host.assistant.active ? qsTr("연결 종료") : qsTr("계산 제안 허용")
+                        Layout.fillWidth: true
+                        onClicked: {
+                            if (root.host.assistant.active) root.host.disableAssistant()
+                            else root.host.enableAssistant()
+                        }
+                    }
+                    MallowButton {
+                        objectName: "demoProposal"
+                        theme: root.theme
+                        visible: root.host.assistant.active && root.host.assistant.demo
+                        enabled: !root.host.assistant.pending.id
+                        Layout.fillWidth: true
+                        text: qsTr("오프라인 예제 제안")
+                        onClicked: root.host.demoProposal()
+                    }
+                    MallowLabel {
+                        theme: root.theme
+                        visible: !!root.host.assistant.pending.id
+                        Layout.fillWidth: true
+                        text: qsTr("AI 계산 제안 (현재 식을 대체합니다)")
+                        font.bold: true
+                    }
+                    MallowLabel {
+                        theme: root.theme
+                        objectName: "proposalText"
+                        visible: !!root.host.assistant.pending.id
+                        Layout.fillWidth: true
+                        text: root.host.assistant.pending.id
+                              ? root.host.assistant.pending.expression + " = " + root.host.assistant.pending.answer : ""
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WrapAnywhere
+                    }
+                    RowLayout {
+                        visible: !!root.host.assistant.pending.id
+                        MallowButton {
+                            theme: root.theme
+                            objectName: "rejectProposal"
+                            Layout.fillWidth: true
+                            text: qsTr("거절")
+                            onClicked: root.host.rejectAssistant(root.host.assistant.pending.id)
+                        }
+                        MallowButton {
+                            theme: root.theme
+                            primary: true
+                            objectName: "acceptProposal"
+                            Layout.fillWidth: true
+                            text: qsTr("적용")
+                            onClicked: root.host.acceptAssistant(root.host.assistant.pending.id,
+                                                                root.host.assistant.pending.baseRevision)
+                        }
                     }
                 }
             }
