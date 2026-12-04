@@ -53,13 +53,6 @@ def runner_command(env):
 def prepare_component(suite, work):
     name = suite.stem[4:]
     shutil.copytree(SHELL, work / "shell")
-    # The standalone window switcher imports this production JS module.
-    # Keep the import in the isolated fixture even if a suite overlays shell files.
-    if name in ("windows", "window_motion"):
-        module = Path("standalone/StandaloneLogic.js")
-        target = work / "shell" / module
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(SHELL / module, target)
     fixtures = QML_TESTS / (name + "-stubs")
     if name == "launcher_search":
         fixtures = QML_TESTS / "launcher"

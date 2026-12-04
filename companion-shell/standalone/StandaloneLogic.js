@@ -20,7 +20,18 @@ function decode(line) {
                     typeof row.active !== "boolean") return null;
             if (v.backend === "ext-toplevel" && (row.active || row.output !== null || (row.workspace !== undefined && row.workspace !== null) || ["minimized","minimizable","maximized","fullscreen","maximizable","fullscreenable","closeable","geometry"].some(key => key in row))) return null;
             seen[row.id] = true;
-            windows.push({id: row.id, appId: row.appId, output: row.output, active: row.active, title: typeof row.title === "string" && row.title ? row.title : row.appId || "창", icon: row.appId, ...(typeof row.minimized === "boolean" ? {minimized: row.minimized} : {}), ...(typeof row.minimizable === "boolean" ? {minimizable: row.minimizable} : {}), ...(typeof row.maximized === "boolean" ? {maximized: row.maximized} : {}), ...(typeof row.fullscreen === "boolean" ? {fullscreen: row.fullscreen} : {}), ...(typeof row.maximizable === "boolean" ? {maximizable: row.maximizable} : {}), ...(typeof row.fullscreenable === "boolean" ? {fullscreenable: row.fullscreenable} : {}), ...(v.backend === "kwin" ? {geometry: validGeometry(row.geometry), closeable: row.closeable === true} : {})});
+            // Qt's QML JavaScript parser does not accept object spread,
+            // even though the same module works under Node.js.
+            const window = {id: row.id, appId: row.appId, output: row.output,
+                            active: row.active, title: typeof row.title === "string" && row.title ? row.title : row.appId || "창",
+                            icon: row.appId};
+            for (const flag of ["minimized", "minimizable", "maximized", "fullscreen", "maximizable", "fullscreenable"])
+                if (typeof row[flag] === "boolean") window[flag] = row[flag];
+            if (v.backend === "kwin") {
+                window.geometry = validGeometry(row.geometry);
+                window.closeable = row.closeable === true;
+            }
+            windows.push(window);
             if (row.appId) counts[row.appId] = (counts[row.appId] || 0) + 1;
             if (row.active) {
                 if (active !== null) return null;
