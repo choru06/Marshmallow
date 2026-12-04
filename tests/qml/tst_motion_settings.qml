@@ -735,6 +735,9 @@ Item {
             clickVisible("motionFrameClear");
             compare(sample.frameReport.count, 0);
             compare(sample.frameExport, "");
+            sample.frameDisplayInvalidated=true;
+            sample.clearFrameReport();
+            compare(sample.frameDisplayInvalidated,false);
         }
         function test_curve_comparison_preserves_baseline_across_recipe_changes() {
             const preview = part("motionPreview");

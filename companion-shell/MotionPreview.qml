@@ -655,7 +655,7 @@ Item {
                 }
                 Text {
                     Layout.fillWidth: true
-                    visible: gesturePreview.frameContextChanged
+                    visible: gesturePreview.frameDisplayInvalidated
                     text: "수집 중 화면 정보 변경: 이번 기록은 제외됩니다."
                     color: preview.theme.berry
                     font.pixelSize: preview.theme.typeScale.caption

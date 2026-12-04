@@ -38,13 +38,13 @@ Item {
     property var frameContext: ({})
     property var lastFrameContext: ({})
     property bool skipFrame: true
-    property bool frameContextChanged: false
+    property bool frameDisplayInvalidated: false
     readonly property var displayContext: Motion.frameDisplayContext(Screen.width,Screen.height,Screen.devicePixelRatio,
         GraphicsInfo.api===GraphicsInfo.Software?"software":GraphicsInfo.api===GraphicsInfo.OpenGL?"opengl":
         GraphicsInfo.api===GraphicsInfo.Vulkan?"vulkan":GraphicsInfo.api===GraphicsInfo.Metal?"metal":
         GraphicsInfo.api===GraphicsInfo.Direct3D11?"d3d11":"unknown")
     readonly property string frameDisplayKey: JSON.stringify(displayContext)
-    onFrameDisplayKeyChanged: if (measuringFrames) frameContextChanged=true
+    onFrameDisplayKeyChanged: if (measuringFrames) frameDisplayInvalidated=true
     readonly property var frameReport: Motion.frameStats(lastFrameIntervals, targetRefresh)
     readonly property string frameExport: Motion.frameReportJSON(lastFrameIntervals, targetRefresh, lastFrameContext)
     readonly property bool measuringFrames: frameProbe.running
@@ -52,6 +52,7 @@ Item {
         if (measuringFrames) return;
         lastFrameIntervals = [];
         lastFrameContext = {};
+        frameDisplayInvalidated = false;
     }
     function noteFrame(ms) {
         if (!Number.isFinite(ms) || ms <= 0 || ms > 10000) return;
@@ -65,7 +66,7 @@ Item {
             if (running) {
                 demo.frameIntervals = [];
                 demo.skipFrame = true;
-                demo.frameContextChanged = false;
+                demo.frameDisplayInvalidated = false;
                 demo.frameContext = {channel: demo.style.channel, scenario: demo.scenario,
                     source: swipe.active ? "drag" : demo.replayingInput ? "recorded" : "curve",
                     playbackRate: swipe.active ? 1 : demo.playbackRate,
@@ -73,7 +74,7 @@ Item {
                     quality: Motion.value(demo.theme,"motionQuality"), inputDevice: swipe.inputDevice};
             } else {
                 // A quick zero-frame gesture must not erase a useful report.
-                if (demo.frameIntervals.length > 0 && !demo.frameContextChanged) {
+                if (demo.frameIntervals.length > 0 && !demo.frameDisplayInvalidated) {
                     demo.lastFrameIntervals = demo.frameIntervals.slice();
                     demo.lastFrameContext = demo.frameContext;
                 }
