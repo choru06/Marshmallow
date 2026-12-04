@@ -47,6 +47,18 @@ class SupervisorTests(unittest.TestCase):
                         client.sendall(value)
                         return client.recv(32)
                 self.assertEqual(request(b"probe\n"),b"ready\n")
+                # SOCK_STREAM has no message boundaries: fragmented valid
+                # requests work, and multiple commands in one frame do not.
+                with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as client:
+                    client.settimeout(2)
+                    client.connect(str(path))
+                    client.sendall(b"pro")
+                    time.sleep(.03)
+                    client.sendall(b"be\n")
+                    self.assertEqual(client.recv(32),b"ready\n")
+                self.assertEqual(request(b"logout\nprobe\n"),b"denied\n")
+                self.assertEqual(request(b"x"*32),b"denied\n")
+                self.assertIsNone(proc.poll())
                 self.assertEqual(request(b"terminate-all\n"),b"denied\n")
                 self.assertIsNone(proc.poll())
                 self.assertEqual(request(b"logout\n"),b"accepted\n")

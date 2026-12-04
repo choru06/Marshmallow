@@ -29,6 +29,24 @@ def runtime_directory(value):
     return path
 
 
+def read_request(connection, timeout=0.25):
+    """Read one bounded newline frame despite arbitrary stream fragmentation."""
+    data = bytearray()
+    expires = time.monotonic() + timeout
+    while len(data) < 32:
+        remaining = expires - time.monotonic()
+        if remaining <= 0:
+            return None
+        connection.settimeout(remaining)
+        chunk = connection.recv(32 - len(data))
+        if not chunk:
+            return None
+        data.extend(chunk)
+        if b"\n" in data:
+            return bytes(data) if data.count(b"\n") == 1 and data.endswith(b"\n") else None
+    return None
+
+
 def supervise(command, runtime):
     runtime = runtime_directory(runtime)
     # tempfile's private directory also prevents stale sockets and PID reuse.
@@ -59,7 +77,7 @@ def supervise(command, runtime):
                             pid, uid, gid = struct.unpack("3i", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
                             if uid != os.getuid():
                                 continue
-                            request = connection.recv(32)
+                            request = read_request(connection)
                             if request == b"probe\n" and not stopping:
                                 connection.sendall(b"ready\n")
                             elif request == b"logout\n" and not stopping:

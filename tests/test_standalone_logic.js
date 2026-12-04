@@ -11,7 +11,7 @@ const base = {version: 1, backend: "hyprland", ok: true, outputs: ["DP-1"], capa
 const row = {id: "0xabc", appId: "firefox", output: "DP-1", active: true};
 test("normalizes counts and active output", () => {
     assert.deepEqual(decode({...base, windows: [row, {...row, id: "0xdef", active: false}]}),
-        {appIds: ["firefox"], appCounts: {firefox: 2}, activeAppId: "firefox", activeOutput: "DP-1", backend: "hyprland", capabilities: ["window-list"], windows: [{...row, title:"firefox", icon:"firefox"}, {...row, id:"0xdef", active:false, title:"firefox", icon:"firefox"}]});
+        {appIds: ["firefox"], appCounts: {firefox: 2}, activeAppId: "firefox", activeOutput: "DP-1", backend: "hyprland", sessionEpoch: 0, capabilities: ["window-list"], windows: [{...row, title:"firefox", icon:"firefox"}, {...row, id:"0xdef", active:false, title:"firefox", icon:"firefox"}]});
 });
 test("rejects stale, malformed or incompatible reports", () => {
     for (const v of [{...base, ok: false}, {...base, version: 2}, {...base, windows: [row, row]}, {...base, windows: [{...row, active: 1}]}])
@@ -171,8 +171,8 @@ test("malformed known device records clear only that service", () => {
 
 
 test("connection epochs are bounded integers and preserved in decoded snapshots", () => {
-    assert.equal(decode({...base,sessionEpoch:1}).sessionEpoch,1);
-    assert.equal(decode(base).sessionEpoch,0);
+    assert.equal(decode({...base,windows:[row],sessionEpoch:1}).sessionEpoch,1);
+    assert.equal(decode({...base,windows:[row]}).sessionEpoch,0);
     for (const epoch of [0,-1,1.5,2147483648,"1",null])
-        assert.equal(decode({...base,sessionEpoch:epoch}),null);
+        assert.equal(decode({...base,windows:[row],sessionEpoch:epoch}),null);
 });
