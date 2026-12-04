@@ -23,6 +23,7 @@ Item {
         property var sessionActions: []
         property bool standaloneMode: false
         property var standaloneDisplays: []
+        property var standaloneScreens: []
         property var targetScreen: ({name:"DP-1"})
         property var notify: null
         property bool quiet: false
@@ -79,6 +80,7 @@ Item {
             scene.sessionActions = [];
             scene.standaloneMode = false;
             scene.standaloneDisplays = [];
+            scene.standaloneScreens = [];
             controls.logoutConfirmation = false;
             scene.notify = null;
             scene.page = "controls";
@@ -341,6 +343,23 @@ Item {
             mouseClick(disclosure);
             compare(glyph.rotation, 90);
             compare(drawer.reveal, 1);
+        }
+        function test_display_layout_uses_logical_geometry_even_without_native_details() {
+            scene.standaloneMode=true;
+            scene.standaloneScreens=[{name:"DP-1",x:0,y:0,width:1280,height:720},
+                {name:"HDMI-A-1",x:-1080,y:-100,width:1080,height:1920}];
+            const map=findChild(controls,"standaloneDisplayLayout");
+            verify(map.visible);
+            const left=findChild(controls,"displayLayout-HDMI-A-1");
+            const right=findChild(controls,"displayLayout-DP-1");
+            verify(left!==null && right!==null);
+            verify(left.x<right.x && left.height>right.height);
+            verify(findChild(controls,"standaloneDisplayFallback-HDMI-A-1")!==null);
+            scene.standaloneDisplays=[{name:"DP-1",width:2560,height:1440,scale:2,refreshHz:60,transform:"normal"}];
+            tryVerify(()=>findChild(controls,"standaloneDisplayFallback-DP-1")===null);
+            scene.standaloneScreens=[scene.standaloneScreens[0]];
+            tryVerify(()=>findChild(controls,"displayLayout-HDMI-A-1")===null);
+            compare(scene.actions.length,0);
         }
         function test_standalone_display_information_is_read_only_and_hides_kde_routes() {
             scene.standaloneMode = true;

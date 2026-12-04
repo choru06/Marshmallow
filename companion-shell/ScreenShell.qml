@@ -370,6 +370,8 @@ Scope {
     readonly property bool standaloneWindowBusy: standaloneMonitor && taskMonitor.actionBusy
     readonly property var standaloneWorkspaces: standaloneMonitor ? taskMonitor.workspaces : []
     readonly property var standaloneDisplays: standaloneMonitor ? taskMonitor.displays : []
+    readonly property var standaloneScreens: standaloneMode ? Quickshell.screens.map(screen=>({
+        name:screen.name,x:screen.x,y:screen.y,width:screen.width,height:screen.height})) : []
     readonly property bool canCloseApps: !!taskMonitor && typeof taskMonitor.closeApp === "function" && (!standaloneMonitor || taskMonitor.canClose)
     readonly property rect outputRect: Qt.rect(Number(targetScreen.x) || 0, Number(targetScreen.y) || 0,
                                                Number(targetScreen.width) || 0, Number(targetScreen.height) || 0)

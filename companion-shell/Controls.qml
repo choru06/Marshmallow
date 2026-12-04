@@ -5,6 +5,7 @@ import QtQuick.Layouts
 import Quickshell
 import "icons/Fluent.js" as Fluent
 import "Format.js" as Format
+import "standalone/StandaloneLogic.js" as Standalone
 
 Item {
     id: controls
@@ -33,6 +34,9 @@ Item {
     readonly property bool hasBrightness: !!device && typeof device.brightness === "number" && Number.isFinite(device.brightness)
     readonly property var modules: stateModel.standaloneMode === true ? [] : stateModel.modules || []
     readonly property var displays: stateModel.standaloneMode === true ? (stateModel.standaloneDisplays || []) : []
+    readonly property var displayLayout: Standalone.screenLayout(stateModel.standaloneMode === true ? (stateModel.standaloneScreens || []) : [])
+    readonly property string currentDisplay: stateModel.targetScreen ? String(stateModel.targetScreen.name) : ""
+    function displayGeometry(name) { return displayLayout.find(row=>row.name===name) || null; }
     readonly property var sessionActions: stateModel.sessionActions || []
     property bool logoutConfirmation: false
     Timer { id: logoutDeadline; interval: 15000; onTriggered: controls.logoutConfirmation = false }
@@ -1079,13 +1083,73 @@ Item {
                         anchors.right: parent.right
                         anchors.verticalCenter: parent.verticalCenter
                         anchors.margins: 14
-                        text: controls.displays.length ? qsTr("연결된 디스플레이 · %1개").arg(controls.displays.length)
+                        text: controls.displayLayout.length || controls.displays.length
+                            ? qsTr("연결된 디스플레이 · %1개").arg(controls.displayLayout.length || controls.displays.length)
                             : qsTr("디스플레이 정보 · 현재 컴포지터에서 세부 정보를 제공하지 않습니다.")
                         wrapMode: Text.Wrap
                         color: controls.theme.ink
                         font.family: controls.theme.fontFamily
                         font.pixelSize: controls.theme.typeScale.control
                         Accessible.role: Accessible.Heading
+                    }
+                }
+                Item {
+                    id: displayMap
+                    objectName: "standaloneDisplayLayout"
+                    Layout.fillWidth: true
+                    visible: controls.displayLayout.length > 0
+                    implicitHeight: visible ? 154 : 0
+                    Accessible.role: Accessible.Graphic
+                    Accessible.name: qsTr("디스플레이 논리적 배치")
+                    readonly property var preview: Standalone.layoutPreview(controls.displayLayout,width,height,12)
+                    Repeater {
+                        model: displayMap.preview
+                        Rectangle {
+                            required property var modelData
+                            objectName: "displayLayout-" + modelData.name
+                            x: modelData.x; y: modelData.y
+                            width: modelData.width; height: modelData.height
+                            radius: Math.min(8,width/4,height/4)
+                            color: modelData.name === controls.currentDisplay ? controls.theme.card : "transparent"
+                            border.color: modelData.name === controls.currentDisplay ? controls.theme.ink : controls.theme.secondary
+                            border.width: modelData.name === controls.currentDisplay ? 2 : 1
+                            clip: true
+                            Text {
+                                anchors.centerIn: parent
+                                width: Math.max(0,parent.width-8)
+                                text: modelData.name
+                                textFormat: Text.PlainText
+                                horizontalAlignment: Text.AlignHCenter
+                                elide: Text.ElideRight
+                                color: controls.theme.ink
+                                font.family: controls.theme.fontFamily
+                                font.pixelSize: 11
+                                visible: parent.width>=24 && parent.height>=16
+                            }
+                        }
+                    }
+                }
+                Repeater {
+                    model: controls.displayLayout.filter(row=>!controls.displays.some(detail=>detail.name===row.name))
+                    Item {
+                        required property var modelData
+                        objectName: "standaloneDisplayFallback-" + modelData.name
+                        Layout.fillWidth: true
+                        implicitHeight: fallbackInfo.implicitHeight + 20
+                        Text {
+                            id: fallbackInfo
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.margins: 14
+                            text: modelData.name + (modelData.name===controls.currentDisplay ? qsTr(" · 이 화면") : "")
+                                + "\n" + qsTr("논리 크기 %1 × %2 · 위치 (%3, %4)").arg(modelData.width).arg(modelData.height).arg(modelData.x).arg(modelData.y)
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            color: controls.theme.secondary
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.caption
+                        }
                     }
                 }
                 Repeater {
@@ -1119,6 +1183,16 @@ Item {
                                     + (modelData.scaleKind === "integer-buffer" ? qsTr(" · 버퍼 배율 %1×").arg(modelData.scale)
                                         : qsTr(" · %1%").arg(Math.round(modelData.scale * 100)))
                                     + (modelData.transform && modelData.transform !== "normal" ? qsTr(" · 변환 %1").arg(modelData.transform) : "")
+                                color: controls.theme.secondary
+                                font.family: controls.theme.fontFamily
+                                font.pixelSize: controls.theme.typeScale.caption
+                                wrapMode: Text.Wrap
+                            }
+                            Text {
+                                readonly property var geometry: controls.displayGeometry(modelData.name)
+                                visible: geometry !== null
+                                Layout.fillWidth: true
+                                text: geometry ? qsTr("논리 크기 %1 × %2 · 위치 (%3, %4)").arg(geometry.width).arg(geometry.height).arg(geometry.x).arg(geometry.y) : ""
                                 color: controls.theme.secondary
                                 font.family: controls.theme.fontFamily
                                 font.pixelSize: controls.theme.typeScale.caption

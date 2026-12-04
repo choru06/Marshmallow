@@ -278,3 +278,14 @@ test("flat auxiliary rows compare by ordered values, not JS object identity",()=
     assert.equal(context.sameRows(a,[{...a[0],extra:0},a[1]]),false);
     assert.equal(context.sameRows(a,[]),false);
 });
+
+
+test("display topology preview preserves negative positions, orientation and aspect",()=>{
+    const rows=context.screenLayout([{name:"right",x:0,y:0,width:1920,height:1080},{name:"left",x:-1080,y:-100,width:1080,height:1920},{name:"bad",x:0,y:0,width:0,height:1}]);
+    assert.equal(rows.length,2);assert.equal(rows[0].name,"left");
+    const p=context.layoutPreview(rows,300,150,12);
+    assert.ok(p[0].x<p[1].x && p[0].y<p[1].y);
+    assert.ok(Math.abs(p[0].width/p[0].height-1080/1920)<1e-9);
+    assert.ok(p.every(r=>r.x>=0 && r.y>=0 && r.x+r.width<=300.000001 && r.y+r.height<=150.000001));
+    assert.equal(context.layoutPreview(rows,10,10,12).length,0);
+});

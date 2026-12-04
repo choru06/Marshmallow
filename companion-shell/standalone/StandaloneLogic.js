@@ -119,6 +119,30 @@ function validGeometry(g) {
     if (!g || !["x","y","width","height"].every(k => Number.isFinite(g[k])) || g.width <= 0 || g.height <= 0) return null;
     return {x:g.x,y:g.y,width:g.width,height:g.height};
 }
+// Geometry comes from the shell's live screen objects, not physical modes.
+function screenLayout(screens) {
+    const rows=[], names=new Set();
+    for (const screen of screens || []) {
+        if (!screen || typeof screen.name !== "string" || !screen.name || screen.name.length>128
+                || names.has(screen.name) || ![screen.x,screen.y,screen.width,screen.height].every(Number.isFinite)
+                || screen.width<=0 || screen.height<=0 || Math.abs(screen.x)>1000000 || Math.abs(screen.y)>1000000
+                || screen.width>1000000 || screen.height>1000000) continue;
+        names.add(screen.name);
+        rows.push({name:screen.name,x:screen.x,y:screen.y,width:screen.width,height:screen.height});
+        if (rows.length>=128) break;
+    }
+    return rows.sort((a,b)=>a.x-b.x || a.y-b.y || a.name.localeCompare(b.name));
+}
+function layoutPreview(rows,width,height,padding) {
+    if (!rows.length || width<=2*padding || height<=2*padding) return [];
+    const left=Math.min(...rows.map(r=>r.x)), top=Math.min(...rows.map(r=>r.y));
+    const right=Math.max(...rows.map(r=>r.x+r.width)), bottom=Math.max(...rows.map(r=>r.y+r.height));
+    const scale=Math.min((width-2*padding)/(right-left),(height-2*padding)/(bottom-top));
+    if (!Number.isFinite(scale) || scale<=0) return [];
+    const x0=(width-(right-left)*scale)/2, y0=(height-(bottom-top)*scale)/2;
+    return rows.map(r=>({name:r.name,x:x0+(r.x-left)*scale,y:y0+(r.y-top)*scale,
+        width:r.width*scale,height:r.height*scale}));
+}
 function outputForGeometry(g, screens) {
     if (!g) return "";
     let best="", area=0;
