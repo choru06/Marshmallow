@@ -43,8 +43,13 @@ REA나 폐쇄 바이너리 없이 공개 소스, 공식 API, 명세 및 마시�
 | [35 Landlock 지원 탐지](LANDLOCK-RUNTIME-CAPABILITY.ko.md) | 실제 ABI probe ENOSYS, child no_new_privs=1 | AI-B05: 지원 환경에서 실제 enforcement |
 | [36 pidfd 프로세스 수명](PROCESS-SUPERVISION-PIDFD.ko.md) | 실제 child 정상/오류 종료 및 SIGTERM | REC-P01–04: systemd 및 실제 서비스 supervision |
 | [37 PSS/RSS 계측](MEMORY-PSS-BASELINE-FIXTURE.ko.md) | 실제 32MiB child 할당 전후 smaps_rollup | RES-M01–03: 실제 shell/GPU 및 장시간 측정 |
+| [38 실제 두 프로세스 AI IPC](AI-PROCESS-TRANSPORT-FIXTURE.ko.md) | #15 serve/#16 CalculatorSession 별도 child, 15/15 | AI-I02/I03: 실제 인증·UI 및 timeout/비동기 transport |
+| [39 서명 및 테마 게시](THEME-STAGING-SIGNED-PUBLISH.ko.md) | 실제 Ed25519 및 renameat2 no-clobber 5개 사례 | EXT-Z02/Z04: 전체 검증기·TUF 및 복구 |
+| [40 D-Bus owner 수명](DBUS-OWNER-LIFETIME-FIXTURE.ko.md) | 실제 private bus, 두 연결, owner 교체/종료 | SYS-01: 실제 signal/late reply 및 장치 서비스 |
+| [41 MallowKit 디자인 토큰](MALLOWKIT-TOKEN-SOURCE-VERIFICATION.ko.md) | 원본 4개 blob 일치, 실제 theme_snapshot 54개 및 대비 | KIT-T01–04: semantic role·QML·SettingsSchema 연동 |
+| [42 Mallow Compat #18](MALLOW-COMPAT-PHASE0-REVIEW.ko.md) | 신규 planner/CLI/tests 정적 분석 및 실제 GitHub CI 조회 | COMPAT-T01–05: 실행 identity·catalog·실제 호환성 |
 
-**[다음 기술 연구 백로그](NEXT-RESEARCH-BACKLOG.ko.md)** — 17개 공개 연구 후보 및 이번 후속 검증 이후의 상태 및 7차 연구 후 남은 과제의 우선순위/환경/완료 증거 및 나중에 REA가 유용할 수 있는 상용 기술 후보.
+**[다음 기술 연구 백로그](NEXT-RESEARCH-BACKLOG.ko.md)** — 17개 공개 연구 후보 및 이번 후속 검증 이후의 상태 및 8차 연구 후 남은 과제의 우선순위/환경/완료 증거 및 나중에 REA가 유용할 수 있는 상용 기술 후보.
 
 ## 착수 순서
 
