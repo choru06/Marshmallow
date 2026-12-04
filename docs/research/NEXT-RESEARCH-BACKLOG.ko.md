@@ -2,7 +2,7 @@
 
 2026-12-04 · [상위 전략](../OS-TECHNOLOGY-STRATEGY.ko.md) · [연구 목록](README.ko.md)
 
-현재까지 42개 후속 연구는 공개 자료와 기존 소스, 제한된 산술/합성/로컬 fixture를 비교했다. 본 문서는 다음 연구 후보와 착수/중단 기준이며, 아래 진행 기록으로 완료 수준을 구분한다. 실제 구현·벤치마크를 완료했다고 표시하지 않는다.
+현재까지 47개 후속 연구는 공개 자료와 기존 소스, 제한된 산술/합성/로컬 fixture를 비교했다. 본 문서는 다음 연구 후보와 착수/중단 기준이며, 아래 진행 기록으로 완료 수준을 구분한다. 실제 구현·벤치마크를 완료했다고 표시하지 않는다.
 
 ## 1. 다음 연구 순위 — REA 없이 진행 가능
 
@@ -97,6 +97,18 @@
 | [신규 #18](MALLOW-COMPAT-PHASE0-REVIEW.ko.md) | core/CLI/tests 정적 검토, compatibility-contract CI success, 공통 failure | 실제 plan identity 및 engine compatibility, 전체 CI baseline |
 
 다음 연구는 (1) #18 실제 원본 offline tests 및 plan 이후 파일/엔진 identity 변경 fixture, (2) #15/#16 private pipe fixture의 timeout/EOF/oversized/worker restart/approval revocation, (3) MallowKit의 실제 SettingsSchema/ThemeSnapshot mapping 및 libcosmic 세부 코드, (4) D-Bus NameOwnerChanged/late reply 실험, (5) 실제 검색 multi-scope/scan 중 rename/overflow 및 persistent FTS, (6) TUF client/metadata expiry/rollback과 package staging fault injection, (7) #14 최신 head 및 공통 CI 실패 원인 분석. #18의 신규 adapter가 기존 연구 11을 구현하기 시작했으므로 중복 planner 작성은 피한다. 물리 GPU/Wayland/IME 및 강제 격리는 실제 환경에서 계속 별도 검증한다.
+
+## 2.6. 9차 연구 진행 상태
+
+| 연구 | 확보한 증거 | 다음 gate |
+| --- | --- | --- |
+| [Compat 실행 대상](COMPAT-PLAN-IDENTITY-FIXTURE.ko.md) | 실제 #18 core.py blob 일치, 12/12, 동일 경로 교체 후 Plan 동일 | 사용자 승인 대상 identity, exact app ref, 실제 엔진 |
+| [Compat 메모리/유휴 정책](COMPAT-RESOURCE-HEADROOM-FIXTURE.ko.md) | 실제 resources.py blob 일치, 18/18, host available 4743 MiB vs cgroup max-current 3532.38 MiB | cgroup ancestor/namespace, actual runtime supervisor와 계측 |
+| [AI IPC 장애](AI-IPC-FAILURE-RECOVERY-FIXTURE.ko.md) | 실제 #15 child 12/12 (부분 frame, EOF, restart, old token, fatal oversize), 지연 합성 child | #15/#16의 authenticated async transport 및 timeout unknown outcome |
+| [CI 공통 실패](CI-BASELINE-FAILURE-TRIAGE.ko.md) | 세 head에서 동일 실패 signature, 원본 DND test/helper 및 #10/#12 수정 후보 비교 | 실제 통합 후보에서 DND/DeviceState/QML loop 및 전체 CI |
+| [D-Bus 신호](DBUS-NAME-OWNER-SIGNAL-FIXTURE.ko.md) | private bus에서 실제 NameOwnerChanged 4개 관측 | 실제 late reply와 bus restart, typed library subscription |
+
+다음 권고 순서: (1) #10/#12의 공통 수정 후보를 실제 통합 후보에서 검증하고 QML binding cycle 원인 파악, (2) #18 compatibility planner와 앱 인벤토리의 identity/version/실제 상태 계약 및 engine별 테스트, (3) cgroup v2 ancestor/read-only resource capability와 supervisor lease, (4) #15/#16 typed request/response async 장애 복구, (5) 검색 다중 scope와 scan 중 mutation/reconciliation, (6) theme staging fault injection 및 TUF 검증 라이브러리, (7) 최신 #14 head의 실제 diff와 capability 및 기존 연구 대조. 공통 CI 실패를 해결하는 production PR의 작업은 #17 연구 문서와 분리한다. 실제 hardware/Wayland/IME/강제 격리 및 실제 호환 엔진 환경은 여전히 별도 gate다.
 
 ## 3. 공개 소스 연구의 깊이를 올리는 방식
 
