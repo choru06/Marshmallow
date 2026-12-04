@@ -381,6 +381,9 @@ FocusScope {
         readonly property bool corner: motion.resolved.sheetContactMode==="corner"
         readonly property var placement: Gesture.contactPadGeometry(view.width,view.height,panel.x,panel.width,view.inset,corner)
         readonly property bool useLeft: placement.left
+        readonly property real sensitivity: corner ? motion.resolved.sheetCornerSensitivity
+            : triple ? motion.resolved.sheetThreeSensitivity : motion.resolved.sheetPairSensitivity
+        onSensitivityChanged: abort()
         readonly property string inAction: corner ? "auto" : triple ? motion.resolved.sheetThreeLeftAction : motion.resolved.sheetPinchInAction
         readonly property string outAction: corner ? motion.resolved.sheetCornerAction : triple ? motion.resolved.sheetThreeRightAction : motion.resolved.sheetPinchOutAction
         function available(action) {
@@ -422,8 +425,8 @@ FocusScope {
         function update(points) {
             if (!ready) { abort(); return; }
             const contacts=Array.from(points,p=>({id:p.pointId,x:p.x,y:p.y}));
-            const next=corner ? Gesture.cornerUpdate(session,contacts,useLeft?1:-1,width,height)
-                : triple ? Gesture.tripleUpdate(session,contacts) : Gesture.pairUpdate(session,contacts);
+            const next=corner ? Gesture.cornerUpdate(session,contacts,useLeft?1:-1,width,height,sensitivity)
+                : triple ? Gesture.tripleUpdate(session,contacts,sensitivity) : Gesture.pairUpdate(session,contacts,sensitivity);
             session=next;
             if(next.action<0 && inAvailable) dispatch(inAction);
             else if(next.action>0 && outAvailable) dispatch(outAction);

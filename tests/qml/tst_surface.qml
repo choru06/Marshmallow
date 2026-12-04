@@ -200,6 +200,27 @@ Item {
             touch.release(0,pad,x-10,y).release(1,pad,x+10,y).commit();
             compare(state.page,"appearance");
         }
+        function test_local_pair_sensitivity_is_live_and_cancels_old_session() {
+            const pad=findChild(surface,"sheetPairPad");
+            theme.reducedMotion=true;
+            theme.motionOverrides={sheetPinchInAction:"close",sheetPairSensitivity:1.5};
+            tryCompare(pad,"visible",true);
+            compare(pad.sensitivity,1.5);
+            const x=pad.width/2,y=pad.height/2;
+            let touch=touchEvent(pad);
+            touch.press(0,pad,x-30,y).press(1,pad,x+30,y).commit();
+            touch.move(0,pad,x-21,y).move(1,pad,x+21,y).commit();
+            tryCompare(pad,"candidate",-1);
+            theme.motionOverrides={sheetPinchInAction:"close",sheetPairSensitivity:0.75};
+            touch.release(0,pad,x-21,y).release(1,pad,x+21,y).commit();
+            compare(state.page,"controls");
+            touch=touchEvent(pad);
+            touch.press(0,pad,x-30,y).press(1,pad,x+30,y).commit();
+            touch.move(0,pad,x-21,y).move(1,pad,x+21,y).commit();
+            compare(pad.candidate,0);
+            touch.release(0,pad,x-21,y).release(1,pad,x+21,y).commit();
+            compare(state.page,"controls");
+        }
         function test_local_corner_pad_never_overlaps_panel_and_commits_on_release() {
             const pad=findChild(surface,"sheetPairPad");
             theme.reducedMotion=true;

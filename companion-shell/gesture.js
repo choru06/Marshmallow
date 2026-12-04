@@ -67,7 +67,18 @@ function pairIdle() {
 function pairBlocked() {
     return {stage: "blocked", ids: [], initial: 0, progress: 0, candidate: 0, action: 0};
 }
-function pairUpdate(previous, points) {
+// Separate local gesture factors. No flick, smoothing or spring parameter
+// changes these decisions. Higher sensitivity reduces only travel detents.
+function localSensitivity(value) {
+    return typeof value==="number" && Number.isFinite(value)?Math.max(0.75,Math.min(1.5,value)):1;
+}
+function localDetents(kind,sensitivity,initialSpan) {
+    var factor=localSensitivity(sensitivity);
+    if(kind==="pair") return {distance:Math.max(24,Number.isFinite(initialSpan)?initialSpan*0.28:0)/factor};
+    if(kind==="three") return {distance:40/factor,individual:28/factor};
+    return {distance:28/factor};
+}
+function pairUpdate(previous, points, sensitivity) {
     var old = previous || pairIdle();
     var n = points.length;
     if (!n) {
@@ -101,7 +112,7 @@ function pairUpdate(previous, points) {
         return {stage: "tracking", ids: ids, initial: span, progress: 0, candidate: 0, action: 0};
     }
     var change = span-old.initial;
-    var detent = Math.max(24, old.initial*0.28);
+    var detent = localDetents("pair",sensitivity,old.initial).distance;
     var progress = Math.max(-1, Math.min(1, change/detent));
     return {stage: "tracking", ids: ids, initial: old.initial, progress: progress,
         candidate: change <= -detent ? -1 : change >= detent ? 1 : 0, action: 0};
@@ -110,7 +121,7 @@ function pairUpdate(previous, points) {
 // Three-finger local horizontal swipe. Separate from pinch so an extra
 // contact can never promote an already tracking two-finger gesture.
 // Reject replacement, partial release/regrab, diagonal travel and spread.
-function tripleUpdate(previous, points) {
+function tripleUpdate(previous, points, sensitivity) {
     var old=previous||pairIdle(),n=points.length;
     if(!n) {
         var result=pairIdle();
@@ -148,14 +159,15 @@ function tripleUpdate(previous, points) {
     // cannot trigger this swipe; the candidate can return to neutral.
     var coherent=dx.every(function(v,i){return Math.abs(v-x)<=18&&Math.abs(dy[i]-y)<=18;});
     var horizontal=Math.abs(y)<=Math.max(16,Math.abs(x)*0.45);
-    var sign=x<0?-1:1, candidate=coherent&&horizontal&&Math.abs(x)>=40
-        && dx.every(function(v){return v*sign>=28;})?sign:0;
-    return Object.assign({},old,{progress:Math.max(-1,Math.min(1,x/40)),candidate:candidate,action:0});
+    var detents=localDetents("three",sensitivity),sign=x<0?-1:1;
+    var candidate=coherent&&horizontal&&Math.abs(x)>=detents.distance
+        && dx.every(function(v){return v*sign>=detents.individual;})?sign:0;
+    return Object.assign({},old,{progress:Math.max(-1,Math.min(1,x/detents.distance)),candidate:candidate,action:0});
 }
 
 // Explicit local corner target only. The caller owns the painted region;
 // this policy never observes screen edges or another app's input.
-function cornerUpdate(previous,points,inward,width,height) {
+function cornerUpdate(previous,points,inward,width,height,sensitivity) {
     var old=previous||pairIdle();
     if(!points.length){
         var result=pairIdle();
@@ -175,8 +187,9 @@ function cornerUpdate(previous,points,inward,width,height) {
     if(old.ids[0]!==p.id) return pairBlocked();
     var x=(p.x-old.origin.x)*inward,y=old.origin.y-p.y;
     if(!Number.isFinite(x)||!Number.isFinite(y)) return pairBlocked();
-    var progress=Math.max(0,Math.min(1,Math.min(x,y)/28));
-    var candidate=x>=28&&y>=28&&x<=2*y&&y<=2*x?1:0;
+    var detent=localDetents("corner",sensitivity).distance;
+    var progress=Math.max(0,Math.min(1,Math.min(x,y)/detent));
+    var candidate=x>=detent&&y>=detent&&x<=2*y&&y<=2*x?1:0;
     return Object.assign({},old,{progress:progress,candidate:candidate,action:0});
 }
 // Keep the target outside the entire logical panel, with an inset on both

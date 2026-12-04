@@ -55,7 +55,8 @@ Item {
     }
     function inputControl(key) {
         return key === "gestureDistanceSensitivity" || key === "gestureFlickSensitivity" || key === "gestureHoldDuration"
-            || /^gestureTouch(?:pad)?(?:Distance|Flick)Factor$/.test(key);
+            || /^gestureTouch(?:pad)?(?:Distance|Flick)Factor$/.test(key)
+            || /^sheet(?:Pair|Three|Corner)Sensitivity$/.test(key);
     }
     function formatValue(value, unit) {
         return Number(Number(value).toFixed(2)) + (unit || "");

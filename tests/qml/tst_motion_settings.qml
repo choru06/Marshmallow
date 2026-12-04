@@ -893,6 +893,26 @@ Item {
             compare(sample.style.resolved.motionBlur, 0);
             compare(loader.active, false);
         }
+        function test_local_sensitivity_is_editable_without_spatial_motion() {
+            config.setOption("reducedMotion",true);
+            config.setMotionOption("sheetThreeSensitivity",0.75);
+            settleSettings();
+            const preview=part("motionPreview");
+            preview.mode="gesture"; preview.gestureKind="local";
+            const stage=part("motionLocalGesturePractice");
+            stage.kind="three";
+            show(stage);
+            compare(stage.sensitivity,0.75);
+            fuzzyCompare(stage.distanceDetent,40/0.75,0.000001);
+            verify(part("motion-sheetThreeSensitivity").enabled);
+            stage.simulate();
+            compare(stage.result,1);
+            config.setMotionOption("sheetThreeSensitivity",1.5);
+            settleSettings();
+            fuzzyCompare(stage.distanceDetent,40/1.5,0.000001);
+            stage.simulate();
+            compare(stage.result,1);
+        }
         function test_local_gesture_practice_uses_real_release_policy_without_actions() {
             const preview=part("motionPreview");
             preview.mode="gesture";

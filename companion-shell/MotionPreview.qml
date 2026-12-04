@@ -365,6 +365,10 @@ Item {
                 readonly property bool touchReady: visible && preview.theme.touchGesturesEnabled !== false
                     && width>=168 && height>=144
                 readonly property var recipe: Motion.resolve(preview.theme,"sheet")
+                readonly property real sensitivity: kind==="corner"?recipe.sheetCornerSensitivity
+                    : kind==="three"?recipe.sheetThreeSensitivity:recipe.sheetPairSensitivity
+                readonly property real distanceDetent: Gesture.localDetents(kind,sensitivity,session.initial).distance
+                onSensitivityChanged: if(ready) abort()
                 function abort() {
                     // Do not allow a mode or policy edit to promote an
                     // existing contact sequence into the new recognizer.
@@ -385,8 +389,8 @@ Item {
                 function update(points) {
                     contactCount=points.length;
                     if(!touchReady) { abort(); return; }
-                    const next=kind==="corner"?Gesture.cornerUpdate(session,points,1,width,height)
-                        : kind==="three"?Gesture.tripleUpdate(session,points):Gesture.pairUpdate(session,points);
+                    const next=kind==="corner"?Gesture.cornerUpdate(session,points,1,width,height,sensitivity)
+                        : kind==="three"?Gesture.tripleUpdate(session,points,sensitivity):Gesture.pairUpdate(session,points,sensitivity);
                     session=next;
                     if(points.length && session.stage==="waiting") result=0;
                     if(next.action!==0){ result=next.action; completed++; }
@@ -395,13 +399,13 @@ Item {
                     if(!touchReady||contactCount>0) return;
                     abort();
                     simulated=true;
-                    const x=width/2-24,y=height/2;
+                    const x=width/2-36,y=height/2;
                     if(kind==="corner"){
                         update([{id:0,x:16,y:height-16}]);
                         update([{id:0,x:58,y:height-58}]);
                     }else if(kind==="three"){
                         update([{id:0,x:x-24,y:y},{id:1,x:x+24,y:y},{id:2,x:x,y:y+24}]);
-                        update([{id:0,x:x+26,y:y},{id:1,x:x+74,y:y},{id:2,x:x+50,y:y+24}]);
+                        update([{id:0,x:x+36,y:y},{id:1,x:x+84,y:y},{id:2,x:x+60,y:y+24}]);
                     }else{
                         update([{id:0,x:x-30,y:y},{id:1,x:x+30,y:y}]);
                         update([{id:0,x:x-10,y:y},{id:1,x:x+10,y:y}]);
@@ -420,7 +424,9 @@ Item {
                     width: parent.width-16
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap
-                    text: practice.kind==="corner"?"왼쪽 아래에서 오른쪽 위로":practice.kind==="three"?"세 손가락을 함께 좌우로":"두 손가락을 오므리거나 벌리기"
+                    text: (practice.kind==="corner"?"왼쪽 아래에서 오른쪽 위로":practice.kind==="three"?"세 손가락을 함께 좌우로":"두 손가락을 오므리거나 벌리기")
+                        + "\n판정 거리 " + Math.round(practice.distanceDetent*10)/10 + "px"
+                        + (practice.kind==="pair" && practice.session.stage!=="tracking"?" 이상":"")
                     color: preview.theme.ink
                     font.family: preview.theme.fontFamily
                     font.pixelSize: preview.theme.typeScale.caption

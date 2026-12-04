@@ -6,7 +6,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const source = fs.readFileSync(path.join(__dirname,"../companion-shell/gesture.js"),"utf8");
-const G = new Function(source.replace(/^\.pragma library\s*/,"")+"\nreturn {pairIdle,pairBlocked,pairUpdate,tripleUpdate,cornerUpdate,contactPadGeometry};")();
+const G = new Function(source.replace(/^\.pragma library\s*/,"")+"\nreturn {pairIdle,pairBlocked,pairUpdate,tripleUpdate,cornerUpdate,contactPadGeometry,localSensitivity,localDetents};")();
 
 function exercise(seed,count,iterations) {
     const update=count===2?G.pairUpdate:G.tripleUpdate;
@@ -113,4 +113,29 @@ test("corner diagonal is mirrored, release-only and cancels on contact changes",
     }
     assert.equal(tested,392);
     console.log("corner sessions",{tested,committed});
+});
+
+test("local sensitivity detents are bounded and independent of cancellation",()=>{
+    let tested=0;
+    for(const factor of [.25,.75,.8,1,1.2,1.5,10,NaN,undefined])
+    for(const kind of ["pair","three","corner"])
+    for(let distance=0;distance<=80;distance++){
+        const f=G.localSensitivity(factor);
+        const base=kind==="pair"?[{id:0,x:20,y:40},{id:1,x:80,y:40}]
+            :kind==="three"?[0,1,2].map(i=>({id:i,x:30+i*30,y:40})): [{id:0,x:12,y:84}];
+        const update=(s,points)=>kind==="pair"?G.pairUpdate(s,points,factor)
+            :kind==="three"?G.tripleUpdate(s,points,factor):G.cornerUpdate(s,points,1,96,96,factor);
+        const next=base.map((p,i)=>({...p,x:p.x+(kind==="pair"?(i===0?-distance/2:distance/2):distance),
+            y:p.y-(kind==="corner"?distance:0)}));
+        let s=update(G.pairIdle(),base);
+        s=update(s,next);
+        const expected=distance>=(kind==="pair"?24:kind==="three"?40:28)/f?1:0;
+        assert.equal(s.candidate,expected);
+        assert.equal(s.action,0);
+        assert.equal(update(s,[]).action,expected);
+        assert.equal(update(update(s,[...next,{id:99,x:0,y:0}]),[]).action,0);
+        tested++;
+    }
+    assert.equal(tested,2187);
+    console.log("local sensitivity",{tested});
 });

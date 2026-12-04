@@ -353,6 +353,23 @@ Item {
             compare(Gesture.deviceSensitivity(1.5, 0.75, "touch", factors), {distance: 1.5, flick: 0.75});
             compare(Gesture.deviceSensitivity(NaN, Infinity, "touch", {touchDistance: NaN}), {distance: 1, flick: 1});
         }
+        function test_local_sensitivity_changes_distance_not_contact_guards() {
+            compare(Gesture.localDetents("pair",1,60).distance,24);
+            compare(Gesture.localDetents("three",1).distance,40);
+            compare(Gesture.localDetents("corner",1).distance,28);
+            compare(Gesture.localSensitivity(NaN),1);
+            compare(Gesture.localSensitivity(100),1.5);
+            compare(Gesture.localSensitivity(0),0.75);
+            const start=[{id:0,x:20,y:40},{id:1,x:80,y:40}];
+            const moved=[{id:0,x:29,y:40},{id:1,x:71,y:40}];
+            for(const factor of [0.75,1,1.5]){
+                let p=Gesture.pairUpdate(Gesture.pairIdle(),start,factor);
+                p=Gesture.pairUpdate(p,moved,factor);
+                compare(p.candidate,factor===1.5?-1:0);
+                compare(Gesture.pairUpdate(p,[],factor).action,p.candidate);
+                compare(Gesture.pairUpdate(Gesture.pairUpdate(p,[...moved,{id:2,x:50,y:60}],factor),[],factor).action,0);
+            }
+        }
         function test_local_corner_requires_inward_diagonal_and_release() {
             const start={id:1,x:12,y:84},end={id:1,x:55,y:41};
             let state=Gesture.cornerUpdate(Gesture.pairIdle(),[start],1,96,96);
