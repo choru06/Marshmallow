@@ -203,11 +203,13 @@ var choices = [
     ] },
     { key: "dockSwipeUpAction", label: "독 위쪽 스와이프 동작", options: [
         { id: "auto", label: "앱 보관함 (기본)" }, { id: "windows", label: "열린 창" },
-        { id: "controls", label: "제어 센터" }, { id: "none", label: "동작 없음" }
+        { id: "controls", label: "제어 센터" }, { id: "workspacePrevious", label: "이전 작업 공간" },
+        { id: "workspaceNext", label: "다음 작업 공간" }, { id: "none", label: "동작 없음" }
     ] },
     { key: "dockSwipeDownAction", label: "독 아래쪽 스와이프 동작", options: [
         { id: "auto", label: "독 숨기기 (기본)" }, { id: "apps", label: "앱 보관함" },
         { id: "windows", label: "열린 창" }, { id: "controls", label: "제어 센터" },
+        { id: "workspacePrevious", label: "이전 작업 공간" }, { id: "workspaceNext", label: "다음 작업 공간" },
         { id: "none", label: "동작 없음" }
     ] },
     { key: "motionQuality", label: "모션 품질", options: [
@@ -919,11 +921,16 @@ function boundaryVelocity(response, velocity) {
 
 // Only known local shell actions can be selected. No commands or arguments
 // are accepted from a recipe. Unknown values fall back to the old action.
+// Map only fixed native KWin action IDs, never user-supplied commands.
+function workspaceShortcut(action) {
+    return action==="workspacePrevious" ? "Switch to Previous Desktop"
+        : action==="workspaceNext" ? "Switch to Next Desktop" : "";
+}
 function dockSwipeAction(resolved, direction) {
     if (direction !== -1 && direction !== 1) return "none";
     var choice = direction < 0 ? resolved.dockSwipeUpAction : resolved.dockSwipeDownAction;
-    var allowed = direction < 0 ? ["windows", "controls", "none"]
-        : ["apps", "windows", "controls", "none"];
+    var allowed = ["windows", "controls", "workspacePrevious", "workspaceNext", "none"];
+    if(direction>0) allowed.push("apps");
     return allowed.indexOf(choice) >= 0 ? choice : direction < 0 ? "apps" : "dismiss";
 }
 

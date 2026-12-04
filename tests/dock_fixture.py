@@ -76,7 +76,7 @@ def prepare_dock_fixture(source_path: Path, destination: Path) -> None:
     begin = source.index("    readonly property bool dockPinned:")
     end = source.index("    IpcHandler {", begin)
     state = source[begin:end]
-    methods = "\n".join(function(source, name) for name in ("captureSheetSource", "openPage", "togglePage", "openCalendar", "openAppSearch", "closeSheet", "retireStartHint", "refreshWindows", "launchPinned", "togglePinned"))
+    methods = "\n".join(function(source, name) for name in ("captureSheetSource", "openPage", "togglePage", "openCalendar", "openAppSearch", "closeSheet", "retireStartHint", "refreshWindows", "launchPinned", "togglePinned", "switchWorkspace"))
     destination.write_text('''import QtQuick
 import QtQuick.Controls as QQC
 import QtQuick.Layouts
@@ -111,7 +111,10 @@ Item {
     property string homeAction: "home"
     property var pinnedEntries: []
     property string lastAction: ""
-    function runAction(verb, argument) { lastAction = verb; }
+    property string lastArgument: ""
+    property var shortcuts: []
+    property var actionQueue: []
+    function runAction(verb, argument) { lastAction = verb; lastArgument = argument || ""; }
     QtObject { id: overlay; property bool visible: scene.page !== "" }
     QtObject { id: content; property var item: null }
     property alias pageContent: content

@@ -382,7 +382,12 @@ Scope {
         dismissDock();
         pinnedLauncher.launch(entry, scene.theme.styleApps, scene.theme.flavour);
     }
-    function closeAppWindows(row) {
+    function closeAppWindows(row,source) {
+        // Publish the existing native hint for local windows before close.
+        // Applications can still display unsaved-work dialogs; no effect is forced.
+        if(row && row.running && source && dockShown && dockMotion.resolved.dockWindowAnchor
+                && taskMonitor && typeof taskMonitor.publishAppAnchor==="function")
+            taskMonitor.publishAppAnchor(row.running,outputRect,source);
         dismissDock();
         if (!row || !row.running || !canCloseApps || !taskMonitor.closeApp(row.running))
             showNotice("닫을 창이 없습니다.");
@@ -456,6 +461,14 @@ Scope {
         dockRequested = false;
         dockKeyboard = false;
         dockKeyboardGrant = false;
+    }
+    function switchWorkspace(actionName) {
+        const shortcut=Motion.workspaceShortcut(actionName);
+        if(!shortcut || !shortcuts.includes(shortcut) || action.running || actionQueue.length>0)
+            return false;
+        dismissDock();
+        runAction("shortcut",shortcut);
+        return true;
     }
     function showHome() {
         if (!homeAction || action.running) return;
@@ -1550,7 +1563,10 @@ Scope {
                     dock.returnDockDrag(dockMotion.boundaryVelocity(dock.swipeResponse, visualVelocity));
                     const action = Motion.dockSwipeAction(dockMotion.resolved, direction);
                     if (action === "dismiss") scene.dismissDock();
-                    else if (action !== "none") scene.openPage(action);
+                    else if (Motion.workspaceShortcut(action)) {
+                        if (!scene.switchWorkspace(action))
+                            scene.showNotice("현재 작업 공간 전환을 사용할 수 없습니다.");
+                    } else if (action !== "none") scene.openPage(action);
                 }
             }
             Rectangle {
@@ -1893,11 +1909,12 @@ Scope {
                                 // with it: take what the action needs first.
                                 const row = dock.bubbleRow;
                                 const kind = modelData[0];
+                                const source = dock.bubbleItem;
                                 const shell = scene;
                                 dock.hideBubble();
                                 if (!row) return;
                                 if (kind === "new") shell.launchNewWindow(row.entry);
-                                else if (kind === "close") shell.closeAppWindows(row);
+                                else if (kind === "close") shell.closeAppWindows(row,source);
                                 else shell.togglePinned(row.entry);
                             }
                             background: Rectangle {

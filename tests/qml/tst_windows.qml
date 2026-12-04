@@ -51,6 +51,7 @@ Item {
             root.height = 440;
             theme.applyOptions(theme.normalized({animationsEnabled: false}));
             windowState.calls = [];
+            windowState.shortcuts=["Overview","Grid View","Edit Tiles"];
             root.sheetCloses = 0;
         }
         function cleanup() {
@@ -81,6 +82,27 @@ Item {
             keyClick(Qt.Key_Return);
             compare(lastCall().action, "activate");
             compare(lastCall().argument, "b");
+        }
+        function test_workspace_actions_follow_native_capabilities() {
+            root.height=640;
+            open([windowRow("a")],"");
+            compare(part("windowWorkspaceActions").visible,false);
+            windowState.shortcuts=["Overview","Switch to Next Desktop"];
+            tryCompare(part("windowWorkspaceActions"),"visible",true);
+            const prev=part("windowWorkspacePrevious"),next=part("windowWorkspaceNext");
+            compare(prev.enabled,false);
+            compare(next.enabled,true);
+            verify(next.width>=48 && next.height>=48);
+            next.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            compare(lastCall().action,"shortcut");
+            compare(lastCall().argument,"Switch to Next Desktop");
+            windowState.shortcuts=["Switch to Previous Desktop"];
+            tryCompare(prev,"enabled",true);
+            compare(next.enabled,false);
+            prev.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            compare(lastCall().argument,"Switch to Previous Desktop");
         }
         function test_a_row_can_say_it_is_active() {
             const rows = [windowRow("a"), windowRow("b")];

@@ -265,6 +265,37 @@ Item {
             release(touch);
             compare(scene.page, "windows");
         }
+        function test_workspace_swipe_is_capability_gated_and_release_only() {
+            testTheme.motionOverrides={dockSwipeUpAction:"workspaceNext",dockSwipeDownAction:"workspacePrevious"};
+            testTheme.reducedMotion=true;
+            let touch=begin(part("dockApps"),0,-90);
+            compare(scene.lastAction,"");
+            release(touch);
+            compare(scene.lastAction,"");
+            verify(scene.dockShown);
+            scene.shortcuts=["Switch to Next Desktop","Switch to Previous Desktop"];
+            touch=begin(part("dockApps"),0,-90);
+            compare(scene.lastAction,"");
+            release(touch);
+            compare(scene.lastAction,"shortcut");
+            compare(scene.lastArgument,"Switch to Next Desktop");
+            compare(scene.page,"");
+            scene.revealDock(false,true);
+            wait(120);
+            scene.lastAction="";
+            touch=begin(part("dockApps"),0,44);
+            wait(180);
+            release(touch);
+            compare(scene.lastAction,"shortcut");
+            compare(scene.lastArgument,"Switch to Previous Desktop");
+            scene.revealDock(false,true);
+            wait(120);
+            scene.lastAction="";
+            scene.actionQueue=[["volume","50"]];
+            touch=begin(part("dockApps"),0,-90);
+            release(touch);
+            compare(scene.lastAction,"");
+        }
         function test_held_short_pull_returns_without_action() {
             const touch = begin(part("dockApps"), 0, -32);
             wait(180);
