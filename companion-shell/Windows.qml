@@ -23,6 +23,9 @@ Item {
     }
     readonly property var layoutCapabilities: stateModel.standaloneWindowCapabilities || []
     readonly property bool canArrange: layoutCapabilities.some(cap => ["window-maximize","window-fullscreen","window-snap-left","window-snap-right"].includes(cap))
+    readonly property bool canActivateWindows: stateModel.standaloneMode !== true || layoutCapabilities.includes("window-focus")
+    readonly property bool readOnlyList: stateModel.standaloneMode === true && layoutCapabilities.includes("window-list")
+        && !canActivateWindows && !layoutCapabilities.includes("window-close") && !canArrange
     readonly property var selectedWindow: {
         if (list.currentIndex < 0 || list.currentIndex >= windowModel.count) return null;
         const id = windowModel.get(list.currentIndex).windowId;
@@ -60,7 +63,8 @@ Item {
     // typing never makes it jump.
     implicitHeight: choosingPair || slide !== 0 || pairFade !== 0 ? 500
                   : Math.max(168, Math.min(420, filtering ? heldListHeight : list.contentHeight))
-                    + (actions.visible ? actions.implicitHeight : 0) + (layoutBar.visible ? layoutBar.implicitHeight + 10 : 0) + filterBar.Layout.preferredHeight + 10
+                    + (actions.visible ? actions.implicitHeight : 0) + (layoutBar.visible ? layoutBar.implicitHeight + 10 : 0)
+                    + (readOnlyHint.visible ? readOnlyHint.implicitHeight + 10 : 0) + filterBar.Layout.preferredHeight + 10
     Behavior on slide {
         id: pairSlideBehavior
         enabled: page.slideDistance > 0 && !page.snappingMotion
@@ -123,6 +127,10 @@ Item {
         return Standalone.canWindowAction(target, "close", layoutCapabilities);
     }
     function closeWindow(windowId) { if (canCloseWindow(windowId)) stateModel.runAction("close", windowId); }
+    function activateWindow(windowId) {
+        if (!canActivateWindows) return;
+        stateModel.runAction("activate", windowId);
+    }
 
     // Type to filter. Nothing shows until a letter is typed; then a small pill
     // at the top holds the text. Esc clears it before it closes the sheet.
@@ -174,7 +182,7 @@ Item {
     }
     function activateCurrent() {
         if (list.currentIndex < 0 || list.currentIndex >= windowModel.count) return;
-        stateModel.runAction("activate", windowModel.get(list.currentIndex).windowId);
+        activateWindow(windowModel.get(list.currentIndex).windowId);
     }
     Keys.onPressed: event => {
         if (choosingPair) return;
@@ -486,16 +494,20 @@ Item {
                     focusPolicy: Qt.StrongFocus
                     Accessible.name: windowTitle
                     Accessible.description: (card.current ? "현재 창. " : "")
-                        + qsTr("이 창으로 전환. Delete 또는 Ctrl+W로 닫기")
-                    onClicked: page.stateModel.runAction("activate", card.windowId)
+                        + (page.canActivateWindows ? qsTr("이 창으로 전환. ") : qsTr("창 정보 보기. "))
+                        + (page.canCloseWindow(card.windowId) ? qsTr("Delete 또는 Ctrl+W로 닫기") : "")
+                    onClicked: {
+                        list.currentIndex = card.index;
+                        page.activateWindow(card.windowId);
+                    }
                     onActiveFocusChanged: if (activeFocus) {
                         list.positionViewAtIndex(card.index, GridView.Contain);
                         list.currentIndex = card.index;
                         page.focusShown = row.visualFocus;
                         page.autoFocusPending = false;
                     }
-                    Keys.onReturnPressed: page.stateModel.runAction("activate", card.windowId)
-                    Keys.onEnterPressed: page.stateModel.runAction("activate", card.windowId)
+                    Keys.onReturnPressed: page.activateWindow(card.windowId)
+                    Keys.onEnterPressed: page.activateWindow(card.windowId)
                     // Arrows walk the grid in reading order; Delete or Ctrl+W closes.
                     Keys.onPressed: event => {
                         const plain = event.modifiers === Qt.NoModifier || event.modifiers === Qt.KeypadModifier;
@@ -590,6 +602,7 @@ Item {
                     TouchButton {
                         id: closeButton
                         objectName: "windowClose-" + card.windowId
+                        visible: !page.readOnlyList
                         enabled: page.canCloseWindow(card.windowId)
                         theme: page.theme
                         anchors.right: parent.right
@@ -626,6 +639,20 @@ Item {
                 font.pixelSize: 16
                 wrapMode: Text.Wrap
             }
+        }
+
+        Text {
+            id: readOnlyHint
+            objectName: "windowReadOnlyHint"
+            visible: page.readOnlyList
+            Layout.fillWidth: true
+            text: qsTr("읽기 전용 창 목록 · 현재 컴포지터는 창 전환과 닫기를 제공하지 않습니다.")
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            font.family: page.theme.fontFamily
+            font.pixelSize: 13
+            color: page.theme.secondary
+            Accessible.role: Accessible.StaticText
         }
 
         ColumnLayout {

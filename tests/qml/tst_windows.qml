@@ -87,6 +87,23 @@ Item {
             compare(lastCall().action, "activate");
             compare(lastCall().argument, "b");
         }
+        function test_read_only_backend_never_dispatches_window_actions() {
+            windowState.standaloneMode = true;
+            windowState.standaloneWindowCapabilities = ["window-list"];
+            open([windowRow("a", "browser"), windowRow("b", "editor")], "");
+            verify(part("windowReadOnlyHint").visible);
+            verify(!part("windowClose-a").visible);
+            const first = part("windowActivate-a");
+            mouseClick(first);
+            first.forceActiveFocus();
+            keyClick(Qt.Key_Return);
+            keyClick(Qt.Key_Delete);
+            mouseClick(first, first.width / 2, first.height / 2, Qt.MiddleButton);
+            keyClick(Qt.Key_Right);
+            tryVerify(() => part("windowActivate-b").activeFocus);
+            keyClick(Qt.Key_Return);
+            compare(windowState.calls.length, 0, "read-only navigation never invokes a window action");
+        }
         function test_standalone_layout_selects_without_activating_and_gates_close() {
             root.height = 650;
             windowState.standaloneMode = true;
