@@ -155,8 +155,9 @@ jobs:
           test -s companion-shell/shaders/liquid.frag.qsb
           test -s companion-shell/shaders/motion-blur.frag.qsb
           test -s companion-shell/shaders/glass.frag.qsb
+          test -s companion-shell/shaders/surface-glass.frag.qsb
           sh companion-shell/start.sh --shader-status | tee "$RUNNER_TEMP/shader-status"
-          test "$(grep -c ': ready$' "$RUNNER_TEMP/shader-status")" = 3
+          test "$(grep -c ': ready$' "$RUNNER_TEMP/shader-status")" = 4
       - name: 설정 스키마와 가져오기 / Settings schema and imports
         run: |
           node tests/test_settings_schema.js

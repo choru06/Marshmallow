@@ -1,4 +1,6 @@
 import QtQuick
+import Quickshell
+import "motion.js" as Motion
 
 // A normal Rectangle with a painted finish. Callers retain their own colour,
 // radius, children and hit areas; the finish never creates an input surface.
@@ -14,6 +16,14 @@ Rectangle {
     property real textureOverride: -1
     property real decorationStrengthOverride: -1
     property bool decorative: true
+    // Explicit opt-in only for actual dock and sheet surfaces. Never capture
+    // the compositor or change the rectangle, content, or input bounds.
+    property real glassStrength: 0
+    property bool nativeBackdropBlur: false
+    readonly property bool gpuGlassSurface: glassStrength>0 && visible && color.a>0 && color.a<1
+        && Motion.surfaceGlassAllowed(width,height,Screen.devicePixelRatio,glassStrength,nativeBackdropBlur)
+        && Quickshell.env("MARSHMALLOW_SURFACE_GLASS_SHADER")==="1"
+        && GraphicsInfo.api!==GraphicsInfo.Software && GraphicsInfo.api!==GraphicsInfo.Unknown
     // Solid accent controls and semantic status colours retain their exact fill.
     property bool preserveContentColor: false
     readonly property string finish: {
@@ -43,6 +53,22 @@ Rectangle {
     radius: theme.surfaceRoundness !== undefined ? theme.surfaceRoundness : theme.radius
     color: theme.card
     antialiasing: radius > 0
+
+    Loader {
+        objectName: "surfaceGlassShader"
+        anchors.fill: parent
+        enabled: false
+        active: surface.gpuGlassSurface
+        sourceComponent: ShaderEffect {
+            property vector2d resolution: Qt.vector2d(width,height)
+            property real corner: surface.radius
+            property real strength: surface.glassStrength
+            property color highlight: "#ffffff"
+            property color accent: surface.theme.berry
+            fragmentShader: Qt.resolvedUrl("shaders/surface-glass.frag.qsb")
+            Accessible.ignored: true
+        }
+    }
 
     MaterialDecoration {
         objectName: "materialFinish"

@@ -1511,6 +1511,8 @@ Scope {
             radius: Math.min(typeof scene.theme.surfaceRoundness === "number" ? scene.theme.surfaceRoundness + 8 : height / 2, width / 2, height / 2)
             antialiasing: radius > 0
             color: scene.dockColor
+            glassStrength: dockMotion.resolved.surfaceGlass
+            nativeBackdropBlur: scene.dockBlurAvailable
             visible: scene.dockShown || edgeSwipe.active || dockTransition.running
             enabled: scene.dockShown
             opacity: dockMotion.fade ? Math.max(0, Math.min(1, dock.fadeAmount)) : 1

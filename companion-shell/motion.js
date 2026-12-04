@@ -129,6 +129,7 @@ var controls = [
     { key: "pinchRebound", label: "두 손가락 탄성 복귀", description: "두 손가락 견본의 안전 범위 안에서 탄성 복귀를 혼합합니다. 0이면 기존 단조 복귀입니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "축별 물리" },
     { key: "gestureDampingRatio", label: "기계 스프링 감쇠비", description: "1 미만 진동, 1 임계 감쇠, 1 초과 과감쇠. 기계 스프링 모델에서 사용합니다.", min: 0.1, max: 1.6, step: 0.05, defaultValue: 0.65, unit: "", group: "제스처 물리" },
     { key: "pressRipple", label: "터치 리플", description: "누른 위치에서 표면 안쪽으로 퍼지는 가벼운 파동입니다. 0이면 꺼집니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "질감" },
+    { key: "surfaceGlass", label: "독·패널 GPU 유리 표면", description: "기존 배경 블러 위의 유리 가장자리 반사와 얇은 광학 광택입니다. 화면 캡처 없이 표시합니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "질감" },
     { key: "glassRefraction", label: "GPU 유리 굴절 실험", description: "실제 견본 내부의 배경 텍스처를 굴절시키는 선택형 유리 렌즈입니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "질감" },
     { key: "surfaceMotionBlur", label: "독·패널 GPU 잔상", description: "실제 독과 패널 이동의 짧은 외곽 잔상입니다. 기존 그림자 영역에서만 GPU로 표시합니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "질감" },
     { key: "motionBlur", label: "GPU 모션 블러 실험", description: "움직이는 견본 외곽의 짧은 방향성 잔상을 속도에 따라 표시합니다. 셰이더가 준비된 GPU에서만 적용됩니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "질감" },
@@ -755,6 +756,14 @@ function glassTextureSize(width,height) {
     var w=bounded(width,1,1,4096),h=bounded(height,1,1,4096);
     var scale=Math.min(1,512/w,256/h);
     return [Math.max(1,Math.round(w*scale)),Math.max(1,Math.round(h*scale))];
+}
+// Bound the surface pass in estimated physical pixels, rather than
+// allocating a full-screen capture texture. No render pass at strength zero.
+function surfaceGlassAllowed(width,height,dpr,strength,blurAvailable) {
+    if(!blurAvailable || !Number.isFinite(width) || !Number.isFinite(height)
+        || width<=0 || height<=0 || bounded(strength,0,0,1)<=0) return false;
+    var ratio=bounded(dpr,1,1,4);
+    return width*height*ratio*ratio<=1000000;
 }
 function glassRefractionDistance(strength,active) {
     return active ? 18*bounded(strength,0,0,1) : 0;
@@ -1502,6 +1511,7 @@ function resolve(settings, channel) {
         motionBlur: spatial && !economy ? value(settings, "motionBlur") : 0,
         surfaceMotionBlur: spatial && !economy && ["dock","sheet"].includes(channel) ? value(settings,"surfaceMotionBlur") : 0,
         glassRefraction: spatial && !economy ? value(settings, "glassRefraction") : 0,
+        surfaceGlass: spatial && !economy && ["dock","sheet"].includes(channel) ? value(settings,"surfaceGlass") : 0,
         gestureParallax: !economy && ["sheet", "notifications", "launcher", "dock"].includes(channel) ? value(settings, "gestureParallax") : 0,
         sheetSharedElement: channel === "sheet" ? value(settings, "sheetSharedElement") : 0,
         sheetBackPreview: channel === "sheet" ? value(settings, "sheetBackPreview") : 0,

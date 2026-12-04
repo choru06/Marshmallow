@@ -18,7 +18,7 @@ cleanup() {
     [ -z "$stamp" ] || rm -f -- "$stamp"
 }
 trap cleanup EXIT HUP INT TERM
-for shader in liquid motion-blur glass; do
+for shader in liquid motion-blur glass surface-glass; do
     temporary=$(mktemp "$base/.$shader.XXXXXXXX.qsb")
     before=$(sha256sum < "$base/$shader.frag")
     "$baker" --glsl '100 es,120,150' --hlsl 50 --msl 12 -o "$temporary" "$base/$shader.frag"
@@ -32,4 +32,4 @@ for shader in liquid motion-blur glass; do
     mv -f -- "$stamp" "$base/$shader.frag.qsb.stamp"
     stamp=
 done
-echo 'GPU 액체 연결·모션 블러·유리 굴절 셰이더 준비 완료'
+echo 'GPU 액체 연결·모션 블러·유리 굴절·유리 표면 셰이더 준비 완료'

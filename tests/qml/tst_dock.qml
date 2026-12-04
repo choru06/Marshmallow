@@ -148,6 +148,18 @@ Item {
             scene.openPage("controls");
             compare(scene.sheetSourceRect.width, 0, "keyboard/IPC has no stale dock origin");
         }
+        function test_actual_dock_gpu_glass_is_opt_in_and_safe_on_software() {
+            const body=part("dockBody");
+            compare(body.glassStrength,0);
+            testTheme.motionOverrides={surfaceGlass:1};
+            compare(body.glassStrength,1);
+            scene.dockBlurAvailable=true;
+            compare(body.gpuGlassSurface,false);
+            compare(findChild(body,"surfaceGlassShader").active,false);
+            compare(findChild(body,"surfaceGlassShader").item,null);
+            testTheme.reducedMotion=true;
+            compare(body.glassStrength,0);
+        }
         function test_actual_dock_gpu_trail_has_software_fallback() {
             const shadow=part("dockGestureShadow"),pad=shadow.padding;
             testTheme.motionOverrides={surfaceMotionBlur:1};

@@ -59,6 +59,16 @@ Rectangle {
         property color ink: "#d00000"
         fragmentShader: Qt.resolvedUrl("motion-blur.frag.qsb")
     }
+    ShaderEffect {
+        visible: root.mode === 4
+        x: 48; y: 24; width: 160; height: 80
+        property vector2d resolution: Qt.vector2d(width,height)
+        property real corner: 20
+        property real strength: root.intensity
+        property color highlight: "#ffffff"
+        property color accent: "#1238cc"
+        fragmentShader: Qt.resolvedUrl("surface-glass.frag.qsb")
+    }
     Item {
         id: glassPattern
         anchors.fill: parent
@@ -106,7 +116,7 @@ class ShaderPackTests(unittest.TestCase):
             def status():
                 output = subprocess.check_output(["sh", str(copy / "start.sh"), "--shader-status"], text=True)
                 return dict(line.split(": ") for line in output.splitlines())
-            self.assertEqual(status(), {"liquid": "ready", "motion-blur": "ready", "glass": "ready"})
+            self.assertEqual(status(), {"liquid": "ready", "motion-blur": "ready", "glass": "ready", "surface-glass": "ready"})
             target = copy / "shaders/glass.frag"
             target.write_bytes(target.read_bytes() + b"\n// changed source\n")
             self.assertEqual(status()["glass"], "unavailable")
@@ -127,7 +137,7 @@ class ShaderPixelTests(unittest.TestCase):
         # The workflow checks the process's native diagnostic output instead.
         cls.folder = tempfile.TemporaryDirectory(prefix="mm-shader-pixels-")
         path = Path(cls.folder.name)
-        for name in ("liquid", "motion-blur", "glass"):
+        for name in ("liquid", "motion-blur", "glass", "surface-glass"):
             shutil.copy2(SHADERS / (name + ".frag.qsb"), path)
         source = path / "Harness.qml"
         source.write_text(QML, encoding="utf-8")
@@ -186,6 +196,18 @@ class ShaderPixelTests(unittest.TestCase):
         self.assertGreater(self.red_mask(up, 128, 28), 8)
         self.assertLess(self.red_mask(up, 128, 100), 3)
         self.assertLess(self.red_mask(stop, 128, 64), 3)
+
+    def test_surface_glass_keeps_center_and_rounded_exterior_quiet(self):
+        zero = self.frame(4, intensity=0.0)
+        full = self.frame(4, intensity=1.0)
+        self.assertEqual(full.pixelColor(48,24), zero.pixelColor(48,24))
+        self.assertEqual(full.pixelColor(10,10), zero.pixelColor(10,10))
+        center = full.pixelColor(128,64)
+        self.assertGreaterEqual(center.red(), 253)
+        self.assertGreaterEqual(center.green(), 253)
+        # Tint on the bottom/right rim; reflection is subtle on white.
+        self.assertLess(full.pixelColor(128,102).red(), 250)
+        self.assertEqual(zero.pixelColor(128,102).red(), 255)
 
     def test_glass_samples_local_texture_and_refracts_it(self):
         flat = self.frame(3, bend=0.0)

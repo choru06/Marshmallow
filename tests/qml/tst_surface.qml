@@ -160,6 +160,20 @@ Item {
             release(touch);
         }
         // C31: the grip follows the sheet's motion recipe, like every other control.
+        function test_actual_sheet_glass_fallback_keeps_input_and_geometry() {
+            const shadow=findChild(surface,"sheetGestureShadow");
+            verify(shadow!==null);
+            const body=shadow.parent.parent;
+            const pad=shadow.padding, bounds=surface.panelBounds;
+            theme.motionOverrides={surfaceGlass:1};
+            compare(body.glassStrength,1);
+            compare(body.gpuGlassSurface,false);
+            compare(findChild(body,"surfaceGlassShader").active,false);
+            compare(shadow.padding,pad);
+            compare(surface.panelBounds,bounds);
+            theme.motionOverrides={surfaceGlass:1,motionQuality:"economy"};
+            compare(body.glassStrength,0);
+        }
         function test_actual_sheet_gpu_trail_has_software_fallback() {
             const shadow=findChild(surface,"sheetGestureShadow");
             verify(shadow!==null);

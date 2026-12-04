@@ -568,6 +568,8 @@ FocusScope {
         radius: view.panelRadius
         antialiasing: radius > 0
         color: view.full ? "transparent" : view.stateModel.panelColor
+        glassStrength: view.full ? 0 : motion.resolved.surfaceGlass
+        nativeBackdropBlur: view.stateModel.blurAvailable === true
         opacity: view.sharedContentOpacity
         // A sheet grows out of the edge it belongs to: the status chip or the dock.
         transformOrigin: view.quick ? Item.TopRight : view.leading ? Item.TopLeft : Item.Bottom

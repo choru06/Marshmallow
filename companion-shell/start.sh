@@ -25,7 +25,7 @@ shader_ready() {
 $binary_sum" ]
 }
 if [ "$mode" = "--shader-status" ]; then
-    for shader in liquid motion-blur glass; do
+    for shader in liquid motion-blur glass surface-glass; do
         if shader_ready "$shader"; then printf '%s: ready\n' "$shader"
         else printf '%s: unavailable\n' "$shader"; fi
     done
@@ -138,5 +138,9 @@ fi
 unset MARSHMALLOW_GLASS_SHADER
 if shader_ready glass; then
     export MARSHMALLOW_GLASS_SHADER=1
+fi
+unset MARSHMALLOW_SURFACE_GLASS_SHADER
+if shader_ready surface-glass; then
+    export MARSHMALLOW_SURFACE_GLASS_SHADER=1
 fi
 exec qs --no-duplicate --path "$base/shell.qml"
