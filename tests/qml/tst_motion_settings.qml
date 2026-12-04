@@ -156,6 +156,29 @@ Item {
             compare(editor.handleCount,4);
             fuzzyCompare(editor.points[1],-0.1,0.02);
         }
+        function test_rotation_and_opacity_track_selection() {
+            config.setMotionOption("curve","timeline");
+            settleSettings();
+            const editor=part("motionCustomCurveEditor");
+            editor.trackAxis="opacity";
+            const base=editor.points.slice();
+            verify(base[1]>0 && base[1]<1);
+            const edited=base.slice();
+            edited[1]=0.85; edited[3]=0.2;
+            config.setMotionTimeline(edited,"opacity");
+            settleSettings();
+            verify(editor.independent);
+            compare(editor.points[1],editor.points[3]);
+            editor.trackAxis="rotation";
+            config.setMotionOption("timelineEntryRotation",6);
+            settleSettings();
+            const preview=part("motionPreview");
+            preview.mode="dock";
+            preview.replay();
+            verify(Math.abs(preview.poseRotation)>0);
+            tryCompare(preview,"playing",false,2500);
+            compare(preview.poseRotation,0);
+        }
         function test_independent_timeline_track_edit_and_link_history() {
             config.setMotionOption("curve","timeline");
             settleSettings();
@@ -1120,7 +1143,7 @@ Item {
                     if (entry.group === "사용자 곡선" && mode !== "custom") continue;
                     if (entry.group === "키프레임" && mode !== "keyframes") continue;
                     if (entry.group === "다중 키프레임" && mode !== "timeline") continue;
-                    if (["가로 이동 트랙","세로 이동 트랙","크기 트랙"].includes(entry.group)) continue;
+                    if (["가로 이동 트랙","세로 이동 트랙","크기 트랙","회전 트랙","불투명도 트랙"].includes(entry.group)) continue;
                     const slider = part("motion-" + entry.key);
                     const point = slider.mapToItem(studio, 0, 0);
                     verify(slider.visible, entry.key + " visible in " + mode);
@@ -1129,7 +1152,7 @@ Item {
                 }
             }
             const editor=part("motionCustomCurveEditor");
-            for (const [axis,key,group] of [["x","X","가로 이동 트랙"],["y","Y","세로 이동 트랙"],["scale","Scale","크기 트랙"]]) {
+            for (const [axis,key,group] of [["x","X","가로 이동 트랙"],["y","Y","세로 이동 트랙"],["scale","Scale","크기 트랙"],["rotation","Rotation","회전 트랙"],["opacity","Opacity","불투명도 트랙"]]) {
                 editor.trackAxis=axis;
                 config.setMotionTimeline(editor.points,axis);
                 settleSettings();

@@ -219,6 +219,32 @@ Item {
             verify(r.curves.exit.type !== "timeline");
             verify(Motion.resolve(Object.assign({},theme,{reducedMotion:true}),"sheet").curves.enter.type !== "timeline");
         }
+        function test_opacity_monotone_and_rotation_preview_only() {
+            const theme=config({speed:0.5,motionOverrides:{curve:"timeline",timelineEntryRotation:8,
+                timelineRotationMode:"independent",timelineRotationValue1:-0.3,
+                timelineOpacityMode:"independent",timelineOpacityValue1:0.8,timelineOpacityValue2:0.2,
+                transitionMomentum:1,dockFactor:2}});
+            const s=style(theme,"dock");
+            const opacity=Motion.timelineTrackHandles(theme,"opacity");
+            verify(opacity[1]<=opacity[3] && opacity[3]<=opacity[5]);
+            compare(s.fadeCurve(true),Motion.timelineCurve(opacity));
+            compare(s.fadeCurve(false),s.bezierCurve("fade"));
+            const ordinary=createTemporaryObject(transitionFactory,root,{style:s,shown:false});
+            const lab=createTemporaryObject(transitionFactory,root,{style:s,shown:false,entryRotation:8});
+            ordinary.shown=true; lab.shown=true;
+            compare(ordinary.poseRotation,0);
+            tryVerify(()=>lab.ordinaryPhase>0.01 && lab.ordinaryPhase<0.9,1000);
+            verify(Math.abs(lab.poseRotation)>0 && Math.abs(lab.poseRotation)<=12);
+            const before=lab.poseRotation;
+            lab.shown=false;
+            compare(lab.poseRotation,before);
+            tryCompare(lab,"running",false,2500);
+            compare(lab.poseRotation,0);
+            theme.setOption("reducedMotion",true);
+            settle(theme);
+            compare(s.resolved.timelineEntryRotation,0);
+            compare(s.fadeCurve(true),s.bezierCurve("fade"));
+        }
         function test_independent_timeline_tracks_share_keys_and_keep_role_isolation() {
             let settings = {motionOverrides:{curve:"timeline"}};
             const base = Motion.timelineHandles(settings);

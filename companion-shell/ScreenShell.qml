@@ -2048,8 +2048,9 @@ Scope {
                 }
             }
             Behavior on fadeAmount {
+                id: panelFadeBehavior
                 enabled: !content.snappingMotion
-                NumberAnimation { id: panelOpacityMotion; duration: panelMotion.duration("fade"); easing.type: panelMotion.easing("fade"); easing.bezierCurve: panelMotion.bezierCurve("fade") }
+                NumberAnimation { id: panelOpacityMotion; duration: panelMotion.duration("fade"); easing.type: panelMotion.easing("fade"); easing.bezierCurve: panelMotion.fadeCurve(panelFadeBehavior.targetValue > panelMotion.exitOpacity) }
             }
             Connections {
                 target: panelMotion

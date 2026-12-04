@@ -52,6 +52,19 @@ var controls = [
     { key: "timelineScaleValue4", label: "크기 키 4", description: "공통 시간축의 독립 위치 값입니다.", min: -0.3, max: 1.3, step: 0.01, defaultValue: 1.02, unit: "", group: "크기 트랙" },
     { key: "timelineScaleValue5", label: "크기 키 5", description: "공통 시간축의 독립 위치 값입니다.", min: -0.3, max: 1.3, step: 0.01, defaultValue: 1.005, unit: "", group: "크기 트랙" },
     { key: "timelineScaleValue6", label: "크기 키 6", description: "공통 시간축의 독립 위치 값입니다.", min: -0.3, max: 1.3, step: 0.01, defaultValue: 1, unit: "", group: "크기 트랙" },
+    { key: "timelineEntryRotation", label: "견본 시작 회전각", description: "스튜디오 진입 회전각입니다. 실제 셸 입력 마스크는 회전하지 않습니다.", min: -8, max: 8, step: 0.5, defaultValue: 0, unit: "°", group: "다중 키프레임" },
+    { key: "timelineRotationValue1", label: "회전 키 1", description: "견본 회전 값입니다.", min: -0.3, max: 1.3, step: 0.01, defaultValue: 0.28, unit: "", group: "회전 트랙" },
+    { key: "timelineRotationValue2", label: "회전 키 2", description: "견본 회전 값입니다.", min: -0.3, max: 1.3, step: 0.01, defaultValue: 0.75, unit: "", group: "회전 트랙" },
+    { key: "timelineRotationValue3", label: "회전 키 3", description: "견본 회전 값입니다.", min: -0.3, max: 1.3, step: 0.01, defaultValue: 1.04, unit: "", group: "회전 트랙" },
+    { key: "timelineRotationValue4", label: "회전 키 4", description: "견본 회전 값입니다.", min: -0.3, max: 1.3, step: 0.01, defaultValue: 1.02, unit: "", group: "회전 트랙" },
+    { key: "timelineRotationValue5", label: "회전 키 5", description: "견본 회전 값입니다.", min: -0.3, max: 1.3, step: 0.01, defaultValue: 1.005, unit: "", group: "회전 트랙" },
+    { key: "timelineRotationValue6", label: "회전 키 6", description: "견본 회전 값입니다.", min: -0.3, max: 1.3, step: 0.01, defaultValue: 1, unit: "", group: "회전 트랙" },
+    { key: "timelineOpacityValue1", label: "불투명도 키 1", description: "0–1 단조 페이드 값입니다.", min: 0, max: 1, step: 0.01, defaultValue: 0.525448, unit: "", group: "불투명도 트랙" },
+    { key: "timelineOpacityValue2", label: "불투명도 키 2", description: "0–1 단조 페이드 값입니다.", min: 0, max: 1, step: 0.01, defaultValue: 0.859392, unit: "", group: "불투명도 트랙" },
+    { key: "timelineOpacityValue3", label: "불투명도 키 3", description: "0–1 단조 페이드 값입니다.", min: 0, max: 1, step: 0.01, defaultValue: 0.986176, unit: "", group: "불투명도 트랙" },
+    { key: "timelineOpacityValue4", label: "불투명도 키 4", description: "0–1 단조 페이드 값입니다.", min: 0, max: 1, step: 0.01, defaultValue: 0.995904, unit: "", group: "불투명도 트랙" },
+    { key: "timelineOpacityValue5", label: "불투명도 키 5", description: "0–1 단조 페이드 값입니다.", min: 0, max: 1, step: 0.01, defaultValue: 0.999271, unit: "", group: "불투명도 트랙" },
+    { key: "timelineOpacityValue6", label: "불투명도 키 6", description: "0–1 단조 페이드 값입니다.", min: 0, max: 1, step: 0.01, defaultValue: 0.999936, unit: "", group: "불투명도 트랙" },
     { key: "timelineCount", label: "내부 키 개수", description: "1–6개 내부 키프레임. 시작·끝은 고정합니다.", min: 1, max: 6, step: 1, defaultValue: 3, unit: "", group: "다중 키프레임" },
     { key: "timelineTime1", label: "키 1 · 시간", description: "이웃 키와 최소 0.04 간격을 유지합니다.", min: 0.04, max: 0.96, step: 0.01, defaultValue: 0.22, unit: "", group: "다중 키프레임" },
     { key: "timelineValue1", label: "키 1 · 위치", description: "정규화된 위치입니다.", min: -0.3, max: 1.3, step: 0.01, defaultValue: 0.28, unit: "", group: "다중 키프레임" },
@@ -133,6 +146,8 @@ var controls = [
 ];
 
 var choices = [
+    { key: "timelineRotationMode", label: "회전 트랙", options: [{ id: "auto", label: "공통 곡선" }, { id: "independent", label: "독립 곡선" }] },
+    { key: "timelineOpacityMode", label: "불투명도 트랙", options: [{ id: "auto", label: "기본 페이드" }, { id: "independent", label: "독립 곡선" }] },
     { key: "dockWindowAnchor", label: "실제 창 전환 연결", options: [{ id: "auto", label: "기존 동작" }, { id: "on", label: "독 아이콘 기준" }] },
     { key: "timelineXMode", label: "가로 이동 트랙", options: [{ id: "auto", label: "공통 곡선" }, { id: "independent", label: "독립 곡선" }] },
     { key: "timelineYMode", label: "세로 이동 트랙", options: [{ id: "auto", label: "공통 곡선" }, { id: "independent", label: "독립 곡선" }] },
@@ -1163,15 +1178,21 @@ function shapePreservingCurve(handles) {
     }
     return out;
 }
-var timelineAxes = ["x", "y", "scale"];
+var timelineAxes = ["x", "y", "scale", "rotation", "opacity"];
 function timelineAxisKey(axis) {
-    return axis === "x" ? "X" : axis === "y" ? "Y" : axis === "scale" ? "Scale" : "";
+    return axis === "x" ? "X" : axis === "y" ? "Y" : axis === "scale" ? "Scale"
+        : axis === "rotation" ? "Rotation" : axis === "opacity" ? "Opacity" : "";
 }
 function timelineTrackHandles(settings, axis) {
     var points = timelineHandles(settings), key = timelineAxisKey(axis);
-    if (!key || value(settings, "timeline"+key+"Mode") !== "independent") return points;
-    for (var i=0; i<points.length/2; i++)
-        points[i*2+1] = value(settings, "timeline"+key+"Value"+(i+1));
+    if (!key) return points;
+    var independent = value(settings,"timeline"+key+"Mode")==="independent", previous=0;
+    if (!independent && axis!=="opacity") return points;
+    for (var i=0;i<points.length/2;i++) {
+        var y=independent ? value(settings,"timeline"+key+"Value"+(i+1)) : 1-Math.pow(1-points[2*i],3);
+        if(axis==="opacity") { y=bounded(y,previous,previous,1); previous=y; }
+        points[2*i+1]=y;
+    }
     return points;
 }
 // The selected timeline axis owns values, never times. Master key insertion
@@ -1184,8 +1205,12 @@ function timelineEdit(settings, points, axis, operation, index) {
     if (key) {
         if (next.length !== old.length) return null;
         overrides["timeline"+key+"Mode"] = "independent";
-        for (var i=0;i<next.length/2;i++)
-            overrides["timeline"+key+"Value"+(i+1)] = next[i*2+1];
+        var previous=0;
+        for(var i=0;i<next.length/2;i++) {
+            var y=next[i*2+1];
+            if(axis==="opacity") { y=bounded(y,previous,previous,1); previous=y; }
+            overrides["timeline"+key+"Value"+(i+1)]=y;
+        }
         return normalizeOverrides(overrides);
     }
     var count = next.length/2;
@@ -1380,6 +1405,7 @@ function resolve(settings, channel) {
         gestureExitFactor: value(settings, "gestureExitFactor"),
         ambientAmplitude: spatial && !economy && value(settings, "ambientEnabled") ? Math.min(0.08, 0.03 * strength * base.ambient * dessert.ambient) : 0,
         staggerMs: spatial ? value(settings, "stagger") * base.stagger * dessert.stagger : 0,
+        timelineEntryRotation: spatial && ["dock","sheet"].includes(channel) && choice==="timeline" ? value(settings,"timelineEntryRotation") : 0,
         transitionTracks: timelineTransitionTracks(settings, channel, spatial),
         durations: durations, curves: curves
     };

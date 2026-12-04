@@ -20,6 +20,7 @@ Item {
     readonly property real poseX: sampleTransition.poseX
     readonly property real poseY: sampleTransition.poseY
     readonly property real poseScale: sampleTransition.poseScale
+    readonly property real poseRotation: sampleTransition.poseRotation
     readonly property real fadeAmount: sampleTransition.fadeAmount
     readonly property bool kineticActive: sampleTransition.kineticActive
     property bool demoPressed: false
@@ -69,6 +70,7 @@ Item {
         style: motion
         shown: preview.open
         animateOnCompleted: false
+        entryRotation: motion.resolved.timelineEntryRotation
     }
     Timer { id: releasePress; onTriggered: preview.demoPressed = false }
 
@@ -153,6 +155,7 @@ Item {
                 y: preview.mode === "dock" ? stage.height - height - 22 : preview.compact ? 46 : 60
                 opacity: motion.fade ? Math.max(0, Math.min(1, preview.fadeAmount)) : 1
                 scale: preview.poseScale
+                rotation: preview.poseRotation
                 transform: Translate {
                     x: preview.poseX
                     y: preview.poseY

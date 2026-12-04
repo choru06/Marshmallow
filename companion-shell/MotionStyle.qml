@@ -81,6 +81,10 @@ QtObject {
             ? resolved.transitionTracks[axis] : bezierCurve(role);
     }
 
+    function fadeCurve(entering) {
+        return entering && resolved.transitionTracks.opacity ? resolved.transitionTracks.opacity : bezierCurve("fade");
+    }
+
     // Return immutable numbers, never mutate another QML animation's
     // easing value type from a pointer-handler callback.
     function dragResponse(distance, detent, anchor) {
@@ -127,11 +131,14 @@ QtObject {
         if (!(Math.abs(to[anchor] - from[anchor]) >= 0.0001))
             anchor = from.findIndex((value, i) => Math.abs(to[i] - value) >= 0.0001);
         if (anchor < 0) anchor = from.findIndex((value, i) => to[i] !== value);
-        const milliseconds = anchor < 0 ? 0 : gestureTime(from[anchor], to[anchor], velocity[anchor], role, true, anchor === 0 || anchor === 3 ? 1 : 88);
+        const milliseconds = anchor < 0 ? 0 : gestureTime(from[anchor], to[anchor], velocity[anchor], role, true, anchor === 0 || anchor === 3 ? 1 : anchor === 4 ? 8 : 88);
         // The old curve derivative already includes the momentum multiplier.
         const recipe = inherited === true ? Object.assign({}, resolved, {gestureMomentum: 1}) : resolved;
-        return from.map((start, i) => Motion.kineticPlan(Motion.axisRecipe(recipe, ["reveal", "x", "y", "scale"][i]),
-            start, to[i], velocity[i], milliseconds, role));
+        return from.map((start,i)=>{
+            const axis=Motion.axisRecipe(recipe,["reveal","x","y","scale","rotation"][i]);
+            return i===4 ? Motion.boundedKineticPlan(axis,start,to[i],velocity[i],milliseconds,role,-12,12)
+                : Motion.kineticPlan(axis,start,to[i],velocity[i],milliseconds,role);
+        });
     }
 
     function stagger(index) {

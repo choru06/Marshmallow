@@ -18,6 +18,7 @@ Item {
     property real anchorX: 0
     property real anchorY: 0
     property real anchorScale: 1
+    property real anchorRotation: 0
     property real anchorReveal: 0
     property real anchorFade: 0
     property bool releasePending: false
@@ -30,6 +31,8 @@ Item {
     property real poseX: 0
     property real poseY: 0
     property real poseScale: 1
+    property real entryRotation: 0
+    property real poseRotation: 0
     property real fadeAmount: 1
     property real reveal: 1
     property bool initialized: false
@@ -46,7 +49,7 @@ Item {
     property var ordinaryCurves: []
 
     function ordinaryVelocities() {
-        if (!movement.running || ordinaryDuration <= 0) return [0, 0, 0, 0];
+        if (!movement.running || ordinaryDuration <= 0) return [0, 0, 0, 0, 0];
         return ordinaryFrom.map((from, i) => (ordinaryTo[i] - from)
             * Motion.splineSlope(ordinaryCurves[i] || ordinaryCurve, ordinaryPhase) * 1000 / ordinaryDuration);
     }
@@ -64,6 +67,7 @@ Item {
         anchorX = fresh ? entryX : poseX;
         anchorY = fresh ? entryY : poseY;
         anchorScale = fresh ? entryScale : poseScale;
+        anchorRotation = fresh ? entryRotation : poseRotation;
         anchorReveal = fresh ? 0 : Math.max(0, Math.min(1, reveal));
         anchorFade = fresh ? style.entryOpacity : Math.max(0, Math.min(1, fadeAmount));
     }
@@ -74,6 +78,7 @@ Item {
         poseX = anchorX * (1 - progress);
         poseY = anchorY * (1 - progress);
         poseScale = 1 + (anchorScale - 1) * (1 - progress);
+        poseRotation = anchorRotation * (1-progress);
         fadeAmount = style.fade ? anchorFade + (1 - anchorFade) * progress : 1;
     }
     function settle() {
@@ -90,6 +95,7 @@ Item {
         poseX = shown ? 0 : exitX;
         poseY = shown ? 0 : exitY;
         poseScale = shown ? 1 : exitScale;
+        poseRotation = 0;
         fadeAmount = shown || !style.fade ? 1 : style.exitOpacity;
         restingClosed = !shown;
     }
@@ -116,6 +122,7 @@ Item {
             poseX = entryX;
             poseY = entryY;
             poseScale = entryScale;
+            poseRotation = entryRotation;
             fadeAmount = style.fade ? style.entryOpacity : 1;
         }
         restingClosed = false;
@@ -123,8 +130,8 @@ Item {
         // before dependent QML bindings have updated their old role/target.
         const role = shown ? "enter" : "exit";
         if (!kinetic || !style.spatial) {
-            const animations = [progressAnimation, xAnimation, yAnimation, scaleAnimation];
-            const axes = ["master","x","y","scale"];
+            const animations = [progressAnimation, xAnimation, yAnimation, scaleAnimation, rotationAnimation];
+            const axes = ["master","x","y","scale","rotation"];
             for (let i=0; i<animations.length; i++) {
                 animations[i].duration = style.duration(role);
                 animations[i].easing.bezierCurve = style.transitionCurve(role, axes[i]);
@@ -134,20 +141,21 @@ Item {
         xAnimation.to = shown ? 0 : exitX;
         yAnimation.to = shown ? 0 : exitY;
         scaleAnimation.to = shown ? 1 : exitScale;
+        rotationAnimation.to = 0;
         const plans = kinetic && style.spatial ? style.coupledGesturePlans(
-            [reveal, poseX, poseY, poseScale],
-            [progressAnimation.to, xAnimation.to, yAnimation.to, scaleAnimation.to],
-            inherited || [(1 - anchorReveal) * velocity, -anchorX * velocity, -anchorY * velocity, (1 - anchorScale) * velocity],
+            [reveal, poseX, poseY, poseScale, poseRotation],
+            [progressAnimation.to, xAnimation.to, yAnimation.to, scaleAnimation.to, 0],
+            inherited || [(1 - anchorReveal) * velocity, -anchorX * velocity, -anchorY * velocity, (1 - anchorScale) * velocity, -anchorRotation * velocity],
             role, 0, inherited !== null) : null;
         fade.to = shown ? 1 : style.exitOpacity;
         fade.duration = style.duration("fade");
-        fade.easing.bezierCurve = style.bezierCurve("fade");
+        fade.easing.bezierCurve = style.fadeCurve(shown && !kinetic);
         if (plans) kineticMovement.start(plans);
         else {
-            ordinaryFrom = [reveal, poseX, poseY, poseScale];
-            ordinaryTo = [progressAnimation.to, xAnimation.to, yAnimation.to, scaleAnimation.to];
+            ordinaryFrom = [reveal, poseX, poseY, poseScale, poseRotation];
+            ordinaryTo = [progressAnimation.to, xAnimation.to, yAnimation.to, scaleAnimation.to, 0];
             ordinaryCurve = style.bezierCurve(role).slice();
-            ordinaryCurves = ["master","x","y","scale"].map(axis => style.transitionCurve(role,axis).slice());
+            ordinaryCurves = ["master","x","y","scale","rotation"].map(axis => style.transitionCurve(role,axis).slice());
             ordinaryDuration = style.spatial && style.resolved.transitionMomentum > 0
                 ? progressAnimation.duration : 0;
             ordinaryPhase = 0;
@@ -199,6 +207,7 @@ Item {
             transition.poseX = values[1];
             transition.poseY = values[2];
             transition.poseScale = values[3];
+            transition.poseRotation = values[4];
         }
     }
     ParallelAnimation {
@@ -228,6 +237,11 @@ Item {
         NumberAnimation {
             id: scaleAnimation
             target: transition; property: "poseScale"
+            easing.type: Easing.BezierSpline
+        }
+        NumberAnimation {
+            id: rotationAnimation
+            target: transition; property: "poseRotation"
             easing.type: Easing.BezierSpline
         }
     }

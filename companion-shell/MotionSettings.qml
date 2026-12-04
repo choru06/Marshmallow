@@ -51,7 +51,7 @@ Item {
         return (base ? base.label : "마시멜로") + " · " + (dessert ? dessert.label : "마시멜로");
     }
     function positionControl(key) {
-        return ["motionStrength", "motionDistance", "elasticity", "damping", "stretch", "pressDepth", "follow", "stagger", "gestureMass", "gestureStiffness", "gestureDampingRatio", "gestureNonlinearDamping", "curveX1", "curveY1", "curveX2", "curveY2", "keyframeTime1", "keyframeValue1", "keyframeTime2", "keyframeValue2", "gestureHorizontalSpring", "gestureVerticalSpring", "gestureScaleSpring", "gestureRotationSpring", "pinchRebound", "sheetBackPreview", "sheetSharedElement", "pressRipple", "gestureElevation", "gestureParallax", "liquidBridge", "motionBlur", "glassRefraction", "gestureVelocityDeformation", "notificationExpandReveal", "widgetReflow", "transitionMomentum", "islandMorphMomentum", "islandContentBlend", "gestureDeformation", "gestureMomentum", "gestureSpring", "springFrequency", "gestureResistance", "gestureBoundarySoftness", "gestureCollision", "gestureSettleFactor", "gestureVelocitySmoothing", "pinchZoom", "pinchTwist", "pinchPan", "gestureDistanceTiming", "gestureVelocityTiming", "gestureExitFactor"].includes(key) || /Gesture(Spring|Resistance)$/.test(key) || /^timeline(?:Count|Time[1-6]|(?:X|Y|Scale)?Value[1-6])$/.test(key);
+        return ["motionStrength", "motionDistance", "elasticity", "damping", "stretch", "pressDepth", "follow", "stagger", "gestureMass", "gestureStiffness", "gestureDampingRatio", "gestureNonlinearDamping", "curveX1", "curveY1", "curveX2", "curveY2", "keyframeTime1", "keyframeValue1", "keyframeTime2", "keyframeValue2", "gestureHorizontalSpring", "gestureVerticalSpring", "gestureScaleSpring", "gestureRotationSpring", "pinchRebound", "sheetBackPreview", "sheetSharedElement", "pressRipple", "gestureElevation", "gestureParallax", "liquidBridge", "motionBlur", "glassRefraction", "gestureVelocityDeformation", "notificationExpandReveal", "widgetReflow", "transitionMomentum", "islandMorphMomentum", "islandContentBlend", "gestureDeformation", "gestureMomentum", "gestureSpring", "springFrequency", "gestureResistance", "gestureBoundarySoftness", "gestureCollision", "gestureSettleFactor", "gestureVelocitySmoothing", "pinchZoom", "pinchTwist", "pinchPan", "gestureDistanceTiming", "gestureVelocityTiming", "gestureExitFactor"].includes(key) || /Gesture(Spring|Resistance)$/.test(key) || /^timeline(?:EntryRotation|Count|Time[1-6]|(?:X|Y|Scale|Rotation|Opacity)?Value[1-6])$/.test(key);
     }
     function inputControl(key) {
         return key === "gestureDistanceSensitivity" || key === "gestureFlickSensitivity" || key === "gestureHoldDuration"
@@ -373,7 +373,7 @@ Item {
         visible: (groupName !== "사용자 곡선" || Recipes.value(studio.options, "curve") === "custom")
             && (groupName !== "키프레임" || Recipes.value(studio.options, "curve") === "keyframes")
             && (groupName !== "다중 키프레임" || Recipes.value(studio.options, "curve") === "timeline")
-            && (!["가로 이동 트랙","세로 이동 트랙","크기 트랙"].includes(groupName)
+            && (!["가로 이동 트랙","세로 이동 트랙","크기 트랙","회전 트랙","불투명도 트랙"].includes(groupName)
                 || (curveEditor.timelineMode && curveEditor.independent && groupName === curveEditor.trackGroup))
             && (!studio.changedOnly || studio.changedControls.some(control => control.group === groupName))
         Layout.fillWidth: true
@@ -384,7 +384,7 @@ Item {
             Repeater {
                 model: Recipes.controls.filter(control => {
                     if (control.group !== controlGroup.groupName) return false;
-                    const match = /^timeline(?:Time|(?:X|Y|Scale)?Value)([1-6])$/.exec(control.key);
+                    const match = /^timeline(?:Time|(?:X|Y|Scale|Rotation|Opacity)?Value)([1-6])$/.exec(control.key);
                     return !match || Number(match[1]) <= Recipes.value(studio.options, "timelineCount");
                 })
                 MotionSlider { required property var modelData; definition: modelData }
@@ -541,7 +541,7 @@ Item {
                         text: "변경된 숫자 설정이 없습니다. 위쪽의 방식 선택은 계속 표시됩니다."
                     }
                     Repeater {
-                        model: studio.tuningOpen ? Recipes.choices.filter(choice => !/^timeline(?:X|Y|Scale)Mode$/.test(choice.key)) : []
+                        model: studio.tuningOpen ? Recipes.choices.filter(choice => !/^timeline(?:X|Y|Scale|Rotation|Opacity)Mode$/.test(choice.key)) : []
                         ColumnLayout {
                             id: choiceRow
                             required property var modelData
@@ -582,6 +582,16 @@ Item {
                         current: curveEditor.trackAxis
                         onChosen: axis => curveEditor.trackAxis = axis
                     }
+                    Segmented {
+                        objectName: "motionTimelineExtraTrackSelector"
+                        visible: studio.tuningOpen && curveEditor.timelineMode
+                        theme: studio.theme
+                        Layout.fillWidth: true
+                        label: "추가 애니메이션 트랙"
+                        options: [["rotation","견본 회전"],["opacity","불투명도"]]
+                        current: curveEditor.trackAxis
+                        onChosen: axis => curveEditor.trackAxis = axis
+                    }
                     RowLayout {
                         visible: curveEditor.timelineMode && curveEditor.trackAxis !== "master" && studio.tuningOpen
                         Layout.fillWidth: true
@@ -589,7 +599,7 @@ Item {
                             objectName: "motionTimelineTrackLink"
                             theme: studio.theme
                             Layout.fillWidth: true
-                            text: curveEditor.independent ? "공통 곡선 연결" : "독립 곡선 만들기"
+                            text: curveEditor.independent ? (curveEditor.trackAxis==="opacity" ? "기본 페이드 연결" : "공통 곡선 연결") : "독립 곡선 만들기"
                             enabled: curveEditor.enabled && !curveEditor.draft
                             onClicked: {
                                 if (curveEditor.independent) studio.theme.linkMotionTimeline(curveEditor.trackAxis);
@@ -616,7 +626,8 @@ Item {
                         readonly property bool independent: trackAxis !== "master"
                             && Recipes.value(studio.options,"timeline"+Recipes.timelineAxisKey(trackAxis)+"Mode")==="independent"
                         readonly property string trackGroup: trackAxis === "x" ? "가로 이동 트랙"
-                            : trackAxis === "y" ? "세로 이동 트랙" : "크기 트랙"
+                            : trackAxis === "y" ? "세로 이동 트랙" : trackAxis === "rotation" ? "회전 트랙"
+                            : trackAxis === "opacity" ? "불투명도 트랙" : "크기 트랙"
                         readonly property var points: draft || (timelineMode ? Recipes.timelineTrackHandles(studio.options,trackAxis)
                             : keyframeMode ? Recipes.keyframeHandles(studio.options) : Recipes.customBezier(studio.options))
                         readonly property int handleCount: keyframeMode ? points.length / 2 : 2
@@ -656,7 +667,10 @@ Item {
                                 : keyframeMode
                                   ? Recipes.bounded(rawX, 0.25, grabbed === 0 ? 0.1 : 0.55, grabbed === 0 ? 0.45 : 0.9)
                                   : Recipes.bounded(rawX, 0, grabbed === 0 ? 0 : next[0], grabbed === 0 ? next[2] : 1);
-                            next[grabbed + 1] = Recipes.bounded(rawY, 0, -0.3, 1.3);
+                            next[grabbed + 1] = timelineMode && trackAxis==="opacity"
+                                ? Recipes.bounded(rawY,0,grabbed>0?next[grabbed-1]:0,
+                                    grabbed+2<next.length?next[grabbed+3]:1)
+                                : Recipes.bounded(rawY, 0, -0.3, 1.3);
                             draft = next;
                         }
                         function cancelEdit() { grabbed = -1; draft = null; }
@@ -768,6 +782,8 @@ Item {
                         text: curveEditor.timelineMode
                             ? (curveEditor.trackAxis === "master"
                                 ? "내부 키 " + curveEditor.handleCount + "/6 · 키 추가는 가장 넓은 간격, 삭제는 선택 키 또는 마지막 키. 시간 간격 0.04 이상."
+                                : curveEditor.trackAxis==="rotation" ? "견본 전용 회전입니다. 시작 회전각을 지정하고 키 값을 편집하세요."
+                                : curveEditor.trackAxis==="opacity" ? "실제 독·패널 진입 페이드입니다. 값은 0–1, 단조 증가로 제한합니다."
                                 : "공통 시간축에 연결된 위치 트랙입니다. 세로로 끌어 독립 곡선을 편집하세요. 독·패널 진입에 적용됩니다.")
                             : curveEditor.keyframeMode
                             ? "두 내부 키프레임을 끌어 위치와 시각을 지정하세요. 시작·끝 고정, 구간 사이 속도 연속."
