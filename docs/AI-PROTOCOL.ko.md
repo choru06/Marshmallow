@@ -43,6 +43,6 @@ theme.apply, shell.exec, approval.accept 등은 모델 도구가 아니다. 미�
 현재 stdio는 신뢰된 상위 프로세스와 참조 agent 사이의 실험용 전용 파이프다. 인증된 공개 서버·보안 샌드박스·production 승인 UI가 아니다. 모델이나 MCP/웹/문서가 이 파이프에 직접 쓰지 못하도록 실제 연결 시 분리한다.
 정책: 공개/허용 읽기 → 명시적 저위험 작업 → 미리보기/승인 → 민감/외부 변경 개별 승인 → 금지. 현재 읽기 및 mock preview만 모델에 허용한다.
 모델이 보내는 권한·승인·revision 값은 신뢰하지 않는다. 승인 시 서버 내부 제안을 꺼내 revision과 만료를 검증하고 한 번 소비한다. 승인 ID는 모델 context에 노출하지 않는다.
-초기 변경 범위는 SettingsSchema의 일부 외형 필드만 허용한다. colorMode와 색상 의미를 검증하고 unknown/개인 정보/접근성 필드는 거절한다. 현재 mock preview는 실제 QML의 정규화/대비 계산을 대체하지 않는다.
+초기 변경 범위는 SettingsSchema의 일부 외형 필드만 허용한다. colorMode와 색상 의미를 검증하고 unknown/개인 정보/접근성 필드는 거절한다. 현재 mock preview는 실제 QML의 정규화/대비 계산을 대체하지 않는다. 허용 재질·색상 모드 및 불투명도(82–96), 곡률(8–40), 광택(0–100)은 현재 SettingsSchema와 비교하는 회귀 테스트를 둔다.
 후속 QML host가 Config.currentOptions와 실제 revision을 제공하고 기존 changeTheme/저장 신호의 성공을 확인한다. 설정 quarantined/저장 중/수동 편집/출력 변경/종료 시 계획을 무효화하고, 외부 상태 변경 이후 무조건 undo하지 않는다. 디스크 직접 덮어쓰기 금지.
 실제 실행에서는 capability 검증, 요청 상한, timeout/cancel, 사용자 승인 원문과 diff 표시, 민감한 context의 선택적 전달, 감사 로그 redaction 및 안전한 취소를 추가한다.

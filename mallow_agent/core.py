@@ -18,7 +18,7 @@ RULES = {
     "customTint": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$"},
     "surfaceRoundness": {"type": "integer", "minimum": 8, "maximum": 40},
     "glossStrength": {"type": "integer", "minimum": 0, "maximum": 100},
-    "opacityPercent": {"type": "integer", "minimum": 0, "maximum": 100},
+    "opacityPercent": {"type": "integer", "minimum": 82, "maximum": 96},
 }
 DEFAULT = {"material": "milk", "colorMode": "palette", "customAccent": "#A34F70",
            "customTint": "#F5CEDB", "surfaceRoundness": 24, "glossStrength": 60,
@@ -112,6 +112,10 @@ class Runtime:
     def chat(self, prompt, provider="mock"):
         if type(prompt) is not str or not prompt.strip() or len(prompt) > 4096:
             raise Rejected("invalid-prompt")
+        try:
+            prompt.encode("utf-8")
+        except UnicodeError:
+            raise Rejected("invalid-prompt") from None
         if type(provider) is not str or provider not in self._providers:
             raise Rejected("provider-unavailable")
         try:
@@ -131,7 +135,8 @@ class Runtime:
         call = reply.call
         if call is None:
             return result
-        if not isinstance(call, ToolCall) or type(call.arguments) is not dict:
+        if (not isinstance(call, ToolCall) or type(call.name) is not str
+                or type(call.arguments) is not dict):
             raise Rejected("invalid-tool-call")
         if call.name == "theme.get":
             if call.arguments:
@@ -148,6 +153,8 @@ class Runtime:
             raise Rejected("stale-revision")
 
     def accept(self, proposal_id, revision):
+        if type(proposal_id) is not str:
+            raise Rejected("invalid-proposal-id")
         self._check_revision(revision)
         self._prune()
         p = self._pending.pop(proposal_id, None)
@@ -162,6 +169,8 @@ class Runtime:
         return self.snapshot()
 
     def reject(self, proposal_id):
+        if type(proposal_id) is not str:
+            raise Rejected("invalid-proposal-id")
         self._prune()
         if self._pending.pop(proposal_id, None) is None:
             raise Rejected("proposal-unavailable")

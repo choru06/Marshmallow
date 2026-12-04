@@ -88,8 +88,8 @@ def serve(source, sink, runtime=None):
             return
         fatal = len(line) > MAX_FRAME or not line.endswith(b"\n")
         response = failure(None, "invalid-frame") if fatal else handle(line, runtime)
-        data = (json.dumps(response, ensure_ascii=True, allow_nan=False,
-                           separators=(",", ":")) + "\n").encode("ascii")
+        data = (json.dumps(response, ensure_ascii=False, allow_nan=False,
+                           separators=(",", ":")) + "\n").encode("utf-8")
         # With the bounded text and fixed schema, normal replies fit MAX_FRAME.
         # Fail closed if a future adapter breaks the bound.
         if len(data) > MAX_FRAME:

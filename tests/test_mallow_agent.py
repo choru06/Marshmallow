@@ -1,13 +1,14 @@
 """Offline contract regression tests: no Qt, network, keys or system writes."""
 import io
 import json
+import re
 import subprocess
 import sys
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from mallow_agent.core import Runtime, Rejected, MAX_PENDING, validate_patch
+from mallow_agent.core import Runtime, Rejected, MAX_PENDING, RULES, MATERIALS, validate_patch
 from mallow_agent.protocol import handle, serve, MAX_FRAME
 from mallow_agent.providers import ProviderReply, ToolCall
 
@@ -78,11 +79,39 @@ class Tests(unittest.TestCase):
         for patch in ({"memo": "secret"}, {"reducedMotion": False}, {"material": "bogus"},
                       {"glossStrength": True}, {"surfaceRoundness": 41},
                       {"customTint": "#FFFFFF"}, {"customAccent": "#ffffff\n"},
-                      {"opacityPercent": 101}, {}, {"__proto__": {}}):
+                      {"opacityPercent": 81}, {"opacityPercent": 97}, {}, {"__proto__": {}}):
             with self.subTest(patch=patch), self.assertRaises(Rejected):
                 validate_patch(patch, current)
         self.assertEqual(validate_patch({"colorMode": "custom", "customTint": "#abcdef"},
                                         current)["customTint"], "#ABCDEF")
+
+    def test_matches_live_schema(self):
+        # Fail when the QML schema changes without the AI boundary being reviewed.
+        root = Path(__file__).resolve().parents[1]
+        schema = (root / "companion-shell" / "SettingsSchema.js").read_text(encoding="utf-8")
+        raw_materials = re.search(r"var materialIds = (\[[^\]]+\]);", schema).group(1)
+        self.assertEqual(list(MATERIALS), json.loads(raw_materials))
+        raw_modes = re.search(r"var colorModes = (\[[^\]]+\]);", schema).group(1)
+        self.assertEqual(RULES["colorMode"]["enum"], json.loads(raw_modes))
+        for key in ("opacityPercent", "glossStrength"):
+            match = re.search(r"bounded\(data\." + key + r", \d+, (\d+), (\d+)\)", schema)
+            self.assertEqual((RULES[key]["minimum"], RULES[key]["maximum"]),
+                             tuple(map(int, match.groups())))
+        match = re.search(r"bounded\(data\.surfaceRoundness, \d+, (\d+), (\d+)\)", schema)
+        self.assertEqual((RULES["surfaceRoundness"]["minimum"],
+                          RULES["surfaceRoundness"]["maximum"]), tuple(map(int, match.groups())))
+
+    def test_unicode_and_output_bound(self):
+        self.assertFalse(self.request("chat", prompt="\ud800")["ok"])
+        runtime = Runtime(providers={"mock": FakeProvider(ProviderReply("\ud800"))})
+        result = handle(b'{"version":1,"id":"x","op":"chat","prompt":"x"}', runtime)
+        self.assertEqual(result["error"]["code"], "invalid-provider-reply")
+        text = "🍡" * 8192
+        runtime = Runtime(providers={"mock": FakeProvider(ProviderReply(text))})
+        sink = io.BytesIO()
+        serve(io.BytesIO(b'{"version":1,"id":"x","op":"chat","prompt":"x"}\n'), sink, runtime)
+        self.assertLessEqual(len(sink.getvalue()), MAX_FRAME)
+        self.assertEqual(json.loads(sink.getvalue())["result"]["text"], text)
 
     def test_model_cannot_approve_or_run_commands(self):
         for call in (ToolCall("approval.accept", {}), ToolCall("shell.exec", {"cmd": "id"}),
