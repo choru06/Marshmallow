@@ -859,6 +859,7 @@ ColumnLayout {
             visualSmoothing: launcherMotion.resolved.gestureVelocitySmoothing
             distanceSensitivity: launcherMotion.resolved.gestureDistanceSensitivity
             flickSensitivity: launcherMotion.resolved.gestureFlickSensitivity
+            deviceFactors: launcherMotion.resolved.gestureDeviceFactors
             holdDuration: launcherMotion.resolved.gestureHoldDuration
             objectName: "categorySwipe"
             anchors.fill: parent

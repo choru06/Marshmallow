@@ -57,6 +57,7 @@ Item {
             swipe.direction = 0;
             swipe.distanceSensitivity = 1;
             swipe.flickSensitivity = 1;
+            swipe.deviceFactors = {};
             swipe.holdDuration = 0;
             area.width = 480;
             area.height = 200;
@@ -306,6 +307,51 @@ Item {
             compare(committed.count, 1);
             compare(canceled.count, 2);
             compare(clicked.count, 0);
+        }
+        function test_device_specific_policy_uses_actual_event_and_cancels_on_edit() {
+            swipe.deviceFactors = {touchDistance: 1.5, touchFlick: 1.5,
+                touchpadDistance: 0.75, touchpadFlick: 0.75};
+            dragTo(165);
+            wait(180);
+            compare(swipe.inputDevice, "mouse");
+            compare(swipe.effectiveCommitDistance, 88);
+            compare(swipe.releaseCandidate, 0);
+            mouseRelease(area, 165, 80);
+            compare(committed.count, 0);
+            const touch = touchEvent(area);
+            touch.press(0, area, 100, 80).commit();
+            touch.move(0, area, 128, 80).commit();
+            wait(20);
+            touch.move(0, area, 165, 80).commit();
+            tryCompare(swipe, "active", true);
+            compare(swipe.inputDevice, "touch");
+            fuzzyCompare(swipe.effectiveCommitDistance, 88 / 1.5, 0.001);
+            wait(180);
+            compare(swipe.releaseCandidate, 1);
+            swipe.deviceFactors = {touchDistance: 1.4};
+            compare(swipe.active, false);
+            touch.release(0, area, 165, 80).commit();
+            compare(committed.count, 0);
+            compare(canceled.count, 2);
+            const next = touchEvent(area);
+            next.press(0, area, 100, 80).commit();
+            next.move(0, area, 130, 80).commit();
+            wait(20);
+            next.move(0, area, 180, 80).commit();
+            tryCompare(swipe, "active", true);
+            wait(180);
+            next.release(0, area, 180, 80).commit();
+            compare(committed.count, 1);
+            compare(clicked.count, 0);
+        }
+        function test_device_sensitivity_clamps_invalid_values_and_keeps_mouse_neutral() {
+            const factors = {touchDistance: 1.5, touchFlick: 0.75,
+                touchpadDistance: 0.75, touchpadFlick: 1.5};
+            compare(Gesture.deviceSensitivity(1, 1, "mouse", factors), {distance: 1, flick: 1});
+            compare(Gesture.deviceSensitivity(1, 1, "touch", factors), {distance: 1.5, flick: 0.75});
+            compare(Gesture.deviceSensitivity(1, 1, "touchpad", factors), {distance: 0.75, flick: 1.5});
+            compare(Gesture.deviceSensitivity(1.5, 0.75, "touch", factors), {distance: 1.5, flick: 0.75});
+            compare(Gesture.deviceSensitivity(NaN, Infinity, "touch", {touchDistance: NaN}), {distance: 1, flick: 1});
         }
         function test_rapid_alternating_pointer_sessions_never_double_dispatch() {
             let seed = 317;

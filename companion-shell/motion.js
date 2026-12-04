@@ -73,6 +73,10 @@ var controls = [
     { key: "pinchZoom", label: "핀치 확대 반응", description: "멀티터치 실험실의 확대·축소 반응입니다.", min: 0, max: 1, step: 0.05, defaultValue: 1, unit: "", group: "멀티터치" },
     { key: "pinchTwist", label: "핀치 회전 반응", description: "멀티터치 실험실의 회전 반응입니다.", min: 0, max: 1, step: 0.05, defaultValue: 1, unit: "", group: "멀티터치" },
     { key: "pinchPan", label: "핀치 이동 반응", description: "멀티터치 실험실의 두 손가락 이동 반응입니다.", min: 0, max: 1, step: 0.05, defaultValue: 1, unit: "", group: "멀티터치" },
+    { key: "gestureTouchDistanceFactor", label: "터치 거리 배수", description: "터치스크린의 거리 민감도를 전역 값과 곱합니다.", min: 0.75, max: 1.5, step: 0.05, defaultValue: 1, unit: "×", group: "제스처 입력" },
+    { key: "gestureTouchFlickFactor", label: "터치 플릭 배수", description: "터치스크린의 플릭 민감도를 전역 값과 곱합니다.", min: 0.75, max: 1.5, step: 0.05, defaultValue: 1, unit: "×", group: "제스처 입력" },
+    { key: "gestureTouchpadDistanceFactor", label: "터치패드 거리 배수", description: "Qt가 터치패드로 보고한 입력의 거리 민감도 배수입니다.", min: 0.75, max: 1.5, step: 0.05, defaultValue: 1, unit: "×", group: "제스처 입력" },
+    { key: "gestureTouchpadFlickFactor", label: "터치패드 플릭 배수", description: "Qt가 터치패드로 보고한 입력의 플릭 민감도 배수입니다.", min: 0.75, max: 1.5, step: 0.05, defaultValue: 1, unit: "×", group: "제스처 입력" },
     { key: "gestureHoldDuration", label: "스와이프 후 유지 확인", description: "0이면 기존 동작. 완료 거리를 넘은 뒤 지정 시간만큼 유지해야 실행합니다.", min: 0, max: 350, step: 25, defaultValue: 0, unit: "ms", group: "제스처 입력" },
     { key: "gestureFlickSensitivity", label: "플릭 속도 민감도", description: "높을수록 낮은 속도에서 플릭 실행 및 반대 방향 취소가 판정됩니다. 시각적 속도 필터와 별개입니다.", min: 0.75, max: 1.5, step: 0.05, defaultValue: 1, unit: "×", group: "제스처 입력" },
     { key: "gestureVelocitySmoothing", label: "속도 필터 시간", description: "시각적 관성의 속도 필터입니다. 낮을수록 손끝 반응이 빠르고 높을수록 흔들림이 줄어듭니다. 실제 실행 판정은 그대로입니다.", min: 8, max: 80, step: 4, defaultValue: 32, unit: "ms", group: "제스처 물리" },
@@ -1128,6 +1132,12 @@ function resolve(settings, channel) {
         gestureSettleFactor: value(settings, "gestureSettleFactor"),
         gestureDistanceSensitivity: value(settings, "gestureDistanceSensitivity"),
         gestureFlickSensitivity: value(settings, "gestureFlickSensitivity"),
+        gestureDeviceFactors: {
+            touchDistance: value(settings, "gestureTouchDistanceFactor"),
+            touchFlick: value(settings, "gestureTouchFlickFactor"),
+            touchpadDistance: value(settings, "gestureTouchpadDistanceFactor"),
+            touchpadFlick: value(settings, "gestureTouchpadFlickFactor")
+        },
         gestureHoldDuration: Math.round(value(settings, "gestureHoldDuration")),
         pinchZoom: value(settings, "pinchZoom"),
         pinchTwist: value(settings, "pinchTwist"),

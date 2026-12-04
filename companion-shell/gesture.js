@@ -36,6 +36,16 @@ function releaseVisualVelocity(velocity, age) {
 
 // Explicit input tuning only. The original thresholds remain exact at 1×;
 // the same resolved detent drives progress, rubber-band paint and commit.
+// The event's actual device classification is selected at the first grab.
+// A mouse (including platform-synthesized mouse input) keeps global policy.
+function deviceSensitivity(distance, flick, device, factors) {
+    factors = factors || {};
+    function multiplier(n) { return Number.isFinite(n) ? Math.max(0.75, Math.min(1.5, n)) : 1; }
+    function combine(base, factor) { return Math.max(0.75, Math.min(1.5, multiplier(base) * multiplier(factor))); }
+    var prefix = device === "touch" ? "touch" : device === "touchpad" ? "touchpad" : "";
+    return { distance: combine(distance, prefix ? factors[prefix + "Distance"] : 1),
+        flick: combine(flick, prefix ? factors[prefix + "Flick"] : 1) };
+}
 function thresholds(distance, minimum, velocity, dragThreshold, distanceSensitivity, flickSensitivity) {
     function finite(n, fallback) { return Number.isFinite(n) ? n : fallback; }
     var ds = Math.max(0.75, Math.min(1.5, finite(distanceSensitivity, 1)));

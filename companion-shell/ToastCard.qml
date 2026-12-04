@@ -493,6 +493,7 @@ FocusScope {
         visualSmoothing: notificationMotion.resolved.gestureVelocitySmoothing
         distanceSensitivity: notificationMotion.resolved.gestureDistanceSensitivity
         flickSensitivity: notificationMotion.resolved.gestureFlickSensitivity
+        deviceFactors: notificationMotion.resolved.gestureDeviceFactors
         holdDuration: notificationMotion.resolved.gestureHoldDuration
         objectName: "notificationSwipe"
         anchors.fill: parent

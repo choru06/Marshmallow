@@ -19,6 +19,16 @@ Item {
     // Action sensitivity is separate from all visual filtering.
     property real distanceSensitivity: 1
     property real flickSensitivity: 1
+    property var deviceFactors: ({})
+    // Keep the final session's device until the next press. Terminal handlers
+    // and recorded-preview replay can therefore use the same detent.
+    property string inputDevice: "mouse"
+    readonly property string devicePolicyKey: JSON.stringify([
+        deviceFactors.touchDistance, deviceFactors.touchFlick,
+        deviceFactors.touchpadDistance, deviceFactors.touchpadFlick])
+    readonly property var effectiveSensitivity: Gesture.deviceSensitivity(
+        distanceSensitivity, flickSensitivity, inputDevice, deviceFactors)
+    onDevicePolicyKeyChanged: if (tracking) cancel()
     property int holdDuration: 0
     property int holdReadyDirection: 0
     readonly property int holdCandidate: holdDuration > 0 && tracking && claimed && !rejected
@@ -31,7 +41,7 @@ Item {
     }
     onHoldDurationChanged: if (tracking) cancel()
     readonly property var effectiveThresholds: Gesture.thresholds(commitDistance,
-        minimumFlickDistance, flickVelocity, dragThreshold, distanceSensitivity, flickSensitivity)
+        minimumFlickDistance, flickVelocity, dragThreshold, effectiveSensitivity.distance, effectiveSensitivity.flick)
     readonly property real effectiveCommitDistance: effectiveThresholds.distance
     readonly property real effectiveMinimumFlickDistance: effectiveThresholds.minimum
     readonly property real effectiveFlickVelocity: effectiveThresholds.velocity
@@ -97,6 +107,8 @@ Item {
         }
         lostGrabCheck.stop();
         clearFeedback();
+        inputDevice = point.device.type === PointerDevice.TouchScreen ? "touch"
+            : point.device.type === PointerDevice.TouchPad ? "touchpad" : "mouse";
         primaryPoint = handler;
         origin = point.scenePosition;
         lastMoveTime = Date.now();

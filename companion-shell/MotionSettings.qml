@@ -54,7 +54,8 @@ Item {
         return ["motionStrength", "motionDistance", "elasticity", "damping", "stretch", "pressDepth", "follow", "stagger", "gestureMass", "gestureStiffness", "gestureDampingRatio", "gestureNonlinearDamping", "curveX1", "curveY1", "curveX2", "curveY2", "keyframeTime1", "keyframeValue1", "keyframeTime2", "keyframeValue2", "gestureHorizontalSpring", "gestureVerticalSpring", "gestureScaleSpring", "gestureRotationSpring", "pinchRebound", "sheetBackPreview", "sheetSharedElement", "pressRipple", "gestureElevation", "gestureParallax", "liquidBridge", "gestureVelocityDeformation", "notificationExpandReveal", "widgetReflow", "transitionMomentum", "islandMorphMomentum", "islandContentBlend", "gestureDeformation", "gestureMomentum", "gestureSpring", "springFrequency", "gestureResistance", "gestureBoundarySoftness", "gestureCollision", "gestureSettleFactor", "gestureVelocitySmoothing", "pinchZoom", "pinchTwist", "pinchPan", "gestureDistanceTiming", "gestureVelocityTiming", "gestureExitFactor"].includes(key) || /Gesture(Spring|Resistance)$/.test(key);
     }
     function inputControl(key) {
-        return key === "gestureDistanceSensitivity" || key === "gestureFlickSensitivity" || key === "gestureHoldDuration";
+        return key === "gestureDistanceSensitivity" || key === "gestureFlickSensitivity" || key === "gestureHoldDuration"
+            || /^gestureTouch(?:pad)?(?:Distance|Flick)Factor$/.test(key);
     }
     function formatValue(value, unit) {
         return Number(Number(value).toFixed(2)) + (unit || "");

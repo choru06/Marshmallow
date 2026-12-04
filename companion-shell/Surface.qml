@@ -554,6 +554,7 @@ FocusScope {
                         visualSmoothing: motion.resolved.gestureVelocitySmoothing
                         distanceSensitivity: motion.resolved.gestureDistanceSensitivity
                         flickSensitivity: motion.resolved.gestureFlickSensitivity
+                        deviceFactors: motion.resolved.gestureDeviceFactors
                         holdDuration: motion.resolved.gestureHoldDuration
                         objectName: "sheetBackGesture"
                         anchors.fill: parent

@@ -998,6 +998,7 @@ Scope {
                 visualSmoothing: panelMotion.resolved.gestureVelocitySmoothing
                 distanceSensitivity: panelMotion.resolved.gestureDistanceSensitivity
                 flickSensitivity: panelMotion.resolved.gestureFlickSensitivity
+                deviceFactors: panelMotion.resolved.gestureDeviceFactors
                 holdDuration: panelMotion.resolved.gestureHoldDuration
                 anchors.fill: parent
                 z: 1
@@ -1308,6 +1309,7 @@ Scope {
                 visualSmoothing: panelMotion.resolved.gestureVelocitySmoothing
                 distanceSensitivity: panelMotion.resolved.gestureDistanceSensitivity
                 flickSensitivity: panelMotion.resolved.gestureFlickSensitivity
+                deviceFactors: panelMotion.resolved.gestureDeviceFactors
                 holdDuration: panelMotion.resolved.gestureHoldDuration
                 anchors.fill: parent
                 z: 1
@@ -1518,6 +1520,7 @@ Scope {
                 visualSmoothing: dockMotion.resolved.gestureVelocitySmoothing
                 distanceSensitivity: dockMotion.resolved.gestureDistanceSensitivity
                 flickSensitivity: dockMotion.resolved.gestureFlickSensitivity
+                deviceFactors: dockMotion.resolved.gestureDeviceFactors
                 holdDuration: dockMotion.resolved.gestureHoldDuration
                 anchors.fill: parent
                 z: 1
@@ -1958,6 +1961,7 @@ Scope {
                 visualSmoothing: dockMotion.resolved.gestureVelocitySmoothing
                 distanceSensitivity: dockMotion.resolved.gestureDistanceSensitivity
                 flickSensitivity: dockMotion.resolved.gestureFlickSensitivity
+                deviceFactors: dockMotion.resolved.gestureDeviceFactors
                 holdDuration: dockMotion.resolved.gestureHoldDuration
                 anchors.fill: parent
                 z: 1

@@ -313,6 +313,7 @@ Item {
         visualSmoothing: demo.style.resolved.gestureVelocitySmoothing
         distanceSensitivity: demo.style.resolved.gestureDistanceSensitivity
         flickSensitivity: demo.style.resolved.gestureFlickSensitivity
+        deviceFactors: demo.style.resolved.gestureDeviceFactors
         holdDuration: demo.style.resolved.gestureHoldDuration
         objectName: "motionGestureInput"
         anchors.fill: parent
