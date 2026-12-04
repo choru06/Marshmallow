@@ -31,7 +31,7 @@ Scope {
         // "프리셋을 적용했습니다." belongs to the sheet it was shown on, not to the next one.
         else if (typeof theme.dismissNotice === "function") theme.dismissNotice();
         if (deviceState) deviceState.watch(scene, page === "controls" || page === "appearance");
-        if (page !== "" && !capabilitiesComplete) probeCapabilities();
+        if (page !== "" && (!capabilitiesComplete || (standaloneMode && page === "controls"))) probeCapabilities();
     }
     property var shortcuts: []
     property string homeAction: ""
@@ -835,13 +835,14 @@ Scope {
     // Waits before each retry while a probe is pending, growing to a minute.
     readonly property var capabilityBackoff: [2000, 4000, 8000, 15000, 30000, 60000]
     function probeCapabilities() {
-        if (capabilitiesComplete || capabilityProbe.running) return;
+        if (capabilityProbe.running || (capabilitiesComplete && !(standaloneMode && page === "controls"))) return;
+        if (capabilitiesComplete) capabilityAttempts = 0;
         capabilityAttempts += 1;
         capabilityProbe.running = true;
     }
     property var capabilityState: ({})
     function applyCapabilities(text) {
-        const known = ActionQueue.capabilities(capabilityState, parse(text));
+        const known = ActionQueue.capabilities(capabilityState, parse(text), standaloneMode);
         capabilityState = known;
         shortcuts = known.shortcuts;
         homeAction = known.homeAction;

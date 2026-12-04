@@ -82,6 +82,15 @@ def socket_present(path):
         return False
 
 
+def managed_state():
+    # Read only the inherited private socket; never start a supervisor.
+    if not os.environ.get("MARSHMALLOW_SESSION_CONTROL"):
+        return "unmanaged"
+    sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+    from bridge import managed_session_state
+    return managed_session_state()
+
+
 def diagnose():
     backend = os.environ.get("MARSHMALLOW_COMPOSITOR", "")
     if backend not in ("kwin", "wayfire", "labwc", "hyprland", "niri", "ext-toplevel"):
@@ -104,7 +113,7 @@ def diagnose():
         ime["XMODIFIERS"] = xmod[4:]
     return {"schema": 1, "backend": backend, "waylandSocket": wayland,
             "pipewireSocket": socket_present(runtime / "pipewire-0"),
-            "services": states, "portalVersions": portal_versions(owners["portal"]),
+            "services": states, "managedSession": managed_state(), "portalVersions": portal_versions(owners["portal"]),
             "tools": tools, "imeEnvironment": ime,
             "note": "Read-only observations; running interfaces do not prove capture, lock or IME functionality."}
 

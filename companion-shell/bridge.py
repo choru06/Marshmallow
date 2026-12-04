@@ -637,32 +637,63 @@ def shortcut_names():
     return [name for name in names if isinstance(name, str)]
 
 
-def managed_session_request(command):
+def managed_session_reply(command):
     """Only contact the supervisor socket inherited from the generated session."""
-    if command not in ("probe", "logout"):
-        return False
+    if command not in ("probe", "logout", "status"):
+        return None
     runtime = os.environ.get("XDG_RUNTIME_DIR", "")
     endpoint = os.environ.get("MARSHMALLOW_SESSION_CONTROL", "")
     if not runtime or not endpoint:
-        return False
+        return None
     path = Path(endpoint)
     try:
         if (not path.is_absolute() or path.name != "control"
                 or not path.parent.name.startswith("mm-session-")
                 or path.parent.parent != Path(runtime)
                 or path.parent.is_symlink() or path.is_symlink()):
-            return False
+            return None
         parent, info = path.parent.stat(), path.stat()
         if (parent.st_uid != os.getuid() or parent.st_mode & 0o077
                 or info.st_uid != os.getuid() or not stat.S_ISSOCK(info.st_mode)):
-            return False
+            return None
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            expires=time.monotonic()+1
             client.settimeout(1)
             client.connect(endpoint)
+            # The endpoint is private; also verify the connected peer UID.
+            import struct
+            _, uid, _ = struct.unpack("3i", client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
+            if uid != os.getuid():
+                return None
             client.sendall((command + "\n").encode("ascii"))
-            return client.recv(32) == (b"ready\n" if command == "probe" else b"accepted\n")
+            reply=bytearray()
+            while len(reply)<32:
+                remaining=expires-time.monotonic()
+                if remaining<=0:
+                    return None
+                client.settimeout(remaining)
+                chunk=client.recv(32-len(reply))
+                if not chunk:
+                    return None
+                reply.extend(chunk)
+                if b"\n" in reply:
+                    return bytes(reply) if bytes(reply) in (b"ready\n",b"accepted\n",b"denied\n",b"stopping\n",b"stalled\n") else None
+            return None
     except OSError:
+        return None
+
+
+def managed_session_request(command):
+    if command not in ("probe","logout"):
         return False
+    return managed_session_reply(command) == (b"ready\n" if command == "probe" else b"accepted\n")
+
+
+def managed_session_state():
+    if not os.environ.get("MARSHMALLOW_SESSION_CONTROL"):
+        return "unmanaged"
+    reply=managed_session_reply("status")
+    return {b"ready\n":"ready",b"stopping\n":"stopping",b"stalled\n":"stalled"}.get(reply,"unavailable")
 
 
 LOGIN1 = "org.freedesktop.login1"

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Own only the compositor launched by a generated experimental profile.
 
-The private, same-UID control socket accepts probe/logout. No arbitrary PIDs,
+The private, same-UID control socket accepts probe/status/logout. No arbitrary PIDs,
 shell commands, system-wide kills, or termination of other login sessions.
 """
 import argparse
@@ -47,7 +47,7 @@ def read_request(connection, timeout=0.25):
     return None
 
 
-def supervise(command, runtime):
+def supervise(command, runtime, *, stop_timeout=8):
     runtime = runtime_directory(runtime)
     # tempfile's private directory also prevents stale sockets and PID reuse.
     with tempfile.TemporaryDirectory(prefix="mm-session-", dir=runtime) as directory:
@@ -58,12 +58,16 @@ def supervise(command, runtime):
             server.listen(4)
             server.settimeout(0.25)
             child = subprocess.Popen(command, env={**os.environ, "MARSHMALLOW_SESSION_CONTROL": endpoint})
-            stopping = False
+            stopping_since = None
             def terminate(_sig=None, _frame=None):
-                nonlocal stopping
-                if not stopping and child.poll() is None:
-                    stopping = True
+                nonlocal stopping_since
+                if stopping_since is None and child.poll() is None:
+                    stopping_since = time.monotonic()
                     child.terminate()
+            def status():
+                if stopping_since is None:
+                    return b"ready\n"
+                return b"stalled\n" if time.monotonic()-stopping_since >= stop_timeout else b"stopping\n"
             old = {sig: signal.signal(sig, terminate) for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
             try:
                 while child.poll() is None:
@@ -78,9 +82,11 @@ def supervise(command, runtime):
                             if uid != os.getuid():
                                 continue
                             request = read_request(connection)
-                            if request == b"probe\n" and not stopping:
+                            if request == b"status\n":
+                                connection.sendall(status())
+                            elif request == b"probe\n" and stopping_since is None:
                                 connection.sendall(b"ready\n")
-                            elif request == b"logout\n" and not stopping:
+                            elif request == b"logout\n" and stopping_since is None:
                                 # Acknowledge the request, not completion. The
                                 # compositor receives SIGTERM only once.
                                 connection.sendall(b"accepted\n")
@@ -89,7 +95,7 @@ def supervise(command, runtime):
                                 connection.sendall(b"denied\n")
                         except (OSError, ValueError):
                             continue
-                return child.returncode if child.returncode >= 0 else (0 if stopping else 128 - child.returncode)
+                return child.returncode if child.returncode >= 0 else (0 if stopping_since is not None else 128 - child.returncode)
             finally:
                 for sig, handler in old.items():
                     signal.signal(sig, handler)
@@ -97,7 +103,7 @@ def supervise(command, runtime):
                     terminate()
                     # Do not forcibly kill a compositor with SIGKILL.
                     try:
-                        child.wait(timeout=8)
+                        child.wait(timeout=stop_timeout)
                     except subprocess.TimeoutExpired:
                         pass
 

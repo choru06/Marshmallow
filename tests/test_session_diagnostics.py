@@ -46,6 +46,7 @@ class SessionDiagnosticsTests(unittest.TestCase):
                     self.assertEqual(value["backend"], "niri")
                     self.assertTrue(value["waylandSocket"])
                     self.assertTrue(value["pipewireSocket"])
+                    self.assertEqual(value["managedSession"],"unmanaged")
                     self.assertEqual(value["imeEnvironment"], {"GTK_IM_MODULE":"other", "QT_IM_MODULE":"fcitx", "XMODIFIERS":"fcitx"})
                     self.assertNotIn(folder, str(value))
                     self.assertNotIn("private-setting", str(value))

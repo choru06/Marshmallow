@@ -29,7 +29,7 @@ function response(text) {
 // What the shell knows about this session after a `capabilities` answer.
 // KDE services can still be starting at login, so a later answer only adds:
 // a feature that was found is never turned off, and malformed fields are ignored.
-function capabilities(previous, answer) {
+function capabilities(previous, answer, standalone) {
     const known = previous || {};
     const names = list => Array.isArray(list) ? list.filter(item => typeof item === "string") : [];
     const before = key => names(known[key]);
@@ -44,7 +44,9 @@ function capabilities(previous, answer) {
         homeAction: typeof value.homeAction === "string" && value.homeAction ? value.homeAction
             : typeof known.homeAction === "string" ? known.homeAction : "",
         modules: longer("modules"),
-        session: longer("session"),
+        // Standalone permissions are revocable. A failed or malformed
+        // probe must not leave a stale logout/suspend capability advertised.
+        session: standalone ? Array.from(new Set(names(value.session).filter(name=>["lock","logout","suspend"].includes(name)))) : longer("session"),
         capture: known.capture === true || value.capture === true,
         pairing: known.pairing === true || value.pairing === true,
         windowState: known.windowState === true || value.windowState === true,
