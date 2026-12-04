@@ -26,7 +26,7 @@ XDG_DATA_HOME/marshmallow-compat-apps (기본 ~/.local/share) 전용 폴더, 070
 
 ## 남은 개발
 
-- COMPAT-T03: Flatpak user/system + arch/branch exact ref, Steam 설치 위치와 manifest, Waydroid session readiness 및 package inventory. 설치·실행이 분리된 실제 상태 조회/명시적 runtime 준비.
+- COMPAT-T03: [Phase 0.3](MALLOW-COMPAT-INVENTORY.ko.md)에서 Flatpak user/default system + arch/branch exact ref 및 Waydroid status를 추가했다. Steam 설치 위치와 manifest, Waydroid 실제 readiness 및 package inventory, 기타 system installation은 남는다. 설치·실행이 분리된 실제 상태 조회/명시적 runtime 준비.
 - 앱별 runtime version/recipe, prefix 생성 및 백업/복원, launcher/MallowKit UI와 MIME chooser. 레코드 갱신은 revision/CAS, UI 승인에는 fingerprint 재확인과 일회 token.
 - 앱이 준비됐다는 실제 신호 및 process ownership, cgroup/PSI/GPU/전력 관찰. 이미 시작된 공유 서비스를 무단 정지하지 않는다.
 - 실제 Windows/Android/ARM/Steam/Flatpak/Wayland/IME/3D 앱 테스트. 이번에는 synthetic header/ZIP, 모의 실행 및 XDG 임시 파일 테스트만 수행.

@@ -63,6 +63,16 @@ plan은 읽기 전용이며 run만 명시적으로 선택한 대상을 실행한
 
 자세한 보안 범위와 제한은 [파일 검사·앱 등록 계약](MALLOW-COMPAT-CATALOG.ko.md) 참조.
 
+## 설치 출처 및 실행 환경 조회 (Phase 0.3)
+
+`python3 -B -m apps.compat inventory flatpak`은 사용자 설치와 기본 시스템 설치의 앱 ref를 별도 스냅샷으로 조회한다. 같은 앱 ID가 여러 곳에 있어도 합치지 않는다. 출력의 engine/target을 그대로 등록·계획할 수 있다.
+
+    python3 -B -m apps.compat plan flatpak-user app/org.kde.krita/x86_64/stable
+    python3 -B -m apps.compat catalog add "Krita" flatpak-system app/org.kde.krita/x86_64/stable
+    python3 -B -m apps.compat inventory waydroid
+
+Waydroid status는 session/container의 보고 상태만 보여 주며 앱이 준비되었다고 단정하지 않는다. 명시적으로 조회할 때만 외부 명령을 실행하며 자동 시작·설치·권한 변경·정기 조회는 하지 않는다. [설치 조회 계약](MALLOW-COMPAT-INVENTORY.ko.md) 참조.
+
 ## 목표 구조
 
     기존 앱 보관함 / MallowKit 앱 센터

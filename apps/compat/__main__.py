@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Usage: python3 -m apps.compat {doctor,budget,inspect,catalog,plan,run}."""
+"""Usage: python3 -m apps.compat {doctor,budget,inspect,inventory,catalog,plan,run}."""
 import argparse
 import json
 import sys
@@ -8,6 +8,7 @@ from .core import CompatError, RUNTIMES, execute, make_plan, probe
 from .resources import assess_budget, read_host_memory
 from .inspect import inspect_file
 from .catalog import Catalog
+from .inventory import flatpak_inventory, waydroid_status
 
 
 def main(argv=None):
@@ -17,6 +18,8 @@ def main(argv=None):
     budget = sub.add_parser("budget", help="one-shot host memory advisory, no limits applied")
     budget.add_argument("--peak-mib", type=int, help="measured or explicitly estimated incremental peak")
     budget.add_argument("--reserve-mib", type=int, help="user-selected memory headroom")
+    inventory = sub.add_parser("inventory", help="one-shot installed-app or runtime status query")
+    inventory.add_argument("engine", choices=["flatpak", "waydroid"])
     inspect = sub.add_parser("inspect", help="read-only local file format and architecture hints")
     inspect.add_argument("target")
     catalog = sub.add_parser("catalog", help="explicit local app registrations")
@@ -42,6 +45,10 @@ def main(argv=None):
         if args.action == "budget":
             print(json.dumps(assess_budget(read_host_memory(), args.peak_mib, args.reserve_mib),
                              ensure_ascii=False, indent=2))
+            return 0
+        if args.action == "inventory":
+            result = flatpak_inventory() if args.engine == "flatpak" else waydroid_status()
+            print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
         if args.action == "inspect":
             print(json.dumps(inspect_file(args.target), ensure_ascii=False, indent=2))

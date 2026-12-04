@@ -14,7 +14,7 @@ ID = re.compile(r"[0-9a-f]{32}")
 MAX_RECORD = 32768
 MAX_APPS = 4096
 FILE_ENGINES = {"wine", "appimage"}
-ENGINES = FILE_ENGINES | {"android", "flatpak", "snap", "steam"}
+ENGINES = FILE_ENGINES | {"android", "flatpak", "flatpak-user", "flatpak-system", "snap", "steam"}
 
 
 def default_root():

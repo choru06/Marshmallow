@@ -30,6 +30,8 @@ RUNTIMES = {
     "android": Runtime("waydroid", "Installed Android package"),
     "apk": Runtime("waydroid", "Explicit APK installation"),
     "flatpak": Runtime("flatpak", "Installed Flatpak application"),
+    "flatpak-user": Runtime("flatpak", "Exact per-user Flatpak app ref"),
+    "flatpak-system": Runtime("flatpak", "Exact default system Flatpak app ref"),
     "snap": Runtime("snap", "Installed Snap application"),
     "steam": Runtime("steam", "Steam app; Steam selects native/Proton"),
     "appimage": Runtime("", "Executable local AppImage"),
@@ -145,6 +147,19 @@ def valid_id(pattern, target):
     return target
 
 
+def valid_flatpak_ref(target):
+    if not isinstance(target, str) or len(target) > 512:
+        raise CompatError("Flatpak 앱 ref 형식을 확인해 주세요.")
+    parts = target.split("/")
+    if len(parts) != 4 or parts[0] != "app":
+        raise CompatError("app/ID/ARCH/BRANCH 형식으로 앱을 선택해 주세요.")
+    valid_id(FLATPAK, parts[1])
+    for item in parts[2:]:
+        if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", item) or item in (".", ".."):
+            raise CompatError("Flatpak 아키텍처 또는 브랜치를 확인해 주세요.")
+    return target
+
+
 def guarded_plan(engine, operation, argv, environment=(), *, target=None, prefix=None):
     paths = [(argv[0], False)]
     if target is not None and str(target) != argv[0]:
@@ -196,6 +211,10 @@ def make_plan(engine, target, prefix=None, lookup=shutil.which):
         return guarded_plan(engine, "launch", (command("waydroid", lookup), "app", "launch", valid_id(PACKAGE, target)))
     if engine == "flatpak":
         return guarded_plan(engine, "launch", (command("flatpak", lookup), "run", valid_id(FLATPAK, target)))
+    if engine in ("flatpak-user", "flatpak-system"):
+        ref = valid_flatpak_ref(target)
+        scope = "--user" if engine == "flatpak-user" else "--system"
+        return guarded_plan(engine, "launch", (command("flatpak", lookup), "run", scope, ref))
     if engine == "snap":
         return guarded_plan(engine, "launch", (command("snap", lookup), "run", valid_id(SNAP, target)))
     if engine == "steam":
