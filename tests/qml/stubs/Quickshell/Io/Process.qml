@@ -4,6 +4,7 @@ import QtQml
 QtObject {
     property var command: []
     property bool running: false
+    property bool stdinEnabled: false
     property var sentSignals: []
     property QtObject stdout: null
     property QtObject stderr: null

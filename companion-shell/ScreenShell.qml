@@ -126,6 +126,7 @@ Scope {
     required property var shellTimer
     required property var deviceState
     property var notificationState: null
+    property var idleInhibit: null
     property var appLab: null
     property var weather: null
     // The shell's notification service, or null while Plasma serves notifications.

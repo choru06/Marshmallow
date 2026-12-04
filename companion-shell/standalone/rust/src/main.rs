@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 mod services;
+mod idle;
 
 use marshmallow_daemon::{session_action_reply, detect_backend, error_record, hyprland_path, stream, HyprlandBackend, WindowBackend, niri::NiriBackend, wayfire::WayfireBackend, kwin::KwinBackend, labwc::LabwcBackend, ext_toplevel::ExtToplevelBackend};
 use serde_json::Value;
@@ -31,6 +32,10 @@ fn reconnect_delays(previous: Duration, stable: bool) -> (Duration, Duration) {
 }
 
 fn run() -> io::Result<u8> {
+    let args:Vec<String>=env::args().skip(1).collect();
+    if args.first().is_some_and(|arg|arg=="--idle-inhibit"){
+        return if args.len()==2{idle::run(&args[1],emit)}else{Ok(2)};
+    }
     let env_value = |key: &str| env::var(key).unwrap_or_default();
     let name = match detect_backend(env_value) {
         Ok(name) => name,

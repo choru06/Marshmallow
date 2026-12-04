@@ -59,6 +59,11 @@ ShellRoot {
                                      wasFocus ? "집중 시간이 끝났습니다" : "타이머가 끝났습니다"]);
         }
     }
+    Loader {
+        id: idleChoice
+        active: root.standaloneMode
+        source: Quickshell.shellPath("standalone/IdleInhibitState.qml")
+    }
     NotifierState {
         id: notifier
         standaloneMode: root.standaloneMode
@@ -202,6 +207,7 @@ ShellRoot {
             shellTimer: countdown
             deviceState: devices
             notificationState: notifier
+            idleInhibit: idleChoice.item
             appLab: appLaboratory
             weather: currentWeather
             notify: notifyCenter.item

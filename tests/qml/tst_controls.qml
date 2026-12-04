@@ -2,6 +2,7 @@
 import QtQuick
 import QtTest
 import "../../companion-shell" as Shell
+import "../../companion-shell/standalone" as Standalone
 
 Item {
     id: root
@@ -10,6 +11,7 @@ Item {
     Shell.Config { id: config }
     Shell.TimerState { id: countdown; theme: config }
     Shell.MediaState { id: sharedMedia }
+    Standalone.IdleInhibitState { id: idleLease; executable:"fixture-daemon" }
     QtObject { id: clock; property date date: new Date(2026, 11, 2, 18, 30) }
     QtObject {
         id: scene
@@ -22,6 +24,7 @@ Item {
         property var modules: []
         property var sessionActions: []
         property bool standaloneMode: false
+        property var idleInhibit: null
         property var standaloneDisplays: []
         property var standaloneScreens: []
         property var targetScreen: ({name:"DP-1"})
@@ -80,6 +83,10 @@ Item {
             scene.modules = [];
             scene.sessionActions = [];
             scene.standaloneMode = false;
+            scene.idleInhibit = null;
+            const idleWorker=findChild(idleLease,"idleInhibitWorker");
+            idleWorker.running=false;
+            idleLease.finish(idleLease.ticket);
             scene.standaloneDisplays = [];
             scene.standaloneScreens = [];
             controls.logoutConfirmation = false;
@@ -415,6 +422,32 @@ Item {
             keyClick(Qt.Key_Space);
             tryCompare(scene, "actions", [{action:"session",value:"logout"}]);
             verify(!controls.logoutConfirmation);
+        }
+        function test_idle_inhibit_is_shared_bounded_and_requires_active_ack() {
+            scene.standaloneMode=true;
+            scene.idleInhibit=idleLease;
+            const worker=findChild(idleLease,"idleInhibitWorker");
+            verify(!idleLease.start(61));
+            activate("idleInhibit-15");
+            compare(worker.command,["fixture-daemon","--idle-inhibit","15"]);
+            compare(idleLease.phase,"starting");
+            verify(!idleLease.start(30));
+            worker.stdout.read(JSON.stringify({version:1,kind:"idle-inhibit",state:"active",minutes:30}));
+            compare(idleLease.phase,"starting");
+            worker.stdout.read(JSON.stringify({version:1,kind:"idle-inhibit",state:"active",minutes:15}));
+            compare(idleLease.phase,"active");
+            activate("idleInhibitStop");
+            compare(idleLease.phase,"stopping");
+            worker.stdout.read(JSON.stringify({version:1,kind:"idle-inhibit",state:"active",minutes:15}));
+            compare(idleLease.phase,"stopping");
+            worker.running=false;
+            tryCompare(idleLease,"phase","idle");
+            verify(!worker.running);
+            activate("idleInhibit-30");
+            worker.stdout.read(JSON.stringify({version:1,kind:"idle-inhibit",state:"unavailable"}));
+            worker.running=false;
+            tryCompare(idleLease,"phase","idle");
+            verify(idleLease.message.includes("사용할 수 없습니다"));
         }
         function test_session_diagnostics_is_on_demand_and_rejects_invalid_reply() {
             scene.standaloneMode=true;

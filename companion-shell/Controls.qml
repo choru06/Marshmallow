@@ -38,6 +38,7 @@ Item {
     readonly property string currentDisplay: stateModel.targetScreen ? String(stateModel.targetScreen.name) : ""
     function displayGeometry(name) { return displayLayout.find(row=>row.name===name) || null; }
     readonly property var sessionActions: stateModel.sessionActions || []
+    readonly property var idleInhibit: stateModel.standaloneMode === true ? (stateModel.idleInhibit || null) : null
     property bool logoutConfirmation: false
     property bool suspendConfirmation: false
     property bool diagnosticsExpanded: false
@@ -1261,6 +1262,57 @@ Item {
                             }
                         }
                     }
+                }
+            }
+            Group {
+                objectName:"standaloneIdleGroup"
+                theme:controls.theme
+                visible:controls.idleInhibit !== null
+                Text {
+                    Layout.fillWidth:true
+                    Layout.margins:12
+                    text:qsTr("시스템 유휴 절전 억제")
+                    color:controls.theme.ink
+                    font.family:controls.theme.fontFamily
+                    font.pixelSize:controls.theme.typeScale.control
+                    Accessible.role:Accessible.Heading
+                }
+                Text {
+                    Layout.fillWidth:true
+                    Layout.leftMargin:12
+                    Layout.rightMargin:12
+                    text:controls.idleInhibit && controls.idleInhibit.message ? controls.idleInhibit.message
+                        : qsTr("일정 시간 logind 유휴 절전만 억제합니다. 화면 꺼짐이나 수동 절전은 별도입니다.")
+                    wrapMode:Text.Wrap
+                    color:controls.theme.secondary
+                    font.family:controls.theme.fontFamily
+                    font.pixelSize:controls.theme.typeScale.caption
+                }
+                RowLayout {
+                    Layout.fillWidth:true
+                    visible:controls.idleInhibit !== null && !controls.idleInhibit.busy
+                    Repeater {
+                        model:[15,30,60]
+                        TouchButton {
+                            required property int modelData
+                            objectName:"idleInhibit-"+modelData
+                            theme:controls.theme
+                            Layout.fillWidth:true
+                            plain:true
+                            text:qsTr("%1분").arg(modelData)
+                            onClicked:if (controls.idleInhibit) controls.idleInhibit.start(modelData)
+                        }
+                    }
+                }
+                TouchButton {
+                    objectName:"idleInhibitStop"
+                    theme:controls.theme
+                    Layout.fillWidth:true
+                    visible:controls.idleInhibit !== null && controls.idleInhibit.busy
+                    enabled:controls.idleInhibit !== null && controls.idleInhibit.phase!=="stopping"
+                    plain:true
+                    text:qsTr("해제")
+                    onClicked:if (controls.idleInhibit) controls.idleInhibit.stop()
                 }
             }
             Group {
