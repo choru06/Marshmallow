@@ -108,30 +108,21 @@ ApplicationWindow {
                 text: assistant.status
                 color: window.ink
             }
-            Rectangle {
+            GridLayout {
                 Layout.fillWidth: true
-                implicitHeight: 120
-                radius: 22
-                color: assistant.theme.colorMode === "custom" ? assistant.theme.customTint : "#f1dce5"
-                border.color: "#b98ea3"
-                Column {
-                    anchors.centerIn: parent
-                    spacing: 6
-                    Rectangle {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        width: Math.min(180, parent.parent.width - 30)
-                        height: 40
-                        radius: Math.min(20, (assistant.theme.surfaceRoundness || 24) / 2)
-                        color: assistant.theme.colorMode === "custom" || assistant.theme.colorMode === "accent"
-                               ? assistant.theme.customAccent : "#a65c7c"
-                    }
-                    Label {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        text: "가상 색상 · 모서리 견본"
-                        color: "#30242b"
-                        background: Rectangle { color: "#fff9fc"; radius: 6 }
-                        padding: 5
-                    }
+                columns: assistant.hasProposal && scroll.availableWidth >= 400 ? 2 : 1
+                rowSpacing: 8
+                columnSpacing: 8
+                ThemeSwatch {
+                    Layout.fillWidth: true
+                    caption: "현재 가상 테마"
+                    theme: assistant.theme
+                }
+                ThemeSwatch {
+                    Layout.fillWidth: true
+                    visible: assistant.hasProposal
+                    caption: "제안 미리보기"
+                    theme: assistant.candidate
                 }
             }
             TextArea {

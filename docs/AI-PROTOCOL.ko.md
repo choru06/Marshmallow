@@ -31,7 +31,7 @@ UTF-8 한 줄 최대 65536 bytes (줄바꿈 포함); 과대/미완성 프레임�
 | --- | --- | --- |
 | hello | 없음 | 프로토콜 및 provider/도구 capability |
 | theme.snapshot | 없음 | 가상 테마와 revision |
-| chat | prompt, 선택 provider=mock | 제한된 provider 응답. 최대 1개 도구 제안 |
+| chat | prompt, 선택 provider=mock 또는 opt-in openai | 제한된 provider 응답. 최대 1개 도구 제안 |
 | approval.accept | proposalId, revision | 보관된 patch만 적용, 재검증; 사용자 UI 전용 |
 | approval.reject | proposalId | 보관된 제안 폐기 |
 | theme.undo | revision | 직전 mock 상태 복원 (UI 전용) |

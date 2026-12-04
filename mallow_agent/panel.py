@@ -49,6 +49,9 @@ class AssistantHost(QObject):
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(lambda: self._stop("응답 시간이 초과되어 세션을 종료했습니다."))
+        self._kill_timer = QTimer(self)
+        self._kill_timer.setSingleShot(True)
+        self._kill_timer.timeout.connect(self._process.kill)
         self._serial = 0
         self._status = "오프라인 데모 또는 OpenAI 연결을 선택하세요."
         self._ready = False
@@ -98,6 +101,10 @@ class AssistantHost(QObject):
     @Property("QVariantMap", notify=changed)
     def diff(self):
         return {} if self._proposal is None else self._proposal["diff"]
+
+    @Property("QVariantMap", notify=changed)
+    def candidate(self):
+        return {**self._theme, **{key: change["after"] for key, change in self.diff.items()}}
 
     def _reset(self):
         self._timer.stop()
@@ -189,11 +196,15 @@ class AssistantHost(QObject):
         self._reset()
         self._status = status
         self._stopping = self._process.state() != QProcess.ProcessState.NotRunning
-        if self._stopping:
-            self._process.kill()
+        if self._stopping and not self._kill_timer.isActive():
+            # Let the agent close its connection and reap secret-tool before
+            # escalating. Never retry a request after cancellation.
+            self._kill_timer.start(1200)
+            self._process.terminate()
         self.changed.emit()
 
     def _finished(self, _code, _status):
+        self._kill_timer.stop()
         was_stopping = self._stopping
         self._reset()
         self._stopping = False
@@ -202,12 +213,16 @@ class AssistantHost(QObject):
         self.changed.emit()
 
     def _process_error(self, error):
-        if self._stopping:
-            return
         if error == QProcess.ProcessError.FailedToStart:
+            was_stopping = self._stopping
+            self._kill_timer.stop()
             self._reset()
-            self._status = "AI 프로세스를 시작하지 못했습니다."
+            self._stopping = False
+            if not was_stopping:
+                self._status = "AI 프로세스를 시작하지 못했습니다."
             self.changed.emit()
+        elif self._stopping:
+            return
         else:
             self._stop("AI 프로세스 오류로 연결을 종료했습니다.")
 
@@ -217,7 +232,7 @@ class AssistantHost(QObject):
 
     def _receive(self):
         chunk = bytes(self._process.readAllStandardOutput())
-        if self._stopping:
+        if self._stopping or not chunk:
             return
         if self._pending is None or len(self._buffer) + len(chunk) > MAX_FRAME:
             self._stop("잘못된 AI 응답을 받았습니다.")
@@ -287,7 +302,8 @@ class AssistantHost(QObject):
         elif op == "theme.snapshot":
             self._snapshot(result)
             self._ready = True
-            self._status = "연결됨 · 가상 테마만 변경됩니다."
+            self._status = ("OpenAI 선택됨 · 인증은 첫 요청에서 확인합니다."
+                            if self._provider == "openai" else "오프라인 연결됨 · 가상 테마만 변경됩니다.")
         elif op == "chat":
             if result.get("provider") != self._provider or type(result.get("text")) is not str:
                 raise ValueError("reply")
@@ -335,7 +351,9 @@ class AssistantHost(QObject):
     def shutdown(self):
         self.cancel()
         if self._process.state() != QProcess.ProcessState.NotRunning:
-            self._process.waitForFinished(1000)
+            if not self._process.waitForFinished(1500):
+                self._process.kill()
+                self._process.waitForFinished(1000)
 
 
 def make_engine(host):
