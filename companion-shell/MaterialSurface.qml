@@ -21,7 +21,7 @@ Rectangle {
     property real glassStrength: 0
     property bool nativeBackdropBlur: false
     readonly property bool gpuGlassSurface: glassStrength>0 && visible && color.a>0 && color.a<1
-        && Motion.surfaceGlassAllowed(width,height,Screen.devicePixelRatio,glassStrength,nativeBackdropBlur)
+        && Motion.surfaceGlassAllowed(width,height,Screen.devicePixelRatio,glassStrength,nativeBackdropBlur,1.04)
         && Quickshell.env("MARSHMALLOW_SURFACE_GLASS_SHADER")==="1"
         && GraphicsInfo.api!==GraphicsInfo.Software && GraphicsInfo.api!==GraphicsInfo.Unknown
     // Solid accent controls and semantic status colours retain their exact fill.

@@ -29,7 +29,8 @@ Item {
     property real velocityX: 0
     property real velocityY: 0
     readonly property bool gpuTrailAvailable: motionBlurStrength>0 && visible && width>0 && height>0
-        && width*height<=1000000 && Quickshell.env("MARSHMALLOW_MOTION_BLUR_SHADER")==="1"
+        && Motion.surfaceGpuBudget(width,height,Screen.devicePixelRatio,1.04)
+        && Quickshell.env("MARSHMALLOW_MOTION_BLUR_SHADER")==="1"
         && GraphicsInfo.api!==GraphicsInfo.Software && GraphicsInfo.api!==GraphicsInfo.Unknown
     readonly property var trailVector: Motion.motionBlurVector(velocityX,velocityY,motionBlurStrength,gpuTrailAvailable,padding)
     Loader {

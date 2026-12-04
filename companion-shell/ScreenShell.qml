@@ -381,7 +381,7 @@ Scope {
         && typeof taskMonitor.publishAppAnchor==="function"
     function clearLaunchAnchor() {
         pendingLaunchAnchor=null;
-        launchAnchorExpiry.stop();
+        if (launchAnchorExpiry) launchAnchorExpiry.stop();
     }
     function trackFirstLaunch(row,source) {
         clearLaunchAnchor();
@@ -403,10 +403,11 @@ Scope {
         clearLaunchAnchor();
         if(decision!=="observed") return;
         const source=request.source;
-        if(!source || !source.visible || !source.row || Motion.launchAnchorId(source.row.entry.id)!==request.id
+        if(!source || !source.visible || !source.row || !source.row.entry || Motion.launchAnchorId(source.row.entry.id)!==request.id
             || source.width<=0 || source.height<=0) return;
         const point=source.mapToItem(pinnedScroll,0,0);
-        if(point.x<0 || point.y<0 || point.x+source.width>pinnedScroll.width+0.01
+        if(![point.x,point.y,source.width,source.height].every(Number.isFinite)
+            || point.x<0 || point.y<0 || point.x+source.width>pinnedScroll.width+0.01
             || point.y+source.height>pinnedScroll.height+0.01) return;
         taskMonitor.publishAppAnchor(request.id,outputRect,source);
     }

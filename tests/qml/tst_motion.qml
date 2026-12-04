@@ -409,6 +409,19 @@ Item {
             compare(Motion.resolve({motionOverrides:{glassRefraction:1},reducedMotion:true},"sheet").glassRefraction,0);
             compare(Motion.resolve({motionOverrides:{glassRefraction:1,motionQuality:"economy"}},"sheet").glassRefraction,0);
         }
+        function test_surface_gpu_budget_accounts_for_dpr_and_scale() {
+            compare(Motion.surfaceGpuBudget(1000,1000,1,1),true);
+            compare(Motion.surfaceGpuBudget(1000,1000,1,1.04),false);
+            compare(Motion.surfaceGpuBudget(500,500,2,1),true);
+            compare(Motion.surfaceGpuBudget(500,500,2,1.04),false);
+            compare(Motion.surfaceGpuBudget(320,240,1.25,1.04),true);
+            compare(Motion.surfaceGpuBudget(320,240,NaN,1),false);
+            compare(Motion.surfaceGpuBudget(320,240,0,1),false);
+            compare(Motion.surfaceGpuBudget(100,100,12,1),false);
+            compare(Motion.surfaceGlassAllowed(400,400,2,1,true,1.04),true);
+            compare(Motion.surfaceGlassAllowed(400,400,2,1,false,1.04),false);
+            compare(Motion.surfaceGlassAllowed(400,400,2,0,true,1.04),false);
+        }
         function test_surface_trail_vector_and_rotation_hull_bounds() {
             compare(Motion.motionBlurVector(0,0,1,true,30),[0,0]);
             fuzzyCompare(Math.hypot(...Motion.motionBlurVector(10000,10000,1,true,30)),24,0.000001);

@@ -759,11 +759,18 @@ function glassTextureSize(width,height) {
 }
 // Bound the surface pass in estimated physical pixels, rather than
 // allocating a full-screen capture texture. No render pass at strength zero.
-function surfaceGlassAllowed(width,height,dpr,strength,blurAvailable) {
-    if(!blurAvailable || !Number.isFinite(width) || !Number.isFinite(height)
-        || width<=0 || height<=0 || bounded(strength,0,0,1)<=0) return false;
-    var ratio=bounded(dpr,1,1,4);
-    return width*height*ratio*ratio<=1000000;
+// Conservative device-pixel estimate for a single optional surface pass.
+ // Include maximum production transform scale without toggling the loader
+ // on every spring sample. Unknown geometry/DPR fails closed.
+function surfaceGpuBudget(width,height,dpr,scale) {
+    if(![width,height,dpr,scale].every(Number.isFinite) || width<=0 || height<=0
+        || dpr<=0 || scale<=0) return false;
+    var ratio=Math.max(1,dpr)*Math.max(1,scale);
+    return Math.ceil(width*ratio)*Math.ceil(height*ratio)<=1000000;
+}
+function surfaceGlassAllowed(width,height,dpr,strength,blurAvailable,scale) {
+    return !!blurAvailable && bounded(strength,0,0,1)>0
+        && surfaceGpuBudget(width,height,dpr,scale===undefined?1:scale);
 }
 function glassRefractionDistance(strength,active) {
     return active ? 18*bounded(strength,0,0,1) : 0;

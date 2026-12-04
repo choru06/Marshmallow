@@ -610,6 +610,14 @@ Item {
             tasks.appCounts={"test.app0":1,"test.app1":2};
             compare(tasks.anchorCalls.length,1);
             testTheme.reducedMotion=false;
+            const expiry=part("dockLaunchAnchorExpiry");
+            expiry.interval=50;
+            const third=part("pinned-test.app2");
+            mouseClick(third);
+            verify(third.launchPending);
+            tryCompare(third,"launchPending",false,1000);
+            tasks.appCounts={"test.app0":1,"test.app1":2,"test.app2":1};
+            compare(tasks.anchorCalls.length,1);
             testTheme.dockAutoHide=true;
             scene.revealDock(false,true);
             wait(120);
