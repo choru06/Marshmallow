@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! A bounded logind idle inhibitor. Not a compositor screen-blanking inhibitor.
+use futures_util::StreamExt;
 use serde_json::json;
 use std::{io::{self,Read},time::Duration};
-use zbus::{Connection,Proxy,zvariant::OwnedFd};
+use zbus::{Connection,Proxy,MatchRule,MessageStream,message::Type,zvariant::OwnedFd};
 const SERVICE:&str="org.freedesktop.login1";
 const PATH:&str="/org/freedesktop/login1";
 const INTERFACE:&str="org.freedesktop.login1.Manager";
@@ -25,20 +26,23 @@ pub(crate) async fn acquire(conn:&Connection)->zbus::Result<(OwnedFd,String)>{
     if owner(conn).await?!=name{return Err(zbus::Error::Failure("logind changed".into()));}
     Ok((fd,name))
 }
-pub(crate) async fn wait_lease(duration:Duration,mut cancel:tokio::sync::oneshot::Receiver<()>,conn:&Connection,name:&str)->&'static str{
+pub(crate) async fn watch_owner(conn:&Connection)->zbus::Result<MessageStream>{
+    let rule=MatchRule::builder().msg_type(Type::Signal)
+        .sender("org.freedesktop.DBus")?.interface("org.freedesktop.DBus")?
+        .member("NameOwnerChanged")?.arg(0,SERVICE)?.build();
+    MessageStream::for_match_rule(rule,conn,Some(16)).await
+}
+pub(crate) async fn wait_lease(duration:Duration,mut cancel:tokio::sync::oneshot::Receiver<()>,mut changes:MessageStream,name:&str)->&'static str{
     let deadline=tokio::time::sleep(duration);
     tokio::pin!(deadline);
     loop{
         tokio::select!{
             _=&mut cancel=>return "cancelled",
             _=&mut deadline=>return "expired",
-            _=tokio::time::sleep(Duration::from_secs(5))=>{
-                let check=tokio::time::timeout(Duration::from_secs(2),owner(conn));
-                tokio::select!{
-                    _=&mut cancel=>return "cancelled",
-                    _=&mut deadline=>return "expired",
-                    result=check=>if !matches!(result,Ok(Ok(ref current)) if current==name){return "unavailable";},
-                }
+            event=changes.next()=>{
+                let Some(Ok(message))=event else{return "unavailable";};
+                let Ok((service,old,new))=message.body().deserialize::<(String,String,String)>() else{return "unavailable";};
+                if service==SERVICE && old==name && new!=name{return "unavailable";}
             }
         }
     }
@@ -56,19 +60,22 @@ pub fn run(value:&str,emit:fn(&serde_json::Value)->io::Result<()>)->io::Result<u
     runtime.block_on(async{
         let acquisition=tokio::time::timeout(Duration::from_secs(5),async{
             let conn=Connection::system().await?;
+            // Subscribe before acquiring the lease so an owner loss between
+            // acquisition and waiting cannot go unnoticed.
+            let changes=watch_owner(&conn).await?;
             let (fd,name)=acquire(&conn).await?;
-            Ok::<_,zbus::Error>((conn,fd,name))
+            Ok::<_,zbus::Error>((conn,fd,name,changes))
         });
         let result=tokio::select!{
             _=&mut cancel=>return Ok(0),
             result=acquisition=>result
         };
-        let Ok(Ok((conn,fd,name)))=result else{
+        let Ok(Ok((_conn,fd,name,changes)))=result else{
             emit(&json!({"version":1,"kind":"idle-inhibit","state":"unavailable"}))?;
             return Ok(1);
         };
         emit(&json!({"version":1,"kind":"idle-inhibit","state":"active","minutes":limit.as_secs()/60}))?;
-        let reason=wait_lease(limit,cancel,&conn,&name).await;
+        let reason=wait_lease(limit,cancel,changes,&name).await;
         drop(fd);
         emit(&json!({"version":1,"kind":"idle-inhibit","state":reason}))?;
         Ok(if reason=="unavailable"{1}else{0})

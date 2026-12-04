@@ -605,11 +605,12 @@ mod tests {
             .build().await.unwrap();
         let conn=bus.client().await;
         for cancelled in [false,true]{
+            let changes=crate::idle::watch_owner(&conn).await.unwrap();
             let (fd,name)=crate::idle::acquire(&conn).await.unwrap();
             let (tx,rx)=tokio::sync::oneshot::channel();
             let mut sender=Some(tx);
             if cancelled{sender.take().unwrap().send(()).unwrap();}
-            let reason=crate::idle::wait_lease(Duration::from_millis(20),rx,&conn,&name).await;
+            let reason=crate::idle::wait_lease(Duration::from_millis(20),rx,changes,&name).await;
             assert_eq!(reason,if cancelled{"cancelled"}else{"expired"});
             drop(fd);
             let mut socket=peer.lock().unwrap().take().unwrap();
@@ -617,7 +618,18 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
             assert_eq!(socket.read(&mut [0u8;1]).unwrap(),0);
         }
-        assert_eq!(calls.load(Ordering::SeqCst),2);
+        let changes=crate::idle::watch_owner(&conn).await.unwrap();
+        let (fd,name)=crate::idle::acquire(&conn).await.unwrap();
+        let (_tx,rx)=tokio::sync::oneshot::channel();
+        server.release_name("org.freedesktop.login1").await.unwrap();
+        let reason=tokio::time::timeout(Duration::from_secs(2),
+            crate::idle::wait_lease(Duration::from_secs(60),rx,changes,&name)).await.unwrap();
+        assert_eq!(reason,"unavailable");
+        drop(fd);
+        let mut socket=peer.lock().unwrap().take().unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(socket.read(&mut [0u8;1]).unwrap(),0);
+        assert_eq!(calls.load(Ordering::SeqCst),3);
         drop(server);
     }
 

@@ -13,6 +13,8 @@ import re
 import shutil
 import subprocess
 import sys
+import time
+from contextvars import ContextVar
 
 PORTAL = "org.freedesktop.portal.Desktop"
 PORTAL_PATH = "/org/freedesktop/portal/desktop"
@@ -22,9 +24,16 @@ INTERFACES = ("ScreenCast", "Screenshot", "FileChooser", "GlobalShortcuts")
 NAMES = {"portal": PORTAL, "fcitx5": "org.fcitx.Fcitx5", "screensaver": "org.freedesktop.ScreenSaver"}
 
 
+QUERY_DEADLINE = ContextVar("diagnostics_deadline", default=None)
+
+
 def query(args):
+    deadline = QUERY_DEADLINE.get()
+    timeout = min(3, deadline - time.monotonic()) if deadline is not None else 3
+    if timeout <= 0:
+        raise subprocess.TimeoutExpired("busctl", 0)
     result = subprocess.run(["busctl", "--user", "--auto-start=no", "--json=short", *args],
-                            stdin=subprocess.DEVNULL, capture_output=True, check=True, text=True, timeout=3)
+                            stdin=subprocess.DEVNULL, capture_output=True, check=True, text=True, timeout=timeout)
     data = json.loads(result.stdout)
     if not isinstance(data, dict):
         raise ValueError("invalid bus response")
@@ -139,6 +148,16 @@ def managed_state():
 
 
 def diagnose():
+    # Keep the full read under the QML process timeout even if several
+    # services stall. Each unobserved optional value remains unknown.
+    token = QUERY_DEADLINE.set(time.monotonic() + 12)
+    try:
+        return collect()
+    finally:
+        QUERY_DEADLINE.reset(token)
+
+
+def collect():
     backend = os.environ.get("MARSHMALLOW_COMPOSITOR", "")
     if backend not in ("kwin", "wayfire", "labwc", "hyprland", "niri", "ext-toplevel"):
         backend = "unknown"

@@ -88,3 +88,5 @@ wl_output v4가 한 번도 확인되지 않았거나 구형 출력 프로토콜�
 Wayland 화면 유휴 억제는 logind와 별도 모드입니다. 표준 registry에서 idle-inhibit-unstable-v1을 확인하고 Quickshell IdleInhibitor 타입이 로드된 화면에서만 선택할 수 있습니다. 기존 상태 패널에 연결하므로 새 포커스 창을 만들지 않습니다. 15/30/60분 시간 제한, 수동 해제, 프로토콜 제거 및 데몬 종료 시 요청을 철회하며 복구 시 자동 재생하지 않습니다. 컴포지터가 표면 가시성과 자체 정책에 따라 요청을 무시할 수 있으므로 UI는 요청 상태만 표시합니다. 참고: https://quickshell.org/docs/v0.3.0/types/Quickshell.Wayland/IdleInhibitor/ 
 
 Fcitx5 진단은 실행 중인 Controller1의 고유 버스 소유자에 CurrentInputMethod, CurrentInputMethodGroup, InputMethodGroupInfo를 조회해 현재 그룹에 구성된 엔진 ID 및 관측된 선택을 표시합니다. 그룹·현재 엔진·소유자 변경을 재확인하고 잘못된 응답은 해당 항목만 생략합니다. 사용자 정의 그룹 이름/레이아웃, 입력 문자열 및 입력 컨텍스트를 읽거나 표시하지 않습니다. 포커스에 따라 현재 입력기가 달라질 수 있으므로 전역 설정 변경이나 SetCurrentIM 실행은 하지 않습니다. 참고: https://fcitx-im.org/wiki/DBus_Interface 
+
+logind 유휴 억제는 5초 폴링 대신 NameOwnerChanged 이벤트를 구독해 소유자 변경 즉시 FD를 반환합니다. 획득 전에 구독하며 만료/취소/연결 종료 모두 자동 재요청 없이 처리합니다. 세션 진단의 전체 버스 조회는 12초 공유 시간 예산을 사용해 지연되는 서비스가 많더라도 부분적으로 관측한 결과를 보존합니다.

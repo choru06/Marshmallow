@@ -19,6 +19,20 @@ spec.loader.exec_module(diagnostics)
 
 
 class SessionDiagnosticsTests(unittest.TestCase):
+    def test_diagnostic_budget_caps_later_bus_calls(self):
+        token=diagnostics.QUERY_DEADLINE.set(100)
+        try:
+            with patch.object(diagnostics.time,"monotonic",return_value=99.5),patch.object(diagnostics.subprocess,"run",return_value=subprocess.CompletedProcess([],0,'{"type":"b","data":true}',"")) as run:
+                self.assertEqual(diagnostics.query(["test"])["data"],True)
+                self.assertEqual(run.call_args.kwargs["timeout"],.5)
+            with patch.object(diagnostics.time,"monotonic",return_value=100),patch.object(diagnostics.subprocess,"run") as run:
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    diagnostics.query(["test"])
+                run.assert_not_called()
+        finally:
+            diagnostics.QUERY_DEADLINE.reset(token)
+        self.assertIsNone(diagnostics.QUERY_DEADLINE.get())
+
     def test_reads_unique_owner_without_activating_any_service(self):
         with patch.object(diagnostics, "query", side_effect=[
             {"type":"b","data":[True]}, {"type":"s","data":[":1.9"]},
