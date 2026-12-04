@@ -66,3 +66,8 @@ QML 렌더 스레드에서 네트워크·모델 호출 금지. Agent 충돌·오
 
 AI Stylist를 첫 번째 차별화 기능으로 출시한다. 3D 작업 모드 예: Blender 실행, 승인된 작업 테마, 집중 타이머, 종료 시 사용자가 이후 직접 바꾼 상태는 덮지 않고 복원.
 모든 단계에서 실제 기기/Wayland, 다중 출력, 한글 IME, reduced motion, 잠금, 네트워크 장애와 취소를 별도 검증한다. Phase 0 성공을 제품 기능 출시나 실기기 인증으로 간주하지 않는다.
+
+## Agent Desktop (병행 개발)
+말로뿐 아니라 외부 AI 에이전트가 마시멜로를 안정적으로 사용할 수 있도록 [Agent Desktop / Computer Use](AI-COMPUTER-USE.ko.md)를 추가한다.
+기존 native intents → semantic UI/AT-SPI → 승인된 portal visual fallback을 사용한다. Agent Workspace 및 scope/lease 기반 입력을 설계하되 사용자 데스크톱과 보안 경계를 분리한다.
+CU0 오프라인 synthetic workspace는 실제 셸이나 대화 provider와 연결하지 않고 semantic observe/act/delta 계약을 검증한다.
