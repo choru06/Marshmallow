@@ -18,8 +18,13 @@ REA나 폐쇄 바이너리 없이 공개 소스, 공식 API, 명세 및 마시�
 | [10 Creator Workspace](CREATOR-ASSET-PIPELINE.ko.md) | GLB envelope 5개 및 texture budget 4종 | CR-01–06: 안전한 preview·Blender·색 관리 |
 | [11 앱 호환·한글 입력](APP-COMPATIBILITY-AND-INPUT.ko.md) | UTF-8/UTF-16 offset 12개 경계 | APP-C01–03 / IME-C01–03: 실행·활성화·IME·펜 |
 | [12 기기 연동·RDP](CONNECT-REMOTE-SESSION.ko.md) | #9 고정 head 정적 검토 및 밝기 복원 4개 모델 | CON-R01–04 / CON-K01–03: 연결·credential·KDE Connect |
+| [13 최신 PR 통합 위험](INTEGRATION-REFRESH-20261204.ko.md) | #9–#16 최신 head의 실제 변경 경로 및 교집합 재계산 | INT-R01–05: 공통 계약 및 통합 후보 |
+| [14 AI 브로커 로컬 IPC](AI-BROKER-LOCAL-FIXTURE.ko.md) | 별도 프로세스 AF_UNIX 연결 10개 요청, 모두 기대값 일치 | AI-B01/B02/B04: 실제 #15/#16 app transport와 UI 승인 |
+| [15 파일 저장 중단 경계](FILE-CRASH-BOUNDARY-FIXTURE.ko.md) | 별도 child 중단 3개 및 no-clobber 1개 실제 시험 | FILE-F01–04: 실제 설치/파일 작업, 장애 주입 |
+| [16 검색 규모 벤치마크](SEARCH-SCALE-BENCHMARK.ko.md) | SQLite 1k/10k/100k 및 prefix index A/B | SR-03/SR-06: persistent DB와 실제 provider |
+| [17 프레임 스케줄링·Jank](FRAME-SCHEDULING-AND-JANK.ko.md) | KWin v6.6.0 소스·AOSP/Qt 명세, 120Hz 합성 queue 모델 | MOT-F01–05: 기존 motion_report와 실제 presentation 계측 |
 
-**[다음 기술 연구 백로그](NEXT-RESEARCH-BACKLOG.ko.md)** — 아직 수행하지 않은 17개 공개 연구 후보의 우선순위/환경/완료 증거 및 나중에 REA가 유용할 수 있는 상용 기술 후보.
+**[다음 기술 연구 백로그](NEXT-RESEARCH-BACKLOG.ko.md)** — 17개 공개 연구 후보 및 이번 후속 검증 이후의 상태의 우선순위/환경/완료 증거 및 나중에 REA가 유용할 수 있는 상용 기술 후보.
 
 ## 착수 순서
 
