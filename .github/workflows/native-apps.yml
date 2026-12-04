@@ -1,0 +1,40 @@
+name: Native apps / MallowKit
+"on":
+  push:
+    paths:
+      - 'apps/native/**'
+      - 'source/design.json'
+      - 'source/*palettes.json'
+      - 'typography/rounded/**'
+      - '.github/workflows/native-apps.yml'
+  pull_request:
+    paths:
+      - 'apps/native/**'
+      - 'source/design.json'
+      - 'source/*palettes.json'
+      - 'typography/rounded/**'
+      - '.github/workflows/native-apps.yml'
+permissions:
+  contents: read
+jobs:
+  native-apps:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6, same as existing CI
+        with:
+          persist-credentials: false
+      - name: Offline core contracts
+        run: python3 -B -m unittest discover -s apps/native/tests -p test_core.py -v
+      - name: Prepare required Qt runtime
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libgl1 libegl1
+          python3 -m venv "$RUNNER_TEMP/mallowkit-qt"
+          "$RUNNER_TEMP/mallowkit-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1
+      - name: Real Qt Quick inputs and theme
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_qml.py -v
