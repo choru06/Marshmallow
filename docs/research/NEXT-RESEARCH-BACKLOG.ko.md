@@ -1,0 +1,63 @@
+# 다음 기술 연구 백로그 — 공개 소스 우선, 실험 증거 기반
+
+2026-12-04 · [상위 전략](../OS-TECHNOLOGY-STRATEGY.ko.md) · [연구 목록](README.ko.md)
+
+현재까지 12개 후속 연구는 공개 자료와 기존 소스, 제한된 산술/합성/로컬 fixture를 비교했다. 본 문서는 **아직 수행하지 않은 다음 연구 후보**와 착수/중단 기준이다. 실제 구현·벤치마크를 완료했다고 표시하지 않는다.
+
+## 1. 다음 연구 순위 — REA 없이 진행 가능
+
+| 우선 | 연구 / 참고 대상 | 구체적 결과물 | 필요한 환경 및 완료 기준 |
+| --- | --- | --- | --- |
+| P0 | **PR 통합 및 회귀** — #9~#16 최신 head, QML/Rust/Python CI | 공통 파일 충돌/중복 상태 machine 및 테스트 fixture 목록, 통합 후보별 계약 | Git merge/diff, CI, 실제 Wayland smoke. 기존 조사 head를 최신으로 갱신; 문서만으로 merge 안전성을 주장하지 않음 |
+| P0 | **Agent broker 실제 프로토타입** — #15/#16, D-Bus/AF_UNIX, XDG Portal, AT-SPI | 동일 UID라도 app/session scope가 격리된 계산기 preview transport, revoke/expiry/oversize fixture | Linux 격리 테스트, 앱/host 통합. 임의 tool·파일·입력 권한 없음 |
+| P0 | **파일 작업 실패 안전성** — GIO/KIO/QSaveFile/SQLite | copy/move/trash/restore의 공통 transaction, crash injection harness | 임시 파일시스템과 fault injection, 원본 보존, undo 제한. 실제 사용자 파일 사용 금지 |
+| P1 | **Compositor 기능별 비교** — KWin, Niri, Wayfire, Hyprland, Labwc | API 지원/버전/license/프로토콜/실패 복구 matrix, 주력 후보 선택 근거 | 동일 실제 GPU/IME/태블릿 장비. #14 기존 평가표 사용 |
+| P1 | **공통 SceneGraph 렌더링** — Qt Quick, Mutter Clutter, KWin effect, AOSP transitions | UI/render thread 분리, animation retarget/coalescing, 실제 frame timeline, zero-copy 가능 범위 | Qt/Wayland 실제 세션·GPU 및 presentation feedback; synthetic 곡선과 실제 표시 구분 |
+| P1 | **한국어 IME·접근성·단축키** — Fcitx5, AT-SPI, Orca, xdg-activation | Unicode/포커스/role/state/keyboard regression, toolkit별 app matrix | 실제 한국어 입력기와 스크린리더, touch/tablet, XWayland |
+| P1 | **데스크톱 셸 memory/performance budget** — PSI, systemd user scopes, Quickshell | PSS/CPU/IPC frequency/timer lifetime/24시간 누수 진단과 A/B | read-only 측정 먼저. sched_ext 및 강제 정책 제외 |
+| P1 | **MallowKit 앱 toolkit** — Qt Quick Controls, libadwaita, libcosmic | 토큰/상태/semantic role/IME/undo, responsive editor lifecycle 및 public API 버전 계약 | #16의 기존 UI 및 테스트 기반. 새 UI framework를 병렬 개발하지 않음 |
+| P1 | **파일 검색과 thumbnail PoC** — KRunner/Baloo, Haiku, SQLite, freedesktop | 합성 데이터 1k/10k/100k, 한글·초성·두벌식, invalidation 및 cache budget | 실행 가능 benchmark 및 보안 fixture. 사용자 홈 전문 인덱스 금지 |
+| P1 | **RDP 및 기기 연결 lifecycle** — #9, FreeRDP/KDE Connect | 실제 ready signal, 출력 원복 lease, account scope 및 pairing capability | 고정 버전 source review, Windows/Android/iOS 실제 장치, 가짜 credential |
+| P2 | **Live Activities / 아일랜드 producer SDK** — Android notification progress, MPRIS, KDE job tracker | producer role/owner/generation/revision, priority·dismiss·privacy 및 작업 상태 | 음악/타이머/파일 복사/렌더 합성 producer 후 실제 provider |
+| P2 | **자동화 및 에이전트 실행 평가** — App Intents, MCP 명세, AT-SPI, XDG | native/semantic/visual 경로의 task success, action count, latency, 오류·재계획, 권한 위반 0 | synthetic workspace와 실제 opt-in sandbox 별도, 외부 계정/데이터 없음 |
+| P2 | **3D asset worker·색 관리** — glTF, Blender API, OCIO, ICC, Qt RHI | decoder/asset budget, render event add-on, thumbnail·색 공간 및 경로 검증 | fixture corpus 및 실제 GPU/디스플레이. .blend 자동 실행 금지 |
+| P2 | **게임·Windows/Android 앱 호환** — Steam Proton, Wine, Gamescope, Waydroid | native/translated/remote 앱별 기능 및 실패 matrix | 실제 게임·앱·권한·드라이버. anti-cheat/DRM 우회 금지 |
+| P2 | **확장 생태계** — Flatpak, KDE Store, GNOME Extensions, TUF | declaration-only theme package, API compatibility, signing/update/revoke | 악성 package fixture 및 trust/rollback 검증, 실행 코드는 별도 sandbox |
+| P3 | **OS deployment 비교** — Fedora Atomic, openSUSE transactional, NixOS/Guix | 동일 target에서 이미지 크기/업데이트/롤백/데이터 보존 비교 | VM 및 실제 테스트 기기, 사용자의 host 설치·파티션 변경 금지 |
+| P3 | **독립 compositor 필요성** — Smithay/wlroots/KWin | 기존 backend에서 해결 불가한 요구와 유지 비용/보안 trade-off RFC | 주력 compositor 실측 완료 후. 직접 작성이 필수라는 전제 없음 |
+
+## 2. 공개 소스 연구의 깊이를 올리는 방식
+
+- upstream의 stable tag/commit을 고정하고 해당 파일·함수·프로토콜 메시지까지 확인한다. 문서에서 구현 사실과 단순 feature claim을 분리한다.
+- 기존 Marshmallow의 같은 기능이 있는지 먼저 찾고, 현재 head/경로와 API 계약을 비교한다. 기능이 이미 구현된 경우 재작성보다 통합 테스트·경계 검증·성능 계측으로 전환한다.
+- 공개 소스의 라이선스 및 upstream 기여 규칙을 확인한다. 원본 코드를 도입하는 경우 라이선스 호환·고지·배포 조건을 별도 검토한다. 독립 계산/문서 연구는 소스 복사와 구분한다.
+- 실험은 reproducible fixture/입력/환경/정확한 결과와 실패 사례를 기록한다. 합성 모델은 실제 제품 성능·호환성·보안의 증거가 아니다.
+
+## 3. 우선 실행 패키지
+
+**다음 순서로 작은 검증 가능한 연구를 권고한다.**
+
+A. PR #9~#16의 현재 head와 test contract를 다시 대조하고, 겹치는 파일 및 위험 항목을 최신화한다.
+B. #15/#16 계산기 preview-only broker와 파일 작업 failure harness를 실제 로컬 fixture로 검증한다.
+C. 합성 한글 검색 benchmark와 GLB/thumbnail 악성 입력 corpus, MallowKit role/IME 회귀를 작성한다.
+D. 실기기 한 대에서 기존 Plasma 기준선 → standalone 5종 후보 → GPU/입력/IME/전원 측정 순으로 진행한다.
+E. 위 근거에서 필요성이 확인된 경우만 앱·스토어·OS 배포 연구로 확장한다.
+
+## 4. 나중에 REA/상용 OS 비교가 유용한 지점
+
+공개 문서와 직접 관찰로 충분한 작업은 역공학 없이 진행한다. 상용 플랫폼의 실제 내부 구현이 필수 질문이 된 경우에만, 정당한 접근 권한·라이선스/법적 조건과 독립 구현 경계를 확인한 뒤 별도 연구를 제안한다.
+
+| 연구 대상 | 확인하고 싶은 차이 | 우선 수행할 공개 대안 |
+| --- | --- | --- |
+| macOS/iOS의 중단 가능한 모션 | 전환 취소 시 위치/속도/공유 요소 및 입력 ownership | SwiftUI/Core Animation 공개 API·관찰 가능한 motion 비교, AndroidX/AOSP 및 #11 |
+| macOS/visionOS의 유리 재질 | 투과/굴절/텍스트 legibility의 품질 정책 | Qt RHI·Wayland background effect, 자체 shader 모델 및 실제 픽셀 측정 |
+| Windows DWM/DirectComposition | 창 resize/snap transition·frame pacing·HDR pipeline | 공개 API 및 PowerToys/Gamescope/KWin, presentation 측정 |
+| One UI/Good Lock/DeX | 편집 가능한 모듈 및 폼팩터 전환·멀티윈도우 UX | 공식 제품 기능·사용자 조작, AOSP WM Shell, MallowKit |
+| Apple Continuity/AirDrop | 기기 간 handoff 및 사용자 동의/실패 복구 | KDE Connect D-Bus와 공개 네트워크/권한 표준 |
+| Spotlight/Quick Look | 검색 provider UX·파일 preview 응답성 | KRunner/Baloo/Haiku/SQLite·thumbnail PoC |
+
+이 목록은 상용 바이너리를 분석했다고 주장하지 않는다. 접근 제한 우회, 독점 코드/자산 복사, 비밀 추출을 연구 목표로 삼지 않는다.
+
+## 5. 연구 종료 기준
+
+각 연구를 다음 네 단계로 표시한다: **문헌/소스 확인 → 독립 모델/fixture → 실제 제품 통합 테스트 → 실제 대상 장치 측정**. 검증되지 않은 단계는 미완료로 둔다. 공개 소스의 모든 영역을 완전히 조사했다는 표현은 사용하지 않는다.
