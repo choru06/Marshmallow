@@ -23,9 +23,19 @@ QtObject {
     readonly property var appCounts: ready ? snapshot.appCounts : ({})
     readonly property var windows: ready ? snapshot.windows.map(row => Object.assign({}, row, {output: row.output || Logic.outputForGeometry(row.geometry, Quickshell.screens)})) : []
     readonly property var capabilities: ready ? snapshot.capabilities : []
-    readonly property var workspaces: ready ? (snapshot.workspaces || []) : []
+    property var workspaceRows: []
+    property var displayRows: []
+    readonly property var workspaces: workspaceRows
+    readonly property var displays: displayRows
     property var displayRecords: null
-    readonly property var displays: Logic.mergeDisplayRows(ready ? (snapshot.displays || []) : [],displayRecords)
+    onSnapshotChanged: publishAuxiliary()
+    onDisplayRecordsChanged: publishAuxiliary()
+    function publishAuxiliary() {
+        const nextWorkspaces=snapshot ? (snapshot.workspaces || []) : [];
+        const nextDisplays=Logic.mergeDisplayRows(snapshot ? (snapshot.displays || []) : [],displayRecords);
+        if (!Logic.sameRows(workspaceRows,nextWorkspaces)) workspaceRows=nextWorkspaces;
+        if (!Logic.sameRows(displayRows,nextDisplays)) displayRows=nextDisplays;
+    }
     readonly property string activeAppId: ready ? snapshot.activeAppId : ""
     readonly property string activeOutput: ready ? (snapshot.activeOutput || (windows.find(row => row.active) || {}).output || "") : ""
     function stateForOutput(output) { return Logic.activeWindowState(windows, output); }

@@ -187,6 +187,18 @@ function decodeDisplayRows(displays,outputs,integerBuffer) {
 }
 // The independent Wayland feed establishes the live output topology. Use
 // compositor-specific fractional scale only when the reported mode agrees.
+// Auxiliary records have flat, primitive fields. Preserve the published
+// list identity when the compositor reports unrelated window changes.
+function sameRows(a,b) {
+    if (a === b) return true;
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i=0;i<a.length;i++) {
+        const keys=Object.keys(a[i]);
+        if (keys.length!==Object.keys(b[i]).length
+                || keys.some(key=>!Object.prototype.hasOwnProperty.call(b[i],key) || a[i][key]!==b[i][key])) return false;
+    }
+    return true;
+}
 function mergeDisplayRows(native,wayland) {
     if (wayland === null) return native;
     return wayland.map(row=>{

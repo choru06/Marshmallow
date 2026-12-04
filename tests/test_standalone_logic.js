@@ -268,3 +268,13 @@ test("standalone display feed remains separate and topology wins over stale nati
     assert.equal(context.mergeDisplayRows([native],[]).length,0);
     assert.equal(context.mergeDisplayRows([native],null)[0].scale,1.25);
 });
+
+
+test("flat auxiliary rows compare by ordered values, not JS object identity",()=>{
+    const a=[{id:"niri:1",name:"one",active:true},{id:"niri:2",name:"two",active:false}];
+    assert.equal(context.sameRows(a,[{active:true,name:"one",id:"niri:1"},{...a[1]}]),true);
+    assert.equal(context.sameRows(a,[a[1],a[0]]),false);
+    assert.equal(context.sameRows(a,[{...a[0],active:false},a[1]]),false);
+    assert.equal(context.sameRows(a,[{...a[0],extra:0},a[1]]),false);
+    assert.equal(context.sameRows(a,[]),false);
+});

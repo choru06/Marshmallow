@@ -77,6 +77,32 @@ QtObject {
     def action(self):
         return call(self.monitor, "windowAction", "close", "0xabc", None, None)
 
+    def test_auxiliary_lists_publish_only_when_their_content_changes(self):
+        ws={"id":"hyprland:1","index":1,"name":"one","output":"DP-1","active":True,"focused":True}
+        display={"name":"DP-1","width":1920,"height":1080,"scale":1.25,"refreshHz":60,"transform":"normal"}
+        snap={**SNAPSHOT,"sessionEpoch":1,
+              "capabilities":SNAPSHOT["capabilities"]+["workspace-list","display-details"],
+              "workspaces":[ws],"displays":[display]}
+        workspace_changes=[];display_changes=[]
+        self.monitor.workspacesChanged.connect(lambda:workspace_changes.append(1))
+        self.monitor.displaysChanged.connect(lambda:display_changes.append(1))
+        self.accept(snap)
+        self.assertEqual(len(workspace_changes),1)
+        self.assertEqual(len(display_changes),1)
+        self.accept({**snap,"windows":[{**ROW,"title":"new title"}]})
+        self.accept({**snap,"windows":[]})
+        self.assertEqual(len(workspace_changes),1)
+        self.assertEqual(len(display_changes),1)
+        self.accept({**snap,"workspaces":[{**ws,"name":"renamed"}]})
+        self.assertEqual(len(workspace_changes),2)
+        self.assertEqual(len(display_changes),1)
+        self.accept({**snap,"displays":[{**display,"refreshHz":120}]})
+        self.assertEqual(len(display_changes),2)
+        self.accept({"version":1,"backend":"hyprland","ok":False,"error":"disconnected","sessionEpoch":1})
+        self.assertEqual(prop(self.monitor,"workspaces"),[])
+        self.assertEqual(prop(self.monitor,"displays"),[])
+        self.assertEqual(len(display_changes),3)
+
     def test_display_feed_survives_window_protocol_failure_and_clears_on_daemon_exit(self):
         display={"name":"DP-1","width":1920,"height":1080,"refreshHz":60,"scale":2,
                  "transform":"normal","scaleKind":"integer-buffer"}
