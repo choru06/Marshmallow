@@ -31,7 +31,8 @@ void main() {
     // Thin curved edge, with bounded radial refraction and dispersion.
     vec2 normal = (uv-0.5)*2.0;
     float rim = smoothstep(0.15, 0.92, max(abs(normal.x),abs(normal.y)));
-    vec2 shift = normal * rim * clamp(ubuf.distortion,0.0,18.0);
+    // Cap the total vector, including the red dispersion tap, at 18px.
+    vec2 shift = normal / max(1.0,length(normal)) * rim * clamp(ubuf.distortion,0.0,18.0) / 1.09;
     vec2 source = ubuf.lensRect.xy + uv * ubuf.lensRect.zw;
     vec3 green = sampleLocal(source-shift);
     float red = sampleLocal(source-shift*1.09).r;
