@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 mod services;
 
-use marshmallow_daemon::{action_reply, detect_backend, error_record, hyprland_path, stream, HyprlandBackend, WindowBackend, niri::NiriBackend, wayfire::WayfireBackend, kwin::KwinBackend, labwc::LabwcBackend, ext_toplevel::ExtToplevelBackend};
+use marshmallow_daemon::{session_action_reply, detect_backend, error_record, hyprland_path, stream, HyprlandBackend, WindowBackend, niri::NiriBackend, wayfire::WayfireBackend, kwin::KwinBackend, labwc::LabwcBackend, ext_toplevel::ExtToplevelBackend};
 use serde_json::Value;
-use std::{env, io::{self, BufRead, Read, Write}, path::{Path, PathBuf}, process::ExitCode, sync::Arc, thread, time::Duration};
+use std::{env, io::{self, BufRead, Read, Write}, path::{Path, PathBuf}, process::ExitCode, sync::{Arc, atomic::{AtomicU32, Ordering}}, thread, time::Duration};
 
 fn emit(value: &Value) -> io::Result<()> {
     let mut output = io::stdout().lock();
@@ -65,8 +65,10 @@ fn run() -> io::Result<u8> {
     let devices=env::args().any(|arg|arg=="--devices");
     // Retain one sender so a read-only --devices process can keep subscribing.
     let radio_client=radio_sender.clone();
+    let active_epoch = Arc::new(AtomicU32::new(0));
     if env::args().any(|arg| arg == "--interactive") {
         let backend = Arc::clone(&backend);
+        let action_epoch = Arc::clone(&active_epoch);
         thread::spawn(move || {
             let mut input = io::stdin().lock();
             loop {
@@ -89,7 +91,7 @@ fn run() -> io::Result<u8> {
                             None=>services::invalid_radio(&request)
                         }
                     }
-                    Ok(request) => action_reply(backend.as_ref(), &request),
+                    Ok(request) => session_action_reply(backend.as_ref(), &request, || action_epoch.load(Ordering::SeqCst)),
                     Err(_) => serde_json::json!({"version":1,"backend":name,"kind":"action","ok":false,"requestId":null,"error":"invalid-action","completed":0}),
                 };
                 if emit(&reply).is_err() { std::process::exit(0); }
@@ -100,15 +102,22 @@ fn run() -> io::Result<u8> {
         thread::spawn(move || services::run(emit,radio_receiver));
     }
     let mut delay = Duration::from_millis(250);
+    let mut epoch = 0u32;
     loop {
+        epoch = epoch.checked_add(1).filter(|n| *n <= 2_147_483_647)
+            .ok_or_else(|| io::Error::other("session epoch exhausted"))?;
         let mut published = false;
         let mut output_failed = false;
         let result = stream(backend.as_ref(), |value| {
-            let result = emit(value);
+            let mut record = value.clone();
+            record["sessionEpoch"] = serde_json::json!(epoch);
+            active_epoch.store(epoch, Ordering::SeqCst);
+            let result = emit(&record);
             output_failed = result.is_err();
             published = result.is_ok();
             result
         });
+        active_epoch.store(0, Ordering::SeqCst);
         if output_failed {
             return result.map(|_| 0);
         }

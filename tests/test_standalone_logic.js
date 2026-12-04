@@ -168,3 +168,11 @@ test("malformed known device records clear only that service", () => {
         value:{bluetooth:{enabled:true},btDevices:[bt,{...bt,address:bt.address.toLowerCase()}]}};
     assert.equal(context.decodeDevice(duplicate),null);
 });
+
+
+test("connection epochs are bounded integers and preserved in decoded snapshots", () => {
+    assert.equal(decode({...base,sessionEpoch:1}).sessionEpoch,1);
+    assert.equal(decode(base).sessionEpoch,0);
+    for (const epoch of [0,-1,1.5,2147483648,"1",null])
+        assert.equal(decode({...base,sessionEpoch:epoch}),null);
+});

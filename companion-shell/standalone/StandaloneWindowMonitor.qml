@@ -151,6 +151,8 @@ QtObject {
         }
         if (value && value.kind === "action") {
             if (pending && !radioBusy && snapshot && value.requestId === pending && value.backend === snapshot.backend) {
+                // Ignore acknowledgements from a retired connection.
+                if (snapshot.sessionEpoch && value.sessionEpoch !== snapshot.sessionEpoch) return;
                 const result = Logic.actionResult(value, pendingCount);
                 if (!result) stopUnresponsive("창 작업 응답 형식이 올바르지 않습니다.");
                 else complete(result.ok, result.message);
@@ -163,6 +165,10 @@ QtObject {
             if (snapshot && snapshot.backend !== next.backend) {
                 stopUnresponsive("컴포지터가 변경되었습니다. 창 작업을 다시 확인하세요.");
                 return;
+            }
+            if (snapshot && snapshot.sessionEpoch !== next.sessionEpoch) {
+                stableTimer.stop();
+                invalidate("컴포지터 연결이 변경되었습니다. 창을 다시 선택하세요.");
             }
             initialDeadline.stop();
             snapshot = next;
@@ -183,6 +189,7 @@ QtObject {
         pendingVerb = verb;
         const request = {version: 1, requestId: serial, verb: verb,
                          targets: rows.map(row => ({id: row.id, appId: row.appId}))};
+        if (snapshot.sessionEpoch) request.sessionEpoch = snapshot.sessionEpoch;
         if (workspace !== undefined) request.workspace = workspace;
         deadline.restart();
         try { helper.write(JSON.stringify(request) + "\n"); }

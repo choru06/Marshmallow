@@ -32,3 +32,7 @@ node --test tests/test_standalone_logic.js
 - https://wayland.app/protocols/ext-foreign-toplevel-list-v1
 - https://github.com/YaLTeR/niri/wiki/IPC
 - https://github.com/WayfireWM/wayfire/wiki/IPC
+
+## 컴포지터 연결 세대 (sessionEpoch)
+
+상주 Rust 데몬은 각 구독 연결에 단조 증가하는 양의 정수 sessionEpoch를 부여합니다. 스냅샷의 세대가 바뀌면 기존 창 제어 요청을 실패 처리하며, 새 명령과 ACK는 같은 세대를 사용해야 합니다. 데몬은 구독 실패 시 세대를 무효화하고, 이전 세대 요청을 실제 창 제어 전에 거부합니다. 다중 창 닫기에서는 첫 요청 이후 대상 앱 ID와 capability를 다시 검증하며 부분 전달 수를 유지합니다. 무선 장치 제어는 컴포지터 세대와 독립적입니다. 이전 데몬의 세대 없는 스냅샷은 QML에서 읽을 수 있으나 새 데몬에는 세대 없는 창 제어 요청을 보낼 수 없습니다. 이 검증은 관측된 연결 상태에 기반하며, 개별 컴포지터 IPC의 원자적 창 ID 검증까지 보장하지는 않습니다.

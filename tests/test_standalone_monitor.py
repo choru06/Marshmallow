@@ -152,6 +152,28 @@ QtObject {
         self.assertTrue(prop(self.monitor,"ready"))
         self.assertEqual(len(prop(self.worker,"writes")),1)
 
+    def test_reconnect_epoch_rejects_old_ack(self):
+        self.accept({**SNAPSHOT, "sessionEpoch": 1})
+        self.assertTrue(call(self.monitor,"activateApp","firefox",None,None))
+        old = json.loads(prop(self.worker,"writes")[-1])
+        self.assertEqual(old["sessionEpoch"],1)
+        self.accept({**SNAPSHOT, "sessionEpoch": 2})
+        self.assertEqual(len(self.events),1)
+        self.assertFalse(self.events[0][1])
+        self.assertTrue(prop(self.monitor,"ready"))
+        self.assertTrue(call(self.monitor,"activateApp","firefox",None,None))
+        new = json.loads(prop(self.worker,"writes")[-1])
+        self.assertEqual(new["sessionEpoch"],2)
+        ack = {"version":1,"kind":"action","backend":"hyprland","requestId":new["requestId"],
+               "ok":True,"completed":1}
+        self.accept({**ack,"sessionEpoch":1})
+        self.assertTrue(prop(self.monitor,"actionBusy"))
+        self.accept({**ack,"sessionEpoch":2})
+        self.assertFalse(prop(self.monitor,"actionBusy"))
+        self.assertEqual(len(self.events),2)
+        self.assertTrue(self.events[-1][1])
+        self.assertEqual(len(prop(self.worker,"writes")),2)
+
     def test_invalid_device_record_clears_only_that_service(self):
         self.accept(SNAPSHOT)
         self.accept({"version":1,"kind":"device","service":"network","ok":True,"value":{"wifi":{"enabled":True,"name":"test"}}})

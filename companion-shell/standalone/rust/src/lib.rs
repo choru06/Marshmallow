@@ -180,7 +180,20 @@ pub fn action_command(verb: &str, id: &str, workspace: Option<i64>) -> io::Resul
 }
 
 pub fn action_reply(backend: &dyn WindowBackend, request: &Value) -> Value {
-    let serial = request["requestId"].as_u64().filter(|n| *n <= 2_147_483_647);
+    guarded_action_reply(backend, request, || true)
+}
+
+/// Interactive requests must belong to the currently published connection.
+pub fn session_action_reply(backend: &dyn WindowBackend, request: &Value, current_epoch: impl Fn() -> u32) -> Value {
+    let epoch = request["sessionEpoch"].as_u64()
+        .filter(|n| (1..=2_147_483_647).contains(n)).map(|n| n as u32);
+    let mut reply = guarded_action_reply(backend, request, || epoch.is_some_and(|e| e == current_epoch()));
+    reply["sessionEpoch"] = json!(epoch);
+    reply
+}
+
+fn guarded_action_reply(backend: &dyn WindowBackend, request: &Value, current: impl Fn() -> bool) -> Value {
+    let serial = request["requestId"].as_u64().filter(|n| (1..=2_147_483_647).contains(n));
     let reply = |ok: bool, error: &str, completed: usize| json!({
         "version":1, "backend":backend.name(), "kind":"action", "requestId":serial,
         "ok":ok, "error":error, "completed":completed
@@ -205,6 +218,7 @@ pub fn action_reply(backend: &dyn WindowBackend, request: &Value) -> Value {
     }
     // Revalidate identities against the compositor immediately before dispatch.
     // Addresses remain session-local; no action is retried automatically.
+    if !current() { return reply(false, "stale-session", 0); }
     let Ok(snapshot) = backend.snapshot() else { return reply(false, "disconnected", 0); };
     let Some(windows) = snapshot["windows"].as_array() else { return reply(false, "disconnected", 0); };
     let capability = match verb { "activate" => "window-focus", "close" => "window-close", "minimize" | "restore" => "window-minimize", "maximize" | "unmaximize" => "window-maximize", "fullscreen" | "unfullscreen" => "window-fullscreen", "snap-left" => "window-snap-left", "snap-right" => "window-snap-right", "move-workspace" => "window-move-workspace", _ => "" };
@@ -219,9 +233,26 @@ pub fn action_reply(backend: &dyn WindowBackend, request: &Value) -> Value {
     if !allowed.is_empty() && commands.iter().any(|(id, _)| windows.iter().any(|w| w["id"].as_str() == Some(*id) && w[allowed].as_bool() == Some(false))) {
         return reply(false, "unsupported-window-action", 0);
     }
-    for (completed, (id, _)) in commands.iter().enumerate() {
+    for (completed, (id, app)) in commands.iter().enumerate() {
+        if !current() { return reply(false, "stale-session", completed); }
+        // Refresh each subsequent member; a prior close may change the list.
+        if completed > 0 {
+            let Ok(fresh) = backend.snapshot() else { return reply(false, "disconnected", completed); };
+            if !fresh["capabilities"].as_array().is_some_and(|caps| caps.iter().any(|cap| cap.as_str() == Some(capability))) {
+                return reply(false, "unsupported-action", completed);
+            }
+            let Some(row) = fresh["windows"].as_array().and_then(|rows| rows.iter().find(|w|
+                w["id"].as_str() == Some(*id) && w["appId"].as_str() == Some(*app))) else {
+                return reply(false, "window-closed", completed);
+            };
+            if !allowed.is_empty() && row[allowed].as_bool() == Some(false) {
+                return reply(false, "unsupported-window-action", completed);
+            }
+            if !current() { return reply(false, "stale-session", completed); }
+        }
         if backend.dispatch(verb, id, workspace).is_err() { return reply(false, "dispatch-failed", completed); }
     }
+    if !current() { return reply(false, "stale-session", commands.len()); }
     reply(true, "", commands.len())
 }
 
@@ -319,6 +350,43 @@ mod tests {
         }
         assert!(action_command("exec", "0xabc", None).is_err());
         assert!(action_command("move-workspace", "0xabc", Some(-1)).is_err());
+    }
+
+    #[test]
+    fn session_guard_rejects_stale_requests_and_rechecks_batch_identity() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        struct Fake { epoch: AtomicU32, calls: AtomicU32, replace_second: bool, retire: bool }
+        impl WindowBackend for Fake {
+            fn snapshot(&self) -> io::Result<Value> {
+                let second = if self.replace_second && self.calls.load(Ordering::SeqCst) > 0 { "other" } else { "browser" };
+                Ok(json!({"capabilities":["window-close"],"windows":[
+                    {"id":"0xa","appId":"browser"},{"id":"0xb","appId":second}]}))
+            }
+            fn subscribe(&self) -> io::Result<Box<dyn BufRead>> { Err(invalid()) }
+            fn dispatch(&self, _: &str, _: &str, _: Option<i64>) -> io::Result<()> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                if self.retire { self.epoch.store(2, Ordering::SeqCst); }
+                Ok(())
+            }
+        }
+        let request = json!({"version":1,"requestId":1,"sessionEpoch":1,"verb":"close",
+            "targets":[{"id":"0xa","appId":"browser"},{"id":"0xb","appId":"browser"}]});
+        let make = |epoch, replace_second, retire| Fake { epoch: AtomicU32::new(epoch), calls: AtomicU32::new(0), replace_second, retire };
+        let stale = make(2,false,false);
+        let response = session_action_reply(&stale,&request,||stale.epoch.load(Ordering::SeqCst));
+        assert_eq!(response["error"],"stale-session");
+        assert_eq!(response["sessionEpoch"],1);
+        assert_eq!(stale.calls.load(Ordering::SeqCst),0);
+        let mut missing = request.clone(); missing.as_object_mut().unwrap().remove("sessionEpoch");
+        assert_eq!(session_action_reply(&stale,&missing,||2)["error"],"stale-session");
+        let changed = make(1,true,false);
+        let response = session_action_reply(&changed,&request,||changed.epoch.load(Ordering::SeqCst));
+        assert_eq!(response["error"],"window-closed"); assert_eq!(response["completed"],1);
+        let retired = make(1,false,true);
+        let response = session_action_reply(&retired,&request,||retired.epoch.load(Ordering::SeqCst));
+        assert_eq!(response["error"],"stale-session"); assert_eq!(response["completed"],1);
+        let good = make(1,false,false);
+        assert_eq!(session_action_reply(&good,&request,||1)["completed"],2);
     }
 
     #[test]
