@@ -17,6 +17,9 @@ class Rejected(ValueError):
         self.code = code
 
 
+HISTORY_LIMIT = 20
+
+
 class CalculatorSession:
     """One selected calculator instance. UI and native intent share one state."""
     def __init__(self, clock=time.monotonic):
@@ -30,6 +33,9 @@ class CalculatorSession:
         self._composing = False
         self._proposal = None
         self._history = OrderedDict()
+        # Local calculation history is separate from the redacted AI revision log.
+        self._calculations = []
+        self._next_calculation_id = 1
 
     @property
     def revision(self):
@@ -38,6 +44,38 @@ class CalculatorSession:
     def state(self):
         # This is a local UI property, NOT a model-facing observation.
         return {"expression": self._expression, "answer": self._answer, "error": self._error}
+
+    def calculation_history(self):
+        """Local UI only; never part of the model-facing observation."""
+        return deepcopy(self._calculations)
+
+    def _record_calculation(self):
+        if not self._answer or self._error:
+            return
+        for index, entry in enumerate(self._calculations):
+            if (entry["expression"], entry["answer"]) == (self._expression, self._answer):
+                self._calculations.insert(0, self._calculations.pop(index))
+                return
+        self._calculations.insert(0, {"id": self._next_calculation_id,
+                                      "expression": self._expression, "answer": self._answer})
+        self._next_calculation_id += 1
+        del self._calculations[HISTORY_LIMIT:]
+
+    def clear_calculation_history(self):
+        self._calculations.clear()
+
+    def reuse_calculation(self, entry_id, use_answer):
+        if self._composing:
+            raise Rejected("user-editing")
+        if type(entry_id) is not int or type(use_answer) is not bool:
+            raise Rejected("invalid-value")
+        entry = next((row for row in self._calculations if row["id"] == entry_id), None)
+        if entry is None:
+            raise Rejected("history-unavailable")
+        # Reuse is a human edit even if the same expression was already shown.
+        self._expression = entry["answer" if use_answer else "expression"]
+        self._answer, self._error = "", ""
+        self._changed()
 
     def _remember(self):
         if self._session is not None:
@@ -67,6 +105,8 @@ class CalculatorSession:
     def evaluate(self):
         result = calculate(self._expression)
         self._answer, self._error = result["text"], result["error"]
+        if result["ok"]:
+            self._record_calculation()
         self._changed()
         return deepcopy(result)
 
@@ -186,6 +226,7 @@ class CalculatorSession:
         # Consume before mutation. Never use model-supplied replacement text.
         self._proposal = None
         self._expression, self._answer, self._error = proposal["expression"], proposal["answer"], ""
+        self._record_calculation()
         self._changed()
         return {"status": "completed", "revision": self._revision}
 
