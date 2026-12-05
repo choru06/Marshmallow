@@ -146,6 +146,21 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(self.item("result").property("text"), "17")
         self.assertEqual([row["answer"] for row in self.host.calculationHistory],
                          ["17", "20", "5"])
+        # Continuing from a result must leave the field following the host:
+        # an entry reused from the history replaces what the field shows.
+        self.click("openCalculationHistory")
+        self.click("historyExpression2")
+        QTest.qWait(150)
+        self.assertEqual(field.property("text"), "2+3")
+        self.click("key=")
+        self.assertEqual(self.item("result").property("text"), "5")
+        self.click("useCalculatorResult")
+        self.assertEqual(field.property("text"), "5")
+        # Re-evaluating 2+3 moved it to the top; 20-3 is next.
+        self.click("openCalculationHistory")
+        self.click("historyExpression1")
+        QTest.qWait(150)
+        self.assertEqual(field.property("text"), "20-3")
         self.assertFalse(self.warnings, self.warnings)
 
     def test_calculator_continuation_keeps_explicit_expression_edits(self):

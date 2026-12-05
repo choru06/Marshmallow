@@ -63,10 +63,16 @@ MallowWindow {
                 || expression.cursorPosition !== expression.text.length
                 || expression.selectionStart !== expression.selectionEnd
                 || answer.length + operator.length > expression.maximumLength) return false
-        const next = answer + operator
-        expression.text = next
-        expression.cursorPosition = next.length
+        replaceExpression(answer + operator)
         return true
+    }
+    // Edit through the field's own operations: assigning `text` from script
+    // would end its binding to the host, and a reused or accepted expression
+    // would then no longer reach the field.
+    function replaceExpression(value) {
+        expression.remove(0, expression.text.length)
+        expression.insert(0, value)
+        expression.cursorPosition = value.length
     }
     function key(text) {
         if (text === "AC") {
@@ -195,13 +201,12 @@ MallowWindow {
                         }
                         MallowButton {
                             theme: root.theme
+                            objectName: "useCalculatorResult"
                             text: qsTr("결과 사용")
                             enabled: root.answer.length > 0
                             Layout.fillWidth: true
                             onClicked: {
-                                const previous = root.answer
-                                expression.text = previous
-                                expression.cursorPosition = previous.length
+                                root.replaceExpression(root.answer)
                                 expression.forceActiveFocus()
                             }
                         }
