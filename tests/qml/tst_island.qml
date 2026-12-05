@@ -19,6 +19,8 @@ Item {
         property color tint: "#f5d1d8"
         property bool isDark: false
         property bool motionEnabled: false
+        property bool reducedMotion: false
+        property var motionOverrides: ({})
         property bool fades: false
         property real travel: 0
         property string fontFamily: "sans"
@@ -114,6 +116,10 @@ Item {
             theme.islandShowNotices = true;
             theme.islandAutoCollapseSeconds = 6;
             theme.motionEnabled = false;
+            theme.reducedMotion = false;
+            theme.fades = false;
+            theme.travel = 0;
+            theme.motionOverrides = {};
             countdown.cancel();
             countdown.remaining = 300;
             Mpris.players.values = [];
@@ -152,6 +158,33 @@ Item {
             mouseClick(findChild(island, "islandExpand"));
             tryCompare(island, "expanded", true);
             wait(20);
+        }
+        function test_kinetic_island_retargets_and_settles_on_accessibility_change() {
+            theme.motionEnabled = true;
+            theme.travel = 12;
+            theme.fades = true;
+            theme.motionOverrides = {islandMorphMomentum: 1, islandContentBlend: 1, ambientFactor: 2};
+            countdown.running = true;
+            wait(100);
+            island.expand();
+            tryCompare(island, "kineticMorphing", true);
+            wait(80);
+            verify(island.displayWidth > 0 && island.displayHeight > 0);
+            const before = island.body.width;
+            island.availableWidth = Math.max(120, before - 10);
+            wait(20);
+            verify(island.body.width <= island.availableWidth + 0.001);
+            verify(island.morphing);
+            island.collapse();
+            wait(20);
+            verify(island.compactOpacity >= 0 && island.compactOpacity <= 1);
+            verify(island.expandedOpacity >= 0 && island.expandedOpacity <= 1);
+            theme.reducedMotion = true;
+            tryCompare(island, "morphing", false);
+            fuzzyCompare(island.body.width, island.targetWidth, 0.001);
+            fuzzyCompare(island.body.height, island.targetHeight, 0.001);
+            compare(island.compactOpacity, 1);
+            compare(island.expandedOpacity, 0);
         }
         function test_owner_window_follows_pill_without_binding_loop() {
             // The runner fails on QML warnings, including binding loops on opacity.
@@ -354,14 +387,15 @@ Item {
             compare(open.visible, true);
             verify(open.width >= 48 && open.height >= 48);
             // expanded changes before scheduleMorph's queued geometry update.
-            // Wait for the actual layout/frame before clicking through its clip.
+            // The renderer may already be idle; wait for the actual geometry
+            // rather than requiring an additional rendered frame.
             tryCompare(island, "morphPending", false);
-            verify(waitForRendering(island), "the expanded island has been rendered");
-            compare(island.body.height, island.targetHeight);
+            tryCompare(island.body, "height", island.targetHeight);
             const scroll = findChild(island, "islandScroll");
-            const actionPosition = open.mapToItem(scroll, 0, 0);
-            verify(actionPosition.y >= 0 && actionPosition.y + open.height <= scroll.height + 0.5,
-                "the whole action is inside the rendered scroll viewport");
+            tryVerify(function() {
+                const position = open.mapToItem(scroll, 0, 0);
+                return position.y >= 0 && position.y + open.height <= scroll.height + 0.5;
+            }, 2000, "the whole action is inside the scroll viewport");
             mouseClick(open);
             compare(noticeActions.count, 2);
             // Hidden notices never offer an action.

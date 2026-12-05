@@ -24,6 +24,7 @@ TOOL_FILES = frozenset("""
     ToolMath.js UnitTool.qml RatioTool.qml ColorTool.qml CivilDate.js DateCalculator.qml
 """.split())
 CAPTURE_FILES = frozenset("CaptureState.qml CaptureSurface.qml CapturePanel.qml capture.py".split())
+REMOTE_FILES = frozenset("RemoteState.qml RemotePanel.qml remote.py".split())
 INTEGRATION_FILES = frozenset("""
     NotificationAction.qml notification-center/NotificationCenter.qml
     notification-center/qmldir notification-center/open_history.py
@@ -36,9 +37,10 @@ INTEGRATION_FILES = frozenset("""
 """.split())
 FILE_GROUPS = (
     ("shell", "셸 핵심 파일", None),
-    ("motion", "모션 파일", lambda name: name.startswith("Motion") or name == "motion.js"),
+    ("motion", "모션 파일", lambda name: name.startswith("Motion") or name in ("motion.js", "KineticDriver.qml")),
     ("tools", "빠른 도구 파일", lambda name: name in TOOL_FILES),
     ("capture", "화면 캡처 파일", lambda name: name in CAPTURE_FILES),
+    ("remote", "원격 데스크톱 파일", lambda name: name in REMOTE_FILES),
     ("app-styles", "앱 테마 파일", lambda name: name.startswith(("../apps/styles/", "../apps/gtk3/", "../source/"))
      or name == "../apps/run_app.py"),
     ("app-lab", "앱 꾸미기 실험실 파일", lambda name: name.startswith(("AppLab", "../apps/"))),
@@ -80,7 +82,9 @@ OPTIONAL_TOOLS = (
     ("dnd", "Plasma 방해 금지", ("kreadconfig6", "kwriteconfig6"), "KDE Frameworks 6 설정 도구가 필요합니다."),
     ("settings", "KDE 설정 열기", ("systemsettings",), "Plasma 시스템 설정과 해당 설정 모듈을 확인하세요."),
     ("capture", "화면 캡처", ("spectacle",), "KDE Spectacle을 설치한 뒤 셸을 다시 여세요."),
+    ("remote", "원격 데스크톱", ("sdl-freerdp3",), "FreeRDP 3(sdl-freerdp3)을 설치한 뒤 셸을 다시 여세요."),
     ("open", "캡처 결과 열기", ("xdg-open",), "xdg-utils를 확인하세요. 파일 경로 복사는 계속 사용할 수 있습니다."),
+    ("copy-image", "캡처 이미지 복사", ("wl-copy",), "wl-clipboard를 설치하세요. 파일 경로 복사는 계속 사용할 수 있습니다."),
     ("lock", "화면 잠금", ("loginctl",), "systemd의 loginctl이 필요합니다."),
     ("timer", "타이머 시스템 알림", ("notify-send",), "libnotify의 notify-send가 필요합니다."),
     ("clipboard", "클립보드 기록", ("wl-paste",), "Wayland의 wl-clipboard가 필요합니다."),
@@ -164,7 +168,7 @@ def collect(shell_dir=SHELL_DIR, environ=None):
     add("python", "필수 실행 환경", "Python 3.9 이상", "pass" if python_ready else "fail",
         "필요한 Python 버전을 사용합니다." if python_ready else "현재 Python은 셸 helper에 필요한 버전보다 오래됐습니다.",
         "python3 명령이 Python 3.9 이상을 실행하는지 확인하세요.")
-    commands = {name: shutil.which(name) for name in
+    commands = {name: shutil.which(name, path=environ.get("PATH", os.environ.get("PATH", os.defpath))) for name in
                 {"qs", "busctl", *(tool for _, _, names, _ in OPTIONAL_TOOLS for tool in names)}}
     for name, hint in (("qs", "Quickshell을 설치하고 qs 명령이 PATH에 있는지 확인하세요."),
                        ("busctl", "systemd의 busctl 명령을 확인하세요.")):

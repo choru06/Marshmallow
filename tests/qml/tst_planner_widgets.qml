@@ -331,6 +331,11 @@ Item {
             wait(20);
             mouseClick(findChild(tasks, "taskDelete_a"));
             finishWrites();
+            // The remaining rows are rebuilt; click only once the new row is laid out.
+            tryVerify(() => {
+                const next = findChild(tasks, "taskDelete_b");
+                return next && next.mapToItem(null, 0, 0).y > 0;
+            });
             mouseClick(findChild(tasks, "taskDelete_b"));
             finishWrites();
             compare(config.tasks.map(item => item.id).join(","), "c");

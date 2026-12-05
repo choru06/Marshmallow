@@ -87,6 +87,258 @@ Item {
             compare(config.reducedMotion, true);
             compare(config.animationsEnabled, false);
         }
+        function test_parallax_preview_and_economy_fallback() {
+            const preview = part("motionPreview");
+            preview.mode = "gesture";
+            config.setMotionOption("gestureParallax", 1);
+            settleSettings();
+            const sample = part("motionGesturePreview");
+            sample.replay(0);
+            sample.seek(0);
+            verify(Math.abs(sample.layerOffset) > 0 && Math.abs(sample.layerOffset) <= 8);
+            sample.seek(1);
+            compare(sample.layerOffset, 0);
+            config.setMotionOption("motionQuality", "economy");
+            settleSettings();
+            sample.replay(0);
+            sample.seek(0);
+            compare(sample.layerOffset, 0);
+            verify(sample.style.spatial);
+        }
+        function test_keyframe_editor_commits_both_points_as_one_recipe_change() {
+            config.setMotionOption("curve", "keyframes");
+            settleSettings();
+            const editor = part("motionCustomCurveEditor");
+            const input = part("motionCurveEditorInput");
+            show(input);
+            verify(editor.visible && editor.keyframeMode);
+            const p = editor.points;
+            mousePress(input, editor.plotX(p[0]), editor.plotY(p[1]));
+            mouseMove(input, editor.plotX(0.35), editor.plotY(-0.15), 30, Qt.LeftButton);
+            compare(config.motionValue("keyframeValue1"), 0.45);
+            mouseRelease(input, editor.plotX(0.35), editor.plotY(-0.15));
+            settleSettings();
+            fuzzyCompare(config.motionValue("keyframeTime1"), 0.35, 0.02);
+            fuzzyCompare(config.motionValue("keyframeValue1"), -0.15, 0.02);
+            config.undoMotion();
+            settleSettings();
+            compare(config.motionValue("keyframeValue1"), 0.45);
+        }
+        function test_timeline_editor_add_drag_remove_and_atomic_history() {
+            config.setMotionOption("curve", "timeline");
+            settleSettings();
+            const editor = part("motionCustomCurveEditor");
+            const input = part("motionCurveEditorInput");
+            compare(editor.handleCount,3);
+            const before = editor.points.slice();
+            tap("motionTimelineAdd");
+            compare(editor.handleCount,4);
+            const added = editor.points.slice();
+            config.undoMotion();
+            settleSettings();
+            compare(editor.points,before);
+            config.redoMotion();
+            settleSettings();
+            compare(editor.points,added);
+            show(input);
+            mousePress(input,editor.plotX(added[0]),editor.plotY(added[1]));
+            mouseMove(input,editor.plotX(0.12),editor.plotY(-0.1),30,Qt.LeftButton);
+            compare(config.motionValue("timelineValue1"),added[1]);
+            mouseRelease(input,editor.plotX(0.12),editor.plotY(-0.1));
+            settleSettings();
+            fuzzyCompare(config.motionValue("timelineTime1"),0.12,0.02);
+            fuzzyCompare(config.motionValue("timelineValue1"),-0.1,0.02);
+            tap("motionTimelineRemove");
+            compare(editor.handleCount,3);
+            verify(editor.points[0]>0.12);
+            config.undoMotion();
+            settleSettings();
+            compare(editor.handleCount,4);
+            fuzzyCompare(editor.points[1],-0.1,0.02);
+        }
+        function test_rotation_and_opacity_track_selection() {
+            config.setMotionOption("curve","timeline");
+            settleSettings();
+            const editor=part("motionCustomCurveEditor");
+            editor.trackAxis="opacity";
+            const base=editor.points.slice();
+            verify(base[1]>0 && base[1]<1);
+            const edited=base.slice();
+            edited[1]=0.85; edited[3]=0.2;
+            config.setMotionTimeline(edited,"opacity");
+            settleSettings();
+            verify(editor.independent);
+            compare(editor.points[1],editor.points[3]);
+            editor.trackAxis="rotation";
+            config.setMotionOption("timelineEntryRotation",6);
+            settleSettings();
+            const preview=part("motionPreview");
+            preview.mode="dock";
+            preview.replay();
+            verify(Math.abs(preview.poseRotation)>0);
+            tryCompare(preview,"playing",false,2500);
+            compare(preview.poseRotation,0);
+        }
+        function test_precision_key_buttons_support_linked_and_detached_tracks() {
+            config.setMotionOption("curve","timeline");
+            settleSettings();
+            const editor=part("motionCustomCurveEditor");
+            const original=editor.points.slice();
+            tap("motionPrecision-next");
+            compare(editor.precisionIndex,2);
+            tap("motionPrecision-timePlus");
+            fuzzyCompare(editor.points[2],original[2]+0.01,0.000001);
+            tap("motionPrecision-valueMinus");
+            fuzzyCompare(editor.points[3],original[3]-0.01,0.000001);
+            config.undoMotion();
+            settleSettings();
+            fuzzyCompare(editor.points[3],original[3],0.000001);
+            const master=editor.points.slice();
+            editor.trackAxis="x";
+            compare(part("motionPrecision-timePlus").enabled,false);
+            tap("motionPrecision-valueMinus");
+            verify(editor.independent);
+            fuzzyCompare(editor.points[1],master[1]-0.01,0.000001);
+            tap("motionTimelineTimeLink");
+            verify(editor.detached);
+            tap("motionPrecision-timePlus");
+            fuzzyCompare(editor.points[0],master[0]+0.01,0.000001);
+            editor.trackAxis="master";
+            compare(editor.points,master);
+            // The visible selected handle and remove action must agree.
+            editor.selectedHandle=-1;
+            compare(editor.precisionIndex,0);
+            tap("motionTimelineRemove");
+            compare(editor.points[0],master[2]);
+            config.undoMotion(); settleSettings();
+            compare(editor.points,master);
+            root.width=360;
+            waitForRendering(studio);
+            const button=part("motionPrecision-valuePlus");
+            show(button);
+            verify(button.width>=48 && button.height>=48);
+            const pos=button.mapToItem(studio,0,0);
+            verify(pos.x>=0 && pos.x+button.width<=studio.width+1);
+        }
+        function test_detached_timeline_editor_add_drag_and_undo() {
+            config.setMotionOption("curve","timeline");
+            settleSettings();
+            const editor=part("motionCustomCurveEditor"), input=part("motionCurveEditorInput");
+            const master=editor.points.slice();
+            editor.trackAxis="x";
+            config.setMotionTimeline(editor.points,"x");
+            settleSettings();
+            tap("motionTimelineTimeLink");
+            verify(editor.detached);
+            tap("motionTimelineAdd");
+            compare(editor.handleCount,4);
+            const old=editor.points.slice();
+            show(input);
+            mousePress(input,editor.plotX(old[0]),editor.plotY(old[1]));
+            mouseMove(input,editor.plotX(0.12),editor.plotY(-0.1),30,Qt.LeftButton);
+            mouseRelease(input,editor.plotX(0.12),editor.plotY(-0.1));
+            settleSettings();
+            fuzzyCompare(editor.points[0],0.12,0.02);
+            editor.trackAxis="master";
+            compare(editor.points,master);
+            editor.trackAxis="x";
+            tap("motionTimelineTimeLink");
+            verify(!editor.detached);
+            compare(editor.handleCount,3);
+            config.undoMotion();
+            settleSettings();
+            verify(editor.detached);
+            compare(editor.handleCount,4);
+            fuzzyCompare(editor.points[0],0.12,0.02);
+        }
+        function test_independent_timeline_track_edit_and_link_history() {
+            config.setMotionOption("curve","timeline");
+            settleSettings();
+            const editor=part("motionCustomCurveEditor"), input=part("motionCurveEditorInput");
+            const master=editor.points.slice();
+            editor.trackAxis="x";
+            compare(editor.points,master);
+            show(input);
+            mousePress(input,editor.plotX(master[0]),editor.plotY(master[1]));
+            mouseMove(input,editor.plotX(0.1),editor.plotY(-0.15),30,Qt.LeftButton);
+            mouseRelease(input,editor.plotX(0.1),editor.plotY(-0.15));
+            settleSettings();
+            verify(editor.independent);
+            compare(editor.points[0],master[0]);
+            fuzzyCompare(editor.points[1],-0.15,0.02);
+            editor.trackAxis="master";
+            compare(editor.points,master);
+            editor.trackAxis="x";
+            tap("motionTimelineTrackLink");
+            compare(editor.independent,false);
+            compare(editor.points,master);
+            config.undoMotion();
+            settleSettings();
+            verify(editor.independent);
+            fuzzyCompare(editor.points[1],-0.15,0.02);
+        }
+        function test_custom_bezier_editor_commits_control_points_together() {
+            config.setMotionOption("curve", "custom");
+            settleSettings();
+            const editor = part("motionCustomCurveEditor");
+            const input = part("motionCurveEditorInput");
+            show(input);
+            verify(editor.visible && editor.enabled);
+            const p = editor.points;
+            mousePress(input, editor.plotX(p[0]), editor.plotY(p[1]));
+            mouseMove(input, editor.plotX(0.15), editor.plotY(0.25), 30, Qt.LeftButton);
+            compare(config.motionValue("curveY1"), 0.7, "drag must not persist every frame");
+            mouseRelease(input, editor.plotX(0.15), editor.plotY(0.25));
+            settleSettings();
+            fuzzyCompare(config.motionValue("curveX1"), 0.15, 0.02);
+            fuzzyCompare(config.motionValue("curveY1"), 0.25, 0.02);
+            verify(config.canUndoMotion);
+            config.undoMotion();
+            settleSettings();
+            fuzzyCompare(config.motionValue("curveY1"), 0.7, 0.001);
+            config.setOption("reducedMotion", true);
+            settleSettings();
+            compare(editor.enabled, false);
+        }
+        function test_individual_reset_and_changed_filter() {
+            config.setMotionOption("gestureMass", 1.8);
+            config.setMotionOption("gestureStiffness", 1.5);
+            settleSettings();
+            tap("motionChangedOnly");
+            verify(studio.changedOnly);
+            verify(part("motion-gestureMass").visible);
+            verify(!part("motion-gestureResistance").visible);
+            tap("motionReset-gestureMass");
+            compare(config.motionValue("gestureMass"), 1);
+            compare(config.motionValue("gestureStiffness"), 1.5);
+            verify(!part("motion-gestureMass").visible);
+            verify(config.canUndoMotion);
+            config.undoMotion();
+            settleSettings();
+            compare(config.motionValue("gestureMass"), 1.8);
+            verify(part("motion-gestureMass").visible);
+        }
+        function test_recipe_exchange_saves_without_applying_and_rejects_duplicates() {
+            config.setMotionOption("gestureMass", 1.8);
+            settleSettings();
+            part("motionRecipeName").text = "교환 조합";
+            tap("motionExchangeToggle");
+            tap("motionExportRecipe");
+            const editor = part("motionRecipeExchange");
+            const exported = editor.text;
+            verify(exported.includes("marshmallow-motion-recipe"));
+            config.resetMotionOption("gestureMass");
+            settleSettings();
+            tap("motionImportRecipe");
+            compare(config.motionRecipes.length, 1);
+            compare(config.motionRecipes[0].motionOverrides.gestureMass, 1.8);
+            compare(config.motionValue("gestureMass"), 1);
+            verify(!config.importMotionRecipe(exported));
+            compare(config.motionRecipes.length, 1);
+            config.applyMotionRecipe(0);
+            settleSettings();
+            compare(config.motionValue("gestureMass"), 1.8);
+        }
         function test_keyboard_slider_updates_saved_custom_value() {
             const speed = part("motion-speed");
             show(speed);
@@ -353,6 +605,499 @@ Item {
             compare(config.animationsEnabled, false);
             compare(config.motionRecipes.length, 1);
         }
+        function test_exit_preview_is_directional_monotone_and_uses_exit_time() {
+            const preview = part("motionPreview");
+            preview.mode = "gesture";
+            preview.gestureScenario = "exit";
+            waitForRendering(studio);
+            verify(part("motionGestureScenarios").visible);
+            const sample = part("motionGesturePreview");
+            sample.replay(0);
+            verify(sample.trace && sample.trace.target > 0);
+            compare(sample.trace.overshoot, 0);
+            let previous = sample.trace.values[0];
+            for (const value of sample.trace.values) {
+                verify(value >= previous - 0.0001);
+                previous = value;
+            }
+            const originalTime = sample.trace.duration;
+            tryCompare(preview, "playing", false, 2500);
+            compare(sample.offset, sample.limit);
+            config.setMotionOption("gestureExitFactor", 1.5);
+            settleSettings();
+            sample.replay(0);
+            verify(sample.trace.duration > originalTime);
+            preview.gestureScenario = "settle";
+            compare(sample.offset, 0);
+            compare(preview.playing, false);
+            sample.replay(0);
+            compare(sample.trace.target, 0);
+        }
+        function test_gesture_channel_preview_uses_selected_channel() {
+            const preview = part("motionPreview");
+            preview.mode = "gesture";
+            waitForRendering(studio);
+            verify(part("motionGestureChannels").visible);
+            const style = part("motionPreviewStyle");
+            const sample = part("motionGesturePreview");
+            compare(style.channel, "sheet");
+            config.setMotionOption("notificationsGestureSpring", 0);
+            config.setMotionOption("notificationsGestureResistance", 2);
+            settleSettings();
+            preview.gestureChannel = "notifications";
+            compare(style.channel, "notifications");
+            compare(style.resolved.gestureSpring, 0);
+            compare(style.resolved.gestureResistance, 0.8);
+            sample.replay(0);
+            verify(sample.trace !== null);
+            compare(sample.trace.overshoot, 0);
+            preview.gestureChannel = "dock";
+            compare(style.channel, "dock");
+            compare(style.resolved.gestureSpring, 1);
+            compare(sample.offset, 0);
+            compare(preview.playing, false);
+        }
+        function test_gesture_preview_replays_and_respects_reduced_motion() {
+            const preview = part("motionPreview");
+            preview.mode = "gesture";
+            waitForRendering(studio);
+            const sample = part("motionGesturePreview");
+            preview.replay();
+            verify(sample.offset > 0 && preview.playing);
+            verify(sample.trace && sample.trace.duration > 0);
+            compare(sample.trace.values.length, 97);
+            compare(sample.trace.velocities.length, 97);
+            verify(part("motionCurveModes").visible);
+            config.setMotionOption("gestureVelocitySmoothing", 64);
+            settleSettings();
+            compare(part("motionGestureInput").visualSmoothing, 64);
+            preview.replay();
+            verify(part("motionCurveInspector").visible);
+            tryCompare(preview, "playing", false, 2000);
+            compare(sample.offset, 0);
+            sample.replay(0);
+            const slow = sample.trace.duration;
+            sample.replay(-1400);
+            verify(sample.trace.duration < slow);
+            tryCompare(preview, "playing", false, 2000);
+            config.setMotionOption("gestureResistance", 1.7);
+            settleSettings();
+            compare(config.motionValue("gestureResistance"), 1.7);
+            config.setOption("reducedMotion", true);
+            settleSettings();
+            preview.replay();
+            compare(sample.offset, 0);
+            compare(preview.playing, false);
+        }
+        function test_hold_confirmation_setting_survives_motion_disable() {
+            config.setOption("animationsEnabled", false);
+            settleSettings();
+            const slider = part("motion-gestureHoldDuration");
+            verify(slider.enabled);
+            config.setMotionOption("gestureHoldDuration", 250);
+            settleSettings();
+            compare(part("motionGestureInput").holdDuration, 250);
+            config.setOption("touchGesturesEnabled", false);
+            settleSettings();
+            compare(slider.enabled, false);
+        }
+        function test_input_sensitivity_is_available_with_motion_disabled() {
+            config.setOption("animationsEnabled", false);
+            settleSettings();
+            const distance = part("motion-gestureDistanceSensitivity");
+            const flick = part("motion-gestureFlickSensitivity");
+            verify(distance.enabled && flick.enabled);
+            config.setMotionOption("gestureDistanceSensitivity", 1.5);
+            config.setMotionOption("gestureFlickSensitivity", 0.75);
+            settleSettings();
+            const input = part("motionGestureInput");
+            compare(input.distanceSensitivity, 1.5);
+            compare(input.flickSensitivity, 0.75);
+            fuzzyCompare(input.effectiveCommitDistance, input.commitDistance / 1.5, 0.001);
+            config.setOption("touchGesturesEnabled", false);
+            settleSettings();
+            compare(distance.enabled, false);
+            compare(flick.enabled, false);
+        }
+        function test_frame_diagnostics_runs_only_for_opt_in_visible_playback() {
+            const preview = part("motionPreview");
+            preview.mode = "gesture";
+            waitForRendering(studio);
+            const sample = part("motionGesturePreview");
+            sample.playbackRate = 0.25;
+            sample.replay(0);
+            compare(sample.measuringFrames, false);
+            sample.frameDiagnostics = true;
+            verify(sample.measuringFrames);
+            wait(100);
+            sample.seek(0.5);
+            compare(sample.measuringFrames, false);
+            // CI may use a software renderer; the callback count is not a
+            // performance threshold. Verify the bounded collection separately.
+            sample.frameIntervals = [];
+            for (let i = 0; i < 300; ++i) sample.noteFrame(i + 1);
+            compare(sample.frameIntervals.length, 240);
+            sample.lastFrameIntervals = sample.frameIntervals.slice();
+            sample.targetRefresh = 120;
+            compare(sample.frameReport.count, 240);
+            sample.replay(0);
+            verify(sample.measuringFrames);
+            preview.mode = "sheet";
+            compare(sample.measuringFrames, false);
+        }
+        function test_frame_report_export_uses_capture_context_and_clear() {
+            const preview = part("motionPreview");
+            preview.mode = "gesture";
+            const sample = part("motionGesturePreview");
+            sample.frameDiagnostics = true;
+            sample.lastFrameIntervals = [8,9,20,40,8];
+            sample.lastFrameContext = {channel:"dock",source:"drag",scenario:"exit",playbackRate:1,
+                captureTargetHz:60,display:{width:1280,height:800,dpr:1.25,orientation:"landscape",renderer:"software"}};
+            sample.targetRefresh = 120;
+            const report = JSON.parse(sample.frameExport);
+            compare(report.context.channel, "dock");
+            compare(report.statistics.count, 5);
+            compare(report.context.captureTargetHz,60);
+            compare(report.targetHz,120);
+            verify(part("motionFrameDisplayContext").text.includes("DPR 1.25"));
+            verify(part("motionFrameBands").visible);
+            const scroll = part("motionPreviewScroll");
+            function clickVisible(name) {
+                const button = part(name);
+                waitForRendering(studio);
+                const point = button.mapToItem(scroll.contentItem,0,0);
+                scroll.contentY = Math.max(0,Math.min(scroll.contentHeight-scroll.height,point.y-12));
+                wait(30);
+                mouseClick(button);
+            }
+            clickVisible("motionFrameExportToggle");
+            verify(part("motionFrameExportText").readOnly);
+            compare(JSON.parse(part("motionFrameExportText").text).context.source, "drag");
+            clickVisible("motionFrameClear");
+            compare(sample.frameReport.count, 0);
+            compare(sample.frameExport, "");
+            sample.frameDisplayInvalidated=true;
+            sample.clearFrameReport();
+            compare(sample.frameDisplayInvalidated,false);
+        }
+        function test_curve_comparison_preserves_baseline_across_recipe_changes() {
+            const preview = part("motionPreview");
+            preview.mode = "gesture";
+            waitForRendering(studio);
+            const sample = part("motionGesturePreview");
+            const inspector = part("motionCurveInspector");
+            sample.replay(0);
+            inspector.pinBaseline();
+            const baseline = inspector.comparisonTrace;
+            verify(baseline !== null && inspector.comparable);
+            config.setMotionOption("gestureSettleFactor", 1.6);
+            settleSettings();
+            compare(inspector.comparisonTrace, baseline);
+            sample.replay(0);
+            verify(inspector.trace.duration > baseline.duration);
+            verify(part("motionComparisonMetrics").visible);
+            inspector.plotMode = "acceleration";
+            preview.gestureChannel = "dock";
+            compare(inspector.comparable, false);
+            preview.gestureChannel = "sheet";
+            compare(inspector.comparable, true);
+            inspector.clearBaseline();
+            compare(inspector.comparisonTrace, null);
+        }
+        function test_velocity_shape_follows_model_time_and_resets() {
+            const preview = part("motionPreview");
+            preview.mode = "gesture";
+            config.setMotionOption("gestureVelocityDeformation", 1);
+            config.setMotionOption("gestureDeformation", 0);
+            settleSettings();
+            const sample = part("motionGesturePreview");
+            sample.replay(1200);
+            sample.seek(0.15);
+            verify(Math.abs(sample.modelVelocity) > 0);
+            verify(sample.shape.along > 1 && sample.shape.along <= 1.1);
+            fuzzyCompare(sample.shape.along * sample.shape.cross, 1, 1e-9);
+            sample.seek(1);
+            compare(sample.shape.along, 1);
+            compare(sample.shape.cross, 1);
+        }
+        function test_mechanical_shape_preview_is_opt_in_and_accessible() {
+            const preview = part("motionPreview");
+            preview.mode = "gesture";
+            config.setMotionOption("gestureSpringModel", "mechanical");
+            config.setMotionOption("gestureDeformation", 1);
+            settleSettings();
+            const sample = part("motionGesturePreview");
+            sample.replay(0);
+            sample.seek(0);
+            verify(sample.shape.along > 1 && sample.shape.cross < 1);
+            config.setOption("reducedMotion", true);
+            settleSettings();
+            sample.replay(0);
+            compare(sample.shape.along, 1);
+            compare(sample.shape.cross, 1);
+        }
+        function test_timeline_seek_slow_motion_and_accessibility() {
+            const preview = part("motionPreview");
+            preview.mode = "gesture";
+            waitForRendering(studio);
+            const sample = part("motionGesturePreview");
+            verify(part("motionTimeline").visible);
+            verify(part("motionPlaybackRates").visible);
+            sample.playbackRate = 0.25;
+            sample.replay(0);
+            verify(sample.running && sample.trace.duration > 0);
+            const duration = sample.trace.duration;
+            sample.seek(0.5);
+            compare(sample.running, false);
+            compare(sample.playhead, 0.5);
+            fuzzyCompare(sample.modelTime, duration / 2, 0.01);
+            fuzzyCompare(sample.offset, Recipes.samplePlan(sample.lastPlan, duration / 2), 0.01);
+            sample.seek(1);
+            compare(sample.offset, 0);
+            config.setOption("reducedMotion", true);
+            settleSettings();
+            sample.replay(0);
+            compare(sample.running, false);
+            sample.seek(0.2);
+            compare(sample.offset, 0);
+        }
+        function test_collision_preview_uses_bounded_trajectory() {
+            const preview = part("motionPreview");
+            preview.mode = "gesture";
+            preview.gestureKind = "swipe";
+            config.setMotionOption("gestureCollision", 0.8);
+            config.setMotionOption("gestureSpringModel", "mechanical");
+            config.setMotionOption("gestureDampingRatio", 0.2);
+            settleSettings();
+            const sample = part("motionGesturePreview");
+            sample.replay(2000);
+            verify(sample.lastPlan.collisions !== undefined);
+            for (const t of [0,0.1,0.2,0.3,0.5,0.8,1]) {
+                sample.seek(t);
+                verify(Math.abs(sample.offset) <= sample.limit + 0.001);
+            }
+            compare(sample.offset, 0);
+        }
+        function test_liquid_shader_has_safe_software_fallback() {
+            const preview = part("motionPreview");
+            preview.mode = "gesture";
+            preview.gestureKind = "swipe";
+            config.setMotionOption("liquidBridge", 1);
+            settleSettings();
+            const sample = part("motionGesturePreview");
+            const loader = part("motionLiquidShader");
+            sample.replay(0);
+            sample.seek(0);
+            verify(Math.abs(sample.offset) > 0);
+            compare(sample.gpuLiquidAvailable, false);
+            compare(loader.active, false);
+            compare(loader.item, null);
+            config.setMotionOption("motionQuality", "economy");
+            settleSettings();
+            compare(sample.style.resolved.liquidBridge, 0);
+        }
+        function test_glass_refraction_does_not_allocate_in_software_or_economy() {
+            const preview=part("motionPreview");
+            preview.mode="gesture";
+            preview.gestureKind="swipe";
+            config.setMotionOption("glassRefraction",1);
+            settleSettings();
+            const sample=part("motionGesturePreview");
+            const backdrop=part("motionGlassBackdrop"), lens=part("motionGlassShader");
+            compare(sample.gpuGlassAvailable,false);
+            compare(sample.glassEnabled,false);
+            compare(backdrop.active,false);
+            compare(backdrop.item,null);
+            compare(lens.active,false);
+            compare(lens.item,null);
+            config.setMotionOption("motionQuality","economy");
+            settleSettings();
+            compare(sample.style.resolved.glassRefraction,0);
+            compare(lens.item,null);
+        }
+        function test_motion_blur_shader_has_safe_software_and_seek_fallback() {
+            const preview = part("motionPreview");
+            preview.mode = "gesture";
+            preview.gestureKind = "swipe";
+            config.setMotionOption("motionBlur", 1);
+            settleSettings();
+            const sample = part("motionGesturePreview");
+            const loader = part("motionBlurShader");
+            sample.replay(2000);
+            compare(sample.gpuBlurAvailable, false);
+            compare(loader.active, false);
+            compare(loader.item, null);
+            sample.seek(0.5);
+            compare(sample.blurDistance, 0);
+            config.setOption("reducedMotion", true);
+            settleSettings();
+            compare(sample.style.resolved.motionBlur, 0);
+            compare(loader.active, false);
+        }
+        function test_local_sensitivity_is_editable_without_spatial_motion() {
+            config.setOption("reducedMotion",true);
+            config.setMotionOption("sheetThreeSensitivity",0.75);
+            settleSettings();
+            const preview=part("motionPreview");
+            preview.mode="gesture"; preview.gestureKind="local";
+            const stage=part("motionLocalGesturePractice");
+            stage.kind="three";
+            show(stage);
+            compare(stage.sensitivity,0.75);
+            fuzzyCompare(stage.distanceDetent,40/0.75,0.000001);
+            verify(part("motion-sheetThreeSensitivity").enabled);
+            stage.simulate();
+            compare(stage.result,1);
+            config.setMotionOption("sheetThreeSensitivity",1.5);
+            settleSettings();
+            fuzzyCompare(stage.distanceDetent,40/1.5,0.000001);
+            stage.simulate();
+            compare(stage.result,1);
+        }
+        function test_local_gesture_practice_uses_real_release_policy_without_actions() {
+            const preview=part("motionPreview");
+            preview.mode="gesture";
+            preview.gestureKind="local";
+            waitForRendering(studio);
+            const stage=part("motionLocalGesturePractice");
+            show(stage);
+            verify(stage.visible && !part("motionGestureInput").visible);
+            stage.kind="three";
+            const x=stage.width/2-25,y=stage.height/2;
+            const touch=touchEvent(stage);
+            touch.press(0,stage,x-24,y).press(1,stage,x+24,y).press(2,stage,x,y+24).commit();
+            touch.move(0,stage,x+26,y).move(1,stage,x+74,y).move(2,stage,x+50,y+24).commit();
+            tryCompare(stage,"candidate",1);
+            compare(stage.completed,0);
+            touch.release(0,stage,x+26,y).stationary(1).stationary(2).commit();
+            compare(stage.completed,0);
+            touch.release(1,stage,x+74,y).release(2,stage,x+50,y+24).commit();
+            tryCompare(stage,"completed",1);
+            compare(stage.result,1);
+            stage.kind="pair";
+            stage.simulate();
+            compare(stage.result,-1);
+            compare(stage.completed,2);
+            verify(stage.simulated);
+            stage.kind="corner";
+            config.setMotionOption("sheetCornerAction","close");
+            settleSettings();
+            stage.simulate();
+            compare(stage.result,1);
+            compare(stage.completed,3);
+            verify(part("motionLocalGestureFeedback").text.includes("패널 닫기"));
+            compare(preview.mode,"gesture");
+            config.setOption("reducedMotion",true);
+            settleSettings();
+            stage.simulate();
+            compare(stage.completed,4);
+            preview.gestureKind="swipe";
+            compare(stage.visible,false);
+            verify(part("motionGestureInput").visible);
+        }
+        function test_two_finger_preview_returns_on_shared_clock() {
+            const preview = part("motionPreview");
+            preview.mode = "gesture";
+            preview.gestureKind = "pinch";
+            waitForRendering(studio);
+            const stage = part("motionPinchPreview");
+            show(stage);
+            verify(stage.visible && !part("motionGestureInput").visible);
+            const x = stage.width / 2, y = stage.height / 2;
+            const touch = touchEvent(stage);
+            touch.press(0, stage, x - 25, y).press(1, stage, x + 25, y).commit();
+            touch.move(0, stage, x - 45, y - 10).move(1, stage, x + 45, y + 10).commit();
+            wait(30);
+            touch.move(0, stage, x - 58, y - 14).move(1, stage, x + 58, y + 14).commit();
+            tryCompare(stage, "pinching", true);
+            // PinchHandler defines its scale origin when the grab becomes
+            // active, not at the first press. Test a post-grab sample.
+            touch.move(0, stage, x - 76, y - 18).move(1, stage, x + 76, y + 18).commit();
+            tryVerify(() => stage.scaleFactor > 1.01 && stage.scaleFactor <= 1.450001, 1000,
+                "scale after grab: " + stage.scaleFactor);
+            touch.release(0, stage, x - 76, y - 18).release(1, stage, x + 76, y + 18).commit();
+            tryCompare(stage, "returning", false, 2000);
+            compare(stage.pose, [0,0,0,0]);
+            config.setOption("reducedMotion", true);
+            settleSettings();
+            stage.replay();
+            compare(stage.pose, [0,0,0,0]);
+            preview.gestureKind = "swipe";
+            compare(stage.visible, false);
+            compare(part("motionGestureInput").visible, true);
+        }
+        function test_two_finger_elastic_preview_keeps_pose_bounds() {
+            config.setMotionOption("pinchRebound", 1);
+            config.setMotionOption("gestureRotationSpring", 2);
+            settleSettings();
+            const preview = part("motionPreview");
+            preview.mode = "gesture";
+            preview.gestureKind = "pinch";
+            waitForRendering(studio);
+            const stage = part("motionPinchPreview");
+            show(stage);
+            stage.replay();
+            verify(stage.returning);
+            for (let i = 0; i < 20 && stage.returning; ++i) {
+                verify(Math.abs(stage.pose[0]) <= stage.limitX + 0.000001);
+                verify(Math.abs(stage.pose[1]) <= stage.limitY + 0.000001);
+                verify(stage.scaleFactor >= 0.649999 && stage.scaleFactor <= 1.450001);
+                verify(Math.abs(stage.pose[3]) <= 32.000001);
+                wait(20);
+            }
+            tryCompare(stage, "returning", false, 2000);
+            compare(stage.pose, [0,0,0,0]);
+        }
+        function test_gesture_preview_real_touch_records_release_without_shell_action() {
+            const preview = part("motionPreview");
+            preview.mode = "gesture";
+            waitForRendering(studio);
+            const input = part("motionGestureInput");
+            const sample = part("motionGesturePreview");
+            verify(input.visible);
+            const x = input.width / 2, y = input.height / 2;
+            const touch = touchEvent(input);
+            touch.press(0, input, x, y).commit();
+            wait(20);
+            touch.move(0, input, x + 30, y).commit();
+            wait(20);
+            touch.move(0, input, x + 78, y).commit();
+            wait(20);
+            verify(input.active && sample.offset > 0);
+            wait(180);
+            touch.release(0, input, x + 78, y).commit();
+            verify(sample.trace !== null);
+            compare(sample.lastVelocity, 0, "held release has no stale momentum");
+            compare(sample.trace.values[96], 0);
+            verify(sample.recorded && sample.recorded.samples.length > 1);
+            verify(sample.recorded.duration <= 8000);
+            tryCompare(sample, "offset", 0, 2000);
+            const captured = sample.recorded;
+            config.setMotionOption("gestureResistance", 1.5);
+            settleSettings();
+            compare(sample.recorded, captured, "recipe edits retain only the local input record");
+            sample.playbackRate = 2;
+            sample.replayRecorded();
+            verify(sample.replayingInput);
+            tryCompare(sample, "replayingInput", false, 2000);
+            tryCompare(sample, "running", false, 2000);
+            compare(sample.offset, 0);
+            sample.clearRecording();
+            compare(sample.recorded, null);
+            config.setOption("reducedMotion", true);
+            settleSettings();
+            const next = touchEvent(input);
+            next.press(0, input, x, y).commit();
+            wait(20);
+            next.move(0, input, x + 32, y).commit();
+            wait(20);
+            next.move(0, input, x + 78, y).commit();
+            wait(20);
+            verify(input.active);
+            compare(sample.offset, 0);
+            next.release(0, input, x + 78, y).commit();
+            compare(sample.offset, 0);
+        }
         function test_preview_is_finite_and_obeys_motion_disable() {
             const preview = part("motionPreview");
             preview.mode = "press";
@@ -395,7 +1140,7 @@ Item {
             verify(style.duration("enter") > style.duration("fade") + 50);
             preview.replay();
             let previous = preview.fadeAmount;
-            compare(part("motionPreviewTransition").easing.type, style.easing("enter"));
+            compare(findChild(preview, "motionRevealAnimation").easing.type, style.easing("enter"));
             let overshot = false;
             let independent = false;
             for (let i = 0; i < 120 && preview.playing; ++i) {
@@ -411,6 +1156,35 @@ Item {
             compare(preview.fadeAmount, 1);
             verify(overshot, "the selected geometry really uses a spring");
             verify(independent, "opacity settles while the geometry is still moving");
+        }
+        function test_preview_uses_production_momentum_driver_for_both_surfaces() {
+            config.setMotionOption("transitionMomentum", 1);
+            config.setMotionOption("speed", 0.5);
+            config.setMotionOption("dockFactor", 2);
+            config.setMotionOption("sheetFactor", 2);
+            config.setMotionOption("entryStyle", "slide");
+            config.setMotionOption("exitStyle", "sink");
+            config.setMotionOption("curve", "spring");
+            settleSettings();
+            const preview = part("motionPreview");
+            const pose = part("motionPreviewPoseDriver");
+            for (const mode of ["dock", "sheet"]) {
+                preview.mode = mode;
+                preview.reset(true);
+                preview.togglePanel();
+                tryVerify(() => pose.ordinaryPhase > 0.01 && pose.ordinaryPhase < 0.9, 1000);
+                const before = [preview.reveal, preview.poseX, preview.poseY, preview.poseScale];
+                preview.togglePanel();
+                compare([preview.reveal, preview.poseX, preview.poseY, preview.poseScale], before);
+                verify(preview.kineticActive);
+                tryCompare(preview, "playing", false, 2500);
+                compare([preview.reveal, preview.poseX, preview.poseY, preview.poseScale], [1, 0, 0, 1]);
+            }
+            preview.togglePanel();
+            config.setOption("reducedMotion", true);
+            settleSettings();
+            compare(preview.playing, false);
+            compare(preview.reveal, 0);
         }
         function test_preview_setting_change_preserves_closed_target() {
             const preview = part("motionPreview");
@@ -500,11 +1274,39 @@ Item {
                 verify(card.width >= 48 && card.height >= 48);
                 verify(point.x >= 0 && point.x + card.width <= studio.width + 1);
             }
-            for (const entry of Recipes.controls) {
-                const slider = part("motion-" + entry.key);
-                const point = slider.mapToItem(studio, 0, 0);
-                verify(slider.width >= 48 && slider.height >= 48);
-                verify(point.x >= 0 && point.x + slider.width <= studio.width + 1);
+            for (const mode of ["auto", "custom", "keyframes", "timeline"]) {
+                config.setMotionOption("curve", mode);
+                if (mode === "timeline") config.setMotionOption("timelineCount",6);
+                settleSettings();
+                waitForRendering(studio);
+                for (const entry of Recipes.controls) {
+                    if (entry.group === "사용자 곡선" && mode !== "custom") continue;
+                    if (entry.group === "키프레임" && mode !== "keyframes") continue;
+                    if (entry.group === "다중 키프레임" && mode !== "timeline") continue;
+                    if (["가로 이동 트랙","세로 이동 트랙","크기 트랙","회전 트랙","불투명도 트랙"].includes(entry.group)) continue;
+                    const slider = part("motion-" + entry.key);
+                    const point = slider.mapToItem(studio, 0, 0);
+                    verify(slider.visible, entry.key + " visible in " + mode);
+                    verify(slider.width >= 48 && slider.height >= 48, entry.key + " touch target");
+                    verify(point.x >= 0 && point.x + slider.width <= studio.width + 1, entry.key + " fits");
+                }
+            }
+            const editor=part("motionCustomCurveEditor");
+            for (const [axis,key,group] of [["x","X","가로 이동 트랙"],["y","Y","세로 이동 트랙"],["scale","Scale","크기 트랙"],["rotation","Rotation","회전 트랙"],["opacity","Opacity","불투명도 트랙"]]) {
+                editor.trackAxis=axis;
+                config.setMotionTimeline(editor.points,axis);
+                settleSettings();
+                waitForRendering(studio);
+                verify(editor.independent);
+                config.setMotionTimelineTiming(axis,true);
+                settleSettings();
+                waitForRendering(studio);
+                verify(editor.detached);
+                for (const entry of Recipes.controls.filter(e=>e.group===group)) {
+                    const slider=part("motion-"+entry.key), p=slider.mapToItem(studio,0,0);
+                    verify(slider.visible && slider.width>=48 && slider.height>=48,entry.key);
+                    verify(p.x>=0 && p.x+slider.width<=studio.width+1,entry.key+" fits");
+                }
             }
             const scroll = part("motionSettingsScroll");
             verify(scroll.contentHeight > scroll.height);

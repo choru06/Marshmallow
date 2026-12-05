@@ -171,6 +171,27 @@ Item {
             compare(root.defaultCalls, 1, "a fresh tap works after cancellation");
         }
 
+        function test_recipe_change_during_claimed_swipe_does_not_dismiss() {
+            const card = makeCard();
+            const swipe = findChild(card, "notificationSwipe");
+            const touch = touchEvent(card);
+            touch.press(0, card, 90, 36).commit();
+            wait(20);
+            touch.move(0, card, 130, 36).commit();
+            wait(20);
+            touch.move(0, card, 260, 36).commit();
+            wait(20);
+            verify(swipe.active && card.dragOffset > 100);
+            notificationTheme.motionOverrides = {notificationsGestureSpring: 0};
+            compare(swipe.active, false);
+            compare(card.dragOffset, 0);
+            touch.release(0, card, 260, 36).commit();
+            wait(100);
+            compare(swiped.count, 0);
+            compare(root.defaultCalls, 0);
+            horizontalDrag(card, 260, 70);
+            tryCompare(swiped, "count", 1);
+        }
         function test_animated_cancellation_returns_to_rest() {
             notificationTheme.motionEnabled = true;
             notificationTheme.travel = 12;
@@ -188,6 +209,34 @@ Item {
             compare(root.defaultCalls, 0);
         }
 
+        function test_long_notification_expansion_is_accessible_and_does_not_activate() {
+            const value = root.note(81);
+            value.body = "길게 작성된 알림 본문입니다. ".repeat(45);
+            value.expireTimeout = 2000;
+            const card = makeCard({floating: true, note: value});
+            card.finishEntrance();
+            const expand = findChild(card, "notificationExpandBody");
+            const body = findChild(card, "notificationBody");
+            const timer = findChild(card, "notificationExpiry");
+            tryCompare(expand, "visible", true);
+            const collapsed = card.height;
+            compare(body.maximumLineCount, 3);
+            mouseClick(expand);
+            compare(card.bodyExpanded, true);
+            compare(body.maximumLineCount, 24);
+            tryVerify(() => card.height > collapsed);
+            compare(timer.running, false);
+            compare(root.defaultCalls, 0);
+            tryCompare(card, "expandingBody", false, 2000);
+            compare(card.bodyReveal, 1);
+            notificationTheme.reducedMotion = true;
+            compare(card.bodyExpanded, true);
+            mouseClick(expand);
+            compare(card.bodyExpanded, false);
+            tryVerify(() => Math.abs(card.height - collapsed) < 1);
+            compare(root.defaultCalls, 0);
+            compare(swiped.count, 0);
+        }
         function test_actions_and_close_have_large_touch_targets() {
             const card = makeCard();
             const close = findChild(card, "notificationClose");
@@ -249,6 +298,42 @@ Item {
             tryCompare(expired, "count", 1, 1000);
         }
 
+        function test_popup_expiry_does_not_race_return_writer() {
+            const value = root.note(61);
+            value.expireTimeout = 0;
+            const card = makeCard({floating: true, note: value});
+            card.finishEntrance();
+            card.restingOffset = 60;
+            card.returnToRest(-100);
+            verify(card.returning);
+            wait(30);
+            verify(card.returning);
+            const held = card.restingOffset;
+            card.expirePopup();
+            verify(card.dismissing && !card.returning);
+            fuzzyCompare(card.restingOffset, held, 0.001);
+            tryCompare(expired, "count", 1, 2000);
+            compare(swiped.count, 0);
+            compare(card.returning, false);
+        }
+        function test_reading_window_starts_after_return() {
+            const value = root.note(62);
+            value.expireTimeout = 2000;
+            const card = makeCard({floating: true, note: value});
+            card.finishEntrance();
+            const timer = findChild(card, "notificationExpiry");
+            compare(timer.interval, 2000, "the protocol policy clamps short durations");
+            // Accelerate only the test clock, not the production policy.
+            timer.interval = 120;
+            card.restingOffset = 45;
+            card.returnToRest(0);
+            verify(card.returning);
+            compare(timer.running, false);
+            wait(100);
+            compare(expired.count, 0);
+            tryCompare(card, "returning", false, 1000);
+            tryCompare(expired, "count", 1, 2000);
+        }
         function test_motion_keeps_protocol_timeout_units_data() {
             return [
                 {tag: "explicit-never", timeout: 0, interval: 0, running: false},

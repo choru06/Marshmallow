@@ -92,6 +92,22 @@ class BridgeProtocolTests(unittest.TestCase):
         with patch.object(bridge, "dbus", return_value=[None, "Overview", {}, "Show Desktop"]):
             self.assertEqual(bridge.shortcut_names(), ["Overview", "Show Desktop"])
 
+    def test_workspace_shortcuts_are_allowlisted_and_rechecked(self):
+        for name in bridge.WORKSPACE_SHORTCUTS:
+            with self.subTest(name=name), patch.object(bridge, "shortcut_names", return_value=[name]), \
+                    patch.object(bridge, "dbus", return_value=None) as call:
+                bridge.main(["shortcut", name])
+                call.assert_called_once_with("org.kde.kglobalaccel", "/component/kwin",
+                                             "org.kde.kglobalaccel.Component", "invokeShortcut", "s", name)
+            with patch.object(bridge, "shortcut_names", return_value=[]), patch.object(bridge, "dbus") as call:
+                with self.assertRaises(ValueError):
+                    bridge.main(["shortcut", name])
+                call.assert_not_called()
+        with patch.object(bridge, "dbus") as call:
+            with self.assertRaises(ValueError):
+                bridge.main(["shortcut", "arbitrary command"])
+            call.assert_not_called()
+
     def test_invalid_shortcut_list_disables_only_shortcuts(self):
         for value in (None, {}, "Overview"):
             with self.subTest(value=value), patch.object(bridge, "dbus", return_value=value), \

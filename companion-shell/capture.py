@@ -130,14 +130,27 @@ def capture(mode, pointer):
                 break
             except subprocess.TimeoutExpired:
                 continue
+        # A cancellation may arrive during the final successful wait().
+        if CANCEL_REQUESTED:
+            raise CaptureCancelled()
         if exit_code != 0:
             raise CaptureError("capture-failed", "캡처하지 못했습니다. Spectacle과 화면 연결을 확인하세요.")
         # Escape in Spectacle's region selector exits normally without an image.
         if mode == "region" and target.is_file() and not target.is_symlink() and target.stat().st_size == 0:
             raise CaptureCancelled()
-        image_info(target)
-        # Spectacle may replace the reservation when saving. Keep results private.
-        os.chmod(target, 0o600, follow_symlinks=False)
+        # Validate and set permissions on the same open descriptor. Spectacle
+        # may replace its reservation; never chmod a different inode at the path.
+        image_fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            info = validate_image(image_fd)
+            os.fchmod(image_fd, 0o600)
+            current = target.lstat()
+            if (current.st_dev, current.st_ino) != (info.st_dev, info.st_ino) or current.st_nlink != 1:
+                raise CaptureError("invalid-image", "저장된 이미지가 변경되었습니다.")
+        finally:
+            os.close(image_fd)
+        if CANCEL_REQUESTED:
+            raise CaptureCancelled()
         keep = True
         return {"file": target.name, "path": str(target), "folder": str(folder), "url": target.as_uri()}
     finally:

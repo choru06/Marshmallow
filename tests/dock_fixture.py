@@ -76,11 +76,18 @@ def prepare_dock_fixture(source_path: Path, destination: Path) -> None:
     begin = source.index("    readonly property bool dockPinned:")
     end = source.index("    IpcHandler {", begin)
     state = source[begin:end]
-    methods = "\n".join(function(source, name) for name in ("openPage", "togglePage", "openCalendar", "openAppSearch", "closeSheet", "retireStartHint", "refreshWindows", "launchPinned", "togglePinned"))
+    # Some helpers already belong to the extracted state block. Do not add
+    # them twice when a production function moves into that block.
+    names = ("captureSheetSource", "openPage", "togglePage", "openCalendar", "openAppSearch",
+             "closeSheet", "retireStartHint", "refreshWindows", "launchPinned",
+             "togglePinned", "switchWorkspace")
+    methods = "\n".join(function(source, name) for name in names
+                        if not re.search(r"(?m)^    function " + re.escape(name) + r"\(", state))
     destination.write_text('''import QtQuick
 import QtQuick.Controls as QQC
 import QtQuick.Layouts
 import "design.js" as Design
+import "motion.js" as Motion
 import "ListSync.js" as ListSync
 import "icons/Fluent.js" as Fluent
 import "app-icons" as Artwork
@@ -102,6 +109,12 @@ Item {
     property bool blurAvailable: false
     property bool pairingRequested: false
     property string page: ""
+    property rect sheetSourceRect: Qt.rect(0, 0, 0, 0)
+    property real sheetSourceRadius: 0
+    MotionStyle { id: panelMotion; theme: scene.theme; channel: "sheet" }
+    // Native chip windows are not part of this dock-only fixture.
+    QtObject { id: lead; property bool visible: false }
+    QtObject { id: top; property bool visible: false }
     property string actionMessage: ""
     property bool calendarOpen: false
     property int sessionExtrasRequest: 0
@@ -109,7 +122,10 @@ Item {
     property string homeAction: "home"
     property var pinnedEntries: []
     property string lastAction: ""
-    function runAction(verb, argument) { lastAction = verb; }
+    property string lastArgument: ""
+    property var shortcuts: []
+    property var actionQueue: []
+    function runAction(verb, argument) { lastAction = verb; lastArgument = argument || ""; }
     QtObject { id: overlay; property bool visible: scene.page !== "" }
     QtObject { id: content; property var item: null }
     property alias pageContent: content

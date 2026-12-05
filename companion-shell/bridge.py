@@ -19,7 +19,8 @@ WINDOW_ID = re.compile(rf"0_(?:\{{{UUID}\}}|{UUID})")
 MAC_ADDRESS = re.compile(r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}")
 NMCLI_ESCAPE = re.compile(r"\\([\\:])")
 WIFI_PROFILE = re.compile(r"((?:\\[\\:]|[^\\:\r\n])+):802-11-wireless:(yes|no)")
-SHORTCUTS = ("Overview", "Grid View", "Edit Tiles")
+WORKSPACE_SHORTCUTS = ("Switch to Previous Desktop", "Switch to Next Desktop")
+SHORTCUTS = ("Overview", "Grid View", "Edit Tiles") + WORKSPACE_SHORTCUTS
 SHELL_DIR = Path(__file__).resolve().parent
 SESSION = {"lock": "", "logout": "promptLogout", "reboot": "promptReboot", "shutdown": "promptShutDown"}
 SETTINGS_MODULES = ("kcm_kscreen", "kcm_pulseaudio", "kcm_networkmanagement", "kcm_bluetooth")
@@ -364,8 +365,12 @@ def dnd():
     try:
         # KConfig writes a date as "year,month,day,hour,minute,second".
         if "," in until:
-            parts = [int(float(part)) for part in until.split(",")]
-            moment = datetime(*parts[:6])
+            parts = [part.strip() for part in until.split(",")]
+            # KConfig stores seconds as "second + msec / 1000", so only that field may be fractional.
+            if (len(parts) != 6 or any(not re.fullmatch(r"[0-9]{1,4}", part) for part in parts[:5])
+                    or not re.fullmatch(r"[0-9]{1,2}(\.[0-9]{1,6})?", parts[5])):
+                return {"enabled": False}
+            moment = datetime(*(int(part) for part in parts[:5]), int(float(parts[5])))
         else:
             moment = datetime.fromisoformat(until)
         return {"enabled": moment > datetime.now(moment.tzinfo)}
@@ -695,6 +700,10 @@ def main(args):
             raise BridgeError("settings-unavailable", "시스템 설정을 열지 못했습니다.") from error
         return None
     if len(args) == 2 and args[0] == "shortcut" and args[1] in SHORTCUTS:
+        # The shell's cached capabilities can become stale during a KWin
+        # restart. Recheck the optional workspace actions before invoking.
+        if args[1] in WORKSPACE_SHORTCUTS and args[1] not in shortcut_names():
+            raise ValueError("Workspace action unavailable")
         return dbus("org.kde.kglobalaccel", "/component/kwin", "org.kde.kglobalaccel.Component", "invokeShortcut", "s", args[1])
     if len(args) == 2 and args[0] == "sound" and args[1] in ("up", "down", "mute"):
         if args[1] == "mute":

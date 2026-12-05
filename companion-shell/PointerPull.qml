@@ -16,6 +16,9 @@ Item {
     property real fraction: 1
     property bool tracking: false
     property bool suppressed: false
+    // Normalized contact is frozen for the duration of a painted ripple.
+    // It contains no absolute coordinates and is never persisted.
+    property point contactPosition: Qt.point(0.5, 0.5)
 
     function reset() {
         rebound.stop();
@@ -47,6 +50,7 @@ Item {
     onPressedChanged: {
         if (pressed) {
             suppressed = false;
+            if (!pointer.active) contactPosition = Qt.point(0.5, 0.5);
             follow();
         } else if (tracking) Qt.callLater(() => {
             // A flick or exit can cancel the control while the point is still down.
@@ -63,6 +67,9 @@ Item {
         onGrabChanged: (transition, point) => {
             if (transition === PointerDevice.GrabPassive) {
                 pull.reset();
+                const local = pull.control.mapFromItem(null, point.scenePosition.x, point.scenePosition.y);
+                pull.contactPosition = Qt.point(Math.max(0, Math.min(1, local.x / Math.max(1, pull.control.width))),
+                    Math.max(0, Math.min(1, local.y / Math.max(1, pull.control.height))));
                 pull.suppressed = false;
                 pull.tracking = true;
             } else if (transition === PointerDevice.UngrabPassive) {

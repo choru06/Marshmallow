@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import "motion.js" as Motion
 import QtQuick.Controls
 import QtQuick.Layouts
 import "icons/Fluent.js" as Fluent
@@ -125,7 +126,14 @@ FocusScope {
     property real displayOpacity: active ? 1 : 0
     property real contentMix: expanded ? 1 : 0
     property real displayLevel: Math.max(0, Math.min(100, levelMuted ? 0 : level))
-    readonly property bool morphing: morph.running
+    readonly property bool kineticMorphing: kineticMorph.running
+    readonly property bool morphing: morphPending || morph.running || kineticMorphing
+    readonly property bool blendContents: islandMotion.spatial && islandMotion.fade && islandMotion.resolved.islandContentBlend > 0
+    readonly property real blendPhase: Math.max(0, Math.min(1, contentMix))
+    readonly property real compactOpacity: blendContents ? 1 - blendPhase : expanded ? 0 : 1 - blendPhase
+    readonly property real expandedOpacity: blendContents ? blendPhase : expanded ? blendPhase : 0
+    readonly property real compactShift: blendContents ? -6 * islandMotion.resolved.islandContentBlend * blendPhase : 0
+    readonly property real expandedShift: blendContents ? 8 * islandMotion.resolved.islandContentBlend * (1 - blendPhase) : 0
     MotionStyle {
         id: islandMotion
         theme: island.theme
@@ -178,7 +186,10 @@ FocusScope {
 
     function clock(seconds) { return Format.countdown(seconds); }
     function finishMotion() {
+        morphTurn.stop();
+        morphPending = false;
         morph.stop();
+        kineticMorph.stop();
         presentationMove.stop();
         presentationFade.stop();
         contentsFade.stop();
@@ -197,15 +208,55 @@ FocusScope {
     function scheduleMorph() {
         if (!motionReady || morphPending) return;
         morphPending = true;
-        Qt.callLater(() => {
-            morphPending = false;
-            morph.stop();
-            if (displayWidth === targetWidth && displayHeight === targetHeight) return;
+        morphTurn.restart();
+    }
+    Timer { id: morphTurn; interval: 0; onTriggered: island.updateMorph() }
+    function updateMorph() {
+        morphPending = false;
+        const inherited = kineticMorph.running ? kineticMorph.currentVelocities() : [0, 0];
+        morph.stop();
+        kineticMorph.stop();
+        if (displayWidth === targetWidth && displayHeight === targetHeight) return;
+        if (!moving || !active || !presentationVisible) {
+            displayWidth = targetWidth;
+            displayHeight = targetHeight;
+            morphStartWidth = targetWidth;
+            morphStartHeight = targetHeight;
+            return;
+        }
+        const amount = islandMotion.resolved.islandMorphMomentum;
+        if (amount <= 0) {
+            // Preserve the original default morph exactly.
             morphStartWidth = displayWidth;
             morphStartHeight = displayHeight;
-            if (moving && active && presentationVisible) morph.restart();
-            else { displayWidth = targetWidth; displayHeight = targetHeight; }
-        });
+            morph.restart();
+            return;
+        }
+        // Start from the painted dimensions, not the hidden overshoot of a
+        // bounded previous plan. Discard a tangent that points out of the
+        // available screen space even when the previous plan hit it exactly.
+        const startW = pill.width, startH = pill.height;
+        const actualVx = Math.abs(displayWidth - startW) < 0.001
+            ? Motion.boundedPoseVelocity(startW, inherited[0] || 0, 0, availableWidth) : 0;
+        const actualVy = Math.abs(displayHeight - startH) < 0.001
+            ? Motion.boundedPoseVelocity(startH, inherited[1] || 0, 0, availableHeight) : 0;
+        displayWidth = startW;
+        displayHeight = startH;
+        morphStartWidth = startW;
+        morphStartHeight = startH;
+        const duration = islandMotion.duration("settle");
+        const recipe = Object.assign({}, islandMotion.resolved, {gestureMomentum: 1});
+        kineticMorph.start([
+            Motion.kineticPlan(Motion.axisRecipe(recipe, "x"), startW, targetWidth, actualVx * amount, duration, "settle"),
+            Motion.kineticPlan(Motion.axisRecipe(recipe, "y"), startH, targetHeight, actualVy * amount, duration, "settle")
+        ]);
+    }
+    KineticDriver {
+        id: kineticMorph
+        onSampled: values => {
+            island.displayWidth = values[0];
+            island.displayHeight = values[1];
+        }
     }
     function present() {
         if (!motionReady) return;
@@ -610,9 +661,11 @@ FocusScope {
             x: 14
             width: Math.max(0, parent.width - 28 - island.compactActionWidth)
             spacing: 8
-            opacity: island.expanded ? 0 : 1 - island.contentMix
+            opacity: island.compactOpacity
             visible: opacity > 0
+            transform: Translate { y: island.compactShift }
             enabled: false
+            Accessible.ignored: true
             ShellGlyph {
                 visible: !(island.shownKind === "media" && island.shownMediaPlaying)
                 theme: island.theme
@@ -673,7 +726,8 @@ FocusScope {
             width: Math.max(0, island.targetWidth - 28)
             height: Math.max(0, pill.height - 28)
             // Keep its layout while folded so the target height is known before opening.
-            opacity: island.expanded ? island.contentMix : 0
+            opacity: island.expandedOpacity
+            transform: Translate { y: island.expandedShift }
             enabled: island.expanded
             Accessible.ignored: !island.expanded
             RowLayout {

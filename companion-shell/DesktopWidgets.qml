@@ -15,7 +15,7 @@ PanelWindow {
     readonly property bool bottomSide: theme.widgetPosition.startsWith("bottom")
     readonly property bool keyboardActive: board.activeFocus && board.Window.active
     screen: shell.targetScreen
-    visible: theme.desktopWidget && board.widgetIds.length > 0
+    visible: !!shell.targetScreen && theme.desktopWidget && board.widgetIds.length > 0
     anchors.top: !bottomSide
     anchors.bottom: bottomSide
     anchors.left: !rightSide
@@ -47,8 +47,8 @@ PanelWindow {
         WidgetBoard {
             id: board
             width: viewport.width
-            fitWidth: Math.max(0, desktop.shell.targetScreen.width - desktop.margins.left - desktop.margins.right - 2 * desktop.pad)
-            fitHeight: Math.max(0, desktop.shell.targetScreen.height - desktop.margins.top - desktop.margins.bottom - 2 * desktop.pad)
+            fitWidth: Math.max(0, (desktop.shell.targetScreen ? desktop.shell.targetScreen.width : 0) - desktop.margins.left - desktop.margins.right - 2 * desktop.pad)
+            fitHeight: Math.max(0, (desktop.shell.targetScreen ? desktop.shell.targetScreen.height : 0) - desktop.margins.top - desktop.margins.bottom - 2 * desktop.pad)
             alignBottom: desktop.bottomSide
             // Below application windows: a maximized or fullscreen window hides it.
             presentationActive: desktop.shell.expandedWindow !== true && desktop.shell.fullscreenWindow !== true
@@ -59,10 +59,19 @@ PanelWindow {
     // Settings name the cards this screen had to leave out.
     readonly property var omitted: theme.desktopWidget ? board.omittedIds : []
     readonly property string screenKey: shell.targetScreen ? String(shell.targetScreen.name) : ""
+    property string reportedScreen: ""
     function reportOverflow(ids) {
-        if (typeof theme.reportWidgetOverflow === "function") theme.reportWidgetOverflow(screenKey, ids);
+        if (!theme || typeof theme.reportWidgetOverflow !== "function") return;
+        if (reportedScreen && reportedScreen !== screenKey)
+            theme.reportWidgetOverflow(reportedScreen, []);
+        reportedScreen = screenKey;
+        if (reportedScreen) theme.reportWidgetOverflow(reportedScreen, ids);
     }
     onOmittedChanged: reportOverflow(omitted)
+    onScreenKeyChanged: reportOverflow(omitted)
     Component.onCompleted: reportOverflow(omitted)
-    Component.onDestruction: reportOverflow([])
+    Component.onDestruction: {
+        if (reportedScreen && theme && typeof theme.reportWidgetOverflow === "function")
+            theme.reportWidgetOverflow(reportedScreen, []);
+    }
 }

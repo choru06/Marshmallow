@@ -1,0 +1,150 @@
+"""Pure, offline contracts: shared design tokens and bounded calculator."""
+from decimal import Decimal, DecimalException, Context, localcontext
+import json
+from pathlib import Path
+import re
+import unicodedata
+
+ROOT = Path(__file__).resolve().parents[2]
+FLAVOURS = ("Strawberry", "Cream", "Lavender", "Mint")
+HEX = re.compile(r"#[0-9a-fA-F]{6}\Z")
+ROLES = ("window", "view", "card", "tint", "accent", "ink", "muted")
+MAX_INPUT = 128
+MAX_DEPTH = 24
+TOKEN = re.compile(r"\s*(?:(\d+(?:\.\d*)?|\.\d+)([eE][+-]?\d{1,3})?|([+*/()\-]))", re.ASCII)
+
+
+def _read(name):
+    return json.loads((ROOT / "source" / name).read_text(encoding="utf-8"))
+
+
+def luminance(color):
+    if not isinstance(color, str) or not HEX.fullmatch(color):
+        raise ValueError("Invalid color")
+    channels = [int(color[i:i+2], 16) / 255 for i in (1, 3, 5)]
+    linear = [x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4 for x in channels]
+    return sum(x * w for x, w in zip(linear, (0.2126, 0.7152, 0.0722)))
+
+
+def contrast(a, b):
+    x, y = sorted((luminance(a), luminance(b)))
+    return (y + 0.05) / (x + 0.05)
+
+
+def theme_snapshot(flavour="Strawberry", dark=False, radius=None, reduced_motion=False):
+    if flavour not in FLAVOURS or type(dark) is not bool or type(reduced_motion) is not bool:
+        raise ValueError("Invalid appearance options")
+    design = _read("design.json")
+    if radius is None:
+        radius = design["geometry"]["radius"]
+    if type(radius) is not int or not 8 <= radius <= 40:
+        raise ValueError("Radius must be 8..40")
+    raw = _read("dark-palettes.json" if dark else "palettes.json")[flavour]
+    colors = {key: raw[key] for key in ROLES}
+    for value in colors.values():
+        luminance(value)
+    on_accent = max(("#FFFFFF", "#000000"), key=lambda c: contrast(c, colors["accent"]))
+    # Content/selected/disabled/focus states use semantic colors, not opacity on text.
+    for background in ("window", "view", "card", "tint"):
+        if contrast(colors["ink"], colors[background]) < 4.5:
+            raise ValueError("Insufficient text contrast")
+    return dict(colors, version=1, flavour=flavour, dark=dark, radius=radius,
+                onAccent=on_accent, reducedMotion=reduced_motion,
+                target=design["geometry"]["minimumTarget"],
+                body=design["type"]["body"], caption=design["type"]["caption"],
+                section=design["type"]["section"],
+                pressMs=design["motion"]["pressMs"], releaseMs=design["motion"]["releaseMs"],
+                spacing=design["geometry"]["spacing"])
+
+
+def calculate(expression):
+    """Return a tagged result. Never evaluate code, or expose an unbounded operation."""
+    def error(message):
+        return {"ok": False, "text": "", "error": message}
+
+    if not isinstance(expression, str) or len(expression) > MAX_INPUT:
+        return error("식은 128자까지 입력할 수 있습니다.")
+    source = unicodedata.normalize("NFKC", expression).translate(str.maketrans("×÷−", "*/-")).strip()
+    if not source or len(source) > MAX_INPUT:
+        return error("계산할 식을 입력하세요.")
+    tokens = []
+    pos = 0
+    while pos < len(source):
+        match = TOKEN.match(source, pos)
+        if match is None:
+            return error("숫자, 사칙연산과 괄호만 사용할 수 있습니다.")
+        number, exponent, operator = match.groups()
+        tokens.append(number + (exponent or "") if number is not None else operator)
+        pos = match.end()
+    at = 0
+
+    def peek():
+        return tokens[at] if at < len(tokens) else None
+
+    def take():
+        nonlocal at
+        value = peek()
+        at += 1
+        return value
+
+    def checked(value):
+        if not value.is_finite() or (value and abs(value.adjusted()) > 120):
+            raise ArithmeticError("range")
+        return value
+
+    def unary(depth):
+        if depth > MAX_DEPTH:
+            raise ValueError("depth")
+        token = take()
+        if token in ("+", "-"):
+            value = unary(depth + 1)
+            return checked(-value if token == "-" else value)
+        if token == "(":
+            value = total(depth + 1)
+            if take() != ")":
+                raise ValueError("paren")
+            return value
+        if token is None or token in ("*", "/", ")"):
+            raise ValueError("number")
+        return checked(+Decimal(token))
+
+    def product(depth):
+        value = unary(depth)
+        while peek() in ("*", "/"):
+            operation = take()
+            right = unary(depth)
+            if operation == "/" and not right:
+                raise ZeroDivisionError()
+            value = checked(value * right if operation == "*" else value / right)
+        return value
+
+    def total(depth):
+        value = product(depth)
+        while peek() in ("+", "-"):
+            operation = take()
+            right = product(depth)
+            value = checked(value + right if operation == "+" else value - right)
+        return value
+
+    try:
+        # Explicit bounds and traps; no caller's global decimal context.
+        context = Context(prec=34, Emin=-120, Emax=120)
+        from decimal import Underflow, Subnormal
+        context.traps[Underflow] = True
+        context.traps[Subnormal] = True
+        with localcontext(context):
+            result = total(0)
+            if at != len(tokens):
+                raise ValueError("trailing")
+            if not result:
+                output = "0"
+            else:
+                result = result.normalize()
+                output = format(result, "f") if -6 <= result.adjusted() <= 20 else str(result)
+            return {"ok": True, "text": output, "error": ""}
+    except ZeroDivisionError:
+        return error("0으로 나눌 수 없습니다.")
+    except (DecimalException, ArithmeticError):
+        return error("계산 범위를 벗어났습니다.")
+    except ValueError:
+        return error("식과 괄호를 확인하세요.")

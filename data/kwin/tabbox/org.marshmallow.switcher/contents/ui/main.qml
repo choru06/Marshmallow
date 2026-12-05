@@ -5,6 +5,7 @@ import QtQuick.Effects
 import org.kde.kirigami as Kirigami
 import org.kde.kwin as KWin
 import org.kde.plasma.core as PlasmaCore
+import "switcher-motion.js" as Motion
 
 KWin.TabBoxSwitcher {
     id: switcher
@@ -56,6 +57,33 @@ KWin.TabBoxSwitcher {
                                                                  screenHeight - 2 * inset - margins - headingSpace))
             width: cellWidth * columns + margins
             height: gridHeight + headingSpace + margins
+
+            // KWin owns this dialog, so use KDE's platform animation
+            // durations rather than reaching into the shell's Config.
+            readonly property int entryDuration: Motion.duration(Kirigami.Units.longDuration, 260)
+            readonly property int selectionDuration: Motion.duration(Kirigami.Units.shortDuration, 180)
+            property real entryPhase: 1
+            opacity: Motion.entryOpacity(entryPhase)
+            function showMotion() {
+                entryAnimation.stop();
+                if (!switcher.visible || entryDuration <= 0) { entryPhase = 1; return; }
+                entryPhase = 0;
+                entryAnimation.start();
+            }
+            Component.onCompleted: showMotion()
+            onEntryDurationChanged: if (entryDuration <= 0) { entryAnimation.stop(); entryPhase = 1; }
+            Connections {
+                target: switcher
+                function onVisibleChanged() { surface.showMotion(); }
+            }
+            NumberAnimation {
+                id: entryAnimation
+                target: surface
+                property: "entryPhase"
+                to: 1
+                duration: surface.entryDuration
+                easing.type: Easing.OutCubic
+            }
 
             FontLoader {
                 id: rounded
@@ -203,6 +231,34 @@ KWin.TabBoxSwitcher {
                         required property int index
                         required property var model
                         readonly property bool selected: GridView.isCurrentItem
+                        readonly property bool inViewport: y < grid.contentY + grid.height && y + height > grid.contentY
+                        readonly property bool canAnimateSelection: switcher.visible && inViewport && !grid.moving && surface.selectionDuration > 0
+                        property real selectionPhase: selected ? 1 : 0
+                        property bool motionReady: false
+                        function selectMotion() {
+                            if (!motionReady) return;
+                            selectionAnimation.stop();
+                            const target = selected ? 1 : 0;
+                            if (!canAnimateSelection) { selectionPhase = target; return; }
+                            selectionAnimation.to = target;
+                            selectionAnimation.start();
+                        }
+                        onSelectedChanged: selectMotion()
+                        onCanAnimateSelectionChanged: if (!canAnimateSelection && motionReady) {
+                            selectionAnimation.stop();
+                            selectionPhase = selected ? 1 : 0;
+                        }
+                        Component.onCompleted: {
+                            selectionPhase = selected ? 1 : 0;
+                            motionReady = true;
+                        }
+                        NumberAnimation {
+                            id: selectionAnimation
+                            target: cell
+                            property: "selectionPhase"
+                            duration: surface.selectionDuration
+                            easing.type: Easing.OutCubic
+                        }
                         readonly property string title: model.caption || (surface.korean ? "제목 없는 창" : "Untitled window")
                         readonly property string contextText: [
                             model.minimized ? (surface.korean ? "최소화됨" : "Minimized") : "",
@@ -249,6 +305,10 @@ KWin.TabBoxSwitcher {
                                 radius: Math.max(0, card.radius - surface.cardInset)
                                 color: Qt.tint(cell.Kirigami.Theme.backgroundColor, Qt.alpha(cell.Kirigami.Theme.textColor, 0.05))
                                 Accessible.ignored: true
+                                // Only the thumbnail paint scales. The grid
+                                // cell, tap target, keyboard focus and selected
+                                // accessible state remain at the final geometry.
+                                scale: Motion.thumbnailScale(cell.selectionPhase)
 
                                 // Empty native frames and software rendering retain the window's own app icon.
                                 Kirigami.Icon {
@@ -261,7 +321,7 @@ KWin.TabBoxSwitcher {
                                 Loader {
                                     anchors.fill: parent
                                     active: switcher.visible && preview.GraphicsInfo.api !== GraphicsInfo.Software
-                                            && cell.y < grid.contentY + grid.height && cell.y + cell.height > grid.contentY
+                                            && cell.inViewport
                                     sourceComponent: Item {
                                         // WindowThumbnail fits the whole window, keeping its aspect ratio.
                                         KWin.WindowThumbnail {
@@ -319,6 +379,7 @@ KWin.TabBoxSwitcher {
                                 Rectangle {
                                     id: marker
                                     visible: cell.selected
+                                    scale: Motion.markerScale(cell.selectionPhase)
                                     anchors.right: parent.right
                                     anchors.rightMargin: 4
                                     anchors.verticalCenter: parent.verticalCenter

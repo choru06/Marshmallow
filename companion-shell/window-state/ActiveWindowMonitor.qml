@@ -165,6 +165,34 @@ QtObject {
         return true
     }
 
+    // Plasma's native geometry hint. The QRect is in screen coordinates
+    // (X11); Wayland maps the QQuickItem to its surface and uses the delegate
+    // itself. Do not invent a window rectangle or affect another output.
+    // API: https://api.kde.org/legacy/plasma/plasma-workspace/html/classTaskManager_1_1TasksModel.html
+    function publishAppAnchor(id, screenRect, delegate) {
+        if (!validRect(screenRect) || ![screenRect.x,screenRect.y,screenRect.width,screenRect.height].every(Number.isFinite)
+                || !delegate || !delegate.visible || !Number.isFinite(delegate.width)
+                || !Number.isFinite(delegate.height) || delegate.width <= 0 || delegate.height <= 0
+                || typeof delegate.mapToGlobal !== "function"
+                || typeof tasks.requestPublishDelegateGeometry !== "function") return false;
+        const local = rowsFor(id).filter(row => rowOnScreen(row, screenRect));
+        if (local.length === 0) return false;
+        const a = delegate.mapToGlobal(0,0);
+        const b = delegate.mapToGlobal(delegate.width,delegate.height);
+        if (![a.x,a.y,b.x,b.y].every(Number.isFinite)) return false;
+        const x = Math.floor(Math.min(a.x,b.x)), y = Math.floor(Math.min(a.y,b.y));
+        const width = Math.ceil(Math.max(a.x,b.x))-x, height = Math.ceil(Math.max(a.y,b.y))-y;
+        if (width <= 0 || height <= 0 || width > screenRect.width || height > screenRect.height) return false;
+        const geometry = Qt.rect(x,y,width,height);
+        // Older / alternate platform backends can omit or reject this
+        // optional hint. Activation must still run normally in that case.
+        try {
+            for (const row of local)
+                tasks.requestPublishDelegateGeometry(tasks.makeModelIndex(row), geometry, delegate);
+        } catch (_) { return false; }
+        return true;
+    }
+
     // A dock tap on an application: activateApp(id[, screenRect]). False when it has no window.
     // - Its only window is in front: minimize it.
     // - One of several windows is in front: bring the next one forward.

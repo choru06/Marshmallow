@@ -1,5 +1,6 @@
 """Security and failure-path regressions without a running desktop session."""
 from datetime import datetime
+import hashlib
 import importlib.util
 import json
 import os
@@ -94,13 +95,23 @@ class DeviceBridgeTests(unittest.TestCase):
 
     def test_dnd_rejects_nonfinite_and_invalid_dates(self):
         with patch.object(bridge.shutil, "which", return_value="config-tool"):
-            for value in ("inf,1,1,0,0,0", "NaN,1,1,0,0,0", "2026,13,1,0,0,0", "bad", ""):
+            for value in ("inf,1,1,0,0,0", "NaN,1,1,0,0,0", "2026,13,1,0,0,0",
+                          "9999.5,1,1,0,0,0", "9999,1,1",
+                          "9999,1,1,0,0", "9999,1,1,0,0,0,123", "9999,1.5,1,0,0,0",
+                          "9999,1,1,0,0,1e1", "9999,1,1,0,0,60.5", "9999,1,1,0,0,.5", "bad", ""):
                 with self.subTest(value=value), patch.object(bridge, "output", return_value=value):
                     self.assertEqual(bridge.dnd(), {"enabled": False})
 
+    def test_dnd_failed_read_is_unknown_not_off(self):
+        with patch.object(bridge.shutil, "which", return_value="config-tool"):
+            for error in (OSError("missing"), subprocess.TimeoutExpired("kreadconfig6", 4),
+                          subprocess.CalledProcessError(1, "kreadconfig6")):
+                with self.subTest(error=error), patch.object(bridge, "output", side_effect=error):
+                    self.assertIsNone(bridge.dnd())
+
     def test_dnd_accepts_kconfig_and_iso_timestamps(self):
         with patch.object(bridge.shutil, "which", return_value="config-tool"):
-            for value in ("9999,1,1,0,0,0", "9999-01-01T00:00:00", "9999-01-01T00:00:00+09:00"):
+            for value in ("9999,1,1,0,0,0", "9999,1,1,0,0,12.345", "9999-01-01T00:00:00", "9999-01-01T00:00:00+09:00"):
                 with self.subTest(value=value), patch.object(bridge, "output", return_value=value):
                     self.assertEqual(bridge.dnd(), {"enabled": True})
 
@@ -136,6 +147,38 @@ class RecoveryValidationTests(unittest.TestCase):
                   "base": manage.identity(layout.base), "config": str(layout.config),
                   "steps": steps, "stores": stores, "committed": True}
         return layout, record, saved_paths
+
+    def test_missing_renameat2_fails_without_moving_or_overwriting_files(self):
+        source = self.root / "source"
+        target = self.root / "target"
+        source.write_bytes(b"source")
+        target.write_bytes(b"target")
+        with patch.object(manage.ctypes, "CDLL", return_value=object()):
+            with self.assertRaisesRegex(OSError, "renameat2"):
+                manage.move_new(source, target)
+        self.assertEqual(source.read_bytes(), b"source")
+        self.assertEqual(target.read_bytes(), b"target")
+
+    def test_fingerprint_streams_files_without_changing_receipt_hash(self):
+        path = self.root / "large-file"
+        contents = b"marshmallow" * 200000
+        path.write_bytes(contents)
+        with patch.object(Path, "read_bytes", side_effect=AssertionError("must stream file")):
+            self.assertEqual(manage.fingerprint(path), hashlib.sha256(contents).hexdigest())
+
+    def test_fingerprint_rejects_fifo_replacing_regular_file_before_open(self):
+        path = self.root / "changed"
+        path.write_bytes(b"original")
+        original_open = os.open
+
+        def replace_then_open(target, flags, *args, **kwargs):
+            path.unlink()
+            os.mkfifo(path)
+            return original_open(target, flags, *args, **kwargs)
+
+        with patch.object(manage.os, "open", side_effect=replace_then_open):
+            with self.assertRaises(ValueError):
+                manage.fingerprint(path)
 
     def test_malformed_later_step_cannot_delete_earlier_staged_files(self):
         layout, record, saved = self.journal()

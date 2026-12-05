@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 # The helper ships as text inside SettingsSchema.js; Config runs it with python3 -c.
@@ -138,6 +139,44 @@ class SettingsRescue(unittest.TestCase):
         self.path.unlink()
         self.assertEqual(self.run_helper("restore")["path"], "")
         self.assertEqual(self.path.read_text(encoding="utf-8"), GOOD)
+
+    def test_restore_never_removes_original_before_atomic_replace(self):
+        backup = Path(str(self.path) + ".last-good")
+        self.path.write_text("damaged", encoding="utf-8")
+        backup.write_text(GOOD, encoding="utf-8")
+        helper = {"__name__": "settings_rescue"}
+        exec(HELPER_SOURCE, helper)
+
+        def interrupted(source, target):
+            self.assertEqual(self.path.read_text(encoding="utf-8"), "damaged")
+            self.assertEqual(len(self.broken()), 1)
+            self.assertEqual(self.broken()[0].read_text(encoding="utf-8"), "damaged")
+            raise OSError("simulated interruption")
+
+        with patch.object(os, "replace", side_effect=interrupted):
+            with self.assertRaises(OSError):
+                helper["restore"](str(self.path), 5)
+        self.assertEqual(self.path.read_text(encoding="utf-8"), "damaged")
+        self.assertEqual(backup.read_text(encoding="utf-8"), GOOD)
+
+    def test_backup_rejects_fifo_and_symlink_without_reading_target(self):
+        os.mkfifo(self.path)
+        self.assertFalse(self.run_helper("backup")["ok"])
+        self.path.unlink()
+        outside = self.path.with_name("other.json")
+        outside.write_text(GOOD, encoding="utf-8")
+        self.path.symlink_to(outside)
+        self.assertFalse(self.run_helper("backup")["ok"])
+        self.path.unlink()
+        self.assertEqual(outside.read_text(encoding="utf-8"), GOOD)
+
+    def test_prune_never_removes_unrelated_prefix_files(self):
+        unrelated = self.path.with_name(self.path.name + ".broken-notes")
+        unrelated.write_text("keep", encoding="utf-8")
+        for _ in range(6):
+            self.path.write_text("broken", encoding="utf-8")
+            self.assertTrue(self.run_helper("quarantine")["ok"])
+        self.assertEqual(unrelated.read_text(encoding="utf-8"), "keep")
 
     def test_bad_usage_is_refused(self):
         result = subprocess.run([sys.executable, "-B", "-c", HELPER_SOURCE, "delete", str(self.path)],

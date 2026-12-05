@@ -31,6 +31,16 @@ Item {
     TestCase {
         name: "GlyphCache"
         when: windowShown
+        function test_tone_cache_stays_bounded_during_live_colour_edits() {
+            const file = "fixture-tone.svg";
+            GlyphCache.store(file, '<svg fill="#212121"/>');
+            const original = GlyphCache.url(file, "#000000");
+            for (let i = 1; i <= GlyphCache.toneLimit * 4; ++i)
+                GlyphCache.url(file, "#" + i.toString(16).padStart(6, "0"));
+            verify(GlyphCache.toneOrder.length <= GlyphCache.toneLimit);
+            verify(Object.keys(GlyphCache.tinted).length <= GlyphCache.toneLimit);
+            compare(GlyphCache.url(file, "#000000"), original, "eviction preserves the rendered result");
+        }
         function test_each_file_is_read_once_for_every_glyph() {
             for (const name of ["bell", "moon", "wifi"])
                 TestFileStore.files[Quickshell.shellPath("icons/" + name + ".svg")] = '<svg fill="#212121"/>';

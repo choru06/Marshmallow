@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import "WidgetLayout.js" as WidgetLayout
+import "motion.js" as Motion
 
 // The board also works off screen, independently of the Wayland window around it.
 FocusScope {
@@ -44,11 +45,44 @@ FocusScope {
     implicitWidth: fitting ? columnCount * columnWidth + (columnCount - 1) * gap : 0
     implicitHeight: boardHeight
 
-    function scheduleLayout() {
-        if (layoutPending) return;
-        layoutPending = true;
-        Qt.callLater(relayout);
+    MotionStyle {
+        id: widgetMotion
+        theme: board.theme
+        channel: "ambient"
+        onSignatureChanged: board.settleCards()
     }
+    readonly property bool canReflow: presentationActive && visible && widgetMotion.spatial && widgetMotion.resolved.widgetReflow > 0
+    onCanReflowChanged: if (!canReflow) settleCards()
+    ListModel { id: cardModel }
+    // A keyed model preserves live card instances and their local state while
+    // user order changes. Only disabled widgets are actually destroyed.
+    function syncCards() {
+        if (!cardModel || !cards || !layoutTurn) return;
+        const ids = widgetIds;
+        for (let i = cardModel.count - 1; i >= 0; --i)
+            if (!ids.includes(cardModel.get(i).widgetKey)) cardModel.remove(i);
+        for (let i = 0; i < ids.length; ++i) {
+            let found = -1;
+            for (let j = i; j < cardModel.count; ++j)
+                if (cardModel.get(j).widgetKey === ids[i]) { found = j; break; }
+            if (found < 0) cardModel.insert(i, {widgetKey: ids[i]});
+            else if (found !== i) cardModel.move(found, i, 1);
+        }
+        scheduleLayout();
+    }
+    function settleCards() {
+        if (!cards) return;
+        for (let i = 0; i < cards.count; ++i) {
+            const card = cards.itemAt(i);
+            if (card) card.settle();
+        }
+    }
+    function scheduleLayout() {
+        if (layoutPending || !layoutTurn) return;
+        layoutPending = true;
+        layoutTurn.restart();
+    }
+    Timer { id: layoutTurn; interval: 0; onTriggered: board.relayout() }
     function measuredHeights() {
         const heights = {};
         for (let index = 0; index < cards.count; index++) {
@@ -60,6 +94,13 @@ FocusScope {
     function relayout() {
         layoutPending = false;
         const ids = widgetIds;
+        const before = {};
+        for (let i = 0; i < cards.count; ++i) {
+            const card = cards.itemAt(i);
+            if (card && card.place && card.item)
+                before[card.modelData] = {x: card.x + card.offsetX, y: card.y + card.offsetY,
+                    targetX: card.x, targetY: card.y};
+        }
         const measured = measuredHeights();
         const cache = Object.assign({}, compact ? compactHeights : comfortableHeights, measured);
         if (compact) compactHeights = cache; else comfortableHeights = cache;
@@ -100,14 +141,22 @@ FocusScope {
         boardHeight = result.height;
         if (shownIds.join() !== result.shown.join()) shownIds = result.shown;
         if (omittedIds.join() !== result.omitted.join()) omittedIds = result.omitted;
+        const extentWidth = fitting ? implicitWidth : width;
+        for (let i = 0; i < cards.count; ++i) {
+            const card = cards.itemAt(i);
+            if (!card || !card.place || !card.item) continue;
+            const old = before[card.modelData];
+            if (old && canReflow) card.relocate(old, extentWidth, boardHeight);
+            else card.settle();
+        }
     }
-    onWidgetIdsChanged: scheduleLayout()
+    onWidgetIdsChanged: syncCards()
     onFitWidthChanged: scheduleLayout()
     onFitHeightChanged: scheduleLayout()
     onAlignBottomChanged: scheduleLayout()
     onColumnWidthChanged: scheduleLayout()
     onUserCompactChanged: scheduleLayout()
-    Component.onCompleted: scheduleLayout()
+    Component.onCompleted: syncCards()
 
     function clock(seconds) {
         const value = Math.max(0, Math.ceil(seconds));
@@ -190,10 +239,43 @@ FocusScope {
         height: board.boardHeight
         Repeater {
             id: cards
-            model: board.widgetIds
+            model: cardModel
             Loader {
                 id: card
-                required property string modelData
+                required property string widgetKey
+                readonly property string modelData: widgetKey
+                property real offsetX: 0
+                property real offsetY: 0
+                readonly property bool reflowing: reflow.running
+                // Paint and input share the transform, not a detached ghost.
+                transform: Translate { x: card.offsetX; y: card.offsetY }
+                function settle() {
+                    reflow.stop();
+                    offsetX = 0;
+                    offsetY = 0;
+                }
+                function relocate(old, extentWidth, extentHeight) {
+                    const sameTarget = Math.abs(old.targetX - x) < 0.01 && Math.abs(old.targetY - y) < 0.01;
+                    // An unrelated height notification cannot attenuate or
+                    // restart an existing curve. Re-clamp only if its current
+                    // pose would be outside the new native bounds.
+                    if (sameTarget && old.x >= 0 && old.y >= 0
+                            && old.x + width <= extentWidth + 0.01
+                            && old.y + item.implicitHeight <= extentHeight + 0.01) return;
+                    const strength = sameTarget ? 1 : widgetMotion.resolved.widgetReflow;
+                    const dx = Motion.reflowOffset(old.x, x, width, extentWidth, strength);
+                    const dy = Motion.reflowOffset(old.y, y, item.implicitHeight, extentHeight, strength);
+                    reflow.stop();
+                    const time = widgetMotion.duration("settle");
+                    reflow.start([
+                        Motion.kineticPlan(widgetMotion.resolved, dx, 0, 0, time, "exit"),
+                        Motion.kineticPlan(widgetMotion.resolved, dy, 0, 0, time, "exit")
+                    ]);
+                }
+                KineticDriver {
+                    id: reflow
+                    onSampled: values => { card.offsetX = values[0]; card.offsetY = values[1]; }
+                }
                 readonly property var place: board.placements[modelData] || null
                 // A card that cannot fit whole is left out, never drawn cut off.
                 visible: place !== null
