@@ -41,12 +41,13 @@ class OutputTests(unittest.TestCase):
 
     def test_timeout_and_failed_verification_restore_original(self):
         original=out.row("DP-1",1.0,"normal",id=1)
-        with patch.object(out,"apply_commands") as apply,patch.object(out,"verify") as verify,patch.object(out,"single_output",return_value=original):
+        changed=dict(original,scale=1.5,rotation="90")
+        with patch.object(out,"apply_commands") as apply,patch.object(out,"verify",return_value=changed) as verify,patch.object(out,"single_output",return_value=changed):
             self.assertFalse(out.transact("kwin",original,1.5,"90","",lambda:False))
             self.assertEqual(apply.call_count,2)
             self.assertEqual(apply.call_args_list[-1].args[0],[["kscreen-doctor","output.1.scale.1","output.1.rotation.normal"]])
             self.assertEqual(verify.call_count,2)
-        with patch.object(out,"apply_commands") as apply,patch.object(out,"verify",side_effect=[ValueError("not confirmed"),None]),patch.object(out,"single_output",return_value=original):
+        with patch.object(out,"apply_commands") as apply,patch.object(out,"verify",side_effect=[ValueError("not confirmed"),None]),patch.object(out,"single_output",return_value=changed):
             with self.assertRaises(ValueError):
                 out.transact("kwin",original,1.5,"90","",lambda:True)
             self.assertEqual(apply.call_count,2)
@@ -130,7 +131,8 @@ class OutputTests(unittest.TestCase):
         with patch.object(out,"single_output",return_value=replaced):
             with self.assertRaisesRegex(ValueError,"identity"):
                 out.verify("kwin",original,1.5,"90")
-        with patch.object(out,"apply_commands") as apply,patch.object(out,"verify",side_effect=[None,ValueError("changed"),None]),patch.object(out,"single_output",return_value=original):
+        changed=dict(original,scale=1.5,rotation="90")
+        with patch.object(out,"apply_commands") as apply,patch.object(out,"verify",side_effect=[changed,ValueError("changed"),None]),patch.object(out,"single_output",return_value=changed):
             with self.assertRaisesRegex(ValueError,"changed"):
                 out.transact("kwin",original,1.5,"90","",lambda:True)
             self.assertEqual(apply.call_count,2)
@@ -138,6 +140,67 @@ class OutputTests(unittest.TestCase):
             self.assertTrue(out.transact("kwin",original,1.0,"normal","",lambda:False))
             apply.assert_not_called()
             verify.assert_called_once()
+
+    def test_confirmation_rollback_preserves_external_settings_on_all_backends(self):
+        for backend in out.BACKENDS:
+            extra = {"id": 1} if backend == "kwin" else (
+                {"mode": "1920x1080@60", "position": "0x0"} if backend == "hyprland" else {})
+            original = out.row("DP-1",1.0,"normal",**extra)
+            changed = dict(original,scale=1.5,rotation="90")
+            for external in (dict(changed,scale=2.0), dict(changed,rotation="180"),
+                             dict(changed,scale=1.51), dict(changed,rotation="normal")):
+                with self.subTest(backend=backend,external=external), \
+                     patch.object(out,"single_output",side_effect=[changed,external]), \
+                     patch.object(out,"apply_commands") as apply,patch.object(out,"run"):
+                    with self.assertRaisesRegex(ValueError,"automatic rollback skipped"):
+                        out.transact(backend,original,1.5,"90","lua",lambda:False)
+                    self.assertEqual(apply.call_count,1)
+
+    def test_hyprland_rollback_never_rewrites_changed_mode_or_position(self):
+        original=out.row("DP-1",1.0,"normal",mode="1920x1080@60",position="0x0")
+        changed=dict(original,scale=1.5,rotation="90")
+        for external in (dict(changed,mode="1280x720@60"),dict(changed,position="1920x0")):
+            for states in ([changed,external], [external,external]):
+                with self.subTest(external=external,states=states), \
+                     patch.object(out,"single_output",side_effect=states), \
+                     patch.object(out,"apply_commands") as apply:
+                    with self.assertRaisesRegex(ValueError,"mode/position changed"):
+                        out.transact("hyprland",original,1.5,"90","lua",lambda:False)
+                    self.assertEqual(apply.call_count,1)
+
+    def test_original_already_restored_needs_no_write(self):
+        original=out.row("DP-1",1.0,"normal",id=1)
+        changed=dict(original,scale=1.5,rotation="90")
+        with patch.object(out,"single_output",side_effect=[changed,original]), \
+             patch.object(out,"apply_commands") as apply:
+            self.assertFalse(out.transact("kwin",original,1.5,"90","",lambda:False))
+            self.assertEqual(apply.call_count,1)
+
+    def test_niri_partial_write_can_restore_but_unrelated_change_cannot(self):
+        original=out.row("DP-1",1.0,"normal")
+        partial=dict(original,scale=1.5)
+        with patch.object(out,"single_output",side_effect=[partial,original]), \
+             patch.object(out,"apply_commands",side_effect=[ValueError("failed"),None]) as apply:
+            with self.assertRaisesRegex(ValueError,"failed"):
+                out.transact("niri",original,1.5,"90","",lambda:False)
+            self.assertEqual(apply.call_count,2)
+            self.assertEqual(apply.call_args_list[-1].args[0],out.plan("niri",original,1.0,"normal"))
+        external=dict(original,scale=2.0)
+        with patch.object(out,"single_output",return_value=external), \
+             patch.object(out,"apply_commands",side_effect=ValueError("failed")) as apply:
+            with self.assertRaisesRegex(ValueError,"automatic rollback skipped"):
+                out.transact("niri",original,1.5,"90","",lambda:False)
+            self.assertEqual(apply.call_count,1)
+
+    def test_keep_rejects_external_change_even_within_scale_tolerance(self):
+        original=out.row("DP-1",1.0,"normal",id=1)
+        changed=dict(original,scale=1.5,rotation="90")
+        external=dict(changed,scale=1.51)
+        with patch.object(out,"single_output",side_effect=[changed,external,external]), \
+             patch.object(out,"apply_commands") as apply:
+            with self.assertRaisesRegex(ValueError,"automatic rollback skipped"):
+                out.transact("kwin",original,1.5,"90","",lambda:True)
+            self.assertEqual(apply.call_count,1)
 
     def test_wlr_dry_run_failure_does_not_apply(self):
         original=out.row("DP-1",1.0,"normal")
