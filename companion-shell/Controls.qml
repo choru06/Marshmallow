@@ -26,6 +26,8 @@ Item {
     readonly property var mic: (device && device.mic) || null
     // A microphone can be present even when there is no default speaker.
     readonly property var microphoneState: stateModel.audioState || liveVolume
+    readonly property var privacyState: stateModel.privacyState || null
+    readonly property bool audioInputActive: !!privacyState && privacyState.active === true
     readonly property bool liveMic: !!microphoneState && microphoneState.sourceReady === true
     readonly property bool micAvailable: liveMic || (!!mic && mic.available === true)
     readonly property bool micMuted: liveMic ? microphoneState.micMuted === true : !!mic && mic.muted === true
@@ -58,8 +60,9 @@ Item {
         : wifiState === "connected" ? (wifi.name ? "연결됨 · " + wifi.name : "연결됨") : ""
     // The saved profile a tap in the network list is activating.
     property string wifiConnecting: ""
+    property string nearbyJoining: ""
     function connectWifi(name) {
-        if (wifiConnecting !== "") return;
+        if (wifiConnecting !== "" || nearbyJoining !== "") return;
         wifiConnecting = name;
         wifiConnectDeadline.restart();
         stateModel.runAction("wifi-connect", name);
@@ -71,8 +74,67 @@ Item {
         target: controls.stateModel
         ignoreUnknownSignals: true
         function onActionMessageChanged() {
-            if (controls.stateModel.actionMessage) controls.finishWifiConnect();
+            if (controls.stateModel.actionMessage) {
+                controls.finishWifiConnect();
+                controls.nearbyJoining = "";
+            }
         }
+        // A failure can still be a joined network whose autoconnect could not
+        // be switched off; the helper's own message says which.
+        function onWifiOpenJoinFinished(ok, message) {
+            controls.nearbyJoining = "";
+            if (!radioDrawer.nearbyOpen) return;
+            radioDrawer.nearbyRows = [];
+            radioDrawer.nearbyMessage = ok ? "연결했습니다. 다시 검색하세요." : message || "연결하지 못했습니다. 다시 검색하세요.";
+        }
+    }
+    // Nearby networks are transient and read only on a deliberate gesture.
+    // A late response after closing the drawer or switching radios is ignored.
+    BridgeProcess {
+        id: nearbyScan
+        objectName: "nearbyWifiRequest"
+        timeoutMs: 15000
+        property int generation: -1
+        onFinished: result => {
+            if (generation !== radioDrawer.nearbyGeneration || !radioDrawer.nearbyOpen
+                    || !radioDrawer.radioOn || !radioDrawer.isWifi) return;
+            const rows = result.ok && result.value ? result.value.wifiNearby : null;
+            if (!controls.validNearbyRows(rows)) {
+                radioDrawer.nearbyRows = [];
+                radioDrawer.nearbyMessage = result.message || "주변 Wi-Fi를 찾지 못했습니다. 다시 시도하세요.";
+                return;
+            }
+            radioDrawer.nearbyRows = rows;
+            radioDrawer.nearbyMessage = rows.length ? "" : "주변 Wi-Fi가 없습니다.";
+        }
+    }
+    function validNearbyRows(rows) {
+        return Array.isArray(rows) && rows.length <= 40
+            && rows.every(row => row && typeof row.name === "string" && row.name.length > 0 && row.name.length <= 256
+                && typeof row.bssid === "string" && /^(?:[0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(row.bssid)
+                && Number.isInteger(row.signal) && row.signal >= 0 && row.signal <= 100
+                && typeof row.open === "boolean" && typeof row.active === "boolean")
+            && new Set(rows.map(row => row.bssid)).size === rows.length;
+    }
+    function scanNearbyWifi() {
+        if (!radioDrawer.expanded || !radioDrawer.isWifi || !radioDrawer.radioOn || nearbyScan.running || nearbyJoining !== "") return;
+        radioDrawer.nearbyOpen = true;
+        radioDrawer.nearbyRows = [];
+        radioDrawer.nearbyMessage = "";
+        nearbyScan.generation = ++radioDrawer.nearbyGeneration;
+        nearbyScan.start(["python3", "-B", Quickshell.shellPath("bridge.py"), "wifi-nearby"]);
+    }
+    function joinNearbyWifi(row) {
+        if (!radioDrawer.expanded || !radioDrawer.isWifi || !radioDrawer.radioOn
+                || !radioDrawer.nearbyOpen || nearbyScan.running || nearbyJoining !== "" || wifiConnecting !== ""
+                || !radioDrawer.nearbyRows.some(item => item.bssid === row.bssid && item.name === row.name
+                    && item.open === row.open && !item.active)) return;
+        if (!row.open) {
+            if (radioDrawer.moduleReady) openModule(radioDrawer.module);
+            return;
+        }
+        nearbyJoining = row.bssid;
+        stateModel.runAction("wifi-join-open", JSON.stringify({bssid: row.bssid, name: row.name}));
     }
     onDeviceChanged: {
         if (wifiConnecting === "" || !device) return;
@@ -266,6 +328,7 @@ Item {
     // information always opens closed.
     property bool moreExpanded: false
     property bool infoExpanded: false
+    property bool recentFilesExpanded: false
     property var storageSpace: null
     property string storageMessage: ""
     property bool storageAccept: false
@@ -308,6 +371,71 @@ Item {
     // The last confirmation kind, kept while the bar slides away.
     property string confirmKind: "logout"
     property var sessionOpener: null
+    property var externalStorage: null
+    property string externalStorageMessage: ""
+    property bool externalStorageAccept: false
+    // "list", "open" or "manager": what the running bridge request was asked to do.
+    property string externalStorageMode: "list"
+    Connections {
+        target: controls
+        function onInfoExpandedChanged() {
+            if (controls.infoExpanded) return;
+            controls.externalStorageAccept = false;
+            controls.externalStorage = null;
+            controls.externalStorageMessage = "";
+        }
+    }
+    function startExternalStorage(mode, args, pending) {
+        if (!infoExpanded || externalStorageRequest.running) return;
+        externalStorageMode = mode;
+        externalStorageAccept = true;
+        externalStorageMessage = pending;
+        if (!externalStorageRequest.start(["python3","-B",Quickshell.shellPath("bridge.py")].concat(args))) {
+            externalStorageAccept = false;
+            if (mode === "list") externalStorage = null;
+            externalStorageMessage = mode === "list" ? qsTr("외부 저장 장치를 확인하지 못했습니다. 다시 확인하세요.")
+                : qsTr("파일 관리자를 열지 못했습니다. 기본 파일 관리자를 확인하세요.");
+        }
+    }
+    function refreshExternalStorage() {
+        startExternalStorage("list", ["external-storage"], qsTr("확인하는 중입니다."));
+    }
+    // The bridge re-reads UDisks and only opens a folder that is still this
+    // device's automount; the shell never opens or runs the path itself.
+    function openExternalStorage(row) {
+        if (row && row.url) startExternalStorage("open", ["open-external-storage", row.device], qsTr("폴더를 여는 중입니다."));
+    }
+    function openStorageManager() {
+        startExternalStorage("manager", ["open-file-manager"], qsTr("파일 관리자를 여는 중입니다."));
+    }
+    BridgeProcess {
+        id: externalStorageRequest
+        objectName: "externalStorageRequest"
+        timeoutMs: 8000
+        onFinished: result => {
+            if (!controls.infoExpanded || !controls.externalStorageAccept) return;
+            controls.externalStorageAccept = false;
+            if (controls.externalStorageMode !== "list") {
+                if (result.ok) {
+                    controls.externalStorageMessage = "";
+                } else if (result.error === "storage-changed") {
+                    controls.externalStorage = null;
+                    controls.externalStorageMessage = qsTr("장치 상태가 바뀌었습니다. 다시 확인하세요.");
+                } else {
+                    controls.externalStorageMessage = controls.externalStorageMode === "open"
+                        ? qsTr("폴더를 열지 못했습니다. 파일 관리자에서 확인하세요.")
+                        : qsTr("파일 관리자를 열지 못했습니다. 기본 파일 관리자를 확인하세요.");
+                }
+                return;
+            }
+            const checked = result.ok ? Standalone.externalStorageRows(result.value) : null;
+            controls.externalStorage = checked;
+            controls.externalStorageMessage = !checked
+                ? qsTr("외부 저장 장치를 확인하지 못했습니다. 다시 확인하세요.")
+                : checked.rows.length === 0 ? qsTr("표시할 이동식 파일시스템이 없습니다.")
+                : checked.truncated ? qsTr("처음 32개만 표시합니다.") : "";
+        }
+    }
     property bool diagnosticsExpanded: false
     property var diagnosticRows: []
     property string diagnosticMessage: ""
@@ -355,6 +483,7 @@ Item {
         diagnosticRows = [];
         diagnosticMessage = "";
         infoExpanded = false;
+        recentFilesExpanded = false;
         editingShortcuts = false;
         timerCard.optionsOpen = false;
     }
@@ -1233,6 +1362,19 @@ Item {
                 readonly property bool loadFailed: radioOn && !entries && !!controls.stateModel.actionMessage
                 readonly property string module: isWifi ? "kcm_networkmanagement" : "kcm_bluetooth"
                 readonly property bool moduleReady: controls.modules.includes(module)
+                property bool nearbyOpen: false
+                property int nearbyGeneration: 0
+                property var nearbyRows: []
+                property string nearbyMessage: ""
+                function clearNearby() {
+                    nearbyGeneration++;
+                    nearbyOpen = false;
+                    nearbyRows = [];
+                    nearbyMessage = "";
+                }
+                onExpandedChanged: if (!expanded) clearNearby()
+                onIsWifiChanged: if (!isWifi) clearNearby()
+                onRadioOnChanged: if (!radioOn) clearNearby()
 
                 Group {
                     theme: controls.theme
@@ -1255,6 +1397,13 @@ Item {
                         text: "다시 시도"
                         label: radioDrawer.isWifi ? "Wi-Fi 목록 다시 불러오기" : "블루투스 기기 목록 다시 불러오기"
                         onClicked: controls.stateModel.runAction(radioDrawer.isWifi ? "wifi-list" : "bt-list", "")
+                    }
+                    DrawerRow {
+                        objectName: "wifiNearbyScan"
+                        visible: radioDrawer.isWifi && radioDrawer.radioOn
+                        enabled: !nearbyScan.running && controls.nearbyJoining === "" && controls.wifiConnecting === ""
+                        text: nearbyScan.running && radioDrawer.nearbyOpen ? "찾는 중…" : "주변 Wi-Fi 찾기"
+                        onClicked: controls.scanNearbyWifi()
                     }
                     Flickable {
                         id: radioList
@@ -1330,7 +1479,45 @@ Item {
                                     }
                                 }
                             }
+                            DrawerMessage {
+                                visible: radioDrawer.isWifi && radioDrawer.nearbyOpen && radioDrawer.nearbyRows.length > 0
+                                text: "주변 Wi-Fi"
+                                Accessible.role: Accessible.Heading
+                            }
+                            Repeater {
+                                model: radioDrawer.isWifi && radioDrawer.radioOn && radioDrawer.nearbyOpen ? radioDrawer.nearbyRows : []
+                                DrawerRow {
+                                    required property var modelData
+                                    objectName: "wifiNearby_" + modelData.bssid
+                                    text: modelData.name
+                                    label: modelData.name + (modelData.active ? " 연결됨" : modelData.open ? " 암호 없는 Wi-Fi 연결" : " 보안 설정 열기")
+                                    current: modelData.active
+                                    enabled: !current && !nearbyScan.running && controls.nearbyJoining === "" && controls.wifiConnecting === ""
+                                        && (modelData.open || radioDrawer.moduleReady)
+                                    navigation: !modelData.open && radioDrawer.moduleReady && !current
+                                    status: current ? "연결됨" : controls.nearbyJoining === modelData.bssid ? "연결 중…"
+                                        : (modelData.open ? "암호 없음" : "보안 설정") + " · " + modelData.signal + "%"
+                                    onClicked: controls.joinNearbyWifi(modelData)
+                                }
+                            }
                         }
+                    }
+                    Text {
+                        objectName: "wifiNearbyMessage"
+                        visible: radioDrawer.isWifi && radioDrawer.nearbyOpen && radioDrawer.nearbyMessage !== ""
+                        Layout.fillWidth: true
+                        leftPadding: 12
+                        rightPadding: 12
+                        topPadding: 6
+                        bottomPadding: 6
+                        text: radioDrawer.nearbyMessage
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        font.family: controls.theme.fontFamily
+                        font.variableAxes: controls.theme.fontAxes(Font.Normal)
+                        font.pixelSize: controls.theme.typeScale.caption
+                        color: controls.theme.secondary
+                        Accessible.role: Accessible.StaticText
                     }
                     DrawerRow {
                         objectName: "radioDrawerSettings"
@@ -1371,7 +1558,7 @@ Item {
             ColumnLayout {
                 id: levels
                 Layout.fillWidth: true
-                visible: controls.sound !== null || controls.hasBrightness || controls.micAvailable || controls.hasOutputs
+                visible: controls.sound !== null || controls.hasBrightness || controls.micAvailable || controls.hasOutputs || controls.audioInputActive
                 spacing: 6
                 LevelBar {
                     objectName: "brightnessSlider"
@@ -1392,6 +1579,26 @@ Item {
                     symbol: "audio-volume-high"
                     level: controls.sound ? Math.min(100, controls.sound.value) : 0
                     onSettled: level => controls.stateModel.runAction("volume", String(level))
+                }
+                RowLayout {
+                    objectName: "audioInputPrivacyStatus"
+                    visible: controls.audioInputActive
+                    Layout.fillWidth: true
+                    spacing: 8
+                    ShellGlyph {
+                        theme: controls.theme
+                        tone: controls.theme.berry
+                        source: Fluent.urlFor("audio-input-microphone")
+                        Layout.preferredWidth: 20
+                        Layout.preferredHeight: 20
+                        Accessible.ignored: true
+                    }
+                    ToolLabel {
+                        theme: controls.theme
+                        Layout.fillWidth: true
+                        text: "오디오 입력 연결 중 · " + (controls.audioInputActive ? controls.privacyState.activeInputStreams : 0) + "개 스트림"
+                        Accessible.role: Accessible.StaticText
+                    }
                 }
                 LevelBar {
                     objectName: "micVolumeSlider"
@@ -1938,6 +2145,24 @@ Item {
                 }
             }
 
+            DisclosureRow {
+                id: recentFilesToggle
+                objectName: "recentFilesToggle"
+                text: "최근 파일"
+                label: controls.recentFilesExpanded ? "최근 파일 접기" : "최근 파일 보기"
+                symbol: "list"
+                expanded: controls.recentFilesExpanded
+                onClicked: controls.recentFilesExpanded = !controls.recentFilesExpanded
+            }
+            Reveal {
+                expanded: controls.recentFilesExpanded
+                opener: () => { controls.recentFilesExpanded = true; }
+                RecentFilesCard {
+                    theme: controls.theme
+                    requested: controls.visible && controls.recentFilesExpanded
+                }
+            }
+
             // ── 기기 정보와 문제 해결 (closed by default) ──────────────────
             DisclosureRow {
                 id: infoToggle
@@ -2276,6 +2501,99 @@ Item {
                         text: controls.displayMessage
                         color: controls.theme.secondary
                         wrapMode: Text.Wrap
+                    }
+                }
+
+                Group {
+                    objectName: "externalStorageGroup"
+                    theme: controls.theme
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.margins: 12
+                        spacing: 8
+                        Text {
+                            Layout.fillWidth: true
+                            text: qsTr("외부 저장 장치")
+                            color: controls.theme.ink
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.control
+                            Accessible.role: Accessible.Heading
+                        }
+                        Text {
+                            objectName: "externalStorageMessage"
+                            Layout.fillWidth: true
+                            text: controls.externalStorageMessage || (!controls.externalStorage
+                                ? qsTr("연결된 USB와 이동식 파일시스템을 확인합니다.") : "")
+                            visible: text !== ""
+                            color: controls.theme.secondary
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.caption
+                            wrapMode: Text.Wrap
+                        }
+                        Repeater {
+                            model: controls.externalStorage ? controls.externalStorage.rows : []
+                            ColumnLayout {
+                                id: storageRow
+                                required property var modelData
+                                required property int index
+                                Layout.fillWidth: true
+                                spacing: 4
+                                Text {
+                                    objectName: "externalStorageLabel-" + storageRow.index
+                                    Layout.fillWidth: true
+                                    text: storageRow.modelData.label + " · " + storageRow.modelData.device
+                                    textFormat: Text.PlainText
+                                    wrapMode: Text.WrapAnywhere
+                                    color: controls.theme.ink
+                                    font.family: controls.theme.fontFamily
+                                    font.pixelSize: controls.theme.typeScale.control
+                                }
+                                Text {
+                                    objectName: "externalStorageState-" + storageRow.index
+                                    Layout.fillWidth: true
+                                    text: storageRow.modelData.mounted ? qsTr("마운트됨") : qsTr("마운트되지 않음")
+                                    color: controls.theme.secondary
+                                    font.family: controls.theme.fontFamily
+                                    font.pixelSize: controls.theme.typeScale.caption
+                                    wrapMode: Text.Wrap
+                                }
+                                ActionButton {
+                                    objectName: "externalStorageOpen-" + storageRow.index
+                                    Layout.fillWidth: true
+                                    visible: storageRow.modelData.url !== ""
+                                    enabled: !externalStorageRequest.running
+                                    plain: true
+                                    text: qsTr("폴더 열기")
+                                    label: qsTr("%1 폴더 열기").arg(storageRow.modelData.label)
+                                    onClicked: controls.openExternalStorage(storageRow.modelData)
+                                }
+                            }
+                        }
+                        ActionButton {
+                            objectName: "externalStorageRefresh"
+                            Layout.fillWidth: true
+                            enabled: !externalStorageRequest.running
+                            plain: true
+                            text: controls.externalStorage || controls.externalStorageMessage ? qsTr("다시 확인") : qsTr("장치 확인")
+                            label: qsTr("외부 저장 장치 확인")
+                            onClicked: controls.refreshExternalStorage()
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: qsTr("장치를 빼기 전 파일 관리자에서 안전하게 제거하세요. 마운트되지 않았다는 표시만으로 제거 가능 여부를 판단할 수 없습니다.")
+                            color: controls.theme.secondary
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.caption
+                            wrapMode: Text.Wrap
+                        }
+                        ActionButton {
+                            objectName: "externalStorageManager"
+                            Layout.fillWidth: true
+                            plain: true
+                            enabled: !externalStorageRequest.running
+                            text: qsTr("파일 관리자 열기")
+                            onClicked: controls.openStorageManager()
+                        }
                     }
                 }
 

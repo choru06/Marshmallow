@@ -57,6 +57,8 @@ kind=action, requestId, ok, completed, error 응답을 보낸다. 자동 재시�
 창 닫기는 정상 종료 요청이며 강제 kill이 아니다. 최대 16개 창에 순차 요청한다.
 UI 연결 시 실패/종료에서 스냅샷을 폐기한다.
 
+독립 셸의 Alt+Tab 전환기는 열릴 때 최근 사용 순서를 고정한다. 선택한 창이 닫히거나 앱 식별자가 바뀌면 다른 창을 자동 선택하지 않고, 다음 Tab/방향키 또는 카드 선택을 기다린다. 확정할 때는 현재 창 목록과 활성 상태를 다시 확인한다. 창 제어 권한이 사라지거나 연결/세션 세대가 바뀌면 선택과 최근 사용 순서를 폐기하며, 새 연결에 이전 단축키의 확정을 전달하지 않는다. 실제 컴포지터의 키 입력과 포커스 검증은 별도이다.
+
 ## 검증
 
     cargo test --locked --manifest-path companion-shell/standalone/rust/Cargo.toml --target-dir build/standalone-rust
@@ -207,3 +209,5 @@ The resident system-bus thread accepts bounded, typed device-action requests for
 ## 독립 세션 Rust 전원 권한 관측
 
 제어 센터의 재부팅·종료 버튼은 더 이상 열릴 때마다 Python `power-actions` 프로세스를 실행하지 않는다. Rust 시스템 서비스가 logind 고유 소유자와 현재 PID의 실제 로그인 세션을 대조하고 Active/Remote 및 PreparingForSleep/PreparingForShutdown을 확인한 뒤 `Can*`의 `yes`만 허용 가능한 관측으로 전달한다. `challenge`는 대화형 권한이므로 표시하지 않는다. 세션 변경·절전·복귀·서비스 소유자 변경 신호에서 이전 관측을 폐기하고 갱신하며 주기 조회도 유지한다. 데몬 연결이 끊기거나 새 검증 필드가 없는 구버전 데몬이면 버튼을 숨긴다. 이는 표시용 관측이며 실제 쓰기는 기존 Python bridge가 사용자 확인 이후 세션·권한을 독립 재검증한다. 외부 절전 잠금이나 PAM 검증을 대체하지 않는다.
+
+독립 세션의 CPU/RAM 사용량은 Rust 데몬이 /proc을 5초 간격으로 읽어 공유 device 이벤트로 전달한다. 30초 서비스 진단과 독립적으로 처리하며 값이 바뀐 경우에만 발행한다. 첫 CPU 표본, 개별 카운터 감소·카운터 수 변경 및 읽기 오류는 미확인으로 표시하고 다음 정상 구간에서 복구한다. 전용 사용량 이벤트가 실패하면 이전 진단의 값으로 되돌리지 않는다. 구형 데몬의 중첩 진단 필드 및 기존 fallback은 전용 이벤트가 없는 경우 유지한다. 실제 갱신 지연·유휴 부하는 실기기 측정이 필요하다.

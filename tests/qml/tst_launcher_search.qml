@@ -149,6 +149,43 @@ Item {
             fixture.width = 900;
             fixture.height = 760;
         }
+        function finishTrash(result, code) {
+            const request = findChild(launcher,"trashRequest");
+            const worker = findChild(request,"bridgeWorker");
+            verify(worker.running);
+            worker.stdout.text = JSON.stringify(result);
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(code,0);
+            tryVerify(() => !request.running);
+        }
+        function test_trash_navigation_is_explicit_and_recovers_from_failure() {
+            launcher.settingsMode = false;
+            search.text = "휴지통 비우기";
+            verify(!launcher.actions.some(row => row.label === "휴지통 열기"));
+            search.text = "휴지통";
+            tryCompare(launcher,"enterTarget","action");
+            compare(launcher.actions[0].label,"휴지통 열기");
+            const request = findChild(launcher,"trashRequest");
+            verify(!request.running,"typing never launches a file manager");
+            search.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(request.running);
+            compare(findChild(request,"bridgeWorker").command.slice(-1),["open-trash"]);
+            compare(launcher.openTrash(),false,"duplicate request is rejected");
+            finishTrash({ok:false,error:"trash-open-failed"},1);
+            compare(model.page,"apps");
+            verify(findChild(launcher,"trashOpenStatus").visible);
+            keyClick(Qt.Key_Return);
+            search.text = "firefox";
+            finishTrash({ok:true,value:{requested:true}},0);
+            compare(model.page,"apps","an old result must not close the new search");
+            search.text = "trash";
+            search.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            finishTrash({ok:true,value:{requested:true}},0);
+            compare(model.page,"");
+        }
         function test_normalized_search_and_category_recovery() {
             search.text = "ＦＩＲＥＦＯＸ";
             tryCompare(grid, "count", 1);

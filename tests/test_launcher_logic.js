@@ -295,3 +295,10 @@ test('accessibility search navigates to existing controls, never changes prefere
     for (const query of ['움직임','motion','글자','고대비 끄기','settings: 고대비',''])
         assert.equal(logic.accessibilityNavigation(query),null,query);
 });
+
+test('trash navigation uses whole normalized aliases only', () => {
+    for (const query of ['휴지통','삭제한 파일',' TRASH ','ＲＥＣＹＣＬＥ ＢＩＮ'])
+        assert.equal(logic.isTrashQuery(query),true);
+    for (const query of ['휴지','휴지통 비우기','trash empty','trash:/','/home/trash','설정: 휴지통',''])
+        assert.equal(logic.isTrashQuery(query),false);
+});

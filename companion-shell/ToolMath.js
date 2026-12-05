@@ -9,7 +9,9 @@ var categories = [
         {id: "m", label: "m · 미터", scale: 1},
         {id: "km", label: "km · 킬로미터", scale: 1000},
         {id: "in", label: "in · 인치", scale: 0.0254},
-        {id: "ft", label: "ft · 피트", scale: 0.3048}
+        {id: "ft", label: "ft · 피트", scale: 0.3048},
+        {id: "yd", label: "yd · 야드", scale: 0.9144},
+        {id: "mi", label: "mi · 마일", scale: 1609.344}
     ]},
     {id: "angle", label: "각도", units: [
         {id: "deg", symbol: "°", label: "° · 도", scale: Math.PI / 180},
@@ -67,7 +69,8 @@ var categories = [
         {id: "min", symbol: "분", label: "min · 분", scale: 60},
         {id: "s", symbol: "초", label: "s · 초", scale: 1},
         {id: "ms", label: "ms · 밀리초", scale: 0.001},
-        {id: "d", symbol: "일", label: "d · 일 (24시간)", scale: 86400}
+        {id: "d", symbol: "일", label: "d · 일 (24시간)", scale: 86400},
+        {id: "wk", symbol: "주", label: "wk · 주 (7일)", scale: 604800}
     ]}
 ];
 
@@ -166,6 +169,27 @@ function resize(widthText, heightText, targetText, axis) {
             exact: format(exact), rounded: Math.abs(exact - rounded) > 1e-9,
             // A display percentage: 66.67%, not 66.6666666667%.
             scale: format(Math.round(target / (axis === "width" ? width : height) * 10000) / 100)};
+}
+
+// Fit inside a bounding rectangle without cropping. Integer cross-products
+// choose the limiting axis exactly (each product is at most 10^14).
+function fitSize(widthText, heightText, maxWidthText, maxHeightText, allowUpscale) {
+    var width = number(widthText), height = number(heightText);
+    var maxWidth = number(maxWidthText), maxHeight = number(maxHeightText);
+    if (![width, height, maxWidth, maxHeight].every(function(n) { return n !== null && Number.isInteger(n) && n >= 1 && n <= 10000000; }))
+        return failure("크기는 1~10,000,000 사이의 정수로 입력하세요.");
+    if (typeof allowUpscale !== "boolean") return failure("확대 여부를 선택하세요.");
+    var result, limitingAxis;
+    if (!allowUpscale && width <= maxWidth && height <= maxHeight) {
+        result = resize(width, height, width, "width");
+        limitingAxis = "original";
+    } else {
+        limitingAxis = maxWidth * height <= maxHeight * width ? "width" : "height";
+        result = resize(width, height, limitingAxis === "width" ? maxWidth : maxHeight, limitingAxis);
+    }
+    if (!result.ok) return result;
+    result.limitingAxis = limitingAxis;
+    return result;
 }
 
 function percent(baseText, amountText, mode) {

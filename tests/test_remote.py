@@ -72,6 +72,8 @@ class RemoteHelperTests(unittest.TestCase):
         self.assertEqual(merged[0]["height"], 1200)
         self.assertEqual(merged[0]["recommendedDpi"], 125)
         self.assertEqual(merged[0]["brightness"], 100)
+        self.assertEqual(merged[0]["outputIdentity"], "uuid-edp2")
+        self.assertEqual(merged[1]["outputIdentity"], "uuid-dp1")
         self.assertEqual(merged[1]["output"], "DP-1")
         self.assertEqual(merged[1]["sdlId"], "4")
         self.assertEqual(merged[1]["recommendedDpi"], 100)
@@ -97,15 +99,16 @@ class RemoteHelperTests(unittest.TestCase):
                 self.assertEqual(remote.recommended_dpi(number), 100)
 
     def test_brightness_restored_if_connecting_event_cannot_be_written(self):
-        monitor = {"output": "eDP-2", "label": "Panel", "primary": True,
-                   "brightness": 100, "hdr": "incapable", "recommendedDpi": 125,
-                   "sdlId": "3", "width": 1920, "height": 1200}
+        monitor = remote.parse_kscreen_outputs(KSCREEN_SAMPLE)[0]
+        before = [monitor]
+        after = [{**monitor, "brightness": 60}]
         body = {"profile": {"server": "pc.local", "username": "tester",
                             "monitor": "eDP-2", "hdrBrightness": 60}, "password": "pw"}
         with patch.object(remote.shutil, "which", return_value="/usr/bin/sdl-freerdp3"), \
              patch.object(remote, "read_stdin_json", return_value=body), \
              patch.object(remote, "require_reachable"), \
              patch.object(remote, "detect_monitors", return_value=[monitor]), \
+             patch.object(remote, "read_kscreen_outputs", side_effect=[before, after]), \
              patch.object(remote, "set_output_brightness", return_value=True) as brightness, \
              patch.object(remote, "emit", side_effect=BrokenPipeError), \
              patch.object(remote.subprocess, "Popen") as popen:
@@ -253,6 +256,7 @@ class RemoteHelperTests(unittest.TestCase):
              patch.object(remote.shutil, "which", return_value="/usr/bin/sdl-freerdp3"), \
              patch.object(remote, "require_reachable"), \
              patch.object(remote, "detect_monitors", return_value=monitors), \
+             patch.object(remote, "read_kscreen_outputs", side_effect=[monitors, [{**monitors[0], "brightness": 60}, monitors[1]]]), \
              patch.object(remote, "set_output_brightness", side_effect=lambda o, p: brightness_calls.append((o, p)) or True), \
              patch.object(remote.subprocess, "Popen", side_effect=fake_popen), \
              patch.object(remote.sys, "stdout", out):
@@ -267,6 +271,101 @@ class RemoteHelperTests(unittest.TestCase):
         self.assertEqual(events[0]["brightnessApplied"], 60)
         self.assertEqual(events[-1]["event"], "finished")
         self.assertTrue(events[-1]["brightnessRestored"])
+        self.assertEqual(events[-1]["brightnessRestoreStatus"], "restored")
+
+    def test_connect_keeps_user_brightness_and_reports_restore_status(self):
+        monitor = remote.parse_kscreen_outputs(KSCREEN_SAMPLE)[0]
+        body = {"profile": {"server": "pc.local", "username": "tester",
+                            "monitor": monitor["output"], "hdrBrightness": 60}, "password": "pw"}
+        for outputs, expected, message in [
+            ([{**monitor, "brightness": 45}], "changed", "변경된 화면 밝기는 유지했습니다."),
+            ([], "unverified", "밝기 설정을 확인하세요."),
+        ]:
+            with self.subTest(expected=expected):
+                process = MagicMock()
+                process.stdin = io.StringIO()
+                process.stderr = io.StringIO("")
+                process.poll.return_value = 0
+                process.returncode = 0
+                out = io.StringIO()
+                with patch.object(remote.shutil, "which", return_value="/usr/bin/sdl-freerdp3"), \
+                     patch.object(remote, "read_stdin_json", return_value=body), \
+                     patch.object(remote, "require_reachable"), \
+                     patch.object(remote, "detect_monitors", return_value=[monitor]), \
+                     patch.object(remote, "read_kscreen_outputs", side_effect=[[monitor], outputs]), \
+                     patch.object(remote, "set_output_brightness", return_value=True) as write, \
+                     patch.object(remote.subprocess, "Popen", return_value=process), \
+                     patch.object(remote.sys, "stdout", out):
+                    self.assertEqual(remote.cmd_connect(), 0)
+                write.assert_called_once_with(monitor["output"], 60)
+                finished = json.loads(out.getvalue().splitlines()[-1])
+                self.assertEqual(finished["event"], "finished")
+                self.assertFalse(finished["brightnessRestored"])
+                self.assertEqual(finished["brightnessRestoreStatus"], expected)
+                self.assertIn(message, finished["message"])
+
+    def test_brightness_restore_preserves_changed_or_unverified_output(self):
+        target = remote.parse_kscreen_outputs(KSCREEN_SAMPLE)[0]
+        for label, outputs, expected in [
+            ("user changed", [{**target, "brightness": 45}], "changed"),
+            ("already original", [target], "changed"),
+            ("new monitor", [{**target, "outputIdentity": "replacement", "brightness": 60}], "unverified"),
+            ("renamed", [{**target, "output": "DP-5", "brightness": 60}], "unverified"),
+            ("disconnected", [{**target, "connected": False, "brightness": 60}], "unverified"),
+            ("unknown reading", [{**target, "brightness": None}], "unverified"),
+            ("missing identity", [{**target, "outputIdentity": "", "brightness": 60}], "unverified"),
+            ("duplicate connector", [{**target, "brightness": 60}, {**target, "brightness": 60}], "unverified"),
+            ("query failed", [], "unverified"),
+        ]:
+            with self.subTest(label=label), \
+                 patch.object(remote, "read_kscreen_outputs", return_value=outputs), \
+                 patch.object(remote, "set_output_brightness") as write:
+                self.assertEqual(remote.restore_brightness(target, 100, 60), expected)
+                write.assert_not_called()
+
+    def test_brightness_apply_rechecks_identity_and_fresh_value(self):
+        target = remote.parse_kscreen_outputs(KSCREEN_SAMPLE)[0]
+        for outputs in ([], [{**target, "outputIdentity": "other"}],
+                        [{**target, "brightness": None}], [{**target, "hdr": "enabled"}],
+                        [{**target, "brightness": 50}], [{**target, "connected": False}]):
+            with self.subTest(outputs=outputs), \
+                 patch.object(remote, "read_kscreen_outputs", return_value=outputs), \
+                 patch.object(remote, "set_output_brightness") as write:
+                self.assertIsNone(remote.apply_brightness(target, 60))
+                write.assert_not_called()
+        with patch.object(remote, "read_kscreen_outputs", return_value=[{**target, "brightness": 83}]), \
+             patch.object(remote, "set_output_brightness", return_value=True) as write:
+            self.assertEqual(remote.apply_brightness(target, 60), 83)
+            write.assert_called_once_with("eDP-2", 60)
+        with patch.object(remote, "read_kscreen_outputs", return_value=[target]), \
+             patch.object(remote, "set_output_brightness", return_value=False):
+            self.assertIsNone(remote.apply_brightness(target, 60))
+
+    def test_brightness_missing_identity_and_invalid_reading_fail_closed(self):
+        sample = KSCREEN_SAMPLE.replace(" uuid-edp2", "").replace("set to 100%", "set to 101%")
+        target = remote.parse_kscreen_outputs(sample)[0]
+        self.assertEqual(target["output"], "eDP-2")
+        self.assertEqual(target["outputIdentity"], "")
+        self.assertIsNone(target["brightness"])
+        with patch.object(remote, "read_kscreen_outputs") as read:
+            self.assertIsNone(remote.apply_brightness(target, 60))
+            self.assertEqual(remote.restore_brightness(target, 100, 60), "unverified")
+            read.assert_not_called()
+
+    def test_brightness_restore_write_failure_is_not_reported_as_restored(self):
+        target = remote.parse_kscreen_outputs(KSCREEN_SAMPLE)[0]
+        with patch.object(remote, "read_kscreen_outputs", return_value=[{**target, "brightness": 60}]), \
+             patch.object(remote, "set_output_brightness", return_value=False) as write:
+            self.assertEqual(remote.restore_brightness(target, 100, 60), "failed")
+            write.assert_called_once_with("eDP-2", 100)
+
+    def test_brightness_restore_reads_kscreen_only(self):
+        with patch.object(remote.shutil, "which", return_value="/usr/bin/kscreen-doctor"), \
+             patch.object(remote, "run_cmd_stdout", return_value=KSCREEN_SAMPLE) as run:
+            self.assertEqual(remote.read_kscreen_outputs()[0]["outputIdentity"], "uuid-edp2")
+            self.assertEqual(run.call_args.args[0], ["/usr/bin/kscreen-doctor", "-o"])
+            self.assertEqual(run.call_args.kwargs["timeout"], 4)
+            self.assertEqual(run.call_args.kwargs["env"]["LC_ALL"], "C")
 
 
 
