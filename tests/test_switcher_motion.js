@@ -6,7 +6,7 @@ const test = require("node:test");
 const ui = path.join(__dirname, "../data/kwin/tabbox/org.marshmallow.switcher/contents/ui");
 const raw = fs.readFileSync(path.join(ui, "switcher-motion.js"), "utf8");
 const api = new Function(raw.replace(/^\s*\.pragma library\s*$/m, "")
-    + "\nreturn {duration,entryOpacity,thumbnailScale,markerScale,profile,curve,entryScale,entryShift,fadeOpacity,VERSION};")();
+    + "\nreturn {duration,entryOpacity,thumbnailScale,markerScale,profile,curve,entryScale,entryShift,entryShiftX,fadeOpacity,VERSION};")();
 const shell = fs.readFileSync(path.join(__dirname, "../companion-shell/shell.qml"), "utf8");
 const main = fs.readFileSync(path.join(ui, "main.qml"), "utf8");
 const native = fs.readFileSync(path.join(__dirname, "../companion-shell/standalone/NativeSwitcher.qml"), "utf8");
@@ -73,8 +73,9 @@ test("reduced motion and animations off are honoured from either side", () => {
     // KDE's own "animations off" (shortDuration 0) also wins.
     const kdeOff = api.profile(mirror({}), 0);
     assert.deepEqual([kdeOff.enter, kdeOff.fadeDuration, kdeOff.select], [0, 0, 0]);
-    const fadeOnly = api.profile(mirror({spatial: "false"}), 100);
-    assert.deepEqual([fadeOnly.enter, fadeOnly.entryScale, fadeOnly.entryY, fadeOnly.fadeDuration], [0, 1, 0, 180]);
+    assert.equal(reduced.select, 0);
+    const still = api.profile(mirror({spatial: "false"}), 100);
+    assert.deepEqual([still.enter, still.entryScale, still.entryY, still.fadeDuration, still.select], [0, 1, 0, 0, 0]);
 });
 
 test("without a Marshmallow mirror KDE's short duration is the only clock", () => {
@@ -82,9 +83,23 @@ test("without a Marshmallow mirror KDE's short duration is the only clock", () =
         const p = api.profile(read, 150);
         assert.equal(p.source, "platform");
         assert.deepEqual([p.enter, p.fadeDuration, p.select], [150, 150, 150]);
-        assert.equal(p.entryScale, 1);
+        assert.equal(p.entryScale, 0.96);
+        assert.equal(p.entryY, 6);
+        assert.equal(p.spatial, true);
     }
     assert.equal(api.profile(() => undefined, 0).fadeDuration, 0);
+});
+
+test("independent horizontal track and legacy pose remain spatial", () => {
+    const horizontal = api.profile(mirror({entryX: "18", entryY: "0", xCurve: "0.2 0.8 0.3 1 1 1"}), 100);
+    assert.equal(api.entryShiftX(horizontal, 0, 10), 10);
+    assert.equal(api.entryShiftX(horizontal, 1, 10), 0);
+    assert.equal(horizontal.entryY, 0);
+    assert.deepEqual(horizontal.xCurve, [0.2, 0.8, 0.3, 1, 1, 1]);
+    const legacy = api.profile(mirror({entryScale: "1", entryY: "0", fadeCurve: "0.2 1.2 0.3 0.5 1 1"}), 100);
+    assert.equal(legacy.entryScale, 0.98);
+    assert.equal(legacy.entryY, 6);
+    assert.deepEqual(legacy.fadeCurve, [1/3, 1, 2/3, 1, 1, 1]);
 });
 
 test("damaged mirror values are bounded and never reach the animation", () => {

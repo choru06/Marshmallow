@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: MIT
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const test = require("node:test");
+const source = fs.readFileSync(path.join(__dirname, "../companion-shell/motion.js"), "utf8");
+const motion = new Function(source.replace(/^\s*\.pragma library\s*$/m, "")
+    + "\nreturn {resolve,channels,bases,desserts,islandOverlayHeight};")();
+
+test("HIG geometry and accessibility policy covers every shipped recipe and channel", () => {
+    let count = 0;
+    for (const base of motion.bases)
+        for (const dessert of motion.desserts)
+            for (const channel of motion.channels)
+                for (const entryStyle of ["auto", "rise", "slide", "zoom", "fade"])
+                    for (const exitStyle of ["auto", "sink", "slide", "shrink", "fade"]) {
+                        const settings = {motionBase: base.id, motionDessert: dessert.id,
+                            motionOverrides: {entryStyle, exitStyle, stretch: 0}};
+                        const normal = motion.resolve(settings, channel);
+                        const name = [base.id, dessert.id, channel, entryStyle, exitStyle].join("/");
+                        assert.ok(normal.entryScale < 1 && normal.exitScale < 1, name);
+                        assert.ok(Math.abs(normal.entryX) + Math.abs(normal.entryY) > 0, name);
+                        assert.ok(Math.abs(normal.exitX) + Math.abs(normal.exitY) > 0, name);
+                        for (const mode of [{reducedMotion: true}, {animationsEnabled: false},
+                            {motionDistance: 0}, {motionStrength: 0}]) {
+                            const still = motion.resolve({...settings, ...mode}, channel);
+                            assert.equal(still.spatial, false, name);
+                            assert.deepEqual([still.entryScale, still.exitScale], [1, 1], name);
+                            assert.deepEqual([still.entryX, still.entryY, still.exitX, still.exitY], [0, 0, 0, 0], name);
+                            if (!mode.reducedMotion) assert.equal(still.fade, false, name);
+                        }
+                        count++;
+                    }
+    assert.equal(count, motion.bases.length * motion.desserts.length * motion.channels.length * 25);
+});
+
+test("ordinary retarget and visible widget reflow default on, explicit legacy zero is preserved", () => {
+    for (const [channel, key] of [["dock", "transitionMomentum"], ["sheet", "transitionMomentum"],
+        ["ambient", "islandMorphMomentum"], ["ambient", "widgetReflow"]]) {
+        assert.equal(motion.resolve({}, channel)[key], 1);
+        assert.equal(motion.resolve({motionOverrides: {[key]: 0}}, channel)[key], 0);
+    }
+    assert.equal(motion.resolve({motionOverrides: {motionQuality: "economy"}}, "ambient").widgetReflow, 0);
+});
+
+test("island overlay budget is bounded by output and configured size", () => {
+    assert.equal(motion.islandOverlayHeight(1080, 42, 22, 1), 640);
+    assert.equal(motion.islandOverlayHeight(480, 42, 22, 1), 408);
+    assert.equal(motion.islandOverlayHeight(2160, 42, 22, 1.14), Math.floor(640 * 1.14));
+    assert.equal(motion.islandOverlayHeight(100, 50, 22, 1), 48);
+});

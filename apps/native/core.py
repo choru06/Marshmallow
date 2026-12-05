@@ -1,6 +1,8 @@
 """Pure, offline contracts: shared design tokens and bounded calculator."""
 from decimal import Decimal, DecimalException, Context, localcontext
 import json
+import os
+from datetime import datetime
 from pathlib import Path
 import re
 import unicodedata
@@ -29,6 +31,57 @@ def luminance(color):
 def contrast(a, b):
     x, y = sorted((luminance(a), luminance(b)))
     return (y + 0.05) / (x + 0.05)
+
+
+def shell_preferences(path=None, *, hour=None):
+    """Read only local appearance/motion settings; never write or expose other fields."""
+    if path is None:
+        xdg = Path(os.environ.get("XDG_CONFIG_HOME", ""))
+        path = (xdg if xdg.is_absolute() else Path.home() / ".config") / "marshmallow-touch.json"
+    try:
+        with Path(path).open("rb") as source:
+            raw = source.read(1024 * 1024 + 1)
+        if len(raw) > 1024 * 1024:
+            return {}
+        def invalid_constant(value):
+            raise ValueError(value)
+        data = json.loads(raw, parse_constant=invalid_constant)
+        if type(data) is not dict:
+            return {}
+        version = data.get("schemaVersion", 0)
+        if type(version) is not int or not 0 <= version <= 5:
+            return {}
+    except (OSError, ValueError, RecursionError):
+        return {}
+    result = {}
+    if data.get("flavour") in FLAVOURS:
+        result["flavour"] = data["flavour"]
+    mode = data.get("appearanceMode")
+    if mode in ("system", "light", "dark", "evening"):
+        current = datetime.now().hour if hour is None else hour
+        start, end = data.get("nightStartHour", 19), data.get("nightEndHour", 7)
+        start = start if type(start) is int and 0 <= start <= 23 else 19
+        end = end if type(end) is int and 0 <= end <= 23 else 7
+        evening = start <= current < end if start <= end else current >= start or current < end
+        result["dark"] = mode == "dark" or (mode == "evening" and evening)
+    radius = data.get("surfaceRoundness", data.get("surfaceRadius"))
+    if type(radius) is int and 8 <= radius <= 40:
+        result["radius"] = radius
+    if type(data.get("reducedMotion")) is bool:
+        result["reduced_motion"] = data["reducedMotion"]
+    motion = {key: data[key] for key in ("motionBase", "motionDessert", "motionStrength",
+              "motionDistance", "speed", "animationScale", "animationsEnabled", "fades",
+              "motionOverrides") if key in data}
+    overrides = motion.get("motionOverrides")
+    if type(overrides) is dict:
+        motion["motionOverrides"] = {key: value for key, value in overrides.items()
+                                     if type(value) in (str, bool, int, float)}
+    else:
+        motion.pop("motionOverrides", None)
+    if type(motion.get("animationsEnabled")) is not bool:
+        motion["animationsEnabled"] = motion.get("animationScale") != 0
+    result["motion_settings"] = motion
+    return result
 
 
 def theme_snapshot(flavour="Strawberry", dark=False, radius=None, reduced_motion=False):

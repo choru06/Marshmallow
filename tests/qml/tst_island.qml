@@ -185,7 +185,7 @@ Item {
             theme.motionEnabled = true;
             theme.travel = 12;
             theme.fades = true;
-            theme.motionOverrides = {islandMorphMomentum: 1, islandContentBlend: 1, ambientFactor: 2};
+            theme.motionOverrides = {islandContentBlend: 1, ambientFactor: 2};
             countdown.running = true;
             wait(100);
             island.expand();
@@ -537,6 +537,26 @@ Item {
             compare(media.player, second);
             Mpris.players.values = [first];
             compare(media.player, first, "selection recovers when a player disappears");
+        }
+        function test_media_selection_mode_returns_to_automatic() {
+            first.playbackState = MprisPlaybackState.Paused;
+            Mpris.players.values = [first, second];
+            island.expand();
+            wait(30);
+            const button = findChild(island, "islandPlayerSelectionMode");
+            verify(button.visible && button.enabled);
+            verify(button.width >= 48 && button.height >= 48);
+            compare(button.text, "현재 재생기 고정");
+            mouseClick(findChild(island, "islandPlayerNext"));
+            compare(media.player, first);
+            verify(media.pinned);
+            compare(button.text, "고정 해제 · 자동 선택");
+            button.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            compare(media.player, second);
+            verify(!media.pinned);
+            compare(button.activeFocus, true);
+            compare(second.toggles, 0, "mode selection does not toggle playback");
         }
         function test_media_capabilities_disable_unavailable_actions() {
             first.canGoPrevious = false;

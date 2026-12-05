@@ -87,6 +87,7 @@ Item {
     function finishMotion() {
         snappingMotion = true;
         filterBar.reveal = Qt.binding(() => page.filterShown ? 1 : 0);
+        filterBar.effectProgress = Qt.binding(() => page.filterShown ? 1 : 0);
         slide = Qt.binding(() => page.choosingPair ? 1 : 0);
         pairFade = Qt.binding(() => page.choosingPair ? 1 : 0);
         snappingMotion = false;
@@ -133,16 +134,10 @@ Item {
         }
     }
 
-    // The app in front, as the shell knows it. A row can also say it is active itself.
-    readonly property string activeAppId: stateModel.activeAppId ? String(stateModel.activeAppId).toLowerCase() : ""
-    function isActiveApp(appId, iconName) {
-        if (activeAppId === "") return false;
-        return [appId, iconName].some(name => {
-            const id = String(name || "").toLowerCase();
-            // "org.mozilla.firefox" is the same app as a window named by "firefox".
-            return id !== "" && (id === activeAppId || activeAppId.endsWith("." + id) || id.endsWith("." + activeAppId));
-        });
-    }
+    // Resolve identity before filtering so a remaining sibling cannot
+    // become the current window just because its sibling is hidden.
+    readonly property string currentWindowId: Standalone.currentWindowId(stateModel.windows || [],
+        stateModel.focusReturnKey || "", stateModel.activeAppId || "")
     // Opening the sheet puts the keyboard on the first window that is not the
     // current one, so Enter switches back like Alt+Tab. It happens once, and
     // never after the user has moved the focus themselves.
@@ -150,7 +145,7 @@ Item {
     // Whether the focused card shows its ring, so the card that takes over after
     // a close looks the same.
     property bool focusShown: false
-    function isCurrent(row) { return row.active === true || isActiveApp(row.appId, row.iconName); }
+    function isCurrent(row) { return currentWindowId !== "" && row.windowId === currentWindowId; }
     function cardAt(index) { return index >= 0 && index < list.count ? list.itemAtIndex(index) : null; }
     function focusCard(index, reason) {
         if (list.count === 0) return false;
@@ -295,7 +290,7 @@ Item {
         for (let i = 0; i < rows.length; ++i) {
             const row = {windowId: String(rows[i].id), caption: String(rows[i].title || ""),
                          iconName: String(rows[i].icon || ""), appId: String(rows[i].appId || ""),
-                         active: rows[i].active === true, workspaceName: Standalone.workspaceLabel(rows[i],workspaceRows)};
+                         minimized: rows[i].minimized === true, workspaceName: Standalone.workspaceLabel(rows[i],workspaceRows)};
             let at = -1;
             for (let j = i; j < windowModel.count && at < 0; ++j)
                 if (windowModel.get(j).windowId === row.windowId) at = j;
@@ -414,9 +409,10 @@ Item {
                 id: filterBar
                 objectName: "windowFilter"
                 property real reveal: page.filterShown ? 1 : 0
+                property real effectProgress: page.filterShown ? 1 : 0
                 // The pill grows from 0.94 while sliding down, on the recipe's
                 // spring; without spatial motion it holds its place and fades.
-                readonly property bool popping: motion.spatial && motion.entryStyle !== "fade"
+                readonly property bool popping: motion.spatial
                 readonly property string role: !popping ? "fade" : page.filterShown ? "enter" : "exit"
                 readonly property real shownAmount: Math.max(0, Math.min(1, reveal))
                 Behavior on reveal {
@@ -427,7 +423,14 @@ Item {
                         easing.bezierCurve: motion.bezierCurve(filterBar.role)
                     }
                 }
-                visible: reveal > 0
+                Behavior on effectProgress {
+                    enabled: motion.fade && !page.snappingMotion
+                    NumberAnimation {
+                        duration: motion.duration("fade")
+                        easing.bezierCurve: motion.fadeCurve(page.filterShown)
+                    }
+                }
+                visible: page.filterShown || reveal > 0 || (motion.fade && effectProgress > 0)
                 clip: true
                 Layout.fillWidth: true
                 // The pill opens downward from the sheet's title, pushing the grid.
@@ -441,7 +444,7 @@ Item {
                     width: Math.min(parent.width, Math.max(200, filterRow.implicitWidth + filterRow.anchors.leftMargin + filterRow.anchors.rightMargin))
                     height: 48
                     radius: 24
-                    opacity: motion.fade ? filterBar.shownAmount : filterBar.reveal > 0 ? 1 : 0
+                    opacity: motion.fade ? filterBar.effectProgress : filterBar.reveal > 0 ? 1 : 0
                     color: page.theme.card
                     border.width: filterField.activeFocus ? 2 : 1
                     border.color: filterField.activeFocus ? page.theme.berry : page.theme.tint
@@ -549,11 +552,13 @@ Item {
                 required property string caption
                 required property string iconName
                 required property string appId
-                required property bool active
+                required property bool minimized
                 required property string workspaceName
                 objectName: "windowCard-" + windowId
                 // The window in front right now, drawn selected.
-                readonly property bool current: page.isCurrent({active: active, appId: appId, iconName: iconName})
+                readonly property bool current: page.currentWindowId !== "" && windowId === page.currentWindowId
+                readonly property string statusText: [workspaceName ? qsTr("작업 공간 %1").arg(workspaceName) : "",
+                    minimized ? qsTr("최소화됨") : ""].filter(Boolean).join(" · ")
                 // While the filter field has the keyboard, Enter opens this card.
                 readonly property bool enterTarget: filterField.activeFocus && list.currentIndex === index
                 readonly property bool hasKeyboard: row.activeFocus || closeButton.activeFocus
@@ -670,6 +675,7 @@ Item {
                     focusPolicy: Qt.StrongFocus
                     Accessible.name: windowTitle
                     Accessible.description: (card.current ? "현재 창. " : "")
+                        + (card.minimized ? qsTr("최소화됨. ") : "")
                         + (page.canActivateWindows ? qsTr("이 창으로 전환. ") : qsTr("창 정보 보기. "))
                         + (page.canCloseWindow(card.windowId) ? qsTr("Delete 또는 Ctrl+W로 닫기") : "")
                     onClicked: {
@@ -757,13 +763,14 @@ Item {
                                 font.variableAxes: page.theme.fontAxes(Font.Normal)
                                 font.pixelSize: 16
                                 color: rowFace.foreground
-                                maximumLineCount: card.current ? 1 : 2
+                                maximumLineCount: card.current || card.statusText !== "" ? 1 : 2
                                 wrapMode: Text.Wrap
                                 elide: Text.ElideRight
                             }
                             Text {
-                                visible: card.workspaceName !== "" && !card.current
-                                text: qsTr("작업 공간 %1").arg(card.workspaceName)
+                                objectName: "windowStatus-" + card.windowId
+                                visible: card.statusText !== "" && !card.current
+                                text: card.statusText
                                 Layout.fillWidth: true
                                 textFormat: Text.PlainText
                                 font.family: page.theme.fontFamily

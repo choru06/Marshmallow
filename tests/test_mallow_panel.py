@@ -36,7 +36,7 @@ class PanelTests(unittest.TestCase):
         return AssistantHost(settings=QSettings(path, QSettings.Format.IniFormat))
 
     def window(self):
-        engine = make_engine(self.host)
+        engine = make_engine(self.host, preferences={})
         self.assertEqual(len(engine.rootObjects()), 1)
         window = engine.rootObjects()[0]
         self.addCleanup(window.close)
@@ -64,8 +64,31 @@ class PanelTests(unittest.TestCase):
             time.sleep(0.01)
         self.assertTrue(predicate(), self.host.status)
 
+    def test_chrome_uses_shared_theme_without_changing_virtual_theme(self):
+        engine = make_engine(self.host, preferences={"flavour": "Mint", "dark": True,
+            "radius": 28, "reduced_motion": True})
+        try:
+            self.assertEqual(len(engine.rootObjects()), 1)
+            window = engine.rootObjects()[0]
+            theme = window.property("theme")
+            if hasattr(theme, "toVariant"):
+                theme = theme.toVariant()
+            self.assertEqual(theme["flavour"], "Mint")
+            self.assertTrue(theme["dark"])
+            self.assertEqual(theme["radius"], 28)
+            self.assertFalse(theme["motionSpatial"])
+            self.assertEqual(window.property("color").name().upper(), theme["window"].upper())
+            self.assertEqual(self.host.theme, {})
+            self.connect_mock()
+            self.assertEqual(self.host.theme["material"], "milk")
+            self.assertNotIn("flavour", self.host.theme)
+            self.assertNotIn("motion_settings", self.host.theme)
+        finally:
+            for root in engine.rootObjects():
+                root.close()
+
     def test_qml_and_full_preview_flow(self):
-        engine = make_engine(self.host)
+        engine = make_engine(self.host, preferences={})
         try:
             self.assertEqual(len(engine.rootObjects()), 1)
             self.host.connectSession("mock", "")

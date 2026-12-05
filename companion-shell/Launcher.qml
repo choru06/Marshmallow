@@ -51,7 +51,9 @@ ColumnLayout {
         gestureRebound.stop();
         menuArrival.stop();
         emptyEnter.stop();
+        emptyFade.stop();
         emptyArrival = 1;
+        emptyEffect = 1;
         gridFrame.settleOffset = 0;
         gridFrame.settleY = 0;
         gridFrame.settleScale = 1;
@@ -83,33 +85,48 @@ ColumnLayout {
     }
     property string category: ""
     // Menus and empty states arrive by growing from popScale while sliding a
-    // short way; without spatial motion (or with a fade-only entrance) they
-    // keep their place and at most fade.
-    readonly property bool popping: launcherMotion.spatial && launcherMotion.entryStyle !== "fade"
+    // short way; without spatial motion they keep their place and at most fade.
+    readonly property bool popping: launcherMotion.spatial
     readonly property real popScale: popping ? 0.94 : 1
     readonly property real popTravel: popping ? Math.min(8, launcherMotion.travel) : 0
     readonly property bool categoryEmpty: category !== "" && !searching && entries.length === 0
     readonly property bool emptyShown: noResults || categoryEmpty
     property real emptyArrival: 1
+    property real emptyEffect: 1
     readonly property real emptyScale: popping ? 0.94 + 0.06 * emptyArrival : 1
     readonly property real emptyLift: popping ? popTravel * (1 - emptyArrival) : 0
     readonly property real emptyOpacity: launcherMotion.fade
-        ? launcherMotion.entryOpacity + (1 - launcherMotion.entryOpacity) * Math.max(0, Math.min(1, emptyArrival)) : 1
+        ? launcherMotion.entryOpacity + (1 - launcherMotion.entryOpacity) * emptyEffect : 1
     onEmptyShownChanged: {
         emptyEnter.stop();
+        emptyFade.stop();
         emptyArrival = 1;
-        if (!motionReady || !emptyShown || (!popping && !launcherMotion.fade)) return;
-        emptyArrival = 0;
-        emptyEnter.restart();
+        emptyEffect = 1;
+        if (!motionReady || !emptyShown) return;
+        if (popping) {
+            emptyArrival = 0;
+            emptyEnter.restart();
+        }
+        if (launcherMotion.fade) {
+            emptyEffect = 0;
+            emptyFade.restart();
+        }
     }
     NumberAnimation {
         id: emptyEnter
         target: library
         property: "emptyArrival"
         to: 1
-        duration: launcherMotion.duration(library.popping ? "enter" : "fade")
-        easing.type: launcherMotion.easing("enter")
-        easing.bezierCurve: launcherMotion.bezierCurve(library.popping ? "enter" : "fade")
+        duration: launcherMotion.duration("enter")
+        easing.bezierCurve: launcherMotion.bezierCurve("enter")
+    }
+    NumberAnimation {
+        id: emptyFade
+        target: library
+        property: "emptyEffect"
+        to: 1
+        duration: launcherMotion.duration("fade")
+        easing.bezierCurve: launcherMotion.fadeCurve(true)
     }
     readonly property var categories: [
         ["", "전체"], ["Office", "사무"], ["Graphics", "그래픽"],
@@ -150,8 +167,8 @@ ColumnLayout {
         settingsMode = false;
         category = categories[index][0];
         if (gesture && launcherMotion.spatial) {
-            // Preserve the full horizontal pose even when ordinary entrances
-            // are fade-only. No unrelated vertical/scale jump on a swipe.
+            // Preserve the full horizontal pose. No unrelated vertical/scale
+            // jump on a swipe; the gesture owns the position.
             gridFrame.settleOffset = carry;
             categoryKinetic.start([launcherMotion.boundedGesturePlan(carry, 0, velocity, "settle",
                 Math.min(-28, carry), Math.max(28, carry))]);

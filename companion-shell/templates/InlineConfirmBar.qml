@@ -41,6 +41,8 @@ Item {
     property var opener: null
     property bool snappingMotion: false
     property real reveal: confirming ? 1 : 0
+    // Effects are independently monotone; a spatial spring may reverse.
+    property real effectProgress: confirming ? 1 : 0
     readonly property real shown: Math.max(0, Math.min(1, reveal))
     readonly property real hiddenScale: 0.95
     readonly property real slide: Math.max(Design.travel, Math.min(24, 2 * motion.travel))
@@ -100,7 +102,15 @@ Item {
             if (!confirmBar) return;
             bar.snappingMotion = true;
             bar.reveal = Qt.binding(() => bar.confirming ? 1 : 0);
+            bar.effectProgress = Qt.binding(() => bar.confirming ? 1 : 0);
             bar.snappingMotion = false;
+        }
+    }
+    Behavior on effectProgress {
+        enabled: !bar.snappingMotion && motion.fade && motion.duration("fade") > 0
+        NumberAnimation {
+            duration: motion.duration("fade")
+            easing.bezierCurve: motion.fadeCurve(bar.confirming)
         }
     }
     Behavior on reveal {
@@ -121,7 +131,7 @@ Item {
         spacing: bar.spacing
         visible: !bar.confirming || bar.reveal < 1
         enabled: !bar.confirming
-        opacity: motion.fade ? 1 - bar.shown : 1
+        opacity: motion.fade ? 1 - bar.effectProgress : 1
         transform: [
             Scale {
                 origin.x: actionRow.width / 2
@@ -145,7 +155,7 @@ Item {
         radius: Math.max(0, Math.min(typeof bar.theme.surfaceRoundness === "number" ? bar.theme.surfaceRoundness : bar.theme.radius,
                                      width / 2, height / 2))
         color: bar.theme.card
-        opacity: motion.fade ? bar.shown : 1
+        opacity: motion.fade ? bar.effectProgress : 1
         Accessible.role: Accessible.AlertMessage
         Accessible.name: bar.message
         transform: [

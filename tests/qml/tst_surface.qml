@@ -657,11 +657,14 @@ Item {
             compare(raster.rasterSize.width, painted, "small steps reuse the cached raster");
             fuzzyCompare(raster.width * shadow.width / painted, shadow.width, 0.001);
             fixture.width = 320;
-            compare(raster.rasterSize.width, shadow.width, "a large drift repaints even while held");
+            compare(raster.rasterSize.width, painted, "large drift also reuses the held raster");
             fixture.width = 330;
-            verify(raster.rasterSize.width < shadow.width);
+            shadow.cornerRadius = 24;
+            compare(raster.rasterSize.width, painted);
+            compare(raster.rasterRadius, 16, "radius changes do not rerasterize a held shadow");
             shadow.holdRaster = false;
             compare(raster.rasterSize.width, shadow.width, "the final size is painted once the hold ends");
+            compare(raster.rasterRadius, 24);
         }
         function test_window_pairing_step_has_its_own_title() {
             state.openPage("windows");

@@ -37,6 +37,8 @@ MaterialSurface {
 
     property bool snappingMotion: false
     property real reveal: expanded ? 1 : 0
+    // Effects are independently monotone; a spatial spring may reverse.
+    property real effectProgress: expanded ? 1 : 0
     readonly property real shown: Math.max(0, Math.min(1, reveal))
     readonly property real collapsedScale: 0.96
     readonly property real slide: Math.min(Design.travel, motion.travel)
@@ -76,7 +78,15 @@ MaterialSurface {
             if (!bodyClip) return;
             disclosure.snappingMotion = true;
             disclosure.reveal = Qt.binding(() => disclosure.expanded ? 1 : 0);
+            disclosure.effectProgress = Qt.binding(() => disclosure.expanded ? 1 : 0);
             disclosure.snappingMotion = false;
+        }
+    }
+    Behavior on effectProgress {
+        enabled: !disclosure.snappingMotion && motion.fade && motion.duration("fade") > 0
+        NumberAnimation {
+            duration: motion.duration("fade")
+            easing.bezierCurve: motion.fadeCurve(disclosure.expanded)
         }
     }
     Behavior on reveal {
@@ -196,7 +206,7 @@ MaterialSurface {
             x: disclosure.padding
             width: parent.width - 2 * disclosure.padding
             spacing: disclosure.spacing
-            opacity: motion.fade ? disclosure.shown : 1
+            opacity: motion.fade ? disclosure.effectProgress : 1
             transform: [
                 Scale {
                     origin.x: body.width / 2

@@ -384,7 +384,7 @@ FocusScope {
         // A released finger always passes its speed on, at full strength.
         const amount = released ? 1 : islandMotion.resolved.islandMorphMomentum;
         if (amount <= 0) {
-            // Preserve the original default morph exactly.
+            // Explicit legacy opt-out preserves the original morph.
             morphStartWidth = displayWidth;
             morphStartHeight = displayHeight;
             morph.restart();
@@ -1188,6 +1188,25 @@ FocusScope {
                                     symbol: "apps"
                                     Accessible.name: (island.media ? island.media.identity : "재생기") + " 열기"
                                     onClicked: island.media.raisePlayer()
+                                }
+                            }
+                            RoundButton {
+                                objectName: "islandPlayerSelectionMode"
+                                Layout.fillWidth: true
+                                visible: !!island.media && island.media.present === true
+                                    && typeof island.media.togglePlayerSelection === "function"
+                                text: island.media && island.media.pinned === true ? "고정 해제 · 자동 선택" : "현재 재생기 고정"
+                                Accessible.name: text
+                                Accessible.description: island.media && island.media.pinned === true
+                                    ? "선택한 재생기를 계속 표시하고 있습니다." : "재생 중인 앱을 자동으로 선택합니다."
+                                onClicked: island.media.togglePlayerSelection()
+                                Keys.onReturnPressed: event => {
+                                    event.accepted = true;
+                                    if (!event.isAutoRepeat && enabled) click();
+                                }
+                                Keys.onEnterPressed: event => {
+                                    event.accepted = true;
+                                    if (!event.isAutoRepeat && enabled) click();
                                 }
                             }
                             MediaSeekBar {

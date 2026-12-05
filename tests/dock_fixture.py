@@ -105,6 +105,7 @@ Item {
     readonly property color dockColor: theme.surfaceColor(false, "dock")
     property bool dockBlurAvailable: false
     property bool fullscreenWindow: false
+    property string activeAppId: ""
     property bool notificationBusy: false
     property bool blurAvailable: false
     property bool pairingRequested: false
