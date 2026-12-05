@@ -93,7 +93,9 @@ class QmlTests(unittest.TestCase):
         self.click("sortMemory")
         self.assertEqual(self.host.rows[0]["pid"], 42)
         self.item("processSearch").forceActiveFocus()
-        QTest.keyClicks(self.window, "Blender")
+        for key in (Qt.Key.Key_B, Qt.Key.Key_L, Qt.Key.Key_E, Qt.Key.Key_N,
+                    Qt.Key.Key_D, Qt.Key.Key_E, Qt.Key.Key_R):
+            QTest.keyClick(self.window, key)
         QTest.qWait(30)
         self.assertEqual(self.item("processList").property("count"), 1)
         QTest.keyClick(self.window, Qt.Key.Key_Escape)
@@ -106,6 +108,37 @@ class QmlTests(unittest.TestCase):
             QTest.qWait(20)
         self.assertEqual(len(calls), 2)
         self.assertFalse(self.host.busy)
+        self.assertEqual(self.warnings, [])
+
+    def test_process_live_refresh_and_failure(self):
+        calls = []
+        def reader():
+            calls.append(True)
+            if len(calls) >= 2:
+                raise OSError("fixture failure")
+            return {"rows": [], "skipped": 0, "limited": False}
+        self.load("processes", process_reader=reader)
+        for _ in range(50):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertFalse(self.window.property("liveRefresh"))
+        self.click("liveRefresh")
+        self.assertTrue(self.window.property("liveRefresh"))
+        self.window.hide()
+        QTest.qWait(2200)
+        self.assertFalse(self.window.property("liveRunning"))
+        self.assertEqual(len(calls), 1)
+        self.window.show()
+        QTest.qWait(30)
+        self.host.refreshProcesses()
+        for _ in range(50):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertTrue(self.host.failed)
+        self.assertFalse(self.window.property("liveRefresh"))
+        self.assertFalse(self.window.property("liveRunning"))
         self.assertEqual(self.warnings, [])
 
     def test_calculator(self):

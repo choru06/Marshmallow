@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Window
 import Marshmallow.Kit 1.0
 
 MallowWindow {
@@ -8,8 +9,29 @@ MallowWindow {
     title: qsTr("마시멜로 작업 관리자")
     width: 600
     height: 680
+    property bool liveRefresh: false
+    readonly property bool liveRunning: liveTimer.running
     Component.onCompleted: host.refreshProcesses()
-    onClosing: host.closeMonitor()
+    onClosing: {
+        liveRefresh = false
+        host.closeMonitor()
+    }
+
+    Timer {
+        id: liveTimer
+        interval: 2000
+        repeat: true
+        running: root.liveRefresh && root.visible && root.visibility !== Window.Minimized
+            && root.active && !root.host.busy && !root.host.failed
+        onTriggered: root.host.refreshProcesses()
+    }
+    Connections {
+        target: root.host
+        function onSnapshotChanged() {
+            if (root.host.failed)
+                root.liveRefresh = false
+        }
+    }
 
     function cpuText(value) {
         return typeof value === "number" && isFinite(value)
@@ -77,6 +99,18 @@ MallowWindow {
             }
         }
         MallowButton {
+            objectName: "liveRefresh"
+            theme: root.theme
+            Layout.fillWidth: true
+            text: root.liveRefresh ? qsTr("자동 갱신 끄기") : qsTr("자동 갱신 켜기")
+            Accessible.description: qsTr("창이 활성 상태일 때만 2초마다 조회합니다.")
+            onClicked: {
+                root.liveRefresh = !root.liveRefresh
+                if (root.liveRefresh && root.host.failed)
+                    root.host.refreshProcesses()
+            }
+        }
+        MallowButton {
             objectName: "refreshProcesses"
             theme: root.theme
             Layout.fillWidth: true
@@ -88,12 +122,13 @@ MallowWindow {
             objectName: "processStatus"
             theme: root.theme
             Layout.fillWidth: true
-            text: root.host.busy ? qsTr("프로세스를 조회하고 있습니다.") : root.host.status
+            text: root.host.busy ? qsTr("프로세스를 조회하고 있습니다.")
+                : root.host.status + (root.liveRefresh && !root.liveRunning ? qsTr(" · 자동 갱신 대기") : "")
         }
         MallowLabel {
             theme: root.theme
             Layout.fillWidth: true
-            visible: !root.host.busy && processes.count === 0
+            visible: !root.host.busy && !root.host.failed && processes.count === 0
             text: search.text.length > 0 ? qsTr("검색 결과가 없습니다.") : qsTr("표시할 프로세스가 없습니다.")
         }
         ListView {

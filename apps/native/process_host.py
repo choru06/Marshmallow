@@ -22,6 +22,7 @@ class ProcessHost(AppHost):
         self._query = ""
         self._order = "memory"
         self._status = "아직 조회하지 않았습니다."
+        self._failed = False
         self._poll = QTimer(self)
         self._poll.setInterval(50)
         self._poll.timeout.connect(self._finish_refresh)
@@ -43,6 +44,10 @@ class ProcessHost(AppHost):
     @Property(str, notify=snapshotChanged)
     def status(self):
         return self._status
+
+    @Property(bool, notify=snapshotChanged)
+    def failed(self):
+        return self._failed
 
     @Property(bool, notify=busyChanged)
     def busy(self):
@@ -72,11 +77,13 @@ class ProcessHost(AppHost):
         try:
             result = self._future.result()
             self._rows = result["rows"]
+            self._failed = False
             self._status = f"조회 {len(self._rows)}개 · 건너뜀 {result['skipped']}개"
             if result["limited"] or len(self._rows) > MAX_ROWS:
                 self._status += " · 일부만 표시"
         except (OSError, ValueError, RuntimeError):
             self._rows = []
+            self._failed = True
             self._status = "프로세스를 조회하지 못했습니다. 다시 시도하세요."
         finally:
             self._future = None
