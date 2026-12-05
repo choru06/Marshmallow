@@ -359,6 +359,29 @@ class QmlTests(unittest.TestCase):
             self.assertIs(field, self.item("sampleField"))
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_page_transition_retains_field_and_settles_on_reduction(self):
+        from PySide6.QtCore import QObject
+        self.load("gallery", reduced_motion=False, motion_settings={"speed": 0.5})
+        field = self.item("sampleField")
+        field.setProperty("text", "보존할 입력")
+        self.click("tabDialogs")
+        motion = self.window.findChild(QObject, "galleryDialogsMotion")
+        self.assertIsNotNone(motion)
+        self.assertTrue(motion.property("running"))
+        self.assertLess(motion.property("scale"), 1)
+        self.assertGreater(abs(motion.property("x")) + abs(motion.property("y")), 0)
+        self.assertTrue(self.host.selectTheme("Mint", False, 16, True))
+        QTest.qWait(20)
+        self.assertFalse(motion.property("running"))
+        self.assertEqual(motion.property("scale"), 1)
+        self.assertEqual(motion.property("x"), 0)
+        self.assertEqual(motion.property("y"), 0)
+        self.click("tabControls")
+        self.assertEqual(self.item("sampleField").property("text"), "보존할 입력")
+        self.assertIs(field, self.item("sampleField"))
+        self.assertLessEqual(self.host.theme["pageFadeMs"], 120)
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_shared_motion_resolver_and_reduced_motion(self):
         self.load("gallery", reduced_motion=False, motion_settings={
             "motionDessert": "jelly", "speed": 0.5, "motionOverrides": {"curve": "spring", "stretch": 1.5}})

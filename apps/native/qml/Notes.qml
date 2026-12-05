@@ -307,6 +307,7 @@ MallowWindow {
                                 if (root.navigating) return
                                 root.trashView = currentIndex === 1
                                 root.refresh()
+                                listMotion.replay()
                             }
                             MallowTabButton { theme: root.theme; text: qsTr("메모"); objectName: "notesTab" }
                             MallowTabButton { theme: root.theme; text: qsTr("휴지통"); objectName: "trashTab" }
@@ -345,8 +346,18 @@ MallowWindow {
                                 onClicked: root.clearSearch()
                             }
                         }
+                        MallowPageMotion {
+                            id: listMotion
+                            objectName: "notesListMotion"
+                            theme: root.theme
+                            active: pane.visible && (!pane.compact || !pane.detailSelected)
+                        }
                         ListView {
                             id: list
+                            scale: listMotion.scale
+                            opacity: listMotion.opacity
+                            transformOrigin: Item.Top
+                            transform: Translate { x: listMotion.x; y: listMotion.y }
                             objectName: "notesList"
                             Layout.fillWidth: true
                             Layout.fillHeight: true

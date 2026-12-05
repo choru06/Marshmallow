@@ -150,7 +150,11 @@ class AppHost(QObject):
         theme.update(motionSpatial=False, motionAvailable=False, pressedScale=1.0,
                      pressDepth=0.0, pressMs=0, releaseMs=0,
                      pressCurve=[0.2, 0, 0.4, 1, 1, 1],
-                     releaseCurve=[1/3, 1, 2/3, 1, 1, 1])
+                     releaseCurve=[1/3, 1, 2/3, 1, 1, 1],
+                     pageSpatial=False, pageFade=False, pageEnterMs=0, pageFadeMs=0,
+                     pageEntryScale=1, pageX=0, pageY=0, pageEntryOpacity=1,
+                     pageScaleCurve=[1/3, 1, 2/3, 1, 1, 1], pageXCurve=[1/3, 1, 2/3, 1, 1, 1],
+                     pageYCurve=[1/3, 1, 2/3, 1, 1, 1], pageFadeCurve=[1/3, 1, 2/3, 1, 1, 1])
         if self._motion_resolver is None:
             return theme
         settings = dict(self._motion_settings, reducedMotion=reduced_motion)
@@ -171,6 +175,20 @@ class AppHost(QObject):
                          pressMs=duration("press", 500), releaseMs=duration("release", 1600),
                          pressCurve=resolved["curves"]["press"]["points"],
                          releaseCurve=resolved["curves"]["release"]["points"])
+            page = self._motion_resolver.call([argument, self._motion_engine.evaluate('"sheet"')])
+            if not page.isError():
+                page = page.toVariant()
+                def page_time(role, cap):
+                    return min(cap, max(0, math.floor(page["durations"][role] / page["speed"] + 0.5)))
+                tracks = page.get("transitionTracks") or {}
+                enter = page["curves"]["enter"]["points"]
+                theme.update(pageSpatial=page["spatial"], pageFade=page["fade"],
+                             pageEnterMs=page_time("enter", 1600) if page["spatial"] else 0,
+                             pageFadeMs=page_time("fade", 120 if page["reduced"] else 400) if page["fade"] else 0,
+                             pageEntryScale=page["entryScale"], pageX=page["entryX"], pageY=page["entryY"],
+                             pageEntryOpacity=page["entryOpacity"], pageScaleCurve=tracks.get("scale") or enter,
+                             pageXCurve=tracks.get("x") or enter, pageYCurve=tracks.get("y") or enter,
+                             pageFadeCurve=tracks.get("opacity") or page["curves"]["fade"]["points"])
         except (KeyError, TypeError, ValueError, OverflowError, ZeroDivisionError):
             pass
         return theme

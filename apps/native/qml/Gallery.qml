@@ -30,6 +30,19 @@ MallowWindow {
         onRejected: root.statusText = qsTr("취소했습니다.")
     }
 
+    MallowPageMotion {
+        id: controlsMotion
+        objectName: "galleryControlsMotion"
+        theme: root.theme
+        active: tabs.currentIndex === 0
+    }
+    MallowPageMotion {
+        id: dialogsMotion
+        objectName: "galleryDialogsMotion"
+        theme: root.theme
+        active: tabs.currentIndex === 1
+    }
+
     ScrollView {
         id: scroll
         anchors.fill: parent
@@ -71,6 +84,10 @@ MallowWindow {
             }
             GridLayout {
                 visible: tabs.currentIndex === 0
+                opacity: controlsMotion.opacity
+                scale: controlsMotion.scale
+                transformOrigin: Item.Top
+                transform: Translate { x: controlsMotion.x; y: controlsMotion.y }
                 columns: 2
                 Layout.fillWidth: true
                 Layout.leftMargin: 12
@@ -109,6 +126,10 @@ MallowWindow {
             }
             MallowCard {
                 visible: tabs.currentIndex === 0
+                opacity: controlsMotion.opacity
+                scale: controlsMotion.scale
+                transformOrigin: Item.Top
+                transform: Translate { x: controlsMotion.x; y: controlsMotion.y }
                 theme: root.theme
                 Layout.fillWidth: true
                 Layout.leftMargin: 12
@@ -174,6 +195,10 @@ MallowWindow {
             }
             MallowCard {
                 visible: tabs.currentIndex === 1
+                opacity: dialogsMotion.opacity
+                scale: dialogsMotion.scale
+                transformOrigin: Item.Top
+                transform: Translate { x: dialogsMotion.x; y: dialogsMotion.y }
                 theme: root.theme
                 Layout.fillWidth: true
                 Layout.leftMargin: 12
