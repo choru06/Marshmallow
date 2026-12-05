@@ -17,26 +17,10 @@ Item {
         property bool muted: false
     }
 
-    QtObject {
-        id: inputOne
-        property int id: 51
-        property bool isSink: false
-        property bool isStream: false
-        property string name: "internal"
-        property string description: "내장 마이크"
-        property var audio: inputAudio
-        property bool ready: true
-    }
-    QtObject {
-        id: inputTwo
-        property int id: 52
-        property bool isSink: false
-        property bool isStream: false
-        property string name: "usb"
-        property string description: "USB 마이크"
-        property var audio: outputAudio
-        property bool ready: true
-    }
+    property var inputOne: ({id: 51, isSink: false, isStream: false,
+        name: "internal", description: "내장 마이크", audio: inputAudio, ready: true})
+    property var inputTwo: ({id: 52, isSink: false, isStream: false,
+        name: "usb", description: "USB 마이크", audio: outputAudio, ready: true})
 
     TestCase {
         name: "VolumeStateInput"
