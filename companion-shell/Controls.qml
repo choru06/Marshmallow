@@ -573,6 +573,7 @@ Item {
     property bool moreExpanded: false
     property bool infoExpanded: false
     property bool recentFilesExpanded: false
+    property bool favoriteFoldersExpanded: false
     property bool audioDevicesExpanded: false
     property bool defaultAppsExpanded: false
     property var storageSpace: null
@@ -732,6 +733,7 @@ Item {
         diagnosticMessage = "";
         infoExpanded = false;
         recentFilesExpanded = false;
+        favoriteFoldersExpanded = false;
         defaultAppsExpanded = false;
         editingShortcuts = false;
         timerCard.optionsOpen = false;
@@ -2939,6 +2941,24 @@ Item {
                         stateModel: controls.stateModel
                         artwork: controls.stateModel.shellMedia ? controls.stateModel.shellMedia.artworkUrl || "" : ""
                     }
+                }
+            }
+
+            DisclosureRow {
+                id: favoriteFoldersToggle
+                objectName: "favoriteFoldersToggle"
+                text: qsTr("즐겨찾는 폴더")
+                label: controls.favoriteFoldersExpanded ? qsTr("즐겨찾는 폴더 접기") : qsTr("즐겨찾는 폴더 보기")
+                symbol: "home"
+                expanded: controls.favoriteFoldersExpanded
+                onClicked: controls.favoriteFoldersExpanded = !controls.favoriteFoldersExpanded
+            }
+            Reveal {
+                expanded: controls.favoriteFoldersExpanded
+                opener: () => { controls.favoriteFoldersExpanded = true; }
+                FavoriteFoldersCard {
+                    theme: controls.theme
+                    requested: controls.visible && controls.favoriteFoldersExpanded
                 }
             }
 
