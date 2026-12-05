@@ -50,6 +50,7 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_backup.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_documents.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_drafts.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_notes_tags.py -v
           node --test tests/test_note_editor.js
       - name: Prepare required Qt runtime
         run: |
