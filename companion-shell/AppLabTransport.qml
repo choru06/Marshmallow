@@ -14,7 +14,8 @@ Scope {
     property int exitStatus: 0
     property bool draining: false
     property bool timingOut: false
-    readonly property bool available: token < 0 && !draining && !process.running
+    readonly property var process: workerLoader.item
+    readonly property bool available: token < 0 && !draining && !!process && !process.running
     signal completed(int token, var result)
 
     function run(requestToken, request) {
@@ -36,6 +37,7 @@ Scope {
         exitCode = 0;
         exitStatus = 0;
         killDeadline.stop();
+        drainDeadline.stop();
         process.command = ["python3", Quickshell.shellPath("../apps/lab/cli.py"), "--request", serialized];
         process.running = true;
         launchCheck.restart();
@@ -47,6 +49,7 @@ Scope {
         launchCheck.stop();
         deadline.stop();
         killDeadline.stop();
+        drainDeadline.stop();
         const requestToken = token;
         token = -1;
         let result;
@@ -78,31 +81,66 @@ Scope {
         finish();
         return true;
     }
-    Process {
-        id: process
-        objectName: "appLabProcess"
-        stdout: StdioCollector {
-            onStreamFinished: {
-                if (!transport.draining) return;
-                transport.output = text;
-                transport.outputFinished = true;
-                transport.finish();
+    function acceptOutput(worker, reply) {
+        if (!draining || !worker || worker !== process) return;
+        output = reply;
+        outputFinished = true;
+        finish();
+    }
+    function acceptExit(worker, code, status) {
+        if (!draining || !worker || worker !== process || processFinished) return;
+        exitCode = code;
+        exitStatus = status;
+        processFinished = true;
+        launchCheck.stop();
+        killDeadline.stop();
+        finish();
+        if (draining && !outputFinished) drainDeadline.restart();
+    }
+    function workerRunningChanged(worker) {
+        if (!worker || worker !== process || worker.running || !draining) return;
+        // FailedToStart can happen after the initial executable probe.
+        if (!processFinished) launchCheck.restart();
+        else if (!outputFinished && !drainDeadline.running) drainDeadline.restart();
+    }
+    function recoverMissingOutput() {
+        // Only a confirmed, stopped child can be retired. A timeout alone is
+        // not proof that the child has exited or that its side effect failed.
+        if (!draining || timingOut || !processFinished || outputFinished
+                || !process || process.running) return false;
+        launchCheck.stop();
+        deadline.stop();
+        killDeadline.stop();
+        drainDeadline.stop();
+        const requestToken = token;
+        token = -1;
+        output = "";
+        outputFinished = false;
+        processFinished = false;
+        // Detach the old collectors rather than reusing them: a late EOF from
+        // the retired process must never complete a newer request.
+        workerLoader.active = false;
+        workerLoader.active = true;
+        if (requestToken >= 0)
+            completed(requestToken, {ok: false, outcomeUnknown: true,
+                message: "실험실 도구의 응답을 확인하지 못했습니다. 적용 상태를 확인해 주세요."});
+        draining = false;
+        return true;
+    }
+    Loader {
+        id: workerLoader
+        sourceComponent: Component {
+            Process {
+                id: worker
+                objectName: "appLabProcess"
+                stdout: StdioCollector {
+                    onStreamFinished: transport.acceptOutput(worker, text)
+                }
+                // Never display the helper's raw paths or tracebacks.
+                stderr: StdioCollector {}
+                onExited: (code, status) => transport.acceptExit(worker, code, status)
+                onRunningChanged: transport.workerRunningChanged(worker)
             }
-        }
-        // The JSON result contains user-facing errors. Do not show raw paths or tracebacks.
-        stderr: StdioCollector {}
-        onExited: (code, status) => {
-            if (!transport.draining) return;
-            transport.exitCode = code;
-            transport.exitStatus = status;
-            transport.processFinished = true;
-            transport.finish();
-        }
-        onRunningChanged: {
-            // Executable lookup can fail after the initial one-second probe.
-            // Normal exits have already emitted exited before runningChanged.
-            if (!running && transport.draining && !transport.processFinished)
-                launchCheck.restart();
         }
     }
     Timer {
@@ -126,14 +164,21 @@ Scope {
             const requestToken = transport.token;
             transport.token = -1;
             transport.timingOut = true;
-            process.running = false;
+            if (!transport.processFinished) process.running = false;
             transport.completed(requestToken, {ok: false, outcomeUnknown: true, message: "실험실 도구가 응답하지 않습니다. 적용 상태를 확인해 주세요."});
             transport.timingOut = false;
             // A timed-out process may still have buffered stdout or a late exit.
             // Wait for both to drain before another request can reuse it.
             transport.finish();
             if (transport.draining && !transport.processFinished) killDeadline.restart();
+            else if (transport.draining && !transport.outputFinished && !drainDeadline.running) drainDeadline.restart();
         }
+    }
+    Timer {
+        id: drainDeadline
+        objectName: "appLabDrainDeadline"
+        interval: 3000
+        onTriggered: transport.recoverMissingOutput()
     }
     Timer {
         id: killDeadline
@@ -142,7 +187,7 @@ Scope {
         onTriggered: {
             // Process.running = false sends SIGTERM. A hung helper may ignore
             // it; kill that same helper after a grace period, then still wait
-            // for its exit and buffered stdout before allowing another request.
+            // for its exit; a separate grace handles missing stdout EOF.
             if (transport.draining && transport.token < 0 && !transport.processFinished) process.signal(9);
         }
     }

@@ -12,7 +12,7 @@ Item {
     TestCase {
         name: "AppLabTransport"
         when: windowShown
-        readonly property var process: findChild(transport, "appLabProcess")
+        readonly property var process: transport.process
         function init() {
             failOnWarning(/.*/);
             transport.token = -1;
@@ -23,6 +23,7 @@ Item {
             findChild(transport, "appLabLaunchCheck").stop();
             findChild(transport, "appLabDeadline").stop();
             findChild(transport, "appLabKillDeadline").stop();
+            findChild(transport, "appLabDrainDeadline").stop();
             completed.clear();
         }
         function test_requests_are_an_argument_array_not_a_shell_command() {
@@ -278,6 +279,97 @@ Item {
             compare(completed.count, 2);
             verify(completed.signalArguments[1][1].ok);
             verify(!check.running);
+        }
+        function test_exited_without_eof_replaces_only_the_dead_worker() {
+            verify(transport.run(150, {op: "launch"}));
+            const retired = process;
+            const drain = findChild(transport, "appLabDrainDeadline");
+            const limit = findChild(transport, "appLabDeadline");
+            retired.running = false;
+            retired.exited(0, 0);
+            compare(completed.count, 0);
+            verify(drain.running);
+            verify(!transport.available);
+            verify(!transport.run(151, {op: "list"}));
+            drain.stop();
+            drain.triggered();
+            tryVerify(() => transport.available);
+            compare(completed.count, 1);
+            compare(completed.signalArguments[0][0], 150);
+            verify(completed.signalArguments[0][1].outcomeUnknown);
+            verify(process !== retired);
+            verify(!limit.running);
+            compare(process.command.length, 0, "the lost launch must never be replayed");
+            verify(transport.run(151, {op: "list"}));
+            // A retired object's callbacks (or a null reference after deletion)
+            // cannot contribute output or an exit to this new request.
+            transport.acceptOutput(retired, '{"ok":true,"apps":[{"id":"old"}]}');
+            transport.acceptExit(retired, 0, 0);
+            drain.triggered();
+            compare(completed.count, 1);
+            verify(!transport.available);
+            process.stdout.text = '{"ok":true,"apps":[{"id":"new"}]}';
+            process.stdout.streamFinished();
+            process.running = false;
+            process.exited(0, 0);
+            compare(completed.count, 2);
+            compare(completed.signalArguments[1][0], 151);
+            compare(completed.signalArguments[1][1].apps[0].id, "new");
+        }
+        function test_timeout_then_exit_without_eof_recovers_without_second_completion() {
+            verify(transport.run(160, {op: "launch"}));
+            const retired = process;
+            const drain = findChild(transport, "appLabDrainDeadline");
+            findChild(transport, "appLabDeadline").triggered();
+            compare(completed.count, 1);
+            verify(completed.signalArguments[0][1].outcomeUnknown);
+            // No exit yet: even a stale recovery event cannot replace a live helper.
+            retired.running = true;
+            drain.triggered();
+            compare(process, retired);
+            verify(!transport.available);
+            retired.exited(9, 1);
+            verify(drain.running);
+            drain.stop();
+            drain.triggered();
+            compare(process, retired, "running must be false as well as exit observed");
+            verify(!transport.available);
+            retired.running = false;
+            verify(drain.running);
+            drain.stop();
+            drain.triggered();
+            tryVerify(() => transport.available);
+            verify(process !== retired);
+            compare(completed.count, 1);
+            verify(!findChild(transport, "appLabKillDeadline").running);
+            verify(transport.run(161, {op: "list"}));
+            process.stdout.text = '{"ok":true,"apps":[]}';
+            process.stdout.streamFinished();
+            process.running = false;
+            process.exited(0, 0);
+            compare(completed.count, 2);
+            compare(completed.signalArguments[1][0], 161);
+        }
+        function test_eof_during_grace_preserves_real_response_and_worker() {
+            verify(transport.run(170, {op: "list"}));
+            const same = process;
+            const drain = findChild(transport, "appLabDrainDeadline");
+            process.running = false;
+            process.exited(0, 0);
+            verify(drain.running);
+            process.stdout.text = '{"ok":true,"apps":[]}';
+            process.stdout.streamFinished();
+            compare(completed.count, 1);
+            verify(completed.signalArguments[0][1].ok);
+            verify(!drain.running);
+            drain.triggered();
+            verify(transport.available);
+            compare(process, same);
+            verify(transport.run(171, {op: "list"}));
+            drain.triggered();
+            compare(process, same);
+            verify(!transport.available);
+            compare(completed.count, 1);
         }
         function test_normal_timeout_drain_cancels_the_force_kill() {
             verify(transport.run(70, {op: "list"}));
