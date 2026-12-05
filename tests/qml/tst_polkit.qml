@@ -101,6 +101,8 @@ Item {
             prompt.flow = flow;
             flow.request(echo ? "PIN: " : "Password: ", echo === true);
             tryVerify(() => find("polkitResponse").activeFocus, 2000, "the response field takes keyboard focus");
+            // Pointer tests aim at a button's centre: wait out the entrance pose.
+            tryVerify(() => !prompt.settling, 3000, "the dialog finishes arriving");
         }
         function typeText(value) {
             for (let i = 0; i < value.length; ++i) keyClick(value[i]);

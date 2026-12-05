@@ -656,7 +656,10 @@ Item {
             tryVerify(() => field.activeFocus);
             compare(field.text, "");
             field.text = "correct horse";
-            mouseClick(button("wifiSecureJoinSubmit"));
+            // The form has just reopened and may still be settling under load, so
+            // a pointer position can be stale: submit from the keyboard instead.
+            tryVerify(() => button("wifiSecureJoinSubmit").enabled);
+            activate("wifiSecureJoinSubmit");
             compare(scene.secureJoins.length, 2);
             scene.wifiSecureJoinFinished(true, "", "");
             verify(!form.visible);
