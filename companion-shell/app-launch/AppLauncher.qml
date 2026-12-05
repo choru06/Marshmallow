@@ -169,7 +169,6 @@ Scope {
 
     function launch(entry: var, enabled: bool, flavour: string): void {
         if (!entry) return;
-        expireQueuedProfiles(Date.now());
         // Repeated clicks and stale retry actions must not queue a second
         // styled launch while this exact desktop ID is already being prepared.
         if (hasPendingProfile(entry.id)) return;

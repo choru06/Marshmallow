@@ -25,17 +25,17 @@ function fixture() {
         setNow(value) { now = value; }
     };
     const names = ["launch", "flushProfiles", "hasPendingProfile", "expireQueuedProfiles", "completeProfile", "transportAvailable"];
-    const functions = names.flatMap(name => {
+    const functions = names.map(name => {
         const start = source.indexOf("    function " + name + "(");
-        if (start < 0) return [];
+        assert.ok(start >= 0, name);
         const end = source.indexOf("\n    }", start);
         assert.ok(end > start, name);
-        return [source.slice(start, end + 6).replace(/: (var|bool|string|void)(?=[,)\s])/g, "")];
+        return source.slice(start, end + 6).replace(/: (var|bool|string|void)(?=[,)\s])/g, "");
     });
     const api = new Function("state", "with (state) {\n" + functions.join("\n")
-        + "\nreturn {launch,flushProfiles,completeProfile: typeof completeProfile === \"function\" ? completeProfile : undefined,transportAvailable: typeof transportAvailable === \"function\" ? transportAvailable : undefined}; }")(state);
+        + "\nreturn {launch,flushProfiles,completeProfile,transportAvailable}; }")(state);
     return {state, ...api, click(id) { api.launch({id}, false, ""); },
-        complete() { state.activeProfile = null; state.profileBusy = false; api.flushProfiles(); }};
+        complete() { api.completeProfile(state.launchToken, {ok: true}); }};
 }
 
 test("same desktop ID cannot queue another launch while active or waiting", () => {
@@ -113,9 +113,7 @@ test("unconfirmed launch blocks another request for that app until the helper dr
     const f = fixture();
     f.click("a");
     f.state.profileTransport.item.available = false;
-    // The old handler clears activeProfile on any result, even a timeout.
-    if (f.completeProfile) f.completeProfile(1, {ok:false, outcomeUnknown:true});
-    else f.complete();
+    f.completeProfile(1, {ok:false, outcomeUnknown:true});
     f.click("a");
     f.click("b");
     assert.deepEqual(f.state.queuedProfiles.map(r => r.appId), ["b"]);
@@ -135,8 +133,7 @@ test("a confirmed failure is distinct from an unknown result and permits a new r
     const f = fixture();
     f.click("a");
     f.state.profileTransport.item.available = false;
-    if (f.completeProfile) f.completeProfile(1, {ok:false, message:"not launched"});
-    else f.complete();
+    f.completeProfile(1, {ok:false, message:"not launched"});
     assert.deepEqual(f.state.failed, ["a"]);
     assert.deepEqual(f.state.uncertain, []);
     f.click("a");
@@ -146,7 +143,7 @@ test("a confirmed failure is distinct from an unknown result and permits a new r
 test("a stale result cannot retire a different launch", () => {
     const f = fixture();
     f.click("a");
-    if (f.completeProfile) f.completeProfile(99, {ok:false, outcomeUnknown:true});
+    f.completeProfile(99, {ok:false, outcomeUnknown:true});
     assert.equal(f.state.activeProfile.appId, "a");
     assert.deepEqual(f.state.uncertain, []);
     assert.deepEqual(f.state.failed, []);
