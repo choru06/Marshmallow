@@ -57,6 +57,8 @@ kind=action, requestId, ok, completed, error 응답을 보낸다. 자동 재시�
 창 닫기는 정상 종료 요청이며 강제 kill이 아니다. 최대 16개 창에 순차 요청한다.
 UI 연결 시 실패/종료에서 스냅샷을 폐기한다.
 
+독립 셸의 Alt+Tab 전환기는 열릴 때 최근 사용 순서를 고정한다. 선택한 창이 닫히거나 앱 식별자가 바뀌면 다른 창을 자동 선택하지 않고, 다음 Tab/방향키 또는 카드 선택을 기다린다. 확정할 때는 현재 창 목록과 활성 상태를 다시 확인한다. 창 제어 권한이 사라지거나 연결/세션 세대가 바뀌면 선택과 최근 사용 순서를 폐기하며, 새 연결에 이전 단축키의 확정을 전달하지 않는다. 실제 컴포지터의 키 입력과 포커스 검증은 별도이다.
+
 ## 검증
 
     cargo test --locked --manifest-path companion-shell/standalone/rust/Cargo.toml --target-dir build/standalone-rust
@@ -211,3 +213,5 @@ The resident system-bus thread accepts bounded, typed device-action requests for
 ## 공용 실행기의 독립 세션 경계
 
 `MARSHMALLOW_STANDALONE=1`은 `XDG_CURRENT_DESKTOP`의 KDE/Plasma 문자열보다 우선한다. 독립 KWin이나 이전 데스크톱 환경 변수가 남은 세션에서도 Plasma 연동용 `org.marshmallow.Shell` D-Bus 호환 sidecar(`--shell-bus`)를 실행하지 않는다. 독립 프로필의 `qs ipc --path ...` 경로와 Rust 창·기기 스트림은 유지한다. 공용 `start.sh --check`/`--dry-run`은 독립 모드에서 필수 파일/명령과 Rust 데몬 존재만 확인하며 Plasma용 capabilities 조회를 실행하지 않는다. 실제 연결 확인은 `standalone/start.sh --probe`를 사용한다. 공용 `--restart`는 경로가 같은 다른 로그인 세션의 셸을 종료할 수 있으므로 독립 모드에서는 거절한다. 현재 관리 세션을 안전하게 종료한 뒤 다시 시작한다. Plasma 모드의 점검/재시작/호환 sidecar 동작은 유지한다. 이 경계는 사용자 D-Bus 전체나 다른 외부 서비스의 격리를 보장하지 않는다.
+
+독립 세션의 CPU/RAM 사용량은 Rust 데몬이 /proc을 5초 간격으로 읽어 공유 device 이벤트로 전달한다. 30초 서비스 진단과 독립적으로 처리하며 값이 바뀐 경우에만 발행한다. 첫 CPU 표본, 개별 카운터 감소·카운터 수 변경 및 읽기 오류는 미확인으로 표시하고 다음 정상 구간에서 복구한다. 전용 사용량 이벤트가 실패하면 이전 진단의 값으로 되돌리지 않는다. 구형 데몬의 중첩 진단 필드 및 기존 fallback은 전용 이벤트가 없는 경우 유지한다. 실제 갱신 지연·유휴 부하는 실기기 측정이 필요하다.

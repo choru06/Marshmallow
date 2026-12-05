@@ -316,6 +316,28 @@ class DoctorTests(unittest.TestCase):
                                 env=dict(PATH=str(bindir), WAYLAND_DISPLAY="", **env))
         return result, log.read_text(encoding="utf-8") if log.exists() else ""
 
+    def test_missing_battery_and_microphone_assets_stop_start_before_qs(self):
+        tools = {"qs": 0, "busctl": 0, "notify-send": 0}
+        for name in ("BatteryLogic.js", "BatteryStatus.qml", "icons/microphone.svg"):
+            with self.subTest(file=name):
+                self.assertIn(name, self.required)
+                path = self.shell / name
+                contents = path.read_bytes()
+                path.unlink()
+                try:
+                    result, calls = self.start("--check", tools=tools)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("배포 파일을 읽을 수 없습니다: " + name, result.stderr)
+                    self.assertEqual(calls, "", "check must stop before invoking qs")
+                    result, calls = self.start("--run", tools=tools)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("배포 파일을 읽을 수 없습니다: " + name, result.stderr)
+                    self.assertIn("notify-send", calls.splitlines())
+                    self.assertNotIn("qs", calls.splitlines())
+                    self.assertIn(name, calls)
+                finally:
+                    path.write_bytes(contents)
+
     def test_failed_background_start_notifies_and_names_the_doctor(self):
         tools = {"qs": 0, "busctl": 0, "notify-send": 0, "kdialog": 0}
         result, notified = self.start("--run", tools=tools)

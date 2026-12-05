@@ -125,5 +125,95 @@ class IntentTests(unittest.TestCase):
         self.assertEqual(self.calc.observe(session, self.calc.revision - 1)["kind"], "delta")
 
 
+class CalculationHistoryTests(unittest.TestCase):
+    def setUp(self):
+        self.calc = CalculatorSession()
+
+    def evaluate(self, expression):
+        self.calc.edit(expression)
+        return self.calc.evaluate()
+
+    def test_success_only_newest_first_and_deduplicated(self):
+        self.assertEqual(self.calc.calculation_history(), [])
+        self.evaluate("2+3")
+        first = self.calc.calculation_history()[0]
+        self.evaluate("1/0")
+        self.evaluate("3*4")
+        self.evaluate("2+3")
+        self.assertEqual(self.calc.calculation_history(), [first, {
+            "id": first["id"] + 1, "expression": "3*4", "answer": "12"}])
+        self.assertEqual(CalculatorSession().calculation_history(), [])
+
+    def test_bounded_history_clear_and_stale_ids(self):
+        for i in range(21):
+            self.evaluate(str(i))
+        rows = self.calc.calculation_history()
+        self.assertEqual(len(rows), 20)
+        self.assertEqual([row["expression"] for row in rows], [str(i) for i in range(20, 0, -1)])
+        stale = rows[-1]["id"] - 1
+        with self.assertRaises(Rejected):
+            self.calc.reuse_calculation(stale, True)
+        rows[0]["answer"] = "forged"
+        self.assertEqual(self.calc.calculation_history()[0]["answer"], "20")
+        state = self.calc.state()
+        self.calc.clear_calculation_history()
+        self.assertEqual(self.calc.state(), state)
+        self.assertEqual(self.calc.calculation_history(), [])
+        self.evaluate("7")
+        self.assertGreater(self.calc.calculation_history()[0]["id"], rows[0]["id"])
+        with self.assertRaises(Rejected):
+            self.calc.reuse_calculation(rows[0]["id"], True)
+
+    def test_reuse_expression_or_result_clears_stale_output_and_approval(self):
+        self.evaluate("2+3")
+        row = self.calc.calculation_history()[0]
+        session = self.calc.open()["sessionId"]
+        self.calc.prepare(session, self.calc.revision, "calculator.preview", {"expression": "8*8"})
+        self.calc.reuse_calculation(row["id"], True)
+        self.assertEqual(self.calc.state(), {"expression": "5", "answer": "", "error": ""})
+        self.assertIsNone(self.calc.pending())
+        self.assertEqual(self.calc.calculation_history(), [row])
+        self.calc.reuse_calculation(row["id"], False)
+        self.assertEqual(self.calc.state()["expression"], "2+3")
+        self.assertEqual(self.calc.evaluate()["text"], "5")
+        self.calc.reuse_calculation(row["id"], False)
+        self.assertEqual(self.calc.state()["answer"], "")
+        self.calc.set_composing(True)
+        with self.assertRaises(Rejected):
+            self.calc.reuse_calculation(row["id"], True)
+        self.assertEqual(self.calc.state()["expression"], "2+3")
+
+    def test_reused_entries_stay_within_visible_grammar(self):
+        from apps.native.intents import VISIBLE_CHARS
+        self.evaluate("２００×１０％\t")
+        self.evaluate(" 2 + 3 ")
+        rows = self.calc.calculation_history()
+        # Full-width digits, em spaces and tabs are stored in their visible form.
+        self.assertEqual([(row["expression"], row["answer"]) for row in rows],
+                         [("2 + 3", "5"), ("200×10%", "20")])
+        for row in rows:
+            for use_answer in (False, True):
+                self.calc.reuse_calculation(row["id"], use_answer)
+                self.assertLessEqual(set(self.calc.state()["expression"]), VISIBLE_CHARS)
+
+    def test_only_approved_ai_calculation_is_recorded_and_history_stays_private(self):
+        self.evaluate("314159+1")
+        session = self.calc.open()["sessionId"]
+        self.calc.prepare(session, self.calc.revision, "calculator.preview", {"expression": "200*10%"})
+        self.assertEqual(len(self.calc.calculation_history()), 1)
+        proposal = self.calc.pending()
+        self.calc.reject(proposal["id"])
+        self.assertEqual(len(self.calc.calculation_history()), 1)
+        self.calc.prepare(session, self.calc.revision, "calculator.preview", {"expression": "200*10%"})
+        proposal = self.calc.pending()
+        self.calc.accept(proposal["id"], proposal["baseRevision"])
+        self.assertEqual(self.calc.calculation_history()[0]["answer"], "20")
+        self.assertNotIn("314159", str(self.calc.observe(session)))
+        self.assertNotIn("200*10%", str(self.calc.observe(session)))
+        self.assertNotIn("history", str(self.calc.hello()["tools"]))
+        self.calc.close()
+        self.assertEqual(len(self.calc.calculation_history()), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

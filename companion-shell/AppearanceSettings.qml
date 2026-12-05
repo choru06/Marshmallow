@@ -130,13 +130,32 @@ ColumnLayout {
             }
             RecoveryLine {
                 theme: card.theme
-                text: "지금은 기본 모양입니다. 원래 파일은 그대로 있습니다."
+                text: "지금은 기본 모양입니다. 복구를 확인할 때까지 설정을 저장하지 않습니다."
                 color: card.theme.secondary
             }
             RecoveryLine {
                 theme: card.theme
-                visible: card.theme.lastGoodAvailable === true
-                text: "정상 백업 있음" + (card.theme.lastGoodSavedAt ? " (" + card.theme.lastGoodSavedAt + ")" : "")
+                objectName: "settingsRecoveryStatus"
+                text: card.theme.rescueProgress || (card.theme.rescueStatus === "available"
+                    ? "정상 백업 있음" + (card.theme.lastGoodSavedAt ? " (" + card.theme.lastGoodSavedAt + ")" : "")
+                    : card.theme.rescueStatus === "unavailable" ? "사용 가능한 백업을 찾지 못했습니다."
+                    : card.theme.rescueStatus === "failed" ? "백업 상태를 확인하지 못했습니다. 다시 확인하세요."
+                    : "백업 상태를 확인하세요.")
+                Accessible.role: Accessible.StaticText
+            }
+            TouchButton {
+                objectName: "retryRecoveryStatus"
+                theme: card.theme
+                Layout.fillWidth: true
+                visible: !card.theme.lastGoodAvailable || card.theme.rescueBusy
+                enabled: !card.theme.rescueBusy
+                plain: true
+                text: "백업 다시 확인"
+                onClicked: {
+                    card.confirmFresh = false;
+                    confirmTimeout.stop();
+                    card.theme.refreshRescueStatus();
+                }
             }
             Flow {
                 Layout.fillWidth: true

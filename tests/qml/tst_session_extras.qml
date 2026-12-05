@@ -131,6 +131,70 @@ Item {
             compare(extras.history.length, 0);
             compare(extras.pinnedHistory.length, 0);
         }
+        function test_clipboard_filter_empty_recovery_and_compact_buttons() {
+            card = cardComponent.createObject(root, {extras: extras, width: 300,
+                stateModel: {pastePrevious: function(value) {}}});
+            verify(card !== null);
+            const watcher = process("clipboardWatcher");
+            extras.setRecording(true);
+            send(watcher, {ready: true});
+            send(watcher, {text: "내일 회의"});
+            extras.togglePin("내일 회의");
+            send(watcher, {text: "회의\n오늘"});
+            extras.automaticPaste = true;
+            const search = findChild(card, "clipboardHistorySearch");
+            search.text = "오늘 회의";
+            compare(card.visibleHistory.length, 1);
+            compare(card.visibleHistory[0], "회의\n오늘");
+            const pin = findChild(card, "clipboardPinEntry");
+            const paste = findChild(card, "clipboardPasteEntry");
+            const del = findChild(card, "clipboardDeleteEntry");
+            tryVerify(() => [pin,paste,del].every(item => item.width >= 48 && item.height >= 48));
+            verify(card.compact);
+            verify(del.mapToItem(card, del.width, 0).x <= card.width + 1);
+            search.text = "missing";
+            compare(card.visibleHistory.length, 0);
+            verify(findChild(card, "clipboardEmptyState").visible);
+            compare(findChild(card, "clipboardEmptyState").text, "일치하는 기록이 없습니다.");
+            // One empty-state message: a second, stale label would hide behind findChild.
+            const emptyStates = [];
+            (function collect(item) {
+                if (item.objectName === "clipboardEmptyState") emptyStates.push(item);
+                for (let i = 0; i < item.children.length; ++i) collect(item.children[i]);
+            })(card);
+            compare(emptyStates.length, 1);
+            findChild(card, "clipboardResetFilter").clicked();
+            compare(card.visibleHistory.length, 2);
+            findChild(card, "clipboardPinnedOnly").clicked();
+            compare(card.visibleHistory.length, 1);
+            compare(card.visibleHistory[0], "내일 회의");
+            extras.setRecording(false);
+            verify(!card.pinnedOnly);
+            compare(search.text, "");
+            stop(watcher);
+        }
+        function test_clipboard_keyboard_delete_restores_focus() {
+            card = cardComponent.createObject(root, {extras: extras});
+            verify(card !== null);
+            const watcher = process("clipboardWatcher");
+            extras.setRecording(true);
+            send(watcher, {ready: true});
+            send(watcher, {text: "second"});
+            send(watcher, {text: "first"});
+            let del = findChild(card, "clipboardDeleteEntry");
+            verify(del !== null);
+            del.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            compare(extras.history.length, 1);
+            tryVerify(() => findChild(card, "clipboardCopyEntry").activeFocus);
+            del = findChild(card, "clipboardDeleteEntry");
+            del.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            compare(extras.history.length, 0);
+            tryVerify(() => findChild(card, "clipboardHistorySearch").activeFocus);
+            extras.setRecording(false);
+            stop(watcher);
+        }
         // Power mode and "화면 켜 두기" live once, in the control center.
         function test_card_keeps_clipboard_and_input_without_power_duplicates() {
             card = cardComponent.createObject(root, {extras: extras});
@@ -197,9 +261,12 @@ Item {
                           rect: [20, 30, 1, 20], label: "한", labelRevision: 1};
             send(worker, {state: data});
             verify(ime.hasLookup);
-            ime.send("select", 2);
+            ime.send("select", 2, 2);
             compare(worker.writes.length, 0);
-            ime.send("select", 0);
+            // A press recorded against an older candidate list is dropped.
+            ime.send("select", 0, 1);
+            compare(worker.writes.length, 0);
+            ime.send("select", 0, 2);
             compare(JSON.parse(worker.writes[0]).revision, 2);
             send(worker, {state: Object.assign({}, data, {revision: 1, rows: []})});
             verify(ime.hasLookup);

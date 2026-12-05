@@ -34,6 +34,18 @@ Item {
         property int menus: 0
         function display(window, x, y) { if (window === panel) menus++; }
     }
+    QtObject {
+        id: extraItem
+        objectName: "extra"
+        property string title: "Audio Player"
+        property string tooltipTitle: "음악 재생"
+        property string icon: ""
+        property int status: 1
+        property bool onlyMenu: false
+        property bool hasMenu: false
+        property int activations: 0
+        function activate() { activations++; }
+    }
     Component {
         id: component
         Shell.TrayCollectionContent {
@@ -48,6 +60,144 @@ Item {
     TestCase {
         name: "TrayCollection"
         when: windowShown
+        function init() {
+            activeItem.status = 1;
+            activeItem.activations = 0;
+            activeItem.menus = 0;
+            passiveItem.status = 0;
+            passiveItem.menus = 0;
+            extraItem.status = 1;
+            extraItem.activations = 0;
+        }
+        function test_search_includes_passive_and_preserves_toggle_preference() {
+            failOnWarning(/.*/);
+            const tray = createTemporaryObject(component, root, {entries: [activeItem, passiveItem, extraItem]});
+            verify(tray !== null);
+            const field = findChild(tray, "traySearch");
+            const message = findChild(tray, "trayResultMessage");
+            compare(tray.shown.length, 2);
+            field.forceActiveFocus(Qt.TabFocusReason);
+            field.text = "  ＰＬＡＹＥＲ audio  ";
+            compare(tray.shown.length, 1);
+            compare(tray.shown[0], extraItem);
+            compare(message.text, "검색 결과 1개");
+            keyClick(Qt.Key_Down);
+            const action = findChild(tray, "trayActivate-extra");
+            compare(action.activeFocus, true);
+            keyClick(Qt.Key_Return);
+            compare(extraItem.activations, 1);
+            field.forceActiveFocus(Qt.TabFocusReason);
+            field.text = "대기";
+            compare(tray.shown.length, 1);
+            compare(tray.shown[0], passiveItem);
+            compare(tray.showPassive, false);
+            field.text = "없는 앱";
+            compare(tray.shown.length, 0);
+            compare(message.text, "일치하는 앱이 없습니다.");
+            keyClick(Qt.Key_Escape);
+            compare(field.text, "");
+            compare(tray.shown.length, 2);
+            compare(tray.showPassive, false);
+            findChild(tray, "trayPassiveToggle").clicked();
+            field.text = "대기";
+            findChild(tray, "traySearchClear").clicked();
+            compare(field.text, "");
+            compare(field.activeFocus, true);
+            compare(tray.shown.length, 3);
+            compare(tray.showPassive, true);
+        }
+        function test_attention_moves_existing_row_and_keeps_other_focus() {
+            failOnWarning(/.*/);
+            const tray = createTemporaryObject(component, root, {entries: [activeItem, extraItem]});
+            verify(tray !== null);
+            const action = findChild(tray, "trayActivate-active");
+            const extra = findChild(tray, "trayActivate-extra");
+            action.forceActiveFocus(Qt.TabFocusReason);
+            extraItem.status = 2;
+            compare(tray.shown[0], extraItem);
+            compare(findChild(tray, "trayActivate-active"), action);
+            compare(findChild(tray, "trayActivate-extra"), extra);
+            compare(action.activeFocus, true);
+            tray.entries = [activeItem, passiveItem, extraItem];
+            compare(findChild(tray, "trayActivate-active"), action);
+            compare(action.activeFocus, true);
+            tray.entries = [extraItem];
+            compare(findChild(tray, "traySearch").activeFocus, true);
+            tray.activate(activeItem, tray);
+            compare(activeItem.activations, 0);
+            compare(findChild(tray, "trayActivate-extra"), extra);
+        }
+        function test_search_and_attention_never_retarget_actions() {
+            failOnWarning(/.*/);
+            const tray = createTemporaryObject(component, root, {entries: [activeItem, extraItem]});
+            verify(tray !== null);
+            const field = findChild(tray, "traySearch");
+            const action = findChild(tray, "trayActivate-active");
+            const extra = findChild(tray, "trayActivate-extra");
+
+            // A press held across an attention reorder still lands on the
+            // pressed app, not on whatever row now sits under that slot.
+            tryVerify(() => action.width > 0 && extra.parent.y > action.parent.y);
+            mousePress(action, action.width / 2, action.height / 2);
+            verify(action.pressed);
+            extraItem.status = 2;
+            tryVerify(() => action.parent.y > extra.parent.y);
+            verify(action.pressed);
+            compare(tray.shown[0], extraItem);
+            compare(findChild(tray, "trayActivate-active"), action);
+            mouseRelease(action, action.width / 2, action.height / 2);
+            compare(activeItem.activations, 1);
+            compare(extraItem.activations, 0);
+
+            // A press whose row is filtered away by search does nothing, even
+            // though another app's row moves under the pointer.
+            extraItem.status = 1;
+            tryVerify(() => tray.shown[0] === activeItem && extra.parent.y > action.parent.y);
+            const point = action.mapToItem(root, action.width / 2, action.height / 2);
+            mousePress(root, point.x, point.y);
+            field.text = "audio";
+            compare(tray.shown.length, 1);
+            compare(tray.shown[0], extraItem);
+            compare(findChild(tray, "trayActivate-extra"), extra);
+            tryVerify(() => extra.contains(extra.mapFromItem(root, point.x, point.y)));
+            mouseRelease(root, point.x, point.y);
+            compare(activeItem.activations, 1);
+            compare(extraItem.activations, 0);
+
+            // Keyboard focus on a row filtered away goes back to search; Return
+            // there must not activate the remaining row.
+            field.text = "";
+            tryVerify(() => findChild(tray, "trayActivate-active") !== null);
+            // The returning app gets a fresh row, never the old button.
+            verify(findChild(tray, "trayActivate-active") !== action);
+            extra.forceActiveFocus(Qt.TabFocusReason);
+            field.text = "활성";
+            compare(tray.shown.length, 1);
+            compare(tray.shown[0], activeItem);
+            compare(field.activeFocus, true);
+            keyClick(Qt.Key_Return);
+            compare(activeItem.activations, 1);
+            compare(extraItem.activations, 0);
+
+            // A row kept through every filter still activates its own app.
+            field.text = "";
+            const kept = findChild(tray, "trayActivate-extra");
+            verify(kept !== null);
+            kept.forceActiveFocus(Qt.TabFocusReason);
+            activeItem.status = 2;
+            compare(tray.shown[0], activeItem);
+            compare(findChild(tray, "trayActivate-extra"), kept);
+            verify(kept.activeFocus);
+            keyClick(Qt.Key_Return);
+            compare(extraItem.activations, 1);
+            compare(activeItem.activations, 1);
+            // Stale references to a filtered app are rejected.
+            field.text = "audio";
+            tray.activate(activeItem, tray);
+            tray.menuFor(activeItem, kept);
+            compare(activeItem.activations, 1);
+            compare(activeItem.menus, 0);
+        }
         function test_stable_rows_keep_keyboard_focus_during_status_and_membership_changes() {
             failOnWarning(/.*/);
             activeItem.status = 1;

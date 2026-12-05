@@ -122,6 +122,30 @@ https://fcitx-im.org/wiki/Using_Fcitx_5_on_Wayland
 
 확인 대기 중 다른 도구가 배율·회전을 변경했거나 Hyprland의 모드·위치 또는 출력 식별자가 바뀌면 관측된 외부 변경을 덮어쓰지 않도록 자동 원복을 거절하고 오류를 반환한다. 이미 원래 상태로 돌아왔다면 추가 쓰기를 하지 않는다. Niri의 두 단계 명령이 도중에 실패한 경우에는 관측 상태가 요청한 변경 또는 첫 단계의 배율 변경과 일치할 때만 원복을 시도한다. 상태 관측과 쓰기는 원자적이지 않으며 관측되지 않은 동시 변경까지 방지하지는 못한다. 원복 거절 시에는 현재 상태를 확인하고 복구 TTY에서 수동 복구한다.
 
+## Rust 로그인 세션 상태 스트림 (읽기 전용)
+
+독립 셸의 기존 Rust 데몬(`--devices`)은 logind의 로그인 세션과 절전 상태를 직접 구독한다.
+별도 Python/CLI 프로세스를 반복 실행하지 않으며 창 관리 연결과 독립적으로 동작한다.
+`GetSessionByPID`로 데몬 자신의 실제 세션을 확인하고 고유 logind 소유자에 고정한다.
+`PrepareForSleep`, 대상 세션의 Active/Remote/LockedHint 속성 변경 및 SessionRemoved를
+구독한 뒤 현재 값을 직접 재조회한다. 원격 세션은 사용하지 않고 비활성 로컬 세션은
+`active: false`로 보고한다. 변경이 없으면 중복 레코드를 보내지 않는다.
+
+    MARSHMALLOW_STANDALONE=1 build/standalone-rust/release/marshmallow-daemon --session-watch
+
+별도 점검 모드는 stdin에서 EOF 또는 한 바이트를 받으면 종료한다(터미널에서는 Ctrl-D).
+JSON Lines의 version=1, kind=session-lifecycle, available=true 레코드에는 active,
+preparingForSleep, lockedHint 불리언이 있다. unavailable 레코드는 이전 필드를 포함하지 않는다.
+소유자 변경, 세션 제거, 잘못된 응답, 조회 실패 시 상태를 지우고 해당 감시를 종료한다.
+다른 세션을 자동 채택하지 않으며 재확인하려면 데몬을 다시 시작한다.
+QML의 StandaloneWindowMonitor.sessionLifecycle은 관측값만 노출하며 데몬 종료 시 지워진다.
+
+LockedHint는 logind에 보고된 힌트이지 compositor 잠금 완료 증거가 아니다. 이 스트림은
+잠금/절전/로그아웃 실행 권한에 사용하지 않고 시스템 상태를 변경하지 않는다.
+신호는 상태 재조회 계기이므로 매우 짧은 절전 전이의 모든 이벤트 전달을 보장하지 않는다.
+외부 절전 inhibitor와 화면 잠금의 실제 작동은 별도 기능 및 실기기 검증 범위이다.
+참고: https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.login1.html
+
 ## 외부 절전 요청 전 잠금 (실험)
 
 Wayfire/Labwc/Hyprland/Niri 관리 프로필에서만 선택할 수 있다. 기본값은 꺼짐이며 기존
@@ -145,3 +169,6 @@ PAM 인증·절전 복귀가 작동하는지는 대상 장비에서 확인해야
 환경에서는 검증된 기존 데스크톱의 잠금 정책을 사용한다. 새 프로필을 생성할 때 옵션을
 생략하면 비활성화된다. 참고: https://man.archlinux.org/man/swayidle.1
 https://www.freedesktop.org/software/systemd/man/latest/logind.conf.html
+
+Rust 네이티브 실험 모드(`--native-sleep-guard`, [NATIVE-SLEEP-GUARD.ko.md](NATIVE-SLEEP-GUARD.ko.md))와는
+같은 단일 실행 잠금을 공유하므로 한 세션에서 둘 중 하나만 동작한다.

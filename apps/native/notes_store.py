@@ -23,6 +23,11 @@ SCHEMA = """CREATE TABLE notes (
                 )"""
 
 
+PIN_COLUMN = "pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0,1))"
+SCHEMA_V2 = SCHEMA[:-1] + ", " + PIN_COLUMN + ")"
+SORT_MODES = ("recent", "oldest", "title")
+
+
 class NotesError(ValueError):
     def __init__(self, code):
         super().__init__(code)
@@ -82,22 +87,29 @@ class NotesStore:
                 # Never reinterpret an arbitrary existing database as our own.
                 if self.db.execute("SELECT name FROM sqlite_master LIMIT 1").fetchone():
                     raise NotesError("unsupported-schema")
-                self.db.execute(SCHEMA)
-                self.db.execute("PRAGMA user_version=1")
-            elif version != 1:
+                self.db.execute(SCHEMA_V2)
+                self.db.execute("PRAGMA user_version=2")
+            elif version == 1:
+                # Verify the complete old schema before touching existing data.
+                self._verify_schema(SCHEMA)
+                self.db.execute("ALTER TABLE notes ADD COLUMN " + PIN_COLUMN)
+                self.db.execute("PRAGMA user_version=2")
+            elif version != 2:
                 raise NotesError("unsupported-schema")
-            # Schema version alone is not enough: unexpected tables, views,
-            # triggers or altered columns must not be treated as writable notes.
-            objects = self.db.execute(
-                "SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").fetchall()
-            if (len(objects) != 1 or objects[0]["type"] != "table" or objects[0]["name"] != "notes"
-                    or " ".join((objects[0]["sql"] or "").split()) != " ".join(SCHEMA.split())):
-                raise NotesError("unsupported-schema")
-            self.db.execute("SELECT id,title,body,revision,updated,trashed FROM notes LIMIT 0")
+            self._verify_schema(SCHEMA_V2)
+            self.db.execute("SELECT id,title,body,revision,updated,trashed,pinned FROM notes LIMIT 0")
             self.db.execute("COMMIT")
         except BaseException:
             self.db.execute("ROLLBACK")
             raise
+
+    def _verify_schema(self, expected):
+        # Reject unexpected tables, views, triggers or altered columns.
+        objects = self.db.execute(
+            "SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").fetchall()
+        if (len(objects) != 1 or objects[0]["type"] != "table" or objects[0]["name"] != "notes"
+                or " ".join((objects[0]["sql"] or "").split()) != " ".join(expected.split())):
+            raise NotesError("unsupported-schema")
 
     def close(self):
         self.db.close()
@@ -125,14 +137,15 @@ class NotesStore:
         except UnicodeError:
             raise NotesError("invalid-content") from None
 
-    def list(self, query="", trashed=False):
-        if type(query) is not str or len(query) > MAX_TITLE or type(trashed) is not bool:
+    def list(self, query="", trashed=False, sort="recent"):
+        if (type(query) is not str or len(query) > MAX_TITLE or type(trashed) is not bool
+                or type(sort) is not str or sort not in SORT_MODES):
             raise NotesError("invalid-query")
         # Match every distinct word, in any order, across title and body.
         terms = tuple(dict.fromkeys(search_key(query).split()))
         # Browsing either list needs metadata only. In particular, do not
         # materialize potentially large private bodies in SQLite's sorter.
-        columns = "id,title,revision,updated,trashed" + (",body" if terms else "")
+        columns = "id,title,revision,updated,trashed,pinned" + (",body" if terms else "")
         rows = self.db.execute(
             f"SELECT {columns} FROM notes WHERE trashed=? ORDER BY updated DESC,id LIMIT ?",
             (int(trashed), MAX_NOTES + 1))
@@ -152,12 +165,22 @@ class NotesStore:
                 if not all(term in body_key for term in missing):
                     continue
             found.append(note)
+        if sort == "oldest":
+            found.sort(key=lambda note: (note["updated"], note["id"]))
+        elif sort == "title":
+            def title_order(note):
+                title = search_key(note["title"].strip())
+                return (not title, title, -note["updated"], note["id"])
+            found.sort(key=title_order)
+        if not trashed:
+            # Stable partition: keep the selected order within each group.
+            found.sort(key=lambda note: -note["pinned"])
         return found
 
     def get(self, note_id):
         self._id(note_id)
         row = self.db.execute(
-            "SELECT id,title,body,revision,updated,trashed FROM notes WHERE id=?", (note_id,)).fetchone()
+            "SELECT id,title,body,revision,updated,trashed,pinned FROM notes WHERE id=?", (note_id,)).fetchone()
         if row is None:
             raise NotesError("not-found")
         return dict(row)
@@ -191,7 +214,7 @@ class NotesStore:
                 raise NotesError("limit")
             note_id = uuid.uuid4().hex
             self.db.execute(
-                "INSERT INTO notes VALUES (?,?,?,?,?,0)",
+                "INSERT INTO notes (id,title,body,revision,updated,trashed) VALUES (?,?,?,?,?,0)",
                 (note_id, title, body, 1, time.time_ns()))
             snapshot = self.get(note_id)
             self.db.execute("COMMIT")
@@ -210,6 +233,26 @@ class NotesStore:
             result = self.db.execute(
                 "UPDATE notes SET trashed=?,revision=revision+1,updated=? WHERE id=? AND revision=? AND trashed=?",
                 (int(trashed), time.time_ns(), note_id, revision, int(not trashed)))
+            if result.rowcount != 1:
+                raise NotesError("stale-revision")
+            snapshot = self.get(note_id)
+            self.db.execute("COMMIT")
+            return snapshot
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
+
+    def set_pinned(self, note_id, revision, pinned):
+        self._id(note_id)
+        self._revision(revision)
+        if type(pinned) is not bool:
+            raise NotesError("invalid-value")
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            # Pinning changes metadata, not the content's last modified time.
+            result = self.db.execute(
+                "UPDATE notes SET pinned=?,revision=revision+1 WHERE id=? AND revision=? AND trashed=0",
+                (int(pinned), note_id, revision))
             if result.rowcount != 1:
                 raise NotesError("stale-revision")
             snapshot = self.get(note_id)
