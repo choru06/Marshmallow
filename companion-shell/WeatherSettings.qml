@@ -35,7 +35,7 @@ ColumnLayout {
     }
     // Editing is local only: no implicit request, including when typing a
     // Korean syllable. Normalization is the same as the provider's.
-    onQueryChanged: if (weather && !searchMatches
+    onQueryChanged: if (weather && query !== weather.searchedQuery
             && (weather.searchedQuery || weather.searching || weather.results.length || weather.searchError)) clearSearch()
     Component.onDestruction: clearSearch()
     function submitSearch() {
