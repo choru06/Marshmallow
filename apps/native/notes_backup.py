@@ -2,11 +2,11 @@
 import json
 from .notes_files import publish_new_file, read_regular_file
 
-from .notes_store import MAX_NOTES, MAX_REVISION, NotesError
+from .notes_store import MAX_NOTES, MAX_REVISION, NotesError, normalize_tags
 
 MAX_BACKUP_BYTES = 32 * 1024 * 1024
-FIELDS = ("id", "title", "body", "revision", "updated", "trashed", "pinned")
-HEADER = b'{"format":"marshmallow-notes","version":1,"notes":['
+FIELDS = ("id", "title", "body", "revision", "updated", "trashed", "pinned", "tags")
+HEADER = b'{"format":"marshmallow-notes","version":2,"notes":['
 
 
 def _validate(store, row):
@@ -14,6 +14,8 @@ def _validate(store, row):
         raise NotesError("invalid-backup")
     store._id(row["id"])
     store._content(row["title"], row["body"])
+    if normalize_tags(row["tags"]) != row["tags"]:
+        raise NotesError("invalid-backup")
     for key, low, high in (("revision", 1, MAX_REVISION), ("updated", 0, 2**63-1),
                            ("trashed", 0, 1), ("pinned", 0, 1)):
         if type(row[key]) is not int or not low <= row[key] <= high:
@@ -35,7 +37,7 @@ def export_notes(store, path):
         write(HEADER)
         count = 0
         # One SELECT gives a consistent snapshot, including the trash.
-        for row in store.db.execute("SELECT id,title,body,revision,updated,trashed,pinned FROM notes ORDER BY id LIMIT ?",
+        for row in store.db.execute("SELECT id,title,body,revision,updated,trashed,pinned,tags FROM notes ORDER BY id LIMIT ?",
                                     (MAX_NOTES + 1,)):
             if count >= MAX_NOTES:
                 raise NotesError("limit")
@@ -66,12 +68,16 @@ def _read(store, path):
         raise NotesError("invalid-backup") from exc
     if (type(data) is not dict or set(data) != {"format", "version", "notes"}
             or data["format"] != "marshmallow-notes" or type(data["version"]) is not int
-            or data["version"] != 1 or type(data["notes"]) is not list):
+            or data["version"] not in (1, 2) or type(data["notes"]) is not list):
         raise NotesError("invalid-backup")
     if len(data["notes"]) > MAX_NOTES:
         raise NotesError("limit")
     seen = set()
     for row in data["notes"]:
+        if data["version"] == 1:
+            if type(row) is not dict or set(row) != set(FIELDS[:-1]):
+                raise NotesError("invalid-backup")
+            row["tags"] = ""
         _validate(store, row)
         if row["id"] in seen:
             raise NotesError("invalid-backup")
@@ -89,7 +95,7 @@ def import_notes(store, path):
         missing = [row for row in rows if row["id"] not in existing]
         if len(existing) + len(missing) > MAX_NOTES:
             raise NotesError("limit")
-        db.executemany("INSERT INTO notes (id,title,body,revision,updated,trashed,pinned) VALUES (?,?,?,?,?,?,?)",
+        db.executemany("INSERT INTO notes (id,title,body,revision,updated,trashed,pinned,tags) VALUES (?,?,?,?,?,?,?,?)",
                        [tuple(row[key] for key in FIELDS) for row in missing])
         db.execute("COMMIT")
         return {"added": len(missing), "skipped": len(rows) - len(missing)}

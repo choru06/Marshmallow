@@ -273,6 +273,24 @@ async fn bluetooth(conn: &Connection, owner: &str) -> zbus::Result<Value> {
               "pairingControl":adapters==1 && agent_manager}))
 }
 
+// UPower Device.State: only publish a state consistent with the observed
+// system power source. Zero/negative time means unknown; estimates are optional.
+fn battery_details(plugged: bool, state: u32, seconds: Option<i64>) -> Option<(&'static str, Option<i64>)> {
+    let label = match (plugged, state) {
+        (true, 1) => "charging",
+        (false, 2) => "discharging",
+        (false, 3) => "empty",
+        (true, 4) => "full",
+        (true, 5) => "pending-charge",
+        (false, 6) => "pending-discharge",
+        _ => return None,
+    };
+    let estimate = if state == 1 || state == 2 {
+        seconds.filter(|value| (1..=604_800).contains(value))
+    } else { None };
+    Some((label, estimate))
+}
+
 async fn power(conn: &Connection, owner: &str) -> zbus::Result<Value> {
     let up = Proxy::new(conn, owner, POWER_PATH, POWER).await?;
     let path: OwnedObjectPath = up.call("GetDisplayDevice",&()).await?;
@@ -282,7 +300,23 @@ async fn power(conn: &Connection, owner: &str) -> zbus::Result<Value> {
     let kind: u32 = dev.get_property("Type").await?;
     let percentage: f64 = dev.get_property("Percentage").await?;
     let battery = if present && kind == 2 && percentage.is_finite() && (0.0..=100.0).contains(&percentage) {
-        json!({"present":true,"plugged":!on_battery,"percent":percentage.round() as u32})
+        let plugged = !on_battery;
+        let mut value = json!({"present":true,"plugged":plugged,"percent":percentage.round() as u32});
+        // Optional telemetry must not invalidate the required percentage. Keep
+        // its own short deadline inside the existing service read deadline.
+        if let Ok(Some((state, seconds))) = tokio::time::timeout(Duration::from_millis(500), async {
+            let state: u32 = dev.get_property("State").await.ok()?;
+            let seconds: Option<i64> = match (plugged, state) {
+                (true, 1) => dev.get_property("TimeToFull").await.ok(),
+                (false, 2) => dev.get_property("TimeToEmpty").await.ok(),
+                _ => None,
+            };
+            battery_details(plugged, state, seconds)
+        }).await {
+            value["state"] = json!(state);
+            if let Some(seconds) = seconds { value["remainingSeconds"] = json!(seconds); }
+        }
+        value
     } else { Value::Null };
     Ok(json!({"battery":battery}))
 }
@@ -700,7 +734,7 @@ fn relevant(service: &str, message: &Message) -> bool {
         (BLUEZ,"org.bluez.Device1") => &["Alias","Address","Connected","Paired"],
         (BLUEZ,"org.bluez.Battery1") => &["Percentage"],
         (POWER,"org.freedesktop.UPower") => &["OnBattery"],
-        (POWER,"org.freedesktop.UPower.Device") => &["IsPresent","Percentage","Type"],
+        (POWER,"org.freedesktop.UPower.Device") => &["IsPresent","Percentage","Type","State","TimeToEmpty","TimeToFull"],
         (PPD,PPD) => &["ActiveProfile","Profiles"],
         _ => &[],
     };
@@ -868,6 +902,39 @@ mod wifi_join_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn battery_estimates_require_matching_state_and_positive_bounded_seconds() {
+        assert_eq!(battery_details(true, 1, Some(3601)), Some(("charging", Some(3601))));
+        assert_eq!(battery_details(false, 2, Some(1)), Some(("discharging", Some(1))));
+        assert_eq!(battery_details(false, 2, Some(604_800)), Some(("discharging", Some(604_800))));
+        for seconds in [None, Some(0), Some(-1), Some(604_801), Some(i64::MAX)] {
+            assert_eq!(battery_details(true, 1, seconds), Some(("charging", None)));
+        }
+        for (plugged, state, name) in [(true,4,"full"),(true,5,"pending-charge"),(false,3,"empty"),(false,6,"pending-discharge")] {
+            assert_eq!(battery_details(plugged, state, Some(60)), Some((name,None)));
+        }
+        for (plugged,state) in [(true,2),(false,1),(false,4),(true,3),(false,5),(true,6),(true,0),(false,99)] {
+            assert_eq!(battery_details(plugged,state,Some(60)),None);
+        }
+    }
+
+    #[test]
+    fn battery_estimate_signals_trigger_power_refresh_only() {
+        for property in ["State", "TimeToEmpty", "TimeToFull", "Energy"] {
+            for invalidated in [true,false] {
+                let changed: Properties = if invalidated { HashMap::new() } else {
+                    HashMap::from([(property.to_string(), OwnedValue::from(1i64))])
+                };
+                let invalid = if invalidated { vec![property.to_string()] } else { vec![] };
+                let message = Message::signal("/org/freedesktop/UPower/devices/DisplayDevice",
+                    "org.freedesktop.DBus.Properties", "PropertiesChanged").unwrap()
+                    .build(&("org.freedesktop.UPower.Device",changed,invalid)).unwrap();
+                assert_eq!(relevant(POWER,&message),property != "Energy");
+                assert!(!relevant(NM,&message));
+            }
+        }
+    }
+
     #[test]
     fn bluetooth_battery_reads_only_connected_valid_byte_percentages() {
         assert_eq!(bluetooth_battery(None, true), None);
