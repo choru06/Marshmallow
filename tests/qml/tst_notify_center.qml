@@ -21,6 +21,7 @@ Item {
             property var server: null
             property bool tracked: false
             property bool resident: false
+            property bool transient: false
             property int urgency: 1
             property string appName: "메신저"
             property string summary: "새 메시지 3개"
@@ -109,6 +110,32 @@ Item {
             older.summary = "처음, 고침";
             compare(center.list[0], older);
             compare(center.list.length, 2);
+        }
+        function test_latest_presentation_survives_history_limit() {
+            center.quiet = true;
+            const first = deliver();
+            const second = deliver();
+            for (let i = 0; i < center.historyLimit - 1; i++) deliver();
+            first.summary = "방금 갱신된 내용";
+            // All of this can happen within one wall-clock millisecond.
+            compare(center.list[0], first);
+            center.pruneHistory();
+            compare(center.count, center.historyLimit);
+            compare(first.expireCalls, 0);
+            compare(second.expireCalls, 1);
+            verify(center.list.includes(first));
+            verify(!center.list.includes(second));
+            verify(center.arrivalOrder[second.id] === undefined);
+        }
+        function test_recency_is_independent_of_wall_clock() {
+            center.quiet = true;
+            const first = deliver();
+            const second = deliver();
+            first.body = "updated";
+            // A wall-clock adjustment must not make the latest delivery old.
+            center.arrived = ({[first.id]: 1, [second.id]: 999999});
+            compare(center.list[0], first);
+            compare(center.list[1], second);
         }
         // C15
         function test_numeric_entities_are_decoded() {

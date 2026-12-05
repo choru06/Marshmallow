@@ -1,10 +1,42 @@
 .pragma library
 
-function expiredHistory(notes, popups, limit, criticalUrgency) {
+// Use a delivery sequence rather than wall time: replacements can arrive in
+// the same millisecond, and adjusting the clock must not reorder history.
+function oldestFirst(notes, order) {
+    return notes.slice().sort((a, b) => ((order && order[a.id]) || 0) - ((order && order[b.id]) || 0));
+}
+
+function historyNewestFirst(notes, order) {
+    return oldestFirst(notes.filter(note => !note.transient), order).reverse();
+}
+
+function expiredHistory(notes, popups, limit, criticalUrgency, order) {
     // Resident and critical notifications, and anything still visible, keep their lifetime.
     const ordinary = notes.filter(note => !note.transient && !note.resident
         && note.urgency !== criticalUrgency && !popups.includes(note));
-    return ordinary.slice(0, Math.max(0, ordinary.length - limit));
+    return oldestFirst(ordinary, order).slice(0, Math.max(0, ordinary.length - limit));
+}
+
+// Capture identity, content and delivery revision, not just the number of
+// rows. An ID may be reused, or the same notification object may be updated.
+function clearTargets(entries, app, order) {
+    return entries.filter(entry => !app || entry.app === app).map(entry => ({
+        key: entry.key, app: entry.app, note: entry.note,
+        revision: (order && order[entry.key]) || 0,
+        summary: entry.note.summary, body: entry.note.body, urgency: entry.note.urgency
+    }));
+}
+
+function sameClearTarget(a, b) {
+    return !!a && !!b && a.key === b.key && a.app === b.app && a.note === b.note
+        && a.revision === b.revision && a.summary === b.summary && a.body === b.body && a.urgency === b.urgency;
+}
+
+function sameClearTargets(a, b) {
+    if (a.length !== b.length) return false;
+    const byKey = Object.create(null);
+    for (const target of b) byKey[target.key] = target;
+    return a.every(target => sameClearTarget(target, byKey[target.key]));
 }
 
 function quietPopups(popups, criticalUrgency) {
