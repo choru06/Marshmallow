@@ -13,6 +13,7 @@ Item {
     readonly property var center: stateModel.notify
     readonly property var notes: center ? center.list : []
     property string selectedApp: ""
+    property bool searchOpen: false
     readonly property var history: {
         const byKey = Object.create(null);
         const apps = Object.create(null);
@@ -24,7 +25,8 @@ Item {
                 || Policy.cleanText(note.summary).replace(/\s+/g, " ").trim() || "이름 없는 앱";
             byKey[key] = note;
             apps[app] = (apps[app] || 0) + 1;
-            entries.push({key: key, app: app, note: note});
+            entries.push({key: key, app: app, note: note,
+                searchText: searchOpen ? Policy.searchIndex(app, note) : ""});
         }
         return {byKey: byKey, apps: apps, entries: entries};
     }
@@ -46,12 +48,42 @@ Item {
         for (const key of Object.keys(noteByKey)) if (!history.byKey[key]) delete noteByKey[key];
     }
     function syncRows() {
-        const entries = selectedApp ? history.entries.filter(entry => entry.app === selectedApp) : history.entries;
+        const terms = searchOpen && searchField ? Policy.searchTerms(searchField.text) : [];
+        const entries = history.entries.filter(entry => (!selectedApp || entry.app === selectedApp)
+            && Policy.matchesSearch(entry.searchText, terms));
         ListSync.syncKeyed(rows, "noteKey", entries.map(entry => entry.key));
+    }
+    function openSearch() {
+        clearButton.resetConfirmation();
+        searchOpen = true;
+        searchField.forceActiveFocus(Qt.TabFocusReason);
+    }
+    function clearSearch() {
+        if (searchField.inputMethodComposing) Qt.inputMethod.reset();
+        searchField.clear();
+        searchField.forceActiveFocus(Qt.TabFocusReason);
+    }
+    function closeSearch() {
+        if (searchField.inputMethodComposing) Qt.inputMethod.reset();
+        searchField.clear();
+        searchOpen = false;
+        searchButton.forceActiveFocus(Qt.TabFocusReason);
+    }
+    function handleEscape(event) {
+        if (clearButton.armed) clearButton.resetConfirmation();
+        else if (searchOpen) {
+            // Leave composition to the input method; do not close the sheet.
+            if (!searchField.inputMethodComposing) {
+                if (searchField.text.length) clearSearch();
+                else closeSearch();
+            }
+        } else { event.accepted = false; return; }
+        event.accepted = true;
     }
     readonly property var clearTargets: Policy.clearTargets(history.entries, selectedApp,
         center ? center.arrivalOrder : null)
     function clearSelection(targets) {
+        if (searchOpen) return;
         // Only dismiss the confirmed history rows, not hidden transient popups
         // or a replacement that arrives while a preceding dismissal is handled.
         for (const target of targets) {
@@ -68,19 +100,42 @@ Item {
         clearButton.resetConfirmation();
         syncRows();
     }
-    Keys.onEscapePressed: event => {
-        if (!clearButton.armed) { event.accepted = false; return; }
-        clearButton.resetConfirmation();
-        event.accepted = true;
-    }
+    Keys.onEscapePressed: event => page.handleEscape(event)
     Component.onCompleted: syncHistory()
     ListModel { id: rows }
     ListModel { id: filters }
-    implicitHeight: Math.max(190, Math.min(520, list.contentHeight + 60 + (filterBar.visible ? filterBar.height + 12 : 0)))
+    implicitHeight: Math.max(searchOpen ? 260 : 190, Math.min(520, list.contentHeight + 60
+        + (filterBar.visible ? filterBar.height + 12 : 0) + (searchBar.visible ? searchBar.implicitHeight + 12 : 0)))
 
     ColumnLayout {
         anchors.fill: parent
         spacing: 12
+        RowLayout {
+            id: searchBar
+            visible: page.searchOpen
+            Layout.fillWidth: true
+            spacing: 8
+            ToolField {
+                id: searchField
+                objectName: "notificationSearch"
+                theme: page.theme
+                Layout.minimumWidth: 48
+                maximumLength: 120
+                label: "알림 검색"
+                placeholderText: "알림 검색"
+                onTextChanged: if (page.searchOpen) page.syncRows()
+                Keys.onEscapePressed: event => page.handleEscape(event)
+            }
+            TouchButton {
+                objectName: "notificationClearSearch"
+                theme: page.theme
+                symbol: "dismiss"
+                label: "검색어 지우기"
+                enabled: searchField.text.length > 0
+                Layout.preferredWidth: 48
+                onClicked: page.clearSearch()
+            }
+        }
         Flickable {
             id: filterBar
             objectName: "notificationFilters"
@@ -175,7 +230,7 @@ Item {
             }
             Mascot {
                 id: resting
-                visible: list.count === 0
+                visible: list.count === 0 && (!page.searchOpen || list.height >= height + 48)
                 anchors.horizontalCenter: parent.horizontalCenter
                 y: Math.max(0, parent.height / 2 - height - 8)
                 theme: page.theme
@@ -183,51 +238,80 @@ Item {
             }
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter
-                anchors.top: resting.bottom
+                anchors.top: resting.visible ? resting.bottom : parent.top
                 anchors.topMargin: 12
+                width: Math.max(0, parent.width - 16)
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
                 visible: list.count === 0
-                text: "새 알림이 없습니다."
+                text: page.searchOpen && Policy.searchTerms(searchField.text).length
+                    ? "검색 결과가 없습니다." : "새 알림이 없습니다."
                 color: page.theme.secondary
                 font.family: page.theme.fontFamily
                 font.variableAxes: page.theme.fontAxes(Font.Normal)
                 font.pixelSize: page.theme.typeScale.body
             }
         }
-        // Clearing cannot be undone, so the first tap only asks.
-        TouchButton {
-            id: clearButton
-            objectName: "notificationClearAll"
-            property bool armed: false
-            property var confirmedTargets: []
-            readonly property string confirmText: page.selectedApp ? "이 앱 " + page.clearTargets.length + "개 지우기"
-                                                                 : page.clearTargets.length + "개 모두 지우기"
-            function resetConfirmation() {
-                armed = false;
-                confirmedTargets = [];
-                disarm.stop();
-            }
-            theme: page.theme
+        RowLayout {
             Layout.fillWidth: true
-            visible: rows.count > 0
-            strong: armed
-            text: page.selectedApp ? confirmText + (armed ? " · 한 번 더" : "")
-                                   : armed ? confirmText : "모두 지우기"
-            label: armed ? confirmText + ", 한 번 더 누르면 지웁니다" : text
-            onVisibleChanged: if (!visible) { armed = false; confirmedTargets = []; }
-            onClicked: {
-                const current = page.clearTargets;
-                if (!current.length) { resetConfirmation(); return; }
-                if (!armed || !Policy.sameClearTargets(confirmedTargets, current)) {
-                    confirmedTargets = current;
-                    armed = true;
-                    disarm.restart();
-                    return;
-                }
-                const targets = confirmedTargets;
-                resetConfirmation();
-                page.clearSelection(targets);
+            spacing: 8
+            TouchButton {
+                id: searchButton
+                objectName: "notificationSearchToggle"
+                theme: page.theme
+                symbol: page.searchOpen ? "dismiss" : "search"
+                text: page.searchOpen ? "검색 닫기" : "검색"
+                onClicked: page.searchOpen ? page.closeSearch() : page.openSearch()
             }
-            Timer { id: disarm; interval: 4000; onTriggered: clearButton.resetConfirmation() }
+            Text {
+                objectName: "notificationSearchCount"
+                visible: page.searchOpen
+                Layout.fillWidth: true
+                text: rows.count + "개"
+                textFormat: Text.PlainText
+                horizontalAlignment: Text.AlignRight
+                color: page.theme.secondary
+                font.family: page.theme.fontFamily
+                font.variableAxes: page.theme.fontAxes(Font.Normal)
+                font.pixelSize: page.theme.typeScale.body
+            }
+            // Keep destructive bulk actions out of search mode; an individual
+            // matching notification can still be dismissed in its own card.
+            TouchButton {
+                id: clearButton
+                objectName: "notificationClearAll"
+                property bool armed: false
+                property var confirmedTargets: []
+                readonly property string confirmText: page.selectedApp ? "이 앱 " + page.clearTargets.length + "개 지우기"
+                                                                     : page.clearTargets.length + "개 모두 지우기"
+                function resetConfirmation() {
+                    armed = false;
+                    confirmedTargets = [];
+                    disarm.stop();
+                }
+                theme: page.theme
+                Layout.fillWidth: true
+                visible: !page.searchOpen && rows.count > 0
+                strong: armed
+                text: page.selectedApp ? confirmText + (armed ? " · 한 번 더" : "")
+                                       : armed ? confirmText : "모두 지우기"
+                label: armed ? confirmText + ", 한 번 더 누르면 지웁니다" : text
+                onVisibleChanged: if (!visible) { armed = false; confirmedTargets = []; }
+                onClicked: {
+                    const current = page.clearTargets;
+                    if (page.searchOpen || !current.length) { resetConfirmation(); return; }
+                    if (!armed || !Policy.sameClearTargets(confirmedTargets, current)) {
+                        confirmedTargets = current;
+                        armed = true;
+                        disarm.restart();
+                        return;
+                    }
+                    const targets = confirmedTargets;
+                    resetConfirmation();
+                    page.clearSelection(targets);
+                }
+                Timer { id: disarm; interval: 4000; onTriggered: clearButton.resetConfirmation() }
+            }
         }
     }
 }

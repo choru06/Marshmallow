@@ -22,6 +22,7 @@ Item {
         property color berry: "#934358"
         property color secondary: "#7b5d66"
         property color ink: "#493239"
+        property color stroke: "#c8adb5"
         property bool isDark: false
         property bool motionEnabled: true
         property bool reducedMotion: false
@@ -596,6 +597,92 @@ Item {
             compare(list.count, 4);
             compare(list.itemAtIndex(1), kept);
         }
+        function test_search_composes_with_app_filter_and_preserves_matching_card() {
+            const first = root.note(1);
+            first.summary = "회의 보고서";
+            first.body = "첨부 ＰＤＦ";
+            const second = root.note(2);
+            second.appName = "메일";
+            second.summary = "회의 보고서";
+            second.body = "첨부 PDF";
+            const third = root.note(3);
+            third.summary = "다른 소식";
+            notificationCenter.list = [first, second, third];
+            const history = createTemporaryObject(historyComponent, root, {width: 280, height: 480});
+            verify(history !== null);
+            waitForRendering(history);
+            const list = findChild(history, "notificationHistory");
+            const toggle = findChild(history, "notificationSearchToggle");
+            const field = findChild(history, "notificationSearch");
+            const clearSearch = findChild(history, "notificationClearSearch");
+            const clearAll = findChild(history, "notificationClearAll");
+            const count = findChild(history, "notificationSearchCount");
+            const app = findChild(history, "notificationFilter_알림 테스트");
+            mouseClick(clearAll);
+            verify(clearAll.armed);
+            mouseClick(toggle);
+            verify(!clearAll.armed && !clearAll.visible);
+            tryVerify(() => field.activeFocus);
+            verify(field.height >= 48 && clearSearch.width >= 48 && clearSearch.height >= 48);
+            list.forceLayout();
+            const kept = list.itemAtIndex(0);
+            verify(kept !== null);
+            field.text = "pdf 회의";
+            list.forceLayout();
+            compare(list.count, 2);
+            compare(count.text, "2개");
+            compare(list.itemAtIndex(0), kept);
+            mouseClick(app);
+            list.forceLayout();
+            compare(list.count, 1);
+            compare(list.itemAtIndex(0), kept);
+            field.text = "일치하지 않음";
+            tryCompare(list, "count", 0);
+            compare(count.text, "0개");
+            mouseClick(clearSearch);
+            tryCompare(list, "count", 2);
+            verify(app.accent);
+            tryVerify(() => field.activeFocus);
+            field.text = "회의";
+            tryCompare(list, "count", 1);
+            keyClick(Qt.Key_Escape);
+            compare(field.text, "");
+            verify(history.searchOpen);
+            verify(app.accent);
+            keyClick(Qt.Key_Escape);
+            verify(!history.searchOpen);
+            tryVerify(() => toggle.activeFocus);
+            compare(root.dismissCalls, 0);
+            compare(notificationCenter.list.length, 3);
+        }
+
+        function test_search_refreshes_after_history_replacement_and_keeps_search_local() {
+            const first = root.note(1);
+            first.body = "이전 내용";
+            notificationCenter.list = [first];
+            const history = createTemporaryObject(historyComponent, root, {height: 480});
+            verify(history !== null);
+            waitForRendering(history);
+            const list = findChild(history, "notificationHistory");
+            mouseClick(findChild(history, "notificationSearchToggle"));
+            const field = findChild(history, "notificationSearch");
+            field.text = "이전";
+            tryCompare(list, "count", 1);
+            const replacement = root.note(1);
+            replacement.body = "새 내용";
+            notificationCenter.list = [replacement];
+            tryCompare(list, "count", 0);
+            field.text = "새 내용";
+            tryCompare(list, "count", 1);
+            list.forceLayout();
+            compare(list.itemAtIndex(0).note, replacement);
+            const another = createTemporaryObject(historyComponent, root, {height: 480});
+            verify(another !== null);
+            verify(!another.searchOpen);
+            compare(findChild(another, "notificationSearch").text, "");
+            compare(root.dismissCalls, 0);
+        }
+
         function test_app_clear_disarms_on_filter_change_and_only_dismisses_the_selected_app() {
             const mail = root.note(2);
             mail.appName = "메일";
