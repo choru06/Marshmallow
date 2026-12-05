@@ -60,7 +60,7 @@ ColumnLayout {
         }
     }
     onEntriesChanged: if (rowsReady) syncEntries()
-    onPageCountChanged: if (requestedPage !== page) requestedPage = page
+    onPageCountChanged: requestedPage = Math.max(0, Math.min(requestedPage, pageCount - 1))
     Component.onCompleted: {
         rowsReady = true;
         syncEntries();
@@ -112,6 +112,18 @@ ColumnLayout {
                     font.family: widget.theme.fontFamily
                     font.pixelSize: widget.theme.typeScale.caption
                 }
+            }
+        }
+        // Empty grid columns otherwise collapse on a short final page.
+        // Reserve only the unused app slots, without adding focusable items.
+        Repeater {
+            model: widget.pageCount > 1 ? widget.pageSize - widget.entries.length : 0
+            Item {
+                Layout.minimumWidth: 48
+                Layout.preferredWidth: 48
+                Layout.minimumHeight: 48
+                Layout.preferredHeight: 48
+                Accessible.ignored: true
             }
         }
         TouchButton {

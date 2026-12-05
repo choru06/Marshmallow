@@ -357,12 +357,18 @@ Item {
                 tryVerify(() => pager.visible);
                 compare(widget.pageCount, 2);
                 compare(widget.entries.length, 5);
+                wait(20);
                 const height = card.implicitHeight;
+                const position = pager.mapToItem(card, 0, 0);
                 pager.forceActiveFocus(Qt.TabFocusReason);
                 keyClick(Qt.Key_Return);
                 tryCompare(widget, "page", 1);
                 compare(widget.entries.map(entry => entry.id).join(","), entries.slice(5).map(entry => entry.id).join(","));
                 tryCompare(card, "implicitHeight", height);
+                tryVerify(() => {
+                    const next = pager.mapToItem(card, 0, 0);
+                    return Math.abs(next.x - position.x) < 1 && Math.abs(next.y - position.y) < 1;
+                });
                 verify(pager.activeFocus);
                 const last = findChild(card, "widgetApp-test-pinned-7");
                 verify(last && last.width >= 48 && last.height >= 48);
