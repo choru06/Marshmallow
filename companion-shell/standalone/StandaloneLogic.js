@@ -19,7 +19,7 @@ function decodeValue(v) {
         const capabilities = v.capabilities.filter(cap => typeof cap === "string"
             && (workspaceRows !== null || !["workspace-list","workspace-focus","window-move-workspace-ref"].includes(cap))
             && (displays !== null || cap !== "display-details"));
-        const counts = Object.create(null), seen = Object.create(null);
+        const counts = Object.create(null), seen = Object.create(null), asking = Object.create(null);
         let active = null;
         const windows = [];
         for (const row of v.windows) {
@@ -27,7 +27,7 @@ function decodeValue(v) {
                     seen[row.id] || typeof row.appId !== "string" ||
                     !(row.output === null || typeof row.output === "string") ||
                     typeof row.active !== "boolean") return null;
-            if (v.backend === "ext-toplevel" && (row.active || row.output !== null || (row.workspace !== undefined && row.workspace !== null) || ["minimized","minimizable","maximized","fullscreen","maximizable","fullscreenable","closeable","geometry"].some(key => key in row))) return null;
+            if (v.backend === "ext-toplevel" && (row.active || row.output !== null || (row.workspace !== undefined && row.workspace !== null) || ["minimized","minimizable","maximized","fullscreen","maximizable","fullscreenable","closeable","geometry","urgent"].some(key => key in row))) return null;
             seen[row.id] = true;
             const normalized = {id: row.id, appId: row.appId, output: row.output, active: row.active,
                 title: typeof row.title === "string" && row.title ? row.title : row.appId || "창", icon: row.appId};
@@ -45,6 +45,11 @@ function decodeValue(v) {
                 normalized.geometry = validGeometry(row.geometry);
                 normalized.closeable = row.closeable === true;
             }
+            // A window asking for attention; the one in front already has it.
+            if (row.urgent === true && !row.active) {
+                normalized.urgent = true;
+                if (row.appId) asking[row.appId] = true;
+            }
             windows.push(normalized);
             if (row.appId) counts[row.appId] = (counts[row.appId] || 0) + 1;
             if (row.active) {
@@ -52,7 +57,7 @@ function decodeValue(v) {
                 active = row;
             }
         }
-        const result = {appIds: Object.keys(counts).sort(), appCounts: counts,
+        const result = {appIds: Object.keys(counts).sort(), appCounts: counts, attentionIds: Object.keys(asking).sort(),
                 activeAppId: active ? active.appId : "", activeOutput: active ? active.output || "" : "", backend: v.backend, sessionEpoch: v.sessionEpoch || 0, windows: windows, capabilities: capabilities};
         if (workspaceRows !== null) result.workspaces = workspaceRows;
         if (displays !== null) result.displays = displays;
