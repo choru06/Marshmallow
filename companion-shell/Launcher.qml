@@ -386,7 +386,9 @@ ColumnLayout {
         recentLoaded = false;
         recentFailed = false;
         recentMessage = "";
-        if (!recentSearching || stateModel.page !== "apps") return;
+        // recentSearching is a dependent binding and may not have updated yet
+        // when recentQueryChanged runs. Read the authoritative query directly.
+        if (recentQuery === null || stateModel.page !== "apps") return;
         if (!recentQuery) {
             recentMessage = "최근 파일 기록에서 파일 이름이나 폴더를 찾습니다.";
             return;
@@ -396,7 +398,7 @@ ColumnLayout {
         if (!recentRequest.running) recentDelay.restart();
     }
     function startRecentSearch() {
-        if (!recentSearching || !recentQuery || stateModel.page !== "apps"
+        if (recentQuery === null || !recentQuery || stateModel.page !== "apps"
                 || search.inputMethodComposing || recentRequest.running) return false;
         recentRequest.generation = recentGeneration;
         recentRequest.kind = "search";

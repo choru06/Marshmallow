@@ -248,7 +248,8 @@ Item {
             launcher.openRecentUri = uri => { opened = uri; return true; };
             const request = findChild(launcher, "launcherRecentRequest");
             search.text = "최근 파일: old";
-            tryVerify(() => request.running);
+            tryCompare(launcher, "recentQuery", "old");
+            tryVerify(() => request.running, 2000, "direct entry into recent search must start the first request");
             const old = {id:"a".repeat(64), name:"old.blend", folder:"/home/user", canOpen:true};
             const current = {id:"b".repeat(64), name:"new.sh", folder:"/home/user", canOpen:false};
             search.text = "최근 파일: new";
