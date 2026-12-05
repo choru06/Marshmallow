@@ -276,18 +276,22 @@ Item {
             wait(100);
             island.expand();
             tryVerify(() => island.morphing && finish.holdRaster);
-            const cached = finish.rasterSize;
-            tryVerify(() => Math.abs(island.body.height - cached.height) > 3);
-            compare(finish.rasterSize, cached, "expanding pill reuses its finish texture");
+            // Numbers, not the size itself: a size read from a property stays live.
+            const cachedWidth = finish.rasterSize.width, cachedHeight = finish.rasterSize.height;
+            tryVerify(() => Math.abs(island.body.height - cachedHeight) > 3);
+            compare(finish.rasterSize.width, cachedWidth, "expanding pill reuses its finish texture");
+            compare(finish.rasterSize.height, cachedHeight, "expanding pill reuses its finish texture");
             tryCompare(island, "morphing", false, 3000);
             tryCompare(finish, "holdRaster", false);
             fuzzyCompare(finish.width, island.body.width, 0.001);
             fuzzyCompare(finish.height, island.body.height, 0.001);
             island.collapse();
             tryVerify(() => island.morphing && finish.holdRaster);
-            const opened = finish.rasterSize;
-            tryVerify(() => Math.abs(island.body.height - opened.height) > 3);
-            compare(finish.rasterSize, opened, "closing pill reuses its finish texture");
+            // Numbers, not the size itself: a size read from a property stays live.
+            const openedWidth = finish.rasterSize.width, openedHeight = finish.rasterSize.height;
+            tryVerify(() => Math.abs(island.body.height - openedHeight) > 3);
+            compare(finish.rasterSize.width, openedWidth, "closing pill reuses its finish texture");
+            compare(finish.rasterSize.height, openedHeight, "closing pill reuses its finish texture");
             theme.reducedMotion = true;
             tryCompare(island, "morphing", false);
             tryCompare(finish, "holdRaster", false);

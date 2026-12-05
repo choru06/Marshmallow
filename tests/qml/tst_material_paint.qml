@@ -83,14 +83,15 @@ Item {
             const surface = make();
             const finish = findChild(surface, "materialFinish");
             finish.throttleAboveMs = -1;
-            const originalSize = finish.rasterSize;
+            // A size read from a property stays a live reference; keep numbers.
+            const originalWidth = finish.rasterSize.width;
             const originalRadius = finish.rasterRadius;
             // Enter a hold while a previously throttled resize is pending.
             surface.width += 4;
             surface.width += 4;
             surface.holdFinishRaster = true;
             verify(finish.holdRaster);
-            const heldSize = finish.rasterSize;
+            const heldWidth = finish.rasterSize.width, heldHeight = finish.rasterSize.height;
             wait(120);
             finishPaints.clear();
             for (let i = 0; i < 12; ++i) {
@@ -98,7 +99,8 @@ Item {
                 surface.height += 2;
                 finish.cornerRadius = 12 + i;
                 wait(10);
-                compare(finish.rasterSize, heldSize);
+                compare(finish.rasterSize.width, heldWidth);
+                compare(finish.rasterSize.height, heldHeight);
                 compare(finish.rasterRadius, originalRadius);
             }
             compare(finishPaints.count, 0, "geometry changes reuse the cached finish");
@@ -108,7 +110,7 @@ Item {
             tryVerify(() => finishPaints.count > 0);
             wait(120);
             verify(finishPaints.count <= 2, "only the final geometry is refreshed");
-            verify(originalSize.width < finish.width);
+            verify(originalWidth < finish.rasterSize.width, "the settled raster took the final geometry");
         }
 
         function test_graphics_quality_reduces_raster_work_and_restores_appearance() {
