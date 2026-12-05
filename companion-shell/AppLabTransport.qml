@@ -55,9 +55,9 @@ Scope {
             if (!result || typeof result !== "object" || Array.isArray(result) || typeof result.ok !== "boolean")
                 throw new Error("Invalid response");
             // QProcess::NormalExit is 0; an exit code is meaningful only then.
-            if ((exitCode !== 0 || exitStatus !== 0) && result.ok) throw new Error("Unsuccessful exit");
+            if (exitStatus !== 0 || (exitCode !== 0 && result.ok)) throw new Error("Unsuccessful exit");
         } catch (_) {
-            result = {ok: false, message: "실험실 도구의 응답을 읽을 수 없습니다. 다시 시도해 주세요."};
+            result = {ok: false, outcomeUnknown: true, message: "실험실 도구의 응답을 읽을 수 없습니다. 적용 상태를 확인해 주세요."};
         }
         output = "";
         outputFinished = false;
@@ -127,7 +127,7 @@ Scope {
             transport.token = -1;
             transport.timingOut = true;
             process.running = false;
-            transport.completed(requestToken, {ok: false, message: "실험실 도구가 응답하지 않습니다. 잠시 후 다시 시도해 주세요."});
+            transport.completed(requestToken, {ok: false, outcomeUnknown: true, message: "실험실 도구가 응답하지 않습니다. 적용 상태를 확인해 주세요."});
             transport.timingOut = false;
             // A timed-out process may still have buffered stdout or a late exit.
             // Wait for both to drain before another request can reuse it.

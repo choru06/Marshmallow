@@ -12,6 +12,8 @@ Scope {
     property int launchToken: 0
     property bool profileBusy: false
     property var activeProfile: null
+    property var drainingProfile: null
+    signal launchOutcomeUnknown(string appId, string appName)
     readonly property int profileQueueTimeout: 8000
     signal profileLaunchAccepted(string appId)
     signal launchFailed(string appId, string appName, string message)
@@ -22,25 +24,39 @@ Scope {
     }
     Connections {
         target: profileTransport.item
-        function onAvailableChanged() {
-            if (profileTransport.item.available) Qt.callLater(launcher.flushProfiles);
-        }
-        function onCompleted(token, result) {
-            if (token !== launcher.launchToken || !launcher.activeProfile) return;
-            const request = launcher.activeProfile;
-            launcher.activeProfile = null;
-            launcher.profileBusy = false;
-            if (!result || result.ok !== true)
-                launcher.launchFailed(request.appId, request.appName,
-                    result && result.message || "앱을 열지 못했습니다. 실험실에서 실행 설정을 확인해 주세요.");
+        function onAvailableChanged() { launcher.transportAvailable(); }
+        function onCompleted(token, result) { launcher.completeProfile(token, result); }
+    }
+    function transportAvailable() {
+        if (!profileTransport.item || !profileTransport.item.available) return;
+        drainingProfile = null;
+        Qt.callLater(flushProfiles);
+    }
+    function completeProfile(token, result) {
+        if (token !== launchToken || !activeProfile) return;
+        const request = activeProfile;
+        // The transport may still be terminating/draining after a timeout.
+        // Do not let another click enqueue this same app in that interval.
+        if (!result || result.outcomeUnknown === true) {
+            drainingProfile = request;
+            activeProfile = null;
+            profileBusy = false;
+            launchOutcomeUnknown(request.appId, request.appName);
+        } else {
+            activeProfile = null;
+            profileBusy = false;
+            if (result.ok !== true)
+                launchFailed(request.appId, request.appName,
+                    result.message || "앱을 열지 못했습니다. 실험실에서 실행 설정을 확인해 주세요.");
             else
-                launcher.profileLaunchAccepted(request.appId);
-            launcher.flushProfiles();
+                profileLaunchAccepted(request.appId);
         }
+        flushProfiles();
     }
     function hasPendingProfile(appId) {
         const id = String(appId);
         return (activeProfile !== null && activeProfile.appId === id)
+            || (drainingProfile !== null && drainingProfile.appId === id)
             || queuedProfiles.some(request => request.appId === id);
     }
     function expireQueuedProfiles(now) {
@@ -153,6 +169,7 @@ Scope {
 
     function launch(entry: var, enabled: bool, flavour: string): void {
         if (!entry) return;
+        expireQueuedProfiles(Date.now());
         // Repeated clicks and stale retry actions must not queue a second
         // styled launch while this exact desktop ID is already being prepared.
         if (hasPendingProfile(entry.id)) return;

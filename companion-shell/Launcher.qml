@@ -218,6 +218,10 @@ ColumnLayout {
             if (typeof library.stateModel.showNotice === "function")
                 library.stateModel.showNotice("‘" + (appName || appId) + "’: " + message);
         }
+        onLaunchOutcomeUnknown: (appId, appName) => {
+            if (typeof library.stateModel.showNotice === "function")
+                library.stateModel.showNotice("‘" + (appName || appId) + "’: 실행 여부를 확인하지 못했습니다. 열린 창을 확인해 주세요.");
+        }
     }
     // The last few apps opened from here, newest first.
     readonly property var recents: {

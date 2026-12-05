@@ -1165,9 +1165,9 @@ Item {
             scene.launchFeedbackTimeout = 1000;
             const id = "test.app3";
             const feedback = part("dockLaunchFeedback");
-            scene.appLauncher.pendingProfiles = [id];
             let retries = 0;
             scene.trackLaunch(id, "테스트 앱 3", () => { ++retries; });
+            scene.appLauncher.pendingProfiles = [id];
             const request = scene.pendingLaunch;
             // Deliver the timer directly to avoid depending on host scheduling.
             feedback.stop();
@@ -1189,6 +1189,24 @@ Item {
             verify(scene.islandNotice.includes("열리지 않았습니다"));
             scene.retryLaunch(request);
             compare(retries, 1);
+        }
+        function test_unknown_profile_outcome_has_no_retry_and_preserves_other_request() {
+            scene.taskMonitor = tasks;
+            const id = "test.app3";
+            const feedback = part("dockLaunchFeedback");
+            scene.trackLaunch(id, "테스트 앱 3", () => {});
+            scene.appLauncher.pendingProfiles = [id];
+            scene.appLauncher.launchOutcomeUnknown(id, "테스트 앱 3");
+            compare(scene.pendingLaunch, null);
+            verify(!feedback.running);
+            verify(scene.islandNotice.includes("실행 여부를 확인하지 못했습니다"));
+            compare(scene.islandNoticeAction, null);
+            verify(!scene.trackLaunch(id, "테스트 앱 3"), "an old helper is still draining");
+            scene.trackLaunch("test.app4", "테스트 앱 4", () => {});
+            scene.appLauncher.launchOutcomeUnknown(id, "테스트 앱 3");
+            compare(scene.pendingLaunch.desktopId, "test.app4");
+            verify(feedback.running);
+            compare(scene.islandNoticeAction, null);
         }
         function test_profile_failure_keeps_other_app_feedback() {
             scene.taskMonitor = tasks;

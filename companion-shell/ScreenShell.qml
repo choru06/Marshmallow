@@ -656,7 +656,7 @@ Scope {
     }
     function trackLaunch(appId, name, retry) {
         const id = String(appId || "").toLowerCase();
-        if (!id || appIsRunning(id)) return false;
+        if (!id || appIsRunning(id) || pinnedLauncher.hasPendingProfile(appId)) return false;
         const label = String(name || appId);
         pendingLaunch = {id: id, desktopId: String(appId), name: label, retry: retry || null,
                          notice: quotedAppName(label) + " 여는 중…"};
@@ -688,6 +688,15 @@ Scope {
             showNotice(detail, {kind: "launch", label: "다시 시도", name: "launchRetry", run: () => scene.retryLaunch(request)});
         else
             showNotice(detail);
+    }
+    function handleLaunchUnknown(appId, appName) {
+        const desktopId = String(appId || "");
+        if (!desktopId) return;
+        if (pendingLaunchAnchor && pendingLaunchAnchor.desktopId === desktopId) clearLaunchAnchor();
+        if (pendingLaunch && pendingLaunch.desktopId === desktopId) cancelLaunchFeedback();
+        // A lost reply is not proof that the application failed to start.
+        if (!appIsRunning(desktopId))
+            showNotice(quotedAppName(appName || desktopId) + ": 실행 여부를 확인하지 못했습니다. 열린 창을 확인해 주세요.");
     }
     function settleLaunch() {
         if (pendingLaunch && appIsRunning(pendingLaunch.id)) cancelLaunchFeedback();
@@ -735,6 +744,7 @@ Scope {
     }
     Connections {
         target: pinnedLauncher
+        function onLaunchOutcomeUnknown(appId, appName) { scene.handleLaunchUnknown(appId, appName); }
         function onProfileLaunchAccepted(appId) {
             if (scene.pendingLaunch && scene.pendingLaunch.desktopId === appId)
                 launchFeedback.restart(); // Give the new window its full observation interval.

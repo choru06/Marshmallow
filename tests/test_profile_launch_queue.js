@@ -10,7 +10,7 @@ const source = fs.readFileSync(path.join(__dirname, "../companion-shell/app-laun
 function fixture() {
     let now = 1000;
     const state = {
-        queuedProfiles: [], launchToken: 0, profileBusy: false, activeProfile: null,
+        queuedProfiles: [], launchToken: 0, profileBusy: false, activeProfile: null, drainingProfile: null,
         dark: false, profileQueueTimeout: 8000, Date: {now: () => now},
         Artwork: {AppIcons: {profiles: {a: "p-a", b: "p-b", c: "p-c", A: "p-A"}}},
         profileTransport: {item: {available: true, run(token, payload) {
@@ -18,11 +18,13 @@ function fixture() {
             return state.accept;
         }}},
         Qt: {callLater() {}}, DesktopEntry: function () {},
-        started: [], failed: [], accept: true,
+        started: [], failed: [], uncertain: [], handedOff: [], accept: true,
         launchFailed(id) { state.failed.push(id); },
+        launchOutcomeUnknown(id) { state.uncertain.push(id); },
+        profileLaunchAccepted(id) { state.handedOff.push(id); },
         setNow(value) { now = value; }
     };
-    const names = ["launch", "flushProfiles", "hasPendingProfile", "expireQueuedProfiles"];
+    const names = ["launch", "flushProfiles", "hasPendingProfile", "expireQueuedProfiles", "completeProfile", "transportAvailable"];
     const functions = names.flatMap(name => {
         const start = source.indexOf("    function " + name + "(");
         if (start < 0) return [];
@@ -31,7 +33,7 @@ function fixture() {
         return [source.slice(start, end + 6).replace(/: (var|bool|string|void)(?=[,)\s])/g, "")];
     });
     const api = new Function("state", "with (state) {\n" + functions.join("\n")
-        + "\nreturn {launch,flushProfiles}; }")(state);
+        + "\nreturn {launch,flushProfiles,completeProfile: typeof completeProfile === \"function\" ? completeProfile : undefined,transportAvailable: typeof transportAvailable === \"function\" ? transportAvailable : undefined}; }")(state);
     return {state, ...api, click(id) { api.launch({id}, false, ""); },
         complete() { state.activeProfile = null; state.profileBusy = false; api.flushProfiles(); }};
 }
@@ -105,4 +107,47 @@ test("a backwards clock jump cannot dispatch an indefinitely delayed click", () 
     f.flushProfiles();
     assert.deepEqual(f.state.started, []);
     assert.deepEqual(f.state.failed, ["a"]);
+});
+
+test("unconfirmed launch blocks another request for that app until the helper drains", () => {
+    const f = fixture();
+    f.click("a");
+    f.state.profileTransport.item.available = false;
+    // The old handler clears activeProfile on any result, even a timeout.
+    if (f.completeProfile) f.completeProfile(1, {ok:false, outcomeUnknown:true});
+    else f.complete();
+    f.click("a");
+    f.click("b");
+    assert.deepEqual(f.state.queuedProfiles.map(r => r.appId), ["b"]);
+    assert.deepEqual(f.state.uncertain, ["a"]);
+    assert.deepEqual(f.state.failed, []);
+    f.state.profileTransport.item.available = true;
+    f.transportAvailable();
+    f.flushProfiles();
+    assert.deepEqual(f.state.started, ["p-a", "p-b"]);
+    f.completeProfile(2, {ok:true});
+    assert.deepEqual(f.state.handedOff, ["b"]);
+    f.click("a");
+    assert.deepEqual(f.state.started, ["p-a", "p-b", "p-a"]);
+});
+
+test("a confirmed failure is distinct from an unknown result and permits a new request", () => {
+    const f = fixture();
+    f.click("a");
+    f.state.profileTransport.item.available = false;
+    if (f.completeProfile) f.completeProfile(1, {ok:false, message:"not launched"});
+    else f.complete();
+    assert.deepEqual(f.state.failed, ["a"]);
+    assert.deepEqual(f.state.uncertain, []);
+    f.click("a");
+    assert.deepEqual(f.state.queuedProfiles.map(r => r.appId), ["a"]);
+});
+
+test("a stale result cannot retire a different launch", () => {
+    const f = fixture();
+    f.click("a");
+    if (f.completeProfile) f.completeProfile(99, {ok:false, outcomeUnknown:true});
+    assert.equal(f.state.activeProfile.appId, "a");
+    assert.deepEqual(f.state.uncertain, []);
+    assert.deepEqual(f.state.failed, []);
 });

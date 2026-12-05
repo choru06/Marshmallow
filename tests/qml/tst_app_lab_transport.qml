@@ -58,6 +58,7 @@ Item {
             compare(completed.count, 1);
             compare(completed.signalArguments[0][0], 9);
             verify(!completed.signalArguments[0][1].ok);
+            verify(completed.signalArguments[0][1].outcomeUnknown !== true);
             verify(!findChild(transport, "appLabDeadline").running);
             verify(!findChild(transport, "appLabKillDeadline").running);
             verify(transport.run(19, {op: "list"}), "a failed executable launch must not poison later requests");
@@ -150,6 +151,7 @@ Item {
             process.stdout.streamFinished();
             compare(completed.count, 1);
             compare(completed.signalArguments[0][1].code, "write-error");
+            verify(completed.signalArguments[0][1].outcomeUnknown !== true);
             compare(completed.signalArguments[0][1].message, "앱 설정을 저장하지 못했습니다.");
         }
         function test_invalid_output_and_unsuccessful_exit_cannot_report_success() {
@@ -174,6 +176,17 @@ Item {
             process.exited(0, 1);
             compare(completed.count, 1);
             verify(!completed.signalArguments[0][1].ok, "a crash is a failure even with exit code zero");
+            verify(completed.signalArguments[0][1].outcomeUnknown);
+        }
+        function test_crash_with_error_payload_is_still_an_unknown_outcome() {
+            verify(transport.run(139, {op: "launch"}));
+            process.stdout.text = '{"ok":false,"message":"partial"}';
+            process.stdout.streamFinished();
+            process.running = false;
+            process.exited(0, 1);
+            compare(completed.count, 1);
+            verify(!completed.signalArguments[0][1].ok);
+            verify(completed.signalArguments[0][1].outcomeUnknown);
         }
         function test_native_state_loads_its_transport_and_requests_the_catalog() {
             const state = nativeState.createObject(root);
@@ -197,6 +210,7 @@ Item {
             compare(completed.count, 1);
             compare(completed.signalArguments[0][0], 40);
             verify(!completed.signalArguments[0][1].ok);
+            verify(completed.signalArguments[0][1].outcomeUnknown);
             verify(!transport.available);
             verify(!transport.run(41, {op: "detail", appId: "example.new"}));
             process.stdout.text = '{"ok":true,"apps":[{"id":"old"}]}';
