@@ -14,7 +14,7 @@ HEX = re.compile(r"#[0-9a-fA-F]{6}\Z")
 ROLES = ("window", "view", "card", "tint", "accent", "ink", "muted")
 MAX_INPUT = 128
 MAX_DEPTH = 24
-TOKEN = re.compile(r"\s*(?:(\d+(?:\.\d*)?|\.\d+)([eE][+-]?\d{1,3})?|([+*/()\-]))", re.ASCII)
+TOKEN = re.compile(r"\s*(?:(\d+(?:\.\d*)?|\.\d+)([eE][+-]?\d{1,3})?|([+*/()%\-]))", re.ASCII)
 
 
 def _read(name):
@@ -230,7 +230,7 @@ def calculate(expression):
     while pos < len(source):
         match = TOKEN.match(source, pos)
         if match is None:
-            return error("숫자, 사칙연산과 괄호만 사용할 수 있습니다.")
+            return error("숫자, 사칙연산, 괄호와 %만 사용할 수 있습니다.")
         number, exponent, operator = match.groups()
         tokens.append(number + (exponent or "") if number is not None else operator)
         pos = match.end()
@@ -261,10 +261,16 @@ def calculate(expression):
             value = total(depth + 1)
             if take() != ")":
                 raise ValueError("paren")
-            return value
-        if token is None or token in ("*", "/", ")"):
+        elif token is None or token in ("*", "/", ")", "%"):
             raise ValueError("number")
-        return checked(+Decimal(token))
+        else:
+            value = checked(+Decimal(token))
+        # Postfix percent is a literal ratio, not a context-dependent discount.
+        # It binds to the number or parenthesized expression before arithmetic.
+        if peek() == "%":
+            take()
+            value = checked(value / 100)
+        return value
 
     def product(depth):
         value = unary(depth)

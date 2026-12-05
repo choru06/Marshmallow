@@ -11,11 +11,16 @@ Item {
     implicitHeight: 300
     property bool saveFailed: false
     readonly property bool writable: theme.settingsWritable !== false
-    // Text whose save failed lives on in Config (runtime only) so closing the
-    // sheet never loses it; reopening shows it again and retries the save.
+    // The latest committed input lives in Config before the debounce, not
+    // just after a failed write. An older completion must not replace it.
     readonly property bool draftKept: typeof theme.memoDraft === "string"
+    readonly property string displayText: draftKept ? theme.memoDraft : theme.memo
+    readonly property string requestedMemo: theme.queuedOptions?.memo ?? theme.pendingOptions?.memo ?? theme.memo
     function keepDraft(value) {
-        if ("memoDraft" in theme) theme.memoDraft = value === theme.memo ? null : value;
+        if ("memoDraft" in theme) {
+            const next = value === theme.memo && value === requestedMemo ? null : value;
+            if (theme.memoDraft !== next) theme.memoDraft = next;
+        }
     }
     // Set once the sheet starts closing; the text then stops following the
     // saved memo so a hand-merged syllable is never shown or saved twice.
@@ -24,11 +29,15 @@ Item {
         target: page.theme
         ignoreUnknownSignals: true
         function onOptionsSaveFailed() {
-            page.saveFailed = true;
-            page.keepDraft(note.text);
+            // Config already preserves the latest draft. An unrelated
+            // appearance failure must not replace it or flag a saved memo.
+            page.saveFailed = note.text !== page.theme.memo || page.draftKept;
         }
-        // Config drops the kept draft itself once that text is saved.
-        function onOptionsSaved(snapshot) { page.saveFailed = false; }
+        // Only acknowledgement of this text can clear a memo error.
+        function onOptionsSaved(snapshot) {
+            if (snapshot.memo === note.text && page.requestedMemo === note.text)
+                page.saveFailed = false;
+        }
     }
     Connections {
         target: page.stateModel
@@ -58,7 +67,7 @@ Item {
                     readonly property int limit: 2000
                     property bool trimming: false
                     Binding on text {
-                        value: page.draftKept ? page.theme.memoDraft : page.theme.memo
+                        value: page.displayText
                         when: !page.closing
                         restoreMode: Binding.RestoreNone
                     }
@@ -88,14 +97,15 @@ Item {
                         if (page.draftKept && page.writable) save.restart();
                     }
                     // Saved a moment after typing stops, and when the sheet closes.
-                    onTextChanged: {
-                        if (trimming || inputMethodComposing) return;
+                    onTextChanged: rememberInput()
+                    onInputMethodComposingChanged: if (!inputMethodComposing) rememberInput()
+                    function rememberInput() {
+                        if (trimming || inputMethodComposing || page.closing) return;
                         limitText();
-                        if (text !== page.theme.memo) save.restart();
-                    }
-                    onInputMethodComposingChanged: if (!inputMethodComposing) {
-                        limitText();
-                        if (text !== page.theme.memo) save.restart();
+                        // A binding update from another editor or a committed
+                        // snapshot is not a new local edit.
+                        if (text !== page.displayText) page.keepDraft(text);
+                        if (text !== page.requestedMemo) save.restart();
                     }
                     function limited(value) {
                         if (value.length <= limit) return value;
@@ -131,6 +141,7 @@ Item {
                     }
                     function store(closing) {
                         save.stop();
+                        if (closing && page.closing) return;
                         if (closing) commitComposition();
                         // Pre-edit is separate from TextArea.text. While typing, wait
                         // for the syllable; on close, keep it: the input method may
@@ -146,14 +157,16 @@ Item {
                             value = text;
                         }
                         if (closing) page.closing = true;
-                        if (value === page.theme.memo && !page.draftKept) return;
+                        page.keepDraft(value);
+                        // Comparing with the durable memo alone would skip a
+                        // revert while an older value is still in the queue.
+                        if (value === page.requestedMemo) {
+                            if (value === page.theme.memo) page.saveFailed = false;
+                            return;
+                        }
                         if (!page.writable || !page.theme.setOption("memo", value)) {
                             // Refused (unwritable settings file): say so, keep the text.
                             page.saveFailed = true;
-                            page.keepDraft(value);
-                        } else if (page.draftKept) {
-                            // Newest text until its write lands (or nothing, if already saved).
-                            page.keepDraft(value);
                         }
                     }
                     Component.onDestruction: store(true)
@@ -171,7 +184,7 @@ Item {
                 // Real save state only; another page's settings message never shows here.
                 text: !page.writable ? "설정 파일을 읽지 못한 상태라 메모를 저장할 수 없습니다. 모양 설정의 ‘설정 파일 복구’를 먼저 진행하세요."
                     : page.saveFailed ? "메모를 저장하지 못했습니다. 쓴 내용은 남겨 두었고, 계속 쓰거나 다시 열면 다시 저장합니다."
-                    : save.running || page.theme.optionsSaving === true ? "저장 중…"
+                    : save.running || page.requestedMemo !== page.theme.memo ? "저장 중…"
                     : note.text !== "" && note.text === page.theme.memo ? "저장됨" : ""
                 readonly property bool alert: !page.writable || page.saveFailed
                 textFormat: Text.PlainText
