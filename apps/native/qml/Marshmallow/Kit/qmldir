@@ -1,0 +1,12 @@
+module Marshmallow.Kit
+MallowWindow 1.0 MallowWindow.qml
+MallowButton 1.0 MallowButton.qml
+MallowField 1.0 MallowField.qml
+MallowCard 1.0 MallowCard.qml
+MallowLabel 1.0 MallowLabel.qml
+MallowSwitch 1.0 MallowSwitch.qml
+MallowTabBar 1.0 MallowTabBar.qml
+MallowTabButton 1.0 MallowTabButton.qml
+MallowConfirmDialog 1.0 MallowConfirmDialog.qml
+MallowAdaptivePane 1.0 MallowAdaptivePane.qml
+MallowTextArea 1.0 MallowTextArea.qml

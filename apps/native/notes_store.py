@@ -1,0 +1,195 @@
+"""Local notes storage: bounded, transactional, revisioned and no AI access."""
+import os
+from pathlib import Path
+import re
+import sqlite3
+import stat
+import time
+import uuid
+
+MAX_NOTES = 2000
+MAX_TITLE = 120
+MAX_BODY = 65536
+NOTE_ID = re.compile(r"[0-9a-f]{32}\Z")
+MAX_REVISION = 2**53 - 1
+SCHEMA = """CREATE TABLE notes (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    title TEXT NOT NULL CHECK(length(title)<=120),
+                    body TEXT NOT NULL CHECK(length(body)<=65536),
+                    revision INTEGER NOT NULL CHECK(revision>=1),
+                    updated INTEGER NOT NULL,
+                    trashed INTEGER NOT NULL CHECK(trashed IN (0,1))
+                )"""
+
+
+class NotesError(ValueError):
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+def data_path():
+    configured = os.environ.get("XDG_DATA_HOME", "")
+    root = Path(configured) if configured and Path(configured).is_absolute() else Path.home() / ".local/share"
+    return root / "marshmallow" / "notes" / "notes.sqlite3"
+
+
+def private_path(path):
+    """Reject links and unsafe permissions; not a sandbox against same UID."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    directory = path.parent.lstat()
+    if (not stat.S_ISDIR(directory.st_mode) or directory.st_uid != os.getuid()
+            or directory.st_mode & 0o077):
+        raise NotesError("unsafe-storage")
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    except FileExistsError:
+        pass
+    else:
+        os.close(fd)
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+            or info.st_mode & 0o077 or info.st_nlink != 1):
+        raise NotesError("unsafe-storage")
+    return path
+
+
+class NotesStore:
+    def __init__(self, path):
+        self.path = private_path(path)
+        self.db = sqlite3.connect(self.path, timeout=0.2, isolation_level=None)
+        self.db.row_factory = sqlite3.Row
+        self.db.execute("PRAGMA trusted_schema=OFF")
+        try:
+            self._initialize()
+        except BaseException:
+            self.db.close()
+            raise
+
+    def _initialize(self):
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            version = self.db.execute("PRAGMA user_version").fetchone()[0]
+            if version == 0:
+                # Never reinterpret an arbitrary existing database as our own.
+                if self.db.execute("SELECT name FROM sqlite_master LIMIT 1").fetchone():
+                    raise NotesError("unsupported-schema")
+                self.db.execute(SCHEMA)
+                self.db.execute("PRAGMA user_version=1")
+            elif version != 1:
+                raise NotesError("unsupported-schema")
+            # Schema version alone is not enough: unexpected tables, views,
+            # triggers or altered columns must not be treated as writable notes.
+            objects = self.db.execute(
+                "SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").fetchall()
+            if (len(objects) != 1 or objects[0]["type"] != "table" or objects[0]["name"] != "notes"
+                    or " ".join((objects[0]["sql"] or "").split()) != " ".join(SCHEMA.split())):
+                raise NotesError("unsupported-schema")
+            self.db.execute("SELECT id,title,body,revision,updated,trashed FROM notes LIMIT 0")
+            self.db.execute("COMMIT")
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
+
+    def close(self):
+        self.db.close()
+
+    @staticmethod
+    def _id(value):
+        if type(value) is not str or not NOTE_ID.fullmatch(value):
+            raise NotesError("invalid-id")
+
+    @staticmethod
+    def _revision(value):
+        if type(value) is not int or not 1 <= value < MAX_REVISION:
+            raise NotesError("invalid-revision")
+
+    @staticmethod
+    def _content(title, body):
+        if (type(title) is not str or type(body) is not str or len(title) > MAX_TITLE
+                or len(body) > MAX_BODY or "\0" in title or "\0" in body
+                or any(ch in title for ch in "\r\n")):
+            raise NotesError("invalid-content")
+        # Reject lone surrogate and other encoding errors before SQLite binding.
+        try:
+            title.encode("utf-8")
+            body.encode("utf-8")
+        except UnicodeError:
+            raise NotesError("invalid-content") from None
+
+    def list(self, query="", trashed=False):
+        if type(query) is not str or len(query) > MAX_TITLE or type(trashed) is not bool:
+            raise NotesError("invalid-query")
+        rows = self.db.execute(
+            "SELECT id,title,revision,updated,trashed FROM notes WHERE trashed=? ORDER BY updated DESC,id LIMIT ?",
+            (int(trashed), MAX_NOTES + 1)).fetchall()
+        if len(rows) > MAX_NOTES:
+            raise NotesError("limit")
+        needle = query.casefold()
+        return [dict(row) for row in rows if needle in row["title"].casefold()]
+
+    def get(self, note_id):
+        self._id(note_id)
+        row = self.db.execute(
+            "SELECT id,title,body,revision,updated,trashed FROM notes WHERE id=?", (note_id,)).fetchone()
+        if row is None:
+            raise NotesError("not-found")
+        return dict(row)
+
+    def save(self, note_id, revision, title, body):
+        self._content(title, body)
+        if note_id == "":
+            if type(revision) is not int or revision != 0:
+                raise NotesError("invalid-revision")
+            return self._insert(title, body)
+        self._id(note_id)
+        self._revision(revision)
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            result = self.db.execute(
+                "UPDATE notes SET title=?,body=?,revision=revision+1,updated=? WHERE id=? AND revision=? AND trashed=0",
+                (title, body, time.time_ns(), note_id, revision))
+            if result.rowcount != 1:
+                raise NotesError("stale-revision")
+            snapshot = self.get(note_id)
+            self.db.execute("COMMIT")
+            return snapshot
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
+
+    def _insert(self, title, body):
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            if self.db.execute("SELECT count(*) FROM notes").fetchone()[0] >= MAX_NOTES:
+                raise NotesError("limit")
+            note_id = uuid.uuid4().hex
+            self.db.execute(
+                "INSERT INTO notes VALUES (?,?,?,?,?,0)",
+                (note_id, title, body, 1, time.time_ns()))
+            snapshot = self.get(note_id)
+            self.db.execute("COMMIT")
+            return snapshot
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
+
+    def set_trashed(self, note_id, revision, trashed):
+        self._id(note_id)
+        self._revision(revision)
+        if type(trashed) is not bool:
+            raise NotesError("invalid-value")
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            result = self.db.execute(
+                "UPDATE notes SET trashed=?,revision=revision+1,updated=? WHERE id=? AND revision=? AND trashed=?",
+                (int(trashed), time.time_ns(), note_id, revision, int(not trashed)))
+            if result.rowcount != 1:
+                raise NotesError("stale-revision")
+            snapshot = self.get(note_id)
+            self.db.execute("COMMIT")
+            return snapshot
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
