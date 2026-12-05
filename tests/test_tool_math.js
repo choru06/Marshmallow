@@ -415,6 +415,14 @@ test("direct percentage scales both original pixel axes and reports rounding", (
         assert.equal(result.rounded,rounded);
     }
     assert.equal(math.scaleSize(3,5,50).exact,"1.5 × 2.5");
+    // A decimal percentage whose exact product ends in .5 must round up, as
+    // the detail line says; the float product falls just below it.
+    for (const [w,scale,expected] of [[125,129.2,162],[375,9.2,35],[250,128.2,321]]) {
+        const result = math.scaleSize(w,w,scale);
+        assert.equal(result.width,expected,w + " × " + scale + "%");
+        assert.equal(result.height,expected);
+    }
+    assert.equal(math.scaleSize(125,125,129.2).exact,"161.5 × 161.5");
     assert.equal(math.scaleSize(1080,1920,125).scale,"125");
     assert.equal(math.scaleSize(10000000,10000000,0.00001).scale,"0.00001");
 });

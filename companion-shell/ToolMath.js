@@ -180,7 +180,11 @@ function scaleSize(widthText, heightText, scaleText) {
     var percentage = number(unitless(scaleText, /%$/));
     if (percentage === null || percentage <= 0)
         return failure("배율은 0보다 큰 숫자로 입력하세요.");
-    var exactW = width * percentage / 100, exactH = height * percentage / 100;
+    // A decimal percentage leaves a product such as 161.49999999999997 for
+    // an exact 161.5. Settle it at the 12 digits format() shows, so rounding
+    // and the range check agree with the value the user reads.
+    function settled(n) { return Number((n * percentage / 100).toPrecision(12)); }
+    var exactW = settled(width), exactH = settled(height);
     if (![exactW, exactH].every(function(n) { return n >= 0.5 && n <= 10000000; }))
         return failure("계산된 크기가 1~10,000,000 px 범위를 벗어납니다.");
     var w = Math.round(exactW), h = Math.round(exactH), divisor = gcd(width, height);
