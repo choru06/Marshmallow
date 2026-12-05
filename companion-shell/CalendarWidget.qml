@@ -2,6 +2,8 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import Quickshell
+import "CivilDate.js" as CivilDate
 
 // A local month calendar. Only the selected date joins the Tab order; arrow
 // keys move by day/week and Page Up/Down move by month (Shift moves by year).
@@ -28,12 +30,25 @@ FocusScope {
     readonly property date firstCell: dateAtNoon(year, month, 1 - leadingDays)
     readonly property int selectedIndex: leadingDays + selectedDate.getDate() - 1
     readonly property alias gridViewport: dates
+    readonly property var selectedCivil: CivilDate.fromLocalDate(selectedDate)
+    readonly property string selectedIso: CivilDate.formatIso(selectedCivil)
+    readonly property string relativeDay: CivilDate.relativeDayLabel(CivilDate.fromLocalDate(today), selectedCivil)
+    property string copyMessage: ""
+    readonly property bool browsing: !followingToday
     // 7 × 44 px fits the control centre at 1280×800; wider panels stretch cells.
     // Narrow desktop cards may lower this so all seven days fit without scrolling.
     property int minimumCell: 44
     implicitHeight: layout.implicitHeight
     signal dateSelected(date value)
 
+    Timer { id: copyReset; interval: 1800; onTriggered: calendar.copyMessage = "" }
+    function copySelected() {
+        if (!browsing || !selectedIso) return false;
+        Quickshell.clipboardText = selectedIso;
+        copyMessage = "복사함 · " + selectedIso;
+        copyReset.restart();
+        return true;
+    }
     function dateAtNoon(year, month, day) {
         const result = new Date(0);
         result.setFullYear(year, month, day);
@@ -67,6 +82,7 @@ FocusScope {
     function select(value, focusDate, anchorDay) {
         if (!(value instanceof Date) || !Number.isFinite(value.getTime()) || value.getFullYear() < 1 || value.getFullYear() > 9999) return false;
         monthAnchorDay = Number.isInteger(anchorDay) && anchorDay >= 1 && anchorDay <= 31 ? anchorDay : value.getDate();
+        copyMessage = "";
         followingToday = false;
         selectedDate = dateAtNoon(value.getFullYear(), value.getMonth(), value.getDate());
         dateSelected(selectedDate);
@@ -90,6 +106,11 @@ FocusScope {
     }
     function moveDay(amount) { select(dateAtNoon(year, month, selectedDate.getDate() + amount), true); }
     function handleDateKey(event) {
+        if (event.key === Qt.Key_C && event.modifiers === Qt.ControlModifier && browsing) {
+            event.accepted = true;
+            if (!event.isAutoRepeat) copySelected();
+            return;
+        }
         if (event.key === Qt.Key_Left) moveDay(-1);
         else if (event.key === Qt.Key_Right) moveDay(1);
         else if (event.key === Qt.Key_Up) moveDay(-7);
@@ -241,32 +262,83 @@ FocusScope {
                 }
             }
         }
-        RowLayout {
+        GridLayout {
+            id: selectionRow
             objectName: "calendarSelectionRow"
-            // Today is already shown everywhere; name a date only once one is picked.
-            visible: !calendar.sameDate(calendar.selectedDate, calendar.today)
+            readonly property bool narrow: calendar.width < 240
+            columns: narrow ? 2 : 3
+            // Keep the default calendar compact; explicitly selecting any
+            // date (including today) opens the useful selection actions.
+            visible: calendar.browsing
             Layout.fillWidth: true
-            Layout.minimumHeight: 48
-            spacing: 8
-            Text {
-                objectName: "calendarSelectedDate"
+            columnSpacing: 8
+            rowSpacing: 4
+            ColumnLayout {
+                Layout.row: 0
+                Layout.column: 0
+                Layout.columnSpan: selectionRow.narrow ? 2 : 1
                 Layout.fillWidth: true
-                text: calendar.dateLabel(calendar.selectedDate)
-                textFormat: Text.PlainText
-                wrapMode: Text.Wrap
-                color: calendar.theme.secondary
-                font.family: calendar.theme.fontFamily
-                font.pixelSize: calendar.theme.typeScale.caption + 1
+                Layout.minimumWidth: 0
+                spacing: 2
+                Text {
+                    objectName: "calendarSelectedDate"
+                    Layout.fillWidth: true
+                    text: calendar.dateLabel(calendar.selectedDate)
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    color: calendar.theme.secondary
+                    font.family: calendar.theme.fontFamily
+                    font.pixelSize: calendar.theme.typeScale.caption + 1
+                }
+                Text {
+                    objectName: "calendarRelativeDay"
+                    Layout.fillWidth: true
+                    text: calendar.relativeDay
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    color: calendar.theme.ink
+                    font.family: calendar.theme.fontFamily
+                    font.pixelSize: calendar.theme.typeScale.caption + 1
+                    font.weight: Font.DemiBold
+                }
+                Text {
+                    objectName: "calendarCopyStatus"
+                    Layout.fillWidth: true
+                    visible: text !== ""
+                    text: calendar.copyMessage
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    color: calendar.theme.secondary
+                    font.family: calendar.theme.fontFamily
+                    font.pixelSize: calendar.theme.typeScale.caption
+                    Accessible.role: Accessible.StaticText
+                }
             }
             TouchButton {
                 id: todayButton
                 objectName: "calendarToday"
+                Layout.row: selectionRow.narrow ? 1 : 0
+                Layout.column: selectionRow.narrow ? 0 : 1
+                Layout.fillWidth: selectionRow.narrow
                 theme: calendar.theme
                 baseHeight: 48
                 plain: true
                 text: "오늘"
                 label: "오늘로 돌아가기"
                 onClicked: calendar.showToday()
+            }
+            TouchButton {
+                objectName: "calendarCopyDate"
+                Layout.row: selectionRow.narrow ? 1 : 0
+                Layout.column: selectionRow.narrow ? 1 : 2
+                Layout.fillWidth: selectionRow.narrow
+                theme: calendar.theme
+                baseHeight: 48
+                plain: true
+                text: "복사"
+                label: calendar.selectedIso + " 날짜 복사 (Ctrl+C)"
+                enabled: calendar.selectedIso !== ""
+                onClicked: calendar.copySelected()
             }
         }
     }

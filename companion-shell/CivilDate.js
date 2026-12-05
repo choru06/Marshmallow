@@ -83,6 +83,14 @@ function difference(from, to) {
     return first === null || last === null ? null : last - first;
 }
 
+
+// Calendar distance in civil days, not elapsed hours. Midnight and DST do
+// not change the number of calendar dates between the two endpoints.
+function relativeDayLabel(from, to) {
+    var days = difference(from, to);
+    return days === null ? "" : days === 0 ? "오늘" : Math.abs(days) + (days > 0 ? "일 후" : "일 전");
+}
+
 function addDays(value, amount) {
     var number = dayNumber(value);
     return number === null || !Number.isInteger(amount) ? null : fromDayNumber(number + amount);
