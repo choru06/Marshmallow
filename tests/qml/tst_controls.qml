@@ -1526,6 +1526,11 @@ Item {
             keyClick(Qt.Key_Escape);
             verify(picker.activeFocus);
             verify(!picker.expanded);
+            const stale = controls.sourceChoiceRows[1];
+            const replacement = {id:52, description:"새 USB 마이크"};
+            pipewire.sourceNodes = [internal, replacement];
+            compare(controls.sourceChoiceNode(stale), null, "old delegate must not target reused device ID");
+            compare(controls.sourceChoiceNode(controls.sourceChoiceRows[1]), replacement);
             pipewire.sourceNodes = [];
             tryCompare(picker, "visible", false);
         }

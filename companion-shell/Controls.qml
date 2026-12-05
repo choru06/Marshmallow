@@ -38,6 +38,20 @@ Item {
     // The independent session shares VolumeState across all outputs.
     readonly property var sourceChoices: stateModel.standaloneMode === true && microphoneState
         && Array.isArray(microphoneState.sourceNodes) ? microphoneState.sourceNodes : []
+    // Repeater's modelData may be converted through a QVariant map. Carry a
+    // snapshot index and revision, then resolve the original live object
+    // rather than comparing a copied delegate value with the provider.
+    property int sourceChoiceRevision: 0
+    onSourceChoicesChanged: sourceChoiceRevision++
+    readonly property var sourceChoiceRows: sourceChoices.map((node, index) => ({
+        id: node.id, index: index, revision: sourceChoiceRevision
+    }))
+    function sourceChoiceNode(row) {
+        if (!row || row.revision !== sourceChoiceRevision || !Number.isInteger(row.index)
+                || row.index < 0 || row.index >= sourceChoices.length) return null;
+        const node = sourceChoices[row.index];
+        return node && node.id === row.id ? node : null;
+    }
     readonly property var activeSource: microphoneState
         ? sourceChoices.find(node => node === microphoneState.source) || null : null
     readonly property bool sourceSelectionBusy: stateModel.standaloneMode === true && !!microphoneState
@@ -1728,22 +1742,24 @@ Item {
                             Accessible.role: Accessible.StaticText
                         }
                         Repeater {
-                            model: sourcePicker.expanded ? controls.sourceChoices : []
+                            model: sourcePicker.expanded ? controls.sourceChoiceRows : []
                             DrawerRow {
                                 id: input
                                 required property var modelData
                                 objectName: "audioInput_" + (modelData ? modelData.id : "")
-                                text: controls.sourceName(modelData)
-                                current: !!modelData && modelData === controls.activeSource
+                                readonly property var sourceNode: controls.sourceChoiceNode(modelData)
+                                text: controls.sourceName(sourceNode)
+                                current: !!sourceNode && sourceNode === controls.activeSource
                                 status: current ? "사용 중" : ""
-                                enabled: !!modelData && !controls.sourceSelectionBusy
+                                enabled: !!sourceNode && !controls.sourceSelectionBusy
                                 Accessible.role: Accessible.RadioButton
                                 Accessible.checkable: true
                                 Accessible.checked: current
                                 onClicked: {
-                                    if (!sourcePicker.expanded || !modelData || !controls.microphoneState) return;
+                                    const node = controls.sourceChoiceNode(modelData);
+                                    if (!sourcePicker.expanded || !node || !controls.microphoneState) return;
                                     if (activeFocus) sourcePicker.forceActiveFocus(focusReason);
-                                    controls.microphoneState.selectSource(modelData);
+                                    controls.microphoneState.selectSource(node);
                                 }
                                 Keys.onEscapePressed: event => {
                                     event.accepted = true;
