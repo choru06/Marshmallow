@@ -168,6 +168,27 @@ function resize(widthText, heightText, targetText, axis) {
             scale: format(Math.round(target / (axis === "width" ? width : height) * 10000) / 100)};
 }
 
+// Fit inside a bounding rectangle without cropping. Integer cross-products
+// choose the limiting axis exactly (each product is at most 10^14).
+function fitSize(widthText, heightText, maxWidthText, maxHeightText, allowUpscale) {
+    var width = number(widthText), height = number(heightText);
+    var maxWidth = number(maxWidthText), maxHeight = number(maxHeightText);
+    if (![width, height, maxWidth, maxHeight].every(function(n) { return n !== null && Number.isInteger(n) && n >= 1 && n <= 10000000; }))
+        return failure("크기는 1~10,000,000 사이의 정수로 입력하세요.");
+    if (typeof allowUpscale !== "boolean") return failure("확대 여부를 선택하세요.");
+    var result, limitingAxis;
+    if (!allowUpscale && width <= maxWidth && height <= maxHeight) {
+        result = resize(width, height, width, "width");
+        limitingAxis = "original";
+    } else {
+        limitingAxis = maxWidth * height <= maxHeight * width ? "width" : "height";
+        result = resize(width, height, limitingAxis === "width" ? maxWidth : maxHeight, limitingAxis);
+    }
+    if (!result.ok) return result;
+    result.limitingAxis = limitingAxis;
+    return result;
+}
+
 function percent(baseText, amountText, mode) {
     var base = number(baseText), amount = number(amountText);
     if (base === null) return failure(numberError(baseText));
