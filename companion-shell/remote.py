@@ -24,7 +24,7 @@ import time
 sys.dont_write_bytecode = True
 
 ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-OUTPUT_HEADER = re.compile(r"^Output:\s+\d+\s+([A-Za-z0-9._-]+)\s+")
+OUTPUT_HEADER = re.compile(r"^Output:\s+\d+\s+([A-Za-z0-9._-]+)(?:[ \t]+([A-Za-z0-9._:-]{1,128})(?=[ \t]*$))?(?=[ \t]|$)")
 ACTIVE_MODE = re.compile(r"\b(\d{3,5})x(\d{3,5})@[0-9.]+\*")
 GEOMETRY_RE = re.compile(r"Geometry:\s*(-?\d+),(-?\d+)\s+(\d+)x(\d+)")
 SCALE_RE = re.compile(r"Scale:\s*([0-9]+(?:\.[0-9]+)?)")
@@ -219,6 +219,7 @@ def parse_kscreen_outputs(text):
             name = header.group(1)
             current = {
                 "output": name,
+                "outputIdentity": header.group(2) or "",
                 "label": name,
                 "enabled": False,
                 "connected": False,
@@ -276,7 +277,8 @@ def parse_kscreen_outputs(text):
         elif stripped.startswith("Brightness control:"):
             m = BRIGHTNESS_RE.search(stripped)
             if m:
-                current["brightness"] = int(m.group(1))
+                value = int(m.group(1))
+                current["brightness"] = value if 0 <= value <= 100 else None
     if current and current["enabled"]:
         outputs.append(current)
     outputs.sort(key=lambda item: (0 if item["primary"] else 1, item["priority"], item["output"]))
@@ -360,16 +362,22 @@ def run_cmd_stdout(args, *, env=None, timeout=4):
         return ""
 
 
+def read_kscreen_outputs():
+    doctor = shutil.which("kscreen-doctor")
+    if not doctor:
+        return []
+    return parse_kscreen_outputs(run_cmd_stdout(
+        [doctor, "-o"], env={**os.environ, "LC_ALL": "C"}, timeout=4,
+    ))
+
+
 def detect_monitors():
-    c_env = {**os.environ, "LC_ALL": "C"}
-    kscreen_out = ""
-    if shutil.which("kscreen-doctor"):
-        kscreen_out = run_cmd_stdout(["kscreen-doctor", "-o"], env=c_env, timeout=4)
+    kscreen = read_kscreen_outputs()
     sdl_out = ""
     if shutil.which("sdl-freerdp3"):
         sdl_env = {**os.environ, "SDL_VIDEODRIVER": "wayland"}
         sdl_out = run_cmd_stdout(["sdl-freerdp3", "/list:monitor"], env=sdl_env, timeout=4)
-    return merge_monitors(parse_kscreen_outputs(kscreen_out), parse_sdl_monitors(sdl_out))
+    return merge_monitors(kscreen, parse_sdl_monitors(sdl_out))
 
 
 def secret_lookup(server, field):
@@ -556,6 +564,43 @@ def cmd_probe():
     }
 
 
+def current_brightness_output(target):
+    """Read the same enabled, connected output; never guess by connector alone."""
+    identity = target.get("outputIdentity")
+    name = target.get("output")
+    if not identity or not name or not OUTPUT_NAME_RE.fullmatch(name):
+        return None
+    matches = [out for out in read_kscreen_outputs() if out["output"] == name]
+    if len(matches) != 1:
+        return None
+    current = matches[0]
+    if (current.get("outputIdentity") != identity or not current.get("connected")
+            or not current.get("enabled") or current.get("brightness") is None):
+        return None
+    return current
+
+
+def apply_brightness(target, wanted):
+    """Only acquire brightness ownership after a fresh read and successful write."""
+    current = current_brightness_output(target)
+    if current is None or current.get("hdr") == "enabled":
+        return None
+    original = current["brightness"]
+    if wanted >= original or not set_output_brightness(target["output"], wanted):
+        return None
+    return original
+
+
+def restore_brightness(target, original, applied):
+    """Best-effort compare before restore; no atomic compare-and-set in KScreen."""
+    current = current_brightness_output(target)
+    if current is None:
+        return "unverified"
+    if current["brightness"] != applied:
+        return "changed"
+    return "restored" if set_output_brightness(target["output"], original) else "failed"
+
+
 def read_stdin_json():
     raw = os.environ.pop("MARSHMALLOW_RDP_PAYLOAD", "")
     if not raw.strip() and not sys.stdin.isatty():
@@ -675,17 +720,15 @@ def cmd_connect():
     target_output = target["output"] if target else ""
     if (profile["hdrCompensate"] and target and target.get("hdr") != "enabled"
             and target.get("brightness") is not None):
-        current_brightness = int(target["brightness"])
         wanted_brightness = int(profile["hdrBrightness"])
-        if wanted_brightness < current_brightness:
-            if set_output_brightness(target_output, wanted_brightness):
-                original_brightness = current_brightness
-                applied_brightness = wanted_brightness
+        original_brightness = apply_brightness(target, wanted_brightness)
+        if original_brightness is not None:
+            applied_brightness = wanted_brightness
 
     process = None
     stderr_chunks = deque(maxlen=16)
     stderr_reader = None
-    brightness_restored = False
+    brightness_restore_status = "not-applied"
     try:
         emit({
             "event": "connecting",
@@ -750,7 +793,7 @@ def cmd_connect():
             stop_child(process)
         finally:
             if original_brightness is not None and target_output:
-                brightness_restored = set_output_brightness(target_output, original_brightness)
+                brightness_restore_status = restore_brightness(target, original_brightness, applied_brightness)
             if stderr_reader is not None:
                 # A descendant might retain the pipe; cleanup must stay bounded.
                 stderr_reader.join(timeout=2)
@@ -760,14 +803,20 @@ def cmd_connect():
         ok, code, message = True, "disconnected", "원격 연결을 종료했습니다."
     else:
         ok, code, message = explain_exit(exit_code, stderr_text)
+    brightness_restored = brightness_restore_status == "restored"
     if brightness_restored:
         message = f"{message} 화면 밝기를 {original_brightness}%로 복원했습니다."
+    elif brightness_restore_status == "changed":
+        message = f"{message} 변경된 화면 밝기는 유지했습니다."
+    elif brightness_restore_status in ("unverified", "failed"):
+        message = f"{message} 화면 밝기를 복원하지 못했습니다. 밝기 설정을 확인하세요."
     emit({
         "event": "finished",
         "ok": ok,
         "code": code,
         "message": message,
         "brightnessRestored": brightness_restored,
+        "brightnessRestoreStatus": brightness_restore_status,
     })
     return 0 if ok else 1
 

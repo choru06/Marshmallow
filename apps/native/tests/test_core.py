@@ -34,6 +34,31 @@ class CalculatorTests(unittest.TestCase):
             self.assertEqual(calculate(first["text"]), first)
 
 
+    def test_percent_postfix(self):
+        for expression, expected in [
+            ("10%", "0.1"), ("200×10%", "20"), ("200×(1-15%)", "170"),
+            ("200+10%", "200.1"), ("(20+5)%", "0.25"), ("-25%", "-0.25"),
+            ("50%+25%", "0.75"), ("1/50%", "2"), ("２５％", "0.25"),
+            ("1e2%", "1"), ("0%", "0"), ("100%×100%", "1"),
+            ("1e-118%", "1E-120"), ("1e120%", "1E+118"),
+        ]:
+            with self.subTest(expression=expression):
+                result = calculate(expression)
+                self.assertEqual(result, dict(ok=True, text=expected, error=""))
+                self.assertEqual(calculate(result["text"]), result)
+
+    def test_percent_rejects_invalid_and_out_of_range(self):
+        for expression in ["%", "%10", "10%%", "10%2", "10%(2)", "1+%", "1/0%",
+                           "1e-119%", "1e121%", "(1e120*10)%", "10%" + " " * 126]:
+            with self.subTest(expression=expression):
+                result = calculate(expression)
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["text"], "")
+                self.assertTrue(result["error"])
+        self.assertEqual(calculate("1/0%")['error'], "0으로 나눌 수 없습니다.")
+        self.assertEqual(calculate("1e-119%")['error'], "계산 범위를 벗어났습니다.")
+
+
 class ThemeTests(unittest.TestCase):
     def test_shell_preferences_are_read_only_and_whitelisted(self):
         with tempfile.TemporaryDirectory() as directory:

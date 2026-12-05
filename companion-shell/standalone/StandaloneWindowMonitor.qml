@@ -3,6 +3,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import "StandaloneLogic.js" as Logic
+import "../SystemMetricFeed.js" as MetricFeed
 
 QtObject {
     id: monitor
@@ -20,8 +21,12 @@ QtObject {
     property var radioControls: ({})
     readonly property var deviceFields: Object.assign({}, Logic.deviceFields(deviceRecords), nativeFields)
     property var nativeFields: ({})
+    // Observations only; lockedHint must never authorize a power action.
+    readonly property var sessionLifecycle: nativeFields.sessionLifecycle || null
     readonly property var appIds: ready ? snapshot.appIds : []
     readonly property var appCounts: ready ? snapshot.appCounts : ({})
+    // Apps with a window asking for attention, for the app bar.
+    readonly property var attentionIds: ready ? snapshot.attentionIds : []
     readonly property var windows: ready ? snapshot.windows.map(row => Object.assign({}, row, {output: row.output || Logic.outputForGeometry(row.geometry, Quickshell.screens)})) : []
     readonly property var capabilities: ready ? snapshot.capabilities : []
     property var workspaceRows: []
@@ -90,6 +95,13 @@ QtObject {
         if (!radioBusy) complete(false, message);
     }
     function updateDevice(value) {
+        if (value.service === "system-metrics") {
+            // Keep explicit null on failure, even while legacy diagnostics drain.
+            const fields = Object.assign({}, nativeFields);
+            fields.systemMetrics = MetricFeed.decodeRecord(value);
+            nativeFields = fields;
+            return;
+        }
         if (["backlight", "power-capabilities", "session-services"].includes(value.service)) {
             const fields = Object.assign({}, nativeFields);
             const v = value.value;
@@ -207,6 +219,15 @@ QtObject {
         if (value && value.kind === "display") {
             idleInhibitAvailable = value.version === 1 && value.idleInhibitAvailable === true;
             displayRecords = Logic.decodeDisplayService(value);
+            return;
+        }
+        if (value && value.kind === "session-lifecycle") {
+            const fields = Object.assign({}, nativeFields);
+            delete fields.sessionLifecycle;
+            if (value.version === 1 && value.available === true
+                    && ["active", "preparingForSleep", "lockedHint"].every(key => typeof value[key] === "boolean"))
+                fields.sessionLifecycle = {active:value.active, preparingForSleep:value.preparingForSleep, lockedHint:value.lockedHint};
+            nativeFields = fields;
             return;
         }
         if (value && value.kind === "device") { updateDevice(value); return; }

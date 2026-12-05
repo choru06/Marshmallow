@@ -209,6 +209,60 @@ Item {
             compare(theme.settingsWritable, false);
             compare(TestFileStore.files[path], "{oops");
         }
+        function test_backup_probe_failure_is_not_no_backup_and_can_be_retried() {
+            const theme = config("{oops");
+            const page = createTemporaryObject(cardFactory, root, {theme: theme});
+            const card = findChild(page, "settingsRecovery");
+            const status = findChild(card, "settingsRecoveryStatus");
+            const retry = findChild(card, "retryRecoveryStatus");
+            compare(theme.rescueStatus, "checking");
+            verify(!retry.enabled);
+            verify(status.text.includes("확인 중"));
+            reply(theme, 1, {ok:false,error:"offline"});
+            compare(theme.rescueStatus, "failed");
+            verify(status.text.includes("확인하지 못했습니다"));
+            verify(retry.enabled);
+            verify(!findChild(card,"restoreLastGood").visible);
+            mouseClick(retry);
+            compare(rescueOf(theme).command[4],"status");
+            verify(!theme.refreshRescueStatus(),"duplicate probe rejected");
+            reply(theme, 0, {ok:true,lastGood:false});
+            compare(theme.rescueStatus,"unavailable");
+            verify(status.text.includes("찾지 못했습니다"));
+            mouseClick(retry);
+            reply(theme, 0, {ok:true,lastGood:true,savedAt:"2026-12-05 10:00"});
+            compare(theme.rescueStatus,"available");
+            verify(findChild(card,"restoreLastGood").visible);
+            verify(status.text.includes("2026-12-05 10:00"));
+            compare(theme.settingsWritable,false);
+            compare(TestFileStore.writes.length,0);
+            compare(TestFileStore.files[path],"{oops");
+            page.destroy();
+            wait(0);
+        }
+        function test_restore_missing_reload_never_enables_settings_writes() {
+            const theme = config("{oops");
+            reply(theme,0,{ok:true,lastGood:true});
+            verify(theme.restoreLastGood());
+            TestFileStore.files = {};
+            reply(theme,0,{ok:true,path:path+".broken-fixture"});
+            tryCompare(theme,"rescueBusy",false);
+            compare(theme.rescueStatus,"failed");
+            verify(theme.settingsQuarantined);
+            compare(theme.settingsWritable,false);
+            verify(theme.settingsMessage.includes("다시 읽지 못했습니다"));
+            compare(theme.setOption("memo","아직 저장하면 안 됨"),false);
+            compare(TestFileStore.writes.length,0);
+            verify(theme.refreshRescueStatus());
+            reply(theme,0,{ok:true,lastGood:true});
+            verify(theme.restoreLastGood());
+            const files = {};
+            files[path] = precious;
+            TestFileStore.files = files;
+            reply(theme,0,{ok:true,path:path+".broken-fixture"});
+            tryCompare(theme,"settingsWritable",true);
+            compare(theme.memo,"소중한 메모");
+        }
         function test_restore_last_good_reloads_the_backup() {
             const theme = config("");
             reply(theme, 0, {ok: true, lastGood: true, savedAt: "2026-12-03 10:00", broken: 0});

@@ -377,7 +377,11 @@ FocusScope {
         Frame {
             title: "습관"
             widgetId: "habit"
-            HabitWidget { Layout.fillWidth: true; theme: board.theme }
+            HabitWidget {
+                Layout.fillWidth: true
+                theme: board.theme
+                onResetRequested: board.openWidgetSettings("widgetHabitReset")
+            }
         }
     }
     Component {

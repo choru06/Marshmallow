@@ -25,7 +25,8 @@
 
 ## 프로젝트에 적용할 기준
 
-- Linux, KDE Plasma 6, Wayland, Quickshell과 Qt 6 QML을 기준으로 작업합니다. 이 저장소를 일반적인 웹 앱이나 CMake 기반 앱으로 전환하지 않습니다.
+- Linux, Wayland, Quickshell과 Qt 6 QML의 **독립 세션**(`companion-shell/standalone/`, Rust 데몬)을 기준으로 작업합니다. 이 저장소를 일반적인 웹 앱이나 CMake 기반 앱으로 전환하지 않습니다.
+- KDE Plasma 6 지원은 곧 제거할 예정입니다. 새 기능은 독립 세션 경로(`StandaloneWindowMonitor.qml`, `StandaloneLogic.js`, 데몬 백엔드)에서 먼저 구현하고 검증합니다. Plasma 전용 경로(`window-state/`, KWin 스크립트)를 새로 만들지 않으며, 기존 Plasma 코드는 제거를 요청받기 전까지 동작을 유지합니다.
 - UI는 `docs/DESIGN.ko.md`, `source/design.json` 및 기존 QML 토큰·컴포넌트를 재사용합니다. 한글 가독성, 가로·세로 화면, 최소 48×48 논리 px의 주요 터치 영역, 키보드 포커스, 움직임 줄이기를 확인합니다.
 - 디저트 재질과 말랑한 모션은 제품의 의도입니다. 범용 디자인 지침만을 이유로 제거하거나 새로운 서체·토큰 체계로 대체하지 않습니다. 성능 개선은 측정으로 판단합니다.
 - QML 테스트 위치는 `tests/qml/tst_*.qml`입니다. 기존 Quickshell 대역과 `tests/shell_components.py` 실행기를 재사용합니다. 다른 테스트 프레임워크나 CMake 설정을 추가하기 전에 기존 구성을 확인합니다.
@@ -40,4 +41,4 @@
 - Rust: `cargo test --locked --manifest-path companion-shell/standalone/rust/Cargo.toml`
 - Python·설치 관련 검사는 `CONTRIBUTING.md`와 변경 대상의 CI를 확인합니다.
 
-Qt offscreen·대역 기반 검사, 가상 Wayland 세션, 실기기 결과를 구분합니다. 런타임이 없어 실행하지 못한 검사를 통과로 보고하지 않습니다.
+Qt offscreen·대역 기반 검사, 가상 Wayland 세션(중첩 Hyprland 등 독립 세션 컴포지터), 실기기 결과를 구분합니다. 런타임이 없어 실행하지 못한 검사를 통과로 보고하지 않습니다.

@@ -470,6 +470,53 @@ Item {
             weather.tick();
             compare(network.requests.length, 3, "back to the 30-minute cadence");
         }
+        function test_wake_rechecks_before_offline_retry_deadline_data() {
+            return [{tag: "resume", backward: false, tick: false},
+                    {tag: "clock-tick", backward: false, tick: true},
+                    {tag: "clock-backward", backward: true, tick: false}];
+        }
+        function test_wake_rechecks_before_offline_retry_deadline(row) {
+            selectSaved();
+            network.respond(0, forecast(0, 12));
+            // Simulate exhausted ordinary retry attempts without waiting.
+            weather.retryStep = weather.retryDelays.length - 1;
+            verify(weather.refresh());
+            network.respond(1, {error: true}, 503);
+            const offline = findChild(weather, "weatherOfflineRetry");
+            const quick = findChild(weather, "weatherWakeRetry");
+            compare(offline.interval, 1800000);
+            verify(offline.running);
+            verify(!weather.refreshIfDue(), "ordinary visibility respects backoff");
+            compare(network.requests.length, 2);
+            if (row.backward) {
+                weather.lastTickAt = Date.now() + 3600000;
+                weather.lastSuccessAt = Date.now() + 3600000;
+                weather.nextRetryAt = Date.now() + 5400000;
+            } else {
+                weather.lastTickAt = Date.now() - 5 * 60000;
+            }
+            verify(weather.nextRetryAt > Date.now());
+            if (row.tick) weather.tick();
+            else verify(weather.refreshIfDue());
+            compare(network.requests.length, 3, "wake gets one immediate attempt");
+            verify(!offline.running);
+            verify(!weather.refreshIfDue(), "in-flight request is not duplicated");
+            network.respond(2, {error: true}, 503);
+            verify(quick.running);
+            compare(quick.interval, 20000);
+            weather.tick();
+            verify(!weather.refreshIfDue(), "wake retry budget remains bounded");
+            compare(network.requests.length, 3);
+            quick.stop();
+            quick.triggered();
+            compare(network.requests.length, 4);
+            network.respond(3, forecast(1, 17));
+            compare(weather.data.temperature, 17);
+            compare(weather.nextRetryAt, 0);
+            compare(weather.wakeRetry, -1);
+            verify(!quick.running);
+            verify(!weather.refreshIfDue(), "success restores normal cadence");
+        }
         function test_offline_failures_back_off_and_a_success_restores_regular_cadence() {
             selectSaved();
             network.respond(0, forecast(0, 12));

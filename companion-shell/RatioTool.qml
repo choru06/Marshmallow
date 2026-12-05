@@ -9,7 +9,11 @@ ToolPage {
     required property var theme
     signal copyRequested(string text)
     property string axis: "width"
-    readonly property var result: MathTools.resize(sourceWidth.text, sourceHeight.text, targetSize.text, axis)
+    property bool allowUpscale: false
+    readonly property bool fitting: axis === "fit"
+    readonly property var result: fitting
+        ? MathTools.fitSize(sourceWidth.text, sourceHeight.text, maxWidth.text, maxHeight.text, allowUpscale)
+        : MathTools.resize(sourceWidth.text, sourceHeight.text, targetSize.text, axis)
     readonly property var percentage: MathTools.percent(percentBase.text, percentAmount.text, percentMode.currentValue || "part")
 
     ToolLabel { theme: tool.theme; text: "원래 크기 (가로 × 세로)" }
@@ -51,21 +55,48 @@ ToolPage {
         ToolChoice {
             objectName: "ratioAxis"
             theme: tool.theme
-            label: "새 크기의 기준 축"
-            Layout.fillWidth: false
+            label: "새 크기의 계산 방식"
+            Layout.fillWidth: tool.fitting
             Layout.preferredWidth: 128
-            model: [{id: "width", label: "가로"}, {id: "height", label: "세로"}]
-            currentIndex: tool.axis === "width" ? 0 : 1
-            onActivated: index => tool.axis = index === 0 ? "width" : "height"
+            model: [{id: "width", label: "가로"}, {id: "height", label: "세로"}, {id: "fit", label: "영역 맞춤"}]
+            currentIndex: tool.axis === "width" ? 0 : tool.axis === "height" ? 1 : 2
+            onActivated: index => tool.axis = ["width", "height", "fit"][index]
         }
         ToolField {
             id: targetSize
             objectName: "ratioTarget"
+            visible: !tool.fitting
             theme: tool.theme
             label: tool.axis === "width" ? "새 가로 (px)" : "새 세로 (px)"
             text: "1280"
             inputMethodHints: Qt.ImhDigitsOnly
         }
+    }
+    ColumnLayout {
+        Layout.fillWidth: true
+        visible: tool.fitting
+        spacing: 8
+        ToolLabel { theme: tool.theme; text: "최대 크기 (가로 × 세로)" }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            ToolField { id: maxWidth; objectName: "ratioMaxWidth"; theme: tool.theme; label: "최대 가로 (px)"; text: "1024"; inputMethodHints: Qt.ImhDigitsOnly }
+            Text { text: "×"; color: tool.theme.secondary; font.family: tool.theme.fontFamily; font.pixelSize: 20; Accessible.ignored: true }
+            ToolField { id: maxHeight; objectName: "ratioMaxHeight"; theme: tool.theme; label: "최대 세로 (px)"; text: "1024"; inputMethodHints: Qt.ImhDigitsOnly }
+        }
+        TouchButton {
+            objectName: "ratioAllowUpscale"
+            theme: tool.theme
+            Layout.fillWidth: true
+            text: tool.allowUpscale ? "✓ 작은 원본 확대 허용" : "작은 원본 확대 허용"
+            plain: !tool.allowUpscale
+            accent: tool.allowUpscale
+            Accessible.role: Accessible.CheckBox
+            Accessible.checkable: true
+            Accessible.checked: tool.allowUpscale
+            onClicked: tool.allowUpscale = !tool.allowUpscale
+        }
+        ToolLabel { theme: tool.theme; text: "잘라내지 않고 최대 크기 안에 맞춥니다." }
     }
     ToolResult {
         objectName: "ratioResult"
@@ -75,6 +106,8 @@ ToolPage {
         copyValue: valid ? tool.result.text : ""
         error: tool.result.error || ""
         detail: valid ? tool.result.ratio + " · " + tool.result.scale + "%"
+            + (tool.fitting ? " · " + (tool.result.limitingAxis === "original" ? "원본 유지"
+                : tool.result.limitingAxis === "width" ? "가로 기준" : "세로 기준") : "")
             + (tool.result.rounded ? " · " + tool.result.exact + " px에서 반올림" : "") : ""
         onCopyRequested: text => tool.copyRequested(text)
     }

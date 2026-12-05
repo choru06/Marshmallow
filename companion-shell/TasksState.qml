@@ -92,6 +92,26 @@ QtObject {
         next.splice(at, 0, {id: item.id, text: item.text, done: item.done === true});
         return save(next);
     }
+    // A complete snapshot includes both the stable identity and current text.
+    // A newly completed, reopened, edited or removed task invalidates consent.
+    function completedSnapshot() {
+        return currentItems().filter(item => item.done === true)
+            .map(item => ({id: item.id, text: item.text}));
+    }
+    function sameCompleted(snapshot) {
+        const current = completedSnapshot();
+        return Array.isArray(snapshot) && snapshot.length > 0 && current.length === snapshot.length
+            && current.every((item, index) => snapshot[index] && item.id === snapshot[index].id
+                && item.text === snapshot[index].text);
+    }
+    function clearCompleted(snapshot) {
+        if (!sameCompleted(snapshot)) {
+            message = "완료한 할 일이 바뀌었습니다. 다시 확인하세요.";
+            return false;
+        }
+        const ids = new Set(snapshot.map(item => item.id));
+        return save(currentItems().filter(item => !ids.has(item.id)));
+    }
     function remove(id) {
         const values = currentItems();
         if (!values.some(item => item.id === id)) return false;

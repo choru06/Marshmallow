@@ -128,6 +128,21 @@ function addWeekdays(value, amount) {
     return fromDayNumber(number);
 }
 
+// Calendar offsets are computed from the original date in one step. A
+// missing day in the destination month clamps to that month's last day.
+function shiftDate(value, amount, unit) {
+    if (!valid(value) || !Number.isSafeInteger(amount)) return null;
+    if (unit === "day") return addDays(value, amount);
+    if (unit === "weekday") return addWeekdays(value, amount);
+    if (unit === "week") return Math.abs(amount) <= 521722 ? addDays(value, amount * 7) : null;
+    if (unit !== "month" && unit !== "year") return null;
+    if (Math.abs(amount) > (unit === "year" ? 9998 : 119987)) return null;
+    var index = (value.year - 1) * 12 + value.month - 1 + amount * (unit === "year" ? 12 : 1);
+    if (index < 0 || index >= 9999 * 12) return null;
+    var year = Math.floor(index / 12) + 1, month = index % 12 + 1;
+    return {year: year, month: month, day: Math.min(value.day, daysInMonth(year, month))};
+}
+
 function parseDays(text) {
     if (typeof text !== "string") return null;
     // Full-width digits and the minus sign (U+2212) are accepted like the date fields.
