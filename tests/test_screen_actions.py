@@ -98,10 +98,11 @@ def screen_fixture(source):
         block(source, r"^    Connections \{\n        target: scene\.deviceState\b"),
         block(source, r"^    Connections \{\n        target: scene\.standaloneMonitor \? scene\.taskMonitor : null"),
         block(source, r"^    onPageChanged: \{"),
+        block(source, r"^    onVolumeTargetChanged: \{"),
         block(source, r"^    Component\.onDestruction: \{"),
     ])
     declarations = []
-    for name in ("deviceVerbs", "actionQueue", "actionMessage", "pendingSettingTarget",
+    for name in ("deviceVerbs", "actionQueue", "volumeTarget", "device", "actionMessage", "pendingSettingTarget",
                  "wallpaperPicking", "wallpaperPickerMessage", "filePlacePending",
                  "filePlaceMessage", "filePlaceBusy"):
         matches = re.findall(r"^    (?:readonly )?property [^\n]*\b" + name + r": [^\n]+", source, re.MULTILINE)
@@ -200,6 +201,7 @@ QtObject {
         property bool sourceReady: true
         property int micPercent: 45
         property int percent: 30
+        property int defaultSink: 1
         property bool muted: false
         property int writes: 0
         property bool acceptWrite: true
@@ -386,6 +388,24 @@ QtObject {
         self.assertEqual(self.command(self.worker_b),["brightness","50"])
         self.assertEqual(value(self.state,"value")["sound"]["value"],70)
         self.assertEqual(self.worker_a.property("starts"),0)
+
+    def test_output_change_discards_only_queued_absolute_volume(self):
+        self.enable_native_radios()
+        self.a.setProperty("audioState", self.audio)
+        self.b.setProperty("audioState", self.audio)
+        call(self.a, "runAction", "brightness", "80")
+        self.assertTrue(self.state.property("mutationBusy"))
+        call(self.b, "runAction", "volume", "65")
+        call(self.b, "runAction", "brightness", "50")
+        self.assertEqual(value(self.b, "actionQueue"), [["volume", "65"], ["brightness", "50"]])
+        self.audio.setProperty("defaultSink", 2)
+        self.assertEqual(value(self.b, "actionQueue"), [["brightness", "50"]])
+        self.complete(self.worker_a, {"ok": True, "value": {**FULL, "brightness": 80}})
+        self.assertEqual(self.command(self.worker_b), ["brightness", "50"])
+        self.assertEqual(self.audio.property("writes"), 0)
+        self.complete(self.worker_b, {"ok": True, "value": {**FULL, "brightness": 50}})
+        call(self.b, "runAction", "volume", "25")
+        self.assertEqual(self.audio.property("writes"), 1)
 
     def test_paired_device_list_reuses_live_record(self):
         self.enable_native_radios()

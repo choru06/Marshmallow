@@ -2,6 +2,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtTest
+import Quickshell
 import "shell" as Shell
 
 Item {
@@ -340,6 +341,95 @@ Item {
             scene.pinnedEntries = [{entry: button.modelData, pinned: true, running: "firefox"}];
             mouseClick(button);
             compare(scene.launched.running, "firefox");
+        }
+        function test_shortcuts_pages_show_every_pin_without_growing_card() {
+            failOnWarning(/Model size of .* is less than 0/);
+            const original = DesktopEntries.applications;
+            const entries = Array.from({length: 8}, (_, i) => ({
+                id: "test-pinned-" + i, name: "Test App " + i, keywords: [], categories: []
+            }));
+            DesktopEntries.applications = ({values: original.values.concat(entries)});
+            try {
+                theme.pinnedApps = entries.map(entry => entry.id);
+                showCards(["shortcuts"]);
+                const card = findChild(board, "widget-shortcuts");
+                const widget = findChild(card, "widgetShortcuts");
+                const pager = findChild(card, "widgetShortcutsNextPage");
+                tryVerify(() => pager.visible);
+                compare(widget.pageCount, 2);
+                compare(widget.entries.length, 5);
+                wait(20);
+                const height = card.implicitHeight;
+                const position = pager.mapToItem(card, 0, 0);
+                pager.forceActiveFocus(Qt.TabFocusReason);
+                keyClick(Qt.Key_Return);
+                tryCompare(widget, "page", 1);
+                compare(widget.entries.map(entry => entry.id).join(","), entries.slice(5).map(entry => entry.id).join(","));
+                tryCompare(card, "implicitHeight", height);
+                tryVerify(() => {
+                    const next = pager.mapToItem(card, 0, 0);
+                    return Math.abs(next.x - position.x) < 1 && Math.abs(next.y - position.y) < 1;
+                });
+                verify(pager.activeFocus);
+                const last = findChild(card, "widgetApp-test-pinned-7");
+                verify(last && last.width >= 48 && last.height >= 48);
+                last.forceActiveFocus(Qt.TabFocusReason);
+                keyClick(Qt.Key_Return);
+                compare(scene.launched.entry.id, "test-pinned-7");
+                pager.forceActiveFocus(Qt.TabFocusReason);
+                keyClick(Qt.Key_Space);
+                compare(widget.page, 0);
+                theme.widgetSize = "compact";
+                tryCompare(widget, "pageCount", 3);
+                const seen = [];
+                for (let i = 0; i < 3; i++) {
+                    seen.push(...widget.entries.map(entry => entry.id));
+                    pager.click();
+                }
+                compare(seen.join(","), entries.map(entry => entry.id).join(","));
+                compare(widget.page, 0);
+                verify(pager.width >= 48 && pager.height >= 48);
+                pager.click();
+                pager.click();
+                compare(widget.page, 2);
+                theme.pinnedApps = [entries[0].id, entries[0].id, "missing", entries[1].id];
+                tryCompare(widget, "page", 0);
+                compare(widget.pageCount, 1);
+                compare(widget.entries.length, 2);
+                verify(!pager.visible);
+            } finally {
+                theme.pinnedApps = [];
+                DesktopEntries.applications = original;
+            }
+        }
+        function test_shortcuts_pages_preserve_live_delegate_and_guard_removed_pin() {
+            const original = DesktopEntries.applications;
+            const entries = Array.from({length: 8}, (_, i) => ({
+                id: "live-pinned-" + i, name: "Live App " + i, keywords: [], categories: []
+            }));
+            DesktopEntries.applications = ({values: original.values.concat(entries)});
+            try {
+                theme.pinnedApps = entries.map(entry => entry.id);
+                showCards(["shortcuts"]);
+                const widget = findChild(board, "widgetShortcuts");
+                const button = findChild(widget, "widgetApp-live-pinned-1");
+                button.forceActiveFocus(Qt.TabFocusReason);
+                theme.pinnedApps = [entries[1].id, entries[0].id].concat(entries.slice(2).map(entry => entry.id));
+                tryCompare(widget, "page", 0);
+                compare(findChild(widget, "widgetApp-live-pinned-1"), button);
+                verify(button.activeFocus);
+                const old = button.modelData;
+                theme.pinnedApps = theme.pinnedApps.filter(id => id !== old.id);
+                verify(!widget.launchEntry(old, null));
+                compare(scene.launched, null);
+                const remaining = findChild(widget, "widgetApp-live-pinned-0");
+                verify(remaining !== null);
+                remaining.click();
+                compare(scene.launched.entry.id, "live-pinned-0");
+            } finally {
+                theme.pinnedApps = [];
+                DesktopEntries.applications = original;
+            }
         }
         function test_dday_handles_today_past_future_and_unset_dates() {
             showCards(["dday"]);

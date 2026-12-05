@@ -8,11 +8,23 @@ Group {
     id: card
     property bool requested: false
     property var recentRows: []
+    readonly property bool searching: search.text.trim().length > 0
+    readonly property var shownRows: matchingRows(recentRows, search.text)
     property string message: ""
     property int generation: 0
     readonly property bool busy: request.running
     // The desktop opener accepts a URI; acceptance is not proof that a window opened.
     property var openUri: uri => Qt.openUrlExternally(uri)
+
+    function matchingRows(rows, query) {
+        const normalize = value => String(value).normalize("NFKC").toLowerCase();
+        const words = normalize(query).trim().split(/\s+/).filter(Boolean);
+        if (!words.length) return rows;
+        return rows.filter(row => {
+            const searchable = normalize(row.name + " " + row.folder);
+            return words.every(word => searchable.includes(word));
+        });
+    }
 
     function validRows(value) {
         return Array.isArray(value) && value.length <= 20
@@ -37,8 +49,8 @@ Group {
         start("list", ["list"]);
     }
     function select(id, kind) {
-        if (!["file", "folder"].includes(kind)) return;
-        const row = recentRows.find(item => item.id === id);
+        if (!requested || busy || !["file", "folder"].includes(kind)) return;
+        const row = shownRows.find(item => item.id === id);
         if (!row || (kind === "file" && !row.canOpen)) return;
         start("resolve", ["resolve", id, kind]);
     }
@@ -46,6 +58,7 @@ Group {
         generation++;
         recentRows = [];
         message = "";
+        if (!requested && search) search.clear();
         if (requested && !busy) refresh();
     }
     BridgeProcess {
@@ -106,11 +119,63 @@ Group {
             text: card.message
             Accessible.role: Accessible.AlertMessage
         }
+        RowLayout {
+            Layout.fillWidth: true
+            visible: card.requested
+            spacing: 6
+            ToolField {
+                id: search
+                objectName: "recentFilesSearch"
+                theme: card.theme
+                label: "최근 파일 검색"
+                placeholderText: "파일명 또는 폴더명"
+                maximumLength: 160
+                Keys.onEscapePressed: event => {
+                    if (inputMethodComposing || !text.length) { event.accepted = false; return; }
+                    clear();
+                    event.accepted = true;
+                }
+                Keys.onDownPressed: event => {
+                    if (inputMethodComposing || card.busy) { event.accepted = false; return; }
+                    const row = fileRepeater.itemAt(0);
+                    if (!row) { event.accepted = false; return; }
+                    const target = row.fileControl.visible && row.fileControl.enabled ? row.fileControl : row.folderControl;
+                    if (!target.enabled) { event.accepted = false; return; }
+                    target.forceActiveFocus(Qt.TabFocusReason);
+                    event.accepted = true;
+                }
+            }
+            TouchButton {
+                objectName: "recentFilesSearchClear"
+                theme: card.theme
+                Layout.preferredWidth: 48
+                baseHeight: 48
+                plain: true
+                text: "×"
+                label: "최근 파일 검색 지우기"
+                visible: search.text.length > 0
+                onClicked: {
+                    search.forceActiveFocus(Qt.TabFocusReason);
+                    search.clear();
+                }
+            }
+        }
+        ToolLabel {
+            objectName: "recentFilesSearchResult"
+            theme: card.theme
+            visible: card.requested && card.searching && card.recentRows.length > 0
+            text: card.shownRows.length
+                ? "검색 결과 " + card.shownRows.length + "개"
+                : "일치하는 파일이 없습니다."
+        }
         Repeater {
-            model: card.recentRows
+            id: fileRepeater
+            model: card.shownRows
             ColumnLayout {
                 id: entry
                 required property var modelData
+                readonly property alias fileControl: openFile
+                readonly property alias folderControl: openFolder
                 Layout.fillWidth: true
                 spacing: 4
                 ToolLabel {
@@ -131,6 +196,7 @@ Group {
                     columnSpacing: 4
                     rowSpacing: 4
                     TouchButton {
+                        id: openFile
                         objectName: "recentOpen_" + entry.modelData.id
                         theme: card.theme
                         Layout.fillWidth: true
@@ -141,6 +207,7 @@ Group {
                         onClicked: card.select(entry.modelData.id, "file")
                     }
                     TouchButton {
+                        id: openFolder
                         objectName: "recentFolder_" + entry.modelData.id
                         theme: card.theme
                         Layout.fillWidth: true

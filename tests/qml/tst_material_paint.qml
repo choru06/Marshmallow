@@ -79,6 +79,40 @@ Item {
             const finish = findChild(surface, "materialFinish");
             compare(finish.width, 420);
         }
+        function test_explicit_hold_freezes_finish_geometry_until_settled() {
+            const surface = make();
+            const finish = findChild(surface, "materialFinish");
+            finish.throttleAboveMs = -1;
+            // A size read from a property stays a live reference; keep numbers.
+            const originalWidth = finish.rasterSize.width;
+            const originalRadius = finish.rasterRadius;
+            // Enter a hold while a previously throttled resize is pending.
+            surface.width += 4;
+            surface.width += 4;
+            surface.holdFinishRaster = true;
+            verify(finish.holdRaster);
+            const heldWidth = finish.rasterSize.width, heldHeight = finish.rasterSize.height;
+            wait(120);
+            finishPaints.clear();
+            for (let i = 0; i < 12; ++i) {
+                surface.width += 12;
+                surface.height += 2;
+                finish.cornerRadius = 12 + i;
+                wait(10);
+                compare(finish.rasterSize.width, heldWidth);
+                compare(finish.rasterSize.height, heldHeight);
+                compare(finish.rasterRadius, originalRadius);
+            }
+            compare(finishPaints.count, 0, "geometry changes reuse the cached finish");
+            surface.holdFinishRaster = false;
+            tryCompare(finish, "width", surface.width);
+            compare(finish.rasterRadius, 23);
+            tryVerify(() => finishPaints.count > 0);
+            wait(120);
+            verify(finishPaints.count <= 2, "only the final geometry is refreshed");
+            verify(originalWidth < finish.rasterSize.width, "the settled raster took the final geometry");
+        }
+
         function test_graphics_quality_reduces_raster_work_and_restores_appearance() {
             const surface = make();
             const finish = findChild(surface, "materialFinish");

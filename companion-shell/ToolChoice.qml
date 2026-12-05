@@ -18,6 +18,7 @@ ComboBox {
     Accessible.name: label
     contentItem: Text {
         text: choice.displayText
+        textFormat: Text.PlainText
         elide: Text.ElideRight
         verticalAlignment: Text.AlignVCenter
         color: choice.theme.ink
@@ -49,6 +50,7 @@ ComboBox {
         highlighted: choice.highlightedIndex === index
         contentItem: Text {
             text: option.modelData.label
+            textFormat: Text.PlainText
             color: choice.theme.ink
             elide: Text.ElideRight
             verticalAlignment: Text.AlignVCenter

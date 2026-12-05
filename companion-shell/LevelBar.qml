@@ -31,6 +31,23 @@ Slider {
         ? Math.max(32, caption.implicitHeight + 12, valueLabel.implicitHeight + 12) : 0
     // The reported level. The handle follows it except while a finger holds it.
     property real level: 0
+    // Optional identity of the device whose level this control edits.
+    property var targetKey: null
+    onTargetKeyChanged: resetTarget()
+    function resetTarget() {
+        if (!grab || !whileDragging || !echoWait) return;
+        // A contact that started on another device must never resume on this one.
+        grab.dragging = false;
+        grab.jumped = false;
+        grab.scrolling = true;
+        whileDragging.stop();
+        echoWait.stop();
+        unconfirmed = [];
+        wheelRemainder = 0;
+        held = false;
+        value = level;
+        sent = Math.round(level);
+    }
     signal settled(int amount)
     // True while a finger or the pointer is dragging the bar.
     property bool held: false

@@ -35,6 +35,30 @@ Item {
         const level = liveMic ? microphoneState.micPercent : micAvailable && mic ? mic.value : -1;
         return Number.isFinite(level) && level >= 0 ? Math.min(100, level) : -1;
     }
+    // The independent session shares VolumeState across all outputs.
+    readonly property var sourceChoices: stateModel.standaloneMode === true && microphoneState
+        && Array.isArray(microphoneState.sourceNodes) ? microphoneState.sourceNodes : []
+    // Repeater's modelData may be converted through a QVariant map. Carry a
+    // snapshot index and revision, then resolve the original live object
+    // rather than comparing a copied delegate value with the provider.
+    property int sourceChoiceRevision: 0
+    onSourceChoicesChanged: sourceChoiceRevision++
+    readonly property var sourceChoiceRows: sourceChoices.map((node, index) => ({
+        id: node.id, index: index, revision: sourceChoiceRevision
+    }))
+    function sourceChoiceNode(row) {
+        if (!row || row.revision !== sourceChoiceRevision || !Number.isInteger(row.index)
+                || row.index < 0 || row.index >= sourceChoices.length) return null;
+        const node = sourceChoices[row.index];
+        return node && node.id === row.id ? node : null;
+    }
+    readonly property var activeSource: microphoneState
+        ? sourceChoices.find(node => node === microphoneState.source) || null : null
+    readonly property bool sourceSelectionBusy: stateModel.standaloneMode === true && !!microphoneState
+        && microphoneState.sourceSelectionBusy === true
+    function sourceName(node) {
+        return node ? String(node.description || node.nickname || node.name || ("입력 장치 " + node.id)) : "";
+    }
     readonly property bool hasLiveOutputs: !!liveVolume && Array.isArray(liveVolume.outputs) && liveVolume.outputs.length > 0
     readonly property var outputs: hasLiveOutputs ? liveVolume.outputs : device && Array.isArray(device.sinks) ? device.sinks : []
     readonly property var activeSinkId: liveVolume && liveVolume.defaultSink !== null && liveVolume.defaultSink !== undefined
@@ -178,19 +202,31 @@ Item {
 
     readonly property bool displayOpen: standaloneVisible && infoExpanded
     readonly property string displayNames: JSON.stringify(displayLayout.map(row => row.name))
-    onDisplayNamesChanged: if (displayOpen) refreshDisplay()
+    onDisplayNamesChanged: {
+        displayPreviewEpoch++;
+        if (displayRequest !== null && displayApply.running) answerDisplay(false);
+        if (displayOpen) refreshDisplay();
+    }
     property var editableOutput: null
+    property string displayExpectedState: ""
+    property int displayPreviewEpoch: 0
+    property var displayRequest: null
+    property bool displayDecisionSent: false
+    property bool displayStale: false
     property string displayMessage: ""
     property int remainingSeconds: 0
     property double confirmationEnd: 0
     readonly property var outputCommand: ["python3","-B",Quickshell.shellPath("standalone/outputctl.py")]
     function refreshDisplay() {
         editableOutput = null;
-        if (!displayOpen || displayApply.running || displayPreview.running) return;
-        displayPreview.names = displayNames;
-        displayPreview.start(outputCommand.concat(["--preview"]));
+        displayExpectedState = "";
+        if (!displayOpen || displayRequest !== null || displayApply.running || displayPreview.running) return;
+        displayPreview.epoch = displayPreviewEpoch;
+        if (!displayPreview.start(outputCommand.concat(["--preview"])))
+            displayMessage = qsTr("화면 설정을 확인하지 못했습니다. 다시 열어 주세요.");
     }
     onDisplayOpenChanged: {
+        displayPreviewEpoch++;
         displayMessage = "";
         if (!displayOpen && displayApply.running) answerDisplay(false);
         refreshDisplay();
@@ -198,28 +234,66 @@ Item {
     BridgeProcess {
         id: displayPreview
         objectName: "displayPreview"
-        property string names: ""
+        property int epoch: -1
         onFinished: result => {
             if (!controls.displayOpen) return;
-            if (names !== controls.displayNames) {
+            if (epoch !== controls.displayPreviewEpoch) {
                 Qt.callLater(controls.refreshDisplay);
                 return;
             }
             const value = result.ok && result.value;
-            controls.editableOutput = value && value.canApply === true && Array.isArray(value.outputs) && value.outputs.length === 1 ? value.outputs[0] : null;
-            if (!controls.editableOutput) controls.displayMessage = (value && value.reason) || qsTr("화면 변경 기능을 확인할 수 없습니다.");
+            const row = value && value.canApply === true && Array.isArray(value.outputs) && value.outputs.length === 1 ? value.outputs[0] : null;
+            const valid = row && typeof row.name === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(row.name)
+                && typeof row.scale === "number" && Number.isFinite(row.scale) && row.scale >= 0.5 && row.scale <= 4
+                && ["normal", "90", "180", "270"].includes(row.rotation)
+                && typeof value.expectedState === "string" && /^[a-f0-9]{64}$/.test(value.expectedState);
+            controls.editableOutput = valid ? row : null;
+            controls.displayExpectedState = valid ? value.expectedState : "";
+            if (!valid) controls.displayMessage = (value && value.reason) || qsTr("화면 변경 기능을 확인할 수 없습니다.");
         }
     }
     function changeDisplay(option, value) {
-        if (!displayOpen || !editableOutput || displayApply.running) return;
+        if (!displayOpen || !editableOutput || !displayExpectedState || displayApply.running || displayRequest !== null) return false;
+        if (option === "--rotation" ? !["normal","90","180","270"].includes(value)
+                : option !== "--scale" || ![1,1.25,1.5,1.75,2,2.5,3].includes(value)) return false;
         displayMessage = "";
-        displayApply.command = outputCommand.concat(["--apply","--gui-confirm","--output",editableOutput.name,option,String(value)]);
+        displayStale = false;
+        displayDecisionSent = false;
+        confirmationEnd = 0;
+        remainingSeconds = 0;
+        displayRequest = {output: editableOutput.name,
+            scale: option === "--scale" ? value : editableOutput.scale,
+            rotation: option === "--rotation" ? value : editableOutput.rotation};
+        displayApply.command = outputCommand.concat(["--expected-state",displayExpectedState,
+            "--apply","--gui-confirm","--output",editableOutput.name,option,String(value)]);
         displayApply.running = true;
+        displayLaunchCheck.restart();
+        return true;
     }
     function answerDisplay(keep) {
-        if (!displayApply.running || (keep && (!remainingSeconds || Date.now() >= confirmationEnd))) return;
-        displayApply.write(keep ? "KEEP\n" : "REVERT\n");
+        if (!displayApply.running || !displayRequest || displayDecisionSent
+                || (keep && (!displayOpen || !remainingSeconds || Date.now() >= confirmationEnd))) return false;
+        // Latch before writing: a late pending event cannot reopen confirmation
+        // after the sheet closed or after the first decision was sent.
+        displayDecisionSent = true;
         remainingSeconds = 0;
+        try { displayApply.write(keep ? "KEEP\n" : "REVERT\n"); }
+        catch (_) { displayMessage = qsTr("확인 요청을 전달하지 못했습니다. 자동 복구를 기다려 주세요."); }
+        return true;
+    }
+    function finishDisplay(code, status) {
+        displayLaunchCheck.stop();
+        remainingSeconds = 0;
+        displayRequest = null;
+        displayDecisionSent = true;
+        if (!displayStale && (code !== 0 || status !== 0))
+            displayMessage = qsTr("화면 변경에 실패했습니다. 현재 설정을 확인하세요.");
+        Qt.callLater(refreshDisplay);
+    }
+    Timer {
+        id: displayLaunchCheck
+        interval: 1000
+        onTriggered: if (controls.displayRequest !== null && !displayApply.running) controls.finishDisplay(-1, 0)
     }
     Process {
         id: displayApply
@@ -229,22 +303,34 @@ Item {
             onRead: line => {
                 let event;
                 try { event = JSON.parse(line); } catch (_) { return; }
-                if (event.event === "pending" && event.seconds === 15) {
-                    if (!controls.displayOpen) { controls.answerDisplay(false); return; }
+                if (!event || !controls.displayRequest) return;
+                if (event.event === "pending") {
+                    if (controls.displayDecisionSent || controls.confirmationEnd !== 0) return;
+                    const request = controls.displayRequest;
+                    if (!controls.displayOpen || event.seconds !== 15 || event.output !== request.output
+                            || event.transform !== request.rotation || event.scale !== request.scale) {
+                        controls.answerDisplay(false);
+                        return;
+                    }
                     controls.confirmationEnd = Date.now() + event.seconds * 1000;
                     controls.remainingSeconds = event.seconds;
-                    Qt.callLater(() => controls.revealItem(displayDecision));
+                    Qt.callLater(() => {
+                        if (controls.displayOpen && controls.remainingSeconds > 0 && !controls.displayDecisionSent)
+                            controls.revealItem(displayDecision);
+                    });
+                } else if (event.event === "stale") {
+                    controls.displayStale = true;
+                    controls.remainingSeconds = 0;
+                    controls.displayDecisionSent = true;
+                    controls.displayMessage = qsTr("화면 설정이 바뀌었습니다. 갱신된 값에서 다시 선택하세요.");
                 } else if (event.event === "kept" || event.event === "reverted") {
                     controls.remainingSeconds = 0;
+                    controls.displayDecisionSent = true;
                     controls.displayMessage = event.event === "kept" ? qsTr("변경을 유지했습니다.") : qsTr("이전 설정으로 되돌렸습니다.");
                 }
             }
         }
-        onExited: (code, status) => {
-            controls.remainingSeconds = 0;
-            if (code !== 0 || status !== 0) controls.displayMessage = qsTr("화면 변경에 실패했습니다. 현재 설정을 확인하세요.");
-            Qt.callLater(controls.refreshDisplay);
-        }
+        onExited: (code, status) => controls.finishDisplay(code, status)
     }
     Timer {
         interval: 200
@@ -329,6 +415,7 @@ Item {
     property bool moreExpanded: false
     property bool infoExpanded: false
     property bool recentFilesExpanded: false
+    property bool defaultAppsExpanded: false
     property var storageSpace: null
     property string storageMessage: ""
     property bool storageAccept: false
@@ -486,6 +573,7 @@ Item {
         diagnosticMessage = "";
         infoExpanded = false;
         recentFilesExpanded = false;
+        defaultAppsExpanded = false;
         editingShortcuts = false;
         timerCard.optionsOpen = false;
     }
@@ -806,6 +894,7 @@ Item {
 
     component DrawerRow: ActionButton {
         id: row
+        property string detail: ""
         property string status: ""
         property bool current: false
         property bool navigation: false
@@ -814,19 +903,37 @@ Item {
         leftPadding: 12
         rightPadding: 12
         curve: Math.min(controls.cardRadius, 12)
-        Accessible.description: status
+        baseHeight: detail ? Math.max(48, rowContent.implicitHeight + 12) : 48
+        Accessible.description: [status, detail].filter(value => value !== "").join(", ")
         contentItem: RowLayout {
+            id: rowContent
             spacing: 8
             transform: Translate { x: row.background.contentOffsetX; y: row.background.contentOffset }
-            Text {
+            ColumnLayout {
                 Layout.fillWidth: true
-                text: row.text
-                textFormat: Text.PlainText
-                elide: Text.ElideRight
-                font.family: controls.theme.fontFamily
-                font.variableAxes: controls.theme.fontAxes(Font.Normal)
-                font.pixelSize: controls.theme.typeScale.control
-                color: row.navigation && !row.visualFocus && !row.down ? controls.theme.berry : row.background.foreground
+                spacing: 2
+                Text {
+                    Layout.fillWidth: true
+                    text: row.text
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    font.family: controls.theme.fontFamily
+                    font.variableAxes: controls.theme.fontAxes(Font.Normal)
+                    font.pixelSize: controls.theme.typeScale.control
+                    color: row.navigation && !row.visualFocus && !row.down ? controls.theme.berry : row.background.foreground
+                }
+                Text {
+                    visible: row.detail !== ""
+                    Layout.fillWidth: true
+                    text: row.detail
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    font.family: controls.theme.fontFamily
+                    font.variableAxes: controls.theme.fontAxes(Font.Normal)
+                    font.pixelSize: controls.theme.typeScale.caption
+                    color: controls.theme.secondary
+                    Accessible.ignored: true
+                }
             }
             Rectangle {
                 visible: row.current
@@ -981,7 +1088,7 @@ Item {
             return count ? count + "개 남음" : "";
         case "capture": return captureAvailable ? "" : "설치 필요";
         case "appearance": return theme.palette.name;
-        case "remote": return stateModel.remoteTool && stateModel.remoteTool.connected ? "연결됨"
+        case "remote": return stateModel.remoteTool && stateModel.remoteTool.clientRunning === true ? "클라이언트 실행 중"
             : stateModel.remoteTool && stateModel.remoteTool.active ? "연결 중…" : "Windows RDP";
         case "weather": return theme.weatherLocationName || "";
         default: return "";
@@ -1337,7 +1444,9 @@ Item {
                     visible: !!controls.stateModel.notify || controls.dnd !== null
                     text: "방해 금지"
                     symbol: "moon"
-                    on: controls.stateModel.quiet === true
+                    // Allow a second tap to reverse the still-pending choice.
+                    on: controls.stateModel.notify && controls.theme.editingOptions
+                        ? controls.theme.editingOptions.doNotDisturb === true : controls.stateModel.quiet === true
                     status: on ? "알림 숨김" : "꺼짐"
                     onClicked: controls.stateModel.notify ? controls.theme.setOption("doNotDisturb", !on)
                                                           : controls.stateModel.runAction("dnd", on ? "off" : "on")
@@ -1475,6 +1584,8 @@ Item {
                                         && controls.wifiConnecting !== "" && controls.wifiConnecting === modelData.name
                                     current: radioDrawer.isWifi ? modelData.active === true : modelData.connected === true
                                     status: current ? "연결됨" : connecting ? "연결 중…" : radioDrawer.isWifi ? "" : "연결"
+                                    readonly property var batteryPercent: radioDrawer.isWifi ? null : Standalone.bluetoothBatteryPercent(modelData)
+                                    detail: batteryPercent === null ? "" : qsTr("배터리 %1%").arg(batteryPercent)
                                     onClicked: {
                                         if (radioDrawer.isWifi) {
                                             if (!current) controls.connectWifi(modelData.name);
@@ -1561,7 +1672,7 @@ Item {
             ColumnLayout {
                 id: levels
                 Layout.fillWidth: true
-                visible: controls.sound !== null || controls.hasBrightness || controls.micAvailable || controls.hasOutputs || controls.audioInputActive
+                visible: controls.sound !== null || controls.hasBrightness || controls.micAvailable || controls.hasOutputs || controls.audioInputActive || controls.sourceChoices.length > 0
                 spacing: 6
                 LevelBar {
                     objectName: "brightnessSlider"
@@ -1576,6 +1687,7 @@ Item {
                 LevelBar {
                     objectName: "volumeSlider"
                     theme: controls.theme
+                    targetKey: controls.activeSinkId ?? null
                     Layout.fillWidth: true
                     visible: controls.sound !== null
                     label: controls.sound && controls.sound.muted ? "음량 · 음소거" : "음량"
@@ -1608,6 +1720,7 @@ Item {
                     theme: controls.theme
                     Layout.fillWidth: true
                     visible: controls.micAvailable && controls.micLevel >= 0
+                    enabled: !controls.sourceSelectionBusy
                     adaptiveLabel: true
                     label: "마이크 음량"
                     symbol: "audio-input-microphone"
@@ -1634,6 +1747,7 @@ Item {
                         Accessible.expanded: expanded
                         onClicked: {
                             expanded = !expanded;
+                            if (expanded) sourcePicker.expanded = false;
                             if (expanded && (!controls.hasLiveOutputs || !controls.liveVolume.sinkReady))
                                 controls.stateModel.runAction("sinks", "");
                         }
@@ -1642,6 +1756,7 @@ Item {
                     ShortcutTile {
                         objectName: "micToggle"
                         visible: controls.micAvailable
+                        enabled: !controls.sourceSelectionBusy
                         text: controls.micMuted ? "마이크 음소거" : "마이크 켜짐"
                         Accessible.description: controls.micMuted ? "누르면 마이크를 켭니다." : "누르면 마이크를 음소거합니다."
                         Accessible.role: Accessible.CheckBox
@@ -1684,6 +1799,60 @@ Item {
                                     if (id === controls.activeSinkId) return;
                                     if (controls.liveVolume && controls.liveVolume.sinkReady) controls.liveVolume.selectSink(id);
                                     else controls.stateModel.runAction("set-sink", String(id));
+                                }
+                            }
+                        }
+                    }
+                }
+                DisclosureRow {
+                    id: sourcePicker
+                    objectName: "audioInputPicker"
+                    visible: controls.sourceChoices.length > 0
+                    text: "소리 입력"
+                    symbol: "audio-input-microphone"
+                    note: controls.sourceName(controls.activeSource) || "기본 입력 미확인"
+                    Accessible.name: "소리 입력 선택"
+                    Accessible.description: note + (controls.sourceSelectionBusy ? " · 입력 전환 중" : "")
+                    onClicked: {
+                        expanded = !expanded;
+                        if (expanded) outputPicker.expanded = false;
+                    }
+                    onVisibleChanged: if (!visible) expanded = false
+                }
+                Reveal {
+                    objectName: "audioInputDrawer"
+                    expanded: sourcePicker.expanded
+                    Group {
+                        theme: controls.theme
+                        DrawerMessage {
+                            visible: !!controls.microphoneState && !!controls.microphoneState.sourceSelectionMessage
+                            text: controls.microphoneState ? controls.microphoneState.sourceSelectionMessage || "" : ""
+                            Accessible.role: Accessible.StaticText
+                        }
+                        Repeater {
+                            model: sourcePicker.expanded ? controls.sourceChoiceRows : []
+                            DrawerRow {
+                                id: input
+                                required property var modelData
+                                objectName: "audioInput_" + (modelData ? modelData.id : "")
+                                readonly property var sourceNode: controls.sourceChoiceNode(modelData)
+                                text: controls.sourceName(sourceNode)
+                                current: !!sourceNode && sourceNode === controls.activeSource
+                                status: current ? "사용 중" : ""
+                                enabled: !!sourceNode && !controls.sourceSelectionBusy
+                                Accessible.role: Accessible.RadioButton
+                                Accessible.checkable: true
+                                Accessible.checked: current
+                                onClicked: {
+                                    const node = controls.sourceChoiceNode(modelData);
+                                    if (!sourcePicker.expanded || !node || !controls.microphoneState) return;
+                                    if (activeFocus) sourcePicker.forceActiveFocus(focusReason);
+                                    controls.microphoneState.selectSource(node);
+                                }
+                                Keys.onEscapePressed: event => {
+                                    event.accepted = true;
+                                    sourcePicker.forceActiveFocus(Qt.TabFocusReason);
+                                    sourcePicker.expanded = false;
                                 }
                             }
                         }
@@ -2246,6 +2415,175 @@ Item {
                 }
             }
 
+            DisclosureRow {
+                id: defaultAppsToggle
+                objectName: "defaultAppsToggle"
+                visible: controls.stateModel.standaloneMode === true
+                text: qsTr("기본 앱과 연결 프로그램")
+                label: text
+                symbol: "apps"
+                expanded: controls.defaultAppsExpanded
+                onClicked: controls.defaultAppsExpanded = !controls.defaultAppsExpanded
+            }
+            Reveal {
+                expanded: controls.defaultAppsExpanded && defaultAppsToggle.visible
+                opener: () => { controls.defaultAppsExpanded = true; }
+                Group {
+                    id: associations
+                    objectName: "defaultAppsCard"
+                    theme: controls.theme
+                    readonly property bool requested: controls.visible && controls.defaultAppsExpanded && defaultAppsToggle.visible
+                    property int generation: 0
+                    property string mime: "x-scheme-handler/https"
+                    property var snapshot: null
+                    property string chosen: ""
+                    property string message: ""
+                    readonly property var types: [
+                        {id:"x-scheme-handler/https", label:qsTr("웹 링크 (HTTPS)")},
+                        {id:"x-scheme-handler/http", label:qsTr("웹 링크 (HTTP)")},
+                        {id:"x-scheme-handler/mailto", label:qsTr("이메일 링크")},
+                        {id:"inode/directory", label:qsTr("폴더")},
+                        {id:"application/pdf", label:qsTr("PDF 문서")},
+                        {id:"text/plain", label:qsTr("일반 텍스트")},
+                        {id:"image/jpeg", label:qsTr("JPEG 이미지")},
+                        {id:"image/png", label:qsTr("PNG 이미지")},
+                        {id:"audio/mpeg", label:qsTr("MP3 오디오")},
+                        {id:"video/mp4", label:qsTr("MP4 동영상")}
+                    ]
+                    function validApp(row) {
+                        return row && typeof row.id === "string" && /^[A-Za-z0-9_][A-Za-z0-9_.+-]{0,247}\.desktop$/.test(row.id)
+                            && typeof row.label === "string" && row.label.length > 0 && row.label.length <= 320
+                            && !/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(row.label);
+                    }
+                    function validSnapshot(value) {
+                        return value && value.mime === mime && (value.current === null || validApp(value.current))
+                            && Array.isArray(value.apps) && value.apps.length <= 100
+                            && value.apps.every(validApp) && new Set(value.apps.map(row => row.id)).size === value.apps.length;
+                    }
+                    function refresh() {
+                        if (!requested || associationRequest.running) return false;
+                        snapshot = null;
+                        chosen = "";
+                        message = qsTr("확인하는 중입니다.");
+                        associationRequest.generation = generation;
+                        associationRequest.kind = "read";
+                        if (associationRequest.start(["python3", "-B", Quickshell.shellPath("bridge.py"), "default-app", mime])) return true;
+                        message = qsTr("기본 앱을 확인하지 못했습니다. 다시 시도하세요.");
+                        return false;
+                    }
+                    function selectType(value) {
+                        if (!requested || associationRequest.running || value === mime || !types.some(row => row.id === value)) return;
+                        mime = value;
+                        generation++;
+                        refresh();
+                    }
+                    function apply() {
+                        if (!requested || associationRequest.running || !snapshot || !chosen
+                                || !snapshot.apps.some(row => row.id === chosen)) return false;
+                        const current = snapshot.current ? snapshot.current.id : "";
+                        if (chosen === current) return false;
+                        associationRequest.generation = generation;
+                        associationRequest.kind = "write";
+                        associationRequest.expected = chosen;
+                        message = qsTr("변경하는 중입니다.");
+                        if (associationRequest.start(["python3", "-B", Quickshell.shellPath("bridge.py"), "set-default-app", mime, chosen, current])) return true;
+                        message = qsTr("변경을 시작하지 못했습니다. 다시 시도하세요.");
+                        return false;
+                    }
+                    onRequestedChanged: {
+                        generation++;
+                        snapshot = null;
+                        chosen = "";
+                        message = "";
+                        if (requested && !associationRequest.running) refresh();
+                    }
+                    BridgeProcess {
+                        id: associationRequest
+                        objectName: "defaultAppsRequest"
+                        timeoutMs: 10000
+                        property int generation: -1
+                        property string kind: ""
+                        property string expected: ""
+                        onFinished: result => {
+                            if (!associations.requested) return;
+                            if (generation !== associations.generation) {
+                                Qt.callLater(associations.refresh);
+                                return;
+                            }
+                            associations.chosen = "";
+                            if (!result.ok || !associations.validSnapshot(result.value)
+                                    || (kind === "write" && (!result.value.current || result.value.current.id !== expected))) {
+                                associations.snapshot = null;
+                                associations.message = result.message || qsTr("기본 앱을 확인하지 못했습니다. 새로 고침하세요.");
+                                return;
+                            }
+                            associations.snapshot = result.value;
+                            associations.message = kind === "write" ? qsTr("기본 앱을 변경했습니다.")
+                                : result.value.apps.length ? "" : qsTr("선택할 수 있는 연결 프로그램이 없습니다.");
+                        }
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.margins: 12
+                        spacing: 8
+                        ToolLabel {
+                            theme: controls.theme
+                            text: qsTr("파일 형식이나 링크별로 기본 앱을 지정합니다. 다른 형식은 변경하지 않습니다.")
+                        }
+                        ToolChoice {
+                            objectName: "defaultAppType"
+                            theme: controls.theme
+                            label: qsTr("파일 형식 또는 링크")
+                            model: associations.types
+                            currentIndex: associations.types.findIndex(row => row.id === associations.mime)
+                            enabled: associations.requested && !associationRequest.running
+                            onActivated: associations.selectType(currentValue)
+                        }
+                        ToolLabel {
+                            objectName: "defaultAppCurrent"
+                            theme: controls.theme
+                            text: !associations.snapshot ? qsTr("현재 기본 앱: 확인되지 않음")
+                                : associations.snapshot.current ? qsTr("현재 기본 앱: %1 (%2)").arg(associations.snapshot.current.label).arg(associations.snapshot.current.id)
+                                : qsTr("현재 기본 앱: 지정되지 않음")
+                        }
+                        ToolChoice {
+                            objectName: "defaultAppChoice"
+                            theme: controls.theme
+                            label: qsTr("연결 프로그램 선택")
+                            model: [{id:"", label:qsTr("연결 프로그램 선택")}].concat(associations.snapshot
+                                ? associations.snapshot.apps.map(row => ({id:row.id, label:row.label + " (" + row.id + ")"})) : [])
+                            currentIndex: Math.max(0, model.findIndex(row => row.id === associations.chosen))
+                            enabled: associations.requested && !associationRequest.running && !!associations.snapshot && associations.snapshot.apps.length > 0
+                            onActivated: associations.chosen = currentValue
+                        }
+                        TouchButton {
+                            objectName: "defaultAppApply"
+                            theme: controls.theme
+                            Layout.fillWidth: true
+                            text: qsTr("선택한 앱을 기본으로 지정")
+                            enabled: associations.requested && !associationRequest.running && !!associations.snapshot
+                                && associations.chosen !== "" && (!associations.snapshot.current || associations.chosen !== associations.snapshot.current.id)
+                            onClicked: associations.apply()
+                        }
+                        TouchButton {
+                            objectName: "defaultAppRefresh"
+                            theme: controls.theme
+                            Layout.fillWidth: true
+                            text: qsTr("새로 고침")
+                            enabled: associations.requested && !associationRequest.running
+                            onClicked: associations.refresh()
+                        }
+                        ToolLabel {
+                            objectName: "defaultAppMessage"
+                            theme: controls.theme
+                            visible: associations.message !== ""
+                            text: associations.message
+                            Accessible.role: Accessible.AlertMessage
+                        }
+                    }
+                }
+            }
+
             // ── 기기 정보와 문제 해결 (closed by default) ──────────────────
             DisclosureRow {
                 id: infoToggle
@@ -2503,7 +2841,7 @@ Item {
                     ColumnLayout {
                         Layout.fillWidth: true
                         visible: !!controls.editableOutput
-                        enabled: !displayApply.running
+                        enabled: !displayApply.running && controls.displayRequest === null
                         RowLayout {
                             Layout.fillWidth: true
                             Repeater {
