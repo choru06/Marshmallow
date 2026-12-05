@@ -57,6 +57,8 @@ Item {
             config.pendingOptions = null;
             config.queuedOptions = null;
             config.taskEditorDrafts = {};
+            config.memoDraft = null;
+            memo.saveFailed = false;
             config.settingsWritable = true;
             config.applyOptions(config.normalized({animationsEnabled: false}));
             config.settingsMessage = "";
@@ -735,6 +737,59 @@ Item {
             finishWrites();
             compare(config.tasks.map(item => item.id).join(","), "a,b,c", "both come back in their places");
             compare(findChild(tasks, "taskUndoRow").visible, false);
+        }
+        function test_memo_retry_keeps_draft_until_acknowledgement() {
+            root.panel = "memo";
+            const note = findChild(memo, "memoText");
+            const status = findChild(memo, "memoStatus");
+            note.text = "보관할 메모";
+            tryVerify(() => config.optionsSaving, 2000);
+            store.failSave();
+            tryVerify(() => memo.canRetry);
+            compare(config.memo, "");
+            compare(note.text, "보관할 메모");
+            compare(config.memoDraft, "보관할 메모");
+            const retry = findChild(memo, "memoRetrySave");
+            verify(retry.visible && retry.enabled);
+            verify(retry.width >= 48 && retry.height >= 48);
+            retry.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(memo.retryPending);
+            compare(status.text, "저장 중…");
+            verify(!retry.enabled);
+            verify(note.activeFocus);
+            verify(!memo.retrySave(false), "a pending retry cannot submit twice");
+            finishWrites();
+            compare(config.memo, "보관할 메모");
+            compare(note.text, config.memo);
+            compare(config.memoDraft, null);
+            compare(status.text, "저장됨");
+            tryVerify(() => findChild(memo, "memoRetrySave") === null);
+        }
+        function test_memo_retry_failure_and_empty_draft() {
+            root.panel = "memo";
+            const note = findChild(memo, "memoText");
+            note.text = "원래 메모";
+            tryVerify(() => config.optionsSaving, 2000);
+            finishWrites();
+            note.clear();
+            tryVerify(() => config.optionsSaving, 2000);
+            store.failSave();
+            tryVerify(() => memo.canRetry);
+            compare(config.memo, "원래 메모");
+            compare(config.memoDraft, "");
+            compare(note.text, "");
+            verify(memo.retrySave(false));
+            tryVerify(() => config.pendingOptions !== null);
+            store.failSave();
+            tryVerify(() => memo.canRetry);
+            compare(config.memoDraft, "");
+            compare(config.memo, "원래 메모");
+            verify(memo.retrySave(false));
+            finishWrites();
+            compare(config.memo, "");
+            compare(config.memoDraft, null);
+            compare(memo.saveFailed, false);
         }
         function test_memo_footer_shows_its_own_save_state_only() {
             root.panel = "memo";
