@@ -1,0 +1,100 @@
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from apps.native.notes_store import MAX_BODY, NotesError, NotesStore
+from apps.native.notes_documents import export_document, import_document
+
+
+class NotesDocumentTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.store = NotesStore(self.root / "notes.sqlite3")
+        self.addCleanup(self.store.close)
+
+    def test_export_txt_markdown_and_stale_revision(self):
+        note = self.store.save("", 0, "한글 [제목] #", "본문\n😀\n")
+        txt = self.root / "memo.TXT"
+        md = self.root / "memo.md"
+        export_document(self.store, txt, note["id"], 1)
+        export_document(self.store, md, note["id"], 1)
+        self.assertEqual(txt.read_text(), "한글 [제목] #\n\n본문\n😀\n")
+        self.assertEqual(md.read_text(), "# 한글 \\[제목\\] \\#\n\n본문\n😀\n")
+        self.assertEqual(txt.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.store.get(note["id"]), note)
+        self.store.save(note["id"], 1, "new", "body")
+        stale = self.root / "stale.txt"
+        with self.assertRaisesRegex(NotesError, "stale-revision"):
+            export_document(self.store, stale, note["id"], 1)
+        self.assertFalse(stale.exists())
+
+    def test_import_as_new_note_and_preserve_source(self):
+        path = self.root / "프로젝트.md"
+        source = "\ufeff# heading\r\n\r\n[link](https://example.invalid)\r😀\n".encode("utf-8")
+        path.write_bytes(source)
+        original = self.store.save("", 0, "프로젝트", "keep")
+        first = import_document(self.store, path)
+        second = import_document(self.store, path)
+        self.assertEqual(first["title"], "프로젝트")
+        self.assertEqual(first["body"], "# heading\n\n[link](https://example.invalid)\n😀\n")
+        self.assertEqual(first["revision"], 1)
+        self.assertEqual(first["pinned"], 0)
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertEqual(self.store.get(original["id"]), original)
+        self.assertEqual(path.read_bytes(), source)
+
+    def test_reject_invalid_large_and_special_files(self):
+        path = self.root / "note.txt"
+        for raw in (b"\xff", b"a\0b", b"x" * (MAX_BODY + 1)):
+            path.write_bytes(raw)
+            with self.assertRaises(NotesError):
+                import_document(self.store, path)
+        path.write_bytes(b"x" * (4 * MAX_BODY + 4))
+        with self.assertRaisesRegex(NotesError, "document-limit"):
+            import_document(self.store, path)
+        link = self.root / "link.txt"
+        link.symlink_to(path)
+        with self.assertRaises(OSError):
+            import_document(self.store, link)
+        fifo = self.root / "pipe.txt"
+        os.mkfifo(fifo)
+        with self.assertRaisesRegex(NotesError, "invalid-document"):
+            import_document(self.store, fifo)
+        wrong = self.root / "note.pdf"
+        wrong.write_bytes(b"text")
+        with self.assertRaisesRegex(NotesError, "document-format"):
+            import_document(self.store, wrong)
+        self.assertEqual(self.store.list(), [])
+
+    def test_export_never_replaces_file_or_link_and_cleans_up(self):
+        note = self.store.save("", 0, "", "body")
+        path = self.root / "memo.txt"
+        path.write_bytes(b"keep")
+        with self.assertRaises(FileExistsError):
+            export_document(self.store, path, note["id"], 1)
+        link = self.root / "link.md"
+        link.symlink_to(path)
+        with self.assertRaises(FileExistsError):
+            export_document(self.store, link, note["id"], 1)
+        self.assertEqual(path.read_bytes(), b"keep")
+        path.unlink()
+        with patch("apps.native.notes_files.os.fsync", side_effect=OSError("disk")):
+            with self.assertRaises(OSError):
+                export_document(self.store, path, note["id"], 1)
+        self.assertFalse(path.exists())
+        self.assertFalse(list(self.root.glob(".mallow-notes-*")))
+
+    def test_empty_title_and_full_unicode_body(self):
+        body = "😀" * MAX_BODY
+        path = self.root / "empty.txt"
+        path.write_bytes(body.encode("utf-8"))
+        note = import_document(self.store, path)
+        self.assertEqual(note["body"], body)
+        empty = self.store.save("", 0, "", "")
+        target = self.root / "empty.md"
+        export_document(self.store, target, empty["id"], 1)
+        self.assertEqual(target.read_bytes(), b"")

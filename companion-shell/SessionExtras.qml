@@ -148,6 +148,14 @@ Scope {
         }
     }
     function clearHistory() { clipboardHistory = {pinned: [], recent: []}; }
+    function clearConfirmedHistory(expected, keepPinned) {
+        if (!recording || !recordingReady) return false;
+        const next = Logic.clearRecorded(clipboardHistory, expected, keepPinned);
+        if (next === clipboardHistory) return false;
+        clipboardHistory = next;
+        clipboardMessage = keepPinned ? "고정한 기록을 제외하고 지웠습니다." : "모든 기록을 지웠습니다.";
+        return true;
+    }
     function togglePin(value) {
         if (recordingReady) clipboardHistory = Logic.togglePin(clipboardHistory, value);
     }

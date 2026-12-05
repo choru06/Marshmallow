@@ -159,6 +159,23 @@ Shell.DeviceState {
         events({})
         self.assertEqual(value(self.state, "systemMetrics"), fallback)
 
+    def test_bluetooth_battery_is_live_only_even_when_native_action_is_cached(self):
+        row = {"address": "00:11:22:AA:BB:CC", "name": "Headphones", "connected": True,
+               "batteryPercent": 64}
+        self.complete({**FULL, "btDevices": [row]})
+        cached = {key: item for key, item in row.items() if key != "batteryPercent"}
+        self.assertEqual(value(self.state, "displayValue")["btDevices"], [cached])
+        def events(fields):
+            result = self.engine.evaluate("deviceStateUnderTest.eventFields = JSON.parse("
+                                          + json.dumps(json.dumps(fields)) + ")")
+            self.assertFalse(result.isError(), result.toString())
+        events({"bluetooth": {"enabled": True}, "btDevices": [row]})
+        self.assertEqual(value(self.state, "displayValue")["btDevices"], [row])
+        events({"bluetooth": {"enabled": True}, "btDevices": [cached]})
+        self.assertEqual(value(self.state, "displayValue")["btDevices"], [cached])
+        events({})
+        self.assertEqual(value(self.state, "displayValue")["btDevices"], [cached])
+
     def test_many_screens_share_one_reader_and_coalesce_refreshes(self):
         for owner in self.owners:
             call(self.state, "watch", owner, True)

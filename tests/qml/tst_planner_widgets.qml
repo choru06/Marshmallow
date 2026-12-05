@@ -11,6 +11,7 @@ Item {
     Shell.Config { id: config }
     Shell.TasksState { id: firstScreen; theme: config }
     Shell.TasksState { id: secondScreen; theme: config }
+    Component { id: taskDraftFactory; Shell.TasksWidget { width: 300 } }
     Shell.FocusScrollView {
         id: calendarScroll
         width: 300
@@ -43,6 +44,10 @@ Item {
         visible: root.panel === "memo"
         stateModel: memoState
     }
+    Component {
+        id: selectionSpy
+        SignalSpy { target: calendar; signalName: "dateSelected" }
+    }
     TestCase {
         name: "PlannerWidgets"
         when: windowShown
@@ -51,6 +56,7 @@ Item {
         function init() {
             config.pendingOptions = null;
             config.queuedOptions = null;
+            config.taskEditorDrafts = {};
             config.settingsWritable = true;
             config.applyOptions(config.normalized({animationsEnabled: false}));
             config.settingsMessage = "";
@@ -252,6 +258,50 @@ Item {
             compare(findChild(calendar, "calendarToday").visible, true);
             calendarScroll.width = 300;
         }
+        function test_calendar_clock_ticks_do_not_reselect_or_scroll_same_day() {
+            const spy = createTemporaryObject(selectionSpy, root);
+            verify(spy.valid);
+            const oldWidth = calendarScroll.width;
+            try {
+                calendarScroll.width = 190;
+                calendar.showToday();
+                wait(20);
+                const dates = calendar.gridViewport;
+                const end = dates.contentWidth - dates.width;
+                verify(end > selectedDay().x);
+                dates.contentX = end;
+                spy.clear();
+                calendar.today = new Date(2024, 1, 28, 12, 1);
+                wait(20);
+                compare(spy.count, 0);
+                compareDate(calendar.selectedDate, 2024, 1, 28);
+                compare(dates.contentX, end);
+                verify(calendar.followingToday);
+                calendar.today = new Date(2024, 1, 29, 0);
+                tryCompare(spy, "count", 1);
+                compareDate(calendar.selectedDate, 2024, 1, 29);
+                calendar.today = new Date(2024, 1, 29, 0, 1);
+                wait(20);
+                compare(spy.count, 1);
+            } finally {
+                calendarScroll.width = oldWidth;
+            }
+        }
+        function test_calendar_today_button_restores_keyboard_to_selected_date() {
+            calendar.moveMonth(1, false);
+            wait(20);
+            const todayButton = findChild(calendar, "calendarToday");
+            verify(todayButton.visible);
+            todayButton.forceActiveFocus(Qt.TabFocusReason);
+            verify(todayButton.activeFocus);
+            keyClick(Qt.Key_Return);
+            compareDate(calendar.selectedDate, 2024, 1, 28);
+            verify(!todayButton.visible);
+            tryVerify(() => selectedDay().activeFocus);
+            keyClick(Qt.Key_Right);
+            compareDate(calendar.selectedDate, 2024, 1, 29);
+            tryVerify(() => selectedDay().activeFocus);
+        }
         function test_calendar_midnight_only_follows_today_until_browsing() {
             calendar.showToday();
             calendar.today = new Date(2024, 1, 29, 0);
@@ -385,6 +435,88 @@ Item {
             verify(tasks.state.message.indexOf("다른 화면") >= 0);
             keyClick(Qt.Key_Escape);
             compare(tasks.editId, "");
+        }
+        function reopenTaskEditor(key) {
+            const editor = createTemporaryObject(taskDraftFactory, root, {theme:config,draftKey:key});
+            verify(editor !== null);
+            return editor;
+        }
+        function test_task_page_draft_survives_recreation_without_saving_or_cross_output_leak() {
+            let editor = reopenTaskEditor("DP-1");
+            findChild(editor,"taskEntry").text = "아직 추가하지 않은 할 일";
+            editor.destroy();
+            wait(0);
+            const other = reopenTaskEditor("HDMI-A-1");
+            compare(findChild(other,"taskEntry").text,"");
+            findChild(other,"taskEntry").text = "다른 화면";
+            editor = reopenTaskEditor("DP-1");
+            compare(findChild(editor,"taskEntry").text,"아직 추가하지 않은 할 일");
+            compare(config.tasks.length,0);
+            compare(store.writeCount,0);
+            verify(!Object.prototype.hasOwnProperty.call(config.propertyOptions(),"taskEditorDrafts"));
+            findChild(editor,"taskEntry").clear();
+            editor.destroy();
+            wait(0);
+            editor = reopenTaskEditor("DP-1");
+            compare(findChild(editor,"taskEntry").text,"");
+            compare(findChild(other,"taskEntry").text,"다른 화면");
+        }
+        function test_task_pending_save_reconciles_after_editor_is_destroyed() {
+            let editor = reopenTaskEditor("DP-1");
+            findChild(editor,"taskEntry").text = "한 번만 추가";
+            editor.submit();
+            verify(editor.pendingAdd !== "");
+            const id = editor.pendingAdd;
+            editor.destroy();
+            wait(0);
+            finishWrites();
+            editor = reopenTaskEditor("DP-1");
+            compare(editor.pendingAdd,"");
+            compare(findChild(editor,"taskEntry").text,"");
+            compare(config.tasks.length,1);
+            compare(config.tasks[0].id,id);
+            findChild(editor,"taskEntry").text = "실패한 초안";
+            editor.submit();
+            verify(editor.pendingAdd !== "");
+            editor.destroy();
+            wait(0);
+            store.failSave();
+            editor = reopenTaskEditor("DP-1");
+            compare(editor.pendingAdd,"");
+            compare(findChild(editor,"taskEntry").text,"실패한 초안");
+            compare(config.tasks.length,1);
+            editor.submit();
+            finishWrites();
+            compare(config.tasks.length,2);
+            compare(config.tasks[1].text,"실패한 초안");
+        }
+        function test_task_edit_draft_retains_original_identity_and_add_draft() {
+            config.applyOptions(config.normalized({animationsEnabled:false,tasks:[{id:"a",text:"원래",done:false}]}));
+            let editor = reopenTaskEditor("DP-1");
+            findChild(editor,"taskEntry").text = "새 할 일 초안";
+            editor.beginEdit("a");
+            findChild(editor,"taskEntry").text = "수정 초안";
+            editor.destroy();
+            wait(0);
+            verify(secondScreen.rename("a","원래","다른 화면 수정"));
+            finishWrites();
+            editor = reopenTaskEditor("DP-1");
+            compare(editor.editId,"a");
+            compare(findChild(editor,"taskEntry").text,"수정 초안");
+            editor.submit();
+            verify(editor.state.message.includes("다른 화면"));
+            compare(config.tasks[0].text,"다른 화면 수정");
+            editor.finishEdit(false,"");
+            compare(findChild(editor,"taskEntry").text,"새 할 일 초안");
+        }
+        function test_task_editor_claim_rejects_stale_owner() {
+            const first = config.claimTaskEditor("DP-1");
+            verify(config.checkpointTaskEditor("DP-1",first.owner,{text:"first"}));
+            const second = config.claimTaskEditor("DP-1");
+            compare(second.draft.text,"first");
+            verify(!config.checkpointTaskEditor("DP-1",first.owner,{text:"stale"}));
+            verify(config.checkpointTaskEditor("DP-1",second.owner,null));
+            compare(config.claimTaskEditor("DP-1").draft,null);
         }
         function test_task_input_clears_only_after_successful_save() {
             submitDraft("  렌더 결과 확인  ");
