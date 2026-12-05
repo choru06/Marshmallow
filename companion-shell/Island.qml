@@ -725,12 +725,12 @@ FocusScope {
     }
     component MediaRoundButton: RoundButton {
         id: transport
-        required property string action
+        required property string transportCommand
         property real seconds: 0
         MediaActionGuard {
             control: transport
             media: island.media
-            action: transport.action
+            transportCommand: transport.transportCommand
             seconds: transport.seconds
         }
     }
@@ -1246,7 +1246,7 @@ FocusScope {
                                     symbol: "skip-back"
                                     enabled: !!island.media && island.media.canPrevious === true
                                     Accessible.name: "이전 곡"
-                                    action: "previous"
+                                    transportCommand: "previous"
                                 }
                                 MediaRoundButton {
                                     objectName: "islandMediaToggle"
@@ -1256,7 +1256,7 @@ FocusScope {
                                     solid: true
                                     enabled: !!island.media && island.media.canToggle === true
                                     Accessible.name: island.media && island.media.playing ? "미디어 일시 정지" : "미디어 재생"
-                                    action: "toggle"
+                                    transportCommand: "toggle"
                                 }
                                 MediaRoundButton {
                                     objectName: "islandMediaNext"
@@ -1265,7 +1265,7 @@ FocusScope {
                                     symbol: "skip-next"
                                     enabled: !!island.media && island.media.canNext === true
                                     Accessible.name: "다음 곡"
-                                    action: "next"
+                                    transportCommand: "next"
                                 }
                                 MediaRoundButton {
                                     objectName: "islandMediaSeekBack"
@@ -1274,7 +1274,7 @@ FocusScope {
                                     text: "−" + island.seekStep + "초"
                                     enabled: !!island.media && island.media.canSeek === true
                                     Accessible.name: island.seekStep + "초 뒤로 이동"
-                                    action: "seekBy"
+                                    transportCommand: "seekBy"
                                     seconds: -island.seekStep
                                 }
                                 MediaRoundButton {
@@ -1284,7 +1284,7 @@ FocusScope {
                                     text: "+" + island.seekStep + "초"
                                     enabled: !!island.media && island.media.canSeek === true
                                     Accessible.name: island.seekStep + "초 앞으로 이동"
-                                    action: "seekBy"
+                                    transportCommand: "seekBy"
                                     seconds: island.seekStep
                                 }
                             }

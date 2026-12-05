@@ -186,8 +186,14 @@ Item {
             waitForRendering(card);
             const forward = findChild(card, "mediaCardSeekForward");
             const toggle = findChild(card, "mediaCardToggle");
+            const guard = findChild(forward, "mediaActionGuard");
+            verify(guard !== null);
+            compare(guard.transportCommand, "seekBy");
+            compare(forward.action, null, "the native Qt Button.action remains untouched");
             mousePress(forward);
+            verify(guard.held, "the actual button press was captured");
             first.uniqueId += 1;
+            verify(guard.invalidated);
             mouseRelease(forward);
             compare(first.position, 30, "the new track must not be sought");
             mousePress(toggle);

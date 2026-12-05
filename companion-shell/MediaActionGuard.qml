@@ -5,12 +5,13 @@ import "MediaQueueLogic.js" as Queue
 // Attach to an existing button without changing its visuals or input geometry.
 QtObject {
     id: guard
+    objectName: "mediaActionGuard"
     required property var control
     required property var media
-    required property string action
+    required property string transportCommand
     property real seconds: 0
     readonly property var currentSnapshot: control && control.enabled && control.visible
-        ? Queue.transportSnapshot(media, action, seconds) : null
+        ? Queue.transportSnapshot(media, transportCommand, seconds) : null
     property bool held: false
     property bool invalidated: false
     property var pressedSnapshot: null

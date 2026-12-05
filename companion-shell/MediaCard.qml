@@ -114,12 +114,12 @@ Rectangle {
 
     component TransportButton: TouchButton {
         id: transport
-        required property string action
+        required property string transportCommand
         property real seconds: 0
         MediaActionGuard {
             control: transport
             media: card.playback
-            action: transport.action
+            transportCommand: transport.transportCommand
             seconds: transport.seconds
         }
     }
@@ -393,7 +393,7 @@ Rectangle {
                 symbol: "skip-back"
                 label: "이전 곡"
                 enabled: card.playback.canPrevious === true
-                action: "previous"
+                transportCommand: "previous"
             }
             TransportButton {
                 objectName: "mediaCardToggle"
@@ -407,7 +407,7 @@ Rectangle {
                 symbol: card.playback.playing ? "pause" : "play"
                 label: card.playback.playing ? "일시 정지" : "재생"
                 enabled: card.playback.canToggle === true
-                action: "toggle"
+                transportCommand: "toggle"
             }
             TransportButton {
                 objectName: "mediaCardNext"
@@ -421,7 +421,7 @@ Rectangle {
                 symbol: "skip-next"
                 label: "다음 곡"
                 enabled: card.playback.canNext === true
-                action: "next"
+                transportCommand: "next"
             }
             TransportButton {
                 objectName: "mediaCardSeekBack"
@@ -437,7 +437,7 @@ Rectangle {
                 text: "−" + card.seekStep + "초"
                 label: card.seekStep + "초 뒤로 이동"
                 enabled: card.playback.canSeek === true
-                action: "seekBy"
+                transportCommand: "seekBy"
                 seconds: -card.seekStep
             }
             TransportButton {
@@ -454,7 +454,7 @@ Rectangle {
                 text: "+" + card.seekStep + "초"
                 label: card.seekStep + "초 앞으로 이동"
                 enabled: card.playback.canSeek === true
-                action: "seekBy"
+                transportCommand: "seekBy"
                 seconds: card.seekStep
             }
         }
