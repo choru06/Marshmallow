@@ -1085,6 +1085,11 @@ Item {
             compare(bar.value, 30);
             verify(bar.stackedLabel);
             verify(bar.height >= 48 + bar.headerHeight);
+            const fill = findChild(bar, "levelFill");
+            verify(fill.height >= 48);
+            mouseClick(bar, Math.round(bar.width * 0.8), bar.headerHeight / 2);
+            compare(bar.value, 30, "touching the stacked heading does not change gain");
+            compare(scene.actions.length, 0);
             bar.forceActiveFocus(Qt.TabFocusReason);
             keyClick(Qt.Key_Right);
             compare(scene.actions[0], {action: "mic-volume", value: "35"});

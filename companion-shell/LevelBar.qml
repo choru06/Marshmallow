@@ -127,7 +127,6 @@ Slider {
     MouseArea {
         id: grab
         anchors.fill: parent
-        anchors.topMargin: bar.headerHeight
         z: 1
         property real startX: 0
         property real startY: 0
@@ -146,8 +145,8 @@ Slider {
             startX = mouse.x;
             startY = mouse.y;
             dragging = false;
-            scrolling = false;
-            jumped = mouse.source === Qt.MouseEventNotSynthesized && mouse.x >= labelEnd;
+            scrolling = bar.stackedLabel && mouse.y < bar.headerHeight;
+            jumped = !scrolling && mouse.source === Qt.MouseEventNotSynthesized && mouse.x >= labelEnd;
             if (jumped) {
                 bar.held = true;
                 bar.value = levelAt(mouse.x);
@@ -197,7 +196,7 @@ Slider {
             objectName: "levelFill"
             anchors.bottom: parent.bottom
             height: parent.height - bar.headerHeight
-            readonly property real targetWidth: Math.max(parent.height, bar.visualPosition * parent.width)
+            readonly property real targetWidth: Math.max(height, bar.visualPosition * parent.width)
             width: targetWidth
             radius: height / 2
             readonly property color targetColor: bar.visualFocus || bar.held ? bar.theme.pressed : bar.theme.tint
