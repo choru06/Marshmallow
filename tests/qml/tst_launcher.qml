@@ -524,6 +524,29 @@ Item {
             root.height = 360;
             tryCompare(menu, "visible", false, 1000, "rotation dismisses the old menu anchor");
         }
+        function test_menu_exit_retains_presentation_and_blocks_actions() {
+            testTheme.motionEnabled = true;
+            testTheme.fades = true;
+            testTheme.travel = 12;
+            mouseClick(part("appOptions-0"));
+            const menu = part("appContextMenu");
+            const pose = part("launcherMenuTransition");
+            tryCompare(pose, "running", false, 3000);
+            verify(menu.opened);
+            keyClick(Qt.Key_Escape);
+            verify(!menu.presentationOpen);
+            verify(!part("pinAppAction").enabled);
+            verify(pose.running);
+            tryCompare(menu, "visible", false, 3000);
+            compare(testTheme.pinnedApps.length, 0);
+            mouseClick(part("appOptions-0"));
+            testTheme.reducedMotion = true;
+            tryCompare(pose, "running", false);
+            compare(menu.scale, 1);
+            compare(menu.lift, 0);
+            keyClick(Qt.Key_Escape);
+            tryCompare(menu, "visible", false, 1000);
+        }
         function test_menu_and_empty_state_pop_in_and_respect_reduced_motion() {
             testTheme.motionEnabled = true;
             testTheme.fades = true;
@@ -531,7 +554,7 @@ Item {
             const menu = part("appContextMenu");
             mouseClick(part("appOptions-0"));
             verify(menu.scale < 1, "the menu grows in");
-            verify(menu.y < menu.restY, "while sliding into place");
+            verify(menu.lift < 0, "while sliding into place");
             tryCompare(menu, "scale", 1, 2000);
             tryCompare(menu, "y", menu.restY, 2000);
             keyClick(Qt.Key_Escape);

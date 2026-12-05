@@ -160,3 +160,19 @@ test("lock error feedback and theme disclosures honor the shared motion policy",
     assert.match(studio, /scale: panelMotion\.spatial \? pose\.poseScale : 1\s+opacity: pose\.fadeAmount/);
     assert.match(studio, /entryScale: panelMotion\.spatial \? 0\.96 : 1/);
 });
+
+test("launcher popup and explanatory disclosures use shared poses", () => {
+    const qml = name => fs.readFileSync(path.join(__dirname, "../companion-shell", name), "utf8");
+    const launcher = qml("Launcher.qml");
+    assert.match(launcher, /id: menuPose\s+objectName: "launcherMenuTransition"/);
+    assert.match(launcher, /onAboutToHide: presentationOpen = false/);
+    assert.match(launcher, /duration: Math\.max\(menuPose\.plannedDuration/);
+    assert.doesNotMatch(launcher, /id: menuArrival/);
+    const details = qml("InlineDetails.qml");
+    assert.match(details, /shown: details\.open/);
+    assert.match(details, /opacity: pose\.fadeAmount/);
+    assert.match(details, /Accessible\.ignored: !details\.open/);
+    assert.match(qml("AppLab.qml"), /component Details: InlineDetails/);
+    assert.match(qml("AppLab.qml"), /editorPose\.replayContinuous\(\)/);
+    assert.match(qml("RemotePanel.qml"), /component Details: InlineDetails/);
+});

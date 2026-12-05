@@ -264,31 +264,7 @@ Item {
     }
 
     // Caveats stay folded; assistive technology still gets them from the button.
-    component Details: ColumnLayout {
-        id: details
-        required property string name
-        required property string body
-        property string about: ""
-        property bool open: false
-        Layout.fillWidth: true
-        spacing: 4
-        TouchButton {
-            objectName: details.name + "Toggle"
-            theme: panel.theme
-            plain: true
-            text: details.open ? "자세히 닫기" : "자세히"
-            label: details.about + " " + text
-            Accessible.description: details.body
-            Accessible.checkable: true
-            Accessible.checked: details.open
-            onClicked: details.open = !details.open
-        }
-        Caption {
-            objectName: details.name
-            visible: details.open
-            text: details.body
-        }
-    }
+    component Details: InlineDetails { theme: panel.theme }
 
     component SectionTitle: Text {
         Layout.fillWidth: true
