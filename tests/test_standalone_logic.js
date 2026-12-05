@@ -361,6 +361,19 @@ test("unverified, unavailable, missing or malformed data cannot expose power act
 });
 
 
+test("external storage validates bounded rows and local file URLs", () => {
+    const base={device:"sdb1",label:"USB <test>",mounted:true,url:"file:///run/media/user/USB"};
+    assert.equal(context.externalStorageRows({rows:[base],truncated:false}).rows[0].url,base.url);
+    assert.equal(context.externalStorageRows({rows:[],truncated:false}).rows.length,0);
+    for (const row of [{device:"/dev/sdb1",label:"USB",mounted:true,url:""},
+        {device:"sdb1",label:"USB",mounted:false,url:base.url},
+        {device:"sdb1",label:"USB",url:""}, {device:"sdb1",label:"USB",mounted:true,url:"https://example.com"},
+        {device:"sdb1",label:"USB",mounted:true,url:"file://remote/path"}])
+        assert.equal(context.externalStorageRows({rows:[row],truncated:false}),null);
+    assert.equal(context.externalStorageRows({rows:[base,base],truncated:false}),null);
+    assert.equal(context.externalStorageRows({rows:[],truncated:"false"}),null);
+});
+
 test("window output filtering uses connected screens and never guesses unknown locations", () => {
     const screens=[{name:"DP-1",x:0,y:0,width:1920,height:1080},
         {name:"HDMI-A-1",x:-1280,y:0,width:1280,height:1024}];

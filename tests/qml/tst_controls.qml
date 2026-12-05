@@ -767,6 +767,63 @@ Item {
             verify(!capacity.visible);
             compare(controls.storageSpace, null);
         }
+        function test_external_storage_is_read_only_and_rejects_late_replies() {
+            controls.width = 240;
+            controls.height = 320;
+            const request = findChild(controls,"externalStorageRequest");
+            const refresh = findChild(controls,"externalStorageRefresh");
+            verify(findChild(controls,"deviceInfoToggle").visible);
+            verify(!refresh.visible);
+            verify(!request.running);
+            activate("deviceInfoToggle");
+            verify(refresh.visible);
+            verify(!request.running);
+            activate("externalStorageRefresh");
+            compare(findChild(request,"bridgeWorker").command.slice(-1),["external-storage"]);
+            verify(!refresh.enabled);
+            const value = {rows:[
+                {device:"sdb1",label:"USB <b>fixture</b>",mounted:true,url:"file:///run/media/test/USB"},
+                {device:"sdb2",label:"Other",mounted:false,url:""}],truncated:false};
+            finishRequest(request,value);
+            compare(controls.externalStorage.rows.length,2);
+            compare(findChild(controls,"externalStorageLabel-0").text,"USB <b>fixture</b> · sdb1");
+            compare(findChild(controls,"externalStorageState-0").text,"마운트됨");
+            compare(findChild(controls,"externalStorageState-1").text,"마운트되지 않음");
+            verify(!findChild(controls,"externalStorageOpen-1").visible);
+            verify(refresh.width >= 48 && refresh.height >= 48);
+            // Opening goes through the bridge, which re-checks the mount and
+            // hands it to the file manager; the shell never opens the URL itself.
+            activate("externalStorageOpen-0");
+            compare(findChild(request,"bridgeWorker").command.slice(-2),["open-external-storage","sdb1"]);
+            verify(!findChild(controls,"externalStorageManager").enabled);
+            finishRequest(request,{requested:true});
+            compare(controls.externalStorage.rows.length,2);
+            compare(controls.externalStorageMessage,"");
+            activate("externalStorageOpen-0");
+            const worker = findChild(request,"bridgeWorker");
+            worker.stdout.text = JSON.stringify({ok:false,error:"storage-changed",message:"x"});
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(1,0);
+            tryVerify(() => !request.running);
+            compare(controls.externalStorage,null);
+            verify(controls.externalStorageMessage.includes("상태가 바뀌었습니다"));
+            activate("externalStorageManager");
+            compare(findChild(request,"bridgeWorker").command.slice(-1),["open-file-manager"]);
+            finishRequest(request,{requested:true});
+            compare(controls.externalStorageMessage,"");
+            activate("externalStorageRefresh");
+            controls.infoExpanded = false;
+            controls.infoExpanded = true;
+            finishRequest(request,value);
+            compare(controls.externalStorage,null);
+            activate("externalStorageRefresh");
+            finishRequest(request,{rows:[{device:"sdb1",label:"bad",mounted:true,url:"https://example.com"}],truncated:false});
+            compare(controls.externalStorage,null);
+            verify(controls.externalStorageMessage.includes("확인하지 못했습니다"));
+            controls.infoExpanded = false;
+            compare(scene.actions.length,0);
+        }
         function test_session_diagnostics_is_on_demand_and_rejects_invalid_reply() {
             scene.standaloneMode=true;
             const request=findChild(controls,"standaloneDiagnosticRequest");
