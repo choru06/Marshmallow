@@ -197,3 +197,7 @@ The resident system-bus thread accepts bounded, typed device-action requests for
 독립 세션에서 `MARSHMALLOW_CAPTURE_BACKEND=portal sh companion-shell/standalone/start.sh --run`으로 시작하면 Spectacle 또는 grim/slurp 대신 XDG Screenshot Portal(version 2 이상)의 대화형 캡처를 사용한다. 실행 중인 Portal과 Python PyGObject(Gio)가 필요하며 자동 활성화하지 않는다. 제어 센터의 캡처 화면에서 시스템 캡처 창을 선택한다. Portal의 interactive는 힌트이며 실제 범위·포인터 선택 지원은 backend에 따라 다르다. 기존 full/current/region/window 요청은 Portal 모드에서 거절하며 기존 단축키의 의미를 바꾸지 않는다. 명시적으로 `qs ipc --path /absolute/path/to/companion-shell/shell.qml call marshmallow capture portal`로 호출할 수 있다. 기존 모드를 쓰려면 환경변수를 해제하고 다시 시작한다. 취소/거절/실패 시 다른 도구로 자동 재시도하지 않는다. 반환된 단일 로컬 PNG를 최대 256 MiB로 제한하여 기존 비공개 캡처 저장 위치에 복사하고 Portal 원본은 수정하거나 삭제하지 않는다. 실제 GUI 및 backend별 캡처 동작은 실기기에서 검증해야 한다.
 
 참고: https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Screenshot.html
+
+## 독립 세션 Rust 전원 권한 관측
+
+제어 센터의 재부팅·종료 버튼은 더 이상 열릴 때마다 Python `power-actions` 프로세스를 실행하지 않는다. Rust 시스템 서비스가 logind 고유 소유자와 현재 PID의 실제 로그인 세션을 대조하고 Active/Remote 및 PreparingForSleep/PreparingForShutdown을 확인한 뒤 `Can*`의 `yes`만 허용 가능한 관측으로 전달한다. `challenge`는 대화형 권한이므로 표시하지 않는다. 세션 변경·절전·복귀·서비스 소유자 변경 신호에서 이전 관측을 폐기하고 갱신하며 주기 조회도 유지한다. 데몬 연결이 끊기거나 새 검증 필드가 없는 구버전 데몬이면 버튼을 숨긴다. 이는 표시용 관측이며 실제 쓰기는 기존 Python bridge가 사용자 확인 이후 세션·권한을 독립 재검증한다. 외부 절전 잠금이나 PAM 검증을 대체하지 않는다.
