@@ -97,6 +97,7 @@ fn normalize(windows: &Value, workspaces: &Value, outputs: &Value) -> io::Result
         let title = win["title"].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(512).collect::<String>();
         let mut row = json!({"id":format!("niri:{id}"),"appId":app,"output":output,"workspace":workspace,"active":active,"title":title});
         if let Some(id) = workspace { row["workspaceRef"] = json!(format!("niri:{id}")); }
+        if let Some(urgent) = win["is_urgent"].as_bool() { row["urgent"] = json!(urgent && !active); }
         if rows.insert(id, row).is_some() { return Err(invalid()); }
     }
     let mut result = json!({"version":1,"backend":"niri","ok":true,"windows":rows.into_values().collect::<Vec<_>>(),
@@ -161,9 +162,9 @@ impl WindowBackend for NiriBackend {
         loop {
             let event = read_record(reader)?;
             let obj = event.as_object().ok_or_else(invalid)?;
-            // Geometry, focus timestamps and urgency are not part of our snapshot.
+            // Geometry and focus timestamps are not part of our snapshot.
             // In particular, layout animation can emit many layout events per second.
-            if obj.keys().any(|k| !["WindowLayoutsChanged","WindowFocusTimestampChanged","WindowUrgencyChanged","WorkspaceUrgencyChanged","WorkspaceActiveWindowChanged"].contains(&k.as_str()) && (k.starts_with("Window") || k.starts_with("Workspace") || k.starts_with("Output") || k == "ConfigLoaded")) {
+            if obj.keys().any(|k| !["WindowLayoutsChanged","WindowFocusTimestampChanged","WorkspaceUrgencyChanged","WorkspaceActiveWindowChanged"].contains(&k.as_str()) && (k.starts_with("Window") || k.starts_with("Workspace") || k.starts_with("Output") || k == "ConfigLoaded")) {
                 return Ok(());
             }
         }
@@ -188,6 +189,12 @@ mod tests {
         assert_eq!(v["windows"][0]["id"], "niri:18446744073709551615");
         assert_eq!(v["windows"][0]["output"], "DP-1");
         assert_eq!(v["windows"][0]["appId"], "firefox");
+        assert!(v["windows"][0].get("urgent").is_none(), "an older niri does not report urgency");
+        let asking = json!([{"id":1,"app_id":"chat","workspace_id":2,"is_focused":false,"is_urgent":true},
+            {"id":2,"app_id":"mail","workspace_id":2,"is_focused":true,"is_urgent":true},
+            {"id":3,"app_id":"notes","workspace_id":2,"is_focused":false,"is_urgent":false}]);
+        let v = normalize(&asking,&ws,&o).unwrap();
+        assert_eq!([&v["windows"][0]["urgent"],&v["windows"][1]["urgent"],&v["windows"][2]["urgent"]], [&json!(true),&json!(false),&json!(false)]);
         assert!(normalize(&json!([w[0].clone(),w[0].clone()]),&ws,&o).is_err());
     }
     #[test]
@@ -275,6 +282,8 @@ mod tests {
     fn ignores_unrelated_events_and_detects_eof() {
         let b = NiriBackend::new(PathBuf::from("/tmp/niri")).unwrap();
         let mut input = io::Cursor::new(b"{\"KeyboardLayoutsChanged\":{}}\n{\"WindowLayoutsChanged\":{}}\n{\"WindowFocusTimestampChanged\":{}}\n{\"WindowUrgencyChanged\":{}}\n{\"WindowFocusChanged\":{\"id\":42}}\n");
+        // Urgency is part of the snapshot: the app bar marks the asking app.
+        b.next_change(&mut input).unwrap();
         b.next_change(&mut input).unwrap();
         assert_eq!(b.next_change(&mut input).unwrap_err().kind(),io::ErrorKind::UnexpectedEof);
     }

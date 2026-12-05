@@ -35,6 +35,63 @@ class BridgeHelperTests(unittest.TestCase):
                                     capture_output=True, text=True, timeout=30)
             return result, time.monotonic() - started
 
+    def test_home_storage_counts_available_not_reserved_blocks_and_never_paths(self):
+        from types import SimpleNamespace
+        spec = importlib.util.spec_from_file_location("bridge_storage", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        info = SimpleNamespace(f_frsize=4096, f_bsize=8192, f_blocks=1000, f_bfree=250, f_bavail=200)
+        with patch.object(bridge.Path, "home", return_value=Path("/fixture/home")), \
+                patch.object(bridge.os, "statvfs", return_value=info) as probe:
+            self.assertEqual(bridge.main(["storage"]), {"total":4096000, "available":819200})
+            probe.assert_called_once_with(Path("/fixture/home"))
+            info.f_bavail = 0
+            self.assertEqual(bridge.home_storage()["available"], 0)
+            info.f_frsize = 0
+            self.assertEqual(bridge.home_storage()["total"], 8192000)
+            for total, available in ((0, 0), (100, -1), (100, 101), (2**53, 1)):
+                info.f_blocks, info.f_bavail = total, available
+                with self.assertRaises(bridge.BridgeError):
+                    bridge.home_storage()
+        with patch.object(bridge.os, "statvfs", side_effect=OSError):
+            with self.assertRaises(bridge.BridgeError) as failed:
+                bridge.home_storage()
+            self.assertEqual(failed.exception.code, "storage-unavailable")
+
+    def test_home_storage_bridge_needs_no_external_tools(self):
+        result, _ = self.run_bridge({}, "storage")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        value = json.loads(result.stdout)["value"]
+        self.assertEqual(set(value), {"total", "available"})
+        self.assertGreater(value["total"], 0)
+        self.assertTrue(0 <= value["available"] <= value["total"])
+
+    def test_trash_open_uses_only_fixed_virtual_location_and_no_fallback(self):
+        for desktop, tools, expected in (
+                ("KDE", {"kioclient6":"exit 0","gio":"exit 99"}, "kioclient6 exec trash:/"),
+                ("KDE", {"kioclient":"exit 0"}, "kioclient exec trash:/"),
+                ("GNOME", {"kioclient":"exit 99","gio":"exit 0"}, "gio open trash:///"),
+                ("niri", {"kioclient":"exit 0"}, "kioclient exec trash:/")):
+            reply, calls = self.bridge(tools,"open-trash",env={"XDG_CURRENT_DESKTOP":desktop})
+            self.assertTrue(reply["ok"],reply)
+            self.assertEqual(reply["value"],{"requested":True})
+            self.assertEqual(calls,[expected])
+        reply, calls = self.bridge({"kioclient6":"exit 1","gio":"exit 0"},"open-trash",
+                                   env={"XDG_CURRENT_DESKTOP":"KDE"})
+        self.assertEqual(reply["error"],"trash-open-failed")
+        self.assertEqual(calls,["kioclient6 exec trash:/"])
+        # A file manager that outlives the launcher must not hold the reply.
+        started = time.monotonic()
+        reply, calls = self.bridge({"gio":"/bin/sleep 9 &\nexit 0"},"open-trash",env={"XDG_CURRENT_DESKTOP":"niri"})
+        self.assertTrue(reply["ok"],reply)
+        self.assertLess(time.monotonic()-started,5)
+        reply, calls = self.bridge({},"open-trash")
+        self.assertEqual(reply["error"],"trash-unavailable")
+        self.assertEqual(calls,[])
+        reply, calls = self.bridge({"gio":"exit 0"},"open-trash","/etc/passwd")
+        self.assertFalse(reply["ok"])
+        self.assertEqual(calls,[])
+
     def test_slow_tools_are_probed_side_by_side(self):
         # Two tools that each take 3 s: sequential probing took 6 s or more.
         tools = {

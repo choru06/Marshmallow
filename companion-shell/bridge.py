@@ -15,6 +15,7 @@ import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 
@@ -557,6 +558,30 @@ def xdg_home(name, default):
     return Path(value) if value and Path(value).is_absolute() else Path.home() / default
 
 
+def open_trash():
+    """Delegate recovery to a trash-aware file manager, never edit its contents."""
+    desktop = os.environ.get("XDG_CURRENT_DESKTOP", "").casefold().split(":")
+    kio = shutil.which("kioclient6") or shutil.which("kioclient")
+    gio = shutil.which("gio")
+    # On KDE use its virtual trash URL; elsewhere use GIO if installed.
+    # Do not try a second launcher after a failed/possibly accepted request.
+    if kio and ("kde" in desktop or not gio):
+        command = [kio, "exec", "trash:/"]
+    elif gio:
+        command = [gio, "open", "trash:///"]
+    else:
+        raise BridgeError("trash-unavailable", "휴지통을 열 수 없습니다. 파일 관리자의 휴지통을 확인하세요.")
+    try:
+        # The launcher hands the URL to a file manager that outlives it. Give it
+        # no pipe of ours: an inherited one would keep this call waiting until
+        # that file manager exits, and report a trash that did open as failed.
+        subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, start_new_session=True, check=True, timeout=6)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise BridgeError("trash-open-failed", "휴지통 열기 요청에 실패했습니다. 파일 관리자에서 다시 시도하세요.") from error
+    return {"requested": True}
+
+
 def desktop_shortcut(app_id):
     """Link a catalog desktop entry into the configured user's desktop, never overwrite."""
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,179}", app_id):
@@ -616,6 +641,27 @@ def shell_notifications():
         return json.loads(config.read_text(encoding="utf-8")).get("shellNotifications") is True
     except (OSError, ValueError, AttributeError):
         return False
+
+
+def home_storage():
+    """Report the filesystem containing the user's home, not every mount.
+    f_bavail excludes space reserved from unprivileged users; f_bfree does not.
+    No directory walk, path, device name, privileged operation or file change.
+    """
+    try:
+        home = Path.home()
+        if not home.is_absolute():
+            raise ValueError("Relative home")
+        info = os.statvfs(home)
+        block_size = info.f_frsize or info.f_bsize
+        total = info.f_blocks * block_size
+        available = info.f_bavail * block_size
+        # The JSON consumer uses JavaScript safe integers.
+        if not (block_size > 0 and 0 <= available <= total <= 2**53 - 1 and total > 0):
+            raise ValueError("Invalid capacity")
+    except (OSError, RuntimeError, ValueError) as error:
+        raise BridgeError("storage-unavailable", "저장 공간을 확인하지 못했습니다. 다시 확인하세요.") from error
+    return {"total": total, "available": available}
 
 
 def status(skip=()):
@@ -874,6 +920,44 @@ def suspend_context():
     return context if can_power(context, "Suspend") else None
 
 
+SWAYLOCK_READY_TIMEOUT = 8
+
+
+def start_swaylock_for_suspend(executable, background="f9eef1", ring="a64368"):
+    """Wait for the actual lock notification and retain the foreground child."""
+    try:
+        background, ring = lock_color(background), lock_color(ring)
+        # Use an anonymous regular file, not a pipe: a late readiness write
+        # after helper timeout must not cause SIGPIPE in a possible live locker.
+        with tempfile.TemporaryFile() as ready:
+            fd = ready.fileno()
+            # Ignore config for this transaction so it cannot enable daemonize
+            # or override the readiness FD. Manual lock keeps its usual config.
+            child = subprocess.Popen([executable, "--config", "/dev/null", "--ready-fd", str(fd),
+                                      "--color", background, "--ring-color", ring],
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL, start_new_session=True, pass_fds=(fd,))
+            deadline = time.monotonic() + SWAYLOCK_READY_TIMEOUT
+            while True:
+                if child.poll() is not None:
+                    raise BridgeError("lock-unconfirmed", "잠금 도구가 준비 신호를 보내기 전에 종료했습니다.")
+                signal_bytes = os.pread(fd, 2, 0)
+                if signal_bytes:
+                    if signal_bytes == b"\n" and child.poll() is None:
+                        return child
+                    raise BridgeError("lock-unconfirmed", "잠금 준비 신호를 확인하지 못했습니다.")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise BridgeError("lock-unconfirmed", "잠금 준비 시간이 초과되었습니다. 잠금은 유지될 수 있습니다.")
+                time.sleep(min(0.05, remaining))
+    except BridgeError:
+        raise
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise BridgeError("lock-unconfirmed", "잠금 도구의 준비 신호를 확인하지 못했습니다.") from error
+    # Never terminate an uncertain or confirmed locker just to recover an
+    # error: the compositor may already have locked the session.
+
+
 def lock_and_suspend(*colors):
     # Recheck the session and locker when the user confirms.
     locker = standalone_locker()
@@ -890,13 +974,19 @@ def lock_and_suspend(*colors):
             if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid() or metadata.st_nlink != 1 or metadata.st_mode & 0o077:
                 raise ValueError("invalid suspend lock")
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            # lock_standalone waits for swaylock or a positive GetActive.
-            # Recheck the actual local session and unique logind owner after lock.
-            lock_standalone(*colors, locker=locker, context=context)
+            # Keep the exact swaylock child alive through the final recheck.
+            # For KWin retain the pinned ScreenSaver identity instead.
+            lock_process = None
+            if locker[0] == "swaylock":
+                lock_process = start_swaylock_for_suspend(locker[1], *colors)
+            else:
+                lock_standalone(*colors, locker=locker, context=context)
             if not managed_session_request("probe") or suspend_context() != context:
                 raise BridgeError("suspend-unavailable", "잠금 이후 세션 또는 절전 권한이 변경되었습니다.")
             if locker[0] == "kwin" and not screensaver_confirmed(locker[1], context):
                 raise BridgeError("suspend-unconfirmed", "절전 직전에 현재 세션의 잠금 상태를 확인하지 못했습니다.")
+            if lock_process is not None and lock_process.poll() is not None:
+                raise BridgeError("suspend-unconfirmed", "절전 직전에 잠금 도구가 종료되었습니다.")
             owner, _ = context
             output(["busctl", "--system", "--allow-interactive-authorization=no", "--auto-start=no", "call", owner, LOGIN1_PATH, LOGIN1_MANAGER, "Suspend", "b", "false"], timeout=10)
         finally:
@@ -1017,6 +1107,10 @@ def main(args):
     if args == ["capture-check"]:
         # The capture panel re-checks after an install without the full, slower probe.
         return {"capture": capture_available()}
+    if args == ["storage"]:
+        return home_storage()
+    if args == ["open-trash"]:
+        return open_trash()
     if args == ["status"]:
         return status()
     if args and args[0] in ("status-live", "glance-live"):
