@@ -7,7 +7,7 @@ from .core import FLAVOURS, shell_preferences
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("app", choices=("calculator", "gallery", "notes"))
+    parser.add_argument("app", choices=("calculator", "gallery", "notes", "processes"))
     parser.add_argument("--flavour", choices=FLAVOURS)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--dark", action="store_true")

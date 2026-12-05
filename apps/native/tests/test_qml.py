@@ -72,6 +72,36 @@ class QmlTests(unittest.TestCase):
         QTest.mouseClick(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(round(p.x()), round(p.y())))
         QTest.qWait(30)
 
+    def test_process_manager(self):
+        calls = []
+        def reader():
+            calls.append(True)
+            return {"rows": [{"pid": 42, "name": "Blender", "state": "S", "rssBytes": 1048576},
+                             {"pid": 43, "name": "Firefox", "state": "R", "rssBytes": 4096}],
+                    "skipped": 0, "limited": False}
+        self.load("processes", process_reader=reader)
+        for _ in range(50):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertFalse(self.host.busy)
+        self.assertEqual(self.item("processList").property("count"), 2)
+        self.item("processSearch").forceActiveFocus()
+        QTest.keyClicks(self.window, "Blender")
+        QTest.qWait(30)
+        self.assertEqual(self.item("processList").property("count"), 1)
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        QTest.qWait(30)
+        self.assertEqual(self.item("processList").property("count"), 2)
+        self.click("refreshProcesses")
+        for _ in range(50):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertEqual(len(calls), 2)
+        self.assertFalse(self.host.busy)
+        self.assertEqual(self.warnings, [])
+
     def test_calculator(self):
         self.load("calculator")
         field = self.item("expression")

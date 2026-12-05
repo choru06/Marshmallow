@@ -59,3 +59,15 @@ python -m unittest discover -s apps/native/tests -p test_notes_drafts.py -v
 ```
 
 공통 버튼·탭·스위치는 Enter/Return과 Space를 지원하며 키 반복으로 중복 실행하지 않는다(Enter). 레이아웃에 48 논리 px 최소 크기를 명시한다. 공유 팔레트 해석이 실패해도 네이티브 실제 불투명 표면의 대비를 보정하고 고대비 선택을 유지한다. 기본 4.5:1, 고대비 7:1에서 본문·보조·강조 색과 눌림 상태의 글자를 검사한다.
+
+## 작업 관리자 (OS-09 실험 MVP)
+
+```sh
+python -m apps.native processes
+```
+
+Linux에서 현재 사용자 UID 소유의 프로세스 디렉터리를 최대 4096개 검사하고 RSS 순으로 최대 512개를 표시합니다. 이름/PID 검색, 수동 새로고침, PID·상태·RSS(MiB)를 지원합니다. 조회 작업은 별도 worker에서 실행하며 중복 요청은 막습니다. 명령줄·환경·파일 내용·다른 UID·네트워크·영구 기록·종료 명령을 사용하지 않습니다. /proc 접근 제한 및 비덤프 가능 프로세스는 목록에서 제외될 수 있습니다. RSS는 공유 페이지를 중복 계산할 수 있고 CPU/GPU/종료 기능은 아직 없습니다. [전체 기획서](../../docs/MODERN-OS-FOUNDATION.ko.md).
+
+```sh
+python3 -B -m unittest discover -s apps/native/tests -p test_processes.py -v
+```
