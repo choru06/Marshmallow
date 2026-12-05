@@ -66,6 +66,32 @@ class BridgeHelperTests(unittest.TestCase):
         self.assertGreater(value["total"], 0)
         self.assertTrue(0 <= value["available"] <= value["total"])
 
+    def test_trash_open_uses_only_fixed_virtual_location_and_no_fallback(self):
+        for desktop, tools, expected in (
+                ("KDE", {"kioclient6":"exit 0","gio":"exit 99"}, "kioclient6 exec trash:/"),
+                ("KDE", {"kioclient":"exit 0"}, "kioclient exec trash:/"),
+                ("GNOME", {"kioclient":"exit 99","gio":"exit 0"}, "gio open trash:///"),
+                ("niri", {"kioclient":"exit 0"}, "kioclient exec trash:/")):
+            reply, calls = self.bridge(tools,"open-trash",env={"XDG_CURRENT_DESKTOP":desktop})
+            self.assertTrue(reply["ok"],reply)
+            self.assertEqual(reply["value"],{"requested":True})
+            self.assertEqual(calls,[expected])
+        reply, calls = self.bridge({"kioclient6":"exit 1","gio":"exit 0"},"open-trash",
+                                   env={"XDG_CURRENT_DESKTOP":"KDE"})
+        self.assertEqual(reply["error"],"trash-open-failed")
+        self.assertEqual(calls,["kioclient6 exec trash:/"])
+        # A file manager that outlives the launcher must not hold the reply.
+        started = time.monotonic()
+        reply, calls = self.bridge({"gio":"/bin/sleep 9 &\nexit 0"},"open-trash",env={"XDG_CURRENT_DESKTOP":"niri"})
+        self.assertTrue(reply["ok"],reply)
+        self.assertLess(time.monotonic()-started,5)
+        reply, calls = self.bridge({},"open-trash")
+        self.assertEqual(reply["error"],"trash-unavailable")
+        self.assertEqual(calls,[])
+        reply, calls = self.bridge({"gio":"exit 0"},"open-trash","/etc/passwd")
+        self.assertFalse(reply["ok"])
+        self.assertEqual(calls,[])
+
     def test_slow_tools_are_probed_side_by_side(self):
         # Two tools that each take 3 s: sequential probing took 6 s or more.
         tools = {

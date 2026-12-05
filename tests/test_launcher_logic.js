@@ -272,3 +272,11 @@ test('a destination already listed is not suggested again', () => {
         assert.equal(new Set(ids(guesses)).size,5);
     });
 }
+
+
+test('trash navigation uses whole normalized aliases only', () => {
+    for (const query of ['휴지통','삭제한 파일',' TRASH ','ＲＥＣＹＣＬＥ ＢＩＮ'])
+        assert.equal(logic.isTrashQuery(query),true);
+    for (const query of ['휴지','휴지통 비우기','trash empty','trash:/','/home/trash','설정: 휴지통',''])
+        assert.equal(logic.isTrashQuery(query),false);
+});

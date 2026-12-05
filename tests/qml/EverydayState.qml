@@ -40,7 +40,13 @@ QtObject {
         property int remainingSeconds: 0
         property string statusText: "전체 화면·영역·활성 창을 사진 폴더에 저장합니다."
         property string errorMessage: ""
-        property var lastCapture: null
+        property var recentCaptures: []
+        readonly property var lastCapture: recentCaptures.length ? recentCaptures[0] : null
+        function lookupCapture(path) { return recentCaptures.find(entry => entry.path === path) || null; }
+        function openCapture(kind, path) { return false; }
+        function copyCapturePath(path) { return false; }
+        function copyCaptureImage(path) { return false; }
+        function clearRecent() { recentCaptures = []; return true; }
         function start(mode, seconds, pointer) { busy = true; phase = "waiting"; return true; }
         function cancel() { busy = false; phase = "idle"; }
         function openLastFile() {}

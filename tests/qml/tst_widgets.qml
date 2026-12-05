@@ -51,6 +51,19 @@ Item {
         property int habitGoal: 8
         property int queuedHabitCount: -1
         property bool holdHabitWrites: false
+        property bool settingsWritable: true
+        readonly property bool optionsSaving: queuedHabitCount >= 0
+        property bool refuseHabitWrite: false
+        signal optionsSaved(var snapshot)
+        signal optionsSaveFailed()
+        function finishHabitWrite(ok) {
+            const value = queuedHabitCount;
+            queuedHabitCount = -1;
+            if (ok) {
+                habitCount = value;
+                optionsSaved({habitCount: value});
+            } else optionsSaveFailed();
+        }
         property bool desktopWidget: true
         readonly property var editingOptions: ({
             desktopWidget: desktopWidget, widgetEnabled: widgetEnabled, widgetOrder: widgetOrder,
@@ -64,6 +77,7 @@ Item {
         function duration(ms) { return motionEnabled ? ms : 0; }
         function widgetName(key) { return key; }
         function setOption(key, value) {
+            if (key === "habitCount" && (!settingsWritable || refuseHabitWrite)) return false;
             if (key === "habitCount" && holdHabitWrites) queuedHabitCount = value;
             else theme[key] = value;
             return true;
@@ -83,6 +97,11 @@ Item {
         property string greeting: "좋은 저녁이에요"
         property bool calendarOpen: false
         property string openedPage: ""
+        property string focusedSetting: ""
+        function openCustomization(section, target) {
+            openedPage = "appearance";
+            focusedSetting = target || "";
+        }
         property bool refuse: false
         property var device: null
         property var deviceState: null
@@ -272,6 +291,9 @@ Item {
             theme.habitGoal = 2;
             theme.queuedHabitCount = -1;
             theme.holdHabitWrites = false;
+            theme.settingsWritable = true;
+            theme.refuseHabitWrite = false;
+            scene.focusedSetting = "";
             scene.openedPage = "";
             scene.device = null;
             scene.deviceState = null;
@@ -362,6 +384,91 @@ Item {
             verify(!achieved.visible);
             theme.queuedHabitCount = 99;
             verify(!plus.enabled);
+        }
+        function test_habit_reset_shortcut_and_safe_confirmation() {
+            theme.habitCount = 12;
+            showCards(["habit"]);
+            const button = findChild(board, "widgetHabitResetShortcut");
+            verify(button.enabled && button.width >= 48 && button.height >= 48);
+            mouseClick(button);
+            compare(scene.openedPage, "appearance");
+            compare(scene.focusedSetting, "widgetHabitReset");
+            compare(theme.habitCount, 12, "opening the reset settings does not clear anything");
+            const settings = createTemporaryObject(widgetSettings, root, {theme: theme});
+            verify(settings !== null);
+            const reset = findChild(settings, "widgetHabitReset");
+            const bar = findChild(settings, "widgetHabitResetConfirmation");
+            reset.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(bar.confirming);
+            compare(bar.cancelButton.activeFocus, true, "default action is cancel");
+            keyClick(Qt.Key_Return);
+            compare(theme.habitCount, 12);
+            compare(bar.confirming, false);
+            compare(reset.activeFocus, true);
+            keyClick(Qt.Key_Return);
+            keyClick(Qt.Key_Escape);
+            compare(bar.confirming, false);
+            compare(theme.habitCount, 12);
+            keyClick(Qt.Key_Return);
+            verify(bar.confirming);
+            bar.confirmButton.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(theme.habitCount, 0);
+            compare(theme.habitTitle, "물 마시기");
+            compare(theme.habitGoal, 2);
+            compare(findChild(settings, "widgetHabitResetStatus").text, "횟수를 초기화했습니다.");
+            compare(reset.enabled, false);
+            compare(button.enabled, false);
+            compare(findChild(settings, "widgetHabitGoal").activeFocus, true);
+        }
+        function test_habit_reset_rejects_stale_confirmation_and_can_retry_failure() {
+            theme.habitCount = 9;
+            showCards(["habit"]);
+            const settings = createTemporaryObject(widgetSettings, root, {theme: theme});
+            verify(settings !== null);
+            const reset = findChild(settings, "widgetHabitReset");
+            const bar = findChild(settings, "widgetHabitResetConfirmation");
+            const status = findChild(settings, "widgetHabitResetStatus");
+            reset.clicked();
+            verify(bar.confirming);
+            theme.habitCount = 10;
+            compare(bar.confirming, false, "another screen changed the count");
+            bar.accept();
+            compare(theme.habitCount, 10);
+            reset.clicked();
+            theme.habitTitle = "걷기";
+            compare(bar.confirming, false);
+            reset.clicked();
+            theme.habitGoal = 20;
+            compare(bar.confirming, false);
+            reset.clicked();
+            theme.settingsWritable = false;
+            compare(bar.confirming, false);
+            compare(reset.enabled, false);
+            theme.settingsWritable = true;
+            theme.refuseHabitWrite = true;
+            reset.clicked();
+            bar.accept();
+            compare(theme.habitCount, 10);
+            verify(status.text.includes("저장하지 못했습니다"));
+            theme.refuseHabitWrite = false;
+            theme.holdHabitWrites = true;
+            reset.clicked();
+            bar.accept();
+            compare(theme.habitCount, 10);
+            compare(theme.queuedHabitCount, 0);
+            compare(status.text, "저장 중…");
+            theme.finishHabitWrite(false);
+            compare(theme.habitCount, 10);
+            verify(status.text.includes("저장하지 못했습니다"));
+            reset.clicked();
+            bar.accept();
+            theme.finishHabitWrite(true);
+            tryCompare(status, "text", "횟수를 초기화했습니다.");
+            compare(theme.habitCount, 0);
+            compare(theme.habitTitle, "걷기");
+            compare(theme.habitGoal, 20);
         }
         function test_settings_show_inline_fields_and_save_valid_values() {
             showCards(["dday", "habit"]);

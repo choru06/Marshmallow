@@ -14,7 +14,28 @@ Item {
     // whole shell re-probes as well as this panel's own quick check.
     property var stateModel: null
     property string recheckMessage: ""
-    onVisibleChanged: if (!visible && !captureProbe.running) recheckMessage = ""
+    property bool historyExpanded: false
+    property string selectedPath: ""
+    readonly property var selectedCapture: selectedPath === "" ? captureState.lastCapture
+        : captureState.lookupCapture(selectedPath)
+    onVisibleChanged: if (!visible) {
+        if (!captureProbe.running) recheckMessage = "";
+        historyExpanded = false;
+        selectedPath = "";
+    }
+    Connections {
+        target: panel.captureState
+        function onRecentCapturesChanged() {
+            if (panel.captureState.recentCaptures.length === 0) {
+                panel.selectedPath = "";
+                panel.historyExpanded = false;
+            }
+        }
+    }
+    function historyLabel(entry) {
+        // Keep the distinguishing timestamp and suffix even in a narrow row.
+        return entry.file.replace(/^marshmallow-/, "").replace(/\.png$/, "");
+    }
     function recheck() {
         if (captureProbe.running) return false;
         recheckMessage = "설치 확인 중…";
@@ -129,6 +150,7 @@ Item {
                     : "화면 캡처에는 Spectacle이 필요합니다."
             }
             TouchButton {
+                id: recheckButton
                 objectName: "captureRecheck"
                 theme: panel.theme
                 Layout.fillWidth: true
@@ -230,6 +252,7 @@ Item {
                 }
             }
             TouchButton {
+                id: startButton
                 objectName: "captureStart"
                 theme: panel.theme
                 Layout.fillWidth: true
@@ -281,8 +304,49 @@ Item {
                     anchors.margins: 12
                     spacing: 8
                     Heading { text: "최근 캡처" }
+                    TouchButton {
+                        id: historyToggle
+                        objectName: "captureHistoryToggle"
+                        theme: panel.theme
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 48
+                        text: (panel.historyExpanded ? "목록 접기" : "목록 보기") + " · " + panel.captureState.recentCaptures.length + "개"
+                        Accessible.description: "현재 세션에서 저장한 최근 캡처"
+                        onClicked: panel.historyExpanded = !panel.historyExpanded
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        visible: panel.historyExpanded
+                        spacing: 4
+                        Repeater {
+                            model: panel.historyExpanded ? panel.captureState.recentCaptures : []
+                            TouchButton {
+                                required property var modelData
+                                required property int index
+                                objectName: "captureHistory_" + index
+                                theme: panel.theme
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 48
+                                text: (index + 1) + ". " + panel.historyLabel(modelData)
+                                label: modelData.path
+                                accent: !!panel.selectedCapture && panel.selectedCapture.path === modelData.path
+                                Accessible.role: Accessible.RadioButton
+                                Accessible.checkable: true
+                                Accessible.checked: accent
+                                enabled: !panel.captureState.busy && !panel.captureState.opening
+                                onClicked: panel.selectedPath = modelData.path
+                            }
+                        }
+                    }
                     Caption {
-                        text: panel.captureState.lastCapture ? panel.captureState.lastCapture.file : ""
+                        objectName: "captureSelectedName"
+                        text: panel.selectedCapture ? panel.selectedCapture.file
+                            : "선택한 캡처가 목록에서 사라졌습니다. 다시 선택하세요."
+                        wrapMode: Text.WrapAnywhere
+                    }
+                    Caption {
+                        visible: !!panel.selectedCapture
+                        text: panel.selectedCapture ? panel.selectedCapture.folder : ""
                         wrapMode: Text.WrapAnywhere
                     }
                     GridLayout {
@@ -291,8 +355,8 @@ Item {
                         columnSpacing: 8
                         rowSpacing: 8
                         Repeater {
-                            model: [["image", "이미지 복사", "최근 캡처 이미지 복사"],
-                                    ["file", "열기", "최근 캡처 열기"],
+                            model: [["image", "이미지 복사", "선택한 캡처 이미지 복사"],
+                                    ["file", "열기", "선택한 캡처 열기"],
                                     ["folder", "폴더", "저장 폴더 열기"],
                                     ["copy", "경로 복사", "파일 경로 복사"]]
                             TouchButton {
@@ -306,15 +370,39 @@ Item {
                                 Layout.preferredWidth: 1
                                 Layout.minimumWidth: 48
                                 baseHeight: 50
-                                enabled: !panel.captureState.busy && !panel.captureState.opening
+                                enabled: !!panel.selectedCapture && !panel.captureState.busy && !panel.captureState.opening
                                 onClicked: {
-                                    if (modelData[0] === "image") panel.captureState.copyLastImage();
-                                    else if (modelData[0] === "file") panel.captureState.openLastFile();
-                                    else if (modelData[0] === "folder") panel.captureState.openLastFolder();
-                                    else panel.captureState.copyLastPath();
+                                    // An invalidated selection cannot fall through to a different file.
+                                    if (!panel.selectedCapture) return;
+                                    const path = panel.selectedCapture.path;
+                                    if (modelData[0] === "image") panel.captureState.copyCaptureImage(path);
+                                    else if (modelData[0] === "file" || modelData[0] === "folder")
+                                        panel.captureState.openCapture(modelData[0], path);
+                                    else panel.captureState.copyCapturePath(path);
                                 }
                             }
                         }
+                    }
+                    TouchButton {
+                        objectName: "captureClearHistory"
+                        theme: panel.theme
+                        Layout.fillWidth: true
+                        visible: panel.historyExpanded
+                        enabled: !panel.captureState.busy && !panel.captureState.opening
+                        text: "캡처 기록 지우기"
+                        label: "캡처 목록만 지우기, 파일은 유지"
+                        onClicked: {
+                            if (panel.captureState.clearRecent()) {
+                                panel.selectedPath = "";
+                                panel.historyExpanded = false;
+                                const target = panel.captureState.available ? startButton : recheckButton;
+                                if (target.enabled) target.forceActiveFocus(Qt.TabFocusReason);
+                            }
+                        }
+                    }
+                    Caption {
+                        visible: panel.historyExpanded
+                        text: "기록만 지웁니다. 저장한 파일은 남습니다."
                     }
                 }
             }

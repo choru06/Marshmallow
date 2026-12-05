@@ -67,11 +67,13 @@ Scope {
         }
         lastLabelRevision = next.labelRevision;
     }
-    function send(action, index) {
-        if (!hasLookup || !worker.running || !["select", "prev", "next"].includes(action)) return;
-        if (action === "select" && !state.rows.some(row => row.index === index && row.label)) return;
-        if (action === "prev" && !state.previous || action === "next" && !state.following) return;
-        worker.write(JSON.stringify({action: action, index: index, revision: state.revision}) + "\n");
+    function send(action, index, expectedRevision) {
+        if (!ready || !hasLookup || !worker.running || expectedRevision !== state.revision
+                || !["select", "prev", "next"].includes(action)) return false;
+        if (action === "select" && !state.rows.some(row => row.index === index && row.label)) return false;
+        if (action === "prev" && !state.previous || action === "next" && !state.following) return false;
+        worker.write(JSON.stringify({action: action, index: index, revision: expectedRevision}) + "\n");
+        return true;
     }
     Process {
         id: worker
