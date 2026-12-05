@@ -231,6 +231,43 @@ Item {
             keyClick(Qt.Key_Space);
             compare(Quickshell.clipboardText,"300 × 400");
         }
+        function test_ratio_percentage_scales_both_axes_and_preserves_inputs() {
+            create(toolsComponent);
+            click(child("toolTab_ratio"));
+            const mode = child("ratioAxis"), result = child("ratioResult");
+            mode.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down); keyClick(Qt.Key_Down); keyClick(Qt.Key_Down);
+            tryCompare(mode, "currentValue", "scale");
+            compare(result.value, "960 × 540 px");
+            typeInto("ratioScale", "125");
+            compare(result.value, "2400 × 1350 px");
+            click(findChild(result, "copyResult"));
+            compare(Quickshell.clipboardText, "2400 × 1350");
+            typeInto("ratioWidth", "3"); typeInto("ratioHeight", "5");
+            typeInto("ratioScale", "50");
+            compare(result.value, "2 × 3 px");
+            verify(result.detail.includes("1.5 × 2.5"));
+            verify(result.detail.includes("반올림"));
+            typeInto("ratioScale", "0");
+            verify(!result.valid);
+            verify(!findChild(result, "copyResult").visible);
+            mode.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Up); keyClick(Qt.Key_Up); keyClick(Qt.Key_Up);
+            tryCompare(mode, "currentValue", "width");
+            compare(child("ratioTarget").text, "1280");
+            keyClick(Qt.Key_Down); keyClick(Qt.Key_Down); keyClick(Qt.Key_Down);
+            tryCompare(mode, "currentValue", "scale");
+            compare(child("ratioScale").text, "0");
+            verify(!result.valid);
+            typeInto("ratioScale", "50");
+            widget.width = 300; widget.height = 240;
+            const copy = findChild(result, "copyResult");
+            copy.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => fullyVisible(copy));
+            verify(copy.width >= 48 && copy.height >= 48);
+            keyClick(Qt.Key_Space);
+            compare(Quickshell.clipboardText, "2 × 3");
+        }
         function test_color_modes_preserve_values_and_reject_invalid_rgb() {
             create(toolsComponent);
             click(child("toolTab_color"));
