@@ -108,7 +108,10 @@ Item {
             compare(findChild(settings, "weatherReadingRow").visible, false, "no empty temperature placeholder without a location");
             compare(findChild(settings, "weatherConfigure").strong, true, "choosing a location is the one primary action");
             verify(!weather.refresh());
-            weather.search("서울");
+            const search = findChild(settings, "weatherLocationSearch");
+            search.text = "서울";
+            search.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
             compare(network.requests.length, 1);
             verify(network.requests[0].url.startsWith("https://geocoding-api.open-meteo.com/"));
             network.respond(0, {results: [location()]});
@@ -267,6 +270,80 @@ Item {
             network.respond(2, forecast(0, 35));
             compare(weather.data, null);
             verify(!weather.loading);
+        }
+        function test_editing_search_cancels_request_and_ignores_late_response() {
+            const search = findChild(settings, "weatherLocationSearch");
+            search.text = "서울";
+            compare(network.requests.length, 0, "typing never sends a request");
+            activate("weatherSearch");
+            compare(network.requests.length, 1);
+            verify(weather.searching);
+            search.text = "부산";
+            verify(network.requests[0].aborted);
+            verify(!weather.searching);
+            compare(weather.searchedQuery, "");
+            compare(network.requests.length, 1);
+            network.respond(0, {results: [location()]});
+            compare(weather.results.length, 0);
+            compare(findChild(settings, "weatherLocation_1835848"), null);
+            search.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(network.requests.length, 2);
+            verify(network.requests[1].url.includes(encodeURIComponent("부산")));
+            network.respond(1, {results: [Object.assign(location("부산"), {id: 2, latitude: 35.18, longitude: 129.07})]});
+            compare(weather.results.length, 1);
+            keyClick(Qt.Key_Down);
+            const result = findChild(settings, "weatherLocation_2");
+            tryCompare(result, "activeFocus", true);
+            keyClick(Qt.Key_Return);
+            compare(config.pendingOptions.weatherLocationName.split(" · ")[0], "부산");
+            compare(config.weatherEnabled, false, "forecast consent waits for the save");
+            store.finishSave();
+            wait(30);
+            compare(config.weatherEnabled, true);
+            compare(network.requests.length, 3);
+        }
+        function test_changed_or_cleared_query_cannot_select_previous_results() {
+            const search = findChild(settings, "weatherLocationSearch");
+            search.text = "서울";
+            activate("weatherSearch");
+            network.respond(0, {results: [location()]});
+            const old = weather.results[0];
+            verify(findChild(settings, "weatherLocation_1835848").visible);
+            search.text = " 서울 ";
+            compare(weather.results.length, 1, "equivalent normalized query retains results");
+            compare(network.requests.length, 1);
+            search.text = "부산";
+            compare(weather.results.length, 0);
+            verify(!settings.chooseLocation(old));
+            compare(config.pendingOptions, null);
+            search.text = "서울";
+            compare(weather.results.length, 0, "retyping a past query does not resurrect results");
+            activate("weatherSearch");
+            network.respond(1, {results: [location()]});
+            search.text = "";
+            compare(weather.results.length, 0);
+            verify(!settings.chooseLocation(old));
+            compare(network.requests.length, 2);
+            search.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(network.requests.length, 2);
+        }
+        function test_editing_search_clears_only_search_error() {
+            const search = findChild(settings, "weatherLocationSearch");
+            selectSaved();
+            network.respond(0, forecast(0, 12));
+            search.text = "없는곳";
+            activate("weatherSearch");
+            network.respond(1, {results: []});
+            verify(weather.searchError !== "");
+            verify(findChild(settings, "weatherSearchStatus").visible);
+            search.text = "서울";
+            compare(weather.searchError, "");
+            compare(findChild(settings, "weatherSearchStatus").visible, false);
+            compare(weather.data.temperature, 12);
+            compare(config.weatherLocationName, "서울");
+            compare(network.requests.length, 2);
         }
         function test_search_races_timeouts_and_invalid_results_are_bounded() {
             verify(!weather.search("서"));
