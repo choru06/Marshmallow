@@ -273,12 +273,17 @@ FocusScope {
         activeFocusOnTab: true
         Accessible.role: Accessible.Button
         Accessible.name: [card.note.appName || "", card.center.clean(card.note.summary), card.center.clean(card.note.body)].filter(Boolean).join(". ")
-        Accessible.description: card.keepsInHistory ? "옆으로 밀어 보관하거나 닫기 버튼으로 지울 수 있습니다."
-            : card.floating ? "옆으로 밀거나 닫기 버튼으로 닫을 수 있습니다." : "옆으로 밀거나 닫기 버튼으로 지울 수 있습니다."
+        Accessible.description: card.keepsInHistory ? "옆으로 밀어 보관하거나 닫기 버튼 또는 Delete 키로 지울 수 있습니다."
+            : card.floating ? "옆으로 밀거나 닫기 버튼 또는 Delete 키로 닫을 수 있습니다." : "옆으로 밀거나 닫기 버튼 또는 Delete 키로 지울 수 있습니다."
         Accessible.onPressAction: card.activate()
         Keys.onReturnPressed: card.activate()
         Keys.onEnterPressed: card.activate()
         Keys.onSpacePressed: card.activate()
+        // Same request and guards as the close button, without tabbing to it.
+        Keys.onDeletePressed: event => {
+            event.accepted = true;
+            if (!card.activationBlocked && !card.dismissing) card.closeRequested();
+        }
 
         Loader {
             anchors.fill: parent
