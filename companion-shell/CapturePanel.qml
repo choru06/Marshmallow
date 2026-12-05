@@ -186,7 +186,7 @@ Item {
                 text: "끌어서 선택 · Enter 확정 · Esc 취소"
             }
             Caption {
-                visible: panel.captureState.portalMode
+                visible: panel.captureState.portalMode === true
                 text: "캡처 범위와 포인터는 시스템 창의 제공 옵션을 따릅니다."
             }
             Caption { text: "지연" }
