@@ -1,15 +1,52 @@
 import QtQuick
 import QtQuick.Controls
+import "../../../../../companion-shell" as Shell
 
 Switch {
     id: control
     required property var theme
     implicitHeight: Math.max(theme.target, contentItem.implicitHeight + topPadding + bottomPadding)
-    implicitWidth: contentItem.implicitWidth + leftPadding + rightPadding
+    implicitWidth: Math.max(theme.target, contentItem.implicitWidth + leftPadding + rightPadding)
     padding: 8
     spacing: 8
     focusPolicy: Qt.StrongFocus
     font.pixelSize: theme.body
+    readonly property real paintedPosition: Math.max(0, Math.min(1, thumbPosition))
+    property real thumbPosition: 0
+    property bool initialized: false
+    Shell.MotionStyle {
+        id: switchMotion
+        theme: control.theme.pageMotionSettings || {animationsEnabled: false}
+        channel: "controls"
+        onSignatureChanged: if (control.initialized) control.syncThumb(true)
+    }
+    function syncThumb(immediate) {
+        if (!initialized) return;
+        const target = visualPosition;
+        // A drag follows the actual Qt switch directly. A committed click,
+        // keyboard action or programmatic change uses the shared settle curve.
+        const dragging = pressed && Math.abs(position - (checked ? 1 : 0)) > 0.001;
+        if (immediate || dragging || !switchMotion.spatial || switchMotion.duration("settle") === 0) {
+            thumbClock.stop();
+            thumbPosition = target;
+        } else if (!thumbClock.running || thumbClock.to !== target) {
+            thumbClock.stop();
+            if (Math.abs(thumbPosition - target) > 0.0001) {
+                thumbClock.to = target;
+                thumbClock.start();
+            } else thumbPosition = target;
+        }
+    }
+    Component.onCompleted: { initialized = true; syncThumb(true); }
+    onVisualPositionChanged: syncThumb(false)
+    onPressedChanged: syncThumb(false)
+    onMirroredChanged: syncThumb(true)
+    NumberAnimation {
+        id: thumbClock
+        target: control; property: "thumbPosition"
+        duration: switchMotion.duration("settle")
+        easing.bezierCurve: switchMotion.bezierCurve("settle")
+    }
 
     indicator: Rectangle {
         width: 48
@@ -25,7 +62,8 @@ Switch {
             height: 20
             radius: 10
             y: 4
-            x: (control.checked !== control.mirrored) ? parent.width - width - 4 : 4
+            objectName: "switchThumb"
+            x: 4 + (parent.width - width - 8) * control.paintedPosition
             color: control.checked ? control.theme.onAccent : control.theme.ink
         }
     }

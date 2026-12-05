@@ -359,6 +359,35 @@ class QmlTests(unittest.TestCase):
             self.assertIs(field, self.item("sampleField"))
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_switch_and_tab_use_shared_motion_and_real_input(self):
+        self.load("gallery", reduced_motion=False, motion_settings={"speed": 0.5},
+                  appearance_settings={"pressResponse": "squish"})
+        switch = self.item("sampleSwitch")
+        self.assertFalse(switch.property("checked"))
+        self.assertEqual(switch.property("paintedPosition"), 0)
+        switch.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Space)
+        self.assertTrue(switch.property("checked"))
+        self.assertLess(switch.property("paintedPosition"), 1)
+        for _ in range(200):
+            QTest.qWait(10)
+            if switch.property("paintedPosition") == 1:
+                break
+        self.assertEqual(switch.property("paintedPosition"), 1)
+        tab = self.item("tabDialogs")
+        point = tab.mapToScene(tab.boundingRect().center())
+        pos = QPoint(round(point.x()), round(point.y()))
+        QTest.mousePress(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, pos)
+        QTest.qWait(self.host.theme["pressMs"] + 80)
+        self.assertGreater(tab.property("paintedScaleX"), 1)
+        self.assertLess(tab.property("paintedScaleY"), 1)
+        self.assertTrue(self.host.selectTheme("Mint", False, 16, True))
+        self.assertEqual(tab.property("paintedScaleX"), 1)
+        self.assertEqual(tab.property("paintedScaleY"), 1)
+        self.assertEqual(tab.property("paintedY"), 0)
+        QTest.mouseRelease(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, pos)
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_page_transition_retains_field_and_settles_on_reduction(self):
         from PySide6.QtCore import QObject
         self.load("gallery", reduced_motion=False, motion_settings={"speed": 0.5})
@@ -368,6 +397,11 @@ class QmlTests(unittest.TestCase):
         motion = self.window.findChild(QObject, "galleryDialogsMotion")
         self.assertIsNotNone(motion)
         self.assertTrue(motion.property("running"))
+        previous = self.item("galleryControlsPage")
+        current = self.item("galleryDialogsPage")
+        self.assertTrue(previous.property("visible"), "outgoing page is actually painted")
+        self.assertFalse(previous.property("enabled"), "outgoing page cannot receive input")
+        self.assertTrue(current.property("enabled"))
         self.assertLess(motion.property("scale"), 1)
         self.assertGreater(abs(motion.property("x")) + abs(motion.property("y")), 0)
         self.assertTrue(self.host.selectTheme("Mint", False, 16, True))
@@ -376,6 +410,7 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(motion.property("scale"), 1)
         self.assertEqual(motion.property("x"), 0)
         self.assertEqual(motion.property("y"), 0)
+        self.assertFalse(previous.property("visible"))
         self.click("tabControls")
         self.assertEqual(self.item("sampleField").property("text"), "보존할 입력")
         self.assertIs(field, self.item("sampleField"))
