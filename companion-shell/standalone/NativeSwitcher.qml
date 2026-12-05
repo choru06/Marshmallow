@@ -27,6 +27,7 @@ Scope {
     // the user while they cycle. Most recently used first.
     property var rows: []
     property int currentIndex: -1
+    property int presentationRevision: 0
     property bool shown: false
     // Opened from a held shortcut: releasing the modifier commits.
     property bool holdToCommit: false
@@ -80,7 +81,8 @@ Scope {
             .sort((a, b) => rank(a.row.id) - rank(b.row.id) || a.index - b.index)
             .map(entry => ({id: String(entry.row.id), title: String(entry.row.title || entry.row.appId || "창"),
                             appId: String(entry.row.appId || ""), icon: String(entry.row.icon || entry.row.appId || ""),
-                            active: entry.row.active === true, output: String(entry.row.output || "")}));
+                            active: entry.row.active === true, output: String(entry.row.output || ""),
+                            revision: presentationRevision}));
     }
     function sameWindow(a, b) {
         return !!a && !!b && String(a.id) === String(b.id)
@@ -106,6 +108,7 @@ Scope {
     // a quick Alt+Tab returns to). Later presses move the choice along.
     function open(reverse, hold) {
         noteActive();
+        presentationRevision = presentationRevision >= 2147483646 ? 1 : presentationRevision + 1;
         rows = orderedRows();
         holdToCommit = hold !== false;
         const count = rows.length;
@@ -132,8 +135,8 @@ Scope {
     function selectRow(row) {
         // A retiring delegate may still receive a queued tap. Match its
         // actual target, not the index that a different card now occupies.
-        if (!shown || !liveWindow(row)) return false;
-        const index = rows.indexOf(row);
+        if (!shown || !row || row.revision !== presentationRevision || !liveWindow(row)) return false;
+        const index = rows.findIndex(item => sameWindow(item, row));
         if (index < 0) return false;
         select(index);
         return true;
@@ -270,7 +273,7 @@ Scope {
                     // would loop through the panel's own height.
                     height: switcher.rows.length > 0 ? Math.ceil((switcher.theme.typeScale.body + 1) * 1.5) : 0
                     verticalAlignment: Text.AlignVCenter
-                    text: switcher.currentRow ? switcher.currentRow.title : ""
+                    text: switcher.currentRow ? switcher.currentRow.title : switcher.message
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
                     color: switcher.theme.ink
@@ -278,7 +281,9 @@ Scope {
                     font.variableAxes: switcher.theme.fontAxes(Font.Bold)
                     font.weight: Font.Bold
                     font.pixelSize: switcher.theme.typeScale.body + 1
-                    Accessible.ignored: true
+                    Accessible.ignored: !!switcher.currentRow
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: text
                 }
                 Text {
                     id: note

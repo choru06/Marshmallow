@@ -139,7 +139,7 @@ test("no hardcoded switcher timing remains", () => {
 // checks; this harness tests the selection and activation decisions.
 function switcherFixture(windows, recent = []) {
     const scope = {
-        rows: [], recent: recent.slice(), currentIndex: -1, shown: false,
+        rows: [], recent: recent.slice(), currentIndex: -1, shown: false, presentationRevision: 0,
         holdToCommit: false, ready: true, canActivate: true,
         monitor: {ready: true, windows: windows.slice()},
         emptyClose: {restart() {}, stop() {}},
@@ -244,7 +244,7 @@ test("session invalidation clears MRU, cancels the held shortcut and rejects old
     assert.equal(f.commit(), "closed");
     f.open(false, true);
     assert.equal(f.selectRow(oldCard), false);
-    assert.equal(f.selectRow(f.scope.currentRow), true);
+    assert.equal(f.selectRow({...f.scope.currentRow}), true, "QML may expose a copied modelData object");
     assert.equal(f.commit(), "activated");
     assert.deepEqual(f.scope.calls, ["b"]);
     for (const hook of ["Monitor", "Ready", "SessionEpoch", "CanActivate"])
