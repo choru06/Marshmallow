@@ -66,6 +66,33 @@ class BridgeHelperTests(unittest.TestCase):
         self.assertGreater(value["total"], 0)
         self.assertTrue(0 <= value["available"] <= value["total"])
 
+    def test_file_place_only_resolves_fixed_existing_user_directories(self):
+        from urllib.parse import unquote, urlsplit
+        reply, calls = self.bridge({}, "file-place", "home")
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(calls, [])
+        self.assertTrue(reply["value"]["url"].startswith("file:///"))
+        for invalid in ("/etc", "trash", "https://example.com", "DOWNLOAD"):
+            reply, calls = self.bridge({}, "file-place", invalid)
+            self.assertEqual(reply["error"], "place-invalid")
+            self.assertEqual(calls, [])
+        body = 'case "$1" in DOWNLOAD) mkdir -p "$HOME/다운로드 #1"; printf "%s\\n" "$HOME/다운로드 #1";; *) exit 1;; esac'
+        # The fixture PATH intentionally excludes system tools.
+        body = body.replace("mkdir", "/usr/bin/mkdir")
+        reply, calls = self.bridge({"xdg-user-dir":body}, "file-place", "downloads")
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(calls, ["xdg-user-dir DOWNLOAD"])
+        url = urlsplit(reply["value"]["url"])
+        self.assertEqual(url.scheme, "file")
+        self.assertEqual(url.fragment, "")
+        self.assertTrue(unquote(url.path).endswith("/다운로드 #1"))
+        for body in ('printf "%s\\n" "$HOME"', 'echo relative', 'echo /nonexistent-marshmallow-fixture',
+                     'echo /etc', 'printf "%s\\n" "$HOME/../.."'):
+            reply, _ = self.bridge({"xdg-user-dir":body}, "file-place", "downloads")
+            self.assertEqual(reply["error"], "place-unavailable")
+        reply, _ = self.bridge({}, "file-place", "downloads")
+        self.assertEqual(reply["error"], "place-unavailable")
+
     def test_external_storage_only_reads_visible_external_filesystems(self):
         spec = importlib.util.spec_from_file_location("bridge_external_storage", BRIDGE)
         bridge = importlib.util.module_from_spec(spec)

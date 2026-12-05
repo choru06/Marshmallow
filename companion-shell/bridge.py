@@ -562,6 +562,33 @@ def xdg_home(name, default):
     return Path(value) if value and Path(value).is_absolute() else Path.home() / default
 
 
+def file_place(place):
+    """Resolve one explicitly chosen user directory without scanning files."""
+    keys = {"downloads": "DOWNLOAD", "documents": "DOCUMENTS", "pictures": "PICTURES",
+            "desktop": "DESKTOP", "music": "MUSIC", "videos": "VIDEOS"}
+    if place != "home" and place not in keys:
+        raise BridgeError("place-invalid", "지원하지 않는 파일 위치입니다.")
+    try:
+        home = Path.home().resolve(strict=True)
+        if not home.is_dir():
+            raise ValueError("Missing home")
+        if place == "home":
+            folder = home
+        else:
+            configured = Path(output(["xdg-user-dir", keys[place]]).rstrip("\n"))
+            if not configured.is_absolute():
+                raise ValueError("Relative user directory")
+            folder = configured.resolve(strict=True)
+            # XDG disables a special directory by pointing it at HOME. A
+            # user-dirs.dirs entry is user-editable, so like the desktop
+            # shortcut helper only hand off a folder inside HOME.
+            if folder == home or home not in folder.parents or not folder.is_dir():
+                raise ValueError("Disabled, missing or outside user directory")
+        return {"url": folder.as_uri()}
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+        raise BridgeError("place-unavailable", "이 폴더를 찾지 못했습니다. 파일 관리자에서 위치를 확인하세요.") from error
+
+
 UDISKS = "org.freedesktop.UDisks2"
 
 
@@ -1228,6 +1255,8 @@ def main(args):
         return windows()
     if len(args) == 2 and args[0] == "desktop-shortcut":
         return desktop_shortcut(args[1])
+    if len(args) == 2 and args[0] == "file-place":
+        return file_place(args[1])
     if args == ["capabilities"]:
         return capabilities()
     if args == ["capture-check"]:

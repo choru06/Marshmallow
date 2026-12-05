@@ -142,7 +142,11 @@ ColumnLayout {
     readonly property var settingQuery: Logic.settingQuery(search.text)
         ?? (settingsMode ? search.text.trim() : null)
     readonly property bool settingsSearching: settingQuery !== null
-    readonly property var ranking: settingsSearching ? [] : Logic.ranked(searchIndex, search.text, searching ? "" : category)
+    readonly property var fileQuery: !settingsSearching && typeof stateModel.openFilePlace === "function"
+        ? Logic.fileQuery(search.text) : null
+    readonly property bool fileSearching: fileQuery !== null
+    readonly property bool navigationSearching: settingsSearching || fileSearching
+    readonly property var ranking: navigationSearching ? [] : Logic.ranked(searchIndex, search.text, searching ? "" : category)
     readonly property var entries: ranking.map(result => result.entry)
     // The best app is named exactly or by its beginning ("li" → LibreOffice).
     readonly property bool strongApp: searching && ranking.length > 0 && ranking[0].tier <= 1
@@ -259,7 +263,7 @@ ColumnLayout {
             destination: Logic.destinationKey(entry.page, entry.section, Logic.settingFocusTarget(entry))};
     }
     // Up to two settings listed below the apps for a search without a prefix.
-    readonly property var settingRows: !searching || settingsSearching || answer !== "" ? []
+    readonly property var settingRows: !searching || navigationSearching || answer !== "" ? []
         : Logic.settingSuggestions(search.text, settingFeatures, actions.map(action => action.destination || ""))
             .map(settingAction)
     readonly property bool noResults: searching && entries.length === 0 && answer === ""
@@ -275,6 +279,10 @@ ColumnLayout {
     // "비디오" or "창원" are not about the weather or windows.
     readonly property var actions: {
         if (settingsSearching) return Logic.settingMatches(settingQuery, settingFeatures).map(settingAction);
+        if (fileSearching) return Logic.filePlaceMatches(fileQuery).map(place => ({
+            label: place.name, hint: qsTr("기본 파일 관리자에서 열기"), symbol: "home", exact: true,
+            run: () => stateModel.openFilePlace(place.id)
+        }));
         const typed = search.text.trim().toLocaleLowerCase();
         if (typed.length === 0) return [];
         const s = stateModel;
@@ -401,12 +409,12 @@ ColumnLayout {
     readonly property bool showEnterTarget: search.activeFocus && enterTarget !== ""
     function runEnterTarget() {
         if (enterTarget === "answer") sum.clicked();
-        else if (enterTarget === "action") actions[0].run();
+        else if (enterTarget === "action" && (!fileSearching || stateModel.filePlaceBusy !== true)) actions[0].run();
         else if (enterTarget === "app") launch(entries[0]);
         else if (enterTarget === "setting") settingRows[0].run();
     }
     // Plain arithmetic typed into the search field is answered in place.
-    readonly property string answer: settingsSearching ? "" : Logic.calculate(search.text)
+    readonly property string answer: navigationSearching ? "" : Logic.calculate(search.text)
     // The id under which the app already has a window, or "". Matched as the dock does.
     function runningId(entry) {
         if (!entry) return "";
@@ -838,7 +846,8 @@ ColumnLayout {
             maximumLength: 120
             Accessible.name: library.settingsMode ? "설정 검색" : "앱 검색"
             Accessible.description: (library.settingsMode ? "설정 이름을 입력하세요. Esc로 앱 검색으로 돌아갑니다. "
-                : "앱 이름이나 키워드를 입력하세요. ") + "아래 방향키로 검색 결과에 이동합니다."
+                : "앱 이름이나 키워드를 입력하세요. " + (typeof library.stateModel.openFilePlace === "function"
+                    ? "파일:을 입력하면 파일 위치를 찾습니다. " : "")) + "아래 방향키로 검색 결과에 이동합니다."
             font.family: library.theme.fontFamily
             font.variableAxes: library.theme.fontAxes(Font.Normal)
             font.pixelSize: library.theme.typeScale.body
@@ -874,7 +883,11 @@ ColumnLayout {
                 if (inputMethodComposing) { event.accepted = false; return; }
                 library.focusResult(0);
             }
-            onTextChanged: { appMenu.close(); library.settleAppearances(); }
+            onTextChanged: {
+                appMenu.close();
+                library.settleAppearances();
+                if (typeof library.stateModel.cancelFilePlace === "function") library.stateModel.cancelFilePlace();
+            }
             onAccepted: {
                 if (inputMethodComposing) return;
                 library.runEnterTarget();
@@ -913,7 +926,9 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.leftMargin: 20
         Layout.topMargin: -8
-        text: "타이머 10분, 계산식, 설정 이름, 휴지통도 입력할 수 있어요."
+        text: typeof library.stateModel.openFilePlace === "function"
+            ? "파일: · 타이머 10분 · 계산식 · 설정 이름 · 휴지통"
+            : "타이머 10분, 계산식, 설정 이름, 휴지통도 입력할 수 있어요."
         textFormat: Text.PlainText
         elide: Text.ElideRight
         color: library.theme.secondary
@@ -959,6 +974,7 @@ ColumnLayout {
     Flickable {
         id: filterStrip
         objectName: "categoryStrip"
+        visible: !library.fileSearching
         Layout.fillWidth: true
         Layout.preferredHeight: 58
         contentWidth: filters.implicitWidth
@@ -1060,15 +1076,27 @@ ColumnLayout {
             }
         }
     }
-    // Browsing settings can list more rows than fit, so the rows scroll then.
+    Text {
+        objectName: "filePlaceStatus"
+        visible: library.fileSearching && !!library.stateModel.filePlaceMessage
+        Layout.fillWidth: true
+        text: visible ? library.stateModel.filePlaceMessage : ""
+        textFormat: Text.PlainText
+        wrapMode: Text.Wrap
+        color: library.theme.secondary
+        font.family: library.theme.fontFamily
+        font.pixelSize: library.theme.typeScale.caption
+        Accessible.role: Accessible.StaticText
+    }
+    // Browsing settings or file places can list more rows than fit.
     Flickable {
         id: actionScroll
         objectName: "actionScroll"
         Layout.fillWidth: true
-        Layout.fillHeight: library.settingsSearching
+        Layout.fillHeight: library.navigationSearching
         Layout.preferredHeight: actionColumn.implicitHeight
         Layout.maximumHeight: actionColumn.implicitHeight
-        Layout.minimumHeight: library.settingsSearching ? Math.min(60, actionColumn.implicitHeight) : actionColumn.implicitHeight
+        Layout.minimumHeight: library.navigationSearching ? Math.min(60, actionColumn.implicitHeight) : actionColumn.implicitHeight
         visible: library.actions.length > 0
         contentWidth: width
         contentHeight: actionColumn.implicitHeight
@@ -1092,6 +1120,7 @@ ColumnLayout {
                 ResultRow {
                     id: actionRow
                     objectName: "quickAction-" + index
+                    enabled: !library.fileSearching || library.stateModel.filePlaceBusy !== true
                     enterTarget: library.showEnterTarget && library.enterTarget === "action" && index === 0
                     Keys.onUpPressed: library.focusResult(library.resultRows().indexOf(actionRow) - 1)
                     Keys.onDownPressed: library.focusResult(library.resultRows().indexOf(actionRow) + 1)
@@ -1245,7 +1274,7 @@ ColumnLayout {
         // With settings listed below, the grid takes only the height its apps need.
         readonly property bool fitted: library.settingRows.length > 0
         readonly property real appsHeight: Math.ceil(library.entries.length / grid.columns) * grid.cellHeight
-        visible: !library.settingsSearching || library.actions.length === 0
+        visible: !library.navigationSearching || library.actions.length === 0
         Layout.fillWidth: true
         Layout.fillHeight: true
         Layout.preferredHeight: fitted ? appsHeight : -1
@@ -1531,7 +1560,8 @@ ColumnLayout {
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
                 visible: library.noResults
-                text: library.settingsMode ? "맞는 설정이 없습니다." : "검색 결과가 없습니다."
+                text: library.fileSearching ? "맞는 파일 위치가 없습니다."
+                    : library.settingsMode ? "맞는 설정이 없습니다." : "검색 결과가 없습니다."
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
                 color: library.theme.secondary
@@ -1558,7 +1588,7 @@ ColumnLayout {
                 objectName: "noResultsClear"
                 theme: library.theme
                 text: "검색어 지우기"
-                onClicked: library.replaceSearch("")
+                onClicked: library.replaceSearch(library.fileSearching ? "파일:" : "")
                 Keys.onUpPressed: library.focusResult(-1)
                 Keys.onRightPressed: if (findSettingButton.visible) findSettingButton.forceActiveFocus(Qt.TabFocusReason)
             }
@@ -1567,7 +1597,7 @@ ColumnLayout {
                 objectName: "noResultsSettings"
                 theme: library.theme
                 text: "설정에서 찾기"
-                visible: !library.settingsMode
+                visible: !library.settingsMode && !library.fileSearching
                 onClicked: library.findInSettings()
                 Keys.onUpPressed: library.focusResult(-1)
                 Keys.onLeftPressed: clearSearchButton.forceActiveFocus(Qt.TabFocusReason)

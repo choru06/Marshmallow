@@ -90,9 +90,10 @@ def screen_fixture(source):
     if len(queue_import) != 1:
         raise AssertionError("Expected the production ActionQueue import")
     parts = [block(source, r"^    function " + name + r"\([^\n]*\) \{")
-             for name in ("nativeAudio", "startNativeAudio", "nativeRadio", "deviceActionBlocked", "finishNativeRadio", "runAction", "startAction", "nextAction")]
+             for name in ("nativeAudio", "startNativeAudio", "nativeRadio", "deviceActionBlocked", "finishNativeRadio", "runAction", "startAction", "nextAction", "cancelFilePlace", "openFilePlace")]
     parts.extend([
         block(source, r"^    BridgeProcess \{\n        id: action\b"),
+        block(source, r"^    BridgeProcess \{\n        id: filePlaceRequest\b"),
         block(source, r"^    Timer \{\n        id: audioConfirm\b"),
         block(source, r"^    Connections \{\n        target: scene\.deviceState\b"),
         block(source, r"^    Connections \{\n        target: scene\.standaloneMonitor \? scene\.taskMonitor : null"),
@@ -101,7 +102,8 @@ def screen_fixture(source):
     ])
     declarations = []
     for name in ("deviceVerbs", "actionQueue", "actionMessage", "pendingSettingTarget",
-                 "wallpaperPicking", "wallpaperPickerMessage"):
+                 "wallpaperPicking", "wallpaperPickerMessage", "filePlacePending",
+                 "filePlaceMessage", "filePlaceBusy"):
         matches = re.findall(r"^    (?:readonly )?property [^\n]*\b" + name + r": [^\n]+", source, re.MULTILINE)
         if len(matches) != 1:
             raise AssertionError(f"Expected one production property: {name}")
@@ -539,6 +541,26 @@ QtObject {
         self.complete(self.worker_b, {"ok": True, "value": recovered})
         self.assertFalse(self.state.property("mutationBusy"))
         self.assertFalse(self.state.property("stale"))
+
+    def test_file_place_request_cancels_when_leaving_page(self):
+        self.a.setProperty("page", "apps")
+        self.assertTrue(call(self.a, "openFilePlace", "downloads"))
+        request = self.a.findChild(QObject, "filePlaceRequest")
+        worker = request.findChild(QObject, "bridgeWorker")
+        self.assertEqual(value(worker, "command")[-2:], ["file-place", "downloads"])
+        self.assertTrue(self.a.property("filePlacePending"))
+        self.assertFalse(call(self.a, "openFilePlace", "documents"))
+        self.a.setProperty("page", "controls")
+        self.assertFalse(self.a.property("filePlacePending"))
+        self.assertEqual(self.a.property("filePlaceMessage"), "")
+        self.a.setProperty("page", "apps")
+        self.complete(worker, {"ok": False, "message": "late"})
+        self.assertEqual(self.a.property("filePlaceMessage"), "")
+        self.assertFalse(self.a.property("filePlaceBusy"))
+        self.assertTrue(call(self.a, "openFilePlace", "documents"))
+        self.complete(worker, {"ok": False, "message": "missing"})
+        self.assertTrue(self.a.property("filePlaceMessage"))
+        self.assertEqual(self.a.property("page"), "apps")
 
     def test_destroyed_screen_releases_its_mutation_for_another_output(self):
         self.a.setProperty("page", "controls")
