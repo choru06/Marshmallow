@@ -67,3 +67,11 @@ NextKDE 비교 리포트를 참고한 독립 구현입니다. 루트 권한, 새
 배경화면 사진과 사진 색 추천은 공통 XDG FileChooser 요청을 사용합니다. 이미 실행 중인 portal의 소유자 및 FileChooser version을 확인하며 탐색 단계에서 서비스를 자동 시작하지 않습니다. 요청 이후 취소·거절·오류·시간 초과 시 다른 선택기를 자동 실행하지 않습니다. 예상한 요청 경로와 응답을 검증하고 시간 초과 시 해당 요청만 Close 합니다. 단일 로컬 절대 경로만 허용하고 원격 URI는 열지 않습니다. 실제 portal backend, 창 포커스/배치, 전용 D-Bus 세션에서의 activation은 실기기 검증이 필요합니다. PyGObject 또는 portal이 없으면 Zenity를 사용하며 Plasma 기존 선택 경로는 유지합니다. 화면 캡처에는 이번 변경을 적용하지 않습니다.
 
 참고: https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.FileChooser.html · https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Request.html
+
+## 독립 세션 시스템 유휴 억제
+
+제어 센터의 15/30/60분 시스템 유휴 억제는 Rust 데몬의 `--idle-inhibit` 경로에서 logind의 `Inhibit("idle", ..., "block")` FD를 보유한다. 화면 꺼짐을 제어하는 Wayland 유휴 억제와 별개이며, 명시적 절전·종료·덮개 정책을 변경하지 않는다.
+
+획득 전후에 logind 고유 소유자와 호출 프로세스의 실제 로그인 세션을 대조하고, 활성 로컬 세션이며 절전/종료 준비 중이 아닐 때만 허용한다. 세션의 Active/Remote 변경(속성 무효화 포함), 해당 세션 제거, 절전/종료 준비 신호 또는 logind 소유자 변경을 관측하면 즉시 FD를 해제한다. 신호 누락 또는 서비스 무응답에 대비하여 15초마다 최대 2초의 제한으로 동일 세션을 재검증한다. 만료, 취소, 표준 입력 EOF에서도 해제하며 자동 재획득하지 않는다. 사용자 systemd 서비스처럼 logind 세션을 확인할 수 없는 실행 환경에서는 사용할 수 없다. 실제 장치의 절전 정책과 신호 전달은 별도 검증이 필요하다.
+
+참고: https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.login1.html
