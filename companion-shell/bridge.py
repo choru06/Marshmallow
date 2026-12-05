@@ -8,6 +8,7 @@ import configparser
 import importlib.util
 import json
 import os
+import pwd
 from pathlib import Path
 import re
 import shutil
@@ -555,6 +556,82 @@ def xdg_home(name, default):
     return Path(value) if value and Path(value).is_absolute() else Path.home() / default
 
 
+UDISKS = "org.freedesktop.UDisks2"
+
+
+def external_storage_rows(objects, username):
+    """Translate a UDisks snapshot into user-facing, read-only filesystem rows."""
+    if not isinstance(objects, dict) or len(objects) > 4096:
+        raise ValueError("Invalid storage snapshot")
+    rows = []
+    prefix = "/org/freedesktop/UDisks2/block_devices/"
+    roots = (Path("/run/media") / username, Path("/media") / username)
+
+    def prop(fields, key, signature):
+        item = fields.get(key)
+        if not isinstance(item, dict) or item.get("type") != signature or "data" not in item:
+            raise ValueError("Invalid UDisks property")
+        return item["data"]
+
+    for path, fields in objects.items():
+        if not isinstance(path, str) or not path.startswith(prefix):
+            continue
+        device = path[len(prefix):]
+        if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", device) or not isinstance(fields, dict):
+            continue
+        block, filesystem = fields.get(UDISKS + ".Block"), fields.get(UDISKS + ".Filesystem")
+        if not isinstance(block, dict) or not isinstance(filesystem, dict):
+            continue
+        if prop(block, "HintSystem", "b") is not False or prop(block, "HintIgnore", "b") is not False:
+            continue
+        drive_path = prop(block, "Drive", "o")
+        if not isinstance(drive_path, str):
+            raise ValueError("Invalid drive")
+        drive = objects.get(drive_path, {}).get(UDISKS + ".Drive")
+        if not isinstance(drive, dict):
+            continue
+        if prop(drive, "ConnectionBus", "s") != "usb" and prop(drive, "Removable", "b") is not True:
+            continue
+        if prop(drive, "MediaAvailable", "b") is not True:
+            continue
+        label = prop(block, "IdLabel", "s")
+        points = prop(filesystem, "MountPoints", "aay")
+        if not isinstance(label, str) or not isinstance(points, list):
+            raise ValueError("Invalid filesystem")
+        # Strip control/format characters, including bidi overrides.
+        # Never include serials, UUIDs or raw paths in display text.
+        label = "".join(ch if ch.isprintable() else " " for ch in label).strip()[:60] or device
+        url = ""
+        for raw in points:
+            if not isinstance(raw, list) or not raw or raw[-1] != 0:
+                raise ValueError("Invalid mount point")
+            mount = bytes(raw[:-1])
+            if not mount or b"\0" in mount:
+                raise ValueError("Invalid mount point")
+            folder = Path(os.fsdecode(mount))
+            if not folder.is_absolute() or ".." in folder.parts:
+                raise ValueError("Invalid mount point")
+            # Only offer direct open under this user's standard automount roots.
+            if not url and any(root in folder.parents for root in roots):
+                url = folder.as_uri()
+        rows.append({"device": device, "label": label, "mounted": bool(points), "url": url})
+    rows.sort(key=lambda row: (row["label"].casefold(), row["device"]))
+    return {"rows": rows[:32], "truncated": len(rows) > 32}
+
+
+def external_storage():
+    try:
+        raw = output(["busctl", "--system", "--auto-start=no", "--json=short", "call",
+                      UDISKS, "/org/freedesktop/UDisks2", "org.freedesktop.DBus.ObjectManager",
+                      "GetManagedObjects"])
+        envelope = json.loads(raw)
+        if envelope.get("type") != "a{oa{sa{sv}}}" or not isinstance(envelope.get("data"), list) or len(envelope["data"]) != 1:
+            raise ValueError("Invalid storage response")
+        return external_storage_rows(envelope["data"][0], pwd.getpwuid(os.getuid()).pw_name)
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, subprocess.SubprocessError) as error:
+        raise BridgeError("storage-unavailable", "외부 저장 장치를 확인하지 못했습니다. 파일 관리자에서 확인하세요.") from error
+
+
 def desktop_shortcut(app_id):
     """Link a catalog desktop entry into the configured user's desktop, never overwrite."""
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,179}", app_id):
@@ -978,6 +1055,8 @@ def main(args):
     if args == ["capture-check"]:
         # The capture panel re-checks after an install without the full, slower probe.
         return {"capture": capture_available()}
+    if args == ["external-storage"]:
+        return external_storage()
     if args == ["status"]:
         return status()
     if args and args[0] in ("status-live", "glance-live"):

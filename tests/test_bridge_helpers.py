@@ -35,6 +35,51 @@ class BridgeHelperTests(unittest.TestCase):
                                     capture_output=True, text=True, timeout=30)
             return result, time.monotonic() - started
 
+    def test_external_storage_only_reads_visible_external_filesystems(self):
+        spec = importlib.util.spec_from_file_location("bridge_external_storage", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        service = "org.freedesktop.UDisks2"
+        drive_path = "/org/freedesktop/UDisks2/drives/fixture"
+        prefix = "/org/freedesktop/UDisks2/block_devices/"
+        def field(kind, value):
+            return {"type":kind, "data":value}
+        def block(label, mounts, system=False, ignore=False, drive=drive_path):
+            return {service+".Block":{"HintSystem":field("b",system),"HintIgnore":field("b",ignore),
+                "Drive":field("o",drive),"IdLabel":field("s",label)},
+                service+".Filesystem":{"MountPoints":field("aay",mounts)}}
+        def mount(path):
+            return list(path.encode("utf-8")) + [0]
+        objects = {drive_path:{service+".Drive":{"ConnectionBus":field("s","usb"),
+                    "Removable":field("b",False),"MediaAvailable":field("b",True)}},
+            prefix+"sdb1":block("USB <테스트>",[mount("/run/media/test/USB #1")]),
+            prefix+"sdb2":block("Empty",[]),
+            prefix+"sdb3":block("Other",[mount("/run/media/other/Private")]),
+            prefix+"sdb4":block("System",[mount("/")],system=True),
+            prefix+"sdb5":block("Hidden",[],ignore=True),
+            prefix+"sdb6":block("No drive",[],drive="/")}
+        result = bridge.external_storage_rows(objects,"test")
+        rows = {row["device"]:row for row in result["rows"]}
+        self.assertEqual(set(rows),{"sdb1","sdb2","sdb3"})
+        self.assertEqual(rows["sdb1"]["url"],"file:///run/media/test/USB%20%231")
+        self.assertTrue(rows["sdb1"]["mounted"])
+        self.assertFalse(rows["sdb2"]["mounted"])
+        self.assertTrue(rows["sdb3"]["mounted"])
+        self.assertEqual(rows["sdb3"]["url"],"")
+        self.assertEqual(bridge.external_storage_rows({},"test"),{"rows":[],"truncated":False})
+        envelope = {"type":"a{oa{sa{sv}}}","data":[objects]}
+        with patch.object(bridge,"output",return_value=json.dumps(envelope)) as call, \
+             patch.object(bridge.pwd,"getpwuid",return_value=type("User",(),{"pw_name":"test"})()):
+            self.assertEqual(bridge.main(["external-storage"]),result)
+            call.assert_called_once_with(["busctl","--system","--auto-start=no","--json=short","call",
+                service,"/org/freedesktop/UDisks2","org.freedesktop.DBus.ObjectManager","GetManagedObjects"])
+        reply, calls = self.bridge({}, "external-storage")
+        self.assertEqual(reply["error"],"storage-unavailable")
+        self.assertEqual(calls,[])
+        objects[prefix+"sdb1"] = block("Bad", [[1,2]])
+        with self.assertRaises(ValueError):
+            bridge.external_storage_rows(objects,"test")
+
     def test_slow_tools_are_probed_side_by_side(self):
         # Two tools that each take 3 s: sequential probing took 6 s or more.
         tools = {

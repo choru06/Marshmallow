@@ -400,3 +400,21 @@ function radioResult(record, verb, setting) {
     const messages = {"target-unavailable":"저장된 연결 대상을 찾을 수 없습니다.","ambiguous-target":"동일한 이름 또는 주소의 연결이 여러 개입니다.",blocked:"무선 차단 스위치나 비행기 모드를 확인하세요.",rejected:"무선 제어 권한 또는 시스템 상태를 확인하세요.","ambiguous-adapter":"블루투스 어댑터를 하나로 특정할 수 없습니다.",unavailable:"무선 서비스 연결을 확인하세요.",expired:"무선 요청이 만료되었습니다.",unconfirmed:"무선 설정 결과를 확인하지 못했습니다."};
     return {ok:record.ok,value:decoded.value,message:record.ok ? "" : Object.prototype.hasOwnProperty.call(messages,record.error) ? messages[record.error] : "무선 제어를 완료하지 못했습니다."};
 }
+
+ 
+// Validate the bounded read-only bridge contract.
+function externalStorageRows(value) {
+    if (!value || !Array.isArray(value.rows) || value.rows.length > 32 || typeof value.truncated !== "boolean")
+        return null;
+    const seen = new Set();
+    const rows = [];
+    for (const row of value.rows) {
+        if (!row || typeof row.device !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(row.device)
+            || seen.has(row.device) || typeof row.label !== "string" || !row.label || row.label.length > 120
+            || typeof row.mounted !== "boolean" || typeof row.url !== "string" || row.url.length > 8192
+            || (row.url !== "" && (!row.mounted || !row.url.startsWith("file:///")))) return null;
+        seen.add(row.device);
+        rows.push({device:row.device,label:row.label,mounted:row.mounted,url:row.url});
+    }
+    return {rows:rows,truncated:value.truncated};
+}
