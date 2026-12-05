@@ -281,6 +281,28 @@ Item {
             verify(!countdown.startSeconds(1), "a stale input cannot replace an active countdown");
             countdown.cancel();
         }
+        function test_repeat_completed_timer_by_keyboard_on_narrow_sheet() {
+            verify(countdown.startSeconds(125));
+            countdown.tick(countdown.endsAt);
+            tryVerify(() => button("timerRepeat").visible);
+            const repeat = button("timerRepeat");
+            compare(repeat.text, "02:05 다시");
+            verify(repeat.height >= 48);
+            const point = repeat.mapToItem(controls, 0, 0);
+            verify(point.x >= 0 && point.x + repeat.width <= controls.width + 1);
+            repeat.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(countdown.running);
+            compare(countdown.total, 125);
+            verify(!countdown.focus && !countdown.rest);
+            verify(!repeat.visible);
+            tryVerify(() => button("timerPause").activeFocus);
+            countdown.cancel();
+            countdown.startFocus(5);
+            countdown.tick(countdown.endsAt);
+            verify(!repeat.visible);
+            verify(button("breakNext").visible);
+        }
         function test_completion_confirmation_and_configured_break() {
             countdown.startFocus(5);
             countdown.tick(countdown.endsAt);

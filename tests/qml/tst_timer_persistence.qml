@@ -71,6 +71,54 @@ TestCase {
         verify(countdown.startSeconds(1));
         compare(countdown.total, 1);
     }
+    function test_repeat_completed_plain_timer_keeps_duration_and_queued_session() {
+        verify(!countdown.repeatCompleted());
+        verify(countdown.startSeconds(30));
+        store.finishSave();
+        verify(!countdown.repeatCompleted());
+        countdown.add(1);
+        store.finishSave();
+        compare(countdown.total, 90);
+        countdown.pause();
+        store.finishSave();
+        verify(!countdown.repeatCompleted());
+        countdown.resume();
+        store.finishSave();
+        countdown.tick(countdown.endsAt);
+        verify(countdown.canRepeat);
+        verify(!countdown.startSeconds(1));
+        // Do not acknowledge the pending completion write first. Repeating
+        // must leave the new session in the newest queued snapshot.
+        verify(countdown.repeatCompleted());
+        verify(!countdown.repeatCompleted());
+        verify(countdown.running && !countdown.finished);
+        compare(countdown.total, 90);
+        compare(countdown.remaining, 90);
+        compare(config.currentOptions().timerSession.total, 90);
+        verify(!config.currentOptions().timerSession.focus);
+        verify(!config.currentOptions().timerSession.rest);
+        verify(!config.currentOptions().doNotDisturb);
+        finishBothWrites();
+        compare(config.timerSession.total, 90);
+        verify(!config.doNotDisturb);
+        countdown.cancel();
+        store.finishSave();
+        verify(!countdown.canRepeat);
+    }
+    function test_repeat_is_not_available_for_focus_or_break_completion() {
+        for (const asFocus of [true, false]) {
+            if (asFocus) countdown.startFocus(5);
+            else countdown.startBreak(5);
+            store.finishSave();
+            countdown.tick(countdown.endsAt);
+            verify(countdown.finished);
+            verify(!countdown.canRepeat);
+            verify(!countdown.repeatCompleted());
+            store.finishSave();
+            compare(config.timerSession, null);
+            verify(!config.doNotDisturb);
+        }
+    }
     function test_immediate_cancel_restores_a_quiet_write_still_in_flight() {
         countdown.startFocus();
         compare(config.doNotDisturb, false, "first write has not committed");

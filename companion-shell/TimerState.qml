@@ -33,6 +33,8 @@ QtObject {
     readonly property bool quietOwned: effectiveQuietOwnership()
     readonly property bool running: endsAt > 0
     readonly property bool active: running || paused
+    readonly property bool canRepeat: finished && !active && !lastWasFocus && !lastWasRest
+        && Format.validTimerSeconds(total)
     readonly property real progress: total > 0 ? Math.max(0, Math.min(1, (total - remaining) / total)) : 0
     signal completed(bool wasFocus)
 
@@ -149,6 +151,12 @@ QtObject {
     function startSeconds(seconds) {
         if (active || finished) return false;
         return begin(seconds, false, false);
+    }
+    // Explicitly repeat the completed plain timer, including any added time.
+    // Unlike startSeconds(), this action belongs to the completion surface.
+    function repeatCompleted() {
+        if (!canRepeat) return false;
+        return begin(total, false, false);
     }
     function begin(seconds, asFocus, asRest) {
         if (!Format.validTimerSeconds(seconds)) return false;
