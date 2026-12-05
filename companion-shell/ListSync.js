@@ -45,23 +45,21 @@ function keyedPatch(current, next) {
 
     // Work backwards, placing new/moved rows before the next target key.
     // Qt ListModel.move uses the final index, after removing the source row.
-    let anchor = rows.length;
     for (let index = wanted.length - 1; index >= 0; --index) {
         const key = wanted[index];
+        // Stationary rows already exist. Only locate the next target row
+        // when an actual edit needs its index, not once per stationary row.
+        if (stationary.has(key)) continue;
+        const anchor = index + 1 === wanted.length ? rows.length : rows.indexOf(wanted[index + 1]);
         if (!positions.has(key)) {
             steps.push({op: "insert", index: anchor, key: key});
             rows.splice(anchor, 0, key);
         } else {
             const from = rows.indexOf(key);
-            if (stationary.has(key)) {
-                anchor = from;
-            } else {
-                const to = anchor - (from < anchor ? 1 : 0);
-                if (from !== to) {
-                    steps.push({op: "move", from: from, to: to});
-                    rows.splice(to, 0, rows.splice(from, 1)[0]);
-                }
-                anchor = to;
+            const to = anchor - (from < anchor ? 1 : 0);
+            if (from !== to) {
+                steps.push({op: "move", from: from, to: to});
+                rows.splice(to, 0, rows.splice(from, 1)[0]);
             }
         }
     }

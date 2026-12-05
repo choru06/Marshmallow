@@ -101,3 +101,23 @@ test('all ordered subsets of four keys use minimal moves and preserve row identi
             move: surviving - commonLength(current, next)}, JSON.stringify({current, next}));
     }
 });
+
+test('sparse edits do not search the entire list once per stationary row', () => {
+    // Count index searches rather than assert wall-clock timings on CI.
+    const measured = vm.createContext({});
+    vm.runInContext(code.replace(/^\.pragma library\s*/, ''), measured);
+    vm.runInContext(`var searches = 0;
+        const originalIndexOf = Array.prototype.indexOf;
+        Array.prototype.indexOf = function (...args) {
+            ++searches;
+            return originalIndexOf.apply(this, args);
+        };`, measured);
+    const keys = Array.from({length: 4096}, (_, i) => String(i));
+    for (const next of [keys.slice(1).concat(keys[0]),
+        [keys[keys.length - 1]].concat(keys.slice(0, -1)),
+        keys.slice(0, 2048).concat('new', keys.slice(2048))]) {
+        measured.searches = 0;
+        assert.equal(measured.keyedPatch(keys, next).length, 1);
+        assert.ok(measured.searches <= 2, `unexpected index searches: ${measured.searches}`);
+    }
+});
