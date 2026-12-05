@@ -27,7 +27,12 @@ ColumnLayout {
     property string draftBasePath: ""
     property bool draftDirty: false
     readonly property bool writable: theme.settingsWritable !== false
-    readonly property bool pathConflict: draftDirty && draftBasePath !== mediaPath
+    readonly property bool saving: theme.savingSettings === true
+    property string submittedPath: ""
+    readonly property bool submitting: submittedPath !== ""
+    property string pathSaveMessage: ""
+    readonly property bool pathConflict: draftDirty && !submitting && draftBasePath !== mediaPath
+    onSavingChanged: if (!saving && submitting) Qt.callLater(finishPathSubmission)
     readonly property string normalizedDraft: Schema.wallpaperPath(draftPath)
     readonly property string pathProblem: {
         if (!draftDirty) return "";
@@ -40,8 +45,8 @@ ColumnLayout {
         return "";
     }
     readonly property bool canApplyPath: mode === "media" && writable && !picking
-        && draftDirty && pathProblem === ""
-    onMediaPathChanged: if (!draftDirty) resetPath()
+        && !submitting && draftDirty && pathProblem === ""
+    onMediaPathChanged: if (!draftDirty && !submitting) resetPath()
     Component.onCompleted: resetPath()
     spacing: 16
 
@@ -50,18 +55,36 @@ ColumnLayout {
     }
     function resetPath() {
         draftDirty = false;
+        pathSaveMessage = "";
         draftBasePath = mediaPath;
         draftPath = mediaPath;
     }
     function editPath(text) {
+        if (submitting) return;
         if (!draftDirty) draftBasePath = mediaPath;
+        pathSaveMessage = "";
         draftPath = text;
         draftDirty = text !== mediaPath;
     }
+    function finishPathSubmission() {
+        if (!submitting || saving) return;
+        // editingOptions is optimistic until the shared write queue drains.
+        // A rejected write rolls it back; never discard the draft on enqueue.
+        const attempted = submittedPath;
+        submittedPath = "";
+        if (mediaPath === attempted) resetPath();
+        else pathSaveMessage = "사진 경로를 저장하지 못했습니다. 다시 적용해 보세요.";
+    }
     function usePath() {
         if (!canApplyPath || typeof theme.setOptions !== "function") return false;
-        if (!theme.setOptions({wallpaperMode: "media", wallpaperMediaPath: normalizedDraft})) return false;
-        resetPath();
+        pathSaveMessage = "";
+        submittedPath = normalizedDraft;
+        if (!theme.setOptions({wallpaperMode: "media", wallpaperMediaPath: submittedPath})) {
+            submittedPath = "";
+            return false;
+        }
+        // Handles unchanged values and synchronously acknowledged writes.
+        finishPathSubmission();
         return true;
     }
     readonly property string fileName: mediaPath ? mediaPath.slice(mediaPath.lastIndexOf("/") + 1) : ""
@@ -129,7 +152,7 @@ ColumnLayout {
             implicitHeight: 52
             maximumLength: 4096
             text: settings.draftPath
-            readOnly: !settings.writable || settings.picking
+            readOnly: !settings.writable || settings.picking || settings.submitting
             placeholderText: "/home/…/사진.jpg"
             Accessible.name: "바탕화면 사진 경로"
             selectByMouse: true
@@ -157,7 +180,7 @@ ColumnLayout {
             symbol: "document-open"
             text: "고르기"
             label: "바탕화면 사진 고르기"
-            enabled: settings.writable && !settings.picking
+            enabled: settings.writable && !settings.picking && !settings.submitting
             onClicked: settings.pickMedia()
         }
     }
@@ -172,7 +195,7 @@ ColumnLayout {
             Layout.fillWidth: true
             text: "되돌리기"
             label: "입력한 사진 경로 되돌리기"
-            enabled: settings.draftDirty && !settings.picking
+            enabled: settings.draftDirty && !settings.picking && !settings.submitting
             onClicked: {
                 settings.resetPath();
                 pathField.forceActiveFocus(Qt.TabFocusReason);
@@ -192,9 +215,9 @@ ColumnLayout {
     Caption {
         objectName: "wallpaperPathProblem"
         visible: settings.mode === "media" && text !== ""
-        text: settings.pathProblem
-        color: settings.theme.berry
-        Accessible.role: Accessible.AlertMessage
+        text: settings.submitting ? "사진 경로를 저장하는 중…" : settings.pathProblem || settings.pathSaveMessage
+        color: settings.submitting ? settings.theme.secondary : settings.theme.berry
+        Accessible.role: settings.submitting ? Accessible.StaticText : Accessible.AlertMessage
     }
     Caption {
         objectName: "wallpaperStatus"

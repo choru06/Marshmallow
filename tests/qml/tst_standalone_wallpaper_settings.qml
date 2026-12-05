@@ -13,11 +13,23 @@ Item {
         property bool settingsWritable: true
         property bool animationsEnabled: false
         property int writes: 0
+        property bool deferWrite: false
+        property bool savingSettings: false
+        property var beforeWrite: null
         function setOptions(patch) {
             if (!settingsWritable) return false;
             writes++;
+            if (deferWrite) {
+                beforeWrite = editingOptions;
+                savingSettings = true;
+            }
             editingOptions = Object.assign({}, editingOptions, patch);
             return true;
+        }
+        function finishWrite(ok) {
+            if (!ok) editingOptions = beforeWrite;
+            beforeWrite = null;
+            savingSettings = false;
         }
     }
     Component {
@@ -31,6 +43,9 @@ Item {
         function init() {
             fixture.editingOptions = ({wallpaperMode: "media", wallpaperMediaPath: ""});
             fixture.settingsWritable = true;
+            fixture.deferWrite = false;
+            fixture.savingSettings = false;
+            fixture.beforeWrite = null;
             fixture.writes = 0;
             settings = createTemporaryObject(settingsComponent, root);
             verify(settings !== null);
@@ -83,6 +98,28 @@ Item {
             fixture.settingsWritable = false;
             verify(!settings.usePath());
             compare(fixture.writes, 0);
+        }
+        function test_failed_write_keeps_the_draft_until_retry_succeeds() {
+            fixture.deferWrite = true;
+            const uri = Qt.resolvedUrl("shell/icons/battery.svg").toString();
+            edit(uri);
+            verify(settings.usePath());
+            verify(settings.submitting);
+            verify(settings.draftDirty);
+            verify(part("wallpaperMediaPath").readOnly);
+            verify(!settings.usePath());
+            fixture.finishWrite(false);
+            tryCompare(settings, "submitting", false);
+            compare(part("wallpaperMediaPath").text, uri);
+            verify(settings.draftDirty);
+            verify(part("wallpaperPathProblem").text.includes("저장하지 못했습니다"));
+            verify(part("wallpaperApplyPath").enabled);
+            verify(settings.usePath());
+            fixture.finishWrite(true);
+            tryCompare(settings, "submitting", false);
+            verify(!settings.draftDirty);
+            compare(fixture.writes, 2);
+            verify(fixture.editingOptions.wallpaperMediaPath.endsWith("/shell/icons/battery.svg"));
         }
         function test_explicit_apply_normalizes_and_submits_once() {
             edit("file://localhost/tmp/photo%20name.png");
