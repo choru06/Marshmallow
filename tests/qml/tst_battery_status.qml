@@ -43,6 +43,22 @@ Item {
             compare(notices.signalArguments[1][0], "critical");
             verify(battery.critical);
         }
+        function test_estimate_is_optional_and_never_crosses_power_sources() {
+            battery.daemonReading = Object.assign(row(50), {state:"discharging",remainingSeconds:3601});
+            compare(battery.reading.remainingSeconds,3601);
+            battery.daemonReading = Object.assign(row(50,true), {state:"discharging",remainingSeconds:3601});
+            compare(battery.reading.state,undefined);
+            compare(battery.reading.remainingSeconds,undefined);
+            battery.daemonReading = Object.assign(row(51,true), {state:"charging",remainingSeconds:0});
+            compare(battery.reading.state,"charging");
+            compare(battery.reading.remainingSeconds,undefined);
+            battery.nativeState = row(50,true);
+            battery.daemonReading = undefined;
+            verify(battery.present);
+            compare(battery.reading.remainingSeconds,undefined);
+            battery.daemonReading = null;
+            compare(battery.reading,null);
+        }
         function test_provider_loss_and_recovery() {
             battery.armed = true;
             battery.daemonReading = row(5);
