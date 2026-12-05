@@ -185,16 +185,20 @@ def single_output(backend,name):
 def check_identity(backend,original,state):
     if state["name"]!=original["name"] or (backend=="kwin" and state["id"]!=original["id"]):
         raise ValueError("output identity changed; manual recovery required")
+    if backend=="hyprland" and (state["mode"]!=original["mode"] or state["position"]!=original["position"]):
+        raise ValueError("mode/position changed; manual recovery required")
+
+
+def matches_settings(state,scale,rotation):
+    return abs(state["scale"]-scale)<0.015 and state["rotation"]==rotation
 
 
 def verify(backend,original,scale,rotation):
     for _ in range(4):
         state=single_output(backend,original["name"])
         check_identity(backend,original,state)
-        if abs(state["scale"]-scale)<0.015 and state["rotation"]==rotation:
-            if backend=="hyprland" and (state["mode"]!=original["mode"] or state["position"]!=original["position"]):
-                raise ValueError("mode/position changed unexpectedly")
-            return
+        if matches_settings(state,scale,rotation):
+            return state
         time.sleep(.2)
     raise ValueError("output change not confirmed")
 
@@ -232,23 +236,37 @@ def transact(backend,original,scale,rotation,hypr_format,confirm):
     if backend in ("wayfire","labwc"):
         run(["wlr-randr","--dryrun",*commands[0][1:]])
     changed=False
+    applied=None
     try:
         changed=True
         apply_commands(commands)
-        verify(backend,original,scale,rotation)
+        applied=verify(backend,original,scale,rotation)
         if confirm():
             # The output may have changed while the confirmation was visible.
-            verify(backend,original,scale,rotation)
+            if verify(backend,original,scale,rotation)!=applied:
+                raise ValueError("output changed during confirmation")
             changed=False
             return True
         return False
     finally:
         if changed:
-            # Do not target a newly attached different output or guess an ID.
+            # Do not target a newly attached output or overwrite an observed
+            # external change while the confirmation was pending.
             current=single_output(backend,name)
             check_identity(backend,original,current)
-            apply_commands(restore)
-            verify(backend,original,original["scale"],original["rotation"])
+            if current!=original:
+                if applied is not None:
+                    # After verification, only undo the exact observed state.
+                    safe=current==applied
+                else:
+                    # An interrupted write may have taken effect. Niri issues
+                    # scale before rotation, so that prefix is also reversible.
+                    safe=matches_settings(current,scale,rotation) or (
+                        backend=="niri" and matches_settings(current,scale,original["rotation"]))
+                if not safe:
+                    raise ValueError("output changed externally; automatic rollback skipped; manual recovery required")
+                apply_commands(restore)
+                verify(backend,original,original["scale"],original["rotation"])
 
 
 def read_confirmation(fd,timeout=15):
