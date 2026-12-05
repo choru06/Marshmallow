@@ -171,6 +171,26 @@ function resize(widthText, heightText, targetText, axis) {
             scale: format(Math.round(target / (axis === "width" ? width : height) * 10000) / 100)};
 }
 
+// Scale both original axes independently. Rounding one axis first and then
+// resizing from it changes the requested percentage, especially for small sizes.
+function scaleSize(widthText, heightText, scaleText) {
+    var width = number(widthText), height = number(heightText);
+    if (![width, height].every(function(n) { return n !== null && Number.isInteger(n) && n >= 1 && n <= 10000000; }))
+        return failure("크기는 1~10,000,000 사이의 정수로 입력하세요.");
+    var percentage = number(unitless(scaleText, /%$/));
+    if (percentage === null || percentage <= 0)
+        return failure("배율은 0보다 큰 숫자로 입력하세요.");
+    var exactW = width * percentage / 100, exactH = height * percentage / 100;
+    if (![exactW, exactH].every(function(n) { return n >= 0.5 && n <= 10000000; }))
+        return failure("계산된 크기가 1~10,000,000 px 범위를 벗어납니다.");
+    var w = Math.round(exactW), h = Math.round(exactH), divisor = gcd(width, height);
+    return {ok: true, width: w, height: h, text: w + " × " + h,
+            ratio: width / divisor + ":" + height / divisor,
+            exact: format(exactW) + " × " + format(exactH),
+            rounded: Math.abs(exactW - w) > 1e-9 || Math.abs(exactH - h) > 1e-9,
+            scale: format(percentage)};
+}
+
 // Fit inside a bounding rectangle without cropping. Integer cross-products
 // choose the limiting axis exactly (each product is at most 10^14).
 function fitSize(widthText, heightText, maxWidthText, maxHeightText, allowUpscale) {
