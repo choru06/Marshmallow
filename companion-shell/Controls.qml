@@ -1793,6 +1793,86 @@ Item {
                                 onClicked: timerCard.timer.startBreak()
                             }
                         }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 6
+                            Layout.rightMargin: 6
+                            Layout.bottomMargin: 6
+                            spacing: 6
+                            enabled: !!timerCard.timer
+                            readonly property var duration: Format.timerDuration(customMinutes.text, customSeconds.text)
+                            function startCustom() {
+                                if (duration === null || !timerCard.idle) return;
+                                if (timerCard.timer.startSeconds(duration)) {
+                                    customMinutes.clear();
+                                    customSeconds.clear();
+                                }
+                            }
+                            id: customTimer
+                            ToolLabel {
+                                theme: controls.theme
+                                text: "직접 시간 설정"
+                                heading: true
+                            }
+                            GridLayout {
+                                Layout.fillWidth: true
+                                columns: width < 220 || controls.theme.typeScale.control > 18 ? 1 : 2
+                                rowSpacing: 4
+                                columnSpacing: 6
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
+                                    Layout.minimumWidth: 48
+                                    spacing: 2
+                                    ToolLabel { theme: controls.theme; text: "분" }
+                                    ToolField {
+                                        id: customMinutes
+                                        objectName: "timerCustomMinutes"
+                                        theme: controls.theme
+                                        label: "타이머 분, 0에서 180"
+                                        placeholderText: "0"
+                                        // Keep overlong pasted values intact for validation.
+                                        Layout.minimumWidth: 48
+                                        inputMethodHints: Qt.ImhDigitsOnly
+                                        onAccepted: customTimer.startCustom()
+                                    }
+                                }
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
+                                    Layout.minimumWidth: 48
+                                    spacing: 2
+                                    ToolLabel { theme: controls.theme; text: "초" }
+                                    ToolField {
+                                        id: customSeconds
+                                        objectName: "timerCustomSeconds"
+                                        theme: controls.theme
+                                        label: "타이머 초, 0에서 59"
+                                        placeholderText: "0"
+                                        Layout.minimumWidth: 48
+                                        inputMethodHints: Qt.ImhDigitsOnly
+                                        onAccepted: customTimer.startCustom()
+                                    }
+                                }
+                            }
+                            ToolLabel {
+                                objectName: "timerCustomHint"
+                                theme: controls.theme
+                                text: customTimer.duration !== null ? "설정 시간 · " + controls.clock(customTimer.duration)
+                                    : "1초~180분, 초는 0~59로 입력하세요."
+                                Accessible.role: Accessible.StaticText
+                            }
+                            TimerChip {
+                                objectName: "timerCustomStart"
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 48
+                                text: "설정한 시간 시작"
+                                label: customTimer.duration !== null ? controls.clock(customTimer.duration) + " 타이머 시작" : text
+                                enabled: timerCard.idle && customTimer.duration !== null
+                                strong: true
+                                onClicked: customTimer.startCustom()
+                            }
+                        }
                     }
                     RowLayout {
                         visible: !timerCard.idle

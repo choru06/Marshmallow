@@ -209,6 +209,63 @@ class ShaderPixelTests(unittest.TestCase):
         self.assertLess(full.pixelColor(128,102).red(), 250)
         self.assertEqual(zero.pixelColor(128,102).red(), 255)
 
+    def test_native_material_uses_baked_edge_shader_and_local_blur(self):
+        source = Path(self.folder.name) / "NativeMaterial.qml"
+        source.write_text("""import QtQuick
+import Marshmallow.Kit 1.0
+Rectangle {
+    width: 256; height: 128; color: "white"
+    property var sampleTheme: ({window:"#E2E8FF",card:"#EDF0FF",tint:"#C2C8FF",berry:"#51428B",
+        accent:"#51428B",ink:"#222222",muted:"#333333",radius:16,materialEffectsAllowed:true,
+        gpuMaterialAllowed:true,effectiveGraphicsQuality:"detail",glossStrength:80,
+        textureStrength:40,decorationStrength:0,effectStrength:0,effectLayers:[],decoration:"none"})
+    Rectangle {
+        id: localBackground
+        anchors.fill: parent
+        readonly property bool mallowBackdrop: true
+        gradient: Gradient {
+            GradientStop { position: 0; color: "#D0DDFF" }
+            GradientStop { position: 1; color: "#EBC4D8" }
+        }
+    }
+    MallowMaterialSurface {
+        objectName: "nativeGlass"
+        x:48; y:24; width:160; height:80
+        theme: parent.sampleTheme; material:"glass"; color:"#EDF0FF"
+        effectOpacity:0.3; allowLocalBlur:true; backdrop:localBackground
+    }
+}""", encoding="utf-8")
+        from PySide6.QtCore import QObject
+        view = QQuickView()
+        try:
+            view.engine().addImportPath(str(ROOT / "apps/native/qml"))
+            view.setSource(QUrl.fromLocalFile(str(source)))
+            self.assertNotEqual(view.status(), QQuickView.Status.Error,
+                                "\\n".join(str(e) for e in view.errors()))
+            view.show()
+            QTest.qWait(250)
+            surface = view.rootObject().findChild(QObject, "nativeGlass")
+            self.assertIsNotNone(surface)
+            self.assertTrue(surface.property("gpuActive"))
+            self.assertTrue(surface.property("localBlurActive"))
+            painted = view.grabWindow()
+            self.assertFalse(painted.isNull())
+            surface.setProperty("allowLocalBlur", False)
+            QTest.qWait(100)
+            no_blur = view.grabWindow()
+            self.assertNotEqual(painted.pixelColor(128, 64), no_blur.pixelColor(128, 64),
+                                "local blur must contribute real pixels")
+            surface.setProperty("preserveContentColor", True)
+            QTest.qWait(100)
+            plain = view.grabWindow()
+            self.assertNotEqual(painted.pixelColor(128, 64), plain.pixelColor(128, 64))
+            self.assertFalse(surface.property("gpuActive"))
+            self.assertFalse(surface.property("localBlurActive"))
+        finally:
+            view.close()
+            view.deleteLater()
+            self.app.processEvents()
+
     def test_glass_samples_local_texture_and_refracts_it(self):
         flat = self.frame(3, bend=0.0)
         bent = self.frame(3, bend=18.0)

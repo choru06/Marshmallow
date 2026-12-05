@@ -5,7 +5,7 @@ const path = require("node:path");
 const test = require("node:test");
 const source = fs.readFileSync(path.join(__dirname, "../companion-shell/motion.js"), "utf8");
 const motion = new Function(source.replace(/^\s*\.pragma library\s*$/m, "")
-    + "\nreturn {resolve,channels,bases,desserts,islandOverlayHeight};")();
+    + "\nreturn {resolve,channels,bases,desserts,islandOverlayHeight,frameReportJSON,pressResponsePose};")();
 
 test("HIG geometry and accessibility policy covers every shipped recipe and channel", () => {
     let count = 0;
@@ -48,4 +48,32 @@ test("island overlay budget is bounded by output and configured size", () => {
     assert.equal(motion.islandOverlayHeight(480, 42, 22, 1), 408);
     assert.equal(motion.islandOverlayHeight(2160, 42, 22, 1.14), Math.floor(640 * 1.14));
     assert.equal(motion.islandOverlayHeight(100, 50, 22, 1), 48);
+});
+
+test("actual island callback report keeps a distinct source and removes identifying context", () => {
+    const report = JSON.parse(motion.frameReportJSON([16, 17, 18], 60, {
+        channel: "island", source: "live", scenario: "morph",
+        display: {width: 800, height: 600, dpr: 1, renderer: "software", serial: "private"},
+        identifier: "private"
+    }));
+    assert.deepEqual([report.context.channel, report.context.source, report.context.scenario], ["island", "live", "morph"]);
+    assert.equal(report.statistics.count, 3);
+    assert.ok(!JSON.stringify(report).includes("private"));
+});
+
+test("shared press responses are bounded and zero motion has identity paint", () => {
+    for (const mode of ["classic", "squish", "lift", "tilt"]) {
+        const still = motion.pressResponsePose(mode, 0, 1, 1);
+        assert.equal(still.scaleX, 1); assert.equal(still.scaleY, 1);
+        assert.ok(still.rotation === 0 && still.lift === 0);
+        for (const pressure of [-2, 0, 0.5, 1, 3]) {
+            const p = motion.pressResponsePose(mode, 0.16, pressure, 1);
+            assert.ok(p.scaleX >= 0.84 && p.scaleX <= 1.16);
+            assert.ok(p.scaleY >= 0.84 && p.scaleY <= 1.16);
+            assert.ok(Math.abs(p.rotation) <= 2.25 && Math.abs(p.lift) <= 4.35);
+        }
+    }
+    const squash = motion.pressResponsePose("squish", 0.035, 1, 0);
+    assert.ok(squash.scaleX > 1 && squash.scaleY < 1);
+    assert.ok(motion.pressResponsePose("tilt", 0.035, 1, 0).rotation < 0);
 });

@@ -13,6 +13,14 @@ ApplicationWindow {
     title: "말로 · AI 미리보기"
     readonly property var theme: panelThemeHost.theme
     color: theme.window
+    background: MallowMaterialSurface {
+        theme: window.theme
+        material: theme.panelMaterial || "milk"
+        color: theme.window
+        radius: 0
+        effectOpacity: theme.panelFxOpacity || 0
+        readonly property bool mallowBackdrop: true
+    }
     font.family: theme.fontFamily
     font.pixelSize: theme.body
     readonly property color ink: theme.ink

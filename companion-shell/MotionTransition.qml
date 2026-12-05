@@ -65,6 +65,9 @@ Item {
     // Keep the surface alive between the two, including a cancelled dock reveal.
     readonly property bool running: releasePending || movement.running || kineticMovement.running || fade.running
     readonly property bool kineticActive: kineticMovement.running
+    // Native Popup lifecycle uses the actual retarget duration, not just a recipe estimate.
+    readonly property int plannedDuration: Math.max(movement.running ? progressAnimation.duration : 0,
+        kineticMovement.running ? kineticMovement.playbackMilliseconds : 0, fade.running ? fade.duration : 0)
 
     function stop() {
         movement.stop();

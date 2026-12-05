@@ -4,13 +4,14 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 import unittest
 import tempfile
+import json
 from pathlib import Path
 from PySide6.QtCore import Qt, QPoint
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtTest import QTest
 from apps.native.host import make_host, create_engine
-from apps.native.core import FLAVOURS
+from apps.native.core import FLAVOURS, contrast
 
 
 class QmlTests(unittest.TestCase):
@@ -249,6 +250,44 @@ class QmlTests(unittest.TestCase):
             other.close()
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_notes_backup_keeps_editor_and_existing_notes(self):
+        from PySide6.QtCore import QUrl
+        from apps.native.notes_store import NotesStore
+        self.load("notes")
+        first = self.host.saveNote("", 0, "saved", "old")["value"]
+        self.shortcut(Qt.Key.Key_F)
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        QTest.qWait(50)
+        self.click("openNotesBackup")
+        self.assertTrue(self.item("importNotesBackup").property("visible"))
+        self.click("cancelButton")
+        self.click("note_" + first["id"])
+        body = self.item("noteBody")
+        body.setProperty("text", "unsaved draft")
+        path = Path(self.notes_temp.name) / "backup.json"
+        url = QUrl.fromLocalFile(str(path))
+        self.assertTrue(self.host.exportNotes(url)["ok"])
+        self.assertFalse(self.host.exportNotes(url)["ok"])
+        self.assertFalse(self.host.importNotes(QUrl("https://example.invalid/backup.json"))["ok"])
+        other = NotesStore(Path(self.notes_temp.name) / "other.sqlite3")
+        try:
+            imported = other.save("", 0, "restored", "content")
+            from apps.native.notes_backup import export_notes
+            backup = Path(self.notes_temp.name) / "other.json"
+            export_notes(other, backup)
+            result = self.host.importNotes(QUrl.fromLocalFile(str(backup)))
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["value"], {"added": 1, "skipped": 0})
+            self.assertEqual(self.host.readNote(imported["id"])["value"], imported)
+            self.assertEqual(self.host.readNote(first["id"])["value"]["body"], "old")
+            self.assertEqual(body.property("text"), "unsaved draft")
+            self.assertTrue(self.window.property("dirty"))
+            self.assertEqual(self.window.property("noteId"), first["id"])
+        finally:
+            other.close()
+        self.click("discardNote")
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_notes_sort_pin_and_draft_protection(self):
         self.load("notes")
         first = self.host.saveNote("", 0, "Zulu", "shared")["value"]["id"]
@@ -427,6 +466,220 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(stored(first), "외부")
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_live_shell_theme_atomic_replace_preserves_input_and_overrides(self):
+        self.load("gallery", reduced_motion=False)
+        field = self.item("sampleField")
+        field.setProperty("text", "편집 중")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            def save(data):
+                staged = path.with_suffix(".tmp")
+                staged.write_text(json.dumps(data), encoding="utf-8")
+                staged.replace(path)
+            save(dict(schemaVersion=5, flavour="Mint", appearanceMode="dark", reducedMotion=False))
+            self.host.follow_shell(path, overrides={"radius": 28})
+            self.assertEqual(self.host.theme["flavour"], "Mint")
+            self.assertEqual(self.host.theme["radius"], 28)
+            save(dict(schemaVersion=5, flavour="Cream", appearanceMode="light",
+                      reducedMotion=True, surfaceRoundness=12, colorMode="custom", customTint="#0044FF",
+                      customAccent="#FFFF00", material="glass", surfaceMaterials={"widget": "jelly"},
+                      highContrast=True, textScale=1.2))
+            for _ in range(30):
+                QTest.qWait(50)
+                if self.host.theme["flavour"] == "Cream":
+                    break
+            theme = self.host.theme
+            self.assertEqual(theme["flavour"], "Cream")
+            self.assertEqual(theme["radius"], 28)
+            self.assertTrue(theme["reducedMotion"])
+            self.assertEqual(theme["panelMaterial"], "glass")
+            self.assertEqual(theme["cardMaterial"], "jelly")
+            self.assertNotEqual(theme["accent"], "#86522C")
+            for background in ("window", "view", "card", "controlSurface", "tint"):
+                self.assertGreaterEqual(contrast(theme["ink"], theme[background]), 7)
+            self.assertEqual(field.property("text"), "편집 중")
+            path.write_text("{", encoding="utf-8")
+            QTest.qWait(300)
+            self.assertEqual(self.host.theme, theme)
+            self.assertIs(field, self.item("sampleField"))
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_switch_and_tab_use_shared_motion_and_real_input(self):
+        self.load("gallery", reduced_motion=False, motion_settings={"speed": 0.5},
+                  appearance_settings={"pressResponse": "squish"})
+        switch = self.item("sampleSwitch")
+        self.assertFalse(switch.property("checked"))
+        self.assertEqual(switch.property("paintedPosition"), 0)
+        switch.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Space)
+        self.assertTrue(switch.property("checked"))
+        self.assertLess(switch.property("paintedPosition"), 1)
+        for _ in range(200):
+            QTest.qWait(10)
+            if switch.property("paintedPosition") == 1:
+                break
+        self.assertEqual(switch.property("paintedPosition"), 1)
+        tab = self.item("tabDialogs")
+        point = tab.mapToScene(tab.boundingRect().center())
+        pos = QPoint(round(point.x()), round(point.y()))
+        QTest.mousePress(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, pos)
+        QTest.qWait(self.host.theme["pressMs"] + 80)
+        self.assertGreater(tab.property("paintedScaleX"), 1)
+        self.assertLess(tab.property("paintedScaleY"), 1)
+        self.assertTrue(self.host.selectTheme("Mint", False, 16, True))
+        self.assertEqual(tab.property("paintedScaleX"), 1)
+        self.assertEqual(tab.property("paintedScaleY"), 1)
+        self.assertEqual(tab.property("paintedY"), 0)
+        QTest.mouseRelease(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, pos)
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_page_transition_retains_field_and_settles_on_reduction(self):
+        from PySide6.QtCore import QObject
+        self.load("gallery", reduced_motion=False, motion_settings={"speed": 0.5})
+        field = self.item("sampleField")
+        field.setProperty("text", "보존할 입력")
+        self.click("tabDialogs")
+        motion = self.window.findChild(QObject, "galleryDialogsMotion")
+        self.assertIsNotNone(motion)
+        self.assertTrue(motion.property("running"))
+        previous = self.item("galleryControlsPage")
+        current = self.item("galleryDialogsPage")
+        self.assertTrue(previous.property("visible"), "outgoing page is actually painted")
+        self.assertFalse(previous.property("enabled"), "outgoing page cannot receive input")
+        self.assertTrue(current.property("enabled"))
+        self.assertLess(motion.property("scale"), 1)
+        self.assertGreater(abs(motion.property("x")) + abs(motion.property("y")), 0)
+        self.assertTrue(self.host.selectTheme("Mint", False, 16, True))
+        QTest.qWait(20)
+        self.assertFalse(motion.property("running"))
+        self.assertEqual(motion.property("scale"), 1)
+        self.assertEqual(motion.property("x"), 0)
+        self.assertEqual(motion.property("y"), 0)
+        self.assertFalse(previous.property("visible"))
+        self.click("tabControls")
+        self.assertEqual(self.item("sampleField").property("text"), "보존할 입력")
+        self.assertIs(field, self.item("sampleField"))
+        self.assertLessEqual(self.host.theme["pageFadeMs"], 120)
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_notes_compact_back_animates_only_the_navigation_slot(self):
+        from PySide6.QtCore import QObject
+        self.load("notes", reduced_motion=False, motion_settings={"speed": 0.5})
+        nav = self.window.findChild(QObject, "adaptiveNavigationMotion")
+        listing = self.window.findChild(QObject, "notesListMotion")
+        self.click("newNote")
+        QTest.qWait(1200)
+        self.click("backToNotes")
+        QTest.qWait(40)
+        # The slot already carries the page entry; the list must not stack a
+        # second entry pose on top of it.
+        self.assertTrue(nav.property("running"))
+        self.assertFalse(listing.property("running"))
+        QTest.qWait(1200)
+        # Switching between notes and trash still replays the list itself.
+        self.click("trashTab")
+        QTest.qWait(40)
+        self.assertTrue(listing.property("running"))
+        self.assertFalse(nav.property("running"))
+        QTest.qWait(1200)
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_page_reversal_keeps_pose_and_dialog_exit_is_modal(self):
+        from PySide6.QtCore import QObject, QMetaObject
+        self.load("gallery", reduced_motion=False, motion_settings={"speed": 0.5})
+        self.click("tabDialogs")
+        motion = self.window.findChild(QObject, "galleryDialogsMotion")
+        self.assertTrue(motion.property("running"))
+        y = motion.property("y")
+        scale = motion.property("scale")
+        # Retarget synchronously, before the next animation tick.
+        motion.setProperty("active", False)
+        self.assertAlmostEqual(motion.property("y"), y, delta=0.1)
+        self.assertAlmostEqual(motion.property("scale"), scale, delta=0.002)
+        self.assertTrue(motion.property("kineticActive"))
+        motion.setProperty("active", True)
+        QTest.qWait(40)
+        self.assertTrue(motion.property("running"))
+        QTest.qWait(1000)
+        self.click("openConfirm")
+        dialog = self.window.findChild(QObject, "galleryConfirmDialog")
+        self.assertTrue(dialog.property("visible"))
+        self.assertTrue(dialog.property("presentationRunning"))
+        QTest.qWait(1000)
+        self.assertTrue(self.item("cancelButton").property("activeFocus"))
+        QMetaObject.invokeMethod(dialog, "reject")
+        self.assertFalse(dialog.property("presentationRequested"))
+        self.assertTrue(dialog.property("visible"), "exit holds the real modal popup")
+        self.assertTrue(dialog.property("presentationRunning"))
+        # A frame callback is not guaranteed within a fixed 20ms on CI.
+        # Require a real exit pose before Qt releases the modal surface.
+        moving = False
+        for _ in range(30):
+            QTest.qWait(10)
+            if dialog.property("visible") and dialog.property("presentationScale") < 0.999:
+                moving = True
+                break
+        self.assertTrue(moving, "exit includes real spatial scale")
+        QTest.qWait(1700)
+        self.assertFalse(dialog.property("visible"))
+        self.assertEqual(self.window.property("statusText"), "취소했습니다.")
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_live_font_press_and_power_policy(self):
+        from unittest.mock import patch
+        with patch("apps.native.host.on_battery", return_value=True):
+            self.load("gallery", reduced_motion=False, appearance_settings={
+                "fontChoice": "system", "pressResponse": "squish",
+                "pressColorMode": "custom", "customPressColor": "#0055FF",
+                "graphicsQuality": "detail", "graphicsOnBattery": True})
+            self.assertEqual(self.host.theme["effectiveGraphicsQuality"], "simple")
+            self.assertEqual(self.host.theme["fontFamily"], QGuiApplication.font().family())
+            button = self.item("paletteMint")
+            def press():
+                point = button.mapToScene(button.boundingRect().center())
+                position = QPoint(round(point.x()), round(point.y()))
+                QTest.mousePress(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, position)
+                QTest.qWait(self.host.theme["pressMs"] + 80)
+                self.assertTrue(button.property("down"))
+                return position
+            position = press()
+            self.assertGreater(button.property("paintedScaleX"), 1)
+            self.assertLess(button.property("paintedScaleY"), 1)
+            self.assertGreaterEqual(contrast(self.host.theme["pressed"], self.host.theme["onPressed"]), 4.5)
+            self.assertEqual(button.property("background").property("color").name().upper(), self.host.theme["pressed"].upper())
+            QTest.mouseRelease(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, position)
+            self.host._appearance_settings.update(fontChoice="suit", pressResponse="tilt",
+                                                  graphicsOnBattery=False)
+            self.assertTrue(self.host.selectTheme("Cream", False, 16, False))
+            self.assertEqual(self.host.theme["effectiveGraphicsQuality"], "detail")
+            self.assertEqual(self.host.theme["fontChoice"], "suit")
+            self.assertIn("suit", self.host.theme["fontFamily"].lower())
+            position = press()
+            self.assertLess(button.property("paintedRotation"), 0)
+            self.assertTrue(self.host.selectTheme("Cream", False, 16, True))
+            self.assertEqual(button.property("paintedRotation"), 0)
+            self.assertEqual(button.property("paintedScaleX"), 1)
+            self.assertEqual(button.property("paintedScaleY"), 1)
+            self.assertEqual(button.property("paintedY"), 0)
+            QTest.mouseRelease(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, position)
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_material_fallback_respects_accessibility(self):
+        self.load("gallery", appearance_settings={"material": "glass", "graphicsQuality": "detail",
+                  "graphicsOnBattery": False, "decoration": "sparkles"})
+        bg = self.window.property("background")
+        self.assertEqual(bg.property("material"), "glass")
+        self.assertFalse(bg.property("gpuActive"), "software rendering never loads a GPU effect")
+        self.assertFalse(bg.property("localBlurActive"))
+        self.assertTrue(self.host.theme["materialEffectsAllowed"])
+        self.assertTrue(bg.property("finishActive"))
+        self.host._appearance_settings["highContrast"] = True
+        self.assertTrue(self.host.selectTheme("Mint", False, 16, True))
+        QTest.qWait(40)
+        self.assertFalse(bg.property("finishActive"))
+        self.assertFalse(bg.property("gpuActive"))
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_shared_motion_resolver_and_reduced_motion(self):
         self.load("gallery", reduced_motion=False, motion_settings={
             "motionDessert": "jelly", "speed": 0.5, "motionOverrides": {"curve": "spring", "stretch": 1.5}})
@@ -443,6 +696,38 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(button.property("paintedScale"), 1)
         self.assertEqual(button.property("paintedY"), 0)
         self.assertEqual(self.host.theme["releaseMs"], 0)
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_keyboard_activation_focus_and_high_contrast_fallback(self):
+        self.load("gallery", appearance_settings={"highContrast": True, "colorMode": "custom",
+            "customTint": "#777777", "customAccent": "#888888"})
+        # Exercise the fallback, not only the normal shared palette path.
+        self.host._palette_resolver = None
+        self.assertTrue(self.host.selectTheme("Mint", False, 16, True))
+        theme = self.host.theme
+        self.assertTrue(theme["highContrast"])
+        self.assertFalse(theme["materialEffectsAllowed"])
+        for foreground in ("ink", "muted", "accent"):
+            for bg in ("window", "view", "card", "controlSurface", "tint"):
+                self.assertGreaterEqual(contrast(theme[foreground], theme[bg]), 7)
+        switch = self.item("sampleSwitch")
+        switch.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        self.assertTrue(switch.property("checked"))
+        QTest.keyClick(self.window, Qt.Key.Key_Enter)
+        self.assertFalse(switch.property("checked"))
+        self.item("tabDialogs").forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        QTest.qWait(50)
+        origin = self.item("openConfirm")
+        origin.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        QTest.qWait(50)
+        self.assertTrue(self.item("cancelButton").property("activeFocus"))
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        QTest.qWait(50)
+        self.assertTrue(origin.property("activeFocus"), "Esc restores the opener")
+        self.assertEqual(self.window.property("statusText"), "취소했습니다.")
         self.assertFalse(self.warnings, self.warnings)
 
     def test_gallery(self):

@@ -6,6 +6,8 @@ A page whose contents stall never finishes loading. That has happened once, so t
 check opens each page the way a user would and asks the shell whether the sheet exists.
 Nothing here touches the caller's session, settings or devices."""
 import os
+import json
+from motion_report import one_report, island_geometry_pass
 from pathlib import Path
 import shutil
 import subprocess
@@ -157,6 +159,23 @@ def main():
             ipc("call", target, "closePage")
             ipc("call", target, "startTimer", "5")
             time.sleep(1.5)
+            # Exercise the actual native window, not the extracted QML fixture.
+            # Virtual KWin timing is deliberately not a physical FPS threshold.
+            armed = ipc("call", target, "beginIslandMotionProbe", "60") == "armed"
+            valid = False
+            if armed:
+                for _ in range(4):
+                    ipc("call", target, "toggleIsland")
+                    time.sleep(0.85)
+                try:
+                    report = one_report(json.loads(ipc("call", target, "endIslandMotionProbe")))
+                    valid = island_geometry_pass(report)
+                    print("Qt 창 치수", report.get("ownerGeometry"), "콜백", report["statistics"]["count"])
+                except (ValueError, KeyError, TypeError):
+                    pass
+            print("통과" if valid else "실패", "실제 가상 Wayland 아일랜드 크기 불변")
+            if not valid:
+                failures.append("island owner geometry")
             ipc("call", target, "cancelTimer")
             time.sleep(1.5)
             if not show_desktop_keeps_shell():
