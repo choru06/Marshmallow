@@ -921,5 +921,99 @@ Item {
             finishWrites();
             compare(Object.prototype.hasOwnProperty.call(config.customProfiles[0].settings, "tasks"), false);
         }
+        function test_task_progress_and_empty_guidance() {
+            config.applyOptions(config.normalized({animationsEnabled: false, tasksShowCompleted: true,
+                tasks: [{id: "a", text: "하나", done: true}, {id: "b", text: "둘", done: true}, {id: "c", text: "셋", done: true},
+                    {id: "d", text: "넷", done: false}, {id: "e", text: "다섯", done: false}, {id: "f", text: "여섯", done: false},
+                    {id: "g", text: "일곱", done: false}]}));
+            root.panel = "tasks";
+            wait(20);
+            compare(findChild(tasks, "tasksCount").text, "3/7 완료 · 남은 4개");
+            const bar = findChild(tasks, "tasksProgress");
+            verify(bar.visible);
+            compare(bar.Accessible.name, "할 일 진행 3/7 완료");
+            compare(bar.children[0].width, bar.width * 3 / 7);
+            compare(findChild(tasks, "tasksEmpty").visible, false);
+            config.setOption("tasksShowCompleted", false);
+            config.setOption("tasks", config.tasks.map(item => ({id: item.id, text: item.text, done: true})));
+            finishWrites();
+            compare(findChild(tasks, "tasksCount").text, "7/7 완료");
+            const empty = findChild(tasks, "tasksEmpty");
+            verify(empty.visible);
+            verify(empty.text.includes("전체"), "a filtered empty list says where the tasks went");
+            config.applyOptions(config.normalized({animationsEnabled: false, tasks: []}));
+            wait(20);
+            compare(findChild(tasks, "tasksProgressRow").visible, false);
+            verify(findChild(tasks, "tasksEmpty").text.includes("추가"), "an empty list says how to start");
+        }
+        function test_task_rows_keyboard_move_edit_and_delete() {
+            config.applyOptions(config.normalized({animationsEnabled: false, tasksShowCompleted: true,
+                tasks: [{id: "a", text: "첫째", done: false}, {id: "b", text: "둘째", done: true}, {id: "c", text: "셋째", done: false}]}));
+            root.panel = "tasks";
+            wait(20);
+            const first = findChild(tasks, "taskToggle_a");
+            compare(first.Accessible.checked, false);
+            compare(findChild(tasks, "taskToggle_b").Accessible.checked, true);
+            first.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            verify(findChild(tasks, "taskToggle_b").activeFocus);
+            verify(findChild(tasks, "taskToggle_b").visualFocus, "the focused row shows its focus ring");
+            keyClick(Qt.Key_End);
+            verify(findChild(tasks, "taskToggle_c").activeFocus);
+            keyClick(Qt.Key_Down);
+            verify(findChild(tasks, "taskToggle_c").activeFocus, "the last row stays put");
+            keyClick(Qt.Key_Home);
+            verify(first.activeFocus);
+            keyClick(Qt.Key_Up);
+            verify(first.activeFocus, "the first row stays put");
+            keyClick(Qt.Key_Down);
+            keyClick(Qt.Key_Up);
+            verify(first.activeFocus);
+            compare(store.writeCount, 0, "moving never writes");
+            keyClick(Qt.Key_Space);
+            finishWrites();
+            compare(config.tasks[0].done, true);
+            tryVerify(() => findChild(tasks, "taskToggle_a").activeFocus);
+            keyClick(Qt.Key_F2);
+            compare(tasks.editId, "a");
+            verify(entry.activeFocus);
+            compare(entry.text, "첫째");
+            tasks.finishEdit(true, "");
+            tryVerify(() => findChild(tasks, "taskEdit_a").activeFocus);
+            findChild(tasks, "taskToggle_c").forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(tasks.editId, "c", "Enter edits instead of toggling");
+            compare(config.tasks[2].done, false);
+            tasks.finishEdit(false, "");
+            findChild(tasks, "taskToggle_b").forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Delete);
+            finishWrites();
+            compare(config.tasks.map(item => item.id).join(","), "a,c");
+            tryVerify(() => findChild(tasks, "taskToggle_c") && findChild(tasks, "taskToggle_c").activeFocus);
+            compare(tasks.undoItem.id, "b", "a keyboard delete can be undone like a tap");
+            keyClick(Qt.Key_Delete, Qt.ControlModifier);
+            compare(config.tasks.length, 2, "a modified Delete is not a delete");
+        }
+        function test_long_task_wraps_to_two_lines_and_keeps_full_name() {
+            const long = "주간 회의 자료를 정리하고 지난 분기 매출 보고서의 오류를 확인한 뒤 팀원에게 공유하고 다음 주 일정까지 미리 맞춰 두기";
+            config.applyOptions(config.normalized({animationsEnabled: false, tasks: [{id: "long", text: long, done: false}]}));
+            root.panel = "tasks";
+            wait(20);
+            const toggle = findChild(tasks, "taskToggle_long");
+            compare(toggle.Accessible.name, long);
+            let label = null;
+            const queue = [toggle.contentItem];
+            while (queue.length && !label) {
+                const item = queue.shift();
+                if (item.text === long) label = item;
+                else for (const child of item.children) queue.push(child);
+            }
+            verify(label);
+            compare(label.maximumLineCount, 2);
+            verify(label.truncated, "a long task is cut after two lines");
+            compare(label.lineCount, 2);
+            verify(toggle.height >= 48);
+            verify(findChild(tasks, "taskEdit_long").width >= 48 && findChild(tasks, "taskEdit_long").height >= 48);
+        }
     }
 }
