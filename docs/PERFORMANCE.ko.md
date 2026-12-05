@@ -55,5 +55,25 @@ python3 -B tests/motion_report.py island-motion.json --json --require-island-geo
 - 동일 조건으로 60/120/144Hz 및 DPR 1/1.25/2, 가로/세로 화면을 비교한다. CPU/RSS는 위 perf_probe, GPU/전력/실제 present 및 buffer allocation은 KWin/드라이버 프로파일러의 별도 결과가 필요하다.
 - 실제 터치/마우스로 독·아일랜드 경계 바깥의 다른 창이 클릭되는지, 축소 모션 전환 중 터치/키보드 입력이 유지되는지 확인한다. Alt+Tab 실제 KWin 렌더 및 메모 IME 보존도 기록한다.
 - `--require-island-geometry`는 실제 모핑 콜백, 일치하는 주사율 메타데이터, 창 치수 변경 0회가 모두 확인된 경우에만 종료 코드 0을 반환한다. 프레임 성능 자체의 합격 기준은 아니다.
-- `python3 -B tests/shell_smoke.py --require-runtime`은 독립 가상 KWin에서 실제 셸의 펼침/접기 및 이 크기 불변 게이트를 실행한다. 물리 GPU/입력 검증으로 간주하지 않는다.
+- `python3 -B tests/shell_smoke.py --require-runtime`은 독립 가상 KWin에서 실제 셸의 펼침/접기 및 이 크기 불변 게이트를 실행한다. 푸딩 재질을 사용하는 격리 설정에서 장식 캐시 게이트도 검사한다. 물리 GPU/입력 검증으로 간주하지 않는다.
 - 측정 결과는 실제 장치에서 실행하기 전까지 미검증으로 둔다. 개인 화면 내용/출력 이름은 보고서에 넣지 않는다.
+
+## 모핑 중 장식 래스터 검증
+
+진행 중인 일 및 시트의 크기·모서리 모핑은 MaterialDecoration의 기존 캐시를 스케일로 재사용한다. 활성화된 hold 중에는 기하 변화로 Canvas를 재작화하지 않으며, 정착 시 최종 크기·반경을 한 번 동기화한다. 사용자 테마/색/장식 변경은 기하 변화와 별도로 반영된다. 단순 그래픽 모드의 숨겨진 표면은 작업하지 않고, 다시 표시될 때 최신 크기를 사용한다.
+
+```sh
+python3 -B tests/shell_components.py --require-runtime --suite material_paint --suite island
+```
+
+고정 캐시 크기, 보류된 스로틀 작업, 정착 및 모션 줄이기 변경을 회귀 검사한다. 이 검사는 실제 물리 GPU의 텍스처 업로드 또는 프레임 시간을 직접 측정하지 않는다.
+
+실제 셸에서 푸딩·유리 등 장식이 보이는 재질을 선택한 뒤 위 아일랜드 IPC 측정을 수행하면 `finishRaster`도 기록된다. 측정 중 테마/그래픽 품질은 바꾸지 않는다.
+
+```sh
+python3 -B tests/motion_report.py island-motion.json --json --require-island-finish-cache
+```
+
+- `visibleSamples`: 유효한 프레임 콜백 중 Canvas가 표시되고 사용 가능한 샘플 수. `heldSamples`: 그중 유효한 래스터 크기를 hold한 샘플 수. `comparedPairs`: 같은 모핑에서 연속으로 관찰된 hold 샘플 쌍 수. `rasterChanges`: 그 쌍 사이의 캐시 크기·반경 변경 횟수.
+- `paintedDuringMorph`: 모핑 중 표시된 Canvas가 방출한 Qt painted 신호 수. 초기화·장식 변경에 따른 정상적인 페인트도 포함하며 GPU 업로드나 present 수가 아니다.
+- 새 게이트는 창 치수 검증과 함께 표시된 샘플 2개 이상, 전체 표시 샘플 hold, 비교 가능한 연속 샘플 쌍 1개 이상, 관찰된 캐시 기하 변경 0회를 요구한다. 숨겨진/무재질/이전 버전 보고서는 합격하지 않는다. painted 횟수는 관찰값이며 이 게이트로 모든 페인트가 0회였다고 주장하지 않는다.
