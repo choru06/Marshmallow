@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 mod services;
 mod idle;
+mod shell_bus;
+mod audio_spectrum;
 
 use marshmallow_daemon::{session_action_reply, detect_backend, error_record, hyprland_path, stream, HyprlandBackend, WindowBackend, niri::NiriBackend, wayfire::WayfireBackend, kwin::KwinBackend, labwc::LabwcBackend, ext_toplevel::ExtToplevelBackend};
 use serde_json::Value;
@@ -33,6 +35,12 @@ fn reconnect_delays(previous: Duration, stable: bool) -> (Duration, Duration) {
 
 fn run() -> io::Result<u8> {
     let args:Vec<String>=env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "--audio-spectrum") {
+        return audio_spectrum::run().map(|()| 0);
+    }
+    if args.first().is_some_and(|arg| arg == "--shell-bus") {
+        return if args.len() == 2 { shell_bus::run(&args[1]) } else { Ok(2) };
+    }
     if args.first().is_some_and(|arg|arg=="--idle-inhibit"){
         return if args.len()==2{idle::run(&args[1],emit)}else{Ok(2)};
     }

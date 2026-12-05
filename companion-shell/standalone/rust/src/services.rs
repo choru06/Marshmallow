@@ -3,7 +3,7 @@
 //! No network scan, pairing, secret retrieval, arbitrary method calls or privilege elevation.
 use futures_util::StreamExt;
 use serde_json::{json, Value};
-use std::{collections::{BTreeMap, HashMap}, fs, io, path::Path, time::{Duration, Instant}};
+use std::{collections::{BTreeMap, HashMap}, fs, io::{self, BufRead, BufReader}, path::Path, time::{Duration, Instant}};
 use tokio::sync::mpsc;
 use zbus::{Connection, MatchRule, Message, MessageStream, Proxy, message::Type,
            zvariant::{OwnedObjectPath, OwnedValue}};
@@ -28,6 +28,66 @@ const DEADLINE: Duration = Duration::from_secs(4);
 
 const BACKLIGHT: &str = "backlight";
 const BACKLIGHT_ROOT: &str = "/sys/class/backlight";
+
+// Linux reports guest time inside user/nice; only the first eight counters
+// contribute to the total. Treat counter resets and wraps as a fresh baseline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CpuSample { total: u64, idle: u64 }
+
+fn parse_cpu(input: &str) -> Option<CpuSample> {
+    let mut fields = input.lines().next()?.split_whitespace();
+    if fields.next()? != "cpu" { return None; }
+    let mut total = 0u64;
+    let mut idle = 0u64;
+    for index in 0..8 {
+        let value = match fields.next() {
+            Some(field) => field.parse::<u64>().ok()?,
+            None if index >= 4 => break,
+            None => return None,
+        };
+        total = total.checked_add(value)?;
+        if index == 3 || index == 4 { idle = idle.checked_add(value)?; }
+    }
+    Some(CpuSample { total, idle })
+}
+
+fn cpu_percent(previous: CpuSample, current: CpuSample) -> Option<u64> {
+    let total = current.total.checked_sub(previous.total)?;
+    let idle = current.idle.checked_sub(previous.idle)?;
+    if total == 0 || idle > total { return None; }
+    Some((((total - idle) as u128 * 100) / total as u128) as u64)
+}
+
+fn parse_memory(input: &str) -> Option<(u64, u64, u64)> {
+    let (mut total, mut available) = (None, None);
+    for line in input.lines() {
+        let Some((name, rest)) = line.split_once(':') else { continue; };
+        if name != "MemTotal" && name != "MemAvailable" { continue; }
+        let mut fields = rest.split_whitespace();
+        let value = fields.next()?.parse::<u64>().ok()?;
+        if fields.next()? != "kB" || fields.next().is_some() { return None; }
+        let target = if name == "MemTotal" { &mut total } else { &mut available };
+        if target.replace(value).is_some() { return None; }
+    }
+    let total = total?;
+    let available = available?;
+    if total == 0 || available > total { return None; }
+    let used = total - available;
+    Some((used / 1024, total / 1024, ((used as u128 * 100) / total as u128) as u64))
+}
+
+fn system_metrics(previous: &mut Option<CpuSample>) -> Value {
+    let current = (|| {
+        let mut line = String::new();
+        BufReader::new(fs::File::open("/proc/stat").ok()?).read_line(&mut line).ok()?;
+        parse_cpu(&line)
+    })();
+    let cpu = previous.zip(current).and_then(|(old, new)| cpu_percent(old, new));
+    *previous = current;
+    let memory = fs::read_to_string("/proc/meminfo").ok().and_then(|s| parse_memory(&s));
+    json!({"cpuPercent":cpu, "memPercent":memory.map(|m|m.2),
+           "memUsedMb":memory.map(|m|m.0), "memTotalMb":memory.map(|m|m.1)})
+}
 
 #[derive(Debug)]
 struct Backlight { name: String, max: u32, current: u32 }
@@ -548,6 +608,7 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
     let mut backlight_timer = tokio::time::interval(Duration::from_secs(2));
     let mut diagnostic_timer = tokio::time::interval(Duration::from_secs(30));
     let mut diagnostic_read = None;
+    let mut previous_cpu = None;
     loop {
         let next = recovery.values().filter_map(|r|r.next).min();
         let deadline = next.unwrap_or_else(||tokio::time::Instant::now()+Duration::from_secs(3600));
@@ -559,7 +620,14 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
                 continue;
             }
             _ = diagnostic_timer.tick(), if diagnostic_read.is_none() => {
-                diagnostic_read = Some(Box::pin(diagnostics(&conn)));
+                let metrics = system_metrics(&mut previous_cpu);
+                let record = diagnostic_record("system-metrics", json!({"systemMetrics":metrics.clone()}));
+                if last.get("system-metrics") != Some(&record) { publish(&record).ok()?; last.insert("system-metrics", record); }
+                diagnostic_read = Some(Box::pin(async {
+                    let (power, mut session) = diagnostics(&conn).await;
+                    session["sessionServices"]["systemMetrics"] = metrics;
+                    (power, session)
+                }));
                 continue;
             }
             (power, session) = async { diagnostic_read.as_mut().unwrap().await }, if diagnostic_read.is_some() => {
@@ -993,6 +1061,32 @@ mod tests {
         assert!(matches_radio(NM,&json!({"wifi":{"enabled":false,"blocked":true},"radioControl":true,"radioSetting":false}),false));
         assert!(!matches_radio(BLUEZ,&json!({"bluetooth":null}),false));
     }
+    #[test]
+    fn cpu_samples_and_deltas_handle_invalid_and_wrapped_counters() {
+        let first = parse_cpu("cpu 100 20 30 400 10 5 6 9 20 10\ncpu0 1 2 3 4").unwrap();
+        let next = parse_cpu("cpu 120 20 40 460 20 5 6 9 999 999").unwrap();
+        assert_eq!(cpu_percent(first, next), Some(30));
+        assert_eq!(cpu_percent(first, first), None);
+        assert_eq!(cpu_percent(next, first), None);
+        assert_eq!(cpu_percent(CpuSample { total: 10, idle: 8 }, CpuSample { total: 20, idle: 19 }), None);
+        assert_eq!(cpu_percent(CpuSample { total: u64::MAX, idle: 0 }, CpuSample { total: 1, idle: 0 }), None);
+        assert_eq!(cpu_percent(CpuSample { total: 0, idle: 0 }, CpuSample { total: u64::MAX, idle: 0 }), Some(100));
+        assert_eq!(parse_cpu("cpu 1 2 3 4"), Some(CpuSample { total: 10, idle: 4 }));
+        for invalid in ["", "cpu0 1 2 3 4", "cpu 1 2 3", "cpu 1 2 nope 4", "cpu 18446744073709551615 1 0 0"] {
+            assert_eq!(parse_cpu(invalid), None);
+        }
+    }
+
+    #[test]
+    fn memory_parsing_requires_valid_total_available_and_units() {
+        assert_eq!(parse_memory("MemTotal: 8192 kB\nMemFree: 1 kB\nMemAvailable: 2048 kB\n"), Some((6, 8, 75)));
+        assert_eq!(parse_memory("MemAvailable: 8192 kB\nMemTotal: 8192 kB"), Some((0, 8, 0)));
+        assert_eq!(parse_memory("MemTotal: 18446744073709551615 kB\nMemAvailable: 0 kB").unwrap().2, 100);
+        for invalid in ["", "MemTotal: 100 kB", "MemAvailable: 10 kB", "MemTotal: 0 kB\nMemAvailable: 0 kB", "MemTotal: 1 kB\nMemAvailable: 2 kB", "MemTotal: 1 MB\nMemAvailable: 0 kB", "MemTotal: nope kB\nMemAvailable: 0 kB", "MemTotal: 1 kB\nMemTotal: 1 kB\nMemAvailable: 0 kB"] {
+            assert_eq!(parse_memory(invalid), None);
+        }
+    }
+
     #[test]
     fn wifi_state_maps_boundaries_and_prioritizes_connected_devices() {
         for state in [0, 10, 20, 30, 39, 91, 99, 101, 110, 120, u32::MAX] {

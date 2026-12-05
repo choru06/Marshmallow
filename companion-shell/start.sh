@@ -61,7 +61,11 @@ for tool in qs python3 busctl; do
     command -v "$tool" >/dev/null || fail "필수 명령을 찾을 수 없습니다: $tool"
 done
 python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' || fail 'Python 3.9 이상이 필요합니다.'
-for file in shell.qml ScreenShell.qml Surface.qml SurfaceShadow.qml Corner.qml Controls.qml \
+for file in DdayWidget.qml HabitWidget.qml ShortcutsWidget.qml SystemWidget.qml \
+            standalone/NativeSwitcher.qml standalone/NativeWallpaper.qml standalone/NativeWallpaperSettings.qml \
+            templates/DisclosureSection.qml templates/EmptyStateCard.qml templates/InlineConfirmBar.qml templates/MarshmallowSection.qml templates/ScreenPageTemplate.qml templates/StatusChip.qml \
+            icons/calendar.svg icons/clipboard.svg icons/cpu.svg icons/heart.svg icons/memo.svg icons/remote.svg icons/sparkle.svg icons/tasks.svg icons/tools.svg icons/volume-mute.svg icons/weather.svg \
+            shell.qml ScreenShell.qml Surface.qml SurfaceShadow.qml Corner.qml Controls.qml \
             AppearanceSettings.qml InteractionPreview.qml MotionSettings.qml MotionPreview.qml MotionGesturePreview.qml MotionStyle.qml MotionTransition.qml KineticDriver.qml Launcher.qml Windows.qml TouchButton.qml PointerPull.qml ShellGlyph.qml GlyphCache.js PressSurface.qml Config.qml \
             MaterialSurface.qml MaterialDecoration.qml ThemeStudio.qml ThemeRecipeCard.qml ThemePreview.qml ThemeCatalog.js SettingsSchema.js \
             SquircleSurface.qml StartupReveal.qml \
@@ -176,4 +180,24 @@ fi
 # Helpers must never write bytecode into the installed tree: the installer
 # treats any new file there as a local modification and refuses to update.
 export PYTHONDONTWRITEBYTECODE=1
-exec qs --no-duplicate --path "$base/shell.qml"
+bridge_pid=
+case ":${XDG_CURRENT_DESKTOP:-}:" in
+    *[Kk][Dd][Ee]*|*[Pp]lasma*)
+        for daemon in "$base/bin/marshmallow-daemon" "$base/../build/standalone-rust/release/marshmallow-daemon"; do
+            if [ -x "$daemon" ]; then
+                "$daemon" --shell-bus "$base/shell.qml" &
+                bridge_pid=$!
+                break
+            fi
+        done ;;
+esac
+cleanup_bridge() {
+    if [ -n "$bridge_pid" ]; then
+        kill "$bridge_pid" 2>/dev/null || :
+        wait "$bridge_pid" 2>/dev/null || :
+        bridge_pid=
+    fi
+}
+trap 'cleanup_bridge' EXIT
+trap 'exit 1' HUP INT TERM
+qs --no-duplicate --path "$base/shell.qml"

@@ -11,9 +11,18 @@ Scope {
     property var value: null
     property var eventFields: ({})
     property bool standaloneMode: false
+    readonly property var systemMetrics: {
+        const diagnostics = eventFields.serviceDiagnostics;
+        const metrics = object(diagnostics) ? diagnostics.systemMetrics : null;
+        if (object(diagnostics) && Object.prototype.hasOwnProperty.call(diagnostics, "systemMetrics")
+                && snapshotFields.systemMetrics(metrics)) return metrics;
+        const fallback = value && value.systemMetrics;
+        return snapshotFields.systemMetrics(fallback) ? fallback : null;
+    }
     readonly property var displayValue: {
         if (value === null && Object.keys(eventFields).length === 0) return null;
         const merged = Object.assign({}, value || {}, eventFields);
+        if (systemMetrics !== null) merged.systemMetrics = systemMetrics;
         // Power profile support is live-only; a completed write cannot keep
         // controls visible after the daemon or profile service disappears.
         if (!Object.prototype.hasOwnProperty.call(eventFields, "powerProfiles")) {
@@ -80,6 +89,10 @@ Scope {
         && wifiConnectivity.includes(displayValue.wifi.connectivity) ? displayValue.wifi.connectivity : ""
     readonly property var onDemandFields: ["mic", "sinks", "defaultSink", "wifiList", "btDevices"]
     readonly property var snapshotFields: ({
+        systemMetrics: item => item === null || (object(item)
+            && ["cpuPercent", "memPercent"].every(key => item[key] === null || (Number.isInteger(item[key]) && item[key] >= 0 && item[key] <= 100))
+            && ["memUsedMb", "memTotalMb"].every(key => item[key] === null || (Number.isSafeInteger(item[key]) && item[key] >= 0))
+            && (item.memUsedMb === null || item.memTotalMb === null || item.memUsedMb <= item.memTotalMb)),
         powerProfile: item => ["power-saver","balanced","performance"].includes(item),
         powerProfiles: item => Array.isArray(item) && item.every(profile => ["power-saver","balanced","performance"].includes(profile)),
         wifi: item => item === null || (object(item) && typeof item.enabled === "boolean"

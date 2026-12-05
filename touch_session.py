@@ -138,10 +138,7 @@ def source_item(payload):
     modes = {}
     paths = {".": payload} if isinstance(payload, Path) else payload if isinstance(payload, dict) else {}
     for relative, source in paths.items():
-        tree = contents
-        if relative != ".":
-            for part in Path(relative).parts:
-                tree = tree[part]
+        tree = source_contents(source)
         for child, _ in content_paths(tree):
             name = relative if child == "." else child if relative == "." else relative + "/" + child
             path = source if child == "." else source / child
@@ -310,6 +307,9 @@ def require_distribution(layout):
 
 def sources(layout, requested):
     result = {"bundle": {name: SOURCE / name for name in BUNDLE_FILES}}
+    daemon = SOURCE / "build/standalone-rust/release/marshmallow-daemon"
+    if daemon.is_file() and os.access(daemon, os.X_OK):
+        result["bundle"]["companion-shell/bin/marshmallow-daemon"] = daemon
     if "desktop-font" in requested:
         result["desktop-font"] = {name: SOURCE / "typography/rounded" / name for name in FONT_FILES}
     if "gtk3" in requested:
@@ -630,7 +630,7 @@ def discard_damaged_journal(layout):
     return aside, leftover_stores(layout)
 
 
-def transact(layout, added, removed, current, old_receipt, forget=()):
+def transact(layout, added, removed, current, old_receipt, forget=(), meta=None, refresh_receipt=False):
     token = uuid.uuid4().hex
     stores, steps = {}, []
     units = {key: item for key, item in current.items() if key not in forget}
@@ -641,7 +641,7 @@ def transact(layout, added, removed, current, old_receipt, forget=()):
     specs = [(k, "remove") for k in removed] + [(k, "add") for k in added]
     if old_receipt is not None:
         specs.append(("receipt", "remove"))
-    if added or forget:
+    if added or forget or refresh_receipt:
         specs.append(("receipt", "add"))
     published = False
     layout.base.mkdir(parents=True, exist_ok=True)
@@ -668,8 +668,11 @@ def transact(layout, added, removed, current, old_receipt, forget=()):
                     item = signature(destination)
             else:
                 if key == "receipt":
-                    payload = json_bytes({"format": "marshmallow-touch-1", "version": VERSION,
-                                          "config": str(layout.config), "units": units})
+                    record = {"format": "marshmallow-touch-1", "version": VERSION,
+                              "config": str(layout.config), "units": units}
+                    if meta is not None:
+                        record["kwin_meta"] = meta
+                    payload = json_bytes(record)
                     expected = source_item(payload)
                 else:
                     payload, expected = added[key]
@@ -863,6 +866,32 @@ def report_kept(kept):
         print(f"이 도구가 만든 임시 파일로 확인되지 않아 보존했습니다: {path}", file=sys.stderr)
 
 
+
+META_BINDING = "org.marshmallow.Shell,/Shell,org.marshmallow.Shell,ToggleApps"
+
+def plasma_session():
+    return any(name.lower() in {"kde", "plasma"} for name in
+               os.environ.get("XDG_CURRENT_DESKTOP", "").split(":"))
+
+def read_kwin_meta(layout):
+    # Use a unique default to distinguish an absent key from an empty value.
+    sentinel = "marshmallow-absent-" + uuid.uuid4().hex
+    result = subprocess.run(["kreadconfig6", "--file", str(layout.config / "kwinrc"),
+                             "--group", "ModifierOnlyShortcuts", "--key", "Meta",
+                             "--default", sentinel], check=True, capture_output=True, text=True)
+    value = result.stdout.rstrip("\n")
+    return {"present": value != sentinel, "value": "" if value == sentinel else value}
+
+def write_kwin_meta(layout, state):
+    layout.config.mkdir(parents=True, exist_ok=True)
+    command = ["kwriteconfig6", "--file", str(layout.config / "kwinrc"),
+               "--group", "ModifierOnlyShortcuts", "--key", "Meta"]
+    command += [state["value"]] if state["present"] else ["--delete"]
+    subprocess.run(command, check=True)
+    if shutil.which("qdbus6"):
+        subprocess.run(["qdbus6", "org.kde.KWin", "/KWin", "reconfigure"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+
 def run():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("action", choices=("install", "update", "status", "remove", "recover"))
@@ -978,6 +1007,15 @@ def run():
                 elif not args.details:
                     print("변경 경로는 --details로 확인할 수 있습니다.")
             return
+        meta = json.loads(previous).get("kwin_meta") if previous else None
+        if meta is not None and (not isinstance(meta, dict) or set(meta) != {"present", "value"}
+                                 or type(meta["present"]) is not bool or not isinstance(meta["value"], str)):
+            raise ValueError("잘못된 KWin Meta 키 설치 기록입니다.")
+        configure_meta = (args.apply and args.action in ("install", "update") and plasma_session()
+                          and shutil.which("kwriteconfig6") and shutil.which("kreadconfig6"))
+        new_meta = meta
+        if configure_meta and meta is None:
+            new_meta = read_kwin_meta(layout)
         if drift:
             print(format_drift(layout, current, drift, args.details))
         print("셸 실행 명령", shlex.join([str(layout.start), "--run"]))
@@ -994,7 +1032,7 @@ def run():
         if args.action == "update" and added and not args.details:
             print("변경 경로는 --details로 확인할 수 있습니다.")
         # A remove always retires the receipt, even when every unit is already gone.
-        if not added and not removed and not forget and not (args.action == "remove" and current):
+        if not added and not removed and not forget and not (args.action == "remove" and current) and not (configure_meta and new_meta != meta):
             print("변경할 설치 항목이 없습니다.")
         elif args.apply:
             if args.restart or args.stop_shell:
@@ -1005,10 +1043,19 @@ def run():
                     print("실행 중인 터치 셸을 종료했습니다.")
             else:
                 check_shell_stopped(layout, set(added) | set(removed))
-            transact(layout, added, removed, current, previous, forget)
+            if args.action == "remove" and meta is not None:
+                if not shutil.which("kwriteconfig6") or not shutil.which("kreadconfig6"):
+                    raise ValueError("KWin Meta 키를 복원하려면 kwriteconfig6와 kreadconfig6가 필요합니다.")
+                if read_kwin_meta(layout) == {"present": True, "value": META_BINDING}:
+                    write_kwin_meta(layout, meta)
+            transact(layout, added, removed, current, previous, forget, new_meta,
+                     refresh_receipt=bool(configure_meta and new_meta != meta))
             print("업데이트를 완료했습니다." if args.action == "update" else "설치를 완료했습니다." if added else "제거를 완료했습니다.")
         else:
             print("미리보기입니다. 실행하려면 --apply를 추가하세요.")
+        if configure_meta:
+            if read_kwin_meta(layout) != {"present": True, "value": META_BINDING}:
+                write_kwin_meta(layout, {"present": True, "value": META_BINDING})
         if restart_shell:
             relaunch_shell(layout)
             print("터치 셸을 다시 시작했습니다.")

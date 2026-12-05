@@ -94,6 +94,38 @@ class TouchUpdateTests(unittest.TestCase):
     def update_plan(self):
         return session.plan(self.layout, "update", set())
 
+    @unittest.skipUnless(shutil.which("kwriteconfig6") and shutil.which("kreadconfig6"), "KDE config tools required")
+    def test_plasma_meta_binding_restores_previous_value_and_respects_user_changes(self):
+        self.env["XDG_CURRENT_DESKTOP"] = "KDE"
+        config = self.layout.config / "kwinrc"
+        config.parent.mkdir(parents=True)
+        def write(value):
+            subprocess.run(["kwriteconfig6", "--file", str(config), "--group", "ModifierOnlyShortcuts",
+                            "--key", "Meta", value], check=True, env=self.env)
+        def read():
+            return subprocess.check_output(["kreadconfig6", "--file", str(config), "--group",
+                                            "ModifierOnlyShortcuts", "--key", "Meta"], env=self.env, text=True).rstrip("\n")
+        write("old,shortcut")
+        self.install()
+        self.assertEqual(read(), session.META_BINDING)
+        self.cli("update", "--apply")
+        self.cli("remove", "--apply")
+        self.assertEqual(read(), "old,shortcut")
+        self.install()
+        write("user,changed")
+        self.cli("remove", "--apply")
+        self.assertEqual(read(), "user,changed")
+
+    def test_release_daemon_is_bundled_and_tracked(self):
+        daemon = self.write_source("build/standalone-rust/release/marshmallow-daemon", "binary fixture")
+        daemon.chmod(0o755)
+        self.install()
+        bundled = self.layout.bundle / "companion-shell/bin/marshmallow-daemon"
+        self.assertEqual(bundled.read_text(), "binary fixture")
+        self.assertEqual(bundled.stat().st_mode & 0o777, 0o755)
+        self.cli("update", "--apply")
+        self.cli("remove", "--apply")
+
     def test_status_and_update_without_installation_do_not_create_profile(self):
         output = self.cli("status").stdout
         self.assertIn("설치되지 않음", output)
