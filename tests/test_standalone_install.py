@@ -118,8 +118,10 @@ class StandaloneInstallTests(unittest.TestCase):
                     "companion-shell/pairing/backend/pairctl.py", "companion-shell/NotifyCenter.qml")
         for name in omitted + retained:
             self.write(name, "original\n")
-        self.build()
+        # Install the legacy Plasma fixture before adding a daemon: otherwise
+        # the installer deliberately tries to configure the Plasma Meta key.
         self.cli("install", "--apply")
+        self.build()
         self.cli("install", "--standalone", "--apply")
         for name in omitted:
             self.assertTrue((self.plasma.bundle / name).is_file(), name)
