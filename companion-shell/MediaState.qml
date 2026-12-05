@@ -87,6 +87,9 @@ QtObject {
     property Timer progressClock: Timer {
         interval: 1000
         repeat: true
+        // Opening controls should show the current position on the first frame,
+        // without keeping an idle background timer running.
+        triggeredOnStart: true
         running: (media.trackProgress || media.progressWatchers.length > 0) && media.playing && media.positionSupported
         onTriggered: if (media.player) media.player.positionChanged()
     }
@@ -131,9 +134,15 @@ QtObject {
     function seekBy(seconds, expectedTrackKey) {
         if (!canSeek || !Number.isFinite(seconds)
             || (expectedTrackKey !== undefined && expectedTrackKey !== trackKey)) return false;
-        if (canSetPosition) return seekTo(position + seconds, expectedTrackKey);
-        // Live streams can support relative seeking without exposing a timeline.
         const target = player;
+        // MPRIS interpolates on read; the UI binding may still be cached from
+        // before the island or control center was opened (or the last tick).
+        if (canSetPosition) {
+            const livePosition = target.position;
+            if (Number.isFinite(livePosition))
+                return seekTo(Math.max(0, Math.min(duration, livePosition)) + seconds, expectedTrackKey);
+        }
+        // Live streams or unavailable positions can still support relative seeking.
         rememberPlayer();
         target.seek(seconds);
         return true;
