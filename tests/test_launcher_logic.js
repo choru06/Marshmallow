@@ -198,7 +198,9 @@ test('settings only name allowlisted focus targets', () => {
     const targets = Object.fromEntries(logic.settingPages.filter(entry => entry.focusTarget)
         .map(entry => [entry.id, logic.settingFocusTarget(entry)]));
     assert.deepEqual(targets, {brightness: 'brightnessSlider', sound: 'volumeSlider', network: 'wifiToggle',
-        bluetooth: 'bluetoothToggle', font: 'fontSelector', profiles: 'backupSection'});
+        bluetooth: 'bluetoothToggle', font: 'fontSelector', contrast:'highContrastToggle',
+        transparency:'reduceTransparencyToggle', 'text-size':'textScaleSelector',
+        'reduce-motion':'reducedMotionToggle', profiles: 'backupSection'});
     assert.equal(logic.settingFocusTarget({focusTarget: 'resetCustomization'}), '');
     assert.equal(logic.settingFocusTarget(null), '');
 });
@@ -272,3 +274,24 @@ test('a destination already listed is not suggested again', () => {
         assert.equal(new Set(ids(guesses)).size,5);
     });
 }
+
+
+test('accessibility search navigates to existing controls, never changes preferences', () => {
+    for (const [query,id,target,section] of [
+        ['접근성','accessibility','','behavior'],
+        ['고대비','contrast','highContrastToggle','behavior'],
+        ['high contrast','contrast','highContrastToggle','behavior'],
+        ['투명도 줄이기','transparency','reduceTransparencyToggle','behavior'],
+        ['글자 크기','text-size','textScaleSelector','appearance'],
+        ['reduced motion','reduce-motion','reducedMotionToggle','behavior'],
+        ['움직임 줄이기','reduce-motion','reducedMotionToggle','behavior']]) {
+        const direct = logic.accessibilityNavigation(query);
+        assert.equal(direct.id,id,query);
+        assert.equal(direct.section,section,query);
+        assert.equal(logic.settingFocusTarget(direct),target,query);
+        assert.equal(logic.settingMatches(query,{})[0].id,id,query);
+        assert.equal(direct.command,undefined);
+    }
+    for (const query of ['움직임','motion','글자','고대비 끄기','settings: 고대비',''])
+        assert.equal(logic.accessibilityNavigation(query),null,query);
+});

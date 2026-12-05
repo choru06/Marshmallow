@@ -272,10 +272,15 @@ var settingPages = [
     {id:"appearance", name:"테마와 색상", keywords:["모양","테마","색상","다크 모드","밝은 모드","강조색","theme","color","appearance","dark mode","light mode","accent"], page:"appearance", section:"appearance", hint:"모양 · 테마 공방"},
     {id:"materials", name:"재질과 장식", keywords:["재질","토핑","광택","질감","효과","material","texture","effect"], page:"appearance", section:"appearance", hint:"모양 · 직접 조합"},
     {id:"font", name:"글꼴", keywords:["서체","글자","나눔스퀘어라운드","suit","font","typography"], page:"appearance", section:"appearance", hint:"모양 · 글꼴", focusTarget:"fontSelector"},
+    {id:"accessibility", name:"접근성 설정", keywords:["접근성","accessibility"], page:"appearance", section:"behavior", hint:"모양 · 화면 동작"},
+    {id:"contrast", name:"고대비 모드", keywords:["고대비","high contrast","contrast"], page:"appearance", section:"behavior", hint:"접근성 · 화면", focusTarget:"highContrastToggle"},
+    {id:"transparency", name:"투명도 줄이기", keywords:["투명도 줄이기","투명도 감소","reduce transparency"], page:"appearance", section:"behavior", hint:"접근성 · 화면", focusTarget:"reduceTransparencyToggle"},
+    {id:"text-size", name:"글자 크기", keywords:["글자 크기","글씨 크기","텍스트 크기","text size","font size"], page:"appearance", section:"appearance", hint:"접근성 · 글꼴", focusTarget:"textScaleSelector"},
+    {id:"reduce-motion", name:"움직임 줄이기", keywords:["움직임 줄이기","모션 감소","reduced motion","reduce motion"], page:"appearance", section:"behavior", hint:"접근성 · 화면 동작", focusTarget:"reducedMotionToggle"},
     {id:"edges", name:"화면 모서리", keywords:["둥근","모서리","반경","radius","corner","rounded edges"], page:"appearance", section:"appearance", hint:"모양 · 화면"},
     {id:"graphics", name:"그래픽 품질", keywords:["성능","그래픽","저사양","절전","graphics","performance","quality"], page:"appearance", section:"appearance", hint:"모양 · 화면"},
     {id:"dock", name:"앱 바와 스와이프 제스처", aliases:["독"], keywords:["앱 바","독","제스처","자동 숨기기","dock","gesture","touch","auto hide"], page:"appearance", section:"appearance", hint:"모양 · 화면"},
-    {id:"motion", name:"움직임과 접근성", keywords:["모션","애니메이션","움직임 줄이기","motion","animation","reduced motion","accessibility"], page:"motion", hint:"디저트 모션 스튜디오"},
+    {id:"motion", name:"디저트 모션", keywords:["모션","움직임","애니메이션","motion","animation"], page:"motion", hint:"디저트 모션 스튜디오"},
     {id:"widgets", name:"바탕 화면 카드", aliases:["위젯"], keywords:["바탕 화면 위젯","위젯","카드","시계","달력","widget","clock","calendar"], page:"appearance", section:"widgets", hint:"꾸미기 · 바탕 화면 카드"},
     {id:"island", name:"진행 중인 일", aliases:["다이나믹 아일랜드","아일랜드"], keywords:["다이나믹 아일랜드","아일랜드","음악","미디어","자동 접기","island","media","music"], page:"appearance", section:"island", hint:"꾸미기 · 진행 중인 일"},
     {id:"profiles", name:"저장한 꾸밈과 설정 백업", aliases:["프리셋"], keywords:["저장한 꾸밈","프리셋","백업","가져오기","내보내기","복원","preset","profile","backup","restore","import","export"], page:"appearance", section:"profiles", hint:"꾸미기 · 저장한 꾸밈", focusTarget:"backupSection"},
@@ -285,6 +290,15 @@ var settingPages = [
     {id:"capture", name:"화면 캡처", keywords:["캡처","스크린샷","screenshot","capture"], page:"capture", hint:"화면 캡처 · Spectacle 필요", feature:"captureReady"}
 ];
 var settingIndex = buildIndex(settingPages);
+
+// Whole aliases give accessibility controls a direct navigation result.
+// This is a closed catalog; no setting is written by a search.
+function accessibilityNavigation(text) {
+    const query = normalized(text);
+    return settingPages.find(entry =>
+        ["accessibility","contrast","transparency","text-size","reduce-motion"].includes(entry.id)
+        && [entry.name].concat(entry.keywords).some(word => normalized(word) === query)) || null;
+}
 
 // null means ordinary app search. A colon permits browsing the settings index
 // with an empty query; the legacy exact "설정" command still opens Controls.
@@ -350,7 +364,7 @@ function settingSuggestions(text, features, taken) {
 
 // The only controls a settings result may ask the destination page to focus.
 var settingFocusTargets = ["wifiToggle", "brightnessSlider", "volumeSlider", "bluetoothToggle",
-    "fontSelector", "backupSection"];
+    "fontSelector", "backupSection", "highContrastToggle", "reduceTransparencyToggle", "textScaleSelector", "reducedMotionToggle"];
 function settingFocusTarget(entry) {
     return entry && settingFocusTargets.indexOf(entry.focusTarget) >= 0 ? entry.focusTarget : "";
 }
