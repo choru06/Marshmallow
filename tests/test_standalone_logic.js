@@ -331,3 +331,17 @@ test("Plasma runner ids match only the captured native UUID", () => {
     assert.equal(context.currentWindowId(rows,"98765432-1234-1234-1234-123456789abc","firefox"),"");
     assert.equal(context.currentWindowId(rows.concat([{...rows[0],id:"0_"+id}]),id,"firefox"),"");
 });
+
+
+test("window output filtering uses connected screens and never guesses unknown locations", () => {
+    const screens=[{name:"DP-1",x:0,y:0,width:1920,height:1080},
+        {name:"HDMI-A-1",x:-1280,y:0,width:1280,height:1024}];
+    const rows=[{id:"a",output:"DP-1"},{id:"b",output:"HDMI-A-1"},{id:"c",output:null},{id:"d",output:"gone"}];
+    assert.equal(context.windowOutputNames(screens,rows,"DP-1").join(","),"DP-1,HDMI-A-1");
+    assert.equal(context.windowOutputNames(screens,[rows[2],rows[3]],"DP-1").length,0);
+    assert.equal(context.windowOutputNames([screens[0]],rows,"DP-1").length,0);
+    assert.equal(context.windowOutputName(rows[3],["DP-1","HDMI-A-1"]),"");
+    assert.equal(context.windowOutputFilterRows(rows,"",["DP-1","HDMI-A-1"]).length,4);
+    assert.equal(context.windowOutputFilterRows(rows,"HDMI-A-1",["DP-1","HDMI-A-1"]).map(row=>row.id).join(","),"b");
+    assert.equal(context.windowOutputFilterRows(rows,"gone",["DP-1","HDMI-A-1"]).length,4);
+});

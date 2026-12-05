@@ -36,6 +36,23 @@ Item {
         stateModel.targetScreen ? String(stateModel.targetScreen.name) : "")
     readonly property bool hasWorkspaces: stateModel.standaloneMode === true
         && layoutCapabilities.includes("workspace-list") && workspaceRows.length > 0
+    readonly property string currentOutput: stateModel.targetScreen ? String(stateModel.targetScreen.name) : ""
+    readonly property var outputNames: stateModel.standaloneMode === true
+        ? Standalone.windowOutputNames(stateModel.standaloneScreens || [], stateModel.windows || [], currentOutput) : []
+    readonly property var outputOptions: [{id:"",label:qsTr("모든 화면")}].concat(
+        outputNames.map(name => ({id:name,label:name === currentOutput ? qsTr("이 화면 · %1").arg(name) : name})))
+    property string outputFilter: ""
+    onOutputNamesChanged: {
+        if (outputFilter && !outputNames.includes(outputFilter)) outputFilter = "";
+        else if (motionReady) syncWindows();
+    }
+    onOutputFilterChanged: if (motionReady) syncWindows()
+    function selectOutputFilter(id) {
+        if (id === "" || outputNames.includes(id)) {
+            autoFocusPending = false;
+            outputFilter = id;
+        }
+    }
     property string workspaceFilter: ""
     readonly property var workspaceFilterOptions: [{id:"",label:qsTr("모든 작업 공간")}].concat(
         workspaceRows.map(row=>({id:row.id,label:(row.name || String(row.index)) + (row.output ? " · " + row.output : "")})))
@@ -114,6 +131,7 @@ Item {
                     + (actions.visible ? actions.implicitHeight : 0) + (layoutBar.visible ? layoutBar.implicitHeight + 10 : 0)
                     + (readOnlyHint.visible ? readOnlyHint.implicitHeight + 10 : 0) + filterHeader.implicitHeight + 10
                     + (workspaceStrip.visible ? workspaceStrip.implicitHeight + 10 : 0)
+                    + (outputStrip.visible ? outputStrip.implicitHeight + 10 : 0)
     Behavior on slide {
         id: pairSlideBehavior
         enabled: page.slideDistance > 0 && !page.snappingMotion
@@ -261,6 +279,7 @@ Item {
         if (event.key === Qt.Key_Escape) {
             if (clearFilter()) event.accepted = true;
             else if (workspaceFilter) { workspaceFilter = ""; event.accepted = true; }
+            else if (outputFilter) { selectOutputFilter(""); event.accepted = true; }
         } else if (event.key === Qt.Key_Backspace && !command) {
             if (filtering) {
                 filterText = filterText.slice(0, -1);
@@ -277,7 +296,9 @@ Item {
     // whenever one caption changes.
     ListModel { id: windowModel }
     function syncWindows() {
-        const rows = Standalone.workspaceFilterRows(stateModel.windows || [],workspaceFilter).filter(row => matchesFilter(row));
+        const rows = Standalone.windowOutputFilterRows(
+            Standalone.workspaceFilterRows(stateModel.windows || [],workspaceFilter), outputFilter, outputNames)
+            .filter(row => matchesFilter(row));
         let lostFocusAt = -1;
         for (let i = windowModel.count - 1; i >= 0; --i) {
             const id = windowModel.get(i).windowId;
@@ -290,7 +311,8 @@ Item {
         for (let i = 0; i < rows.length; ++i) {
             const row = {windowId: String(rows[i].id), caption: String(rows[i].title || ""),
                          iconName: String(rows[i].icon || ""), appId: String(rows[i].appId || ""),
-                         minimized: rows[i].minimized === true, workspaceName: Standalone.workspaceLabel(rows[i],workspaceRows)};
+                         minimized: rows[i].minimized === true, workspaceName: Standalone.workspaceLabel(rows[i],workspaceRows),
+                         outputName: Standalone.windowOutputName(rows[i],outputNames)};
             let at = -1;
             for (let j = i; j < windowModel.count && at < 0; ++j)
                 if (windowModel.get(j).windowId === row.windowId) at = j;
@@ -398,6 +420,31 @@ Item {
                     plain: true
                     onClicked: page.focusWorkspace(modelData.id)
                 }
+            }
+        }
+        RowLayout {
+            id: outputStrip
+            objectName: "windowOutputStrip"
+            visible: page.outputNames.length > 1
+            Layout.fillWidth: true
+            spacing: 8
+            Text {
+                text: qsTr("화면")
+                font.family: page.theme.fontFamily
+                font.pixelSize: page.theme.typeScale.caption
+                color: page.theme.secondary
+            }
+            ComboBox {
+                objectName: "windowOutputFilter"
+                Layout.fillWidth: true
+                Layout.minimumHeight: 48
+                Layout.preferredHeight: 48
+                model: page.outputOptions
+                textRole: "label"
+                valueRole: "id"
+                currentIndex: Math.max(0,page.outputOptions.findIndex(row=>row.id===page.outputFilter))
+                Accessible.name: qsTr("보여 줄 화면 고르기")
+                onActivated: index => page.selectOutputFilter(page.outputOptions[index].id)
             }
         }
         RowLayout {
@@ -554,10 +601,11 @@ Item {
                 required property string appId
                 required property bool minimized
                 required property string workspaceName
+                required property string outputName
                 objectName: "windowCard-" + windowId
                 // The window in front right now, drawn selected.
                 readonly property bool current: page.currentWindowId !== "" && windowId === page.currentWindowId
-                readonly property string statusText: [workspaceName ? qsTr("작업 공간 %1").arg(workspaceName) : "",
+                readonly property string statusText: [outputName, workspaceName ? qsTr("작업 공간 %1").arg(workspaceName) : "",
                     minimized ? qsTr("최소화됨") : ""].filter(Boolean).join(" · ")
                 // While the filter field has the keyboard, Enter opens this card.
                 readonly property bool enterTarget: filterField.activeFocus && list.currentIndex === index
@@ -781,8 +829,10 @@ Item {
                             Text {
                                 objectName: "windowCurrent-" + card.windowId
                                 visible: card.current
-                                text: "현재 창"
+                                text: card.outputName ? qsTr("현재 창 · %1").arg(card.outputName) : "현재 창"
                                 textFormat: Text.PlainText
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
                                 font.family: page.theme.fontFamily
                                 font.variableAxes: page.theme.fontAxes(Font.Normal)
                                 font.pixelSize: 12
@@ -834,7 +884,8 @@ Item {
                 width: Math.max(0, parent.width - 20)
                 horizontalAlignment: Text.AlignHCenter
                 visible: list.count === 0
-                text: page.filtering ? "맞는 창이 없습니다." : page.workspaceFilter ? qsTr("이 작업 공간에 열린 창이 없습니다.") : page.stateModel.windowMessage || qsTr("창 목록을 읽는 중…")
+                text: page.filtering ? "맞는 창이 없습니다." : page.workspaceFilter ? qsTr("이 작업 공간에 열린 창이 없습니다.")
+                    : page.outputFilter ? qsTr("이 화면에 열린 창이 없습니다.") : page.stateModel.windowMessage || qsTr("창 목록을 읽는 중…")
                 color: page.theme.secondary
                 font.family: page.theme.fontFamily
                 font.variableAxes: page.theme.fontAxes(Font.Normal)
