@@ -249,6 +249,44 @@ class QmlTests(unittest.TestCase):
             other.close()
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_notes_backup_keeps_editor_and_existing_notes(self):
+        from PySide6.QtCore import QUrl
+        from apps.native.notes_store import NotesStore
+        self.load("notes")
+        first = self.host.saveNote("", 0, "saved", "old")["value"]
+        self.shortcut(Qt.Key.Key_F)
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        QTest.qWait(50)
+        self.click("openNotesBackup")
+        self.assertTrue(self.item("importNotesBackup").property("visible"))
+        self.click("cancelButton")
+        self.click("note_" + first["id"])
+        body = self.item("noteBody")
+        body.setProperty("text", "unsaved draft")
+        path = Path(self.notes_temp.name) / "backup.json"
+        url = QUrl.fromLocalFile(str(path))
+        self.assertTrue(self.host.exportNotes(url)["ok"])
+        self.assertFalse(self.host.exportNotes(url)["ok"])
+        self.assertFalse(self.host.importNotes(QUrl("https://example.invalid/backup.json"))["ok"])
+        other = NotesStore(Path(self.notes_temp.name) / "other.sqlite3")
+        try:
+            imported = other.save("", 0, "restored", "content")
+            from apps.native.notes_backup import export_notes
+            backup = Path(self.notes_temp.name) / "other.json"
+            export_notes(other, backup)
+            result = self.host.importNotes(QUrl.fromLocalFile(str(backup)))
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["value"], {"added": 1, "skipped": 0})
+            self.assertEqual(self.host.readNote(imported["id"])["value"], imported)
+            self.assertEqual(self.host.readNote(first["id"])["value"]["body"], "old")
+            self.assertEqual(body.property("text"), "unsaved draft")
+            self.assertTrue(self.window.property("dirty"))
+            self.assertEqual(self.window.property("noteId"), first["id"])
+        finally:
+            other.close()
+        self.click("discardNote")
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_notes_sort_pin_and_draft_protection(self):
         self.load("notes")
         first = self.host.saveNote("", 0, "Zulu", "shared")["value"]["id"]
