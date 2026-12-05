@@ -100,6 +100,28 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(self.item("copy").property("enabled"))
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_calculator_percent_key_and_keyboard(self):
+        self.load("calculator")
+        field = self.item("expression")
+        field.setProperty("text", "200×10")
+        field.setProperty("cursorPosition", 6)
+        self.click("key%")
+        self.assertEqual(field.property("text"), "200×10%")
+        self.click("key=")
+        self.assertEqual(self.item("result").property("text"), "20")
+        self.click("copy")
+        self.assertEqual(self.app.clipboard().text(), "20")
+
+        field.setProperty("text", "25")
+        field.setProperty("cursorPosition", 2)
+        field.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Percent)
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        QTest.qWait(30)
+        self.assertEqual(field.property("text"), "25%")
+        self.assertEqual(self.item("result").property("text"), "0.25")
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_ai_calculator(self):
         self.load("calculator", ai_demo=True)
         self.window.resize(390, 1100)

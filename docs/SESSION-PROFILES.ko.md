@@ -69,6 +69,11 @@ KWin/Wayfire/Labwc/Hyprland/Niri의 실제 세션 로그인, 포털 및 한글 I
 
 Wayfire, Labwc, Hyprland, Niri 프로필에는 Super+Shift+A/W/C/D로 앱/창/제어/독을
 표시하는 명령을 넣었다. 이는 실험 제스처 IPC를 호출하므로 셸의 제스처 설정을 따른다.
+새로 생성한 Wayfire, Labwc, Hyprland(Lua/기존 conf), Niri 프로필에서는
+**Super+E**로 기본 파일 관리자의 홈 폴더를 열고 **Super+V**로 클립보드 기록을 열 수 있다.
+기록이 꺼져 있으면 기록 시작 버튼, 켜져 있으면 검색창에 초점을 준다. 단축키가 기록을 시작하거나
+붙여넣지는 않는다. 쓰는 법에는 새 바인딩을 생성한 프로필에서만 두 단축키를 표시한다.
+기존 프로필은 변경하지 않으므로 새 디렉터리에 생성해 적용하거나 기존 설정을 직접 검토한다.
 KWin은 기존 compositor 단축키/edge 설정을 별도로 검토한다. Wayfire의 주석 처리된
 swipe 예시와 Hyprland trackpad 예시는 충돌이 없는 경우만 활성화한다.
 Niri/Labwc/KWin에서 전역 임의 touchscreen binding을 지원한다고 가정하지 않는다.
@@ -116,3 +121,27 @@ https://fcitx-im.org/wiki/Using_Fcitx_5_on_Wayland
 독립 세션에서 `python3 -B companion-shell/standalone/outputctl.py`로 활성 출력의 배율/회전을 조회한다. `--output eDP-1 --scale 1.25 --rotation 90`은 기본적으로 실행 계획만 출력한다. 새 관리형 단일 활성 출력 세션에서만 `--apply`를 추가해 시험할 수 있으며 터미널에서 15초 내 KEEP 확인을 받지 못하면 안전하게 원복 가능한 경우 이전 상태로 되돌린다. KWin=kscreen-doctor, Wayfire/Labwc=wlr-randr(프로토콜 지원 필요), Niri=niri msg output, Hyprland=버전별 Lua/hyprlang monitor rule이다. 지원되는 도구와 응답 형식이 필요하다. Hyprland는 생성된 기본 프로필에 한해 현재 모드/위치를 보존하며 추가 사용자 monitor rule은 보존을 보장하지 않는다. 자동 회전, touchscreen 좌표 매핑, 멀티 출력 적용 및 그래픽 UI는 아직 후속이다. 강제 프로세스 종료나 연결 손실 시 원복을 보장할 수 없으므로 복구 TTY를 확보한다.
 
 확인 대기 중 다른 도구가 배율·회전을 변경했거나 Hyprland의 모드·위치 또는 출력 식별자가 바뀌면 관측된 외부 변경을 덮어쓰지 않도록 자동 원복을 거절하고 오류를 반환한다. 이미 원래 상태로 돌아왔다면 추가 쓰기를 하지 않는다. Niri의 두 단계 명령이 도중에 실패한 경우에는 관측 상태가 요청한 변경 또는 첫 단계의 배율 변경과 일치할 때만 원복을 시도한다. 상태 관측과 쓰기는 원자적이지 않으며 관측되지 않은 동시 변경까지 방지하지는 못한다. 원복 거절 시에는 현재 상태를 확인하고 복구 TTY에서 수동 복구한다.
+
+## 외부 절전 요청 전 잠금 (실험)
+
+Wayfire/Labwc/Hyprland/Niri 관리 프로필에서만 선택할 수 있다. 기본값은 꺼짐이며 기존
+프로필과 Plasma/KWin은 변경하지 않는다. 예:
+
+    python3 -B companion-shell/standalone/session_profile.py niri --sleep-guard --output "$HOME/mm-test-niri-sleep"
+
+logind 연동이 활성화된 swayidle, --ready-fd를 지원하는 swaylock, compositor의 idle-notify 및
+ext-session-lock 지원이 필요하다. 다른 idle manager와 동시에 사용하지 않는다. 셸 수명과
+함께 swayidle을 시작·정리하며 중복 감시를 거절한다. swayidle의 before-sleep과 delay
+inhibitor/복귀 재무장을 사용한다. 감시기 시작과 매 절전 이벤트에서 관리 supervisor와
+활성 로컬 logind 세션을 검증하고, 동일 logind 소유자·세션에서만 잠금을 시도한다.
+고정 설정으로 swaylock을 시작하고 준비 신호를 최대 3초의 콜백 예산 내 확인한다.
+실패는 stderr에 기록하며 잠금 프로세스를 강제 종료하거나 자동 잠금 해제하지 않는다.
+기존 수동 잠금/절전과 중복 요청이 생길 수 있으며 compositor의 중복 잠금 처리에 의존한다.
+
+이 기능은 시스템의 절전 또는 덮개 정책을 변경하지 않는다. delay inhibitor의 제한 시간이
+지나면 잠금 실패에도 시스템은 절전할 수 있다. inhibitor가 실제로 획득되었는지, 잠금과
+PAM 인증·절전 복귀가 작동하는지는 대상 장비에서 확인해야 한다. swayidle/logind 재시작,
+셸 종료 또는 감시기 오류 시 자동 잠금은 보장되지 않는다. 자동 잠금 실패가 치명적인
+환경에서는 검증된 기존 데스크톱의 잠금 정책을 사용한다. 새 프로필을 생성할 때 옵션을
+생략하면 비활성화된다. 참고: https://man.archlinux.org/man/swayidle.1
+https://www.freedesktop.org/software/systemd/man/latest/logind.conf.html

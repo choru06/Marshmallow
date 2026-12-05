@@ -206,8 +206,10 @@ Scope {
     readonly property var trayParentWindow: overlay
     property int sessionExtrasRequest: 0
     property int sessionExtrasSerial: 0
-    function openSessionExtras() {
+    property bool sessionExtrasFocusRequested: false
+    function openSessionExtras(keyboard) {
         if (!sessionExtras || !openPage("controls")) return false;
+        sessionExtrasFocusRequested = keyboard === true;
         sessionExtrasRequest = ++sessionExtrasSerial;
         return true;
     }
@@ -278,6 +280,8 @@ Scope {
     }
     onMediaProgressWantedChanged: followMediaProgress()
     onShellMediaChanged: followMediaProgress()
+    property var privacyState: null
+    readonly property bool audioInputActive: !!privacyState && privacyState.active === true
     property var sharedVolume: null
     Loader { id: volumeState; active: scene.sharedVolume === null; source: Qt.resolvedUrl("VolumeState.qml") }
     readonly property var audioState: sharedVolume || volumeState.item
@@ -371,17 +375,12 @@ Scope {
         shownLevel = audioState.percent;
         levelRest.restart();
     }
+    // The root routes shared battery notices to one output; independently
+    // constructed scenes still receive notices from their own local source.
     Connections {
-        target: scene.batteryState
+        target: scene.sharedBattery === undefined ? scene.batteryState : null
         ignoreUnknownSignals: true
-        function onLowChanged() {
-            if (scene.levelArmed && scene.batteryState.low)
-                scene.showNotice("배터리 " + scene.batteryState.percent + "% · 충전기를 연결하세요");
-        }
-        function onPluggedChanged() {
-            if (scene.levelArmed && scene.batteryState.present)
-                scene.showNotice(scene.batteryState.plugged ? "전원 연결 · " + scene.batteryState.percent + "%" : "배터리 사용 · " + scene.batteryState.percent + "%");
-        }
+        function onNotice(kind, message) { scene.showNotice(message); }
     }
     onShellFocusedChanged: {
         if (shellFocused === countedFocus) return;
@@ -413,7 +412,7 @@ Scope {
                                          : !!device && !!device.dnd && device.dnd.enabled === true
     // Device, network and audio verbs: each keeps the control center open and
     // hands its (possibly partial) answer to DeviceState for every output.
-    readonly property var deviceVerbs: ["sound", "volume", "brightness", "wifi", "bluetooth", "dnd", "mic", "set-sink", "sinks", "wifi-list", "wifi-connect", "wifi-join-open", "bt-list", "bt-connect", "bt-disconnect", "power-profile"]
+    readonly property var deviceVerbs: ["sound", "volume", "brightness", "wifi", "bluetooth", "dnd", "mic", "mic-volume", "set-sink", "sinks", "wifi-list", "wifi-connect", "wifi-join-open", "bt-list", "bt-connect", "bt-disconnect", "power-profile"]
     readonly property var runningIds: standaloneMonitor ? taskMonitor.appIds : windowState.item && windowState.item.appIds ? windowState.item.appIds : []
     // Pinned apps first, then other apps that have a window open. The dock
     // shows ten icons and counts the rest on its "+N" button.
@@ -436,11 +435,7 @@ Scope {
     AppLaunch.AppLauncher {
         id: pinnedLauncher
         dark: scene.theme.isDark === true
-        onLaunchFailed: message => {
-            scene.clearLaunchAnchor();
-            scene.cancelLaunchFeedback();
-            scene.showNotice(message);
-        }
+        onLaunchFailed: (appId, appName, message) => scene.handleLaunchFailure(appId, appName, message)
     }
     function togglePinned(entry) {
         // The pending list, so two quick pins keep both.
@@ -484,7 +479,7 @@ Scope {
     // The root supplies one shared monitor; an independently created scene
     // can still monitor its own optional battery.
     property var sharedBattery: undefined
-    Loader { id: battery; active: scene.sharedBattery === undefined; source: Qt.resolvedUrl("BatteryState.qml") }
+    Loader { id: battery; active: scene.sharedBattery === undefined; source: Qt.resolvedUrl("BatteryStatus.qml") }
     readonly property var batteryState: sharedBattery === undefined ? battery.item : sharedBattery
     readonly property bool charging: scene.batteryState !== null && scene.batteryState.present === true && scene.batteryState.plugged === true
     property string windowMessage: ""
@@ -492,9 +487,20 @@ Scope {
     signal wifiOpenJoinFinished(bool ok)
     readonly property string helper: Quickshell.shellPath("bridge.py")
     readonly property bool dockPinned: theme.dockAutoHide === false
+    // Apps with a window asking for attention. Plasma's task model reports
+    // them; a monitor that does not leaves the list empty.
+    readonly property var attentionIds: taskMonitor && Array.isArray(taskMonitor.attentionIds) ? taskMonitor.attentionIds : []
+    // Whether a window's application ID belongs to this dock row.
+    function rowIsApp(row, appId) {
+        const id = String(appId || "").toLowerCase();
+        if (!id || !row || !row.entry) return false;
+        return id === row.running || id === String(row.entry.id).toLowerCase()
+            || (Artwork.AppIcons.entries || {})[id] === row.entry;
+    }
     // Plasma's task model (window-state/ActiveWindowMonitor.qml), shared by
     // every output through shell.qml. Null where it is not available.
     property bool standaloneMode: false
+    readonly property bool profileShortcuts: standaloneMode && Quickshell.env("MARSHMALLOW_PROFILE_SHORTCUTS") === "2"
     property var taskMonitor: null
     readonly property bool standaloneMonitor: !!taskMonitor && taskMonitor.standalone === true
     readonly property var runningCounts: taskMonitor && taskMonitor.appCounts ? taskMonitor.appCounts : ({})
@@ -514,7 +520,7 @@ Scope {
         if(!launchAnchorAvailable || !source || !source.visible || !id || row.running
             || Motion.launchAnchorDecision({id:id,until:Date.now()+5000},runningCounts,Date.now(),true)!=="wait")
             return;
-        pendingLaunchAnchor={id:id,until:Date.now()+5000,source:source,monitor:taskMonitor,
+        pendingLaunchAnchor={id:id,desktopId:String(row.entry.id),until:Date.now()+5000,source:source,monitor:taskMonitor,
             output:[outputRect.x,outputRect.y,outputRect.width,outputRect.height]};
         launchAnchorExpiry.restart();
     }
@@ -584,7 +590,7 @@ Scope {
         const id = String(appId || "").toLowerCase();
         if (!id || appIsRunning(id)) return false;
         const label = String(name || appId);
-        pendingLaunch = {id: id, name: label, retry: retry || null,
+        pendingLaunch = {id: id, desktopId: String(appId), name: label, retry: retry || null,
                          notice: quotedAppName(label) + " 여는 중…"};
         showNotice(pendingLaunch.notice);
         launchFeedback.interval = Math.max(1000, launchFeedbackTimeout);
@@ -596,6 +602,24 @@ Scope {
         pendingLaunch = null;
         launchFeedback.stop();
         if (request && islandNotice === request.notice) islandNotice = "";
+    }
+    // A queued App Lab request can finish after the user has started a
+    // different app. Never clear that newer app's geometry or feedback.
+    function handleLaunchFailure(appId, appName, message) {
+        const desktopId = String(appId || "");
+        if (!desktopId) return;
+        const id = desktopId.toLowerCase();
+        if (pendingLaunchAnchor && pendingLaunchAnchor.desktopId === desktopId) clearLaunchAnchor();
+        const request = pendingLaunch && pendingLaunch.desktopId === desktopId ? pendingLaunch : null;
+        if (request) cancelLaunchFeedback();
+        const label = String(appName || appId);
+        const detail = quotedAppName(label) + ": " + String(message || qsTr("앱을 열지 못했습니다."));
+        // Preserve another app's pending timer and retry. The error identifies
+        // its own app even when the island is showing a more recent launch.
+        if (request && !appIsRunning(id))
+            showNotice(detail, {kind: "launch", label: "다시 시도", name: "launchRetry", run: () => scene.retryLaunch(request)});
+        else
+            showNotice(detail);
     }
     function settleLaunch() {
         if (pendingLaunch && appIsRunning(pendingLaunch.id)) cancelLaunchFeedback();
@@ -609,7 +633,7 @@ Scope {
         const entry = request.retry && request.retry.id ? request.retry : (Artwork.AppIcons.entries || {})[request.id];
         if (!entry) return;
         dismissDock();
-        trackLaunch(request.id, request.name, request.retry);
+        trackLaunch(entry.id, request.name, request.retry);
         pinnedLauncher.launch(entry, scene.theme.styleApps, scene.theme.flavour);
     }
     Timer {
@@ -1086,11 +1110,13 @@ Scope {
         runAction("settings", moduleName);
     }
     function nativeAudio(verb) {
-        return standaloneMode && liveVolume && liveVolume.sinkReady === true && ["sound","volume"].includes(verb);
+        if (!standaloneMode || !audioState) return false;
+        if (verb === "mic-volume") return audioState.sourceReady === true && audioState.micPercent >= 0;
+        return liveVolume && liveVolume.sinkReady === true && ["sound","volume"].includes(verb);
     }
     function startNativeAudio(verb,arg) {
         let expected = null;
-        try { expected = liveVolume.requestSound(verb,arg); } catch (_) {}
+        try { expected = audioState.requestSound(verb,arg); } catch (_) {}
         if (!expected) { finishNativeRadio({ok:false,message:"소리 설정을 시작하지 못했습니다."}); return; }
         audioConfirm.expected = expected;
         audioConfirm.attempts = 0;
@@ -1104,12 +1130,12 @@ Scope {
         property int attempts: 0
         onTriggered: {
             attempts++;
-            const observed = scene.liveVolume ? scene.liveVolume.soundObservation(expected) : null;
+            const observed = scene.audioState ? scene.audioState.soundObservation(expected) : null;
             if ((observed && observed.matches) || attempts >= 12 || !observed) {
                 stop();
                 expected = null;
                 scene.finishNativeRadio({ok:!!observed && observed.matches,value:observed ? observed.value : null,
-                    message:"소리 설정 결과를 확인하지 못했습니다."});
+                    message:"소리 설정 결과를 확인하지 못했습니다. 다시 시도하세요."});
             }
         }
     }
@@ -1902,6 +1928,16 @@ Scope {
                     Layout.preferredWidth: 16
                     Layout.preferredHeight: 16
                 }
+                ShellGlyph {
+                    objectName: "audioInputIndicator"
+                    visible: scene.audioInputActive
+                    theme: scene.theme
+                    tone: scene.theme.berry
+                    source: Fluent.urlFor("audio-input-microphone")
+                    Layout.preferredWidth: 18
+                    Layout.preferredHeight: 18
+                    Accessible.ignored: true
+                }
                 // Only while muted: why there is no sound, without opening Controls.
                 ShellGlyph {
                     visible: scene.soundMuted
@@ -1914,15 +1950,21 @@ Scope {
                 RowLayout {
                     visible: scene.batteryState !== null && scene.batteryState.present === true
                     spacing: 4
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: !visible ? "" : "배터리 " + scene.batteryState.percent + "% · "
+                        + (scene.charging ? "전원 연결" : scene.batteryState.critical ? "배터리 매우 부족"
+                            : scene.batteryState.low ? "배터리 부족" : "배터리 사용")
                     ShellGlyph {
                         theme: scene.theme
                         tone: scene.charging ? scene.theme.berry : scene.theme.ink
                         source: Fluent.urlFor("battery")
+                        Accessible.ignored: true
                         Layout.preferredWidth: 18
                         Layout.preferredHeight: 18
                     }
                     Text {
                         text: scene.batteryState ? scene.batteryState.percent + "%" : ""
+                        Accessible.ignored: true
                         font.features: ({"tnum": 1})
                         font.family: scene.theme.fontFamily
                         font.pixelSize: 14
@@ -1952,6 +1994,7 @@ Scope {
             text: Qt.formatTime(scene.clock.date, "HH:mm")
             Accessible.name: "제어 센터 열기, " + text
                 + (bellSegment.visible ? ", 알림 " + scene.notify.count + "개" : "")
+                + (scene.audioInputActive ? ", 오디오 입력 연결 중" : "")
                 + (scene.soundMuted ? ", 음소거" : "")
                 + (scene.charging ? ", 충전 중" : "")
             focusPolicy: Qt.StrongFocus
@@ -2537,7 +2580,12 @@ Scope {
                                 // Open windows: none, one (a bar) or several (two dots).
                                 readonly property int windowCount: row.running === "" ? 0
                                     : Math.max(1, Number(scene.runningCounts[row.running]) || 1)
-                                readonly property real indicatorWidth: windowCount >= 2 ? 6 : windowCount === 1 ? 14 : 4
+                                // The app in front wears a tinted plate and a longer bar.
+                                readonly property bool frontApp: row.running !== "" && scene.rowIsApp(row, scene.activeAppId)
+                                // Another app's window is asking to be looked at.
+                                readonly property bool wantsAttention: !frontApp && row.running !== ""
+                                    && scene.attentionIds.some(id => scene.rowIsApp(row, id))
+                                readonly property real indicatorWidth: windowCount >= 2 ? 6 : windowCount === 1 ? (frontApp ? 22 : 14) : 4
                                 readonly property bool launchPending: !!scene.pendingLaunchAnchor
                                     && scene.pendingLaunchAnchor.id===Motion.launchAnchorId(row.entry.id)
                                 Layout.preferredWidth: dock.buttonSize
@@ -2546,6 +2594,7 @@ Scope {
                                 focusPolicy: Qt.StrongFocus
                                 Accessible.name: row.entry.name + (windowCount >= 2 ? ", 창 " + windowCount + "개 열림"
                                                                    : row.running ? ", 실행 중" : launchPending ? ", 실행 요청 중" : "")
+                                                 + (frontApp ? ", 사용 중" : wantsAttention ? ", 확인 필요" : "")
                                 function activateFromKey(event) {
                                     event.accepted = true;
                                     if (event.isAutoRepeat) return;
@@ -2592,6 +2641,7 @@ Scope {
                                     theme: scene.theme
                                     pressed: pinned.down
                                     hovered: pinned.hovered
+                                    selected: pinned.frontApp
                                     keyboardFocus: pinned.visualFocus
                                     baseColor: "transparent"
                                     curve: 18
@@ -2660,6 +2710,19 @@ Scope {
                                                 runningIndicator.snappingMotion = false;
                                             }
                                         }
+                                    }
+                                    Rectangle {
+                                        objectName: "attentionDot-" + pinned.row.entry.id
+                                        anchors.right: pinnedImage.right
+                                        anchors.top: pinnedImage.top
+                                        anchors.margins: -2
+                                        width: 14
+                                        height: 14
+                                        radius: 7
+                                        color: scene.theme.berry
+                                        border.width: 2
+                                        border.color: scene.theme.paper
+                                        visible: pinned.wantsAttention
                                     }
                                     Rectangle {
                                         id: secondWindowDot
@@ -3035,15 +3098,17 @@ Scope {
             anchors.bottom: parent.bottom
             Rectangle {
                 objectName: "dockEdgePill"
+                // A hidden app bar still says that a window is waiting.
+                readonly property bool attention: scene.attentionIds.length > 0
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: scene.gesturesEnabled ? 5 : Math.round((parent.height - height) / 2)
-                width: Math.min(40, parent.width)
+                width: Math.min(attention ? 64 : 40, parent.width)
                 height: 5
                 radius: height / 2
                 visible: !scene.dockShown && edgeArea.width > 0
-                color: scene.theme.secondary
-                opacity: 0.75
+                color: attention ? scene.theme.berry : scene.theme.secondary
+                opacity: attention ? 1 : 0.75
             }
             // A mouse reveals the dock only from the last few pixels of the
             // screen, and only after resting there: passing over the bottom of a
