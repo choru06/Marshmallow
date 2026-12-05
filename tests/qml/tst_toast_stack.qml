@@ -251,6 +251,24 @@ Item {
             tryCompare(root, "popupCalls", 1);
             compare(root.dismissCalls, 0);
         }
+        function test_close_with_motion_disabled_preserves_history() {
+            popupTheme.motionEnabled = false;
+            make(1);
+            mouseClick(findChild(card(0), "notificationClose"));
+            tryCompare(root, "popupCalls", 1);
+            compare(root.dismissCalls, 0);
+        }
+        function test_close_in_flight_settles_once_on_preference_change() {
+            make(1);
+            const toast = card(0);
+            mouseClick(findChild(toast, "notificationClose"));
+            verify(toast.dismissing);
+            popupTheme.motionEnabled = false;
+            tryCompare(root, "popupCalls", 1);
+            wait(160);
+            compare(root.popupCalls, 1);
+            compare(root.dismissCalls, 0);
+        }
         function test_tall_card_actions_remain_reachable_without_expiring_unread() {
             output.width = 320;
             output.height = 240;

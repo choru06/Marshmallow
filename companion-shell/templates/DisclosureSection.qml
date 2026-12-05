@@ -90,7 +90,7 @@ MaterialSurface {
         }
     }
     Behavior on reveal {
-        enabled: !disclosure.snappingMotion && motion.duration("enter") > 0
+        enabled: !disclosure.snappingMotion && motion.spatial && motion.duration(disclosure.expanded ? "enter" : "exit") > 0
         NumberAnimation {
             duration: motion.duration(disclosure.expanded ? "enter" : "exit")
             easing.type: motion.easing(disclosure.expanded ? "enter" : "exit")

@@ -32,6 +32,7 @@ Templates.DisclosureSection {
     }
     Loader {
         id: nativeTray
+        objectName: "trayDrawerContentLoader"
         Layout.fillWidth: true
         visible: status === Loader.Ready
     }

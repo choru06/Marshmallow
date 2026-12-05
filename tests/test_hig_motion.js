@@ -96,3 +96,15 @@ test("audited shell consumers cannot silently restore old HIG bypasses", () => {
     assert.match(qml("TrayDrawer.qml"), /Templates\.DisclosureSection\s*\{/);
     assert.match(qml("AppearanceSettings.qml"), /visible: selected \|\| entry\.running/);
 });
+
+test("common layout templates never interpolate spatial reveal in reduced motion", () => {
+    const qml = name => fs.readFileSync(path.join(__dirname, "../companion-shell/templates", name), "utf8");
+    for (const [name, property] of [["DisclosureSection.qml", "reveal"], ["InlineConfirmBar.qml", "reveal"], ["ScreenPageTemplate.qml", "emptyReveal"]]) {
+        const source = qml(name);
+        assert.match(source, new RegExp("Behavior on " + property + " \\{\\s*enabled: [^\\n]*motion\\.spatial"), name);
+    }
+    const empty = qml("EmptyStateCard.qml");
+    assert.match(empty, /property: "effectProgress"/);
+    assert.match(empty, /easing\.bezierCurve: motion\.fadeCurve\(true\)/);
+    assert.doesNotMatch(empty, /opacity:[^\n]*empty\.trailing\b/);
+});
