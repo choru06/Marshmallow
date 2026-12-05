@@ -104,6 +104,7 @@ class RemoteHelperTests(unittest.TestCase):
                             "monitor": "eDP-2", "hdrBrightness": 60}, "password": "pw"}
         with patch.object(remote.shutil, "which", return_value="/usr/bin/sdl-freerdp3"), \
              patch.object(remote, "read_stdin_json", return_value=body), \
+             patch.object(remote, "require_reachable"), \
              patch.object(remote, "detect_monitors", return_value=[monitor]), \
              patch.object(remote, "set_output_brightness", return_value=True) as brightness, \
              patch.object(remote, "emit", side_effect=BrokenPipeError), \
@@ -234,6 +235,7 @@ class RemoteHelperTests(unittest.TestCase):
         out = io.StringIO()
         with patch.dict(os.environ, {"MARSHMALLOW_RDP_PAYLOAD": json.dumps(payload)}), \
              patch.object(remote.shutil, "which", return_value="/usr/bin/sdl-freerdp3"), \
+             patch.object(remote, "require_reachable"), \
              patch.object(remote, "detect_monitors", return_value=monitors), \
              patch.object(remote, "set_output_brightness", side_effect=lambda o, p: brightness_calls.append((o, p)) or True), \
              patch.object(remote.subprocess, "Popen", side_effect=fake_popen), \
@@ -250,6 +252,41 @@ class RemoteHelperTests(unittest.TestCase):
         self.assertEqual(events[-1]["event"], "finished")
         self.assertTrue(events[-1]["brightnessRestored"])
 
+
+
+class ReachabilityTests(unittest.TestCase):
+    def test_server_endpoint_defaults_and_ipv6(self):
+        self.assertEqual(remote.server_endpoint("pc.local"), ("pc.local", 3389))
+        self.assertEqual(remote.server_endpoint("192.168.1.50:3390"), ("192.168.1.50", 3390))
+        self.assertEqual(remote.server_endpoint("[::1]"), ("::1", 3389))
+        self.assertEqual(remote.server_endpoint("[fe80::1]:3391"), ("fe80::1", 3391))
+
+    def test_unreachable_server_fails_before_freerdp_or_brightness(self):
+        monitor = {"output": "eDP-2", "label": "Panel", "primary": True,
+                   "brightness": 100, "hdr": "incapable", "recommendedDpi": 125,
+                   "sdlId": "3", "width": 1920, "height": 1200}
+        body = {"profile": {"server": "127.0.0.1:3391", "username": "tester"}, "password": "pw"}
+        with patch.object(remote.shutil, "which", return_value="/usr/bin/sdl-freerdp3"), \
+             patch.object(remote, "read_stdin_json", return_value=body), \
+             patch.object(remote.socket, "create_connection", side_effect=ConnectionRefusedError) as connect, \
+             patch.object(remote, "detect_monitors", return_value=[monitor]) as monitors, \
+             patch.object(remote, "set_output_brightness") as brightness, \
+             patch.object(remote, "emit") as emit, \
+             patch.object(remote.subprocess, "Popen") as popen:
+            with self.assertRaises(remote.RemoteError) as caught:
+                remote.cmd_connect()
+        self.assertEqual(caught.exception.code, "connect-failed")
+        self.assertEqual(connect.call_args.args[0], ("127.0.0.1", 3391))
+        popen.assert_not_called()
+        brightness.assert_not_called()
+        monitors.assert_not_called()
+        emit.assert_not_called()
+
+    def test_reachable_server_closes_the_probe_socket(self):
+        with patch.object(remote.socket, "create_connection") as connect:
+            remote.require_reachable("pc.local")
+        connect.assert_called_once_with(("pc.local", 3389), timeout=5)
+        connect.return_value.close.assert_called_once_with()
 
 if __name__ == "__main__":
     unittest.main()

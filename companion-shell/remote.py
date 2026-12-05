@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -602,6 +603,28 @@ def cmd_clear_secret(server_raw):
     return cmd_probe()
 
 
+def server_endpoint(server):
+    """Split a validated server string into (host, port)."""
+    if server.startswith("["):
+        host, _, rest = server[1:].partition("]")
+        return host, int(rest[1:]) if rest.startswith(":") else 3389
+    host, separator, port = server.rpartition(":")
+    return (host, int(port)) if separator else (server, 3389)
+
+
+def require_reachable(server, timeout=5):
+    """Fail before FreeRDP starts (and before the screen is dimmed) when nothing listens.
+
+    FreeRDP can take several seconds to give up on a refused or unreachable
+    host, long enough for the helper to announce a connection that never existed.
+    """
+    try:
+        socket.create_connection(server_endpoint(server), timeout=timeout).close()
+    except (OSError, ValueError) as error:
+        raise RemoteError("connect-failed",
+                          "원격 PC에 연결하지 못했습니다. 주소·포트와 네트워크를 확인하세요.") from error
+
+
 def cmd_connect():
     executable = shutil.which("sdl-freerdp3")
     if not executable:
@@ -622,6 +645,8 @@ def cmd_connect():
             secret_store(profile["server"], username, password)
         except (RemoteError, subprocess.SubprocessError):
             pass
+
+    require_reachable(profile["server"])
 
     monitors = detect_monitors()
     target = choose_monitor(monitors, profile["monitor"])
