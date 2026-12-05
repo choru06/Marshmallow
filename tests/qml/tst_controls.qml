@@ -120,6 +120,7 @@ Item {
             controls.editingShortcuts = false;
             controls.moreExpanded = false;
             controls.infoExpanded = false;
+            controls.defaultAppsExpanded = false;
             findChild(controls, "timerCard").optionsOpen = false;
             scene.sessionExtrasRequest = 0;
             scene.sessionExtrasFocusRequested = false;
@@ -884,6 +885,47 @@ Item {
             verify(controls.externalStorageMessage.includes("확인하지 못했습니다"));
             controls.infoExpanded = false;
             compare(scene.actions.length,0);
+        }
+        function test_default_apps_requires_explicit_selection_and_confirmed_result() {
+            const request = findChild(controls, "defaultAppsRequest");
+            const card = findChild(controls, "defaultAppsCard");
+            const worker = findChild(request, "bridgeWorker");
+            const a = {id:"browser.a.desktop",label:"A"};
+            const b = {id:"browser.b.desktop",label:"B"};
+            const mime = "x-scheme-handler/https";
+            verify(!findChild(controls, "defaultAppsToggle").visible);
+            scene.standaloneMode = true;
+            verify(controls.focusControl("defaultAppsToggle"));
+            verify(!request.running, "search focus does not read or change the setting");
+            activate("defaultAppsToggle");
+            tryVerify(() => request.running);
+            compare(worker.command.slice(-2), ["default-app", mime]);
+            finishRequest(request, {mime:mime,current:a,apps:[a,b]});
+            verify(!button("defaultAppApply").enabled);
+            card.chosen = b.id;
+            verify(!request.running, "choosing an app does not write");
+            activate("defaultAppApply");
+            compare(worker.command.slice(-4), ["set-default-app", mime, b.id, a.id]);
+            verify(!button("defaultAppApply").enabled);
+            finishRequest(request, {mime:mime,current:b,apps:[a,b]});
+            compare(card.snapshot.current.id,b.id);
+            compare(card.chosen,"");
+            verify(card.message.includes("변경했습니다"));
+            card.chosen = a.id;
+            activate("defaultAppApply");
+            finishRequest(request, {mime:mime,current:b,apps:[a,b]});
+            compare(card.snapshot,null,"a different observed default is not success");
+            activate("defaultAppRefresh");
+            controls.defaultAppsExpanded = false;
+            controls.defaultAppsExpanded = true;
+            finishRequest(request, {mime:mime,current:b,apps:[a,b]});
+            tryVerify(() => request.running);
+            finishRequest(request, {mime:mime,current:b,apps:[a,b]});
+            card.selectType("application/pdf");
+            compare(worker.command.slice(-2), ["default-app", "application/pdf"]);
+            finishRequest(request, {mime:"application/pdf",current:null,apps:[a,a]});
+            compare(card.snapshot,null,"duplicate ids are not accepted");
+            controls.defaultAppsExpanded = false;
         }
         function test_session_diagnostics_is_on_demand_and_rejects_invalid_reply() {
             scene.standaloneMode=true;
