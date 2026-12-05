@@ -30,6 +30,8 @@ MallowWindow {
     property bool recoveryReady: false
     property bool recoveredDraft: false
     property bool bodySearchOpen: false
+    property bool previewOpen: false
+    property string previewHtml: ""
     property var bodyMatches: []
     property int bodyMatchIndex: -1
     readonly property int bodyCharacterCount: NoteEditor.characterCount(editor.text)
@@ -153,6 +155,7 @@ MallowWindow {
         draftTimer.stop()
         recoveredDraft = recovered
         closeBodySearch(false)
+        closePreview(false)
         noteId = note.id
         revision = note.revision
         noteTrashed = !!note.trashed
@@ -218,8 +221,27 @@ MallowWindow {
         if (!pendingId) startNote()
         else openNote(pendingId)
     }
+    function openPreview() {
+        if (!selected || composing || bodySearchField.inputMethodComposing) return
+        const result = host.previewMarkdown(editor.text)
+        if (!result.ok) {
+            statusText = result.error
+            return
+        }
+        closeBodySearch(false)
+        previewHtml = result.value
+        previewOpen = true
+        previewText.cursorPosition = 0
+        previewText.forceActiveFocus()
+    }
+    function closePreview(restoreFocus) {
+        previewOpen = false
+        previewHtml = ""
+        if (restoreFocus) editor.forceActiveFocus()
+    }
     function openBodySearch() {
         if (!selected || composing) return
+        closePreview(false)
         pane.detailSelected = true
         bodySearchOpen = true
         bodySearchField.forceActiveFocus()
@@ -295,6 +317,7 @@ MallowWindow {
         }
         navigating = true
         closeBodySearch(false)
+        closePreview(false)
         NoteEditor.resetText(titleField, originalTitle)
         NoteEditor.resetText(editor, originalBody)
         recoveredDraft = false
@@ -939,17 +962,29 @@ MallowWindow {
                             Layout.fillWidth: true
                             visible: !root.selected
                         }
-                        MallowField {
-                            id: titleField
-                            theme: root.theme
-                            objectName: "noteTitle"
+                        RowLayout {
                             visible: root.selected
-                            readOnly: root.noteTrashed
-                            maximumLength: 120
-                            placeholderText: qsTr("제목")
-                            Accessible.name: qsTr("메모 제목")
                             Layout.fillWidth: true
-                            onTextChanged: root.scheduleDraft()
+                            spacing: 8
+                            MallowField {
+                                id: titleField
+                                theme: root.theme
+                                objectName: "noteTitle"
+                                readOnly: root.noteTrashed
+                                maximumLength: 120
+                                placeholderText: qsTr("제목")
+                                Accessible.name: qsTr("메모 제목")
+                                Layout.fillWidth: true
+                                onTextChanged: root.scheduleDraft()
+                            }
+                            MallowButton {
+                                theme: root.theme
+                                objectName: "toggleNotePreview"
+                                text: root.previewOpen ? qsTr("편집 보기") : qsTr("미리보기")
+                                Accessible.name: root.previewOpen ? qsTr("원문 편집기로 돌아가기") : qsTr("Markdown 미리보기")
+                                enabled: !root.composing && !bodySearchField.inputMethodComposing
+                                onClicked: root.previewOpen ? root.closePreview(true) : root.openPreview()
+                            }
                         }
                         MallowButton {
                             theme: root.theme
@@ -968,7 +1003,7 @@ MallowWindow {
                             Layout.fillWidth: true
                         }
                         RowLayout {
-                            visible: root.selected && !root.bodySearchOpen
+                            visible: root.selected && !root.bodySearchOpen && !root.previewOpen
                             Layout.fillWidth: true
                             spacing: 4
                             MallowButton {
@@ -1000,7 +1035,7 @@ MallowWindow {
                             }
                         }
                         RowLayout {
-                            visible: root.selected && root.bodySearchOpen
+                            visible: root.selected && root.bodySearchOpen && !root.previewOpen
                             Layout.fillWidth: true
                             spacing: 4
                             MallowField {
@@ -1059,7 +1094,7 @@ MallowWindow {
                         MallowLabel {
                             theme: root.theme
                             objectName: "bodySearchStatus"
-                            visible: root.selected && root.bodySearchOpen
+                            visible: root.selected && root.bodySearchOpen && !root.previewOpen
                             Layout.fillWidth: true
                             text: bodySearchField.inputMethodComposing ? qsTr("입력 중…")
                                   : !bodySearchField.text.length ? qsTr("대소문자를 구분하여 찾습니다.")
@@ -1067,8 +1102,32 @@ MallowWindow {
                                   : root.activeBodyMatch < 0 ? qsTr("%1개 일치").arg(root.bodyMatches.length)
                                   : qsTr("%1 / %2개").arg(root.activeBodyMatch + 1).arg(root.bodyMatches.length)
                         }
+                        MallowLabel {
+                            theme: root.theme
+                            visible: root.selected && root.previewOpen
+                            Layout.fillWidth: true
+                            text: qsTr("Markdown 미리보기 · 링크와 이미지는 비활성화됩니다.")
+                        }
                         ScrollView {
-                            visible: root.selected
+                            visible: root.selected && root.previewOpen
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            contentWidth: availableWidth
+                            clip: true
+                            MallowTextArea {
+                                id: previewText
+                                theme: root.theme
+                                objectName: "notePreview"
+                                readOnly: true
+                                textFormat: TextEdit.RichText
+                                text: root.previewHtml
+                                placeholderText: qsTr("표시할 본문이 없습니다.")
+                                Accessible.name: qsTr("Markdown 읽기 전용 미리보기")
+                                Keys.onEscapePressed: root.closePreview(true)
+                            }
+                        }
+                        ScrollView {
+                            visible: root.selected && !root.previewOpen
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             contentWidth: availableWidth
@@ -1080,7 +1139,7 @@ MallowWindow {
                                 readOnly: root.noteTrashed
                                 placeholderText: qsTr("여기에 기록하세요")
                                 Accessible.name: qsTr("메모 본문")
-                                persistentSelection: root.bodySearchOpen
+                                persistentSelection: root.bodySearchOpen || root.previewOpen
                                 onTextChanged: {
                                     root.rebuildBodyMatches(false)
                                     root.scheduleDraft()
