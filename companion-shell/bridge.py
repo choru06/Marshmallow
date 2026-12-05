@@ -943,7 +943,17 @@ def pairing_available():
         return False
 
 
+# These verbs target Plasma services/configuration, not compositor-independent
+# capabilities. Reject at the backend boundary as well as in QML: stale UI,
+# direct helper calls and a shared user bus must not escape standalone mode.
+PLASMA_ONLY_ACTIONS = frozenset({
+    "windows", "home", "activate", "close", "settings", "shortcut", "notifier", "dnd",
+})
+
+
 def main(args):
+    if os.environ.get("MARSHMALLOW_STANDALONE") == "1" and args and args[0] in PLASMA_ONLY_ACTIONS:
+        raise BridgeError("plasma-action-unsupported", "독립 세션에서는 Plasma 전용 동작을 사용할 수 없습니다.")
     if args == ["prepare-notifications"]:
         if os.environ.get("MARSHMALLOW_STANDALONE") == "1":
             return None

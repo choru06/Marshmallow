@@ -111,11 +111,21 @@ def session_kind(environ):
     return "kwin" if environ.get("MARSHMALLOW_COMPOSITOR") == "kwin" else "wayland"
 
 
-def session_tools(kind):
-    """The optional tools this session uses: bridge.py captures with grim and slurp outside KWin."""
-    if kind != "wayland":
+def session_tools(kind, locker=""):
+    """Report tools for the selected session, not unrelated installed desktops."""
+    if kind == "plasma":
         return OPTIONAL_TOOLS
-    return tuple(STANDALONE_CAPTURE if tool[0] == "capture" else tool for tool in OPTIONAL_TOOLS)
+    replacements = {
+        "image-palette": ("image-palette", "사진 색 추천", ("zenity",), "Zenity와 Python Pillow가 필요합니다."),
+        "lock": ("lock", "화면 잠금", ("swaylock",), "swaylock과 compositor의 session-lock 지원을 확인하세요."),
+    }
+    if kind == "wayland":
+        replacements["capture"] = STANDALONE_CAPTURE
+    excluded = {"dnd", "settings"}
+    if kind == "kwin" and locker != "swaylock":
+        # Default KWin locking uses the existing ScreenSaver D-Bus service.
+        excluded.add("lock")
+    return tuple(replacements.get(tool[0], tool) for tool in OPTIONAL_TOOLS if tool[0] not in excluded)
 
 
 def readable_file(path):
@@ -185,7 +195,7 @@ def collect(shell_dir=SHELL_DIR, environ=None):
         "필요한 Python 버전을 사용합니다." if python_ready else "현재 Python은 셸 helper에 필요한 버전보다 오래됐습니다.",
         "python3 명령이 Python 3.9 이상을 실행하는지 확인하세요.")
     kind = session_kind(environ)
-    tools = session_tools(kind)
+    tools = session_tools(kind, environ.get("MARSHMALLOW_LOCKER", ""))
     commands = {name: shutil.which(name, path=environ.get("PATH", os.environ.get("PATH", os.defpath))) for name in
                 {"qs", "busctl", *(tool for _, _, names, _ in tools for tool in names)}}
     for name, hint in (("qs", "Quickshell을 설치하고 qs 명령이 PATH에 있는지 확인하세요."),
@@ -200,7 +210,12 @@ def collect(shell_dir=SHELL_DIR, environ=None):
          else "마시멜로 독립 세션 안의 터미널에서 실행하세요.") + " sudo로 실행하지 마세요.")
     # A standalone session does not run plasmashell, and only its KWin variant has
     # KWin on the bus. There the shell works without these, so none is required.
-    for key, label, service, required in SERVICES if kind != "wayland" else ():
+    services = SERVICES if kind == "plasma" else ()
+    if kind == "kwin":
+        services = (SERVICES[0],)
+        if environ.get("MARSHMALLOW_LOCKER", "") in ("", "kwin"):
+            services += (("screensaver", "화면 잠금 서비스", "org.freedesktop.ScreenSaver", False),)
+    for key, label, service, required in services:
         required = required and kind == "plasma"
         if not commands["busctl"]:
             add("service-" + key, "현재 세션", label, "skip", "busctl이 없어 확인하지 못했습니다.",
@@ -238,10 +253,12 @@ def collect(shell_dir=SHELL_DIR, environ=None):
         missing = [name for name in names if not commands[name]]
         add("feature-" + key, "선택 기능", title, "warn" if missing else "pass",
             "필요한 명령: " + ", ".join(missing) if missing else "명령 있음 · " + ", ".join(names), hint)
-    missing_modules = [name for name in ("dbus", "gi") if not module_available(name)]
-    add("pairing-python", "선택 기능", "창 배치·알림 연결 Python 모듈", "warn" if missing_modules else "pass",
-        "필요한 모듈: " + ", ".join(missing_modules) if missing_modules else "dbus·gi 모듈을 찾았습니다.",
-        "현재 python3에서 dbus-python과 PyGObject를 사용할 수 있어야 합니다.")
+    if kind != "wayland":
+        missing_modules = [name for name in ("dbus", "gi") if not module_available(name)]
+        add("pairing-python", "선택 기능", "창 배치·알림 연결 Python 모듈" if kind == "plasma" else "KWin 창 배치 Python 모듈",
+            "warn" if missing_modules else "pass",
+            "필요한 모듈: " + ", ".join(missing_modules) if missing_modules else "dbus·gi 모듈을 찾았습니다.",
+            "현재 python3에서 dbus-python과 PyGObject를 사용할 수 있어야 합니다.")
     counts = {status: sum(item["status"] == status for item in checks) for status in LABELS}
     return {"schema_version": 1, "ok": counts["fail"] == 0, "counts": counts, "checks": checks}
 

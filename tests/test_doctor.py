@@ -126,7 +126,7 @@ class DoctorTests(unittest.TestCase):
         # Its KWin variant keeps Spectacle.
         self.env["MARSHMALLOW_COMPOSITOR"] = "kwin"
         self.assertEqual(self.item(self.report(), "feature-capture")["message"], "필요한 명령: spectacle")
-        self.assertEqual(len(doctor.session_tools("wayland")), len(doctor.OPTIONAL_TOOLS))
+        self.assertEqual(len(doctor.session_tools("wayland")), len(doctor.OPTIONAL_TOOLS) - 2)
 
     def test_standalone_session_does_not_require_plasma_services(self):
         self.owner.return_value = False
@@ -142,6 +142,36 @@ class DoctorTests(unittest.TestCase):
         report = self.report()
         self.assertTrue(report["ok"])
         self.assertEqual(self.item(report, "service-kwin")["status"], "warn")
+
+    def test_standalone_diagnostics_never_probe_plasma_only_services_or_tools(self):
+        for backend in ("niri", "kwin"):
+            self.owner.reset_mock()
+            self.which.reset_mock()
+            self.modules.reset_mock()
+            self.env.update(MARSHMALLOW_STANDALONE="1", MARSHMALLOW_COMPOSITOR=backend)
+            report = self.report()
+            self.assertTrue(report["ok"])
+            ids = {item["id"] for item in report["checks"]}
+            self.assertTrue({"feature-dnd", "feature-settings", "service-plasma", "service-shortcuts"}.isdisjoint(ids))
+            checked = {call.args[0] for call in self.which.call_args_list}
+            self.assertTrue({"kreadconfig6", "kwriteconfig6", "systemsettings", "kdialog"}.isdisjoint(checked))
+            self.assertIn("zenity", checked)
+            owners = {call.args[1] for call in self.owner.call_args_list}
+            if backend == "niri":
+                self.assertEqual(owners, set())
+                self.assertIn("swaylock", checked)
+                self.assertNotIn("pairing-python", ids)
+                self.modules.assert_not_called()
+            else:
+                self.assertEqual(owners, {"org.kde.KWin", "org.freedesktop.ScreenSaver"})
+                self.assertNotIn("loginctl", checked)
+                self.assertIn("pairing-python", ids)
+        self.env["MARSHMALLOW_LOCKER"] = "swaylock"
+        self.owner.reset_mock()
+        self.which.reset_mock()
+        self.assertEqual(self.item(self.report(), "feature-lock")["status"], "pass")
+        self.assertIn("swaylock", {call.args[0] for call in self.which.call_args_list})
+        self.assertNotIn("org.freedesktop.ScreenSaver", {call.args[1] for call in self.owner.call_args_list})
 
     def test_python_version_must_support_shell_helpers(self):
         for version, expected in (((3, 8, 20), "fail"), ((3, 9, 0), "pass"), ((3, 12, 1), "pass")):
@@ -306,6 +336,13 @@ class DoctorTests(unittest.TestCase):
         result, notified = self.start("--run", tools=dict(tools, kdialog=0), MARSHMALLOW_STANDALONE="1",
                                       MARSHMALLOW_DAEMON="marshmallow-daemon-missing")
         self.assertIn("Rust 데몬", notified)
+
+    def test_standalone_start_failure_does_not_launch_kdialog(self):
+        result, notified = self.start("--run", tools={"notify-send": 1, "kdialog": 0},
+                                      MARSHMALLOW_STANDALONE="1")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("notify-send", notified.splitlines())
+        self.assertNotIn("kdialog", notified.splitlines())
 
     def test_start_notification_falls_back_and_stays_out_of_terminals_and_checks(self):
         for tools in ({"kdialog": 0}, {"notify-send": 1, "kdialog": 0}):

@@ -379,6 +379,23 @@ def paste_key(key):
     return {"sent": True}
 
 
+def pick_palette_image():
+    # Standalone sessions must not need KDE's dialog executable. Keep the
+    # existing Plasma chooser and never retry a cancelled/failed selection.
+    if os.environ.get("MARSHMALLOW_STANDALONE") == "1":
+        argv = ["zenity", "--file-selection", "--title=사진에서 색 추천",
+                "--filename=" + str(Path.home()) + "/",
+                "--file-filter=Images | *.png *.jpg *.jpeg *.webp *.bmp *.gif *.PNG *.JPG *.JPEG *.WEBP *.BMP *.GIF"]
+    else:
+        argv = ["kdialog", "--getopenfilename", str(Path.home()),
+                "Images (*.png *.jpg *.jpeg *.webp *.bmp *.gif)"]
+    selected = command(argv, timeout=100).rstrip("\n")
+    path = Path(selected)
+    if not selected or not path.is_absolute():
+        raise ValueError("No local image selected")
+    return image_palette(path)
+
+
 def main(args):
     if len(args) == 2 and args[0] == "paste-key":
         return paste_key(args[1])
@@ -387,11 +404,7 @@ def main(args):
     if len(args) == 2 and args[0] == "power-set":
         return set_power(args[1])
     if args == ["palette-pick"]:
-        selected = command(["kdialog", "--getopenfilename", str(Path.home()),
-                            "Images (*.png *.jpg *.jpeg *.webp *.bmp *.gif)"], timeout=100).rstrip("\n")
-        if not selected:
-            raise ValueError("No image selected")
-        return image_palette(Path(selected))
+        return pick_palette_image()
     if len(args) == 2 and args[0] == "palette-file":
         return image_palette(local_path(args[1]))
     raise ValueError("Unknown command")

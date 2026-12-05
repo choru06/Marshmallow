@@ -179,3 +179,13 @@ The resident system-bus thread accepts bounded, typed device-action requests for
 독립 모드의 PipeWire 상태/추적기는 출력별 인스턴스 대신 공통 인스턴스를 우선 사용한다. 볼륨과 음소거 요청은 native QML audio 속성으로 전달하고 같은 sink의 관측값을 제한 시간 동안 확인한다(서버의 별도 ACK는 아니다). 요청 후 CLI 재시도는 없다. BlueZ 목록이 살아 있으면 bt-list는 새 프로세스를 시작하지 않으며, Wi-Fi 이벤트가 살아 있으면 idle glance Python 호출을 생략한다. 전체 조회에서는 live sound의 wpctl 호출도 생략한다. 실제 CPU/메모리 절감량은 아직 측정 전이다.
 
 격리된 D-Bus 회귀 테스트를 저장된 Wi-Fi 연결, 페어링된 BlueZ 기기 및 전원 프로필까지 확대했다. 실제 서비스 대신 메모리의 fixture만 변경하며 중복 대상/미등록 기기/미지원 전원 프로필은 호출하지 않는지 검증한다.
+
+### Plasma 전용 helper 경계
+
+명시적 독립 모드에서는 bridge.py가 창 목록·활성화·닫기, KDE 홈/단축키, 시스템 설정, Plasma 알림 소유권 전환과 plasmanotifyrc 변경을 직접 호출해도 거절한다. KWin 독립 모드에도 같은 경계가 적용되며, 창 제어는 Rust 어댑터를 사용한다. KWin 자체의 선택형 창 배치, ScreenSaver, Spectacle 지원은 유지한다.
+
+환경 점검은 독립 모드에 불필요한 Plasma 설정 명령·알림 소유권·단축키를 검사하지 않는다. 일반 Wayland 후보는 swaylock과 grim/slurp를 확인하며 KWin의 기본 잠금은 기존 ScreenSaver 서비스, 명시적인 swaylock 선택은 해당 명령을 점검한다. 다음처럼 현재 독립 세션에서 점검할 수 있다 (KWin 이외 후보는 실제 backend 이름으로 바꾼다).
+
+    MARSHMALLOW_STANDALONE=1 MARSHMALLOW_COMPOSITOR=niri sh companion-shell/start.sh --doctor
+
+독립 사진 색 추천과 배경 사진 선택에는 선택형 Zenity를 사용한다. 사진 색 추출에는 Pillow도 필요하다. Plasma의 KDialog 경로는 유지하며, 독립 실행 실패 알림은 notify-send 또는 stderr를 사용한다. 실제 비-Plasma Wayland에서 파일 선택 창의 포커스 및 창 배치는 별도 검증해야 한다.
