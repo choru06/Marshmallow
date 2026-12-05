@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "SessionExtrasLogic.js" as Logic
 
 // Clipboard history, the input candidate window and live window previews.
 // Power mode and "화면 켜 두기" live once, in the control center's 지금 tier.
@@ -11,12 +12,39 @@ Group {
     required property var extras
     property string artwork: ""
     property var stateModel: null
-    function togglePin(value, keyboardFocus) {
-        extras.togglePin(value);
-        if (keyboardFocus) Qt.callLater(() => {
-            const row = records.itemAt(records.model.indexOf(value));
-            if (row) row.pinButton.forceActiveFocus(Qt.TabFocusReason);
+    property bool pinnedOnly: false
+    readonly property bool compact: width < 360 || theme.typeScale.control > 18
+    readonly property var visibleHistory: extras.recording
+        ? Logic.filterHistory(extras.clipboardHistory, filter.text, pinnedOnly) : []
+    function focusEntry(value, action) {
+        Qt.callLater(() => {
+            const index = card.visibleHistory.indexOf(value);
+            const row = index < 0 ? null : records.itemAt(index);
+            if (row) {
+                if (action === "pin") row.pinButton.forceActiveFocus(Qt.TabFocusReason);
+                else row.copyButton.forceActiveFocus(Qt.TabFocusReason);
+            } else if (filter.visible) filter.forceActiveFocus(Qt.TabFocusReason);
+            else recordingToggle.forceActiveFocus(Qt.TabFocusReason);
         });
+    }
+    function togglePin(value, keyboardFocus) {
+        const next = Logic.nextAfterRemoval(visibleHistory, value);
+        extras.togglePin(value);
+        if (keyboardFocus) focusEntry(visibleHistory.includes(value) ? value : next,
+                                      visibleHistory.includes(value) ? "pin" : "copy");
+    }
+    function removeEntry(value, keyboardFocus) {
+        const next = Logic.nextAfterRemoval(visibleHistory, value);
+        extras.forgetText(value);
+        if (keyboardFocus) focusEntry(next, "copy");
+    }
+    function resetFilter() {
+        filter.clear();
+        pinnedOnly = false;
+    }
+    Connections {
+        target: card.extras
+        function onRecordingChanged() { if (!card.extras.recording) card.resetFilter(); }
     }
     ColumnLayout {
         Layout.fillWidth: true
@@ -30,10 +58,12 @@ Group {
             text: "켜 둔 동안 최근 텍스트 " + card.extras.historyLimit + "개까지 메모리에만 보관하고, "
                 + card.extras.pinLimit + "개까지 고정할 수 있습니다. 비밀번호를 복사하기 전에는 기록을 끄세요."
         }
-        RowLayout {
+        GridLayout {
             Layout.fillWidth: true
             visible: !card.extras.recording
-            spacing: 4
+            columns: card.compact ? 2 : 4
+            columnSpacing: 4
+            rowSpacing: 4
             Repeater {
                 model: [[15, "15분"], [30, "30분"], [60, "1시간"], [0, "계속"]]
                 TouchButton {
@@ -59,6 +89,7 @@ Group {
             text: "약 " + card.extras.recordingRemaining + "분 뒤 기록을 멈추고 지웁니다."
         }
         TouchButton {
+            id: recordingToggle
             objectName: "clipboardRecordingToggle"
             theme: card.theme
             Layout.fillWidth: true
@@ -71,22 +102,84 @@ Group {
         RowLayout {
             Layout.fillWidth: true
             visible: card.extras.recording
-            TextField {
+            spacing: 4
+            ToolField {
                 id: filter
+                objectName: "clipboardSearch"
+                theme: card.theme
+                Layout.minimumWidth: 48
                 Layout.fillWidth: true
                 placeholderText: "기록 검색"
-                font.family: card.theme.fontFamily
+                label: "클립보드 기록 검색"
                 maximumLength: 128
-                Accessible.name: "클립보드 기록 검색"
-                onVisibleChanged: if (!visible) text = ""
+                onVisibleChanged: if (!visible) card.resetFilter()
+                Keys.onEscapePressed: event => {
+                    if (!text.length && !card.pinnedOnly) { event.accepted = false; return; }
+                    card.resetFilter();
+                    event.accepted = true;
+                }
+            }
+            TouchButton {
+                objectName: "clipboardClearSearch"
+                theme: card.theme
+                Layout.preferredWidth: 48
+                symbol: "window-close"
+                label: "검색어 지우기"
+                visible: filter.text.length > 0
+                onClicked: { filter.clear(); filter.forceActiveFocus(Qt.OtherFocusReason); }
+            }
+        }
+        GridLayout {
+            Layout.fillWidth: true
+            visible: card.extras.recording
+            columns: card.compact ? 1 : 2
+            columnSpacing: 4
+            rowSpacing: 4
+            TouchButton {
+                objectName: "clipboardPinnedOnly"
+                theme: card.theme
+                Layout.fillWidth: true
+                text: card.pinnedOnly ? "전체 기록 보기" : "고정한 기록만"
+                accent: card.pinnedOnly
+                Accessible.role: Accessible.CheckBox
+                Accessible.checkable: true
+                Accessible.checked: card.pinnedOnly
+                onClicked: card.pinnedOnly = !card.pinnedOnly
             }
             TouchButton {
                 objectName: "clipboardClearHistory"
                 theme: card.theme
-                text: "지우기"
+                Layout.fillWidth: true
+                text: "모든 기록 지우기"
                 enabled: card.extras.history.length > 0
-                onClicked: card.extras.clearHistory()
+                onClicked: {
+                    const keyboard = visualFocus;
+                    card.extras.clearHistory();
+                    if (keyboard) filter.forceActiveFocus(Qt.TabFocusReason);
+                }
             }
+        }
+        ToolLabel {
+            objectName: "clipboardResultCount"
+            theme: card.theme
+            visible: card.extras.recordingReady
+            text: card.visibleHistory.length + "개 / 전체 " + card.extras.history.length + "개"
+        }
+        ToolLabel {
+            objectName: "clipboardEmptyState"
+            theme: card.theme
+            visible: card.extras.recordingReady && card.visibleHistory.length === 0
+            text: card.extras.history.length === 0 ? "복사한 텍스트가 여기에 나타납니다."
+                : card.pinnedOnly && !filter.text.trim() ? "고정한 기록이 없습니다." : "검색 결과가 없습니다."
+        }
+        TouchButton {
+            objectName: "clipboardResetFilter"
+            theme: card.theme
+            Layout.fillWidth: true
+            visible: card.extras.recordingReady && card.visibleHistory.length === 0
+                && (filter.text.length > 0 || card.pinnedOnly)
+            text: "전체 기록 보기"
+            onClicked: { card.resetFilter(); filter.forceActiveFocus(Qt.OtherFocusReason); }
         }
         ToolLabel {
             theme: card.theme
@@ -112,17 +205,19 @@ Group {
         }
         Repeater {
             id: records
-            model: card.extras.recording ? card.extras.history.filter(value =>
-                value.toLowerCase().includes(filter.text.toLowerCase())) : []
-            RowLayout {
+            model: card.visibleHistory
+            ColumnLayout {
                 id: record
+                objectName: "clipboardRecord"
                 required property string modelData
                 readonly property string preview: modelData.replace(/\s+/g, " ").slice(0, 100)
                 readonly property bool pinned: card.extras.pinnedHistory.includes(modelData)
                 property alias pinButton: pin
+                property alias copyButton: copyEntry
                 Layout.fillWidth: true
                 spacing: 4
                 TouchButton {
+                    id: copyEntry
                     objectName: "clipboardCopyEntry"
                     theme: card.theme
                     Layout.fillWidth: true
@@ -130,32 +225,45 @@ Group {
                     label: "클립보드 항목 복사: " + text
                     onClicked: card.extras.copy(record.modelData)
                 }
-                TouchButton {
-                    id: pin
-                    objectName: "clipboardPinEntry"
-                    theme: card.theme
-                    text: record.pinned ? "고정 해제" : "고정"
-                    label: text + ": " + record.preview
-                    accent: record.pinned
-                    enabled: record.pinned || card.extras.pinnedHistory.length < card.extras.pinLimit
-                    Accessible.role: Accessible.CheckBox
-                    Accessible.checkable: true
-                    Accessible.checked: record.pinned
-                    onClicked: card.togglePin(record.modelData, visualFocus)
-                }
-                TouchButton {
-                    theme: card.theme
-                    visible: card.extras.automaticPaste && !!card.stateModel && typeof card.stateModel.pastePrevious === "function"
-                    text: "붙여넣기"
-                    label: "이전 창에 붙여넣기"
-                    onClicked: card.stateModel.pastePrevious(record.modelData)
-                }
-                TouchButton {
-                    theme: card.theme
-                    Layout.preferredWidth: 48
-                    symbol: "window-close"
-                    label: "이 기록만 지우기"
-                    onClicked: card.extras.forgetText(record.modelData)
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: card.compact ? 2 : 3
+                    columnSpacing: 4
+                    rowSpacing: 4
+                    TouchButton {
+                        id: pin
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        objectName: "clipboardPinEntry"
+                        theme: card.theme
+                        text: record.pinned ? "고정 해제" : "고정"
+                        label: text + ": " + record.preview
+                        accent: record.pinned
+                        enabled: record.pinned || card.extras.pinnedHistory.length < card.extras.pinLimit
+                        Accessible.role: Accessible.CheckBox
+                        Accessible.checkable: true
+                        Accessible.checked: record.pinned
+                        onClicked: card.togglePin(record.modelData, visualFocus)
+                    }
+                    TouchButton {
+                        objectName: "clipboardPasteEntry"
+                        theme: card.theme
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        visible: card.extras.automaticPaste && !!card.stateModel && typeof card.stateModel.pastePrevious === "function"
+                        text: "붙여넣기"
+                        label: "이전 창에 붙여넣기"
+                        onClicked: card.stateModel.pastePrevious(record.modelData)
+                    }
+                    TouchButton {
+                        objectName: "clipboardDeleteEntry"
+                        theme: card.theme
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        symbol: "window-close"
+                        label: "이 기록만 지우기: " + record.preview
+                        onClicked: card.removeEntry(record.modelData, visualFocus)
+                    }
                 }
             }
         }
