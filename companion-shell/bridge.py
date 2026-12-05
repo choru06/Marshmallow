@@ -616,6 +616,27 @@ def shell_notifications():
         return False
 
 
+def home_storage():
+    """Report the filesystem containing the user's home, not every mount.
+    f_bavail excludes space reserved from unprivileged users; f_bfree does not.
+    No directory walk, path, device name, privileged operation or file change.
+    """
+    try:
+        home = Path.home()
+        if not home.is_absolute():
+            raise ValueError("Relative home")
+        info = os.statvfs(home)
+        block_size = info.f_frsize or info.f_bsize
+        total = info.f_blocks * block_size
+        available = info.f_bavail * block_size
+        # The JSON consumer uses JavaScript safe integers.
+        if not (block_size > 0 and 0 <= available <= total <= 2**53 - 1 and total > 0):
+            raise ValueError("Invalid capacity")
+    except (OSError, RuntimeError, ValueError) as error:
+        raise BridgeError("storage-unavailable", "저장 공간을 확인하지 못했습니다. 다시 확인하세요.") from error
+    return {"total": total, "available": available}
+
+
 def status(skip=()):
     # Each probe is a separate CLI with its own 4 s limit. bluetoothctl waits
     # for a missing bluetoothd and nmcli for a stopped NetworkManager, so run
@@ -978,6 +999,8 @@ def main(args):
     if args == ["capture-check"]:
         # The capture panel re-checks after an install without the full, slower probe.
         return {"capture": capture_available()}
+    if args == ["storage"]:
+        return home_storage()
     if args == ["status"]:
         return status()
     if args and args[0] in ("status-live", "glance-live"):
