@@ -53,8 +53,14 @@ ColumnLayout {
         property var submittedValue: null
         property string saveError: ""
         readonly property bool submitting: submittedValue !== null
+        readonly property var savedValue: settings.options[optionKey]
         readonly property bool conflicted: dirty && !submitting
-            && String(settings.options[optionKey]) !== draftBase
+            && String(savedValue) !== draftBase
+        // A rejected, idle draft has never been submitted. A newer value
+        // from undo/import/another screen should replace that stale error.
+        // Do not discard a valid draft or a failed save, even out of focus.
+        onSavedValueChanged: if (dirty && rejected && !activeFocus && !submitting && !saveError)
+            discardDraft()
         readonly property string writeStatus: submitting ? "저장 중…"
             : conflicted ? "다른 곳에서 값이 바뀌었습니다. Esc로 현재 값 불러오기."
             : saveError
@@ -74,7 +80,7 @@ ColumnLayout {
         leftPadding: 12
         rightPadding: 12
         Binding on text {
-            value: String(settings.options[field.optionKey])
+            value: String(field.savedValue)
             when: !field.dirty
             restoreMode: Binding.RestoreNone
         }

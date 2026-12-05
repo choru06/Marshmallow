@@ -612,6 +612,47 @@ Item {
             compare(date.text, "2029-12-31");
             verify(!date.dirty && !date.conflicted && !status.visible);
         }
+        function test_widget_rejected_idle_draft_follows_external_change_but_failed_write_stays() {
+            showCards(["dday"]);
+            theme.ddayDate = "2028-02-29";
+            const settings = createTemporaryObject(widgetSettings, root, {theme: theme});
+            verify(settings !== null);
+            const date = findChild(settings, "widgetDdayDate");
+            const title = findChild(settings, "widgetDdayTitle");
+            date.forceActiveFocus();
+            date.selectAll();
+            for (const key of "2027/2/29") keyClick(key);
+            keyClick(Qt.Key_Return);
+            verify(date.rejected);
+            title.forceActiveFocus();
+            theme.setOption("ddayDate", "2030-01-01");
+            tryCompare(date, "text", "2030-01-01");
+            verify(!date.dirty && !date.rejected);
+            date.forceActiveFocus();
+            date.selectAll();
+            keyClick("2");
+            theme.setOption("ddayDate", "2031-01-01");
+            compare(date.text, "2");
+            verify(date.conflicted);
+            keyClick(Qt.Key_Escape);
+            compare(date.text, "2031-01-01");
+
+            theme.holdDdayWrites = true;
+            date.selectAll();
+            for (const key of "2032-02-29") keyClick(key);
+            keyClick(Qt.Key_Return);
+            verify(date.submitting);
+            title.forceActiveFocus();
+            theme.finishDdayWrite(false);
+            tryVerify(() => !date.submitting && date.saveError !== "");
+            theme.ddayDate = "2033-01-01";
+            compare(date.text, "2032-02-29");
+            verify(date.dirty && date.conflicted);
+            date.forceActiveFocus();
+            keyClick(Qt.Key_Escape);
+            compare(date.text, "2033-01-01");
+            verify(!date.dirty && !date.conflicted);
+        }
         function test_settings_show_inline_fields_and_save_valid_values() {
             showCards(["dday", "habit"]);
             const settings = createTemporaryObject(widgetSettings, root, {theme: theme});
