@@ -86,7 +86,7 @@ for file in DdayWidget.qml HabitWidget.qml ShortcutsWidget.qml SystemWidget.qml 
             app-icons/AppIcons.qml app-icons/qmldir app-icons/originals.py \
             BridgeProcess.qml DeviceState.qml AudioPrivacyState.qml AudioPrivacyLogic.js NotifierState.qml PairingPanel.qml \
             window-state/WindowStateLogic.js \
-            standalone/StandaloneWindowMonitor.qml standalone/IdleInhibitState.qml standalone/ScreenIdleAdapter.qml standalone/StandaloneLogic.js standalone/backend.py standalone/daemon.py standalone/gesture.sh standalone/session_profile.py standalone/session_diagnostics.py standalone/session_supervisor.py standalone/outputctl.py \
+            standalone/StandaloneWindowMonitor.qml standalone/IdleInhibitState.qml standalone/ScreenIdleAdapter.qml standalone/StandaloneLogic.js standalone/WorkspacePresetState.qml standalone/WorkspacePresetLogic.js standalone/backend.py standalone/daemon.py standalone/gesture.sh standalone/session_profile.py standalone/session_diagnostics.py standalone/session_supervisor.py standalone/outputctl.py \
             pairing/backend/pairctl.py pairing/backend/windowpair.js \
             AppLab.qml AppLabState.qml AppLabTransport.qml WeatherSettings.qml WeatherWidget.qml \
             weather/WeatherScene.qml weather/WeatherProvider.qml weather/WeatherLogic.js weather/AnimatedWallpaper.qml \
