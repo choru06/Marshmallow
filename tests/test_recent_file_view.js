@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const load = require('./qml_js_loader.js');
-const { visibleRows, folderChoices, copyValue, extensionOf, extensionChoices, retainedExpandedId, toggleExpandedId } = load('RecentFileView.js');
+const { visibleRows, folderChoices, copyValue, extensionOf, extensionChoices, retainedExpandedId, toggleExpandedId, validProperties, formatSize, retainPropertiesId } = load('RecentFileView.js');
 const rows = [
     {id: '1', name: 'Zulu.blend', folder: '/home/user/Work', canOpen: true},
     {id: '2', name: 'alpha.txt', folder: '/home/user/work', canOpen: false},
@@ -108,4 +108,32 @@ test('an expanded row that leaves the visible results cannot reappear expanded',
     assert.equal(retainedExpandedId([], '1'), '');
     assert.equal(toggleExpandedId([], '', '1'), '');
     assert.equal(toggleExpandedId(filtered, '2', 'missing'), '');
+});
+
+
+test('file properties require exact record ID, canonical byte string and valid timestamp', () => {
+    const id = 'a'.repeat(64);
+    const value = {id, sizeBytes: '9223372036854775807', modifiedMs: 1700000000123};
+    assert.equal(validProperties(value, id), true);
+    assert.equal(validProperties({...value, sizeBytes: '0', modifiedMs: -1000}, id), true);
+    for (const sizeBytes of [1, '', '-1', '01', '1e3', '9223372036854775808', '1\n']) {
+        assert.equal(validProperties({...value, sizeBytes}, id), false);
+    }
+    for (const modifiedMs of ['1', NaN, Infinity, 1.5, 8640000000000001]) {
+        assert.equal(validProperties({...value, modifiedMs}, id), false);
+    }
+    assert.equal(validProperties(value, 'b'.repeat(64)), false);
+    assert.equal(validProperties(null, id), false);
+    assert.equal(validProperties({...value, id: ''}, ''), false);
+    assert.equal(formatSize('9223372036854775807'), '9,223,372,036,854,775,807 B');
+    assert.equal(formatSize('0'), '0 B');
+});
+
+test('properties are retained only while the requested record and its details remain visible', () => {
+    assert.equal(retainPropertiesId(rows, '2', false, ''), '2');
+    assert.equal(retainPropertiesId(rows, '2', true, '2'), '2');
+    assert.equal(retainPropertiesId(rows, '2', true, '1'), '');
+    assert.equal(retainPropertiesId(rows, '2', true, ''), '');
+    assert.equal(retainPropertiesId(rows.filter(row => row.id !== '2'), '2', false, ''), '');
+    assert.equal(retainPropertiesId([], '2', false, ''), '');
 });

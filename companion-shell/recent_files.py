@@ -84,7 +84,7 @@ def date_of(bookmark):
     return 0
 
 
-def entries(path):
+def entries(path, *, properties_key=None):
     records = {}
     private = set()
     for item in read_bookmarks(path):
@@ -100,13 +100,18 @@ def entries(path):
         if target in private:
             continue
         try:
-            mode = target.lstat().st_mode
+            info = target.lstat()
+            mode = info.st_mode
             if not stat.S_ISREG(mode) or not os.access(target, os.R_OK):
                 continue
             uri = target.as_uri()
             key = hashlib.sha256(uri.encode('utf-8')).hexdigest()
             can_open = not mode & 0o111 and target.suffix.casefold() not in UNSAFE_SUFFIXES
-            rows.append(({'id': key, 'name': target.name, 'folder': str(target.parent), 'canOpen': can_open}, target))
+            row = {'id': key, 'name': target.name, 'folder': str(target.parent), 'canOpen': can_open}
+            if key == properties_key:
+                row['sizeBytes'] = str(info.st_size)
+                row['modifiedMs'] = info.st_mtime_ns // 1_000_000
+            rows.append((row, target))
         except (OSError, UnicodeError, ValueError):
             continue
         if len(rows) == LIMIT:
@@ -129,10 +134,21 @@ def resolve(path, key, kind):
     raise RecentError('파일이나 기록이 바뀌었습니다. 목록을 새로 고치세요.')
 
 
+def properties(path, key):
+    if not isinstance(key, str) or not re.fullmatch(r'[0-9a-f]{64}', key):
+        raise RecentError('최근 파일을 다시 선택하세요.')
+    for row, _ in entries(path, properties_key=key):
+        if row['id'] == key:
+            return {field: row[field] for field in ('id', 'sizeBytes', 'modifiedMs')}
+    raise RecentError('파일이나 기록이 바뀌었습니다. 목록을 새로 고치세요.')
+
+
 def main(args):
     path = database(os.environ)
     if args == ['list']:
         return {'rows': list_recent(path)}
+    if len(args) == 2 and args[0] == 'properties':
+        return properties(path, args[1])
     if len(args) == 3 and args[0] == 'resolve':
         return {'uri': resolve(path, args[1], args[2])}
     raise RecentError('최근 파일 요청을 확인하세요.')
