@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Dialogs as NativeDialogs
 import QtQuick.Layouts
 import Marshmallow.Kit 1.0
 
@@ -26,6 +27,7 @@ MallowWindow {
     // Destination waiting on the unsaved-changes dialog; "" means a new note.
     property string pendingId: ""
     readonly property bool dialogOpen: switchDialog.visible || closeDialog.visible || trashDialog.visible
+        || backupDialog.visible || exportDialog.visible || importDialog.visible
     readonly property bool composing: titleField.inputMethodComposing || editor.inputMethodComposing
     readonly property bool dirty: selected && !noteTrashed &&
         (composing || titleField.text !== originalTitle || editor.text !== originalBody)
@@ -152,6 +154,20 @@ MallowWindow {
         editor.text = originalBody
         statusText = qsTr("저장하지 않은 변경을 취소했습니다.")
     }
+    function exportBackup(url) {
+        const result = host.exportNotes(url)
+        statusText = result.ok ? qsTr("메모 %1개를 백업했습니다.").arg(result.value) : result.error
+    }
+    function importBackup(url) {
+        const result = host.importNotes(url)
+        if (!result.ok) {
+            statusText = result.error
+            return
+        }
+        statusText = qsTr("%1개 추가 · 기존 %2개 건너뜀").arg(result.value.added).arg(result.value.skipped)
+        // Refresh only the list. Even a dirty editor keeps its identity and text.
+        refresh()
+    }
     function setPin(pinned) {
         if (!selected || !noteId || noteTrashed || dirty || composing) return
         const result = host.pinNote(noteId, revision, pinned)
@@ -254,6 +270,53 @@ MallowWindow {
         message: qsTr("휴지통에서 언제든지 복원할 수 있습니다.")
         confirmationText: qsTr("이동")
         onAccepted: root.setTrash(true)
+    }
+
+    MallowConfirmDialog {
+        id: backupDialog
+        objectName: "notesBackupDialog"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(420, parent.width - 32)
+        theme: root.theme
+        title: qsTr("메모 백업 및 복원")
+        message: qsTr("저장된 메모와 휴지통을 평문 JSON 파일로 내보냅니다. 미저장 초안은 포함하지 않습니다. 가져올 때 기존 메모는 덮어쓰지 않습니다. 백업은 안전한 장소에 보관하세요.")
+        confirmationText: qsTr("백업 파일 저장")
+        cancelText: qsTr("닫기")
+        contentItem: ColumnLayout {
+            spacing: 12
+            MallowLabel {
+                theme: root.theme
+                text: backupDialog.message
+                Layout.fillWidth: true
+            }
+            MallowButton {
+                objectName: "importNotesBackup"
+                theme: root.theme
+                text: qsTr("백업에서 가져오기")
+                Layout.fillWidth: true
+                onClicked: {
+                    backupDialog.close()
+                    Qt.callLater(() => importDialog.open())
+                }
+            }
+        }
+        onAccepted: Qt.callLater(() => exportDialog.open())
+    }
+    NativeDialogs.FileDialog {
+        id: exportDialog
+        title: qsTr("새 메모 백업 파일 저장")
+        fileMode: NativeDialogs.FileDialog.SaveFile
+        nameFilters: [qsTr("JSON 파일 (*.json)")]
+        defaultSuffix: "json"
+        onAccepted: root.exportBackup(selectedFile)
+    }
+    NativeDialogs.FileDialog {
+        id: importDialog
+        title: qsTr("복원할 메모 백업 선택")
+        fileMode: NativeDialogs.FileDialog.OpenFile
+        nameFilters: [qsTr("JSON 파일 (*.json)")]
+        onAccepted: root.importBackup(selectedFile)
     }
 
     Shortcut {
@@ -458,11 +521,25 @@ MallowWindow {
                             Layout.fillWidth: true
                             onClicked: pane.detailSelected = true
                         }
-                        MallowButton {
-                            theme: root.theme
-                            text: qsTr("목록 새로고침")
+                        RowLayout {
                             Layout.fillWidth: true
-                            onClicked: root.refresh()
+                            spacing: 8
+                            MallowButton {
+                                theme: root.theme
+                                text: qsTr("새로고침")
+                                Accessible.name: qsTr("메모 목록 새로고침")
+                                Layout.fillWidth: true
+                                onClicked: root.refresh()
+                            }
+                            MallowButton {
+                                theme: root.theme
+                                objectName: "openNotesBackup"
+                                text: qsTr("백업")
+                                Accessible.name: qsTr("메모 백업 및 복원")
+                                Layout.fillWidth: true
+                                enabled: root.host.notesAvailable
+                                onClicked: backupDialog.open()
+                            }
                         }
                     }
                 }
