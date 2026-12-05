@@ -305,3 +305,10 @@ test('input settings search uses installed modules and exact, distinct navigatio
     assert.equal(logic.settingFocusTarget({module:'arbitrary',focusTarget:'arbitrary'}), '');
     assert.equal(logic.settingFocusTarget({focusTarget:'kcm_keys'}), '');
 });
+
+test('trash navigation uses whole normalized aliases only', () => {
+    for (const query of ['휴지통','삭제한 파일',' TRASH ','ＲＥＣＹＣＬＥ ＢＩＮ'])
+        assert.equal(logic.isTrashQuery(query),true);
+    for (const query of ['휴지','휴지통 비우기','trash empty','trash:/','/home/trash','설정: 휴지통',''])
+        assert.equal(logic.isTrashQuery(query),false);
+});

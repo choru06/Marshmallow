@@ -121,11 +121,12 @@ Scope {
         function onCompleted(result) {
             const tool = scene.captureTool;
             if (result && result.ok === true && tool.lastCapture) {
-                // Every screen shows the result; any one of them opens the file.
+                // Freeze the exact saved result, not whatever was captured later.
+                const savedPath = result.value.path;
                 scene.showNotice(tool.statusText, {
                     kind: "capture", label: "열기", name: "저장한 스크린샷 열기",
                     run: () => {
-                        scene.captureOpenPending = tool.openLastFile();
+                        scene.captureOpenPending = tool.openCapture("file", savedPath);
                         if (!scene.captureOpenPending)
                             scene.showNotice("지금은 파일을 열 수 없습니다. 캡처 패널에서 다시 시도하세요.");
                     }
@@ -187,6 +188,7 @@ Scope {
     ClipboardPasteGate {
         id: pasteGate
         allowed: !!scene.sessionExtras && scene.sessionExtras.automaticPaste && scene.sessionExtras.recording
+        eligibleValues: scene.sessionExtras ? scene.sessionExtras.history : []
         activeKey: scene.taskMonitor ? String(scene.taskMonitor.activeKey || "") : ""
         shellFocused: scene.shellFocused || scene.shellHeld
         onMessageChanged: if (message) scene.showNotice(message)
@@ -412,7 +414,7 @@ Scope {
                                          : !!device && !!device.dnd && device.dnd.enabled === true
     // Device, network and audio verbs: each keeps the control center open and
     // hands its (possibly partial) answer to DeviceState for every output.
-    readonly property var deviceVerbs: ["sound", "volume", "brightness", "wifi", "bluetooth", "dnd", "mic", "mic-volume", "set-sink", "sinks", "wifi-list", "wifi-connect", "bt-list", "bt-connect", "bt-disconnect", "power-profile"]
+    readonly property var deviceVerbs: ["sound", "volume", "brightness", "wifi", "bluetooth", "dnd", "mic", "mic-volume", "set-sink", "sinks", "wifi-list", "wifi-connect", "wifi-join-open", "bt-list", "bt-connect", "bt-disconnect", "power-profile"]
     readonly property var runningIds: standaloneMonitor ? taskMonitor.appIds : windowState.item && windowState.item.appIds ? windowState.item.appIds : []
     // Pinned apps first, then other apps that have a window open. The dock
     // shows ten icons and counts the rest on its "+N" button.
@@ -484,6 +486,7 @@ Scope {
     readonly property bool charging: scene.batteryState !== null && scene.batteryState.present === true && scene.batteryState.plugged === true
     property string windowMessage: ""
     property string actionMessage: ""
+    signal wifiOpenJoinFinished(bool ok, string message)
     readonly property string helper: Quickshell.shellPath("bridge.py")
     readonly property bool dockPinned: theme.dockAutoHide === false
     // Apps with a window asking for attention. Plasma's task model reports
@@ -1191,8 +1194,9 @@ Scope {
                 actionMessage = "창 작업을 시작할 수 없습니다.";
             return;
         }
-        // Power/session operations must never be queued for later delivery.
-        if (standaloneMode && verb === "session") {
+        // A session action is a time-sensitive user decision, in Plasma too.
+        // Never deliver it after a preceding volume/brightness/window action.
+        if (verb === "session") {
             if (action.running || action.mutationToken || actionQueue.length > 0 || deviceState.mutationBusy) {
                 actionMessage = "앞선 작업을 마친 뒤 다시 시도하세요.";
                 return false;
@@ -1448,6 +1452,7 @@ Scope {
                 scene.actionQueue = scene.actionQueue.filter(keep);
                 scene.page = "";
             }
+            if (verb === "wifi-join-open") scene.wifiOpenJoinFinished(result.ok, result.ok ? "" : result.message || "");
             Qt.callLater(scene.nextAction);
         }
     }

@@ -11,7 +11,36 @@ MallowWindow {
     readonly property string answer: host.calculator.answer
     readonly property string errorText: host.calculator.error
     property string copyStatus: ""
-    onClosing: host.disableAssistant()
+    onClosing: {
+        host.disableAssistant()
+        host.clearCalculationHistory()
+    }
+    CalculatorHistory {
+        id: historyDialog
+        parent: Overlay.overlay
+        theme: root.theme
+        entries: root.host.calculationHistory
+        onReuseRequested: (entryId, useAnswer) => {
+            if (root.host.reuseCalculation(entryId, useAnswer)) {
+                historyDialog.restoreInputFocus = true
+                historyDialog.close()
+            }
+        }
+        onClearRequested: root.host.clearCalculationHistory()
+        onClosed: {
+            const reuse = historyDialog.restoreInputFocus
+            historyDialog.restoreInputFocus = false
+            Qt.callLater(() => {
+                if (!root.visible || historyDialog.visible) return
+                if (reuse) {
+                    expression.forceActiveFocus()
+                    expression.cursorPosition = expression.text.length
+                } else {
+                    historyButton.forceActiveFocus()
+                }
+            })
+        }
+    }
     // Feedback describes the previous result only.
     onAnswerChanged: copyStatus = ""
 
@@ -75,6 +104,15 @@ MallowWindow {
                     objectName: "copyFeedback"
                     visible: text.length > 0
                     text: root.copyStatus
+                }
+                MallowButton {
+                    id: historyButton
+                    objectName: "openCalculationHistory"
+                    theme: root.theme
+                    text: qsTr("기록")
+                    Accessible.name: qsTr("계산 기록 열기")
+                    enabled: !expression.inputMethodComposing
+                    onClicked: historyDialog.open()
                 }
             }
             MallowCard {

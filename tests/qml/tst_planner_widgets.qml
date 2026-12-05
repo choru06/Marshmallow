@@ -58,6 +58,9 @@ Item {
             store.persistedText = "";
             tasks.pendingAdd = "";
             tasks.pendingEditText = "";
+            tasks.pendingClear = [];
+            tasks.clearTarget = [];
+            tasks.rowLimit = 0;
             if (tasks.editId) tasks.finishEdit(false, "");
             tasks.submittedDraft = "";
             tasks.submissionMessage = "";
@@ -427,6 +430,90 @@ Item {
             compare(config.tasks.length, 0);
             compare(entry.text, "두 번째 쓰기의 할 일");
             compare(entry.readOnly, false);
+        }
+        function test_clear_completed_checks_snapshot_and_preserves_other_changes() {
+            config.applyOptions(config.normalized({animationsEnabled: false,
+                tasks: [{id:"a", text:"완료 하나", done:true}, {id:"b", text:"진행", done:false},
+                        {id:"c", text:"완료 둘", done:true}]}));
+            const snapshot = firstScreen.completedSnapshot();
+            verify(secondScreen.rename("a", "완료 하나", "다른 내용"));
+            verify(!firstScreen.clearCompleted(snapshot));
+            compare(firstScreen.items.length, 3);
+            const updated = firstScreen.completedSnapshot();
+            verify(secondScreen.toggle("b"));
+            verify(!firstScreen.clearCompleted(updated));
+            verify(secondScreen.toggle("b"));
+            verify(secondScreen.rename("b", "진행", "새 진행"));
+            const added = secondScreen.add("새 할 일");
+            verify(firstScreen.clearCompleted(updated));
+            compare(firstScreen.items.map(item => item.id).join(","), "b," + added);
+            compare(firstScreen.items[0].text, "새 진행");
+            finishWrites();
+            compare(config.tasks.length, 2);
+            compare(config.tasks[0].done, false);
+            verify(!firstScreen.clearCompleted(updated));
+            verify(!firstScreen.clearCompleted([]));
+        }
+        function test_clear_completed_confirmation_and_failure_retry() {
+            config.applyOptions(config.normalized({animationsEnabled:false, tasksShowCompleted:false,
+                tasks:[{id:"a", text:"완료", done:true}, {id:"b", text:"진행", done:false}]}));
+            root.panel = "tasks";
+            const action = findChild(tasks, "taskClearCompleted");
+            const bar = findChild(tasks, "taskClearConfirmation");
+            tryVerify(() => action.visible && action.enabled && action.height >= 48);
+            entry.text = "새 할 일 초안";
+            action.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(bar.confirming);
+            verify(bar.cancelButton.activeFocus);
+            keyClick(Qt.Key_Escape);
+            verify(!bar.confirming);
+            compare(config.tasks.length, 2);
+            compare(action.activeFocus, true);
+            keyClick(Qt.Key_Return);
+            verify(secondScreen.toggle("b"));
+            tryVerify(() => !bar.confirming);
+            bar.accept();
+            compare(tasks.state.items.length, 2);
+            verify(secondScreen.toggle("b"));
+            finishWrites();
+            action.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            bar.confirmButton.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(tasks.state.items.length, 1);
+            compare(config.tasks.length, 2);
+            verify(tasks.pendingClear.length > 0);
+            store.failSave();
+            tryCompare(tasks, "pendingClear", []);
+            compare(config.tasks.length, 2);
+            verify(tasks.submissionMessage.includes("저장하지 못했습니다"));
+            compare(entry.text, "새 할 일 초안");
+            action.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            bar.confirmButton.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            finishWrites();
+            tryCompare(tasks, "pendingClear", []);
+            compare(config.tasks.length, 1);
+            compare(config.tasks[0].id, "b");
+            compare(entry.text, "새 할 일 초안");
+            compare(tasks.submissionMessage, "완료한 할 일 1개를 정리했습니다.");
+            verify(!action.visible);
+        }
+        function test_clear_completed_not_available_on_desktop_card_or_read_only() {
+            config.applyOptions(config.normalized({animationsEnabled:false,
+                tasks:[{id:"a", text:"완료", done:true}]}));
+            root.panel = "tasks";
+            const action = findChild(tasks, "taskClearCompleted");
+            tasks.rowLimit = 3;
+            verify(!action.visible);
+            tasks.rowLimit = 0;
+            verify(action.visible);
+            config.settingsWritable = false;
+            verify(!action.enabled);
+            verify(!tasks.state.clearCompleted(tasks.state.completedSnapshot()));
+            compare(config.tasks.length, 1);
         }
         function test_task_filter_complete_delete_and_keyboard_focus() {
             config.applyOptions(config.normalized({animationsEnabled: false, tasksShowCompleted: false,

@@ -261,6 +261,20 @@ class CaptureTests(unittest.TestCase):
             capture.open_result("file", target.name)
         spawn.assert_not_called()
 
+    def test_open_path_refuses_same_basename_in_changed_folder(self):
+        target = self.make_result()
+        spawn = self.patch(capture, "spawn_opener", return_value=4321)
+        self.patch(capture.os, "waitpid", return_value=(4321, 0))
+        for kind, expected in (("file", target), ("folder", target.parent)):
+            capture.main(["open-path", kind, str(target)])
+            self.assertEqual(spawn.call_args.args[0], ["/usr/bin/xdg-open", expected.as_uri()])
+        spawn.reset_mock()
+        for kind in ("file", "folder"):
+            for wrong in (str(target.parent.parent / target.name), target.name, str(target.parent / "other.png")):
+                with self.subTest(kind=kind, wrong=wrong), self.assertRaises(capture.CaptureError):
+                    capture.main(["open-path", kind, wrong])
+        spawn.assert_not_called()
+
     def test_copy_image_sends_only_validated_png_bytes_to_wl_copy(self):
         target = self.make_result()
 
@@ -468,7 +482,8 @@ class ScreenWiringTests(unittest.TestCase):
         # The success notice carries a one-tap action that opens the saved file.
         self.assertIn("result.ok === true && tool.lastCapture", handler)
         self.assertIn('label: "열기"', handler)
-        self.assertIn("tool.openLastFile()", handler)
+        self.assertIn("const savedPath = result.value.path;", handler)
+        self.assertIn('tool.openCapture("file", savedPath)', handler)
         # Each output's island gets the action and reports a tap back.
         island = self.source[self.source.index("        Island {\n            id: island"):]
         island = island[:island.index("\n        }\n")]

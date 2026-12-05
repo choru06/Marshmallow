@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const source = fs.readFileSync(path.join(__dirname, "../companion-shell/SessionExtrasLogic.js"), "utf8").replace(/^\.pragma library\s*$/m, "");
-const logic = vm.runInNewContext(source + "\n({addText, togglePin, historyLimit, pinLimit, validPower, validPalette, paletteOptions})");
+const logic = vm.runInNewContext(source + "\n({addText, togglePin, historyLimit, pinLimit, validPower, validPalette, paletteOptions, filterHistory, nextAfterRemoval})");
 test("clipboard history is bounded, deduplicated and ignores invalid inputs", () => {
     let history = [];
     for (let i = 0; i < 60; i++) history = logic.addText(history, "item " + i);
@@ -50,4 +50,74 @@ test("palette alternatives are capped, validated and deduplicated", () => {
     assert.equal(result[1].accent, "#113355");
     assert.equal(logic.paletteOptions({accent: "bad", tint: "#ffffff"}).length, 0);
     assert.equal(logic.paletteOptions({...primary, alternatives: [other, other, other, other]}).length, 1);
+});
+
+test("clipboard search matches all words, normalizes Unicode and preserves original values", () => {
+    const history = {"pinned":["내일 오전 회의","한글"],"recent":["회의\n내일","foo\nBAR","다른 기록"]};
+    const original = JSON.stringify(history);
+    for (const entry of [
+    {
+        "query": "회의  내일",
+        "pinnedOnly": false,
+        "expect": [
+            "내일 오전 회의",
+            "회의\n내일"
+        ]
+    },
+    {
+        "query": "ＦＯＯ bar",
+        "pinnedOnly": false,
+        "expect": [
+            "foo\nBAR"
+        ]
+    },
+    {
+        "query": "한글",
+        "pinnedOnly": false,
+        "expect": [
+            "한글"
+        ]
+    },
+    {
+        "query": "",
+        "pinnedOnly": true,
+        "expect": [
+            "내일 오전 회의",
+            "한글"
+        ]
+    },
+    {
+        "query": "  \n\t",
+        "pinnedOnly": false,
+        "expect": [
+            "내일 오전 회의",
+            "한글",
+            "회의\n내일",
+            "foo\nBAR",
+            "다른 기록"
+        ]
+    },
+    {
+        "query": "없는 값",
+        "pinnedOnly": false,
+        "expect": []
+    },
+    {
+        "query": "내일 회의",
+        "pinnedOnly": true,
+        "expect": [
+            "내일 오전 회의"
+        ]
+    }
+]) {
+        assert.deepEqual(Array.from(logic.filterHistory(history, entry.query, entry.pinnedOnly)), entry.expect, entry.query);
+    }
+    assert.equal(JSON.stringify(history), original);
+});
+test("clipboard deletion chooses a surviving neighbor without changing the list", () => {
+    for (const [values, removed, expected] of [[["a","b","c"],"b","c"],[["a","b"],"b","a"],[["a"],"a",""],[["a"],"missing",""]]) {
+        const original = values.slice();
+        assert.equal(logic.nextAfterRemoval(values, removed), expected);
+        assert.deepEqual(values, original);
+    }
 });

@@ -157,6 +157,53 @@ Item {
             verify(!child("dateReverseOffset").enabled);
             verify(!child("dateCopyResult").enabled);
         }
+        function test_calendar_month_year_week_offsets_and_mode_roundtrip() {
+            create(dateComponent);
+            replaceText(child("dateStart"), "2024-01-31");
+            replaceText(child("dateOffset"), "1");
+            const unit = child("dateOffsetUnit");
+            unit.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            compare(unit.currentValue, "week");
+            compare(CivilDate.formatIso(widget.shiftedDate), "2024-02-07");
+            keyClick(Qt.Key_Down);
+            compare(unit.currentValue, "month");
+            compare(CivilDate.formatIso(widget.shiftedDate), "2024-02-29");
+            verify(child("dateClampNotice").visible);
+            clickVisible(child("dateCopyResult"));
+            compare(copied.signalArguments[0][0], "2024-02-29");
+            replaceText(child("dateOffset"), "2");
+            compare(CivilDate.formatIso(widget.shiftedDate), "2024-03-31");
+            verify(!child("dateClampNotice").visible);
+            replaceText(child("dateStart"), "2024-02-29");
+            replaceText(child("dateOffset"), "1");
+            unit.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            compare(unit.currentValue, "year");
+            compare(CivilDate.formatIso(widget.shiftedDate), "2025-02-28");
+            verify(child("dateClampNotice").visible);
+            compare(widget.periodCount, CivilDate.difference(widget.startDate, widget.endDate));
+            useWeekdays();
+            verify(!unit.visible);
+            compare(CivilDate.formatIso(widget.shiftedDate), "2024-03-01");
+            verify(!child("dateClampNotice").visible);
+            child("dateCountingMode").forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Up);
+            compare(unit.currentValue, "year");
+            compare(child("dateOffset").text, "1");
+            compare(CivilDate.formatIso(widget.shiftedDate), "2025-02-28");
+            replaceText(child("dateStart"), "9999-12-31");
+            compare(widget.shiftedDate, null);
+            verify(!child("dateCopyResult").enabled);
+            clickVisible(child("dateReverseOffset"));
+            compare(CivilDate.formatIso(widget.shiftedDate), "9998-12-31");
+            widget.width = 240; widget.height = 140;
+            const copy = child("dateCopyResult");
+            copy.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => isVisibleInScroll(copy));
+            keyClick(Qt.Key_Space);
+            compare(copied.signalArguments[1][0], "9998-12-31");
+        }
         function test_date_keyboard_swap_and_sign_flip() {
             create(dateComponent, {width: 300, height: 240});
             const swap = child("dateSwap");

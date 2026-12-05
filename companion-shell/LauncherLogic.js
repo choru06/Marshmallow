@@ -366,3 +366,9 @@ function settingFocusTarget(entry) {
         return entry.focusTarget;
     return entry && settingFocusTargets.indexOf(entry.focusTarget) >= 0 ? entry.focusTarget : "";
 }
+
+
+// Trash is a navigation command, never a deletion or empty-trash command.
+function isTrashQuery(text) {
+    return ["휴지통","삭제한 파일","trash","recycle bin"].includes(normalized(text));
+}
