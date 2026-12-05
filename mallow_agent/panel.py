@@ -1,0 +1,378 @@
+"""Optional QML preview host. The normal Quickshell session is untouched."""
+import json
+import re
+import sys
+from pathlib import Path
+
+from PySide6.QtCore import QObject, Property, QProcess, QTimer, QUrl, Signal, Slot
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQml import QQmlApplicationEngine
+
+from .openai_provider import MODEL
+from .protocol import MAX_FRAME, pairs, nonfinite
+
+ROOT = Path(__file__).resolve().parents[1]
+TOKEN = re.compile(r"[A-Za-z0-9_-]{32}")
+MESSAGES = {
+    "credential-unavailable": "키를 읽을 수 없습니다. Secret Service와 키 등록을 확인하세요.",
+    "provider-auth": "인증에 실패했습니다. API 키와 프로젝트 권한을 확인하세요.",
+    "provider-rate-limit": "요청 한도에 도달했습니다. API 계정의 사용 한도를 확인하세요.",
+    "provider-timeout": "응답 시간이 초과되었습니다.",
+    "provider-network": "네트워크 연결에 실패했습니다.",
+    "provider-rejected": "API가 요청을 거부했습니다. 모델 ID와 지원 기능을 확인하세요.",
+    "provider-incomplete": "모델 응답이 완료되지 않았습니다.",
+    "invalid-provider-reply": "응답 형식이 올바르지 않습니다.",
+    "invalid-patch": "지원하지 않는 테마 설정이 포함되어 있습니다.",
+    "invalid-color-mode": "색상 모드가 일치하지 않습니다.",
+    "no-change": "현재 테마와 동일합니다.",
+    "stale-revision": "테마가 변경되었습니다. 새 제안을 요청하세요.",
+    "proposal-unavailable": "제안이 만료되었거나 이미 처리되었습니다.",
+    "nothing-to-undo": "되돌릴 변경 사항이 없습니다.",
+    "invalid-prompt": "입력 내용을 확인하세요.",
+}
+
+
+class AssistantHost(QObject):
+    changed = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._process = QProcess(self)
+        self._process.setProgram(sys.executable)
+        self._process.setWorkingDirectory(str(ROOT))
+        self._process.started.connect(self._started)
+        self._process.readyReadStandardOutput.connect(self._receive)
+        self._process.readyReadStandardError.connect(self._discard_stderr)
+        self._process.errorOccurred.connect(self._process_error)
+        self._process.finished.connect(self._finished)
+        self._process.stateChanged.connect(lambda _: self.changed.emit())
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(lambda: self._stop("응답 시간이 초과되어 세션을 종료했습니다."))
+        self._kill_timer = QTimer(self)
+        self._kill_timer.setSingleShot(True)
+        self._kill_timer.timeout.connect(self._process.kill)
+        self._serial = 0
+        self._status = "오프라인 데모 또는 OpenAI 연결을 선택하세요."
+        self._ready = False
+        self._pending = None
+        self._starting = False
+        self._stopping = False
+        self._buffer = b""
+        self._reply = ""
+        self._theme = {}
+        self._revision = None
+        self._proposal = None
+        self._undo = 0
+        self._provider = "mock"
+
+    @Property(bool, notify=changed)
+    def ready(self):
+        return self._ready
+
+    @Property(bool, notify=changed)
+    def busy(self):
+        return self._starting or self._stopping or self._pending is not None
+
+    @Property(str, notify=changed)
+    def status(self):
+        return self._status
+
+    @Property(str, notify=changed)
+    def reply(self):
+        return self._reply
+
+    @Property(str, notify=changed)
+    def provider(self):
+        return self._provider
+
+    @Property(bool, notify=changed)
+    def hasProposal(self):
+        return self._proposal is not None
+
+    @Property(bool, notify=changed)
+    def canUndo(self):
+        return self._ready and self._undo > 0 and not self.busy and not self.hasProposal
+
+    @Property("QVariantMap", notify=changed)
+    def theme(self):
+        return dict(self._theme)
+
+    @Property("QVariantMap", notify=changed)
+    def diff(self):
+        return {} if self._proposal is None else self._proposal["diff"]
+
+    @Property("QVariantMap", notify=changed)
+    def candidate(self):
+        return {**self._theme, **{key: change["after"] for key, change in self.diff.items()}}
+
+    def _reset(self):
+        self._timer.stop()
+        self._ready = False
+        self._pending = None
+        self._starting = False
+        self._buffer = b""
+        self._reply = ""
+        self._theme = {}
+        self._revision = None
+        self._proposal = None
+        self._undo = 0
+
+    @Slot(str, str)
+    def connectSession(self, provider, model):
+        if self._process.state() != QProcess.ProcessState.NotRunning or self.busy or self.ready:
+            return
+        if provider not in ("mock", "openai") or (provider == "openai" and not MODEL.fullmatch(model)):
+            self._status = "사용 가능한 모델 ID를 입력하세요."
+            self.changed.emit()
+            return
+        self._reset()
+        self._provider = provider
+        args = ["-B", "-m", "mallow_agent"]
+        if provider == "openai":
+            args += ["--openai-model", model]
+        self._process.setArguments(args)
+        self._starting = True
+        self._status = "연결 중…"
+        self._timer.start(8000)
+        self.changed.emit()
+        self._process.start()
+
+    def _started(self):
+        if self._stopping or not self._starting:
+            return
+        self._starting = False
+        self._send("hello")
+
+    def _send(self, op, **fields):
+        if self._pending is not None or self._process.state() != QProcess.ProcessState.Running:
+            self._stop("세션과 연결할 수 없습니다.")
+            return
+        self._serial += 1
+        request_id = str(self._serial)
+        frame = (json.dumps({"version": 1, "id": request_id, "op": op, **fields},
+                            ensure_ascii=True, separators=(",", ":")) + "\n").encode("ascii")
+        if len(frame) > MAX_FRAME:
+            self._stop("요청 크기가 너무 큽니다.")
+            return
+        self._pending = (request_id, op)
+        self._timer.start(45000 if op == "chat" else 8000)
+        self.changed.emit()
+        if self._process.write(frame) != len(frame):
+            self._stop("세션에 요청을 전송하지 못했습니다.")
+
+    @Slot(str)
+    def send(self, prompt):
+        if not self.ready or self.busy or self.hasProposal:
+            return
+        if not prompt.strip() or len(prompt) > 4096:
+            self._status = "1~4096자의 요청을 입력하세요."
+            self.changed.emit()
+            return
+        self._status = "응답 기다리는 중…"
+        self._reply = ""
+        self._send("chat", provider=self._provider, prompt=prompt)
+
+    @Slot()
+    def accept(self):
+        if self.ready and not self.busy and self._proposal is not None:
+            self._send("approval.accept", proposalId=self._proposal["id"], revision=self._revision)
+
+    @Slot()
+    def reject(self):
+        if self.ready and not self.busy and self._proposal is not None:
+            self._send("approval.reject", proposalId=self._proposal["id"])
+
+    @Slot()
+    def undo(self):
+        if self.canUndo:
+            self._send("theme.undo", revision=self._revision)
+
+    @Slot()
+    def cancel(self):
+        self._stop("연결을 종료했습니다. 가상 테마와 진행 중인 제안이 초기화되었습니다.")
+
+    def _stop(self, status):
+        self._reset()
+        self._status = status
+        self._stopping = self._process.state() != QProcess.ProcessState.NotRunning
+        if self._stopping and not self._kill_timer.isActive():
+            # Let the agent close its connection and reap secret-tool before
+            # escalating. Never retry a request after cancellation.
+            self._kill_timer.start(1200)
+            self._process.terminate()
+        self.changed.emit()
+
+    def _finished(self, _code, _status):
+        self._kill_timer.stop()
+        was_stopping = self._stopping
+        self._reset()
+        self._stopping = False
+        if not was_stopping:
+            self._status = "비서 연결이 종료되었습니다. 다시 연결하세요."
+        self.changed.emit()
+
+    def _process_error(self, error):
+        if error == QProcess.ProcessError.FailedToStart:
+            was_stopping = self._stopping
+            self._kill_timer.stop()
+            self._reset()
+            self._stopping = False
+            if not was_stopping:
+                self._status = "AI 프로세스를 시작하지 못했습니다."
+            self.changed.emit()
+        elif self._stopping:
+            return
+        else:
+            self._stop("AI 프로세스 오류로 연결을 종료했습니다.")
+
+    def _discard_stderr(self):
+        # Do not display or persist backend diagnostics that could contain data.
+        self._process.readAllStandardError()
+
+    def _receive(self):
+        chunk = bytes(self._process.readAllStandardOutput())
+        if self._stopping or not chunk:
+            return
+        if self._pending is None or len(self._buffer) + len(chunk) > MAX_FRAME:
+            self._stop("잘못된 AI 응답을 받았습니다.")
+            return
+        self._buffer += chunk
+        if b"\n" not in self._buffer:
+            return
+        line, rest = self._buffer.split(b"\n", 1)
+        self._buffer = b""
+        if rest:
+            self._stop("예상하지 못한 추가 AI 응답을 받았습니다.")
+            return
+        request_id, op = self._pending
+        self._pending = None
+        self._timer.stop()
+        try:
+            response = json.loads(line.decode("utf-8"), object_pairs_hook=pairs,
+                                  parse_constant=nonfinite)
+            if (type(response) is not dict or type(response.get("version")) is not int
+                    or response["version"] != 1 or response.get("id") != request_id
+                    or type(response.get("ok")) is not bool):
+                raise ValueError("protocol")
+            if response["ok"]:
+                if type(response.get("result")) is not dict:
+                    raise ValueError("result")
+                self._result(op, response["result"])
+            else:
+                error = response.get("error")
+                code = error.get("code") if type(error) is dict else None
+                if type(code) is not str:
+                    raise ValueError("error")
+                if not self.ready:
+                    self._stop("AI 연결 확인에 실패했습니다.")
+                    return
+                if op in ("approval.accept", "approval.reject"):
+                    self._proposal = None
+                self._status = MESSAGES.get(code, "요청을 처리하지 못했습니다.")
+        except (ValueError, TypeError, KeyError, RecursionError, UnicodeError):
+            self._stop("AI 응답을 검증할 수 없어 연결을 종료했습니다.")
+            return
+        self.changed.emit()
+
+    def _snapshot(self, result):
+        theme, revision = result.get("theme"), result.get("revision")
+        if type(theme) is not dict or type(revision) is not int or revision < 0:
+            raise ValueError("snapshot")
+        # Transport is private, but use the same allowlist before displaying state.
+        from .core import DEFAULT, validate_patch, Rejected
+        if set(theme) != set(DEFAULT):
+            raise ValueError("snapshot fields")
+        # Full snapshot includes inactive custom colors; validate the fields with
+        # a temporary custom mode, then separately validate the actual mode.
+        try:
+            validate_patch({**theme, "colorMode": "custom"}, DEFAULT)
+            validate_patch({"colorMode": theme["colorMode"]}, DEFAULT)
+        except Rejected:
+            raise ValueError("snapshot value") from None
+        self._theme, self._revision = dict(theme), revision
+
+    def _result(self, op, result):
+        if op == "hello":
+            providers = result.get("providers")
+            if (type(providers) is not list or self._provider not in providers
+                    or result.get("systemWrites") is not False):
+                raise ValueError("capabilities")
+            self._send("theme.snapshot")
+        elif op == "theme.snapshot":
+            self._snapshot(result)
+            self._ready = True
+            self._status = ("OpenAI 선택됨 · 인증은 첫 요청에서 확인합니다."
+                            if self._provider == "openai" else "오프라인 연결됨 · 가상 테마만 변경됩니다.")
+        elif op == "chat":
+            if result.get("provider") != self._provider or type(result.get("text")) is not str:
+                raise ValueError("reply")
+            self._reply = result["text"]
+            if "snapshot" in result:
+                self._snapshot(result["snapshot"])
+            proposal = result.get("proposal")
+            if proposal is not None:
+                if (type(proposal) is not dict or type(proposal.get("id")) is not str
+                        or not TOKEN.fullmatch(proposal["id"])
+                        or type(proposal.get("baseRevision")) is not int
+                        or proposal["baseRevision"] != self._revision
+                        or type(proposal.get("diff")) is not dict or not proposal["diff"]):
+                    raise ValueError("proposal")
+                from .core import validate_patch, Rejected
+                patch = {}
+                for key, change in proposal["diff"].items():
+                    if (key not in self._theme or type(change) is not dict
+                            or set(change) != {"before", "after"} or change["before"] != self._theme[key]):
+                        raise ValueError("diff")
+                    patch[key] = change["after"]
+                try:
+                    if validate_patch(patch, self._theme) != patch:
+                        raise ValueError("normalized patch")
+                except Rejected:
+                    raise ValueError("patch") from None
+                self._proposal = proposal
+            self._status = "가상 테마 변경을 확인하세요." if self.hasProposal else "응답 완료"
+        elif op in ("approval.accept", "theme.undo"):
+            old_revision = self._revision
+            self._snapshot(result)
+            if self._revision != old_revision + 1:
+                raise ValueError("revision")
+            self._proposal = None
+            self._undo = min(20, self._undo + 1) if op == "approval.accept" else max(0, self._undo - 1)
+            self._status = "가상 테마에 적용했습니다." if op == "approval.accept" else "직전 가상 테마로 돌아갔습니다."
+        elif op == "approval.reject":
+            if result.get("rejected") is not True:
+                raise ValueError("reject")
+            self._proposal = None
+            self._status = "제안을 거절했습니다."
+        else:
+            raise ValueError("unexpected response")
+
+    def shutdown(self):
+        self.cancel()
+        if self._process.state() != QProcess.ProcessState.NotRunning:
+            if not self._process.waitForFinished(1500):
+                self._process.kill()
+                self._process.waitForFinished(1000)
+
+
+def make_engine(host):
+    engine = QQmlApplicationEngine()
+    engine.rootContext().setContextProperty("assistant", host)
+    engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name("Panel.qml"))))
+    return engine
+
+
+def main():
+    app = QGuiApplication(sys.argv)
+    app.setApplicationName("Mallow AI Preview")
+    host = AssistantHost()
+    engine = make_engine(host)
+    if not engine.rootObjects():
+        return 1
+    app.aboutToQuit.connect(host.shutdown)
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
