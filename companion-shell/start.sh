@@ -22,8 +22,11 @@ fail() {
             title='마시멜로 터치 셸을 열지 못했어요'
             body="$1
 원인 확인: 터미널에서 sh \"$base/start.sh\" --doctor"
-            notify notify-send --app-name='마시멜로 터치' --icon=dialog-warning "$title" "$body" ||
-                notify kdialog --title "$title" --passivepopup "$body" 15 || :
+            if ! notify notify-send --app-name='마시멜로 터치' --icon=dialog-warning "$title" "$body"; then
+                if [ "${MARSHMALLOW_STANDALONE:-}" != 1 ]; then
+                    notify kdialog --title "$title" --passivepopup "$body" 15 || :
+                fi
+            fi
         fi ;;
     esac
     exit 1

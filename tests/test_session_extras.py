@@ -1,5 +1,7 @@
 """Pure helper regressions; no real power, clipboard or D-Bus operations."""
 import importlib.util
+import os
+import subprocess
 import sys
 from pathlib import Path
 import unittest
@@ -14,6 +16,30 @@ SPEC.loader.exec_module(extras)
 
 
 class SessionExtrasTests(unittest.TestCase):
+    def test_palette_picker_uses_session_appropriate_dialog(self):
+        for standalone, chooser in (("1", "zenity"), ("0", "kdialog")):
+            with patch.dict(os.environ, {"MARSHMALLOW_STANDALONE": standalone}, clear=True), \
+                 patch.object(extras, "command", return_value="/tmp/photo with spaces.png\n") as run, \
+                 patch.object(extras, "image_palette", return_value={"accent": "#112233"}) as palette:
+                self.assertEqual(extras.main(["palette-pick"]), {"accent": "#112233"})
+                self.assertEqual(run.call_args.args[0][0], chooser)
+                self.assertEqual(run.call_args.kwargs["timeout"], 100)
+                palette.assert_called_once_with(Path("/tmp/photo with spaces.png"))
+
+    def test_palette_cancel_and_invalid_path_never_retry_or_read(self):
+        with patch.dict(os.environ, {"MARSHMALLOW_STANDALONE": "1"}, clear=True), \
+             patch.object(extras, "image_palette") as palette:
+            for reply in ("", "relative.png", "https://example.com/photo.png"):
+                with patch.object(extras, "command", return_value=reply) as run:
+                    with self.assertRaises(ValueError):
+                        extras.main(["palette-pick"])
+                    run.assert_called_once()
+            with patch.object(extras, "command", side_effect=subprocess.CalledProcessError(1, ["zenity"])) as run:
+                with self.assertRaises(subprocess.CalledProcessError):
+                    extras.main(["palette-pick"])
+                run.assert_called_once()
+            palette.assert_not_called()
+
     def test_profiles_are_allowlisted_and_current(self):
         self.assertEqual(extras.parse_profiles("* balanced:\n  Driver: x\n power-saver:\n unknown:\n", "balanced\n"),
                          {"profiles": ["power-saver", "balanced"], "active": "balanced"})

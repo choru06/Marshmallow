@@ -984,7 +984,7 @@ Scope {
         id: wallpaperPicker
         // Fixed script, no user input: the first installed chooser wins.
         command: ["sh", "-c",
-            "if command -v kdialog >/dev/null 2>&1; then exec kdialog --title '바탕화면 사진' --getopenfilename \"$HOME\" "
+            "if [ \"${MARSHMALLOW_STANDALONE:-}\" != 1 ] && command -v kdialog >/dev/null 2>&1; then exec kdialog --title '바탕화면 사진' --getopenfilename \"$HOME\" "
             + "'image/png image/jpeg image/webp image/gif image/bmp image/svg+xml'; fi; "
             + "if command -v zenity >/dev/null 2>&1; then exec zenity --file-selection --title='바탕화면 사진' "
             + "--file-filter='사진 | *.png *.jpg *.jpeg *.webp *.gif *.bmp *.svg *.PNG *.JPG *.JPEG *.WEBP *.GIF'; fi; "

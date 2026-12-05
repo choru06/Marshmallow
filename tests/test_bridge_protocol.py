@@ -22,6 +22,24 @@ SECOND = "0_{22222222-2222-2222-2222-222222222222}"
 
 
 class BridgeProtocolTests(unittest.TestCase):
+    def test_standalone_rejects_plasma_actions_before_external_calls(self):
+        actions = [["windows"], ["home", ""], ["activate", FIRST], ["close", FIRST],
+                   ["settings", "kcm_kscreen"], ["shortcut", "Overview"],
+                   ["notifier", "shell"], ["notifier", "plasma"], ["dnd", "on"], ["dnd", "off"]]
+        for backend in ("kwin", "wayfire", "labwc", "hyprland", "niri", "ext-toplevel"):
+            env = {"MARSHMALLOW_STANDALONE": "1", "MARSHMALLOW_COMPOSITOR": backend}
+            with patch.dict(os.environ, env, clear=True), \
+                 patch.object(bridge, "dbus") as dbus, patch.object(bridge, "output") as output, \
+                 patch.object(bridge, "switch_notifier") as notifier, patch.object(bridge.subprocess, "Popen") as launch:
+                for args in actions:
+                    with self.subTest(backend=backend, args=args), self.assertRaises(bridge.BridgeError) as failure:
+                        bridge.main(args)
+                    self.assertEqual(failure.exception.code, "plasma-action-unsupported")
+                self.assertIsNone(bridge.main(["prepare-notifications"]))
+                self.assertIsNone(bridge.dnd())
+                for call in (dbus, output, notifier, launch):
+                    call.assert_not_called()
+
     def test_native_backlight_reads_without_process_and_confirms_logind_write(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
