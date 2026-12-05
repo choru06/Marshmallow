@@ -35,6 +35,20 @@ Item {
             compare(JSON.parse(process.command[3]).note, request.note);
             verify(!transport.run(8, request));
         }
+        function test_invalid_request_never_claims_the_transport() {
+            const cycle = {op: "list"};
+            cycle.self = cycle;
+            for (const request of [null, [], "list", cycle, {toJSON: () => null}]) {
+                verify(!transport.run(7, request));
+                verify(transport.available);
+                compare(completed.count, 0);
+            }
+            for (const token of [-1, 0.5, 2147483648, NaN]) {
+                verify(!transport.run(token, {op: "list"}));
+                verify(transport.available);
+            }
+            verify(transport.run(7, {op: "list"}));
+        }
         function test_failed_start_reports_an_error_and_allows_retry() {
             verify(transport.run(9, {op: "list"}));
             // Quickshell FailedToStart resets running without emitting either

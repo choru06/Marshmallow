@@ -54,13 +54,21 @@ class DeviceBridgeTests(unittest.TestCase):
 
     def test_dnd_rejects_nonfinite_and_invalid_dates(self):
         with patch.object(bridge.shutil, "which", return_value="config-tool"):
-            for value in ("inf,1,1,0,0,0", "NaN,1,1,0,0,0", "2026,13,1,0,0,0", "bad", ""):
-                with self.subTest(value=value), patch.object(bridge, "quiet", return_value=value):
+            for value in ("inf,1,1,0,0,0", "NaN,1,1,0,0,0", "2026,13,1,0,0,0",
+                          "9999,1,1,0,0", "9999,1,1,0,0,0,123", "9999,1.5,1,0,0,0",
+                          "9999,1,1,0,0,1e1", "9999,1,1,0,0,60.5", "9999,1,1,0,0,.5", "bad", ""):
+                with self.subTest(value=value), patch.object(bridge, "output", return_value=value):
                     self.assertEqual(bridge.dnd(), {"enabled": False})
+
+    def test_dnd_failed_read_is_unknown_not_off(self):
+        with patch.object(bridge.shutil, "which", return_value="config-tool"):
+            for error in (OSError("missing"), subprocess.TimeoutExpired("kreadconfig6", 4)):
+                with self.subTest(error=error), patch.object(bridge, "output", side_effect=error):
+                    self.assertIsNone(bridge.dnd())
 
     def test_dnd_accepts_kconfig_and_iso_timestamps(self):
         with patch.object(bridge.shutil, "which", return_value="config-tool"):
-            for value in ("9999,1,1,0,0,0", "9999-01-01T00:00:00", "9999-01-01T00:00:00+09:00"):
+            for value in ("9999,1,1,0,0,0", "9999,1,1,0,0,12.345", "9999-01-01T00:00:00", "9999-01-01T00:00:00+09:00"):
                 with self.subTest(value=value), patch.object(bridge, "output", return_value=value):
                     self.assertEqual(bridge.dnd(), {"enabled": True})
 
