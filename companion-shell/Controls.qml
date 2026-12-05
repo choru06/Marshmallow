@@ -1691,6 +1691,54 @@ Item {
                 }
             }
 
+            // App playback is an optional, on-demand native provider. Keep
+            // it outside the master device controls and their write paths.
+            DisclosureRow {
+                id: mixerPicker
+                objectName: "audioMixerPicker"
+                visible: controls.stateModel.standaloneMode === true && !!controls.stateModel.audioState
+                text: "앱별 음량"
+                symbol: "audio-volume-high"
+                onClicked: expanded = !expanded
+                onVisibleChanged: if (!visible) expanded = false
+                Keys.onEscapePressed: event => {
+                    if (!expanded) { event.accepted = false; return; }
+                    event.accepted = true;
+                    expanded = false;
+                }
+            }
+            Reveal {
+                id: mixerReveal
+                objectName: "audioMixerDrawer"
+                expanded: mixerPicker.visible && mixerPicker.expanded
+                Loader {
+                    id: mixerLoader
+                    objectName: "audioMixerLoader"
+                    Layout.fillWidth: true
+                    active: mixerReveal.visible && controls.visible
+                    visible: status === Loader.Ready
+                    Component.onCompleted: setSource(Qt.resolvedUrl("AudioMixer.qml"), {theme: controls.theme})
+                    Binding {
+                        target: mixerLoader.item
+                        property: "requested"
+                        value: mixerReveal.expanded && controls.visible
+                        when: mixerLoader.item !== null
+                    }
+                    Connections {
+                        target: mixerLoader.item
+                        function onReturnFocusRequested() { mixerPicker.forceActiveFocus(Qt.TabFocusReason); }
+                        function onCloseRequested() {
+                            mixerPicker.forceActiveFocus(Qt.TabFocusReason);
+                            mixerPicker.expanded = false;
+                        }
+                    }
+                }
+                DrawerMessage {
+                    visible: mixerLoader.status === Loader.Error
+                    text: "앱별 음량을 불러올 수 없습니다."
+                }
+            }
+
             // ── Tier 2: 지금 ────────────────────────────────────────────
             SectionHeader {
                 objectName: "nowHeader"
