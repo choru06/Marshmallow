@@ -119,6 +119,9 @@ Item {
             const clear = findChild(card, "clipboardClearHistory");
             verify(clear !== null && clear.enabled);
             clear.clicked();
+            const confirmation = findChild(card, "clipboardClearConfirmation");
+            verify(confirmation.confirming);
+            confirmation.accept();
             compare(extras.history.length, 0);
             compare(extras.pinnedHistory.length, 0);
             verify(extras.recordingReady);
@@ -130,6 +133,70 @@ Item {
             verify(!extras.recording);
             compare(extras.history.length, 0);
             compare(extras.pinnedHistory.length, 0);
+        }
+        function test_bulk_clear_keeps_pins_and_never_clears_live_clipboard() {
+            card = cardComponent.createObject(root, {extras: extras, width: 300});
+            verify(card !== null);
+            const watcher = process("clipboardWatcher");
+            extras.setRecording(true);
+            send(watcher, {ready: true});
+            send(watcher, {text: "saved"});
+            extras.togglePin("saved");
+            send(watcher, {text: "recent"});
+            Quickshell.clipboardText = "current";
+            const action = findChild(card, "clipboardClearUnpinned");
+            const bar = findChild(card, "clipboardClearConfirmation");
+            tryVerify(() => action.width >= 48 && action.height >= 48);
+            action.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(bar.confirming);
+            verify(bar.cancelButton.activeFocus);
+            keyClick(Qt.Key_Escape);
+            verify(!bar.confirming);
+            compare(extras.history.length, 2);
+            verify(action.activeFocus);
+            keyClick(Qt.Key_Return);
+            bar.confirmButton.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(extras.history.join(","), "saved");
+            compare(extras.pinnedHistory.join(","), "saved");
+            compare(Quickshell.clipboardText, "current");
+            verify(extras.recordingReady);
+            verify(!action.enabled);
+            verify(findChild(card, "clipboardHistorySearch").activeFocus);
+            send(watcher, {text: "new"});
+            compare(extras.history.join(","), "saved,new");
+            extras.setRecording(false);
+            compare(extras.history.length, 0);
+            stop(watcher);
+        }
+        function test_bulk_clear_invalidates_changed_snapshot_and_stop() {
+            card = cardComponent.createObject(root, {extras: extras});
+            verify(card !== null);
+            const watcher = process("clipboardWatcher");
+            extras.setRecording(true);
+            send(watcher, {ready: true});
+            send(watcher, {text: "one"});
+            send(watcher, {text: "two"});
+            const action = findChild(card, "clipboardClearHistory");
+            const bar = findChild(card, "clipboardClearConfirmation");
+            action.clicked();
+            const snapshot = card.clearSnapshot;
+            send(watcher, {text: "new"});
+            verify(!bar.confirming);
+            compare(card.clearSnapshot, null);
+            verify(!extras.clearConfirmedHistory(snapshot, false));
+            compare(extras.history.length, 3);
+            action.clicked();
+            extras.togglePin("one");
+            verify(!bar.confirming);
+            compare(extras.pinnedHistory[0], "one");
+            action.clicked();
+            extras.setRecording(false);
+            verify(!bar.confirming);
+            compare(extras.history.length, 0);
+            compare(card.clearSnapshot, null);
+            stop(watcher);
         }
         function test_clipboard_filter_empty_recovery_and_compact_buttons() {
             card = cardComponent.createObject(root, {extras: extras, width: 300,
