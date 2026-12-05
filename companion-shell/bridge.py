@@ -1202,6 +1202,111 @@ def capture_available():
     return bool(shutil.which("spectacle"))
 
 
+# One explicitly selected association per write. Do not silently change other
+# extensions, both browser schemes, or reset a user's MIME configuration.
+DEFAULT_APP_TYPES = frozenset({
+    "x-scheme-handler/https", "x-scheme-handler/http", "x-scheme-handler/mailto",
+    "inode/directory", "application/pdf", "text/plain", "image/jpeg", "image/png",
+    "audio/mpeg", "video/mp4",
+})
+DEFAULT_APP_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.+-]{0,247}\.desktop\Z")
+
+
+def default_app_id(app):
+    if app is None:
+        return ""
+    value = app.get_id()
+    if not isinstance(value, str) or not DEFAULT_APP_ID.fullmatch(value):
+        raise BridgeError("association-id", "기본 앱의 식별자를 확인하지 못했습니다.")
+    return value
+
+
+def default_app_row(app):
+    key = default_app_id(app)
+    # Plain text only; discard control/bidi characters in desktop labels.
+    name = app.get_display_name() or key
+    name = "".join(ch for ch in name if unicodedata.category(ch) not in ("Cc", "Cf", "Cs")).strip()[:160]
+    return {"id": key, "label": name or key}
+
+
+def default_app_snapshot(api, mime):
+    scheme = mime.startswith("x-scheme-handler/")
+    current = api.get_default_for_type(mime, scheme)
+    rows, apps = [], {}
+    for app in api.get_recommended_for_type(mime):
+        try:
+            row = default_app_row(app)
+        except BridgeError:
+            continue
+        if row["id"] in apps or not app.should_show() or (scheme and not app.supports_uris()):
+            continue
+        apps[row["id"]] = app
+        rows.append(row)
+    rows.sort(key=lambda row: (row["label"].casefold(), row["id"]))
+    return {"mime": mime, "current": default_app_row(current) if current is not None else None,
+            "apps": rows[:100]}, apps
+
+
+def default_app_api():
+    try:
+        from gi.repository import Gio
+        return Gio.AppInfo
+    except (ImportError, ValueError) as error:
+        raise BridgeError("association-unavailable", "기본 앱 설정에는 GIO와 Python GObject가 필요합니다.") from error
+
+
+def default_app_request(mime, choice=None, expected=None):
+    if mime not in DEFAULT_APP_TYPES:
+        raise BridgeError("association-type", "지원하는 파일 형식을 선택하세요.")
+    api = default_app_api()
+    if choice is None:
+        try:
+            return default_app_snapshot(api, mime)[0]
+        except BridgeError:
+            raise
+        except Exception as error:
+            raise BridgeError("association-unavailable", "기본 앱을 확인하지 못했습니다. 다시 시도하세요.") from error
+    if (not isinstance(choice, str) or not DEFAULT_APP_ID.fullmatch(choice)
+            or not isinstance(expected, str) or (expected and not DEFAULT_APP_ID.fullmatch(expected))):
+        raise BridgeError("association-id", "연결 프로그램을 다시 선택하세요.")
+    # Serialize Marshmallow writes across screens/processes, without locking
+    # or editing the actual mimeapps.list (GIO owns that configuration).
+    runtime = Path(os.environ.get("XDG_RUNTIME_DIR", ""))
+    try:
+        if not runtime.is_absolute():
+            raise ValueError("missing runtime")
+        info = runtime.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError("unsafe runtime")
+        fd = os.open(runtime / "marshmallow-default-apps.lock",
+                     os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, 0o600)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_mode & 0o077:
+                raise ValueError("unsafe lock")
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            snapshot, apps = default_app_snapshot(api, mime)
+            current = snapshot["current"]
+            if (current["id"] if current else "") != expected or choice not in {row["id"] for row in snapshot["apps"]}:
+                raise BridgeError("association-changed", "기본 앱 또는 후보가 바뀌었습니다. 새로 고침한 뒤 다시 선택하세요.")
+            if choice != expected:
+                if not apps[choice].set_as_default_for_type(mime):
+                    raise BridgeError("association-write", "기본 앱을 변경하지 못했습니다.")
+            result, _ = default_app_snapshot(api, mime)
+            if not result["current"] or result["current"]["id"] != choice:
+                raise BridgeError("association-unconfirmed", "변경 결과를 확인하지 못했습니다. 새로 고침하세요.")
+            return result
+        finally:
+            os.close(fd)
+    except BridgeError:
+        raise
+    except (OSError, ValueError) as error:
+        raise BridgeError("association-unavailable", "기본 앱 설정을 안전하게 변경할 수 없습니다. 다시 시도하세요.") from error
+    except Exception as error:
+        # GLib.Error and other provider failures must not look like success.
+        raise BridgeError("association-write", "기본 앱 변경 결과를 확인하지 못했습니다. 새로 고침하세요.") from error
+
+
 def settings_modules():
     """Only advertise installed, allowlisted Plasma settings pages."""
     if not shutil.which("systemsettings"):
@@ -1316,6 +1421,10 @@ def main(args):
     if args == ["capture-check"]:
         # The capture panel re-checks after an install without the full, slower probe.
         return {"capture": capture_available()}
+    if len(args) == 2 and args[0] == "default-app":
+        return default_app_request(args[1])
+    if len(args) == 4 and args[0] == "set-default-app":
+        return default_app_request(args[1], args[2], args[3])
     if args == ["storage"]:
         return home_storage()
     if args == ["external-storage"]:

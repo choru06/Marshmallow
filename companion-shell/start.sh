@@ -84,10 +84,9 @@ for file in DdayWidget.qml HabitWidget.qml ShortcutsWidget.qml SystemWidget.qml 
             bridge.py wifi_nearby.py sleep_guard.py blur-capability.py BlurMonitor.qml design.js motion.js app-launch/AppLauncher.qml app-launch/qmldir icons/Fluent.js \
             recent_files.py RecentFilesCard.qml session_extras.py portal_picker.py portal_capture.py cam16_hct.py colorize/LICENSE.txt SessionExtras.qml SessionExtrasCard.qml SessionExtrasLogic.js PalettePicker.qml ClipboardPasteGate.qml DockLiveThumbnail.qml ImeState.qml ImePopup.qml kimpanel_bridge.py TrayDrawer.qml TrayCollection.qml TrayCollectionContent.qml \
             app-icons/AppIcons.qml app-icons/qmldir app-icons/originals.py \
-            BridgeProcess.qml DeviceState.qml AudioPrivacyState.qml AudioPrivacyLogic.js AudioDeviceState.qml AudioDeviceLogic.js AudioDevicePanel.qml NotifierState.qml PairingPanel.qml ClockWindowState.qml window-state/ActiveWindowState.qml window-state/ActiveWindowMonitor.qml window-state/qmldir \
-            window-state/KWinWindowFeed.qml window-state/WindowStateLogic.js window-state/windowstate.py window-state/windowstate.js \
+            BridgeProcess.qml DeviceState.qml AudioPrivacyState.qml AudioPrivacyLogic.js AudioDeviceState.qml AudioDeviceLogic.js AudioDevicePanel.qml NotifierState.qml PairingPanel.qml \
+            window-state/WindowStateLogic.js \
             standalone/StandaloneWindowMonitor.qml standalone/IdleInhibitState.qml standalone/LockScreen.qml standalone/LockScreenController.qml standalone/LockSurface.qml standalone/LockRouter.qml standalone/LockScreenSettings.qml standalone/lock_capability.py standalone/NightLightState.qml standalone/NightLightSettings.qml standalone/NightLightLogic.js standalone/ScreenIdleAdapter.qml standalone/StandaloneLogic.js standalone/PolkitAgentGate.qml standalone/PolkitAgentHost.qml standalone/PolkitPrompt.qml standalone/PolkitLogic.js standalone/backend.py standalone/daemon.py standalone/gesture.sh standalone/session_profile.py standalone/session_diagnostics.py standalone/session_supervisor.py standalone/outputctl.py \
-            NotificationAction.qml notification-center/NotificationCenter.qml notification-center/qmldir notification-center/open_history.py \
             pairing/backend/pairctl.py pairing/backend/windowpair.js \
             AppLab.qml AppLabState.qml AppLabTransport.qml WeatherSettings.qml WeatherWidget.qml \
             weather/WeatherScene.qml weather/WeatherProvider.qml weather/WeatherLogic.js weather/AnimatedWallpaper.qml \
@@ -97,7 +96,6 @@ for file in DdayWidget.qml HabitWidget.qml ShortcutsWidget.qml SystemWidget.qml 
             ../apps/run_app.py ../apps/gtk3/gtk.css.in ../source/palettes.json ../source/dark-palettes.json \
             ../apps/styles/Strawberry.qss ../apps/styles/StrawberryDark.qss ../apps/styles/Cream.qss ../apps/styles/CreamDark.qss \
             ../apps/styles/Lavender.qss ../apps/styles/LavenderDark.qss ../apps/styles/Mint.qss ../apps/styles/MintDark.qss \
-            ../native-notifications/desktop_history.py \
             ../art/Strawberry-Portrait.svg ../art/Strawberry-Landscape.svg ../art/Cream-Portrait.svg ../art/Cream-Landscape.svg \
             ../art/Lavender-Portrait.svg ../art/Lavender-Landscape.svg ../art/Mint-Portrait.svg ../art/Mint-Landscape.svg \
             icons/apps.svg icons/home.svg icons/windows.svg icons/settings.svg icons/search.svg icons/bell.svg \
@@ -107,6 +105,16 @@ for file in DdayWidget.qml HabitWidget.qml ShortcutsWidget.qml SystemWidget.qml 
             icons/restore.svg icons/speaker.svg icons/microphone.svg icons/sun.svg icons/swap.svg icons/night-light.svg; do
     [ -f "$base/$file" ] && [ -r "$base/$file" ] || fail "배포 파일을 읽을 수 없습니다: $file"
 done
+
+# Plasma-only adapters are never required by the independent runtime.
+if [ "${MARSHMALLOW_STANDALONE:-}" != 1 ]; then
+for plasma_file in ClockWindowState.qml window-state/ActiveWindowState.qml window-state/ActiveWindowMonitor.qml window-state/qmldir \
+                   window-state/KWinWindowFeed.qml window-state/windowstate.py window-state/windowstate.js \
+                   NotificationAction.qml notification-center/NotificationCenter.qml notification-center/qmldir notification-center/open_history.py \
+                   ../native-notifications/desktop_history.py; do
+    [ -f "$base/$plasma_file" ] && [ -r "$base/$plasma_file" ] || fail "배포 파일을 읽을 수 없습니다: $plasma_file"
+done
+fi
 
 # The explicit session mode takes precedence over inherited desktop names.
 if [ "${MARSHMALLOW_STANDALONE:-}" = 1 ]; then
