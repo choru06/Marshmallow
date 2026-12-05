@@ -423,9 +423,36 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(self.window.property("statusText"), "취소했습니다.")
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_live_font_press_and_power_policy(self):
+        from unittest.mock import patch
+        with patch("apps.native.host.on_battery", return_value=True):
+            self.load("gallery", reduced_motion=False, appearance_settings={
+                "fontChoice": "system", "pressResponse": "squish",
+                "graphicsQuality": "detail", "graphicsOnBattery": True})
+            self.assertEqual(self.host.theme["effectiveGraphicsQuality"], "simple")
+            self.assertEqual(self.host.theme["fontFamily"], QGuiApplication.font().family())
+            button = self.item("paletteMint")
+            button.setProperty("pressProgress", 1.0)
+            self.assertGreater(button.property("paintedScaleX"), 1)
+            self.assertLess(button.property("paintedScaleY"), 1)
+            self.host._appearance_settings.update(fontChoice="suit", pressResponse="tilt",
+                                                  graphicsOnBattery=False)
+            self.assertTrue(self.host.selectTheme("Cream", False, 16, False))
+            self.assertEqual(self.host.theme["effectiveGraphicsQuality"], "detail")
+            self.assertEqual(self.host.theme["fontChoice"], "suit")
+            self.assertIn("suit", self.host.theme["fontFamily"].lower())
+            button.setProperty("pressProgress", 1.0)
+            self.assertLess(button.property("paintedRotation"), 0)
+            self.assertTrue(self.host.selectTheme("Cream", False, 16, True))
+            self.assertEqual(button.property("paintedRotation"), 0)
+            self.assertEqual(button.property("paintedScaleX"), 1)
+            self.assertEqual(button.property("paintedScaleY"), 1)
+            self.assertEqual(button.property("paintedY"), 0)
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_material_fallback_respects_accessibility(self):
         self.load("gallery", appearance_settings={"material": "glass", "graphicsQuality": "detail",
-                  "graphicsOnBattery": True, "decoration": "sparkles"})
+                  "graphicsOnBattery": False, "decoration": "sparkles"})
         bg = self.window.property("background")
         self.assertEqual(bg.property("material"), "glass")
         self.assertFalse(bg.property("gpuActive"), "software rendering never loads a GPU effect")

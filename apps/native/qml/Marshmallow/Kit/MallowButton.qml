@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import "../../../../../companion-shell/motion.js" as Motion
 
 Button {
     id: control
@@ -11,10 +12,14 @@ Button {
     readonly property real pressDepth: theme.pressDepth === undefined ? 0 : theme.pressDepth
     property bool snappingMotion: false
     property real pressProgress: down && motionSpatial ? 1 : 0
-    readonly property real paintedScale: motionSpatial
-        ? Math.max(0.84, Math.min(1.06, 1 + (pressedScale - 1) * pressProgress)) : 1
+    readonly property var response: Motion.pressResponsePose(theme.pressResponse,
+        motionSpatial ? 1 - pressedScale : 0, motionSpatial ? pressProgress : 0, 0)
+    readonly property real paintedScaleX: response.scaleX
+    readonly property real paintedScaleY: response.scaleY
+    readonly property real paintedRotation: response.rotation
+    readonly property real paintedScale: paintedScaleY
     readonly property real paintedY: motionSpatial
-        ? Math.max(-2, Math.min(6, pressDepth * pressProgress)) : 0
+        ? Math.max(-6, Math.min(6, pressDepth * pressProgress + response.lift)) : 0
     onThemeChanged: {
         snappingMotion = true;
         pressProgress = Qt.binding(() => control.down && control.motionSpatial ? 1 : 0);
@@ -43,7 +48,6 @@ Button {
         verticalAlignment: Text.AlignVCenter
         elide: Text.ElideRight
         opacity: control.enabled ? 1 : 0.75
-        scale: control.paintedScale
         transform: Translate { y: control.paintedY }
     }
     background: MallowMaterialSurface {
@@ -59,7 +63,12 @@ Button {
         border.width: control.visualFocus ? 2 : 0
         border.color: control.primary ? control.theme.onAccent : control.theme.accent
         // Only paint moves; the real input area never changes.
-        scale: control.paintedScale
-        transform: Translate { y: control.paintedY }
+        transform: [
+            Translate { y: control.paintedY },
+            Scale { origin.x: control.background.width / 2; origin.y: control.background.height / 2
+                    xScale: control.paintedScaleX; yScale: control.paintedScaleY },
+            Rotation { origin.x: control.background.width / 2; origin.y: control.background.height / 2
+                       angle: control.paintedRotation }
+        ]
     }
 }

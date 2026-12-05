@@ -3,10 +3,10 @@ from pathlib import Path
 import json
 import math
 from PySide6.QtCore import QObject, Property, Signal, Slot, QUrl, QTimer, QFileSystemWatcher, Qt
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QGuiApplication, QFontDatabase
 from PySide6.QtQml import QQmlApplicationEngine, QJSEngine
 from .core import (ROOT, theme_snapshot, shell_preferences, shell_settings_path, contrast,
-                   shader_pack_ready, on_battery, material_opacity)
+                   shader_pack_ready, on_battery, material_opacity, effective_graphics_quality)
 from .intents import CalculatorSession, Rejected
 
 
@@ -14,9 +14,10 @@ class AppHost(QObject):
     themeChanged = Signal()
 
     def __init__(self, flavour="Strawberry", dark=False, radius=None, reduced_motion=False,
-                 font_family="Sans Serif", motion_settings=None, appearance_settings=None):
+                 font_family=None, motion_settings=None, appearance_settings=None):
         super().__init__()
         self._font_family = font_family
+        self._font_cache = {}
         self._motion_settings = dict(motion_settings or {})
         self._appearance_settings = dict(appearance_settings or {})
         self._shell_overrides = None
@@ -95,14 +96,33 @@ class AppHost(QObject):
         except (TypeError, ValueError, KeyError, OverflowError):
             pass
 
+    def _font_for_choice(self, choice):
+        system = QGuiApplication.font().family()
+        if choice == "system":
+            return system
+        if choice == "rounded" and self._font_family:
+            return self._font_family
+        if choice not in self._font_cache:
+            paths = ("rounded/NanumSquareRoundR.ttf", "rounded/NanumSquareRoundB.ttf") if choice == "rounded" else ("SUIT-Variable.ttf",)
+            family = ""
+            valid = True
+            for name in paths:
+                font_id = QFontDatabase.addApplicationFont(str(ROOT / "typography" / name))
+                families = QFontDatabase.applicationFontFamilies(font_id) if font_id >= 0 else []
+                if not families:
+                    valid = False
+                elif not family:
+                    family = families[0]
+            self._font_cache[choice] = family if valid else ""
+        return self._font_cache[choice] or (self._font_for_choice("suit") if choice == "rounded" else system)
+
     def _apply_material_policy(self, theme):
         options = self._appearance_settings
         quality = options.get("graphicsQuality", "balanced")
         if quality not in ("simple", "balanced", "detail"):
             quality = "balanced"
         accessibility = theme["highContrast"] or options.get("reduceTransparency") is True
-        battery = on_battery() and options.get("graphicsOnBattery") is not True
-        effective = "simple" if battery else quality
+        effective = effective_graphics_quality(quality, options.get("graphicsOnBattery"), on_battery())
         theme.update(berry=theme["accent"], graphicsQuality=quality, effectiveGraphicsQuality=effective,
                      reduceTransparency=options.get("reduceTransparency") is True,
                      materialEffectsAllowed=not accessibility and effective != "simple",
@@ -170,6 +190,11 @@ class AppHost(QObject):
 
     def _snapshot(self, flavour, dark, radius, reduced_motion):
         theme = theme_snapshot(flavour, dark, radius, reduced_motion)
+        font_choice = self._appearance_settings.get("fontChoice", "rounded")
+        if font_choice not in ("rounded", "suit", "system"):
+            font_choice = "rounded"
+        theme.update(fontChoice=font_choice, fontFamily=self._font_for_choice(font_choice),
+                     pressResponse=self._appearance_settings.get("pressResponse", "classic"))
         self._apply_palette(theme)
         self._apply_material_policy(theme)
         # A missing/incompatible shared resolver fails to still motion.
@@ -222,7 +247,7 @@ class AppHost(QObject):
 
     @Property("QVariantMap", notify=themeChanged)
     def theme(self):
-        return dict(self._theme, fontFamily=self._font_family)
+        return dict(self._theme)
 
     @Slot(str, bool, int, bool, result=bool)
     def selectTheme(self, flavour, dark, radius, reduced_motion):

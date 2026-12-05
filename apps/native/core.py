@@ -70,6 +70,13 @@ def on_battery(power_root=Path("/sys/class/power_supply")):
     return False
 
 
+def effective_graphics_quality(quality, simplify_on_battery, battery):
+    """Match Config.qml: the flag means simplify, not allow effects on battery."""
+    if quality not in ("simple", "balanced", "detail"):
+        quality = "balanced"
+    return "simple" if simplify_on_battery is True and battery else quality
+
+
 def material_opacity(surface, inks, limit=0.30):
     """Conservative bound against arbitrary opaque RGB decoration overlays."""
     channels = [int(surface[i:i+2], 16) for i in (1, 3, 5)]
@@ -109,7 +116,7 @@ def shell_preferences(path=None, *, hour=None, system_dark=False, strict=False):
     result = {}
     if data.get("flavour") in FLAVOURS:
         result["flavour"] = data["flavour"]
-    mode = data.get("appearanceMode")
+    mode = data.get("appearanceMode", "system")
     if mode in ("system", "light", "dark", "evening"):
         current = datetime.now().hour if hour is None else hour
         start, end = data.get("nightStartHour", 19), data.get("nightEndHour", 7)
@@ -139,11 +146,17 @@ def shell_preferences(path=None, *, hour=None, system_dark=False, strict=False):
             motion["speed"] = max(0.5, min(2, 1 / scale))
     result["motion_settings"] = motion
     appearance = {}
+    font_choice = data.get("fontChoice")
+    if font_choice not in ("rounded", "suit", "system"):
+        legacy = data.get("useSystemFont")
+        font_choice = ("system" if legacy else "suit") if type(legacy) is bool else "rounded"
+    appearance["fontChoice"] = font_choice
     material_ids = ("milk", "wallpaper", "translucent", "pudding", "glass", "jelly",
                     "marshmallow", "porcelain", "paper", "honey", "sorbet", "knit", "sticker", "pearl")
     for key, choices in {
         "colorMode": ("palette", "accent", "custom"), "accentMode": ("palette", "custom"),
-        "pressColorMode": ("palette", "custom"), "material": material_ids,
+        "pressColorMode": ("auto", "custom"), "material": material_ids,
+        "pressResponse": ("classic", "squish", "lift", "tilt"),
         "graphicsQuality": ("simple", "balanced", "detail"),
         "decoration": ("none", "sparkles", "pearls", "sprinkles", "hearts", "bows", "flowers", "moons", "cherries", "paws")
     }.items():

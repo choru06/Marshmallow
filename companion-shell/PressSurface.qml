@@ -75,17 +75,12 @@ MaterialSurface {
         ? Math.min(1.5, motion.stretch / 0.035) : 0
     readonly property real responsePressure: Math.max(0, Math.min(1, effectivePressure))
     readonly property real responseHover: Math.max(0, Math.min(1, hoverPresence))
-    readonly property real responseScaleX: responseMode === "squish"
-        ? 1 + responseAmount * (0.035 * responsePressure + 0.006 * responseHover)
-        : responseMode === "lift" ? 1 + responseAmount * (0.012 * responseHover - 0.014 * responsePressure)
-        : responseMode === "classic" && animatePress ? 1 + effectivePressure * motion.stretch * 0.30 : 1
-    readonly property real responseScaleY: responseMode === "squish"
-        ? 1 + responseAmount * (-0.065 * responsePressure + 0.006 * responseHover)
-        : responseMode === "classic" && animatePress ? 1 - effectivePressure * motion.stretch : responseScaleX
-    readonly property real responseRotation: responseMode === "tilt"
-        ? responseAmount * (0.7 * responseHover - 1.5 * responsePressure) : 0
-    readonly property real responseLift: responseMode === "lift"
-        ? -responseAmount * (2 * responseHover + 0.9 * responsePressure) : 0
+    readonly property var responsePose: Motion.pressResponsePose(responseMode,
+        animatePress && !pull.suppressed ? motion.stretch : 0, effectivePressure, responseHover)
+    readonly property real responseScaleX: responsePose.scaleX
+    readonly property real responseScaleY: responsePose.scaleY
+    readonly property real responseRotation: responsePose.rotation
+    readonly property real responseLift: responsePose.lift
     readonly property real pressDepth: animatePress ? effectivePressure * motion.pressDepth : 0
     readonly property real offsetScale: 6 / Math.max(6, Math.hypot(pull.offset.x, pressDepth + pull.offset.y + responseLift))
     readonly property real contentOffsetX: animatePress ? pull.offset.x * offsetScale : 0

@@ -2,7 +2,7 @@ import unittest
 import tempfile
 import json
 from pathlib import Path
-from apps.native.core import calculate, theme_snapshot, FLAVOURS, contrast, shell_preferences, shader_pack_ready, material_opacity, on_battery
+from apps.native.core import calculate, theme_snapshot, FLAVOURS, contrast, shell_preferences, shader_pack_ready, material_opacity, on_battery, effective_graphics_quality
 
 
 class CalculatorTests(unittest.TestCase):
@@ -64,6 +64,25 @@ class ThemeTests(unittest.TestCase):
             self.assertIsNone(shell_preferences(path, strict=True))
             path.write_text('{"speed": NaN}')
             self.assertEqual(shell_preferences(path), {})
+
+    def test_shell_font_press_and_power_contract(self):
+        self.assertEqual(effective_graphics_quality("detail", True, True), "simple")
+        self.assertEqual(effective_graphics_quality("detail", False, True), "detail")
+        self.assertEqual(effective_graphics_quality("detail", True, False), "detail")
+        self.assertEqual(effective_graphics_quality("invalid", False, True), "balanced")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            path.write_text(json.dumps(dict(useSystemFont=False, pressResponse="tilt",
+                pressColorMode="auto", graphicsOnBattery=True)), encoding="utf-8")
+            prefs = shell_preferences(path, system_dark=True)
+            self.assertTrue(prefs["dark"])
+            appearance = prefs["appearance_settings"]
+            self.assertEqual(appearance["fontChoice"], "suit")
+            self.assertEqual(appearance["pressResponse"], "tilt")
+            self.assertEqual(appearance["pressColorMode"], "auto")
+            self.assertTrue(appearance["graphicsOnBattery"])
+            path.write_text(json.dumps(dict(fontChoice="rounded", useSystemFont=True)), encoding="utf-8")
+            self.assertEqual(shell_preferences(path)["appearance_settings"]["fontChoice"], "rounded")
 
     def test_shader_digest_and_material_contrast_policy(self):
         import hashlib
