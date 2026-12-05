@@ -7,18 +7,27 @@
 function parseCpu(text) {
     var fields = String(text || "").split("\n")[0].trim().split(/\s+/);
     if (fields[0] !== "cpu" || fields.length < 5) return null;
-    var total = 0, idle = 0;
+    var total = 0, idle = 0, counters = [];
     for (var index = 1; index <= 8 && index < fields.length; index++) {
         if (!/^\d+$/.test(fields[index])) return null;
         var value = Number(fields[index]);
+        if (!Number.isSafeInteger(value)) return null;
         total += value;
+        if (!Number.isSafeInteger(total)) return null;
+        counters.push(value);
         if (index === 4 || index === 5) idle += value;
     }
-    return {total: total, idle: idle};
+    return {total: total, idle: idle, counters: counters};
 }
 // Whole percent between two samples; null for a reset, a wrap or no elapsed time.
 function cpuPercent(previous, current) {
-    if (!previous || !current) return null;
+    if (!previous || !current || previous.counters.length !== current.counters.length) return null;
+    // A counter can move backwards (e.g. iowait or CPU hotplug) while the
+    // aggregate still increases. Use the new sample as the next baseline,
+    // but do not display a percentage for this inconsistent interval.
+    for (var index = 0; index < current.counters.length; index++) {
+        if (current.counters[index] < previous.counters[index]) return null;
+    }
     var total = current.total - previous.total, idle = current.idle - previous.idle;
     if (!(total > 0) || idle < 0 || idle > total) return null;
     return Math.floor((total - idle) * 100 / total);
@@ -28,9 +37,14 @@ function parseMemory(text) {
     var lines = String(text || "").split("\n");
     for (var index = 0; index < lines.length; index++) {
         var match = /^(MemTotal|MemAvailable):\s+(\d+) kB\s*$/.exec(lines[index]);
-        if (!match) continue;
+        if (!match) {
+            if (/^(MemTotal|MemAvailable):/.test(lines[index])) return null;
+            continue;
+        }
         if (found[match[1]] !== undefined) return null;
-        found[match[1]] = Number(match[2]);
+        var value = Number(match[2]);
+        if (!Number.isSafeInteger(value)) return null;
+        found[match[1]] = value;
     }
     var total = found.MemTotal, available = found.MemAvailable;
     if (!(total > 0) || available === undefined || available > total) return null;

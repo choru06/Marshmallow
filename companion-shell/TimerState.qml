@@ -50,7 +50,7 @@ QtObject {
     }
     // One write carries the countdown and any quiet-mode change together, so a
     // crash can never leave quiet mode on without the session that owns it.
-    function persist(extra) {
+    function persist(extra, retry) {
         if (typeof theme.setOptions !== "function") {
             if (extra && typeof theme.setOption === "function")
                 for (const key of Object.keys(extra)) theme.setOption(key, extra[key]);
@@ -58,47 +58,74 @@ QtObject {
         }
         const values = extra || {};
         values.timerSession = session();
-        // Giving quiet mode back must not be lost to one failed write.
-        if ("doNotDisturb" in values && !active) quietRestore = values.doNotDisturb === true;
-        else if (active) quietRestore = null;
-        theme.setOptions(values);
+        // Clearing a finished/cancelled session matters even without quiet
+        // mode: a failed write must not resurrect a timer on the next launch.
+        if (active) clearRetryState();
+        else {
+            if (retry !== true) {
+                quietRetry.stop();
+                quietRetries = 0;
+            }
+            clearPending = true;
+            if ("doNotDisturb" in values) quietRestore = values.doNotDisturb === true;
+        }
+        const accepted = theme.setOptions(values);
+        if (clearPending && accepted === false) scheduleClearRetry();
+        // Config may accept an identical write without emitting optionsSaved.
+        else if (clearPending && !theme.savingSettings && theme.timerSession === null)
+            clearRetryState();
     }
+    property bool clearPending: false
     // The quiet-mode value a finished focus still has to write, or null.
     property var quietRestore: null
     property int quietRetries: 0
+    function clearRetryState() {
+        clearPending = false;
+        quietRestore = null;
+        quietRetries = 0;
+        quietRetry.stop();
+    }
+    function scheduleClearRetry() {
+        if (clearPending && quietRetries < 3) quietRetry.restart();
+    }
+    function retryClear() {
+        quietRetry.stop();
+        if (!clearPending || active || quietRetries >= 3) return;
+        quietRetries += 1;
+        const values = {};
+        // Only the still-persisted focus that owns quiet mode needs a restore.
+        // If its session is already gone, a newer user quiet setting is theirs.
+        const saved = theme.timerSession;
+        if (quietRestore === false && saved && saved.quietOwned === true
+                && desiredOption("doNotDisturb") === true) values.doNotDisturb = false;
+        persist(values, true);
+    }
     property Connections quietWrites: Connections {
         target: countdown.theme
         ignoreUnknownSignals: true
         function onOptionsSaved(snapshot) {
-            if (countdown.quietRestore !== null && snapshot && snapshot.doNotDisturb === countdown.quietRestore) {
-                countdown.quietRestore = null;
-                countdown.quietRetries = 0;
-            }
+            // A matching quiet value alone does not prove the timer was cleared.
+            // Config commits the session and quiet setting atomically.
+            if (countdown.clearPending && snapshot && snapshot.timerSession === null)
+                countdown.clearRetryState();
         }
         function onOptionsSaveFailed() {
-            if (countdown.quietRestore !== null && countdown.quietRetries < 3) quietRetry.restart();
+            countdown.scheduleClearRetry();
         }
     }
     property Timer quietRetry: Timer {
         objectName: "timerQuietRetry"
         interval: 5000
-        onTriggered: {
-            if (countdown.quietRestore === null || countdown.active) return;
-            countdown.quietRetries += 1;
-            // Still quiet because of this focus: give it back. A quiet mode the
-            // user has changed since is theirs; the write still ends the session.
-            const values = {};
-            if (countdown.quietRestore === false && countdown.desiredOption("doNotDisturb") === true) values.doNotDisturb = false;
-            countdown.persist(values);
-        }
+        onTriggered: countdown.retryClear()
     }
     function endFocus(extra) {
         const values = extra || {};
         focus = false;
         // Restore only the quiet mode that this countdown enabled. A session
         // that was already quiet, or was manually unmuted, is left alone.
-        if (quietOwned && desiredOption("doNotDisturb") === true)
-            values.doNotDisturb = quietBefore;
+        // Record the restore even when an unmute is already queued: a failed
+        // write can discard that queued value along with the session clear.
+        if (quietOwned) values.doNotDisturb = quietBefore;
         quietOwned = false;
         return values;
     }

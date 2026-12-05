@@ -278,6 +278,38 @@ Item {
     // information always opens closed.
     property bool moreExpanded: false
     property bool infoExpanded: false
+    property var storageSpace: null
+    property string storageMessage: ""
+    property bool storageAccept: false
+    onInfoExpandedChanged: if (!infoExpanded) {
+        storageAccept = false;
+        storageSpace = null;
+        storageMessage = "";
+    }
+    function refreshStorage() {
+        if (!infoExpanded || storageRequest.running) return;
+        storageSpace = null;
+        storageMessage = qsTr("확인하는 중입니다.");
+        storageAccept = true;
+        if (!storageRequest.start(["python3", "-B", Quickshell.shellPath("bridge.py"), "storage"])) {
+            storageAccept = false;
+            storageMessage = qsTr("저장 공간을 확인하지 못했습니다. 다시 확인하세요.");
+        }
+    }
+    BridgeProcess {
+        id: storageRequest
+        objectName: "storageRequest"
+        timeoutMs: 5000
+        onFinished: result => {
+            if (!controls.infoExpanded || !controls.storageAccept) return;
+            controls.storageAccept = false;
+            controls.storageSpace = result.ok ? Format.storageSpace(result.value) : null;
+            controls.storageMessage = !controls.storageSpace
+                ? qsTr("저장 공간을 확인하지 못했습니다. 다시 확인하세요.")
+                : controls.storageSpace.available < 1000000000
+                    ? qsTr("사용 가능한 공간이 1 GB 미만입니다. 파일을 옮기거나 정리해 주세요.") : "";
+        }
+    }
 
     property bool logoutConfirmation: false
     property bool suspendConfirmation: false
@@ -2040,6 +2072,58 @@ Item {
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+
+                Group {
+                    objectName: "homeStorageGroup"
+                    theme: controls.theme
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.margins: 12
+                        spacing: 8
+                        Text {
+                            Layout.fillWidth: true
+                            text: qsTr("내 파일 저장 공간")
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.control
+                            color: controls.theme.ink
+                            Accessible.role: Accessible.Heading
+                            wrapMode: Text.Wrap
+                        }
+                        Text {
+                            objectName: "homeStorageCapacity"
+                            Layout.fillWidth: true
+                            visible: controls.storageSpace !== null
+                            text: controls.storageSpace
+                                ? qsTr("%1 사용 가능 / 전체 %2").arg(Format.storageBytes(controls.storageSpace.available))
+                                    .arg(Format.storageBytes(controls.storageSpace.total)) : ""
+                            color: controls.theme.ink
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.control
+                            wrapMode: Text.Wrap
+                        }
+                        Text {
+                            objectName: "homeStorageMessage"
+                            Layout.fillWidth: true
+                            visible: text !== ""
+                            text: controls.storageMessage || (!controls.storageSpace && !storageRequest.running
+                                ? qsTr("내 파일이 저장되는 공간을 확인합니다.") : "")
+                            color: controls.theme.secondary
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.caption
+                            wrapMode: Text.Wrap
+                            Accessible.role: Accessible.StaticText
+                        }
+                        ActionButton {
+                            objectName: "homeStorageRefresh"
+                            Layout.fillWidth: true
+                            enabled: !storageRequest.running
+                            text: controls.storageSpace || controls.storageMessage ? qsTr("다시 확인") : qsTr("저장 공간 확인")
+                            label: qsTr("내 파일 저장 공간 확인")
+                            plain: true
+                            onClicked: controls.refreshStorage()
                         }
                     }
                 }

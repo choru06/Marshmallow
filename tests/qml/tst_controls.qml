@@ -634,6 +634,46 @@ Item {
             tryCompare(idleLease,"phase","idle");
             verify(idleLease.message.includes("사용할 수 없습니다"));
         }
+        function test_home_storage_is_on_demand_and_clears_late_results() {
+            controls.width = 240;
+            controls.height = 320;
+            const request = findChild(controls, "storageRequest");
+            const refresh = findChild(controls, "homeStorageRefresh");
+            const capacity = findChild(controls, "homeStorageCapacity");
+            const message = findChild(controls, "homeStorageMessage");
+            verify(findChild(controls, "deviceInfoToggle").visible);
+            verify(!refresh.visible);
+            verify(!request.running);
+            activate("deviceInfoToggle");
+            verify(refresh.visible);
+            verify(!request.running, "opening the section does not probe");
+            activate("homeStorageRefresh");
+            verify(request.running);
+            verify(!refresh.enabled);
+            compare(findChild(request, "bridgeWorker").command.slice(-1), ["storage"]);
+            finishRequest(request, {total:100000000000,available:0});
+            compare(capacity.text, "0 B 사용 가능 / 전체 100.0 GB");
+            verify(capacity.visible);
+            verify(message.text.includes("1 GB 미만"));
+            verify(refresh.width >= 48 && refresh.height >= 48);
+            tryVerify(() => refresh.mapToItem(controls, refresh.width, 0).x <= controls.width);
+            activate("homeStorageRefresh");
+            finishRequest(request, {total:10,available:11});
+            verify(!capacity.visible);
+            verify(message.text.includes("확인하지 못했습니다"));
+            activate("homeStorageRefresh");
+            controls.infoExpanded = false;
+            controls.infoExpanded = true;
+            finishRequest(request, {total:10000000000,available:5000000000});
+            verify(!capacity.visible, "a previous disclosure's late reply is ignored");
+            activate("homeStorageRefresh");
+            finishRequest(request, {total:10000000000,available:5000000000});
+            compare(capacity.text, "5.0 GB 사용 가능 / 전체 10.0 GB");
+            compare(message.text, "");
+            controls.infoExpanded = false;
+            verify(!capacity.visible);
+            compare(controls.storageSpace, null);
+        }
         function test_external_storage_is_read_only_and_rejects_late_replies() {
             controls.width = 240;
             controls.height = 320;

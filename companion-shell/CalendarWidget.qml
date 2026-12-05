@@ -16,6 +16,9 @@ FocusScope {
     property var textLocale: Qt.locale("ko_KR")
     property date selectedDate: dateAtNoon(today.getFullYear(), today.getMonth(), today.getDate())
     property bool followingToday: true
+    // Retain the requested day across shorter months and non-leap years.
+    // Only an explicit day selection (including Today) replaces the anchor.
+    property int monthAnchorDay: 0
     readonly property int year: selectedDate.getFullYear()
     readonly property int month: selectedDate.getMonth()
     readonly property int firstWeekday: theme.calendarWeekStart === "monday" ? 1
@@ -61,8 +64,9 @@ FocusScope {
         dates.contentX = Math.max(0, Math.min(Math.max(0, dates.contentWidth - dates.width), next));
         if (focusDate) day.forceActiveFocus(Qt.TabFocusReason);
     }
-    function select(value, focusDate) {
+    function select(value, focusDate, anchorDay) {
         if (!(value instanceof Date) || !Number.isFinite(value.getTime()) || value.getFullYear() < 1 || value.getFullYear() > 9999) return false;
+        monthAnchorDay = Number.isInteger(anchorDay) && anchorDay >= 1 && anchorDay <= 31 ? anchorDay : value.getDate();
         followingToday = false;
         selectedDate = dateAtNoon(value.getFullYear(), value.getMonth(), value.getDate());
         dateSelected(selectedDate);
@@ -70,9 +74,12 @@ FocusScope {
         return true;
     }
     function moveMonth(amount, focusDate) {
+        if (!Number.isInteger(amount)) return false;
         const first = dateAtNoon(year, month + amount, 1);
+        if (!Number.isFinite(first.getTime()) || first.getFullYear() < 1 || first.getFullYear() > 9999) return false;
         const lastDay = dateAtNoon(first.getFullYear(), first.getMonth() + 1, 0).getDate();
-        return select(dateAtNoon(first.getFullYear(), first.getMonth(), Math.min(selectedDate.getDate(), lastDay)), focusDate);
+        const anchor = monthAnchorDay || selectedDate.getDate();
+        return select(dateAtNoon(first.getFullYear(), first.getMonth(), Math.min(anchor, lastDay)), focusDate, anchor);
     }
     function showToday() {
         const focusDate = dayHasFocus();
