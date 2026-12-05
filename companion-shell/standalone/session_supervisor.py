@@ -57,9 +57,14 @@ def supervise(command, runtime, *, stop_timeout=8):
             os.chmod(endpoint, 0o600)
             server.listen(4)
             server.settimeout(0.25)
-            child = subprocess.Popen(command, env={**os.environ, "MARSHMALLOW_SESSION_CONTROL": endpoint})
+            child = None
             stopping_since = None
-            def terminate(_sig=None, _frame=None):
+            stop_requested = False
+            def request_stop(_sig, _frame):
+                # Signal handlers only record intent, including during Popen.
+                nonlocal stop_requested
+                stop_requested = True
+            def terminate():
                 nonlocal stopping_since
                 if stopping_since is None and child.poll() is None:
                     stopping_since = time.monotonic()
@@ -68,9 +73,14 @@ def supervise(command, runtime, *, stop_timeout=8):
                 if stopping_since is None:
                     return b"ready\n"
                 return b"stalled\n" if time.monotonic()-stopping_since >= stop_timeout else b"stopping\n"
-            old = {sig: signal.signal(sig, terminate) for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
+            old = {sig: signal.signal(sig, request_stop) for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
             try:
+                if stop_requested:
+                    return 0
+                child = subprocess.Popen(command, env={**os.environ, "MARSHMALLOW_SESSION_CONTROL": endpoint})
                 while child.poll() is None:
+                    if stop_requested:
+                        terminate()
                     try:
                         connection, _ = server.accept()
                     except socket.timeout:
@@ -82,6 +92,8 @@ def supervise(command, runtime, *, stop_timeout=8):
                             if uid != os.getuid():
                                 continue
                             request = read_request(connection)
+                            if stop_requested:
+                                terminate()
                             if request == b"status\n":
                                 connection.sendall(status())
                             elif request == b"probe\n" and stopping_since is None:
@@ -89,23 +101,29 @@ def supervise(command, runtime, *, stop_timeout=8):
                             elif request == b"logout\n" and stopping_since is None:
                                 # Acknowledge the request, not completion. The
                                 # compositor receives SIGTERM only once.
-                                connection.sendall(b"accepted\n")
-                                terminate()
+                                # Losing the acknowledgement must not cancel an
+                                # already validated logout request.
+                                try:
+                                    connection.sendall(b"accepted\n")
+                                finally:
+                                    terminate()
                             else:
                                 connection.sendall(b"denied\n")
                         except (OSError, ValueError):
                             continue
                 return child.returncode if child.returncode >= 0 else (0 if stopping_since is not None else 128 - child.returncode)
             finally:
-                for sig, handler in old.items():
-                    signal.signal(sig, handler)
-                if child.poll() is None:
-                    terminate()
-                    # Do not forcibly kill a compositor with SIGKILL.
-                    try:
-                        child.wait(timeout=stop_timeout)
-                    except subprocess.TimeoutExpired:
-                        pass
+                try:
+                    if child is not None and child.poll() is None:
+                        terminate()
+                        # Do not forcibly kill a compositor with SIGKILL.
+                        try:
+                            child.wait(timeout=stop_timeout)
+                        except subprocess.TimeoutExpired:
+                            pass
+                finally:
+                    for sig, handler in old.items():
+                        signal.signal(sig, handler)
 
 
 def main():
