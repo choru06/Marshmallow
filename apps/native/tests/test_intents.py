@@ -51,6 +51,19 @@ class IntentTests(unittest.TestCase):
         self.assertEqual(self.calc.state(), {"expression": "2+3", "answer": "5", "error": ""})
         self.check("proposal-unavailable", self.calc.accept, proposal["id"], proposal["baseRevision"])
 
+    def test_percent_preview_uses_same_calculator_and_approval(self):
+        self.calc.edit("9")
+        session = self.open()
+        before = self.calc.state()
+        self.check("invalid-calculation", self.prepare, session, "10%%")
+        response = self.prepare(session, "200×(1-15%)")
+        proposal = self.calc.pending()
+        self.assertEqual(response["status"], "approval-required")
+        self.assertEqual(proposal["answer"], "170")
+        self.assertEqual(self.calc.state(), before)
+        self.calc.accept(proposal["id"], proposal["baseRevision"])
+        self.assertEqual(self.calc.state(), {"expression": "200×(1-15%)", "answer": "170", "error": ""})
+
     def test_human_edit_revokes_pending_and_replay(self):
         session = self.open()
         self.prepare(session)

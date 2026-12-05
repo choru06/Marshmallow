@@ -145,3 +145,27 @@ LockedHint는 logind에 보고된 힌트이지 compositor 잠금 완료 증거�
 신호는 상태 재조회 계기이므로 매우 짧은 절전 전이의 모든 이벤트 전달을 보장하지 않는다.
 외부 절전 inhibitor와 화면 잠금의 실제 작동은 별도 기능 및 실기기 검증 범위이다.
 참고: https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.login1.html
+
+## 외부 절전 요청 전 잠금 (실험)
+
+Wayfire/Labwc/Hyprland/Niri 관리 프로필에서만 선택할 수 있다. 기본값은 꺼짐이며 기존
+프로필과 Plasma/KWin은 변경하지 않는다. 예:
+
+    python3 -B companion-shell/standalone/session_profile.py niri --sleep-guard --output "$HOME/mm-test-niri-sleep"
+
+logind 연동이 활성화된 swayidle, --ready-fd를 지원하는 swaylock, compositor의 idle-notify 및
+ext-session-lock 지원이 필요하다. 다른 idle manager와 동시에 사용하지 않는다. 셸 수명과
+함께 swayidle을 시작·정리하며 중복 감시를 거절한다. swayidle의 before-sleep과 delay
+inhibitor/복귀 재무장을 사용한다. 감시기 시작과 매 절전 이벤트에서 관리 supervisor와
+활성 로컬 logind 세션을 검증하고, 동일 logind 소유자·세션에서만 잠금을 시도한다.
+고정 설정으로 swaylock을 시작하고 준비 신호를 최대 3초의 콜백 예산 내 확인한다.
+실패는 stderr에 기록하며 잠금 프로세스를 강제 종료하거나 자동 잠금 해제하지 않는다.
+기존 수동 잠금/절전과 중복 요청이 생길 수 있으며 compositor의 중복 잠금 처리에 의존한다.
+
+이 기능은 시스템의 절전 또는 덮개 정책을 변경하지 않는다. delay inhibitor의 제한 시간이
+지나면 잠금 실패에도 시스템은 절전할 수 있다. inhibitor가 실제로 획득되었는지, 잠금과
+PAM 인증·절전 복귀가 작동하는지는 대상 장비에서 확인해야 한다. swayidle/logind 재시작,
+셸 종료 또는 감시기 오류 시 자동 잠금은 보장되지 않는다. 자동 잠금 실패가 치명적인
+환경에서는 검증된 기존 데스크톱의 잠금 정책을 사용한다. 새 프로필을 생성할 때 옵션을
+생략하면 비활성화된다. 참고: https://man.archlinux.org/man/swayidle.1
+https://www.freedesktop.org/software/systemd/man/latest/logind.conf.html
