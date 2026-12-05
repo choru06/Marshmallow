@@ -58,6 +58,22 @@ class CpuTests(unittest.TestCase):
         self.assertEqual([r['pid'] for r in select_processes(rows, 'blender', 'memory', 1)], [3])
         self.assertEqual([r['pid'] for r in select_processes(rows, '', 'cpu', 3)], [3,2,1])
 
+    def test_details_are_separate_from_public_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / '42'
+            path.mkdir()
+            fields = ['S'] + ['0'] * 21
+            fields[1], fields[17], fields[19], fields[21] = '5', '4', '123', '2'
+            (path / 'stat').write_text('42 (worker) ' + ' '.join(fields) + '\n')
+            with patch('apps.native.processes.time.sleep'):
+                result = sample_processes(Path(tmp), include_details=True)
+            public = result['rows'][0]
+            self.assertEqual((public['parentPid'], public['threads']), (5, 4))
+            self.assertNotIn('startTicks', public)
+            self.assertNotIn('inode', public)
+            self.assertEqual(result['identities'][42]['startTicks'], 123)
+            self.assertEqual(result['identities'][42]['inode'], path.stat().st_ino)
+
     def test_real_fixture_snapshot_counters(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / '42'; p.mkdir(); (p/'stat').write_text(stat(42, 123))

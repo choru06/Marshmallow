@@ -25,6 +25,7 @@ class ProcessHost(AppHost):
         self._identities = {}
         self._generation = 0
         self._stop = None
+        self._stop_pid = None
         self._target = ""
         self._stop_message = ""
         self._stop_timer = QTimer(self)
@@ -76,6 +77,7 @@ class ProcessHost(AppHost):
             self._stop_message = "종료할 수 없거나 대상이 변경됐습니다. 새로 고침하세요."
             self.stopChanged.emit()
             return False
+        self._stop_pid = pid
         self._target = f"{identity['name']} (PID {pid})"
         self._stop_message = ""
         self._stop_timer.start()
@@ -88,6 +90,7 @@ class ProcessHost(AppHost):
             return
         request, self._stop = self._stop, None
         request.cancel()
+        self._stop_pid = None
         self._stop_timer.stop()
         self._target = ""
         self._stop_message = "종료 요청을 취소했습니다."
@@ -100,6 +103,9 @@ class ProcessHost(AppHost):
         request, self._stop = self._stop, None
         self._stop_timer.stop()
         result = request.confirm()
+        self._identities.pop(self._stop_pid, None)
+        self._stop_pid = None
+        self._generation += 1
         self._target = ""
         self._stop_message = {
             "sent": "종료 신호를 전달했습니다. 실제 종료 여부는 새로 고침하여 확인하세요.",
@@ -108,6 +114,7 @@ class ProcessHost(AppHost):
             "expired": "확인 시간이 만료됐습니다.",
             "failed": "종료 신호를 전달하지 못했습니다.",
         }[result]
+        self.snapshotChanged.emit()
         self.stopChanged.emit()
 
     @Property(str, notify=snapshotChanged)
@@ -118,6 +125,7 @@ class ProcessHost(AppHost):
     def sortProcesses(self, order):
         if order in ("memory", "cpu") and order != self._order:
             self._order = order
+            self._generation += 1
             self.snapshotChanged.emit()
 
     @Property(str, notify=snapshotChanged)
@@ -138,6 +146,7 @@ class ProcessHost(AppHost):
         if value == self._query:
             return
         self._query = value
+        self._generation += 1
         self.queryChanged.emit()
         self.snapshotChanged.emit()
 

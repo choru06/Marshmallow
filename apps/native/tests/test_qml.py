@@ -173,6 +173,9 @@ class QmlTests(unittest.TestCase):
             self.host.confirmStop()
             request.confirm.assert_called_once()
             self.assertIn("신호를 전달", self.host.stopMessage)
+            self.assertFalse(self.host.prepareStop(42, token))
+            self.assertFalse(self.host.prepareStop(42, self.host.rows[0]["selectionToken"]))
+            self.assertEqual(prepare.call_count, 2)
         self.assertEqual(self.warnings, [])
 
     def test_calculator(self):

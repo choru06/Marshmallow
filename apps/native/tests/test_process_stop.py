@@ -77,6 +77,15 @@ class StopTests(unittest.TestCase):
             self.assertEqual(req.confirm(), 'failed')
             mod._close.assert_called_once_with(88)
 
+    def test_expired_lease_never_sends(self):
+        before = identity()
+        with self.prepare(before), patch('apps.native.process_stop.time.monotonic', side_effect=[100, 131]):
+            import apps.native.process_stop as mod
+            req = StopRequest.prepare(before)
+            self.assertEqual(req.confirm(), 'expired')
+            mod._send_term.assert_not_called()
+            mod._close.assert_called_once_with(88)
+
     @unittest.skipUnless(os.getuid() != 0 and supported(), 'requires non-root Linux pidfd')
     def test_only_disposable_child(self):
         child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
