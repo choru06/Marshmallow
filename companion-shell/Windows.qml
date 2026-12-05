@@ -81,7 +81,10 @@ Item {
     property var chosenOutputMove: null
     readonly property bool outputMoveValid: Standalone.validOutputMove(selectedWindow,chosenOutputMove,
         workspaceRows,stateModel.standaloneScreens || [],layoutCapabilities,outputMoveEpoch)
-    onOutputMoveChoicesChanged: if (!outputMoveValid) chosenOutputMove=null
+    onOutputMoveChoicesChanged: {
+        if (!Standalone.validOutputMove(selectedWindow,chosenOutputMove,workspaceRows,
+                stateModel.standaloneScreens || [],layoutCapabilities,outputMoveEpoch)) chosenOutputMove=null;
+    }
     function moveSelectedOutput() {
         if (stateModel.standaloneMode !== true || stateModel.standaloneWindowBusy === true || !outputMoveValid) return false;
         if (!Standalone.validOutputMove(selectedWindow,chosenOutputMove,workspaceRows,
