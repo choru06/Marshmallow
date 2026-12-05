@@ -79,6 +79,14 @@ Scope {
         // Losing a service/active login resets the baseline even if it returns
         // before the next event-loop turn. Recovery alone never causes a write.
         if (!Logic.eligible(input)) baseline = null;
+        else if (started && input.busy && baseline && baseline.epoch === input.epoch
+                && baseline.plugged !== input.battery.plugged) {
+            // Consume a busy transition immediately, even if a completion
+            // arrives before the coalesced observation on the next turn.
+            const skipped = Logic.step(baseline, input);
+            baseline = skipped.baseline;
+            if (skipped.skipped) message = qsTr("다른 작업 중이어서 전원 모드를 유지했습니다.");
+        }
         if (started) Qt.callLater(policy.observe);
     }
     onMonitorChanged: {
