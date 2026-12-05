@@ -1,0 +1,104 @@
+import importlib.util
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from xml.sax.saxutils import quoteattr
+
+spec = importlib.util.spec_from_file_location('recent_files', Path(__file__).resolve().parents[1] / 'companion-shell/recent_files.py')
+recent = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(recent)
+
+
+class RecentFilesTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.db = self.root / 'recently-used.xbel'
+
+    def file(self, name, mode=0o600):
+        path = self.root / name
+        path.write_text('data')
+        path.chmod(mode)
+        return path
+
+    def bookmark(self, uri, when='2026-12-04T12:00:00Z', extra=''):
+        return '<bookmark href=' + quoteattr(uri) + ' visited=' + quoteattr(when) + '>' + extra + '</bookmark>'
+
+    def write(self, *rows):
+        self.db.write_text('<xbel xmlns:b="http://www.freedesktop.org/standards/desktop-bookmarks">' + ''.join(rows) + '</xbel>')
+
+    def test_order_dedup_and_original_unicode(self):
+        a = self.file('한글 #.blend')
+        b = self.file('b.txt')
+        self.write(self.bookmark(a.as_uri(), '2026-12-01T12:00:00Z'), self.bookmark(b.as_uri()),
+                   self.bookmark(a.as_uri(), '2026-12-05T00:00:00Z'))
+        rows = recent.list_recent(self.db)
+        self.assertEqual([r['name'] for r in rows], [a.name, b.name])
+        self.assertEqual(len(rows[0]['id']), 64)
+        self.assertNotIn('uri', rows[0])
+        self.assertEqual(recent.resolve(self.db, rows[0]['id'], 'file'), a.as_uri())
+        self.assertEqual(recent.resolve(self.db, rows[0]['id'], 'folder'), self.root.as_uri())
+
+    def test_private_remote_missing_and_nonregular_are_ignored(self):
+        a = self.file('private.txt')
+        b = self.file('public.txt')
+        link = self.root / 'link.txt'
+        link.symlink_to(b)
+        self.write(self.bookmark(a.as_uri(), extra='<info><metadata><b:private/></metadata></info>'),
+                   self.bookmark('https://example.org/a'), self.bookmark('file://remote/tmp/a'),
+                   self.bookmark((self.root / 'missing').as_uri()), self.bookmark(self.root.as_uri()),
+                   self.bookmark(link.as_uri()), self.bookmark(b.as_uri()))
+        self.assertEqual([r['name'] for r in recent.list_recent(self.db)], [b.name])
+
+    def test_executable_and_launcher_only_offer_folder(self):
+        a = self.file('script.sh', 0o700)
+        b = self.file('launcher.desktop')
+        self.write(self.bookmark(a.as_uri()), self.bookmark(b.as_uri()))
+        for row in recent.list_recent(self.db):
+            self.assertFalse(row['canOpen'])
+            with self.assertRaises(recent.RecentError):
+                recent.resolve(self.db, row['id'], 'file')
+            self.assertEqual(recent.resolve(self.db, row['id'], 'folder'), self.root.as_uri())
+
+    def test_removed_record_and_changed_file_are_revalidated(self):
+        a = self.file('a.txt')
+        self.write(self.bookmark(a.as_uri()))
+        key = recent.list_recent(self.db)[0]['id']
+        a.chmod(0o700)
+        with self.assertRaises(recent.RecentError):
+            recent.resolve(self.db, key, 'file')
+        self.write()
+        with self.assertRaises(recent.RecentError):
+            recent.resolve(self.db, key, 'folder')
+
+    def test_missing_database_empty_and_bad_database_error(self):
+        self.assertEqual(recent.list_recent(self.db), [])
+        for raw in ('<xbel', '<!DOCTYPE xbel [<!ENTITY x "x">]><xbel/>', '<other/>', 'x' * (recent.MAX_BYTES + 1)):
+            self.db.write_text(raw)
+            with self.assertRaises(recent.RecentError):
+                recent.list_recent(self.db)
+
+    def test_invalid_uri_and_id(self):
+        for uri in ('file:///tmp/bad%00name', 'file:///tmp/bad%ZZ', 'file:relative', 'file:///tmp/a?b', 'file:///tmp/a#b'):
+            self.assertIsNone(recent.local_path(uri))
+        for key in ('--help', 'a' * 63, 'A' * 64):
+            with self.assertRaises(recent.RecentError):
+                recent.resolve(self.db, key, 'file')
+
+    def test_limit_and_relative_data_home(self):
+        rows = [self.bookmark(self.file(f'{i}.txt').as_uri()) for i in range(35)]
+        self.write(*rows)
+        self.assertEqual(len(recent.list_recent(self.db)), 20)
+        self.assertEqual(recent.database({'HOME': str(self.root), 'XDG_DATA_HOME': 'relative'}), self.root / '.local/share/recently-used.xbel')
+        self.assertEqual(recent.database({'HOME': str(self.root), 'XDG_DATA_HOME': str(self.root)}), self.db)
+
+    def test_private_duplicate_wins(self):
+        a = self.file('private.txt')
+        self.write(self.bookmark(a.as_uri()), self.bookmark(a.as_uri(), extra='<info><metadata><b:private/></metadata></info>'))
+        self.assertEqual(recent.list_recent(self.db), [])
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: MIT
+import QtQuick
+import QtTest
+import "shell" as Shell
+
+Item {
+    id: root
+    width: 360
+    height: 760
+    EverydayTheme { id: sampleTheme }
+    Component {
+        id: component
+        Shell.RecentFilesCard { theme: sampleTheme; width: 300 }
+    }
+    TestCase {
+        name: "RecentFiles"
+        when: windowShown
+        property var card
+        property var request
+        property var worker
+        property string opened
+        readonly property string key: "a".repeat(64)
+        function init() {
+            failOnWarning(/.*/);
+            opened = "";
+            card = createTemporaryObject(component, root);
+            verify(card !== null);
+            card.openUri = uri => { opened = uri; return true; };
+            request = findChild(card, "recentFilesRequest");
+            worker = findChild(request, "bridgeWorker");
+        }
+        function reply(payload) {
+            worker.stdout.text = JSON.stringify(payload);
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(0, 0);
+        }
+        function row(canOpen) {
+            return {id: key, name: "한글.blend", folder: "/home/user/Documents", canOpen: canOpen};
+        }
+        function test_explicit_read_and_file_open() {
+            verify(!request.running);
+            card.requested = true;
+            verify(request.running);
+            compare(worker.command.slice(-1), ["list"]);
+            reply({ok:true,value:{rows:[row(true)]}});
+            tryCompare(card, "busy", false);
+            compare(card.recentRows.length, 1);
+            const button = findChild(card, "recentOpen_" + key);
+            verify(button !== null);
+            tryVerify(() => button.width >= 48 && button.height >= 48);
+            button.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(worker.command.slice(-3), ["resolve", key, "file"]);
+            reply({ok:true,value:{uri:"file:///home/user/Documents/test.blend"}});
+            tryCompare(card, "busy", false);
+            compare(opened, "file:///home/user/Documents/test.blend");
+            card.requested = false;
+            compare(card.recentRows.length, 0);
+        }
+        function test_close_discards_late_reply_and_reopen_reads_again() {
+            card.requested = true;
+            card.requested = false;
+            card.requested = true;
+            reply({ok:true,value:{rows:[row(true)]}});
+            tryVerify(() => request.running);
+            compare(card.recentRows.length, 0);
+            reply({ok:true,value:{rows:[row(false)]}});
+            tryCompare(card, "busy", false);
+            compare(card.recentRows.length, 1);
+            card.select(key, "file");
+            verify(!card.busy);
+            card.select(key, "folder");
+            verify(card.busy);
+            card.requested = false;
+            reply({ok:true,value:{uri:"file:///home/user/Documents"}});
+            tryCompare(card, "busy", false);
+            compare(opened, "");
+            compare(card.recentRows.length, 0);
+        }
+        function test_rejects_invalid_rows_and_nonlocal_reply() {
+            card.requested = true;
+            reply({ok:true,value:{rows:[row(true),row(true)]}});
+            tryCompare(card, "busy", false);
+            compare(card.recentRows.length, 0);
+            verify(card.message !== "");
+            card.refresh();
+            reply({ok:true,value:{rows:[row(true)]}});
+            tryCompare(card, "busy", false);
+            card.select(key, "file");
+            reply({ok:true,value:{uri:"https://example.org/file"}});
+            tryCompare(card, "busy", false);
+            compare(opened, "");
+            verify(card.message.includes("열지 못했습니다"));
+        }
+    }
+}

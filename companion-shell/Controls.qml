@@ -271,6 +271,7 @@ Item {
     // information always opens closed.
     property bool moreExpanded: false
     property bool infoExpanded: false
+    property bool recentFilesExpanded: false
 
     property bool logoutConfirmation: false
     property bool suspendConfirmation: false
@@ -328,6 +329,7 @@ Item {
         diagnosticRows = [];
         diagnosticMessage = "";
         infoExpanded = false;
+        recentFilesExpanded = false;
         editingShortcuts = false;
         timerCard.optionsOpen = false;
     }
@@ -1889,6 +1891,24 @@ Item {
                         stateModel: controls.stateModel
                         artwork: controls.stateModel.shellMedia ? controls.stateModel.shellMedia.artworkUrl || "" : ""
                     }
+                }
+            }
+
+            DisclosureRow {
+                id: recentFilesToggle
+                objectName: "recentFilesToggle"
+                text: "최근 파일"
+                label: controls.recentFilesExpanded ? "최근 파일 접기" : "최근 파일 보기"
+                symbol: "list"
+                expanded: controls.recentFilesExpanded
+                onClicked: controls.recentFilesExpanded = !controls.recentFilesExpanded
+            }
+            Reveal {
+                expanded: controls.recentFilesExpanded
+                opener: () => { controls.recentFilesExpanded = true; }
+                RecentFilesCard {
+                    theme: controls.theme
+                    requested: controls.visible && controls.recentFilesExpanded
                 }
             }
 
