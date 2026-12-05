@@ -188,6 +188,7 @@ Scope {
     ClipboardPasteGate {
         id: pasteGate
         allowed: !!scene.sessionExtras && scene.sessionExtras.automaticPaste && scene.sessionExtras.recording
+        eligibleValues: scene.sessionExtras ? scene.sessionExtras.history : []
         activeKey: scene.taskMonitor ? String(scene.taskMonitor.activeKey || "") : ""
         shellFocused: scene.shellFocused || scene.shellHeld
         onMessageChanged: if (message) scene.showNotice(message)
