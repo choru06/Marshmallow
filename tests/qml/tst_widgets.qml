@@ -613,6 +613,45 @@ Item {
             theme.setOption("ddayDate", "2031-01-01");
             compare(date.text, "2");
         }
+        function test_dday_emphasizes_only_the_day_itself_and_wraps_long_titles() {
+            showCards(["dday"]);
+            const button = findChild(board, "widgetDdayConfigure");
+            const label = findChild(button, "widgetDdayReadout");
+            const title = findChild(button, "widgetDdayTitle");
+            compare(button.accent, false);
+            // Year end and a leap day, crossed by the shared clock at midnight.
+            theme.ddayDate = "2027-01-01";
+            clock.date = new Date(2026, 11, 31, 23, 59, 59);
+            compare(label.text, "D-1");
+            compare(button.accent, false);
+            clock.date = new Date(2027, 0, 1, 0, 0, 0);
+            compare(label.text, "D-Day");
+            compare(button.accent, true);
+            verify(button.background.selected);
+            clock.date = new Date(2027, 0, 2, 0, 0, 0);
+            compare(button.accent, false);
+            theme.ddayDate = "2028-02-29";
+            clock.date = new Date(2028, 1, 28, 23, 59, 59);
+            compare(label.text, "D-1");
+            clock.date = new Date(2028, 1, 29, 0, 0, 0);
+            compare(button.accent, true);
+            clock.date = new Date(2028, 2, 1, 0, 0, 0);
+            compare(label.text, "D+1");
+            compare(button.accent, false);
+            // A long Korean name wraps to two lines, then elides; the readout stays whole.
+            const short = button.height;
+            theme.ddayTitle = "대학수학능력시험과 졸업 여행 준비를 마치는 날";
+            tryCompare(title, "lineCount", 2);
+            compare(title.truncated, false);
+            theme.ddayTitle = "대학수학능력시험과 졸업 여행 준비를 모두 마치고 오래 기다린 가족 모임까지 남은 기간";
+            tryCompare(title, "truncated", true);
+            compare(title.lineCount, 2);
+            tryVerify(() => button.height > short);
+            verify(title.mapToItem(button, title.width, 0).x <= label.mapToItem(button, 0, 0).x);
+            compare(label.text, "D+1");
+            compare(label.truncated, false);
+            compare(title.font.family, theme.fontFamily);
+        }
     }
     TestCase {
         name: "DesktopWidgetBoard"

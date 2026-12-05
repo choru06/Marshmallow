@@ -15,6 +15,8 @@ TouchButton {
     readonly property string title: theme.ddayTitle.trim() || "목표일"
 
     objectName: "widgetDdayConfigure"
+    // The day itself borrows the selected tint; the readout keeps its berry ink.
+    accent: days === 0
     implicitWidth: 48
     implicitHeight: Math.max(48, implicitContentHeight + topPadding + bottomPadding)
     baseHeight: 48
@@ -29,9 +31,12 @@ TouchButton {
             Layout.fillWidth: true
             spacing: 2
             Text {
+                objectName: "widgetDdayTitle"
                 Layout.fillWidth: true
                 text: widget.days === null ? "날짜를 정해 보세요" : widget.title
                 textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                maximumLineCount: 2
                 elide: Text.ElideRight
                 color: widget.theme.ink
                 font.family: widget.theme.fontFamily
