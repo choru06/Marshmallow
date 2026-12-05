@@ -636,7 +636,9 @@ Item {
             tryVerify(() => surface.pageOffset > 0 && surface.pageOffset < 20, 2000);
             const offset = surface.pageOffset;
             const scale = surface.pageScale;
+            const origin = surface.navigationDirection;
             state.openPage("controls");
+            compare(surface.navigationDirection, origin, "the painted scale origin stays anchored");
             fuzzyCompare(surface.pageOffset, offset, 0.1);
             fuzzyCompare(surface.pageScale, scale, 0.001);
             tryCompare(surface, "pageOffset", 0, 3000);

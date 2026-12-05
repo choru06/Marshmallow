@@ -62,7 +62,7 @@ ColumnLayout {
         visible: selected || entry.running
         enabled: selected
         z: selected ? 1 : 0
-        width: parent.width
+        width: parent ? parent.width : 0
         opacity: entry.fadeAmount
         transformOrigin: Item.Top
         scale: tabMotion.spatial ? entry.poseScale : 1
@@ -316,7 +316,7 @@ ColumnLayout {
         Layout.preferredHeight: implicitHeight
         clip: true
         readonly property var activePage: [appearancePage, behaviorPage, widgetsPage, islandPage, profilesPage]
-            .find(page => page.selected)
+            .find(page => page && page.selected)
         implicitHeight: activePage ? activePage.implicitHeight : 0
         SectionLoader {
             id: appearancePage

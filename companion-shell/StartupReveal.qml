@@ -34,7 +34,7 @@ QtObject {
         dockPose.settle();
         widgetsPose.settle();
     }
-    onEnabledChanged: if (!enabled && tick) finish()
+    onEnabledChanged: if (!enabled && tick && deadline && completion && barPose && dockPose && widgetsPose) finish()
     Component.onCompleted: {
         if (!enabled) finish();
         else { tick.start(); deadline.start(); }

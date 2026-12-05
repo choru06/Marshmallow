@@ -242,9 +242,12 @@ Item {
         }
         function test_close_hides_popup_and_preserves_history() {
             make(1);
-            const close = findChild(card(0), "notificationClose");
+            const toast = card(0);
+            const close = findChild(toast, "notificationClose");
             verify(close !== null);
             mouseClick(close);
+            verify(toast.dismissing, "button close uses the same departure lifecycle as swiping");
+            compare(root.popupCalls, 0, "the popup stays alive until the departure settles");
             tryCompare(root, "popupCalls", 1);
             compare(root.dismissCalls, 0);
         }

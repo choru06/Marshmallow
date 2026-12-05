@@ -644,10 +644,12 @@ Item {
             mouseClick(disclosure);
             tryCompare(glyph, "rotation", 90);
             tryCompare(drawer, "reveal", 1);
+            tryCompare(drawer, "effectProgress", 1);
             mouseClick(disclosure);
             config.applyOptions(config.normalized({animationsEnabled: true, reducedMotion: true}));
             compare(glyph.rotation, 0);
             compare(drawer.reveal, 0);
+            compare(drawer.effectProgress, 0);
             mouseClick(disclosure);
             compare(glyph.rotation, 90);
             compare(drawer.reveal, 1);

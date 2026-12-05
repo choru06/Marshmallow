@@ -77,3 +77,22 @@ test("shared press responses are bounded and zero motion has identity paint", ()
     assert.ok(squash.scaleX > 1 && squash.scaleY < 1);
     assert.ok(motion.pressResponsePose("tilt", 0.035, 1, 0).rotation < 0);
 });
+
+/* Targeted integration guard, not a general QML parser or a substitute for
+ * Qt Quick tests. Keep these previously audited consumers on shared policy. */
+test("audited shell consumers cannot silently restore old HIG bypasses", () => {
+    const qml = name => fs.readFileSync(path.join(__dirname, "../companion-shell", name), "utf8");
+    for (const name of ["ScreenShell.qml", "DesktopWidgets.qml"]) {
+        const content = qml(name);
+        assert.doesNotMatch(content, /startupReveal\.enabled[^\n]*NumberAnimation/, name);
+        assert.match(content, /startupReveal\.(barScale|widgetsScale)/, name);
+    }
+    assert.match(qml("StartupReveal.qml"), /readonly property MotionTransition widgetsPose:/);
+    assert.doesNotMatch(qml("Surface.qml"), /#3d493239|pageSlide\.restart\(/i);
+    assert.match(qml("Surface.qml"), /pageMotion\.replayContinuous\(\)/);
+    assert.match(qml("Controls.qml"), /Behavior on effectProgress/);
+    assert.match(qml("Controls.qml"), /Behavior on confirmEffect/);
+    assert.match(qml("ToastCard.qml"), /onClicked: card\.requestClose\(\)/);
+    assert.match(qml("TrayDrawer.qml"), /Templates\.DisclosureSection\s*\{/);
+    assert.match(qml("AppearanceSettings.qml"), /visible: selected \|\| entry\.running/);
+});

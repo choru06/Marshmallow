@@ -465,9 +465,12 @@ FocusScope {
     onRevealChanged: if (reveal >= 1) settled = true; else if (reveal <= 0) settled = false
     onShownChanged: {
         if (!backHandoff) cancelGestures();
-        navigationDirection = navigationParent(previousShown) === shown ? -1 : 1;
+        // Changing the scale origin during an in-flight entry would move its
+        // painted bounds even if x/scale themselves remain continuous.
+        if (pageMotion && !pageMotion.running)
+            navigationDirection = navigationParent(previousShown) === shown ? -1 : 1;
         previousShown = shown;
-        if (settled && !chipMorph && !backHandoff) pageMotion.replayContinuous();
+        if (settled && !chipMorph && !backHandoff && pageMotion) pageMotion.replayContinuous();
     }
     // A busy operation (두 창 나란히) keeps the sheet; say why instead of ignoring.
     property string refusalMessage: ""

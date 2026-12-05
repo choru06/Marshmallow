@@ -17,8 +17,15 @@ Templates.DisclosureSection {
             nativeTray.setSource(Qt.resolvedUrl("TrayCollection.qml"),
                 {theme: Qt.binding(() => drawer.theme), panelWindow: Qt.binding(() => drawer.panelWindow)});
     }
-    onExpandedChanged: if (expanded) ensureLoaded()
-    onRetainingChanged: if (!retaining) nativeTray.source = ""
+    onExpandedChanged: if (expanded && nativeTray) ensureLoaded()
+    // Defer the unload one turn: expanded changes before its animation
+    // targets have necessarily been delivered by QML.
+    onRetainingChanged: if (!retaining && unloadTurn) unloadTurn.restart()
+    Timer {
+        id: unloadTurn
+        interval: 0
+        onTriggered: if (!drawer.retaining) nativeTray.source = ""
+    }
     Component.onCompleted: {
         header.objectName = "trayDrawerToggle";
         if (expanded) ensureLoaded();
