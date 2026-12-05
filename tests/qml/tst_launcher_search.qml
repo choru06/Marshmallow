@@ -163,6 +163,21 @@ Item {
             tryCompare(grid, "count", 1);
             tryCompare(grid, "currentIndex", 0);
         }
+        function test_search_recovers_wrong_layout_and_typo() {
+            launcher.settingsMode = false;
+            for (const pair of [["vkdlf", "org.kde.dolphin"], ["friefox", "firefox"]]) {
+                model.page = "apps";
+                Quickshell.testLastLaunch = "";
+                search.text = pair[0];
+                tryCompare(grid, "count", 1);
+                compare(launcher.entries[0].id, pair[1]);
+                compare(launcher.enterTarget, "app");
+                search.forceActiveFocus(Qt.TabFocusReason);
+                keyClick(Qt.Key_Return);
+                tryCompare(Quickshell, "testLastLaunch", pair[1]);
+                tryCompare(model, "page", "");
+            }
+        }
         function test_keyboard_launch_tracks_recent_app() {
             search.text = "Kate";
             tryCompare(grid, "count", 1);
