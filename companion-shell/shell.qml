@@ -10,11 +10,25 @@ import "standalone/StandaloneLogic.js" as Standalone
 
 ShellRoot {
     id: root
-    // UPower is optional: unknown power state leaves the chosen quality alone.
-    Loader { id: powerSource; source: Quickshell.shellPath("BatteryState.qml") }
+    // One battery source and warning latch across outputs. The daemon already
+    // publishes validated UPower records in standalone sessions.
+    BatteryStatus {
+        id: powerSource
+        daemonReading: root.standaloneMode && root.taskMonitor
+            && root.taskMonitor.standalone === true ? root.taskMonitor.deviceFields.battery : undefined
+        onNotice: (kind, message) => {
+            const scene = root.sceneFor("");
+            if (scene) scene.showNotice(message);
+            // The independent session has no Plasma power warning provider.
+            // A critical system notification also reaches fullscreen users.
+            if (root.standaloneMode && kind === "critical")
+                Quickshell.execDetached(["notify-send", "-u", "critical", "-a", "마시멜로",
+                    "-i", "battery-caution", "배터리 부족", message]);
+        }
+    }
     Config {
         id: palette
-        onBatteryPower: powerSource.item !== null && powerSource.item.onBatteryPower === true
+        onBatteryPower: powerSource.onBatteryPower
     }
     StartupReveal { id: startupSequence; theme: palette }
     DeviceState {
@@ -328,7 +342,7 @@ ShellRoot {
             captureTool: sharedCapture
             remoteTool: sharedRemote
             sharedMedia: playerChoice.item
-            sharedBattery: powerSource.item
+            sharedBattery: powerSource
             sharedVolume: volumeChoice.item
             sheetOwner: openSheet
             standaloneMode: root.standaloneMode

@@ -95,7 +95,7 @@ NetworkManager의 Wi-Fi 장치/연결, BlueZ의 어댑터와 페어링 기기, U
 실패/소유권 변경 시 해당 필드를 폐기한다. QML에서 성공한 Wi-Fi/Bluetooth 상태는 기존
 CLI 주기 조회 대신 사용한다. 기기 변경 명령, 저장된 Wi-Fi 프로필 목록, 밝기 등은 아직
 기존 helper 경로를 유지한다. PipeWire는 기존 Quickshell 네이티브 연동을 유지한다.
-배터리 Rust 레코드는 후속 fallback/진단용이며 현재 기존 UPower QML 표시를 유지한다.
+배터리 Rust 레코드는 독립 세션에서 상단바와 배터리 기반 그래픽 품질 전환의 우선 공급자로 사용한다. 레코드가 폐기되면 기존 UPower QML 경로로 대체하며, 명시적인 배터리 없음은 숨긴다. 경고는 공유 BatteryStatus에서 세션 단위로 관리한다.
 
 Rust 의존성은 Cargo.lock에 고정하며 CI는 cargo test --locked로 검사한다.
 
