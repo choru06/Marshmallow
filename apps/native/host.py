@@ -5,7 +5,7 @@ import math
 from PySide6.QtCore import QObject, Property, Signal, Slot, QUrl, QTimer, QFileSystemWatcher, Qt
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlApplicationEngine, QJSEngine
-from .core import ROOT, theme_snapshot, shell_preferences, shell_settings_path
+from .core import ROOT, theme_snapshot, shell_preferences, shell_settings_path, contrast
 from .intents import CalculatorSession, Rejected
 
 
@@ -13,10 +13,11 @@ class AppHost(QObject):
     themeChanged = Signal()
 
     def __init__(self, flavour="Strawberry", dark=False, radius=None, reduced_motion=False,
-                 font_family="Sans Serif", motion_settings=None):
+                 font_family="Sans Serif", motion_settings=None, appearance_settings=None):
         super().__init__()
         self._font_family = font_family
         self._motion_settings = dict(motion_settings or {})
+        self._appearance_settings = dict(appearance_settings or {})
         self._shell_overrides = None
         # Execute only the shipped resolver, never code from a settings file.
         self._motion_engine = QJSEngine(self)
@@ -31,7 +32,66 @@ class AppHost(QObject):
                     self._motion_resolver = candidate
         except OSError:
             pass
+        self._palette_engine = QJSEngine(self)
+        self._palette_resolver = None
+        try:
+            source = (ROOT / "companion-shell" / "ThemeCatalog.js").read_text(encoding="utf-8")
+            result = self._palette_engine.evaluate(source.removeprefix(".pragma library"), "ThemeCatalog.js")
+            if not result.isError():
+                resolver = self._palette_engine.evaluate("""(function(base, options, dark) {
+                    const palette = resolvePalette(base, options, dark);
+                    const panel = effectiveMaterial(options, "panel");
+                    const control = effectiveMaterial(options, "control");
+                    const card = effectiveMaterial(options, "widget");
+                    const mode = options.colorMode || (options.customColorsEnabled ? "custom" :
+                        options.accentMode === "custom" ? "accent" : "palette");
+                    return {window: mode === "custom" || panel !== "milk" || options.highContrast
+                            ? surfaceTone(palette, panel) : base.wallpaper,
+                        view: palette.paper, card: card === "milk" ? palette.card : surfaceTone(palette, card),
+                        controlSurface: control === "milk" ? palette.card : surfaceTone(palette, control),
+                        tint: palette.tint, accent: palette.berry, ink: palette.ink, muted: palette.secondary,
+                        panelMaterial: panel, cardMaterial: card, controlMaterial: control};
+                })""")
+                if resolver.isCallable():
+                    self._palette_resolver = resolver
+        except OSError:
+            pass
         self._theme = self._snapshot(flavour, dark, radius, reduced_motion)
+
+    @staticmethod
+    def _js_json(engine, value):
+        return engine.evaluate("JSON.parse(" + json.dumps(json.dumps(value, allow_nan=False)) + ")")
+
+    def _apply_palette(self, theme):
+        options = self._appearance_settings
+        theme.update(controlSurface=theme["card"], panelMaterial="milk", cardMaterial="milk",
+                     controlMaterial="milk", highContrast=False, reduceTransparency=True)
+        scale = options.get("textScale", 1)
+        if type(scale) in (float, int) and math.isfinite(scale):
+            for role in ("body", "section", "caption"):
+                theme[role] = round(theme[role] * min(1.3, max(0.9, scale)))
+        if self._palette_resolver is None or not options:
+            return
+        try:
+            base = dict(wallpaper=theme["window"], paper=theme["view"], card=theme["card"],
+                        tint=theme["tint"], berry=theme["accent"], ink=theme["ink"], secondary=theme["muted"])
+            value = self._palette_resolver.call([self._js_json(self._palette_engine, base),
+                self._js_json(self._palette_engine, options), self._palette_engine.evaluate("true" if theme["dark"] else "false")])
+            if value.isError():
+                return
+            palette = value.toVariant()
+            grounds = [palette[key] for key in ("window", "view", "card", "controlSurface", "tint")]
+            minimum = 7 if options.get("highContrast") is True else 4.5
+            for role in ("ink", "muted"):
+                if not all(contrast(palette[role], ground) >= minimum for ground in grounds):
+                    candidate = max(("#FFFFFF", "#000000"), key=lambda c: min(contrast(c, g) for g in grounds))
+                    if not all(contrast(candidate, ground) >= minimum for ground in grounds):
+                        return
+                    palette[role] = candidate
+            palette["onAccent"] = max(("#FFFFFF", "#000000"), key=lambda c: contrast(c, palette["accent"]))
+            theme.update(palette, highContrast=minimum == 7)
+        except (TypeError, ValueError, KeyError, OverflowError):
+            pass
 
     def follow_shell(self, path=None, overrides=None):
         """Observe atomic writes without modifying the shell's settings."""
@@ -70,13 +130,14 @@ class AppHost(QObject):
         if prefs is None:
             return  # Keep last good snapshot on missing, partial or newer schema.
         prefs.update(self._shell_overrides)
-        old_motion = self._motion_settings
+        old_motion, old_appearance = self._motion_settings, self._appearance_settings
         self._motion_settings = dict(prefs.get("motion_settings", {}))
+        self._appearance_settings = dict(prefs.get("appearance_settings", {}))
         try:
             new = self._snapshot(prefs.get("flavour", "Strawberry"), prefs.get("dark", False),
                                  prefs.get("radius"), prefs.get("reduced_motion", False))
         except (ValueError, KeyError, OSError):
-            self._motion_settings = old_motion
+            self._motion_settings, self._appearance_settings = old_motion, old_appearance
             return
         if new != self._theme:
             self._theme = new
@@ -84,6 +145,7 @@ class AppHost(QObject):
 
     def _snapshot(self, flavour, dark, radius, reduced_motion):
         theme = theme_snapshot(flavour, dark, radius, reduced_motion)
+        self._apply_palette(theme)
         # A missing/incompatible shared resolver fails to still motion.
         theme.update(motionSpatial=False, motionAvailable=False, pressedScale=1.0,
                      pressDepth=0.0, pressMs=0, releaseMs=0,

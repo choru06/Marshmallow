@@ -90,6 +90,29 @@ def shell_preferences(path=None, *, hour=None, system_dark=False, strict=False):
         if type(scale) in (int, float) and math.isfinite(scale) and scale > 0:
             motion["speed"] = max(0.5, min(2, 1 / scale))
     result["motion_settings"] = motion
+    appearance = {}
+    material_ids = ("milk", "wallpaper", "translucent", "pudding", "glass", "jelly",
+                    "marshmallow", "porcelain", "paper", "honey", "sorbet", "knit", "sticker", "pearl")
+    for key, choices in {
+        "colorMode": ("palette", "accent", "custom"), "accentMode": ("palette", "custom"),
+        "pressColorMode": ("palette", "custom"), "material": material_ids
+    }.items():
+        if data.get(key) in choices:
+            appearance[key] = data[key]
+    for key in ("customAccent", "customTint", "customPressColor"):
+        if isinstance(data.get(key), str) and HEX.fullmatch(data[key]):
+            appearance[key] = data[key]
+    for key in ("customColorsEnabled", "highContrast", "reduceTransparency"):
+        if type(data.get(key)) is bool:
+            appearance[key] = data[key]
+    if type(data.get("opacityPercent")) in (int, float) and math.isfinite(data["opacityPercent"]):
+        appearance["opacityPercent"] = max(82, min(96, data["opacityPercent"]))
+    if type(data.get("surfaceMaterials")) is dict:
+        appearance["surfaceMaterials"] = {k: v for k, v in data["surfaceMaterials"].items()
+            if k in ("panel", "dock", "widget", "control") and v in ("inherit",) + material_ids}
+    if type(data.get("textScale")) in (int, float) and math.isfinite(data["textScale"]):
+        appearance["textScale"] = max(0.9, min(1.3, data["textScale"]))
+    result["appearance_settings"] = appearance
     return result
 
 

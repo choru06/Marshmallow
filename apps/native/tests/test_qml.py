@@ -11,7 +11,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtTest import QTest
 from apps.native.host import make_host, create_engine
-from apps.native.core import FLAVOURS
+from apps.native.core import FLAVOURS, contrast
 
 
 class QmlTests(unittest.TestCase):
@@ -336,7 +336,9 @@ class QmlTests(unittest.TestCase):
             self.assertEqual(self.host.theme["flavour"], "Mint")
             self.assertEqual(self.host.theme["radius"], 28)
             save(dict(schemaVersion=5, flavour="Cream", appearanceMode="light",
-                      reducedMotion=True, surfaceRoundness=12))
+                      reducedMotion=True, surfaceRoundness=12, colorMode="custom", customTint="#0044FF",
+                      customAccent="#FFFF00", material="glass", surfaceMaterials={"widget": "jelly"},
+                      highContrast=True, textScale=1.2))
             for _ in range(30):
                 QTest.qWait(50)
                 if self.host.theme["flavour"] == "Cream":
@@ -345,6 +347,11 @@ class QmlTests(unittest.TestCase):
             self.assertEqual(theme["flavour"], "Cream")
             self.assertEqual(theme["radius"], 28)
             self.assertTrue(theme["reducedMotion"])
+            self.assertEqual(theme["panelMaterial"], "glass")
+            self.assertEqual(theme["cardMaterial"], "jelly")
+            self.assertNotEqual(theme["accent"], "#86522C")
+            for background in ("window", "view", "card", "controlSurface", "tint"):
+                self.assertGreaterEqual(contrast(theme["ink"], theme[background]), 7)
             self.assertEqual(field.property("text"), "편집 중")
             path.write_text("{", encoding="utf-8")
             QTest.qWait(300)
