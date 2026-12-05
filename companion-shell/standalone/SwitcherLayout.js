@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: MIT
+.pragma library
+
+// Keep the familiar desktop card when it fits. Work in logical pixels; only
+// decorations and the optional header yield before the 48px touch target.
+function metrics(width, height, bodySize, controlSize, count) {
+    const w = Math.max(0, Math.floor(width));
+    const h = Math.max(0, Math.floor(height));
+    const maxWidth = w - 2 * Math.min(48, Math.floor(w * 0.05));
+    const maxHeight = h - 2 * Math.min(24, Math.floor(h * 0.05));
+    const pad = Math.min(16, Math.max(0, Math.floor((Math.min(maxWidth, maxHeight) - 48) / 4)));
+    const innerHeight = Math.max(0, maxHeight - 2 * pad);
+    const desiredHeader = Math.ceil((bodySize + 1) * 1.5);
+    const headerHeight = count && innerHeight >= desiredHeader + 8 + 48 ? desiredHeader : 0;
+    const headerGap = headerHeight ? 8 : 0;
+    const cardWidth = Math.min(168, Math.max(0, maxWidth - 2 * pad));
+    const cardHeight = Math.min(184, innerHeight - headerHeight - headerGap);
+    const gap = 12;
+    const panelWidth = count ? Math.min(maxWidth, count * (cardWidth + gap) - gap + 2 * pad)
+        : Math.min(maxWidth, 360);
+    const line = Math.max(1, Math.ceil(controlSize * 1.5));
+    const panelHeight = count ? cardHeight + 2 * pad + headerHeight + headerGap
+        : Math.min(maxHeight, Math.max(96, 2 * pad + 2 * line));
+    const cardInset = Math.min(12, Math.floor(cardWidth / 8), Math.max(0, Math.floor((cardHeight - line) / 2)));
+    const contentHeight = Math.max(0, cardHeight - 2 * cardInset);
+    const candidateIcon = Math.min(72, cardWidth - 2 * cardInset, contentHeight - 2 * line - 10);
+    const iconSize = candidateIcon >= 24 ? candidateIcon : 0;
+    const iconGap = iconSize ? 10 : 0;
+    const titleHeight = Math.min(2 * line, Math.max(0, contentHeight - iconSize - iconGap));
+    const titleLines = Math.max(1, Math.min(2, Math.floor(titleHeight / line)));
+    return {pad, gap, panelWidth, panelHeight, headerHeight, headerGap, cardWidth, cardHeight,
+        cardInset, iconSize, iconGap, titleHeight, titleLines,
+        showBadge: cardWidth >= 140 && cardHeight >= 170 && controlSize <= 24};
+}

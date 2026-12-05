@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: MIT
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const {test} = require('node:test');
+const logic = vm.createContext({});
+vm.runInContext(fs.readFileSync(path.join(__dirname, '../companion-shell/standalone/SwitcherLayout.js'), 'utf8')
+    .replace(/^\.pragma library\s*/m, ''), logic);
+
+function check(width, height, body, control, count) {
+    const m = logic.metrics(width, height, body, control, count);
+    assert.ok(m.panelWidth <= width && m.panelHeight <= height, 'panel fits output');
+    assert.ok(m.panelWidth > 0 && m.panelHeight > 0);
+    if (count) {
+        assert.ok(m.cardWidth >= 48 && m.cardHeight >= 48, 'touch target');
+        assert.ok(m.cardWidth + 2 * m.pad <= m.panelWidth, 'one full card fits');
+        assert.ok(m.headerHeight + m.headerGap + m.cardHeight + 2 * m.pad <= m.panelHeight);
+        assert.ok(m.iconSize + m.iconGap + m.titleHeight + 2 * m.cardInset <= m.cardHeight);
+        assert.ok(m.titleHeight > 0 && m.titleLines >= 1 && m.titleLines <= 2);
+        assert.ok(m.iconSize <= m.cardWidth - 2 * m.cardInset);
+    }
+    return m;
+}
+
+test('standard landscape preserves the existing card and icon dimensions', () => {
+    const m = check(1024, 720, 16, 16, 5);
+    assert.equal(m.cardWidth, 168);
+    assert.equal(m.cardHeight, 184);
+    assert.equal(m.iconSize, 72);
+    assert.equal(m.showBadge, true);
+});
+
+test('short landscape, portrait and enlarged text never push cards outside the panel', () => {
+    for (const [w, h] of [[640, 240], [320, 240], [240, 320], [180, 120], [96, 96]]) {
+        for (const scale of [1, 1.3, 2]) {
+            const m = check(w, h, 16 * scale, 16 * scale, 20);
+            assert.ok(m.panelWidth <= w && m.panelHeight <= h);
+        }
+    }
+});
+
+test('compact cards drop decoration before sacrificing the title and hit target', () => {
+    const m = check(240, 120, 24, 28, 3);
+    assert.equal(m.iconSize, 0);
+    assert.equal(m.iconGap, 0);
+    assert.equal(m.showBadge, false);
+});
+
+test('empty state stays inside narrow outputs and single window does not fill the screen', () => {
+    check(180, 120, 24, 28, 0);
+    const m = check(1024, 720, 16, 16, 1);
+    assert.equal(m.panelWidth, m.cardWidth + 2 * m.pad);
+});
