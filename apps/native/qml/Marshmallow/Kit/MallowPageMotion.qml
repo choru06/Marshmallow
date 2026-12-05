@@ -11,6 +11,7 @@ QtObject {
     property bool allowReducedFade: true
     readonly property bool running: transition.running
     readonly property bool kineticActive: transition.kineticActive
+    readonly property int plannedDuration: transition.plannedDuration
     readonly property var velocity: transition.paintVelocity
     readonly property real x: style.spatial ? transition.poseX : 0
     readonly property real y: style.spatial ? transition.poseY : 0

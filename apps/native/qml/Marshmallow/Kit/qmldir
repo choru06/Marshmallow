@@ -12,3 +12,4 @@ MallowAdaptivePane 1.0 MallowAdaptivePane.qml
 MallowTextArea 1.0 MallowTextArea.qml
 MallowPageMotion 1.0 MallowPageMotion.qml
 MallowMaterialSurface 1.0 MallowMaterialSurface.qml
+internal MallowLocalBlur MallowLocalBlur.qml

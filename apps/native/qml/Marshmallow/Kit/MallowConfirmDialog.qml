@@ -31,14 +31,14 @@ Dialog {
     // Keep the actual popup alive while the common controller paints the
     // transition; Qt retains modal input ownership until the exit finishes.
     enter: Transition {
-        PauseAnimation { duration: dialogMotion.enterMs }
+        PauseAnimation { duration: Math.max(dialogMotion.enterMs, dialogMotion.plannedDuration) }
     }
     exit: Transition {
-        PauseAnimation { duration: dialogMotion.exitMs }
+        PauseAnimation { duration: Math.max(dialogMotion.exitMs, dialogMotion.plannedDuration) }
     }
     modal: true
     focus: true
-    closePolicy: Popup.CloseOnEscape
+    closePolicy: presentationRequested ? Popup.CloseOnEscape : Popup.NoAutoClose
     padding: 16
     standardButtons: Dialog.NoButton
     background: MallowMaterialSurface {
@@ -66,7 +66,14 @@ Dialog {
             wrapMode: Text.Wrap
         }
     }
+    Binding {
+        target: control.contentItem
+        property: "enabled"
+        value: control.presentationRequested
+        when: control.contentItem !== null
+    }
     footer: Item {
+        enabled: control.presentationRequested
         implicitHeight: actions.implicitHeight + 24
         RowLayout {
             id: actions

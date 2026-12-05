@@ -123,7 +123,8 @@ Scope {
     property bool standaloneMonitor: false
     property var taskMonitor: null
     property var sessionActions: []
-    property var liveVolume: null
+    property var audioState: null
+    readonly property var liveVolume: audioState && audioState.ready === true && audioState.percent >= 0 ? audioState : null
     property bool countedFocus: false
     property int sessionExtrasRequest: 0
     property QtObject shellFocus: QtObject { property int count: 0 }
@@ -187,7 +188,10 @@ QtObject {
     id: harness
     property QtObject monitor: StandaloneWindowMonitor {}
     property QtObject audio: QtObject {
+        property bool ready: true
         property bool sinkReady: true
+        property bool sourceReady: true
+        property int micPercent: 45
         property int percent: 30
         property bool muted: false
         property int writes: 0
@@ -325,8 +329,8 @@ QtObject {
 
     def test_native_volume_holds_lease_until_observed_without_cli(self):
         self.enable_native_radios()
-        self.a.setProperty("liveVolume",self.audio)
-        self.b.setProperty("liveVolume",self.audio)
+        self.a.setProperty("audioState",self.audio)
+        self.b.setProperty("audioState",self.audio)
         call(self.a,"runAction","volume","70")
         self.assertEqual(self.audio.property("writes"),1)
         self.assertTrue(self.state.property("mutationBusy"))

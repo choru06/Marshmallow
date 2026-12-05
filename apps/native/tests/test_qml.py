@@ -406,11 +406,18 @@ class QmlTests(unittest.TestCase):
         QTest.qWait(1000)
         self.assertTrue(self.item("cancelButton").property("activeFocus"))
         QMetaObject.invokeMethod(dialog, "reject")
-        QTest.qWait(20)
         self.assertFalse(dialog.property("presentationRequested"))
         self.assertTrue(dialog.property("visible"), "exit holds the real modal popup")
         self.assertTrue(dialog.property("presentationRunning"))
-        self.assertLess(dialog.property("presentationScale"), 1)
+        # A frame callback is not guaranteed within a fixed 20ms on CI.
+        # Require a real exit pose before Qt releases the modal surface.
+        moving = False
+        for _ in range(30):
+            QTest.qWait(10)
+            if dialog.property("visible") and dialog.property("presentationScale") < 0.999:
+                moving = True
+                break
+        self.assertTrue(moving, "exit includes real spatial scale")
         QTest.qWait(1700)
         self.assertFalse(dialog.property("visible"))
         self.assertEqual(self.window.property("statusText"), "취소했습니다.")

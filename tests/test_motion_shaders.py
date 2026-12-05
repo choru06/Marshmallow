@@ -250,6 +250,11 @@ Rectangle {
             self.assertTrue(surface.property("localBlurActive"))
             painted = view.grabWindow()
             self.assertFalse(painted.isNull())
+            surface.setProperty("allowLocalBlur", False)
+            QTest.qWait(100)
+            no_blur = view.grabWindow()
+            self.assertNotEqual(painted.pixelColor(128, 64), no_blur.pixelColor(128, 64),
+                                "local blur must contribute real pixels")
             surface.setProperty("preserveContentColor", True)
             QTest.qWait(100)
             plain = view.grabWindow()

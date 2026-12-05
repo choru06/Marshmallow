@@ -29,7 +29,7 @@ Rectangle {
     Loader {
         id: blur
         anchors.fill: parent
-        active: surface.gpuAllowed && surface.allowLocalBlur && surface.backdrop
+        active: surface.gpuAllowed && surface.allowLocalBlur && !!surface.backdrop
             && surface.backdrop !== surface && surface.backdrop.mallowBackdrop === true
             && Motion.surfaceGpuBudget(surface.backdrop.width, surface.backdrop.height, Screen.devicePixelRatio, 1)
         enabled: false
