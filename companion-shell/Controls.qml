@@ -1002,7 +1002,7 @@ Item {
             return count ? count + "개 남음" : "";
         case "capture": return captureAvailable ? "" : "설치 필요";
         case "appearance": return theme.palette.name;
-        case "remote": return stateModel.remoteTool && stateModel.remoteTool.connected ? "연결됨"
+        case "remote": return stateModel.remoteTool && stateModel.remoteTool.clientRunning === true ? "클라이언트 실행 중"
             : stateModel.remoteTool && stateModel.remoteTool.active ? "연결 중…" : "Windows RDP";
         case "weather": return theme.weatherLocationName || "";
         default: return "";

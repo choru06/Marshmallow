@@ -219,6 +219,30 @@ class RemoteHelperTests(unittest.TestCase):
                 child.kill()
                 child.wait(timeout=2)
 
+    def test_running_client_does_not_claim_authentication_success(self):
+        payload = {"profile": {"server": "pc.local", "username": "tester",
+                               "hdrCompensate": False}, "password": "pw"}
+        fake_proc = MagicMock()
+        fake_proc.stdin = io.StringIO()
+        fake_proc.stderr = io.StringIO("STATUS_LOGON_FAILURE")
+        fake_proc.poll.side_effect = [None, None, 1, 1, 1]
+        fake_proc.returncode = 1
+        out = io.StringIO()
+        with patch.dict(os.environ, {"MARSHMALLOW_RDP_PAYLOAD": json.dumps(payload)}), \
+             patch.object(remote.shutil, "which", return_value="/usr/bin/sdl-freerdp3"), \
+             patch.object(remote, "require_reachable"), \
+             patch.object(remote, "detect_monitors", return_value=[]), \
+             patch.object(remote.subprocess, "Popen", return_value=fake_proc), \
+             patch.object(remote.time, "monotonic", side_effect=[0, 2]), \
+             patch.object(remote.time, "sleep"), \
+             patch.object(remote.sys, "stdout", out):
+            self.assertEqual(remote.cmd_connect(), 1)
+        events = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertEqual([event["event"] for event in events], ["connecting", "client-running", "finished"])
+        self.assertNotIn("connected", [event["event"] for event in events])
+        self.assertFalse(events[-1]["ok"])
+        self.assertEqual(events[-1]["code"], "auth-failed")
+
     def test_connect_applies_and_restores_hdr_brightness_and_strips_payload_env(self):
         monitors = remote.merge_monitors(
             remote.parse_kscreen_outputs(KSCREEN_SAMPLE),
