@@ -1476,6 +1476,28 @@ Item {
             verify(picker.visible);
             compare(picker.note, "기본 출력");
         }
+        function test_app_volume_mixer_is_native_and_loaded_only_on_request() {
+            const picker = findChild(controls, "audioMixerPicker");
+            const loader = findChild(controls, "audioMixerLoader");
+            verify(picker && loader);
+            verify(!picker.visible);
+            verify(!loader.active);
+            scene.audioState = pipewire;
+            verify(!picker.visible, "Plasma does not expose the new native mixer");
+            scene.standaloneMode = true;
+            tryCompare(picker, "visible", true);
+            verify(!loader.active, "closed disclosure does not bind playback streams");
+            activate("audioMixerPicker");
+            tryVerify(() => loader.item !== null);
+            tryCompare(loader.item, "requested", true);
+            verify(picker.expanded);
+            compare(scene.actions.length, 0);
+            activate("audioMixerPicker");
+            tryCompare(loader, "active", false);
+            tryCompare(loader, "item", null);
+            scene.audioState = null;
+            tryCompare(picker, "visible", false);
+        }
         function test_audio_picker_can_load_outputs_from_a_basic_status() {
             scene.device = {sound: {value: 42, muted: false}};
             const picker = activate("audioOutputPicker");
