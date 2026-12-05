@@ -990,6 +990,24 @@ def main(args):
         return sinks()
     if args in (["wifi-list"], ["wifi-list", ""]):
         return {"wifiList": wifi_list()}
+    if args == ["wifi-nearby"] or (len(args) == 2 and args[0] == "wifi-join-open"):
+        # Import only for these optional commands; bridge helpers are also loaded
+        # by tests using a file spec without the shell directory on sys.path.
+        import wifi_nearby
+        try:
+            if args == ["wifi-nearby"]:
+                return {"wifiNearby": wifi_nearby.scan(output)}
+            selected = json.loads(args[1])
+            if not isinstance(selected, dict) or set(selected) != {"bssid", "name"}:
+                raise ValueError("Invalid network selection")
+            wifi_nearby.join_open(output, selected["bssid"], selected["name"])
+        except wifi_nearby.WifiError as error:
+            raise BridgeError(error.code, error.message) from error
+        current = wifi()
+        result = {"wifiList": wifi_list()}
+        if current is not None:
+            result["wifi"] = current
+        return result
     if args in (["bt-list"], ["bt-list", ""]):
         return {"btDevices": bt_devices()}
     if args == ["mic"]:
