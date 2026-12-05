@@ -22,11 +22,14 @@ Item {
         property var clock: clock
         property var device: null
         property var liveVolume: null
+        property var audioState: null
         property var modules: []
         property var sessionActions: []
         property bool standaloneMode: false
         property var idleInhibit: null
         property var sessionExtras: null
+        property int sessionExtrasRequest: 0
+        property bool sessionExtrasFocusRequested: false
         property bool screenIdleReady: false
         property var standaloneDisplays: []
         property var standaloneScreens: []
@@ -54,6 +57,7 @@ Item {
         property bool muted: false
         property bool micAvailable: sourceReady
         property bool micMuted: false
+        property int micPercent: 45
         property bool sourceReady: false
         property bool sinkReady: false
         property var outputs: []
@@ -101,6 +105,8 @@ Item {
             controls.moreExpanded = false;
             controls.infoExpanded = false;
             findChild(controls, "timerCard").optionsOpen = false;
+            scene.sessionExtrasRequest = 0;
+            scene.sessionExtrasFocusRequested = false;
             scene.sessionExtras = null;
             findChild(controls, "controlsScroller").contentY = 0;
             controls.diagnosticRows = [];
@@ -110,7 +116,9 @@ Item {
             scene.actionMessage = "";
             scene.device = null;
             scene.liveVolume = null;
+            scene.audioState = null;
             pipewire.percent = 30;
+            pipewire.micPercent = 45;
             pipewire.muted = false;
             pipewire.micMuted = false;
             pipewire.sourceReady = false;
@@ -802,6 +810,53 @@ Item {
         }
         // Power mode and keep-awake appear once even when the session helper
         // also offers them: the clipboard card no longer repeats them.
+        function test_clipboard_keyboard_route_focuses_without_recording() {
+            controls.height = 320;
+            const extras = createTemporaryObject(extrasComponent, root);
+            verify(extras !== null);
+            scene.sessionExtras = extras;
+            tryVerify(() => findChild(controls, "sessionExtrasLoader").item !== null);
+            scene.sessionExtrasFocusRequested = true;
+            scene.sessionExtrasRequest++;
+            const start = findChild(controls, "clipboardRecordingToggle");
+            tryVerify(() => controls.moreExpanded && start.activeFocus);
+            verify(!extras.recording);
+            verify(!findChild(extras, "clipboardWatcher").running);
+            verify(start.width >= 48 && start.height >= 48);
+
+            // Supply session-local observations without starting wl-paste.
+            extras.recording = true;
+            extras.recordingReady = true;
+            extras.clipboardHistory = {pinned: [], recent: ["한글 기록"]};
+            scene.sessionExtrasRequest++;
+            const search = findChild(controls, "clipboardHistorySearch");
+            verify(search !== null);
+            tryVerify(() => search.activeFocus);
+            verify(search.width >= 48 && search.height >= 48);
+            tryVerify(() => {
+                const y = search.mapToItem(controls, 0, 0).y;
+                return y >= -1 && y + search.height <= controls.height + 1;
+            });
+            search.text = "없는 기록";
+            tryCompare(findChild(controls, "clipboardEmptyState"), "visible", true);
+            compare(findChild(controls, "clipboardEmptyState").text, "일치하는 기록이 없습니다.");
+            search.text = "";
+            tryCompare(findChild(controls, "clipboardEmptyState"), "visible", false);
+            extras.clipboardHistory = {pinned: [], recent: []};
+            tryCompare(findChild(controls, "clipboardEmptyState"), "visible", true);
+            compare(findChild(controls, "clipboardEmptyState").text, "복사한 텍스트가 여기에 표시됩니다.");
+            verify(!findChild(extras, "clipboardWatcher").running);
+            extras.recordingReady = false;
+            extras.recording = false;
+            // Leave focus on a persistent control before removing the fixture.
+            button("moreShortcutsToggle").forceActiveFocus(Qt.TabFocusReason);
+            scene.sessionExtrasFocusRequested = false;
+            scene.sessionExtrasRequest = 0;
+            scene.sessionExtras = null;
+            controls.moreExpanded = false;
+            tryCompare(findChild(controls, "sessionExtrasLoader"), "item", null);
+        }
+
         function test_session_helper_power_and_keep_awake_are_not_duplicated() {
             const extras = createTemporaryObject(extrasComponent, root);
             verify(extras !== null);
@@ -885,7 +940,10 @@ Item {
                 const shortcut = button(name);
                 compare(shortcut.text, text);
                 verify(shortcut.activeFocus, name + " receives Tab focus");
-                verify(shortcut.mapToItem(controls, shortcut.width, 0).x <= controls.width);
+                // The newly visible layout may finish on a later polish pass.
+                // Still require the entire target to fit, without relaxing the bound.
+                tryVerify(() => shortcut.mapToItem(controls, shortcut.width, 0).x <= controls.width,
+                          1000, name + " fits the compact control centre");
                 keyClick(Qt.Key_Return);
                 compare(scene.page, destination);
                 keyClick(Qt.Key_Tab);
@@ -1111,6 +1169,38 @@ Item {
             verify(!controls.focusControl(""));
             scene.device = {wifi: null};
             verify(!controls.focusControl("brightnessSlider"), "hidden controls are not focused");
+        }
+        function test_microphone_gain_live_snapshot_keyboard_and_reflow() {
+            const bar = findChild(controls, "micVolumeSlider");
+            verify(!bar.visible);
+            scene.device = {mic: {available: true, muted: true, value: 30}};
+            tryCompare(bar, "visible", true);
+            compare(bar.value, 30);
+            verify(bar.stackedLabel);
+            verify(bar.height >= 48 + bar.headerHeight);
+            const fill = findChild(bar, "levelFill");
+            verify(fill.height >= 48);
+            mouseClick(bar, Math.round(bar.width * 0.8), bar.headerHeight / 2);
+            compare(bar.value, 30, "touching the stacked heading does not change gain");
+            compare(scene.actions.length, 0);
+            bar.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Right);
+            compare(scene.actions[0], {action: "mic-volume", value: "35"});
+            scene.device = {mic: {available: true, muted: true, value: 35}};
+            tryCompare(bar, "value", 35);
+            verify(controls.micMuted, "changing gain must not unmute the input");
+            scene.audioState = pipewire;
+            pipewire.sourceReady = true;
+            compare(bar.value, 45, "a live microphone works without a live speaker");
+            pipewire.micPercent = 70;
+            compare(bar.value, 70);
+            controls.width = 620;
+            tryCompare(bar, "stackedLabel", false);
+            pipewire.sourceReady = false;
+            scene.device = {mic: {available: false, muted: false}};
+            tryCompare(bar, "visible", false);
+            scene.device = {mic: {available: true, muted: false}};
+            verify(!bar.visible, "an older helper with no level must not invent a reading");
         }
         function test_microphone_and_outputs_use_live_controls_then_snapshot_fallback() {
             scene.liveVolume = pipewire;

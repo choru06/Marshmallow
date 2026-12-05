@@ -314,6 +314,24 @@ test("Fcitx optional observation rejects unknown selection, duplicate and unsafe
     assert.equal(context.decodeInputMethods({current:null,configured:[]}).configured.length,0);
 });
 
+test("current window identity is exact and never promoted from a filtered subset", () => {
+    const a = {id:"a",appId:"firefox",active:true};
+    const b = {id:"b",appId:"firefox",active:false};
+    assert.equal(context.currentWindowId([a,b],"","firefox"),"a");
+    assert.equal(context.currentWindowId([{...a,active:false},b],"","firefox"),"");
+    assert.equal(context.currentWindowId([{id:"a",icon:"firefox"},{id:"b",icon:"firefox"}],"","firefox"),"");
+    assert.equal(context.currentWindowId([{id:"a",icon:"firefox"},{id:"b",icon:"kate"}],"","org.mozilla.firefox"),"a");
+    assert.equal(context.currentWindowId([a,{...b,active:true}],"","firefox"),"");
+});
+test("Plasma runner ids match only the captured native UUID", () => {
+    const id="12345678-1234-1234-1234-123456789abc";
+    const rows=[{id:"0_{"+id+"}",icon:"firefox"},{id:"0_87654321-1234-1234-1234-123456789abc",icon:"firefox"}];
+    assert.equal(context.currentWindowId(rows,"{"+id.toUpperCase()+"}","firefox"),rows[0].id);
+    assert.equal(context.currentWindowId(rows.slice(1),id,"firefox"),"");
+    assert.equal(context.currentWindowId(rows,"98765432-1234-1234-1234-123456789abc","firefox"),"");
+    assert.equal(context.currentWindowId(rows.concat([{...rows[0],id:"0_"+id}]),id,"firefox"),"");
+});
+
 
 test("external storage validates bounded rows and local file URLs", () => {
     const base={device:"sdb1",label:"USB <test>",mounted:true,url:"file:///run/media/user/USB"};

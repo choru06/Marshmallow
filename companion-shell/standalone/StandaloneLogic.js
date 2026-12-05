@@ -401,6 +401,31 @@ function radioResult(record, verb, setting) {
     return {ok:record.ok,value:decoded.value,message:record.ok ? "" : Object.prototype.hasOwnProperty.call(messages,record.error) ? messages[record.error] : "무선 제어를 완료하지 못했습니다."};
 }
 
+/* Resolve one current window from the complete, unfiltered list. A native
+ * active flag is authoritative even if every row is inactive. Plasma's
+ * WindowsRunner lacks that flag; its 0_UUID identifies the same native
+ * window as the captured TaskManager UUID. Only use app identity as a last
+ * resort when exactly one window matches. Never guess among siblings. */
+function currentWindowId(rows, previousKey, activeAppId) {
+    const uniqueId = matches => matches.length === 1 && matches[0].id !== undefined
+        ? String(matches[0].id) : "";
+    const active = rows.filter(row => row.active === true);
+    if (active.length || rows.some(row => typeof row.active === "boolean")) return uniqueId(active);
+    function uuid(value) {
+        const match = /^(?:0_)?(?:\{([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\}|([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))$/i.exec(String(value || ""));
+        return match ? (match[1] || match[2]).toLowerCase() : "";
+    }
+    const key = uuid(previousKey);
+    if (key) return uniqueId(rows.filter(row => uuid(row.id) === key));
+    const normalize = value => String(value || "").toLowerCase().replace(/\.desktop$/, "");
+    const app = normalize(activeAppId);
+    if (!app) return "";
+    return uniqueId(rows.filter(row => [row.appId, row.icon].some(value => {
+        const id = normalize(value);
+        return id !== "" && (id === app || app.endsWith("." + id) || id.endsWith("." + app));
+    })));
+}
+
  
 // Validate the bounded read-only bridge contract.
 function externalStorageRows(value) {

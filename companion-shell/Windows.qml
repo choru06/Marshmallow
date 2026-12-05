@@ -134,16 +134,10 @@ Item {
         }
     }
 
-    // The app in front, as the shell knows it. A row can also say it is active itself.
-    readonly property string activeAppId: stateModel.activeAppId ? String(stateModel.activeAppId).toLowerCase() : ""
-    function isActiveApp(appId, iconName) {
-        if (activeAppId === "") return false;
-        return [appId, iconName].some(name => {
-            const id = String(name || "").toLowerCase();
-            // "org.mozilla.firefox" is the same app as a window named by "firefox".
-            return id !== "" && (id === activeAppId || activeAppId.endsWith("." + id) || id.endsWith("." + activeAppId));
-        });
-    }
+    // Resolve identity before filtering so a remaining sibling cannot
+    // become the current window just because its sibling is hidden.
+    readonly property string currentWindowId: Standalone.currentWindowId(stateModel.windows || [],
+        stateModel.focusReturnKey || "", stateModel.activeAppId || "")
     // Opening the sheet puts the keyboard on the first window that is not the
     // current one, so Enter switches back like Alt+Tab. It happens once, and
     // never after the user has moved the focus themselves.
@@ -151,7 +145,7 @@ Item {
     // Whether the focused card shows its ring, so the card that takes over after
     // a close looks the same.
     property bool focusShown: false
-    function isCurrent(row) { return row.active === true || isActiveApp(row.appId, row.iconName); }
+    function isCurrent(row) { return currentWindowId !== "" && row.windowId === currentWindowId; }
     function cardAt(index) { return index >= 0 && index < list.count ? list.itemAtIndex(index) : null; }
     function focusCard(index, reason) {
         if (list.count === 0) return false;
@@ -296,7 +290,7 @@ Item {
         for (let i = 0; i < rows.length; ++i) {
             const row = {windowId: String(rows[i].id), caption: String(rows[i].title || ""),
                          iconName: String(rows[i].icon || ""), appId: String(rows[i].appId || ""),
-                         active: rows[i].active === true, workspaceName: Standalone.workspaceLabel(rows[i],workspaceRows)};
+                         minimized: rows[i].minimized === true, workspaceName: Standalone.workspaceLabel(rows[i],workspaceRows)};
             let at = -1;
             for (let j = i; j < windowModel.count && at < 0; ++j)
                 if (windowModel.get(j).windowId === row.windowId) at = j;
@@ -558,11 +552,13 @@ Item {
                 required property string caption
                 required property string iconName
                 required property string appId
-                required property bool active
+                required property bool minimized
                 required property string workspaceName
                 objectName: "windowCard-" + windowId
                 // The window in front right now, drawn selected.
-                readonly property bool current: page.isCurrent({active: active, appId: appId, iconName: iconName})
+                readonly property bool current: page.currentWindowId !== "" && windowId === page.currentWindowId
+                readonly property string statusText: [workspaceName ? qsTr("작업 공간 %1").arg(workspaceName) : "",
+                    minimized ? qsTr("최소화됨") : ""].filter(Boolean).join(" · ")
                 // While the filter field has the keyboard, Enter opens this card.
                 readonly property bool enterTarget: filterField.activeFocus && list.currentIndex === index
                 readonly property bool hasKeyboard: row.activeFocus || closeButton.activeFocus
@@ -679,6 +675,7 @@ Item {
                     focusPolicy: Qt.StrongFocus
                     Accessible.name: windowTitle
                     Accessible.description: (card.current ? "현재 창. " : "")
+                        + (card.minimized ? qsTr("최소화됨. ") : "")
                         + (page.canActivateWindows ? qsTr("이 창으로 전환. ") : qsTr("창 정보 보기. "))
                         + (page.canCloseWindow(card.windowId) ? qsTr("Delete 또는 Ctrl+W로 닫기") : "")
                     onClicked: {
@@ -766,13 +763,14 @@ Item {
                                 font.variableAxes: page.theme.fontAxes(Font.Normal)
                                 font.pixelSize: 16
                                 color: rowFace.foreground
-                                maximumLineCount: card.current ? 1 : 2
+                                maximumLineCount: card.current || card.statusText !== "" ? 1 : 2
                                 wrapMode: Text.Wrap
                                 elide: Text.ElideRight
                             }
                             Text {
-                                visible: card.workspaceName !== "" && !card.current
-                                text: qsTr("작업 공간 %1").arg(card.workspaceName)
+                                objectName: "windowStatus-" + card.windowId
+                                visible: card.statusText !== "" && !card.current
+                                text: card.statusText
                                 Layout.fillWidth: true
                                 textFormat: Text.PlainText
                                 font.family: page.theme.fontFamily

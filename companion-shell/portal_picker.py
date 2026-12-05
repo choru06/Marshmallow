@@ -15,6 +15,7 @@ from urllib.parse import unquote, urlsplit
 PORTAL = 'org.freedesktop.portal.Desktop'
 DESKTOP = '/org/freedesktop/portal/desktop'
 CHOOSER = 'org.freedesktop.portal.FileChooser'
+SCREENSHOT = 'org.freedesktop.portal.Screenshot'
 REQUEST = 'org.freedesktop.portal.Request'
 BUS = 'org.freedesktop.DBus'
 BUS_PATH = '/org/freedesktop/DBus'
@@ -24,6 +25,10 @@ EXTENSIONS = ('png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif')
 
 class PortalUnavailable(Exception):
     """Discovery failed before any file selection request was submitted."""
+
+
+class PortalCancelled(ValueError):
+    pass
 
 
 def patterns(kind):
@@ -56,26 +61,40 @@ def selected_uri(response):
     return local_selection(unquote(parsed.path, errors='strict'))
 
 
-def request_file(connection, Gio, GLib, kind):
+def dbus_call(connection, Gio, GLib):
     def call(name, path, interface, method, signature, args, reply, timeout=2000):
         return connection.call_sync(name, path, interface, method,
                                     GLib.Variant(signature, args) if signature else None,
                                     GLib.VariantType(reply), Gio.DBusCallFlags.NO_AUTO_START,
                                     timeout, None).unpack()
+    return call
+
+
+def probe_interface(connection, Gio, GLib, interface, minimum):
+    call = dbus_call(connection, Gio, GLib)
 
     # Pin the running owner, not the well-known name that may be reassigned.
     # Probe the interface before asking the user to select a file.
     try:
         owner, = call(BUS, BUS_PATH, BUS, 'GetNameOwner', '(s)', (PORTAL,), '(s)')
         version, = call(owner, DESKTOP, 'org.freedesktop.DBus.Properties', 'Get',
-                        '(ss)', (CHOOSER, 'version'), '(v)')
+                        '(ss)', (interface, 'version'), '(v)')
     except GLib.Error as error:
         raise PortalUnavailable() from error
     sender = connection.get_unique_name()
     if (not isinstance(owner, str) or not re.fullmatch(r':[0-9]+\.[0-9]+', owner)
-            or type(version) is not int or version < 1
+            or type(version) is not int or version < minimum
             or not isinstance(sender, str) or not re.fullmatch(r':[0-9]+\.[0-9]+', sender)):
         raise PortalUnavailable()
+    return owner, sender
+
+
+def request_portal(connection, Gio, GLib, interface, minimum, method, signature,
+                   prefix, options, parse, cancelled=None):
+    call = dbus_call(connection, Gio, GLib)
+    owner, sender = probe_interface(connection, Gio, GLib, interface, minimum)
+    if cancelled is not None and cancelled():
+        raise PortalCancelled()
     token = 'mm_' + secrets.token_hex(16)
     path = DESKTOP + '/request/' + sender[1:].replace('.', '_') + '/' + token
     loop = GLib.MainLoop()
@@ -83,6 +102,7 @@ def request_file(connection, Gio, GLib, kind):
     expired = False
     timer = None
     submitted = False
+    cancel_timer = None
 
     def received(_connection, name, object_path, interface, member, parameters, _data):
         if name == owner and object_path == path and interface == REQUEST and member == 'Response' and not responses:
@@ -95,30 +115,39 @@ def request_file(connection, Gio, GLib, kind):
         loop.quit()
         return False
 
+    def poll_cancel():
+        if cancelled():
+            loop.quit()
+        # Keep the source registered until finally removes it.
+        return True
+
     subscription = connection.signal_subscribe(owner, REQUEST, 'Response', path, None,
                                                Gio.DBusSignalFlags.NONE, received, None)
     try:
-        options = {
-            'handle_token': GLib.Variant('s', token),
-            'multiple': GLib.Variant('b', False),
-            'modal': GLib.Variant('b', False),
-            'filters': GLib.Variant('a(sa(us))', [('Images', [(0, p) for p in patterns(kind)])]),
-        }
+        options = {**options, 'handle_token': GLib.Variant('s', token)}
         submitted = True
-        handle, = call(owner, DESKTOP, CHOOSER, 'OpenFile', '(ssa{sv})',
-                       ('', TITLES[kind], options), '(o)', timeout=4000)
+        handle, = call(owner, DESKTOP, interface, method, signature,
+                       (*prefix, options), '(o)', timeout=2000 if cancelled is not None else 4000)
+        if cancelled is not None and cancelled():
+            raise PortalCancelled()
         if handle != path:
             raise ValueError('Unexpected portal request handle')
         if not responses:
             timer = GLib.timeout_add(90000, timeout)
+            if cancelled is not None:
+                cancel_timer = GLib.timeout_add(100, poll_cancel)
             loop.run()
+        if cancelled is not None and cancelled():
+            raise PortalCancelled()
         if expired or not responses:
             raise ValueError('Portal selection timed out')
-        return selected_uri(responses[0])
+        return parse(responses[0])
     except GLib.Error as error:
         # A request may already be displayed even if OpenFile raised.
         raise ValueError('Portal selection failed') from error
     finally:
+        if cancel_timer is not None:
+            GLib.source_remove(cancel_timer)
         if timer is not None and not expired:
             GLib.source_remove(timer)
         connection.signal_unsubscribe(subscription)
@@ -129,7 +158,31 @@ def request_file(connection, Gio, GLib, kind):
                 pass
 
 
-def portal_select(kind):
+def request_file(connection, Gio, GLib, kind):
+    options = {
+        'multiple': GLib.Variant('b', False),
+        'modal': GLib.Variant('b', False),
+        'filters': GLib.Variant('a(sa(us))', [('Images', [(0, p) for p in patterns(kind)])]),
+    }
+    return request_portal(connection, Gio, GLib, CHOOSER, 1, 'OpenFile', '(ssa{sv})',
+                          ('', TITLES[kind]), options, selected_uri)
+
+
+def screenshot_uri(response):
+    code, results = response
+    if type(code) is int and code == 1:
+        raise PortalCancelled()
+    if type(code) is not int or code != 0 or not isinstance(results, dict):
+        raise ValueError('Screenshot denied or failed')
+    return selected_uri((0, {'uris': [results.get('uri')]}))
+
+
+def request_screenshot(connection, Gio, GLib, cancelled):
+    return request_portal(connection, Gio, GLib, SCREENSHOT, 2, 'Screenshot', '(sa{sv})',
+                          ('',), {'interactive': GLib.Variant('b', True)}, screenshot_uri, cancelled)
+
+
+def with_portal(operation):
     address = os.environ.get('DBUS_SESSION_BUS_ADDRESS')
     if not address:
         raise PortalUnavailable()
@@ -144,12 +197,28 @@ def portal_select(kind):
     except GLib.Error as error:
         raise PortalUnavailable() from error
     try:
-        return request_file(connection, Gio, GLib, kind)
+        return operation(connection, Gio, GLib)
     finally:
         try:
             connection.close_sync(None)
         except GLib.Error:
             pass
+
+
+def portal_select(kind):
+    return with_portal(lambda connection, Gio, GLib: request_file(connection, Gio, GLib, kind))
+
+
+def portal_screenshot(cancelled):
+    return with_portal(lambda connection, Gio, GLib: request_screenshot(connection, Gio, GLib, cancelled))
+
+
+def screenshot_available():
+    try:
+        with_portal(lambda connection, Gio, GLib: probe_interface(connection, Gio, GLib, SCREENSHOT, 2))
+        return True
+    except PortalUnavailable:
+        return False
 
 
 def pick_image(kind):

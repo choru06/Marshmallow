@@ -23,7 +23,7 @@ TOOL_FILES = frozenset("""
     ToolsPanel.qml ToolPage.qml ToolLabel.qml ToolField.qml ToolChoice.qml ToolResult.qml
     ToolMath.js UnitTool.qml RatioTool.qml ColorTool.qml CivilDate.js DateCalculator.qml
 """.split())
-CAPTURE_FILES = frozenset("CaptureState.qml CaptureSurface.qml CapturePanel.qml capture.py".split())
+CAPTURE_FILES = frozenset("CaptureState.qml CaptureSurface.qml CapturePanel.qml capture.py portal_capture.py".split())
 REMOTE_FILES = frozenset("RemoteState.qml RemotePanel.qml remote.py".split())
 INTEGRATION_FILES = frozenset("""
     NotificationAction.qml notification-center/NotificationCenter.qml
@@ -111,7 +111,7 @@ def session_kind(environ):
     return "kwin" if environ.get("MARSHMALLOW_COMPOSITOR") == "kwin" else "wayland"
 
 
-def session_tools(kind, locker=""):
+def session_tools(kind, locker="", capture_backend=""):
     """Report tools for the selected session, not unrelated installed desktops."""
     if kind == "plasma":
         return OPTIONAL_TOOLS
@@ -121,6 +121,9 @@ def session_tools(kind, locker=""):
     }
     if kind == "wayland":
         replacements["capture"] = STANDALONE_CAPTURE
+    if capture_backend == "portal":
+        # Portal support is an interface capability, not a CLI executable.
+        replacements["capture"] = ("capture", "Screenshot Portal", (), "실행 중인 Screenshot Portal version 2 이상과 PyGObject가 필요합니다.")
     excluded = {"dnd", "settings"}
     if kind == "kwin" and locker != "swaylock":
         # Default KWin locking uses the existing ScreenSaver D-Bus service.
@@ -195,7 +198,8 @@ def collect(shell_dir=SHELL_DIR, environ=None):
         "필요한 Python 버전을 사용합니다." if python_ready else "현재 Python은 셸 helper에 필요한 버전보다 오래됐습니다.",
         "python3 명령이 Python 3.9 이상을 실행하는지 확인하세요.")
     kind = session_kind(environ)
-    tools = session_tools(kind, environ.get("MARSHMALLOW_LOCKER", ""))
+    portal_capture = kind != "plasma" and environ.get("MARSHMALLOW_CAPTURE_BACKEND") == "portal"
+    tools = session_tools(kind, environ.get("MARSHMALLOW_LOCKER", ""), environ.get("MARSHMALLOW_CAPTURE_BACKEND", ""))
     commands = {name: shutil.which(name, path=environ.get("PATH", os.environ.get("PATH", os.defpath))) for name in
                 {"qs", "busctl", *(tool for _, _, names, _ in tools for tool in names)}}
     for name, hint in (("qs", "Quickshell을 설치하고 qs 명령이 PATH에 있는지 확인하세요."),
@@ -250,6 +254,12 @@ def collect(shell_dir=SHELL_DIR, environ=None):
         "배포본의 typography 폴더를 확인하세요.")
 
     for key, title, names, hint in tools:
+        if key == "capture" and portal_capture:
+            available = module_available("gi") and commands["busctl"] and service_owner(commands["busctl"], "org.freedesktop.portal.Desktop") is True
+            add("feature-capture", "선택 기능", title, "skip" if available else "warn",
+                "Portal 소유자와 PyGObject 확인 · 인터페이스 버전은 capture-check로 확인하세요." if available
+                else "Portal 소유자 또는 PyGObject를 확인하지 못했습니다.", hint)
+            continue
         missing = [name for name in names if not commands[name]]
         add("feature-" + key, "선택 기능", title, "warn" if missing else "pass",
             "필요한 명령: " + ", ".join(missing) if missing else "명령 있음 · " + ", ".join(names), hint)

@@ -53,6 +53,8 @@ Item {
     QtObject {
         id: model
         readonly property var theme: palette
+        property bool standaloneMode: true
+        property bool profileShortcuts: true
         property string requestedPage: ""
         property int requests: 0
         property int closes: 0
@@ -76,6 +78,8 @@ Item {
         function init() {
             guide.width = 440;
             guide.height = 600;
+            model.standaloneMode = true;
+            model.profileShortcuts = true;
             model.requestedPage = "";
             model.requests = 0;
             model.closes = 0;
@@ -165,7 +169,8 @@ Item {
             verify(group !== null);
             const expected = [["Super", "앱 보관함"], ["Alt+Tab", "창 전환"], ["Super+Tab", "창 전환"],
                               ["Super+C", "제어 센터"], ["Super+N", "알림"], ["Super+I", "진행 중인 일"],
-                              ["Super+Shift+S", "화면 캡처"], ["Super+L", "화면 잠금"]];
+                              ["Super+Shift+S", "화면 캡처"], ["Super+L", "화면 잠금"],
+                              ["Super+E", "파일 관리자"], ["Super+V", "클립보드 기록"]];
             for (const [key, label] of expected) {
                 const entry = guide.shortcuts.find(item => item.label === label && item.keys.indexOf(key) >= 0);
                 verify(entry !== undefined, key + " → " + label);
@@ -185,6 +190,18 @@ Item {
                 const right = keys.mapToItem(row, keys.width, 0).x;
                 verify(right <= row.width - 16 + 0.5, "keys fit at 300 px");
             }
+        }
+
+        function test_new_shortcuts_require_the_updated_generated_profile() {
+            const hasNew = () => guide.shownShortcuts.some(item =>
+                item.keys.includes("Super+E") || item.keys.includes("Super+V"));
+            verify(hasNew());
+            model.profileShortcuts = false;
+            tryVerify(() => !hasNew());
+            model.profileShortcuts = true;
+            tryVerify(hasNew);
+            model.standaloneMode = false;
+            tryVerify(() => !hasNew());
         }
 
         function test_guide_uses_the_everyday_names() {

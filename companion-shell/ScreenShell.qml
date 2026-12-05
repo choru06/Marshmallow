@@ -206,8 +206,10 @@ Scope {
     readonly property var trayParentWindow: overlay
     property int sessionExtrasRequest: 0
     property int sessionExtrasSerial: 0
-    function openSessionExtras() {
+    property bool sessionExtrasFocusRequested: false
+    function openSessionExtras(keyboard) {
         if (!sessionExtras || !openPage("controls")) return false;
+        sessionExtrasFocusRequested = keyboard === true;
         sessionExtrasRequest = ++sessionExtrasSerial;
         return true;
     }
@@ -371,17 +373,12 @@ Scope {
         shownLevel = audioState.percent;
         levelRest.restart();
     }
+    // The root routes shared battery notices to one output; independently
+    // constructed scenes still receive notices from their own local source.
     Connections {
-        target: scene.batteryState
+        target: scene.sharedBattery === undefined ? scene.batteryState : null
         ignoreUnknownSignals: true
-        function onLowChanged() {
-            if (scene.levelArmed && scene.batteryState.low)
-                scene.showNotice("배터리 " + scene.batteryState.percent + "% · 충전기를 연결하세요");
-        }
-        function onPluggedChanged() {
-            if (scene.levelArmed && scene.batteryState.present)
-                scene.showNotice(scene.batteryState.plugged ? "전원 연결 · " + scene.batteryState.percent + "%" : "배터리 사용 · " + scene.batteryState.percent + "%");
-        }
+        function onNotice(kind, message) { scene.showNotice(message); }
     }
     onShellFocusedChanged: {
         if (shellFocused === countedFocus) return;
@@ -413,7 +410,7 @@ Scope {
                                          : !!device && !!device.dnd && device.dnd.enabled === true
     // Device, network and audio verbs: each keeps the control center open and
     // hands its (possibly partial) answer to DeviceState for every output.
-    readonly property var deviceVerbs: ["sound", "volume", "brightness", "wifi", "bluetooth", "dnd", "mic", "set-sink", "sinks", "wifi-list", "wifi-connect", "bt-list", "bt-connect", "bt-disconnect", "power-profile"]
+    readonly property var deviceVerbs: ["sound", "volume", "brightness", "wifi", "bluetooth", "dnd", "mic", "mic-volume", "set-sink", "sinks", "wifi-list", "wifi-connect", "bt-list", "bt-connect", "bt-disconnect", "power-profile"]
     readonly property var runningIds: standaloneMonitor ? taskMonitor.appIds : windowState.item && windowState.item.appIds ? windowState.item.appIds : []
     // Pinned apps first, then other apps that have a window open. The dock
     // shows ten icons and counts the rest on its "+N" button.
@@ -484,7 +481,7 @@ Scope {
     // The root supplies one shared monitor; an independently created scene
     // can still monitor its own optional battery.
     property var sharedBattery: undefined
-    Loader { id: battery; active: scene.sharedBattery === undefined; source: Qt.resolvedUrl("BatteryState.qml") }
+    Loader { id: battery; active: scene.sharedBattery === undefined; source: Qt.resolvedUrl("BatteryStatus.qml") }
     readonly property var batteryState: sharedBattery === undefined ? battery.item : sharedBattery
     readonly property bool charging: scene.batteryState !== null && scene.batteryState.present === true && scene.batteryState.plugged === true
     property string windowMessage: ""
@@ -494,6 +491,7 @@ Scope {
     // Plasma's task model (window-state/ActiveWindowMonitor.qml), shared by
     // every output through shell.qml. Null where it is not available.
     property bool standaloneMode: false
+    readonly property bool profileShortcuts: standaloneMode && Quickshell.env("MARSHMALLOW_PROFILE_SHORTCUTS") === "2"
     property var taskMonitor: null
     readonly property bool standaloneMonitor: !!taskMonitor && taskMonitor.standalone === true
     readonly property var runningCounts: taskMonitor && taskMonitor.appCounts ? taskMonitor.appCounts : ({})
@@ -1085,11 +1083,13 @@ Scope {
         runAction("settings", moduleName);
     }
     function nativeAudio(verb) {
-        return standaloneMode && liveVolume && liveVolume.sinkReady === true && ["sound","volume"].includes(verb);
+        if (!standaloneMode || !audioState) return false;
+        if (verb === "mic-volume") return audioState.sourceReady === true && audioState.micPercent >= 0;
+        return liveVolume && liveVolume.sinkReady === true && ["sound","volume"].includes(verb);
     }
     function startNativeAudio(verb,arg) {
         let expected = null;
-        try { expected = liveVolume.requestSound(verb,arg); } catch (_) {}
+        try { expected = audioState.requestSound(verb,arg); } catch (_) {}
         if (!expected) { finishNativeRadio({ok:false,message:"소리 설정을 시작하지 못했습니다."}); return; }
         audioConfirm.expected = expected;
         audioConfirm.attempts = 0;
@@ -1103,12 +1103,12 @@ Scope {
         property int attempts: 0
         onTriggered: {
             attempts++;
-            const observed = scene.liveVolume ? scene.liveVolume.soundObservation(expected) : null;
+            const observed = scene.audioState ? scene.audioState.soundObservation(expected) : null;
             if ((observed && observed.matches) || attempts >= 12 || !observed) {
                 stop();
                 expected = null;
                 scene.finishNativeRadio({ok:!!observed && observed.matches,value:observed ? observed.value : null,
-                    message:"소리 설정 결과를 확인하지 못했습니다."});
+                    message:"소리 설정 결과를 확인하지 못했습니다. 다시 시도하세요."});
             }
         }
     }
@@ -1912,15 +1912,21 @@ Scope {
                 RowLayout {
                     visible: scene.batteryState !== null && scene.batteryState.present === true
                     spacing: 4
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: !visible ? "" : "배터리 " + scene.batteryState.percent + "% · "
+                        + (scene.charging ? "전원 연결" : scene.batteryState.critical ? "배터리 매우 부족"
+                            : scene.batteryState.low ? "배터리 부족" : "배터리 사용")
                     ShellGlyph {
                         theme: scene.theme
                         tone: scene.charging ? scene.theme.berry : scene.theme.ink
                         source: Fluent.urlFor("battery")
+                        Accessible.ignored: true
                         Layout.preferredWidth: 18
                         Layout.preferredHeight: 18
                     }
                     Text {
                         text: scene.batteryState ? scene.batteryState.percent + "%" : ""
+                        Accessible.ignored: true
                         font.features: ({"tnum": 1})
                         font.family: scene.theme.fontFamily
                         font.pixelSize: 14

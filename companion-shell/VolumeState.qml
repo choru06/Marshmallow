@@ -31,9 +31,22 @@ QtObject {
     readonly property bool micAvailable: sourceReady || !!(snapshot && snapshot.mic && snapshot.mic.available)
     readonly property bool micMuted: sourceReady ? source.audio.muted === true
         : !!(snapshot && snapshot.mic && snapshot.mic.available && snapshot.mic.muted)
+    readonly property int micPercent: {
+        const level = sourceReady ? source.audio.volume * 100
+            : snapshot && snapshot.mic && snapshot.mic.available ? snapshot.mic.value : -1;
+        return Number.isFinite(level) && level >= 0 ? Math.round(level) : -1;
+    }
 
     // Native audio writes. Return expected state, not a server acknowledgement.
     function requestSound(verb, argument) {
+        if (verb === "mic-volume") {
+            if (!sourceReady || micPercent < 0 || !/^[0-9]{1,3}$/.test(String(argument)) || Number(argument) > 100)
+                return null;
+            const node = source;
+            const level = Number(argument);
+            node.audio.volume = level / 100;
+            return {source: true, id: node.id, level: level};
+        }
         if (!sinkReady) return null;
         const node = sink;
         let level = Math.round(node.audio.volume * 100);
@@ -49,6 +62,11 @@ QtObject {
         return {id:node.id, level:level, muted:mute};
     }
     function soundObservation(expected) {
+        if (expected && expected.source === true) {
+            if (!sourceReady || source.id !== expected.id || micPercent < 0) return null;
+            return {matches: Math.abs(micPercent - expected.level) <= 1,
+                value: {mic: {available: true, value: micPercent, muted: micMuted}}};
+        }
         if (!sinkReady || !expected || sink.id !== expected.id) return null;
         const current = {value:Math.round(sink.audio.volume * 100),muted:sink.audio.muted === true};
         return {matches:current.value === expected.level && current.muted === expected.muted,value:{sound:current}};
