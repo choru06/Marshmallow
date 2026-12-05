@@ -7,7 +7,7 @@ check opens each page the way a user would and asks the shell whether the sheet 
 Nothing here touches the caller's session, settings or devices."""
 import os
 import json
-from motion_report import one_report, island_geometry_pass
+from motion_report import one_report, island_geometry_pass, island_finish_cache_pass
 from pathlib import Path
 import shutil
 import subprocess
@@ -44,7 +44,7 @@ def main():
                       ("XDG_DATA_HOME", "data"), ("XDG_STATE_HOME", "state")):
         (work / name).mkdir()
         env[key] = str(work / name)
-    (work / "config/marshmallow-touch.json").write_text('{"shellNotifications": true}', encoding="utf-8")
+    (work / "config/marshmallow-touch.json").write_text('{"shellNotifications": true, "material": "pudding", "graphicsQuality": "balanced"}', encoding="utf-8")
     conf = work / "bus.conf"
     conf.write_text('<busconfig><type>session</type><listen>' + env["DBUS_SESSION_BUS_ADDRESS"]
                     + '</listen><policy context="default"><allow own="*"/><allow send_destination="*"/>'
@@ -169,11 +169,12 @@ def main():
                     time.sleep(0.85)
                 try:
                     report = one_report(json.loads(ipc("call", target, "endIslandMotionProbe")))
-                    valid = island_geometry_pass(report)
+                    valid = island_geometry_pass(report) and island_finish_cache_pass(report)
                     print("Qt 창 치수", report.get("ownerGeometry"), "콜백", report["statistics"]["count"])
+                    print("Qt 장식 캐시", report.get("finishRaster"))
                 except (ValueError, KeyError, TypeError):
                     pass
-            print("통과" if valid else "실패", "실제 가상 Wayland 아일랜드 크기 불변")
+            print("통과" if valid else "실패", "실제 가상 Wayland 아일랜드 크기 및 장식 캐시 불변")
             if not valid:
                 failures.append("island owner geometry")
             ipc("call", target, "cancelTimer")

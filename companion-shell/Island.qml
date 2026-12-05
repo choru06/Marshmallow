@@ -769,6 +769,7 @@ FocusScope {
         theme: island.theme
         surfaceRole: "panel"
         decorative: island.expanded
+        holdFinishRaster: island.morphing || island.sizeHeld
         anchors.horizontalCenter: parent.horizontalCenter
         // The displayed spring is bounded both around its target and by the
         // space reserved by ScreenShell, including a narrow/rotated screen.

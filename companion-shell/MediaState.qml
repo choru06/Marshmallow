@@ -119,6 +119,11 @@ QtObject {
         playingAtChoice = [];
         return true;
     }
+    // A picker row belongs to a player object, not just a reusable D-Bus name.
+    function selectPlayerInstance(candidate) {
+        if (!candidate || !players.includes(candidate)) return false;
+        return selectPlayer(candidate.dbusName);
+    }
     function releasePlayer() {
         if (!pinned) return false;
         // Clear the temporary selection before releasing the explicit one.
