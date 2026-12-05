@@ -67,6 +67,36 @@ class CaptureTests(unittest.TestCase):
         capture.capture("current", "false")
         self.assertIn("--current", self.commands[0][0])
 
+    def test_standalone_full_and_current_use_grim(self):
+        self.install_process()
+        capture.capture("full", "true", standalone=True)
+        self.assertEqual(self.commands[0][0][:-1], ["/usr/bin/grim", "-c"])
+        capture.capture("current", "false", standalone=True, output_name="DP-1")
+        self.assertEqual(self.commands[1][0][:-1], ["/usr/bin/grim", "-o", "DP-1"])
+
+    def test_standalone_region_uses_validated_slurp_geometry(self):
+        selector = Mock(pid=4322, returncode=0)
+        selector.communicate.return_value = (b"-20,10 400x300\n", None)
+        selector.poll.return_value = 0
+        def spawn(command, **options):
+            if command == ["/usr/bin/slurp"]:
+                return selector
+            return self.fake_capture(command, **options)
+        self.install_process(spawn)
+        capture.capture("region", "false", standalone=True)
+        self.assertEqual(self.commands[0][0][:-1], ["/usr/bin/grim", "-g", "-20,10 400x300"])
+        selector.communicate.return_value = (b"invalid; command", None)
+        with self.assertRaises(capture.CaptureError):
+            capture.capture("region", "false", standalone=True)
+        self.assertEqual(len(self.commands), 1)
+
+    def test_standalone_unsupported_modes_never_spawn(self):
+        process = self.install_process()
+        for mode, name in (("window", ""), ("current", ""), ("current", "DP-1\nDP-2")):
+            with self.assertRaises(capture.CaptureError):
+                capture.capture(mode, "false", standalone=True, output_name=name)
+        process.assert_not_called()
+
     def test_pointer_off_is_absent_from_arguments(self):
         self.install_process()
         capture.capture("full", "false")

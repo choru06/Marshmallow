@@ -1,0 +1,88 @@
+# 독립 로그인 세션 실험 프로필
+
+이 도구는 5개 후보별 별도의 실험 디렉터리를 생성한다. 기존 사용자 설정, Plasma 세션,
+display manager, systemd 서비스를 수정하지 않는다. 새 프로필의 XDG_CONFIG_HOME은
+프로필 안의 config 디렉터리다. 앱의 설정도 해당 디렉터리를 사용하므로 기존 설정과
+다르게 보일 수 있다. 홈 디렉터리/데이터를 완전히 격리하는 샌드박스는 아니다.
+
+Rust 데몬을 먼저 빌드한 다음, 저장소 루트에서 (실제 절대 경로로 변경):
+
+    python3 -B companion-shell/standalone/session_profile.py kwin --output "$HOME/mm-test-kwin"
+    python3 -B companion-shell/standalone/session_profile.py wayfire --output "$HOME/mm-test-wayfire"
+    python3 -B companion-shell/standalone/session_profile.py labwc --output "$HOME/mm-test-labwc"
+    python3 -B companion-shell/standalone/session_profile.py hyprland --output "$HOME/mm-test-hyprland"
+    python3 -B companion-shell/standalone/session_profile.py niri --output "$HOME/mm-test-niri"
+
+출력 경로와 저장소 경로는 공백/특수 문자가 없는 canonical ASCII 절대 경로를 사용한다.
+기존 디렉터리는 덮어쓰지 않는다. Hyprland 0.54 이전에는 --hyprland-format conf를 지정한다.
+Wayfire 플러그인 이름과 버전, Labwc --session 옵션, Niri CLI, KWin 제한 프로토콜은
+설치된 버전에서 확인해야 한다. 생성 테스트는 실행/파싱 성공을 보증하지 않는다.
+
+## 실행/복구
+
+1. 생성된 profile.json, login.sh, shell.sh, compositor 설정을 읽고 검토한다.
+2. 사용 중인 GUI를 저장하고 로그아웃한다. 새 TTY에서 일반 사용자로 login.sh를 실행한다.
+   기존 GUI 내부나 root에서는 거절한다. 테스트 장비에서만 진행한다.
+3. 로그인 화면 항목은 생성된 marshmallow-*.desktop을 관리자가 검토한 뒤
+   배포판의 Wayland sessions 디렉터리에 등록할 수 있다. 자동 설치는 하지 않는다.
+   사용자 전용 경로가 로그인 매니저에서 접근 가능한지 확인한다.
+4. 복구용 TTY를 확보한다. KWin 및 최신 Labwc는 session child 종료 시 compositor도
+   종료한다. 다른 후보는 기본 compositor 종료 동작을 검토한 뒤 사용한다.
+   이 단계에서 Marshmallow 자체 로그아웃은 아직 없다.
+5. 기존 로그인 세션으로 돌아가려면 등록한 실험 항목만 제거한다. 프로필에는 앱 설정이
+   있을 수 있으므로 삭제 전 확인한다.
+
+KWin은 별도 restricted Wayland 권한 등록이 필요할 수 있다. Wayfire는 wf-shell
+자동 실행을 끄며 ipc, ipc-rules, grid, wm-actions 등의 플러그인을 요청한다.
+Niri와 Hyprland는 별도 config로 시작한다. Labwc는 독립 config-dir을 사용한다.
+KWin/Wayfire/Labwc/Hyprland/Niri의 실제 세션 로그인, 포털 및 한글 IME는 미검증이다.
+
+## 제스처 및 키 대안
+
+Wayfire, Labwc, Hyprland, Niri 프로필에는 Super+Shift+A/W/C/D로 앱/창/제어/독을
+표시하는 명령을 넣었다. 이는 실험 제스처 IPC를 호출하므로 셸의 제스처 설정을 따른다.
+KWin은 기존 compositor 단축키/edge 설정을 별도로 검토한다. Wayfire의 주석 처리된
+swipe 예시와 Hyprland trackpad 예시는 충돌이 없는 경우만 활성화한다.
+Niri/Labwc/KWin에서 전역 임의 touchscreen binding을 지원한다고 가정하지 않는다.
+compositor의 잠금 정책을 유지하고 input 그룹, evdev, 권한 상승을 사용하지 않는다.
+
+## 후속
+
+포털/화면 공유, fcitx5, 배경화면, 회전, 전원 관리, 잠금, 로그아웃 및 실제 장비 측정은
+후속 세션 검증 대상으로 남긴다. 기존 사용자 bus의 activation 환경을 전역으로 바꾸지 않는다.
+
+참고: https://github.com/KDE/kwin/blob/master/src/main_wayland.cpp
+https://labwc.github.io/labwc.1.html
+https://github.com/WayfireWM/wayfire/blob/master/wayfire.ini
+https://niri-wm.github.io/niri/Integrating-niri.html
+https://wiki.hypr.land/configuring/core/autostart/
+
+## Portal 및 한글 입력 진단
+
+프로필에 XDG portal 선택 파일을 생성한다. KWin=kde, Wayfire/Labwc=wlr,
+Hyprland=hyprland, Niri=gnome의 ScreenCast/Screenshot을 요청하며 기본 파일 선택은
+GTK를 사용한다(KWin은 kde 우선). 설치된 backend와 compositor 지원을 확인한다.
+이는 선택 정책일 뿐, 실제 DBus activation 환경이나 screen sharing을 설정 완료하지 않는다.
+공유 사용자 bus/systemd 환경을 자동 변경하지 않는다. Niri는 배포판의 niri-session 및
+포털 연동이 필요할 수 있다. 실제 설정은 별도의 로그인 세션에서 확인한다.
+
+    python3 -B companion-shell/standalone/session_diagnostics.py
+
+이미 실행 중인 portal의 버전, Fcitx5 및 ScreenSaver bus 소유권, PipeWire 소켓,
+IME 환경 상태를 읽는다. 서비스가 없으면 시작하지 않고, 화면 캡처나 키 입력에 접근하지 않는다.
+Fcitx5는 KWin의 native input-method와 다른 compositor의 Qt/GTK IM 모듈 차이가 있어
+전역 GTK_IM_MODULE/QT_IM_MODULE을 강제하지 않는다. 실제 한글 조합·후보창·회전은 수동 테스트한다.
+
+참고: https://flatpak.github.io/xdg-desktop-portal/docs/portals.conf.html
+https://niri-wm.github.io/niri/Important-Software.html
+https://github.com/emersion/xdg-desktop-portal-wlr
+https://wiki.hypr.land/hypr-ecosystem/user/xdg-desktop-portal-hyprland/
+https://fcitx-im.org/wiki/Using_Fcitx_5_on_Wayland
+
+## 관리형 로그아웃
+
+새 프로필의 login.sh는 전용 supervisor가 직접 시작한 compositor PID를 관리한다. 사용자 전용 0700 runtime 디렉터리의 소켓으로 probe/logout만 수신한다. 제어 센터는 명시 확인 후 로그아웃을 요청하며 compositor에 SIGTERM을 한 번 전달한다. 일반 기존 세션에서는 해당 기능을 노출하지 않는다. 앱의 미저장 상태를 자동으로 저장하지 않으며 강제 SIGKILL·다른 로그인 세션 종료·공유 사용자 bus 종료는 하지 않는다. compositor 종료 시 전용 소켓은 제거된다. 실제 compositor 및 하위 앱 종료 동작은 실기기에서 검증한다.
+
+## 배율·회전 실험 도구
+
+독립 세션에서 `python3 -B companion-shell/standalone/outputctl.py`로 활성 출력의 배율/회전을 조회한다. `--output eDP-1 --scale 1.25 --rotation 90`은 기본적으로 실행 계획만 출력한다. 새 관리형 단일 활성 출력 세션에서만 `--apply`를 추가해 시험할 수 있으며 터미널에서 15초 내 KEEP 확인을 받지 못하면 원복한다. KWin=kscreen-doctor, Wayfire/Labwc=wlr-randr(프로토콜 지원 필요), Niri=niri msg output, Hyprland=버전별 Lua/hyprlang monitor rule이다. 지원되는 도구와 응답 형식이 필요하다. Hyprland는 생성된 기본 프로필에 한해 현재 모드/위치를 보존하며 추가 사용자 monitor rule은 보존을 보장하지 않는다. 자동 회전, touchscreen 좌표 매핑, 멀티 출력 적용 및 그래픽 UI는 아직 후속이다. 강제 프로세스 종료나 연결 손실 시 원복을 보장할 수 없으므로 복구 TTY를 확보한다.

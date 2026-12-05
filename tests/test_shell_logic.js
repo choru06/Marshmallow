@@ -124,3 +124,13 @@ test('a helper that lists pending probes is asked again until nothing is pending
     assert.equal(none.complete, true, 'a session without global shortcuts is a final answer, not a reason to retry');
     assert.equal(queue.capabilities({}, {ok: false, value: {pending: []}}).complete, false);
 });
+
+
+test('standalone session capabilities are authoritative and fail closed',()=>{
+    const ready=queue.capabilities({}, {ok:true,value:{session:["lock","suspend","suspend","reboot","logout"],pending:[]}},true);
+    assert.deepEqual(plain(ready.session),["lock","suspend","logout"]);
+    const revoked=queue.capabilities(ready,{ok:true,value:{session:["lock"],pending:[]}},true);
+    assert.deepEqual(plain(revoked.session),["lock"]);
+    assert.deepEqual(plain(queue.capabilities(ready,{ok:false},true).session),[]);
+    assert.deepEqual(plain(queue.capabilities(ready,{ok:true,value:{session:"lock"}},true).session),[]);
+});

@@ -6,6 +6,7 @@ import Quickshell
 import "app-icons" as Artwork
 import "icons/Fluent.js" as Fluent
 import "LauncherLogic.js" as Logic
+import "standalone/StandaloneLogic.js" as Standalone
 
 Item {
     id: page
@@ -19,6 +20,63 @@ Item {
         theme: page.theme
         channel: "sheet"
         onSignatureChanged: if (page.motionReady) page.finishMotion()
+    }
+    readonly property var layoutCapabilities: stateModel.standaloneWindowCapabilities || []
+    readonly property bool canArrange: layoutCapabilities.some(cap => ["window-maximize","window-fullscreen","window-snap-left","window-snap-right","window-move-workspace","window-move-workspace-ref"].includes(cap))
+    readonly property bool canActivateWindows: stateModel.standaloneMode !== true || layoutCapabilities.includes("window-focus")
+    readonly property bool readOnlyList: stateModel.standaloneMode === true && layoutCapabilities.includes("window-list")
+        && !canActivateWindows && !layoutCapabilities.includes("window-close") && !canArrange
+    readonly property var selectedWindow: {
+        if (list.currentIndex < 0 || list.currentIndex >= windowModel.count) return null;
+        const id = windowModel.get(list.currentIndex).windowId;
+        return (stateModel.windows || []).find(row => String(row.id) === id) || null;
+    }
+    readonly property var availableLayouts: Standalone.layoutActions(selectedWindow, layoutCapabilities)
+    readonly property var workspaceRows: Standalone.orderedWorkspaces(stateModel.standaloneWorkspaces || [],
+        stateModel.targetScreen ? String(stateModel.targetScreen.name) : "")
+    readonly property bool hasWorkspaces: stateModel.standaloneMode === true
+        && layoutCapabilities.includes("workspace-list") && workspaceRows.length > 0
+    property string workspaceFilter: ""
+    readonly property var workspaceFilterOptions: [{id:"",label:qsTr("모든 작업공간")}].concat(
+        workspaceRows.map(row=>({id:row.id,label:(row.name || String(row.index)) + (row.output ? " · " + row.output : "")})))
+    onWorkspaceRowsChanged: {
+        if (workspaceFilter && !workspaceRows.some(row=>row.id===workspaceFilter)) workspaceFilter = "";
+        else if (motionReady) syncWindows();
+    }
+    onHasWorkspacesChanged: if (!hasWorkspaces) workspaceFilter = ""
+    onWorkspaceFilterChanged: if (motionReady) syncWindows()
+    function selectWorkspaceFilter(id) {
+        if (id === "" || (hasWorkspaces && workspaceRows.some(row=>row.id===id))) workspaceFilter = id;
+    }
+    function focusWorkspace(id) {
+        if (stateModel.standaloneWindowBusy === true || !Standalone.canFocusWorkspace(workspaceRows,id,layoutCapabilities)) return;
+        stateModel.runAction("focus-workspace",id);
+    }
+    readonly property bool canMoveWorkspace: stateModel.standaloneMode === true && layoutCapabilities.includes("window-move-workspace")
+    readonly property bool canMoveWorkspaceRef: stateModel.standaloneMode === true
+        && layoutCapabilities.includes("window-move-workspace-ref") && workspaceRows.length > 0
+    readonly property var workspaceDestinations: workspaceRows.filter(row=>Standalone.canMoveToWorkspace(
+        selectedWindow,workspaceRows,row.id,layoutCapabilities)).map(row=>({id:row.id,
+            label:(row.name || String(row.index)) + (row.output ? " · " + row.output : "")}))
+    property string chosenWorkspaceRef: ""
+    readonly property string workspaceSelection: selectedWindow ? String(selectedWindow.id) + ":" + String(selectedWindow.workspaceRef || selectedWindow.workspace || "") : ""
+    onWorkspaceSelectionChanged: {
+        if (workspaceField) workspaceField.text = "";
+        chosenWorkspaceRef = "";
+    }
+    onWorkspaceDestinationsChanged: if (!workspaceDestinations.some(row=>row.id===chosenWorkspaceRef)) chosenWorkspaceRef = ""
+    function moveToExistingWorkspace() {
+        if (!canMoveWorkspaceRef || stateModel.standaloneWindowBusy === true
+                || !Standalone.canMoveToWorkspace(selectedWindow,workspaceRows,chosenWorkspaceRef,layoutCapabilities)) return;
+        if (stateModel.runAction("move-workspace-ref",{id:selectedWindow.id,workspaceRef:chosenWorkspaceRef}) === true)
+            chosenWorkspaceRef = "";
+    }
+    function moveSelectedWorkspace() {
+        const target = Standalone.workspaceTarget(workspaceField.text);
+        if (!canMoveWorkspace || stateModel.standaloneWindowBusy === true
+                || !Standalone.canMoveWorkspace(selectedWindow, target, layoutCapabilities)) return;
+        if (stateModel.runAction("move-workspace", {id: selectedWindow.id, workspace: target}) === true)
+            workspaceField.text = "";
     }
     property bool choosingPair: false
     readonly property bool operationBusy: !!(choosingPair && pairPanel.item && pairPanel.item.busy)
@@ -51,7 +109,9 @@ Item {
     // typing never makes it jump.
     implicitHeight: choosingPair || slide !== 0 || pairFade !== 0 ? 500
                   : Math.max(168, Math.min(420, filtering ? heldListHeight : list.contentHeight))
-                    + actions.implicitHeight + filterBar.Layout.preferredHeight + 10
+                    + (actions.visible ? actions.implicitHeight : 0) + (layoutBar.visible ? layoutBar.implicitHeight + 10 : 0)
+                    + (readOnlyHint.visible ? readOnlyHint.implicitHeight + 10 : 0) + filterBar.Layout.preferredHeight + 10
+                    + (workspaceStrip.visible ? workspaceStrip.implicitHeight + 10 : 0)
     Behavior on slide {
         id: pairSlideBehavior
         enabled: page.slideDistance > 0 && !page.snappingMotion
@@ -108,7 +168,16 @@ Item {
         while (target < windowModel.count && isCurrent(windowModel.get(target))) target++;
         if (focusCard(target < list.count ? target : 0, Qt.OtherFocusReason)) autoFocusPending = false;
     }
-    function closeWindow(windowId) { stateModel.runAction("close", windowId); }
+    function canCloseWindow(windowId) {
+        if (stateModel.standaloneMode !== true) return true;
+        const target = (stateModel.windows || []).find(row => String(row.id) === windowId);
+        return Standalone.canWindowAction(target, "close", layoutCapabilities);
+    }
+    function closeWindow(windowId) { if (canCloseWindow(windowId)) stateModel.runAction("close", windowId); }
+    function activateWindow(windowId) {
+        if (!canActivateWindows) return;
+        stateModel.runAction("activate", windowId);
+    }
 
     // Type to filter. Nothing shows until a letter is typed; then a small pill
     // at the top holds the text. Esc clears it before it closes the sheet.
@@ -160,13 +229,14 @@ Item {
     }
     function activateCurrent() {
         if (list.currentIndex < 0 || list.currentIndex >= windowModel.count) return;
-        stateModel.runAction("activate", windowModel.get(list.currentIndex).windowId);
+        activateWindow(windowModel.get(list.currentIndex).windowId);
     }
     Keys.onPressed: event => {
         if (choosingPair) return;
         const command = event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier);
         if (event.key === Qt.Key_Escape) {
             if (clearFilter()) event.accepted = true;
+            else if (workspaceFilter) { workspaceFilter = ""; event.accepted = true; }
         } else if (event.key === Qt.Key_Backspace && !command) {
             if (filtering) {
                 filterText = filterText.slice(0, -1);
@@ -183,7 +253,7 @@ Item {
     // whenever one caption changes.
     ListModel { id: windowModel }
     function syncWindows() {
-        const rows = (stateModel.windows || []).filter(row => matchesFilter(row));
+        const rows = Standalone.workspaceFilterRows(stateModel.windows || [],workspaceFilter).filter(row => matchesFilter(row));
         let lostFocusAt = -1;
         for (let i = windowModel.count - 1; i >= 0; --i) {
             const id = windowModel.get(i).windowId;
@@ -196,7 +266,7 @@ Item {
         for (let i = 0; i < rows.length; ++i) {
             const row = {windowId: String(rows[i].id), caption: String(rows[i].title || ""),
                          iconName: String(rows[i].icon || ""), appId: String(rows[i].appId || ""),
-                         active: rows[i].active === true};
+                         active: rows[i].active === true, workspaceName: Standalone.workspaceLabel(rows[i],workspaceRows)};
             let at = -1;
             for (let j = i; j < windowModel.count && at < 0; ++j)
                 if (windowModel.get(j).windowId === row.windowId) at = j;
@@ -253,6 +323,59 @@ Item {
         enabled: !page.choosingPair
         opacity: motion.fade ? 1 - page.boundedPairFade * (1 - motion.exitOpacity) : 1
         transform: Translate { x: -page.slideDistance * page.slide }
+        ColumnLayout {
+            id: workspaceStrip
+            objectName: "windowWorkspaceStrip"
+            visible: page.hasWorkspaces
+            Layout.fillWidth: true
+            spacing: 4
+            RowLayout {
+                Layout.fillWidth: true
+                Text {
+                    text: qsTr("작업공간")
+                    font.family: page.theme.fontFamily
+                    font.pixelSize: 13
+                    color: page.theme.secondary
+                }
+                Item { Layout.fillWidth: true }
+                ComboBox {
+                    objectName: "windowWorkspaceFilter"
+                    Layout.maximumWidth: 240
+                    model: page.workspaceFilterOptions
+                    textRole: "label"
+                    valueRole: "id"
+                    currentIndex: Math.max(0,page.workspaceFilterOptions.findIndex(row=>row.id===page.workspaceFilter))
+                    Accessible.name: qsTr("창 목록의 작업공간 필터")
+                    onActivated: index => page.selectWorkspaceFilter(page.workspaceFilterOptions[index].id)
+                }
+            }
+            ListView {
+                id: workspaceList
+                objectName: "windowWorkspaceList"
+                Layout.fillWidth: true
+                Layout.preferredHeight: 58
+                orientation: ListView.Horizontal
+                spacing: 6
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                model: page.workspaceRows
+                delegate: TouchButton {
+                    required property var modelData
+                    objectName: "workspaceFocus-" + modelData.id
+                    theme: page.theme
+                    width: 116
+                    height: 54
+                    text: (modelData.focused ? "● " : modelData.active ? "◉ " : "") + (modelData.name || String(modelData.index))
+                        + (modelData.output ? " · " + modelData.output : "")
+                    Accessible.name: qsTr("작업공간 %1").arg(modelData.name || modelData.index)
+                    Accessible.description: modelData.focused ? qsTr("현재 작업공간") : modelData.active ? qsTr("다른 출력의 활성 작업공간") : qsTr("작업공간 전환")
+                    enabled: page.stateModel.standaloneWindowBusy !== true
+                        && Standalone.canFocusWorkspace(page.workspaceRows,modelData.id,page.layoutCapabilities)
+                    plain: true
+                    onClicked: page.focusWorkspace(modelData.id)
+                }
+            }
+        }
         Item {
             id: filterBar
             objectName: "windowFilter"
@@ -353,6 +476,7 @@ Item {
                 required property string iconName
                 required property string appId
                 required property bool active
+                required property string workspaceName
                 objectName: "windowCard-" + windowId
                 // The window in front right now, drawn selected.
                 readonly property bool current: page.isCurrent({active: active, appId: appId, iconName: iconName})
@@ -472,16 +596,20 @@ Item {
                     focusPolicy: Qt.StrongFocus
                     Accessible.name: windowTitle
                     Accessible.description: (card.current ? "현재 창. " : "")
-                        + qsTr("이 창으로 전환. Delete 또는 Ctrl+W로 닫기")
-                    onClicked: page.stateModel.runAction("activate", card.windowId)
+                        + (page.canActivateWindows ? qsTr("이 창으로 전환. ") : qsTr("창 정보 보기. "))
+                        + (page.canCloseWindow(card.windowId) ? qsTr("Delete 또는 Ctrl+W로 닫기") : "")
+                    onClicked: {
+                        list.currentIndex = card.index;
+                        page.activateWindow(card.windowId);
+                    }
                     onActiveFocusChanged: if (activeFocus) {
                         list.positionViewAtIndex(card.index, GridView.Contain);
                         list.currentIndex = card.index;
                         page.focusShown = row.visualFocus;
                         page.autoFocusPending = false;
                     }
-                    Keys.onReturnPressed: page.stateModel.runAction("activate", card.windowId)
-                    Keys.onEnterPressed: page.stateModel.runAction("activate", card.windowId)
+                    Keys.onReturnPressed: page.activateWindow(card.windowId)
+                    Keys.onEnterPressed: page.activateWindow(card.windowId)
                     // Arrows walk the grid in reading order; Delete or Ctrl+W closes.
                     Keys.onPressed: event => {
                         const plain = event.modifiers === Qt.NoModifier || event.modifiers === Qt.KeypadModifier;
@@ -560,6 +688,16 @@ Item {
                                 elide: Text.ElideRight
                             }
                             Text {
+                                visible: card.workspaceName !== "" && !card.current
+                                text: qsTr("작업공간 %1").arg(card.workspaceName)
+                                Layout.fillWidth: true
+                                textFormat: Text.PlainText
+                                font.family: page.theme.fontFamily
+                                font.pixelSize: 12
+                                elide: Text.ElideRight
+                                color: page.theme.secondary
+                            }
+                            Text {
                                 objectName: "windowCurrent-" + card.windowId
                                 visible: card.current
                                 text: "현재 창"
@@ -576,6 +714,8 @@ Item {
                     TouchButton {
                         id: closeButton
                         objectName: "windowClose-" + card.windowId
+                        visible: !page.readOnlyList
+                        enabled: page.canCloseWindow(card.windowId)
                         theme: page.theme
                         anchors.right: parent.right
                         anchors.rightMargin: 8
@@ -604,7 +744,7 @@ Item {
                 width: Math.max(0, parent.width - 20)
                 horizontalAlignment: Text.AlignHCenter
                 visible: list.count === 0
-                text: page.filtering ? "맞는 창이 없습니다." : page.stateModel.windowMessage || qsTr("창 목록을 읽는 중…")
+                text: page.filtering ? "맞는 창이 없습니다." : page.workspaceFilter ? qsTr("이 작업공간에 열린 창이 없습니다.") : page.stateModel.windowMessage || qsTr("창 목록을 읽는 중…")
                 color: page.theme.secondary
                 font.family: page.theme.fontFamily
                 font.variableAxes: page.theme.fontAxes(Font.Normal)
@@ -640,16 +780,151 @@ Item {
             }
         }
 
+        Text {
+            id: readOnlyHint
+            objectName: "windowReadOnlyHint"
+            visible: page.readOnlyList
+            Layout.fillWidth: true
+            text: qsTr("읽기 전용 창 목록 · 현재 컴포지터는 창 전환과 닫기를 제공하지 않습니다.")
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            font.family: page.theme.fontFamily
+            font.pixelSize: 13
+            color: page.theme.secondary
+            Accessible.role: Accessible.StaticText
+        }
+
+        ColumnLayout {
+            id: layoutBar
+            Layout.fillWidth: true
+            objectName: "windowLayoutBar"
+            visible: page.canArrange && list.count > 0
+            RowLayout {
+                Layout.fillWidth: true
+                TouchButton {
+                    objectName: "windowLayoutPrevious"
+                    theme: page.theme
+                    text: qsTr("이전 창")
+                    plain: true
+                    enabled: list.currentIndex > 0
+                    onClicked: page.focusCard(list.currentIndex - 1, Qt.OtherFocusReason)
+                }
+                Item { Layout.fillWidth: true }
+                TouchButton {
+                    objectName: "windowLayoutNext"
+                    theme: page.theme
+                    text: qsTr("다음 창")
+                    plain: true
+                    enabled: list.currentIndex >= 0 && list.currentIndex < list.count - 1
+                    onClicked: page.focusCard(list.currentIndex + 1, Qt.OtherFocusReason)
+                }
+            }
+            Text {
+                Layout.fillWidth: true
+                text: page.selectedWindow ? qsTr("선택한 창: %1").arg(page.selectedWindow.title || page.selectedWindow.appId)
+                    + (page.canMoveWorkspace && Standalone.validWorkspace(page.selectedWindow.workspace)
+                        ? qsTr(" · 작업공간 %1").arg(page.selectedWindow.workspace) : "") : ""
+                textFormat: Text.PlainText
+                font.family: page.theme.fontFamily
+                font.pixelSize: 13
+                color: page.theme.secondary
+                elide: Text.ElideRight
+            }
+            GridLayout {
+                Layout.fillWidth: true
+                columns: width >= 520 ? 4 : 2
+                uniformCellWidths: true
+                visible: page.availableLayouts.length > 0
+                Repeater {
+                    model: page.availableLayouts
+                    TouchButton {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        theme: page.theme
+                        objectName: "windowLayout-" + modelData[0]
+                        text: modelData[1]
+                        plain: true
+                        onClicked: if (page.selectedWindow) page.stateModel.runAction(modelData[0], page.selectedWindow.id)
+                    }
+                }
+            }
+            RowLayout {
+                objectName: "windowWorkspaceDestinationRow"
+                Layout.fillWidth: true
+                visible: page.canMoveWorkspaceRef && page.selectedWindow !== null && page.workspaceDestinations.length > 0
+                ComboBox {
+                    id: workspaceDestination
+                    objectName: "windowWorkspaceDestination"
+                    Layout.fillWidth: true
+                    model: page.workspaceDestinations
+                    textRole: "label"
+                    valueRole: "id"
+                    currentIndex: page.workspaceDestinations.findIndex(row=>row.id===page.chosenWorkspaceRef)
+                    displayText: page.chosenWorkspaceRef ? currentText : qsTr("기존 작업공간 선택")
+                    enabled: page.stateModel.standaloneWindowBusy !== true
+                    Accessible.name: qsTr("이동할 기존 작업공간")
+                    onActivated: index => {
+                        page.chosenWorkspaceRef = page.workspaceDestinations[index].id;
+                    }
+                }
+                TouchButton {
+                    objectName: "windowWorkspaceMoveExisting"
+                    theme: page.theme
+                    text: qsTr("이동")
+                    plain: true
+                    enabled: page.stateModel.standaloneWindowBusy !== true
+                        && Standalone.canMoveToWorkspace(page.selectedWindow,page.workspaceRows,page.chosenWorkspaceRef,page.layoutCapabilities)
+                    onClicked: page.moveToExistingWorkspace()
+                }
+            }
+            RowLayout {
+                objectName: "windowWorkspaceRow"
+                Layout.fillWidth: true
+                visible: page.canMoveWorkspace && page.selectedWindow !== null
+                TextField {
+                    id: workspaceField
+                    objectName: "windowWorkspaceField"
+                    Layout.fillWidth: true
+                    enabled: page.stateModel.standaloneWindowBusy !== true
+                    placeholderText: qsTr("작업공간 번호 (1–9999)")
+                    maximumLength: 4
+                    validator: IntValidator { bottom: 1; top: 9999 }
+                    inputMethodHints: Qt.ImhDigitsOnly
+                    color: page.theme.ink
+                    placeholderTextColor: page.theme.secondary
+                    font.family: page.theme.fontFamily
+                    font.pixelSize: page.theme.typeScale.control
+                    Accessible.name: qsTr("이동할 작업공간 번호")
+                    onAccepted: page.moveSelectedWorkspace()
+                    background: Rectangle {
+                        radius: 12
+                        color: "transparent"
+                        border.color: workspaceField.activeFocus ? page.theme.berry : page.theme.stroke
+                    }
+                }
+                TouchButton {
+                    objectName: "windowWorkspaceMove"
+                    theme: page.theme
+                    text: qsTr("이동")
+                    plain: true
+                    enabled: page.canMoveWorkspace && page.stateModel.standaloneWindowBusy !== true
+                        && Standalone.canMoveWorkspace(page.selectedWindow,
+                        Standalone.workspaceTarget(workspaceField.text), page.layoutCapabilities)
+                    onClicked: page.moveSelectedWorkspace()
+                }
+            }
+        }
         GridLayout {
             id: actions
             Layout.fillWidth: true
-            readonly property int count: page.stateModel.pairingVerified === true ? 4 : 3
+            visible: page.stateModel.standaloneMode !== true || page.stateModel.pairingVerified === true
+            readonly property int count: page.stateModel.standaloneMode === true ? 1 : page.stateModel.pairingVerified === true ? 4 : 3
             columns: width >= count * 138 + (count - 1) * 8 ? count : width >= 288 ? 2 : 1
             uniformCellWidths: true
             rowSpacing: 8
             columnSpacing: 8
             Repeater {
-                model: [["Overview", qsTr("한눈에 보기"), "windows"], ["Grid View", qsTr("데스크톱 격자"), "grid"], ["Edit Tiles", qsTr("창 배치 편집"), "columns"]]
+                model: page.stateModel.standaloneMode === true ? [] : [["Overview", qsTr("한눈에 보기"), "windows"], ["Grid View", qsTr("데스크톱 격자"), "grid"], ["Edit Tiles", qsTr("창 배치 편집"), "columns"]]
                 TouchButton {
                     required property var modelData
                     Layout.fillWidth: true

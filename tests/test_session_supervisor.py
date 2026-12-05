@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+import json
+import os
+from pathlib import Path
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+ROOT=Path(__file__).resolve().parents[1]
+SUPERVISOR=ROOT/"companion-shell/standalone/session_supervisor.py"
+
+
+class SupervisorTests(unittest.TestCase):
+    def test_private_socket_controls_only_owned_child(self):
+        with tempfile.TemporaryDirectory(prefix="mm-test-") as root:
+            runtime=Path(root)
+            child_script=runtime/"child.py"
+            marker=runtime/"marker.json"
+            child_script.write_text(
+                "import os,sys,time,json,signal\n"
+                "from pathlib import Path\n"
+                "marker=Path(sys.argv[1]); marker.write_text(json.dumps({'socket':os.environ['MARSHMALLOW_SESSION_CONTROL'],'pid':os.getpid()}))\n"
+                "def stop(*args): marker.with_suffix('.stopped').write_text('terminated'); sys.exit(0)\n"
+                "signal.signal(signal.SIGTERM,stop)\n"
+                "while True: time.sleep(0.05)\n")
+            code=("import importlib.util,sys;"
+                  "s=importlib.util.spec_from_file_location('supervisor',sys.argv[1]);m=importlib.util.module_from_spec(s);s.loader.exec_module(m);"
+                  "sys.exit(m.supervise([sys.executable,sys.argv[3],sys.argv[4]],sys.argv[2]))")
+            proc=subprocess.Popen([sys.executable,"-B","-c",code,str(SUPERVISOR),root,str(child_script),str(marker)])
+            try:
+                deadline=time.monotonic()+5
+                while not marker.exists() and time.monotonic()<deadline:
+                    time.sleep(.02)
+                data=json.loads(marker.read_text())
+                path=Path(data["socket"])
+                self.assertTrue(path.is_socket())
+                self.assertEqual(path.parent.stat().st_mode & 0o077,0)
+                def request(value):
+                    with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as client:
+                        client.settimeout(2)
+                        client.connect(str(path))
+                        client.sendall(value)
+                        return client.recv(32)
+                self.assertEqual(request(b"probe\n"),b"ready\n")
+                self.assertEqual(request(b"status\n"),b"ready\n")
+                # SOCK_STREAM has no message boundaries: fragmented valid
+                # requests work, and multiple commands in one frame do not.
+                with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as client:
+                    client.settimeout(2)
+                    client.connect(str(path))
+                    client.sendall(b"pro")
+                    time.sleep(.03)
+                    client.sendall(b"be\n")
+                    self.assertEqual(client.recv(32),b"ready\n")
+                self.assertEqual(request(b"logout\nprobe\n"),b"denied\n")
+                self.assertEqual(request(b"x"*32),b"denied\n")
+                self.assertIsNone(proc.poll())
+                self.assertEqual(request(b"terminate-all\n"),b"denied\n")
+                self.assertIsNone(proc.poll())
+                self.assertEqual(request(b"logout\n"),b"accepted\n")
+                self.assertEqual(proc.wait(timeout=5),0)
+                self.assertTrue(marker.with_suffix(".stopped").is_file())
+                self.assertFalse(path.exists())
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try: proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired: proc.kill();proc.wait()
+
+    def test_stalled_logout_is_observable_without_killing_or_replaying(self):
+        with tempfile.TemporaryDirectory(prefix="mm-stall-") as root:
+            runtime=Path(root)
+            child_script=runtime/"child.py"
+            marker=runtime/"marker.json"
+            child_script.write_text(
+                "import os,sys,time,json,signal\n"
+                "from pathlib import Path\n"
+                "marker=Path(sys.argv[1])\n"
+                "def stop(*args): marker.with_suffix('.terms').open('a').write('term\\n')\n"
+                "signal.signal(signal.SIGTERM,stop)\n"
+                "marker.write_text(json.dumps({'socket':os.environ['MARSHMALLOW_SESSION_CONTROL'],'pid':os.getpid()}))\n"
+                "while True: time.sleep(.02)\n")
+            code=("import importlib.util,sys;"
+                  "s=importlib.util.spec_from_file_location('supervisor',sys.argv[1]);m=importlib.util.module_from_spec(s);s.loader.exec_module(m);"
+                  "sys.exit(m.supervise([sys.executable,sys.argv[3],sys.argv[4]],sys.argv[2],stop_timeout=.1))")
+            proc=subprocess.Popen([sys.executable,"-B","-c",code,str(SUPERVISOR),root,str(child_script),str(marker)])
+            data=None
+            try:
+                deadline=time.monotonic()+5
+                while not marker.exists() and time.monotonic()<deadline: time.sleep(.02)
+                data=json.loads(marker.read_text())
+                def request(message):
+                    with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as client:
+                        client.settimeout(2);client.connect(data["socket"]);client.sendall(message);return client.recv(32)
+                self.assertEqual(request(b"logout\n"),b"accepted\n")
+                time.sleep(.2)
+                self.assertEqual(request(b"status\n"),b"stalled\n")
+                self.assertEqual(request(b"probe\n"),b"denied\n")
+                self.assertEqual(request(b"logout\n"),b"denied\n")
+                self.assertIsNone(proc.poll())
+                self.assertEqual(marker.with_suffix(".terms").read_text(),"term\n")
+            finally:
+                if data:
+                    try: os.kill(data["pid"],signal.SIGKILL)
+                    except ProcessLookupError: pass
+                if proc.poll() is None:
+                    try: proc.wait(timeout=3)
+                    except subprocess.TimeoutExpired: proc.kill();proc.wait()
+
+if __name__=="__main__":
+    unittest.main()

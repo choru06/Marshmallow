@@ -1,0 +1,181 @@
+# 독립 Wayland 셸 전환 — Rust 창 제어 및 시스템 서비스
+
+기준: main @ 4c5c224 (2026-12-03). 기존 Plasma 세션은 계속 기본 경로로 유지한다.
+Rust 데몬과 opt-in QML 창 상태/제어 연동을 추가한다. 기본 Plasma 실행 경로와 설치를 유지한다. opt-in 모드에서만 Plasma 알림 인계를 생략한다. 독립 로그인 세션은 아직 아니다.
+
+## 결정
+
+- Quickshell UI 유지. Hyprland, Niri, Wayfire, KWin, Labwc 네이티브 창 어댑터를 실험한다.
+- 상주 데몬은 Rust로 확정. Python Phase 0 프로토타입은 계약 비교용으로만 남긴다.
+  Rust 표준 라이브러리와 serde_json으로 버전 1 JSON Lines 계약을 유지한다.
+- KWin/Plasma 기존 경로는 롤백 기준이다. KWin-only 세션 지원은 아직 구현되지 않았다.
+- Rust 데몬은 native UNIX socket으로 Hyprland 이벤트를 구독한다.
+  idle 폴링, hyprctl, subprocess는 사용하지 않는다. 연결 실패 시 최대 8초
+  백오프로 재시도한다. 동일 스냅샷은 재전송하지 않는다.
+- 창 제목은 로컬 파이프에만 제한된 길이로 전송한다. 창 ID는 compositor session scoped opaque ID이며
+  다른 세션에 보존하지 않는다. 창 목록, 활성 창/출력, 활성화/닫기, 작업공간 이동 IPC를 지원한다.
+  최대화/최소화/타일링은 미지원이다. 작업공간 이동은 IPC만 구현하며 UI는 후속이다.
+- j/clients, j/monitors, j/activewindow 조회는 원자적이지 않으며 이후 이벤트로 보정한다.
+  기존 KWin per-output visibility 계약과 동일하다고 가정하지 않는다.
+
+## 실행
+
+Hyprland 세션에서 (설치나 세션 종료 없이):
+
+    cargo build --locked --release --manifest-path companion-shell/standalone/rust/Cargo.toml --target-dir build/standalone-rust
+    build/standalone-rust/release/marshmallow-daemon
+
+자동 감지 대신 명시적으로:
+
+    MARSHMALLOW_COMPOSITOR=hyprland build/standalone-rust/release/marshmallow-daemon
+
+기존 셸에서 창 상태/제어 연동을 실험하려면 (다섯 compositor 중 하나의 실제 세션에서):
+
+    sh companion-shell/standalone/start.sh --check
+    sh companion-shell/standalone/start.sh --probe
+    sh companion-shell/standalone/start.sh --run
+
+--check는 소켓 메타데이터와 명령 유무만 확인하며 서비스나 셸을 시작하지 않는다.
+--probe는 IPC를 최대 20초 동안 실제 구독/조회하며 창 제목 없이 capability와 개수만 출력한다.
+빌드 경로의 데몬을 우선 감지하고, 기존 Plasma 실행 경로는 그대로 유지한다.
+별도 설치 또는 로그인 세션 구성 없이 현재 compositor 안에서만 실행한다.
+
+MARSHMALLOW_DAEMON으로 실행 파일 경로를 지정한다 (또는 PATH에 marshmallow-daemon을 설치한다).
+빌드 출력은 배포 파일 트리 밖의 build/에 둔다. 이 모드는 앱 ID, 창 개수,
+활성 앱/출력, 창 목록, 활성화·닫기 및 도크 창 순환을 연동한다. 최소화·분할은 미지원이다.
+실행 중인 앱의 창 전환이 실패하면 새 인스턴스를 자동 실행하지 않는다. KDE 알림 인계와 세션 종료/설정/단축키 호출을 독립 모드에서는 차단한다.
+Quickshell 알림 서버를 켜되 기존 알림 소유자를 강제 종료하지 않는다.
+grim/slurp가 있으면 전체, 현재 출력, 영역 캡처를 지원한다. 활성 창 캡처는 미지원이다.
+기기 제어 등의 다른 bridge 서비스는 아직 남아 있다.
+
+Niri는 NIRI_SOCKET을 통해 감지하며 창 목록·활성화·닫기를 지원한다.
+작업공간 이동 명령은 Hyprland 전용이다. unknown은 adapter-unimplemented 상태를 반환하고 종료한다.
+프로토콜: version=1, backend, ok, windows, outputs, capabilities; 실패는 error.
+stdout은 JSON Lines 전용이다. --interactive 모드에서는 stdin의 검증된 JSON 요청만 받고
+kind=action, requestId, ok, completed, error 응답을 보낸다. 자동 재시도하지 않는다.
+창 닫기는 정상 종료 요청이며 강제 kill이 아니다. 최대 16개 창에 순차 요청한다.
+UI 연결 시 실패/종료에서 스냅샷을 폐기한다.
+
+## 검증
+
+    cargo test --locked --manifest-path companion-shell/standalone/rust/Cargo.toml --target-dir build/standalone-rust
+    node --test tests/test_standalone_logic.js
+    python3 -B tests/test_window_state_feed.py
+    python3 -B tests/test_ci_coverage.py
+
+실제 Hyprland에서 창 열기/닫기, 포커스 변경, 작업공간 이동, 모니터 연결,
+compositor 종료/재시작 및 idle CPU를 검증해야 한다. 성능 수치는 실측 전에는
+보장하지 않는다. 기존 Plasma에서 shell_smoke.py도 수행한다.
+
+## 후속 순서
+
+1. 창 활성화/닫기와 Windows 목록 연동 완료. 다음은 PairingPanel 및 작업공간 UI다.
+2. grim/slurp 캡처 경로와 안전한 취소를 추가했다. 다음은 SessionBackend와 잠금화면/확인 시트 및 portal이다.
+3. DeviceState/VolumeState에서 이벤트 기반 NetworkManager/BlueZ/UPower/PipeWire
+   구독을 검증하고 bridge.py의 CLI 호출을 단계별로 제거한다.
+4. SurfaceShadow.qml의 GPU 효과를 비교 측정하고 저사양 fallback을 유지한다.
+5. 독립 세션 패키징: notification ownership, session lock, portal, fcitx5,
+   display/rotation, XWayland, GTK/Qt theme 적용을 검증한다.
+6. 다섯 후보의 실제 세션 검증 및 공통 기능 확대를 진행한다.
+
+IPC 참고: https://wiki.hypr.land/ipc/ · https://niri-wm.github.io/niri/niri_ipc/
+
+## 설치/회귀 확인
+
+일반 설치 manifest에는 Python Phase 0 참조 파일 및 독립 QML 파일을 명시한다.
+Rust 바이너리는 별도 빌드/설치 대상이며 Plasma 실행 시 필요하지 않다.
+
+## Rust 시스템 서비스 (Phase 3)
+
+--devices 옵션에서 별도 스레드의 Tokio 런타임과 zbus system bus 연결을 사용한다.
+NetworkManager의 Wi-Fi 장치/연결, BlueZ의 어댑터와 페어링 기기, UPower의 표시 배터리
+상태를 D-Bus 신호로 읽는다. 서비스를 강제로 실행하거나 무선 스캔·시크릿 조회를 하지 않는다.
+실패/소유권 변경 시 해당 필드를 폐기한다. QML에서 성공한 Wi-Fi/Bluetooth 상태는 기존
+CLI 주기 조회 대신 사용한다. 기기 변경 명령, 저장된 Wi-Fi 프로필 목록, 밝기 등은 아직
+기존 helper 경로를 유지한다. PipeWire는 기존 Quickshell 네이티브 연동을 유지한다.
+배터리 Rust 레코드는 후속 fallback/진단용이며 현재 기존 UPower QML 표시를 유지한다.
+
+Rust 의존성은 Cargo.lock에 고정하며 CI는 cargo test --locked로 검사한다.
+
+## Wayfire (우선 지원 대상)
+
+Wayfire 0.9 이상에서 ipc 및 ipc-rules 플러그인이 필요하다. 기존 [core] plugins 목록을 보존하고 ipc를 앞에, ipc-rules를 추가한다. WAYFIRE_SOCKET 환경 변수로 감지한다. 길이 접두사 JSON IPC로 창 목록/출력/활성화/닫기와 이벤트 구독을 제공한다. 목록에 나타난 IPC 메서드만 capability로 노출한다. 작업공간 이동과 창 분할은 후속이다. 실제 Wayfire 구동 검증 필요.
+
+참고: https://github.com/WayfireWM/wayfire/wiki/IPC-for-developers
+
+## KWin (독립 세션 후보)
+
+Plasma taskmanager 또는 plasmashell 대신 KWin의 org_kde_plasma_window_management Wayland 프로토콜로 창 목록, 상태, 활성화, 닫기를 제공하는 실험 어댑터를 추가했다. UUID는 문자열이며, 창 geometry를 Quickshell 출력 영역과 비교한다. KWin이 restricted global을 제공하지 않으면 fail-closed 상태로 유지한다. 실제 버전별 권한 등록과 세션 검증이 필요하다. 권한 검사를 끄지 않는다. KWin 캡처는 grim 호환을 전제로 하지 않으며 Spectacle이 설치돼 있으면 기존 Spectacle 경로를 사용한다. 독립 세션에서의 실제 캡처는 검증이 필요하다.
+
+## 후보 선택 정책
+
+Rust를 강제하지 않는다. 공통 JSON Lines 계약과 capability를 지키면 Qt/C++ 보조 프로세스, KWin 스크립트 또는 compositor 플러그인도 가능하다. 기존 Hyprland/Niri 지원을 유지하며 KWin/Wayfire/Labwc를 비교한다. 기능 및 실측 기준은 docs/COMPOSITOR-EVALUATION.ko.md에 정의한다. 최종 후보는 실제 기기 검증 후 결정한다.
+
+## Labwc
+
+zwlr_foreign_toplevel_manager_v1 프로토콜로 창 목록, 앱 ID, 제목, 활성 상태, 닫기 및 출력 정보를 받는다. done 단위의 스냅샷만 노출하며 활성화는 Wayland seat가 하나일 때만 제공한다. 창 ID는 프로세스에서 단조 증가하며 연결 재시작 후 재사용하지 않는다. 작업공간 이동과 분할은 아직 없다. 실제 Labwc에서 검증해야 한다.
+
+### KWin 제한 프로토콜 등록 (필요한 경우에만)
+
+KWin 버전 및 정책에 따라 실행 파일의 절대 경로와 대응하는 XDG applications의 .desktop 항목을 요구할 수 있다. 관리자/사용자가 검토한 뒤 명시적으로 등록한다. 자동 등록, 권한 검사 비활성화, 다른 앱의 권한 사칭은 하지 않는다. 아래 템플릿의 Exec를 실제 canonical 실행 파일 경로로 교체한다 (공백이 있는 경로는 Desktop Entry 규격에 맞게 인용).
+
+    [Desktop Entry]
+    Type=Application
+    Name=Marshmallow Window Backend
+    Exec=/absolute/path/to/marshmallow-daemon --probe
+    NoDisplay=true
+    X-KDE-Wayland-Interfaces=org_kde_plasma_window_management;
+
+이 항목은 권한을 강제로 보장하지 않는다. 등록 후 KWin이 해당 global을 제공하는지 --probe로 확인한다. 등록은 실험 전용이며 권한이 없는 환경에서 fail-closed 한다.
+
+### 최소화/복원 계약
+KWin/Labwc는 네이티브 상태 요청으로, Wayfire는 wm-actions/set-minimized가 실제 목록에 있을 때만 window-minimize를 제공한다. 도크에서 단일 활성 창을 다시 누르면 최소화하고, 여러 창은 계속 순환한다. 지원하지 않는 Hyprland/Niri에서는 창 이동을 최소화로 사칭하지 않는다. 실제 세션에서 동작과 애니메이션을 검증해야 한다.
+
+최대화·전체화면 상태: KWin/Labwc native state, Hyprland의 fullscreen bitmask, Wayfire의 fullscreen 및 전체 tiled-edges를 읽는다. Niri와 알 수 없는 상태는 미지원으로 남긴다. 독립 모드의 도크와 상단바는 현재 활성 창과 출력이 확인될 때만 레이아웃을 변경한다. 비활성 작업공간에 대한 정확한 가시성 판정은 후속이다.
+
+Wayfire list-methods의 실제 객체 응답(`{"methods":[...]}`)을 검증하는 소켓 회귀 테스트를 추가했다. KWin의 wl_output v4 이상에서 출력 이름 목록을 구독하며, 개별 창의 출력은 여전히 geometry 기반 추정이다.
+
+창 배치 UI: KWin/Labwc는 최대화 및 전체화면 상태 요청, Wayfire는 wm-actions 및 grid 메서드가 확인될 때 최대화/복원, 좌우 절반 배치를 지원한다. 창 목록에서 선택된 창의 지원 동작만 표시한다. 좌우 절반은 각각의 창에 개별 요청하며 원자적인 두 창 배치는 아직 구현하지 않았다. Wayfire grid는 compositor 버전에 따라 메서드가 없을 수 있다.
+
+창 배치 패널의 이전/다음 창 버튼은 창을 활성화하지 않고 대상을 선택한다. 독립 모드에서는 기존 KWin 전용 단축키 행을 숨기고 닫을 수 없는 창은 닫기 버튼 및 키보드/마우스 닫기 요청을 제한한다.
+
+## 독립 세션 잠금
+
+KWin에서는 이미 실행 중인 org.freedesktop.ScreenSaver 서비스만 사용하고 GetActive로 잠금 상태를 확인한다. Wayfire/Labwc/Hyprland/Niri는 swaylock이 설치돼 있으면 --daemonize로 잠금을 요청한다(ext-session-lock-v1 실제 지원 필요). MARSHMALLOW_LOCKER=swaylock으로 명시 선택 가능하나 세션에서 반드시 테스트한다. 임의 명령 문자열, 가짜 QML 잠금 화면, 자동 로그아웃/재부팅/종료를 제공하지 않는다. 잠금은 실제 장치에서 외부 화면/절전 복귀/PAM 인증까지 검증해야 하며 capability는 설치 가능성만 의미한다.
+
+KWin 독립 세션에서 기존 PairingPanel을 재활용한다. KWin Scripting D-Bus 및 dbus-python/PyGObject 의존성이 확인된 경우만 두 창 나란히 UI를 제공한다. KWin 버전별 출력/데스크톱 API, 창 크기 승인, 복원/rollback 경로의 실제 검증이 필요하다. 기존 KDE 단축키 호출은 독립 모드에서 계속 차단한다.
+
+## 그림자 렌더러 실험
+
+기본 Canvas 캐시를 유지한다. MARSHMALLOW_GPU_SHADOWS=1로 시작하면 Canvas 대신 Qt Quick scene graph의 9개 둥근 gradient Rectangle을 사용한다. 패딩·elevation·색·강도 계약은 동일하고 별도 텍스처 업로드 없이 geometry로 표현한다. GPU 실제 성능 및 시각적 동등성은 아직 측정하지 않았으며 소프트웨어 렌더링 환경에서는 기본값을 권장한다.
+
+완료된 전역 제스처를 받을 공통 IPC와 standalone/gesture.sh를 추가했다. 입력을 직접 수집하지 않으며, 실제 컴포지터 설정과 터치 기기 검증이 필요하다. 기존 셸 내부 제스처는 변경하지 않는다.
+
+독립 로그인 실험용 프로필 생성과 수동 등록은 [SESSION-PROFILES.ko.md](SESSION-PROFILES.ko.md)를 참고한다. 다섯 후보를 서로 다른 XDG_CONFIG_HOME으로 생성하며, 생성 단계에서는 실행·설치하지 않는다.
+
+데몬 프로세스가 종료되거나 최초 응답/작업 ACK가 타임아웃되면 QML은 상태를 비우고 제한된 지수 backoff로 재실행한다. 이전 창 작업은 재전송하지 않는다. ACK는 요청 수와 전달 수를 검증하고 부분 성공을 구분한다. 비정상 device 레코드는 해당 서비스의 상태만 비운다. 실제 Quickshell 프로세스 복구는 추가 실기기 검증 대상이다.
+
+시스템 서비스는 D-Bus unique owner로 직접 조회하여 이름 재할당 시 자동 활성화 경합을 피한다. 소유권 변경 시 이전 상태를 즉시 무효화하며, 일시 오류에만 2~30초 backoff 재조회한다. 서비스가 없거나 정상 상태에서는 주기적 조회를 하지 않는다. 실제 NetworkManager/BlueZ/UPower 재시작 검증은 필요하다.
+
+독립 grim 캡처의 '이 화면'은 패널이 열린 출력 이름을 사용자 요청 시점에 고정한다. 지연 중 활성 창이 다른 출력으로 이동해도 캡처 범위를 바꾸지 않는다. 출력이 확인되지 않으면 시작 전 거절한다. KWin Spectacle은 기존 --current 의미를 유지한다. Rust 창 요청이 진행 중이면 캡처는 셸 표면 준비 단계에서 기다린다.
+
+Niri 레이아웃/urgency/focus timestamp와 Wayfire geometry 이벤트는 현재 공통 스냅샷에 포함되지 않으므로 전체 조회를 유발하지 않는다. 창 열기/닫기/포커스/출력 및 상태 이벤트는 계속 처리한다. 실제 CPU 감소량은 측정해야 한다.
+
+### Native radio control (daemon protocol)
+The resident system-bus thread accepts bounded, typed device-action requests for Wi-Fi and single-adapter Bluetooth on/off only. It uses the existing owner, validates hardware, confirms the resulting state and publishes a fresh device record before acknowledgement. It never retries writes, invokes CLI on failure, or escalates privileges. Multi-adapter BlueZ does not advertise native control. A request expires after eight seconds; a timeout does not prove the system service did not apply a change.
+
+독립 UI는 최신 device 레코드의 radioControl capability가 있는 경우만 native 무선 제어를 사용한다. 장치 쓰기 lease는 모든 화면에서 공유하며 진행 중 다른 장치 쓰기를 대기시킨다. compositor 연결 끊김은 별도의 radio ACK를 무효화하지 않는다. 네이티브 작업 전달 이후 실패에는 기존 CLI fallback을 호출하지 않는다. 미지원/이전 daemon에서는 기존 bridge 경로를 유지한다.
+
+무선 제어 CI에는 새 private dbus-daemon을 시작하는 모의 NetworkManager 왕복 테스트를 포함한다. 실제 사용자 system bus나 하드웨어를 건드리지 않는다. 차단/거부/만료/이미 적용된 상태 및 소프트웨어 스위치와 하드웨어 상태의 차이를 검증한다.
+
+저장된 Wi-Fi 프로필 활성화 및 페어링된 BlueZ 장치 연결/해제를 native D-Bus로 수행한다. 중복 이름/주소는 거절하며, GetSecrets·신규 연결 저장·페어링을 수행하지 않는다. UI는 connectionControl capability를 확인한다. 실제 활성화 상태를 확인하고 실패 시 CLI로 자동 재시도하지 않는다. Wi-Fi 프로필 목록은 현재 기존 bridge를 유지한다. 다중 Wi-Fi 환경에서 다른 연결이 대표 상태가 되면 보수적으로 미확인 처리한다.
+
+독립 모드의 밝기 조회는 sysfs의 backlight metadata를 직접 읽고 firmware/platform/raw 우선순위를 적용한다. logind Session.SetBrightness는 호출 프로세스의 세션에만 요청하며 5% 하한과 실제 커널 값 확인을 유지한다. 권한 거절/미확인 후 다른 도구로 재실행하지 않는다. sysfs가 없을 때 기존 brightnessctl 경로를 유지한다. Plasma의 DND 조회는 독립 모드에서 제거했다.
+
+최신 power-profiles-daemon의 org.freedesktop.UPower.PowerProfiles를 이벤트 기반으로 조회하고 실제 제공된 전원 모드(절전/균형/성능)만 제어 센터에 표시한다. 설정 요청 후 ActiveProfile을 확인한다. 이전 net.hadess 전용 버전에서는 전원 모드 UI를 표시하지 않는다. 시스템의 권한 정책을 유지한다.
+
+관리형 실험 로그인 프로필은 private session supervisor를 통해 로그아웃을 요청할 수 있다. 기존 compositor 세션에 붙여 실행하면 로그아웃 기능이 없다. 명시적으로 저장 경고를 확인해야 하며 전체 시스템 전원 종료 및 재부팅은 여전히 차단한다.
+
+독립 모드의 PipeWire 상태/추적기는 출력별 인스턴스 대신 공통 인스턴스를 우선 사용한다. 볼륨과 음소거 요청은 native QML audio 속성으로 전달하고 같은 sink의 관측값을 제한 시간 동안 확인한다(서버의 별도 ACK는 아니다). 요청 후 CLI 재시도는 없다. BlueZ 목록이 살아 있으면 bt-list는 새 프로세스를 시작하지 않으며, Wi-Fi 이벤트가 살아 있으면 idle glance Python 호출을 생략한다. 전체 조회에서는 live sound의 wpctl 호출도 생략한다. 실제 CPU/메모리 절감량은 아직 측정 전이다.
+
+격리된 D-Bus 회귀 테스트를 저장된 Wi-Fi 연결, 페어링된 BlueZ 기기 및 전원 프로필까지 확대했다. 실제 서비스 대신 메모리의 fixture만 변경하며 중복 대상/미등록 기기/미지원 전원 프로필은 호출하지 않는지 검증한다.

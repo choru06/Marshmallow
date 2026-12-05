@@ -386,6 +386,24 @@ TestCase {
         compare(store.writeCount, 0);
         compare(config.schemaVersion, 5);
     }
+    function test_edge_radius_editor_tracks_pending_and_saved_visibility() {
+        // main keeps the radius row mounted and follows roundedEdges with
+        // `enabled`; the slider must track pending and saved choices.
+        config.applyOptions(config.normalized({roundedEdges:false, edgeRadius:16}));
+        appearance.visible = true;
+        const slider = findChild(appearance, "edgeRadiusSlider");
+        verify(slider !== null);
+        tryCompare(slider, "enabled", false);
+        verify(config.setOption("roundedEdges", true));
+        tryCompare(slider, "enabled", true);
+        store.finishSave();
+        tryCompare(slider, "enabled", true);
+        verify(config.setOption("roundedEdges", false));
+        tryCompare(slider, "enabled", false);
+        store.finishSave();
+        tryCompare(slider, "enabled", false);
+        compare(config.edgeRadius, 16);
+    }
     function test_two_rapid_toggles_return_to_original_choice() {
         verify(config.toggleOption("islandEnabled"));
         verify(config.toggleOption("islandEnabled"));

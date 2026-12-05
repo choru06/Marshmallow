@@ -5,6 +5,7 @@ import Quickshell.Io
 import "app-icons" as Artwork
 import "weather" as Weather
 import "window-state/WindowStateLogic.js" as WindowLogic
+import "standalone/StandaloneLogic.js" as Standalone
 
 ShellRoot {
     id: root
@@ -15,7 +16,23 @@ ShellRoot {
         onBatteryPower: powerSource.item !== null && powerSource.item.onBatteryPower === true
     }
     StartupReveal { id: startupSequence; theme: palette }
-    DeviceState { id: devices }
+    DeviceState {
+        id: devices
+        standaloneMode: root.standaloneMode
+        eventFields: {
+            if (!root.standaloneMode) return {};
+            const fields = Object.assign({}, root.taskMonitor && root.taskMonitor.standalone === true ? root.taskMonitor.deviceFields : {});
+            if (volumeChoice.item && volumeChoice.item.sinkReady)
+                fields.sound = {value:volumeChoice.item.percent,muted:volumeChoice.item.muted === true};
+            return fields;
+        }
+    }
+    Loader {
+        id: volumeChoice
+        active: root.standaloneMode
+        source: Quickshell.shellPath("VolumeState.qml")
+        Binding { target: volumeChoice.item; property: "snapshot"; value: devices.value; when: volumeChoice.item !== null }
+    }
     SessionExtras { id: sharedSessionExtras }
     AppLabState {
         id: appLaboratory
@@ -34,7 +51,7 @@ ShellRoot {
     Process {
         id: prepareNotifications
         command: ["python3", Quickshell.shellPath("bridge.py"), "prepare-notifications"]
-        running: true
+        running: !root.standaloneMode
     }
     BlurMonitor { id: blurMonitor; wanted: palette.usesBackdropBlur }
     QtObject { id: focusHold; property int count: 0 }
@@ -44,13 +61,26 @@ ShellRoot {
     TimerState {
         id: countdown
         theme: palette
+        standaloneMode: root.standaloneMode
         onCompleted: wasFocus => {
             Quickshell.execDetached(["notify-send", "-a", "마시멜로 터치", "-i", "org.marshmallow.launcher",
                                      wasFocus ? "집중 시간이 끝났습니다" : "타이머가 끝났습니다"]);
         }
     }
+    Loader {
+        id: idleChoice
+        active: root.standaloneMode
+        source: Quickshell.shellPath("standalone/IdleInhibitState.qml")
+        Binding {
+            target: idleChoice.item
+            property: "screenAvailable"
+            value: !!root.taskMonitor && root.taskMonitor.idleInhibitAvailable === true && Quickshell.screens.length > 0
+            when: idleChoice.item !== null
+        }
+    }
     NotifierState {
         id: notifier
+        standaloneMode: root.standaloneMode
         theme: palette
         deviceState: devices
         preparing: prepareNotifications.running
@@ -70,15 +100,24 @@ ShellRoot {
         }
     }
     SystemClock { id: minuteClock; precision: SystemClock.Minutes }
-    CaptureState { id: sharedCapture }
+    CaptureState { id: sharedCapture; standaloneMode: root.standaloneMode && Quickshell.env("MARSHMALLOW_COMPOSITOR") !== "kwin"; outputName: root.activeOutput }
     RemoteState { id: sharedRemote }
     // One player choice for every output. A missing MPRIS service only hides media.
     Loader { id: playerChoice; source: Quickshell.shellPath("MediaState.qml") }
     // Plasma's task model for the dock (window cycling, counts, closing) and
     // for which output is in use. Created at run time so that a session
     // without org.kde.taskmanager still starts, only without these.
+    readonly property bool standaloneMode: Quickshell.env("MARSHMALLOW_STANDALONE") === "1"
     property var taskMonitor: null
     function loadTaskMonitor() {
+        if (standaloneMode) {
+            const component = Qt.createComponent(Qt.resolvedUrl("standalone/StandaloneWindowMonitor.qml"));
+            if (component.status === Component.Ready)
+                taskMonitor = component.createObject(root);
+            else
+                console.warn("Marshmallow: standalone window monitor unavailable: " + component.errorString());
+            return; // Never load the Plasma task model in explicit standalone mode.
+        }
         try {
             const access = Qt.createQmlObject('import QtQml\nimport "window-state" as WindowState\n'
                 + 'QtObject { readonly property QtObject monitor: WindowState.ActiveWindowMonitor }',
@@ -128,8 +167,28 @@ ShellRoot {
         const scene = sceneFor(page);
         if (scene) scene.togglePage(page, "");
     }
+    // Compositor-owned gestures send only completed semantic actions. No raw
+    // input-device access and no interception of another app\'s touches.
+    function gestureAction(action, output) {
+        if (!standaloneMode || !palette.touchGesturesEnabled) return "disabled";
+        const plan = Standalone.gesturePlan(action);
+        if (!plan) return "invalid-action";
+        const scenes = Array.from(outputs.instances);
+        const scene = output ? scenes.find(s => s.targetScreen && s.targetScreen.name === output) : sceneFor("");
+        if (!scene) return "no-output";
+        const owner = openSheet.owner;
+        if (scene.sheetOperationBusy || (owner && owner !== scene && owner.sheetOperationBusy)) return "busy";
+        if (plan.kind === "close") return scene.closeSheet() ? "accepted" : "busy";
+        if (plan.kind === "dock") {
+            scene.showDockFromControls(false);
+            return "accepted";
+        }
+        if (scene.page === plan.page) return "accepted";
+        return scene.openPage(plan.page) ? "accepted" : "busy";
+    }
     IpcHandler {
         target: "marshmallow"
+        function gesture(action: string, output: string): string { return root.gestureAction(action, output); }
         function toggleApps(): void { root.togglePage("apps"); }
         function toggleControls(): void { root.togglePage("controls"); }
         function toggleWindows(): void { root.togglePage("windows"); }
@@ -164,6 +223,7 @@ ShellRoot {
             deviceState: devices
             sessionExtras: sharedSessionExtras
             notificationState: notifier
+            idleInhibit: idleChoice.item
             appLab: appLaboratory
             weather: currentWeather
             notify: notifyCenter.item
@@ -172,7 +232,9 @@ ShellRoot {
             remoteTool: sharedRemote
             sharedMedia: playerChoice.item
             sharedBattery: powerSource.item
+            sharedVolume: volumeChoice.item
             sheetOwner: openSheet
+            standaloneMode: root.standaloneMode
             taskMonitor: root.taskMonitor
             activeOutput: root.activeOutput
             imeOutput: root.imeOutput

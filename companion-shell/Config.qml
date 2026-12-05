@@ -22,6 +22,8 @@ Scope {
     property int textureStrength: 45
     property int decorationStrength: 40
     property int shadowStrength: 55
+    // Runtime-only A/B switch; never persisted as an appearance option.
+    readonly property bool sceneGraphShadows: Quickshell.env("MARSHMALLOW_GPU_SHADOWS") === "1"
     property string colorMode: "palette"
     property string accentMode: "palette"
     property bool customColorsEnabled: false
