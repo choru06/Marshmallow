@@ -3,7 +3,7 @@ import Quickshell.Services.Mpris
 
 // Which player the island and control center show, in this order:
 // 1. preferredPlayer: picked explicitly (the swap button, selectPlayer). It stays
-//    until that player stops or disappears, or another one is picked.
+//    until that player stops or disappears, another one is picked, or auto mode is restored.
 // 2. recentPlayer: the one just played, paused or skipped here, so the pause
 //    button can be pressed again to resume. It gives way as soon as any other
 //    player starts playing; using the controls never pins a player.
@@ -96,13 +96,26 @@ QtObject {
         recentPlayer = player.dbusName;
         playingAtChoice = playingNames.filter(name => name !== recentPlayer);
     }
-    // An explicit choice, kept until that player goes away or another is picked.
+    // An explicit choice, kept until that player goes away or the user changes mode.
     function selectPlayer(dbusName) {
         if (!players.some(p => p.dbusName === dbusName)) return false;
         preferredPlayer = dbusName;
         recentPlayer = "";
         playingAtChoice = [];
         return true;
+    }
+    function releasePlayer() {
+        if (!pinned) return false;
+        // Clear the temporary selection before releasing the explicit one.
+        // This reuses the existing automatic playing/last-shown priority.
+        recentPlayer = "";
+        playingAtChoice = [];
+        preferredPlayer = "";
+        return true;
+    }
+    function togglePlayerSelection() {
+        if (pinned) return releasePlayer();
+        return player ? selectPlayer(player.dbusName) : false;
     }
     function toggle() {
         if (!canToggle) return;
