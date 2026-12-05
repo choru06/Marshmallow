@@ -11,6 +11,7 @@ ToolPage {
     property int categoryIndex: 0
     property int fromIndex: 0
     property int toIndex: 1
+    property bool comparisonOpen: false
     onCategoryIndexChanged: {
         fromIndex = 0;
         toIndex = 1;
@@ -22,9 +23,14 @@ ToolPage {
         });
     }
     readonly property var category: MathTools.categories[categoryIndex]
-    readonly property var result: MathTools.convert(amount.text, category.id,
-        (category.units[fromIndex] || category.units[0]).id,
-        (category.units[toIndex] || category.units[1]).id)
+    readonly property string sourceUnit: (category.units[fromIndex] || category.units[0]).id
+    function conversionFor(unit) {
+        return MathTools.convert(amount.text, category.id, sourceUnit, unit);
+    }
+    readonly property var result: conversionFor((category.units[toIndex] || category.units[1]).id)
+    // A selected target can overflow even when the source and other targets
+    // are valid. Only hide the list when the source itself is invalid.
+    readonly property bool validSource: comparisonOpen && conversionFor(sourceUnit).ok
 
     ToolChoice {
         objectName: "unitCategory"
@@ -97,5 +103,67 @@ ToolPage {
         copyValue: valid ? tool.result.copy : ""
         error: tool.result.error || ""
         onCopyRequested: text => tool.copyRequested(text)
+    }
+    TouchButton {
+        id: comparisonButton
+        objectName: "unitComparisonToggle"
+        theme: tool.theme
+        Layout.fillWidth: true
+        text: tool.comparisonOpen ? "단위 비교 접기" : "모든 단위 비교"
+        accent: tool.comparisonOpen
+        Accessible.expandable: true
+        Accessible.expanded: tool.comparisonOpen
+        onClicked: tool.comparisonOpen = !tool.comparisonOpen
+    }
+    ToolLabel {
+        objectName: "unitComparisonNotice"
+        theme: tool.theme
+        visible: tool.comparisonOpen && !tool.validSource
+        text: "변환할 값을 확인하세요."
+    }
+    Repeater {
+        id: comparisonRows
+        // Do not recreate delegates for every input edit; keep their focus.
+        model: tool.comparisonOpen && tool.validSource ? tool.category.units : []
+        RowLayout {
+            id: row
+            required property var modelData
+            readonly property var converted: tool.conversionFor(modelData.id)
+            objectName: "unitComparison_" + modelData.id
+            Layout.fillWidth: true
+            spacing: 8
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                Layout.preferredWidth: 1
+                spacing: 2
+                ToolLabel {
+                    theme: tool.theme
+                    text: row.modelData.label
+                    wrapMode: Text.WrapAnywhere
+                }
+                ToolLabel {
+                    objectName: "unitComparisonValue_" + row.modelData.id
+                    theme: tool.theme
+                    heading: row.converted.ok
+                    text: row.converted.ok ? row.converted.text + " " + row.converted.symbol : row.converted.error
+                    wrapMode: Text.WrapAnywhere
+                    Accessible.role: row.converted.ok ? Accessible.StaticText : Accessible.AlertMessage
+                }
+            }
+            TouchButton {
+                objectName: "unitComparisonCopy_" + row.modelData.id
+                theme: tool.theme
+                Layout.preferredWidth: implicitWidth
+                baseHeight: 48
+                text: "복사"
+                label: row.converted.ok ? row.modelData.label + ", " + row.converted.text + " 복사" : row.modelData.label + " 복사"
+                enabled: row.converted.ok
+                onClicked: {
+                    const current = row.converted;
+                    if (tool.comparisonOpen && current.ok) tool.copyRequested(current.copy);
+                }
+            }
+        }
     }
 }

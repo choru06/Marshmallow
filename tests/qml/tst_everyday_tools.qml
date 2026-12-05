@@ -100,6 +100,69 @@ Item {
             compare(findChild(result, "copyResult").visible, false);
             compare(Quickshell.clipboardText, "2.54");
         }
+        function test_unit_comparison_live_values_and_copy() {
+            create(toolsComponent, {width: 300, height: 240});
+            typeInto("unitAmount", "25.4");
+            const toggle = child("unitComparisonToggle");
+            compare(findChild(widget, "unitComparison_mm"), null);
+            toggle.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(toggle.Accessible.expanded);
+            compare(child("unitComparisonValue_in").text, "1 in");
+            compare(child("unitComparisonValue_cm").text, "2.54 cm");
+            compare(child("unitResult").value, "2.54 cm");
+            const copy = child("unitComparisonCopy_in");
+            copy.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => fullyVisible(copy));
+            verify(copy.width >= 48 && copy.height >= 48);
+            keyClick(Qt.Key_Return);
+            compare(Quickshell.clipboardText, "1");
+            compare(child("unitAmount").text, "25.4");
+            compare(child("unitTo").currentValue, "cm");
+            typeInto("unitAmount", "50.8");
+            compare(child("unitComparisonCopy_in"), copy, "value edits keep delegates");
+            compare(child("unitComparisonValue_in").text, "2 in");
+            typeInto("unitAmount", "oops");
+            verify(child("unitComparisonNotice").visible);
+            tryVerify(() => findChild(widget, "unitComparisonCopy_in") === null);
+            compare(Quickshell.clipboardText, "1");
+            typeInto("unitAmount", "25.4");
+            verify(!child("unitComparisonNotice").visible);
+            click(child("swapUnits"));
+            compare(child("unitComparisonValue_mm").text, "254 mm");
+            const category = child("unitCategory");
+            category.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            tryCompare(category, "currentValue", "angle");
+            tryVerify(() => findChild(widget, "unitComparisonCopy_in") === null);
+            typeInto("unitAmount", "180");
+            compare(child("unitComparisonValue_turn").text, "0.5 회전");
+            const turn = child("unitComparisonCopy_turn");
+            turn.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => fullyVisible(turn));
+            keyClick(Qt.Key_Return);
+            compare(Quickshell.clipboardText, "0.5");
+            toggle.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(!toggle.Accessible.expanded);
+            tryVerify(() => findChild(widget, "unitComparisonCopy_turn") === null);
+            verify(toggle.activeFocus);
+        }
+        function test_unit_comparison_can_copy_valid_targets_when_one_underflows() {
+            create(toolsComponent);
+            const to = child("unitTo");
+            to.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            keyClick(Qt.Key_Down);
+            compare(to.currentValue, "km");
+            child("unitAmount").text = "5e-324";
+            verify(!child("unitResult").valid);
+            click(child("unitComparisonToggle"));
+            verify(!child("unitComparisonCopy_km").enabled);
+            verify(child("unitComparisonCopy_mm").enabled);
+            click(child("unitComparisonCopy_mm"));
+            compare(Quickshell.clipboardText, "5e-324");
+        }
         function test_new_unit_categories_are_keyboard_accessible_and_copyable() {
             create(toolsComponent);
             const category = child("unitCategory");
@@ -230,6 +293,43 @@ Item {
             verify(copy.width >= 48 && copy.height >= 48);
             keyClick(Qt.Key_Space);
             compare(Quickshell.clipboardText,"300 × 400");
+        }
+        function test_ratio_percentage_scales_both_axes_and_preserves_inputs() {
+            create(toolsComponent);
+            click(child("toolTab_ratio"));
+            const mode = child("ratioAxis"), result = child("ratioResult");
+            mode.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down); keyClick(Qt.Key_Down); keyClick(Qt.Key_Down);
+            tryCompare(mode, "currentValue", "scale");
+            compare(result.value, "960 × 540 px");
+            typeInto("ratioScale", "125");
+            compare(result.value, "2400 × 1350 px");
+            click(findChild(result, "copyResult"));
+            compare(Quickshell.clipboardText, "2400 × 1350");
+            typeInto("ratioWidth", "3"); typeInto("ratioHeight", "5");
+            typeInto("ratioScale", "50");
+            compare(result.value, "2 × 3 px");
+            verify(result.detail.includes("1.5 × 2.5"));
+            verify(result.detail.includes("반올림"));
+            typeInto("ratioScale", "0");
+            verify(!result.valid);
+            verify(!findChild(result, "copyResult").visible);
+            mode.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Up); keyClick(Qt.Key_Up); keyClick(Qt.Key_Up);
+            tryCompare(mode, "currentValue", "width");
+            compare(child("ratioTarget").text, "1280");
+            keyClick(Qt.Key_Down); keyClick(Qt.Key_Down); keyClick(Qt.Key_Down);
+            tryCompare(mode, "currentValue", "scale");
+            compare(child("ratioScale").text, "0");
+            verify(!result.valid);
+            typeInto("ratioScale", "50");
+            widget.width = 300; widget.height = 240;
+            const copy = findChild(result, "copyResult");
+            copy.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => fullyVisible(copy));
+            verify(copy.width >= 48 && copy.height >= 48);
+            keyClick(Qt.Key_Space);
+            compare(Quickshell.clipboardText, "2 × 3");
         }
         function test_color_modes_preserve_values_and_reject_invalid_rgb() {
             create(toolsComponent);

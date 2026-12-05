@@ -54,3 +54,16 @@ test('timer state duration must be an integer between 1 second and 3 hours', () 
     for (const [value, expected] of [[1,true],[10800,true],[0,false],[10801,false],[1.5,false],['30',false],[null,false],[NaN,false],[Infinity,false]])
         assert.equal(format.validTimerSeconds(value), expected, String(value));
 });
+
+test('capture delay accepts exactly 0 to 60 whole seconds', () => {
+    for (let n = 0; n <= 60; n++) {
+        assert.equal(format.validCaptureDelay(n), true);
+        assert.equal(format.captureDelay(String(n)), n);
+    }
+    for (const n of [-1, 61, 1.5, '3', null, undefined, NaN, Infinity, true])
+        assert.equal(format.validCaptureDelay(n), false);
+    for (const value of ['', ' ', '61', '-1', '1.5', '1e1', '0xA', '1 2', '001', '１２３', null, 3, '3s'])
+        assert.equal(format.captureDelay(value), null);
+    assert.equal(format.captureDelay('０５'), 5);
+    assert.equal(format.captureDelay(' 60 '), 60);
+});

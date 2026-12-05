@@ -64,7 +64,7 @@ class NotesBackupTests(unittest.TestCase):
                 import_notes(other, self.file)
             self.assertEqual(other.list(), [])
         for raw in ('{"format":"marshmallow-notes","version":1,"version":1,"notes":[]}',
-                    '{"format":"marshmallow-notes","version":2,"notes":[]}', '[', 'NaN'):
+                    '{"format":"marshmallow-notes","version":3,"notes":[]}', '[', 'NaN'):
             self.file.write_text(raw)
             with self.assertRaisesRegex(NotesError, "invalid-backup"):
                 import_notes(other, self.file)
