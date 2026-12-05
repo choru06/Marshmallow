@@ -15,6 +15,16 @@ class KimpanelProtocolTests(unittest.TestCase):
         self.assertEqual(rows[1], {"index": 1, "label": "1", "text": "한글"})
         self.assertEqual(len(rows[-1]["text"]), 256)
 
+    def test_bounded_text_keeps_emoji_and_jamo_clusters_whole(self):
+        family = "\U0001F468‍\U0001F469‍\U0001F467"
+        self.assertEqual(panel.bounded("a" * 253 + family), "a" * 253)
+        self.assertEqual(panel.bounded("a" * 254 + "❤️"), "a" * 254 + "❤️")
+        self.assertEqual(panel.bounded("a" * 255 + "❤️"), "a" * 255)
+        self.assertEqual(panel.bounded("a" * 255 + "한"), "a" * 255)
+        self.assertEqual(panel.bounded("a" * 255 + "\U0001F44D\U0001F3FD"), "a" * 255)
+        self.assertEqual(panel.bounded("한" * 300), "한" * 256)
+        self.assertEqual(panel.bounded("한", 2), "")
+
     def test_only_visible_current_candidate_can_be_selected(self):
         rows = panel.candidate_rows(["", "1"], ["aux", "한"])
         payload = {"action": "select", "revision": 4, "index": 1}
