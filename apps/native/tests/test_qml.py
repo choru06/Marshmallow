@@ -21,7 +21,7 @@ class QmlTests(unittest.TestCase):
 
     def load(self, name, **options):
         self.notes_temp = tempfile.TemporaryDirectory() if name == "notes" else None
-        self.host = make_host(name, reduced_motion=True, **options,
+        self.host = make_host(name, reduced_motion=options.pop("reduced_motion", True), **options,
                               notes_path=Path(self.notes_temp.name) / "notes.sqlite3" if self.notes_temp else None)
         self.engine, url = create_engine(name, self.host)
         self.warnings = []
@@ -318,6 +318,24 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(body().property("text"), "내 초안")
         self.assertTrue(self.window.property("dirty"))
         self.assertEqual(stored(first), "외부")
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_shared_motion_resolver_and_reduced_motion(self):
+        self.load("gallery", reduced_motion=False, motion_settings={
+            "motionDessert": "jelly", "speed": 0.5, "motionOverrides": {"curve": "spring", "stretch": 1.5}})
+        theme = self.host.theme
+        self.assertTrue(theme["motionAvailable"])
+        self.assertTrue(theme["motionSpatial"])
+        self.assertLess(theme["pressedScale"], 0.97)
+        self.assertGreater(theme["releaseMs"], 280)
+        button = self.item("paletteMint")
+        self.assertTrue(button.property("motionSpatial"))
+        self.assertTrue(self.host.selectTheme("Mint", False, 16, True))
+        QTest.qWait(30)
+        self.assertFalse(button.property("motionSpatial"))
+        self.assertEqual(button.property("paintedScale"), 1)
+        self.assertEqual(button.property("paintedY"), 0)
+        self.assertEqual(self.host.theme["releaseMs"], 0)
         self.assertFalse(self.warnings, self.warnings)
 
     def test_gallery(self):

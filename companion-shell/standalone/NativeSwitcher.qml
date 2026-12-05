@@ -290,9 +290,18 @@ Scope {
                         Accessible.onPressAction: { switcher.select(card.index); switcher.commit(); }
 
                         // The chosen card lifts slightly; the same motion tokens, no fade.
-                        property real lift: selected ? 1 : 0
+                        property bool snappingLift: false
+                        property real lift: selected && motion.spatial ? 1 : 0
+                        Connections {
+                            target: motion
+                            function onSignatureChanged() {
+                                card.snappingLift = true;
+                                card.lift = Qt.binding(() => card.selected && motion.spatial ? 1 : 0);
+                                card.snappingLift = false;
+                            }
+                        }
                         Behavior on lift {
-                            enabled: motion.enabled
+                            enabled: motion.spatial && !card.snappingLift
                             NumberAnimation {
                                 duration: motion.duration("press")
                                 easing.type: motion.easing("settle")
@@ -308,7 +317,7 @@ Scope {
                             selected: card.selected
                             keyboardFocus: card.selected
                             curve: 20
-                            scale: 1 + 0.03 * card.lift
+                            scale: motion.spatial ? 1 + 0.03 * card.lift : 1
                         }
                         Rectangle {
                             anchors.fill: face
@@ -317,7 +326,7 @@ Scope {
                             color: "transparent"
                             border.width: 2
                             border.color: switcher.theme.berry
-                            opacity: card.lift
+                            opacity: card.selected ? 1 : 0
                             antialiasing: true
                         }
                         Column {

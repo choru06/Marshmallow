@@ -129,7 +129,9 @@ def volume(target="@DEFAULT_AUDIO_SINK@"):
 
 def microphone():
     sound = volume("@DEFAULT_AUDIO_SOURCE@")
-    return {"available": sound is not None, "muted": sound["muted"] if sound else False}
+    if sound is None:
+        return {"available": False, "muted": False}
+    return {"available": True, "muted": sound["muted"], "value": sound["value"]}
 
 
 def sinks():
@@ -621,7 +623,7 @@ def status(skip=()):
     # Each probe is a separate CLI with its own 4 s limit. bluetoothctl waits
     # for a missing bluetoothd and nmcli for a stopped NetworkManager, so run
     # them side by side: one slow tool no longer stalls the others in turn.
-    probes = {"sound": volume, "brightness": brightness, "wifi": wifi, "bluetooth": bluetooth,
+    probes = {"sound": volume, "mic": microphone, "brightness": brightness, "wifi": wifi, "bluetooth": bluetooth,
               "dnd": dnd, "notifier": notifier}
     with ThreadPoolExecutor(max_workers=len(probes)) as pool:
         futures = {key: pool.submit(probe) for key, probe in probes.items() if key not in skip}
@@ -951,7 +953,11 @@ def lock_and_suspend(*colors):
 
 
 def capture_available():
-    """The tools CaptureState runs: grim and slurp in a non-KWin session, otherwise Spectacle."""
+    """Check only the selected capture backend, without starting a portal."""
+    if (os.environ.get("MARSHMALLOW_STANDALONE") == "1"
+            and os.environ.get("MARSHMALLOW_CAPTURE_BACKEND") == "portal"):
+        from portal_picker import screenshot_available
+        return screenshot_available()
     if os.environ.get("MARSHMALLOW_STANDALONE") == "1" and os.environ.get("MARSHMALLOW_COMPOSITOR") != "kwin":
         return bool(shutil.which("grim") and shutil.which("slurp"))
     return bool(shutil.which("spectacle"))
@@ -1161,6 +1167,18 @@ def main(args):
             raise BridgeError("sink-unavailable", "선택한 오디오 출력을 찾을 수 없습니다.")
         output(["wpctl", "set-default", args[1]])
         return sinks()
+    if len(args) == 2 and args[0] == "mic-volume":
+        level = percent(args[1])
+        try:
+            output(["wpctl", "set-volume", "-l", "1", "@DEFAULT_AUDIO_SOURCE@", f"{level / 100:.2f}"])
+        except (OSError, subprocess.SubprocessError) as error:
+            raise BridgeError("mic-volume-unavailable", "마이크 음량을 바꾸지 못했습니다. 연결을 확인하세요.",
+                              value={"mic": microphone()}) from error
+        state = microphone()
+        if not state["available"] or abs(state["value"] - level) > 1:
+            raise BridgeError("mic-volume-unconfirmed", "마이크 음량을 확인하지 못했습니다. 다시 시도하세요.",
+                              value={"mic": state})
+        return {"mic": state}
     if len(args) == 2 and args[0] == "mic" and args[1] in ("mute", "unmute", "toggle"):
         mute = {"mute": "1", "unmute": "0", "toggle": "toggle"}
         output(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", mute[args[1]]])

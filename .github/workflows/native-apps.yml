@@ -4,6 +4,7 @@ name: Native apps / MallowKit
     paths:
       - 'apps/native/**'
       - 'source/design.json'
+      - 'companion-shell/motion.js'
       - 'source/*palettes.json'
       - 'typography/rounded/**'
       - '.github/workflows/native-apps.yml'
@@ -11,6 +12,7 @@ name: Native apps / MallowKit
     paths:
       - 'apps/native/**'
       - 'source/design.json'
+      - 'companion-shell/motion.js'
       - 'source/*palettes.json'
       - 'typography/rounded/**'
       - '.github/workflows/native-apps.yml'

@@ -28,6 +28,6 @@ QtObject {
     property string settingsMessage: ""
     property bool tipsSeen: true
     function fontAxes(weight) { return {}; }
-    function duration(ms) { return 0; }
+    function duration(ms) { return motionEnabled ? ms : 0; }
     function setOption(key, value) {}
 }

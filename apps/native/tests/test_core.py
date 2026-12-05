@@ -1,5 +1,8 @@
 import unittest
-from apps.native.core import calculate, theme_snapshot, FLAVOURS, contrast
+import tempfile
+import json
+from pathlib import Path
+from apps.native.core import calculate, theme_snapshot, FLAVOURS, contrast, shell_preferences
 
 
 class CalculatorTests(unittest.TestCase):
@@ -32,6 +35,30 @@ class CalculatorTests(unittest.TestCase):
 
 
 class ThemeTests(unittest.TestCase):
+    def test_shell_preferences_are_read_only_and_whitelisted(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            data = dict(schemaVersion=5, flavour="Mint", appearanceMode="evening",
+                        nightStartHour=19, nightEndHour=7, surfaceRoundness=28,
+                        reducedMotion=True, motionDessert="jelly", speed=1.5,
+                        motionOverrides={"stretch": 1.5, "unknown": {"secret": "private"}},
+                        memo="private", weatherLatitude=1)
+            raw = json.dumps(data)
+            path.write_text(raw)
+            prefs = shell_preferences(path, hour=22)
+            self.assertEqual(prefs["flavour"], "Mint")
+            self.assertTrue(prefs["dark"])
+            self.assertTrue(prefs["reduced_motion"])
+            self.assertEqual(prefs["radius"], 28)
+            self.assertEqual(prefs["motion_settings"]["motionOverrides"], {"stretch": 1.5})
+            self.assertNotIn("private", json.dumps(prefs))
+            self.assertEqual(path.read_text(), raw)
+            self.assertFalse(shell_preferences(path, hour=12)["dark"])
+            path.write_text('{"schemaVersion": 999}')
+            self.assertEqual(shell_preferences(path), {})
+            path.write_text('{"speed": NaN}')
+            self.assertEqual(shell_preferences(path), {})
+
     def test_all_palettes(self):
         for flavour in FLAVOURS:
             for dark in (False, True):

@@ -384,7 +384,7 @@ FocusScope {
         // A released finger always passes its speed on, at full strength.
         const amount = released ? 1 : islandMotion.resolved.islandMorphMomentum;
         if (amount <= 0) {
-            // Preserve the original default morph exactly.
+            // Explicit legacy opt-out preserves the original morph.
             morphStartWidth = displayWidth;
             morphStartHeight = displayHeight;
             morph.restart();

@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import Marshmallow.Kit 1.0
 
 ApplicationWindow {
     id: window
@@ -10,11 +11,22 @@ ApplicationWindow {
     minimumHeight: 440
     visible: true
     title: "말로 · AI 미리보기"
-    color: "#f7edf2"
-    readonly property color ink: "#594450"
-    readonly property color muted: "#775968"
-    readonly property color paper: "#fff9fc"
-    readonly property color accent: "#a65c7c"
+    readonly property var theme: panelThemeHost.theme
+    color: theme.window
+    font.family: theme.fontFamily
+    font.pixelSize: theme.body
+    readonly property color ink: theme.ink
+    readonly property color muted: theme.muted
+    readonly property color paper: theme.view
+    readonly property color accent: theme.accent
+    palette.window: theme.window
+    palette.windowText: theme.ink
+    palette.base: theme.view
+    palette.text: theme.ink
+    palette.button: theme.card
+    palette.buttonText: theme.ink
+    palette.highlight: theme.accent
+    palette.highlightedText: theme.onAccent
     readonly property var fieldNames: ({
         material: "재질", colorMode: "색상 모드", customAccent: "강조색",
         customTint: "바탕색", surfaceRoundness: "모서리", glossStrength: "광택",
@@ -59,7 +71,7 @@ ApplicationWindow {
                     implicitWidth: 52
                     implicitHeight: 52
                     radius: 19
-                    color: "#eed0df"
+                    color: window.theme.tint
                     Text {
                         anchors.centerIn: parent
                         text: "•ᴗ•"
@@ -98,7 +110,8 @@ ApplicationWindow {
                 enabled: !assistant.ready && !assistant.busy
                 Accessible.name: "AI 연결 방식"
             }
-            TextField {
+            MallowField {
+                theme: window.theme
                 id: modelId
                 objectName: "modelId"
                 // Initial value only; later typing belongs to the user.
@@ -118,7 +131,8 @@ ApplicationWindow {
                 text: "API 키는 Secret Service에서 읽습니다. 전송하면 요청과 가상 테마가 OpenAI에 전달되며 API 비용이 발생할 수 있습니다."
                 color: window.muted
             }
-            Button {
+            MallowButton {
+                theme: window.theme
                 Layout.fillWidth: true
                 implicitHeight: 48
                 text: assistant.busy ? "취소 및 연결 종료" : assistant.ready ? "연결 종료" : "연결"
@@ -145,7 +159,8 @@ ApplicationWindow {
                     text: "터미널에서 아래 명령을 실행하고 비밀 입력 프롬프트에 API 키를 붙여 넣은 뒤 다시 보내세요. secret-tool이 없다면 libsecret과 Secret Service(KWallet, GNOME Keyring 등)가 필요합니다."
                     color: window.ink
                 }
-                TextArea {
+                MallowTextArea {
+                    theme: window.theme
                     objectName: "storeCommand"
                     Layout.fillWidth: true
                     readOnly: true
@@ -156,10 +171,11 @@ ApplicationWindow {
                     font.family: "monospace"
                     color: window.ink
                     padding: 12
-                    background: Rectangle { color: window.paper; radius: 10 }
+                    background: Rectangle { color: window.paper; radius: window.theme.radius }
                     Accessible.name: "API 키 등록 명령"
                 }
-                Button {
+                MallowButton {
+                    theme: window.theme
                     objectName: "copyStoreCommand"
                     Layout.fillWidth: true
                     implicitHeight: 48
@@ -183,18 +199,21 @@ ApplicationWindow {
                 rowSpacing: 8
                 columnSpacing: 8
                 ThemeSwatch {
+                    baseTheme: window.theme
                     Layout.fillWidth: true
                     caption: "현재 가상 테마"
                     theme: assistant.theme
                 }
                 ThemeSwatch {
+                    baseTheme: window.theme
                     Layout.fillWidth: true
                     visible: assistant.hasProposal
                     caption: "제안 미리보기"
                     theme: assistant.candidate
                 }
             }
-            TextArea {
+            MallowTextArea {
+                theme: window.theme
                 id: prompt
                 objectName: "prompt"
                 Layout.fillWidth: true
@@ -205,7 +224,8 @@ ApplicationWindow {
                 textFormat: TextEdit.PlainText
                 Accessible.name: "말로에게 요청"
             }
-            Button {
+            MallowButton {
+                theme: window.theme
                 objectName: "send"
                 Layout.fillWidth: true
                 implicitHeight: 48
@@ -221,7 +241,7 @@ ApplicationWindow {
                 wrapMode: Text.Wrap
                 color: window.ink
                 padding: 12
-                background: Rectangle { color: window.paper; radius: 16 }
+                background: Rectangle { color: window.paper; radius: window.theme.radius }
             }
             ColumnLayout {
                 Layout.fillWidth: true
@@ -247,19 +267,21 @@ ApplicationWindow {
                                           + String(item.before) + " → " + String(item.after) : "";
                         }
                         color: window.ink
-                        background: Rectangle { color: window.paper; radius: 10 }
+                        background: Rectangle { color: window.paper; radius: window.theme.radius }
                     }
                 }
                 RowLayout {
                     Layout.fillWidth: true
-                    Button {
+                    MallowButton {
+                        theme: window.theme
                         Layout.fillWidth: true
                         implicitHeight: 48
                         text: "거절"
                         enabled: !assistant.busy
                         onClicked: assistant.reject()
                     }
-                    Button {
+                    MallowButton {
+                        theme: window.theme
                         Layout.fillWidth: true
                         implicitHeight: 48
                         text: "가상 적용"
@@ -268,7 +290,8 @@ ApplicationWindow {
                     }
                 }
             }
-            Button {
+            MallowButton {
+                theme: window.theme
                 Layout.fillWidth: true
                 implicitHeight: 48
                 text: "가상 테마 되돌리기"

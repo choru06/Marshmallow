@@ -95,7 +95,7 @@ NetworkManager의 Wi-Fi 장치/연결, BlueZ의 어댑터와 페어링 기기, U
 실패/소유권 변경 시 해당 필드를 폐기한다. QML에서 성공한 Wi-Fi/Bluetooth 상태는 기존
 CLI 주기 조회 대신 사용한다. 기기 변경 명령, 저장된 Wi-Fi 프로필 목록, 밝기 등은 아직
 기존 helper 경로를 유지한다. PipeWire는 기존 Quickshell 네이티브 연동을 유지한다.
-배터리 Rust 레코드는 후속 fallback/진단용이며 현재 기존 UPower QML 표시를 유지한다.
+배터리 Rust 레코드는 독립 세션에서 상단바와 배터리 기반 그래픽 품질 전환의 우선 공급자로 사용한다. 레코드가 폐기되면 기존 UPower QML 경로로 대체하며, 명시적인 배터리 없음은 숨긴다. 경고는 공유 BatteryStatus에서 세션 단위로 관리한다.
 
 Rust 의존성은 Cargo.lock에 고정하며 CI는 cargo test --locked로 검사한다.
 
@@ -197,3 +197,9 @@ The resident system-bus thread accepts bounded, typed device-action requests for
 절전 트랜잭션에서는 swaylock의 `--ready-fd`에 개행이 기록될 때까지 최대 8초 기다리고 직접 시작한 foreground 프로세스를 유지한다. 세션·절전 권한을 다시 검사한 뒤 그 프로세스가 살아 있을 때만 Suspend를 요청한다. 준비 신호가 없거나 지원되지 않는 구버전, 잘못된 신호, 조기 종료, 세션 변경은 절전을 거절한다. 사용자 config의 daemonize나 ready-fd 설정이 프로세스 추적을 깨뜨리지 않도록 이 트랜잭션에서만 `--config /dev/null`과 셸의 잠금 색을 사용한다. 일반 잠금의 설정은 변경하지 않는다. 실패해도 잠금이 이미 완료됐을 수 있으므로 잠금 프로세스를 강제 종료하지 않는다. 이 방식은 마지막 프로세스 생존 확인과 시스템 절전 사이를 원자적으로 보장하지 않으며, 실제 compositor의 잠금/절전 복귀는 실기기 검증이 필요하다.
 
 참고: https://man.archlinux.org/man/swaylock.1
+
+## XDG Screenshot Portal 실험 모드
+
+독립 세션에서 `MARSHMALLOW_CAPTURE_BACKEND=portal sh companion-shell/standalone/start.sh --run`으로 시작하면 Spectacle 또는 grim/slurp 대신 XDG Screenshot Portal(version 2 이상)의 대화형 캡처를 사용한다. 실행 중인 Portal과 Python PyGObject(Gio)가 필요하며 자동 활성화하지 않는다. 제어 센터의 캡처 화면에서 시스템 캡처 창을 선택한다. Portal의 interactive는 힌트이며 실제 범위·포인터 선택 지원은 backend에 따라 다르다. 기존 full/current/region/window 요청은 Portal 모드에서 거절하며 기존 단축키의 의미를 바꾸지 않는다. 명시적으로 `qs ipc --path /absolute/path/to/companion-shell/shell.qml call marshmallow capture portal`로 호출할 수 있다. 기존 모드를 쓰려면 환경변수를 해제하고 다시 시작한다. 취소/거절/실패 시 다른 도구로 자동 재시도하지 않는다. 반환된 단일 로컬 PNG를 최대 256 MiB로 제한하여 기존 비공개 캡처 저장 위치에 복사하고 Portal 원본은 수정하거나 삭제하지 않는다. 실제 GUI 및 backend별 캡처 동작은 실기기에서 검증해야 한다.
+
+참고: https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Screenshot.html

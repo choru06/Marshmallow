@@ -64,10 +64,27 @@ ColumnLayout {
             }
         }
     }
+    MotionStyle { id: tabMotion; theme: tools.theme; channel: "controls" }
+    MotionTransition {
+        id: tabEntry
+        objectName: "toolsTabTransition"
+        // This is a controller, not an extra ColumnLayout row.
+        visible: false
+        style: tabMotion
+        animateOnCompleted: false
+        entryScale: tabMotion.spatial ? 0.96 : 1
+        entryX: 0
+        entryY: Math.min(10, tabMotion.travel)
+    }
     StackLayout {
         Layout.fillWidth: true
         Layout.fillHeight: true
         currentIndex: tools.currentIndex
+        onCurrentIndexChanged: if (tabEntry.initialized) tabEntry.replay()
+        transformOrigin: Item.Top
+        scale: tabMotion.spatial ? tabEntry.poseScale : 1
+        opacity: tabEntry.fadeAmount
+        transform: Translate { y: tabMotion.spatial ? tabEntry.poseY : 0 }
         UnitTool { theme: tools.theme; onCopyRequested: text => tools.copy(text) }
         RatioTool { theme: tools.theme; onCopyRequested: text => tools.copy(text) }
         ColorTool { theme: tools.theme; onCopyRequested: text => tools.copy(text) }
