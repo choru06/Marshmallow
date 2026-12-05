@@ -1732,7 +1732,7 @@ Item {
             verify(!section.visible);
             controls.moreExpanded = true;
             verify(section.visible);
-            const body = section.children[0];
+            const body = findChild(section, "controlsDisclosureBody");
             tryVerify(() => section.reveal > 0.05 && section.reveal < 0.95, 2000, "the section is mid-way");
             verify(body.transform[0].xScale < 1, "content grows from a smaller pose");
             verify(body.transform[1].y < 0, "content slides into place");
@@ -1747,6 +1747,28 @@ Item {
             compare(section.reveal, 1);
             config.applyOptions(config.normalized({animationsEnabled: false}));
             controls.moreExpanded = false;
+            compare(section.reveal, 0);
+        }
+        function test_disclosure_reversal_and_hidden_host_settle() {
+            config.applyOptions(config.normalized({animationsEnabled: true,
+                motionDistance: 12, fades: true, speed: 0.5}));
+            const section = findChild(controls, "moreShortcuts");
+            const pose = section.transition;
+            const body = findChild(section, "controlsDisclosureBody");
+            controls.moreExpanded = true;
+            tryVerify(() => pose.running && section.reveal > 0);
+            controls.moreExpanded = false;
+            verify(!body.enabled);
+            const scale = pose.poseScale;
+            const y = pose.poseY;
+            controls.moreExpanded = true;
+            fuzzyCompare(pose.poseScale, scale, 0.001);
+            fuzzyCompare(pose.poseY, y, 0.001);
+            controls.visible = false;
+            compare(pose.running, false);
+            controls.moreExpanded = false;
+            compare(pose.running, false);
+            controls.visible = true;
             compare(section.reveal, 0);
         }
         function test_session_footer_stays_pinned_and_confirms_in_place() {

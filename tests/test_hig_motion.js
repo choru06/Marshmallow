@@ -90,7 +90,7 @@ test("audited shell consumers cannot silently restore old HIG bypasses", () => {
     assert.match(qml("StartupReveal.qml"), /readonly property MotionTransition widgetsPose:/);
     assert.doesNotMatch(qml("Surface.qml"), /#3d493239|pageSlide\.restart\(/i);
     assert.match(qml("Surface.qml"), /pageMotion\.replayContinuous\(\)/);
-    assert.match(qml("Controls.qml"), /Behavior on effectProgress/);
+    assert.match(qml("Controls.qml"), /DisclosureMotion\s*\{\s*id: pose/);
     assert.match(qml("Controls.qml"), /Behavior on confirmEffect/);
     assert.match(qml("ToastCard.qml"), /onClicked: card\.requestClose\(\)/);
     assert.match(qml("TrayDrawer.qml"), /Templates\.DisclosureSection\s*\{/);
@@ -117,7 +117,7 @@ test("notification reading motion and session confirmation follow the spatial po
     assert.match(toast, /bodyPose\.replayContinuous\(\)/);
     assert.doesNotMatch(toast, /id: bodyRevealMotion/);
     const controls = qml("Controls.qml");
-    assert.match(controls, /poseScale: motion\.spatial \?/);
+    assert.match(controls, /poseScale: pose\.paintScale/);
     assert.match(controls, /xScale: motion\.spatial \? 1 - sessionFooter\.confirmReveal/);
     assert.match(controls, /xScale: motion\.spatial \? 1 - \(1 - sessionFooter\.confirmReveal\)/);
 });
@@ -199,9 +199,23 @@ test("all audited disclosures use the same bounded layout and retained pose cont
     assert.match(controller, /Math\.max\(0, Math\.min\(1, reveal\)\)/);
     for (const [name, id] of [["InlineDetails.qml", "pose"], ["ThemeStudio.qml", "pose"],
         ["MediaCard.qml", "pickerPose"], ["Notifications.qml", "searchPose"],
-        ["RemotePanel.qml", "shortcutPose"], ["templates/DisclosureSection.qml", "bodyPose"]]) {
+        ["RemotePanel.qml", "shortcutPose"], ["templates/DisclosureSection.qml", "bodyPose"],
+        ["Controls.qml", "pose"]]) {
         assert.match(qml(name), new RegExp("DisclosureMotion\\s*\\{\\s*id: " + id), name);
     }
     assert.match(qml("Notifications.qml"), /reserveOnOpen: true/);
     assert.match(qml("TrayDrawer.qml"), /retaining: expanded \|\| presentationActive/);
+});
+
+test("control disclosures settle offscreen and new widgets enter only after initial layout", () => {
+    const qml = name => fs.readFileSync(path.join(__dirname, "../companion-shell", name), "utf8");
+    assert.match(qml("MotionTransition.qml"), /if \(!style\.enabled \|\| !presentationActive\) \{ settle\(\); return; \}/);
+    const controls = qml("Controls.qml");
+    assert.match(controls, /presentationActive: controls\.visible/);
+    assert.match(controls, /if \(pose\.running\) return;\s+if \(disclosure\.expanded\) scroller\.revealFocus\(\)/);
+    const widgets = qml("WidgetBoard.qml");
+    assert.match(widgets, /if \(layoutReady && canEnter\) card\.enter\(\)/);
+    assert.match(widgets, /presentationActive: board\.canEnter && card\.place !== null/);
+    assert.match(widgets, /y: card\.offsetY \+ card\.entryOffsetY/);
+    assert.match(widgets, /Math\.max\(-y - offsetY, Math\.min/);
 });

@@ -905,61 +905,55 @@ Item {
         property bool expanded: false
         // Called by focusControl() to open a closed disclosure.
         property var opener: null
-        property bool snappingMotion: false
-        property real reveal: expanded ? 1 : 0
-        property real effectProgress: expanded ? 1 : 0
-        Behavior on effectProgress {
-            enabled: motion.fade && controls.visible && !disclosure.snappingMotion
-            NumberAnimation {
-                duration: motion.duration("fade")
-                easing.bezierCurve: motion.fadeCurve(disclosure.expanded)
-            }
-        }
-        readonly property real shown: Math.max(0, Math.min(1, reveal))
-        readonly property real hiddenScale: Math.max(0.9, Math.min(0.97, motion.entryScale))
-        readonly property real hiddenShift: -Math.max(6, Math.min(18, motion.travel > 0 ? motion.travel / 2 : 10))
-        readonly property real poseScale: motion.spatial ? 1 - (1 - reveal) * (1 - hiddenScale) : 1
+        readonly property alias transition: pose
+        readonly property real reveal: pose.progress
+        readonly property real effectProgress: pose.retained ? pose.paintOpacity : 0
+        readonly property real shown: reveal
+        readonly property real poseScale: pose.paintScale
         signal settled()
         Layout.fillWidth: true
         implicitHeight: body.implicitHeight * shown
-        visible: expanded || reveal > 0
+        visible: pose.paintVisible
         clip: reveal < 1
-        Behavior on reveal {
-            enabled: motion.spatial && controls.visible && !disclosure.snappingMotion
-            NumberAnimation {
-                duration: motion.duration(disclosure.expanded ? "enter" : "exit")
-                easing.type: motion.easing(disclosure.expanded ? "enter" : "exit")
-                easing.bezierCurve: motion.bezierCurve(disclosure.expanded ? "enter" : "exit")
-                onRunningChanged: if (!running) {
-                    if (disclosure.expanded) scroller.revealFocus();
-                    disclosure.settled();
-                }
-            }
-        }
-        Connections {
-            target: motion
-            function onSignatureChanged() {
-                disclosure.snappingMotion = true;
-                disclosure.reveal = Qt.binding(() => disclosure.expanded ? 1 : 0);
-                disclosure.effectProgress = Qt.binding(() => disclosure.expanded ? 1 : 0);
-                disclosure.snappingMotion = false;
+
+        // A shared transition may stop and restart in the same turn. Deliver
+        // the scroll/focus callback only after the final target has settled,
+        // including when reduced/disabled motion makes the change immediate.
+        onExpandedChanged: if (settleTurn) settleTurn.restart()
+        Timer {
+            id: settleTurn
+            interval: 0
+            onTriggered: {
+                if (pose.running) return;
+                if (disclosure.expanded) scroller.revealFocus();
+                disclosure.settled();
             }
         }
         ColumnLayout {
             id: body
+            objectName: "controlsDisclosureBody"
             width: disclosure.width
             spacing: 6
             enabled: disclosure.expanded
-            opacity: motion.fade ? Math.max(0, Math.min(1, disclosure.effectProgress)) : 1
+            opacity: pose.paintOpacity
             transform: [
                 Scale {
                     origin.x: body.width / 2
                     origin.y: 0
                     xScale: disclosure.poseScale
-                    yScale: disclosure.poseScale
+                    yScale: xScale
                 },
-                Translate { y: motion.spatial ? (1 - disclosure.reveal) * disclosure.hiddenShift : 0 }
+                Translate { y: pose.paintY }
             ]
+        }
+        DisclosureMotion {
+            id: pose
+            style: motion
+            shown: disclosure.expanded
+            presentationActive: controls.visible
+            collapsedScale: Math.max(0.9, Math.min(0.97, motion.entryScale))
+            travelLimit: Math.min(18, motion.travel / 2)
+            onRunningChanged: if (!running && settleTurn) settleTurn.restart()
         }
     }
 
@@ -2925,7 +2919,8 @@ Item {
                     }
                     // Waits for "더 보기" to finish opening before scrolling.
                     function scrollIntoView() {
-                        if (!scrollPending || !item || !visible || moreSection.reveal < 1) return;
+                        if (!scrollPending || !item || !visible || moreSection.transition.running
+                                || moreSection.reveal < 1) return;
                         scrollPending = false;
                         const y = sessionCard.mapToItem(contents, 0, 0).y;
                         scroller.contentY = Math.max(0, Math.min(y, scroller.contentHeight - scroller.height));

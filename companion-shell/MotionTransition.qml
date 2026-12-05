@@ -10,6 +10,9 @@ Item {
     property bool shown: true
     // The real shell animates on creation; the laboratory starts at rest.
     property bool animateOnCompleted: true
+    // Hidden hosts may update their logical destination without animating.
+    property bool presentationActive: true
+    onPresentationActiveChanged: if (initialized && !presentationActive) settle()
     property bool tracking: false
     property real trackProgress: 0
     // Progress velocity is in reveal units per second, not pixels.
@@ -127,7 +130,7 @@ Item {
         releaseVelocity = 0;
         const freshEntry = !kinetic && shown && (restartEntry === true || restingClosed);
         stop();
-        if (!style.enabled) { settle(); return; }
+        if (!style.enabled || !presentationActive) { settle(); return; }
         if (freshEntry) {
             reveal = 0;
             poseX = entryX;
