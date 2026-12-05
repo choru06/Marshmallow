@@ -12,6 +12,8 @@ Scope {
     property int launchToken: 0
     property bool profileBusy: false
     property var activeProfile: null
+    readonly property int profileQueueTimeout: 8000
+    signal profileLaunchAccepted(string appId)
     signal launchFailed(string appId, string appName, string message)
     Loader {
         id: profileTransport
@@ -31,10 +33,34 @@ Scope {
             if (!result || result.ok !== true)
                 launcher.launchFailed(request.appId, request.appName,
                     result && result.message || "앱을 열지 못했습니다. 실험실에서 실행 설정을 확인해 주세요.");
+            else
+                launcher.profileLaunchAccepted(request.appId);
             launcher.flushProfiles();
         }
     }
+    function hasPendingProfile(appId) {
+        const id = String(appId);
+        return (activeProfile !== null && activeProfile.appId === id)
+            || queuedProfiles.some(request => request.appId === id);
+    }
+    function expireQueuedProfiles(now) {
+        // A request still waiting for the helper has not launched anything.
+        // Never dispatch an old click after the user's launch feedback expires.
+        const expired = queuedProfiles.filter(request => now < request.queuedAt
+            || now - request.queuedAt >= profileQueueTimeout);
+        if (!expired.length) return;
+        queuedProfiles = queuedProfiles.filter(request => !expired.includes(request));
+        for (const request of expired)
+            launchFailed(request.appId, request.appName, "앱 실행 대기 시간이 지났습니다. 다시 시도해 주세요.");
+    }
+    Timer {
+        interval: 1000
+        repeat: true
+        running: launcher.queuedProfiles.length > 0
+        onTriggered: launcher.expireQueuedProfiles(Date.now())
+    }
     function flushProfiles() {
+        expireQueuedProfiles(Date.now());
         if (profileBusy || !profileTransport.item || queuedProfiles.length === 0) return;
         const request = queuedProfiles[0];
         if (!profileTransport.item.available) return;
@@ -127,6 +153,9 @@ Scope {
 
     function launch(entry: var, enabled: bool, flavour: string): void {
         if (!entry) return;
+        // Repeated clicks and stale retry actions must not queue a second
+        // styled launch while this exact desktop ID is already being prepared.
+        if (hasPendingProfile(entry.id)) return;
         const savedId = Object.prototype.hasOwnProperty.call(Artwork.AppIcons.profiles, entry.id)
             ? Artwork.AppIcons.profiles[entry.id] : "";
         if (savedId) {
@@ -135,7 +164,7 @@ Scope {
                 return;
             }
             queuedProfiles = queuedProfiles.concat([{appId: String(entry.id), appName: String(entry.name || entry.id),
-                payload: {op: "launch", appId: savedId, dark: dark}}]);
+                queuedAt: Date.now(), payload: {op: "launch", appId: savedId, dark: dark}}]);
             flushProfiles();
             return;
         }

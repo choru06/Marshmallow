@@ -693,7 +693,7 @@ Scope {
         if (pendingLaunch && appIsRunning(pendingLaunch.id)) cancelLaunchFeedback();
     }
     function retryLaunch(request) {
-        if (!request || appIsRunning(request.id)) return;
+        if (!request || appIsRunning(request.id) || pinnedLauncher.hasPendingProfile(request.desktopId || request.id)) return;
         if (typeof request.retry === "function") {
             request.retry();
             return;
@@ -710,8 +710,16 @@ Scope {
         repeat: false
         onTriggered: {
             const request = scene.pendingLaunch;
-            scene.pendingLaunch = null;
             if (!request) return;
+            if (!scene.appIsRunning(request.id) && pinnedLauncher.hasPendingProfile(request.desktopId)) {
+                // The helper is still preparing the app; absence of a window
+                // is not a failed launch. The transport owns its deadline.
+                launchFeedback.restart();
+                if (!scene.islandNotice || scene.islandNotice === request.notice)
+                    scene.showNotice(request.notice);
+                return;
+            }
+            scene.pendingLaunch = null;
             if (scene.appIsRunning(request.id)) {
                 if (scene.islandNotice === request.notice) scene.islandNotice = "";
                 return;
@@ -724,6 +732,13 @@ Scope {
         target: scene
         ignoreUnknownSignals: true
         function onRunningIdsChanged() { scene.settleLaunch(); }
+    }
+    Connections {
+        target: pinnedLauncher
+        function onProfileLaunchAccepted(appId) {
+            if (scene.pendingLaunch && scene.pendingLaunch.desktopId === appId)
+                launchFeedback.restart(); // Give the new window its full observation interval.
+        }
     }
     // Moves a pinned app one place toward the start (-1) or the end (+1).
     function movePinned(entry, step) {

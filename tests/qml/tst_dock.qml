@@ -1160,6 +1160,36 @@ Item {
             compare(scene.subjectParticle("메모"), "가");
             scene.taskMonitor = null;
         }
+        function test_profile_preparation_defers_retry_until_handoff() {
+            scene.taskMonitor = tasks;
+            scene.launchFeedbackTimeout = 1000;
+            const id = "test.app3";
+            const feedback = part("dockLaunchFeedback");
+            scene.appLauncher.pendingProfiles = [id];
+            let retries = 0;
+            scene.trackLaunch(id, "테스트 앱 3", () => { ++retries; });
+            const request = scene.pendingLaunch;
+            // Deliver the timer directly to avoid depending on host scheduling.
+            feedback.stop();
+            feedback.triggered();
+            compare(scene.pendingLaunch, request);
+            verify(feedback.running);
+            compare(scene.islandNotice, "‘테스트 앱 3’ 여는 중…");
+            scene.retryLaunch(request);
+            compare(retries, 0);
+            scene.appLauncher.pendingProfiles = [];
+            feedback.stop();
+            scene.appLauncher.profileLaunchAccepted("test.app4");
+            verify(!feedback.running, "unrelated handoff does not reset this app's feedback");
+            scene.appLauncher.profileLaunchAccepted(id);
+            verify(feedback.running, "matching handoff starts a fresh observation interval");
+            feedback.stop();
+            feedback.triggered();
+            compare(scene.pendingLaunch, null);
+            verify(scene.islandNotice.includes("열리지 않았습니다"));
+            scene.retryLaunch(request);
+            compare(retries, 1);
+        }
         function test_profile_failure_keeps_other_app_feedback() {
             scene.taskMonitor = tasks;
             scene.trackLaunch("test.app3", "테스트 앱 3");
