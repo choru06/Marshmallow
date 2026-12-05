@@ -292,8 +292,10 @@ QtObject {
             return;
         }
         // Wall-clock time: a restart (or a night switched off) is caught up.
+        // A clock set back while the shell was away leaves the saved end
+        // further off than the whole countdown; it must not freeze at full.
         lastTickAt = 0;
-        endsAt = saved.endsAt;
+        endsAt = Math.min(saved.endsAt, Date.now() + total * 1000);
         remaining = total;
         tick();
     }
