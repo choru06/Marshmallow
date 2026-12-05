@@ -5,7 +5,7 @@
 function append(queue, verb, argument, limit) {
     const result = queue.slice();
     const latest = result.length ? result[result.length - 1] : null;
-    const absolute = (action, value) => action === "volume" || action === "brightness" || action === "set-sink"
+    const absolute = (action, value) => action === "volume" || action === "mic-volume" || action === "brightness" || action === "set-sink"
         || ((action === "wifi" || action === "bluetooth" || action === "dnd") && ["on", "off"].includes(value))
         || (action === "mic" && ["mute", "unmute"].includes(value));
     if (latest && latest[0] === verb && absolute(verb, argument) && absolute(verb, latest[1]))

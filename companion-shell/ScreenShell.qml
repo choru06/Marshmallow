@@ -413,7 +413,7 @@ Scope {
                                          : !!device && !!device.dnd && device.dnd.enabled === true
     // Device, network and audio verbs: each keeps the control center open and
     // hands its (possibly partial) answer to DeviceState for every output.
-    readonly property var deviceVerbs: ["sound", "volume", "brightness", "wifi", "bluetooth", "dnd", "mic", "set-sink", "sinks", "wifi-list", "wifi-connect", "bt-list", "bt-connect", "bt-disconnect", "power-profile"]
+    readonly property var deviceVerbs: ["sound", "volume", "brightness", "wifi", "bluetooth", "dnd", "mic", "mic-volume", "set-sink", "sinks", "wifi-list", "wifi-connect", "bt-list", "bt-connect", "bt-disconnect", "power-profile"]
     readonly property var runningIds: standaloneMonitor ? taskMonitor.appIds : windowState.item && windowState.item.appIds ? windowState.item.appIds : []
     // Pinned apps first, then other apps that have a window open. The dock
     // shows ten icons and counts the rest on its "+N" button.
@@ -1085,11 +1085,13 @@ Scope {
         runAction("settings", moduleName);
     }
     function nativeAudio(verb) {
-        return standaloneMode && liveVolume && liveVolume.sinkReady === true && ["sound","volume"].includes(verb);
+        if (!standaloneMode || !audioState) return false;
+        if (verb === "mic-volume") return audioState.sourceReady === true && audioState.micPercent >= 0;
+        return liveVolume && liveVolume.sinkReady === true && ["sound","volume"].includes(verb);
     }
     function startNativeAudio(verb,arg) {
         let expected = null;
-        try { expected = liveVolume.requestSound(verb,arg); } catch (_) {}
+        try { expected = audioState.requestSound(verb,arg); } catch (_) {}
         if (!expected) { finishNativeRadio({ok:false,message:"소리 설정을 시작하지 못했습니다."}); return; }
         audioConfirm.expected = expected;
         audioConfirm.attempts = 0;
@@ -1103,12 +1105,12 @@ Scope {
         property int attempts: 0
         onTriggered: {
             attempts++;
-            const observed = scene.liveVolume ? scene.liveVolume.soundObservation(expected) : null;
+            const observed = scene.audioState ? scene.audioState.soundObservation(expected) : null;
             if ((observed && observed.matches) || attempts >= 12 || !observed) {
                 stop();
                 expected = null;
                 scene.finishNativeRadio({ok:!!observed && observed.matches,value:observed ? observed.value : null,
-                    message:"소리 설정 결과를 확인하지 못했습니다."});
+                    message:"소리 설정 결과를 확인하지 못했습니다. 다시 시도하세요."});
             }
         }
     }

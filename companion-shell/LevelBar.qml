@@ -23,6 +23,12 @@ Slider {
     }
     property string label: ""
     property string symbol: ""
+    // Opt-in for callers that need the HIG's two-row layout on compact widths.
+    property bool adaptiveLabel: false
+    readonly property bool stackedLabel: adaptiveLabel && (width < 360
+        || caption.implicitWidth + valueLabel.implicitWidth + 88 > width)
+    readonly property real headerHeight: stackedLabel
+        ? Math.max(32, caption.implicitHeight + 12, valueLabel.implicitHeight + 12) : 0
     // The reported level. The handle follows it except while a finger holds it.
     property real level: 0
     signal settled(int amount)
@@ -55,7 +61,7 @@ Slider {
     }
     Component.onCompleted: { value = level; sent = Math.round(level); }
 
-    implicitHeight: 48
+    implicitHeight: 48 + headerHeight
     from: 0
     to: 100
     stepSize: 5
@@ -121,6 +127,7 @@ Slider {
     MouseArea {
         id: grab
         anchors.fill: parent
+        anchors.topMargin: bar.headerHeight
         z: 1
         property real startX: 0
         property real startY: 0
@@ -131,7 +138,7 @@ Slider {
         // A mostly vertical movement never changes the level.
         property bool scrolling: false
         preventStealing: pressed
-        readonly property real labelEnd: caption.x + caption.width + 22
+        readonly property real labelEnd: bar.stackedLabel ? 0 : caption.x + caption.width + 22
         function levelAt(x) {
             return bar.clamped(bar.from + Math.max(0, Math.min(1, x / Math.max(1, width))) * (bar.to - bar.from));
         }
@@ -176,11 +183,20 @@ Slider {
 
     background: Rectangle {
         radius: height / 2
-        color: bar.theme.card
+        color: bar.stackedLabel ? "transparent" : bar.theme.card
+        Rectangle {
+            visible: bar.stackedLabel
+            anchors.bottom: parent.bottom
+            width: parent.width
+            height: parent.height - bar.headerHeight
+            radius: height / 2
+            color: bar.theme.card
+        }
         Rectangle {
             id: fill
             objectName: "levelFill"
-            height: parent.height
+            anchors.bottom: parent.bottom
+            height: parent.height - bar.headerHeight
             readonly property real targetWidth: Math.max(parent.height, bar.visualPosition * parent.width)
             width: targetWidth
             radius: height / 2
@@ -205,9 +221,9 @@ Slider {
         Rectangle {
             id: gripBar
             objectName: "grip"
-            visible: fill.width >= caption.x + caption.width + 22
+            visible: bar.stackedLabel ? fill.width >= 48 : fill.width >= caption.x + caption.width + 22
             x: fill.width - width - 9
-            anchors.verticalCenter: parent.verticalCenter
+            anchors.verticalCenter: fill.verticalCenter
             width: 4
             readonly property real targetHeight: bar.held ? 26 : 20
             height: targetHeight
@@ -223,7 +239,7 @@ Slider {
             theme: bar.theme
             tone: bar.theme.berry
             x: 14
-            anchors.verticalCenter: parent.verticalCenter
+            y: ((bar.stackedLabel ? bar.headerHeight : parent.height) - height) / 2
             width: 22
             height: 22
             source: Fluent.urlFor(bar.symbol)
@@ -231,7 +247,7 @@ Slider {
         Text {
             id: caption
             x: glyph.x + glyph.width + 10
-            anchors.verticalCenter: parent.verticalCenter
+            y: ((bar.stackedLabel ? bar.headerHeight : parent.height) - height) / 2
             text: bar.label
             textFormat: Text.PlainText
             font.family: bar.theme.fontFamily
@@ -241,9 +257,10 @@ Slider {
             color: bar.theme.berry
         }
         Text {
+            id: valueLabel
             anchors.right: parent.right
             anchors.rightMargin: 18
-            anchors.verticalCenter: parent.verticalCenter
+            y: ((bar.stackedLabel ? bar.headerHeight : parent.height) - height) / 2
             text: Math.round(bar.value) + "%"
             textFormat: Text.PlainText
             font.family: bar.theme.fontFamily

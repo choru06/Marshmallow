@@ -24,9 +24,15 @@ Item {
     readonly property var sound: liveVolume ? {value: liveVolume.percent, muted: liveVolume.muted === true}
                                             : (device && device.sound) || null
     readonly property var mic: (device && device.mic) || null
-    readonly property bool micAvailable: (!!liveVolume && liveVolume.micAvailable === true) || (!!mic && mic.available === true)
-    readonly property bool micMuted: liveVolume && liveVolume.micAvailable === true
-        ? liveVolume.micMuted === true : !!mic && mic.muted === true
+    // A microphone can be present even when there is no default speaker.
+    readonly property var microphoneState: stateModel.audioState || liveVolume
+    readonly property bool liveMic: !!microphoneState && microphoneState.sourceReady === true
+    readonly property bool micAvailable: liveMic || (!!mic && mic.available === true)
+    readonly property bool micMuted: liveMic ? microphoneState.micMuted === true : !!mic && mic.muted === true
+    readonly property real micLevel: {
+        const level = liveMic ? microphoneState.micPercent : micAvailable && mic ? mic.value : -1;
+        return Number.isFinite(level) && level >= 0 ? Math.min(100, level) : -1;
+    }
     readonly property bool hasLiveOutputs: !!liveVolume && Array.isArray(liveVolume.outputs) && liveVolume.outputs.length > 0
     readonly property var outputs: hasLiveOutputs ? liveVolume.outputs : device && Array.isArray(device.sinks) ? device.sinks : []
     readonly property var activeSinkId: liveVolume && liveVolume.defaultSink !== null && liveVolume.defaultSink !== undefined
@@ -1366,6 +1372,19 @@ Item {
                     level: controls.sound ? Math.min(100, controls.sound.value) : 0
                     onSettled: level => controls.stateModel.runAction("volume", String(level))
                 }
+                LevelBar {
+                    objectName: "micVolumeSlider"
+                    theme: controls.theme
+                    Layout.fillWidth: true
+                    visible: controls.micAvailable && controls.micLevel >= 0
+                    adaptiveLabel: true
+                    label: "마이크 음량"
+                    symbol: "audio-input-microphone"
+                    level: Math.max(0, controls.micLevel)
+                    onSettled: level => {
+                        if (visible) controls.stateModel.runAction("mic-volume", String(level));
+                    }
+                }
                 GridLayout {
                     Layout.fillWidth: true
                     columns: width >= 240 ? 2 : 1
@@ -1400,7 +1419,7 @@ Item {
                         Accessible.onToggleAction: if (visible) click()
                         accent: controls.micMuted
                         onClicked: {
-                            if (controls.liveVolume && controls.liveVolume.sourceReady) controls.liveVolume.toggleMic();
+                            if (controls.liveMic) controls.microphoneState.toggleMic();
                             else controls.stateModel.runAction("mic", "toggle");
                         }
                     }
