@@ -58,6 +58,23 @@ QtObject {
         } while (values.some(item => item.id === id));
         return save(values.concat([{id: id, text: text, done: false}])) ? id : "";
     }
+    // Compare only the original text: a concurrent completion is independent
+    // and must survive an edit. Never recreate a deleted task or overwrite a
+    // different title that another screen already submitted.
+    function rename(id, originalText, text) {
+        if (!writable) { message = "현재 설정 파일에는 할 일을 저장할 수 없습니다."; return false; }
+        text = typeof text === "string" ? text.trim() : "";
+        if (!text) { message = "할 일을 입력해 주세요."; return false; }
+        if (text.length > textLimit) { message = "할 일은 160자까지 적을 수 있습니다."; return false; }
+        const values = currentItems();
+        const item = values.find(value => value.id === id);
+        if (!item || item.text !== originalText) {
+            message = "다른 화면에서 할 일이 바뀌었습니다. 초안을 복사한 뒤 취소하고 다시 수정하세요.";
+            return false;
+        }
+        if (item.text === text) { message = ""; return true; }
+        return save(values.map(value => value.id === id ? {id: value.id, text: text, done: value.done} : value));
+    }
     function toggle(id) {
         const values = currentItems();
         if (!values.some(item => item.id === id)) return false;
