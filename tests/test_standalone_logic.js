@@ -332,6 +332,23 @@ test("Plasma runner ids match only the captured native UUID", () => {
     assert.equal(context.currentWindowId(rows.concat([{...rows[0],id:"0_"+id}]),id,"firefox"),"");
 });
 
+test("verified power observations allow only individually permitted actions", () => {
+    const actions = value => JSON.parse(JSON.stringify(context.powerActions(value)));
+    const base = {sessionVerified:true,available:true,suspend:false,reboot:true,powerOff:false};
+    assert.deepEqual(actions(base), ["reboot"]);
+    assert.deepEqual(actions({...base,reboot:false,powerOff:true}), ["poweroff"]);
+    assert.deepEqual(actions({...base,powerOff:true}), ["reboot","poweroff"]);
+});
+test("unverified, unavailable, missing or malformed data cannot expose power actions", () => {
+    const actions = value => JSON.parse(JSON.stringify(context.powerActions(value)));
+    for (const p of [null, undefined, [], {available:true,reboot:true,powerOff:true},
+        {sessionVerified:false,available:true,suspend:false,reboot:true,powerOff:true},
+        {sessionVerified:true,available:false,suspend:false,reboot:true,powerOff:true},
+        {sessionVerified:true,available:true,suspend:false,reboot:"yes",powerOff:true},
+        {sessionVerified:true,available:true,reboot:true,powerOff:true}])
+        assert.deepEqual(actions(p), []);
+});
+
 
 test("window output filtering uses connected screens and never guesses unknown locations", () => {
     const screens=[{name:"DP-1",x:0,y:0,width:1920,height:1080},

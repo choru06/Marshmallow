@@ -426,6 +426,13 @@ function currentWindowId(rows, previousKey, activeAppId) {
     })));
 }
 
+// Only live, verified logind observations may advertise power actions.
+function powerActions(p) {
+    if (!p || typeof p !== "object" || Array.isArray(p) || p.sessionVerified !== true || p.available !== true
+            || !["suspend", "reboot", "powerOff"].every(key => typeof p[key] === "boolean")) return [];
+    return (p.reboot ? ["reboot"] : []).concat(p.powerOff ? ["poweroff"] : []);
+}
+
 
 // A monitor filter is only meaningful when the shell knows multiple connected
 // outputs and at least one actual window location. Unknown rows stay in All.
