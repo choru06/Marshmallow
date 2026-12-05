@@ -65,6 +65,8 @@ Item {
             tasks.pendingAdd = "";
             tasks.pendingEditText = "";
             tasks.pendingClear = [];
+            tasks.pendingUndo = "";
+            tasks.undoStack = [];
             tasks.clearTarget = [];
             tasks.rowLimit = 0;
             if (tasks.editId) tasks.finishEdit(false, "");
@@ -670,6 +672,55 @@ Item {
             finishWrites();
             compare(config.tasks.length, 1);
             compare(config.tasks[0].id, "second");
+        }
+        function test_failed_task_undo_retains_record_and_retries() {
+            config.applyOptions(config.normalized({animationsEnabled: false, tasksShowCompleted: true,
+                tasks: [{id: "a", text: "첫째", done: false}, {id: "b", text: "둘째", done: true}]}));
+            root.panel = "tasks";
+            wait(20);
+            tasks.changeTask("b", true);
+            finishWrites();
+            tryVerify(() => tasks.canUndo);
+            tasks.undoRemove();
+            compare(tasks.pendingUndo, "b");
+            verify(!tasks.canUndo);
+            compare(tasks.undoStack.length, 1);
+            compare(config.tasks.length, 1);
+            store.failSave();
+            tryCompare(tasks, "pendingUndo", "");
+            compare(config.tasks.length, 1);
+            compare(tasks.undoItem.id, "b");
+            verify(tasks.submissionMessage.includes("다시 시도"));
+            tryVerify(() => tasks.canUndo);
+            const undo = findChild(tasks, "taskUndo");
+            undo.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            finishWrites();
+            tryCompare(tasks, "pendingUndo", "");
+            compare(config.tasks.map(item => item.id).join(","), "a,b");
+            verify(config.tasks[1].done);
+            compare(tasks.undoStack.length, 0);
+        }
+        function test_failed_task_deletion_does_not_leave_a_stale_undo() {
+            config.applyOptions(config.normalized({animationsEnabled: false, tasksShowCompleted: true,
+                tasks: [{id: "a", text: "첫째", done: false}, {id: "b", text: "둘째", done: false}]}));
+            root.panel = "tasks";
+            wait(20);
+            tasks.changeTask("a", true);
+            finishWrites();
+            tryCompare(tasks, "canUndo", true);
+            tasks.changeTask("b", true);
+            verify(!tasks.canUndo);
+            store.failSave();
+            tryCompare(tasks, "canUndo", true);
+            compare(tasks.undoStack.length, 1);
+            compare(tasks.undoItem.id, "a");
+            compare(config.tasks.map(item => item.id).join(","), "b");
+            tasks.undoRemove();
+            finishWrites();
+            tryCompare(tasks, "pendingUndo", "");
+            compare(config.tasks.map(item => item.id).join(","), "a,b");
+            compare(tasks.undoStack.length, 0);
         }
         function test_task_delete_can_be_undone_in_place_and_empty_list_is_quiet() {
             config.applyOptions(config.normalized({animationsEnabled: false, tasksShowCompleted: true,
