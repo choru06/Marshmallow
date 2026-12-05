@@ -64,6 +64,18 @@ Item {
         property bool sinkReady: false
         property var outputs: []
         property var defaultSink: null
+        property var source: null
+        property var sourceNodes: []
+        property bool sourceSelectionBusy: false
+        property string sourceSelectionMessage: ""
+        property var requestedSource: null
+        function selectSource(node) {
+            if (!sourceNodes.includes(node) || sourceSelectionBusy) return false;
+            requestedSource = node;
+            sourceSelectionBusy = true;
+            sourceSelectionMessage = "입력 전환 중…";
+            return true;
+        }
         function toggleMic() { micMuted = !micMuted; }
         function selectSink(id) { defaultSink = id; }
     }
@@ -147,6 +159,11 @@ Item {
             pipewire.sinkReady = false;
             pipewire.outputs = [];
             pipewire.defaultSink = null;
+            pipewire.source = null;
+            pipewire.sourceNodes = [];
+            pipewire.sourceSelectionBusy = false;
+            pipewire.sourceSelectionMessage = "";
+            pipewire.requestedSource = null;
             scene.actions = [];
             wait(20);
         }
@@ -1549,6 +1566,47 @@ Item {
             scene.device = {sinks: [{id: 3}], defaultSink: 3};
             verify(picker.visible);
             compare(picker.note, "기본 출력");
+        }
+        function test_input_picker_observes_default_and_keeps_keyboard_focus() {
+            scene.standaloneMode = true;
+            scene.audioState = pipewire;
+            const internal = {id: 51, description: "내장 마이크"};
+            const usb = {id: 52, description: "USB 마이크"};
+            pipewire.sourceNodes = [internal, usb];
+            pipewire.source = internal;
+            pipewire.sourceReady = true;
+            const picker = button("audioInputPicker");
+            tryCompare(picker, "visible", true);
+            compare(picker.note, "내장 마이크");
+            activate("audioInputPicker");
+            wait(20);
+            const row = button("audioInput_52");
+            verify(row.visible);
+            verify(!row.current);
+            activate("audioInput_52");
+            compare(pipewire.requestedSource, usb);
+            verify(picker.activeFocus);
+            compare(picker.note, "내장 마이크");
+            verify(!row.enabled);
+            verify(!findChild(controls, "micVolumeSlider").enabled);
+            pipewire.source = usb;
+            pipewire.sourceSelectionBusy = false;
+            pipewire.sourceSelectionMessage = "";
+            tryCompare(row, "current", true);
+            compare(picker.note, "USB 마이크");
+            verify(row.enabled);
+            compare(scene.actions.length, 0, "no bridge or implicit gain/mute write");
+            row.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Escape);
+            verify(picker.activeFocus);
+            verify(!picker.expanded);
+            const stale = controls.sourceChoiceRows[1];
+            const replacement = {id:52, description:"새 USB 마이크"};
+            pipewire.sourceNodes = [internal, replacement];
+            compare(controls.sourceChoiceNode(stale), null, "old delegate must not target reused device ID");
+            compare(controls.sourceChoiceNode(controls.sourceChoiceRows[1]), replacement);
+            pipewire.sourceNodes = [];
+            tryCompare(picker, "visible", false);
         }
         function test_audio_picker_can_load_outputs_from_a_basic_status() {
             scene.device = {sound: {value: 42, muted: false}};

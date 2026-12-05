@@ -35,6 +35,30 @@ Item {
         const level = liveMic ? microphoneState.micPercent : micAvailable && mic ? mic.value : -1;
         return Number.isFinite(level) && level >= 0 ? Math.min(100, level) : -1;
     }
+    // The independent session shares VolumeState across all outputs.
+    readonly property var sourceChoices: stateModel.standaloneMode === true && microphoneState
+        && Array.isArray(microphoneState.sourceNodes) ? microphoneState.sourceNodes : []
+    // Repeater's modelData may be converted through a QVariant map. Carry a
+    // snapshot index and revision, then resolve the original live object
+    // rather than comparing a copied delegate value with the provider.
+    property int sourceChoiceRevision: 0
+    onSourceChoicesChanged: sourceChoiceRevision++
+    readonly property var sourceChoiceRows: sourceChoices.map((node, index) => ({
+        id: node.id, index: index, revision: sourceChoiceRevision
+    }))
+    function sourceChoiceNode(row) {
+        if (!row || row.revision !== sourceChoiceRevision || !Number.isInteger(row.index)
+                || row.index < 0 || row.index >= sourceChoices.length) return null;
+        const node = sourceChoices[row.index];
+        return node && node.id === row.id ? node : null;
+    }
+    readonly property var activeSource: microphoneState
+        ? sourceChoices.find(node => node === microphoneState.source) || null : null
+    readonly property bool sourceSelectionBusy: stateModel.standaloneMode === true && !!microphoneState
+        && microphoneState.sourceSelectionBusy === true
+    function sourceName(node) {
+        return node ? String(node.description || node.nickname || node.name || ("입력 장치 " + node.id)) : "";
+    }
     readonly property bool hasLiveOutputs: !!liveVolume && Array.isArray(liveVolume.outputs) && liveVolume.outputs.length > 0
     readonly property var outputs: hasLiveOutputs ? liveVolume.outputs : device && Array.isArray(device.sinks) ? device.sinks : []
     readonly property var activeSinkId: liveVolume && liveVolume.defaultSink !== null && liveVolume.defaultSink !== undefined
@@ -1586,7 +1610,7 @@ Item {
             ColumnLayout {
                 id: levels
                 Layout.fillWidth: true
-                visible: controls.sound !== null || controls.hasBrightness || controls.micAvailable || controls.hasOutputs || controls.audioInputActive
+                visible: controls.sound !== null || controls.hasBrightness || controls.micAvailable || controls.hasOutputs || controls.audioInputActive || controls.sourceChoices.length > 0
                 spacing: 6
                 LevelBar {
                     objectName: "brightnessSlider"
@@ -1634,6 +1658,7 @@ Item {
                     theme: controls.theme
                     Layout.fillWidth: true
                     visible: controls.micAvailable && controls.micLevel >= 0
+                    enabled: !controls.sourceSelectionBusy
                     adaptiveLabel: true
                     label: "마이크 음량"
                     symbol: "audio-input-microphone"
@@ -1660,6 +1685,7 @@ Item {
                         Accessible.expanded: expanded
                         onClicked: {
                             expanded = !expanded;
+                            if (expanded) sourcePicker.expanded = false;
                             if (expanded && (!controls.hasLiveOutputs || !controls.liveVolume.sinkReady))
                                 controls.stateModel.runAction("sinks", "");
                         }
@@ -1668,6 +1694,7 @@ Item {
                     ShortcutTile {
                         objectName: "micToggle"
                         visible: controls.micAvailable
+                        enabled: !controls.sourceSelectionBusy
                         text: controls.micMuted ? "마이크 음소거" : "마이크 켜짐"
                         Accessible.description: controls.micMuted ? "누르면 마이크를 켭니다." : "누르면 마이크를 음소거합니다."
                         Accessible.role: Accessible.CheckBox
@@ -1710,6 +1737,60 @@ Item {
                                     if (id === controls.activeSinkId) return;
                                     if (controls.liveVolume && controls.liveVolume.sinkReady) controls.liveVolume.selectSink(id);
                                     else controls.stateModel.runAction("set-sink", String(id));
+                                }
+                            }
+                        }
+                    }
+                }
+                DisclosureRow {
+                    id: sourcePicker
+                    objectName: "audioInputPicker"
+                    visible: controls.sourceChoices.length > 0
+                    text: "소리 입력"
+                    symbol: "audio-input-microphone"
+                    note: controls.sourceName(controls.activeSource) || "기본 입력 미확인"
+                    Accessible.name: "소리 입력 선택"
+                    Accessible.description: note + (controls.sourceSelectionBusy ? " · 입력 전환 중" : "")
+                    onClicked: {
+                        expanded = !expanded;
+                        if (expanded) outputPicker.expanded = false;
+                    }
+                    onVisibleChanged: if (!visible) expanded = false
+                }
+                Reveal {
+                    objectName: "audioInputDrawer"
+                    expanded: sourcePicker.expanded
+                    Group {
+                        theme: controls.theme
+                        DrawerMessage {
+                            visible: !!controls.microphoneState && !!controls.microphoneState.sourceSelectionMessage
+                            text: controls.microphoneState ? controls.microphoneState.sourceSelectionMessage || "" : ""
+                            Accessible.role: Accessible.StaticText
+                        }
+                        Repeater {
+                            model: sourcePicker.expanded ? controls.sourceChoiceRows : []
+                            DrawerRow {
+                                id: input
+                                required property var modelData
+                                objectName: "audioInput_" + (modelData ? modelData.id : "")
+                                readonly property var sourceNode: controls.sourceChoiceNode(modelData)
+                                text: controls.sourceName(sourceNode)
+                                current: !!sourceNode && sourceNode === controls.activeSource
+                                status: current ? "사용 중" : ""
+                                enabled: !!sourceNode && !controls.sourceSelectionBusy
+                                Accessible.role: Accessible.RadioButton
+                                Accessible.checkable: true
+                                Accessible.checked: current
+                                onClicked: {
+                                    const node = controls.sourceChoiceNode(modelData);
+                                    if (!sourcePicker.expanded || !node || !controls.microphoneState) return;
+                                    if (activeFocus) sourcePicker.forceActiveFocus(focusReason);
+                                    controls.microphoneState.selectSource(node);
+                                }
+                                Keys.onEscapePressed: event => {
+                                    event.accepted = true;
+                                    sourcePicker.forceActiveFocus(Qt.TabFocusReason);
+                                    sourcePicker.expanded = false;
                                 }
                             }
                         }
