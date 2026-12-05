@@ -29,11 +29,14 @@ TestCase {
         countdown.clearRetryState();
     }
     function finishBothWrites() {
+        const previousWrites = store.writeCount;
         store.finishSave();
         // A queued snapshot whose text equals the saved file is acknowledged
         // by Config itself: native FileView never signals an identical write.
-        tryVerify(() => store.writeCount === 2 || !config.optionsSaving);
+        // The helper can also run after earlier start/pause/resume writes.
+        tryVerify(() => store.writeCount > previousWrites || !config.optionsSaving);
         if (config.pendingOptions) store.finishSave();
+        tryVerify(() => !config.optionsSaving);
     }
     function test_custom_seconds_persist_pause_restore_and_complete() {
         for (const bad of [0, -1, 10801, 1.5, "30", null])
