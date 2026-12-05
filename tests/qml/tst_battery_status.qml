@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: MIT
+import QtQuick
+import QtTest
+import "../../companion-shell" as Shell
+
+Item {
+    id: root
+    Component {
+        id: batteryComponent
+        Shell.BatteryStatus { nativeEnabled: false }
+    }
+    TestCase {
+        id: tests
+        name: "BatteryStatus"
+        property var battery: null
+        SignalSpy { id: notices; target: tests.battery; signalName: "notice" }
+        function init() {
+            battery = createTemporaryObject(batteryComponent, root);
+            verify(battery !== null);
+            notices.clear();
+        }
+        function cleanup() { battery = null; }
+        function row(percent, plugged) {
+            return {present: true, plugged: plugged === true, percent: percent};
+        }
+        function test_low_on_start_and_escalation() {
+            battery.daemonReading = row(19);
+            verify(battery.present);
+            compare(battery.percent, 19);
+            verify(battery.onBatteryPower);
+            wait(10);
+            compare(notices.count, 0);
+            battery.armed = true;
+            tryCompare(notices, "count", 1);
+            compare(notices.signalArguments[0][0], "low");
+            battery.daemonReading = row(21);
+            wait(10);
+            battery.daemonReading = row(19);
+            wait(10);
+            compare(notices.count, 1);
+            battery.daemonReading = row(5);
+            tryCompare(notices, "count", 2);
+            compare(notices.signalArguments[1][0], "critical");
+            verify(battery.critical);
+        }
+        function test_provider_loss_and_recovery() {
+            battery.armed = true;
+            battery.daemonReading = row(5);
+            tryCompare(notices, "count", 1);
+            battery.daemonReading = undefined;
+            verify(!battery.present);
+            verify(!battery.onBatteryPower);
+            wait(10);
+            battery.daemonReading = row(4);
+            wait(10);
+            compare(notices.count, 1);
+            battery.nativeState = row(60, true);
+            battery.daemonReading = null;
+            verify(!battery.present, "confirmed absence wins over a stale native value");
+            battery.daemonReading = undefined;
+            verify(battery.present);
+            compare(battery.percent, 60);
+            verify(battery.plugged);
+            verify(!battery.onBatteryPower);
+        }
+        function test_unplugged_warning_wins_and_is_rearmed_after_power() {
+            battery.armed = true;
+            battery.daemonReading = row(10, true);
+            wait(10);
+            compare(notices.count, 0);
+            battery.daemonReading = row(10);
+            tryCompare(notices, "count", 1);
+            compare(notices.signalArguments[0][0], "low");
+            battery.daemonReading = row(10, true);
+            tryCompare(notices, "count", 2);
+            compare(notices.signalArguments[1][0], "plugged");
+            battery.daemonReading = row(10);
+            tryCompare(notices, "count", 3);
+            compare(notices.signalArguments[2][0], "low");
+        }
+    }
+}

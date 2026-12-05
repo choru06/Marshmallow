@@ -55,7 +55,7 @@ test('a full queue still accepts the latest level but rejects unrelated extra wo
 
 test('explicit radio, sink and mic settings can replace a full queue tail while toggles keep their order', () => {
     for (const [verb, before, after] of [['wifi', 'on', 'off'], ['bluetooth', 'off', 'on'],
-        ['dnd', 'on', 'off'], ['set-sink', '42', '51'], ['mic', 'mute', 'unmute']]) {
+        ['dnd', 'on', 'off'], ['set-sink', '42', '51'], ['mic', 'mute', 'unmute'], ['mic-volume', '20', '80']]) {
         const original = [['sound', 'up'], [verb, before]];
         assert.deepEqual(plain(queue.append(original, verb, after, 2)), [['sound', 'up'], [verb, after]]);
         assert.equal(original[1][1], before);
@@ -64,6 +64,17 @@ test('explicit radio, sink and mic settings can replace a full queue tail while 
     assert.equal(queue.append(toggling, 'mic', 'toggle', 2), null);
     assert.deepEqual(plain(queue.append(toggling, 'mic', 'toggle', 3)), [...toggling, ['mic', 'toggle']]);
     assert.equal(queue.append([['mic', 'toggle']], 'mic', 'unmute', 1), null);
+});
+
+test('microphone gain is coalesced without reordering mute or speaker volume', () => {
+    const original = [['mic-volume', '20']];
+    let pending = queue.append(original, 'mic-volume', '80', 1);
+    assert.deepEqual(plain(pending), [['mic-volume', '80']]);
+    pending = queue.append(pending, 'mic', 'toggle', 4);
+    pending = queue.append(pending, 'volume', '40', 4);
+    pending = queue.append(pending, 'mic-volume', '50', 4);
+    assert.deepEqual(plain(pending), [['mic-volume', '80'], ['mic', 'toggle'], ['volume', '40'], ['mic-volume', '50']]);
+    assert.deepEqual(original, [['mic-volume', '20']]);
 });
 
 test('malformed or unrelated helper output becomes a controlled failure', () => {

@@ -128,7 +128,9 @@ def volume(target="@DEFAULT_AUDIO_SINK@"):
 
 def microphone():
     sound = volume("@DEFAULT_AUDIO_SOURCE@")
-    return {"available": sound is not None, "muted": sound["muted"] if sound else False}
+    if sound is None:
+        return {"available": False, "muted": False}
+    return {"available": True, "muted": sound["muted"], "value": sound["value"]}
 
 
 def sinks():
@@ -620,16 +622,42 @@ def status(skip=()):
     # Each probe is a separate CLI with its own 4 s limit. bluetoothctl waits
     # for a missing bluetoothd and nmcli for a stopped NetworkManager, so run
     # them side by side: one slow tool no longer stalls the others in turn.
-    probes = {"sound": volume, "brightness": brightness, "wifi": wifi, "bluetooth": bluetooth,
+    probes = {"sound": volume, "mic": microphone, "brightness": brightness, "wifi": wifi, "bluetooth": bluetooth,
               "dnd": dnd, "notifier": notifier}
     with ThreadPoolExecutor(max_workers=len(probes)) as pool:
         futures = {key: pool.submit(probe) for key, probe in probes.items() if key not in skip}
         return {key: futures[key].result() if key in futures else None for key in probes}
 
 
-def screensaver_active():
-    return dbus("org.freedesktop.ScreenSaver", "/ScreenSaver",
-                "org.freedesktop.ScreenSaver", "GetActive")
+SCREENSAVER = "org.freedesktop.ScreenSaver"
+
+
+def screensaver_binding(context):
+    """Resolve the running locker to the same logind session as this shell."""
+    if not context:
+        return None
+    try:
+        owner = dbus("org.freedesktop.DBus", "/org/freedesktop/DBus",
+                     "org.freedesktop.DBus", "GetNameOwner", "s", SCREENSAVER)
+        if not isinstance(owner, str) or not re.fullmatch(r":[0-9]+\.[0-9]+", owner):
+            return None
+        pid = dbus("org.freedesktop.DBus", "/org/freedesktop/DBus",
+                   "org.freedesktop.DBus", "GetConnectionUnixProcessID", "s", owner)
+        if type(pid) is not int or not 0 < pid <= 2**32-1:
+            return None
+        path = system_bus_scalar(["call", context[0], LOGIN1_PATH, LOGIN1_MANAGER,
+                                  "GetSessionByPID", "u", str(pid)], "o")
+        return owner if path == context[1] else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def screensaver_active(owner):
+    return dbus(owner, "/ScreenSaver", SCREENSAVER, "GetActive")
+
+
+def screensaver_confirmed(owner, context):
+    return screensaver_binding(context) == owner and screensaver_active(owner) is True
 
 
 def standalone_locker():
@@ -644,8 +672,9 @@ def standalone_locker():
         if backend != "kwin":
             return None
         try:
-            if type(screensaver_active()) is bool:
-                return ("kwin", None)
+            owner = screensaver_binding(local_session())
+            if owner and type(screensaver_active(owner)) is bool:
+                return ("kwin", owner)
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
         # On KWin, do not automatically switch to a second locking service.
@@ -663,19 +692,23 @@ def lock_color(value):
     return value.lstrip("#")
 
 
-def lock_standalone(background="f9eef1", ring="a64368"):
-    locker = standalone_locker()
+def lock_standalone(background="f9eef1", ring="a64368", *, locker=None, context=None):
+    if locker is None:
+        locker = standalone_locker()
     if locker is None:
         raise BridgeError("lock-unavailable", "이 세션에서 사용할 수 있는 잠금 도구를 찾지 못했습니다.")
     try:
         if locker[0] == "kwin":
-            if screensaver_active() is True:
+            owner = locker[1]
+            context = local_session() if context is None else context
+            if screensaver_binding(context) != owner:
+                raise BridgeError("lock-unconfirmed", "현재 로그인 세션의 잠금 서비스인지 확인하지 못했습니다.")
+            if screensaver_active(owner) is True:
                 return
-            dbus("org.freedesktop.ScreenSaver", "/ScreenSaver",
-                 "org.freedesktop.ScreenSaver", "Lock")
+            dbus(owner, "/ScreenSaver", SCREENSAVER, "Lock")
             deadline = time.monotonic() + 4
             while time.monotonic() < deadline:
-                if screensaver_active() is True:
+                if screensaver_confirmed(owner, context):
                     return
                 time.sleep(0.15)
             raise BridgeError("lock-unconfirmed", "잠금 상태를 확인하지 못했습니다.")
@@ -859,9 +892,11 @@ def lock_and_suspend(*colors):
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             # lock_standalone waits for swaylock or a positive GetActive.
             # Recheck the actual local session and unique logind owner after lock.
-            lock_standalone(*colors)
+            lock_standalone(*colors, locker=locker, context=context)
             if not managed_session_request("probe") or suspend_context() != context:
                 raise BridgeError("suspend-unavailable", "잠금 이후 세션 또는 절전 권한이 변경되었습니다.")
+            if locker[0] == "kwin" and not screensaver_confirmed(locker[1], context):
+                raise BridgeError("suspend-unconfirmed", "절전 직전에 현재 세션의 잠금 상태를 확인하지 못했습니다.")
             owner, _ = context
             output(["busctl", "--system", "--allow-interactive-authorization=no", "--auto-start=no", "call", owner, LOGIN1_PATH, LOGIN1_MANAGER, "Suspend", "b", "false"], timeout=10)
         finally:
@@ -873,7 +908,11 @@ def lock_and_suspend(*colors):
 
 
 def capture_available():
-    """The tools CaptureState runs: grim and slurp in a non-KWin session, otherwise Spectacle."""
+    """Check only the selected capture backend, without starting a portal."""
+    if (os.environ.get("MARSHMALLOW_STANDALONE") == "1"
+            and os.environ.get("MARSHMALLOW_CAPTURE_BACKEND") == "portal"):
+        from portal_picker import screenshot_available
+        return screenshot_available()
     if os.environ.get("MARSHMALLOW_STANDALONE") == "1" and os.environ.get("MARSHMALLOW_COMPOSITOR") != "kwin":
         return bool(shutil.which("grim") and shutil.which("slurp"))
     return bool(shutil.which("spectacle"))
@@ -1083,6 +1122,18 @@ def main(args):
             raise BridgeError("sink-unavailable", "선택한 오디오 출력을 찾을 수 없습니다.")
         output(["wpctl", "set-default", args[1]])
         return sinks()
+    if len(args) == 2 and args[0] == "mic-volume":
+        level = percent(args[1])
+        try:
+            output(["wpctl", "set-volume", "-l", "1", "@DEFAULT_AUDIO_SOURCE@", f"{level / 100:.2f}"])
+        except (OSError, subprocess.SubprocessError) as error:
+            raise BridgeError("mic-volume-unavailable", "마이크 음량을 바꾸지 못했습니다. 연결을 확인하세요.",
+                              value={"mic": microphone()}) from error
+        state = microphone()
+        if not state["available"] or abs(state["value"] - level) > 1:
+            raise BridgeError("mic-volume-unconfirmed", "마이크 음량을 확인하지 못했습니다. 다시 시도하세요.",
+                              value={"mic": state})
+        return {"mic": state}
     if len(args) == 2 and args[0] == "mic" and args[1] in ("mute", "unmute", "toggle"):
         mute = {"mute": "1", "unmute": "0", "toggle": "toggle"}
         output(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", mute[args[1]]])

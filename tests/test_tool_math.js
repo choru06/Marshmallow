@@ -52,12 +52,59 @@ test("decimal data units differ from binary units", () => {
     assert.equal(math.convert(1, "data", "GiB", "B").value, 1073741824);
     near(math.convert(1, "data", "GB", "MiB").value, 953.67431640625);
 });
+test("area, volume, speed and duration use the correct dimension and symbols", () => {
+    for (const [input, kind, from, to, expected, symbol] of [
+        [1, "area", "m2", "cm2", 10000, "cm²"],
+        [1, "area", "m2", "mm2", 1000000, "mm²"],
+        [1, "area", "km2", "ha", 100, "ha"],
+        [1, "area", "ft2", "in2", 144, "in²"],
+        [1, "volume", "L", "mL", 1000, "mL"],
+        [1, "volume", "cm3", "mL", 1, "mL"],
+        [1, "volume", "m3", "mm3", 1000000000, "mm³"],
+        [1, "volume", "ft3", "L", 28.316846592, "L"],
+        [36, "speed", "kmh", "ms", 10, "m/s"],
+        [60, "speed", "mph", "kmh", 96.56064, "km/h"],
+        [1, "speed", "kn", "kmh", 1.852, "km/h"],
+        [1.5, "duration", "h", "min", 90, "분"],
+        [1, "duration", "d", "s", 86400, "초"],
+        [1, "duration", "s", "ms", 1000, "ms"],
+        [1, "data", "KB", "B", 1000, "B"],
+        [1, "data", "KiB", "B", 1024, "B"],
+        [1, "data", "TB", "B", 1000000000000, "B"],
+        [1, "data", "TiB", "GiB", 1024, "GiB"]
+    ]) {
+        const result = math.convert(input, kind, from, to);
+        assert.equal(result.ok, true, kind + " " + from + " → " + to);
+        near(result.value, expected);
+        assert.equal(result.symbol, symbol);
+        assert.ok(Number.isFinite(Number(result.copy)));
+    }
+    assert.equal(math.convert(1, "area", "m2", "m3").ok, false);
+    assert.equal(math.convert(1, "volume", "L", "kg").ok, false);
+    assert.equal(math.convert(1, "speed", "kmh", "km").ok, false);
+    assert.equal(math.convert(1, "duration", "h", "day").ok, false);
+});
+test("extreme finite values never display Infinity or NaN and remain copyable", () => {
+    for (const input of ["5e-324", "-5e-324", "1e-323", "9.99e-309", "1e-308", "-1e-300"]) {
+        const result = math.convert(input, "length", "mm", "mm");
+        assert.equal(result.ok, true);
+        assert.ok(!/Infinity|NaN/.test(result.text), result.text);
+        assert.ok(result.text.includes("× 10"), result.text);
+        assert.equal(Number(result.copy), Number(Number(input).toPrecision(12)));
+    }
+    assert.equal(math.format(Number.MIN_VALUE), "4.94065645841 × 10⁻³²⁴");
+    assert.equal(math.format(-Number.MIN_VALUE), "-4.94065645841 × 10⁻³²⁴");
+    assert.equal(math.format(9.999999999999e-20), "1 × 10⁻¹⁹");
+});
 test("every pair in a category converts back to the original value", () => {
     for (const category of math.categories) for (const from of category.units) for (const to of category.units) {
-        const outward = math.convert(40, category.id, from.id, to.id);
+        // The new squared/cubed and terabyte units may produce a value
+        // outside the documented input limit. Keep the round trip within it.
+        const initial = from.scale / to.scale * 40 > 1e12 ? 0.01 : 40;
+        const outward = math.convert(initial, category.id, from.id, to.id);
         assert.equal(outward.ok, true);
         const back = math.convert(outward.value, category.id, to.id, from.id);
-        assert.equal(back.ok, true); near(back.value, 40);
+        assert.equal(back.ok, true); near(back.value, initial);
     }
 });
 test("unknown or mismatched dimensions fail explicitly", () => {

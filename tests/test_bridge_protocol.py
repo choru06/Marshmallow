@@ -152,9 +152,13 @@ class BridgeProtocolTests(unittest.TestCase):
 
     def test_standalone_lock_selects_only_known_native_locker(self):
         env = {"MARSHMALLOW_STANDALONE": "1", "WAYLAND_DISPLAY": "wayland-0", "MARSHMALLOW_COMPOSITOR": "kwin"}
-        with patch.dict(os.environ, env, clear=True), patch.object(bridge, "dbus", side_effect=[False, False, None, True]) as bus:
+        context = (":1.42", "/org/freedesktop/login1/session/_32")
+        with patch.dict(os.environ, env, clear=True), patch.object(bridge, "local_session", return_value=context), \
+             patch.object(bridge, "screensaver_binding", return_value=":1.9"), \
+             patch.object(bridge, "dbus", side_effect=[False, False, None, True]) as bus:
             bridge.main(["session", "lock"])
             self.assertEqual([call.args[3] for call in bus.call_args_list], ["GetActive", "GetActive", "Lock", "GetActive"])
+            self.assertTrue(all(call.args[0] == ":1.9" for call in bus.call_args_list))
         with patch.dict(os.environ, {**env, "MARSHMALLOW_COMPOSITOR": "wayfire"}, clear=True), patch.object(bridge.shutil, "which", return_value="/usr/bin/swaylock"), patch.object(bridge, "local_session", return_value=None), patch.object(bridge.subprocess, "run") as run:
             self.assertEqual(bridge.capabilities()["session"], ["lock"])
             bridge.main(["session", "lock"])
@@ -163,6 +167,78 @@ class BridgeProtocolTests(unittest.TestCase):
             with self.assertRaisesRegex(bridge.BridgeError, "종료"):
                 bridge.main(["session", "shutdown"])
             self.assertEqual(run.call_count, 1)
+
+    def test_screensaver_binding_rejects_other_session_and_invalid_identity(self):
+        context = (":1.42", "/org/freedesktop/login1/session/_32")
+        for replies, path, expected in (
+            ([":1.9", 123], context[1], ":1.9"),
+            ([":1.9", 123], "/org/freedesktop/login1/session/_99", None),
+            (["org.freedesktop.ScreenSaver"], context[1], None),
+            ([":1.9", True], context[1], None),
+            ([":1.9", 0], context[1], None),
+            ([":1.9", 2**32], context[1], None),
+        ):
+            with self.subTest(replies=replies, path=path), \
+                 patch.object(bridge, "dbus", side_effect=replies) as bus, \
+                 patch.object(bridge, "system_bus_scalar", return_value=path) as system:
+                self.assertEqual(bridge.screensaver_binding(context), expected)
+                self.assertEqual(bus.call_args_list[0].args[3:], ("GetNameOwner", "s", bridge.SCREENSAVER))
+                if len(replies) == 2 and type(replies[1]) is int and 0 < replies[1] < 2**32:
+                    self.assertEqual(system.call_args.args[0], ["call", context[0], bridge.LOGIN1_PATH,
+                                     bridge.LOGIN1_MANAGER, "GetSessionByPID", "u", str(replies[1])])
+                else:
+                    system.assert_not_called()
+        with patch.object(bridge, "dbus") as bus:
+            self.assertIsNone(bridge.screensaver_binding(None))
+            bus.assert_not_called()
+
+    def test_kwin_suspend_rejects_foreign_replaced_or_unlocked_service(self):
+        context = (":1.42", "/org/freedesktop/login1/session/_32")
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {"MARSHMALLOW_STANDALONE": "1", "MARSHMALLOW_COMPOSITOR": "kwin",
+                   "WAYLAND_DISPLAY": "wayland-0", "MARSHMALLOW_SESSION_CONTROL": str(Path(tmp) / "control")}
+            for mode in ("foreign", "replaced", "unlocked", "normal"):
+                owner, active = ":1.9", True
+                calls = []
+                def bus(service, path, interface, method, *args):
+                    calls.append((service, method))
+                    if method == "GetNameOwner":
+                        return owner
+                    if method == "GetConnectionUnixProcessID":
+                        return 123
+                    if method == "GetActive":
+                        return active
+                    raise AssertionError(method)
+                def context_after_lock():
+                    nonlocal owner, active
+                    if mode == "replaced":
+                        owner = ":1.10"
+                    if mode == "unlocked":
+                        active = False
+                    return context
+                with self.subTest(mode=mode), patch.dict(os.environ, env, clear=True), \
+                     patch.object(bridge, "local_session", return_value=context), \
+                     patch.object(bridge, "managed_session_request", return_value=True), \
+                     patch.object(bridge, "suspend_context") as suspend, \
+                     patch.object(bridge, "dbus", side_effect=bus), \
+                     patch.object(bridge, "system_bus_scalar", return_value=context[1] if mode != "foreign" else "/org/freedesktop/login1/session/_99"), \
+                     patch.object(bridge, "output") as power:
+                    # Execute the state transition only on the post-lock query.
+                    seen = []
+                    def recheck():
+                        seen.append(True)
+                        return context if len(seen) == 1 else context_after_lock()
+                    suspend.side_effect = recheck
+                    if mode == "normal":
+                        bridge.main(["session", "suspend"])
+                        power.assert_called_once()
+                        self.assertTrue(all(service == ":1.9" for service, method in calls if method == "GetActive"))
+                    else:
+                        with self.assertRaises(bridge.BridgeError):
+                            bridge.main(["session", "suspend"])
+                        power.assert_not_called()
+                    if mode == "foreign":
+                        self.assertNotIn("GetActive", [method for _, method in calls])
 
     def test_standalone_lock_unavailable_or_failed_never_reports_success(self):
         env = {"MARSHMALLOW_STANDALONE": "1", "WAYLAND_DISPLAY": "wayland-0", "MARSHMALLOW_COMPOSITOR": "wayfire"}
