@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "CivilDate.js" as CivilDate
 
 ColumnLayout {
     id: settings
@@ -16,6 +17,9 @@ ColumnLayout {
         return options.widgetOrder.filter(id => ids.includes(id));
     }
     spacing: 16
+    function cardName(id) {
+        return id === "system" ? "기기 상태" : id === "shortcuts" ? "빠른 앱" : theme.widgetName(id);
+    }
     // {id, offset} of a widget just moved from the keyboard, until its write settles.
     property var refocus: null
     function move(id, offset, fromKeyboard) {
@@ -36,6 +40,121 @@ ColumnLayout {
         font.family: settings.theme.fontFamily
         font.pixelSize: settings.theme.typeScale.caption + 1
         color: settings.theme.secondary
+    }
+    component OptionField: TextField {
+        id: field
+        required property string optionKey
+        property var normalize: value => value.trim()
+        readonly property var normalizedText: normalize(text)
+        property bool dirty: false
+        property bool rejected: false
+
+        Layout.fillWidth: true
+        Layout.minimumHeight: 48
+        implicitHeight: 48
+        selectByMouse: true
+        readOnly: settings.theme.settingsWritable === false
+        color: settings.theme.ink
+        placeholderTextColor: settings.theme.secondary
+        selectionColor: settings.theme.berry
+        selectedTextColor: settings.theme.paper
+        font.family: settings.theme.fontFamily
+        font.pixelSize: settings.theme.typeScale.control
+        leftPadding: 12
+        rightPadding: 12
+        Binding on text {
+            value: String(settings.options[field.optionKey])
+            when: !field.dirty
+            restoreMode: Binding.RestoreNone
+        }
+        onTextEdited: {
+            dirty = true;
+            rejected = false;
+        }
+        onEditingFinished: {
+            if (!dirty || readOnly) return;
+            if (normalizedText === null) {
+                rejected = true;
+                return;
+            }
+            if (settings.theme.setOption(optionKey, normalizedText) !== false) dirty = false;
+        }
+        background: Rectangle {
+            radius: Math.min(14, settings.theme.radius)
+            color: settings.theme.card
+            border.width: field.activeFocus || field.rejected ? 2 : 1
+            border.color: field.activeFocus || field.rejected ? settings.theme.berry : settings.theme.stroke
+        }
+    }
+
+    Component {
+        id: ddayFields
+        ColumnLayout {
+            spacing: 4
+            Caption { text: "디데이 이름" }
+            OptionField {
+                objectName: "widgetDdayTitle"
+                optionKey: "ddayTitle"
+                Accessible.name: "디데이 이름"
+                placeholderText: "목표일"
+                maximumLength: 40
+            }
+            Caption { text: "목표 날짜" }
+            OptionField {
+                id: dateField
+                objectName: "widgetDdayDate"
+                optionKey: "ddayDate"
+                Accessible.name: "목표 날짜, 연도-월-일"
+                placeholderText: "YYYY-MM-DD"
+                maximumLength: 24
+                font.features: ({"tnum": 1})
+                normalize: value => {
+                    if (!value.trim()) return "";
+                    const date = CivilDate.parseInput(value);
+                    return date ? CivilDate.formatIso(date) : null;
+                }
+            }
+            Caption {
+                visible: dateField.rejected
+                text: "날짜를 연도-월-일로 입력해 주세요."
+                color: settings.theme.berry
+                Accessible.role: Accessible.AlertMessage
+            }
+        }
+    }
+    Component {
+        id: habitFields
+        ColumnLayout {
+            spacing: 4
+            Caption { text: "습관 이름" }
+            OptionField {
+                objectName: "widgetHabitTitle"
+                optionKey: "habitTitle"
+                Accessible.name: "습관 이름"
+                placeholderText: "물 마시기"
+                maximumLength: 40
+            }
+            Caption { text: "목표 횟수" }
+            OptionField {
+                id: goalField
+                objectName: "widgetHabitGoal"
+                optionKey: "habitGoal"
+                Accessible.name: "목표 횟수, 1~99"
+                inputMethodHints: Qt.ImhDigitsOnly
+                maximumLength: 2
+                font.features: ({"tnum": 1})
+                normalize: value => {
+                    const number = CivilDate.parseDays(value);
+                    return number >= 1 && number <= 99 ? number : null;
+                }
+            }
+            Caption {
+                visible: goalField.rejected
+                text: "목표 횟수를 1~99 사이로 입력해 주세요."
+                color: settings.theme.berry
+                Accessible.role: Accessible.AlertMessage
+            }
+        }
     }
     Group {
         theme: settings.theme
@@ -77,7 +196,7 @@ ColumnLayout {
             onItemAdded: (index, item) => {
                 if (settings.refocus && item.modelData === settings.refocus.id) Qt.callLater(() => item.focusArrow(settings.refocus));
             }
-            RowLayout {
+            ColumnLayout {
                 id: widgetRow
                 required property string modelData
                 required property int index
@@ -89,39 +208,49 @@ ColumnLayout {
                 }
                 Layout.fillWidth: true
                 spacing: 6
-                ListRow {
-                    id: cardToggle
-                    objectName: "widgetToggle_" + widgetRow.modelData
-                    theme: settings.theme
+                RowLayout {
                     Layout.fillWidth: true
-                    text: settings.theme.widgetName(widgetRow.modelData)
-                    toggle: true
-                    current: settings.options.widgetEnabled.indexOf(widgetRow.modelData) >= 0
-                    note: settings.omitted.includes(widgetRow.modelData) ? "자리 없음" : ""
-                    divider: false
-                    onClicked: settings.theme.toggleWidget(widgetRow.modelData)
+                    spacing: 6
+                    ListRow {
+                        id: cardToggle
+                        objectName: "widgetToggle_" + widgetRow.modelData
+                        theme: settings.theme
+                        Layout.fillWidth: true
+                        text: settings.cardName(widgetRow.modelData)
+                        toggle: true
+                        current: settings.options.widgetEnabled.indexOf(widgetRow.modelData) >= 0
+                        note: settings.omitted.includes(widgetRow.modelData) ? "자리 없음" : ""
+                        divider: false
+                        onClicked: settings.theme.toggleWidget(widgetRow.modelData)
+                    }
+                    TouchButton {
+                        id: upArrow
+                        theme: settings.theme
+                        objectName: "widgetUp_" + widgetRow.modelData
+                        text: "↑"
+                        label: settings.cardName(widgetRow.modelData) + " 위로 이동"
+                        Layout.preferredWidth: 48
+                        implicitWidth: 48
+                        enabled: widgetRow.index > 0
+                        onClicked: settings.move(widgetRow.modelData, -1, activeFocus)
+                    }
+                    TouchButton {
+                        id: downArrow
+                        theme: settings.theme
+                        objectName: "widgetDown_" + widgetRow.modelData
+                        text: "↓"
+                        label: settings.cardName(widgetRow.modelData) + " 아래로 이동"
+                        Layout.preferredWidth: 48
+                        implicitWidth: 48
+                        enabled: widgetRow.index < settings.options.widgetOrder.length - 1
+                        onClicked: settings.move(widgetRow.modelData, 1, activeFocus)
+                    }
                 }
-                TouchButton {
-                    id: upArrow
-                    theme: settings.theme
-                    objectName: "widgetUp_" + widgetRow.modelData
-                    text: "↑"
-                    label: settings.theme.widgetName(widgetRow.modelData) + " 위로 이동"
-                    Layout.preferredWidth: 48
-                    implicitWidth: 48
-                    enabled: widgetRow.index > 0
-                    onClicked: settings.move(widgetRow.modelData, -1, activeFocus)
-                }
-                TouchButton {
-                    id: downArrow
-                    theme: settings.theme
-                    objectName: "widgetDown_" + widgetRow.modelData
-                    text: "↓"
-                    label: settings.theme.widgetName(widgetRow.modelData) + " 아래로 이동"
-                    Layout.preferredWidth: 48
-                    implicitWidth: 48
-                    enabled: widgetRow.index < settings.options.widgetOrder.length - 1
-                    onClicked: settings.move(widgetRow.modelData, 1, activeFocus)
+                Loader {
+                    Layout.fillWidth: true
+                    visible: active
+                    active: cardToggle.current && (widgetRow.modelData === "dday" || widgetRow.modelData === "habit")
+                    sourceComponent: widgetRow.modelData === "dday" ? ddayFields : habitFields
                 }
             }
         }
@@ -129,7 +258,7 @@ ColumnLayout {
     Caption {
         objectName: "widgetOverflowNote"
         visible: settings.options.desktopWidget && settings.omitted.length > 0
-        text: "자리 부족: " + settings.omitted.map(id => settings.theme.widgetName(id)).join(", ")
+        text: "자리 부족: " + settings.omitted.map(id => settings.cardName(id)).join(", ")
             + " · 순서를 바꾸거나 일부를 끄세요"
         Accessible.description: "목록 아래쪽의 카드부터 빠집니다."
         color: settings.theme.berry

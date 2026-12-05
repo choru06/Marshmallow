@@ -32,7 +32,7 @@ Item {
         property real travel: 0
         property int radius: 16
         property string fontFamily: "sans"
-        property var typeScale: ({caption: 13, control: 15, body: 16})
+        property var typeScale: ({caption: 13, control: 15, body: 16, section: 24})
         property bool shellNotifications: true
         property bool doNotDisturb: false
         property int focusMinutes: 25
@@ -43,9 +43,31 @@ Item {
         property string widgetClockFormat: "24h"
         property bool widgetShowMascot: true
         property string memo: ""
+        property var pinnedApps: []
+        property string ddayTitle: "목표일"
+        property string ddayDate: ""
+        property string habitTitle: "물 마시기"
+        property int habitCount: 0
+        property int habitGoal: 8
+        property int queuedHabitCount: -1
+        property bool holdHabitWrites: false
+        property bool desktopWidget: true
+        readonly property var editingOptions: ({
+            desktopWidget: desktopWidget, widgetEnabled: widgetEnabled, widgetOrder: widgetOrder,
+            widgetSize: widgetSize, widgetPosition: "top-left", widgetClockFormat: widgetClockFormat,
+            widgetShowMascot: widgetShowMascot, calendarWeekStart: "system", tasksShowCompleted: false,
+            focusMinutes: focusMinutes, breakMinutes: breakMinutes,
+            ddayTitle: ddayTitle, ddayDate: ddayDate, habitTitle: habitTitle, habitGoal: habitGoal,
+            habitCount: queuedHabitCount >= 0 ? queuedHabitCount : habitCount
+        })
         function fontAxes(weight) { return {}; }
         function duration(ms) { return motionEnabled ? ms : 0; }
-        function setOption(key, value) { theme[key] = value; }
+        function widgetName(key) { return key; }
+        function setOption(key, value) {
+            if (key === "habitCount" && holdHabitWrites) queuedHabitCount = value;
+            else theme[key] = value;
+            return true;
+        }
     }
     Shell.TimerState { id: countdown; theme: theme }
     QtObject { id: clock; property date date: new Date(2026, 11, 2, 18, 30) }
@@ -62,7 +84,13 @@ Item {
         property bool calendarOpen: false
         property string openedPage: ""
         property bool refuse: false
+        property var device: null
+        property var deviceState: null
+        property var batteryState: null
+        property var pinnedEntries: []
+        property var launched: null
         function openPage(page) { if (refuse) return false; openedPage = page; return true; }
+        function launchPinned(row, source) { launched = row; }
     }
     QtObject {
         id: media
@@ -104,6 +132,7 @@ Item {
         fitHeight: 0
     }
     SignalSpy { id: completion; target: countdown; signalName: "completed" }
+    Component { id: widgetSettings; Shell.WidgetSettings { width: 350; z: 1 } }
 
     TestCase {
         name: "CountdownState"
@@ -226,6 +255,143 @@ Item {
             countdown.pause();
             countdown.start(10);
             compare(root.visibilityChanges.length, 0, "replacing a paused countdown keeps its surface visible");
+        }
+    }
+    TestCase {
+        name: "WaveSixDesktopCards"
+        when: windowShown
+        readonly property var newIds: ["system", "shortcuts", "dday", "habit"]
+        function init() {
+            theme.widgetOrder = newIds;
+            theme.widgetSize = "comfortable";
+            theme.pinnedApps = [];
+            theme.ddayDate = "";
+            theme.ddayTitle = "목표일";
+            theme.habitTitle = "물 마시기";
+            theme.habitCount = 0;
+            theme.habitGoal = 2;
+            theme.queuedHabitCount = -1;
+            theme.holdHabitWrites = false;
+            scene.openedPage = "";
+            scene.device = null;
+            scene.deviceState = null;
+            scene.batteryState = null;
+            scene.pinnedEntries = [];
+            scene.launched = null;
+            clock.date = new Date(2026, 11, 2, 18, 30);
+            viewport.contentItem.contentY = 0;
+        }
+        function showCards(ids) {
+            theme.widgetEnabled = ids;
+            tryCompare(board, "shownIds", ids);
+            wait(20);
+        }
+        function test_system_updates_partial_metrics_and_opens_controls() {
+            showCards(["system"]);
+            const button = findChild(board, "widgetSystemControls");
+            verify(button.label.includes("사용량 정보 없음"));
+            verify(!button.label.includes("배터리"));
+            scene.device = {powerProfile: "balanced"};
+            scene.deviceState = {systemMetrics: {cpuPercent: null, memPercent: 42}};
+            scene.batteryState = {present: true, percent: 78};
+            compare(button.readings.join(), "배터리 78%,RAM 42%");
+            compare(button.profile, "균형");
+            scene.deviceState = {systemMetrics: {cpuPercent: 0, memPercent: 31}};
+            compare(button.readings.join(), "배터리 78%,CPU 0%,RAM 31%");
+            verify(button.height >= 48);
+            mouseClick(button);
+            compare(scene.openedPage, "controls");
+        }
+        function test_shortcuts_empty_state_and_single_tap_launch() {
+            showCards(["shortcuts"]);
+            mouseClick(findChild(board, "widgetShortcutsOpenApps"));
+            compare(scene.openedPage, "apps");
+            theme.pinnedApps = ["missing", "firefox", "FIREFOX", "org.kde.kate"];
+            const card = findChild(board, "widget-shortcuts");
+            const button = findChild(card, "widgetApp-firefox");
+            const next = findChild(card, "widgetApp-org.kde.kate");
+            verify(button && button.visible && button.width >= 48 && button.height >= 48);
+            tryVerify(() => next.x >= button.x + button.width, 1000,
+                      "pinned apps occupy distinct cells in the same row");
+            compare(findChild(card, "widgetShortcutsOpenApps").visible, false);
+            compare(findChild(card, "widgetApp-missing"), null);
+            scene.pinnedEntries = [{entry: button.modelData, pinned: true, running: "firefox"}];
+            mouseClick(button);
+            compare(scene.launched.running, "firefox");
+        }
+        function test_dday_handles_today_past_future_and_unset_dates() {
+            showCards(["dday"]);
+            const button = findChild(board, "widgetDdayConfigure");
+            const label = findChild(button, "widgetDdayReadout");
+            compare(label.text, "");
+            mouseClick(button);
+            compare(scene.openedPage, "appearance");
+            theme.ddayDate = "2026-12-03";
+            compare(label.text, "D-1");
+            clock.date = new Date(2026, 11, 3, 0, 0);
+            compare(label.text, "D-Day");
+            clock.date = new Date(2026, 11, 4, 0, 0);
+            compare(label.text, "D+1");
+            theme.ddayDate = "2026-02-31";
+            compare(label.text, "");
+            compare(label.font.family, theme.fontFamily);
+        }
+        function test_habit_counts_queued_taps_caps_progress_and_respects_bounds() {
+            showCards(["habit"]);
+            const card = findChild(board, "widget-habit");
+            const plus = findChild(card, "widgetHabitPlus");
+            const minus = findChild(card, "widgetHabitMinus");
+            const achieved = findChild(card, "widgetHabitAchieved");
+            const count = findChild(card, "widgetHabitCount");
+            verify(plus.width >= 48 && plus.height >= 48);
+            verify(minus.width >= 48 && minus.height >= 48);
+            verify(!minus.enabled && !achieved.visible);
+            theme.holdHabitWrites = true;
+            mouseClick(plus);
+            mouseClick(plus);
+            compare(theme.habitCount, 0);
+            compare(theme.queuedHabitCount, 2);
+            compare(count.text, "2 / 2");
+            verify(achieved.visible);
+            mouseClick(plus);
+            compare(card.item.implicitHeight > 0, true);
+            compare(findChild(card, "widgetHabitProgress").Accessible.name, "습관 진행률 100%");
+            mouseClick(minus);
+            mouseClick(minus);
+            compare(count.text, "1 / 2");
+            verify(!achieved.visible);
+            theme.queuedHabitCount = 99;
+            verify(!plus.enabled);
+        }
+        function test_settings_show_inline_fields_and_save_valid_values() {
+            showCards(["dday", "habit"]);
+            const settings = createTemporaryObject(widgetSettings, root, {theme: theme});
+            verify(settings !== null);
+            const date = findChild(settings, "widgetDdayDate");
+            const goal = findChild(settings, "widgetHabitGoal");
+            verify(date.visible && goal.visible);
+            date.forceActiveFocus();
+            for (const key of "2028/2/29") keyClick(key);
+            keyClick(Qt.Key_Return);
+            compare(theme.ddayDate, "2028-02-29");
+            date.selectAll();
+            for (const key of "2027/2/29") keyClick(key);
+            keyClick(Qt.Key_Return);
+            compare(theme.ddayDate, "2028-02-29");
+            verify(date.rejected);
+            goal.forceActiveFocus();
+            goal.selectAll();
+            keyClick("1");
+            keyClick("2");
+            keyClick(Qt.Key_Return);
+            compare(theme.habitGoal, 12);
+            goal.selectAll();
+            keyClick("0");
+            keyClick(Qt.Key_Return);
+            compare(theme.habitGoal, 12);
+            verify(goal.rejected);
+            showCards(["habit"]);
+            compare(findChild(settings, "widgetDdayDate"), null);
         }
     }
     TestCase {
@@ -519,6 +685,31 @@ Item {
             compare(fitBoard.compact, true);
             compare(fitBoard.autoCompact, false);
             compare(fitBoard.columnWidth, 300);
+        }
+        function test_all_eleven_fit_whole_on_a_roomy_desktop() {
+            const all = four.concat(["calendar", "tasks", "weather", "system", "shortcuts", "dday", "habit"]);
+            theme.widgetOrder = all;
+            theme.widgetEnabled = all;
+            fitBoard.fitWidth = 1600;
+            fitBoard.fitHeight = 1000;
+            settle();
+            compare(fitBoard.shownIds.join(), all.join());
+            for (const id of all) {
+                const item = card(id);
+                verify(item.item && cardHeight(id) > 0, id + " is instantiated");
+                verify(item.y >= 0 && item.y + cardHeight(id) <= fitBoard.fitHeight + 0.5);
+                verify(item.x >= 0 && item.x + item.width <= fitBoard.fitWidth + 0.5);
+            }
+        }
+        function test_collapsed_desktop_area_omits_cards() {
+            fitBoard.fitToAvailableSpace = true;
+            fitBoard.fitWidth = 800;
+            fitBoard.fitHeight = 0;
+            settle();
+            compare(fitBoard.shownIds.length, 0);
+            compare(fitBoard.omittedIds.join(), four.join());
+            compare(fitBoard.implicitHeight, 0);
+            fitBoard.fitToAvailableSpace = false;
         }
     }
 }

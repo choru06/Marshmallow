@@ -34,6 +34,7 @@ test('memo persistence preserves Korean and complete emoji at the size boundary'
     assert.equal(settings.memoText('가'.repeat(1999) + '🍓'), '가'.repeat(1999));
     assert.equal(settings.memoText('가'.repeat(1998) + '🍓'), '가'.repeat(1998) + '🍓');
     assert.equal(settings.memoText({text: 'invalid'}), '');
+    assert.equal(settings.normalize({memo: '가'.repeat(1999) + '🍓'}).memo, '가'.repeat(1999));
 });
 
 test('consecutive slider updates coalesce without reordering mute or other actions', () => {

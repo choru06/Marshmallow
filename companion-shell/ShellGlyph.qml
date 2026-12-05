@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Window
 import Quickshell
 import Quickshell.Io
 import "GlyphCache.js" as GlyphCache
@@ -11,9 +12,9 @@ Item {
     property bool monochrome: true
     // The owning control supplies the spoken name; icons are decorative.
     Accessible.ignored: true
-    // Bundled glyphs are drawn in #212121. Any other tone is painted in.
+    // Bundled monochrome glyphs are painted in the requested tone.
     property color tone: theme.ink
-    readonly property bool tintIcon: monochrome && (theme.isDark === true || !Qt.colorEqual(tone, theme.ink))
+    readonly property bool tintIcon: monochrome
     readonly property var bundled: /\/icons\/([a-z-]+\.svg)$/.exec(String(source))
     readonly property string file: tintIcon && bundled ? bundled[1] : ""
     // The file this glyph has read into the shared cache, if it had to.
@@ -41,7 +42,9 @@ Item {
     Image {
         anchors.fill: parent
         source: glyph.tinted || glyph.source
-        sourceSize: Qt.size(width, height)
+        sourceSize: Qt.size(Math.max(1, Math.round(width * Math.max(1, Screen.devicePixelRatio || 1))),
+                            Math.max(1, Math.round(height * Math.max(1, Screen.devicePixelRatio || 1))))
+        smooth: true
         fillMode: Image.PreserveAspectFit
     }
 }

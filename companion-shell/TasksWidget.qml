@@ -212,6 +212,7 @@ ColumnLayout {
                             text: "✓"
                             visible: taskRow.modelData.done
                             color: widget.theme.paper
+                            font.family: widget.theme.fontFamily
                             font.pixelSize: 16
                             Accessible.ignored: true
                         }

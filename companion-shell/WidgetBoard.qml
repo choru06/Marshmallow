@@ -15,12 +15,14 @@ FocusScope {
     // its own width that grows downwards, as inside a scrolling page.
     property real fitWidth: 0
     property real fitHeight: 0
+    property bool fitToAvailableSpace: false
     // Columns hang from the bottom edge when the board sits at the bottom.
     property bool alignBottom: false
     // False while the board cannot be seen (a maximized window covers the
     // desktop): its ambient decoration (the mascot's breathing) then rests.
     property bool presentationActive: true
-    readonly property bool fitting: fitWidth > 0 && fitHeight > 0
+    readonly property bool fitting: fitToAvailableSpace || (fitWidth > 0 && fitHeight > 0)
+    readonly property real heightLimit: fitWidth > 0 ? fitHeight : 0
     readonly property bool userCompact: theme.widgetSize === "compact"
     // Cards compact themselves when the chosen size cannot hold every card.
     property bool autoCompact: false
@@ -30,7 +32,12 @@ FocusScope {
     readonly property int comfortableColumn: 368
     readonly property int compactColumn: 300
     // Only used while fitting; otherwise each card takes the board's width.
-    readonly property real columnWidth: fitting ? Math.max(1, Math.min(fitWidth, compact ? compactColumn : comfortableColumn)) : 0
+    readonly property real columnWidth: fitting ? Math.min(fitWidth, compact ? compactColumn : comfortableColumn) : 0
+    readonly property var cardComponents: ({
+        clock: clockCard, timer: timerCard, memo: memoCard, media: mediaCard,
+        calendar: calendarCard, tasks: tasksCard, weather: weatherCard,
+        system: systemCard, shortcuts: shortcutsCard, dday: ddayCard, habit: habitCard
+    })
     property int columnCount: 1
     // Enabled cards that are drawn, and those left out because they cannot fit whole.
     property var shownIds: widgetIds
@@ -107,7 +114,7 @@ FocusScope {
         if (fitting && !userCompact) {
             const full = {};
             for (const id of ids) full[id] = comfortableHeights[id] !== undefined ? comfortableHeights[id] : (measured[id] || 0);
-            const roomy = WidgetLayout.fit(ids, full, fitHeight,
+            const roomy = WidgetLayout.fit(ids, full, heightLimit,
                 WidgetLayout.maxColumns(fitWidth, Math.min(fitWidth, comfortableColumn), gap), gap);
             const needed = roomy.omitted.length > 0;
             if (needed !== autoCompact) {
@@ -120,7 +127,7 @@ FocusScope {
             scheduleLayout();
         }
         const result = fitting
-            ? WidgetLayout.fit(ids, measured, fitHeight, WidgetLayout.maxColumns(fitWidth, columnWidth, gap), gap)
+            ? WidgetLayout.fit(ids, measured, heightLimit, WidgetLayout.maxColumns(fitWidth, columnWidth, gap), gap)
             : WidgetLayout.fit(ids, measured, Infinity, 1, gap);
         const columnHeights = [];
         for (const id of result.shown) {
@@ -151,6 +158,7 @@ FocusScope {
         }
     }
     onWidgetIdsChanged: syncCards()
+    onFittingChanged: scheduleLayout()
     onFitWidthChanged: scheduleLayout()
     onFitHeightChanged: scheduleLayout()
     onAlignBottomChanged: scheduleLayout()
@@ -163,6 +171,10 @@ FocusScope {
         return String(Math.floor(value / 60)).padStart(2, "0") + ":" + String(value % 60).padStart(2, "0");
     }
     function open(page) { return shell.openPage(page) !== false; }
+    function openWidgetSettings(focusTarget) {
+        if (typeof shell.openCustomization === "function") shell.openCustomization("widgets", focusTarget);
+        else open("appearance");
+    }
     function openCalendar() {
         if (typeof shell.openCalendar === "function") shell.openCalendar();
         else if (open("controls")) shell.calendarOpen = true;
@@ -224,10 +236,7 @@ FocusScope {
                     curve: 24
                     symbol: "configure"
                     label: "위젯 설정"
-                    onClicked: {
-                        if (typeof board.shell.openCustomization === "function") board.shell.openCustomization("widgets");
-                        else board.open("appearance");
-                    }
+                    onClicked: board.openWidgetSettings("")
                 }
             }
         }
@@ -288,15 +297,64 @@ FocusScope {
                     target: card.item
                     function onImplicitHeightChanged() { board.scheduleLayout(); }
                 }
-                sourceComponent: modelData === "clock" ? clockCard
-                               : modelData === "timer" ? timerCard
-                               : modelData === "memo" ? memoCard
-                               : modelData === "calendar" ? calendarCard
-                               : modelData === "tasks" ? tasksCard : modelData === "weather" ? weatherCard : mediaCard
+                sourceComponent: board.cardComponents[modelData] || null
             }
         }
     }
 
+    Component {
+        id: systemCard
+        Frame {
+            title: "기기 상태"
+            widgetId: "system"
+            SystemWidget {
+                Layout.fillWidth: true
+                theme: board.theme
+                metrics: board.shell.deviceState?.systemMetrics ?? board.shell.device?.systemMetrics ?? null
+                battery: board.shell.batteryState || null
+                powerProfile: board.shell.device?.powerProfile || ""
+                onControlsRequested: board.open("controls")
+            }
+        }
+    }
+    Component {
+        id: shortcutsCard
+        Frame {
+            title: "빠른 앱"
+            widgetId: "shortcuts"
+            ShortcutsWidget {
+                Layout.fillWidth: true
+                theme: board.theme
+                compact: board.compact
+                onAppsRequested: board.open("apps")
+                onLaunchRequested: (entry, source) => {
+                    const row = board.shell.pinnedEntries?.find(app => app.entry.id === entry.id);
+                    board.shell.launchPinned(row || {entry: entry, pinned: true, running: ""}, source);
+                }
+            }
+        }
+    }
+    Component {
+        id: ddayCard
+        Frame {
+            title: "디데이"
+            widgetId: "dday"
+            DdayWidget {
+                Layout.fillWidth: true
+                theme: board.theme
+                today: board.shell.clock.date
+                onConfigureRequested: board.openWidgetSettings("widgetDdayDate")
+            }
+        }
+    }
+    Component {
+        id: habitCard
+        Frame {
+            title: "습관"
+            widgetId: "habit"
+            HabitWidget { Layout.fillWidth: true; theme: board.theme }
+        }
+    }
     Component {
         id: weatherCard
         Frame {
@@ -355,12 +413,14 @@ FocusScope {
                         objectName: "widgetTime"
                         text: Qt.locale("ko_KR").toString(board.shell.clock.date, board.theme.widgetClockFormat === "12h" ? "AP h:mm" : "HH:mm")
                         font.pixelSize: board.compact || board.theme.widgetClockFormat === "12h" ? 36 : 48
+                        font.features: ({"tnum": 1})
                         font.weight: Font.Bold
                         font.variableAxes: board.theme.fontAxes(Font.Bold)
                     }
                     Label {
                         text: Qt.locale("ko_KR").toString(board.shell.clock.date, "M월 d일 dddd")
                         font.pixelSize: board.theme.typeScale.control
+                        font.features: ({"tnum": 1})
                     }
                 }
                 Mascot {
@@ -390,6 +450,7 @@ FocusScope {
                     : board.shell.noteCount > 0 ? "새 알림 " + board.shell.noteCount + "개" : ""
                 color: board.theme.secondary
                 font.pixelSize: board.theme.typeScale.caption + 1
+                font.features: ({"tnum": 1})
             }
             TouchButton {
                 objectName: "widgetOpenCalendar"
@@ -416,6 +477,7 @@ FocusScope {
                     visible: board.timer.active || board.timer.finished
                     text: board.timer.finished ? "끝났습니다" : board.timer.active ? board.clock(board.timer.remaining) : ""
                     font.pixelSize: board.timer.active ? 38 : 21
+                    font.features: ({"tnum": 1})
                     font.weight: Font.Bold
                     font.variableAxes: board.theme.fontAxes(Font.Bold)
                 }

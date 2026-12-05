@@ -10,13 +10,23 @@ var aliases = {
     "view-grid-symbolic": "grid", "view-restore": "restore", "edit-undo": "restore",
     "go-previous": "back", "window-close": "dismiss",
     "audio-volume-high": "speaker", "input-keyboard": "keyboard",
-    "preferences-desktop-color": "palette", "video-display-brightness": "sun"
+    "preferences-desktop-color": "palette", "video-display-brightness": "sun",
+    "office-calendar": "calendar", "appointment": "calendar", "date": "calendar",
+    "note": "memo", "notes": "memo", "document-edit": "memo",
+    "task": "tasks", "todo": "tasks", "checklist": "tasks",
+    "weather-clear": "weather", "weather-clouds": "weather",
+    "remote-control": "remote", "utilities": "tools", "toolbox": "tools",
+    "sparkles": "sparkle", "magic": "sparkle", "edit-paste": "clipboard",
+    "favorite": "heart", "favourite": "heart", "audio-volume-muted": "volume-mute",
+    "audio-volume-off": "volume-mute", "processor": "cpu"
 };
 var names = ["bell", "home", "apps", "windows", "search", "settings", "swap", "columns", "grid",
              "speaker", "sun", "dismiss", "restore", "keyboard", "palette", "list",
              // Drawn for this shell, not from the Fluent set.
              "wifi", "bluetooth", "next", "back", "display", "battery", "moon", "pin",
-             "lock", "logout", "restart", "power", "play", "pause", "skip-next", "skip-back", "timer", "camera", "edit", "help"];
+             "lock", "logout", "restart", "power", "play", "pause", "skip-next", "skip-back", "timer", "camera", "edit", "help",
+             "calendar", "memo", "tasks", "weather", "remote", "tools", "sparkle",
+             "clipboard", "heart", "volume-mute", "cpu"];
 
 function urlFor(id) {
     var name = aliases[id] || id;

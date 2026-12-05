@@ -30,7 +30,7 @@ function url(file, tone) {
     var index = toneOrder.indexOf(key);
     if (index >= 0) toneOrder.splice(index, 1);
     else {
-        tinted[key] = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(sources[file].replace(/#212121/gi, tone));
+        tinted[key] = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(sources[file].replace(/#212121\b|\bcurrentColor\b/gi, tone));
         if (toneOrder.length >= toneLimit) delete tinted[toneOrder.shift()];
     }
     toneOrder.push(key);

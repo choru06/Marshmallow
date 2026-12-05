@@ -25,14 +25,11 @@ function flow(heights, limit, columns, gap) {
     return {ok: true, columns: heights.length ? column + 1 : 1, positions: positions, height: tallest};
 }
 
-// The fewest columns, up to maxColumns, that hold every card.
+// Flow fills each column in order before opening another, so one pass already
+// gives the fewest columns for any number of cards.
 function pack(heights, limit, maxColumns, gap) {
-    var most = Math.max(1, Math.floor(maxColumns));
-    for (var columns = 1; columns <= most; columns++) {
-        var result = flow(heights, limit, columns, gap);
-        if (result.ok) return result;
-    }
-    return null;
+    var result = flow(heights, limit, Math.max(1, Math.floor(maxColumns)), gap);
+    return result.ok ? result : null;
 }
 
 // Fit ids with heights[id]. Cards that can never fit go first; after that the

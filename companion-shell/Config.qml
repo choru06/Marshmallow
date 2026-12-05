@@ -52,7 +52,9 @@ Scope {
     property bool doNotDisturb: false
     // Shared by the widget board, control center, and dynamic island.
     property bool desktopWidget: true
-    property var widgetOrder: ["clock", "timer", "memo", "media", "calendar", "tasks", "weather"]
+    property var controlCenterShortcuts: SettingsSchema.defaultShortcuts.slice()
+    property var controlCenterHidden: []
+    property var widgetOrder: SettingsSchema.widgetIds.slice()
     property var widgetEnabled: ["clock", "timer"]
     property string widgetPosition: "top-left"
     property string widgetSize: "comfortable"
@@ -83,6 +85,13 @@ Scope {
     property bool islandShowVolume: true
     property bool islandShowNotices: true
     property int islandAutoCollapseSeconds: 6
+    property string ddayTitle: "목표일"
+    property string ddayDate: ""
+    property string habitTitle: "물 마시기"
+    property int habitCount: 0
+    property int habitGoal: 8
+    property string islandSize: "standard"
+    property string islandTopMargin: "standard"
     property int islandWidth: 360
     property int schemaVersion: 5
     property var customProfiles: []
@@ -589,10 +598,17 @@ Scope {
         {key: "media", name: "음악", note: "재생 중이거나 멈춘 미디어"},
         {key: "calendar", name: "월간 달력", note: "월 이동·오늘·날짜 선택"},
         {key: "tasks", name: "할 일", note: "추가·완료·목록 정리"},
-        {key: "weather", name: "날씨", note: "지역 날씨·체감 온도·비와 눈"}
+        {key: "weather", name: "날씨", note: "지역 날씨·체감 온도·비와 눈"},
+        {key: "system", name: "시스템", note: "시스템 상태"},
+        {key: "shortcuts", name: "바로가기", note: "자주 쓰는 기능"},
+        {key: "dday", name: "디데이", note: "목표일까지 남은 날"},
+        {key: "habit", name: "습관", note: "실천 횟수와 목표"}
     ]
     function normalized(data) {
-        return SettingsSchema.normalize(data, {travel: Design.travel, displayRadius: Design.displayRadius});
+        const options = SettingsSchema.normalize(data, {travel: Design.travel, displayRadius: Design.displayRadius});
+        if (options.widgetOrder.length < SettingsSchema.widgetIds.length)
+            options.widgetOrder = SettingsSchema.completeWidgetOrder(options.widgetOrder, SettingsSchema.widgetIds);
+        return options;
     }
     function applyOptions(values) {
         if (!values) return;

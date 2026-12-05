@@ -32,6 +32,7 @@ ColumnLayout {
                 : widget.scene === "storm" ? "ϟ" : widget.scene === "fog" ? "≋" : "☁"
             horizontalAlignment: Text.AlignHCenter
             color: widget.theme.berry
+            font.family: widget.theme.fontFamily
             font.pixelSize: 40
             Accessible.ignored: true
         }

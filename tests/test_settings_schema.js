@@ -47,11 +47,49 @@ rejects(() => schema.importProfile('{"format":"marshmallow-customization","versi
 equal(defaults.surfaceMaterials, {panel: "inherit", dock: "inherit", widget: "inherit", control: "inherit"});
 equal(defaults.pressResponse, "classic");
 equal(defaults.favoriteThemes, []);
-equal(defaults.widgetOrder, ["clock", "timer", "memo", "media", "calendar", "tasks", "weather"]);
+equal(defaults.widgetOrder, ["clock", "timer", "memo", "media", "calendar", "tasks", "weather", "system", "shortcuts", "dday", "habit"]);
 equal(defaults.widgetEnabled, ["clock", "timer"]);
 equal(defaults.islandAutoCollapseSeconds, 6);
 equal(schema.normalize(null), plain(defaults));
 equal(schema.normalize([]), plain(defaults));
+
+const layout = {controlCenterShortcuts: ["pairing", "tools", "notifications"], controlCenterHidden: ["remote"],
+    islandSize: "large", islandTopMargin: "tight"};
+equal(defaults.controlCenterShortcuts, ["notifications", "memo", "tasks", "capture", "appearance", "tips"]);
+equal(defaults.controlCenterHidden, []);
+equal(schema.normalize({controlCenterShortcuts: ["search", "bad", "search", "capture"]}).controlCenterShortcuts, ["search", "capture"]);
+equal(schema.normalize({controlCenterShortcuts: []}).controlCenterShortcuts, []);
+equal(schema.normalize({controlCenterHidden: ["appearance", "remote", "tips", "remote", "bad"]}).controlCenterHidden, ["remote"]);
+for (const key of ["islandSize", "islandTopMargin"]) {
+    equal(defaults[key], "standard");
+    equal(schema.normalize({[key]: "invalid"})[key], "standard");
+}
+const cardData = {ddayTitle: "여행", ddayDate: "2028-02-29", habitTitle: "독서", habitCount: 12, habitGoal: 20};
+const cardDefaults = {ddayTitle: "목표일", ddayDate: "", habitTitle: "물 마시기", habitCount: 0, habitGoal: 8};
+const cards = schema.normalize({...layout, ...cardData, widgetEnabled: ["system", "shortcuts", "dday", "habit"]});
+equal(cards.widgetEnabled, ["system", "shortcuts", "dday", "habit"]);
+const sharedCards = schema.importProfile(schema.exportProfile(cards));
+for (const [key, value] of Object.entries(layout)) equal(sharedCards[key], value);
+for (const [key, value] of Object.entries(cardData)) {
+    equal(defaults[key], cardDefaults[key]);
+    equal(cards[key], value);
+    equal(Object.hasOwn(sharedCards, key), false);
+}
+for (const key of ["ddayTitle", "habitTitle"]) {
+    equal(schema.normalize({[key]: "가".repeat(39) + "🍓"})[key], "가".repeat(39));
+    equal(schema.normalize({[key]: "가".repeat(41)})[key], "가".repeat(40));
+}
+for (const date of ["2027-02-29", "2026-04-31", "2026-1-09", "2026-15-01", 123]) {
+    equal(schema.normalize({ddayDate: date}).ddayDate, "");
+}
+for (const [key, low] of [["habitCount", 0], ["habitGoal", 1]]) {
+    equal(schema.normalize({[key]: -3})[key], low);
+    equal(schema.normalize({[key]: 100})[key], 99);
+    equal(schema.normalize({[key]: 3.6})[key], 4);
+}
+const oldOrder = ["weather", "tasks", "calendar", "media", "memo", "timer", "clock"];
+equal(schema.importProfile(JSON.stringify({format: "marshmallow-customization", version: 1, settings: {widgetOrder: oldOrder}})).widgetOrder,
+    oldOrder);
 
 const legacy = schema.normalize({animationScale: 0, useSystemFont: true, desktopWidget: false, memo: "보관할 메모"});
 equal(legacy.animationsEnabled, false);
@@ -85,7 +123,7 @@ const hostile = schema.normalize({widgetOrder: ["media", "bad", "media", {}, "me
     islandWidth: Infinity, islandAutoCollapseSeconds: -20, focusMinutes: 600, breakMinutes: 0,
     nightStartHour: 99, nightEndHour: "6", shellNotifications: "yes", memo: "a".repeat(3000),
     pinnedApps: ["valid.app", "valid.app", "bad;command", "../path"], customProfiles: null});
-equal(hostile.widgetOrder, ["media", "memo", "clock", "timer", "calendar", "tasks", "weather"]);
+equal(hostile.widgetOrder, ["media", "memo", "clock", "timer", "calendar", "tasks", "weather", "system", "shortcuts", "dday", "habit"]);
 equal(hostile.widgetEnabled, ["memo"]);
 equal(hostile.islandWidth, 360);
 equal(hostile.islandAutoCollapseSeconds, 0);

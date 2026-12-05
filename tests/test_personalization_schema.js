@@ -9,7 +9,7 @@ function rejects(body, pattern) { assert.throws(body, pattern); assertions++; }
 
 const defaults = schema.normalize({});
 equal(defaults.schemaVersion, 5);
-equal(defaults.widgetOrder, ["clock", "timer", "memo", "media", "calendar", "tasks", "weather"]);
+equal(defaults.widgetOrder, ["clock", "timer", "memo", "media", "calendar", "tasks", "weather", "system", "shortcuts", "dday", "habit"]);
 equal(defaults.widgetEnabled, ["clock", "timer"]);
 equal(defaults.islandAutoCollapseSeconds, 6);
 equal(defaults.accentMode, "palette");
@@ -34,7 +34,7 @@ const hostile = schema.normalize({widgetOrder: ["media", "bad", "media", {}, "me
     islandWidth: Infinity, islandAutoCollapseSeconds: -20, focusMinutes: 600, breakMinutes: 0,
     nightStartHour: 99, nightEndHour: "6", shellNotifications: "yes", memo: "a".repeat(3000),
     pinnedApps: ["valid.app", "valid.app", "bad;command", "../path"], customProfiles: null});
-equal(hostile.widgetOrder, ["media", "memo", "clock", "timer", "calendar", "tasks", "weather"]);
+equal(hostile.widgetOrder, ["media", "memo", "clock", "timer", "calendar", "tasks", "weather", "system", "shortcuts", "dday", "habit"]);
 equal(hostile.widgetEnabled, ["memo"]);
 equal(hostile.islandWidth, 360);
 equal(hostile.islandAutoCollapseSeconds, 0);

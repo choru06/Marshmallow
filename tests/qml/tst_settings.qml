@@ -339,9 +339,21 @@ TestCase {
         copy.pinnedApps.push("changed");
         compare(config.pinnedApps.length, 1, "currentOptions() stays a private copy");
     }
+    function test_layout_and_personal_card_settings_survive_save() {
+        const values = {controlCenterShortcuts: ["tools", "memo"], controlCenterHidden: ["weather"],
+                        islandSize: "compact", islandTopMargin: "relaxed", ddayTitle: "여행",
+                        ddayDate: "2028-02-29", habitTitle: "독서", habitCount: 2, habitGoal: 3};
+        verify(config.setOptions(values));
+        store.finishSave();
+        for (const key of Object.keys(values)) compare(config[key], values[key], key);
+    }
     function test_persisted_snapshot_covers_exact_schema_keys() {
         compare(Object.keys(config.propertyOptions()).sort(), Object.keys(config.normalized({})).sort());
         compare(config.propertyOptions().motionOverrides, config.motionOverrides);
+        const oldOrder = ["weather", "tasks", "calendar", "media", "memo", "timer", "clock"];
+        const upgraded = config.normalized({widgetOrder: oldOrder, widgetEnabled: ["memo"]});
+        compare(upgraded.widgetOrder, oldOrder.concat(["system", "shortcuts", "dday", "habit"]));
+        compare(upgraded.widgetEnabled, ["memo"]);
     }
     function test_motion_edit_snapshot_is_stable_across_persisted_and_pending_values() {
         const initial = config.editingOptions;
@@ -506,7 +518,7 @@ TestCase {
         store.finishSave();
         tryCompare(store, "writeCount", 2);
         store.finishSave();
-        compare(config.widgetOrder.join(","), "clock,timer,media,memo,calendar,tasks,weather");
+        compare(config.widgetOrder.join(","), "clock,timer,media,memo,calendar,tasks,weather,system,shortcuts,dday,habit");
         compare(config.widgetEnabled.join(","), "timer,media");
     }
     function test_customization_sections_have_touch_and_keyboard_navigation() {
@@ -539,7 +551,7 @@ TestCase {
         verify(config.widgetEnabled.indexOf("memo") >= 0);
         mouseClick(up, up.width / 2, up.height / 2);
         store.finishSave();
-        compare(config.widgetOrder.join(","), "clock,timer,media,memo,calendar,tasks,weather");
+        compare(config.widgetOrder.join(","), "clock,timer,media,memo,calendar,tasks,weather,system,shortcuts,dday,habit");
     }
     function test_keyboard_reorder_keeps_focus_on_the_arrow() {
         appearance.selectedSection = "widgets";
@@ -554,7 +566,7 @@ TestCase {
             tryVerify(() => { const item = findChild(appearance, "widgetUp_weather"); return item && item.activeFocus; }, 1000,
                       "and stays there once the order is saved, step " + step);
         }
-        compare(config.widgetOrder.join(","), "clock,timer,memo,weather,media,calendar,tasks");
+        compare(config.widgetOrder.join(","), "clock,timer,memo,weather,media,calendar,tasks,system,shortcuts,dday,habit");
     }
     function test_widget_position_choices_are_never_cut_off() {
         appearance.selectedSection = "widgets";

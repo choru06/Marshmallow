@@ -6,7 +6,10 @@ var schemaVersion = 5;
 var profileVersion = 1;
 var legacyWidgetIds = ["clock", "timer", "memo", "media"];
 var plannerWidgetIds = ["clock", "timer", "memo", "media", "calendar", "tasks"];
-var widgetIds = ["clock", "timer", "memo", "media", "calendar", "tasks", "weather"];
+var weatherWidgetIds = plannerWidgetIds.concat(["weather"]);
+var widgetIds = weatherWidgetIds.concat(["system", "shortcuts", "dday", "habit"]);
+var defaultShortcuts = ["notifications", "memo", "tasks", "capture", "appearance", "tips"];
+var shortcutIds = defaultShortcuts.concat(["tools", "remote", "weather", "applab", "search", "pairing"]);
 var colorModes = ["palette", "accent", "custom"];
 var materialIds = ["milk", "wallpaper", "translucent", "pudding", "glass", "jelly", "marshmallow", "porcelain", "paper", "honey", "sorbet", "knit", "sticker", "pearl"];
 var decorationIds = ["none", "sparkles", "pearls", "sprinkles", "hearts", "bows", "flowers", "moons", "cherries", "paws"];
@@ -23,7 +26,8 @@ var profileKeys = [
     "calendarWeekStart", "tasksShowCompleted", "mediaArtworkMode", "mediaSeekStep",
     "weatherUnits", "weatherSceneMode", "weatherAnimations", "weatherIntensity", "wallpaperMode",
     "focusMinutes", "breakMinutes", "islandEnabled", "islandShowMedia", "islandShowTimer",
-    "islandShowVolume", "islandShowNotices", "islandAutoCollapseSeconds", "islandWidth"
+    "islandShowVolume", "islandShowNotices", "islandAutoCollapseSeconds", "islandWidth",
+    "islandSize", "islandTopMargin", "controlCenterShortcuts", "controlCenterHidden"
 ];
 // Accessibility and behaviour choices. Presets, saved presets and "기본값으로"
 // change the look; they never switch these, which stay the user's own.
@@ -108,6 +112,14 @@ function unique(values, allowed) {
         return typeof value === "string" && allowed.indexOf(value) >= 0 && values.indexOf(value) === index;
     });
 }
+function isLegacyWidgetOrder(order) {
+    return Array.isArray(order) && [legacyWidgetIds, plannerWidgetIds, weatherWidgetIds].some(function (ids) {
+        return order.length === ids.length && unique(order, ids).length === ids.length;
+    });
+}
+function completeWidgetOrder(order, ids) {
+    return order.concat(ids.filter(function (id) { return order.indexOf(id) < 0; }));
+}
 function appIds(values, fallback, limit) {
     if (!Array.isArray(values)) return fallback.slice();
     var seen = Object.create(null), result = [];
@@ -120,8 +132,6 @@ function appIds(values, fallback, limit) {
     }
     return result;
 }
-// Preserve the original persistence boundary in this schema path, too. QML
-// counts UTF-16 positions; never save half an emoji cut at the 2000th position.
 // The standalone wallpaper's own photo. Only an absolute local path survives,
 // stored as a plain path so a literal # or ? never becomes a URL suffix. The
 // photo is personal, like the weather location, and never part of a profile.
@@ -138,12 +148,21 @@ function wallpaperPath(value) {
         || /[\x00-\x1f\x7f\\]/.test(path)) return "";
     return path;
 }
-function memoText(value) {
-    if (typeof value !== "string") return "";
-    var end = Math.min(2000, value.length);
+// QML counts UTF-16 positions. Avoid splitting a surrogate pair at the limit.
+function boundedText(value, fallback, limit) {
+    if (typeof value !== "string") return fallback;
+    var end = Math.min(limit, value.length);
     var last = value.charCodeAt(end - 1);
     if (end < value.length && last >= 0xd800 && last <= 0xdbff) end--;
     return value.slice(0, end);
+}
+function memoText(value) {
+    return boundedText(value, "", 2000);
+}
+function calendarDate(value) {
+    if (typeof value !== "string" || value.length !== 10 || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return "";
+    var date = new Date(value + "T00:00:00Z");
+    return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value ? value : "";
 }
 function normalizeTasks(values) {
     if (!Array.isArray(values)) return [];
@@ -223,7 +242,11 @@ function normalize(data, design) {
     var font = choice(data.fontChoice, ["rounded", "suit", "system"],
                       typeof data.useSystemFont === "boolean" ? (data.useSystemFont ? "system" : "suit") : "rounded");
     var order = Array.isArray(data.widgetOrder) ? unique(data.widgetOrder, widgetIds) : widgetIds.slice();
-    order = order.concat(widgetIds.filter(function (id) { return order.indexOf(id) < 0; }));
+    var enabled = Array.isArray(data.widgetEnabled) ? unique(data.widgetEnabled, widgetIds) : ["clock", "timer"];
+    // Keep complete legacy layouts round-trippable in v1 profiles. Config expands
+    // their order for the live editor, without opting the user into any new card.
+    var legacyLayout = isLegacyWidgetOrder(data.widgetOrder) && enabled.every(function (id) { return weatherWidgetIds.indexOf(id) >= 0; });
+    order = completeWidgetOrder(order, legacyLayout ? weatherWidgetIds : widgetIds);
     var mode = resolveColorMode(data);
     var roundness = resolveRoundness(data);
     var locationValid = typeof data.weatherLocationName === "string" && data.weatherLocationName.trim().length > 0
@@ -266,8 +289,12 @@ function normalize(data, design) {
         shellNotifications: flag(data.shellNotifications, false),
         doNotDisturb: flag(data.doNotDisturb, false),
         desktopWidget: flag(data.desktopWidget, true),
+        controlCenterShortcuts: Array.isArray(data.controlCenterShortcuts) ? unique(data.controlCenterShortcuts, shortcutIds) : defaultShortcuts.slice(),
+        controlCenterHidden: Array.isArray(data.controlCenterHidden) ? unique(data.controlCenterHidden, shortcutIds).filter(function (id) {
+            return id !== "appearance" && id !== "tips";
+        }) : [],
         widgetOrder: order,
-        widgetEnabled: Array.isArray(data.widgetEnabled) ? unique(data.widgetEnabled, widgetIds) : ["clock", "timer"],
+        widgetEnabled: enabled,
         widgetPosition: choice(data.widgetPosition, ["top-left", "top-right", "bottom-left", "bottom-right"], "top-left"),
         widgetSize: choice(data.widgetSize, ["compact", "comfortable"], "comfortable"),
         widgetClockFormat: choice(data.widgetClockFormat, ["24h", "12h"], "24h"),
@@ -275,6 +302,11 @@ function normalize(data, design) {
         calendarWeekStart: choice(data.calendarWeekStart, ["system", "monday", "sunday"], "system"),
         tasksShowCompleted: flag(data.tasksShowCompleted, true),
         tasks: normalizeTasks(data.tasks),
+        ddayTitle: boundedText(data.ddayTitle, "목표일", 40),
+        ddayDate: calendarDate(data.ddayDate),
+        habitTitle: boundedText(data.habitTitle, "물 마시기", 40),
+        habitCount: Math.round(bounded(data.habitCount, 0, 0, 99)),
+        habitGoal: Math.round(bounded(data.habitGoal, 8, 1, 99)),
         mediaArtworkMode: choice(data.mediaArtworkMode, ["off", "local", "all"], "local"),
         mediaSeekStep: Math.round(bounded(data.mediaSeekStep, 10, 5, 60)),
         // Location and the permission to use the weather service are personal
@@ -298,6 +330,8 @@ function normalize(data, design) {
         islandShowNotices: flag(data.islandShowNotices, true),
         islandAutoCollapseSeconds: Math.round(bounded(data.islandAutoCollapseSeconds, 6, 0, 30)),
         islandWidth: Math.round(bounded(data.islandWidth, 360, 280, 480)),
+        islandSize: choice(data.islandSize, ["compact", "standard", "large"], "standard"),
+        islandTopMargin: choice(data.islandTopMargin, ["tight", "standard", "relaxed"], "standard"),
         memo: memoText(data.memo),
         tipsSeen: flag(data.tipsSeen, false),
         // The first-start hint is shown once; private like tipsSeen, never in a profile.
@@ -374,13 +408,8 @@ function importProfile(text, design) {
         if (profileKeys.indexOf(key) < 0) throw new Error("지원하지 않는 설정이 있습니다: " + key);
         var supplied = data.settings[key];
         if ((key === "customAccent" || key === "customTint" || key === "customPressColor") && typeof supplied === "string") supplied = supplied.toUpperCase();
-        // Version 1 exports from the four/six-widget shells remain valid. Append new
-        // widgets after the old complete order; arbitrary partial orders still fail.
-        var legacyOrder = key === "widgetOrder" && Array.isArray(supplied)
-            && ((supplied.length === legacyWidgetIds.length
-                 && unique(supplied, legacyWidgetIds).length === legacyWidgetIds.length)
-                || (supplied.length === plannerWidgetIds.length
-                    && unique(supplied, plannerWidgetIds).length === plannerWidgetIds.length));
+        // Older exports contain every widget known to that release, in any order.
+        var legacyOrder = key === "widgetOrder" && isLegacyWidgetOrder(supplied);
         // PR4's schema-4 full-colour profiles exported accentMode="palette"
         // alongside customColorsEnabled=true. That pair predates colorMode;
         // accept only its valid string spellings, then return canonical aliases.
@@ -401,7 +430,7 @@ function preset(id) {
                speed: 1, motionStrength: 1, motionDistance: 12,
                desktopWidget: true, widgetEnabled: ["clock", "timer"], widgetSize: "comfortable", islandEnabled: true},
         focus: {flavour: "Mint", accentMode: "palette", appearanceMode: "system", material: "milk", desktopWidget: true, widgetEnabled: ["timer", "memo"],
-                widgetOrder: ["timer", "memo", "clock", "media", "calendar", "tasks", "weather"], islandEnabled: true, islandShowTimer: true},
+                widgetOrder: ["timer", "memo", "clock", "media", "calendar", "tasks", "weather", "system", "shortcuts", "dday", "habit"], islandEnabled: true, islandShowTimer: true},
         evening: {flavour: "Lavender", accentMode: "palette", appearanceMode: "evening", material: "milk", nightStartHour: 19, nightEndHour: 7,
                   fontChoice: "rounded", desktopWidget: true,
                   widgetEnabled: ["clock", "media"], islandEnabled: true, islandShowMedia: true},
@@ -409,10 +438,10 @@ function preset(id) {
                   desktopWidget: true, widgetEnabled: ["clock"], widgetSize: "compact",
                   widgetShowMascot: false, islandEnabled: true, islandWidth: 300, islandAutoCollapseSeconds: 3},
         planner: {flavour: "Mint", accentMode: "palette", appearanceMode: "system", material: "milk", desktopWidget: true,
-                  widgetEnabled: ["calendar", "tasks", "clock"], widgetOrder: ["calendar", "tasks", "clock", "timer", "memo", "media", "weather"],
+                  widgetEnabled: ["calendar", "tasks", "clock"], widgetOrder: ["calendar", "tasks", "clock", "timer", "memo", "media", "weather", "system", "shortcuts", "dday", "habit"],
                   widgetSize: "comfortable", calendarWeekStart: "monday", tasksShowCompleted: false, islandEnabled: true},
         listening: {flavour: "Lavender", accentMode: "palette", appearanceMode: "system", material: "milk", desktopWidget: true,
-                    widgetEnabled: ["media", "clock"], widgetOrder: ["media", "clock", "timer", "memo", "calendar", "tasks", "weather"],
+                    widgetEnabled: ["media", "clock"], widgetOrder: ["media", "clock", "timer", "memo", "calendar", "tasks", "weather", "system", "shortcuts", "dday", "habit"],
                     widgetSize: "comfortable", islandEnabled: true, islandShowMedia: true, islandWidth: 420,
                     islandAutoCollapseSeconds: 0, mediaArtworkMode: "local", mediaSeekStep: 10}
     };

@@ -6,9 +6,10 @@ const layout = load("WidgetLayout.js");
 let count = 0;
 function test(name, run) { run(); count++; console.log("PASS " + name); }
 
-const ids = ["clock", "timer", "memo", "media", "calendar", "tasks", "weather"];
-// Roughly the measured comfortable heights of the seven cards.
-const heights = {clock: 162, timer: 112, memo: 202, media: 72, calendar: 422, tasks: 131, weather: 131};
+const ids = ["clock", "timer", "memo", "media", "calendar", "tasks", "weather", "system", "shortcuts", "dday", "habit"];
+// Representative comfortable heights.
+const heights = {clock: 162, timer: 112, memo: 202, media: 72, calendar: 422, tasks: 131, weather: 131,
+    system: 107, shortcuts: 104, dday: 106, habit: 152};
 
 function assertWhole(result, heights, limit) {
     for (const id of result.shown) {
@@ -24,9 +25,9 @@ function assertWhole(result, heights, limit) {
     }
 }
 
-test("all seven cards flow into three columns at 1280x800 and keep their order", () => {
-    const limit = 800 - 64 - 88 - 32;
-    const result = layout.fit(ids, heights, limit, layout.maxColumns(1280 - 16 - 32, 368, 12), 12);
+test("all eleven cards flow into three columns at 1920x900 and keep their order", () => {
+    const limit = 900 - 64 - 88 - 32;
+    const result = layout.fit(ids, heights, limit, layout.maxColumns(1920 - 16 - 32, 368, 12), 12);
     assert.deepEqual(result.shown, ids);
     assert.deepEqual(result.omitted, []);
     assert.equal(result.columns, 3);
@@ -37,8 +38,7 @@ test("all seven cards flow into three columns at 1280x800 and keep their order",
     assert.deepEqual(order, ids);
 });
 test("the fewest columns are used when there is room", () => {
-    const result = layout.fit(ids, heights, 1600 - 152 - 32, layout.maxColumns(2560 - 48, 368, 12), 12);
-    // 1232px of cards and gaps fit one 1416px column, so no second column is opened.
+    const result = layout.fit(ids, heights, 2100 - 152 - 32, layout.maxColumns(2560 - 48, 368, 12), 12);
     assert.equal(result.columns, 1);
     assert.deepEqual(result.omitted, []);
 });

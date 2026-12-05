@@ -54,6 +54,9 @@ PanelWindow {
             id: board
             width: implicitWidth
             visible: !desktop.showEmpty
+            // A collapsed work area must not switch the desktop to an
+            // unconstrained scrolling layout as more cards are enabled.
+            fitToAvailableSpace: true
             fitWidth: Math.max(0, (desktop.shell.targetScreen ? desktop.shell.targetScreen.width : 0) - desktop.margins.left - desktop.margins.right - 2 * desktop.pad)
             fitHeight: Math.max(0, (desktop.shell.targetScreen ? desktop.shell.targetScreen.height : 0) - desktop.margins.top - desktop.margins.bottom - 2 * desktop.pad)
             alignBottom: desktop.bottomSide

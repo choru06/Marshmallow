@@ -13,6 +13,15 @@ Item {
     width: 400
     height: 200
     QtObject { id: dark; property color ink: "#f0e6ea"; property bool isDark: true }
+    QtObject { id: light; property color ink: "#493b40"; property bool isDark: false }
+    Component {
+        id: lightGlyph
+        Shell.ShellGlyph {
+            width: 24; height: 24
+            theme: light
+            source: Qt.resolvedUrl("shell/icons/light-fixture.svg")
+        }
+    }
     Component {
         id: glyphs
         Row {
@@ -31,6 +40,19 @@ Item {
     TestCase {
         name: "GlyphCache"
         when: windowShown
+        function test_light_theme_ink_and_current_color_are_tinted() {
+            const name = "light-fixture.svg";
+            TestFileStore.files[Quickshell.shellPath("icons/" + name)] =
+                '<svg fill="#212121" stroke="currentColor"/>';
+            const glyph = createTemporaryObject(lightGlyph, root);
+            verify(glyph !== null);
+            const svg = decodeURIComponent(glyph.tinted);
+            verify(svg.indexOf("#493b40") >= 0);
+            verify(svg.indexOf("#212121") < 0);
+            verify(svg.indexOf("currentColor") < 0);
+            compare((svg.match(/#493b40/g) || []).length, 2);
+            TestFileStore.reset();
+        }
         function test_tone_cache_stays_bounded_during_live_colour_edits() {
             const file = "fixture-tone.svg";
             GlyphCache.store(file, '<svg fill="#212121"/>');
