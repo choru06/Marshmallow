@@ -425,3 +425,10 @@ function currentWindowId(rows, previousKey, activeAppId) {
         return id !== "" && (id === app || app.endsWith("." + id) || id.endsWith("." + app));
     })));
 }
+
+// Only live, verified logind observations may advertise power actions.
+function powerActions(p) {
+    if (!p || typeof p !== "object" || Array.isArray(p) || p.sessionVerified !== true || p.available !== true
+            || !["suspend", "reboot", "powerOff"].every(key => typeof p[key] === "boolean")) return [];
+    return (p.reboot ? ["reboot"] : []).concat(p.powerOff ? ["poweroff"] : []);
+}

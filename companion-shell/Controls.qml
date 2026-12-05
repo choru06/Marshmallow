@@ -91,19 +91,8 @@ Item {
     readonly property string currentDisplay: stateModel.targetScreen ? String(stateModel.targetScreen.name) : ""
     function displayGeometry(name) { return displayLayout.find(row=>row.name===name) || null; }
     readonly property bool standaloneVisible: visible && stateModel.standaloneMode === true
-    property var powerActions: []
-    readonly property var sessionActions: (stateModel.sessionActions || []).concat(standaloneVisible ? powerActions : [])
-    onStandaloneVisibleChanged: {
-        powerActions = [];
-        if (standaloneVisible) powerProbe.start(["python3","-B",Quickshell.shellPath("bridge.py"),"power-actions"]);
-    }
-    BridgeProcess {
-        id: powerProbe
-        onFinished: result => {
-            controls.powerActions = controls.standaloneVisible && result.ok && Array.isArray(result.value)
-                ? result.value.filter(kind => ["reboot","poweroff"].includes(kind)) : [];
-        }
-    }
+    readonly property var powerActions: standaloneVisible ? Standalone.powerActions(device && device.powerCapabilities) : []
+    readonly property var sessionActions: (stateModel.sessionActions || []).concat(powerActions)
     BridgeProcess {
         id: sessionRequest
         objectName: "standaloneSessionRequest"

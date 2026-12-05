@@ -116,6 +116,70 @@ Item {
             mouseClick(findChild(calendar, "calendarToday"));
             compareDate(calendar.selectedDate, 2024, 1, 28);
         }
+        function test_calendar_month_navigation_remembers_original_day() {
+            calendar.select(new Date(2024, 0, 31, 12), false);
+            const next = findChild(calendar, "calendarNext");
+            const previous = findChild(calendar, "calendarPrevious");
+            mouseClick(next);
+            compareDate(calendar.selectedDate, 2024, 1, 29);
+            mouseClick(next);
+            compareDate(calendar.selectedDate, 2024, 2, 31);
+            mouseClick(previous);
+            compareDate(calendar.selectedDate, 2024, 1, 29);
+            mouseClick(previous);
+            compareDate(calendar.selectedDate, 2024, 0, 31);
+            calendar.select(new Date(2023, 0, 30, 12), false);
+            mouseClick(next);
+            compareDate(calendar.selectedDate, 2023, 1, 28);
+            mouseClick(next);
+            compareDate(calendar.selectedDate, 2023, 2, 30);
+        }
+        function test_calendar_keyboard_year_navigation_and_new_day_reset_anchor() {
+            calendar.select(new Date(2024, 1, 29, 12), true);
+            wait(20);
+            for (let i = 0; i < 4; ++i) {
+                keyClick(Qt.Key_PageDown, Qt.ShiftModifier);
+                wait(20);
+                compareDate(calendar.selectedDate, 2025 + i, 1, i === 3 ? 29 : 28);
+            }
+            verify(selectedDay().activeFocus);
+            keyClick(Qt.Key_PageUp, Qt.ShiftModifier);
+            wait(20);
+            compareDate(calendar.selectedDate, 2027, 1, 28);
+            keyClick(Qt.Key_Left);
+            wait(20);
+            compareDate(calendar.selectedDate, 2027, 1, 27);
+            keyClick(Qt.Key_PageDown, Qt.ShiftModifier);
+            wait(20);
+            compareDate(calendar.selectedDate, 2028, 1, 27);
+            calendar.select(new Date(2024, 0, 31, 12), false);
+            calendar.moveMonth(1, false);
+            // An explicit tap on the clamped day establishes a new anchor.
+            mouseClick(selectedDay());
+            calendar.moveMonth(1, false);
+            compareDate(calendar.selectedDate, 2024, 2, 29);
+            calendar.showToday();
+            calendar.moveMonth(1, false);
+            compareDate(calendar.selectedDate, 2024, 2, 28);
+        }
+        function test_calendar_invalid_navigation_keeps_selection_and_anchor() {
+            calendar.select(calendar.dateAtNoon(9999, 10, 30), false);
+            verify(calendar.moveMonth(1, false));
+            compareDate(calendar.selectedDate, 9999, 11, 30);
+            verify(!calendar.moveMonth(1, false));
+            verify(!calendar.moveMonth(NaN, false));
+            verify(!calendar.moveMonth(0.5, false));
+            compareDate(calendar.selectedDate, 9999, 11, 30);
+            compare(calendar.monthAnchorDay, 30);
+            verify(calendar.moveMonth(-1, false));
+            compareDate(calendar.selectedDate, 9999, 10, 30);
+            calendar.select(calendar.dateAtNoon(1, 0, 31), false);
+            verify(!calendar.moveMonth(-1, false));
+            verify(calendar.moveMonth(1, false));
+            compareDate(calendar.selectedDate, 1, 1, 28);
+            verify(calendar.moveMonth(-1, false));
+            compareDate(calendar.selectedDate, 1, 0, 31);
+        }
         function test_calendar_locale_and_week_start_override() {
             compare(calendar.firstWeekday, 1, "British locale starts Monday");
             compare(findChild(calendar, "calendarSelectedDate").text, Qt.locale("ko_KR").toString(new Date(2024, 1, 28, 12), Qt.locale("ko_KR").dateFormat(Locale.LongFormat)),
