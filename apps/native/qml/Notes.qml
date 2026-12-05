@@ -307,7 +307,7 @@ MallowWindow {
                                 if (root.navigating) return
                                 root.trashView = currentIndex === 1
                                 root.refresh()
-                                listMotion.replay()
+                                if (listMotion) listMotion.replay()
                             }
                             MallowTabButton { theme: root.theme; text: qsTr("메모"); objectName: "notesTab" }
                             MallowTabButton { theme: root.theme; text: qsTr("휴지통"); objectName: "trashTab" }

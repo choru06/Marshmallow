@@ -48,9 +48,9 @@ def one_report(raw):
     def choice(key, allowed, fallback):
         value = c.get(key)
         return value if isinstance(value, str) and value in allowed else fallback
-    context = {"channel": choice("channel", ("dock","sheet","launcher","notifications"),"unknown"),
-               "source": choice("source", ("drag","curve","recorded"),"unknown"),
-               "scenario": choice("scenario", ("settle","exit"),"unknown"),
+    context = {"channel": choice("channel", ("dock","sheet","launcher","notifications","island"),"unknown"),
+               "source": choice("source", ("drag","curve","recorded","live"),"unknown"),
+               "scenario": choice("scenario", ("settle","exit","morph"),"unknown"),
                "quality": choice("quality", ("auto","economy"),"unknown"),
                "inputDevice": choice("inputDevice", ("mouse","touch","touchpad"),"unknown"),
                "playbackRate": c.get("playbackRate") if number(c.get("playbackRate"),.1,2) else None,
@@ -66,7 +66,14 @@ def one_report(raw):
     else:
         context["display"]=None
     # Recompute from intervals, never trust claimed statistics or echo extra fields.
-    return {"targetHz":hz,"context":context,"statistics":stats(samples,hz)}
+    result = {"targetHz":hz,"context":context,"statistics":stats(samples,hz)}
+    if context["channel"] == "island" and context["source"] == "live":
+        owner = raw.get("ownerGeometry")
+        keys = ("widthChanges", "heightChanges", "morphRuns")
+        if not isinstance(owner, dict) or not all(type(owner.get(k)) is int and 0 <= owner[k] <= 100000 for k in keys):
+            raise ValueError("invalid live island owner geometry counters")
+        result["ownerGeometry"] = {k: owner[k] for k in keys}
+    return result
 
 
 def read_report(filename):

@@ -67,7 +67,7 @@ class AppHost(QObject):
         theme.update(controlSurface=theme["card"], panelMaterial="milk", cardMaterial="milk",
                      controlMaterial="milk", highContrast=False, reduceTransparency=True)
         scale = options.get("textScale", 1)
-        if type(scale) in (float, int) and math.isfinite(scale):
+        if type(scale) in (float, int) and -1e6 <= scale <= 1e6:
             for role in ("body", "section", "caption"):
                 theme[role] = round(theme[role] * min(1.3, max(0.9, scale)))
         if self._palette_resolver is None or not options:
@@ -113,7 +113,6 @@ class AppHost(QObject):
         QGuiApplication.styleHints().colorSchemeChanged.connect(self._schedule_shell_reload)
         self.reload_shell()
 
-    @Slot()
     def _schedule_shell_reload(self, *_):
         self._shell_debounce.start()
 

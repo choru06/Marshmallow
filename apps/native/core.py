@@ -2,7 +2,6 @@
 from decimal import Decimal, DecimalException, Context, localcontext
 import json
 import os
-import math
 from datetime import datetime
 from pathlib import Path
 import re
@@ -87,7 +86,7 @@ def shell_preferences(path=None, *, hour=None, system_dark=False, strict=False):
         motion["animationsEnabled"] = motion.get("animationScale") != 0
     if type(motion.get("speed")) not in (int, float):
         scale = motion.get("animationScale")
-        if type(scale) in (int, float) and math.isfinite(scale) and scale > 0:
+        if type(scale) in (int, float) and 0 < scale <= 1e6:
             motion["speed"] = max(0.5, min(2, 1 / scale))
     result["motion_settings"] = motion
     appearance = {}
@@ -105,12 +104,12 @@ def shell_preferences(path=None, *, hour=None, system_dark=False, strict=False):
     for key in ("customColorsEnabled", "highContrast", "reduceTransparency"):
         if type(data.get(key)) is bool:
             appearance[key] = data[key]
-    if type(data.get("opacityPercent")) in (int, float) and math.isfinite(data["opacityPercent"]):
+    if type(data.get("opacityPercent")) in (int, float) and -1e6 <= data["opacityPercent"] <= 1e6:
         appearance["opacityPercent"] = max(82, min(96, data["opacityPercent"]))
     if type(data.get("surfaceMaterials")) is dict:
         appearance["surfaceMaterials"] = {k: v for k, v in data["surfaceMaterials"].items()
             if k in ("panel", "dock", "widget", "control") and v in ("inherit",) + material_ids}
-    if type(data.get("textScale")) in (int, float) and math.isfinite(data["textScale"]):
+    if type(data.get("textScale")) in (int, float) and -1e6 <= data["textScale"] <= 1e6:
         appearance["textScale"] = max(0.9, min(1.3, data["textScale"]))
     result["appearance_settings"] = appearance
     return result

@@ -19,7 +19,7 @@ Qt 플랫폼 플러그인 및 디스플레이 환경은 배포판에 맞게 준�
 python -m unittest discover -s apps/native/tests -p 'test_core.py' -v
 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software python -m unittest discover -s apps/native/tests -p 'test_qml.py' -v
 ```
-실제 Wayland/물리 터치/IME/스크린리더/분수 배율/전체 기존 CI는 별도 검증. QML 모듈 `Marshmallow.Kit 1.0`은 일반 Qt Quick Controls 기반; 외부 앱은 import path에 `apps/native/qml`을 추가하고 theme 계약을 주입한다. Python host는 참조 구현이며 공통 motion.js의 controls 레시피에서 버튼 눌림·복귀 시간, 곡선, 스케일, 이동 깊이를 해석한다. 모션 파일을 읽지 못하면 공간 모션 없이 작동한다. C++ 배포/설치, 실제 네이티브 배경 블러/장식 텍스처 및 GPU 재질은 미지원이며, 색상·재질 톤은 불투명 표면에 적용한다. 갤러리 탭·메모/휴지통 목록·좁은 화면의 탐색/편집 전환은 MallowPageMotion으로 공통 시트 레시피의 X/Y/스케일/페이드 트랙을 사용한다. 기존 객체를 보존하며 모션 정책 변경 시 즉시 정착한다. 현재 페이지 교체는 등장 안무만 적용한다.
+실제 Wayland/물리 터치/IME/스크린리더/분수 배율/전체 기존 CI는 별도 검증. QML 모듈 `Marshmallow.Kit 1.0`은 일반 Qt Quick Controls 기반; 외부 앱은 import path에 `apps/native/qml`을 추가하고 theme 계약을 주입한다. Python host는 참조 구현이며 공통 motion.js의 controls 레시피에서 버튼 눌림·복귀 시간, 곡선, 스케일, 이동 깊이를 해석한다. 모션 파일을 읽지 못하면 공간 모션 없이 작동한다. C++ 배포/설치, 실제 네이티브 배경 블러/장식 텍스처 및 GPU 재질은 미지원이며, 색상·재질 톤은 불투명 표면에 적용한다. 갤러리 탭·메모/휴지통 목록·좁은 화면의 탐색/편집 전환은 MallowPageMotion으로 공통 시트 레시피의 X/Y/스케일/페이드 트랙을 사용한다. 기존 객체를 보존하며 모션 정책 변경 시 즉시 정착한다. 현재 페이지 교체는 등장 안무만 적용한다. 네이티브 확인 대화상자의 종료 전환 및 완전한 페이지 속도 인계는 후속이다.
 
 ## 모듈 API (1.0 개발 후보)
 | 구성 | 용도 |

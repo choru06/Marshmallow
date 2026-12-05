@@ -34,6 +34,19 @@ class MotionReport(unittest.TestCase):
         old["context"]={}
         self.assertIsNone(report.one_report(old)["context"]["display"])
 
+    def test_live_island_owner_counters_are_validated_and_private_fields_removed(self):
+        raw = sample()
+        raw["context"].update(channel="island", source="live", scenario="morph")
+        raw["ownerGeometry"] = {"widthChanges": 0, "heightChanges": 0, "morphRuns": 2, "private": "secret"}
+        result = report.one_report(raw)
+        self.assertEqual(result["ownerGeometry"], {"widthChanges": 0, "heightChanges": 0, "morphRuns": 2})
+        self.assertEqual(result["context"]["channel"], "island")
+        self.assertNotIn("secret", json.dumps(result))
+        for invalid in (True, -1, 100001, 0.5):
+            raw["ownerGeometry"]["heightChanges"] = invalid
+            with self.assertRaises(ValueError):
+                report.one_report(raw)
+
     def test_rejects_invalid_report(self):
         for key,value in [("version",2),("version",True),("targetHz",float("nan")),
                           ("intervals",[]),("intervals",[1]*241),("intervals",[True]),
