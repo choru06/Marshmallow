@@ -349,3 +349,53 @@ test('trash navigation uses whole normalized aliases only', () => {
     for (const query of ['휴지','휴지통 비우기','trash empty','trash:/','/home/trash','설정: 휴지통',''])
         assert.equal(logic.isTrashQuery(query),false);
 });
+
+
+// Name-form recovery is deliberately separate from direct text, settings and
+// shell commands. A recovered result never changes the strong-app tier.
+{
+    const index = logic.buildIndex([
+        {id:'sys',name:'시스템 설정',categories:['Settings']},
+        {id:'chat',name:'카카오톡',categories:['Network']},
+        {id:'editor',name:'Visual Studio Code',categories:['Development']},
+        {id:'other',name:'Aardvark',keywords:['visual','studio']},
+        {id:'hidden',name:'Visual Studio Creator',noDisplay:true},
+        {id:'metadata',name:'Unrelated',keywords:['카카오톡','Alpha Beta Gamma']}
+    ]);
+    const ids = results => Array.from(results, result => result.entry.id);
+    test('app names recover omitted separators and mixed Hangul syllables and initials', () => {
+        for (const [query,id] of [['시스템설정','sys'],['시스템설','sys'],['시스템-설정','sys'],
+            ['카ㅋㅇㅌ','chat'],['카ㅋㅇ','chat'],['카오ㅌ','chat'],
+            ['visualstudiocode','editor'],['visual-studio-code','editor']]) {
+            const results = logic.ranked(index,query,'');
+            assert.equal(results[0]?.entry.id,id,query);
+            assert.ok(results[0].tier > 1,query);
+        }
+        for (const query of ['카ㅋㅌ','카/ㅋㅇ','visual/studio','alphabeta','abg'])
+            assert.deepEqual(ids(logic.ranked(index,query,'')),[],query);
+    });
+    test('three-or-more word app acronyms recover exact initials, not arbitrary subsequences', () => {
+        assert.deepEqual(ids(logic.ranked(index,'VSC','')),['editor']);
+        assert.deepEqual(ids(logic.ranked(index,'vs','')),[]);
+        assert.deepEqual(ids(logic.ranked(index,'vscx','')),[]);
+        assert.deepEqual(ids(logic.ranked(index,'vsc','Network')),[]);
+        const direct = logic.buildIndex([{id:'exact',name:'VSC'}, {id:'editor',name:'Visual Studio Code'}]);
+        assert.deepEqual(ids(logic.ranked(direct,'vsc','')),['exact']);
+    });
+    test('all search words in the displayed name outrank metadata-only matches within the same tier', () => {
+        const results = logic.ranked(index,'studio visual','');
+        assert.deepEqual(ids(results),['editor','other']);
+        assert.deepEqual(Array.from(results, result => result.tier),[3,3]);
+        assert.deepEqual(ids(logic.ranked(index,'studio visual','',false)),['other','editor']);
+    });
+    test('name-form fallback is opt-out, category-aware, bounded and stable', () => {
+        for (const query of ['시스템설정','카ㅋㅇㅌ','visualstudiocode','vsc'])
+            assert.deepEqual(ids(logic.ranked(index,query,'',false)),[],query);
+        assert.deepEqual(ids(logic.ranked(index,'시스템설정','Network')),[]);
+        const more = logic.buildIndex(Array.from({length:8},(_,i) =>
+            ({id:'app'+i,name:'Visual Studio Tool '+(7-i),categories:['Development']})));
+        const result = logic.ranked(more,'visualstudio','Development');
+        assert.deepEqual(ids(result),['app7','app6','app5','app4','app3']);
+        assert.equal(new Set(ids(result)).size,5);
+    });
+}
