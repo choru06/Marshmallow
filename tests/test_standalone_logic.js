@@ -386,3 +386,54 @@ test("window output filtering uses connected screens and never guesses unknown l
     assert.equal(context.windowOutputFilterRows(rows,"HDMI-A-1",["DP-1","HDMI-A-1"]).map(row=>row.id).join(","),"b");
     assert.equal(context.windowOutputFilterRows(rows,"gone",["DP-1","HDMI-A-1"]).length,4);
 });
+
+test("lock provider: swaylock unless the native lock is chosen and verified", () => {
+    assert.equal(context.lockProviderPlan("swaylock", true), "swaylock");
+    assert.equal(context.lockProviderPlan("native", true), "native");
+    for (const available of [false, undefined, null, 1, "true"])
+        assert.equal(context.lockProviderPlan("native", available), "swaylock", String(available));
+    for (const setting of ["auto", "", null, undefined, "Native"])
+        assert.equal(context.lockProviderPlan(setting, true), "swaylock", String(setting));
+});
+test("lock PAM service comes only from the fixed system list", () => {
+    assert.equal(context.lockPamService(["login", "swaylock"]), "swaylock");
+    assert.equal(context.lockPamService(["login"]), "login");
+    for (const found of [[], ["sudo"], ["../etc/shadow"], null, "login"])
+        assert.equal(context.lockPamService(found), "");
+});
+test("lock adds session actions only for the native provider", () => {
+    const plain = value => JSON.parse(JSON.stringify(value));
+    assert.deepEqual(plain(context.lockSessionActions(["logout"], false, true)), ["logout"]);
+    assert.deepEqual(plain(context.lockSessionActions(["logout"], true, false)), ["logout", "lock"]);
+    assert.deepEqual(plain(context.lockSessionActions(["lock", "logout"], true, true)), ["lock", "logout", "suspend"]);
+    assert.deepEqual(plain(context.lockSessionActions(null, true, true)), ["lock", "suspend"]);
+});
+test("lock retry delay grows after repeated failures and stays short", () => {
+    assert.deepEqual([0, 1, 2, 3, 4, 5, 6, 20].map(n => context.lockRetryDelayMs(n)), [0, 0, 0, 2000, 4000, 8000, 16000, 30000]);
+    assert.equal(context.lockRetryDelayMs(-1), 0);
+    assert.equal(context.lockRetryDelayMs("9"), 0);
+});
+test("only PAM success unlocks", () => {
+    assert.equal(context.lockAuthOutcome("success").unlock, true);
+    for (const result of ["failed", "maxTries", "error", "", undefined, null, 0, "Success"]) {
+        const outcome = context.lockAuthOutcome(result);
+        assert.equal(outcome.unlock, false, String(result));
+        assert.ok(outcome.message.length > 0);
+    }
+    assert.equal(context.lockAuthOutcome("failed").failure, true);
+    assert.equal(context.lockAuthOutcome("error").failure, false);
+    assert.match(context.lockPamErrorMessage("anything"), /잠긴 상태/);
+});
+test("lock state is secure only with the compositor's confirmation", () => {
+    assert.equal(context.lockStateName(true, true), "secure");
+    assert.equal(context.lockStateName(true, false), "pending");
+    assert.equal(context.lockStateName(false, false), "unlocked");
+    assert.equal(context.lockStateName(true, "true"), "pending");
+});
+test("lock clock and weather lines", () => {
+    assert.equal(context.lockClockFormat("12h"), "AP h:mm");
+    assert.equal(context.lockClockFormat("24h"), "HH:mm");
+    assert.equal(context.lockWeatherSummary(null, "맑음", "3°C"), "");
+    assert.equal(context.lockWeatherSummary({}, "맑음", "3°C"), "맑음 · 3°C");
+    assert.equal(context.lockWeatherSummary({}, "맑음", "—"), "맑음");
+});

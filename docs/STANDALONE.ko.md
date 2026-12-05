@@ -145,7 +145,7 @@ Wayfire list-methods의 실제 객체 응답(`{"methods":[...]}`)을 검증하�
 
 ## 독립 세션 잠금
 
-KWin에서는 이미 실행 중인 org.freedesktop.ScreenSaver 서비스의 D-Bus 고유 소유자와 PID를 확인하고 logind에서 현재 활성 로컬 로그인 세션에 속하는 경우만 사용한다. 고유 소유자에 직접 Lock/GetActive를 호출하며 절전 직전 소유자·세션·GetActive를 다시 확인한다. 사용자 systemd 서비스 등 세션 소속을 확인할 수 없는 잠금 서비스는 자동 사용하지 않는다(지원되는 세션에서 명시적으로 swaylock 선택 가능). 이는 관측 기반 확인이며 마지막 확인과 절전 사이의 경합을 원자적으로 막지는 못한다. Wayfire/Labwc/Hyprland/Niri는 swaylock이 설치돼 있으면 일반 잠금에서 --daemonize로 잠금을 요청한다(ext-session-lock-v1 실제 지원 필요). MARSHMALLOW_LOCKER=swaylock으로 명시 선택 가능하나 세션에서 반드시 테스트한다. 임의 명령 문자열, 가짜 QML 잠금 화면, 자동 로그아웃/재부팅/종료를 제공하지 않는다. 잠금은 실제 장치에서 외부 화면/절전 복귀/PAM 인증까지 검증해야 하며 capability는 설치 가능성만 의미한다.
+KWin에서는 이미 실행 중인 org.freedesktop.ScreenSaver 서비스의 D-Bus 고유 소유자와 PID를 확인하고 logind에서 현재 활성 로컬 로그인 세션에 속하는 경우만 사용한다. 고유 소유자에 직접 Lock/GetActive를 호출하며 절전 직전 소유자·세션·GetActive를 다시 확인한다. 사용자 systemd 서비스 등 세션 소속을 확인할 수 없는 잠금 서비스는 자동 사용하지 않는다(지원되는 세션에서 명시적으로 swaylock 선택 가능). 이는 관측 기반 확인이며 마지막 확인과 절전 사이의 경합을 원자적으로 막지는 못한다. Wayfire/Labwc/Hyprland/Niri는 swaylock이 설치돼 있으면 일반 잠금에서 --daemonize로 잠금을 요청한다(ext-session-lock-v1 실제 지원 필요). MARSHMALLOW_LOCKER=swaylock으로 명시 선택 가능하나 세션에서 반드시 테스트한다. 임의 명령 문자열, 입력만 가리는 가짜 QML 덮개, 자동 로그아웃/재부팅/종료를 제공하지 않는다. 셸이 직접 그리는 잠금 화면은 compositor의 ext-session-lock-v1을 쓰는 아래의 선택 기능뿐이다. 잠금은 실제 장치에서 외부 화면/절전 복귀/PAM 인증까지 검증해야 하며 capability는 설치 가능성만 의미한다.
 
 KWin 독립 세션에서 기존 PairingPanel을 재활용한다. KWin Scripting D-Bus 및 dbus-python/PyGObject 의존성이 확인된 경우만 두 창 나란히 UI를 제공한다. KWin 버전별 출력/데스크톱 API, 창 크기 승인, 복원/rollback 경로의 실제 검증이 필요하다. 기존 KDE 단축키 호출은 독립 모드에서 계속 차단한다.
 
@@ -199,6 +199,40 @@ The resident system-bus thread accepts bounded, typed device-action requests for
 절전 트랜잭션에서는 swaylock의 `--ready-fd`에 개행이 기록될 때까지 최대 8초 기다리고 직접 시작한 foreground 프로세스를 유지한다. 세션·절전 권한을 다시 검사한 뒤 그 프로세스가 살아 있을 때만 Suspend를 요청한다. 준비 신호가 없거나 지원되지 않는 구버전, 잘못된 신호, 조기 종료, 세션 변경은 절전을 거절한다. 사용자 config의 daemonize나 ready-fd 설정이 프로세스 추적을 깨뜨리지 않도록 이 트랜잭션에서만 `--config /dev/null`과 셸의 잠금 색을 사용한다. 일반 잠금의 설정은 변경하지 않는다. 실패해도 잠금이 이미 완료됐을 수 있으므로 잠금 프로세스를 강제 종료하지 않는다. 이 방식은 마지막 프로세스 생존 확인과 시스템 절전 사이를 원자적으로 보장하지 않으며, 실제 compositor의 잠금/절전 복귀는 실기기 검증이 필요하다.
 
 참고: https://man.archlinux.org/man/swaylock.1
+
+### 마시멜로 잠금 화면 (선택)
+
+Plasma의 `org.marshmallow.lockscreen` 디자인(팔레트 그림, 시계·날짜, 날씨 한 줄, 가로·세로 구성)을 독립 세션에서 직접 그리는 잠금 화면이다. 기본값은 계속 swaylock이며, 사용자가 **바탕화면 설정 → 잠금 화면**에서 ‘마시멜로 잠금 화면’을 고를 때만 켜진다(`lockProvider` 설정, `swaylock`/`native`). 같은 화면의 미리 보기 카드와 ‘크게 미리 보기’ 창은 잠그지 않는 일반 창이며, 거기서 입력한 내용은 확인하거나 저장하지 않는다. 켜기 전에 미리 보기로 확인하고, 처음 쓸 때는 아래 복구 방법을 준비한다.
+
+구성: `standalone/LockScreen.qml`(Quickshell `WlSessionLock`·`WlSessionLockSurface`와 `PamContext`), `LockScreenController.qml`(판단 로직, 테스트 대역으로 검사), `LockSurface.qml`(출력마다 한 장, 미리 보기와 공용), `LockRouter.qml`(요청 경로 선택), `LockScreenSettings.qml`, `lock_capability.py`(읽기 전용 확인).
+
+사용 조건(하나라도 없으면 ‘사용할 수 없음’으로 표시하고 swaylock 경로를 그대로 쓴다):
+
+- compositor가 ext-session-lock-v1을 광고한다(`lock_capability.py`가 Wayland registry만 읽어 확인한다). KWin에서는 제공하지 않는다.
+- Quickshell의 `Quickshell.Wayland` 세션 잠금과 `Quickshell.Services.Pam` 모듈을 불러올 수 있다. 불러오지 못하면 Loader가 실패하고 잠금 요청은 swaylock으로 간다.
+- 시스템의 `/etc/pam.d/swaylock` 또는 `/etc/pam.d/login`이 읽을 수 있는 파일로 있다. 이 순서로 고른다. swaylock 패키지의 정책(배포판에서 보통 `auth include login`)을 먼저 쓰고, 없으면 Quickshell의 기본값이기도 한 `login`을 쓴다. 저장소는 PAM 정책 파일을 배포하지 않고 `/etc`에 쓰지 않는다. `PamContext.configDirectory`는 `/etc/pam.d`로 고정한다(Linux-PAM은 지정한 디렉터리 안에서만 `include`를 찾으므로 저장소의 자체 파일은 배포판 정책을 따를 수 없다). PamContext는 별도 하위 프로세스에서 `pam_authenticate`만 호출한다. `pam_faillock` 같은 배포판 정책의 잠금·지연은 그대로 적용된다.
+
+안전 규칙:
+
+- 잠금 요청만으로는 잠겼다고 보지 않는다. compositor가 확인한 `WlSessionLock.secure`만 ‘잠김’(`secure`)이다. 요청 중은 `pending`, 그 밖은 `unlocked`/`unavailable`이다.
+- 잠금 해제는 PAM 성공(`PamResult.Success`)과 logind의 이 세션 Unlock 신호(`loginctl unlock-session`)에서만 일어난다. 틀린 비밀번호, `MaxTries`, PAM 오류, 알 수 없는 결과, 모듈 예외, 응답 없음(60초) 모두 잠금을 유지한다. 세 번째 실패부터 2초에서 시작해 두 배씩, 최대 30초 동안 입력을 기다리게 한다.
+- 비밀번호는 입력란에만 있다가 PAM이 물을 때 `respond()`로 넘기고 같은 단계에서 입력란을 비운다. 다른 속성에 복사하거나 로그·파일에 남기지 않는다(JS 문자열의 메모리 해제 시점은 엔진이 정하므로 즉시 덮어쓰기는 보장하지 않는다).
+- 잠금 화면에는 시계·날짜·날씨 요약·사용자 이름만 표시한다. 알림, 미디어 제목, 창 제목은 잠금 표면에 전달하지 않는다.
+- ext-session-lock에서는 화면을 잠그고 유지하는 주체가 compositor다. 셸 프로세스가 죽거나 QML 오류로 잠금 표면이 깨져도 화면은 잠긴 채(빈 화면일 수 있음)로 남고 풀리지 않는다. Quickshell도 잠금 객체가 해제 없이 사라지면 잠금을 유지한다.
+- compositor가 잠금을 거절하면(지원 없음, 다른 잠금 도구가 이미 잠금) 해제로 보지 않고, 사용자가 요청한 잠금은 기존 swaylock 명령으로 다시 시도한다.
+
+요청 경로: 제어 센터의 잠금·절전, Super+Shift+L(`lockScreen` IPC), logind의 Lock 신호(`loginctl lock-session`)가 모두 `LockRouter`를 거친다. 마시멜로 잠금이 선택되고 사용 가능할 때만 이를 쓰고, 그 밖의 경우 기존 bridge(swaylock) 경로를 바꾸지 않고 쓴다. 절전은 잠금이 `secure`가 된 뒤에만 `bridge.py session suspend-locked`를 호출하며, bridge는 관리 세션·절전 권한을 다시 확인하고 Suspend 직전에 `qs ipc ... call marshmallow lockState`가 `secure`인지 두 번 확인한다. 8초 안에 확인되지 않으면 절전하지 않고 잠금 요청은 그대로 둔다. 셸 IPC에는 `lockState`, `lockForSleep`만 있으며 잠금 해제 IPC는 없다.
+
+외부 절전 요청 전 잠금(`--sleep-guard`, `sleep_guard.py`)은 먼저 `lockForSleep`을 호출해 마시멜로 잠금이 선택돼 있으면 3초 예산 안에서 `lockState`가 `secure`가 될 때까지 기다린다. 선택돼 있지 않거나 셸이 응답하지 않으면 기존 swaylock 경로를 그대로 쓴다. 대기 중인 마시멜로 잠금과 swaylock을 동시에 시작하지 않는다. Rust 실험 감시기(`--native-sleep-guard`)는 아직 swaylock만 사용한다. 마시멜로 잠금이 이미 잠근 상태라면 compositor가 두 번째 잠금을 거절하므로 그 감시기는 `lock-unconfirmed`를 기록하지만 화면은 잠긴 채다.
+
+#### 문제가 생겼을 때 복구
+
+1. Ctrl+Alt+F3 등으로 다른 TTY에 같은 사용자로 로그인한다.
+2. `loginctl list-sessions`로 그래픽 세션 ID를 확인하고 `loginctl unlock-session <ID>`를 실행한다. 셸과 Rust 데몬이 살아 있으면 logind의 Unlock 신호를 받아 마시멜로 잠금을 해제한다(신호는 고정한 logind 소유자의 이 세션 객체에서 온 것만 받는다). KDE·GNOME 잠금 화면과 같은 방식이며, 같은 사용자 권한의 프로그램도 이 방법으로 해제할 수 있다는 점은 그 잠금 화면들과 같다.
+3. 셸이 이미 죽어 잠금 표면이 없다면 Unlock 신호를 받을 주체가 없다. compositor가 새 잠금 클라이언트를 허용하는 경우 그 Wayland 디스플레이에 swaylock을 실행해(`WAYLAND_DISPLAY=wayland-1 swaylock`, 이름은 `ls $XDG_RUNTIME_DIR`로 확인) 비밀번호로 해제한다. Hyprland는 먼저 `hyprctl --instance 0 keyword misc:allow_session_lock_restore 1`이 필요할 수 있다. 그래도 안 되면 `loginctl terminate-session <ID>`로 세션을 끝내고 다시 로그인한다(저장하지 않은 작업은 잃는다).
+4. 다시 로그인한 뒤 잠금 방식을 ‘기본 잠금(swaylock)’으로 되돌리거나, 설정 파일(`~/.config/marshmallow-touch.json`)의 `"lockProvider"`를 `"swaylock"`으로 바꾼다.
+
+검증 범위: 판단 로직과 화면 동작은 `tests/qml/tst_lock_screen.qml`(WlSessionLock·PamContext 대역), `tests/test_standalone_logic.js`, `tests/test_native_lock.py`, `tests/test_sleep_guard.py`로 검사한다. 실제 compositor의 잠금 확인, 실제 PAM 인증(비밀번호·faillock·지문 등 추가 질문), 다중 출력·핫플러그, 절전 복귀, 가상 키보드는 실기기에서 확인해야 한다.
 
 ## XDG Screenshot Portal 실험 모드
 

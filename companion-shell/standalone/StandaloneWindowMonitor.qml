@@ -73,6 +73,7 @@ QtObject {
     readonly property bool radioBusy: pending !== 0 && pendingService !== ""
     signal actionFinished(var owner, string verb, bool ok, string message)
     signal deviceActionFinished(var owner, string verb, var result)
+    signal sessionRequested(string request)
     function complete(ok, message) {
         if (!pending) return;
         if (radioBusy) { completeRadio({ok:false,message:message}); return; }
@@ -228,6 +229,14 @@ QtObject {
                     && ["active", "preparingForSleep", "lockedHint"].every(key => typeof value[key] === "boolean"))
                 fields.sessionLifecycle = {active:value.active, preparingForSleep:value.preparingForSleep, lockedHint:value.lockedHint};
             nativeFields = fields;
+            return;
+        }
+        if (value && value.kind === "session-request") {
+            // logind's Lock/Unlock for this session (loginctl lock-session /
+            // unlock-session), forwarded by the daemon from the pinned logind
+            // owner. Only the Marshmallow lock acts on it (LockRouter.qml).
+            if (value.version === 1 && (value.request === "lock" || value.request === "unlock"))
+                sessionRequested(value.request);
             return;
         }
         if (value && value.kind === "device") { updateDevice(value); return; }

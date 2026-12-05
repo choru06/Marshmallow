@@ -358,6 +358,16 @@ equal(Object.hasOwn(JSON.parse(schema.exportProfile(wallpaperSettings)).settings
 equal(schema.importProfile(JSON.stringify({...backup, settings: {wallpaperMode: "weather"}})), {wallpaperMode: "weather"});
 rejects(() => schema.importProfile(JSON.stringify({...backup, settings: {wallpaperMode: "video"}})), /설정|범위/);
 rejects(() => schema.importProfile(JSON.stringify({...backup, settings: {wallpaperMediaPath: "/tmp/x.png"}})), /지원하지 않는 설정/);
+// Standalone lock provider: swaylock by default; the Marshmallow lock is an
+// explicit, device-local opt-in that no profile, preset or import can switch on.
+equal(defaults.lockProvider, "swaylock");
+equal(schema.normalize({schemaVersion: 5}).lockProvider, "swaylock");
+equal(schema.normalize({lockProvider: "native"}).lockProvider, "native");
+for (const bad of ["auto", "Native", "", null, true, ["native"]]) equal(schema.normalize({lockProvider: bad}).lockProvider, "swaylock");
+equal(schema.profileKeys.includes("lockProvider"), false);
+equal(Object.hasOwn(JSON.parse(schema.exportProfile(schema.normalize({lockProvider: "native"}))).settings, "lockProvider"), false);
+rejects(() => schema.importProfile(JSON.stringify({...backup, settings: {lockProvider: "native"}})), /지원하지 않는 설정/);
+for (const id of ["soft", "focus", "evening", "minimal"]) equal(Object.hasOwn(schema.preset(id) || {}, "lockProvider"), false);
 equal(schema.preset("__proto__"), null);
 equal(schema.preset("unknown"), null);
 console.log(`PASS settings schema: ${assertions} migration, validation, privacy, schedule, and preset assertions`);

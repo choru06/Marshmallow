@@ -1035,7 +1035,11 @@ FocusScope {
                                     if (view.stateModel.standaloneMode === true) view.stateModel.openPage("wallpaper");
                                     else Quickshell.execDetached(["systemsettings", "kcm_wallpaper"]);
                                 }
-                                onOpenLockScreenSettings: Quickshell.execDetached(["systemsettings", "kcm_screenlocker"])
+                                // Standalone: the shell's own lock settings live on the wallpaper page.
+                                onOpenLockScreenSettings: {
+                                    if (view.stateModel.standaloneMode === true) view.stateModel.openPage("wallpaper");
+                                    else Quickshell.execDetached(["systemsettings", "kcm_screenlocker"]);
+                                }
                             }
                         }
                     }
@@ -1043,18 +1047,35 @@ FocusScope {
                 Component {
                     id: wallpaperPage
                     Item {
-                        implicitHeight: wallpaperSettings.implicitHeight
+                        implicitHeight: wallpaperColumn.implicitHeight
                         FocusScrollView {
                             id: wallpaperScroll
                             anchors.fill: parent
-                            StandaloneUi.NativeWallpaperSettings {
-                                id: wallpaperSettings
+                            ColumnLayout {
+                                id: wallpaperColumn
                                 width: wallpaperScroll.availableWidth
-                                theme: view.theme
-                                weather: view.stateModel.weather || null
-                                picking: view.stateModel.wallpaperPicking === true
-                                pickerMessage: view.stateModel.wallpaperPickerMessage || ""
-                                onPickMedia: if (typeof view.stateModel.pickWallpaperMedia === "function") view.stateModel.pickWallpaperMedia()
+                                spacing: 28
+                                StandaloneUi.NativeWallpaperSettings {
+                                    id: wallpaperSettings
+                                    Layout.fillWidth: true
+                                    theme: view.theme
+                                    weather: view.stateModel.weather || null
+                                    picking: view.stateModel.wallpaperPicking === true
+                                    pickerMessage: view.stateModel.wallpaperPickerMessage || ""
+                                    onPickMedia: if (typeof view.stateModel.pickWallpaperMedia === "function") view.stateModel.pickWallpaperMedia()
+                                }
+                                // Standalone only: the lock provider and its preview.
+                                Loader {
+                                    objectName: "lockScreenSettings"
+                                    Layout.fillWidth: true
+                                    active: !!view.stateModel.lockRouter
+                                    visible: active
+                                    sourceComponent: StandaloneUi.LockScreenSettings {
+                                        theme: view.theme
+                                        weather: view.stateModel.weather || null
+                                        lockRouter: view.stateModel.lockRouter || null
+                                    }
+                                }
                             }
                         }
                     }
