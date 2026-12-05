@@ -4,44 +4,96 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import "app-icons" as Artwork
+import "ListSync.js" as ListSync
 
 ColumnLayout {
     id: widget
     required property var theme
     property bool compact: false
+    objectName: "widgetShortcuts"
     signal launchRequested(var entry, Item source)
     signal appsRequested()
 
-    readonly property var entries: {
+    readonly property var allEntries: {
         const apps = [];
-        const limit = compact ? 4 : 6;
         for (const id of theme.pinnedApps || []) {
+            if (typeof id !== "string") continue;
             const entry = Artwork.AppIcons.exactEntries[id] || Artwork.AppIcons.entries[id.toLowerCase()];
             if (entry && !apps.some(app => app.id === entry.id)) apps.push(entry);
-            if (apps.length === limit) break;
         }
         return apps;
     }
+    readonly property int capacity: compact ? 4 : 6
+    readonly property int pageSize: allEntries.length > capacity ? capacity - 1 : capacity
+    readonly property int pageCount: Math.max(1, Math.ceil(allEntries.length / pageSize))
+    property int requestedPage: 0
+    readonly property int page: Math.max(0, Math.min(requestedPage, pageCount - 1))
+    readonly property var entries: allEntries.slice(page * pageSize, (page + 1) * pageSize)
+    property bool rowsReady: false
+    property var rowRecords: []
+    property int nextRowKey: 0
+    ListModel { id: appModel }
+    function entryFor(key) {
+        const record = rowRecords.find(value => value.key === key);
+        return record ? record.entry : null;
+    }
+    function launchEntry(entry, source) {
+        if (!entry || !entries.includes(entry)) return false;
+        launchRequested(entry, source);
+        return true;
+    }
+    function syncEntries() {
+        const next = entries.map(entry => rowRecords.find(value => value.entry === entry)
+            || {key: String(++nextRowKey), entry: entry});
+        const keys = next.map(value => value.key);
+        let removedFocus = false;
+        for (let i = 0; i < apps.count; i++) {
+            const button = apps.itemAt(i);
+            if (button && button.activeFocus && !keys.includes(button.entryKey)) removedFocus = true;
+        }
+        rowRecords = next;
+        ListSync.syncKeyed(appModel, "entryKey", keys);
+        if (removedFocus) {
+            if (pager.visible) pager.forceActiveFocus(Qt.TabFocusReason);
+            else if (apps.count && apps.itemAt(0)) apps.itemAt(0).forceActiveFocus(Qt.TabFocusReason);
+            else if (openApps.visible) openApps.forceActiveFocus(Qt.TabFocusReason);
+        }
+    }
+    onEntriesChanged: if (rowsReady) syncEntries()
+    onPageCountChanged: requestedPage = Math.max(0, Math.min(requestedPage, pageCount - 1))
+    Component.onCompleted: {
+        rowsReady = true;
+        syncEntries();
+    }
 
     GridLayout {
+        id: shortcutGrid
         visible: widget.entries.length > 0
+        // Keep the card the same height on short last pages; paging does not
+        // reflow the board or move a neighbouring card under the pointer.
+        Layout.minimumHeight: widget.pageCount > 1
+            ? Math.ceil(widget.capacity / columns) * 48
+                + Math.max(0, Math.ceil(widget.capacity / columns) - 1) * rowSpacing : 0
         Layout.fillWidth: true
         columns: Math.max(1, Math.floor((widget.width + columnSpacing) / (48 + columnSpacing)))
         columnSpacing: 8
         rowSpacing: 8
 
         Repeater {
-            model: widget.entries
+            id: apps
+            model: appModel
             TouchButton {
                 id: app
-                required property var modelData
-                objectName: "widgetApp-" + modelData.id
+                required property string entryKey
+                readonly property var modelData: widget.entryFor(entryKey)
+                objectName: "widgetApp-" + (modelData ? modelData.id : "")
                 theme: widget.theme
                 implicitWidth: 48
                 Layout.preferredWidth: 48
                 baseHeight: 48
-                label: modelData.name
-                onClicked: widget.launchRequested(modelData, app)
+                label: modelData ? modelData.name : ""
+                enabled: !!modelData
+                onClicked: widget.launchEntry(modelData, app)
                 contentItem: Item {
                     transform: Translate { x: app.background.contentOffsetX; y: app.background.contentOffset }
                     ShellGlyph {
@@ -62,8 +114,44 @@ ColumnLayout {
                 }
             }
         }
+        // Empty grid columns otherwise collapse on a short final page.
+        // Reserve only the unused app slots, without adding focusable items.
+        Repeater {
+            // QML can evaluate pageSize before entries has caught up during
+            // a compact-mode or pin-count transition. Never create a negative model.
+            model: widget.pageCount > 1 ? Math.max(0, widget.pageSize - widget.entries.length) : 0
+            Item {
+                Layout.minimumWidth: 48
+                Layout.preferredWidth: 48
+                Layout.minimumHeight: 48
+                Layout.preferredHeight: 48
+                Accessible.ignored: true
+            }
+        }
+        TouchButton {
+            id: pager
+            objectName: "widgetShortcutsNextPage"
+            visible: widget.pageCount > 1
+            theme: widget.theme
+            implicitWidth: 48
+            Layout.preferredWidth: 48
+            Layout.maximumWidth: 48
+            Layout.row: Math.floor((widget.capacity - 1) / shortcutGrid.columns)
+            Layout.column: (widget.capacity - 1) % shortcutGrid.columns
+            baseHeight: 48
+            leftPadding: 4
+            rightPadding: 4
+            plain: true
+            text: (widget.page + 1) + "/" + widget.pageCount
+            label: "다음 고정 앱 페이지, 현재 " + (widget.page + 1) + "/" + widget.pageCount
+            onClicked: widget.requestedPage = (widget.page + 1) % widget.pageCount
+            ToolTip.visible: hovered || visualFocus
+            ToolTip.text: label
+            ToolTip.delay: 450
+        }
     }
     TouchButton {
+        id: openApps
         objectName: "widgetShortcutsOpenApps"
         visible: widget.entries.length === 0
         theme: widget.theme

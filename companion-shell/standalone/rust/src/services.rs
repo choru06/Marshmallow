@@ -224,6 +224,13 @@ pub(crate) fn valid_mac(value: &str) -> bool {
         value.split(':').all(|part| part.len() == 2 && part.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
+// BlueZ's device-level Battery1 Percentage is a byte; absent/invalid is
+// unknown. Component batteries (left/right/case) are not a device aggregate.
+fn bluetooth_battery(properties: Option<&Properties>, connected: bool) -> Option<u8> {
+    if !connected { return None; }
+    properties?.get("Percentage").and_then(|v| u8::try_from(v).ok()).filter(|value| *value <= 100)
+}
+
 async fn bluetooth(conn: &Connection, owner: &str) -> zbus::Result<Value> {
     let proxy = Proxy::new(conn, owner, "/", "org.freedesktop.DBus.ObjectManager").await?;
     let objects: zbus::fdo::ManagedObjects = proxy.call("GetManagedObjects", &()).await?;
@@ -243,8 +250,18 @@ async fn bluetooth(conn: &Connection, owner: &str) -> zbus::Result<Value> {
                     let Some(address) = string(properties,"Address").filter(|s| valid_mac(s)) else {continue};
                     let address = address.to_ascii_uppercase();
                     let name = string(properties,"Alias").filter(|s| !s.is_empty()).unwrap_or(&address);
-                    paired.insert(address.clone(), json!({"address":address,"name":name,
-                        "connected":boolean(properties,"Connected").unwrap_or(false)}));
+                    let connected = boolean(properties,"Connected").unwrap_or(false);
+                    let mut row = json!({"address":address,"name":name,"connected":connected});
+                    // Only the Battery1 interface of this exact Device1 object
+                    // is authoritative. An address shared by two adapters is
+                    // ambiguous, so do not attach a battery to that row.
+                    if !paired.contains_key(&address) {
+                        let battery = interfaces.iter().find(|(i,_)| i.as_str() == "org.bluez.Battery1").map(|(_,p)| p);
+                        if let Some(percent) = bluetooth_battery(battery, connected) {
+                            row["batteryPercent"] = json!(percent);
+                        }
+                    }
+                    paired.insert(address, row);
                 }
                 _ => (),
             }
@@ -681,6 +698,7 @@ fn relevant(service: &str, message: &Message) -> bool {
         (NM,"org.freedesktop.NetworkManager.Connection.Active") => &["Id","State"],
         (BLUEZ,"org.bluez.Adapter1") => &["Powered"],
         (BLUEZ,"org.bluez.Device1") => &["Alias","Address","Connected","Paired"],
+        (BLUEZ,"org.bluez.Battery1") => &["Percentage"],
         (POWER,"org.freedesktop.UPower") => &["OnBattery"],
         (POWER,"org.freedesktop.UPower.Device") => &["IsPresent","Percentage","Type"],
         (PPD,PPD) => &["ActiveProfile","Profiles"],
@@ -850,6 +868,36 @@ mod wifi_join_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bluetooth_battery_reads_only_connected_valid_byte_percentages() {
+        assert_eq!(bluetooth_battery(None, true), None);
+        for percent in [0u8, 1, 75, 100, 101, 255] {
+            let props = HashMap::from([("Percentage".into(), OwnedValue::from(percent))]);
+            assert_eq!(bluetooth_battery(Some(&props), true), if percent <= 100 { Some(percent) } else { None });
+            assert_eq!(bluetooth_battery(Some(&props), false), None);
+        }
+        let wrong_type = HashMap::from([("Percentage".into(), OwnedValue::from(60u32))]);
+        assert_eq!(bluetooth_battery(Some(&wrong_type), true), None);
+        assert_eq!(bluetooth_battery(Some(&HashMap::new()), true), None);
+    }
+
+    #[test]
+    fn bluetooth_battery_signals_include_changes_and_invalidations() {
+        for (property, expected) in [("Percentage", true), ("Source", false)] {
+            for invalidated in [true, false] {
+                let changed: Properties = if invalidated { HashMap::new() } else {
+                    HashMap::from([(property.into(), OwnedValue::from(75u8))])
+                };
+                let invalid = if invalidated { vec![property.to_string()] } else { vec![] };
+                let message = Message::signal("/org/bluez/hci0/dev_00_11_22_33_44_55",
+                    "org.freedesktop.DBus.Properties", "PropertiesChanged").unwrap()
+                    .build(&("org.bluez.Battery1", changed, invalid)).unwrap();
+                assert_eq!(relevant(BLUEZ, &message), expected);
+                assert!(!relevant(NM, &message));
+            }
+        }
+    }
+
     #[test]
     fn backlight_math_and_missing_files() {
         assert_eq!(brightness_percent(50, 200), Some(25));
@@ -1237,6 +1285,8 @@ mod tests {
                 ("Address".into(),text("00:11:22:33:44:55")),("Alias".into(),text("Fixture headset")),
                 ("Paired".into(),OwnedValue::from(self.0.paired.load(Ordering::SeqCst))),
                 ("Connected".into(),OwnedValue::from(self.0.connected.load(Ordering::SeqCst)))
+            ])), ("org.bluez.Battery1".try_into().unwrap(),HashMap::from([
+                ("Percentage".into(), OwnedValue::from(64u8))
             ]))]));
             result
         }
@@ -1255,11 +1305,15 @@ mod tests {
         assert_eq!(state.writes.load(Ordering::SeqCst),0);
         state.paired.store(true,Ordering::SeqCst);
         let (value,error)=radio_action(&client,&request("bt-connect",address)).await;
-        let value=value.unwrap();
-        assert_eq!(error,"");assert_eq!(value["btDevices"][0]["connected"],true);
+        assert_eq!(error,"");
+        let value = value.unwrap();
+        assert_eq!(value["btDevices"][0]["connected"],true);
+        assert_eq!(value["btDevices"][0]["batteryPercent"],64);
         assert_eq!(value["pairingControl"],false,"no AgentManager1, no pairing UI");
         assert_eq!(radio_action(&client,&request("bt-connect",address)).await.1,"");
-        assert_eq!(radio_action(&client,&request("bt-disconnect",address)).await.1,"");
+        let (value,error) = radio_action(&client,&request("bt-disconnect",address)).await;
+        assert_eq!(error,"");
+        assert!(value.unwrap()["btDevices"][0].get("batteryPercent").is_none());
         assert_eq!(state.writes.load(Ordering::SeqCst),2);
     }
 

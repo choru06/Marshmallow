@@ -1167,6 +1167,12 @@ Scope {
         if (!readWindows.running) readWindows.running = true;
     }
     property var actionQueue: []
+    readonly property var volumeTarget: liveVolume && liveVolume.defaultSink !== null && liveVolume.defaultSink !== undefined ? liveVolume.defaultSink : (device?.defaultSink ?? null)
+    onVolumeTargetChanged: {
+        // A queued absolute level belongs to the output shown at the time of
+        // the gesture. Other queued actions must keep their order.
+        if (Array.isArray(actionQueue)) actionQueue = actionQueue.filter(item => item[0] !== "volume");
+    }
     function switchNotifier(toShell) {
         actionMessage = "";
         if (!notificationState) {

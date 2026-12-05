@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtQuick.Dialogs as NativeDialogs
 import QtQuick.Layouts
 import Marshmallow.Kit 1.0
+import "NoteEditor.js" as NoteEditor
 
 MallowWindow {
     id: root
@@ -24,14 +25,67 @@ MallowWindow {
     property string statusText: host.notesStatus
     property bool navigating: false
     property bool closeConfirmed: false
+    property bool recoveryReady: false
+    property bool recoveredDraft: false
+    property bool bodySearchOpen: false
+    property var bodyMatches: []
+    property int bodyMatchIndex: -1
+    readonly property int bodyCharacterCount: NoteEditor.characterCount(editor.text)
+    readonly property int activeBodyMatch: bodyMatchIndex >= 0 && bodyMatchIndex < bodyMatches.length
+        && editor.selectionStart === bodyMatches[bodyMatchIndex]
+        && editor.selectionEnd === bodyMatches[bodyMatchIndex] + bodySearchField.text.length
+        ? bodyMatchIndex : -1
+    readonly property bool bodySearchReady: bodySearchOpen && !composing && !bodySearchField.inputMethodComposing
     // Destination waiting on the unsaved-changes dialog; "" means a new note.
     property string pendingId: ""
     readonly property bool dialogOpen: switchDialog.visible || closeDialog.visible || trashDialog.visible
         || backupDialog.visible || exportDialog.visible || importDialog.visible
         || exportDocumentDialog.visible || importDocumentDialog.visible
+        || recoveryDialog.visible || discardRecoveryDialog.visible
     readonly property bool composing: titleField.inputMethodComposing || editor.inputMethodComposing
     readonly property bool dirty: selected && !noteTrashed &&
-        (composing || titleField.text !== originalTitle || editor.text !== originalBody)
+        (recoveredDraft || composing || titleField.text !== originalTitle || editor.text !== originalBody)
+    onDirtyChanged: scheduleDraft()
+    onComposingChanged: scheduleDraft()
+
+    // Start once per burst, not restart on every keystroke: continuous typing
+    // still produces a checkpoint about every 750 ms.
+    Timer {
+        id: draftTimer
+        interval: 750
+        onTriggered: root.writeCheckpoint()
+    }
+    function scheduleDraft() {
+        if (!recoveryReady || navigating || !host.draftAvailable || host.draftPending) return
+        if (composing) {
+            draftTimer.stop()
+            return
+        }
+        if (dirty) {
+            if (!draftTimer.running) draftTimer.start()
+        } else clearCheckpoint()
+    }
+    function writeCheckpoint() {
+        if (!recoveryReady || navigating || !host.draftAvailable || host.draftPending || composing) return
+        if (dirty) host.checkpointDraft(titleField.text, editor.text)
+        else clearCheckpoint()
+    }
+    function clearCheckpoint() {
+        draftTimer.stop()
+        // Never touch the unresolved recovery copy, or another window's slot.
+        if (!host.draftAvailable || host.draftPending) return true
+        return host.clearDraft().ok
+    }
+    function restoreDraft() {
+        if (dirty || composing || !host.draftPending) return
+        const result = host.claimDraft()
+        if (!result.ok) return
+        trashView = false
+        fill({id:"", revision:0, title:result.value.title, body:result.value.body, trashed:0}, true)
+        statusText = qsTr("초안을 복구했습니다. 저장하면 별도 메모가 됩니다.")
+        refresh()
+        editor.forceActiveFocus()
+    }
 
     // Coalesce rapid committed edits; direct navigation, save and clear
     // still refresh immediately and cancel any queued search.
@@ -56,19 +110,23 @@ MallowWindow {
         refresh()
         searchField.forceActiveFocus()
     }
-    function fill(note) {
+    function fill(note, recovered = false) {
         navigating = true
+        draftTimer.stop()
+        recoveredDraft = recovered
+        closeBodySearch(false)
         noteId = note.id
         revision = note.revision
         noteTrashed = !!note.trashed
         notePinned = !!note.pinned
-        originalTitle = note.title
-        originalBody = note.body
-        titleField.text = note.title
-        editor.text = note.body
+        originalTitle = recovered ? "" : note.title
+        originalBody = recovered ? "" : note.body
+        NoteEditor.resetText(titleField, note.title)
+        NoteEditor.resetText(editor, note.body)
         selected = true
         pane.detailSelected = true
         navigating = false
+        scheduleDraft()
     }
     function openNote(id) {
         const result = host.readNote(id)
@@ -121,6 +179,46 @@ MallowWindow {
         if (!pendingId) startNote()
         else openNote(pendingId)
     }
+    function openBodySearch() {
+        if (!selected || composing) return
+        pane.detailSelected = true
+        bodySearchOpen = true
+        bodySearchField.forceActiveFocus()
+        bodySearchField.selectAll()
+    }
+    function closeBodySearch(restoreFocus) {
+        bodySearchOpen = false
+        bodyMatchIndex = -1
+        bodyMatches = []
+        bodySearchField.clear()
+        if (restoreFocus) {
+            editor.deselect()
+            editor.forceActiveFocus()
+        }
+    }
+    function rebuildBodyMatches(selectFirst) {
+        if (!bodySearchOpen) return
+        bodyMatchIndex = -1
+        bodyMatches = NoteEditor.matchStarts(editor.text, bodySearchField.text)
+        if (selectFirst && bodySearchReady) {
+            if (bodyMatches.length) stepBodyMatch(1)
+            else editor.deselect()
+        }
+    }
+    function stepBodyMatch(direction) {
+        if (!bodySearchReady) return
+        const next = NoteEditor.stepMatch(bodyMatches.length, activeBodyMatch, direction)
+        if (next < 0) return
+        bodyMatchIndex = next
+        const start = bodyMatches[next]
+        editor.select(start, start + bodySearchField.text.length)
+    }
+    function editBody(redo) {
+        if (!selected || noteTrashed || composing) return
+        if (redo && editor.canRedo) editor.redo()
+        else if (!redo && editor.canUndo) editor.undo()
+        editor.forceActiveFocus()
+    }
     function findNotes() {
         if (pane.compact) pane.detailSelected = false
         searchField.forceActiveFocus()
@@ -137,11 +235,15 @@ MallowWindow {
             return false
         }
         // Do not reassign the editor text after saving; keep selection/cursor.
+        navigating = true
         noteId = result.value.id
         revision = result.value.revision
         notePinned = !!result.value.pinned
         originalTitle = result.value.title
         originalBody = result.value.body
+        recoveredDraft = false
+        navigating = false
+        clearCheckpoint()
         statusText = asCopy ? qsTr("별도 메모로 저장했습니다.") : qsTr("저장했습니다.")
         refresh()
         return true
@@ -151,8 +253,13 @@ MallowWindow {
             statusText = qsTr("입력 중인 글자를 먼저 확정하세요.")
             return
         }
-        titleField.text = originalTitle
-        editor.text = originalBody
+        navigating = true
+        closeBodySearch(false)
+        NoteEditor.resetText(titleField, originalTitle)
+        NoteEditor.resetText(editor, originalBody)
+        recoveredDraft = false
+        navigating = false
+        clearCheckpoint()
         statusText = qsTr("저장하지 않은 변경을 취소했습니다.")
     }
     function exportBackup(url) {
@@ -232,11 +339,19 @@ MallowWindow {
         }
     }
 
-    Component.onCompleted: refresh()
+    Component.onCompleted: {
+        refresh()
+        recoveryReady = true
+    }
     onClosing: function(event) {
         if (dirty && !closeConfirmed) {
             event.accepted = false
             closeDialog.open()
+        } else if (!closeConfirmed) {
+            // Best effort: a recovery copy that cannot be removed (full or
+            // read-only disk) is offered again next time; it never keeps the
+            // window from closing.
+            clearCheckpoint()
         }
     }
     NotesConfirmDialog {
@@ -248,6 +363,7 @@ MallowWindow {
         message: qsTr("창을 닫으면 저장하지 않은 편집 내용이 사라집니다.")
         confirmationText: qsTr("저장하지 않고 닫기")
         onAccepted: {
+            root.clearCheckpoint()
             root.closeConfirmed = true
             root.close()
         }
@@ -282,6 +398,58 @@ MallowWindow {
         onAccepted: root.saveAndMove()
         // Cancel means keep editing, also from the compact list.
         onRejected: pane.detailSelected = true
+    }
+    MallowConfirmDialog {
+        id: recoveryDialog
+        objectName: "draftRecoveryDialog"
+        property bool wantsDiscard: false
+        parent: Overlay.overlay
+        width: Math.min(420, parent.width - 32)
+        theme: root.theme
+        title: qsTr("저장하지 않은 초안 복구")
+        message: qsTr("이전 실행의 복구용 초안이 남아 있습니다. 새 메모로 복구하며 기존 메모는 변경하지 않습니다.")
+        confirmationText: qsTr("복구")
+        cancelText: qsTr("나중에")
+        contentItem: ColumnLayout {
+            spacing: 12
+            MallowLabel {
+                theme: root.theme
+                Layout.fillWidth: true
+                text: recoveryDialog.message
+            }
+            MallowButton {
+                theme: root.theme
+                objectName: "discardPendingDraft"
+                text: qsTr("복구본 삭제…")
+                Layout.fillWidth: true
+                onClicked: {
+                    recoveryDialog.wantsDiscard = true
+                    recoveryDialog.close()
+                }
+            }
+        }
+        onAccepted: root.restoreDraft()
+        onClosed: {
+            if (wantsDiscard) {
+                wantsDiscard = false
+                discardRecoveryDialog.open()
+            }
+        }
+    }
+    NotesConfirmDialog {
+        id: discardRecoveryDialog
+        objectName: "discardDraftDialog"
+        parent: Overlay.overlay
+        width: Math.min(420, parent.width - 32)
+        theme: root.theme
+        title: qsTr("복구본을 삭제할까요?")
+        message: qsTr("복구용 초안만 삭제합니다. 저장된 메모는 변경하지 않습니다.")
+        confirmationText: qsTr("삭제")
+        onAccepted: {
+            const result = root.host.discardPendingDraft()
+            if (result.ok) root.statusText = qsTr("복구본을 삭제했습니다.")
+            root.scheduleDraft()
+        }
     }
     NotesConfirmDialog {
         id: trashDialog
@@ -386,6 +554,11 @@ MallowWindow {
         enabled: !root.dialogOpen
         onActivated: root.findNotes()
     }
+    Shortcut {
+        sequence: "Ctrl+Shift+F"
+        enabled: !root.dialogOpen && root.selected && !root.composing
+        onActivated: root.openBodySearch()
+    }
 
     ColumnLayout {
         anchors.fill: parent
@@ -416,6 +589,27 @@ MallowWindow {
                 enabled: root.host.notesAvailable
                 onClicked: root.newNote()
             }
+        }
+        MallowButton {
+            theme: root.theme
+            objectName: "openDraftRecovery"
+            text: qsTr("복구할 초안이 있습니다")
+            Accessible.name: qsTr("이전 실행의 미저장 초안 복구")
+            visible: root.host.draftPending
+            enabled: !root.dirty && !root.composing
+            Layout.fillWidth: true
+            onClicked: recoveryDialog.open()
+        }
+        MallowLabel {
+            theme: root.theme
+            objectName: "draftStatus"
+            Layout.fillWidth: true
+            text: root.host.draftPending && root.dirty ? qsTr("이전 복구본을 보존 중입니다. 현재 초안은 직접 저장하세요.")
+                  : root.host.draftAvailable && root.dirty && root.composing ? qsTr("입력을 확정하면 복구용 초안을 보관합니다.")
+                  : draftTimer.running ? qsTr("복구용 초안 보관 대기 중…")
+                  : root.host.draftStatus
+            visible: text.length > 0
+            textFormat: Text.PlainText
         }
         MallowAdaptivePane {
             id: pane
@@ -632,6 +826,107 @@ MallowWindow {
                             placeholderText: qsTr("제목")
                             Accessible.name: qsTr("메모 제목")
                             Layout.fillWidth: true
+                            onTextChanged: root.scheduleDraft()
+                        }
+                        RowLayout {
+                            visible: root.selected && !root.bodySearchOpen
+                            Layout.fillWidth: true
+                            spacing: 4
+                            MallowButton {
+                                theme: root.theme
+                                objectName: "undoNoteBody"
+                                text: qsTr("실행 취소")
+                                Accessible.name: qsTr("본문 실행 취소")
+                                enabled: !root.noteTrashed && !root.composing && editor.canUndo
+                                Layout.fillWidth: true
+                                onClicked: root.editBody(false)
+                            }
+                            MallowButton {
+                                theme: root.theme
+                                objectName: "redoNoteBody"
+                                text: qsTr("다시 실행")
+                                Accessible.name: qsTr("본문 다시 실행")
+                                enabled: !root.noteTrashed && !root.composing && editor.canRedo
+                                Layout.fillWidth: true
+                                onClicked: root.editBody(true)
+                            }
+                            MallowButton {
+                                theme: root.theme
+                                objectName: "openBodySearch"
+                                text: qsTr("찾기")
+                                Accessible.name: qsTr("현재 메모 본문 찾기")
+                                enabled: !root.composing
+                                Layout.fillWidth: true
+                                onClicked: root.openBodySearch()
+                            }
+                        }
+                        RowLayout {
+                            visible: root.selected && root.bodySearchOpen
+                            Layout.fillWidth: true
+                            spacing: 4
+                            MallowField {
+                                id: bodySearchField
+                                objectName: "bodySearchField"
+                                theme: root.theme
+                                Layout.fillWidth: true
+                                Layout.preferredWidth: 96
+                                maximumLength: 120
+                                placeholderText: qsTr("본문 찾기")
+                                Accessible.name: qsTr("본문 검색어 (대소문자 구분)")
+                                onTextChanged: {
+                                    if (!inputMethodComposing) root.rebuildBodyMatches(true)
+                                }
+                                onInputMethodComposingChanged: {
+                                    if (!inputMethodComposing) root.rebuildBodyMatches(true)
+                                }
+                                onAccepted: if (!inputMethodComposing) root.stepBodyMatch(1)
+                                Keys.onEscapePressed: event => {
+                                    if (inputMethodComposing) {
+                                        event.accepted = false
+                                        return
+                                    }
+                                    root.closeBodySearch(true)
+                                    event.accepted = true
+                                }
+                            }
+                            MallowButton {
+                                theme: root.theme
+                                objectName: "previousBodyMatch"
+                                text: "↑"
+                                Accessible.name: qsTr("이전 검색 결과")
+                                enabled: root.bodySearchReady && root.bodyMatches.length > 0
+                                Layout.preferredWidth: 48
+                                onClicked: root.stepBodyMatch(-1)
+                            }
+                            MallowButton {
+                                theme: root.theme
+                                objectName: "nextBodyMatch"
+                                text: "↓"
+                                Accessible.name: qsTr("다음 검색 결과")
+                                enabled: root.bodySearchReady && root.bodyMatches.length > 0
+                                Layout.preferredWidth: 48
+                                onClicked: root.stepBodyMatch(1)
+                            }
+                            MallowButton {
+                                theme: root.theme
+                                objectName: "closeBodySearch"
+                                text: "×"
+                                Accessible.name: qsTr("본문 검색 닫기")
+                                enabled: !bodySearchField.inputMethodComposing && !root.composing
+                                Layout.preferredWidth: 48
+                                onClicked: root.closeBodySearch(true)
+                            }
+                        }
+                        MallowLabel {
+                            theme: root.theme
+                            objectName: "bodySearchStatus"
+                            visible: root.selected && root.bodySearchOpen
+                            Layout.fillWidth: true
+                            text: bodySearchField.inputMethodComposing ? qsTr("입력 중…")
+                                  : !bodySearchField.text.length ? qsTr("대소문자를 구분하여 찾습니다.")
+                                  : !root.bodyMatches.length ? qsTr("검색 결과가 없습니다.")
+                                  : root.activeBodyMatch < 0 ? qsTr("%1개 일치").arg(root.bodyMatches.length)
+                                  : qsTr("%1 / %2개").arg(root.activeBodyMatch + 1).arg(root.bodyMatches.length)
                         }
                         ScrollView {
                             visible: root.selected
@@ -646,16 +941,42 @@ MallowWindow {
                                 readOnly: root.noteTrashed
                                 placeholderText: qsTr("여기에 기록하세요")
                                 Accessible.name: qsTr("메모 본문")
+                                persistentSelection: root.bodySearchOpen
+                                onTextChanged: {
+                                    root.rebuildBodyMatches(false)
+                                    root.scheduleDraft()
+                                }
+                                Keys.onEscapePressed: event => {
+                                    if (!root.bodySearchOpen || inputMethodComposing) {
+                                        event.accepted = false
+                                        return
+                                    }
+                                    root.closeBodySearch(true)
+                                    event.accepted = true
+                                }
                             }
                         }
-                        MallowLabel {
-                            theme: root.theme
+                        RowLayout {
                             visible: root.selected
                             Layout.fillWidth: true
-                            objectName: "noteState"
-                            text: root.dirty ? qsTr("저장하지 않은 변경")
-                                  : root.noteTrashed ? qsTr("휴지통의 메모")
-                                  : root.noteId ? qsTr("저장됨") : qsTr("아직 저장하지 않은 새 메모")
+                            spacing: 4
+                            MallowLabel {
+                                theme: root.theme
+                                Layout.fillWidth: true
+                                objectName: "noteState"
+                                text: root.dirty ? qsTr("저장하지 않은 변경")
+                                      : root.noteTrashed ? qsTr("휴지통의 메모")
+                                      : root.noteId ? qsTr("저장됨") : qsTr("아직 저장하지 않은 새 메모")
+                            }
+                            MallowLabel {
+                                theme: root.theme
+                                objectName: "bodyCharacterCount"
+                                font.pixelSize: root.theme.caption
+                                text: root.bodyCharacterCount > 65536
+                                    ? qsTr("%1자 · 한도 초과").arg(root.bodyCharacterCount)
+                                    : qsTr("%1 / 65536자").arg(root.bodyCharacterCount)
+                                Accessible.name: qsTr("본문 글자 수: %1자, 최대 65536자").arg(root.bodyCharacterCount)
+                            }
                         }
                         RowLayout {
                             visible: root.selected && !root.noteTrashed

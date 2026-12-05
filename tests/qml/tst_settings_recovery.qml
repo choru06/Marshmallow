@@ -16,6 +16,7 @@ Item {
     Component { id: memoState; QtObject { property var theme: null; property string page: "memo" } }
     Component { id: memoFactory; Shell.Memo { width: 300; height: 300 } }
     Component { id: cardFactory; Shell.AppearanceSettings { width: 460 } }
+    Component { id: presetFactory; Shell.PresetSettings { width: 300; backupOpen: true } }
 
     TestCase {
         name: "SettingsRecovery"
@@ -120,6 +121,54 @@ Item {
             reply(theme, 0, {ok: true, path: path + ".last-good"});
             compare(theme.lastGoodAvailable, true);
             compare(theme.rescueBusy, false);
+        }
+        function test_manual_recovery_backup_uses_saved_file_and_reports_outcome() {
+            const theme = config(precious);
+            const page = createTemporaryObject(presetFactory, root, {theme:theme});
+            verify(page !== null);
+            const button = findChild(page,"createRecoveryBackup");
+            const status = findChild(page,"manualBackupStatus");
+            verify(button.visible);
+            verify(button.enabled);
+            verify(theme.createRecoveryBackup());
+            compare(rescueOf(theme).command[4],"backup");
+            compare(rescueOf(theme).command[5],path);
+            verify(!button.enabled);
+            verify(!theme.createRecoveryBackup());
+            reply(theme,1,{ok:false,error:"space"});
+            compare(theme.manualBackupState,"failed");
+            verify(status.text.includes("확인하지 못했습니다"));
+            verify(button.enabled);
+            verify(theme.createRecoveryBackup());
+            reply(theme,0,{ok:true,path:path+".last-good"});
+            compare(theme.manualBackupState,"saved");
+            verify(status.text.includes("만들었습니다"));
+            compare(TestFileStore.writes.length,0);
+            compare(TestFileStore.files[path],precious);
+            theme.memoDraft = "미저장 메모";
+            verify(!button.enabled);
+            verify(status.text.includes("먼저 저장하세요"));
+            verify(!theme.createRecoveryBackup());
+            theme.memoDraft = null;
+            verify(button.enabled);
+            page.destroy();
+            wait(0);
+        }
+        function test_manual_recovery_backup_preserves_existing_good_copy_on_fresh_start() {
+            const theme = config("{}");
+            verify(theme.createRecoveryBackup());
+            compare(rescueOf(theme).command[4],"seed");
+            reply(theme,0,{ok:true,path:path+".last-good",kept:true});
+            compare(theme.manualBackupState,"kept");
+            compare(TestFileStore.files[path],"{}");
+            compare(TestFileStore.writes.length,0);
+            theme.destroy();
+            wait(0);
+            const broken = config("{oops");
+            verify(!broken.createRecoveryBackup());
+            reply(broken,0,{ok:true,lastGood:true});
+            verify(!broken.createRecoveryBackup());
+            compare(broken.manualBackupState,"");
         }
         function test_defaults_never_replace_a_last_good_copy() {
             // No file (a fresh install), a file holding only defaults, and a

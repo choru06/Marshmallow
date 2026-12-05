@@ -84,6 +84,12 @@ function updateDeviceRecords(records, value, decoded) {
     return next;
 }
 
+// Optional BlueZ data must never hide a usable paired device or imply 0%.
+function bluetoothBatteryPercent(row) {
+    const value = row && row.batteryPercent;
+    return row && row.connected === true && Number.isInteger(value) && value >= 0 && value <= 100 ? value : null;
+}
+
 function decodeDevice(record) {
     if (!record || record.version !== 1 || record.kind !== "device" ||
             !["network", "bluetooth", "power", "power-profiles"].includes(record.service) || typeof record.ok !== "boolean") return null;
@@ -103,7 +109,13 @@ function decodeDevice(record) {
                 && typeof row.name === "string" && typeof row.connected === "boolean")) return null;
         const addresses = value.btDevices.map(row => row.address.toUpperCase());
         if (new Set(addresses).size !== addresses.length) return null;
-        return {service: "bluetooth", value: {bluetooth: bt, btDevices: value.btDevices}};
+        const devices = value.btDevices.map(row => {
+            const result = {address: row.address, name: row.name, connected: row.connected};
+            const battery = bluetoothBatteryPercent(row);
+            if (battery !== null) result.batteryPercent = battery;
+            return result;
+        });
+        return {service: "bluetooth", value: {bluetooth: bt, btDevices: devices}};
     }
     if (record.service === "power-profiles") {
         const allowed = ["power-saver","balanced","performance"];
