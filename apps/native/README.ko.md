@@ -66,7 +66,7 @@ python -m unittest discover -s apps/native/tests -p test_notes_drafts.py -v
 python -m apps.native processes
 ```
 
-Linux에서 현재 사용자 UID 소유의 프로세스 디렉터리를 최대 4096개 검사하고 RSS 순으로 최대 512개를 표시합니다. 이름/PID 검색, 수동 새로고침, PID·상태·RSS(MiB)를 지원합니다. 조회 작업은 별도 worker에서 실행하며 중복 요청은 막습니다. 명령줄·환경·파일 내용·다른 UID·네트워크·영구 기록·종료 명령을 사용하지 않습니다. /proc 접근 제한 및 비덤프 가능 프로세스는 목록에서 제외될 수 있습니다. RSS는 공유 페이지를 중복 계산할 수 있고 CPU/GPU/종료 기능은 아직 없습니다. [전체 기획서](../../docs/MODERN-OS-FOUNDATION.ko.md).
+Linux에서 현재 사용자 UID 소유의 프로세스 디렉터리를 최대 4096개 검사하고 검색·정렬 후 최대 512개를 표시합니다. 이름/PID 검색, 수동 새로고침, PID·상태·RSS(MiB)를 지원합니다. 조회 작업은 별도 worker에서 실행하며 중복 요청은 막습니다. 명령줄·환경·파일 내용·다른 UID·네트워크·영구 기록·종료 명령을 사용하지 않습니다. /proc 접근 제한 및 비덤프 가능 프로세스는 목록에서 제외될 수 있습니다. RSS는 공유 페이지를 중복 계산할 수 있습니다. CPU는 수동 조회마다 약 350ms 간격의 두 스냅샷의 utime+stime 변화와 실제 단조 시각 차이를 이용합니다. 한 논리 코어가 100%이고 여러 코어에서는 100%를 넘을 수 있습니다. 새 PID, 시작 시각이 다른 PID, 카운터 역행, 유효하지 않은 측정 간격은 미확인으로 표시하며 0%와 구분합니다. CPU순과 메모리순을 전환할 수 있으며 검색 및 정렬은 최대 512행 표시 제한 이전에 적용합니다. GPU/종료 기능은 아직 없습니다. [전체 기획서](../../docs/MODERN-OS-FOUNDATION.ko.md).
 
 ```sh
 python3 -B -m unittest discover -s apps/native/tests -p test_processes.py -v

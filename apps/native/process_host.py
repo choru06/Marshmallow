@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from PySide6.QtCore import Property, Signal, Slot, QTimer
 
 from .host import AppHost
-from .processes import read_processes, filter_processes
+from .processes import sample_processes, select_processes, MAX_ROWS
 
 
 class ProcessHost(AppHost):
@@ -14,12 +14,13 @@ class ProcessHost(AppHost):
 
     def __init__(self, *args, process_reader=None, **kwargs):
         super().__init__(*args, **kwargs)
-        self._reader = read_processes if process_reader is None else process_reader
+        self._reader = sample_processes if process_reader is None else process_reader
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mallow-process")
         self._future = None
         self._closed = False
         self._rows = []
         self._query = ""
+        self._order = "memory"
         self._status = "아직 조회하지 않았습니다."
         self._poll = QTimer(self)
         self._poll.setInterval(50)
@@ -27,7 +28,17 @@ class ProcessHost(AppHost):
 
     @Property("QVariantList", notify=snapshotChanged)
     def rows(self):
-        return filter_processes(self._rows, self._query)
+        return select_processes(self._rows, self._query, self._order)
+
+    @Property(str, notify=snapshotChanged)
+    def order(self):
+        return self._order
+
+    @Slot(str)
+    def sortProcesses(self, order):
+        if order in ("memory", "cpu") and order != self._order:
+            self._order = order
+            self.snapshotChanged.emit()
 
     @Property(str, notify=snapshotChanged)
     def status(self):
@@ -62,7 +73,7 @@ class ProcessHost(AppHost):
             result = self._future.result()
             self._rows = result["rows"]
             self._status = f"조회 {len(self._rows)}개 · 건너뜀 {result['skipped']}개"
-            if result["limited"]:
+            if result["limited"] or len(self._rows) > MAX_ROWS:
                 self._status += " · 일부만 표시"
         except (OSError, ValueError, RuntimeError):
             self._rows = []

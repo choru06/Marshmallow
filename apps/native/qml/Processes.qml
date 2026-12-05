@@ -11,6 +11,11 @@ MallowWindow {
     Component.onCompleted: host.refreshProcesses()
     onClosing: host.closeMonitor()
 
+    function cpuText(value) {
+        return typeof value === "number" && isFinite(value)
+            ? value.toFixed(1) + "%" : qsTr("미확인")
+    }
+
     function stateName(code) {
         switch (code) {
         case "R": return qsTr("실행 중")
@@ -36,7 +41,7 @@ MallowWindow {
         }
         MallowLabel {
             theme: root.theme
-            text: qsTr("내 계정의 프로세스 · 실제 메모리(RSS) 순")
+            text: qsTr("내 계정의 프로세스 · CPU와 실제 메모리(RSS)")
             Layout.fillWidth: true
         }
         MallowField {
@@ -50,6 +55,26 @@ MallowWindow {
             onTextChanged: if (!inputMethodComposing) root.host.searchProcesses(text)
             onInputMethodComposingChanged: if (!inputMethodComposing) root.host.searchProcesses(text)
             Keys.onEscapePressed: clear()
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 6
+            MallowButton {
+                objectName: "sortMemory"
+                theme: root.theme
+                Layout.fillWidth: true
+                text: root.host.order === "memory" ? qsTr("메모리순 ✓") : qsTr("메모리순")
+                Accessible.name: qsTr("메모리 사용량순 정렬")
+                onClicked: root.host.sortProcesses("memory")
+            }
+            MallowButton {
+                objectName: "sortCpu"
+                theme: root.theme
+                Layout.fillWidth: true
+                text: root.host.order === "cpu" ? qsTr("CPU순 ✓") : qsTr("CPU순")
+                Accessible.name: qsTr("CPU 사용량순 정렬")
+                onClicked: root.host.sortProcesses("cpu")
+            }
         }
         MallowButton {
             objectName: "refreshProcesses"
@@ -90,7 +115,7 @@ MallowWindow {
                 implicitHeight: Math.max(64, details.implicitHeight + 16)
                 highlighted: ListView.isCurrentItem && processes.activeFocus
                 Accessible.name: modelData.name + ", PID " + modelData.pid + ", " + root.stateName(modelData.state)
-                    + ", " + (modelData.rssBytes / 1048576).toFixed(1) + " MiB"
+                    + ", " + (modelData.rssBytes / 1048576).toFixed(1) + " MiB, CPU " + root.cpuText(modelData.cpuPercent)
                 background: MallowCard {
                     theme: root.theme
                     color: item.highlighted ? root.theme.tint : root.theme.card
@@ -110,6 +135,7 @@ MallowWindow {
                         Layout.fillWidth: true
                         text: "PID " + item.modelData.pid + " · " + root.stateName(item.modelData.state)
                             + " · " + (item.modelData.rssBytes / 1048576).toFixed(1) + " MiB"
+                            + " · CPU " + root.cpuText(item.modelData.cpuPercent)
                     }
                 }
                 onClicked: {
@@ -121,7 +147,7 @@ MallowWindow {
         MallowLabel {
             theme: root.theme
             Layout.fillWidth: true
-            text: qsTr("읽기 전용 · 공유 메모리는 중복 계산될 수 있습니다.")
+            text: qsTr("CPU: 논리 코어 1개 = 100%. 공유 메모리는 중복 계산될 수 있습니다. 읽기 전용.")
         }
     }
 }

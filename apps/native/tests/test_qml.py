@@ -76,8 +76,8 @@ class QmlTests(unittest.TestCase):
         calls = []
         def reader():
             calls.append(True)
-            return {"rows": [{"pid": 42, "name": "Blender", "state": "S", "rssBytes": 1048576},
-                             {"pid": 43, "name": "Firefox", "state": "R", "rssBytes": 4096}],
+            return {"rows": [{"pid": 42, "name": "Blender", "state": "S", "rssBytes": 1048576, "cpuPercent": 0.0},
+                             {"pid": 43, "name": "Firefox", "state": "R", "rssBytes": 4096, "cpuPercent": 150.0}],
                     "skipped": 0, "limited": False}
         self.load("processes", process_reader=reader)
         for _ in range(50):
@@ -86,6 +86,12 @@ class QmlTests(unittest.TestCase):
             QTest.qWait(20)
         self.assertFalse(self.host.busy)
         self.assertEqual(self.item("processList").property("count"), 2)
+        self.assertEqual(self.host.rows[0]["pid"], 42)
+        self.click("sortCpu")
+        self.assertEqual(self.host.rows[0]["pid"], 43)
+        self.assertEqual(self.host.order, "cpu")
+        self.click("sortMemory")
+        self.assertEqual(self.host.rows[0]["pid"], 42)
         self.item("processSearch").forceActiveFocus()
         QTest.keyClicks(self.window, "Blender")
         QTest.qWait(30)
