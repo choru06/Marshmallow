@@ -23,6 +23,15 @@ Item {
         historyExpanded = false;
         selectedPath = "";
     }
+    Connections {
+        target: panel.captureState
+        function onRecentCapturesChanged() {
+            if (panel.captureState.recentCaptures.length === 0) {
+                panel.selectedPath = "";
+                panel.historyExpanded = false;
+            }
+        }
+    }
     function historyLabel(entry) {
         // Keep the distinguishing timestamp and suffix even in a narrow row.
         return entry.file.replace(/^marshmallow-/, "").replace(/\.png$/, "");
@@ -141,6 +150,7 @@ Item {
                     : "화면 캡처에는 Spectacle이 필요합니다."
             }
             TouchButton {
+                id: recheckButton
                 objectName: "captureRecheck"
                 theme: panel.theme
                 Layout.fillWidth: true
@@ -317,7 +327,7 @@ Item {
                                 theme: panel.theme
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 48
-                                text: panel.historyLabel(modelData)
+                                text: (index + 1) + ". " + panel.historyLabel(modelData)
                                 label: modelData.path
                                 accent: !!panel.selectedCapture && panel.selectedCapture.path === modelData.path
                                 Accessible.role: Accessible.RadioButton
@@ -385,8 +395,8 @@ Item {
                             if (panel.captureState.clearRecent()) {
                                 panel.selectedPath = "";
                                 panel.historyExpanded = false;
-                                const target = panel.captureState.available ? startButton : null;
-                                if (target) target.forceActiveFocus(Qt.TabFocusReason);
+                                const target = panel.captureState.available ? startButton : recheckButton;
+                                if (target.enabled) target.forceActiveFocus(Qt.TabFocusReason);
                             }
                         }
                     }
