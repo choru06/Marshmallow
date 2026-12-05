@@ -36,6 +36,9 @@ class SessionProfileTests(unittest.TestCase):
                 self.assertIn("session_supervisor.py -- ", login)
                 self.assertIn("XDG_CONFIG_HOME=" + str(dest / "config"), login)
                 self.assertIn("Exec=" + str(dest / "login.sh"), (dest / ("marshmallow-" + backend + ".desktop")).read_text())
+                shell_text = (dest / "shell.sh").read_text()
+                self.assertEqual("export MARSHMALLOW_PROFILE_SHORTCUTS=2\n" in shell_text,
+                                 backend != "kwin", "only generated profiles with bindings advertise new shortcuts")
                 for name in ("login.sh", "shell.sh"):
                     subprocess.run(["/bin/sh", "-n", str(dest / name)], check=True)
                     self.assertTrue(os.access(dest / name, os.X_OK))
@@ -114,7 +117,8 @@ class SessionProfileTests(unittest.TestCase):
         def config(backend, fmt="lua"):
             return next(iter(profile.configs(backend, "/tmp/profile", "/tmp/shell", gesture, fmt).values()))
         shortcuts = [("A", "toggleApps"), ("W", "toggleWindows"), ("C", "toggleControls"), ("D", "toggleDock"),
-                     ("N", "toggleNotifications"), ("I", "toggleIsland"), ("L", "lockScreen")]
+                     ("N", "toggleNotifications"), ("I", "toggleIsland"), ("L", "lockScreen"),
+                     ("E", "openFileManager"), ("V", "openClipboard")]
         switches = [("SUPER", "", "next"), ("ALT", "", "next"), ("SUPER", " SHIFT", "previous"), ("ALT", " SHIFT", "previous")]
 
         conf = config("hyprland", "conf")

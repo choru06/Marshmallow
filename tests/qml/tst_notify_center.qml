@@ -21,6 +21,9 @@ Item {
             property var server: null
             property bool tracked: false
             property bool resident: false
+            // What the server and the centre hold: this object, or deliver()'s
+            // view of it that also answers `transient`.
+            property var face: note
             property int urgency: 1
             property string appName: "메신저"
             property string summary: "새 메시지 3개"
@@ -32,9 +35,9 @@ Item {
             property var actions: []
             property int expireCalls: 0
             signal closed()
-            onTrackedChanged: if (tracked && server) server.track(note)
-            function expire() { expireCalls++; closed(); if (server) server.untrack(note); }
-            function dismiss() { closed(); if (server) server.untrack(note); }
+            onTrackedChanged: if (tracked && server) server.track(face)
+            function expire() { expireCalls++; closed(); if (server) server.untrack(face); }
+            function dismiss() { closed(); if (server) server.untrack(face); }
         }
     }
     TestCase {
@@ -50,7 +53,20 @@ Item {
         }
         function deliver(properties) {
             const values = Object.assign({id: root.nextId++, server: server}, properties || {});
-            const note = createTemporaryObject(noteComponent, root, values);
+            // `transient` is a reserved word in QML source, so the double cannot
+            // declare the property Quickshell's notification has. Answer it here.
+            const transient = values.transient === true;
+            delete values.transient;
+            const made = createTemporaryObject(noteComponent, root, values);
+            const note = !transient ? made : new Proxy(made, {
+                get: (target, key) => {
+                    if (key === "transient") return true;
+                    const value = target[key];
+                    return typeof value === "function" && !value.connect ? value.bind(target) : value;
+                },
+                set: (target, key, value) => { target[key] = value; return true; }
+            });
+            made.face = note;
             server.notification(note);
             return note;
         }
@@ -101,6 +117,45 @@ Item {
             urgent.summary = "배터리가 매우 부족합니다";
             compare(center.popups.length, 1, "critical updates still show");
         }
+        function test_ordinary_burst_keeps_critical_popup_visible() {
+            const urgent = deliver({urgency: 2});
+            const normal = [];
+            for (let i = 0; i < 6; ++i) normal.push(deliver());
+            compare(center.popups.length, 4);
+            verify(center.popups[0] === urgent);
+            verify(center.popups[1] === normal[5]);
+            verify(center.popups[2] === normal[4]);
+            verify(center.popups[3] === normal[3]);
+            compare(center.list.length, 7);
+            compare(urgent.expireCalls, 0);
+        }
+        function test_full_critical_stack_keeps_ordinary_history_and_expires_transient() {
+            const urgent = [];
+            for (let i = 0; i < 4; ++i) urgent.push(deliver({urgency: 2}));
+            const normal = deliver();
+            const transient = deliver({transient: true});
+            compare(center.popups.length, 4);
+            verify(center.popups.every(note => urgent.includes(note)));
+            verify(center.list.includes(normal));
+            compare(normal.expireCalls, 0);
+            compare(transient.expireCalls, 1);
+            verify(!center.list.includes(transient));
+            const next = deliver({urgency: 2});
+            verify(center.popups[0] === next);
+            verify(center.list.includes(urgent[0]));
+            compare(urgent[0].expireCalls, 0);
+        }
+        function test_urgency_only_update_respects_quiet_mode() {
+            center.quiet = true;
+            const note = deliver();
+            compare(center.popups.length, 0);
+            note.urgency = 2;
+            tryVerify(() => center.popups.length === 1 && center.popups[0] === note);
+            note.urgency = 1;
+            tryVerify(() => center.popups.length === 0);
+            verify(center.list.includes(note));
+            compare(note.expireCalls, 0);
+        }
         function test_updated_entry_moves_to_the_top_of_history() {
             const older = deliver({summary: "처음"});
             const newer = deliver({summary: "두 번째"});
@@ -109,6 +164,32 @@ Item {
             older.summary = "처음, 고침";
             compare(center.list[0], older);
             compare(center.list.length, 2);
+        }
+        function test_latest_presentation_survives_history_limit() {
+            center.quiet = true;
+            const first = deliver();
+            const second = deliver();
+            for (let i = 0; i < center.historyLimit - 1; i++) deliver();
+            first.summary = "방금 갱신된 내용";
+            // All of this can happen within one wall-clock millisecond.
+            compare(center.list[0], first);
+            center.pruneHistory();
+            compare(center.count, center.historyLimit);
+            compare(first.expireCalls, 0);
+            compare(second.expireCalls, 1);
+            verify(center.list.includes(first));
+            verify(!center.list.includes(second));
+            verify(center.arrivalOrder[second.id] === undefined);
+        }
+        function test_recency_is_independent_of_wall_clock() {
+            center.quiet = true;
+            const first = deliver();
+            const second = deliver();
+            first.body = "updated";
+            // A wall-clock adjustment must not make the latest delivery old.
+            center.arrived = ({[first.id]: 1, [second.id]: 999999});
+            compare(center.list[0], first);
+            compare(center.list[1], second);
         }
         // C15
         function test_numeric_entities_are_decoded() {

@@ -69,6 +69,11 @@ KWin/Wayfire/Labwc/Hyprland/Niri의 실제 세션 로그인, 포털 및 한글 I
 
 Wayfire, Labwc, Hyprland, Niri 프로필에는 Super+Shift+A/W/C/D로 앱/창/제어/독을
 표시하는 명령을 넣었다. 이는 실험 제스처 IPC를 호출하므로 셸의 제스처 설정을 따른다.
+새로 생성한 Wayfire, Labwc, Hyprland(Lua/기존 conf), Niri 프로필에서는
+**Super+E**로 기본 파일 관리자의 홈 폴더를 열고 **Super+V**로 클립보드 기록을 열 수 있다.
+기록이 꺼져 있으면 기록 시작 버튼, 켜져 있으면 검색창에 초점을 준다. 단축키가 기록을 시작하거나
+붙여넣지는 않는다. 쓰는 법에는 새 바인딩을 생성한 프로필에서만 두 단축키를 표시한다.
+기존 프로필은 변경하지 않으므로 새 디렉터리에 생성해 적용하거나 기존 설정을 직접 검토한다.
 KWin은 기존 compositor 단축키/edge 설정을 별도로 검토한다. Wayfire의 주석 처리된
 swipe 예시와 Hyprland trackpad 예시는 충돌이 없는 경우만 활성화한다.
 Niri/Labwc/KWin에서 전역 임의 touchscreen binding을 지원한다고 가정하지 않는다.

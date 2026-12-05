@@ -18,21 +18,49 @@ ColumnLayout {
     // the settings file (data/.../contents/ui/ShellSettings.qml).
     signal openWallpaperSettings()
     spacing: 16
-    // Search results live in the shared provider; a reopened page starts clean.
-    Component.onDestruction: {
+    // A response is only actionable for the query still in the field. The
+    // provider's token invalidation also rejects replies that arrive after abort.
+    readonly property string query: WeatherLogic.safeText(search.text, 80)
+    readonly property bool searchMatches: !!weather && query !== "" && query === weather.searchedQuery
+    readonly property bool canSearch: !!weather && query.length >= 2 && !search.inputMethodComposing
+        && !(searchMatches && weather.searching)
+    readonly property bool canChoose: searchMatches && !search.inputMethodComposing && !weather.searching
+        && !theme.optionsSaving && theme.settingsWritable
+    function clearSearch() {
         if (!weather) return;
         if (typeof weather.abortSearch === "function") weather.abortSearch();
         weather.results = [];
         weather.searchError = "";
         weather.searchedQuery = "";
     }
+    // Editing is local only: no implicit request, including when typing a
+    // Korean syllable. Normalization is the same as the provider's.
+    onQueryChanged: if (weather && query !== weather.searchedQuery
+            && (weather.searchedQuery || weather.searching || weather.results.length || weather.searchError)) clearSearch()
+    Component.onDestruction: clearSearch()
+    function submitSearch() {
+        if (!canSearch) return false;
+        return weather.search(query);
+    }
+    function focusFirstResult() {
+        if (!canChoose) return false;
+        const first = resultRows.itemAt(0);
+        if (!first || !first.enabled) return false;
+        first.forceActiveFocus(Qt.TabFocusReason);
+        return true;
+    }
 
     function chooseLocation(location) {
-        if (!location || !WeatherLogic.validCoordinates(location.latitude, location.longitude)) return false;
-        const name = String(location.label || location.name || "").trim().slice(0, 160);
+        if (!canChoose || !location) return false;
+        // Recheck membership against the current response, not just the
+        // delegate's data: a delegate can outlive a model update briefly.
+        const current = weather.results.find(item => item.id === location.id
+            && item.latitude === location.latitude && item.longitude === location.longitude && item.label === location.label);
+        if (!current || !WeatherLogic.validCoordinates(current.latitude, current.longitude)) return false;
+        const name = String(current.label || current.name || "").trim().slice(0, 160);
         if (!name || typeof theme.setOptions !== "function") return false;
         return theme.setOptions({weatherEnabled: true, weatherLocationName: name,
-            weatherLatitude: location.latitude, weatherLongitude: location.longitude}, "날씨 지역을 저장했습니다.");
+            weatherLatitude: current.latitude, weatherLongitude: current.longitude}, "날씨 지역을 저장했습니다.");
     }
     component Caption: Text {
         Layout.fillWidth: true
@@ -110,7 +138,10 @@ ColumnLayout {
                     selectedTextColor: settings.theme.paper
                     font.family: settings.theme.fontFamily
                     font.pixelSize: settings.theme.typeScale.control
-                    onAccepted: settings.weather.search(text)
+                    onAccepted: settings.submitSearch()
+                    Keys.onDownPressed: event => {
+                        event.accepted = settings.focusFirstResult();
+                    }
                     background: Rectangle {
                         radius: settings.theme.radius
                         color: settings.theme.card
@@ -123,24 +154,25 @@ ColumnLayout {
                     theme: settings.theme
                     baseHeight: 52
                     text: "검색"
-                    enabled: search.text.trim().length >= 2
-                    onClicked: settings.weather.search(search.text)
+                    enabled: settings.canSearch
+                    onClicked: settings.submitSearch()
                 }
             }
             Caption {
                 objectName: "weatherSearchPrivacy"
-                visible: !settings.weather.searching && !settings.weather.searchError && settings.weather.results.length === 0
+                visible: !settings.searchMatches || (!settings.weather.searching && !settings.weather.searchError && settings.weather.results.length === 0)
                 text: "검색어는 Open-Meteo로 전송"
             }
             Caption {
                 objectName: "weatherSearchStatus"
                 visible: text !== ""
-                text: settings.weather.searching ? "지역을 검색하고 있습니다…" : settings.weather.searchError
-                color: settings.weather.searchError ? settings.theme.berry : settings.theme.secondary
-                Accessible.role: settings.weather.searchError ? Accessible.AlertMessage : Accessible.StaticText
+                text: !settings.searchMatches ? "" : settings.weather.searching ? "지역을 검색하고 있습니다…" : settings.weather.searchError
+                color: settings.searchMatches && settings.weather.searchError ? settings.theme.berry : settings.theme.secondary
+                Accessible.role: settings.searchMatches && settings.weather.searchError ? Accessible.AlertMessage : Accessible.StaticText
             }
             Repeater {
-                model: settings.weather.results
+                id: resultRows
+                model: settings.searchMatches ? settings.weather.results : []
                 Button {
                     id: result
                     required property var modelData
@@ -149,10 +181,18 @@ ColumnLayout {
                     implicitHeight: Math.max(64, placeLabel.implicitHeight + 20)
                     leftPadding: 14
                     rightPadding: 14
-                    enabled: !settings.theme.optionsSaving && settings.theme.settingsWritable
+                    enabled: settings.canChoose
                     focusPolicy: Qt.StrongFocus
                     Accessible.name: modelData.label + ", 이 지역의 날씨 사용"
                     onClicked: settings.chooseLocation(modelData)
+                    Keys.onReturnPressed: event => {
+                        event.accepted = true;
+                        if (!event.isAutoRepeat && enabled) click();
+                    }
+                    Keys.onEnterPressed: event => {
+                        event.accepted = true;
+                        if (!event.isAutoRepeat && enabled) click();
+                    }
                     background: PressSurface {
                         theme: settings.theme
                         pressed: result.down

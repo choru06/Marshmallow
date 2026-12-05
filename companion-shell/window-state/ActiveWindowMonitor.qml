@@ -14,6 +14,8 @@ QtObject {
     property var appIds: []
     // Open windows per application ID, for the dock's one or two dots.
     property var appCounts: ({})
+    // Applications with a window that asks for attention.
+    property var attentionIds: []
     property string activeAppId: ""
     property string activeKey: ""
     property int windowRevision: 0
@@ -38,6 +40,8 @@ QtObject {
             const identityChanged = !roles.length || roles.indexOf(TaskManager.AbstractTasksModel.AppId) !== -1
             if (identityChanged)
                 monitor.refreshApps()
+            else if (role.IsDemandingAttention !== undefined && roles.indexOf(role.IsDemandingAttention) !== -1)
+                monitor.refreshAttention()
             const index = activeTask
             if (!index.valid || index.row < first.row || index.row > last.row)
                 return
@@ -92,6 +96,23 @@ QtObject {
             appIds = ids
         if (JSON.stringify(counts) !== JSON.stringify(appCounts))
             appCounts = counts
+        refreshAttention()
+    }
+
+    function refreshAttention() {
+        const role = TaskManager.AbstractTasksModel.IsDemandingAttention
+        const ids = []
+        if (role !== undefined) {
+            for (let row = 0; row < tasks.count; ++row) {
+                if (tasks.data(tasks.makeModelIndex(row), role) !== true)
+                    continue
+                const id = appIdAt(row)
+                if (id && ids.indexOf(id) === -1)
+                    ids.push(id)
+            }
+        }
+        if (ids.join("\n") !== attentionIds.join("\n"))
+            attentionIds = ids
     }
 
     function validRect(rect) {

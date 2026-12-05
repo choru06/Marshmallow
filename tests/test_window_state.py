@@ -40,6 +40,7 @@ class AbstractTasksModel(QObject):
         IsMinimized = 261
         ScreenGeometry = 262
         Caption = 263
+        IsDemandingAttention = 264
 
     QEnum(Roles)
 
@@ -234,6 +235,24 @@ class WindowStateTests(unittest.TestCase):
         self.assertTrue(self.monitor.property("expanded"))
         self.assertTrue(self.monitor.property("fullscreen"))
         self.assertEqual(self.ids(), ["org.kde.kate", "org.kde.konsole"])
+
+    def test_attention_follows_only_its_own_role(self):
+        self.tasks.reset_rows(["org.kde.kate", "org.kde.konsole", "org.kde.konsole"], active=0)
+        self.assertEqual(self.monitor.property("attentionIds").toVariant(), [])
+        self.tasks.change(1, {ROLE.IsDemandingAttention: True})
+        self.tasks.change(2, {ROLE.IsDemandingAttention: True})
+        self.assertEqual(self.monitor.property("attentionIds").toVariant(), ["org.kde.konsole"])
+        self.tasks.read_roles.clear()
+        self.tasks.change(0, {ROLE.Caption: "not read by the shell"})
+        self.assertEqual(self.tasks.read_roles, [])
+        self.tasks.change(1, {ROLE.IsDemandingAttention: False})
+        self.assertEqual(self.monitor.property("attentionIds").toVariant(), ["org.kde.konsole"])
+        self.tasks.change(2, {ROLE.IsDemandingAttention: False})
+        self.assertEqual(self.monitor.property("attentionIds").toVariant(), [])
+        self.tasks.change(0, {ROLE.IsDemandingAttention: True})
+        self.assertEqual(self.monitor.property("attentionIds").toVariant(), ["org.kde.kate"])
+        self.tasks.reset_rows([])
+        self.assertEqual(self.monitor.property("attentionIds").toVariant(), [])
 
     def test_reset_clears_running_apps_and_active_state(self):
         self.tasks.reset_rows(["org.kde.kate"], active=0)

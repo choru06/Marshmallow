@@ -10,19 +10,16 @@ Scope {
     // Do not disturb: keep notifications in the list but show no popup, except critical ones.
     property bool quiet: false
     readonly property var tracked: server.trackedNotifications.values.slice()
-    // Newest first. An entry its app updated in place moves up with its new time.
-    readonly property var list: {
-        const notes = tracked.filter(note => !note.transient).reverse();
-        const times = arrived;
-        const order = notes.map((note, index) => ({note: note, index: index, at: times[note.id] || 0}));
-        order.sort((a, b) => (b.at - a.at) || (a.index - b.index));
-        return order.map(item => item.note);
-    }
+    // Newest presentation first, including in-place updates.
+    readonly property var list: Policy.historyNewestFirst(tracked, arrivalOrder)
     readonly property int count: list.length
     readonly property int historyLimit: 100
     property var popups: []
     // When each notification arrived, by its ID.
     property var arrived: ({})
+    // Separate the display age from the ordering/confirmation revision.
+    property var arrivalOrder: ({})
+    property double nextArrival: 0
     onQuietChanged: if (quiet) suppressOrdinaryPopups()
     onTrackedChanged: Qt.callLater(pruneHistory)
     function suppressOrdinaryPopups() {
@@ -36,9 +33,10 @@ Scope {
     function pruneHistory() {
         const live = server.trackedNotifications.values.slice();
         popups = popups.filter(note => live.includes(note));
-        for (const note of Policy.expiredHistory(live, popups, historyLimit, NotificationUrgency.Critical))
+        for (const note of Policy.expiredHistory(live, popups, historyLimit, NotificationUrgency.Critical, arrivalOrder))
             note.expire();
         arrived = Policy.retainedTimes(server.trackedNotifications.values, arrived);
+        arrivalOrder = Policy.retainedTimes(server.trackedNotifications.values, arrivalOrder);
     }
     function age(note, now) {
         const since = arrived[note.id];
@@ -53,21 +51,18 @@ Scope {
     // A new notification, or one whose app replaced its text: it becomes the
     // newest entry and pops up again unless do-not-disturb holds it back.
     function present(note) {
+        const order = Object.assign({}, arrivalOrder);
+        order[note.id] = ++nextArrival;
+        arrivalOrder = order;
         const times = Object.assign({}, arrived);
         times[note.id] = Date.now();
         arrived = times;
-        if (!quiet || note.urgency === NotificationUrgency.Critical) {
-            // A card already on screen keeps its place and reading time; its text follows the note.
-            if (popups.indexOf(note) < 0) {
-                const previous = popups;
-                popups = [note].concat(popups).slice(0, 4);
-                for (const old of previous) {
-                    if (!popups.includes(old) && server.trackedNotifications.values.includes(old) && old.transient)
-                        old.expire();
-                }
-            }
-        } else if (note.transient) {
-            note.expire();
+        const plan = Policy.popupPlan(popups, note, 4, NotificationUrgency.Critical, quiet);
+        // Keep existing delegates and reading time when the order is unchanged.
+        if (plan.retained.length !== popups.length || plan.retained.some((item, index) => item !== popups[index]))
+            popups = plan.retained;
+        for (const old of plan.expire) {
+            if (server.trackedNotifications.values.includes(old)) old.expire();
         }
         Qt.callLater(pruneHistory);
     }
@@ -114,6 +109,9 @@ Scope {
             // new signal from the server: the same object only changes its text.
             note.summaryChanged.connect(() => center.noteUpdated(note));
             note.bodyChanged.connect(() => center.noteUpdated(note));
+            // Urgency can change without new text. Defer until the service has
+            // finished updating its properties (expiry can destroy the note).
+            note.urgencyChanged.connect(() => Qt.callLater(() => center.noteUpdated(note)));
             center.present(note);
         }
     }
