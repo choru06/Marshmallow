@@ -347,7 +347,10 @@ MallowWindow {
                             id: listMotion
                             objectName: "notesListMotion"
                             theme: root.theme
-                            active: pane.visible && (!pane.compact || !pane.detailSelected)
+                            // The adaptive slot already animates compact
+                            // list/detail changes; this only replays the
+                            // list for notes/trash switches.
+                            active: pane.visible
                         }
                         ListView {
                             id: list

@@ -439,6 +439,28 @@ class QmlTests(unittest.TestCase):
         self.assertLessEqual(self.host.theme["pageFadeMs"], 120)
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_notes_compact_back_animates_only_the_navigation_slot(self):
+        from PySide6.QtCore import QObject
+        self.load("notes", reduced_motion=False, motion_settings={"speed": 0.5})
+        nav = self.window.findChild(QObject, "adaptiveNavigationMotion")
+        listing = self.window.findChild(QObject, "notesListMotion")
+        self.click("newNote")
+        QTest.qWait(1200)
+        self.click("backToNotes")
+        QTest.qWait(40)
+        # The slot already carries the page entry; the list must not stack a
+        # second entry pose on top of it.
+        self.assertTrue(nav.property("running"))
+        self.assertFalse(listing.property("running"))
+        QTest.qWait(1200)
+        # Switching between notes and trash still replays the list itself.
+        self.click("trashTab")
+        QTest.qWait(40)
+        self.assertTrue(listing.property("running"))
+        self.assertFalse(nav.property("running"))
+        QTest.qWait(1200)
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_page_reversal_keeps_pose_and_dialog_exit_is_modal(self):
         from PySide6.QtCore import QObject, QMetaObject
         self.load("gallery", reduced_motion=False, motion_settings={"speed": 0.5})
