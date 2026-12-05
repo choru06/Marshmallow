@@ -273,3 +273,38 @@ function contrast(front, back, opacityText) {
             compositeRgb: composite, compositeHex: rgbColor.apply(null, composite.map(Math.round)).hex,
             roundedBoundary: roundedBoundary};
 }
+
+// Suggest a passing 8-bit shade, keeping the background and opacity fixed.
+// Along either RGB path to black/white, luminance is monotonic. Starting
+// below AA, the passing suffix (if any) can be found with a binary search.
+// This is a two-path correction, not a perceptual nearest-color optimizer.
+function suggestContrast(front, back, opacityText) {
+    var original = color(front), current = contrast(front, back, opacityText);
+    if (!current.ok) return current;
+    if (current.aa) return {ok: true, changed: false, hex: original.hex, text: current.text, value: current.value};
+    var best = null;
+    for (var endpoint of [0, 255]) {
+        var at = function(step) {
+            return rgbColor.apply(null, original.rgb.map(function(channel) {
+                return Math.round(channel + (endpoint - channel) * step / 255);
+            }));
+        };
+        var passing = function(shade) { return contrast(shade.hex, back, opacityText).aa; };
+        if (!passing(at(255))) continue;
+        var low = 0, high = 255;
+        while (high - low > 1) {
+            var middle = Math.floor((low + high) / 2);
+            if (passing(at(middle))) high = middle;
+            else low = middle;
+        }
+        var shade = at(high);
+        var distance = shade.rgb.reduce(function(sum, channel, i) {
+            return sum + Math.pow(channel - original.rgb[i], 2);
+        }, 0);
+        var corrected = contrast(shade.hex, back, opacityText);
+        if (corrected.aa && (!best || distance < best.distance))
+            best = {ok: true, changed: true, hex: shade.hex, text: corrected.text,
+                    value: corrected.value, distance: distance};
+    }
+    return best || failure("현재 불투명도에서는 일반 글자 AA 대비를 충족할 수 없습니다. 불투명도를 높여 보세요.");
+}

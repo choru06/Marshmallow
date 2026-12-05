@@ -15,12 +15,12 @@ ToolPage {
     readonly property var backgroundColor: MathTools.color(backHex.text)
     readonly property var rgba: MathTools.rgba(foreground ? foreground.hex : "", opacityField.text)
     readonly property var result: MathTools.contrast(foreground ? foreground.hex : "", backHex.text, opacityField.text)
+    readonly property var suggestion: result.ok && !result.aa
+        ? MathTools.suggestContrast(foreground.hex, backHex.text, opacityField.text) : null
     readonly property string colorError: mode === "rgb" ? "RGB는 0~255 사이의 정수로 입력하세요."
         : mode === "hsl" ? "H에는 각도, S와 L에는 0~100 사이의 숫자를 입력하세요."
         : "글자 색은 #RGB 또는 #RRGGBB 형식으로 입력하세요."
-    function switchMode(next) {
-        if (next === mode || !["hex", "rgb", "hsl"].includes(next)) return;
-        const current = foreground;
+    function writeForeground(current, next) {
         // Do not replace an invalid edit with a stale, apparently valid color.
         if (next === "hex") frontHex.text = current ? current.hex : "";
         else if (next === "rgb") {
@@ -33,7 +33,21 @@ ToolPage {
             saturation.text = current ? MathTools.format(current.hsl[1]) : "";
             lightness.text = current ? MathTools.format(current.hsl[2]) : "";
         }
+    }
+    function switchMode(next) {
+        if (next === mode || !["hex", "rgb", "hsl"].includes(next)) return;
+        writeForeground(foreground, next);
         mode = next;
+    }
+    function applySuggestion() {
+        const candidate = suggestion;
+        if (!candidate || !candidate.ok || !candidate.changed) return;
+        const corrected = MathTools.color(candidate.hex);
+        if (!corrected) return;
+        writeForeground(corrected, mode);
+        // The action disappears when AA passes; return focus to the edited field.
+        const field = mode === "hex" ? frontHex : mode === "rgb" ? red : hue;
+        field.forceActiveFocus(Qt.TabFocusReason);
     }
 
     ToolChoice {
@@ -146,6 +160,25 @@ ToolPage {
         text: tool.result.ok ? "일반 글자 AA " + (tool.result.aa ? "충족" : "미달")
             + " · 큰 글자 AA " + (tool.result.large ? "충족" : "미달")
             + " · AAA " + (tool.result.aaa ? "충족" : "미달") : ""
+    }
+    ToolLabel {
+        objectName: "colorContrastSuggestion"
+        theme: tool.theme
+        visible: tool.suggestion !== null
+        text: !tool.suggestion ? "" : tool.suggestion.ok
+            ? "일반 글자 AA 추천 · " + tool.suggestion.hex + " · " + tool.suggestion.text
+                + "\n배경과 불투명도는 그대로 유지합니다."
+            : tool.suggestion.error
+    }
+    TouchButton {
+        objectName: "applyColorContrastSuggestion"
+        theme: tool.theme
+        Layout.fillWidth: true
+        visible: !!tool.suggestion && tool.suggestion.ok && tool.suggestion.changed
+        enabled: visible
+        text: "추천 글자 색 적용"
+        label: visible ? text + ", " + tool.suggestion.hex : text
+        onClicked: tool.applySuggestion()
     }
     ToolLabel {
         objectName: "colorRoundingNotice"
