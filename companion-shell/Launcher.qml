@@ -145,7 +145,12 @@ ColumnLayout {
     readonly property var fileQuery: !settingsSearching && typeof stateModel.openFilePlace === "function"
         ? Logic.fileQuery(search.text) : null
     readonly property bool fileSearching: fileQuery !== null
-    readonly property bool navigationSearching: settingsSearching || fileSearching
+    readonly property var windowQuery: !settingsSearching && !fileSearching ? Logic.windowQuery(search.text) : null
+    readonly property bool windowSearching: windowQuery !== null
+    readonly property var windowMonitor: stateModel.standaloneMonitor === true ? stateModel.taskMonitor : null
+    readonly property bool windowSearchReady: !!windowMonitor && windowMonitor.ready === true && windowMonitor.canActivate === true
+    readonly property bool windowSearchBusy: windowSearchReady && windowMonitor.actionBusy === true
+    readonly property bool navigationSearching: settingsSearching || fileSearching || windowSearching
     readonly property var ranking: navigationSearching ? [] : Logic.ranked(searchIndex, search.text, searching ? "" : category)
     readonly property var entries: ranking.map(result => result.entry)
     // The best app is named exactly or by its beginning ("li" → LibreOffice).
@@ -279,7 +284,34 @@ ColumnLayout {
     //   words ("날씨 정보"), or a prefix of three characters or more ("cal").
     // A one-syllable keyword ("비", "눈", "창", "색") counts only as the whole word:
     // "비디오" or "창원" are not about the weather or windows.
+    function activateWindowResult(row, monitor, epoch, query) {
+        // Do not activate an old result after a query, session or title change.
+        if (!windowSearching || windowQuery !== query || stateModel.page !== "apps"
+                || !windowSearchReady || windowSearchBusy || windowMonitor !== monitor
+                || monitor.observedEpoch !== epoch) return false;
+        const current = Array.from(monitor.windows || []).find(candidate => candidate.id === row.id);
+        if (!Logic.sameWindowTarget(row, current)) return false;
+        if (!monitor.windowAction("activate", current.id, stateModel)) {
+            if (typeof stateModel.showNotice === "function")
+                stateModel.showNotice("창 전환을 시작할 수 없습니다. 다시 시도하세요.");
+            return false;
+        }
+        stateModel.page = "";
+        return true;
+    }
     readonly property var actions: {
+        if (windowSearching) {
+            if (!windowSearchReady) return [];
+            const monitor = windowMonitor;
+            const epoch = monitor.observedEpoch;
+            const query = windowQuery;
+            return Logic.windowMatches(monitor.windows, query).map(row => ({
+                label: row.title || row.appId || qsTr("제목 없는 창"),
+                hint: row.appId || "",
+                symbol: "preferences-system-windows", exact: true, windowResult: true,
+                run: () => library.activateWindowResult(row, monitor, epoch, query)
+            }));
+        }
         if (settingsSearching) return Logic.settingMatches(settingQuery, settingFeatures).map(settingAction);
         if (fileSearching) return Logic.filePlaceMatches(fileQuery).map(place => ({
             label: place.name, hint: qsTr("기본 파일 관리자에서 열기"), symbol: "home", exact: true,
@@ -411,7 +443,8 @@ ColumnLayout {
     readonly property bool showEnterTarget: search.activeFocus && enterTarget !== ""
     function runEnterTarget() {
         if (enterTarget === "answer") sum.clicked();
-        else if (enterTarget === "action" && (!fileSearching || stateModel.filePlaceBusy !== true)) actions[0].run();
+        else if (enterTarget === "action" && (!fileSearching || stateModel.filePlaceBusy !== true)
+                && !windowSearchBusy) actions[0].run();
         else if (enterTarget === "app") launch(entries[0]);
         else if (enterTarget === "setting") settingRows[0].run();
     }
@@ -716,6 +749,7 @@ ColumnLayout {
             Text {
                 Layout.fillWidth: true
                 text: act.modelData.label
+                textFormat: Text.PlainText
                 elide: Text.ElideRight
                 color: actFace.foreground
                 font.family: library.theme.fontFamily
@@ -727,6 +761,9 @@ ColumnLayout {
             Text {
                 visible: text !== ""
                 text: act.modelData.hint
+                textFormat: Text.PlainText
+                Layout.maximumWidth: act.modelData.windowResult === true ? Math.max(0, act.width * 0.30) : implicitWidth
+                elide: Text.ElideRight
                 color: library.theme.secondary
                 font.family: library.theme.fontFamily
                 font.variableAxes: library.theme.fontAxes(Font.Normal)
@@ -849,7 +886,8 @@ ColumnLayout {
             Accessible.name: library.settingsMode ? "설정 검색" : "앱 검색"
             Accessible.description: (library.settingsMode ? "설정 이름을 입력하세요. Esc로 앱 검색으로 돌아갑니다. "
                 : "앱 이름이나 키워드를 입력하세요. " + (typeof library.stateModel.openFilePlace === "function"
-                    ? "파일:을 입력하면 파일 위치를 찾습니다. " : "")) + "아래 방향키로 검색 결과에 이동합니다."
+                    ? "파일:을 입력하면 파일 위치를 찾습니다. " : "")
+                    + (library.windowSearchReady ? "창:을 입력하면 열린 창을 찾습니다. " : "")) + "아래 방향키로 검색 결과에 이동합니다."
             font.family: library.theme.fontFamily
             font.variableAxes: library.theme.fontAxes(Font.Normal)
             font.pixelSize: library.theme.typeScale.body
@@ -976,7 +1014,7 @@ ColumnLayout {
     Flickable {
         id: filterStrip
         objectName: "categoryStrip"
-        visible: !library.fileSearching
+        visible: !library.fileSearching && !library.windowSearching
         Layout.fillWidth: true
         Layout.preferredHeight: 58
         contentWidth: filters.implicitWidth
@@ -992,6 +1030,16 @@ ColumnLayout {
             id: filters
             y: 2
             spacing: 4
+            TouchButton {
+                objectName: "findWindows"
+                theme: library.theme
+                visible: library.windowSearchReady && !library.settingsSearching
+                text: "창 찾기"
+                label: "열린 창 검색"
+                plain: true
+                curve: height / 2
+                onClicked: library.replaceSearch("창:")
+            }
             Repeater {
                 id: categoryButtons
                 model: library.categories
@@ -1090,7 +1138,21 @@ ColumnLayout {
         font.pixelSize: library.theme.typeScale.caption
         Accessible.role: Accessible.StaticText
     }
-    // Browsing settings or file places can list more rows than fit.
+    Text {
+        objectName: "windowSearchStatus"
+        visible: library.windowSearching
+        Layout.fillWidth: true
+        text: !library.windowSearchReady ? qsTr("이 세션에서 창 전환을 사용할 수 없습니다.")
+            : library.windowSearchBusy ? qsTr("앞선 창 작업을 마친 뒤 다시 시도하세요.")
+            : qsTr("열린 창 %1개").arg(library.actions.length)
+        textFormat: Text.PlainText
+        wrapMode: Text.Wrap
+        color: library.theme.secondary
+        font.family: library.theme.fontFamily
+        font.pixelSize: library.theme.typeScale.caption
+        Accessible.role: Accessible.StaticText
+    }
+    // Browsing settings, file places or open windows can list more rows than fit.
     Flickable {
         id: actionScroll
         objectName: "actionScroll"
@@ -1122,7 +1184,7 @@ ColumnLayout {
                 ResultRow {
                     id: actionRow
                     objectName: "quickAction-" + index
-                    enabled: !library.fileSearching || library.stateModel.filePlaceBusy !== true
+                    enabled: (!library.fileSearching || library.stateModel.filePlaceBusy !== true) && !library.windowSearchBusy
                     enterTarget: library.showEnterTarget && library.enterTarget === "action" && index === 0
                     Keys.onUpPressed: library.focusResult(library.resultRows().indexOf(actionRow) - 1)
                     Keys.onDownPressed: library.focusResult(library.resultRows().indexOf(actionRow) + 1)
@@ -1562,7 +1624,8 @@ ColumnLayout {
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
                 visible: library.noResults
-                text: library.fileSearching ? "맞는 파일 위치가 없습니다."
+                text: library.windowSearching ? (library.windowSearchReady ? "맞는 열린 창이 없습니다." : "창 전환을 사용할 수 없습니다.")
+                    : library.fileSearching ? "맞는 파일 위치가 없습니다."
                     : library.settingsMode ? "맞는 설정이 없습니다." : "검색 결과가 없습니다."
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
@@ -1590,7 +1653,7 @@ ColumnLayout {
                 objectName: "noResultsClear"
                 theme: library.theme
                 text: "검색어 지우기"
-                onClicked: library.replaceSearch(library.fileSearching ? "파일:" : "")
+                onClicked: library.replaceSearch(library.windowSearching ? "창:" : library.fileSearching ? "파일:" : "")
                 Keys.onUpPressed: library.focusResult(-1)
                 Keys.onRightPressed: if (findSettingButton.visible) findSettingButton.forceActiveFocus(Qt.TabFocusReason)
             }
@@ -1599,7 +1662,7 @@ ColumnLayout {
                 objectName: "noResultsSettings"
                 theme: library.theme
                 text: "설정에서 찾기"
-                visible: !library.settingsMode && !library.fileSearching
+                visible: !library.settingsMode && !library.fileSearching && !library.windowSearching
                 onClicked: library.findInSettings()
                 Keys.onUpPressed: library.focusResult(-1)
                 Keys.onLeftPressed: clearSearchButton.forceActiveFocus(Qt.TabFocusReason)
