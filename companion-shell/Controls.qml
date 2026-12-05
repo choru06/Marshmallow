@@ -329,6 +329,7 @@ Item {
     property bool moreExpanded: false
     property bool infoExpanded: false
     property bool recentFilesExpanded: false
+    property bool defaultAppsExpanded: false
     property var storageSpace: null
     property string storageMessage: ""
     property bool storageAccept: false
@@ -486,6 +487,7 @@ Item {
         diagnosticMessage = "";
         infoExpanded = false;
         recentFilesExpanded = false;
+        defaultAppsExpanded = false;
         editingShortcuts = false;
         timerCard.optionsOpen = false;
     }
@@ -1356,7 +1358,9 @@ Item {
                     visible: !!controls.stateModel.notify || controls.dnd !== null
                     text: "방해 금지"
                     symbol: "moon"
-                    on: controls.stateModel.quiet === true
+                    // Allow a second tap to reverse the still-pending choice.
+                    on: controls.stateModel.notify && controls.theme.editingOptions
+                        ? controls.theme.editingOptions.doNotDisturb === true : controls.stateModel.quiet === true
                     status: on ? "알림 숨김" : "꺼짐"
                     onClicked: controls.stateModel.notify ? controls.theme.setOption("doNotDisturb", !on)
                                                           : controls.stateModel.runAction("dnd", on ? "off" : "on")
@@ -2264,6 +2268,175 @@ Item {
                 RecentFilesCard {
                     theme: controls.theme
                     requested: controls.visible && controls.recentFilesExpanded
+                }
+            }
+
+            DisclosureRow {
+                id: defaultAppsToggle
+                objectName: "defaultAppsToggle"
+                visible: controls.stateModel.standaloneMode === true
+                text: qsTr("기본 앱과 연결 프로그램")
+                label: text
+                symbol: "apps"
+                expanded: controls.defaultAppsExpanded
+                onClicked: controls.defaultAppsExpanded = !controls.defaultAppsExpanded
+            }
+            Reveal {
+                expanded: controls.defaultAppsExpanded && defaultAppsToggle.visible
+                opener: () => { controls.defaultAppsExpanded = true; }
+                Group {
+                    id: associations
+                    objectName: "defaultAppsCard"
+                    theme: controls.theme
+                    readonly property bool requested: controls.visible && controls.defaultAppsExpanded && defaultAppsToggle.visible
+                    property int generation: 0
+                    property string mime: "x-scheme-handler/https"
+                    property var snapshot: null
+                    property string chosen: ""
+                    property string message: ""
+                    readonly property var types: [
+                        {id:"x-scheme-handler/https", label:qsTr("웹 링크 (HTTPS)")},
+                        {id:"x-scheme-handler/http", label:qsTr("웹 링크 (HTTP)")},
+                        {id:"x-scheme-handler/mailto", label:qsTr("이메일 링크")},
+                        {id:"inode/directory", label:qsTr("폴더")},
+                        {id:"application/pdf", label:qsTr("PDF 문서")},
+                        {id:"text/plain", label:qsTr("일반 텍스트")},
+                        {id:"image/jpeg", label:qsTr("JPEG 이미지")},
+                        {id:"image/png", label:qsTr("PNG 이미지")},
+                        {id:"audio/mpeg", label:qsTr("MP3 오디오")},
+                        {id:"video/mp4", label:qsTr("MP4 동영상")}
+                    ]
+                    function validApp(row) {
+                        return row && typeof row.id === "string" && /^[A-Za-z0-9_][A-Za-z0-9_.+-]{0,247}\.desktop$/.test(row.id)
+                            && typeof row.label === "string" && row.label.length > 0 && row.label.length <= 320
+                            && !/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(row.label);
+                    }
+                    function validSnapshot(value) {
+                        return value && value.mime === mime && (value.current === null || validApp(value.current))
+                            && Array.isArray(value.apps) && value.apps.length <= 100
+                            && value.apps.every(validApp) && new Set(value.apps.map(row => row.id)).size === value.apps.length;
+                    }
+                    function refresh() {
+                        if (!requested || associationRequest.running) return false;
+                        snapshot = null;
+                        chosen = "";
+                        message = qsTr("확인하는 중입니다.");
+                        associationRequest.generation = generation;
+                        associationRequest.kind = "read";
+                        if (associationRequest.start(["python3", "-B", Quickshell.shellPath("bridge.py"), "default-app", mime])) return true;
+                        message = qsTr("기본 앱을 확인하지 못했습니다. 다시 시도하세요.");
+                        return false;
+                    }
+                    function selectType(value) {
+                        if (!requested || associationRequest.running || value === mime || !types.some(row => row.id === value)) return;
+                        mime = value;
+                        generation++;
+                        refresh();
+                    }
+                    function apply() {
+                        if (!requested || associationRequest.running || !snapshot || !chosen
+                                || !snapshot.apps.some(row => row.id === chosen)) return false;
+                        const current = snapshot.current ? snapshot.current.id : "";
+                        if (chosen === current) return false;
+                        associationRequest.generation = generation;
+                        associationRequest.kind = "write";
+                        associationRequest.expected = chosen;
+                        message = qsTr("변경하는 중입니다.");
+                        if (associationRequest.start(["python3", "-B", Quickshell.shellPath("bridge.py"), "set-default-app", mime, chosen, current])) return true;
+                        message = qsTr("변경을 시작하지 못했습니다. 다시 시도하세요.");
+                        return false;
+                    }
+                    onRequestedChanged: {
+                        generation++;
+                        snapshot = null;
+                        chosen = "";
+                        message = "";
+                        if (requested && !associationRequest.running) refresh();
+                    }
+                    BridgeProcess {
+                        id: associationRequest
+                        objectName: "defaultAppsRequest"
+                        timeoutMs: 10000
+                        property int generation: -1
+                        property string kind: ""
+                        property string expected: ""
+                        onFinished: result => {
+                            if (!associations.requested) return;
+                            if (generation !== associations.generation) {
+                                Qt.callLater(associations.refresh);
+                                return;
+                            }
+                            associations.chosen = "";
+                            if (!result.ok || !associations.validSnapshot(result.value)
+                                    || (kind === "write" && (!result.value.current || result.value.current.id !== expected))) {
+                                associations.snapshot = null;
+                                associations.message = result.message || qsTr("기본 앱을 확인하지 못했습니다. 새로 고침하세요.");
+                                return;
+                            }
+                            associations.snapshot = result.value;
+                            associations.message = kind === "write" ? qsTr("기본 앱을 변경했습니다.")
+                                : result.value.apps.length ? "" : qsTr("선택할 수 있는 연결 프로그램이 없습니다.");
+                        }
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.margins: 12
+                        spacing: 8
+                        ToolLabel {
+                            theme: controls.theme
+                            text: qsTr("파일 형식이나 링크별로 기본 앱을 지정합니다. 다른 형식은 변경하지 않습니다.")
+                        }
+                        ToolChoice {
+                            objectName: "defaultAppType"
+                            theme: controls.theme
+                            label: qsTr("파일 형식 또는 링크")
+                            model: associations.types
+                            currentIndex: associations.types.findIndex(row => row.id === associations.mime)
+                            enabled: associations.requested && !associationRequest.running
+                            onActivated: associations.selectType(currentValue)
+                        }
+                        ToolLabel {
+                            objectName: "defaultAppCurrent"
+                            theme: controls.theme
+                            text: !associations.snapshot ? qsTr("현재 기본 앱: 확인되지 않음")
+                                : associations.snapshot.current ? qsTr("현재 기본 앱: %1 (%2)").arg(associations.snapshot.current.label).arg(associations.snapshot.current.id)
+                                : qsTr("현재 기본 앱: 지정되지 않음")
+                        }
+                        ToolChoice {
+                            objectName: "defaultAppChoice"
+                            theme: controls.theme
+                            label: qsTr("연결 프로그램 선택")
+                            model: [{id:"", label:qsTr("연결 프로그램 선택")}].concat(associations.snapshot
+                                ? associations.snapshot.apps.map(row => ({id:row.id, label:row.label + " (" + row.id + ")"})) : [])
+                            currentIndex: Math.max(0, model.findIndex(row => row.id === associations.chosen))
+                            enabled: associations.requested && !associationRequest.running && !!associations.snapshot && associations.snapshot.apps.length > 0
+                            onActivated: associations.chosen = currentValue
+                        }
+                        TouchButton {
+                            objectName: "defaultAppApply"
+                            theme: controls.theme
+                            Layout.fillWidth: true
+                            text: qsTr("선택한 앱을 기본으로 지정")
+                            enabled: associations.requested && !associationRequest.running && !!associations.snapshot
+                                && associations.chosen !== "" && (!associations.snapshot.current || associations.chosen !== associations.snapshot.current.id)
+                            onClicked: associations.apply()
+                        }
+                        TouchButton {
+                            objectName: "defaultAppRefresh"
+                            theme: controls.theme
+                            Layout.fillWidth: true
+                            text: qsTr("새로 고침")
+                            enabled: associations.requested && !associationRequest.running
+                            onClicked: associations.refresh()
+                        }
+                        ToolLabel {
+                            objectName: "defaultAppMessage"
+                            theme: controls.theme
+                            visible: associations.message !== ""
+                            text: associations.message
+                            Accessible.role: Accessible.AlertMessage
+                        }
+                    }
                 }
             }
 
