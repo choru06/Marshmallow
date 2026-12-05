@@ -349,3 +349,27 @@ test('trash navigation uses whole normalized aliases only', () => {
     for (const query of ['휴지','휴지통 비우기','trash empty','trash:/','/home/trash','설정: 휴지통',''])
         assert.equal(logic.isTrashQuery(query),false);
 });
+
+
+test('recent file search is explicit, separate from places, and preserves literal queries', () => {
+    assert.equal(logic.recentFileQuery('최근 파일: 한글 Ｂｌｅｎｄｅｒ'), '한글 Blender');
+    assert.equal(logic.recentFileQuery('ＲＥＣＥＮＴ ＦＩＬＥＳ： a[1].blend'), 'a[1].blend');
+    assert.equal(logic.recentFileQuery('최근 파일:'), '');
+    for (const input of ['파일: 문서', 'recent files', '설정: 최근 파일', 'blender', ''])
+        assert.equal(logic.recentFileQuery(input), null);
+    assert.equal(logic.fileQuery('최근 파일: model'), null);
+});
+
+test('recent results reject malformed or duplicate rows and nonlocal or unsafe URIs', () => {
+    const row = {id: 'a'.repeat(64), name: '한글.blend', folder: '/home/user', canOpen: true};
+    assert.equal(logic.validRecentRows([row]), true);
+    assert.equal(logic.validRecentRows([]), true);
+    for (const rows of [null, [row, row], [{...row, id: '--help'}], [{...row, canOpen: 'true'}],
+        [{...row, folder: 'relative'}], [{...row, name: ''}]])
+        assert.equal(logic.validRecentRows(rows), false);
+    for (const uri of ['file:///home/user/a%20%23.blend', 'file:///home/user'])
+        assert.equal(logic.validRecentUri(uri), true);
+    for (const uri of ['https://example.org/a', 'file://remote/a', 'file:////remote/a', 'file:///a/../b',
+        'file:///a/%2e%2e/b', 'file:///a%00', 'file:///a%ZZ', 'file:///a?x', 'file:///a#x'])
+        assert.equal(logic.validRecentUri(uri), false);
+});

@@ -195,6 +195,81 @@ Item {
             tryCompare(grid, "count", 1);
             compare(launcher.enterTarget, "app");
         }
+        function finishRecent(result, code) {
+            const request = findChild(launcher, "launcherRecentRequest");
+            const worker = findChild(request, "bridgeWorker");
+            verify(worker.running);
+            worker.stdout.text = JSON.stringify(result);
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(code, 0);
+            tryVerify(() => !request.running);
+        }
+        function test_recent_file_search_is_explicit_and_opens_selected_file() {
+            launcher.settingsMode = false;
+            model.standaloneMode = true;
+            fixture.width = 320;
+            fixture.height = 420;
+            let opened = "";
+            launcher.openRecentUri = uri => { opened = uri; return true; };
+            const request = findChild(launcher, "launcherRecentRequest");
+            search.text = "blender";
+            verify(!request.running);
+            search.text = "최근 파일";
+            search.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            tryCompare(launcher, "recentSearching", true);
+            compare(launcher.recentQuery, "");
+            verify(!request.running);
+            search.text = "최근 파일: 한글";
+            tryVerify(() => request.running);
+            compare(findChild(request, "bridgeWorker").command.slice(-2), ["search", "한글"]);
+            const row = {id: "a".repeat(64), name: "한글.blend", folder: "/home/user/Documents", canOpen: true};
+            finishRecent({ok:true, value:{rows:[row]}}, 0);
+            tryCompare(launcher, "enterTarget", "action");
+            compare(launcher.actions[0].label, row.name);
+            const action = findChild(launcher, "quickAction-0");
+            verify(action.height >= 48);
+            verify(action.width <= fixture.width);
+            search.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            tryVerify(() => action.activeFocus);
+            keyClick(Qt.Key_Return);
+            verify(request.running);
+            compare(findChild(request, "bridgeWorker").command.slice(-4), ["resolve-search", row.id, "file", "한글"]);
+            finishRecent({ok:true, value:{uri:"file:///home/user/Documents/test.blend"}}, 0);
+            compare(opened, "file:///home/user/Documents/test.blend");
+            compare(model.page, "");
+        }
+        function test_recent_file_search_discards_stale_search_and_open_replies() {
+            launcher.settingsMode = false;
+            model.standaloneMode = true;
+            let opened = "";
+            launcher.openRecentUri = uri => { opened = uri; return true; };
+            const request = findChild(launcher, "launcherRecentRequest");
+            search.text = "최근 파일: old";
+            tryVerify(() => request.running);
+            const old = {id:"a".repeat(64), name:"old.blend", folder:"/home/user", canOpen:true};
+            const current = {id:"b".repeat(64), name:"new.sh", folder:"/home/user", canOpen:false};
+            search.text = "최근 파일: new";
+            finishRecent({ok:true, value:{rows:[old]}}, 0);
+            compare(launcher.recentRows.length, 0);
+            tryVerify(() => request.running);
+            compare(findChild(request, "bridgeWorker").command.slice(-2), ["search", "new"]);
+            finishRecent({ok:true, value:{rows:[current]}}, 0);
+            compare(launcher.recentRows.length, 1);
+            compare(launcher.actions[0].hint, "폴더 열기 · /home/user");
+            search.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(request.running);
+            compare(findChild(request, "bridgeWorker").command.slice(-4), ["resolve-search", current.id, "folder", "new"]);
+            search.text = "firefox";
+            finishRecent({ok:true, value:{uri:"file:///home/user"}}, 0);
+            compare(opened, "");
+            compare(model.page, "apps");
+            compare(launcher.recentRows.length, 0);
+            verify(!launcher.recentSearching);
+        }
         function finishTrash(result, code) {
             const request = findChild(launcher,"trashRequest");
             const worker = findChild(request,"bridgeWorker");
