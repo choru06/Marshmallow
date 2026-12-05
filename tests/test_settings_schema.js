@@ -7,6 +7,20 @@ let assertions = 0;
 function equal(actual, expected) { assert.deepEqual(plain(actual), expected); assertions++; }
 function rejects(body, pattern) { assert.throws(body, pattern); assertions++; }
 
+const ownedFocus = {endsAt: 100000, total: 60, paused: false, pausedMilliseconds: 0,
+    focus: true, rest: false, quietOwned: true, quietBefore: false};
+for (const quiet of [false, true]) {
+    const previous = {timerSession: ownedFocus, doNotDisturb: true};
+    equal(schema.quietOwnershipPatch(previous, {doNotDisturb: quiet}),
+        {doNotDisturb: quiet, timerSession: {...ownedFocus, quietOwned: false}});
+    equal(previous.timerSession, ownedFocus);
+    equal(previous.timerSession.quietOwned, true);
+}
+for (const patch of [{memo: "draft"}, {doNotDisturb: "false"},
+    {doNotDisturb: true, timerSession: ownedFocus}, {doNotDisturb: false, timerSession: null}])
+    equal(schema.quietOwnershipPatch({timerSession: ownedFocus}, patch), patch);
+equal(schema.quietOwnershipPatch({timerSession: {...ownedFocus, quietOwned: false}}, {doNotDisturb: true}), {doNotDisturb: true});
+equal(schema.quietOwnershipPatch({timerSession: null}, {doNotDisturb: false}), {doNotDisturb: false});
 const defaults = schema.normalize({});
 equal(defaults.schemaVersion, 5);
 equal(defaults.textScale, 1);

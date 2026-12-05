@@ -102,6 +102,29 @@ Scope {
     property var timerSession: null
     // Runtime only, never saved: newest committed input not yet durable (Memo.qml).
     property var memoDraft: null
+    // Runtime only: one full task-page draft per output, never serialized.
+    // A new editor claims its key so a retiring editor cannot overwrite it.
+    property var taskEditorDrafts: ({})
+    property int taskEditorSequence: 0
+    function claimTaskEditor(key) {
+        if (typeof key !== "string" || !key || key.length > 160) return null;
+        const slot = "task-page:" + key;
+        const previous = taskEditorDrafts[slot];
+        const next = Object.assign({}, taskEditorDrafts);
+        const record = {owner: ++taskEditorSequence, draft: previous ? previous.draft : null};
+        next[slot] = record;
+        taskEditorDrafts = next;
+        return record;
+    }
+    function checkpointTaskEditor(key, owner, draft) {
+        const slot = "task-page:" + key;
+        const record = taskEditorDrafts[slot];
+        if (!record || record.owner !== owner) return false;
+        const next = Object.assign({}, taskEditorDrafts);
+        next[slot] = {owner: owner, draft: draft};
+        taskEditorDrafts = next;
+        return true;
+    }
     // Runtime only, never saved: screen name -> desktop widgets that did not fit there.
     property var widgetOverflow: ({})
     readonly property var defaultPinned: ["org.kde.dolphin", "firefox", "org.kde.konsole", "org.kde.kate", "systemsettings"]
@@ -799,7 +822,7 @@ Scope {
         const inheritedAction = queuedOptions ? queuedHistoryAction : pendingOptions ? pendingHistoryAction : "change";
         const previous = currentOptions();
         const options = SettingsSchema.clone(previous);
-        values = SettingsSchema.normalizePatch(values);
+        values = SettingsSchema.quietOwnershipPatch(previous, SettingsSchema.normalizePatch(values));
         let recognized = false;
         for (const key of Object.keys(values)) {
             if (Object.prototype.hasOwnProperty.call(options, key) && key !== "schemaVersion") {

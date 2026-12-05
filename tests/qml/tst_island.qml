@@ -18,6 +18,8 @@ Item {
         property color berry: "#934358"
         property color tint: "#f5d1d8"
         property bool isDark: false
+        property string material: "milk"
+        property string graphicsQuality: "balanced"
         property bool motionEnabled: false
         property bool reducedMotion: false
         property var motionOverrides: ({})
@@ -115,6 +117,8 @@ Item {
         when: windowShown
         function init() {
             theme.islandSize = "standard";
+            theme.material = "milk";
+            theme.graphicsQuality = "balanced";
             theme.islandEnabled = true;
             theme.islandShowTimer = true;
             theme.islandShowMedia = true;
@@ -259,6 +263,42 @@ Item {
             compare(island.compactScale, 1);
             compare(island.compactShift, 0);
         }
+        function test_textured_island_holds_cached_finish_during_morph() {
+            theme.material = "pudding";
+            theme.motionEnabled = true;
+            theme.travel = 12;
+            theme.fades = true;
+            countdown.running = true;
+            wait(100);
+            island.finishMotion();
+            const finish = findChild(island.body, "materialFinish");
+            tryVerify(() => finish.visible && finish.available && finish.width > 0);
+            wait(100);
+            island.expand();
+            tryVerify(() => island.morphing && finish.holdRaster);
+            // Numbers, not the size itself: a size read from a property stays live.
+            const cachedWidth = finish.rasterSize.width, cachedHeight = finish.rasterSize.height;
+            tryVerify(() => Math.abs(island.body.height - cachedHeight) > 3);
+            compare(finish.rasterSize.width, cachedWidth, "expanding pill reuses its finish texture");
+            compare(finish.rasterSize.height, cachedHeight, "expanding pill reuses its finish texture");
+            tryCompare(island, "morphing", false, 3000);
+            tryCompare(finish, "holdRaster", false);
+            fuzzyCompare(finish.width, island.body.width, 0.001);
+            fuzzyCompare(finish.height, island.body.height, 0.001);
+            island.collapse();
+            tryVerify(() => island.morphing && finish.holdRaster);
+            // Numbers, not the size itself: a size read from a property stays live.
+            const openedWidth = finish.rasterSize.width, openedHeight = finish.rasterSize.height;
+            tryVerify(() => Math.abs(island.body.height - openedHeight) > 3);
+            compare(finish.rasterSize.width, openedWidth, "closing pill reuses its finish texture");
+            compare(finish.rasterSize.height, openedHeight, "closing pill reuses its finish texture");
+            theme.reducedMotion = true;
+            tryCompare(island, "morphing", false);
+            tryCompare(finish, "holdRaster", false);
+            fuzzyCompare(finish.width, island.body.width, 0.001);
+            fuzzyCompare(finish.height, island.body.height, 0.001);
+        }
+
         function test_reduced_motion_opens_without_scale_or_travel() {
             theme.motionEnabled = true;
             theme.travel = 12;
