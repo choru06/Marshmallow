@@ -52,6 +52,7 @@ jobs:
           python3 -B tests/test_session_diagnostics.py
           python3 -B tests/test_session_supervisor.py
           python3 -B tests/test_outputctl.py
+          python3 -B tests/test_standalone_start.py
           sh -n companion-shell/standalone/gesture.sh
           sh -n companion-shell/standalone/start.sh
           sh -n companion-shell/start.sh

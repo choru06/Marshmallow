@@ -7,9 +7,12 @@ fail() { printf '%s\n' "$*" >&2; exit 1; }
 [ "$#" -le 1 ] || fail '사용법: standalone/start.sh [--check | --probe | --run]'
 mode=${1:---check}
 case "$mode" in --check|--probe|--run) ;; *) fail '사용법: standalone/start.sh [--check | --probe | --run]' ;; esac
-for tool in qs python3 busctl; do
-    command -v "$tool" >/dev/null || fail "필수 명령을 찾을 수 없습니다: $tool"
-done
+# A window IPC probe does not start the shell or use its session helpers.
+if [ "$mode" != --probe ]; then
+    for tool in qs python3 busctl; do
+        command -v "$tool" >/dev/null || fail "필수 명령을 찾을 수 없습니다: $tool"
+    done
+fi
 case ${WAYLAND_DISPLAY:-} in
     /*) display=$WAYLAND_DISPLAY ;;
     "") fail 'Wayland 세션에서 실행하세요.' ;;
@@ -45,38 +48,50 @@ case "$backend" in
         [ -S "$WAYFIRE_SOCKET" ] || fail 'Wayfire IPC 소켓이 없습니다. ipc, ipc-rules 플러그인을 확인하세요.'
         ;;
     kwin)
-        [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] || fail 'KWin 세션 버스가 없습니다.'
-        printf "%s\n" 'KWin은 허용된 창 관리 프로토콜이 필요합니다. 권한 확인은 실제 실행 시 수행됩니다.'
+        if [ "$mode" != --probe ]; then
+            [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] || fail 'KWin 세션 버스가 없습니다.'
+        fi
+        printf "%s\n" 'KWin은 허용된 창 관리 프로토콜이 필요합니다. 권한 확인은 실제 실행 시 수행됩니다.' >&2
         ;;
     labwc)
-        printf "%s\n" 'Labwc foreign-toplevel 프로토콜 확인은 실제 실행 시 수행됩니다.'
+        printf "%s\n" 'Labwc foreign-toplevel 프로토콜 확인은 실제 실행 시 수행됩니다.' >&2
         ;;
     ext-toplevel)
-        printf '%s\n' '표준 Wayland 창 목록 전용 모드: 창 제어는 지원하지 않습니다.'
+        printf '%s\n' '표준 Wayland 창 목록 전용 모드: 창 제어는 지원하지 않습니다.' >&2
         ;;
     *) fail "아직 지원하지 않는 compositor: $backend" ;;
 esac
 daemon=${MARSHMALLOW_DAEMON:-}
 if [ -z "$daemon" ]; then
-    candidate=$base/../build/standalone-rust/release/marshmallow-daemon
-    if [ -x "$candidate" ]; then daemon=$candidate; else daemon=marshmallow-daemon; fi
+    # Installed bundles ship the daemon beside the QML; source trees use build/.
+    if [ -x "$base/bin/marshmallow-daemon" ]; then
+        daemon=$base/bin/marshmallow-daemon
+    elif [ -x "$base/../build/standalone-rust/release/marshmallow-daemon" ]; then
+        daemon=$base/../build/standalone-rust/release/marshmallow-daemon
+    else
+        daemon=marshmallow-daemon
+    fi
 fi
 command -v "$daemon" >/dev/null || fail 'Rust 데몬을 빌드하거나 MARSHMALLOW_DAEMON을 지정하세요.'
-printf 'compositor: %s\n' "$backend"
-printf 'daemon: %s\n' "$daemon"
-for tool in grim slurp nmcli bluetoothctl wpctl swaylock spectacle; do
-    if command -v "$tool" >/dev/null; then printf '선택 기능: %s 있음\n' "$tool"
-    else printf '선택 기능: %s 없음\n' "$tool"; fi
-done
-if [ "$mode" = --check ]; then
-    printf '%s\n' '사전 점검 완료. IPC 응답은 --probe, 실제 UI는 --run에서 확인하세요.'
-    exit 0
-fi
 export MARSHMALLOW_STANDALONE=1
 export MARSHMALLOW_COMPOSITOR="$backend"
 export MARSHMALLOW_DAEMON="$daemon"
 if [ "$mode" = --probe ]; then
     command -v timeout >/dev/null || fail 'IPC 진단에는 coreutils timeout이 필요합니다.'
     exec timeout 20s "$daemon" --probe
+fi
+printf 'compositor: %s\n' "$backend"
+printf 'daemon: %s\n' "$daemon"
+case "$backend" in
+    kwin) set -- spectacle nmcli bluetoothctl wpctl swaylock ;;
+    *) set -- grim slurp nmcli bluetoothctl wpctl swaylock ;;
+esac
+for tool do
+    if command -v "$tool" >/dev/null; then printf '선택 기능: %s 있음\n' "$tool"
+    else printf '선택 기능: %s 없음\n' "$tool"; fi
+done
+if [ "$mode" = --check ]; then
+    printf '%s\n' '사전 점검 완료. IPC 응답은 --probe, 실제 UI는 --run에서 확인하세요.'
+    exit 0
 fi
 exec sh "$base/start.sh" --run
