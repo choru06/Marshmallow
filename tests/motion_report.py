@@ -73,6 +73,16 @@ def one_report(raw):
         if not isinstance(owner, dict) or not all(type(owner.get(k)) is int and 0 <= owner[k] <= 100000 for k in keys):
             raise ValueError("invalid live island owner geometry counters")
         result["ownerGeometry"] = {k: owner[k] for k in keys}
+        # Optional since older live reports have no finish-cache evidence.
+        if "finishRaster" in raw:
+            finish = raw["finishRaster"]
+            keys = ("visibleSamples", "heldSamples", "rasterChanges", "paintedDuringMorph")
+            if not isinstance(finish, dict) or not all(type(finish.get(k)) is int and 0 <= finish[k] <= 100000 for k in keys):
+                raise ValueError("invalid live island finish counters")
+            if not (finish["rasterChanges"] <= max(0, finish["heldSamples"] - 1)
+                    and finish["heldSamples"] <= finish["visibleSamples"] <= len(samples)):
+                raise ValueError("inconsistent live island finish counters")
+            result["finishRaster"] = {k: finish[k] for k in keys}
     return result
 
 
@@ -85,6 +95,15 @@ def island_geometry_pass(result):
             and context["captureTargetHz"] == result["targetHz"]
             and result["statistics"]["count"] > 0 and isinstance(owner, dict)
             and owner["morphRuns"] > 0 and owner["widthChanges"] == 0 and owner["heightChanges"] == 0)
+
+
+def island_finish_cache_pass(result):
+    """Require actual visible cached-finish samples, not an untextured surface."""
+    finish = result.get("finishRaster")
+    return (island_geometry_pass(result) and isinstance(finish, dict)
+            and finish["visibleSamples"] >= 2
+            and finish["heldSamples"] == finish["visibleSamples"]
+            and finish["rasterChanges"] == 0)
 
 
 def read_report(filename):
@@ -101,6 +120,8 @@ def main(argv=None):
     parser.add_argument("--json",action="store_true",help="emit sanitized comparison JSON")
     parser.add_argument("--require-island-geometry",action="store_true",
                         help="fail unless every report is a live morph with unchanged Qt owner dimensions")
+    parser.add_argument("--require-island-finish-cache",action="store_true",
+                        help="require live geometry and visible, unchanged held finish raster samples")
     args=parser.parse_args(argv)
     if len(args.reports)>MAX_REPORTS:
         parser.error("too many reports")
@@ -111,10 +132,13 @@ def main(argv=None):
         except (ValueError,OSError,RecursionError) as exc:
             parser.error(f"report {i}: invalid or unreadable")  # No private paths or contents.
     gate = all(island_geometry_pass(result) for result in results) if args.require_island_geometry else None
+    finish_gate = all(island_finish_cache_pass(result) for result in results) if args.require_island_finish_cache else None
     if args.json:
         output = {"format":"marshmallow-callback-comparison","reports":results}
         if gate is not None:
             output["islandGeometryPass"] = gate
+        if finish_gate is not None:
+            output["islandFinishCachePass"] = finish_gate
         print(json.dumps(output,indent=2,allow_nan=False))
     else:
         print("Qt callback intervals only — not GPU present, dropped frames or input latency.")
@@ -129,7 +153,9 @@ def main(argv=None):
                   f'{label} / {c["channel"]}:{c["source"]} / {c["quality"]}')
         if gate is not None:
             print("Qt island owner geometry: " + ("PASS" if gate else "FAIL"))
-    return 1 if gate is False else 0
+        if finish_gate is not None:
+            print("Qt island finish cache: " + ("PASS" if finish_gate else "FAIL"))
+    return 1 if gate is False or finish_gate is False else 0
 
 
 if __name__=="__main__":

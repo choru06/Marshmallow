@@ -1802,6 +1802,11 @@ Scope {
             property int widthChanges: 0
             property int heightChanges: 0
             property int morphRuns: 0
+            property int finishVisibleSamples: 0
+            property int finishHeldSamples: 0
+            property int finishRasterChanges: 0
+            property int finishPainted: 0
+            property string previousHeldRaster: ""
             property var intervals: []
             property var captureDisplay: null
             readonly property var display: Motion.frameDisplayContext(Screen.width, Screen.height,
@@ -1819,6 +1824,8 @@ Scope {
                 if (!Number.isFinite(refresh) || refresh < 30 || refresh > 360) return "invalid-refresh";
                 targetHz = refresh;
                 intervals = []; widthChanges = 0; heightChanges = 0; morphRuns = 0;
+                finishVisibleSamples = 0; finishHeldSamples = 0;
+                finishRasterChanges = 0; finishPainted = 0; previousHeldRaster = "";
                 captureDisplay = display; invalidated = false; armed = true;
                 deadline.restart();
                 return "armed";
@@ -1831,6 +1838,8 @@ Scope {
                 if (!report) return JSON.stringify({error: "no-frame-samples"});
                 const result = JSON.parse(report);
                 result.ownerGeometry = {widthChanges: widthChanges, heightChanges: heightChanges, morphRuns: morphRuns};
+                result.finishRaster = {visibleSamples: finishVisibleSamples, heldSamples: finishHeldSamples,
+                    rasterChanges: finishRasterChanges, paintedDuringMorph: finishPainted};
                 return JSON.stringify(result);
             }
             Timer { id: deadline; interval: 30000; onTriggered: islandProbe.armed = false }
@@ -1844,14 +1853,43 @@ Scope {
                     }
                 }
             }
+            Connections {
+                target: island.body.finishRaster
+                enabled: islandProbe.armed
+                function onPainted() {
+                    if (island.morphing && island.body.finishRaster.visible)
+                        ++islandProbe.finishPainted;
+                }
+            }
+            function sampleFinish() {
+                const raster = island.body.finishRaster;
+                if (!raster.visible || !raster.available) {
+                    previousHeldRaster = "";
+                    return;
+                }
+                ++finishVisibleSamples;
+                if (!raster.holdRaster || raster.rasterSize.width <= 0 || raster.rasterSize.height <= 0) {
+                    previousHeldRaster = "";
+                    return;
+                }
+                ++finishHeldSamples;
+                const key = JSON.stringify([raster.rasterSize.width, raster.rasterSize.height, raster.rasterRadius]);
+                if (previousHeldRaster !== "" && key !== previousHeldRaster) ++finishRasterChanges;
+                previousHeldRaster = key;
+            }
             FrameAnimation {
                 running: islandProbe.armed && islandWindow.visible && island.morphing
-                onRunningChanged: if (running) { islandProbe.skipFrame = true; ++islandProbe.morphRuns; }
+                onRunningChanged: if (running) {
+                    islandProbe.skipFrame = true; ++islandProbe.morphRuns;
+                    islandProbe.previousHeldRaster = "";
+                }
                 onTriggered: {
                     if (islandProbe.skipFrame) { islandProbe.skipFrame = false; return; }
                     const ms = frameTime * 1000;
-                    if (Number.isFinite(ms) && ms > 0 && ms <= 10000 && islandProbe.intervals.length < 240)
+                    if (Number.isFinite(ms) && ms > 0 && ms <= 10000 && islandProbe.intervals.length < 240) {
                         islandProbe.intervals.push(ms);
+                        islandProbe.sampleFinish();
+                    }
                     if (islandProbe.intervals.length >= 240) { islandProbe.armed = false; deadline.stop(); }
                 }
             }

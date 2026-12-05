@@ -18,6 +18,8 @@ Rectangle {
     property bool decorative: true
     // Structural transitions stretch the existing cached finish, not its Canvas.
     property bool holdFinishRaster: false
+    // Opt-in diagnostics may observe the actual Canvas without traversing children.
+    readonly property alias finishRaster: finishCanvas
     // Explicit opt-in only for actual dock and sheet surfaces. Never capture
     // the compositor or change the rectangle, content, or input bounds.
     property real glassStrength: 0
@@ -73,6 +75,7 @@ Rectangle {
     }
 
     MaterialDecoration {
+        id: finishCanvas
         objectName: "materialFinish"
         theme: surface.theme
         cornerRadius: surface.radius

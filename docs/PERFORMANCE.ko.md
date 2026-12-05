@@ -67,3 +67,13 @@ python3 -B tests/shell_components.py --require-runtime --suite material_paint --
 ```
 
 고정 캐시 크기, 보류된 스로틀 작업, 정착 및 모션 줄이기 변경을 회귀 검사한다. 이 검사는 실제 물리 GPU의 텍스처 업로드 또는 프레임 시간을 직접 측정하지 않는다.
+
+실제 셸에서 푸딩·유리 등 장식이 보이는 재질을 선택한 뒤 위 아일랜드 IPC 측정을 수행하면 `finishRaster`도 기록된다. 측정 중 테마/그래픽 품질은 바꾸지 않는다.
+
+```sh
+python3 -B tests/motion_report.py island-motion.json --json --require-island-finish-cache
+```
+
+- `visibleSamples`: 유효한 프레임 콜백 중 Canvas가 표시되고 사용 가능한 샘플 수. `heldSamples`: 그중 유효한 래스터 크기를 hold한 샘플 수. `rasterChanges`: 같은 모핑에서 연속으로 관찰된 hold 샘플 사이의 캐시 크기·반경 변경 횟수.
+- `paintedDuringMorph`: 모핑 중 표시된 Canvas가 방출한 Qt painted 신호 수. 초기화·장식 변경에 따른 정상적인 페인트도 포함하며 GPU 업로드나 present 수가 아니다.
+- 새 게이트는 창 치수 검증과 함께 표시된 샘플 2개 이상, 전체 표시 샘플 hold, 관찰된 캐시 기하 변경 0회를 요구한다. 숨겨진/무재질/이전 버전 보고서는 합격하지 않는다. painted 횟수는 관찰값이며 이 게이트로 모든 페인트가 0회였다고 주장하지 않는다.
