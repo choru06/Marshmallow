@@ -123,7 +123,9 @@ Scope {
     property bool standaloneMonitor: false
     property var taskMonitor: null
     property var sessionActions: []
-    property var liveVolume: null
+    property var audioState: null
+    readonly property var liveVolume: audioState && audioState.ready === true
+        && audioState.percent >= 0 ? audioState : null
     property bool countedFocus: false
     property int sessionExtrasRequest: 0
     property QtObject shellFocus: QtObject { property int count: 0 }
@@ -187,7 +189,10 @@ QtObject {
     id: harness
     property QtObject monitor: StandaloneWindowMonitor {}
     property QtObject audio: QtObject {
+        property bool ready: true
         property bool sinkReady: true
+        property bool sourceReady: false
+        property int micPercent: -1
         property int percent: 30
         property bool muted: false
         property int writes: 0
@@ -266,6 +271,44 @@ QtObject {
              "value":{"wifi":{"enabled":enabled,"name":""},"radioControl":True,"radioSetting":enabled}}))
         QTest.qWait(10)
 
+    def test_plasma_session_actions_are_never_queued_behind_device_work(self):
+        call(self.a, "runAction", "brightness", "80")
+        call(self.b, "runAction", "volume", "65")
+        for kind in ("lock", "logout", "reboot", "shutdown"):
+            with self.subTest(kind=kind):
+                # Both the owner of the busy helper and another output with
+                # a queued write must reject the request without replay.
+                self.assertFalse(call(self.a, "runAction", "session", kind))
+                self.assertFalse(call(self.b, "runAction", "session", kind))
+                self.assertIn("앞선 작업", self.a.property("actionMessage"))
+                self.assertIn("앞선 작업", self.b.property("actionMessage"))
+                self.assertEqual(value(self.a, "actionQueue"), [])
+                self.assertEqual(value(self.b, "actionQueue"), [["volume", "65"]])
+        changed = copy.deepcopy(FULL)
+        changed["brightness"] = 80
+        self.complete(self.worker_a, {"ok": True, "value": changed})
+        self.assertEqual(self.command(self.worker_b), ["volume", "65"])
+        changed["sound"]["value"] = 65
+        self.complete(self.worker_b, {"ok": True, "value": changed})
+        QTest.qWait(10)
+        self.assertEqual(self.worker_a.property("starts"), 1)
+        self.assertEqual(self.worker_b.property("starts"), 1)
+        self.assertFalse(self.state.property("mutationBusy"))
+        self.assertTrue(call(self.b, "runAction", "session", "lock"))
+        self.assertEqual(self.command(self.worker_b), ["session", "lock"])
+        self.assertEqual(self.worker_b.property("starts"), 2)
+
+    def test_plasma_idle_output_rejects_session_while_other_output_mutates(self):
+        call(self.a, "runAction", "brightness", "80")
+        self.assertEqual(value(self.b, "actionQueue"), [])
+        self.assertFalse(call(self.b, "runAction", "session", "logout"))
+        self.assertEqual(value(self.b, "actionQueue"), [])
+        self.assertEqual(self.worker_b.property("starts"), 0)
+        changed = copy.deepcopy(FULL)
+        changed["brightness"] = 80
+        self.complete(self.worker_a, {"ok": True, "value": changed})
+        self.assertEqual(self.worker_b.property("starts"), 0)
+
     def test_standalone_session_actions_are_capability_gated_and_never_queued(self):
         self.a.setProperty("standaloneMode",True)
         self.a.setProperty("sessionActions",["lock","suspend"])
@@ -325,8 +368,8 @@ QtObject {
 
     def test_native_volume_holds_lease_until_observed_without_cli(self):
         self.enable_native_radios()
-        self.a.setProperty("liveVolume",self.audio)
-        self.b.setProperty("liveVolume",self.audio)
+        self.a.setProperty("audioState",self.audio)
+        self.b.setProperty("audioState",self.audio)
         call(self.a,"runAction","volume","70")
         self.assertEqual(self.audio.property("writes"),1)
         self.assertTrue(self.state.property("mutationBusy"))

@@ -1189,8 +1189,9 @@ Scope {
                 actionMessage = "창 작업을 시작할 수 없습니다.";
             return;
         }
-        // Power/session operations must never be queued for later delivery.
-        if (standaloneMode && verb === "session") {
+        // A session action is a time-sensitive user decision, in Plasma too.
+        // Never deliver it after a preceding volume/brightness/window action.
+        if (verb === "session") {
             if (action.running || action.mutationToken || actionQueue.length > 0 || deviceState.mutationBusy) {
                 actionMessage = "앞선 작업을 마친 뒤 다시 시도하세요.";
                 return false;
