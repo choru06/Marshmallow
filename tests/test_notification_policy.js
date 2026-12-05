@@ -77,3 +77,45 @@ test("quiet mode retracts ordinary popups and expires only transient ordinary no
     assert.deepEqual(Array.from(plan.retained),[urgent]);
     assert.deepEqual(Array.from(plan.expire),[transient]);
 });
+
+test('critical popups stay above ordinary arrivals, with stable order and a bounded stack', () => {
+    const urgent = {id: 1, urgency: 2};
+    const notes = Array.from({length: 6}, (_, i) => ({id: i + 2, urgency: 1}));
+    let retained = [urgent];
+    for (const note of notes) {
+        const plan = policy.popupPlan(retained, note, 4, 2, false);
+        retained = Array.from(plan.retained);
+        assert.equal(plan.expire.length, 0);
+    }
+    assert.deepEqual(retained.map(note => note.id), [1, 7, 6, 5]);
+    const update = policy.popupPlan(retained, notes[4], 4, 2, false);
+    assert.deepEqual(Array.from(update.retained), retained);
+});
+
+test('overflow preserves history and expires only transient notes, including a rejected arrival', () => {
+    const critical = Array.from({length: 4}, (_, i) => ({id: i, urgency: 2}));
+    const ordinary = {id: 5, urgency: 1};
+    const transient = {id: 6, urgency: 1, transient: true};
+    for (const note of [ordinary, transient]) {
+        const plan = policy.popupPlan(critical, note, 4, 2, false);
+        assert.deepEqual(Array.from(plan.retained), critical);
+        assert.deepEqual(Array.from(plan.expire), note.transient ? [note] : []);
+    }
+    const next = {id: 7, urgency: 2};
+    assert.deepEqual(Array.from(policy.popupPlan(critical, next, 4, 2, false).retained), [next, ...critical.slice(0, 3)]);
+    const replaced = policy.popupPlan([ordinary, transient], next, 2, 2, false);
+    assert.deepEqual(Array.from(replaced.retained), [next, ordinary]);
+    assert.deepEqual(Array.from(replaced.expire), [transient]);
+});
+
+test('changing urgency respects quiet mode and preserves ordinary history', () => {
+    const note = {id: 1, urgency: 2};
+    const ordinary = {id: 2, urgency: 1};
+    assert.deepEqual(Array.from(policy.popupPlan([ordinary], note, 4, 2, true).retained), [note]);
+    note.urgency = 1;
+    const plan = policy.popupPlan([note], note, 4, 2, true);
+    assert.equal(plan.retained.length, 0);
+    assert.equal(plan.expire.length, 0);
+    note.transient = true;
+    assert.deepEqual(Array.from(policy.popupPlan([note], note, 4, 2, true).expire), [note]);
+});

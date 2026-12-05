@@ -15,6 +15,17 @@ function quietPopups(popups, criticalUrgency) {
     }
     return {retained:retained,expire:transientNotes};
 }
+// Keep critical alerts above ordinary arrivals, preserving the order within
+// each urgency group. A rejected or evicted ordinary note remains in history;
+// only transient notes, which have no history, need to expire.
+function popupPlan(popups, note, limit, criticalUrgency, quiet) {
+    const candidates = popups.includes(note) ? popups : [note].concat(popups);
+    const critical = candidates.filter(item => item.urgency === criticalUrgency);
+    const ordinary = quiet ? [] : candidates.filter(item => item.urgency !== criticalUrgency);
+    const retained = critical.concat(ordinary).slice(0, limit);
+    return {retained: retained, expire: candidates.filter(item => item.transient && !retained.includes(item))};
+}
+
 function retainedTimes(notes, times) {
     const result = Object.create(null);
     for (const note of notes) {

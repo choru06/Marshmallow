@@ -56,18 +56,12 @@ Scope {
         const times = Object.assign({}, arrived);
         times[note.id] = Date.now();
         arrived = times;
-        if (!quiet || note.urgency === NotificationUrgency.Critical) {
-            // A card already on screen keeps its place and reading time; its text follows the note.
-            if (popups.indexOf(note) < 0) {
-                const previous = popups;
-                popups = [note].concat(popups).slice(0, 4);
-                for (const old of previous) {
-                    if (!popups.includes(old) && server.trackedNotifications.values.includes(old) && old.transient)
-                        old.expire();
-                }
-            }
-        } else if (note.transient) {
-            note.expire();
+        const plan = Policy.popupPlan(popups, note, 4, NotificationUrgency.Critical, quiet);
+        // Keep existing delegates and reading time when the order is unchanged.
+        if (plan.retained.length !== popups.length || plan.retained.some((item, index) => item !== popups[index]))
+            popups = plan.retained;
+        for (const old of plan.expire) {
+            if (server.trackedNotifications.values.includes(old)) old.expire();
         }
         Qt.callLater(pruneHistory);
     }
@@ -114,6 +108,9 @@ Scope {
             // new signal from the server: the same object only changes its text.
             note.summaryChanged.connect(() => center.noteUpdated(note));
             note.bodyChanged.connect(() => center.noteUpdated(note));
+            // Urgency can change without new text. Defer until the service has
+            // finished updating its properties (expiry can destroy the note).
+            note.urgencyChanged.connect(() => Qt.callLater(() => center.noteUpdated(note)));
             center.present(note);
         }
     }

@@ -21,6 +21,7 @@ Item {
             property var server: null
             property bool tracked: false
             property bool resident: false
+            property bool transient: false
             property int urgency: 1
             property string appName: "메신저"
             property string summary: "새 메시지 3개"
@@ -100,6 +101,45 @@ Item {
             center.dismissPopup(urgent);
             urgent.summary = "배터리가 매우 부족합니다";
             compare(center.popups.length, 1, "critical updates still show");
+        }
+        function test_ordinary_burst_keeps_critical_popup_visible() {
+            const urgent = deliver({urgency: 2});
+            const normal = [];
+            for (let i = 0; i < 6; ++i) normal.push(deliver());
+            compare(center.popups.length, 4);
+            verify(center.popups[0] === urgent);
+            verify(center.popups[1] === normal[5]);
+            verify(center.popups[2] === normal[4]);
+            verify(center.popups[3] === normal[3]);
+            compare(center.list.length, 7);
+            compare(urgent.expireCalls, 0);
+        }
+        function test_full_critical_stack_keeps_ordinary_history_and_expires_transient() {
+            const urgent = [];
+            for (let i = 0; i < 4; ++i) urgent.push(deliver({urgency: 2}));
+            const normal = deliver();
+            const transient = deliver({transient: true});
+            compare(center.popups.length, 4);
+            verify(center.popups.every(note => urgent.includes(note)));
+            verify(center.list.includes(normal));
+            compare(normal.expireCalls, 0);
+            compare(transient.expireCalls, 1);
+            verify(!center.list.includes(transient));
+            const next = deliver({urgency: 2});
+            verify(center.popups[0] === next);
+            verify(center.list.includes(urgent[0]));
+            compare(urgent[0].expireCalls, 0);
+        }
+        function test_urgency_only_update_respects_quiet_mode() {
+            center.quiet = true;
+            const note = deliver();
+            compare(center.popups.length, 0);
+            note.urgency = 2;
+            tryVerify(() => center.popups.length === 1 && center.popups[0] === note);
+            note.urgency = 1;
+            tryVerify(() => center.popups.length === 0);
+            verify(center.list.includes(note));
+            compare(note.expireCalls, 0);
         }
         function test_updated_entry_moves_to_the_top_of_history() {
             const older = deliver({summary: "처음"});
