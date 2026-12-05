@@ -62,8 +62,15 @@ Item {
             card.requested = true;
             card.requested = false;
             card.requested = true;
+            const stale = request.serial;
             reply({ok:true,value:{rows:[row(true)]}});
-            tryVerify(() => request.running);
+            // The stale reply is dropped and a fresh read replaces it; the old
+            // request is still active until its reply is processed, so wait
+            // for the new request rather than for running alone.
+            tryVerify(() => request.serial === stale + 1);
+            verify(request.running);
+            verify(card.busy);
+            compare(worker.command.slice(-1), ["list"]);
             compare(card.recentRows.length, 0);
             reply({ok:true,value:{rows:[row(false)]}});
             tryCompare(card, "busy", false);

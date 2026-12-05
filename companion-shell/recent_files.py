@@ -37,7 +37,7 @@ def local_path(uri):
         if re.search(r'%(?![0-9a-fA-F]{2})', parts.path):
             return None
         decoded = unquote(parts.path, errors='strict')
-        if any(ord(c) < 32 or 127 <= ord(c) <= 159 or c in '\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069' for c in decoded):
+        if any(ord(c) < 32 or 127 <= ord(c) <= 159 or c in '\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069' for c in decoded):
             return None
         path = Path(decoded)
         if not path.is_absolute() or '..' in path.parts or decoded.startswith('//'):

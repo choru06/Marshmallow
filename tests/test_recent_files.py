@@ -83,6 +83,10 @@ class RecentFilesTests(unittest.TestCase):
     def test_invalid_uri_and_id(self):
         for uri in ('file:///tmp/bad%00name', 'file:///tmp/bad%ZZ', 'file:relative', 'file:///tmp/a?b', 'file:///tmp/a#b'):
             self.assertIsNone(recent.local_path(uri))
+        # Every bidi control, including the implicit marks LRM, RLM and ALM.
+        for mark in ('%E2%80%8E', '%E2%80%8F', '%D8%9C', '%E2%80%AE', '%E2%81%A6'):
+            self.assertIsNone(recent.local_path(f'file:///tmp/a{mark}b.txt'), mark)
+        self.assertEqual(recent.local_path('file:///tmp/%ED%95%9C%EA%B8%80.txt'), Path('/tmp/한글.txt'))
         for key in ('--help', 'a' * 63, 'A' * 64):
             with self.assertRaises(recent.RecentError):
                 recent.resolve(self.db, key, 'file')
