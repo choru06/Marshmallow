@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import "CivilDate.js" as CivilDate
+import "DdayText.js" as DdayText
 
 TouchButton {
     id: widget
@@ -19,7 +20,11 @@ TouchButton {
     implicitHeight: Math.max(48, implicitContentHeight + topPadding + bottomPadding)
     baseHeight: 48
     plain: days === null
-    label: days === null ? "디데이 날짜 정하기" : title + ", " + theme.ddayDate + ", " + dayLabel + ", 디데이 설정"
+    readonly property string detailText: {
+        const hint = DdayText.weekHint(days);
+        return DdayText.fullDate(target) + (hint ? " · " + hint : "");
+    }
+    label: days === null ? "디데이 날짜 정하기" : DdayText.sentence(title, days) + ", " + DdayText.fullDate(target) + ", 디데이 설정"
     onClicked: configureRequested()
 
     contentItem: RowLayout {
@@ -38,9 +43,13 @@ TouchButton {
                 font.pixelSize: widget.theme.typeScale.control
             }
             Text {
+                objectName: "widgetDdayDetail"
                 visible: widget.days !== null
                 Layout.fillWidth: true
-                text: widget.theme.ddayDate
+                text: widget.detailText
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                maximumLineCount: 2
                 elide: Text.ElideRight
                 color: widget.theme.secondary
                 font.family: widget.theme.fontFamily
