@@ -145,6 +145,14 @@ QtObject {
             // budget on later visibility changes or clock ticks.
             lastTickAt = now;
             wakeRetry = 0;
+            // A retry deadline was computed before sleep or a wall-clock
+            // correction. Give the restored connection one immediate attempt
+            // instead of leaving the old monotonic retry timer in charge.
+            if (!loading && nextRetryAt > 0) {
+                wakeRetryTimer.stop();
+                offlineRetryTimer.stop();
+                nextRetryAt = now;
+            }
         }
         return slept;
     }

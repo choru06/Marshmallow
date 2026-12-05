@@ -355,6 +355,28 @@ QtObject {
         self.assertEqual(req["sessionEpoch"],1)
         self.assertEqual(req["targets"],[{"id":"0xabc","appId":"firefox"}])
 
+    def test_system_metrics_are_independent_of_diagnostics_and_clear_on_failure(self):
+        self.accept(SNAPSHOT)
+        reading = {"cpuPercent": 32, "memPercent": 75, "memUsedMb": 6, "memTotalMb": 8}
+        record = {"version": 1, "kind": "device", "service": "system-metrics", "ok": True,
+                  "value": {"systemMetrics": reading}}
+        self.accept(record)
+        self.assertEqual(prop(self.monitor, "deviceFields")["systemMetrics"], reading)
+        self.accept({"version": 1, "kind": "device", "service": "session-services", "ok": True,
+                     "value": {"sessionServices": {"available": True, "services": {
+                         key: "owned" for key in ("notifications", "statusNotifierWatcher", "impanel", "fcitx5")},
+                         "systemMetrics": {**reading, "cpuPercent": 2}}}})
+        self.assertEqual(prop(self.monitor, "deviceFields")["systemMetrics"], reading)
+        self.accept({**record, "ok": False, "value": None})
+        self.assertIsNone(prop(self.monitor, "deviceFields")["systemMetrics"])
+        self.assertIn("serviceDiagnostics", prop(self.monitor, "deviceFields"))
+        self.accept({**record, "value": {"systemMetrics": {**reading, "cpuPercent": 101}}})
+        self.assertIsNone(prop(self.monitor, "deviceFields")["systemMetrics"])
+        self.accept(record)
+        self.assertEqual(prop(self.monitor, "deviceFields")["systemMetrics"], reading)
+        call(self.monitor, "helperStopped")
+        self.assertNotIn("systemMetrics", prop(self.monitor, "deviceFields"))
+
     def test_invalid_device_record_clears_only_that_service(self):
         self.accept(SNAPSHOT)
         self.accept({"version":1,"kind":"device","service":"network","ok":True,"value":{"wifi":{"enabled":True,"name":"test"}}})

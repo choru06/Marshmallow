@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "templates" as Templates
 
 ColumnLayout {
     id: widget
@@ -18,6 +19,40 @@ ColumnLayout {
     // may drop or commit the hand-added syllable while the field is read-only.
     property string submittedBase: ""
     property string submissionMessage: ""
+    property var clearTarget: []
+    property var pendingClear: []
+    readonly property string completedSignature: JSON.stringify(tasks.completedSnapshot())
+    readonly property bool canClear: rowLimit === 0 && tasks.writable && !submitting
+        && editId === "" && pendingClear.length === 0 && tasks.completedCount > 0
+    onCompletedSignatureChanged: checkClearConfirmation()
+    onCanClearChanged: checkClearConfirmation()
+    onVisibleChanged: if (!visible && clearBar && clearBar.confirming) clearBar.cancelConfirmation()
+    function checkClearConfirmation() {
+        if (clearBar && clearBar.confirming && (!canClear || !tasks.sameCompleted(clearTarget)))
+            clearBar.cancelConfirmation();
+    }
+    function askClear() {
+        if (!canClear) return;
+        clearTarget = tasks.completedSnapshot();
+        clearBar.ask(clearButton);
+    }
+    function acceptClear() {
+        const snapshot = clearTarget;
+        clearTarget = [];
+        if (!canClear || !tasks.clearCompleted(snapshot)) return;
+        pendingClear = snapshot;
+        submissionMessage = "";
+        if (clearButton.activeFocus || !clearButton.visible) entry.forceActiveFocus(Qt.TabFocusReason);
+        Qt.callLater(widget.resolveClear);
+    }
+    function resolveClear() {
+        if (!pendingClear.length || tasks.saving) return;
+        const removed = pendingClear.every(target => !tasks.savedItems.some(item => item.id === target.id));
+        const count = pendingClear.length;
+        pendingClear = [];
+        submissionMessage = removed ? "완료한 할 일 " + count + "개를 정리했습니다."
+            : "완료한 할 일을 저장하지 못했습니다. 다시 시도하세요.";
+    }
     // Recently deleted tasks (newest last, up to five), offered back for a few
     // seconds after the last deletion. undoItem is the one the button restores next.
     property var undoStack: []
@@ -164,8 +199,8 @@ ColumnLayout {
     Connections {
         target: widget.theme
         ignoreUnknownSignals: true
-        function onOptionsSaved(snapshot) { widget.resolveSubmission(); }
-        function onOptionsSaveFailed() { widget.resolveSubmission(); }
+        function onOptionsSaved(snapshot) { widget.resolveSubmission(); widget.resolveClear(); }
+        function onOptionsSaveFailed() { widget.resolveSubmission(); widget.resolveClear(); }
     }
     RowLayout {
         Layout.fillWidth: true
@@ -248,6 +283,27 @@ ColumnLayout {
         current: tasks.showCompleted
         enabled: tasks.writable
         onChosen: value => widget.theme.setOption("tasksShowCompleted", value)
+    }
+    Templates.InlineConfirmBar {
+        id: clearBar
+        objectName: "taskClearConfirmation"
+        theme: widget.theme
+        visible: widget.rowLimit === 0 && (tasks.completedCount > 0 || confirming)
+        message: "완료한 할 일 " + widget.clearTarget.length + "개를 삭제합니다. 진행 중인 할 일은 유지합니다. 되돌릴 수 없습니다."
+        confirmText: "삭제"
+        onConfirmed: widget.acceptClear()
+        onCanceled: widget.clearTarget = []
+        TouchButton {
+            id: clearButton
+            objectName: "taskClearCompleted"
+            theme: widget.theme
+            Layout.fillWidth: true
+            baseHeight: 48
+            plain: true
+            text: "완료한 할 일 " + tasks.completedCount + "개 정리"
+            enabled: widget.canClear
+            onClicked: widget.askClear()
+        }
     }
     Repeater {
         id: rows
@@ -397,7 +453,7 @@ ColumnLayout {
         visible: text !== ""
         objectName: "tasksStatus"
         // Only this list's own results: a theme or preset message from another sheet never shows here.
-        text: widget.submitting ? "저장 중…" : widget.submissionMessage || tasks.message || ""
+        text: widget.submitting || widget.pendingClear.length > 0 ? "저장 중…" : widget.submissionMessage || tasks.message || ""
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
         color: widget.theme.berry

@@ -47,6 +47,12 @@ console.log(restore(90,65,null,true)); // null
 
 값 비교만으로는 사용자가 우연히 다시 65%를 선택한 경우나 비교 직후 변경하는 race를 해결하지 못한다. 실제 서비스의 변경 이벤트, lease/generation 및 가능하면 atomic conditional apply가 필요하다. 기존 #13의 keep-awake lease처럼 상태를 명시하고 자동 원복이 지원되지 않으면 복구 안내만 제공한다. 출력 제거/재연결, 두 세션 경쟁, 실제 밝기 범위/지원 실패, 강제 종료 후 복구 기록을 별도 검증한다.
 
+### CON-R02 구현 보완
+
+원격 연결 직전 KScreen의 출력 이름·출력 식별자와 현재 밝기를 다시 확인해 보정을 적용합니다. 종료 시 같은 이름과 식별자의 연결된 활성 출력에서 읽은 밝기가 적용값과 같을 때만 복원합니다. 사용자가 밝기를 바꿨거나 출력이 바뀌었거나 조회가 실패하면 쓰지 않습니다. 종료 조회는 KScreen만 사용하며 FreeRDP를 다시 실행하지 않습니다. 복원 결과를 기존 종료 메시지와 `brightnessRestoreStatus`로 구분합니다.
+
+이는 비교 후 쓰기 방식의 보수적 보호입니다. 동일 식별자로 재연결되는 경우, 사용자가 같은 보정값을 다시 선택하는 경우, 확인 직후 다른 프로세스가 밝기를 바꾸는 경우, 강제 종료는 여전히 구분·보장하지 못합니다. 실제 원자적 lease나 세션 세대 추적은 별도 과제입니다.
+
 ## 4. KDE Connect 우선 Mallow Connect MVP
 
 device list, paired, reachable, session generation, 지원 plugin 목록을 read-only 상태로 노출. 이름/주소가 아닌 device identity와 현재 pairing 상태로 작업 대상 선택. pairing/unpairing은 upstream UI 흐름 및 명시적 사용자 확인.

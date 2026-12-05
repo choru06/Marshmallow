@@ -1,10 +1,11 @@
 import os
+from contextlib import closing
 from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
 import unicodedata
-from apps.native.notes_store import NotesStore, NotesError, MAX_BODY, MAX_NOTES
+from apps.native.notes_store import NotesStore, NotesError, MAX_BODY, MAX_NOTES, SCHEMA
 
 
 class NotesTests(unittest.TestCase):
@@ -93,7 +94,7 @@ class NotesTests(unittest.TestCase):
 
     def test_list_limit_applies_even_if_no_body_matches(self):
         self.store.db.executemany(
-            "INSERT INTO notes VALUES (?,?,?,?,?,0)",
+            "INSERT INTO notes (id,title,body,revision,updated,trashed) VALUES (?,?,?,?,?,0)",
             [(f"{i:032x}", "", "", 1, i) for i in range(MAX_NOTES + 1)])
         for query in ("", "not present"):
             with self.assertRaisesRegex(NotesError, "limit"):
@@ -120,6 +121,82 @@ class NotesTests(unittest.TestCase):
         restored = self.store.set_trashed(note["id"], deleted["revision"], False)
         self.assertEqual(restored["body"], "body")
         self.assertEqual(restored["revision"], 3)
+
+    def test_pin_order_search_trash_and_reopen(self):
+        first = self.store.save("", 0, "Zulu", "shared private")
+        second = self.store.save("", 0, "Alpha", "shared")
+        third = self.store.save("", 0, "Beta", "shared")
+        pinned = self.store.set_pinned(first["id"], first["revision"], True)
+        self.assertEqual(pinned, dict(first, pinned=1, revision=2))
+        for query in ("", "shared", " "):
+            self.assertEqual([n["id"] for n in self.store.list(query)],
+                             [first["id"], third["id"], second["id"]])
+        self.assertTrue(all("body" not in n for n in self.store.list()))
+        trashed = self.store.set_trashed(first["id"], 2, True)
+        self.assertEqual(trashed["pinned"], 1)
+        with self.assertRaisesRegex(NotesError, "stale-revision"):
+            self.store.set_pinned(first["id"], trashed["revision"], False)
+        self.store.set_trashed(second["id"], 1, True)
+        self.assertEqual([n["id"] for n in self.store.list(trashed=True)], [second["id"], first["id"]])
+        restored = self.store.set_trashed(first["id"], 3, False)
+        with closing(NotesStore(self.path)) as other:
+            self.assertEqual(other.list()[0]["id"], first["id"])
+            other.set_pinned(first["id"], restored["revision"], False)
+            self.assertEqual(other.get(first["id"])["pinned"], 0)
+
+    def test_sort_modes_and_pinned_priority(self):
+        z = self.store.save("", 0, "Zulu", "shared")
+        a = self.store.save("", 0, "CAFE\u0301", "shared")
+        b = self.store.save("", 0, "beta", "shared")
+        empty = self.store.save("", 0, "  ", "shared")
+        self.assertEqual([n["id"] for n in self.store.list("shared", sort="title")],
+                         [b["id"], a["id"], z["id"], empty["id"]])
+        self.assertEqual([n["id"] for n in self.store.list(sort="oldest")],
+                         [z["id"], a["id"], b["id"], empty["id"]])
+        self.store.set_pinned(empty["id"], 1, True)
+        for sort in ("recent", "oldest", "title"):
+            self.assertEqual(self.store.list(sort=sort)[0]["id"], empty["id"])
+        with self.assertRaisesRegex(NotesError, "invalid-query"):
+            self.store.list(sort="updated; DELETE FROM notes")
+
+    def test_pin_conflict_does_not_overwrite_other_window(self):
+        note = self.store.save("", 0, "first", "body")
+        with closing(NotesStore(self.path)) as other:
+            updated = other.save(note["id"], 1, "new title", "new body")
+            with self.assertRaisesRegex(NotesError, "stale-revision"):
+                self.store.set_pinned(note["id"], 1, True)
+            self.assertEqual(self.store.get(note["id"]), updated)
+            pinned = other.set_pinned(note["id"], 2, True)
+            with self.assertRaisesRegex(NotesError, "stale-revision"):
+                self.store.save(note["id"], 2, "stale", "draft")
+            self.assertEqual(self.store.get(note["id"]), pinned)
+            with self.assertRaisesRegex(NotesError, "invalid-value"):
+                other.set_pinned(note["id"], 3, 1)
+
+    def test_migrates_verified_v1_and_rejects_tampered_v1(self):
+        for tampered in (False, True):
+            path = Path(self.temp.name) / ("bad.sqlite3" if tampered else "old.sqlite3")
+            path.touch(mode=0o600)
+            with sqlite3.connect(path) as db:
+                db.execute(SCHEMA)
+                db.execute("PRAGMA user_version=1")
+                db.execute("INSERT INTO notes VALUES (?,?,?,?,?,?)", ("a" * 32, "old", "secret", 7, 123, 1))
+                if tampered:
+                    db.execute("CREATE TRIGGER unexpected AFTER INSERT ON notes BEGIN DELETE FROM notes; END")
+            if tampered:
+                with self.assertRaisesRegex(NotesError, "unsupported-schema"):
+                    NotesStore(path)
+                with sqlite3.connect(path) as db:
+                    self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 1)
+                    self.assertEqual(len(db.execute("PRAGMA table_info(notes)").fetchall()), 6)
+                    self.assertEqual(db.execute("SELECT body FROM notes").fetchone()[0], "secret")
+            else:
+                with closing(NotesStore(path)) as migrated:
+                    self.assertEqual(migrated.get("a" * 32), {"id": "a" * 32, "title": "old", "body": "secret",
+                                     "revision": 7, "updated": 123, "trashed": 1, "pinned": 0})
+                    self.assertEqual(migrated.db.execute("PRAGMA user_version").fetchone()[0], 2)
+                with closing(NotesStore(path)) as reopened:
+                    self.assertEqual(reopened.get("a" * 32)["revision"], 7)
 
     def test_invalid_content_and_id(self):
         for title, body in [("x"*121,""), ("title","x"*(MAX_BODY+1)), ("title\n",""),

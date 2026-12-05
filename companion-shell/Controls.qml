@@ -371,6 +371,71 @@ Item {
     // The last confirmation kind, kept while the bar slides away.
     property string confirmKind: "logout"
     property var sessionOpener: null
+    property var externalStorage: null
+    property string externalStorageMessage: ""
+    property bool externalStorageAccept: false
+    // "list", "open" or "manager": what the running bridge request was asked to do.
+    property string externalStorageMode: "list"
+    Connections {
+        target: controls
+        function onInfoExpandedChanged() {
+            if (controls.infoExpanded) return;
+            controls.externalStorageAccept = false;
+            controls.externalStorage = null;
+            controls.externalStorageMessage = "";
+        }
+    }
+    function startExternalStorage(mode, args, pending) {
+        if (!infoExpanded || externalStorageRequest.running) return;
+        externalStorageMode = mode;
+        externalStorageAccept = true;
+        externalStorageMessage = pending;
+        if (!externalStorageRequest.start(["python3","-B",Quickshell.shellPath("bridge.py")].concat(args))) {
+            externalStorageAccept = false;
+            if (mode === "list") externalStorage = null;
+            externalStorageMessage = mode === "list" ? qsTr("외부 저장 장치를 확인하지 못했습니다. 다시 확인하세요.")
+                : qsTr("파일 관리자를 열지 못했습니다. 기본 파일 관리자를 확인하세요.");
+        }
+    }
+    function refreshExternalStorage() {
+        startExternalStorage("list", ["external-storage"], qsTr("확인하는 중입니다."));
+    }
+    // The bridge re-reads UDisks and only opens a folder that is still this
+    // device's automount; the shell never opens or runs the path itself.
+    function openExternalStorage(row) {
+        if (row && row.url) startExternalStorage("open", ["open-external-storage", row.device], qsTr("폴더를 여는 중입니다."));
+    }
+    function openStorageManager() {
+        startExternalStorage("manager", ["open-file-manager"], qsTr("파일 관리자를 여는 중입니다."));
+    }
+    BridgeProcess {
+        id: externalStorageRequest
+        objectName: "externalStorageRequest"
+        timeoutMs: 8000
+        onFinished: result => {
+            if (!controls.infoExpanded || !controls.externalStorageAccept) return;
+            controls.externalStorageAccept = false;
+            if (controls.externalStorageMode !== "list") {
+                if (result.ok) {
+                    controls.externalStorageMessage = "";
+                } else if (result.error === "storage-changed") {
+                    controls.externalStorage = null;
+                    controls.externalStorageMessage = qsTr("장치 상태가 바뀌었습니다. 다시 확인하세요.");
+                } else {
+                    controls.externalStorageMessage = controls.externalStorageMode === "open"
+                        ? qsTr("폴더를 열지 못했습니다. 파일 관리자에서 확인하세요.")
+                        : qsTr("파일 관리자를 열지 못했습니다. 기본 파일 관리자를 확인하세요.");
+                }
+                return;
+            }
+            const checked = result.ok ? Standalone.externalStorageRows(result.value) : null;
+            controls.externalStorage = checked;
+            controls.externalStorageMessage = !checked
+                ? qsTr("외부 저장 장치를 확인하지 못했습니다. 다시 확인하세요.")
+                : checked.rows.length === 0 ? qsTr("표시할 이동식 파일시스템이 없습니다.")
+                : checked.truncated ? qsTr("처음 32개만 표시합니다.") : "";
+        }
+    }
     property bool diagnosticsExpanded: false
     property var diagnosticRows: []
     property string diagnosticMessage: ""
@@ -2436,6 +2501,99 @@ Item {
                         text: controls.displayMessage
                         color: controls.theme.secondary
                         wrapMode: Text.Wrap
+                    }
+                }
+
+                Group {
+                    objectName: "externalStorageGroup"
+                    theme: controls.theme
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.margins: 12
+                        spacing: 8
+                        Text {
+                            Layout.fillWidth: true
+                            text: qsTr("외부 저장 장치")
+                            color: controls.theme.ink
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.control
+                            Accessible.role: Accessible.Heading
+                        }
+                        Text {
+                            objectName: "externalStorageMessage"
+                            Layout.fillWidth: true
+                            text: controls.externalStorageMessage || (!controls.externalStorage
+                                ? qsTr("연결된 USB와 이동식 파일시스템을 확인합니다.") : "")
+                            visible: text !== ""
+                            color: controls.theme.secondary
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.caption
+                            wrapMode: Text.Wrap
+                        }
+                        Repeater {
+                            model: controls.externalStorage ? controls.externalStorage.rows : []
+                            ColumnLayout {
+                                id: storageRow
+                                required property var modelData
+                                required property int index
+                                Layout.fillWidth: true
+                                spacing: 4
+                                Text {
+                                    objectName: "externalStorageLabel-" + storageRow.index
+                                    Layout.fillWidth: true
+                                    text: storageRow.modelData.label + " · " + storageRow.modelData.device
+                                    textFormat: Text.PlainText
+                                    wrapMode: Text.WrapAnywhere
+                                    color: controls.theme.ink
+                                    font.family: controls.theme.fontFamily
+                                    font.pixelSize: controls.theme.typeScale.control
+                                }
+                                Text {
+                                    objectName: "externalStorageState-" + storageRow.index
+                                    Layout.fillWidth: true
+                                    text: storageRow.modelData.mounted ? qsTr("마운트됨") : qsTr("마운트되지 않음")
+                                    color: controls.theme.secondary
+                                    font.family: controls.theme.fontFamily
+                                    font.pixelSize: controls.theme.typeScale.caption
+                                    wrapMode: Text.Wrap
+                                }
+                                ActionButton {
+                                    objectName: "externalStorageOpen-" + storageRow.index
+                                    Layout.fillWidth: true
+                                    visible: storageRow.modelData.url !== ""
+                                    enabled: !externalStorageRequest.running
+                                    plain: true
+                                    text: qsTr("폴더 열기")
+                                    label: qsTr("%1 폴더 열기").arg(storageRow.modelData.label)
+                                    onClicked: controls.openExternalStorage(storageRow.modelData)
+                                }
+                            }
+                        }
+                        ActionButton {
+                            objectName: "externalStorageRefresh"
+                            Layout.fillWidth: true
+                            enabled: !externalStorageRequest.running
+                            plain: true
+                            text: controls.externalStorage || controls.externalStorageMessage ? qsTr("다시 확인") : qsTr("장치 확인")
+                            label: qsTr("외부 저장 장치 확인")
+                            onClicked: controls.refreshExternalStorage()
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: qsTr("장치를 빼기 전 파일 관리자에서 안전하게 제거하세요. 마운트되지 않았다는 표시만으로 제거 가능 여부를 판단할 수 없습니다.")
+                            color: controls.theme.secondary
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.caption
+                            wrapMode: Text.Wrap
+                        }
+                        ActionButton {
+                            objectName: "externalStorageManager"
+                            Layout.fillWidth: true
+                            plain: true
+                            enabled: !externalStorageRequest.running
+                            text: qsTr("파일 관리자 열기")
+                            onClicked: controls.openStorageManager()
+                        }
                     }
                 }
 
