@@ -1,0 +1,312 @@
+// SPDX-License-Identifier: MIT
+import QtQuick
+import QtTest
+import Quickshell.Services.Pipewire
+import "../../companion-shell" as Shell
+
+// Every node here is a stand-in; the PipeWire module is the test double, so no
+// real default device or volume can change.
+Item {
+    id: root
+    width: 360
+    height: 900
+    Shell.Config { id: config }
+
+    component Audio: QtObject {
+        property real volume: 0.5
+        property bool muted: false
+    }
+    // PwNode's `id` cannot be declared on a QML object, so nodes are plain
+    // objects; their audio objects notify like PwNodeAudio.
+    Audio { id: speakerAudio }
+    Audio { id: hdmiAudio }
+    Audio { id: budsAudio }
+    Audio { id: micAudio; volume: 0.4; muted: true }
+    Audio { id: headsetAudio }
+    Audio { id: playerAudio; volume: 0.8 }
+    Audio { id: mpvAudio; volume: 0.3 }
+    function node(fields) {
+        return Object.assign({id: 0, name: "", description: "", nickname: "", isSink: true, isStream: false,
+                              ready: true, properties: {}, audio: speakerAudio}, fields);
+    }
+    readonly property var speaker: node({id: 40, name: "alsa_output.pci-0000_00_1f.3.analog-stereo", description: "내장 오디오 아날로그 스테레오",
+        properties: {"media.class": "Audio/Sink", "device.api": "alsa", "device.bus": "pci"}})
+    readonly property var hdmi: node({id: 41, name: "alsa_output.pci-0000_01_00.1.hdmi-stereo", description: "HDMI / DisplayPort 1 출력",
+        properties: {"media.class": "Audio/Sink", "device.api": "alsa"}, audio: hdmiAudio})
+    readonly property var buds: node({id: 42, name: "bluez_output.AA_BB_CC_DD_EE_FF.1", description: "무선 이어폰", audio: budsAudio})
+    readonly property var nullSink: node({id: 43, name: "easyeffects_sink", description: "Easy Effects Sink",
+        properties: {"media.class": "Audio/Sink", "factory.name": "support.null-audio-sink"}})
+    readonly property var monitor: node({id: 44, name: "alsa_output.pci-0000_00_1f.3.analog-stereo.monitor", isSink: false})
+    readonly property var mic: node({id: 50, name: "alsa_input.usb-Mic-00.mono-fallback", description: "USB 마이크", isSink: false,
+        properties: {"media.class": "Audio/Source", "device.api": "alsa", "device.bus": "usb"}, audio: micAudio})
+    readonly property var headset: node({id: 51, name: "alsa_input.pci.headset-mono", description: "헤드셋 마이크", isSink: false,
+        properties: {"media.class": "Audio/Source", "device.api": "alsa", "device.form-factor": "headset"}, audio: headsetAudio})
+    readonly property var virtualSource: node({id: 52, name: "rnnoise_source", description: "Noise Canceling source", isSink: false,
+        properties: {"media.class": "Audio/Source/Virtual"}})
+    readonly property var player: node({id: 60, name: "Firefox", isSink: false, isStream: true, audio: playerAudio,
+        properties: {"media.class": "Stream/Output/Audio", "application.name": "Firefox", "application.process.binary": "firefox", "media.name": "노래"}})
+    readonly property var unboundPlayer: node({id: 61, name: "mpv", isSink: false, isStream: true, ready: false, audio: mpvAudio})
+    readonly property var boundPlayer: node({id: 61, name: "mpv", isSink: false, isStream: true, audio: mpvAudio,
+        properties: {"media.class": "Stream/Output/Audio"}})
+    readonly property var recorder: node({id: 62, name: "OBS", isSink: true, isStream: true, properties: {"media.class": "Stream/Input/Audio"}})
+    readonly property var camera: node({id: 70, name: "v4l2_input", isSink: false, audio: null})
+
+    readonly property var everything: [speaker, hdmi, buds, nullSink, monitor, mic, headset, virtualSource,
+                                       player, unboundPlayer, recorder, camera]
+
+    Shell.AudioDeviceState { id: state }
+    Component { id: panelComponent; Shell.AudioDevicePanel { theme: config; width: root.width } }
+    Component { id: fallbackComponent; Rectangle { width: 48; height: 48; activeFocusOnTab: true; focus: false } }
+
+    TestCase {
+        name: "AudioDevices"
+        when: windowShown
+        function reset() {
+            Pipewire.ready = false;
+            Pipewire.nodes = {values: []};
+            Pipewire.defaultAudioSink = null;
+            Pipewire.defaultAudioSource = null;
+            Pipewire.preferredDefaultAudioSink = null;
+            Pipewire.preferredDefaultAudioSource = null;
+            state.verifyTimeout = 4000;
+            state.pending = null;
+            state.message = "";
+            playerAudio.volume = 0.8;
+            playerAudio.muted = false;
+            micAudio.volume = 0.4;
+            micAudio.muted = true;
+            mpvAudio.volume = 0.3;
+        }
+        function init() { reset(); }
+        function cleanup() { reset(); }
+        function live() {
+            Pipewire.nodes = {values: root.everything};
+            Pipewire.defaultAudioSink = root.speaker;
+            Pipewire.defaultAudioSource = root.mic;
+            Pipewire.ready = true;
+        }
+        function ids(list) { return list.map(node => node.id); }
+
+        function test_lists_only_hardware_devices_and_playback_streams() {
+            Pipewire.nodes = {values: root.everything};
+            compare(state.outputs.length, 0, "nothing is listed before PipeWire is ready");
+            compare(state.tracker.objects.length, 0);
+            live();
+            compare(ids(state.outputs), [40, 41, 42], "monitor and null sink are left out");
+            compare(ids(state.inputs), [50, 51], "monitor and virtual source are left out");
+            compare(ids(state.streams), [60, 61], "capture streams are not app volumes");
+            verify(state.tracker.objects.includes(root.nullSink), "a candidate stays bound so it cannot flap");
+            verify(state.tracker.objects.includes(root.player));
+            verify(!state.tracker.objects.includes(root.recorder));
+            verify(!state.tracker.objects.includes(root.camera));
+            Pipewire.ready = false;
+            compare(state.tracker.objects.length, 0);
+        }
+
+        function test_choice_is_confirmed_only_by_the_observed_default() {
+            live();
+            verify(state.select(true, root.hdmi));
+            compare(Pipewire.preferredDefaultAudioSink, root.hdmi);
+            compare(state.pending.id, 41);
+            compare(state.defaultSinkId, 40, "nothing claims success before PipeWire reports it");
+            Pipewire.defaultAudioSink = root.hdmi;
+            compare(state.pending, null);
+            compare(state.message, "");
+            verify(!state.select(true, root.hdmi), "the current device is not chosen again");
+            verify(!state.select(true, root.nullSink), "a virtual node cannot be chosen from here");
+            verify(!state.select(false, root.speaker), "an output is not a microphone");
+            verify(state.select(false, root.headset));
+            compare(Pipewire.preferredDefaultAudioSource, root.headset);
+            Pipewire.defaultAudioSource = root.headset;
+            compare(state.pending, null);
+        }
+
+        function test_unanswered_choice_fails_honestly() {
+            live();
+            state.verifyTimeout = 60;
+            verify(state.select(true, root.buds));
+            verify(state.pendingOutput);
+            tryVerify(() => state.pending === null, 1000);
+            verify(state.message.indexOf("바뀌지 않았습니다") >= 0, state.message);
+            verify(state.message.indexOf("무선 이어폰") >= 0);
+            verify(state.messageForOutput);
+            compare(state.defaultSinkId, 40);
+            verify(state.select(false, root.headset));
+            tryVerify(() => state.pending === null, 1000);
+            verify(state.message.indexOf("마이크가 바뀌지") >= 0, state.message);
+            verify(!state.messageForOutput);
+        }
+
+        function test_unplug_or_pipewire_loss_while_waiting() {
+            live();
+            verify(state.select(true, root.buds));
+            Pipewire.nodes = {values: root.everything.filter(node => node !== root.buds)};
+            compare(state.pending, null);
+            verify(state.message.indexOf("분리") >= 0, state.message);
+            verify(state.select(true, root.hdmi));
+            compare(state.message, "", "a new choice clears the old failure");
+            Pipewire.ready = false;
+            compare(state.pending, null);
+            verify(state.message.indexOf("PipeWire") >= 0);
+        }
+
+        function test_device_labels_and_kinds() {
+            live();
+            const panel = createTemporaryObject(panelComponent, root);
+            const logic = panel.audio;
+            verify(logic !== null);
+            const row = id => findChild(panel, "audioDeviceOutput_" + id);
+            compare(row(40).label, "내장 오디오 아날로그 스테레오, 스피커");
+            compare(row(41).label, "HDMI / DisplayPort 1 출력, 디스플레이");
+            compare(row(42).label, "무선 이어폰, 블루투스");
+            compare(findChild(panel, "audioDeviceInput_51").label, "헤드셋 마이크, 헤드셋");
+            compare(findChild(panel, "audioDeviceInput_50").label, "USB 마이크, 마이크");
+            verify(row(40).current);
+            compare(row(40).Accessible.description, "사용 중");
+            verify(!row(41).current);
+        }
+
+        function test_panel_states_selection_and_hot_unplug_focus() {
+            const fallback = createTemporaryObject(fallbackComponent, root);
+            const panel = createTemporaryObject(panelComponent, root, {fallbackFocus: fallback});
+            verify(findChild(panel, "audioDevicesUnavailable").visible);
+            verify(!findChild(panel, "audioOutputsEmpty").visible);
+            Pipewire.ready = true;
+            verify(!findChild(panel, "audioDevicesUnavailable").visible);
+            verify(findChild(panel, "audioOutputsEmpty").visible);
+            verify(findChild(panel, "audioInputsEmpty").visible);
+            verify(findChild(panel, "appVolumesEmpty").visible);
+            live();
+            waitForRendering(panel);
+            verify(!findChild(panel, "audioOutputsEmpty").visible);
+
+            const first = findChild(panel, "audioDeviceOutput_40");
+            const second = findChild(panel, "audioDeviceOutput_41");
+            const third = findChild(panel, "audioDeviceOutput_42");
+            for (const row of [first, second, third]) {
+                verify(row.height >= 48, "touch target");
+                verify(row.width <= panel.width);
+            }
+            first.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            verify(second.activeFocus);
+            keyClick(Qt.Key_Down);
+            verify(third.activeFocus);
+            keyClick(Qt.Key_Up);
+            verify(second.activeFocus);
+            keyClick(Qt.Key_Return);
+            compare(Pipewire.preferredDefaultAudioSink, root.hdmi);
+            compare(second.status, "바꾸는 중…");
+            Pipewire.defaultAudioSink = root.hdmi;
+            verify(second.current);
+            compare(second.status, "사용 중");
+            verify(!first.current);
+
+            // The focused device is unplugged: focus stays in the list.
+            Pipewire.nodes = {values: root.everything.filter(node => node !== root.hdmi)};
+            Pipewire.defaultAudioSink = root.speaker;
+            tryVerify(() => findChild(panel, "audioDeviceOutput_42") && findChild(panel, "audioDeviceOutput_42").activeFocus);
+            // Every output is gone: focus returns to the section's opener.
+            Pipewire.nodes = {values: [root.mic, root.player]};
+            Pipewire.defaultAudioSink = null;
+            tryVerify(() => fallback.activeFocus);
+            verify(findChild(panel, "audioOutputsEmpty").visible);
+        }
+
+        function test_virtual_default_is_named_not_hidden() {
+            live();
+            Pipewire.defaultAudioSink = root.nullSink;
+            const panel = createTemporaryObject(panelComponent, root);
+            const note = findChild(panel, "audioOutputOther");
+            verify(note.visible);
+            verify(note.text.indexOf("Easy Effects Sink") >= 0);
+        }
+
+        function test_failure_is_shown_under_the_right_list() {
+            live();
+            const panel = createTemporaryObject(panelComponent, root);
+            panel.audio.verifyTimeout = 50;
+            mouseClick(findChild(panel, "audioDeviceInput_51"));
+            compare(Pipewire.preferredDefaultAudioSource, root.headset);
+            const inputMessage = findChild(panel, "audioInputMessage");
+            tryVerify(() => inputMessage.visible, 1000);
+            verify(!findChild(panel, "audioOutputMessage").visible);
+            compare(inputMessage.Accessible.role, Accessible.AlertMessage);
+            compare(micAudio.volume, 0.4, "a failed choice changes no level");
+        }
+
+        function test_selected_microphone_level_and_mute() {
+            live();
+            const panel = createTemporaryObject(panelComponent, root);
+            const level = findChild(panel, "selectedMicrophoneLevel");
+            verify(level.visible);
+            compare(level.value, 40);
+            level.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Right);
+            fuzzyCompare(micAudio.volume, 0.45, 0.001);
+            verify(micAudio.muted, "changing the level does not unmute");
+            const mute = findChild(panel, "selectedMicrophoneMute");
+            verify(mute.Accessible.checked);
+            mouseClick(mute);
+            verify(!micAudio.muted);
+            compare(mute.label, "선택한 마이크 음소거");
+            Pipewire.defaultAudioSource = root.headset;
+            compare(level.value, 50, "the controls follow the newly chosen microphone");
+            Pipewire.defaultAudioSource = null;
+            verify(!findChild(panel, "selectedMicrophone").visible);
+        }
+
+        function test_app_volume_rows() {
+            live();
+            const panel = createTemporaryObject(panelComponent, root);
+            let firefox = findChild(panel, "appVolumeLevel_60");
+            verify(firefox !== null);
+            compare(firefox.label, "Firefox");
+            compare(firefox.value, 80);
+            firefox.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Left);
+            fuzzyCompare(playerAudio.volume, 0.75, 0.001);
+            keyClick(Qt.Key_End);
+            fuzzyCompare(playerAudio.volume, 1.0, 0.001);
+            const mute = findChild(panel, "appVolumeMute_60");
+            verify(mute.width >= 48 && mute.height >= 48);
+            mouseClick(mute);
+            verify(playerAudio.muted);
+            compare(mute.label, "Firefox 음소거 해제");
+
+            // A stream that is not bound yet shows no invented level.
+            const mpv = findChild(panel, "appVolumeLevel_61");
+            verify(!mpv.enabled);
+            verify(!findChild(panel, "appVolumeMute_61").enabled);
+            compare(mpvAudio.volume, 0.3);
+            Pipewire.nodes = {values: root.everything.map(node => node === root.unboundPlayer ? root.boundPlayer : node)};
+            const bound = findChild(panel, "appVolumeLevel_61");
+            verify(bound.enabled);
+            compare(bound.value, 30);
+            compare(bound.label, "mpv");
+
+            // The app closes while its slider has focus.
+            const again = findChild(panel, "appVolumeLevel_60");
+            again.forceActiveFocus(Qt.TabFocusReason);
+            Pipewire.nodes = {values: [root.speaker, root.mic, root.boundPlayer]};
+            tryVerify(() => findChild(panel, "appVolumeLevel_61").activeFocus);
+            compare(findChild(panel, "appVolume_60"), null);
+        }
+
+        function test_portrait_and_landscape_widths() {
+            live();
+            for (const width of [300, 760]) {
+                const panel = createTemporaryObject(panelComponent, root, {width: width});
+                waitForRendering(panel);
+                for (const name of ["audioDeviceOutput_40", "audioDeviceInput_50", "appVolumeLevel_60", "selectedMicrophoneLevel"]) {
+                    const item = findChild(panel, name);
+                    verify(item.height >= 48, name + " at " + width);
+                    const right = item.mapToItem(panel, item.width, 0).x;
+                    verify(right <= panel.width + 0.5, name + " fits at " + width);
+                }
+                const bar = findChild(panel, "appVolumeLevel_60");
+                compare(bar.stackedLabel, width < 500, "narrow rows stack the app name above the bar");
+            }
+        }
+    }
+}
