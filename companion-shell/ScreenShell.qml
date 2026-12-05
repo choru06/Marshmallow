@@ -711,6 +711,7 @@ Scope {
     readonly property var standaloneWindowCapabilities: standaloneMonitor ? taskMonitor.capabilities : []
     readonly property bool standaloneWindowBusy: standaloneMonitor && taskMonitor.actionBusy
     readonly property var standaloneWorkspaces: standaloneMonitor ? taskMonitor.workspaces : []
+    readonly property int standaloneWindowSessionEpoch: standaloneMonitor && taskMonitor.snapshot ? taskMonitor.snapshot.sessionEpoch : 0
     readonly property var standaloneDisplays: standaloneMonitor ? taskMonitor.displays : []
     readonly property var standaloneScreens: standaloneMode ? Quickshell.screens.map(screen=>({
         name:screen.name,x:screen.x,y:screen.y,width:screen.width,height:screen.height})) : []
@@ -1208,6 +1209,14 @@ Scope {
         if (standaloneMode && (["home", "shortcut", "settings", "notifier", "dnd"].includes(verb) || (verb === "session" && (!["lock","logout","suspend"].includes(arg) || !sessionActions.includes(arg))))) {
             actionMessage = "이 독립 세션에서 아직 지원하지 않는 작업입니다.";
             return;
+        }
+        if (verb === "move-output") {
+            if (!standaloneMode || !standaloneMonitor || !taskMonitor.moveToOutput(arg,scene)) {
+                actionMessage = "화면 이동을 시작할 수 없습니다. 다시 선택하세요.";
+                return false;
+            }
+            actionMessage = "";
+            return true;
         }
         if (verb === "move-workspace-ref") {
             if (!standaloneMode || !standaloneMonitor || !arg || typeof arg.id !== "string"

@@ -25,6 +25,7 @@ Item {
         property var standaloneScreens: []
         property var targetScreen: null
         property bool standaloneWindowBusy: false
+        property int standaloneWindowSessionEpoch: 0
         property bool acceptWorkspaceMove: true
         property bool pairingVerified: false
         property bool pairingRequested: false
@@ -68,6 +69,7 @@ Item {
             windowState.standaloneWindowCapabilities = [];
             windowState.standaloneWorkspaces = [];
             windowState.standaloneScreens = [];
+            windowState.standaloneWindowSessionEpoch = 0;
             windowState.targetScreen = null;
             windowState.standaloneWindowBusy = false;
             windowState.acceptWorkspaceMove = true;
@@ -135,6 +137,39 @@ Item {
             page.filterText = "두 번째";
             tryCompare(part("windowGrid"), "count", 1);
             compare(part("windowCard-b").current, false);
+        }
+        function test_display_move_uses_explicit_current_destination_and_invalidates_changed_selection() {
+            root.height=760;
+            windowState.standaloneMode=true;
+            windowState.standaloneWindowSessionEpoch=7;
+            windowState.standaloneWindowCapabilities=["window-list","workspace-list","window-move-workspace-ref"];
+            windowState.standaloneScreens=[{name:"DP-1"},{name:"HDMI-A-1"}];
+            const spaces=[{id:"niri:1",name:"Work",index:1,active:true,focused:true,output:"DP-1"},
+                {id:"niri:2",name:"Reference",index:2,active:true,focused:false,output:"HDMI-A-1"},
+                {id:"niri:3",name:"Other",index:3,active:false,focused:false,output:"HDMI-A-1"}];
+            windowState.standaloneWorkspaces=spaces;
+            open([Object.assign(windowRow("niri:50","blender"),{workspaceRef:"niri:1",output:"DP-1"})],"");
+            tryCompare(part("windowOutputMoveRow"),"visible",true);
+            const combo=part("windowOutputDestination"), button=part("windowOutputMove");
+            verify(combo.height>=48 && button.height>=48);
+            verify(!button.enabled);
+            combo.activated(0);
+            tryCompare(button,"enabled",true);
+            windowState.standaloneWorkspaces=spaces.map(ws=>ws.output==="HDMI-A-1"?Object.assign({},ws,{active:!ws.active}):ws);
+            tryCompare(button,"enabled",false);
+            compare(windowState.calls.length,0);
+            combo.activated(0);
+            tryCompare(button,"enabled",true);
+            button.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            compare(lastCall().action,"move-output");
+            compare(lastCall().argument.workspaceRef,"niri:3");
+            compare(lastCall().argument.output,"HDMI-A-1");
+            combo.activated(0);
+            windowState.standaloneScreens=[{name:"DP-1"}];
+            tryCompare(part("windowOutputMoveRow"),"visible",false);
+            verify(!page.moveSelectedOutput());
+            compare(windowState.calls.length,1);
         }
         function test_workspace_actions_follow_native_capabilities() {
             root.height=640;

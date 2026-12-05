@@ -75,11 +75,27 @@ Item {
     readonly property var workspaceDestinations: workspaceRows.filter(row=>Standalone.canMoveToWorkspace(
         selectedWindow,workspaceRows,row.id,layoutCapabilities)).map(row=>({id:row.id,
             label:(row.name || String(row.index)) + (row.output ? " · " + row.output : "")}))
+    readonly property int outputMoveEpoch: Number(stateModel.standaloneWindowSessionEpoch || 0)
+    readonly property var outputMoveChoices: stateModel.standaloneMode === true
+        ? Standalone.outputMoveChoices(selectedWindow,workspaceRows,stateModel.standaloneScreens || [],layoutCapabilities,outputMoveEpoch) : []
+    property var chosenOutputMove: null
+    readonly property bool outputMoveValid: Standalone.validOutputMove(selectedWindow,chosenOutputMove,
+        workspaceRows,stateModel.standaloneScreens || [],layoutCapabilities,outputMoveEpoch)
+    onOutputMoveChoicesChanged: if (!outputMoveValid) chosenOutputMove=null
+    function moveSelectedOutput() {
+        if (stateModel.standaloneMode !== true || stateModel.standaloneWindowBusy === true || !outputMoveValid) return false;
+        if (!Standalone.validOutputMove(selectedWindow,chosenOutputMove,workspaceRows,
+                stateModel.standaloneScreens || [],layoutCapabilities,outputMoveEpoch)) return false;
+        if (stateModel.runAction("move-output",chosenOutputMove)!==true) return false;
+        chosenOutputMove=null;
+        return true;
+    }
     property string chosenWorkspaceRef: ""
     readonly property string workspaceSelection: selectedWindow ? String(selectedWindow.id) + ":" + String(selectedWindow.workspaceRef || selectedWindow.workspace || "") : ""
     onWorkspaceSelectionChanged: {
         if (workspaceField) workspaceField.text = "";
         chosenWorkspaceRef = "";
+        chosenOutputMove = null;
     }
     onWorkspaceDestinationsChanged: if (!workspaceDestinations.some(row=>row.id===chosenWorkspaceRef)) chosenWorkspaceRef = ""
     function moveToExistingWorkspace() {
@@ -998,6 +1014,39 @@ Item {
                         plain: true
                         onClicked: if (page.selectedWindow) page.stateModel.runAction(modelData[0], page.selectedWindow.id)
                     }
+                }
+            }
+            RowLayout {
+                objectName: "windowOutputMoveRow"
+                Layout.fillWidth: true
+                visible: page.outputMoveChoices.length > 0
+                ComboBox {
+                    id: outputDestination
+                    objectName: "windowOutputDestination"
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 48
+                    Layout.minimumHeight: 48
+                    model: page.outputMoveChoices
+                    textRole: "label"
+                    valueRole: "output"
+                    currentIndex: page.chosenOutputMove
+                        ? page.outputMoveChoices.findIndex(row=>row.output===page.chosenOutputMove.output
+                            && row.workspaceRef===page.chosenOutputMove.workspaceRef) : -1
+                    displayText: page.chosenOutputMove ? page.chosenOutputMove.label : qsTr("다른 화면 선택")
+                    enabled: page.stateModel.standaloneWindowBusy !== true
+                    Accessible.name: qsTr("이동할 화면 및 현재 작업 공간")
+                    onActivated: index => {
+                        if (index>=0 && index<page.outputMoveChoices.length)
+                            page.chosenOutputMove=page.outputMoveChoices[index];
+                    }
+                }
+                TouchButton {
+                    objectName: "windowOutputMove"
+                    theme: page.theme
+                    text: qsTr("화면 이동")
+                    plain: true
+                    enabled: page.outputMoveValid && page.stateModel.standaloneWindowBusy !== true
+                    onClicked: page.moveSelectedOutput()
                 }
             }
             RowLayout {
