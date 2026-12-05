@@ -362,9 +362,15 @@ Scope {
     property bool reloadingRestored: false
     property bool lastGoodAvailable: false
     property string lastGoodSavedAt: ""
+    // Distinguish a failed probe from a completed probe with no usable backup.
+    property string rescueStatus: "unknown"
+    readonly property string rescueProgress: reloadingRestored ? qsTr("복원한 설정을 읽는 중…")
+        : rescueAction === "status" ? qsTr("백업 확인 중…")
+        : rescueAction === "restore" ? qsTr("백업 복원 중…")
+        : rescueAction === "quarantine" ? qsTr("원래 파일 보관 중…") : ""
     property string brokenCopyPath: ""
     property string rescueAction: ""
-    readonly property bool rescueBusy: rescueAction !== ""
+    readonly property bool rescueBusy: rescueAction !== "" || rescue.running || reloadingRestored
     readonly property string lastGoodPath: settingsPath + ".last-good"
     // Where this session's values came from: "loaded" (a readable file with the
     // user's own settings, or a restored backup) or "fresh" (no file, a file
@@ -392,6 +398,11 @@ Scope {
     function runRescue(action) {
         if (rescueBusy || ["status", "backup", "seed", "quarantine", "restore"].indexOf(action) < 0) return false;
         rescueAction = action;
+        if (action === "status") {
+            rescueStatus = "checking";
+            lastGoodAvailable = false;
+            lastGoodSavedAt = "";
+        }
         rescue.reply = "";
         rescue.outputDone = false;
         rescue.exitDone = false;
@@ -403,7 +414,7 @@ Scope {
         return true;
     }
     function finishRescue() {
-        if (!rescueBusy) return;
+        if (rescueAction === "") return;
         const action = rescueAction;
         rescueAction = "";
         rescueDeadline.stop();
@@ -413,17 +424,26 @@ Scope {
         try { result = JSON.parse(rescue.reply.trim().split("\n").pop()); } catch (_) { result = null; }
         const ok = rescue.exitCode === 0 && SettingsSchema.isObject(result) && result.ok === true;
         if (action === "status") {
-            lastGoodAvailable = ok && result.lastGood === true;
+            const observed = ok && typeof result.lastGood === "boolean";
+            lastGoodAvailable = observed && result.lastGood === true;
             lastGoodSavedAt = lastGoodAvailable && typeof result.savedAt === "string" ? result.savedAt : "";
+            rescueStatus = !observed ? "failed" : lastGoodAvailable ? "available" : "unavailable";
         } else if (action === "backup" || action === "seed") {
             if (ok && result.kept !== true) { lastGoodAvailable = true; lastGoodSavedAt = Qt.formatDateTime(new Date(), "yyyy-MM-dd HH:mm"); }
         } else if (!ok) {
-            warn((action === "restore" ? "백업을 되살리지 못했습니다." : "설정 파일을 옮겨 두지 못해 새로 시작하지 않았습니다.")
-                 + " 원래 파일은 그대로입니다. 저장 공간과 설정 폴더의 쓰기 권한을 확인하세요.");
+            // A timeout or an interrupted helper cannot prove the operation
+            // never reached the filesystem. Keep writes blocked and recheck.
+            lastGoodAvailable = false;
+            lastGoodSavedAt = "";
+            rescueStatus = "failed";
+            warn((action === "restore" ? "백업 복원을 확인하지 못했습니다." : "원래 파일 보관을 확인하지 못했습니다.")
+                 + " 설정 저장은 계속 중단됩니다. 백업 상태를 다시 확인하거나 설정 폴더와 저장 공간을 확인하세요.");
         } else if (action === "quarantine") {
             brokenCopyPath = typeof result.path === "string" ? result.path : "";
             settingsOrigin = "fresh";
             lastGoodAvailable = false;
+            lastGoodSavedAt = "";
+            rescueStatus = "unknown";
             applyOptions(normalized({}));
             settingsWritable = true;
             settingsProblem = "";
@@ -439,10 +459,22 @@ Scope {
     function finishRestoredReload(state) {
         if (!reloadingRestored) return;
         reloadingRestored = false;
+        // A normal first launch permits a missing file; an acknowledged
+        // restore does not. Do not unlock writes until valid bytes are read.
+        if (state !== "loaded" || !SettingsSchema.inspectStoreText(store.text(), state).data) {
+            settingsWritable = false;
+            settingsProblem = "unreadable";
+            lastGoodAvailable = false;
+            lastGoodSavedAt = "";
+            rescueStatus = "failed";
+            warn("복원한 설정 파일을 다시 읽지 못했습니다. 설정 저장은 계속 중단됩니다. 백업 상태를 다시 확인하세요.");
+            return;
+        }
         if (!loadSettings(store.text(), state)) return;
         showMessage("마지막으로 정상 저장된 설정을 되살렸습니다." + (brokenCopyPath ? " 문제가 있던 파일은 " + brokenCopyPath + "에 보관했습니다." : ""));
     }
     // Explicit user actions only. Each moves the problem file aside first.
+    function refreshRescueStatus() { return settingsQuarantined && runRescue("status"); }
     function startFresh() { return settingsQuarantined && runRescue("quarantine"); }
     function restoreLastGood() { return settingsQuarantined && lastGoodAvailable && runRescue("restore"); }
     // Called after a successful save only: the copy is always of a file this
@@ -473,7 +505,7 @@ Scope {
             }
         }
         onExited: (exitCode, exitStatus) => {
-            rescue.exitCode = exitCode;
+            rescue.exitCode = exitStatus === 0 ? exitCode : -1;
             rescue.exitDone = true;
             if (rescue.outputDone) Qt.callLater(config.finishRescue);
             else rescueDrain.restart();
@@ -490,7 +522,10 @@ Scope {
         id: rescueDeadline
         interval: 15000
         onTriggered: {
-            if (!config.rescueBusy) return;
+            if (config.rescueAction === "") return;
+            // Even a success line received just before the deadline is not
+            // a confirmed operation until normal process exit.
+            rescue.exitCode = -1;
             if (rescue.running) rescue.signal(9);
             config.finishRescue();
         }
