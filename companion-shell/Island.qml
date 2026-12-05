@@ -109,7 +109,7 @@ FocusScope {
         : hasLevel ? "volume" : hasNotice ? "notice" : hasTimer ? "timer" : hasMedia ? "media" : ""
     readonly property int otherActivities: Math.max(0, activityCount
         - (["timer", "finished", "media"].includes(primaryKind) ? 1 : 0))
-    readonly property string liveLabel: primaryKind === "finished" ? (timer.lastWasFocus ? "집중 끝" : "타이머 끝")
+    readonly property string liveLabel: primaryKind === "finished" ? (timer.lastWasFocus ? "집중 끝" : timer.lastWasRest === true ? "휴식 끝" : "타이머 끝")
         : primaryKind === "volume" ? (levelMuted ? "음소거" : Math.max(0, Math.min(100, level)) + "%")
         : primaryKind === "notice" ? notice
         : primaryKind === "timer" ? (timer.paused === true ? "일시 정지 · " : "") + clock(timer.remaining)
@@ -1037,7 +1037,9 @@ FocusScope {
                                 Layout.fillWidth: true
                                 Label {
                                     Layout.fillWidth: true
-                                    text: island.timer && (island.timer.focus || (island.timer.finished && island.timer.lastWasFocus)) ? "집중" : "타이머"
+                                    text: !island.timer ? "타이머"
+                                        : island.timer.focus || (island.timer.finished && island.timer.lastWasFocus) ? "집중"
+                                        : island.timer.rest === true || (island.timer.finished && island.timer.lastWasRest === true) ? "휴식" : "타이머"
                                     color: island.faint
                                     font.pixelSize: 13
                                 }

@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import Quickshell
 
 // The lab works on user-owned overrides; its state owns all helper operations.
 ColumnLayout {
@@ -182,13 +183,32 @@ ColumnLayout {
                 }
                 contentItem: RowLayout {
                     spacing: 12
-                    Image {
+                    // Every row keeps its icon slot so names line up: the app's
+                    // original icon, else its theme icon, else a generic one.
+                    Item {
+                        objectName: "appLabAppIcon"
                         Layout.preferredWidth: 40
                         Layout.preferredHeight: 40
-                        source: appRow.modelData.icon || ""
-                        sourceSize: Qt.size(64, 64)
-                        fillMode: Image.PreserveAspectFit
-                        visible: source.toString() !== "" && status !== Image.Error
+                        Image {
+                            id: appIcon
+                            anchors.fill: parent
+                            source: appRow.modelData.icon
+                                || (appRow.modelData.iconName ? Quickshell.iconPath(appRow.modelData.iconName, true) : "")
+                            sourceSize: Qt.size(64, 64)
+                            fillMode: Image.PreserveAspectFit
+                            visible: source.toString() !== "" && status !== Image.Error
+                        }
+                        ShellGlyph {
+                            objectName: "appLabAppIconFallback"
+                            anchors.centerIn: parent
+                            width: 28
+                            height: 28
+                            theme: page.theme
+                            tone: page.theme.secondary
+                            monochrome: true
+                            visible: !appIcon.visible
+                            source: Qt.resolvedUrl("icons/apps.svg")
+                        }
                     }
                     ColumnLayout {
                         Layout.fillWidth: true

@@ -208,21 +208,19 @@ Item {
                     }
                 }
             }
-            TouchButton {
-                objectName: "capturePointer"
+            // A switch, so "off" is visible and not just a quiet label.
+            Group {
                 theme: panel.theme
-                Layout.fillWidth: true
-                baseHeight: 50
-                plain: !panel.captureState.includePointer
-                text: "포인터 포함"
-                label: "마우스 포인터 포함"
-                accent: panel.captureState.includePointer
-                enabled: !panel.captureState.busy && !panel.captureState.opening
-                Accessible.role: Accessible.CheckBox
-                Accessible.checkable: true
-                Accessible.checked: panel.captureState.includePointer
-                Accessible.onToggleAction: clicked()
-                onClicked: panel.captureState.includePointer = !panel.captureState.includePointer
+                ListRow {
+                    objectName: "capturePointer"
+                    theme: panel.theme
+                    divider: false
+                    toggle: true
+                    text: "마우스 포인터 포함"
+                    current: panel.captureState.includePointer
+                    enabled: !panel.captureState.busy && !panel.captureState.opening
+                    onClicked: panel.captureState.includePointer = !panel.captureState.includePointer
+                }
             }
             TouchButton {
                 objectName: "captureStart"

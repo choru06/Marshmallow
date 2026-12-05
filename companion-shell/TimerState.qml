@@ -18,6 +18,13 @@ QtObject {
     property bool finished: false
     property bool focus: false
     property bool lastWasFocus: false
+    // A break after a focus. It counts down like a plain timer but is named
+    // as a break everywhere the countdown is shown.
+    property bool rest: false
+    property bool lastWasRest: false
+    readonly property string kindLabel: finished
+        ? (lastWasFocus ? "집중 끝" : lastWasRest ? "휴식 끝" : "타이머 끝")
+        : focus ? "집중" : rest ? "휴식" : "타이머"
     property bool quietBefore: false
     property bool quietOwned: false
     readonly property bool running: endsAt > 0
@@ -39,7 +46,7 @@ QtObject {
     function session() {
         if (!running && !paused) return null;
         return {endsAt: running ? endsAt : 0, total: total, paused: paused, pausedMilliseconds: paused ? pausedMilliseconds : 0,
-                focus: focus, quietOwned: quietOwned, quietBefore: quietBefore};
+                focus: focus, rest: rest, quietOwned: quietOwned, quietBefore: quietBefore};
     }
     // One write carries the countdown and any quiet-mode change together, so a
     // crash can never leave quiet mode on without the session that owns it.
@@ -95,13 +102,14 @@ QtObject {
         quietOwned = false;
         return values;
     }
-    function start(minutes, asFocus) {
+    function start(minutes, asFocus, asRest) {
         if (!validMinutes(minutes)) return false;
         const continuingFocus = focus && asFocus === true;
         const values = continuingFocus ? {} : endFocus();
         total = Math.round(minutes * 60);
         remaining = total;
         focus = asFocus === true;
+        rest = !focus && asRest === true;
         if (focus && !continuingFocus) {
             // The restore above is queued already; read the state it leads to.
             quietBefore = "doNotDisturb" in values ? values.doNotDisturb === true : desiredOption("doNotDisturb") === true;
@@ -116,6 +124,7 @@ QtObject {
         paused = false;
         pausedMilliseconds = 0;
         lastWasFocus = false;
+        lastWasRest = false;
         persist(values);
         return true;
     }
@@ -123,7 +132,7 @@ QtObject {
         return start(minutes === undefined ? theme.focusMinutes : minutes, true);
     }
     function startBreak(minutes) {
-        return start(minutes === undefined ? theme.breakMinutes : minutes, false);
+        return start(minutes === undefined ? theme.breakMinutes : minutes, false, true);
     }
     function pause() {
         if (!running) return;
@@ -175,6 +184,8 @@ QtObject {
         total = 0;
         finished = false;
         lastWasFocus = false;
+        rest = false;
+        lastWasRest = false;
         persist(endFocus());
     }
     function tick(now) {
@@ -188,6 +199,8 @@ QtObject {
         remaining = Math.min(total, left);
         if (left > 0) return;
         lastWasFocus = focus;
+        lastWasRest = rest;
+        rest = false;
         finished = true;
         endsAt = 0;
         persist(endFocus());
@@ -217,6 +230,8 @@ QtObject {
         if (!saved || typeof saved !== "object" || !(saved.total > 0)) return;
         total = saved.total;
         focus = saved.focus === true;
+        rest = !focus && saved.rest === true;
+        lastWasRest = false;
         quietOwned = focus && saved.quietOwned === true;
         quietBefore = quietOwned ? false : saved.quietBefore === true;
         finished = false;

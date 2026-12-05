@@ -198,6 +198,9 @@ class BundleManifestTests(unittest.TestCase):
         referenced = set()
         for qml in SHELL.rglob("*.qml"):
             referenced.update(re.findall(r'shellPath\("([^"]+)"\)', qml.read_text(encoding="utf-8")))
+        # The Rust daemon is a build product: callers probe it with [ -x ] and fall
+        # back to PATH, and touch_session ships it apart from this source manifest.
+        referenced = {name for name in referenced if not name.endswith("/marshmallow-daemon")}
         # Python helpers that reach outside companion-shell.
         referenced.update({"../native-notifications/desktop_history.py", "../source/palettes.json",
                            "../source/dark-palettes.json", "../apps/gtk3/gtk.css.in", "../apps/run_app.py",

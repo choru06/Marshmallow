@@ -155,10 +155,10 @@ class BridgeProtocolTests(unittest.TestCase):
         with patch.dict(os.environ, env, clear=True), patch.object(bridge, "dbus", side_effect=[False, False, None, True]) as bus:
             bridge.main(["session", "lock"])
             self.assertEqual([call.args[3] for call in bus.call_args_list], ["GetActive", "GetActive", "Lock", "GetActive"])
-        with patch.dict(os.environ, {**env, "MARSHMALLOW_COMPOSITOR": "wayfire"}, clear=True), patch.object(bridge.shutil, "which", return_value="/usr/bin/swaylock"), patch.object(bridge.subprocess, "run") as run:
+        with patch.dict(os.environ, {**env, "MARSHMALLOW_COMPOSITOR": "wayfire"}, clear=True), patch.object(bridge.shutil, "which", return_value="/usr/bin/swaylock"), patch.object(bridge, "local_session", return_value=None), patch.object(bridge.subprocess, "run") as run:
             self.assertEqual(bridge.capabilities()["session"], ["lock"])
             bridge.main(["session", "lock"])
-            self.assertEqual(run.call_args.args[0], ["/usr/bin/swaylock", "--daemonize"])
+            self.assertEqual(run.call_args.args[0], ["/usr/bin/swaylock", "--daemonize", "--color", "f9eef1", "--ring-color", "a64368"])
             self.assertTrue(run.call_args.kwargs["check"])
             with self.assertRaisesRegex(bridge.BridgeError, "종료"):
                 bridge.main(["session", "shutdown"])
@@ -166,7 +166,7 @@ class BridgeProtocolTests(unittest.TestCase):
 
     def test_standalone_lock_unavailable_or_failed_never_reports_success(self):
         env = {"MARSHMALLOW_STANDALONE": "1", "WAYLAND_DISPLAY": "wayland-0", "MARSHMALLOW_COMPOSITOR": "wayfire"}
-        with patch.dict(os.environ, {**env, "MARSHMALLOW_LOCKER": "arbitrary-command"}, clear=True), patch.object(bridge.subprocess, "run") as run:
+        with patch.dict(os.environ, {**env, "MARSHMALLOW_LOCKER": "arbitrary-command"}, clear=True), patch.object(bridge, "local_session", return_value=None), patch.object(bridge.subprocess, "run") as run:
             self.assertEqual(bridge.capabilities()["session"], [])
             with self.assertRaises(bridge.BridgeError):
                 bridge.main(["session", "lock"])

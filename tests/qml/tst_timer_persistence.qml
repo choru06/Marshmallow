@@ -50,6 +50,29 @@ TestCase {
         finishBothWrites();
         compare(config.doNotDisturb, false);
     }
+    function test_a_break_is_named_as_a_break_until_it_ends() {
+        countdown.startBreak(5);
+        compare(countdown.rest, true);
+        compare(countdown.focus, false);
+        compare(countdown.kindLabel, "휴식");
+        compare(countdown.session().rest, true, "a restarted shell still knows it is a break");
+        countdown.tick(countdown.endsAt + 1000);
+        compare(countdown.finished, true);
+        compare(countdown.rest, false);
+        compare(countdown.lastWasRest, true);
+        compare(countdown.kindLabel, "휴식 끝");
+        countdown.startFocus(25);
+        compare(countdown.kindLabel, "집중");
+        compare(countdown.lastWasRest, false);
+        countdown.start(10, false);
+        compare(countdown.rest, false, "a plain timer replaces the focus, not a break");
+        compare(countdown.kindLabel, "타이머");
+        countdown.tick(countdown.endsAt + 1000);
+        compare(countdown.kindLabel, "타이머 끝");
+        countdown.startFocus(25);
+        countdown.tick(countdown.endsAt + 1000);
+        compare(countdown.kindLabel, "집중 끝");
+    }
     function test_pending_user_quiet_setting_is_not_owned_by_focus() {
         config.setOption("doNotDisturb", true);
         countdown.startFocus();

@@ -208,7 +208,8 @@ function timerSession(value) {
     var focus = value.focus === true;
     var owned = focus && value.quietOwned === true;
     return {endsAt: paused ? 0 : endsAt, total: total, paused: paused, pausedMilliseconds: paused ? left : 0,
-            focus: focus, quietOwned: owned, quietBefore: owned ? false : value.quietBefore === true};
+            focus: focus, rest: !focus && value.rest === true,
+            quietOwned: owned, quietBefore: owned ? false : value.quietBefore === true};
 }
 // What the settings file holds, decided before anything may be written to it.
 // loadState is "missing" (no file: a fresh install), "error" (the file exists

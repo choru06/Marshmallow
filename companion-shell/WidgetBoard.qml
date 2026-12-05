@@ -447,8 +447,8 @@ FocusScope {
             Label {
                 objectName: "widgetClockStatus"
                 visible: text !== ""
-                text: board.timer.finished ? "타이머 끝"
-                    : board.timer.active ? (board.timer.focus ? "집중 · " : "타이머 · ") + board.clock(board.timer.remaining) + (board.timer.paused ? " · 일시 정지" : "")
+                text: board.timer.finished ? (board.timer.lastWasFocus ? "집중 끝" : board.timer.lastWasRest === true ? "휴식 끝" : "타이머 끝")
+                    : board.timer.active ? (board.timer.focus ? "집중 · " : board.timer.rest === true ? "휴식 · " : "타이머 · ") + board.clock(board.timer.remaining) + (board.timer.paused ? " · 일시 정지" : "")
                     : board.shell.quiet ? "방해 금지"
                     : board.shell.noteCount > 0 ? "새 알림 " + board.shell.noteCount + "개" : ""
                 color: board.theme.secondary
@@ -471,7 +471,9 @@ FocusScope {
     Component {
         id: timerCard
         Frame {
-            title: board.timer.focus ? "집중" : board.timer.finished && board.timer.lastWasFocus ? "집중 완료" : "타이머"
+            title: board.timer.focus ? "집중" : board.timer.rest === true ? "휴식"
+                : board.timer.finished && board.timer.lastWasFocus ? "집중 완료"
+                : board.timer.finished && board.timer.lastWasRest === true ? "휴식 완료" : "타이머"
             widgetId: "timer"
             RowLayout {
                 Layout.fillWidth: true

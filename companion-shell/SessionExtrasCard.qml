@@ -63,6 +63,8 @@ Group {
             theme: card.theme
             Layout.fillWidth: true
             text: card.extras.recording ? "기록 멈추고 지우기" : "기록 시작"
+            // Paper on the card, so the action reads as a button and not as a label.
+            filled: false
             accent: card.extras.recordingReady
             onClicked: card.extras.setRecording(!card.extras.recording)
         }
@@ -159,34 +161,43 @@ Group {
         }
 
         ToolLabel { theme: card.theme; heading: true; text: "입력과 창 미리보기"; Layout.fillWidth: true; Layout.topMargin: 6 }
-        TouchButton {
+        // On/off settings are switches, so their state shows even when off.
+        ListRow {
             objectName: "imeCandidateToggle"
             theme: card.theme
-            Layout.fillWidth: true
-            text: card.extras.ime.ready ? "입력 후보창 끄기" : card.extras.ime.requested ? "연결 취소" : "입력 후보창 켜기"
-            accent: card.extras.ime.ready
+            leftPadding: 0
+            rightPadding: 0
+            divider: false
+            toggle: true
+            text: "입력 후보창"
+            note: card.extras.ime.requested && !card.extras.ime.ready ? "연결하는 중 · 다시 누르면 취소" : ""
+            current: card.extras.ime.requested
             enabled: !card.extras.ime.stopping
-            Accessible.role: Accessible.CheckBox
-            Accessible.checkable: true
-            Accessible.checked: card.extras.ime.requested
             onClicked: card.extras.ime.setEnabled(!card.extras.ime.requested)
         }
         ToolLabel {
             theme: card.theme
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
             text: card.extras.ime.message || "Fcitx5의 한글 후보와 입력 언어를 셸 모양으로 보여 줍니다."
         }
-        TouchButton {
+        ListRow {
             objectName: "liveThumbnailsToggle"
             theme: card.theme
-            Layout.fillWidth: true
-            text: card.extras.liveThumbnails ? "창 미리보기 끄기" : "창 미리보기 켜기"
-            accent: card.extras.liveThumbnails
-            Accessible.role: Accessible.CheckBox
-            Accessible.checkable: true
-            Accessible.checked: card.extras.liveThumbnails
+            leftPadding: 0
+            rightPadding: 0
+            divider: false
+            toggle: true
+            text: "창 미리보기"
+            current: card.extras.liveThumbnails
             onClicked: card.extras.liveThumbnails = !card.extras.liveThumbnails
         }
-        ToolLabel { theme: card.theme; text: "앱 바에서 열린 창을 작게 보여 줍니다. 보호된 창은 보이지 않습니다." }
+        ToolLabel {
+            theme: card.theme
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            text: "앱 바에서 열린 창을 작게 보여 줍니다. 보호된 창은 보이지 않습니다."
+        }
         PalettePicker {
             theme: card.theme
             artwork: card.artwork
