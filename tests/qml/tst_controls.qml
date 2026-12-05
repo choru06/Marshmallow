@@ -918,8 +918,12 @@ Item {
             activate("defaultAppRefresh");
             controls.defaultAppsExpanded = false;
             controls.defaultAppsExpanded = true;
-            finishRequest(request, {mime:mime,current:b,apps:[a,b]});
-            tryVerify(() => request.running);
+            worker.stdout.text = JSON.stringify({ok:true,value:{mime:mime,current:b,apps:[a,b]}});
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(0,0);
+            tryVerify(() => request.running && request.generation === card.generation);
+            compare(card.snapshot,null, "the previous opening's response is ignored");
             finishRequest(request, {mime:mime,current:b,apps:[a,b]});
             card.selectType("application/pdf");
             compare(worker.command.slice(-2), ["default-app", "application/pdf"]);

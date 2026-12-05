@@ -1159,7 +1159,7 @@ DEFAULT_APP_TYPES = frozenset({
     "inode/directory", "application/pdf", "text/plain", "image/jpeg", "image/png",
     "audio/mpeg", "video/mp4",
 })
-DEFAULT_APP_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.+-]{0,247}\\.desktop\\Z")
+DEFAULT_APP_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.+-]{0,247}\.desktop\Z")
 
 
 def default_app_id(app):
@@ -1210,7 +1210,12 @@ def default_app_request(mime, choice=None, expected=None):
         raise BridgeError("association-type", "지원하는 파일 형식을 선택하세요.")
     api = default_app_api()
     if choice is None:
-        return default_app_snapshot(api, mime)[0]
+        try:
+            return default_app_snapshot(api, mime)[0]
+        except BridgeError:
+            raise
+        except Exception as error:
+            raise BridgeError("association-unavailable", "기본 앱을 확인하지 못했습니다. 다시 시도하세요.") from error
     if (not isinstance(choice, str) or not DEFAULT_APP_ID.fullmatch(choice)
             or not isinstance(expected, str) or (expected and not DEFAULT_APP_ID.fullmatch(expected))):
         raise BridgeError("association-id", "연결 프로그램을 다시 선택하세요.")
