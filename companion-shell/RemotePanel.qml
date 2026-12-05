@@ -405,7 +405,8 @@ Item {
                             Text {
                                 Layout.fillWidth: true
                                 objectName: "remoteHeroTitle"
-                                text: panel.connected ? "Windows 원격 연결 중 · " + panel.remoteState.activeServer
+                                text: panel.active && panel.remoteState.phase === "disconnecting" ? "원격 연결을 종료하고 있습니다…"
+                                    : panel.connected ? "Windows 원격 연결 중 · " + panel.remoteState.activeServer
                                     : panel.active ? "원격 PC에 연결하고 있습니다…"
                                     : (panel.profileName.trim() || panel.serverText.trim() || "Windows 원격 데스크톱")
                                 textFormat: Text.PlainText
@@ -453,8 +454,9 @@ Item {
                             strong: true
                             curve: 22
                             baseHeight: 44
-                            text: panel.remoteState && panel.remoteState.phase === "disconnecting" ? "종료 중…" : "연결 끊기"
-                            label: "원격 연결 끊기"
+                            text: panel.remoteState && panel.remoteState.phase === "disconnecting" ? "종료 중…"
+                                : panel.connected ? "연결 끊기" : "연결 취소"
+                            label: text
                             enabled: !!panel.remoteState && panel.remoteState.phase !== "disconnecting"
                             onClicked: panel.remoteState.disconnect()
                         }
@@ -968,10 +970,11 @@ Item {
                     baseHeight: 54
                     symbol: "display"
                     strong: true
-                    text: panel.connected ? "연결 끊기"
-                        : panel.active ? "연결 중…"
+                    text: panel.active && panel.remoteState.phase === "disconnecting" ? "종료 중…"
+                        : panel.connected ? "연결 끊기"
+                        : panel.active ? "연결 취소"
                         : "원격 연결"
-                    label: panel.active ? "원격 연결 끊기" : "Windows 원격 데스크톱 연결"
+                    label: panel.active ? text : "Windows 원격 데스크톱 연결"
                     enabled: panel.active ? panel.remoteState.phase !== "disconnecting"
                         : panel.available && !panel.remoteState.saving
                     onClicked: panel.active ? panel.remoteState.disconnect() : panel.submitConnect()

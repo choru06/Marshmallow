@@ -21,6 +21,10 @@ Item {
             sampleState.page = "tools";
             sampleState.toolTab = "units";
             sampleTheme.isDark = false;
+            sampleTheme.motionEnabled = false;
+            sampleTheme.reducedMotion = true;
+            sampleTheme.fades = false;
+            sampleTheme.travel = 0;
             Quickshell.clipboardText = "";
         }
         function create(component, options) {
@@ -95,6 +99,42 @@ Item {
             compare(result.valid, false);
             compare(findChild(result, "copyResult").visible, false);
             compare(Quickshell.clipboardText, "2.54");
+        }
+        function test_new_unit_categories_are_keyboard_accessible_and_copyable() {
+            create(toolsComponent);
+            const category = child("unitCategory");
+            category.forceActiveFocus(Qt.TabFocusReason);
+            for (let i = 0; i < 5; ++i) keyClick(Qt.Key_Down);
+            tryCompare(category, "currentValue", "area");
+            tryCompare(child("unitFrom"), "currentValue", "m2");
+            tryCompare(child("unitTo"), "currentValue", "cm2");
+            typeInto("unitAmount", "1");
+            const result = child("unitResult");
+            compare(result.value, "10000 cm²");
+            click(findChild(result, "copyResult"));
+            compare(Quickshell.clipboardText, "10000");
+            category.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            tryCompare(category, "currentValue", "volume");
+            tryCompare(child("unitFrom"), "currentValue", "L");
+            tryCompare(child("unitTo"), "currentValue", "mL");
+            compare(result.value, "1000 mL");
+            keyClick(Qt.Key_Down);
+            tryCompare(category, "currentValue", "speed");
+            tryCompare(child("unitFrom"), "currentValue", "kmh");
+            tryCompare(child("unitTo"), "currentValue", "ms");
+            typeInto("unitAmount", "36");
+            compare(result.value, "10 m/s");
+            category.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            tryCompare(category, "currentValue", "duration");
+            tryCompare(child("unitFrom"), "currentValue", "h");
+            tryCompare(child("unitTo"), "currentValue", "min");
+            typeInto("unitAmount", "1.5");
+            compare(result.value, "90 분");
+            click(child("swapUnits"));
+            compare(child("unitAmount").text, "1.5");
+            compare(result.value, "0.025 시간");
         }
         function test_copy_feedback_empty_input_and_discount_labels() {
             create(toolsComponent);
@@ -365,6 +405,26 @@ Item {
             keyClick(Qt.Key_Down);
             compare(choice.currentValue, "cm");
             tryVerify(() => fullyVisible(choice), 1000, "Choosing a unit with an arrow key resumes tracking");
+        }
+        function test_tabs_use_motion_and_keep_input_when_accessibility_changes() {
+            sampleTheme.motionEnabled = true;
+            sampleTheme.reducedMotion = false;
+            sampleTheme.fades = true;
+            sampleTheme.travel = 12;
+            create(toolsComponent);
+            child("unitAmount").text = "123";
+            const transition = child("toolsTabTransition");
+            sampleState.toolTab = "ratio";
+            tryVerify(() => transition.running);
+            verify(transition.poseScale < 1 && transition.poseY > 0);
+            sampleTheme.reducedMotion = true;
+            tryCompare(transition, "running", false);
+            compare(transition.poseScale, 1);
+            compare(transition.poseY, 0);
+            sampleTheme.motionEnabled = false;
+            sampleState.toolTab = "units";
+            tryCompare(transition, "running", false);
+            compare(child("unitAmount").text, "123");
         }
         function test_tabs_roving_keys_and_inputs_survive_switches() {
             create(toolsComponent);

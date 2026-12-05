@@ -2,13 +2,13 @@
 import argparse
 import sys
 
-from .core import FLAVOURS, ROOT
+from .core import FLAVOURS, ROOT, shell_preferences
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("app", choices=("calculator", "gallery", "notes"))
-    parser.add_argument("--flavour", choices=FLAVOURS, default="Strawberry")
+    parser.add_argument("--flavour", choices=FLAVOURS)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--dark", action="store_true")
     modes.add_argument("--light", action="store_true")
@@ -34,7 +34,16 @@ def main(argv=None):
             family = families[0] if families else ""
     family = family or app.font().family()
 
-    host = make_host(options.app, options.flavour, options.dark, options.radius, options.reduced_motion, family, ai_demo=options.ai_demo)
+    preferences = shell_preferences()
+    if options.flavour is not None:
+        preferences["flavour"] = options.flavour
+    if options.dark or options.light:
+        preferences["dark"] = options.dark
+    if options.radius is not None:
+        preferences["radius"] = options.radius
+    if options.reduced_motion:
+        preferences["reduced_motion"] = True
+    host = make_host(options.app, font_family=family, ai_demo=options.ai_demo, **preferences)
     engine, url = create_engine(options.app, host)
     engine.load(url)
     if not engine.rootObjects():

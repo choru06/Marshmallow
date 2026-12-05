@@ -15,6 +15,7 @@ import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 
@@ -128,7 +129,9 @@ def volume(target="@DEFAULT_AUDIO_SINK@"):
 
 def microphone():
     sound = volume("@DEFAULT_AUDIO_SOURCE@")
-    return {"available": sound is not None, "muted": sound["muted"] if sound else False}
+    if sound is None:
+        return {"available": False, "muted": False}
+    return {"available": True, "muted": sound["muted"], "value": sound["value"]}
 
 
 def sinks():
@@ -620,7 +623,7 @@ def status(skip=()):
     # Each probe is a separate CLI with its own 4 s limit. bluetoothctl waits
     # for a missing bluetoothd and nmcli for a stopped NetworkManager, so run
     # them side by side: one slow tool no longer stalls the others in turn.
-    probes = {"sound": volume, "brightness": brightness, "wifi": wifi, "bluetooth": bluetooth,
+    probes = {"sound": volume, "mic": microphone, "brightness": brightness, "wifi": wifi, "bluetooth": bluetooth,
               "dnd": dnd, "notifier": notifier}
     with ThreadPoolExecutor(max_workers=len(probes)) as pool:
         futures = {key: pool.submit(probe) for key, probe in probes.items() if key not in skip}
@@ -872,6 +875,44 @@ def suspend_context():
     return context if can_power(context, "Suspend") else None
 
 
+SWAYLOCK_READY_TIMEOUT = 8
+
+
+def start_swaylock_for_suspend(executable, background="f9eef1", ring="a64368"):
+    """Wait for the actual lock notification and retain the foreground child."""
+    try:
+        background, ring = lock_color(background), lock_color(ring)
+        # Use an anonymous regular file, not a pipe: a late readiness write
+        # after helper timeout must not cause SIGPIPE in a possible live locker.
+        with tempfile.TemporaryFile() as ready:
+            fd = ready.fileno()
+            # Ignore config for this transaction so it cannot enable daemonize
+            # or override the readiness FD. Manual lock keeps its usual config.
+            child = subprocess.Popen([executable, "--config", "/dev/null", "--ready-fd", str(fd),
+                                      "--color", background, "--ring-color", ring],
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL, start_new_session=True, pass_fds=(fd,))
+            deadline = time.monotonic() + SWAYLOCK_READY_TIMEOUT
+            while True:
+                if child.poll() is not None:
+                    raise BridgeError("lock-unconfirmed", "잠금 도구가 준비 신호를 보내기 전에 종료했습니다.")
+                signal_bytes = os.pread(fd, 2, 0)
+                if signal_bytes:
+                    if signal_bytes == b"\n" and child.poll() is None:
+                        return child
+                    raise BridgeError("lock-unconfirmed", "잠금 준비 신호를 확인하지 못했습니다.")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise BridgeError("lock-unconfirmed", "잠금 준비 시간이 초과되었습니다. 잠금은 유지될 수 있습니다.")
+                time.sleep(min(0.05, remaining))
+    except BridgeError:
+        raise
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise BridgeError("lock-unconfirmed", "잠금 도구의 준비 신호를 확인하지 못했습니다.") from error
+    # Never terminate an uncertain or confirmed locker just to recover an
+    # error: the compositor may already have locked the session.
+
+
 def lock_and_suspend(*colors):
     # Recheck the session and locker when the user confirms.
     locker = standalone_locker()
@@ -888,13 +929,19 @@ def lock_and_suspend(*colors):
             if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid() or metadata.st_nlink != 1 or metadata.st_mode & 0o077:
                 raise ValueError("invalid suspend lock")
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            # lock_standalone waits for swaylock or a positive GetActive.
-            # Recheck the actual local session and unique logind owner after lock.
-            lock_standalone(*colors, locker=locker, context=context)
+            # Keep the exact swaylock child alive through the final recheck.
+            # For KWin retain the pinned ScreenSaver identity instead.
+            lock_process = None
+            if locker[0] == "swaylock":
+                lock_process = start_swaylock_for_suspend(locker[1], *colors)
+            else:
+                lock_standalone(*colors, locker=locker, context=context)
             if not managed_session_request("probe") or suspend_context() != context:
                 raise BridgeError("suspend-unavailable", "잠금 이후 세션 또는 절전 권한이 변경되었습니다.")
             if locker[0] == "kwin" and not screensaver_confirmed(locker[1], context):
                 raise BridgeError("suspend-unconfirmed", "절전 직전에 현재 세션의 잠금 상태를 확인하지 못했습니다.")
+            if lock_process is not None and lock_process.poll() is not None:
+                raise BridgeError("suspend-unconfirmed", "절전 직전에 잠금 도구가 종료되었습니다.")
             owner, _ = context
             output(["busctl", "--system", "--allow-interactive-authorization=no", "--auto-start=no", "call", owner, LOGIN1_PATH, LOGIN1_MANAGER, "Suspend", "b", "false"], timeout=10)
         finally:
@@ -906,7 +953,11 @@ def lock_and_suspend(*colors):
 
 
 def capture_available():
-    """The tools CaptureState runs: grim and slurp in a non-KWin session, otherwise Spectacle."""
+    """Check only the selected capture backend, without starting a portal."""
+    if (os.environ.get("MARSHMALLOW_STANDALONE") == "1"
+            and os.environ.get("MARSHMALLOW_CAPTURE_BACKEND") == "portal"):
+        from portal_picker import screenshot_available
+        return screenshot_available()
     if os.environ.get("MARSHMALLOW_STANDALONE") == "1" and os.environ.get("MARSHMALLOW_COMPOSITOR") != "kwin":
         return bool(shutil.which("grim") and shutil.which("slurp"))
     return bool(shutil.which("spectacle"))
@@ -1116,6 +1167,18 @@ def main(args):
             raise BridgeError("sink-unavailable", "선택한 오디오 출력을 찾을 수 없습니다.")
         output(["wpctl", "set-default", args[1]])
         return sinks()
+    if len(args) == 2 and args[0] == "mic-volume":
+        level = percent(args[1])
+        try:
+            output(["wpctl", "set-volume", "-l", "1", "@DEFAULT_AUDIO_SOURCE@", f"{level / 100:.2f}"])
+        except (OSError, subprocess.SubprocessError) as error:
+            raise BridgeError("mic-volume-unavailable", "마이크 음량을 바꾸지 못했습니다. 연결을 확인하세요.",
+                              value={"mic": microphone()}) from error
+        state = microphone()
+        if not state["available"] or abs(state["value"] - level) > 1:
+            raise BridgeError("mic-volume-unconfirmed", "마이크 음량을 확인하지 못했습니다. 다시 시도하세요.",
+                              value={"mic": state})
+        return {"mic": state}
     if len(args) == 2 and args[0] == "mic" and args[1] in ("mute", "unmute", "toggle"):
         mute = {"mute": "1", "unmute": "0", "toggle": "toggle"}
         output(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", mute[args[1]]])

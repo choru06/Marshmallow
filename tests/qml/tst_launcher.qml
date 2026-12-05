@@ -413,7 +413,7 @@ Item {
             compare(scene.page, "");
             compare(testTheme.recentApps[0], "test.app0");
         }
-        function test_fade_only_entry_does_not_move_or_stretch_the_grid() {
+        function test_legacy_fade_recipe_has_spatial_entry_and_reduced_motion_settles() {
             testTheme.motionEnabled = true;
             testTheme.fades = true;
             testTheme.travel = 12;
@@ -421,6 +421,11 @@ Item {
             launcher.chooseCategory(1, 1);
             const frame = part("appGridFrame");
             const grid = part("appGrid");
+            compare(launcher.enteringSpatial, true);
+            verify(frame.settleOffset > 0);
+            verify(frame.settleY > 0);
+            verify(frame.settleScale < 1);
+            testTheme.reducedMotion = true;
             compare(launcher.enteringSpatial, false);
             compare(frame.settleOffset, 0);
             compare(frame.settleY, 0);

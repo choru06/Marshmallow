@@ -57,6 +57,8 @@ Item {
             store.writeCount = 0;
             store.persistedText = "";
             tasks.pendingAdd = "";
+            tasks.pendingEditText = "";
+            if (tasks.editId) tasks.finishEdit(false, "");
             tasks.submittedDraft = "";
             tasks.submissionMessage = "";
             tasks.state.message = "";
@@ -213,6 +215,109 @@ Item {
             compare(JSON.parse(store.persistedText).tasks[1].text, "다른 화면의 할 일");
             config.applyOptions(config.normalized(JSON.parse(store.persistedText)));
             compare(firstScreen.items[1].id, b, "reloaded data keeps stable task IDs");
+        }
+        function test_task_rename_preserves_identity_order_and_latest_completion() {
+            const a = firstScreen.add("첫째");
+            const b = secondScreen.add("둘째");
+            verify(firstScreen.rename(a, "첫째", "  수정한 할 일  "));
+            verify(secondScreen.toggle(a));
+            verify(!secondScreen.rename(a, "첫째", "오래된 초안"));
+            compare(firstScreen.items[0].text, "수정한 할 일");
+            compare(firstScreen.items[0].done, true);
+            compare(firstScreen.items[1].id, b);
+            finishWrites();
+            compare(config.tasks[0].id, a);
+            compare(config.tasks[0].text, "수정한 할 일");
+            compare(config.tasks[0].done, true);
+            const writes = store.writeCount;
+            verify(firstScreen.rename(a, "수정한 할 일", "수정한 할 일"));
+            verify(!firstScreen.rename(a, "수정한 할 일", "  "));
+            verify(!firstScreen.rename(a, "수정한 할 일", "x".repeat(161)));
+            verify(!firstScreen.rename("missing", "원래", "수정"));
+            compare(store.writeCount, writes);
+            config.settingsWritable = false;
+            verify(!firstScreen.rename(a, "수정한 할 일", "읽기 전용"));
+        }
+        function test_task_edit_preserves_add_draft_and_saves_in_place() {
+            config.applyOptions(config.normalized({animationsEnabled: false, tasksShowCompleted: true,
+                tasks: [{id: "a", text: "첫째", done: true}, {id: "b", text: "둘째", done: false}]}));
+            root.panel = "tasks";
+            tryVerify(() => {
+                const edit = findChild(tasks, "taskEdit_a");
+                return edit && edit.visible && edit.width >= 48 && edit.height >= 48;
+            });
+            entry.text = "아직 추가하지 않은 할 일";
+            findChild(tasks, "taskEdit_a").forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(tasks.editId, "a");
+            compare(entry.text, "첫째");
+            verify(entry.activeFocus);
+            entry.text = "고친 첫째";
+            keyClick(Qt.Key_Return);
+            compare(config.tasks[0].text, "첫째");
+            compare(entry.readOnly, true);
+            compare(entry.text, "고친 첫째");
+            compare(findChild(tasks, "tasksStatus").text, "저장 중…");
+            finishWrites();
+            tryCompare(tasks, "editId", "");
+            compare(config.tasks[0].text, "고친 첫째");
+            compare(config.tasks[0].id, "a");
+            compare(config.tasks[0].done, true);
+            compare(config.tasks[1].id, "b");
+            compare(entry.text, "아직 추가하지 않은 할 일");
+            compare(findChild(tasks, "tasksStatus").text, "할 일을 수정했습니다.");
+            tryVerify(() => findChild(tasks, "taskEdit_a").activeFocus);
+            keyClick(Qt.Key_Return);
+            entry.text = "취소할 내용";
+            keyClick(Qt.Key_Escape);
+            compare(tasks.editId, "");
+            compare(config.tasks[0].text, "고친 첫째");
+            compare(entry.text, "아직 추가하지 않은 할 일");
+        }
+        function test_task_edit_failure_keeps_draft_and_allows_retry() {
+            config.applyOptions(config.normalized({animationsEnabled: false,
+                tasks: [{id: "a", text: "첫째", done: false}]}));
+            root.panel = "tasks";
+            tryVerify(() => {
+                const edit = findChild(tasks, "taskEdit_a");
+                return edit && edit.visible && edit.width >= 48 && edit.height >= 48;
+            });
+            mouseClick(findChild(tasks, "taskEdit_a"));
+            entry.text = "보관할 수정 초안";
+            keyClick(Qt.Key_Return);
+            compare(entry.readOnly, true);
+            store.failSave();
+            compare(tasks.editId, "a");
+            compare(tasks.pendingEditText, "");
+            compare(entry.text, "보관할 수정 초안");
+            compare(entry.readOnly, false);
+            compare(config.tasks[0].text, "첫째");
+            verify(tasks.submissionMessage.indexOf("저장하지 못했습니다") >= 0);
+            keyClick(Qt.Key_Return);
+            finishWrites();
+            tryCompare(tasks, "editId", "");
+            compare(config.tasks[0].text, "보관할 수정 초안");
+        }
+        function test_task_edit_conflict_does_not_overwrite_other_screen() {
+            config.applyOptions(config.normalized({animationsEnabled: false,
+                tasks: [{id: "a", text: "첫째", done: false}]}));
+            root.panel = "tasks";
+            tryVerify(() => {
+                const edit = findChild(tasks, "taskEdit_a");
+                return edit && edit.visible && edit.width >= 48 && edit.height >= 48;
+            });
+            mouseClick(findChild(tasks, "taskEdit_a"));
+            entry.text = "내 초안";
+            verify(secondScreen.rename("a", "첫째", "다른 화면 수정"));
+            finishWrites();
+            entry.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(entry.text, "내 초안");
+            compare(tasks.editId, "a");
+            compare(config.tasks[0].text, "다른 화면 수정");
+            verify(tasks.state.message.indexOf("다른 화면") >= 0);
+            keyClick(Qt.Key_Escape);
+            compare(tasks.editId, "");
         }
         function test_task_input_clears_only_after_successful_save() {
             submitDraft("  렌더 결과 확인  ");
@@ -380,6 +485,8 @@ Item {
             store.finishSave();
             wait(20);
             verify(focused.activeFocus, "persistence cannot recreate the focused task row");
+            keyClick(Qt.Key_Tab);
+            verify(findChild(tasks, "taskEdit_second").activeFocus);
             keyClick(Qt.Key_Tab);
             verify(findChild(tasks, "taskDelete_second").activeFocus);
             findChild(tasks, "taskToggle_first").forceActiveFocus(Qt.TabFocusReason);
