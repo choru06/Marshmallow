@@ -120,6 +120,7 @@ fn budget_respects_logind_limit_and_local_cap() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[ignore = "requires a private dbus-daemon; explicitly run in CI"]
 async fn private_bus_release_before_result_and_rearm_only_after_resume() {
     let bus = PrivateBus::start();
     let state = State::new(5_000_000);
@@ -155,6 +156,26 @@ async fn private_bus_release_before_result_and_rearm_only_after_resume() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[ignore = "requires a private dbus-daemon; explicitly run in CI"]
+async fn private_bus_lease_is_not_inherited_by_locker() {
+    let bus = PrivateBus::start();
+    let state = State::new(5_000_000);
+    let _server = fixture(&bus, &state).await;
+    let client = bus.client().await;
+    let name = owner(&client).await.unwrap();
+    let session = session_path(&client, &name).await.unwrap();
+    let (lease, _) = arm(&client, &name, &session).await.unwrap();
+    // A spawned swaylock must not keep the delay lease open after the guard
+    // releases it. zvariant's OwnedFd is an F_DUPFD_CLOEXEC copy; keep it so.
+    let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", std::os::fd::AsRawFd::as_raw_fd(&lease))).unwrap();
+    let flags = info.lines().find_map(|line| line.strip_prefix("flags:")).unwrap().trim();
+    assert_ne!(u32::from_str_radix(flags, 8).unwrap() & 0o2_000_000, 0, "lease must be close-on-exec");
+    drop(lease);
+    released(&state, 0).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires a private dbus-daemon; explicitly run in CI"]
 async fn private_bus_unconfirmed_lock_releases_lease_without_rearming() {
     let bus = PrivateBus::start();
     let state = State::new(1_500_000);
@@ -182,6 +203,7 @@ async fn private_bus_unconfirmed_lock_releases_lease_without_rearming() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[ignore = "requires a private dbus-daemon; explicitly run in CI"]
 async fn private_bus_rejects_initial_sleep_or_inactive_session_and_short_budget() {
     for (active, sleeping, delay) in [(false, false, 5_000_000), (true, true, 5_000_000), (true, false, 100_000)] {
         let bus = PrivateBus::start();
@@ -199,6 +221,7 @@ async fn private_bus_rejects_initial_sleep_or_inactive_session_and_short_budget(
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[ignore = "requires a private dbus-daemon; explicitly run in CI"]
 async fn private_bus_inactive_session_releases_lease_without_locking() {
     let bus = PrivateBus::start();
     let state = State::new(5_000_000);
@@ -285,4 +308,20 @@ async fn managed_probe_requires_private_socket_and_exact_ready_reply() {
     assert!(Reservation::new(path.clone()).is_err());
     drop(reservation);
     assert!(!path.exists());
+}
+
+#[test]
+fn python_guard_lock_is_exclusive_and_private() {
+    let directory = TestDir::new();
+    let uid = fs::metadata("/proc/self").unwrap().uid();
+    let path = directory.0.join("sleep-guard.lock");
+    let held = exclusive(&path, uid).unwrap();
+    assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+    // Separate open file descriptions conflict like the Python guard's flock.
+    assert!(exclusive(&path, uid).is_err());
+    drop(held);
+    drop(exclusive(&path, uid).unwrap());
+    let link = directory.0.join("linked.lock");
+    std::os::unix::fs::symlink(&path, &link).unwrap();
+    assert!(exclusive(&link, uid).is_err());
 }

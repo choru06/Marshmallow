@@ -5,6 +5,7 @@ use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::{
     env, fs::{self, File, OpenOptions}, future::Future, io::{self, Read},
+    os::{fd::AsRawFd, raw::c_int},
     os::unix::{fs::{FileExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
                net::UnixListener, process::CommandExt},
     path::{Path, PathBuf}, process::{Child, Command, Stdio},
@@ -223,6 +224,28 @@ async fn probe(runtime: &Path, control: &Path, uid: u32) -> bool {
     }).await, Ok(Ok(true)))
 }
 
+extern "C" {
+    fn flock(fd: c_int, operation: c_int) -> c_int;
+}
+const LOCK_EX: c_int = 2;
+const LOCK_NB: c_int = 4;
+
+// Hold the Python guard's singleton lock (sleep_guard.py) for the whole run so
+// the swayidle guard and this guard never lock the same session together.
+fn exclusive(path: &Path, uid: u32) -> io::Result<File> {
+    let file = OpenOptions::new().read(true).write(true).create(true).mode(0o600).open(path)?;
+    let meta = file.metadata()?;
+    if !fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.dev() == meta.dev() && m.ino() == meta.ino())
+        || meta.uid() != uid || meta.nlink() != 1 || meta.mode() & 0o077 != 0 {
+        return Err(invalid());
+    }
+    // SAFETY: flock only operates on this open descriptor; no memory is shared.
+    if unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(file)
+}
+
 // A private socket reserves one native guard for this supervisor directory.
 // A stale reservation is refused rather than removed on startup.
 struct Reservation { path: PathBuf, _socket: UnixListener, dev: u64, ino: u64 }
@@ -313,6 +336,10 @@ pub fn run(emit: fn(&Value) -> io::Result<()>) -> io::Result<u8> {
     };
     let directory = control.parent().ok_or_else(invalid)?.to_path_buf();
     let Ok(_reservation) = Reservation::new(directory.join("native-sleep-guard.sock")) else {
+        emit(&record("unavailable"))?;
+        return Ok(2);
+    };
+    let Ok(_python_guard) = exclusive(&directory.join("sleep-guard.lock"), uid) else {
         emit(&record("unavailable"))?;
         return Ok(2);
     };

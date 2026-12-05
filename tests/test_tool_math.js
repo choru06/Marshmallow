@@ -84,6 +84,25 @@ test("area, volume, speed and duration use the correct dimension and symbols", (
     assert.equal(math.convert(1, "speed", "kmh", "km").ok, false);
     assert.equal(math.convert(1, "duration", "h", "day").ok, false);
 });
+test("yards, miles and weeks extend length and duration with exact factors", () => {
+    for (const [input, kind, from, to, expected, symbol] of [
+        [1, "length", "yd", "ft", 3, "ft"],
+        [1, "length", "yd", "m", 0.9144, "m"],
+        [1, "length", "mi", "m", 1609.344, "m"],
+        [1, "length", "mi", "yd", 1760, "yd"],
+        [1, "duration", "wk", "d", 7, "일"],
+        [1, "duration", "wk", "s", 604800, "초"],
+        [336, "duration", "h", "wk", 2, "주"]
+    ]) {
+        const result = math.convert(input, kind, from, to);
+        assert.equal(result.ok, true, kind + " " + from + " → " + to);
+        near(result.value, expected);
+        assert.equal(result.symbol, symbol);
+    }
+    assert.equal(math.convert(1, "length", "mi", "m").copy, "1609.344");
+    assert.equal(math.convert(1, "length", "mi", "kmh").ok, false);
+    assert.equal(math.convert(1, "duration", "wk", "week").ok, false);
+});
 test("extreme finite values never display Infinity or NaN and remain copyable", () => {
     for (const input of ["5e-324", "-5e-324", "1e-323", "9.99e-309", "1e-308", "-1e-300"]) {
         const result = math.convert(input, "length", "mm", "mm");

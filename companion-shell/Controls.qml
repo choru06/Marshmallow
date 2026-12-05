@@ -26,6 +26,8 @@ Item {
     readonly property var mic: (device && device.mic) || null
     // A microphone can be present even when there is no default speaker.
     readonly property var microphoneState: stateModel.audioState || liveVolume
+    readonly property var privacyState: stateModel.privacyState || null
+    readonly property bool audioInputActive: !!privacyState && privacyState.active === true
     readonly property bool liveMic: !!microphoneState && microphoneState.sourceReady === true
     readonly property bool micAvailable: liveMic || (!!mic && mic.available === true)
     readonly property bool micMuted: liveMic ? microphoneState.micMuted === true : !!mic && mic.muted === true
@@ -266,6 +268,7 @@ Item {
     // information always opens closed.
     property bool moreExpanded: false
     property bool infoExpanded: false
+    property bool recentFilesExpanded: false
     property var storageSpace: null
     property string storageMessage: ""
     property bool storageAccept: false
@@ -355,6 +358,7 @@ Item {
         diagnosticRows = [];
         diagnosticMessage = "";
         infoExpanded = false;
+        recentFilesExpanded = false;
         editingShortcuts = false;
         timerCard.optionsOpen = false;
     }
@@ -1371,7 +1375,7 @@ Item {
             ColumnLayout {
                 id: levels
                 Layout.fillWidth: true
-                visible: controls.sound !== null || controls.hasBrightness || controls.micAvailable || controls.hasOutputs
+                visible: controls.sound !== null || controls.hasBrightness || controls.micAvailable || controls.hasOutputs || controls.audioInputActive
                 spacing: 6
                 LevelBar {
                     objectName: "brightnessSlider"
@@ -1392,6 +1396,26 @@ Item {
                     symbol: "audio-volume-high"
                     level: controls.sound ? Math.min(100, controls.sound.value) : 0
                     onSettled: level => controls.stateModel.runAction("volume", String(level))
+                }
+                RowLayout {
+                    objectName: "audioInputPrivacyStatus"
+                    visible: controls.audioInputActive
+                    Layout.fillWidth: true
+                    spacing: 8
+                    ShellGlyph {
+                        theme: controls.theme
+                        tone: controls.theme.berry
+                        source: Fluent.urlFor("audio-input-microphone")
+                        Layout.preferredWidth: 20
+                        Layout.preferredHeight: 20
+                        Accessible.ignored: true
+                    }
+                    ToolLabel {
+                        theme: controls.theme
+                        Layout.fillWidth: true
+                        text: "오디오 입력 연결 중 · " + (controls.audioInputActive ? controls.privacyState.activeInputStreams : 0) + "개 스트림"
+                        Accessible.role: Accessible.StaticText
+                    }
                 }
                 LevelBar {
                     objectName: "micVolumeSlider"
@@ -1935,6 +1959,24 @@ Item {
                         stateModel: controls.stateModel
                         artwork: controls.stateModel.shellMedia ? controls.stateModel.shellMedia.artworkUrl || "" : ""
                     }
+                }
+            }
+
+            DisclosureRow {
+                id: recentFilesToggle
+                objectName: "recentFilesToggle"
+                text: "최근 파일"
+                label: controls.recentFilesExpanded ? "최근 파일 접기" : "최근 파일 보기"
+                symbol: "list"
+                expanded: controls.recentFilesExpanded
+                onClicked: controls.recentFilesExpanded = !controls.recentFilesExpanded
+            }
+            Reveal {
+                expanded: controls.recentFilesExpanded
+                opener: () => { controls.recentFilesExpanded = true; }
+                RecentFilesCard {
+                    theme: controls.theme
+                    requested: controls.visible && controls.recentFilesExpanded
                 }
             }
 

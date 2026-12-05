@@ -197,9 +197,12 @@ Item {
                           rect: [20, 30, 1, 20], label: "한", labelRevision: 1};
             send(worker, {state: data});
             verify(ime.hasLookup);
-            ime.send("select", 2);
+            ime.send("select", 2, 2);
             compare(worker.writes.length, 0);
-            ime.send("select", 0);
+            // A press recorded against an older candidate list is dropped.
+            ime.send("select", 0, 1);
+            compare(worker.writes.length, 0);
+            ime.send("select", 0, 2);
             compare(JSON.parse(worker.writes[0]).revision, 2);
             send(worker, {state: Object.assign({}, data, {revision: 1, rows: []})});
             verify(ime.hasLookup);

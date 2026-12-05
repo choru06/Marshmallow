@@ -22,6 +22,8 @@ Item {
         property bool standaloneMode: false
         property var standaloneWindowCapabilities: []
         property var standaloneWorkspaces: []
+        property var standaloneScreens: []
+        property var targetScreen: null
         property bool standaloneWindowBusy: false
         property bool acceptWorkspaceMove: true
         property bool pairingVerified: false
@@ -65,6 +67,8 @@ Item {
             windowState.standaloneMode = false;
             windowState.standaloneWindowCapabilities = [];
             windowState.standaloneWorkspaces = [];
+            windowState.standaloneScreens = [];
+            windowState.targetScreen = null;
             windowState.standaloneWindowBusy = false;
             windowState.acceptWorkspaceMove = true;
             root.sheetCloses = 0;
@@ -195,6 +199,41 @@ Item {
             compare(lastCall().argument, "b");
             windowState.standaloneWindowCapabilities = ["window-focus"];
             tryCompare(part("windowLayoutBar"), "visible", false);
+        }
+        function test_monitor_filter_keeps_unknown_windows_in_all_and_resets_on_disconnect() {
+            root.width = 320;
+            root.height = 650;
+            windowState.standaloneMode = true;
+            windowState.standaloneWindowCapabilities = ["window-list","window-focus"];
+            const left = {name:"DP-1",x:0,y:0,width:1920,height:1080};
+            const right = {name:"HDMI-A-1",x:1920,y:0,width:1920,height:1080};
+            windowState.targetScreen = left;
+            windowState.standaloneScreens = [left,right];
+            const a=windowRow("a","browser"); a.output=left.name; a.active=true;
+            const b=windowRow("b","editor"); b.output=right.name;
+            const c=windowRow("c","browser"); c.output=null;
+            open([a,b,c],"browser");
+            verify(part("windowOutputStrip").visible);
+            verify(part("windowOutputFilter").height>=48);
+            compare(part("windowCurrent-a").text,"현재 창 · DP-1");
+            compare(part("windowStatus-b").text,"HDMI-A-1");
+            verify(part("windowActivate-b").Accessible.description.includes("HDMI-A-1"));
+            page.selectOutputFilter(right.name);
+            tryCompare(part("windowGrid"),"count",1);
+            compare(part("windowCard-b").current,false);
+            compare(windowState.calls.length,0);
+            page.filterText="browser";
+            tryCompare(part("windowGrid"),"count",0);
+            page.filterText="";
+            tryCompare(part("windowGrid"),"count",1);
+            windowState.windows=[a,c];
+            tryCompare(part("windowGrid"),"count",0);
+            compare(part("windowEmptyMessage").text,"이 화면에 열린 창이 없습니다.");
+            windowState.standaloneScreens=[left];
+            tryCompare(page,"outputFilter","");
+            tryCompare(part("windowGrid"),"count",2);
+            verify(!part("windowOutputStrip").visible);
+            compare(windowState.calls.length,0);
         }
         function test_workspace_filter_is_independent_of_switching_and_search() {
             windowState.standaloneMode=true;

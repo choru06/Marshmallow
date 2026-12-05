@@ -293,6 +293,15 @@ QtObject {
         self.accept({**SNAPSHOT,"sessionEpoch":1})
         self.assertTrue(prop(self.monitor,"ready"),"new daemon process may begin at epoch one")
 
+    def test_urgent_windows_reach_the_app_bar_and_clear_with_the_snapshot(self):
+        self.assertEqual(prop(self.monitor,"attentionIds"),[])
+        self.accept({**SNAPSHOT,"sessionEpoch":1,
+            "windows":[ROW,{**ROW,"id":"0xdef","appId":"chat","active":False,"urgent":True}]})
+        self.assertEqual(prop(self.monitor,"attentionIds"),["chat"])
+        self.accept({**SNAPSHOT,"sessionEpoch":1,
+            "windows":[{**ROW,"active":False},{**ROW,"id":"0xdef","appId":"chat","active":True,"urgent":True}]})
+        self.assertEqual(prop(self.monitor,"attentionIds"),[])
+
     def test_existing_workspace_move_requires_current_window_and_destination(self):
         snapshot={**SNAPSHOT,"sessionEpoch":1,
             "capabilities":SNAPSHOT["capabilities"]+["workspace-list","workspace-focus","window-move-workspace-ref"],

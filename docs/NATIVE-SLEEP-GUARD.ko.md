@@ -25,6 +25,10 @@ Ctrl-D(stdin EOF) 또는 stdin 한 바이트로 감시를 종료한다. 잠금 �
 - logind 고유 소유자와 실제 세션 경로를 고정한다. 초기 조회 전에 소유자/서비스 신호를 구독한다.
 - 관리 소켓 경로·소유권·권한·peer UID·probe 응답을 확인하며 같은 관리 세션의 중복 native
   guard를 거절한다.
+- 실행하는 동안 Python sleep guard의 단일 실행 잠금(관리 디렉터리의 `sleep-guard.lock`)을
+  함께 점유한다. 두 감시기 중 먼저 시작한 쪽만 동작하고 나중 쪽은 `unavailable`(Python은
+  오류 종료)로 거절되므로 같은 세션에서 두 inhibitor와 두 잠금 요청이 동시에 생기지 않는다.
+  `MARSHMALLOW_SLEEP_GUARD=1` 환경에서도 시작하지 않는다.
 - logind가 제공하는 InhibitDelayMaxUSec에서 250 ms 여유를 빼고 최대 3초의 콜백 예산을
   정한다. 초기 절전 준비 상태 또는 예산이 없으면 inhibitor를 요청하지 않는다.
 - Inhibit("sleep", ..., "delay")의 반환 FD는 Rust가 소유한다. 절전·종료·덮개 정책을
