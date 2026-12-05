@@ -169,3 +169,6 @@ PAM 인증·절전 복귀가 작동하는지는 대상 장비에서 확인해야
 환경에서는 검증된 기존 데스크톱의 잠금 정책을 사용한다. 새 프로필을 생성할 때 옵션을
 생략하면 비활성화된다. 참고: https://man.archlinux.org/man/swayidle.1
 https://www.freedesktop.org/software/systemd/man/latest/logind.conf.html
+
+Rust 네이티브 실험 모드(`--native-sleep-guard`, [NATIVE-SLEEP-GUARD.ko.md](NATIVE-SLEEP-GUARD.ko.md))와는
+같은 단일 실행 잠금을 공유하므로 한 세션에서 둘 중 하나만 동작한다.

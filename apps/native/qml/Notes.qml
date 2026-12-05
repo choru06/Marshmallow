@@ -15,6 +15,9 @@ MallowWindow {
     property string noteId: ""
     property double revision: 0
     property bool noteTrashed: false
+    property bool notePinned: false
+    property string sortMode: "recent"
+    readonly property var sortModes: ["recent", "oldest", "title"]
     property string originalTitle: ""
     property string originalBody: ""
     property string statusText: host.notesStatus
@@ -36,7 +39,7 @@ MallowWindow {
     }
     function refresh() {
         searchDelay.stop()
-        const result = host.listNotes(searchField.text, trashView)
+        const result = host.listNotesSorted(searchField.text, trashView, sortMode)
         if (result.ok) {
             entries = result.value
             listError = ""
@@ -55,6 +58,7 @@ MallowWindow {
         noteId = note.id
         revision = note.revision
         noteTrashed = !!note.trashed
+        notePinned = !!note.pinned
         originalTitle = note.title
         originalBody = note.body
         titleField.text = note.title
@@ -132,6 +136,7 @@ MallowWindow {
         // Do not reassign the editor text after saving; keep selection/cursor.
         noteId = result.value.id
         revision = result.value.revision
+        notePinned = !!result.value.pinned
         originalTitle = result.value.title
         originalBody = result.value.body
         statusText = asCopy ? qsTr("별도 메모로 저장했습니다.") : qsTr("저장했습니다.")
@@ -146,6 +151,19 @@ MallowWindow {
         titleField.text = originalTitle
         editor.text = originalBody
         statusText = qsTr("저장하지 않은 변경을 취소했습니다.")
+    }
+    function setPin(pinned) {
+        if (!selected || !noteId || noteTrashed || dirty || composing) return
+        const result = host.pinNote(noteId, revision, pinned)
+        if (!result.ok) {
+            statusText = result.error
+            return
+        }
+        // Only metadata changed; do not reset the editor, cursor or selection.
+        revision = result.value.revision
+        notePinned = !!result.value.pinned
+        statusText = pinned ? qsTr("메모를 고정했습니다.") : qsTr("고정을 해제했습니다.")
+        refresh()
     }
     function setTrash(trashed) {
         if (!selected || !noteId || dirty) return
@@ -352,6 +370,34 @@ MallowWindow {
                             // list for notes/trash switches.
                             active: pane.visible
                         }
+                        MallowTabBar {
+                            theme: root.theme
+                            objectName: "notesSort"
+                            Accessible.name: qsTr("메모 정렬")
+                            Layout.fillWidth: true
+                            currentIndex: root.sortModes.indexOf(root.sortMode)
+                            onCurrentIndexChanged: {
+                                const mode = root.sortModes[currentIndex]
+                                if (!mode || mode === root.sortMode) return
+                                root.sortMode = mode
+                                root.refresh()
+                            }
+                            MallowTabButton {
+                                theme: root.theme
+                                objectName: "sortRecent"
+                                text: qsTr("최근 수정")
+                            }
+                            MallowTabButton {
+                                theme: root.theme
+                                objectName: "sortOldest"
+                                text: qsTr("오래된 순")
+                            }
+                            MallowTabButton {
+                                theme: root.theme
+                                objectName: "sortTitle"
+                                text: qsTr("제목순")
+                            }
+                        }
                         ListView {
                             id: list
                             scale: listMotion.scale
@@ -376,15 +422,16 @@ MallowWindow {
                                 theme: root.theme
                                 width: ListView.view.width
                                 objectName: "note_" + modelData.id
-                                text: modelData.title || qsTr("제목 없음")
+                                readonly property bool pinned: !root.trashView && !!modelData.pinned
+                                text: modelData.title.trim() || qsTr("제목 없음")
                                 primary: root.selected && root.noteId === modelData.id
-                                Accessible.description: qsTr("수정 %1").arg(updatedText)
+                                Accessible.description: (pinned ? qsTr("고정됨 · ") : "") + qsTr("수정 %1").arg(updatedText)
                                 onClicked: root.selectNote(modelData.id)
                                 contentItem: ColumnLayout {
                                     spacing: 2
                                     Text {
                                         textFormat: Text.PlainText
-                                        text: entry.text
+                                        text: (entry.pinned ? qsTr("[고정] ") : "") + entry.text
                                         font: entry.font
                                         color: entry.primary ? root.theme.onAccent : root.theme.ink
                                         elide: Text.ElideRight
@@ -509,6 +556,15 @@ MallowWindow {
                             text: qsTr("복사본으로 저장")
                             Layout.fillWidth: true
                             onClicked: root.save(true)
+                        }
+                        MallowButton {
+                            theme: root.theme
+                            objectName: "pinNote"
+                            visible: root.selected && root.noteId.length > 0 && !root.noteTrashed
+                            enabled: root.host.notesAvailable && !root.dirty && !root.composing
+                            text: root.notePinned ? qsTr("고정 해제") : qsTr("메모 고정")
+                            Layout.fillWidth: true
+                            onClicked: root.setPin(!root.notePinned)
                         }
                         MallowButton {
                             theme: root.theme

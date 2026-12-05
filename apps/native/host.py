@@ -275,6 +275,7 @@ class AppHost(QObject):
 class CalculatorHost(AppHost):
     calculatorChanged = Signal()
     assistantChanged = Signal()
+    calculationHistoryChanged = Signal()
 
     def __init__(self, *args, ai_demo=False, **kwargs):
         super().__init__(*args, **kwargs)
@@ -287,6 +288,25 @@ class CalculatorHost(AppHost):
     @Property("QVariantMap", notify=calculatorChanged)
     def calculator(self):
         return self._calculator.state()
+
+    @Property("QVariantList", notify=calculationHistoryChanged)
+    def calculationHistory(self):
+        return self._calculator.calculation_history()
+
+    @Slot()
+    def clearCalculationHistory(self):
+        self._calculator.clear_calculation_history()
+        self.calculationHistoryChanged.emit()
+
+    @Slot(int, bool, result=bool)
+    def reuseCalculation(self, entry_id, use_answer):
+        try:
+            self._calculator.reuse_calculation(entry_id, use_answer)
+        except Rejected:
+            return False
+        self.calculatorChanged.emit()
+        self.assistantChanged.emit()
+        return True
 
     @Property("QVariantMap", notify=assistantChanged)
     def assistant(self):
@@ -318,8 +338,10 @@ class CalculatorHost(AppHost):
 
     @Slot()
     def evaluateCalculator(self):
-        self._calculator.evaluate()
+        result = self._calculator.evaluate()
         self.calculatorChanged.emit()
+        if result["ok"]:
+            self.calculationHistoryChanged.emit()
         self.assistantChanged.emit()
 
     @Slot()
@@ -368,6 +390,7 @@ class CalculatorHost(AppHost):
             self.assistantChanged.emit()
             return
         self.calculatorChanged.emit()
+        self.calculationHistoryChanged.emit()
         self.assistantChanged.emit()
 
     @Slot(str)

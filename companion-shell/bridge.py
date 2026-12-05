@@ -8,6 +8,7 @@ import configparser
 import importlib.util
 import json
 import os
+import pwd
 from pathlib import Path
 import re
 import shutil
@@ -17,6 +18,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
+import urllib.parse
 
 
 UUID = r"[\da-fA-F]{8}-[\da-fA-F]{4}-[\da-fA-F]{4}-[\da-fA-F]{4}-[\da-fA-F]{12}"
@@ -558,28 +561,141 @@ def xdg_home(name, default):
     return Path(value) if value and Path(value).is_absolute() else Path.home() / default
 
 
-def open_trash():
-    """Delegate recovery to a trash-aware file manager, never edit its contents."""
+UDISKS = "org.freedesktop.UDisks2"
+
+
+def external_storage_rows(objects, username):
+    """Translate a UDisks snapshot into user-facing, read-only filesystem rows."""
+    if not isinstance(objects, dict) or len(objects) > 4096:
+        raise ValueError("Invalid storage snapshot")
+    rows = []
+    prefix = "/org/freedesktop/UDisks2/block_devices/"
+    roots = (Path("/run/media") / username, Path("/media") / username)
+
+    def prop(fields, key, signature):
+        item = fields.get(key)
+        if not isinstance(item, dict) or item.get("type") != signature or "data" not in item:
+            raise ValueError("Invalid UDisks property")
+        return item["data"]
+
+    for path, fields in objects.items():
+        if not isinstance(path, str) or not path.startswith(prefix):
+            continue
+        device = path[len(prefix):]
+        if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", device) or not isinstance(fields, dict):
+            continue
+        block, filesystem = fields.get(UDISKS + ".Block"), fields.get(UDISKS + ".Filesystem")
+        if not isinstance(block, dict) or not isinstance(filesystem, dict):
+            continue
+        if prop(block, "HintSystem", "b") is not False or prop(block, "HintIgnore", "b") is not False:
+            continue
+        drive_path = prop(block, "Drive", "o")
+        if not isinstance(drive_path, str):
+            raise ValueError("Invalid drive")
+        drive = objects.get(drive_path, {}).get(UDISKS + ".Drive")
+        if not isinstance(drive, dict):
+            continue
+        if prop(drive, "ConnectionBus", "s") != "usb" and prop(drive, "Removable", "b") is not True:
+            continue
+        if prop(drive, "MediaAvailable", "b") is not True:
+            continue
+        label = prop(block, "IdLabel", "s")
+        points = prop(filesystem, "MountPoints", "aay")
+        if not isinstance(label, str) or not isinstance(points, list):
+            raise ValueError("Invalid filesystem")
+        # Strip control/format characters, including bidi overrides.
+        # Never include serials, UUIDs or raw paths in display text.
+        label = "".join(ch if ch.isprintable() else " " for ch in label).strip()[:60] or device
+        url = ""
+        for raw in points:
+            if not isinstance(raw, list) or not raw or raw[-1] != 0:
+                raise ValueError("Invalid mount point")
+            mount = bytes(raw[:-1])
+            if not mount or b"\0" in mount:
+                raise ValueError("Invalid mount point")
+            folder = Path(os.fsdecode(mount))
+            if not folder.is_absolute() or ".." in folder.parts:
+                raise ValueError("Invalid mount point")
+            # Only offer direct open under this user's standard automount roots,
+            # and never for a path with control, format (bidi) or unpaired characters.
+            safe = not any(unicodedata.category(ch)[0] == "C" for ch in str(folder))
+            if not url and safe and any(root in folder.parents for root in roots):
+                url = folder.as_uri()
+        rows.append({"device": device, "label": label, "mounted": bool(points), "url": url})
+    rows.sort(key=lambda row: (row["label"].casefold(), row["device"]))
+    return {"rows": rows[:32], "truncated": len(rows) > 32}
+
+
+def external_storage():
+    try:
+        raw = output(["busctl", "--system", "--auto-start=no", "--json=short", "call",
+                      UDISKS, "/org/freedesktop/UDisks2", "org.freedesktop.DBus.ObjectManager",
+                      "GetManagedObjects"])
+        envelope = json.loads(raw)
+        if envelope.get("type") != "a{oa{sa{sv}}}" or not isinstance(envelope.get("data"), list) or len(envelope["data"]) != 1:
+            raise ValueError("Invalid storage response")
+        return external_storage_rows(envelope["data"][0], pwd.getpwuid(os.getuid()).pw_name)
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, subprocess.SubprocessError) as error:
+        raise BridgeError("storage-unavailable", "외부 저장 장치를 확인하지 못했습니다. 파일 관리자에서 확인하세요.") from error
+
+
+def launch_file_manager(kio_uri, gio_uri, unavailable, failed):
+    """Hand one fixed URI to the file manager; never execute the target itself."""
     desktop = os.environ.get("XDG_CURRENT_DESKTOP", "").casefold().split(":")
     kio = shutil.which("kioclient6") or shutil.which("kioclient")
     gio = shutil.which("gio")
-    # On KDE use its virtual trash URL; elsewhere use GIO if installed.
+    # On KDE use KIO; elsewhere use GIO if installed.
     # Do not try a second launcher after a failed/possibly accepted request.
     if kio and ("kde" in desktop or not gio):
-        command = [kio, "exec", "trash:/"]
+        command = [kio, "exec", kio_uri]
     elif gio:
-        command = [gio, "open", "trash:///"]
+        command = [gio, "open", gio_uri]
     else:
-        raise BridgeError("trash-unavailable", "휴지통을 열 수 없습니다. 파일 관리자의 휴지통을 확인하세요.")
+        raise BridgeError(*unavailable)
     try:
         # The launcher hands the URL to a file manager that outlives it. Give it
         # no pipe of ours: an inherited one would keep this call waiting until
-        # that file manager exits, and report a trash that did open as failed.
+        # that file manager exits, and report a folder that did open as failed.
         subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL, start_new_session=True, check=True, timeout=6)
     except (OSError, subprocess.SubprocessError) as error:
-        raise BridgeError("trash-open-failed", "휴지통 열기 요청에 실패했습니다. 파일 관리자에서 다시 시도하세요.") from error
+        raise BridgeError(*failed) from error
     return {"requested": True}
+
+
+def open_trash():
+    """Delegate recovery to a trash-aware file manager, never edit its contents."""
+    return launch_file_manager(
+        "trash:/", "trash:///",
+        ("trash-unavailable", "휴지통을 열 수 없습니다. 파일 관리자의 휴지통을 확인하세요."),
+        ("trash-open-failed", "휴지통 열기 요청에 실패했습니다. 파일 관리자에서 다시 시도하세요."))
+
+
+FILE_MANAGER_UNAVAILABLE = ("file-manager-unavailable", "파일 관리자를 열 수 없습니다. 기본 파일 관리자를 확인하세요.")
+
+
+def open_external_storage(device):
+    """Re-read UDisks and open one still-mounted automount folder in the file manager."""
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", device):
+        raise BridgeError("storage-device", "지원하지 않는 장치 이름입니다.")
+    row = next((row for row in external_storage()["rows"] if row["device"] == device), None)
+    folder = None
+    if row and row["url"].startswith("file:///"):
+        folder = Path(os.fsdecode(urllib.parse.unquote_to_bytes(row["url"][len("file://"):])))
+    # The mount may have gone between the listing and this request.
+    if folder is None or not os.path.ismount(folder):
+        raise BridgeError("storage-changed", "장치 상태가 바뀌었습니다. 다시 확인하세요.")
+    return launch_file_manager(row["url"], row["url"], FILE_MANAGER_UNAVAILABLE,
+                               ("storage-open-failed", "폴더를 열지 못했습니다. 파일 관리자에서 확인하세요."))
+
+
+def open_file_manager():
+    """Open the user's home folder, where the file manager offers safe removal."""
+    home = Path.home()
+    if not home.is_absolute() or not home.is_dir():
+        raise BridgeError(*FILE_MANAGER_UNAVAILABLE)
+    return launch_file_manager(home.as_uri(), home.as_uri(), FILE_MANAGER_UNAVAILABLE,
+                               ("file-manager-open-failed", "파일 관리자를 열지 못했습니다. 기본 파일 관리자를 확인하세요."))
 
 
 def desktop_shortcut(app_id):
@@ -1109,8 +1225,14 @@ def main(args):
         return {"capture": capture_available()}
     if args == ["storage"]:
         return home_storage()
+    if args == ["external-storage"]:
+        return external_storage()
     if args == ["open-trash"]:
         return open_trash()
+    if len(args) == 2 and args[0] == "open-external-storage":
+        return open_external_storage(args[1])
+    if args == ["open-file-manager"]:
+        return open_file_manager()
     if args == ["status"]:
         return status()
     if args and args[0] in ("status-live", "glance-live"):

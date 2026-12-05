@@ -143,7 +143,10 @@ class ScreenActionTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="mm-screen-actions-")
         self.addCleanup(temporary.cleanup)
-        work = Path(temporary.name)
+        # One level down: StandaloneWindowMonitor imports "../SystemMetricFeed.js",
+        # as it does from companion-shell/standalone/.
+        work = Path(temporary.name) / "shell"
+        work.mkdir()
         quickshell = work / "Quickshell"
         io = quickshell / "Io"
         io.mkdir(parents=True)
@@ -181,6 +184,8 @@ QtObject {
             shutil.copy2(ROOT / "companion-shell" / name, work / name)
         for name in ("StandaloneWindowMonitor.qml", "StandaloneLogic.js"):
             shutil.copy2(ROOT / "companion-shell/standalone" / name, work / name)
+        for folder in (work, work.parent):
+            shutil.copy2(ROOT / "companion-shell/SystemMetricFeed.js", folder / "SystemMetricFeed.js")
         source = (ROOT / "companion-shell/ScreenShell.qml").read_text(encoding="utf-8")
         (work / "ActionScreen.qml").write_text(screen_fixture(source), encoding="utf-8")
         (work / "Harness.qml").write_text("""import QtQml
@@ -269,6 +274,44 @@ QtObject {
              "requestId":request["requestId"],"ok":ok,"error":error,
              "value":{"wifi":{"enabled":enabled,"name":""},"radioControl":True,"radioSetting":enabled}}))
         QTest.qWait(10)
+
+    def test_plasma_session_actions_are_never_queued_behind_device_work(self):
+        call(self.a, "runAction", "brightness", "80")
+        call(self.b, "runAction", "volume", "65")
+        for kind in ("lock", "logout", "reboot", "shutdown"):
+            with self.subTest(kind=kind):
+                # Both the owner of the busy helper and another output with
+                # a queued write must reject the request without replay.
+                self.assertFalse(call(self.a, "runAction", "session", kind))
+                self.assertFalse(call(self.b, "runAction", "session", kind))
+                self.assertIn("앞선 작업", self.a.property("actionMessage"))
+                self.assertIn("앞선 작업", self.b.property("actionMessage"))
+                self.assertEqual(value(self.a, "actionQueue"), [])
+                self.assertEqual(value(self.b, "actionQueue"), [["volume", "65"]])
+        changed = copy.deepcopy(FULL)
+        changed["brightness"] = 80
+        self.complete(self.worker_a, {"ok": True, "value": changed})
+        self.assertEqual(self.command(self.worker_b), ["volume", "65"])
+        changed["sound"]["value"] = 65
+        self.complete(self.worker_b, {"ok": True, "value": changed})
+        QTest.qWait(10)
+        self.assertEqual(self.worker_a.property("starts"), 1)
+        self.assertEqual(self.worker_b.property("starts"), 1)
+        self.assertFalse(self.state.property("mutationBusy"))
+        self.assertTrue(call(self.b, "runAction", "session", "lock"))
+        self.assertEqual(self.command(self.worker_b), ["session", "lock"])
+        self.assertEqual(self.worker_b.property("starts"), 2)
+
+    def test_plasma_idle_output_rejects_session_while_other_output_mutates(self):
+        call(self.a, "runAction", "brightness", "80")
+        self.assertEqual(value(self.b, "actionQueue"), [])
+        self.assertFalse(call(self.b, "runAction", "session", "logout"))
+        self.assertEqual(value(self.b, "actionQueue"), [])
+        self.assertEqual(self.worker_b.property("starts"), 0)
+        changed = copy.deepcopy(FULL)
+        changed["brightness"] = 80
+        self.complete(self.worker_a, {"ok": True, "value": changed})
+        self.assertEqual(self.worker_b.property("starts"), 0)
 
     def test_standalone_session_actions_are_capability_gated_and_never_queued(self):
         self.a.setProperty("standaloneMode",True)

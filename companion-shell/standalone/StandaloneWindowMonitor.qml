@@ -3,6 +3,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import "StandaloneLogic.js" as Logic
+import "../SystemMetricFeed.js" as MetricFeed
 
 QtObject {
     id: monitor
@@ -94,6 +95,13 @@ QtObject {
         if (!radioBusy) complete(false, message);
     }
     function updateDevice(value) {
+        if (value.service === "system-metrics") {
+            // Keep explicit null on failure, even while legacy diagnostics drain.
+            const fields = Object.assign({}, nativeFields);
+            fields.systemMetrics = MetricFeed.decodeRecord(value);
+            nativeFields = fields;
+            return;
+        }
         if (["backlight", "power-capabilities", "session-services"].includes(value.service)) {
             const fields = Object.assign({}, nativeFields);
             const v = value.value;
