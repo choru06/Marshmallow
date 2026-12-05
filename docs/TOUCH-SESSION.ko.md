@@ -2,6 +2,51 @@
 
 Plasma Wayland 세션에서 사용할 터치 셸을 현재 계정의 데이터 폴더에 설치합니다. 설치가 끝나면 압축을 푼 배포 폴더를 옮겨도 됩니다. 기본 검사와 셸 실행에는 Quickshell의 `qs`, Python 3.9 이상, `busctl`이 필요합니다.
 
+## 독립 셸 설치 (실험)
+
+Plasma 로그인과 별도로 사용하려면 독립 모드의 사용자 설치를 선택합니다. 기존 터치 셸의
+설치 기록·파일은 그대로 둡니다. 실행 가능한 Rust 데몬을 빌드하거나, 배포본에
+`companion-shell/bin/marshmallow-daemon`이 포함되어 있어야 합니다.
+
+```sh
+cargo build --locked --release --manifest-path companion-shell/standalone/rust/Cargo.toml --target-dir build/standalone-rust
+python3 touch_session.py install --standalone
+python3 touch_session.py install --standalone --apply
+```
+
+독립 번들은 `$XDG_DATA_HOME/marshmallow-standalone/0.1.0/`에 설치되며
+기존 `marshmallow-touch`와 별도의 설치·복구 기록을 사용합니다.
+KWin Meta 키, KDE 자동 시작, 공유 GTK 테마 및 글꼴을 수정하지 않습니다.
+독립 모드에서는 `--autostart`, `--desktop-font`, `--gtk3`를 함께 지정할 수 없습니다.
+번들 내부에 이미 들어 있는 공용 QML/테마/날씨 자산과 기존 호환 코드는 그대로 유지합니다.
+
+실행 중인 지원 Wayland compositor에서 다음 명령으로 독립 셸을 실행합니다.
+
+```sh
+bundle="${XDG_DATA_HOME:-$HOME/.local/share}/marshmallow-standalone/0.1.0"
+MARSHMALLOW_DAEMON="$bundle/companion-shell/bin/marshmallow-daemon" \
+    sh "$bundle/companion-shell/standalone/start.sh" --run
+```
+
+새 배포본에서 아래와 같이 설치 상태, 갱신 및 제거를 관리합니다. 독립 번들 안의
+제거 도구는 동일한 XDG 데이터 경로에서 실행하면 독립 모드를 자동 선택합니다.
+데몬이 없는 배포본으로는 설치하거나 갱신할 수 없습니다.
+
+```sh
+python3 touch_session.py status --standalone
+python3 touch_session.py update --standalone --details
+python3 touch_session.py update --standalone --apply
+python3 touch_session.py remove --standalone
+python3 touch_session.py remove --standalone --apply
+python3 touch_session.py recover --standalone --apply
+```
+
+업데이트 전 독립 셸을 직접 종료하고, 완료 후 해당 compositor 안에서 다시 실행합니다.
+다른 세션 환경에서 잘못 재시작하지 않도록 독립 모드는 `--restart`를 지원하지 않습니다.
+설치 경로와 기록만 분리하며 앱의 사용자 데이터나 설정이 자동으로 격리되지는 않습니다.
+로그인 프로필 생성과 compositor별 제약은 [독립 세션 프로필](SESSION-PROFILES.ko.md)과
+[독립 셸 문서](STANDALONE.ko.md)를 참고하세요. 로그인 매니저 등록·시스템 패키지 설치는 자동 수행하지 않습니다.
+
 ## 설치하고 실행하기
 
 배포 폴더에서 첫 번째 줄로 설치 범위를 살펴보고, 두 번째 줄로 적용합니다.

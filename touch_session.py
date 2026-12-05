@@ -28,6 +28,7 @@ from manage import (boot_id, fingerprint, flush_to_disk, identity, move_new, sam
 SOURCE = Path(__file__).resolve().parent
 VERSION = "0.1.0"
 PRODUCT = "marshmallow-touch"
+STANDALONE_PRODUCT = "marshmallow-standalone"
 FLAVOURS = ("Strawberry", "Cream", "Lavender", "Mint")
 FONT_FILES = ("NanumSquareRoundR.ttf", "NanumSquareRoundB.ttf", "LICENSE-NanumSquareRound.txt")
 BUNDLE_FILES = (
@@ -37,6 +38,7 @@ BUNDLE_FILES = (
     "typography/OFL-SUIT.txt", *("typography/rounded/" + name for name in FONT_FILES),
     "LICENSE", "THIRD_PARTY.md", "touch_session.py", "manage.py", "docs/TOUCH-SESSION.ko.md", "docs/UPDATES.ko.md", "docs/SESSION-COMFORT.ko.md",
 )
+STANDALONE_DOCS = ("docs/STANDALONE.ko.md", "docs/SESSION-PROFILES.ko.md")
 RECEIPT = f".{VERSION}.touch-receipt.json"
 JOURNAL = f".{VERSION}.touch-transaction.json"
 # Written before the first staging folder exists and removed after the
@@ -94,19 +96,34 @@ def source_contents(path):
 
 
 class Layout:
-    def __init__(self, data, config):
+    def __init__(self, data, config, *, standalone=False):
         self.data, self.config = data, config
-        self.base = data / PRODUCT
+        self.standalone = standalone
+        self.base = data / (STANDALONE_PRODUCT if standalone else PRODUCT)
         self.bundle = self.base / VERSION
         self.autostart = config / "autostart/org.marshmallow.touch.desktop"
         self.fonts = data / "fonts/MarshmallowRounded"
         self.receipt = self.base / RECEIPT
         self.journal = self.base / JOURNAL
         self.start = self.bundle / "companion-shell/start.sh"
-        self.targets = {"bundle": self.bundle, "desktop-font": self.fonts,
-                        "autostart": self.autostart, "receipt": self.receipt}
-        for flavour in FLAVOURS:
-            self.targets["gtk3-" + flavour] = data / f"themes/Marshmallow-{flavour}"
+        self.targets = {"bundle": self.bundle, "receipt": self.receipt}
+        if not standalone:
+            # Preserve the legacy target order for existing receipts and removal.
+            self.targets = {"bundle": self.bundle, "desktop-font": self.fonts,
+                            "autostart": self.autostart, "receipt": self.receipt}
+            for flavour in FLAVOURS:
+                self.targets["gtk3-" + flavour] = data / f"themes/Marshmallow-{flavour}"
+
+    def mode_args(self):
+        return ["--standalone"] if self.standalone else []
+
+    def launch_args(self):
+        if self.standalone:
+            # Works even with older standalone/start.sh that does not yet
+            # discover the installed daemon by itself.
+            return ["env", "MARSHMALLOW_DAEMON=" + str(self.start.parent / "bin/marshmallow-daemon"),
+                    "/bin/sh", str(self.start.parent / "standalone/start.sh"), "--run"]
+        return [str(self.start), "--run"]
 
 
 def content_item(payload):
@@ -300,7 +317,7 @@ def check_configuration(layout, record, path):
 
 
 def require_distribution(layout):
-    if SOURCE == layout.bundle:
+    if any(SOURCE == layout.data / product / VERSION for product in (PRODUCT, STANDALONE_PRODUCT)):
         raise ValueError("설치된 번들을 업데이트 원본으로 사용할 수 없습니다. "
                          "새로 받은 배포 폴더에서 python3 touch_session.py update를 실행하세요.")
 
@@ -311,10 +328,36 @@ def built_daemon():
     return daemon if daemon.is_file() and os.access(daemon, os.X_OK) else None
 
 
-def sources(layout, requested):
-    result = {"bundle": {name: SOURCE / name for name in BUNDLE_FILES}}
+def standalone_daemon():
+    shell = SOURCE / "companion-shell"
+    # The installer copies symlinks as symlinks. Do not install a daemon
+    # through a symlinked source directory or overlay into a symlinked bin.
+    for directory in (shell, shell / "bin", shell / "standalone"):
+        if present(directory) and (directory.is_symlink() or not directory.is_dir()):
+            raise ValueError("독립 셸 배포 디렉터리를 확인하세요: " + str(directory))
+    launcher = shell / "standalone/start.sh"
+    if not launcher.is_file() or launcher.is_symlink():
+        raise ValueError("독립 셸 실행기가 없습니다: " + str(launcher))
+    bundled = shell / "bin/marshmallow-daemon"
+    if present(bundled):
+        # A shipped binary belongs to the copied companion-shell tree. Never
+        # overlay another source onto it (especially an unexpected symlink).
+        if bundled.is_symlink() or not bundled.is_file() or not os.access(bundled, os.X_OK):
+            raise ValueError("독립 셸 번들의 Rust 데몬이 실행 가능한 일반 파일이 아닙니다: " + str(bundled))
+        return bundled
     daemon = built_daemon()
-    if daemon:
+    if daemon is None or daemon.is_symlink():
+        raise ValueError("독립 셸에는 실행 가능한 Rust 데몬이 필요합니다. 먼저 빌드하세요.")
+    return daemon
+
+
+def sources(layout, requested):
+    if layout.standalone and requested:
+        raise ValueError("독립 셸 설치는 공유 데스크톱 옵션을 지원하지 않습니다.")
+    names = BUNDLE_FILES + STANDALONE_DOCS if layout.standalone else BUNDLE_FILES
+    result = {"bundle": {name: SOURCE / name for name in names}}
+    daemon = standalone_daemon() if layout.standalone else built_daemon()
+    if daemon and daemon != SOURCE / "companion-shell/bin/marshmallow-daemon":
         result["bundle"]["companion-shell/bin/marshmallow-daemon"] = daemon
     if "desktop-font" in requested:
         result["desktop-font"] = {name: SOURCE / "typography/rounded" / name for name in FONT_FILES}
@@ -485,7 +528,7 @@ def damaged_journal(layout):
         lines.extend("  " + str(store) for store in stores)
     lines.append("손상된 기록을 옆에 보관하고 현재 설치 상태를 다시 점검하려면 새로 받은 배포 폴더에서 실행하세요:")
     lines.append("  " + shlex.join(["python3", "touch_session.py", "recover", "--apply", "--discard-damaged-journal",
-                                    "--data-home", str(layout.data), "--config-home", str(layout.config)]))
+                                    *layout.mode_args(), "--data-home", str(layout.data), "--config-home", str(layout.config)]))
     return DamagedJournal("\n".join(lines))
 
 
@@ -736,7 +779,7 @@ def locks(layout, apply):
 
 def recovery_hint(layout):
     command = shlex.join(["python3", "touch_session.py", "recover", "--apply",
-                          "--data-home", str(layout.data), "--config-home", str(layout.config)])
+                          *layout.mode_args(), "--data-home", str(layout.data), "--config-home", str(layout.config)])
     return ("설치된 도구가 이동됐을 수 있습니다. 새로 받은 배포 폴더에서 중단 작업만 복구하세요:\n  "
             + command)
 
@@ -902,6 +945,7 @@ def run():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("action", choices=("install", "update", "status", "remove", "recover"))
     parser.add_argument("--apply", action="store_true", help="실제 설치, 업데이트, 제거 또는 중단 작업 복구")
+    parser.add_argument("--standalone", action="store_true", help="독립 셸 번들의 별도 설치·복구 기록 사용")
     parser.add_argument("--restart", action="store_true", help="update --apply 중 실행 중인 터치 셸을 다시 시작")
     parser.add_argument("--stop-shell", action="store_true",
                         help="remove --apply 중 실행 중인 터치 셸을 먼저 종료")
@@ -933,7 +977,18 @@ def run():
         parser.error("--stop-shell은 remove --apply와 함께 사용합니다.")
     if args.discard_damaged_journal and not (args.action == "recover" and args.apply):
         parser.error("--discard-damaged-journal은 recover --apply와 함께 사용합니다.")
-    layout = Layout(args.data_home.resolve(), args.config_home.resolve())
+    data = args.data_home.resolve()
+    # Installed standalone tools must never accidentally operate on the
+    # Plasma bundle when the caller omits the mode flag.
+    standalone = args.standalone or SOURCE == data / STANDALONE_PRODUCT / VERSION
+    layout = Layout(data, args.config_home.resolve(), standalone=standalone)
+    if standalone and flags:
+        parser.error("--standalone은 --autostart, --desktop-font, --gtk3와 함께 사용하지 않습니다.")
+    if standalone and args.restart:
+        parser.error("독립 셸은 기존 compositor에서 직접 종료하고 업데이트 후 다시 실행하세요.")
+    if standalone and args.action in ("install", "update"):
+        require_distribution(layout)
+        standalone_daemon()  # Preflight before any XDG directories or recovery writes.
     if args.action == "update":
         # Reject a self-update before even recovering a pending transaction.
         require_distribution(layout)
@@ -956,7 +1011,7 @@ def run():
                     print("임시 폴더는 지우지 않았습니다. 내용을 확인한 뒤 직접 정리하세요:")
                     for store in stores:
                         print(" ", store)
-                print("python3 touch_session.py status로 현재 설치 상태를 확인하세요.")
+                print(shlex.join(["python3", "touch_session.py", "status", *layout.mode_args()]) + "로 현재 설치 상태를 확인하세요.")
                 return
             if args.discard_damaged_journal:
                 raise ValueError("복구 기록이 손상되지 않았습니다. --discard-damaged-journal 없이 실행하세요.")
@@ -1000,14 +1055,15 @@ def run():
                     print(format_drift(layout, current, drift, args.details))
                 else:
                     print("설치 파일: 기록과 내용·권한이 일치합니다.")
-                print("셸 실행 명령", shlex.join([str(layout.start), "--run"]))
+                print("셸 실행 명령", shlex.join(layout.launch_args()))
                 for key in added:
                     print("업데이트 가능", layout.targets[key])
                     if key not in drift:
                         print_changes(current[key], added[key][1], args.details)
                 if SOURCE == layout.bundle:
                     print("설치된 번들의 파일만 검증했습니다. 새 배포본과 비교하지 않았습니다.")
-                    print("새로 받은 배포 폴더에서 python3 touch_session.py status --details로 비교하세요.")
+                    print("새로 받은 배포 폴더에서 " + shlex.join(["python3", "touch_session.py", "status",
+                                                                        *layout.mode_args(), "--details"]) + "로 비교하세요.")
                 elif not added:
                     print("현재 배포 원본과 같습니다.")
                 elif not args.details:
@@ -1017,7 +1073,9 @@ def run():
         if meta is not None and (not isinstance(meta, dict) or set(meta) != {"present", "value"}
                                  or type(meta["present"]) is not bool or not isinstance(meta["value"], str)):
             raise ValueError("잘못된 KWin Meta 키 설치 기록입니다.")
-        kwin_tools = shutil.which("kwriteconfig6") and shutil.which("kreadconfig6")
+        if layout.standalone and meta is not None:
+            raise ValueError("독립 셸 설치 기록에 예상하지 않은 KWin 설정이 있습니다.")
+        kwin_tools = not layout.standalone and shutil.which("kwriteconfig6") and shutil.which("kreadconfig6")
         installing = args.apply and args.action in ("install", "update")
         # The Meta key calls org.marshmallow.Shell, which only the bundled daemon
         # serves. Without it the key would do nothing at all, so it is left alone.
@@ -1029,7 +1087,7 @@ def run():
             new_meta = read_kwin_meta(layout)
         if drift:
             print(format_drift(layout, current, drift, args.details))
-        print("셸 실행 명령", shlex.join([str(layout.start), "--run"]))
+        print("셸 실행 명령", shlex.join(layout.launch_args()))
         for key in added or removed:
             reinstall = key in drift and drift[key][0] == "missing"
             verb = ("다시 설치" if reinstall else "갱신" if args.action == "update"
