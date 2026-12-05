@@ -1876,6 +1876,8 @@ Item {
                         scrollPending = false;
                         const y = sessionCard.mapToItem(contents, 0, 0).y;
                         scroller.contentY = Math.max(0, Math.min(y, scroller.contentHeight - scroller.height));
+                        if (controls.stateModel.sessionExtrasFocusRequested === true)
+                            controls.focusControl(item.extras.recording ? "clipboardHistorySearch" : "clipboardRecordingToggle");
                     }
                     onLoaded: revealRequested()
                     Connections {
