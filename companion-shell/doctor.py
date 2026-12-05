@@ -22,6 +22,7 @@ SHELL_DIR = Path(__file__).resolve().parent
 TOOL_FILES = frozenset("""
     ToolsPanel.qml ToolPage.qml ToolLabel.qml ToolField.qml ToolChoice.qml ToolResult.qml
     ToolMath.js UnitTool.qml RatioTool.qml ColorTool.qml CivilDate.js DateCalculator.qml TextTools.js TextCountTool.qml
+    SplitMath.js SplitTool.qml
 """.split())
 CAPTURE_FILES = frozenset("CaptureState.qml CaptureSurface.qml CapturePanel.qml capture.py portal_capture.py".split())
 REMOTE_FILES = frozenset("RemoteState.qml RemotePanel.qml remote.py".split())

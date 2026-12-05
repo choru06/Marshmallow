@@ -647,7 +647,7 @@ Item {
             keyClick(Qt.Key_Right);
             compare(widget.currentTool, "ratio");
             keyClick(Qt.Key_End);
-            compare(widget.currentTool, "text");
+            compare(widget.currentTool, "split");
             keyClick(Qt.Key_Home);
             compare(widget.currentTool, "units");
             compare(child("unitAmount").text, "123");
@@ -694,7 +694,7 @@ Item {
         }
         function test_surface_small_tools_all_tabs_and_escape() {
             create(surfaceComponent, {width: 300, height: 240});
-            for (const tab of ["units", "ratio", "color", "date", "text"]) {
+            for (const tab of ["units", "ratio", "color", "date", "text", "split"]) {
                 click(child("toolTab_" + tab));
                 compare(sampleState.toolTab, tab);
             }
@@ -709,11 +709,83 @@ Item {
         function test_night_and_reduced_motion_all_tools() {
             sampleTheme.isDark = true;
             create(toolsComponent, {width: 300, height: 500});
-            for (const tab of ["units", "ratio", "color", "date", "text"]) {
+            for (const tab of ["units", "ratio", "color", "date", "text", "split"]) {
                 click(child("toolTab_" + tab));
                 waitForRendering(widget);
                 verify(child("toolTab_" + tab).width >= 48);
             }
+        }
+        function resultText(name) {
+            return findChild(child(name), "toolResultText");
+        }
+        function test_split_rounds_shares_up_and_copies_won() {
+            create(toolsComponent);
+            click(child("toolTab_split"));
+            compare(resultText("splitResult").text, "1인당 12,500원");
+            typeInto("splitTotal", "10,000");
+            typeInto("splitPeople", "3");
+            compare(resultText("splitResult").text, "1인당 3,334원");
+            child("splitUnit").currentIndex = 1;
+            compare(resultText("splitResult").text, "1인당 3,400원");
+            verify(findChild(child("splitResult"), "copyResult").visible);
+            const details = child("splitResult").children[0].children;
+            let detail = "";
+            for (const item of details) if (item.text !== undefined && item.text.indexOf("남음") >= 0) detail = item.text;
+            compare(detail, "3명 × 3,400원 = 10,200원 · 올림으로 200원 남음");
+            child("splitUnit").currentIndex = 2;
+            compare(resultText("splitResult").text, "1인당 4,000원");
+            const copy = findChild(child("splitResult"), "copyResult");
+            verify(copy.width >= 48 && copy.height >= 48);
+            click(copy);
+            compare(Quickshell.clipboardText, "4,000원");
+            // Grouping settles once editing ends.
+            typeInto("splitTotal", "1234567");
+            keyClick(Qt.Key_Tab);
+            compare(child("splitTotal").text, "1,234,567");
+        }
+        function test_split_input_errors_are_alerts() {
+            create(toolsComponent);
+            click(child("toolTab_split"));
+            for (const [field, text, message] of [["splitPeople", "0", "인원은 1명 이상이어야 합니다."],
+                    ["splitPeople", "-3", "인원은 1명 이상이어야 합니다."],
+                    ["splitTotal", "", "총액을 입력하세요."],
+                    ["splitTotal", "1000000000000", "총액은 1,000억 원까지 입력할 수 있습니다."]]) {
+                if (text === "") {
+                    child(field).forceActiveFocus(Qt.TabFocusReason);
+                    keyClick(Qt.Key_A, Qt.ControlModifier);
+                    keyClick(Qt.Key_Delete);
+                } else {
+                    typeInto(field, text);
+                }
+                const result = resultText("splitResult");
+                compare(result.text, message);
+                compare(result.Accessible.role, Accessible.AlertMessage);
+                compare(result.color, sampleTheme.berry);
+                verify(!findChild(child("splitResult"), "copyResult").visible);
+                typeInto("splitPeople", "4");
+                typeInto("splitTotal", "50000");
+            }
+        }
+        function test_discount_both_directions() {
+            create(toolsComponent);
+            click(child("toolTab_split"));
+            compare(resultText("discountResult").text, "최종 33,915원");
+            typeInto("discountPrice", "1005");
+            typeInto("discountRate", "10");
+            compare(resultText("discountResult").text, "최종 904원");
+            typeInto("discountRate", "120");
+            compare(resultText("discountResult").text, "할인율은 0~100% 사이여야 합니다.");
+            compare(resultText("discountResult").Accessible.role, Accessible.AlertMessage);
+            child("discountMode").currentIndex = 1;
+            verify(!child("discountRate").visible);
+            verify(child("discountSale").visible);
+            typeInto("discountPrice", "30,000");
+            typeInto("discountSale", "20,000");
+            compare(resultText("discountResult").text, "33.33% 할인");
+            click(findChild(child("discountResult"), "copyResult"));
+            compare(Quickshell.clipboardText, "33.33%");
+            typeInto("discountSale", "40000");
+            compare(resultText("discountResult").text, "판매가가 정가보다 큽니다.");
         }
     }
 }
