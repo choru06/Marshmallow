@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const load = require('./qml_js_loader.js');
-const { visibleRows, folderChoices, copyValue, extensionOf, extensionChoices } = load('RecentFileView.js');
+const { visibleRows, folderChoices, copyValue, extensionOf, extensionChoices, retainedExpandedId, toggleExpandedId } = load('RecentFileView.js');
 const rows = [
     {id: '1', name: 'Zulu.blend', folder: '/home/user/Work', canOpen: true},
     {id: '2', name: 'alpha.txt', folder: '/home/user/work', canOpen: false},
@@ -88,4 +88,24 @@ test('extension filters compose with folder search and sort, preserving row iden
     assert.equal(visibleRows(more, '', '', 'recent', 'none')[0], more[4]);
     assert.equal(visibleRows(more, '', '', 'recent', 'none')[0].canOpen, false);
     assert.deepEqual(ids(more), ['1','2','3','4','5','6']);
+});
+
+
+test('compact expansion is keyed by identity, not result position', () => {
+    assert.equal(toggleExpandedId(rows, '', '2'), '2');
+    assert.equal(toggleExpandedId(rows, '2', '2'), '');
+    assert.equal(toggleExpandedId(rows, '2', '3'), '3');
+    assert.equal(toggleExpandedId(rows, '2', 'missing'), '2');
+    const sorted = visibleRows(rows, '', '', 'name');
+    assert.equal(retainedExpandedId(sorted, '2'), '2');
+});
+
+test('an expanded row that leaves the visible results cannot reappear expanded', () => {
+    const filtered = visibleRows(rows, '', '/home/user/Work', 'recent', '.blend');
+    const cleared = retainedExpandedId(filtered, '2');
+    assert.equal(cleared, '');
+    assert.equal(retainedExpandedId(rows, cleared), '');
+    assert.equal(retainedExpandedId([], '1'), '');
+    assert.equal(toggleExpandedId([], '', '1'), '');
+    assert.equal(toggleExpandedId(filtered, '2', 'missing'), '');
 });

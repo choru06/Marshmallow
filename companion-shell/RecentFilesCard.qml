@@ -12,6 +12,8 @@ Group {
     property string selectedFolder: ""
     property string selectedExtension: ""
     property string sortMode: "recent"
+    property bool compact: false
+    property string expandedId: ""
     readonly property var sortChoices: [
         {id: "recent", label: "최근 사용순"},
         {id: "name", label: "파일명순"},
@@ -21,6 +23,8 @@ Group {
     readonly property var extensionChoices: FileView.extensionChoices(recentRows, selectedExtension)
     readonly property bool searching: search.text.trim().length > 0 || selectedFolder.length > 0 || selectedExtension.length > 0
     readonly property var shownRows: FileView.visibleRows(recentRows, search.text, selectedFolder, sortMode, selectedExtension)
+    onShownRowsChanged: expandedId = FileView.retainedExpandedId(shownRows, expandedId)
+    onCompactChanged: expandedId = ""
     property string message: ""
     property int generation: 0
     readonly property bool busy: request.running
@@ -50,6 +54,10 @@ Group {
         recentRows = [];
         start("list", ["list"]);
     }
+    function toggleDetails(id) {
+        if (!requested || busy || !compact) return;
+        expandedId = FileView.toggleExpandedId(shownRows, expandedId, id);
+    }
     function select(id, kind) {
         if (!requested || busy || !["file", "folder"].includes(kind)) return;
         const row = shownRows.find(item => item.id === id);
@@ -72,6 +80,8 @@ Group {
             selectedFolder = "";
             selectedExtension = "";
             sortMode = "recent";
+            compact = false;
+            expandedId = "";
             if (search) search.clear();
         }
         if (requested && !busy) refresh();
@@ -154,7 +164,8 @@ Group {
                     if (inputMethodComposing || card.busy) { event.accepted = false; return; }
                     const row = fileRepeater.itemAt(0);
                     if (!row) { event.accepted = false; return; }
-                    const target = row.fileControl.visible && row.fileControl.enabled ? row.fileControl : row.folderControl;
+                    const target = card.compact ? row.disclosureControl
+                        : row.fileControl.visible && row.fileControl.enabled ? row.fileControl : row.folderControl;
                     if (!target.enabled) { event.accepted = false; return; }
                     target.forceActiveFocus(Qt.TabFocusReason);
                     event.accepted = true;
@@ -224,6 +235,15 @@ Group {
                 }
             }
         }
+        TouchButton {
+            objectName: "recentFilesViewToggle"
+            theme: card.theme
+            Layout.fillWidth: true
+            visible: card.requested
+            text: card.compact ? "상세 보기" : "간결하게 보기"
+            label: card.compact ? "모든 최근 파일 상세 보기" : "최근 파일 간결하게 보기"
+            onClicked: card.compact = !card.compact
+        }
         ToolLabel {
             objectName: "recentFilesSearchResult"
             theme: card.theme
@@ -240,15 +260,33 @@ Group {
                 required property var modelData
                 readonly property alias fileControl: openFile
                 readonly property alias folderControl: openFolder
+                readonly property alias disclosureControl: disclosure
+                readonly property bool detailsVisible: !card.compact || card.expandedId === modelData.id
                 Layout.fillWidth: true
                 spacing: 4
+                TouchButton {
+                    id: disclosure
+                    objectName: "recentDetails_" + entry.modelData.id
+                    theme: card.theme
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    visible: card.compact
+                    enabled: !card.busy
+                    accent: entry.detailsVisible
+                    text: (entry.detailsVisible ? "▾ " : "▸ ") + entry.modelData.name
+                    label: entry.modelData.name + (entry.detailsVisible ? " 상세 접기" : " 상세 펼치기")
+                    Accessible.description: entry.modelData.folder
+                    onClicked: card.toggleDetails(entry.modelData.id)
+                }
                 ToolLabel {
                     theme: card.theme
                     heading: true
+                    visible: !card.compact
                     text: entry.modelData.name
                 }
                 ToolLabel {
                     theme: card.theme
+                    visible: entry.detailsVisible
                     text: entry.modelData.folder
                     maximumLineCount: 2
                     elide: Text.ElideRight
@@ -256,6 +294,7 @@ Group {
                 }
                 GridLayout {
                     Layout.fillWidth: true
+                    visible: entry.detailsVisible
                     columns: card.width < 320 || card.theme.typeScale.control > 18 ? 1 : 2
                     columnSpacing: 4
                     rowSpacing: 4
