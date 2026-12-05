@@ -99,6 +99,9 @@ ColumnLayout {
     // Recently deleted tasks (newest last, up to five), offered back for a few
     // seconds after the last deletion. undoItem is the one the button restores next.
     property var undoStack: []
+    property string pendingUndo: ""
+    property bool pendingUndoFocus: false
+    readonly property bool canUndo: tasks.writable && !tasks.saving && !pendingUndo && undoStack.length > 0
     readonly property var undoItem: undoStack.length ? undoStack[undoStack.length - 1].item : null
     // 0 lists every task; a desktop card shows the first few and links to the page.
     property int rowLimit: 0
@@ -106,7 +109,14 @@ ColumnLayout {
     readonly property int moreCount: tasks.visibleItems.length - shownItems.length
     signal showAllRequested()
     spacing: 10
-    Timer { id: undoWindow; interval: 6000; onTriggered: widget.undoStack = [] }
+    Timer {
+        id: undoWindow
+        interval: 6000
+        onTriggered: {
+            if (tasks.saving || widget.pendingUndo) restart();
+            else widget.undoStack = [];
+        }
+    }
     TasksState { id: tasks; theme: widget.theme }
 
     // The draft as shown: committed text plus a syllable still being composed.
@@ -210,13 +220,48 @@ ColumnLayout {
         }
     }
     function undoRemove() {
-        if (!undoStack.length) return;
+        if (!canUndo) return;
         const last = undoStack[undoStack.length - 1];
-        undoStack = undoStack.slice(0, -1);
-        // Keep offering the older deletions for a fresh few seconds.
-        if (undoStack.length) undoWindow.restart();
-        else undoWindow.stop();
-        if (tasks.restore(last.item, last.index)) Qt.callLater(() => widget.focusTask(last.item.id));
+        // The task may already have returned through another screen.
+        if (tasks.savedItems.some(item => item.id === last.item.id)) {
+            resolveUndo();
+            return;
+        }
+        submissionMessage = "";
+        pendingUndoFocus = undoButton.activeFocus;
+        if (pendingUndoFocus) entry.forceActiveFocus(Qt.TabFocusReason);
+        pendingUndo = last.item.id;
+        if (!tasks.restore(last.item, last.index)) {
+            pendingUndo = "";
+            if (pendingUndoFocus && entry.activeFocus && undoButton.enabled)
+                undoButton.forceActiveFocus(Qt.TabFocusReason);
+            pendingUndoFocus = false;
+            undoWindow.restart();
+            return;
+        }
+        Qt.callLater(widget.resolveUndo);
+    }
+    function resolveUndo() {
+        if (tasks.saving) return;
+        const id = pendingUndo;
+        const restoreFocus = pendingUndoFocus && entry.activeFocus;
+        pendingUndo = "";
+        pendingUndoFocus = false;
+        // Remove only records whose task is actually present in the durable
+        // list: a failed deletion or a successful restoration needs no undo.
+        const remaining = undoStack.filter(record => !tasks.savedItems.some(item => item.id === record.item.id));
+        if (remaining.length !== undoStack.length) undoStack = remaining;
+        if (id) {
+            const restored = tasks.savedItems.some(item => item.id === id);
+            submissionMessage = restored ? "삭제한 할 일을 되살렸습니다."
+                : "할 일을 되살리지 못했습니다. 다시 시도하세요.";
+            if (restoreFocus) {
+                if (restored) focusTask(id);
+                else if (undoButton.enabled) undoButton.forceActiveFocus(Qt.TabFocusReason);
+            }
+            if (undoStack.length) undoWindow.restart();
+            else undoWindow.stop();
+        } else if (!undoStack.length) undoWindow.stop();
     }
     function focusTask(id) {
         for (let index = 0; index < rows.count; index++) {
@@ -236,14 +281,15 @@ ColumnLayout {
         if (accepted && removed) {
             undoStack = undoStack.concat([{item: removed, index: removedIndex}]).slice(-5);
             undoWindow.restart();
+            Qt.callLater(widget.resolveUndo);
         }
         if (accepted) Qt.callLater(() => widget.focusTask(!remove && tasks.showCompleted ? id : next ? next.id : ""));
     }
     Connections {
         target: widget.theme
         ignoreUnknownSignals: true
-        function onOptionsSaved(snapshot) { widget.resolveSubmission(); widget.resolveClear(); }
-        function onOptionsSaveFailed() { widget.resolveSubmission(); widget.resolveClear(); }
+        function onOptionsSaved(snapshot) { widget.resolveSubmission(); widget.resolveClear(); Qt.callLater(widget.resolveUndo); }
+        function onOptionsSaveFailed() { widget.resolveSubmission(); widget.resolveClear(); Qt.callLater(widget.resolveUndo); }
     }
     RowLayout {
         Layout.fillWidth: true
@@ -480,6 +526,7 @@ ColumnLayout {
             font.pixelSize: widget.theme.typeScale.caption + 1
         }
         TouchButton {
+            id: undoButton
             objectName: "taskUndo"
             theme: widget.theme
             baseHeight: 48
@@ -487,7 +534,7 @@ ColumnLayout {
             symbol: "edit-undo"
             text: "되돌리기"
             label: "삭제한 할 일 되돌리기"
-            enabled: tasks.writable
+            enabled: widget.canUndo
             onClicked: widget.undoRemove()
         }
     }
@@ -496,7 +543,7 @@ ColumnLayout {
         visible: text !== ""
         objectName: "tasksStatus"
         // Only this list's own results: a theme or preset message from another sheet never shows here.
-        text: widget.submitting || widget.pendingClear.length > 0 ? "저장 중…" : widget.submissionMessage || tasks.message || ""
+        text: widget.submitting || widget.pendingClear.length > 0 || widget.pendingUndo !== "" ? "저장 중…" : widget.submissionMessage || tasks.message || ""
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
         color: widget.theme.berry
