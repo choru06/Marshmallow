@@ -4,6 +4,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 import unittest
 import tempfile
+import json
 from pathlib import Path
 from PySide6.QtCore import Qt, QPoint
 from PySide6.QtGui import QGuiApplication
@@ -318,6 +319,37 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(body().property("text"), "내 초안")
         self.assertTrue(self.window.property("dirty"))
         self.assertEqual(stored(first), "외부")
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_live_shell_theme_atomic_replace_preserves_input_and_overrides(self):
+        self.load("gallery", reduced_motion=False)
+        field = self.item("sampleField")
+        field.setProperty("text", "편집 중")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            def save(data):
+                staged = path.with_suffix(".tmp")
+                staged.write_text(json.dumps(data), encoding="utf-8")
+                staged.replace(path)
+            save(dict(schemaVersion=5, flavour="Mint", appearanceMode="dark", reducedMotion=False))
+            self.host.follow_shell(path, overrides={"radius": 28})
+            self.assertEqual(self.host.theme["flavour"], "Mint")
+            self.assertEqual(self.host.theme["radius"], 28)
+            save(dict(schemaVersion=5, flavour="Cream", appearanceMode="light",
+                      reducedMotion=True, surfaceRoundness=12))
+            for _ in range(30):
+                QTest.qWait(50)
+                if self.host.theme["flavour"] == "Cream":
+                    break
+            theme = self.host.theme
+            self.assertEqual(theme["flavour"], "Cream")
+            self.assertEqual(theme["radius"], 28)
+            self.assertTrue(theme["reducedMotion"])
+            self.assertEqual(field.property("text"), "편집 중")
+            path.write_text("{", encoding="utf-8")
+            QTest.qWait(300)
+            self.assertEqual(self.host.theme, theme)
+            self.assertIs(field, self.item("sampleField"))
         self.assertFalse(self.warnings, self.warnings)
 
     def test_shared_motion_resolver_and_reduced_motion(self):

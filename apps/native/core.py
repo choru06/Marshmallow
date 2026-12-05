@@ -2,6 +2,7 @@
 from decimal import Decimal, DecimalException, Context, localcontext
 import json
 import os
+import math
 from datetime import datetime
 from pathlib import Path
 import re
@@ -33,26 +34,30 @@ def contrast(a, b):
     return (y + 0.05) / (x + 0.05)
 
 
-def shell_preferences(path=None, *, hour=None):
-    """Read only local appearance/motion settings; never write or expose other fields."""
-    if path is None:
-        xdg = Path(os.environ.get("XDG_CONFIG_HOME", ""))
-        path = (xdg if xdg.is_absolute() else Path.home() / ".config") / "marshmallow-touch.json"
+def shell_settings_path():
+    xdg = Path(os.environ.get("XDG_CONFIG_HOME", ""))
+    return (xdg if xdg.is_absolute() else Path.home() / ".config") / "marshmallow-touch.json"
+
+
+def shell_preferences(path=None, *, hour=None, system_dark=False, strict=False):
+    """Strict reads distinguish failed reads from valid default settings."""
+    path = shell_settings_path() if path is None else Path(path)
+    invalid = None if strict else {}
     try:
         with Path(path).open("rb") as source:
             raw = source.read(1024 * 1024 + 1)
         if len(raw) > 1024 * 1024:
-            return {}
+            return invalid
         def invalid_constant(value):
             raise ValueError(value)
         data = json.loads(raw, parse_constant=invalid_constant)
         if type(data) is not dict:
-            return {}
+            return invalid
         version = data.get("schemaVersion", 0)
         if type(version) is not int or not 0 <= version <= 5:
-            return {}
+            return invalid
     except (OSError, ValueError, RecursionError):
-        return {}
+        return invalid
     result = {}
     if data.get("flavour") in FLAVOURS:
         result["flavour"] = data["flavour"]
@@ -63,7 +68,7 @@ def shell_preferences(path=None, *, hour=None):
         start = start if type(start) is int and 0 <= start <= 23 else 19
         end = end if type(end) is int and 0 <= end <= 23 else 7
         evening = start <= current < end if start <= end else current >= start or current < end
-        result["dark"] = mode == "dark" or (mode == "evening" and evening)
+        result["dark"] = mode == "dark" or (mode == "evening" and evening) or (mode == "system" and system_dark)
     radius = data.get("surfaceRoundness", data.get("surfaceRadius"))
     if type(radius) is int and 8 <= radius <= 40:
         result["radius"] = radius
@@ -80,6 +85,10 @@ def shell_preferences(path=None, *, hour=None):
         motion.pop("motionOverrides", None)
     if type(motion.get("animationsEnabled")) is not bool:
         motion["animationsEnabled"] = motion.get("animationScale") != 0
+    if type(motion.get("speed")) not in (int, float):
+        scale = motion.get("animationScale")
+        if type(scale) in (int, float) and math.isfinite(scale) and scale > 0:
+            motion["speed"] = max(0.5, min(2, 1 / scale))
     result["motion_settings"] = motion
     return result
 

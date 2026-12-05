@@ -56,6 +56,7 @@ class ThemeTests(unittest.TestCase):
             self.assertFalse(shell_preferences(path, hour=12)["dark"])
             path.write_text('{"schemaVersion": 999}')
             self.assertEqual(shell_preferences(path), {})
+            self.assertIsNone(shell_preferences(path, strict=True))
             path.write_text('{"speed": NaN}')
             self.assertEqual(shell_preferences(path), {})
 

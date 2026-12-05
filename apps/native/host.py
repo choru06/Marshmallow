@@ -2,10 +2,10 @@
 from pathlib import Path
 import json
 import math
-from PySide6.QtCore import QObject, Property, Signal, Slot, QUrl, QTimer
+from PySide6.QtCore import QObject, Property, Signal, Slot, QUrl, QTimer, QFileSystemWatcher, Qt
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlApplicationEngine, QJSEngine
-from .core import ROOT, theme_snapshot
+from .core import ROOT, theme_snapshot, shell_preferences, shell_settings_path
 from .intents import CalculatorSession, Rejected
 
 
@@ -17,6 +17,7 @@ class AppHost(QObject):
         super().__init__()
         self._font_family = font_family
         self._motion_settings = dict(motion_settings or {})
+        self._shell_overrides = None
         # Execute only the shipped resolver, never code from a settings file.
         self._motion_engine = QJSEngine(self)
         self._motion_resolver = None
@@ -31,6 +32,55 @@ class AppHost(QObject):
         except OSError:
             pass
         self._theme = self._snapshot(flavour, dark, radius, reduced_motion)
+
+    def follow_shell(self, path=None, overrides=None):
+        """Observe atomic writes without modifying the shell's settings."""
+        if self._shell_overrides is not None:
+            raise RuntimeError("Already following shell preferences")
+        self._shell_path = Path(path) if path is not None else shell_settings_path()
+        self._shell_overrides = dict(overrides or {})
+        self._shell_watch = QFileSystemWatcher(self)
+        self._shell_watch.fileChanged.connect(self._schedule_shell_reload)
+        self._shell_watch.directoryChanged.connect(self._schedule_shell_reload)
+        self._shell_debounce = QTimer(self)
+        self._shell_debounce.setSingleShot(True)
+        self._shell_debounce.setInterval(160)
+        self._shell_debounce.timeout.connect(self.reload_shell)
+        self._shell_clock = QTimer(self)
+        self._shell_clock.setInterval(60_000)
+        self._shell_clock.timeout.connect(self.reload_shell)
+        self._shell_clock.start()
+        QGuiApplication.styleHints().colorSchemeChanged.connect(self._schedule_shell_reload)
+        self.reload_shell()
+
+    @Slot()
+    def _schedule_shell_reload(self, *_):
+        self._shell_debounce.start()
+
+    @Slot()
+    def reload_shell(self):
+        if self._shell_overrides is None:
+            return
+        for path in (self._shell_path.parent, self._shell_path):
+            name = str(path)
+            if path.exists() and name not in self._shell_watch.files() + self._shell_watch.directories():
+                self._shell_watch.addPath(name)
+        prefs = shell_preferences(self._shell_path, strict=True,
+            system_dark=QGuiApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark)
+        if prefs is None:
+            return  # Keep last good snapshot on missing, partial or newer schema.
+        prefs.update(self._shell_overrides)
+        old_motion = self._motion_settings
+        self._motion_settings = dict(prefs.get("motion_settings", {}))
+        try:
+            new = self._snapshot(prefs.get("flavour", "Strawberry"), prefs.get("dark", False),
+                                 prefs.get("radius"), prefs.get("reduced_motion", False))
+        except (ValueError, KeyError, OSError):
+            self._motion_settings = old_motion
+            return
+        if new != self._theme:
+            self._theme = new
+            self.themeChanged.emit()
 
     def _snapshot(self, flavour, dark, radius, reduced_motion):
         theme = theme_snapshot(flavour, dark, radius, reduced_motion)
@@ -73,6 +123,11 @@ class AppHost(QObject):
             new = self._snapshot(flavour, dark, radius, reduced_motion)
         except (ValueError, KeyError, OSError):
             return False
+        if self._shell_overrides is not None:
+            for key, snapshot_key, value in (("flavour", "flavour", flavour), ("dark", "dark", dark),
+                    ("radius", "radius", radius), ("reduced_motion", "reducedMotion", reduced_motion)):
+                if self._theme[snapshot_key] != value:
+                    self._shell_overrides[key] = value
         if new != self._theme:
             self._theme = new
             self.themeChanged.emit()

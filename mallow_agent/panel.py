@@ -431,6 +431,8 @@ def make_engine(host, preferences=None):
     # Local chrome follows shell preferences. The AI virtual theme remains
     # separate, and no local appearance or motion data enters its protocol.
     chrome = AppHost(**(shell_preferences() if preferences is None else preferences))
+    if preferences is None:
+        chrome.follow_shell()
     chrome.setParent(engine)
     engine.rootContext().setContextProperty("panelThemeHost", chrome)
     engine.rootContext().setContextProperty("assistant", host)
