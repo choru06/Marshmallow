@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import "templates" as Templates
+import "TasksLogic.js" as Logic
 
 ColumnLayout {
     id: widget
@@ -107,6 +108,7 @@ ColumnLayout {
     property int rowLimit: 0
     readonly property var shownItems: rowLimit > 0 ? tasks.visibleItems.slice(0, rowLimit) : tasks.visibleItems
     readonly property int moreCount: tasks.visibleItems.length - shownItems.length
+    readonly property var progress: Logic.progress(tasks.items)
     signal showAllRequested()
     spacing: 10
     Timer {
@@ -270,6 +272,19 @@ ColumnLayout {
         }
         entry.forceActiveFocus(Qt.TabFocusReason);
     }
+    // Arrow keys, Home and End move between rows; F2 or Enter edits and
+    // Delete removes through the row's own buttons, so their rules apply.
+    function rowKey(index, event) {
+        const action = Logic.rowKeyAction(event.key, event.modifiers);
+        if (!action) return;
+        event.accepted = true;
+        const row = rows.itemAt(index);
+        if (!row) return;
+        if (action === "edit") { row.requestEdit(); return; }
+        if (action === "remove") { row.requestRemove(); return; }
+        const target = rows.itemAt(Logic.focusIndex(action, index, rows.count));
+        if (target) target.focusAction();
+    }
     function changeTask(id, remove) {
         const visible = tasks.visibleItems;
         const at = visible.findIndex(item => item.id === id);
@@ -350,16 +365,39 @@ ColumnLayout {
             onClicked: widget.finishEdit(true, "")
         }
     }
-    Text {
-        objectName: "tasksCount"
+    RowLayout {
+        objectName: "tasksProgressRow"
         Layout.fillWidth: true
-        visible: tasks.items.length > 0
-        text: "남은 " + tasks.remainingCount + "개" + (tasks.completedCount > 0 ? " · 완료 " + tasks.completedCount + "개" : "")
-        textFormat: Text.PlainText
-        color: widget.theme.secondary
-        font.family: widget.theme.fontFamily
-        font.pixelSize: widget.theme.typeScale.caption + 1
-        Accessible.role: Accessible.StaticText
+        visible: widget.progress.total > 0
+        spacing: 10
+        Rectangle {
+            objectName: "tasksProgress"
+            Layout.fillWidth: true
+            Layout.minimumWidth: 48
+            Layout.alignment: Qt.AlignVCenter
+            implicitHeight: 6
+            radius: height / 2
+            color: widget.theme.tint
+            Accessible.role: Accessible.ProgressBar
+            Accessible.name: "할 일 진행 " + widget.progress.done + "/" + widget.progress.total + " 완료"
+            Rectangle {
+                width: parent.width * widget.progress.ratio
+                height: parent.height
+                radius: Math.min(width, height) / 2
+                color: widget.theme.berry
+            }
+        }
+        Text {
+            objectName: "tasksCount"
+            text: Logic.progressLabel(widget.progress)
+            textFormat: Text.PlainText
+            color: widget.theme.secondary
+            font.family: widget.theme.fontFamily
+            font.pixelSize: widget.theme.typeScale.caption + 1
+            font.features: ({"tnum": 1})
+            Accessible.role: Accessible.StaticText
+            Accessible.name: text
+        }
     }
     Segmented {
         objectName: "tasksFilter"
@@ -400,6 +438,7 @@ ColumnLayout {
         RowLayout {
             id: taskRow
             required property var modelData
+            required property int index
             readonly property string taskId: modelData.id
             objectName: "taskRow_" + taskId
             Layout.fillWidth: true
@@ -410,6 +449,8 @@ ColumnLayout {
                 editButton.forceActiveFocus(Qt.TabFocusReason);
                 return true;
             }
+            function requestEdit() { if (editButton.enabled) widget.beginEdit(taskId); }
+            function requestRemove() { if (removeButton.enabled) widget.changeTask(taskId, true); }
             Button {
                 id: complete
                 objectName: "taskToggle_" + taskRow.taskId
@@ -423,7 +464,10 @@ ColumnLayout {
                 Accessible.name: taskRow.modelData.text
                 Accessible.checkable: true
                 Accessible.checked: taskRow.modelData.done
+                Accessible.description: (taskRow.modelData.done ? "완료함" : "진행 중")
+                    + ". Space 완료 전환, Enter 또는 F2 수정, Delete 삭제"
                 Accessible.onToggleAction: complete.click()
+                Keys.onPressed: event => widget.rowKey(taskRow.index, event)
                 onClicked: widget.changeTask(taskRow.taskId, false)
                 background: PressSurface {
                     theme: widget.theme
@@ -461,7 +505,11 @@ ColumnLayout {
                         font.family: widget.theme.fontFamily
                         font.pixelSize: widget.theme.typeScale.control
                         font.strikeout: taskRow.modelData.done
+                        // Two lines at most; the full text stays the accessible name.
                         wrapMode: Text.Wrap
+                        maximumLineCount: 2
+                        elide: Text.ElideRight
+                        Accessible.ignored: true
                     }
                 }
             }
@@ -479,6 +527,7 @@ ColumnLayout {
                 onClicked: widget.beginEdit(taskRow.taskId)
             }
             TouchButton {
+                id: removeButton
                 objectName: "taskDelete_" + taskRow.taskId
                 theme: widget.theme
                 Layout.preferredWidth: 48
@@ -503,10 +552,14 @@ ColumnLayout {
         onClicked: widget.showAllRequested()
     }
     Text {
-        visible: tasks.visibleItems.length === 0
+        objectName: "tasksEmpty"
+        visible: text !== ""
         Layout.fillWidth: true
-        text: tasks.items.length === 0 ? "할 일이 없습니다." : "남은 할 일이 없습니다."
+        text: Logic.emptyMessage(tasks.items.length, tasks.visibleItems.length)
+        textFormat: Text.PlainText
         wrapMode: Text.Wrap
+        Accessible.role: Accessible.StaticText
+        Accessible.name: text
         color: widget.theme.secondary
         font.family: widget.theme.fontFamily
         font.pixelSize: widget.theme.typeScale.control
