@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
+import QtQml.Models
 
 // Keep keyboard targets reachable when a sheet or desktop widget board scrolls.
 // This observes focus; editors keep all of their own key and cursor handling.
@@ -9,6 +10,20 @@ ScrollView {
     property int focusPadding: 6
     readonly property var flickable: contentItem && typeof contentItem.contentY === "number" ? contentItem : null
     readonly property var focusedItem: view.Window.window ? view.Window.window.activeFocusItem : null
+    // Track only the focused descendant's path. Ancestor layout/transform
+    // changes can move the painted target without changing its own geometry.
+    // Exclude the content item: its position changes during ordinary scrolling.
+    readonly property var focusPath: {
+        const canvas = flickable ? flickable.contentItem : null;
+        if (!canvas || !focusedItem) return [];
+        const path = [];
+        let item = focusedItem;
+        while (item && item !== canvas) {
+            path.push(item);
+            item = item.parent;
+        }
+        return item === canvas ? path : [];
+    }
     clip: true
     contentWidth: availableWidth
     ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
@@ -123,15 +138,22 @@ ScrollView {
     onVisibleChanged: if (visible) scheduleReveal()
     onContentItemChanged: scheduleReveal()
     Component.onCompleted: scheduleReveal()
-    Connections {
-        target: view.focusedItem
-        function onHeightChanged() { view.scheduleReveal(); }
-        function onWidthChanged() { view.scheduleReveal(); }
-        function onYChanged() { view.scheduleReveal(); }
-        function onXChanged() { view.scheduleReveal(); }
-        function onScaleChanged() { view.scheduleReveal(); }
-        function onRotationChanged() { view.scheduleReveal(); }
-        function onParentChanged() { view.scheduleReveal(); }
+    onFocusPathChanged: scheduleReveal()
+    Instantiator {
+        model: view.focusPath
+        delegate: Connections {
+            required property var modelData
+            target: modelData
+            function onHeightChanged() { view.scheduleReveal(); }
+            function onWidthChanged() { view.scheduleReveal(); }
+            function onYChanged() { view.scheduleReveal(); }
+            function onXChanged() { view.scheduleReveal(); }
+            function onScaleChanged() { view.scheduleReveal(); }
+            function onRotationChanged() { view.scheduleReveal(); }
+            function onTransformOriginChanged() { view.scheduleReveal(); }
+            function onClipChanged() { view.scheduleReveal(); }
+            function onVisibleChanged() { view.scheduleReveal(); }
+        }
     }
     Binding {
         target: view.flickable
