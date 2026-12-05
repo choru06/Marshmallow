@@ -149,7 +149,7 @@ ColumnLayout {
     readonly property bool windowSearching: windowQuery !== null
     readonly property var windowMonitor: stateModel.standaloneMonitor === true ? stateModel.taskMonitor : null
     readonly property bool windowSearchReady: !!windowMonitor && windowMonitor.ready === true && windowMonitor.canActivate === true
-    readonly property bool windowSearchBusy: windowSearchReady && windowMonitor.actionBusy === true
+    readonly property bool windowSearchBusy: windowSearching && windowSearchReady && windowMonitor.actionBusy === true
     readonly property bool navigationSearching: settingsSearching || fileSearching || windowSearching
     readonly property var ranking: navigationSearching ? [] : Logic.ranked(searchIndex, search.text, searching ? "" : category)
     readonly property var entries: ranking.map(result => result.entry)
