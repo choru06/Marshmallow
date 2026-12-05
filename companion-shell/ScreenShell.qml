@@ -1199,8 +1199,10 @@ Scope {
             actionMessage = result.message || "무선 제어를 완료하지 못했습니다.";
         }
         if (action.verb === "power-profile") {
+            // The daemon validates the observed active profile against the
+            // requested ID. Transport failures may still carry radio wording.
             deviceState.powerProfileMessage = result.ok ? "전원 모드를 변경했습니다."
-                : result.message || "전원 모드를 변경하지 못했습니다. 다시 시도하세요.";
+                : (result.message && result.message.includes("전원") ? result.message : "전원 모드를 변경하지 못했습니다. 다시 시도하세요.");
         }
         Qt.callLater(nextAction);
     }

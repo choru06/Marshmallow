@@ -1094,7 +1094,7 @@ Item {
             scene.powerProfileBusy = true;
             verify(!track.enabled);
             verify(status.visible);
-            verify(status.text.includes("작업 중"));
+            verify(status.text.includes("앞선 작업"));
             verify(!controls.choosePower("power-saver"));
             compare(scene.actions.length,0);
             scene.powerProfileBusy = false;

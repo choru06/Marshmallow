@@ -2010,7 +2010,7 @@ Item {
                         objectName: "powerModeStatus"
                         theme: controls.theme
                         visible: (controls.powerOptions.length > 0 && controls.powerBusy) || controls.powerMessage !== ""
-                        text: controls.powerBusy ? qsTr("전원 모드 작업 중…") : controls.powerMessage
+                        text: controls.powerBusy ? qsTr("앞선 작업을 마치는 중…") : controls.powerMessage
                         Accessible.role: Accessible.AlertMessage
                     }
                     ColumnLayout {

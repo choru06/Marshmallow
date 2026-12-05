@@ -58,6 +58,7 @@ Scope {
     property bool powerWatchStopping: false
     property bool powerRefreshPending: false
     property int powerEpoch: 0
+    property bool powerWriteFeedback: false
 
     function watchPower(owner, wanted) {
         const present = powerViewers.includes(owner);
@@ -68,6 +69,7 @@ Scope {
         powerEpoch++;
         power = null;
         powerMessage = "";
+        powerWriteFeedback = false;
         if (powerVisible) {
             powerWatchFailed = false;
             refreshPower();
@@ -277,6 +279,7 @@ Scope {
     function choosePower(name) {
         if (!powerVisible || powerBusy || !Logic.validPower(power) || !power.profiles.includes(name) || power.active === name) return false;
         powerMessage = "";
+        powerWriteFeedback = true;
         powerRequest.epoch = powerEpoch;
         powerRequest.target = name;
         if (powerRequest.start(["python3", "-B", helper, "power-set", name])) return true;
@@ -299,7 +302,7 @@ Scope {
                     extras.powerMessage = "전원 모드를 확인하지 못했습니다. 다시 시도하세요.";
                 else if (target !== "")
                     extras.powerMessage = "전원 모드를 변경했습니다.";
-                else if (extras.powerMessage !== "전원 모드를 변경했습니다.")
+                else if (!extras.powerWriteFeedback)
                     extras.powerMessage = "";
             }
             if (extras.powerRefreshPending && extras.powerVisible)
