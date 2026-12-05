@@ -211,6 +211,7 @@ ColumnLayout {
         offer(["열린", "창", "window"], "열린 창 보기", "", "preferences-system-windows", () => s.openPage("windows"));
         if (s.notify) offer(["알림", "notification"], "알림 보기", "", "notifications", () => s.openPage("notifications"));
         if (s.captureReady) offer(["캡처", "스크린샷", "화면", "capture", "screenshot"], "캡처 도구 열기", "영역·창·지연 촬영", "camera", () => s.openPage("capture"));
+        if (s.remoteTool) offer(["원격", "원격 데스크톱", "rdp", "windows", "윈도우", "remote"], "원격 데스크톱", "고선명 Windows RDP · HDR 보정", "display", () => s.openPage("remote"));
         offer(["도구", "tools", "단위", "변환", "unit", "convert"], "단위 변환", "길이·각도·질량·온도·용량", "configure", () => s.openTools("units"));
         offer(["비율", "크기", "퍼센트", "백분율", "ratio", "resize", "percent"], "비율과 백분율 계산", "크기를 비율대로 바꿉니다", "configure", () => s.openTools("ratio"));
         offer(["색상코드", "색상 코드", "대비", "hex", "rgb", "color"], "색상 코드와 대비", "HEX·RGB·HSL", "preferences-desktop-color", () => s.openTools("color"));

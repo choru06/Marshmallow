@@ -962,6 +962,15 @@ Item {
                     onClicked: controls.stateModel.openPage("tools")
                 }
                 ShortcutTile {
+                    objectName: "openRemote"
+                    visible: !!controls.stateModel.remoteTool
+                    text: "원격 데스크톱"
+                    note: controls.stateModel.remoteTool && controls.stateModel.remoteTool.connected ? "연결됨"
+                        : controls.stateModel.remoteTool && controls.stateModel.remoteTool.active ? "연결 중…" : "Windows RDP"
+                    symbol: "display"
+                    onClicked: controls.stateModel.openPage("remote")
+                }
+                ShortcutTile {
                     objectName: "settingsSearch"
                     visible: typeof controls.stateModel.openAppSearch === "function"
                     text: "설정 검색"

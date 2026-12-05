@@ -24,6 +24,7 @@ TOOL_FILES = frozenset("""
     ToolMath.js UnitTool.qml RatioTool.qml ColorTool.qml CivilDate.js DateCalculator.qml
 """.split())
 CAPTURE_FILES = frozenset("CaptureState.qml CaptureSurface.qml CapturePanel.qml capture.py".split())
+REMOTE_FILES = frozenset("RemoteState.qml RemotePanel.qml remote.py".split())
 INTEGRATION_FILES = frozenset("""
     NotificationAction.qml notification-center/NotificationCenter.qml
     notification-center/qmldir notification-center/open_history.py
@@ -39,6 +40,7 @@ FILE_GROUPS = (
     ("motion", "모션 파일", lambda name: name.startswith("Motion") or name == "motion.js"),
     ("tools", "빠른 도구 파일", lambda name: name in TOOL_FILES),
     ("capture", "화면 캡처 파일", lambda name: name in CAPTURE_FILES),
+    ("remote", "원격 데스크톱 파일", lambda name: name in REMOTE_FILES),
     ("app-styles", "앱 테마 파일", lambda name: name.startswith(("../apps/styles/", "../apps/gtk3/", "../source/"))
      or name == "../apps/run_app.py"),
     ("app-lab", "앱 꾸미기 실험실 파일", lambda name: name.startswith(("AppLab", "../apps/"))),
@@ -80,6 +82,7 @@ OPTIONAL_TOOLS = (
     ("dnd", "Plasma 방해 금지", ("kreadconfig6", "kwriteconfig6"), "KDE Frameworks 6 설정 도구가 필요합니다."),
     ("settings", "KDE 설정 열기", ("systemsettings",), "Plasma 시스템 설정과 해당 설정 모듈을 확인하세요."),
     ("capture", "화면 캡처", ("spectacle",), "KDE Spectacle을 설치한 뒤 셸을 다시 여세요."),
+    ("remote", "원격 데스크톱", ("sdl-freerdp3",), "FreeRDP 3(sdl-freerdp3)을 설치한 뒤 셸을 다시 여세요."),
     ("open", "캡처 결과 열기", ("xdg-open",), "xdg-utils를 확인하세요. 파일 경로 복사는 계속 사용할 수 있습니다."),
     ("copy-image", "캡처 이미지 복사", ("wl-copy",), "wl-clipboard를 설치하세요. 파일 경로 복사는 계속 사용할 수 있습니다."),
     ("lock", "화면 잠금", ("loginctl",), "systemd의 loginctl이 필요합니다."),

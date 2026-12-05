@@ -69,6 +69,7 @@ ShellRoot {
     }
     SystemClock { id: minuteClock; precision: SystemClock.Minutes }
     CaptureState { id: sharedCapture }
+    RemoteState { id: sharedRemote }
     // One player choice for every output. A missing MPRIS service only hides media.
     Loader { id: playerChoice; source: Quickshell.shellPath("MediaState.qml") }
     // Plasma's task model for the dock (window cycling, counts, closing) and
@@ -151,6 +152,7 @@ ShellRoot {
             notify: notifyCenter.item
             firstScreen: Quickshell.screens.length > 0 && modelData.name === Quickshell.screens[0].name
             captureTool: sharedCapture
+            remoteTool: sharedRemote
             sharedMedia: playerChoice.item
             sharedBattery: powerSource.item
             sheetOwner: openSheet
