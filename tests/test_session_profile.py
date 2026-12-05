@@ -36,6 +36,9 @@ class SessionProfileTests(unittest.TestCase):
                 self.assertIn("session_supervisor.py -- ", login)
                 self.assertIn("XDG_CONFIG_HOME=" + str(dest / "config"), login)
                 self.assertIn("Exec=" + str(dest / "login.sh"), (dest / ("marshmallow-" + backend + ".desktop")).read_text())
+                shell_text = (dest / "shell.sh").read_text()
+                self.assertEqual("export MARSHMALLOW_PROFILE_SHORTCUTS=2\n" in shell_text,
+                                 backend != "kwin", "only generated profiles with bindings advertise new shortcuts")
                 for name in ("login.sh", "shell.sh"):
                     subprocess.run(["/bin/sh", "-n", str(dest / name)], check=True)
                     self.assertTrue(os.access(dest / name, os.X_OK))
@@ -52,6 +55,23 @@ class SessionProfileTests(unittest.TestCase):
             legacy = parent / "hyprland-conf"
             profile.generate("hyprland", legacy, ROOT, "conf")
             self.assertIn("exec-once", (legacy / "hyprland.conf").read_text())
+
+    def test_sleep_guard_is_explicit_and_non_kwin_only(self):
+        with tempfile.TemporaryDirectory(prefix="mm-guard-profile-") as folder:
+            parent = Path(folder)
+            for backend in ("wayfire", "labwc", "hyprland", "niri"):
+                dest = profile.generate(backend, parent / backend, ROOT, sleep_guard=True)
+                self.assertTrue(json.loads((dest / "profile.json").read_text())["sleepGuard"])
+                login = (dest / "login.sh").read_text()
+                self.assertIn("export MARSHMALLOW_SLEEP_GUARD=1", login)
+                subprocess.run(["/bin/sh", "-n", str(dest / "login.sh")], check=True)
+            default = profile.generate("niri", parent / "default", ROOT)
+            self.assertFalse(json.loads((default / "profile.json").read_text())["sleepGuard"])
+            self.assertIn("unset MARSHMALLOW_SLEEP_GUARD", (default / "login.sh").read_text())
+            self.assertNotIn("export MARSHMALLOW_SLEEP_GUARD=1", (default / "login.sh").read_text())
+            with self.assertRaises(ValueError):
+                profile.generate("kwin", parent / "kwin", ROOT, sleep_guard=True)
+            self.assertFalse((parent / "kwin").exists())
 
     def test_capture_shortcuts_in_supported_profiles(self):
         gesture = ROOT / "companion-shell/standalone/gesture.sh"
@@ -97,7 +117,8 @@ class SessionProfileTests(unittest.TestCase):
         def config(backend, fmt="lua"):
             return next(iter(profile.configs(backend, "/tmp/profile", "/tmp/shell", gesture, fmt).values()))
         shortcuts = [("A", "toggleApps"), ("W", "toggleWindows"), ("C", "toggleControls"), ("D", "toggleDock"),
-                     ("N", "toggleNotifications"), ("I", "toggleIsland"), ("L", "lockScreen")]
+                     ("N", "toggleNotifications"), ("I", "toggleIsland"), ("L", "lockScreen"),
+                     ("E", "openFileManager"), ("V", "openClipboard")]
         switches = [("SUPER", "", "next"), ("ALT", "", "next"), ("SUPER", " SHIFT", "previous"), ("ALT", " SHIFT", "previous")]
 
         conf = config("hyprland", "conf")

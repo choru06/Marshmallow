@@ -49,19 +49,29 @@ Item {
         const entries = selectedApp ? history.entries.filter(entry => entry.app === selectedApp) : history.entries;
         ListSync.syncKeyed(rows, "noteKey", entries.map(entry => entry.key));
     }
-    function clearSelection() {
-        if (!selectedApp) {
-            center.clearAll();
-            return;
+    readonly property var clearTargets: Policy.clearTargets(history.entries, selectedApp,
+        center ? center.arrivalOrder : null)
+    function clearSelection(targets) {
+        // Only dismiss the confirmed history rows, not hidden transient popups
+        // or a replacement that arrives while a preceding dismissal is handled.
+        for (const target of targets) {
+            const current = clearTargets.find(entry => entry.key === target.key);
+            if (Policy.sameClearTarget(target, current) && current.note) current.note.dismiss();
         }
-        const entries = history.entries.filter(entry => entry.app === selectedApp);
-        for (const entry of entries) entry.note.dismiss();
+    }
+    onClearTargetsChanged: {
+        if (clearButton && clearButton.armed && !Policy.sameClearTargets(clearButton.confirmedTargets, clearTargets))
+            clearButton.resetConfirmation();
     }
     onHistoryChanged: syncHistory()
     onSelectedAppChanged: {
-        clearButton.armed = false;
-        disarm.stop();
+        clearButton.resetConfirmation();
         syncRows();
+    }
+    Keys.onEscapePressed: event => {
+        if (!clearButton.armed) { event.accepted = false; return; }
+        clearButton.resetConfirmation();
+        event.accepted = true;
     }
     Component.onCompleted: syncHistory()
     ListModel { id: rows }
@@ -188,8 +198,14 @@ Item {
             id: clearButton
             objectName: "notificationClearAll"
             property bool armed: false
-            readonly property string confirmText: page.selectedApp ? "이 앱 " + rows.count + "개 지우기"
-                                                                 : rows.count + "개 모두 지우기"
+            property var confirmedTargets: []
+            readonly property string confirmText: page.selectedApp ? "이 앱 " + page.clearTargets.length + "개 지우기"
+                                                                 : page.clearTargets.length + "개 모두 지우기"
+            function resetConfirmation() {
+                armed = false;
+                confirmedTargets = [];
+                disarm.stop();
+            }
             theme: page.theme
             Layout.fillWidth: true
             visible: rows.count > 0
@@ -197,14 +213,21 @@ Item {
             text: page.selectedApp ? confirmText + (armed ? " · 한 번 더" : "")
                                    : armed ? confirmText : "모두 지우기"
             label: armed ? confirmText + ", 한 번 더 누르면 지웁니다" : text
-            onVisibleChanged: armed = false
+            onVisibleChanged: if (!visible) { armed = false; confirmedTargets = []; }
             onClicked: {
-                if (!armed) { armed = true; disarm.restart(); return; }
-                armed = false;
-                disarm.stop();
-                page.clearSelection();
+                const current = page.clearTargets;
+                if (!current.length) { resetConfirmation(); return; }
+                if (!armed || !Policy.sameClearTargets(confirmedTargets, current)) {
+                    confirmedTargets = current;
+                    armed = true;
+                    disarm.restart();
+                    return;
+                }
+                const targets = confirmedTargets;
+                resetConfirmation();
+                page.clearSelection(targets);
             }
-            Timer { id: disarm; interval: 4000; onTriggered: clearButton.armed = false }
+            Timer { id: disarm; interval: 4000; onTriggered: clearButton.resetConfirmation() }
         }
     }
 }

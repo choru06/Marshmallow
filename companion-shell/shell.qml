@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtCore
 import Quickshell
 import Quickshell.Io
 import "app-icons" as Artwork
@@ -9,11 +10,25 @@ import "standalone/StandaloneLogic.js" as Standalone
 
 ShellRoot {
     id: root
-    // UPower is optional: unknown power state leaves the chosen quality alone.
-    Loader { id: powerSource; source: Quickshell.shellPath("BatteryState.qml") }
+    // One battery source and warning latch across outputs. The daemon already
+    // publishes validated UPower records in standalone sessions.
+    BatteryStatus {
+        id: powerSource
+        daemonReading: root.standaloneMode && root.taskMonitor
+            && root.taskMonitor.standalone === true ? root.taskMonitor.deviceFields.battery : undefined
+        onNotice: (kind, message) => {
+            const scene = root.sceneFor("");
+            if (scene) scene.showNotice(message);
+            // The independent session has no Plasma power warning provider.
+            // A critical system notification also reaches fullscreen users.
+            if (root.standaloneMode && kind === "critical")
+                Quickshell.execDetached(["notify-send", "-u", "critical", "-a", "마시멜로",
+                    "-i", "battery-caution", "배터리 부족", message]);
+        }
+    }
     Config {
         id: palette
-        onBatteryPower: powerSource.item !== null && powerSource.item.onBatteryPower === true
+        onBatteryPower: powerSource.onBatteryPower
     }
     StartupReveal { id: startupSequence; theme: palette }
     DeviceState {
@@ -33,6 +48,8 @@ ShellRoot {
         source: Quickshell.shellPath("VolumeState.qml")
         Binding { target: volumeChoice.item; property: "snapshot"; value: devices.value; when: volumeChoice.item !== null }
     }
+    // One optional PipeWire capture observer for both session types and all outputs.
+    Loader { id: audioPrivacy; source: Quickshell.shellPath("AudioPrivacyState.qml") }
     SessionExtras { id: sharedSessionExtras }
     AppLabState {
         id: appLaboratory
@@ -100,7 +117,12 @@ ShellRoot {
         }
     }
     SystemClock { id: minuteClock; precision: SystemClock.Minutes }
-    CaptureState { id: sharedCapture; standaloneMode: root.standaloneMode && Quickshell.env("MARSHMALLOW_COMPOSITOR") !== "kwin"; outputName: root.activeOutput }
+    CaptureState {
+        id: sharedCapture
+        standaloneMode: root.standaloneMode && Quickshell.env("MARSHMALLOW_COMPOSITOR") !== "kwin"
+        portalMode: root.standaloneMode && Quickshell.env("MARSHMALLOW_CAPTURE_BACKEND") === "portal"
+        outputName: root.activeOutput
+    }
     RemoteState { id: sharedRemote }
     // One player choice for every output. A missing MPRIS service only hides media.
     Loader { id: playerChoice; source: Quickshell.shellPath("MediaState.qml") }
@@ -263,6 +285,19 @@ ShellRoot {
             const scene = root.sceneFor("controls");
             if (scene) scene.openSessionExtras();
         }
+        // Open existing clipboard controls; recording remains an explicit choice.
+        function openClipboard(): bool {
+            const scene = root.sceneFor("controls");
+            return !!scene && scene.openSessionExtras(true);
+        }
+        // Delegate to the user's default directory handler, not a hard-coded app.
+        function openFileManager(): bool {
+            const home = StandardPaths.writableLocation(StandardPaths.HomeLocation);
+            if (home.toString().startsWith("file:///") && Qt.openUrlExternally(home)) return true;
+            const scene = root.sceneFor("");
+            if (scene) scene.showNotice("파일 관리자를 열지 못했습니다. 앱 보관함에서 찾아 주세요.");
+            return false;
+        }
         function toggleNotifications(): void { root.togglePage(notifyCenter.item ? "notifications" : "controls"); }
         // Super+I: the island ("진행 중인 일") on the output in use.
         function toggleIsland(): void { root.toggleIsland(); }
@@ -309,8 +344,9 @@ ShellRoot {
             captureTool: sharedCapture
             remoteTool: sharedRemote
             sharedMedia: playerChoice.item
-            sharedBattery: powerSource.item
+            sharedBattery: powerSource
             sharedVolume: volumeChoice.item
+            privacyState: audioPrivacy.item
             sheetOwner: openSheet
             standaloneMode: root.standaloneMode
             taskMonitor: root.taskMonitor

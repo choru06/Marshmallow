@@ -105,6 +105,7 @@ Item {
     readonly property color dockColor: theme.surfaceColor(false, "dock")
     property bool dockBlurAvailable: false
     property bool fullscreenWindow: false
+    property string activeAppId: ""
     property bool notificationBusy: false
     property bool blurAvailable: false
     property bool pairingRequested: false
@@ -140,6 +141,10 @@ Item {
     function showNotice(text) { islandNotice = text; }
     Timer { id: firstNotice; interval: 9000; onTriggered: scene.islandNotice = "" }
     property alias firstNoticeTimer: firstNotice
-    AppLaunch.AppLauncher { id: pinnedLauncher }
+    AppLaunch.AppLauncher {
+        id: pinnedLauncher
+        onLaunchFailed: (appId, appName, message) => scene.handleLaunchFailure(appId, appName, message)
+    }
+    property alias appLauncher: pinnedLauncher
     property alias launches: pinnedLauncher.launches
 ''' + state + "\n" + methods + "\n" + dock + "\n}\n", encoding="utf-8")

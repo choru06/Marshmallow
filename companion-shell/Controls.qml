@@ -24,9 +24,17 @@ Item {
     readonly property var sound: liveVolume ? {value: liveVolume.percent, muted: liveVolume.muted === true}
                                             : (device && device.sound) || null
     readonly property var mic: (device && device.mic) || null
-    readonly property bool micAvailable: (!!liveVolume && liveVolume.micAvailable === true) || (!!mic && mic.available === true)
-    readonly property bool micMuted: liveVolume && liveVolume.micAvailable === true
-        ? liveVolume.micMuted === true : !!mic && mic.muted === true
+    // A microphone can be present even when there is no default speaker.
+    readonly property var microphoneState: stateModel.audioState || liveVolume
+    readonly property var privacyState: stateModel.privacyState || null
+    readonly property bool audioInputActive: !!privacyState && privacyState.active === true
+    readonly property bool liveMic: !!microphoneState && microphoneState.sourceReady === true
+    readonly property bool micAvailable: liveMic || (!!mic && mic.available === true)
+    readonly property bool micMuted: liveMic ? microphoneState.micMuted === true : !!mic && mic.muted === true
+    readonly property real micLevel: {
+        const level = liveMic ? microphoneState.micPercent : micAvailable && mic ? mic.value : -1;
+        return Number.isFinite(level) && level >= 0 ? Math.min(100, level) : -1;
+    }
     readonly property bool hasLiveOutputs: !!liveVolume && Array.isArray(liveVolume.outputs) && liveVolume.outputs.length > 0
     readonly property var outputs: hasLiveOutputs ? liveVolume.outputs : device && Array.isArray(device.sinks) ? device.sinks : []
     readonly property var activeSinkId: liveVolume && liveVolume.defaultSink !== null && liveVolume.defaultSink !== undefined
@@ -85,19 +93,8 @@ Item {
     readonly property string currentDisplay: stateModel.targetScreen ? String(stateModel.targetScreen.name) : ""
     function displayGeometry(name) { return displayLayout.find(row=>row.name===name) || null; }
     readonly property bool standaloneVisible: visible && stateModel.standaloneMode === true
-    property var powerActions: []
-    readonly property var sessionActions: (stateModel.sessionActions || []).concat(standaloneVisible ? powerActions : [])
-    onStandaloneVisibleChanged: {
-        powerActions = [];
-        if (standaloneVisible) powerProbe.start(["python3","-B",Quickshell.shellPath("bridge.py"),"power-actions"]);
-    }
-    BridgeProcess {
-        id: powerProbe
-        onFinished: result => {
-            controls.powerActions = controls.standaloneVisible && result.ok && Array.isArray(result.value)
-                ? result.value.filter(kind => ["reboot","poweroff"].includes(kind)) : [];
-        }
-    }
+    readonly property var powerActions: standaloneVisible ? Standalone.powerActions(device && device.powerCapabilities) : []
+    readonly property var sessionActions: (stateModel.sessionActions || []).concat(powerActions)
     BridgeProcess {
         id: sessionRequest
         objectName: "standaloneSessionRequest"
@@ -271,6 +268,38 @@ Item {
     // information always opens closed.
     property bool moreExpanded: false
     property bool infoExpanded: false
+    property var storageSpace: null
+    property string storageMessage: ""
+    property bool storageAccept: false
+    onInfoExpandedChanged: if (!infoExpanded) {
+        storageAccept = false;
+        storageSpace = null;
+        storageMessage = "";
+    }
+    function refreshStorage() {
+        if (!infoExpanded || storageRequest.running) return;
+        storageSpace = null;
+        storageMessage = qsTr("확인하는 중입니다.");
+        storageAccept = true;
+        if (!storageRequest.start(["python3", "-B", Quickshell.shellPath("bridge.py"), "storage"])) {
+            storageAccept = false;
+            storageMessage = qsTr("저장 공간을 확인하지 못했습니다. 다시 확인하세요.");
+        }
+    }
+    BridgeProcess {
+        id: storageRequest
+        objectName: "storageRequest"
+        timeoutMs: 5000
+        onFinished: result => {
+            if (!controls.infoExpanded || !controls.storageAccept) return;
+            controls.storageAccept = false;
+            controls.storageSpace = result.ok ? Format.storageSpace(result.value) : null;
+            controls.storageMessage = !controls.storageSpace
+                ? qsTr("저장 공간을 확인하지 못했습니다. 다시 확인하세요.")
+                : controls.storageSpace.available < 1000000000
+                    ? qsTr("사용 가능한 공간이 1 GB 미만입니다. 파일을 옮기거나 정리해 주세요.") : "";
+        }
+    }
 
     property bool logoutConfirmation: false
     property bool suspendConfirmation: false
@@ -435,7 +464,7 @@ Item {
         target.forceActiveFocus(Qt.TabFocusReason);
         if (!target.activeFocus) return false;
         revealItem(target);
-        Qt.callLater(() => { if (target.activeFocus) revealItem(target); });
+        Qt.callLater(() => { if (target && target.activeFocus) revealItem(target); });
         // A section that just opened is laid out on a later frame.
         revealFollow.target = target;
         revealFollow.remaining = 4;
@@ -1344,7 +1373,7 @@ Item {
             ColumnLayout {
                 id: levels
                 Layout.fillWidth: true
-                visible: controls.sound !== null || controls.hasBrightness || controls.micAvailable || controls.hasOutputs
+                visible: controls.sound !== null || controls.hasBrightness || controls.micAvailable || controls.hasOutputs || controls.audioInputActive
                 spacing: 6
                 LevelBar {
                     objectName: "brightnessSlider"
@@ -1365,6 +1394,39 @@ Item {
                     symbol: "audio-volume-high"
                     level: controls.sound ? Math.min(100, controls.sound.value) : 0
                     onSettled: level => controls.stateModel.runAction("volume", String(level))
+                }
+                RowLayout {
+                    objectName: "audioInputPrivacyStatus"
+                    visible: controls.audioInputActive
+                    Layout.fillWidth: true
+                    spacing: 8
+                    ShellGlyph {
+                        theme: controls.theme
+                        tone: controls.theme.berry
+                        source: Fluent.urlFor("audio-input-microphone")
+                        Layout.preferredWidth: 20
+                        Layout.preferredHeight: 20
+                        Accessible.ignored: true
+                    }
+                    ToolLabel {
+                        theme: controls.theme
+                        Layout.fillWidth: true
+                        text: "오디오 입력 연결 중 · " + (controls.audioInputActive ? controls.privacyState.activeInputStreams : 0) + "개 스트림"
+                        Accessible.role: Accessible.StaticText
+                    }
+                }
+                LevelBar {
+                    objectName: "micVolumeSlider"
+                    theme: controls.theme
+                    Layout.fillWidth: true
+                    visible: controls.micAvailable && controls.micLevel >= 0
+                    adaptiveLabel: true
+                    label: "마이크 음량"
+                    symbol: "audio-input-microphone"
+                    level: Math.max(0, controls.micLevel)
+                    onSettled: level => {
+                        if (visible) controls.stateModel.runAction("mic-volume", String(level));
+                    }
                 }
                 GridLayout {
                     Layout.fillWidth: true
@@ -1400,7 +1462,7 @@ Item {
                         Accessible.onToggleAction: if (visible) click()
                         accent: controls.micMuted
                         onClicked: {
-                            if (controls.liveVolume && controls.liveVolume.sourceReady) controls.liveVolume.toggleMic();
+                            if (controls.liveMic) controls.microphoneState.toggleMic();
                             else controls.stateModel.runAction("mic", "toggle");
                         }
                     }
@@ -1876,6 +1938,12 @@ Item {
                         scrollPending = false;
                         const y = sessionCard.mapToItem(contents, 0, 0).y;
                         scroller.contentY = Math.max(0, Math.min(y, scroller.contentHeight - scroller.height));
+                        if (controls.stateModel.sessionExtrasFocusRequested === true)
+                            controls.focusControl(item.extras.recording ? "clipboardHistorySearch" : "clipboardRecordingToggle");
+                    }
+                    onActiveChanged: if (!active) {
+                        handledRequest = 0;
+                        scrollPending = false;
                     }
                     onLoaded: revealRequested()
                     Connections {
@@ -1896,7 +1964,6 @@ Item {
             DisclosureRow {
                 id: infoToggle
                 objectName: "deviceInfoToggle"
-                visible: controls.stateModel.standaloneMode === true || controls.hasSystemPages
                 text: "기기 정보와 문제 해결"
                 label: controls.infoExpanded ? "기기 정보와 문제 해결 접기" : "기기 정보와 문제 해결 열기"
                 symbol: "configure"
@@ -1959,6 +2026,58 @@ Item {
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+
+                Group {
+                    objectName: "homeStorageGroup"
+                    theme: controls.theme
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.margins: 12
+                        spacing: 8
+                        Text {
+                            Layout.fillWidth: true
+                            text: qsTr("내 파일 저장 공간")
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.control
+                            color: controls.theme.ink
+                            Accessible.role: Accessible.Heading
+                            wrapMode: Text.Wrap
+                        }
+                        Text {
+                            objectName: "homeStorageCapacity"
+                            Layout.fillWidth: true
+                            visible: controls.storageSpace !== null
+                            text: controls.storageSpace
+                                ? qsTr("%1 사용 가능 / 전체 %2").arg(Format.storageBytes(controls.storageSpace.available))
+                                    .arg(Format.storageBytes(controls.storageSpace.total)) : ""
+                            color: controls.theme.ink
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.control
+                            wrapMode: Text.Wrap
+                        }
+                        Text {
+                            objectName: "homeStorageMessage"
+                            Layout.fillWidth: true
+                            visible: text !== ""
+                            text: controls.storageMessage || (!controls.storageSpace && !storageRequest.running
+                                ? qsTr("내 파일이 저장되는 공간을 확인합니다.") : "")
+                            color: controls.theme.secondary
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.caption
+                            wrapMode: Text.Wrap
+                            Accessible.role: Accessible.StaticText
+                        }
+                        ActionButton {
+                            objectName: "homeStorageRefresh"
+                            Layout.fillWidth: true
+                            enabled: !storageRequest.running
+                            text: controls.storageSpace || controls.storageMessage ? qsTr("다시 확인") : qsTr("저장 공간 확인")
+                            label: qsTr("내 파일 저장 공간 확인")
+                            plain: true
+                            onClicked: controls.refreshStorage()
                         }
                     }
                 }

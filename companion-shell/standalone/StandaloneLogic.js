@@ -19,7 +19,7 @@ function decodeValue(v) {
         const capabilities = v.capabilities.filter(cap => typeof cap === "string"
             && (workspaceRows !== null || !["workspace-list","workspace-focus","window-move-workspace-ref"].includes(cap))
             && (displays !== null || cap !== "display-details"));
-        const counts = Object.create(null), seen = Object.create(null);
+        const counts = Object.create(null), seen = Object.create(null), asking = Object.create(null);
         let active = null;
         const windows = [];
         for (const row of v.windows) {
@@ -27,7 +27,7 @@ function decodeValue(v) {
                     seen[row.id] || typeof row.appId !== "string" ||
                     !(row.output === null || typeof row.output === "string") ||
                     typeof row.active !== "boolean") return null;
-            if (v.backend === "ext-toplevel" && (row.active || row.output !== null || (row.workspace !== undefined && row.workspace !== null) || ["minimized","minimizable","maximized","fullscreen","maximizable","fullscreenable","closeable","geometry"].some(key => key in row))) return null;
+            if (v.backend === "ext-toplevel" && (row.active || row.output !== null || (row.workspace !== undefined && row.workspace !== null) || ["minimized","minimizable","maximized","fullscreen","maximizable","fullscreenable","closeable","geometry","urgent"].some(key => key in row))) return null;
             seen[row.id] = true;
             const normalized = {id: row.id, appId: row.appId, output: row.output, active: row.active,
                 title: typeof row.title === "string" && row.title ? row.title : row.appId || "창", icon: row.appId};
@@ -45,6 +45,11 @@ function decodeValue(v) {
                 normalized.geometry = validGeometry(row.geometry);
                 normalized.closeable = row.closeable === true;
             }
+            // A window asking for attention; the one in front already has it.
+            if (row.urgent === true && !row.active) {
+                normalized.urgent = true;
+                if (row.appId) asking[row.appId] = true;
+            }
             windows.push(normalized);
             if (row.appId) counts[row.appId] = (counts[row.appId] || 0) + 1;
             if (row.active) {
@@ -52,7 +57,7 @@ function decodeValue(v) {
                 active = row;
             }
         }
-        const result = {appIds: Object.keys(counts).sort(), appCounts: counts,
+        const result = {appIds: Object.keys(counts).sort(), appCounts: counts, attentionIds: Object.keys(asking).sort(),
                 activeAppId: active ? active.appId : "", activeOutput: active ? active.output || "" : "", backend: v.backend, sessionEpoch: v.sessionEpoch || 0, windows: windows, capabilities: capabilities};
         if (workspaceRows !== null) result.workspaces = workspaceRows;
         if (displays !== null) result.displays = displays;
@@ -399,4 +404,36 @@ function radioResult(record, verb, setting) {
     if (record.ok && ["wifi","bluetooth"].includes(verb) && (!state || record.value.radioControl !== true || state.enabled !== (setting === "on") || (verb === "wifi" && record.value.radioSetting !== (setting === "on")) || (setting === "on" && state.blocked === true))) return null;
     const messages = {"target-unavailable":"저장된 연결 대상을 찾을 수 없습니다.","ambiguous-target":"동일한 이름 또는 주소의 연결이 여러 개입니다.",blocked:"무선 차단 스위치나 비행기 모드를 확인하세요.",rejected:"무선 제어 권한 또는 시스템 상태를 확인하세요.","ambiguous-adapter":"블루투스 어댑터를 하나로 특정할 수 없습니다.",unavailable:"무선 서비스 연결을 확인하세요.",expired:"무선 요청이 만료되었습니다.",unconfirmed:"무선 설정 결과를 확인하지 못했습니다."};
     return {ok:record.ok,value:decoded.value,message:record.ok ? "" : Object.prototype.hasOwnProperty.call(messages,record.error) ? messages[record.error] : "무선 제어를 완료하지 못했습니다."};
+}
+
+/* Resolve one current window from the complete, unfiltered list. A native
+ * active flag is authoritative even if every row is inactive. Plasma's
+ * WindowsRunner lacks that flag; its 0_UUID identifies the same native
+ * window as the captured TaskManager UUID. Only use app identity as a last
+ * resort when exactly one window matches. Never guess among siblings. */
+function currentWindowId(rows, previousKey, activeAppId) {
+    const uniqueId = matches => matches.length === 1 && matches[0].id !== undefined
+        ? String(matches[0].id) : "";
+    const active = rows.filter(row => row.active === true);
+    if (active.length || rows.some(row => typeof row.active === "boolean")) return uniqueId(active);
+    function uuid(value) {
+        const match = /^(?:0_)?(?:\{([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\}|([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))$/i.exec(String(value || ""));
+        return match ? (match[1] || match[2]).toLowerCase() : "";
+    }
+    const key = uuid(previousKey);
+    if (key) return uniqueId(rows.filter(row => uuid(row.id) === key));
+    const normalize = value => String(value || "").toLowerCase().replace(/\.desktop$/, "");
+    const app = normalize(activeAppId);
+    if (!app) return "";
+    return uniqueId(rows.filter(row => [row.appId, row.icon].some(value => {
+        const id = normalize(value);
+        return id !== "" && (id === app || app.endsWith("." + id) || id.endsWith("." + app));
+    })));
+}
+
+// Only live, verified logind observations may advertise power actions.
+function powerActions(p) {
+    if (!p || typeof p !== "object" || Array.isArray(p) || p.sessionVerified !== true || p.available !== true
+            || !["suspend", "reboot", "powerOff"].every(key => typeof p[key] === "boolean")) return [];
+    return (p.reboot ? ["reboot"] : []).concat(p.powerOff ? ["poweroff"] : []);
 }

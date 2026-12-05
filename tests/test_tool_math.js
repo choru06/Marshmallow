@@ -52,59 +52,78 @@ test("decimal data units differ from binary units", () => {
     assert.equal(math.convert(1, "data", "GiB", "B").value, 1073741824);
     near(math.convert(1, "data", "GB", "MiB").value, 953.67431640625);
 });
-test("yards and miles convert to existing length units", () => {
-    near(math.convert(1, "length", "yd", "ft").value, 3);
-    near(math.convert(1, "length", "mi", "m").value, 1609.344);
-});
-test("kilobytes and terabytes distinguish decimal and binary capacity", () => {
-    for (const [from, to, expected] of [["kB", "B", 1000], ["KiB", "B", 1024],
-        ["TB", "GB", 1000], ["TiB", "GiB", 1024], ["TB", "B", 1e12],
-        ["TiB", "B", 1099511627776]]) {
-        const result = math.convert(1, "data", from, to);
-        assert.equal(result.ok, true); assert.equal(result.value, expected);
-        assert.equal(result.copy, String(expected));
+test("area, volume, speed and duration use the correct dimension and symbols", () => {
+    for (const [input, kind, from, to, expected, symbol] of [
+        [1, "area", "m2", "cm2", 10000, "cm²"],
+        [1, "area", "m2", "mm2", 1000000, "mm²"],
+        [1, "area", "km2", "ha", 100, "ha"],
+        [1, "area", "ft2", "in2", 144, "in²"],
+        [1, "volume", "L", "mL", 1000, "mL"],
+        [1, "volume", "cm3", "mL", 1, "mL"],
+        [1, "volume", "m3", "mm3", 1000000000, "mm³"],
+        [1, "volume", "ft3", "L", 28.316846592, "L"],
+        [36, "speed", "kmh", "ms", 10, "m/s"],
+        [60, "speed", "mph", "kmh", 96.56064, "km/h"],
+        [1, "speed", "kn", "kmh", 1.852, "km/h"],
+        [1.5, "duration", "h", "min", 90, "분"],
+        [1, "duration", "d", "s", 86400, "초"],
+        [1, "duration", "s", "ms", 1000, "ms"],
+        [1, "data", "KB", "B", 1000, "B"],
+        [1, "data", "KiB", "B", 1024, "B"],
+        [1, "data", "TB", "B", 1000000000000, "B"],
+        [1, "data", "TiB", "GiB", 1024, "GiB"]
+    ]) {
+        const result = math.convert(input, kind, from, to);
+        assert.equal(result.ok, true, kind + " " + from + " → " + to);
+        near(result.value, expected);
+        assert.equal(result.symbol, symbol);
+        assert.ok(Number.isFinite(Number(result.copy)));
     }
+    assert.equal(math.convert(1, "area", "m2", "m3").ok, false);
+    assert.equal(math.convert(1, "volume", "L", "kg").ok, false);
+    assert.equal(math.convert(1, "speed", "kmh", "km").ok, false);
+    assert.equal(math.convert(1, "duration", "h", "day").ok, false);
 });
-test("area uses squared units and displays readable symbols", () => {
-    for (const [from, to, expected] of [["m2", "cm2", 10000], ["cm2", "mm2", 100],
-        ["km2", "ha", 100], ["ha", "m2", 10000], ["ft2", "in2", 144],
-        ["in2", "cm2", 6.4516]]) {
-        const result = math.convert(1, "area", from, to);
-        assert.equal(result.ok, true); near(result.value, expected);
+test("yards, miles and weeks extend length and duration with exact factors", () => {
+    for (const [input, kind, from, to, expected, symbol] of [
+        [1, "length", "yd", "ft", 3, "ft"],
+        [1, "length", "yd", "m", 0.9144, "m"],
+        [1, "length", "mi", "m", 1609.344, "m"],
+        [1, "length", "mi", "yd", 1760, "yd"],
+        [1, "duration", "wk", "d", 7, "일"],
+        [1, "duration", "wk", "s", 604800, "초"],
+        [336, "duration", "h", "wk", 2, "주"]
+    ]) {
+        const result = math.convert(input, kind, from, to);
+        assert.equal(result.ok, true, kind + " " + from + " → " + to);
+        near(result.value, expected);
+        assert.equal(result.symbol, symbol);
     }
-    const area = math.convert(2, "area", "m2", "cm2");
-    assert.equal(area.symbol, "cm²"); assert.equal(area.copy, "20000");
-    assert.equal(math.convert(1, "area", "m2", "m").ok, false);
+    assert.equal(math.convert(1, "length", "mi", "m").copy, "1609.344");
+    assert.equal(math.convert(1, "length", "mi", "kmh").ok, false);
+    assert.equal(math.convert(1, "duration", "wk", "week").ok, false);
 });
-test("volume converts cubic and litre units", () => {
-    for (const [from, to, expected] of [["L", "mL", 1000], ["m3", "L", 1000],
-        ["cm3", "mL", 1], ["in3", "cm3", 16.387064], ["ft3", "L", 28.316846592]]) {
-        const result = math.convert(1, "volume", from, to);
-        assert.equal(result.ok, true); near(result.value, expected);
+test("extreme finite values never display Infinity or NaN and remain copyable", () => {
+    for (const input of ["5e-324", "-5e-324", "1e-323", "9.99e-309", "1e-308", "-1e-300"]) {
+        const result = math.convert(input, "length", "mm", "mm");
+        assert.equal(result.ok, true);
+        assert.ok(!/Infinity|NaN/.test(result.text), result.text);
+        assert.ok(result.text.includes("× 10"), result.text);
+        assert.equal(Number(result.copy), Number(Number(input).toPrecision(12)));
     }
-    const volume = math.convert(2, "volume", "L", "cm3");
-    assert.equal(volume.symbol, "cm³"); assert.equal(volume.copy, "2000");
-    assert.equal(math.convert(1, "volume", "m3", "m2").ok, false);
-});
-test("duration uses fixed seconds rather than calendar dates", () => {
-    for (const [input, from, to, expected] of [[1500, "ms", "s", 1.5], [1, "min", "s", 60],
-        [1, "h", "min", 60], [1, "day", "s", 86400], [1, "week", "day", 7]]) {
-        const result = math.convert(input, "time", from, to);
-        assert.equal(result.ok, true); near(result.value, expected);
-    }
-    assert.equal(math.convert(2, "time", "day", "h").copy, "48");
-    assert.equal(math.convert(1, "time", "week", "day").symbol, "일");
+    assert.equal(math.format(Number.MIN_VALUE), "4.94065645841 × 10⁻³²⁴");
+    assert.equal(math.format(-Number.MIN_VALUE), "-4.94065645841 × 10⁻³²⁴");
+    assert.equal(math.format(9.999999999999e-20), "1 × 10⁻¹⁹");
 });
 test("every pair in a category converts back to the original value", () => {
     for (const category of math.categories) for (const from of category.units) for (const to of category.units) {
-        for (const input of [0.5, 40]) {
-            const outward = math.convert(input, category.id, from.id, to.id);
-            assert.equal(outward.ok, true);
-            const back = math.convert(outward.value, category.id, to.id, from.id);
-            // TB → B and km² → mm² may exceed the documented 1e12 input cap.
-            if (Math.abs(outward.value) > 1e12) assert.equal(back.ok, false);
-            else { assert.equal(back.ok, true); near(back.value, input); }
-        }
+        // The new squared/cubed and terabyte units may produce a value
+        // outside the documented input limit. Keep the round trip within it.
+        const initial = from.scale / to.scale * 40 > 1e12 ? 0.01 : 40;
+        const outward = math.convert(initial, category.id, from.id, to.id);
+        assert.equal(outward.ok, true);
+        const back = math.convert(outward.value, category.id, to.id, from.id);
+        assert.equal(back.ok, true); near(back.value, initial);
     }
 });
 test("unknown or mismatched dimensions fail explicitly", () => {

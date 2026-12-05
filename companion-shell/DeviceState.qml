@@ -28,6 +28,9 @@ Scope {
         if (!Object.prototype.hasOwnProperty.call(eventFields, "powerProfiles")) {
             delete merged.powerProfiles; delete merged.powerProfile;
         }
+        // Session authorization observations are live-only too.
+        if (!Object.prototype.hasOwnProperty.call(eventFields, "powerCapabilities"))
+            delete merged.powerCapabilities;
         return merged;
     }
     readonly property var liveRadios: ["wifi", "bluetooth", "sound"].filter(key => Object.keys(eventFields).includes(key))
@@ -114,7 +117,8 @@ Scope {
             && ["notifications", "statusNotifierWatcher", "impanel", "fcitx5"].every(key => ["owned", "unowned", "unavailable"].includes(item.services[key])),
         sound: item => item === null || (object(item) && Number.isFinite(item.value)
             && item.value >= 0 && typeof item.muted === "boolean"),
-        mic: item => object(item) && typeof item.available === "boolean" && typeof item.muted === "boolean",
+        mic: item => object(item) && typeof item.available === "boolean" && typeof item.muted === "boolean"
+            && (item.value === undefined || (item.available && Number.isFinite(item.value) && item.value >= 0)),
         sinks: item => Array.isArray(item) && item.every(sink => object(sink)
             && Number.isInteger(sink.id) && sink.id > 0 && typeof sink.name === "string"),
         defaultSink: item => item === null || (Number.isInteger(item) && item > 0)
