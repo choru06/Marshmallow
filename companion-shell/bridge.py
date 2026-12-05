@@ -1109,7 +1109,12 @@ def main(args):
                 raise ValueError("Invalid network selection")
             wifi_nearby.join_open(output, selected["bssid"], selected["name"])
         except wifi_nearby.WifiError as error:
-            raise BridgeError(error.code, error.message) from error
+            value = None
+            if error.code == "wifi-open-autoconnect":
+                # The join may have changed the network: report it with the warning.
+                current = wifi()
+                value = {"wifiList": wifi_list(), **({"wifi": current} if current is not None else {})}
+            raise BridgeError(error.code, error.message, value=value) from error
         current = wifi()
         result = {"wifiList": wifi_list()}
         if current is not None:

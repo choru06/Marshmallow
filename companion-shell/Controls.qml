@@ -79,11 +79,13 @@ Item {
                 controls.nearbyJoining = "";
             }
         }
-        function onWifiOpenJoinFinished(ok) {
+        // A failure can still be a joined network whose autoconnect could not
+        // be switched off; the helper's own message says which.
+        function onWifiOpenJoinFinished(ok, message) {
             controls.nearbyJoining = "";
             if (!radioDrawer.nearbyOpen) return;
             radioDrawer.nearbyRows = [];
-            radioDrawer.nearbyMessage = ok ? "연결했습니다. 다시 검색하세요." : "연결하지 못했습니다. 다시 검색하세요.";
+            radioDrawer.nearbyMessage = ok ? "연결했습니다. 다시 검색하세요." : message || "연결하지 못했습니다. 다시 검색하세요.";
         }
     }
     // Nearby networks are transient and read only on a deliberate gesture.

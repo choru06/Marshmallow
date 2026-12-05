@@ -484,7 +484,7 @@ Scope {
     readonly property bool charging: scene.batteryState !== null && scene.batteryState.present === true && scene.batteryState.plugged === true
     property string windowMessage: ""
     property string actionMessage: ""
-    signal wifiOpenJoinFinished(bool ok)
+    signal wifiOpenJoinFinished(bool ok, string message)
     readonly property string helper: Quickshell.shellPath("bridge.py")
     readonly property bool dockPinned: theme.dockAutoHide === false
     // Apps with a window asking for attention. Plasma's task model reports
@@ -1449,7 +1449,7 @@ Scope {
                 scene.actionQueue = scene.actionQueue.filter(keep);
                 scene.page = "";
             }
-            if (verb === "wifi-join-open") scene.wifiOpenJoinFinished(result.ok);
+            if (verb === "wifi-join-open") scene.wifiOpenJoinFinished(result.ok, result.ok ? "" : result.message || "");
             Qt.callLater(scene.nextAction);
         }
     }

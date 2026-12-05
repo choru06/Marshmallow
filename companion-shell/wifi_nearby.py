@@ -96,12 +96,51 @@ def join_open(run, address, name):
     if chosen["active"]:
         return
     try:
-        run(["nmcli", "device", "wifi", "connect", address], timeout=15)
+        # Without a list of existing profiles a new one could not be told apart
+        # afterwards, so its autoconnect could not be switched off: do not join.
+        known = wifi_profiles(run)
     except (OSError, subprocess.SubprocessError) as error:
-        raise WifiError("wifi-open-failed", "Wi-Fi에 연결하지 못했습니다. 다시 검색하고 시도하세요.") from error
+        raise WifiError("wifi-open-unavailable", "Wi-Fi 상태를 확인하지 못했습니다. 다시 검색하세요.") from error
+    try:
+        run(["nmcli", "device", "wifi", "connect", address], timeout=15)
+        joined = True
+    except (OSError, subprocess.SubprocessError):
+        joined = False
+    # `device wifi connect` has no autoconnect option: the profile it creates
+    # would rejoin this name on its own later. Turn that off on every Wi-Fi
+    # profile that did not exist before, also after a failed or timed-out
+    # attempt. A profile the user had already saved keeps its own setting.
+    contained = disable_new_autoconnect(run, known)
+    if not joined:
+        if not contained:
+            raise WifiError("wifi-open-autoconnect", "Wi-Fi에 연결하지 못했고 새로 저장된 네트워크의 자동 연결을 끄지 못했습니다. 인터넷 설정에서 확인하세요.")
+        raise WifiError("wifi-open-failed", "Wi-Fi에 연결하지 못했습니다. 다시 검색하고 시도하세요.")
     try:
         after = parse_scan(run(scan_command(False), timeout=3))
     except (OSError, subprocess.SubprocessError):
         after = []
-    if not any(item["bssid"] == address and item["name"] == name and item["open"] and item["active"] for item in after):
+    confirmed = any(item["bssid"] == address and item["name"] == name and item["open"] and item["active"] for item in after)
+    if not contained:
+        raise WifiError("wifi-open-autoconnect", "연결했지만 자동 연결을 끄지 못했습니다. 인터넷 설정에서 이 네트워크의 자동 연결을 꺼 주세요."
+                        if confirmed else "Wi-Fi 연결을 확인하지 못했고 자동 연결도 끄지 못했습니다. 인터넷 설정에서 확인하세요.")
+    if not confirmed:
         raise WifiError("wifi-open-unconfirmed", "Wi-Fi 연결을 확인하지 못했습니다. 다시 검색하세요.")
+
+
+PROFILES = ["nmcli", "-t", "-f", "UUID,TYPE", "connection", "show"]
+PROFILE = re.compile(r"([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}):802-11-wireless")
+
+
+def wifi_profiles(run):
+    """UUIDs of every saved or in-memory Wi-Fi profile (UUIDs need no escaping)."""
+    return {match[1].lower() for match in map(PROFILE.fullmatch, run(PROFILES, timeout=3).split("\n")) if match}
+
+
+def disable_new_autoconnect(run, known):
+    """Switch autoconnect off on Wi-Fi profiles created since `known`; False if unsure."""
+    try:
+        for uuid in sorted(wifi_profiles(run) - known):
+            run(["nmcli", "connection", "modify", "uuid", uuid, "connection.autoconnect", "no"], timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return True
