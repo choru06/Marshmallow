@@ -148,7 +148,8 @@ ColumnLayout {
         ? Logic.folderQuery(search.text) : null
     readonly property bool fileSearching: fileQuery !== null || folderQuery !== null
     function openFolderPath(path) {
-        if (folderQuery !== path || !Logic.validFolderPath(path) || stateModel.filePlaceBusy === true) return false;
+        if (folderQuery !== path || search.length >= search.maximumLength || !Logic.validFolderPath(path)
+                || stateModel.filePlaceBusy === true) return false;
         return stateModel.openFilePlace("folder:" + path);
     }
     readonly property bool navigationSearching: settingsSearching || fileSearching
@@ -288,7 +289,8 @@ ColumnLayout {
     readonly property var actions: {
         if (settingsSearching) return Logic.settingMatches(settingQuery, settingFeatures).map(settingAction);
         if (folderQuery !== null) {
-            if (!Logic.validFolderPath(folderQuery)) return [];
+            // A paste may have been truncated by TextField. Never open its prefix.
+            if (search.length >= search.maximumLength || !Logic.validFolderPath(folderQuery)) return [];
             const path = folderQuery;
             return [{label: qsTr("폴더 열기"), hint: qsTr("기본 파일 관리자"), symbol: "home", exact: true,
                 run: () => library.openFolderPath(path)}];
@@ -1574,7 +1576,9 @@ ColumnLayout {
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
                 visible: library.noResults
-                text: library.folderQuery !== null ? "폴더: ~/문서/프로젝트처럼 홈 안의 폴더 경로를 입력하세요."
+                text: library.folderQuery !== null ? (search.length >= search.maximumLength
+                    ? "경로가 너무 깁니다. 파일 관리자에서 직접 여세요."
+                    : "폴더: ~/문서/프로젝트처럼 홈 안의 폴더 경로를 입력하세요.")
                     : library.fileSearching ? "맞는 파일 위치가 없습니다."
                     : library.settingsMode ? "맞는 설정이 없습니다." : "검색 결과가 없습니다."
                 textFormat: Text.PlainText

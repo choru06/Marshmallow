@@ -217,6 +217,11 @@ Item {
             verify(!findChild(launcher,"noResultsSettings").visible);
             keyClick(Qt.Key_Return);
             compare(model.openedPlaces.length,1);
+            search.text="폴더: ~/" + "x".repeat(search.maximumLength);
+            tryCompare(launcher,"noResults",true);
+            keyClick(Qt.Key_Return);
+            compare(model.openedPlaces.length,1);
+            verify(!launcher.openFolderPath(launcher.folderQuery));
             search.text="파일: ~/Work";
             compare(launcher.actions.length,0);
             search.text="폴더: ~/Work";
