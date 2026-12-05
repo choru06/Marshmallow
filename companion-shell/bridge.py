@@ -627,9 +627,35 @@ def status(skip=()):
         return {key: futures[key].result() if key in futures else None for key in probes}
 
 
-def screensaver_active():
-    return dbus("org.freedesktop.ScreenSaver", "/ScreenSaver",
-                "org.freedesktop.ScreenSaver", "GetActive")
+SCREENSAVER = "org.freedesktop.ScreenSaver"
+
+
+def screensaver_binding(context):
+    """Resolve the running locker to the same logind session as this shell."""
+    if not context:
+        return None
+    try:
+        owner = dbus("org.freedesktop.DBus", "/org/freedesktop/DBus",
+                     "org.freedesktop.DBus", "GetNameOwner", "s", SCREENSAVER)
+        if not isinstance(owner, str) or not re.fullmatch(r":[0-9]+\.[0-9]+", owner):
+            return None
+        pid = dbus("org.freedesktop.DBus", "/org/freedesktop/DBus",
+                   "org.freedesktop.DBus", "GetConnectionUnixProcessID", "s", owner)
+        if type(pid) is not int or not 0 < pid <= 2**32-1:
+            return None
+        path = system_bus_scalar(["call", context[0], LOGIN1_PATH, LOGIN1_MANAGER,
+                                  "GetSessionByPID", "u", str(pid)], "o")
+        return owner if path == context[1] else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def screensaver_active(owner):
+    return dbus(owner, "/ScreenSaver", SCREENSAVER, "GetActive")
+
+
+def screensaver_confirmed(owner, context):
+    return screensaver_binding(context) == owner and screensaver_active(owner) is True
 
 
 def standalone_locker():
@@ -644,8 +670,9 @@ def standalone_locker():
         if backend != "kwin":
             return None
         try:
-            if type(screensaver_active()) is bool:
-                return ("kwin", None)
+            owner = screensaver_binding(local_session())
+            if owner and type(screensaver_active(owner)) is bool:
+                return ("kwin", owner)
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
         # On KWin, do not automatically switch to a second locking service.
@@ -663,19 +690,23 @@ def lock_color(value):
     return value.lstrip("#")
 
 
-def lock_standalone(background="f9eef1", ring="a64368"):
-    locker = standalone_locker()
+def lock_standalone(background="f9eef1", ring="a64368", *, locker=None, context=None):
+    if locker is None:
+        locker = standalone_locker()
     if locker is None:
         raise BridgeError("lock-unavailable", "이 세션에서 사용할 수 있는 잠금 도구를 찾지 못했습니다.")
     try:
         if locker[0] == "kwin":
-            if screensaver_active() is True:
+            owner = locker[1]
+            context = local_session() if context is None else context
+            if screensaver_binding(context) != owner:
+                raise BridgeError("lock-unconfirmed", "현재 로그인 세션의 잠금 서비스인지 확인하지 못했습니다.")
+            if screensaver_active(owner) is True:
                 return
-            dbus("org.freedesktop.ScreenSaver", "/ScreenSaver",
-                 "org.freedesktop.ScreenSaver", "Lock")
+            dbus(owner, "/ScreenSaver", SCREENSAVER, "Lock")
             deadline = time.monotonic() + 4
             while time.monotonic() < deadline:
-                if screensaver_active() is True:
+                if screensaver_confirmed(owner, context):
                     return
                 time.sleep(0.15)
             raise BridgeError("lock-unconfirmed", "잠금 상태를 확인하지 못했습니다.")
@@ -859,9 +890,11 @@ def lock_and_suspend(*colors):
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             # lock_standalone waits for swaylock or a positive GetActive.
             # Recheck the actual local session and unique logind owner after lock.
-            lock_standalone(*colors)
+            lock_standalone(*colors, locker=locker, context=context)
             if not managed_session_request("probe") or suspend_context() != context:
                 raise BridgeError("suspend-unavailable", "잠금 이후 세션 또는 절전 권한이 변경되었습니다.")
+            if locker[0] == "kwin" and not screensaver_confirmed(locker[1], context):
+                raise BridgeError("suspend-unconfirmed", "절전 직전에 현재 세션의 잠금 상태를 확인하지 못했습니다.")
             owner, _ = context
             output(["busctl", "--system", "--allow-interactive-authorization=no", "--auto-start=no", "call", owner, LOGIN1_PATH, LOGIN1_MANAGER, "Suspend", "b", "false"], timeout=10)
         finally:
