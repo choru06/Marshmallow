@@ -102,6 +102,10 @@ class BridgeHelperTests(unittest.TestCase):
             expired = bridge.home_storage_breakdown(home,seconds=0)
             self.assertTrue(expired["partial"])
             self.assertEqual(expired["scanned"],0)
+            root_alias = root / "root-alias"
+            root_alias.symlink_to("/", target_is_directory=True)
+            with self.assertRaises(bridge.BridgeError):
+                bridge.home_storage_breakdown(root_alias)
 
     def test_storage_breakdown_ranks_only_eight_groups_and_is_explicit(self):
         spec = importlib.util.spec_from_file_location("bridge_breakdown_rank", BRIDGE)

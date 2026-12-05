@@ -896,7 +896,10 @@ def home_storage_breakdown(home=None, *, max_entries=20000, seconds=3):
             for c in name))
 
     try:
-        root = os.open(home.resolve(strict=True), flags)
+        resolved = home.resolve(strict=True)
+        if resolved == Path("/"):
+            raise ValueError("Refusing filesystem root")
+        root = os.open(resolved, flags)
         try:
             info = os.fstat(root)
             device = info.st_dev
