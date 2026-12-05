@@ -1,0 +1,270 @@
+// SPDX-License-Identifier: MIT
+import QtQuick
+import QtTest
+import "../../companion-shell" as Shell
+import "../../companion-shell/standalone" as Standalone
+
+// The standalone polkit agent's dialog and gate, driven by a stand-in for
+// Quickshell.Services.Polkit's AuthFlow. No real polkit request is made and
+// the responses below are fixture strings, not credentials.
+Item {
+    id: root
+    width: 720
+    height: 780
+    Shell.Config { id: config }
+
+    QtObject { id: userA; property int id: 1000; property string name: "mallow"; property string displayName: "마시멜로"; property bool isGroup: false }
+    QtObject { id: userB; property int id: 0; property string name: "root"; property string displayName: "root"; property bool isGroup: false }
+
+    Component {
+        id: flowComponent
+        QtObject {
+            property string message: "시스템 설정을 바꾸려면 인증이 필요합니다."
+            property var identities: [userA, userB]
+            property var selectedIdentity: userA
+            property bool isResponseRequired: false
+            property string inputPrompt: ""
+            property bool responseVisible: false
+            property string supplementaryMessage: ""
+            property bool supplementaryIsError: false
+            property bool isCompleted: false
+            property bool isCancelled: false
+            property bool isSuccessful: false
+            // Fixture bookkeeping only.
+            property var submitted: []
+            property int cancelCount: 0
+            signal authenticationSucceeded()
+            signal authenticationFailed()
+            signal authenticationRequestCancelled()
+            function request(prompt, echo) {
+                inputPrompt = prompt;
+                responseVisible = echo;
+                isResponseRequired = true;
+            }
+            function submit(value) {
+                submitted = submitted.concat([value]);
+                isResponseRequired = false;
+                inputPrompt = "";
+            }
+            function fail() {
+                authenticationFailed();
+                request("Password: ", false);
+            }
+            function succeed() {
+                isSuccessful = true;
+                isCompleted = true;
+                authenticationSucceeded();
+            }
+            function cancelAuthenticationRequest() {
+                cancelCount += 1;
+                isCancelled = true;
+                isCompleted = true;
+                authenticationRequestCancelled();
+            }
+        }
+    }
+
+    Standalone.PolkitPrompt {
+        id: prompt
+        anchors.fill: parent
+        focus: true
+        theme: config
+        flow: null
+        shown: flow !== null
+    }
+
+    Component {
+        id: hostDouble
+        QtObject {
+            required property var theme
+            property string outputName: ""
+        }
+    }
+    Component {
+        id: gateComponent
+        Standalone.PolkitAgentGate { theme: config }
+    }
+
+    TestCase {
+        name: "PolkitAgent"
+        when: windowShown
+
+        property var flow: null
+
+        function find(name) {
+            const item = findChild(prompt, name);
+            verify(item, name);
+            return item;
+        }
+        function open(echo) {
+            flow = createTemporaryObject(flowComponent, root);
+            prompt.flow = flow;
+            flow.request(echo ? "PIN: " : "Password: ", echo === true);
+            tryVerify(() => find("polkitResponse").activeFocus, 2000, "the response field takes keyboard focus");
+        }
+        function typeText(value) {
+            for (let i = 0; i < value.length; ++i) keyClick(value[i]);
+        }
+        function init() {
+            root.width = 720;
+            root.height = 780;
+            prompt.forceActiveFocus();
+        }
+        function cleanup() {
+            prompt.flow = null;
+            flow = null;
+        }
+
+        function test_request_is_shown() {
+            open(false);
+            compare(find("polkitTitle").text, "관리자 인증");
+            compare(find("polkitMessage").text, "시스템 설정을 바꾸려면 인증이 필요합니다.");
+            compare(find("polkitIdentity").text, "마시멜로 (mallow)");
+            const field = find("polkitResponse");
+            compare(field.label, "암호");
+            compare(field.echoMode, TextInput.Password);
+            compare(field.text, "");
+            verify(!find("polkitConfirm").enabled, "an empty response cannot be submitted");
+            verify(!find("polkitFeedback").visible);
+            for (const name of ["polkitCancel", "polkitConfirm", "polkitResponse"]) {
+                verify(find(name).height >= 48, name + " is a 48 px touch target");
+            }
+        }
+
+        function test_blank_message_and_other_prompts_still_explain() {
+            flow = createTemporaryObject(flowComponent, root, {message: ""});
+            prompt.flow = flow;
+            flow.request("PIN: ", true);
+            compare(find("polkitMessage").text, "이 작업에는 관리자 권한이 필요합니다.");
+            compare(find("polkitResponse").label, "PIN");
+            compare(find("polkitResponse").echoMode, TextInput.Normal);
+        }
+
+        function test_enter_forwards_the_response_and_clears_the_field() {
+            open(false);
+            typeText("fixture1");
+            verify(find("polkitConfirm").enabled);
+            keyClick(Qt.Key_Return);
+            compare(flow.submitted, ["fixture1"]);
+            compare(find("polkitResponse").text, "", "the response is not kept after submitting");
+            verify(prompt.waiting);
+            verify(!find("polkitConfirm").enabled, "no second submit while polkit checks");
+            compare(find("polkitConfirm").text, "확인 중…");
+        }
+
+        function test_confirm_button_forwards_the_response() {
+            open(false);
+            typeText("fixture2");
+            mouseClick(find("polkitConfirm"));
+            compare(flow.submitted, ["fixture2"]);
+            compare(find("polkitResponse").text, "");
+        }
+
+        function test_escape_cancels_and_clears() {
+            open(false);
+            typeText("partial");
+            keyClick(Qt.Key_Escape);
+            compare(flow.cancelCount, 1);
+            compare(flow.submitted, []);
+            compare(find("polkitResponse").text, "");
+        }
+
+        function test_cancel_button_cancels() {
+            open(false);
+            typeText("partial");
+            mouseClick(find("polkitCancel"));
+            compare(flow.cancelCount, 1);
+            compare(find("polkitResponse").text, "");
+        }
+
+        function test_failure_shows_a_notice_and_allows_retry() {
+            open(false);
+            typeText("wrong");
+            keyClick(Qt.Key_Enter);
+            flow.supplementaryMessage = "Authentication failure";
+            flow.supplementaryIsError = true;
+            flow.fail();
+            const feedback = find("polkitFeedback");
+            verify(feedback.visible);
+            compare(feedback.text, "암호가 맞지 않습니다. 다시 입력해 주세요.");
+            compare(feedback.Accessible.role, Accessible.AlertMessage);
+            compare(find("polkitResponse").text, "");
+            verify(!prompt.waiting);
+            tryVerify(() => find("polkitResponse").activeFocus, 2000, "focus returns to the field to retry");
+            typeText("right");
+            keyClick(Qt.Key_Return);
+            compare(flow.submitted, ["wrong", "right"]);
+            flow.succeed();
+            compare(find("polkitResponse").text, "");
+        }
+
+        function test_supplementary_info_is_shown() {
+            open(false);
+            flow.supplementaryMessage = "지문을 읽혀도 됩니다.";
+            flow.supplementaryIsError = false;
+            compare(find("polkitFeedback").text, "지문을 읽혀도 됩니다.");
+            verify(find("polkitFeedback").Accessible.role !== Accessible.AlertMessage);
+        }
+
+        function test_response_is_cleared_when_hidden_or_replaced() {
+            open(false);
+            typeText("leftover");
+            prompt.shown = false;
+            compare(find("polkitResponse").text, "", "hiding clears the field");
+            prompt.shown = Qt.binding(() => prompt.flow !== null);
+            open(false);
+            typeText("leftover");
+            const previous = flow;
+            open(false);
+            verify(flow !== previous);
+            compare(find("polkitResponse").text, "", "a new request starts empty");
+            typeText("leftover");
+            flow.succeed();
+            compare(find("polkitResponse").text, "", "completion clears the field");
+        }
+
+        function test_other_identity_can_be_chosen() {
+            open(false);
+            typeText("partial");
+            mouseClick(find("polkitSwitchIdentity"));
+            compare(flow.selectedIdentity, userB);
+            compare(find("polkitIdentity").text, "root");
+            compare(find("polkitResponse").text, "");
+        }
+
+        function test_portrait_stacks_and_landscape_shares_a_row() {
+            open(false);
+            const confirm = find("polkitConfirm");
+            const cancel = find("polkitCancel");
+            tryVerify(() => Math.abs(confirm.mapToItem(root, 0, 0).y - cancel.mapToItem(root, 0, 0).y) < 1);
+            root.width = 360;
+            root.height = 720;
+            tryVerify(() => confirm.mapToItem(root, 0, 0).y + confirm.height <= cancel.mapToItem(root, 0, 0).y + 1,
+                      2000, "the main action comes first in one column");
+            root.width = 780;
+            root.height = 300;
+            const panel = find("polkitPanel");
+            tryVerify(() => panel.height <= root.height - 32 + 0.5, 2000, "a short landscape screen keeps the dialog on screen");
+        }
+
+        function test_no_agent_outside_the_standalone_session() {
+            const gate = createTemporaryObject(gateComponent, root, {hostComponent: hostDouble, standaloneMode: false});
+            compare(gate.host, null, "Plasma keeps its own agent");
+            gate.standaloneMode = true;
+            verify(gate.host !== null);
+            compare(gate.host.theme, config);
+            gate.outputName = "DP-2";
+            compare(gate.host.outputName, "DP-2");
+            gate.standaloneMode = false;
+            compare(gate.host, null);
+        }
+
+        function test_missing_polkit_module_only_warns() {
+            ignoreWarning(/Marshmallow: polkit authentication agent unavailable/);
+            const gate = createTemporaryObject(gateComponent, root,
+                {source: Qt.resolvedUrl("missing-polkit-host.qml"), standaloneMode: true});
+            compare(gate.host, null);
+            verify(gate.unavailableReason !== "");
+        }
+    }
+}

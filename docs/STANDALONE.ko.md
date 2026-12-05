@@ -215,3 +215,14 @@ The resident system-bus thread accepts bounded, typed device-action requests for
 `MARSHMALLOW_STANDALONE=1`은 `XDG_CURRENT_DESKTOP`의 KDE/Plasma 문자열보다 우선한다. 독립 KWin이나 이전 데스크톱 환경 변수가 남은 세션에서도 Plasma 연동용 `org.marshmallow.Shell` D-Bus 호환 sidecar(`--shell-bus`)를 실행하지 않는다. 독립 프로필의 `qs ipc --path ...` 경로와 Rust 창·기기 스트림은 유지한다. 공용 `start.sh --check`/`--dry-run`은 독립 모드에서 필수 파일/명령과 Rust 데몬 존재만 확인하며 Plasma용 capabilities 조회를 실행하지 않는다. 실제 연결 확인은 `standalone/start.sh --probe`를 사용한다. 공용 `--restart`는 경로가 같은 다른 로그인 세션의 셸을 종료할 수 있으므로 독립 모드에서는 거절한다. 현재 관리 세션을 안전하게 종료한 뒤 다시 시작한다. Plasma 모드의 점검/재시작/호환 sidecar 동작은 유지한다. 이 경계는 사용자 D-Bus 전체나 다른 외부 서비스의 격리를 보장하지 않는다.
 
 독립 세션의 CPU/RAM 사용량은 Rust 데몬이 /proc을 5초 간격으로 읽어 공유 device 이벤트로 전달한다. 30초 서비스 진단과 독립적으로 처리하며 값이 바뀐 경우에만 발행한다. 첫 CPU 표본, 개별 카운터 감소·카운터 수 변경 및 읽기 오류는 미확인으로 표시하고 다음 정상 구간에서 복구한다. 전용 사용량 이벤트가 실패하면 이전 진단의 값으로 되돌리지 않는다. 구형 데몬의 중첩 진단 필드 및 기존 fallback은 전용 이벤트가 없는 경우 유지한다. 실제 갱신 지연·유휴 부하는 실기기 측정이 필요하다.
+
+## 독립 세션 polkit 인증 에이전트
+
+독립 세션(`MARSHMALLOW_STANDALONE=1`)에는 polkit 인증 에이전트를 띄우는 데스크톱 환경이 없어 관리자 권한이 필요한 작업이 묻지 않고 실패했다. 이제 `shell.qml`의 `standalone/PolkitAgentGate.qml`이 독립 모드에서만 Quickshell 0.3.2의 `Quickshell.Services.Polkit` `PolkitAgent`(`standalone/PolkitAgentHost.qml`)를 실행 중에 만든다. Plasma 세션에서는 polkit-kde-agent가 담당하므로 등록하지 않는다. Polkit 모듈이 없는 Quickshell에서는 경고 한 줄만 남기고 셸은 그대로 시작한다. polkit이 없거나 다른 에이전트가 이미 세션에 등록돼 있으면 등록되지 않은 채 조용히 지나가며(5초 뒤 정보 로그 한 줄) 대화 상자를 띄우지 않는다.
+
+- 요청이 오면 사용 중인 출력에 Overlay 레이어 전체 화면 창을 열고, 요청이 살아 있는 동안만 키보드를 독점(`WlrKeyboardFocus.Exclusive`)한다. 카드는 `MaterialSurface`·`TouchButton`·`ToolField`와 `sheet` 모션(움직임 줄이기 포함)을 그대로 쓴다.
+- 작업 설명(polkit 메시지, 비어 있으면 기본 문구), 인증할 계정(전체 이름과 계정 이름, 둘 이상이면 `다른 계정`), 암호 입력란, PAM 보조·오류 메시지, `취소`·`확인`을 보여 준다. 입력란에 바로 초점이 가고 `Enter`는 제출, `Esc`는 취소한다. 세로 화면(폭 400 미만)에서는 `확인`을 위에 두고 버튼을 한 열로 쌓으며, 낮은 가로 화면에서는 카드 안을 스크롤한다.
+- 틀린 암호는 `암호가 맞지 않습니다. 다시 입력해 주세요.`를 알림 역할로 보여 주고 같은 요청에서 다시 입력하게 한다(Quickshell이 실패 후 세션을 다시 연다).
+- 응답은 `AuthFlow.submit()`으로만 넘긴다. 로그로 남기거나 속성에 보관하지 않고, 제출·실패·취소·완료·대화 상자 닫힘·새 요청 때마다 입력란을 비운다. 입력란은 민감 정보 힌트로 예측 입력을 끈다.
+
+화면 문구 판단(`PolkitLogic.js`)은 `node --test tests/test_polkit_logic.js`, 대화 상자와 독립 모드 게이트는 가짜 `AuthFlow`로 `tests/qml/tst_polkit.qml`에서 검사한다. 이는 오프스크린 대역 검사이며 실제 polkit 요청, PAM 인증, 레이어 셸 키보드 독점과 다른 에이전트와의 경합은 중첩 독립 세션이나 실기기에서 `pkexec true` 등으로 따로 확인해야 한다.

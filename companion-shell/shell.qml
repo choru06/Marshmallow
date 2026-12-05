@@ -7,6 +7,7 @@ import "app-icons" as Artwork
 import "weather" as Weather
 import "window-state/WindowStateLogic.js" as WindowLogic
 import "standalone/StandaloneLogic.js" as Standalone
+import "standalone" as StandaloneUi
 
 ShellRoot {
     id: root
@@ -94,6 +95,14 @@ ShellRoot {
             value: !!root.taskMonitor && root.taskMonitor.idleInhibitAvailable === true && Quickshell.screens.length > 0
             when: idleChoice.item !== null
         }
+    }
+    // Standalone only: the session's polkit authentication agent (password
+    // prompts for privileged actions). Plasma keeps polkit-kde-agent.
+    StandaloneUi.PolkitAgentGate {
+        id: polkitAgent
+        standaloneMode: root.standaloneMode
+        theme: palette
+        outputName: root.activeOutput
     }
     NotifierState {
         id: notifier
