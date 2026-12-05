@@ -223,3 +223,52 @@ test('a destination already listed is not suggested again', () => {
         'a setting that focuses its own control is another destination');
     assert.equal(taken.length, 1, 'the caller\'s list is not changed');
 });
+
+// Recovery is intentionally isolated from the existing direct-match fixtures.
+{
+    const entries = [
+        {id:'kakao', name:'카카오톡', categories:['Network']},
+        {id:'calc', name:'계산기', categories:['Utility']},
+        {id:'settings', name:'시스템 설정', categories:['Settings']},
+        {id:'firefox', name:'Firefox', categories:['Network']},
+        {id:'blender', name:'Blender', categories:['Graphics']},
+        {id:'code', name:'Visual Studio Code', categories:['Development']},
+        {id:'hidden', name:'Firefoz', noDisplay:true},
+        {id:'other', name:'Other', keywords:['firefok']}
+    ];
+    const index = logic.buildIndex(entries);
+    const ids = results => Array.from(results, x => x.entry.id);
+    test('Latin input left on finds Korean names by full word and prefix', () => {
+        for (const [typed,id] of [['zkzkdhxhr','kakao'], ['zkzk','kakao'], ['rPtksrl','calc'], ['tjfwjd','settings'], ['tltmxpa tjfwjd','settings']]) {
+            const results = logic.ranked(index, typed, '');
+            assert.equal(results[0]?.entry.id, id, typed);
+            assert.ok(results[0].tier >= 10, typed);
+        }
+    });
+    test('single-edit Latin name recovery covers adjacent swaps, missing, extra and wrong letters', () => {
+        for (const [typed,id] of [['friefox','firefox'], ['firefx','firefox'], ['firefoxx','firefox'], ['firefoz','firefox'], ['blneder','blender'], ['coed','code']])
+            assert.equal(logic.ranked(index, typed, '')[0]?.entry.id, id, typed);
+    });
+    test('recovery never replaces regular results, ignores hidden entries, and respects category', () => {
+        assert.deepEqual(ids(logic.ranked(index,'firefok','')), ['other']);
+        assert.deepEqual(ids(logic.ranked(index,'firefoz','Graphics')), []);
+        assert.deepEqual(ids(logic.ranked(index,'firefoz','Network')), ['firefox']);
+        assert.deepEqual(ids(logic.ranked(index,'zkzk','Utility')), []);
+        assert.deepEqual(ids(logic.ranked(index,'firefox','')), ['firefox']);
+        assert.deepEqual(ids(logic.ranked(index,'략ㄷ랱','')), ['firefox']);
+        assert.deepEqual(ids(logic.ranked(index,'ㅋㅋㅇ','')), ['kakao']);
+    });
+    test('short, numeric, command-like or multi-edit text does not produce fuzzy guesses', () => {
+        for (const typed of ['zk','zz','coda','fire12','firefox!','fxxefxx','3+4','firefox xyz','a'.repeat(33)])
+            assert.deepEqual(ids(logic.ranked(index,typed,'')), [], typed);
+        assert.deepEqual(ids(logic.ranked(index,'friefox','',false)), []);
+        assert.deepEqual(ids(logic.ranked(index,'zkzk','',false)), []);
+    });
+    test('full Korean keyboard match ranks before prefixes and fallback is bounded and deduplicated', () => {
+        const more = logic.buildIndex([{id:'long',name:'계산기 도구'}, {id:'exact',name:'계산기'}, ...Array.from({length:12},(_,i)=>({id:'x'+i,name:'Firefo'+String.fromCharCode(97+i)}))]);
+        assert.deepEqual(ids(logic.ranked(more,'rptksrl','')).slice(0,2), ['exact','long']);
+        const guesses = logic.ranked(more,'firefoz','');
+        assert.equal(guesses.length, 5);
+        assert.equal(new Set(ids(guesses)).size,5);
+    });
+}
