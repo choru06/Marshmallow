@@ -386,3 +386,48 @@ test("window output filtering uses connected screens and never guesses unknown l
     assert.equal(context.windowOutputFilterRows(rows,"HDMI-A-1",["DP-1","HDMI-A-1"]).map(row=>row.id).join(","),"b");
     assert.equal(context.windowOutputFilterRows(rows,"gone",["DP-1","HDMI-A-1"]).length,4);
 });
+
+test("workspace undo requires both acknowledgement and observed movement", () => {
+    const a = {id:"niri:12",appId:"editor",workspaceRef:"niri:1"};
+    const workspaces = ["niri:1","niri:18446744073709551615"].map(id=>({id}));
+    const caps = ["window-move-workspace-ref"];
+    const snap = {backend:"niri",sessionEpoch:7,windows:[a],workspaces,capabilities:caps};
+    const target = workspaces[1].id;
+    const moved = {...snap,windows:[{...a,workspaceRef:target}]};
+    const start = context.workspaceUndoStart(snap,a,target);
+    assert.ok(start);
+    assert.equal(start.from,"niri:1");
+    assert.equal(start.to,target);
+    assert.equal(context.workspaceUndoReady(start,snap),false);
+    const observed = context.workspaceUndoObserve(start,moved);
+    assert.equal(observed.observed,true);
+    assert.equal(context.workspaceUndoReady(observed,moved),false);
+    const ack = context.workspaceUndoAck(observed,true);
+    assert.equal(context.workspaceUndoReady(ack,moved),true);
+    assert.equal(context.workspaceUndoReady(ack,snap),false);
+    const ackFirst = context.workspaceUndoAck(start,true);
+    assert.equal(context.workspaceUndoReady(ackFirst,snap),false);
+    assert.equal(context.workspaceUndoReady(context.workspaceUndoObserve(ackFirst,moved),moved),true);
+    assert.equal(context.workspaceUndoAck(start,false),null);
+});
+
+test("workspace undo retires stale sessions, absent workspaces and changed windows", () => {
+    const a = {id:"0xabc",appId:"editor",workspaceRef:"hyprland:1"};
+    const workspaces = ["hyprland:1","hyprland:2","hyprland:3"].map(id=>({id}));
+    const caps = ["window-move-workspace-ref"];
+    const snap = {backend:"hyprland",sessionEpoch:9,windows:[a],workspaces,capabilities:caps};
+    const start = context.workspaceUndoStart(snap,a,"hyprland:2");
+    const moved = {...snap,windows:[{...a,workspaceRef:"hyprland:2"}]};
+    const ready = context.workspaceUndoAck(context.workspaceUndoObserve(start,moved),true);
+    for (const next of [null,{...moved,sessionEpoch:10},{...moved,backend:"niri"},
+        {...moved,windows:[]},{...moved,windows:[{...a,appId:"other",workspaceRef:"hyprland:2"}]},
+        {...moved,workspaces:workspaces.slice(1)},{...moved,capabilities:[]},
+        {...moved,windows:[{...a,workspaceRef:"hyprland:3"}]},snap])
+        assert.equal(context.workspaceUndoObserve(ready,next),null);
+    assert.equal(context.workspaceUndoStart({...snap,sessionEpoch:0},a,"hyprland:2"),null);
+    assert.equal(context.workspaceUndoStart(snap,a,"hyprland:1"),null);
+    assert.equal(context.workspaceUndoStart(snap,a,"hyprland:99"),null);
+    assert.equal(context.workspaceUndoStart(snap,{...a,workspaceRef:"hyprland:99"},"hyprland:2"),null);
+    assert.equal(context.workspaceUndoStart(snap,{...a,appId:"other"},"hyprland:2"),null);
+    assert.equal(context.workspaceUndoObserve(start,{...snap,windows:[{...a,workspaceRef:"hyprland:3"}]}),null);
+});

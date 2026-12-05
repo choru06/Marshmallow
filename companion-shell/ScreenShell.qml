@@ -711,6 +711,9 @@ Scope {
     readonly property var standaloneWindowCapabilities: standaloneMonitor ? taskMonitor.capabilities : []
     readonly property bool standaloneWindowBusy: standaloneMonitor && taskMonitor.actionBusy
     readonly property var standaloneWorkspaces: standaloneMonitor ? taskMonitor.workspaces : []
+    readonly property bool workspaceUndoAvailable: standaloneMonitor && taskMonitor.workspaceUndoAvailable === true
+    readonly property string workspaceUndoLabel: workspaceUndoAvailable ? taskMonitor.workspaceUndoLabel : ""
+    readonly property string workspaceUndoWindow: workspaceUndoAvailable ? taskMonitor.workspaceUndoWindow : ""
     readonly property var standaloneDisplays: standaloneMonitor ? taskMonitor.displays : []
     readonly property var standaloneScreens: standaloneMode ? Quickshell.screens.map(screen=>({
         name:screen.name,x:screen.x,y:screen.y,width:screen.width,height:screen.height})) : []
@@ -1202,6 +1205,15 @@ Scope {
         if (standaloneMode && (["home", "shortcut", "settings", "notifier", "dnd"].includes(verb) || (verb === "session" && (!["lock","logout","suspend"].includes(arg) || !sessionActions.includes(arg))))) {
             actionMessage = "이 독립 세션에서 아직 지원하지 않는 작업입니다.";
             return;
+        }
+        if (verb === "undo-workspace-move") {
+            if (!standaloneMode || !standaloneMonitor || !taskMonitor.undoWorkspaceMove(scene)) {
+                actionMessage = "작업 공간 이동을 되돌릴 수 없습니다.";
+                showNotice(actionMessage);
+                return false;
+            }
+            actionMessage = "";
+            return true;
         }
         if (verb === "move-workspace-ref") {
             if (!standaloneMode || !standaloneMonitor || !arg || typeof arg.id !== "string"

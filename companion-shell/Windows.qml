@@ -69,6 +69,8 @@ Item {
         if (stateModel.standaloneWindowBusy === true || !Standalone.canFocusWorkspace(workspaceRows,id,layoutCapabilities)) return;
         stateModel.runAction("focus-workspace",id);
     }
+    readonly property bool canUndoWorkspaceMove: stateModel.standaloneMode === true
+        && stateModel.workspaceUndoAvailable === true
     readonly property bool canMoveWorkspace: stateModel.standaloneMode === true && layoutCapabilities.includes("window-move-workspace")
     readonly property bool canMoveWorkspaceRef: stateModel.standaloneMode === true
         && layoutCapabilities.includes("window-move-workspace-ref") && workspaceRows.length > 0
@@ -385,6 +387,7 @@ Item {
                 }
                 Item { Layout.fillWidth: true }
                 ComboBox {
+                    id: workspaceFilterControl
                     objectName: "windowWorkspaceFilter"
                     Layout.maximumWidth: 240
                     model: page.workspaceFilterOptions
@@ -420,6 +423,36 @@ Item {
                     plain: true
                     onClicked: page.focusWorkspace(modelData.id)
                 }
+            }
+            TouchButton {
+                id: undoWorkspaceButton
+                objectName: "windowWorkspaceUndo"
+                theme: page.theme
+                Layout.fillWidth: true
+                visible: page.canUndoWorkspaceMove
+                enabled: visible && page.stateModel.standaloneWindowBusy !== true
+                text: qsTr("이동 되돌리기")
+                symbol: "back"
+                label: qsTr("%1 창을 작업 공간 %2로 되돌리기").arg(page.stateModel.workspaceUndoWindow || "").arg(page.stateModel.workspaceUndoLabel || "")
+                Accessible.description: label
+                onClicked: if (enabled) {
+                    // Keep focus on the sheet when the single-use action disappears.
+                    const index = list.currentIndex;
+                    if (page.stateModel.runAction("undo-workspace-move", "") === true) {
+                        if (index >= 0) page.focusCard(index, Qt.TabFocusReason);
+                        else workspaceFilterControl.forceActiveFocus(Qt.TabFocusReason);
+                    }
+                }
+            }
+            Text {
+                Layout.fillWidth: true
+                visible: undoWorkspaceButton.visible
+                text: visible ? qsTr("%1 · 원래 작업 공간 %2").arg(page.stateModel.workspaceUndoWindow || "").arg(page.stateModel.workspaceUndoLabel || "") : ""
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                color: page.theme.secondary
+                font.family: page.theme.fontFamily
+                font.pixelSize: page.theme.typeScale.caption
             }
         }
         RowLayout {

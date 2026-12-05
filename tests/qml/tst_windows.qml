@@ -25,6 +25,9 @@ Item {
         property var standaloneScreens: []
         property var targetScreen: null
         property bool standaloneWindowBusy: false
+        property bool workspaceUndoAvailable: false
+        property string workspaceUndoLabel: ""
+        property string workspaceUndoWindow: ""
         property bool acceptWorkspaceMove: true
         property bool pairingVerified: false
         property bool pairingRequested: false
@@ -70,6 +73,9 @@ Item {
             windowState.standaloneScreens = [];
             windowState.targetScreen = null;
             windowState.standaloneWindowBusy = false;
+            windowState.workspaceUndoAvailable = false;
+            windowState.workspaceUndoLabel = "";
+            windowState.workspaceUndoWindow = "";
             windowState.acceptWorkspaceMove = true;
             root.sheetCloses = 0;
         }
@@ -135,6 +141,37 @@ Item {
             page.filterText = "두 번째";
             tryCompare(part("windowGrid"), "count", 1);
             compare(part("windowCard-b").current, false);
+        }
+        function test_workspace_undo_remains_available_when_filtered_list_empty() {
+            root.height = 700;
+            windowState.standaloneMode = true;
+            windowState.standaloneWindowCapabilities = ["window-list","workspace-list","window-move-workspace-ref"];
+            windowState.standaloneWorkspaces = [
+                {id:"niri:1",index:1,name:"원래",output:"DP-1",active:true,focused:true},
+                {id:"niri:2",index:2,name:"대상",output:"DP-1",active:false,focused:false}];
+            const row = windowRow("a","editor"); row.workspaceRef = "niri:2";
+            open([row],"");
+            page.selectWorkspaceFilter("niri:1");
+            tryCompare(part("windowGrid"),"count",0);
+            const undo = part("windowWorkspaceUndo");
+            verify(!undo.visible);
+            windowState.workspaceUndoLabel = "원래";
+            windowState.workspaceUndoWindow = "편집기";
+            windowState.workspaceUndoAvailable = true;
+            tryCompare(undo,"visible",true);
+            verify(undo.width >= 48 && undo.height >= 48);
+            verify(undo.Accessible.name.includes("편집기"));
+            windowState.standaloneWindowBusy = true;
+            verify(!undo.enabled);
+            windowState.standaloneWindowBusy = false;
+            undo.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(lastCall().action,"undo-workspace-move");
+            windowState.workspaceUndoAvailable = false;
+            tryCompare(undo,"visible",false);
+            windowState.standaloneMode = false;
+            windowState.workspaceUndoAvailable = true;
+            verify(!undo.visible);
         }
         function test_workspace_actions_follow_native_capabilities() {
             root.height=640;
