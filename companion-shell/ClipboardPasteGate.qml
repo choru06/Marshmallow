@@ -40,6 +40,18 @@ QtObject {
         deadline.stop();
         message = reason || "자동 붙여넣기를 취소했습니다. 직접 붙여넣으세요.";
     }
+    function clipboardChanged(value) {
+        if (!pending || value === expected) return;
+        // Wayland can report empty text simply because the shell lost focus.
+        // Keep the existing final comparison for that unobservable interval.
+        if (value === "" && !shellFocused) return;
+        cancel("클립보드가 바뀌어 붙여넣기를 취소했습니다.");
+    }
+    readonly property Connections clipboardConnection: Connections {
+        target: Quickshell
+        enabled: gate.pending
+        function onClipboardTextChanged() { gate.clipboardChanged(Quickshell.clipboardText); }
+    }
     function check() {
         if (!pending) return;
         if (!eligible(expected)) { cancel("기록이 삭제되어 붙여넣기를 취소했습니다."); return; }

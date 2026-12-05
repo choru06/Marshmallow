@@ -70,6 +70,38 @@ ColumnLayout {
         syncShown();
     }
 
+    // Resolve the current row by its session-local key after any attention
+    // reorder. Navigation never dispatches an app action or opens its menu.
+    function focusRow(key, direction, preferMenu) {
+        if (direction !== -1 && direction !== 1) return false;
+        let start = -1;
+        if (key) {
+            for (let index = 0; index < rowRepeater.count; ++index) {
+                const row = rowRepeater.itemAt(index);
+                if (row && row.entryKey === key) { start = index; break; }
+            }
+            if (start < 0) return false;
+        } else if (direction < 0) return false;
+        for (let index = start + direction; index >= 0 && index < rowRepeater.count; index += direction) {
+            const row = rowRepeater.itemAt(index);
+            if (!row || !row.trayItem || !shown.includes(row.trayItem)) continue;
+            const controls = preferMenu ? [row.menuControl, row.actionControl] : [row.actionControl, row.menuControl];
+            const target = controls.find(control => control.visible && control.enabled);
+            if (target) {
+                target.forceActiveFocus(Qt.TabFocusReason);
+                return true;
+            }
+        }
+        if (key && direction < 0) {
+            search.forceActiveFocus(Qt.TabFocusReason);
+            return true;
+        }
+        return false;
+    }
+    function focusSearch() {
+        search.forceActiveFocus(Qt.TabFocusReason);
+    }
+
     function titleFor(item) {
         return item ? String(item.title || item.tooltipTitle || item.id || item.objectName || "앱").slice(0, 80) : "앱";
     }
@@ -105,15 +137,7 @@ ColumnLayout {
             }
             Keys.onDownPressed: event => {
                 if (inputMethodComposing) { event.accepted = false; return; }
-                for (let index = 0; index < rowRepeater.count; ++index) {
-                    const row = rowRepeater.itemAt(index);
-                    if (row && row.actionControl.enabled) {
-                        row.actionControl.forceActiveFocus(Qt.TabFocusReason);
-                        event.accepted = true;
-                        return;
-                    }
-                }
-                event.accepted = false;
+                event.accepted = collection.focusRow("", 1, false);
             }
         }
         TouchButton {
@@ -179,6 +203,18 @@ ColumnLayout {
                 label: text + (entry.attention ? ", 확인 필요" : "") + (entry.trayItem && entry.trayItem.onlyMenu ? ", 메뉴" : "")
                 accent: entry.attention
                 enabled: !!entry.trayItem && (!entry.trayItem.onlyMenu || (!!collection.panelWindow && entry.trayItem.hasMenu))
+                Keys.onUpPressed: event => {
+                    collection.focusRow(entry.entryKey, -1, false);
+                    event.accepted = true;
+                }
+                Keys.onDownPressed: event => {
+                    collection.focusRow(entry.entryKey, 1, false);
+                    event.accepted = true;
+                }
+                Keys.onEscapePressed: event => {
+                    collection.focusSearch();
+                    event.accepted = true;
+                }
                 onClicked: collection.activate(entry.trayItem, activateButton)
             }
             TouchButton {
@@ -190,6 +226,18 @@ ColumnLayout {
                 label: collection.titleFor(entry.trayItem) + " 메뉴"
                 visible: !!entry.trayItem && entry.trayItem.hasMenu && !entry.trayItem.onlyMenu
                 enabled: !!collection.panelWindow
+                Keys.onUpPressed: event => {
+                    collection.focusRow(entry.entryKey, -1, true);
+                    event.accepted = true;
+                }
+                Keys.onDownPressed: event => {
+                    collection.focusRow(entry.entryKey, 1, true);
+                    event.accepted = true;
+                }
+                Keys.onEscapePressed: event => {
+                    collection.focusSearch();
+                    event.accepted = true;
+                }
                 onClicked: collection.menuFor(entry.trayItem, menuButton)
             }
         }

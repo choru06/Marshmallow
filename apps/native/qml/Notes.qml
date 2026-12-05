@@ -18,6 +18,8 @@ MallowWindow {
     property double revision: 0
     property bool noteTrashed: false
     property bool notePinned: false
+    property string noteTags: ""
+    property string tagFilter: ""
     property string sortMode: "recent"
     readonly property var sortModes: ["recent", "oldest", "title"]
     property string originalTitle: ""
@@ -42,6 +44,7 @@ MallowWindow {
         || backupDialog.visible || exportDialog.visible || importDialog.visible
         || exportDocumentDialog.visible || importDocumentDialog.visible
         || recoveryDialog.visible || discardRecoveryDialog.visible
+        || tagDialog.visible || tagFilterDialog.visible
     readonly property bool composing: titleField.inputMethodComposing || editor.inputMethodComposing
     readonly property bool dirty: selected && !noteTrashed &&
         (recoveredDraft || composing || titleField.text !== originalTitle || editor.text !== originalBody)
@@ -96,7 +99,7 @@ MallowWindow {
     }
     function refresh() {
         searchDelay.stop()
-        const result = host.listNotesSorted(searchField.text, trashView, sortMode)
+        const result = host.listTaggedNotes(searchField.text, trashView, sortMode, tagFilter)
         if (result.ok) {
             entries = result.value
             listError = ""
@@ -104,6 +107,41 @@ MallowWindow {
             entries = []
             listError = result.error
         }
+    }
+    function applyTagFilter(value) {
+        const next = value.trim()
+        const result = host.listTaggedNotes(searchField.text, trashView, sortMode, next)
+        if (!result.ok) {
+            statusText = result.error
+            return
+        }
+        searchDelay.stop()
+        tagFilter = next
+        entries = result.value
+        listError = ""
+        statusText = ""
+    }
+    function beginTagEdit() {
+        if (!selected || !noteId || noteTrashed || dirty || composing) return
+        tagDialog.targetId = noteId
+        tagDialog.targetRevision = revision
+        tagField.text = noteTags
+        tagDialog.open()
+    }
+    function applyTags(id, expectedRevision, value) {
+        if (!selected || noteId !== id || revision !== expectedRevision || dirty || composing || noteTrashed) {
+            statusText = qsTr("메모가 변경되었습니다. 저장 후 태그를 다시 편집하세요.")
+            return
+        }
+        const result = host.setNoteTags(id, expectedRevision, value)
+        if (!result.ok) {
+            statusText = result.error
+            return
+        }
+        revision = result.value.revision
+        noteTags = result.value.tags
+        statusText = qsTr("태그를 저장했습니다.")
+        refresh()
     }
     function clearSearch() {
         searchField.clear()
@@ -119,6 +157,7 @@ MallowWindow {
         revision = note.revision
         noteTrashed = !!note.trashed
         notePinned = !!note.pinned
+        noteTags = note.tags || ""
         originalTitle = recovered ? "" : note.title
         originalBody = recovered ? "" : note.body
         NoteEditor.resetText(titleField, note.title)
@@ -239,6 +278,7 @@ MallowWindow {
         noteId = result.value.id
         revision = result.value.revision
         notePinned = !!result.value.pinned
+        noteTags = result.value.tags
         originalTitle = result.value.title
         originalBody = result.value.body
         recoveredDraft = false
@@ -463,6 +503,67 @@ MallowWindow {
     }
 
     MallowConfirmDialog {
+        id: tagDialog
+        objectName: "noteTagsDialog"
+        property string targetId: ""
+        property double targetRevision: 0
+        parent: Overlay.overlay
+        width: Math.min(420, parent.width - 32)
+        theme: root.theme
+        title: qsTr("메모 태그")
+        message: qsTr("쉼표로 구분해 최대 8개를 입력하세요. 태그 하나는 최대 24자입니다. 모두 지우면 태그를 제거합니다.")
+        confirmationText: qsTr("태그 저장")
+        contentItem: ColumnLayout {
+            spacing: 8
+            MallowLabel {
+                theme: root.theme
+                Layout.fillWidth: true
+                text: tagDialog.message
+            }
+            MallowField {
+                id: tagField
+                theme: root.theme
+                objectName: "noteTagsField"
+                Accessible.name: qsTr("쉼표로 구분한 메모 태그")
+                placeholderText: qsTr("프로젝트, 작업")
+                maximumLength: 1024
+                Layout.fillWidth: true
+                onAccepted: if (!inputMethodComposing) tagDialog.accept()
+            }
+        }
+        onAccepted: if (!tagField.inputMethodComposing)
+            root.applyTags(targetId, targetRevision, tagField.text)
+    }
+    MallowConfirmDialog {
+        id: tagFilterDialog
+        objectName: "tagFilterDialog"
+        parent: Overlay.overlay
+        width: Math.min(420, parent.width - 32)
+        theme: root.theme
+        title: qsTr("태그별 메모 보기")
+        message: qsTr("태그 하나를 정확히 입력하세요. 대소문자는 구분하지 않습니다. 빈칸이면 모든 태그를 표시합니다.")
+        confirmationText: qsTr("적용")
+        contentItem: ColumnLayout {
+            spacing: 8
+            MallowLabel {
+                theme: root.theme
+                Layout.fillWidth: true
+                text: tagFilterDialog.message
+            }
+            MallowField {
+                id: tagFilterField
+                theme: root.theme
+                objectName: "tagFilterField"
+                Accessible.name: qsTr("필터할 태그 이름")
+                placeholderText: qsTr("태그 이름")
+                maximumLength: 48
+                Layout.fillWidth: true
+                onAccepted: if (!inputMethodComposing) tagFilterDialog.accept()
+            }
+        }
+        onAccepted: if (!tagFilterField.inputMethodComposing) root.applyTagFilter(tagFilterField.text)
+    }
+    MallowConfirmDialog {
         id: backupDialog
         objectName: "notesBackupDialog"
         parent: Overlay.overlay
@@ -671,6 +772,30 @@ MallowWindow {
                                 onClicked: root.clearSearch()
                             }
                         }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            MallowButton {
+                                theme: root.theme
+                                objectName: "openTagFilter"
+                                text: root.tagFilter.length ? qsTr("태그: %1").arg(root.tagFilter) : qsTr("모든 태그")
+                                Accessible.name: qsTr("태그 필터: %1").arg(root.tagFilter || qsTr("모든 태그"))
+                                Layout.fillWidth: true
+                                enabled: root.host.notesAvailable
+                                onClicked: {
+                                    tagFilterField.text = root.tagFilter
+                                    tagFilterDialog.open()
+                                }
+                            }
+                            MallowButton {
+                                theme: root.theme
+                                objectName: "clearTagFilter"
+                                visible: root.tagFilter.length > 0
+                                text: qsTr("해제")
+                                Accessible.name: qsTr("태그 필터 해제")
+                                onClicked: root.applyTagFilter("")
+                            }
+                        }
                         MallowPageMotion {
                             id: listMotion
                             objectName: "notesListMotion"
@@ -736,6 +861,7 @@ MallowWindow {
                                 text: modelData.title.trim() || qsTr("제목 없음")
                                 primary: root.selected && root.noteId === modelData.id
                                 Accessible.description: (pinned ? qsTr("고정됨 · ") : "") + qsTr("수정 %1").arg(updatedText)
+                                    + (modelData.tags ? qsTr(" · 태그: %1").arg(modelData.tags) : "")
                                 onClicked: root.selectNote(modelData.id)
                                 contentItem: ColumnLayout {
                                     spacing: 2
@@ -750,7 +876,7 @@ MallowWindow {
                                     Text {
                                         objectName: "noteDate_" + entry.modelData.id
                                         textFormat: Text.PlainText
-                                        text: entry.updatedText
+                                        text: entry.updatedText + (entry.modelData.tags ? " · " + entry.modelData.tags : "")
                                         font.family: entry.font.family
                                         font.pixelSize: root.theme.caption
                                         color: entry.primary ? root.theme.onAccent : root.theme.muted
@@ -767,7 +893,7 @@ MallowWindow {
                             visible: searchDelay.running || root.listError.length > 0 || root.entries.length === 0
                             text: searchDelay.running ? qsTr("검색 중…")
                                   : root.listError.length > 0 ? root.listError
-                                  : searchField.text.length > 0 ? qsTr("검색 결과가 없습니다.")
+                                  : searchField.text.length > 0 || root.tagFilter.length > 0 ? qsTr("검색 결과가 없습니다.")
                                   : root.trashView ? qsTr("휴지통이 비어 있습니다.") : qsTr("메모가 없습니다.")
                         }
                         // An unsaved new note has no list row to return through.
@@ -827,6 +953,22 @@ MallowWindow {
                             Accessible.name: qsTr("메모 제목")
                             Layout.fillWidth: true
                             onTextChanged: root.scheduleDraft()
+                        }
+                        MallowButton {
+                            theme: root.theme
+                            objectName: "editNoteTags"
+                            visible: root.selected && root.noteId.length > 0 && !root.noteTrashed
+                            enabled: root.host.notesAvailable && !root.dirty && !root.composing
+                            text: root.noteTags.length ? qsTr("태그: %1").arg(root.noteTags) : qsTr("태그 추가")
+                            Accessible.name: qsTr("메모 태그 편집: %1").arg(root.noteTags || qsTr("없음"))
+                            Layout.fillWidth: true
+                            onClicked: root.beginTagEdit()
+                        }
+                        MallowLabel {
+                            theme: root.theme
+                            visible: root.selected && root.noteTrashed && root.noteTags.length > 0
+                            text: qsTr("태그: %1").arg(root.noteTags)
+                            Layout.fillWidth: true
                         }
                         RowLayout {
                             visible: root.selected && !root.bodySearchOpen

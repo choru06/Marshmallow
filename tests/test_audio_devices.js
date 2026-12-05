@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: MIT
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const { test } = require('node:test');
+const source = fs.readFileSync(path.join(__dirname, '../companion-shell/AudioDeviceLogic.js'), 'utf8');
+const logic = vm.runInNewContext(source.replace(/^\.pragma library\s*$/m, '')
+    + '\n({deviceCandidates, hardwareDevices, playbackStreams, isVirtual, deviceLabel, deviceKind, kindText,'
+    + ' kindSymbol, streamLabel, streamIconKeys, percent})');
+
+// Arrays made inside the vm context have another Array prototype.
+const plain = value => JSON.parse(JSON.stringify(value));
+const node = (id, fields = {}) => Object.assign({id, name: '', description: '', nickname: '', isSink: true,
+    isStream: false, ready: true, properties: {}, audio: {volume: 0.5, muted: false}}, fields);
+
+test('only real devices are listed, before and after binding', () => {
+    const nodes = [
+        node(1, {name: 'alsa_output.pci.analog-stereo'}),
+        node(2, {name: 'alsa_output.pci.analog-stereo', properties: {'media.class': 'Audio/Sink', 'device.api': 'alsa'}}),
+        node(3, {name: 'null', properties: {'media.class': 'Audio/Sink', 'factory.name': 'support.null-audio-sink'}}),
+        node(4, {name: 'alsa_output.pci.analog-stereo.monitor', isSink: false}),
+        node(5, {name: 'filter', properties: {'media.class': 'Audio/Sink', 'device.api': 'alsa', 'node.virtual': 'true'}}),
+        node(6, {name: 'src', isSink: false, properties: {'media.class': 'Audio/Source/Virtual'}}),
+        node(7, {name: 'duplex', properties: {'media.class': 'Audio/Duplex', 'device.api': 'alsa'}}),
+        node(8, {name: 'stream', isStream: true}),
+        node(9, {name: 'video', audio: null}),
+        node(0, {name: 'bad id'}),
+        null,
+    ];
+    assert.deepEqual(plain(logic.hardwareDevices(nodes, true).map(n => n.id)), [1, 2]);
+    assert.deepEqual(plain(logic.hardwareDevices(nodes, false).map(n => n.id)), []);
+    assert.deepEqual(plain(logic.deviceCandidates(nodes).map(n => n.id)), [1, 2, 3, 4, 5, 6, 7]);
+    assert.deepEqual(plain(logic.hardwareDevices(null, true)), []);
+});
+
+test('playback streams exclude capture and monitor streams', () => {
+    const nodes = [
+        node(1, {isStream: true, isSink: false}),
+        node(2, {isStream: true, isSink: false, properties: {'media.class': 'Stream/Output/Audio'}}),
+        node(3, {isStream: true, isSink: true, properties: {'media.class': 'Stream/Input/Audio'}}),
+        node(4, {isStream: true, isSink: false, properties: {'media.class': 'Stream/Output/Audio', 'stream.monitor': true}}),
+        node(5, {isStream: true, isSink: false, audio: null}),
+    ];
+    assert.deepEqual(plain(logic.playbackStreams(nodes).map(n => n.id)), [1, 2]);
+});
+
+test('device kinds come from bound properties or the node name', () => {
+    assert.equal(logic.deviceKind(node(1, {name: 'bluez_output.AA.1'}), true), 'bluetooth');
+    assert.equal(logic.deviceKind(node(1, {properties: {'device.bus': 'bluetooth'}}), false), 'bluetooth');
+    assert.equal(logic.deviceKind(node(1, {name: 'alsa_output.pci.hdmi-stereo'}), true), 'display');
+    assert.equal(logic.deviceKind(node(1, {name: 'alsa_input.pci.hdmi-stereo', isSink: false}), false), 'microphone');
+    assert.equal(logic.deviceKind(node(1, {properties: {'device.form-factor': 'headphone'}}), true), 'headphones');
+    assert.equal(logic.deviceKind(node(1, {description: 'USB 헤드셋'}), false), 'headphones');
+    assert.equal(logic.deviceKind(node(1, {name: 'alsa_output.pci.analog-stereo'}), true), 'speaker');
+    assert.equal(logic.kindText('headphones', true), '헤드폰');
+    assert.equal(logic.kindText('headphones', false), '헤드셋');
+    assert.equal(logic.kindSymbol('headphones', true), 'speaker');
+    assert.equal(logic.kindSymbol('display', true), 'display');
+});
+
+test('labels prefer readable names and never come out empty', () => {
+    assert.equal(logic.deviceLabel(node(1, {description: '  내장   스피커 ', name: 'alsa'})), '내장 스피커');
+    assert.equal(logic.deviceLabel(node(1, {nickname: 'HDA', name: 'alsa'})), 'HDA');
+    assert.equal(logic.deviceLabel(node(7)), '장치 7');
+    const stream = node(3, {name: 'Firefox-raw', properties: {'application.name': 'Firefox', 'media.name': '노래'}});
+    assert.equal(logic.streamLabel(stream), 'Firefox');
+    assert.equal(logic.streamLabel(node(3)), '알 수 없는 앱');
+});
+
+test('icon keys are desktop identities, most specific first', () => {
+    const stream = node(3, {properties: {'pipewire.access.portal.app_id': 'org.mozilla.firefox',
+        'application.icon-name': 'firefox', 'application.process.binary': '/usr/bin/firefox', 'application.name': 'Firefox'}});
+    assert.deepEqual(plain(logic.streamIconKeys(stream)), ['org.mozilla.firefox', 'firefox']);
+    assert.deepEqual(plain(logic.streamIconKeys(node(3, {properties: {'application.id': 'org.gnome.Music.desktop'}}))), ['org.gnome.music']);
+});
+
+test('a level is read only from a bound node', () => {
+    assert.equal(logic.percent(node(1, {audio: {volume: 0.456}})), 46);
+    assert.equal(logic.percent(node(1, {ready: false})), -1);
+    assert.equal(logic.percent(node(1, {audio: {volume: NaN}})), -1);
+    assert.equal(logic.percent(node(1, {audio: null})), -1);
+    assert.equal(logic.percent(null), -1);
+});

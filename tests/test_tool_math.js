@@ -396,6 +396,49 @@ test("HSL fields accept the degree and percent signs they are labelled with (P21
     assert.equal(math.hslColor("120deg", " 50 %", "50％").hex, math.hslColor("120", "50", "50").hex);
     assert.equal(math.hslColor("120%", "50", "50"), null);
 });
+test("direct percentage scales both original pixel axes and reports rounding", () => {
+    for (const [w,h,scale,text,ratio,rounded] of [
+        [1920,1080,50,"960 × 540","16:9",false],
+        [3840,2160,25,"960 × 540","16:9",false],
+        [1080,1920,125,"1350 × 2400","9:16",false],
+        [3,5,50,"2 × 3","3:5",true],
+        [3,5,33.3,"1 × 2","3:5",true],
+        [1,1,50,"1 × 1","1:1",true],
+        ["１,９２０","1080","１２．５％","240 × 135","16:9",false],
+        [10000000,10000000,100,"10000000 × 10000000","1:1",false],
+        [10000000,10000000,0.00001,"1 × 1","1:1",false]
+    ]) {
+        const result = math.scaleSize(w,h,scale);
+        assert.equal(result.ok,true, String(scale));
+        assert.equal(result.text,text);
+        assert.equal(result.ratio,ratio);
+        assert.equal(result.rounded,rounded);
+    }
+    assert.equal(math.scaleSize(3,5,50).exact,"1.5 × 2.5");
+    // A decimal percentage whose exact product ends in .5 must round up, as
+    // the detail line says; the float product falls just below it.
+    for (const [w,scale,expected] of [[125,129.2,162],[375,9.2,35],[250,128.2,321]]) {
+        const result = math.scaleSize(w,w,scale);
+        assert.equal(result.width,expected,w + " × " + scale + "%");
+        assert.equal(result.height,expected);
+    }
+    assert.equal(math.scaleSize(125,125,129.2).exact,"161.5 × 161.5");
+    assert.equal(math.scaleSize(1080,1920,125).scale,"125");
+    assert.equal(math.scaleSize(10000000,10000000,0.00001).scale,"0.00001");
+});
+test("direct percentage rejects invalid dimensions, nonpositive and out-of-range results", () => {
+    for (const args of [[0,1,50],[1,1,49],[1,1,0],[1,1,-1],[1,1,""],[1,1,"25%%"],
+        [1,1,"1e-999"],[1,1,"Infinity"],[10000000,1,101],[1,10000000,101],
+        [1.5,2,100],[10000001,1,50],[1,1,1000000001]]) {
+        assert.equal(math.scaleSize(...args).ok,false,String(args));
+    }
+});
+test("percentage scaling uses the original dimensions, without intermediate axis rounding", () => {
+    const result = math.scaleSize(3,100,50);
+    assert.equal(result.ok,true);
+    assert.equal(result.text,"2 × 50");
+    assert.equal(result.exact,"1.5 × 50");
+});
 test("opaque color codes can be pasted from all three copied formats", () => {
     for (const hex of ["#123456", "#000000", "#FFFFFF", "#FF0000", "#008580", "#AABBCC"]) {
         const source = math.color(hex);
