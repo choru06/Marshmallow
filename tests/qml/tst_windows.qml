@@ -115,7 +115,7 @@ Item {
             tryVerify(() => focused("windowActivate-b"));
             keyClick(Qt.Key_Return);
             compare(lastCall().argument, "b");
-            windowState.windows = [{...a,active:false},{...b,active:true,minimized:false}];
+            windowState.windows = [Object.assign({}, a, {active:false}), Object.assign({}, b, {active:true,minimized:false})];
             tryCompare(part("windowCard-b"), "current", true);
             compare(part("windowCard-a").current, false);
             compare(part("windowStatus-b").visible, false);
