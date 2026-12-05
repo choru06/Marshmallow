@@ -59,7 +59,7 @@ UI 연결 시 실패/종료에서 스냅샷을 폐기한다.
 
 독립 셸의 Alt+Tab 전환기는 열릴 때 최근 사용 순서를 고정한다. 선택한 창이 닫히거나 앱 식별자가 바뀌면 다른 창을 자동 선택하지 않고, 다음 Tab/방향키 또는 카드 선택을 기다린다. 확정할 때는 현재 창 목록과 활성 상태를 다시 확인한다. 창 제어 권한이 사라지거나 연결/세션 세대가 바뀌면 선택과 최근 사용 순서를 폐기하며, 새 연결에 이전 단축키의 확정을 전달하지 않는다. 실제 컴포지터의 키 입력과 포커스 검증은 별도이다.
 
-창 전환기는 출력의 논리 크기와 글자 크기에 맞춰 패널과 카드를 조절한다. 일반 화면에서는 기존 카드 크기를 유지하고, 좁거나 짧은 화면에서는 아이콘과 장식을 먼저 줄여 창 제목과 조작 영역을 남긴다. 공간이 충분하면 선택 위치(예: 2/8)를 제목 앞에 표시하고, 회전·배율 변경 후에도 선택한 카드를 목록 안에 유지한다. 다시 열 때 이전 스크롤 위치가 아니라 현재 선택을 보여 주고, 여백은 48px 조작 영역을 침범하지 않는 범위로 제한한다. `tests/shell_components.py --suite native_switcher --require-runtime`은 실제 Qt 부품의 가로·세로 출력, 큰 글자, 선택 스크롤·키보드·카드 클릭을 검사한다. 레이어 셸의 입력 마스크와 실제 컴포지터 검증은 별도이다.
+창 전환기는 출력의 논리 크기와 글자 크기에 맞춰 패널과 카드를 조절한다. 일반 화면에서는 기존 카드 크기를 유지하고, 좁거나 짧은 화면에서는 아이콘과 장식을 먼저 줄여 창 제목과 조작 영역을 남긴다. 공간이 충분하면 선택 위치(예: 2/8)를 제목 앞에 표시하고, 회전·배율 변경 후에도 선택한 카드를 목록 안에 유지한다. 다시 열 때 이전 스크롤 위치가 아니라 현재 선택을 보여 주고, 여백은 48px 조작 영역을 침범하지 않는 범위로 제한한다. `tests/shell_components.py --suite native_switcher --require-runtime`은 실제 Qt 부품의 가로·세로 출력, 큰 글자, 선택 스크롤·키보드·카드 클릭을 검사한다. 현재 창은 충분한 공간에서는 별도 배지로, 좁은 화면이나 큰 글자에서는 제목의 ‘지금’ 표시로 구분한다. 배지와 아이콘·제목 영역은 겹치지 않도록 분리한다. 레이어 셸의 입력 마스크와 실제 컴포지터 검증은 별도이다.
 
 ## 검증
 
@@ -147,7 +147,7 @@ Wayfire list-methods의 실제 객체 응답(`{"methods":[...]}`)을 검증하�
 
 ## 독립 세션 잠금
 
-KWin에서는 이미 실행 중인 org.freedesktop.ScreenSaver 서비스의 D-Bus 고유 소유자와 PID를 확인하고 logind에서 현재 활성 로컬 로그인 세션에 속하는 경우만 사용한다. 고유 소유자에 직접 Lock/GetActive를 호출하며 절전 직전 소유자·세션·GetActive를 다시 확인한다. 사용자 systemd 서비스 등 세션 소속을 확인할 수 없는 잠금 서비스는 자동 사용하지 않는다(지원되는 세션에서 명시적으로 swaylock 선택 가능). 이는 관측 기반 확인이며 마지막 확인과 절전 사이의 경합을 원자적으로 막지는 못한다. Wayfire/Labwc/Hyprland/Niri는 swaylock이 설치돼 있으면 일반 잠금에서 --daemonize로 잠금을 요청한다(ext-session-lock-v1 실제 지원 필요). MARSHMALLOW_LOCKER=swaylock으로 명시 선택 가능하나 세션에서 반드시 테스트한다. 임의 명령 문자열, 가짜 QML 잠금 화면, 자동 로그아웃/재부팅/종료를 제공하지 않는다. 잠금은 실제 장치에서 외부 화면/절전 복귀/PAM 인증까지 검증해야 하며 capability는 설치 가능성만 의미한다.
+KWin에서는 이미 실행 중인 org.freedesktop.ScreenSaver 서비스의 D-Bus 고유 소유자와 PID를 확인하고 logind에서 현재 활성 로컬 로그인 세션에 속하는 경우만 사용한다. 고유 소유자에 직접 Lock/GetActive를 호출하며 절전 직전 소유자·세션·GetActive를 다시 확인한다. 사용자 systemd 서비스 등 세션 소속을 확인할 수 없는 잠금 서비스는 자동 사용하지 않는다(지원되는 세션에서 명시적으로 swaylock 선택 가능). 이는 관측 기반 확인이며 마지막 확인과 절전 사이의 경합을 원자적으로 막지는 못한다. Wayfire/Labwc/Hyprland/Niri는 swaylock이 설치돼 있으면 일반 잠금에서 --daemonize로 잠금을 요청한다(ext-session-lock-v1 실제 지원 필요). MARSHMALLOW_LOCKER=swaylock으로 명시 선택 가능하나 세션에서 반드시 테스트한다. 임의 명령 문자열, 입력만 가리는 가짜 QML 덮개, 자동 로그아웃/재부팅/종료를 제공하지 않는다. 셸이 직접 그리는 잠금 화면은 compositor의 ext-session-lock-v1을 쓰는 아래의 선택 기능뿐이다. 잠금은 실제 장치에서 외부 화면/절전 복귀/PAM 인증까지 검증해야 하며 capability는 설치 가능성만 의미한다.
 
 KWin 독립 세션에서 기존 PairingPanel을 재활용한다. KWin Scripting D-Bus 및 dbus-python/PyGObject 의존성이 확인된 경우만 두 창 나란히 UI를 제공한다. KWin 버전별 출력/데스크톱 API, 창 크기 승인, 복원/rollback 경로의 실제 검증이 필요하다. 기존 KDE 단축키 호출은 독립 모드에서 계속 차단한다.
 
@@ -174,7 +174,7 @@ The resident system-bus thread accepts bounded, typed device-action requests for
 
 무선 제어 CI에는 새 private dbus-daemon을 시작하는 모의 NetworkManager 왕복 테스트를 포함한다. 실제 사용자 system bus나 하드웨어를 건드리지 않는다. 차단/거부/만료/이미 적용된 상태 및 소프트웨어 스위치와 하드웨어 상태의 차이를 검증한다.
 
-저장된 Wi-Fi 프로필 활성화 및 페어링된 BlueZ 장치 연결/해제를 native D-Bus로 수행한다. 중복 이름/주소는 거절하며, GetSecrets·신규 연결 저장·페어링을 수행하지 않는다. UI는 connectionControl capability를 확인한다. 실제 활성화 상태를 확인하고 실패 시 CLI로 자동 재시도하지 않는다. Wi-Fi 프로필 목록은 현재 기존 bridge를 유지한다. 다중 Wi-Fi 환경에서 다른 연결이 대표 상태가 되면 보수적으로 미확인 처리한다.
+저장된 Wi-Fi 프로필 활성화 및 페어링된 BlueZ 장치 연결/해제를 native D-Bus로 수행한다. 중복 이름/주소는 거절하며, GetSecrets를 수행하지 않는다. 새 블루투스 기기 페어링은 아래 별도 작업자가 맡는다. 신규 연결 저장은 아래의 암호 Wi-Fi 연결 한 경우뿐이다. UI는 connectionControl capability를 확인한다. 실제 활성화 상태를 확인하고 실패 시 CLI로 자동 재시도하지 않는다. Wi-Fi 프로필 목록은 현재 기존 bridge를 유지한다. 다중 Wi-Fi 환경에서 다른 연결이 대표 상태가 되면 보수적으로 미확인 처리한다.
 
 독립 모드의 밝기 조회는 sysfs의 backlight metadata를 직접 읽고 firmware/platform/raw 우선순위를 적용한다. logind Session.SetBrightness는 호출 프로세스의 세션에만 요청하며 5% 하한과 실제 커널 값 확인을 유지한다. 권한 거절/미확인 후 다른 도구로 재실행하지 않는다. sysfs가 없을 때 기존 brightnessctl 경로를 유지한다. Plasma의 DND 조회는 독립 모드에서 제거했다.
 
@@ -184,7 +184,28 @@ The resident system-bus thread accepts bounded, typed device-action requests for
 
 독립 모드의 PipeWire 상태/추적기는 출력별 인스턴스 대신 공통 인스턴스를 우선 사용한다. 볼륨과 음소거 요청은 native QML audio 속성으로 전달하고 같은 sink의 관측값을 제한 시간 동안 확인한다(서버의 별도 ACK는 아니다). 요청 후 CLI 재시도는 없다. BlueZ 목록이 살아 있으면 bt-list는 새 프로세스를 시작하지 않으며, Wi-Fi 이벤트가 살아 있으면 idle glance Python 호출을 생략한다. 전체 조회에서는 live sound의 wpctl 호출도 생략한다. 실제 CPU/메모리 절감량은 아직 측정 전이다.
 
+#### 저장되지 않은 암호 Wi-Fi 연결
+
+제어 센터의 **주변 Wi-Fi 찾기** 결과에서 저장된 프로필이 없는 개인용 보안(WPA/WPA2/WPA3-Personal) 네트워크를 누르면, 독립 세션에서는 KDE 설정으로 넘기지 않고 목록 아래에 암호 입력 칸을 연다. 입력은 가려서 표시하고 **보기/숨김**으로 바꿀 수 있으며, Enter는 연결, Escape는 취소(누른 네트워크 행으로 포커스 복귀)이다. 8~63바이트(또는 64자리 16진수 PSK)가 아니면 보내지 않고 이유를 표시한다. 같은 이름의 저장된 프로필이 있으면 암호를 묻지 않고 저장된 프로필을 이름으로 활성화한다. 회사·학교용(802.1X), WEP, OWE 등은 "이 보안 방식은 아직 지원하지 않습니다"라고 알리고 연결을 시도하지 않는다. 데몬이 network 레코드에 `joinControl`을 광고하지 않으면(이전 데몬) 행은 기존처럼 비활성화되고, Plasma 경로는 변경하지 않는다.
+
+- 전달 경로: QML의 `joinSecureWifi` → `StandaloneWindowMonitor.sendWifiJoin` → 데몬 stdin의 `device-action` `wifi-join-secure` 한 줄. 암호는 ActionQueue, 명령 인자, pending 설정, ACK·device 레코드, 진단, 로그 어디에도 들어가지 않는다. 쉘이 바쁘면 대기열에 넣지 않고 거절한다. 데몬은 읽은 줄 버퍼를 즉시 0으로 덮고, 요청의 Debug 출력에서 암호를 가리며, 요청 객체가 사라질 때 암호 바이트를 지운다(Rust/JSON 파서 내부 사본까지 보장하지는 않는다).
+- 연결: 데몬은 BSSID와 SSID가 모두 일치하는 AP를 NetworkManager에서 다시 찾고, AP의 WpaFlags/RsnFlags로 `wpa-psk`(PSK, WPA2/WPA3 전환 모드 포함) 또는 `sae`(WPA3 전용)를 정한다. 같은 SSID나 이름의 Wi-Fi 프로필이 이미 있으면 새로 만들지 않는다(`profile-exists`). 장치 StateChanged를 먼저 구독한 뒤 `AddAndActivateConnection`을 한 번 호출한다. 암호는 NetworkManager가 프로필과 함께 저장하며(psk-flags 0), Marshmallow는 어디에도 쓰지 않는다. 새 프로필의 자동 연결은 NetworkManager 기본값(켜짐)을 따른다 — 암호를 직접 입력해 저장한 네트워크는 다시 자동 연결되는 것이 일반적인 기대이기 때문이며, 암호 없는 네트워크 연결이 자동 연결을 끄는 것과는 다르다.
+- 결과: 성공은 활성 연결 State가 activated이고 그 연결이 방금 만든 프로필이며 갱신된 Wi-Fi 이름이 일치할 때만이다. 장치가 FAILED로 바뀌면 사유로 `wrong-password`(NO_SECRETS·SUPPLICANT_DISCONNECT), `auth-timeout`(SUPPLICANT_TIMEOUT), 그 밖은 `join-failed`를 보고한다. 전체 요청은 45초이며 활성화는 그중 35초까지 기다린다(`timeout`). 실패·시간 초과이거나 activated된 연결이 방금 만든 프로필이 아니면 그 프로필을 삭제한다(활성화는 확인됐지만 갱신된 이름만 다른 `unconfirmed`는 연결을 유지한다). 응답이 유실된 경우에는 시작 전에 없던 같은 네트워크 프로필만 찾아 지운다. 삭제하지 못하면 `cleanup-failed`로 따로 알린다. 자동 재시도는 없다. 잘못된 암호·시간 초과는 입력 칸을 유지해 사용자가 직접 다시 시도할 수 있고, 다른 결과는 칸을 닫고 이유를 표시한다.
+- 검증: `wifi_join_tests.rs`의 private dbus-daemon 모의 NetworkManager로 성공, SAE 선택, 저장된 프로필 거절, 잘못된 암호 후 프로필 삭제, 사유 fallback, 삭제 실패, 거부, 미지원 보안, BSSID/이름 불일치, 시간 초과 후 삭제, 그리고 게시되는 레코드·ACK·Debug 출력에 암호가 없음을 확인한다. 실제 AP·드라이버·wpa_supplicant에서 잘못된 암호가 어떤 사유로 보고되는지, SAE 전용 AP 연결은 실기기에서 확인이 필요하다.
+
 격리된 D-Bus 회귀 테스트를 저장된 Wi-Fi 연결, 페어링된 BlueZ 기기 및 전원 프로필까지 확대했다. 실제 서비스 대신 메모리의 fixture만 변경하며 중복 대상/미등록 기기/미지원 전원 프로필은 호출하지 않는지 검증한다.
+
+### 새 블루투스 기기 찾기·페어링
+
+독립 세션 제어 센터의 블루투스 목록에 "새 기기 찾기"가 있다. 데몬(`bt_pairing.rs`)이 bluetooth device 레코드에 `pairingControl`(어댑터가 정확히 하나이고 BlueZ AgentManager1이 있음)을 보고할 때만 보인다. Plasma 세션과 이전 데몬은 바뀌지 않으며 기존 `kcm_bluetooth` 경로를 유지한다. Quickshell.Bluetooth 모듈은 페어링 agent(숫자 확인·표시)를 제공하지 않아 사용하지 않는다.
+
+- 별도 스레드·별도 system bus 연결·별도 요청 큐(`bt-pairing-action`)를 쓴다. 페어링이 진행되는 동안에도 숫자 확인 응답과 취소가 바로 전달되고, 창·무선 요청을 막지 않는다. 첫 요청 전에는 system bus에 연결하지 않는다.
+- 검색: 사용자가 누를 때만 켜진 단일 어댑터에서 `StartDiscovery`를 호출한다. 어댑터를 켜지 않는다(꺼져 있으면 거절). 30초 뒤, "찾기 멈추기", 페어링 시작 전, 목록·제어 센터를 닫을 때(그 화면이 시작한 경우) `StopDiscovery`로 멈춘다. 프로세스가 끝나면 BlueZ가 연결 종료와 함께 검색 세션을 정리한다.
+- 목록: 페어링되지 않았고, 차단되지 않았고, 실제 이름(`Name`, 주소 모양 제외)이 있으며, 이번 검색 중 RSSI로 관측된 기기만 최대 24개 표시한다. 이름 없는 주소뿐인 기기와 이전 검색의 캐시 기기는 숨긴다. 종류(오디오·키보드·마우스·게임패드·휴대폰·컴퓨터)와 신호(강함·보통·약함)는 BlueZ가 알려 줄 때만 표시한다.
+- 페어링: 목록에 있던 기기를 누르면 그 기기 하나에 대해서만 `org.bluez.Agent1`(DisplayYesNo)을 등록하고 `Device1.Pair`를 호출한다. agent는 BlueZ 고유 소유자가 보낸, 대상 기기에 대한 요청에만 답한다. 숫자 확인은 "두 기기에 같은 숫자가 보이나요?"와 6자리 숫자, "취소"/"같은 숫자예요"로 묻고 30초 안에 답이 없으면 거절한다(키보드 포커스는 취소에 먼저 놓인다). 키보드는 입력할 숫자를 표시한다. 이 셸에서 PIN을 입력하는 구형 방식은 지원하지 않는다. 페어링이 끝나면 agent를 해제하고 `Trusted=true`, `Connect`를 차례로 호출한 뒤 BlueZ의 Paired·Trusted·Connected를 다시 읽어 결과를 보고한다(연결만 실패하면 "페어링했지만 연결하지 못했습니다"). 실패 이유는 거절·시간 초과(60초)·이미 페어링됨·취소로 나누어 보여 준다. 자동 재시도는 없다.
+- 기기 지우기: 페어링된 기기 줄의 지우기 버튼은 확인 카드(취소에 포커스)를 거쳐 `Adapter1.RemoveDevice`를 호출하고, 객체가 사라졌는지 확인한다. 페어링된 기기만 대상이 된다.
+
+검증 범위: Rust는 새 private dbus-daemon 위의 메모리 BlueZ fixture(Adapter1·Device1·AgentManager1, fixture가 agent에 숫자 확인/표시를 다시 호출)로 검색 시간 제한, 잡음 숨김, 확인·거절·취소·시간 초과·이미 존재·숫자 표시, trust+connect, 지우기를 검사한다(`private_bus_` 테스트, `--ignored`). QML·JS·모니터 테스트는 상태별 화면과 요청 형식을 검사한다. 실제 BlueZ·어댑터·헤드셋/키보드와의 페어링, 실제 BlueZ의 오류 이름과 시간 동작은 실기기에서 아직 확인하지 않았다.
 
 ### Plasma 전용 helper 경계
 
@@ -202,6 +223,40 @@ The resident system-bus thread accepts bounded, typed device-action requests for
 
 참고: https://man.archlinux.org/man/swaylock.1
 
+### 마시멜로 잠금 화면 (선택)
+
+Plasma의 `org.marshmallow.lockscreen` 디자인(팔레트 그림, 시계·날짜, 날씨 한 줄, 가로·세로 구성)을 독립 세션에서 직접 그리는 잠금 화면이다. 기본값은 계속 swaylock이며, 사용자가 **바탕화면 설정 → 잠금 화면**에서 ‘마시멜로 잠금 화면’을 고를 때만 켜진다(`lockProvider` 설정, `swaylock`/`native`). 같은 화면의 미리 보기 카드와 ‘크게 미리 보기’ 창은 잠그지 않는 일반 창이며, 거기서 입력한 내용은 확인하거나 저장하지 않는다. 켜기 전에 미리 보기로 확인하고, 처음 쓸 때는 아래 복구 방법을 준비한다.
+
+구성: `standalone/LockScreen.qml`(Quickshell `WlSessionLock`·`WlSessionLockSurface`와 `PamContext`), `LockScreenController.qml`(판단 로직, 테스트 대역으로 검사), `LockSurface.qml`(출력마다 한 장, 미리 보기와 공용), `LockRouter.qml`(요청 경로 선택), `LockScreenSettings.qml`, `lock_capability.py`(읽기 전용 확인).
+
+사용 조건(하나라도 없으면 ‘사용할 수 없음’으로 표시하고 swaylock 경로를 그대로 쓴다):
+
+- compositor가 ext-session-lock-v1을 광고한다(`lock_capability.py`가 Wayland registry만 읽어 확인한다). KWin에서는 제공하지 않는다.
+- Quickshell의 `Quickshell.Wayland` 세션 잠금과 `Quickshell.Services.Pam` 모듈을 불러올 수 있다. 불러오지 못하면 Loader가 실패하고 잠금 요청은 swaylock으로 간다.
+- 시스템의 `/etc/pam.d/swaylock` 또는 `/etc/pam.d/login`이 읽을 수 있는 파일로 있다. 이 순서로 고른다. swaylock 패키지의 정책(배포판에서 보통 `auth include login`)을 먼저 쓰고, 없으면 Quickshell의 기본값이기도 한 `login`을 쓴다. 저장소는 PAM 정책 파일을 배포하지 않고 `/etc`에 쓰지 않는다. `PamContext.configDirectory`는 `/etc/pam.d`로 고정한다(Linux-PAM은 지정한 디렉터리 안에서만 `include`를 찾으므로 저장소의 자체 파일은 배포판 정책을 따를 수 없다). PamContext는 별도 하위 프로세스에서 `pam_authenticate`만 호출한다. `pam_faillock` 같은 배포판 정책의 잠금·지연은 그대로 적용된다.
+
+안전 규칙:
+
+- 잠금 요청만으로는 잠겼다고 보지 않는다. compositor가 확인한 `WlSessionLock.secure`만 ‘잠김’(`secure`)이다. 요청 중은 `pending`, 그 밖은 `unlocked`/`unavailable`이다.
+- 잠금 해제는 PAM 성공(`PamResult.Success`)과 logind의 이 세션 Unlock 신호(`loginctl unlock-session`)에서만 일어난다. 틀린 비밀번호, `MaxTries`, PAM 오류, 알 수 없는 결과, 모듈 예외, 응답 없음(60초) 모두 잠금을 유지한다. 세 번째 실패부터 2초에서 시작해 두 배씩, 최대 30초 동안 입력을 기다리게 한다.
+- 비밀번호는 입력란에만 있다가 PAM이 물을 때 `respond()`로 넘기고 같은 단계에서 입력란을 비운다. 다른 속성에 복사하거나 로그·파일에 남기지 않는다(JS 문자열의 메모리 해제 시점은 엔진이 정하므로 즉시 덮어쓰기는 보장하지 않는다).
+- 잠금 화면에는 시계·날짜·날씨 요약·사용자 이름만 표시한다. 알림, 미디어 제목, 창 제목은 잠금 표면에 전달하지 않는다.
+- ext-session-lock에서는 화면을 잠그고 유지하는 주체가 compositor다. 셸 프로세스가 죽거나 QML 오류로 잠금 표면이 깨져도 화면은 잠긴 채(빈 화면일 수 있음)로 남고 풀리지 않는다. Quickshell도 잠금 객체가 해제 없이 사라지면 잠금을 유지한다.
+- compositor가 잠금을 거절하면(지원 없음, 다른 잠금 도구가 이미 잠금) 해제로 보지 않고, 사용자가 요청한 잠금은 기존 swaylock 명령으로 다시 시도한다.
+
+요청 경로: 제어 센터의 잠금·절전, Super+Shift+L(`lockScreen` IPC), logind의 Lock 신호(`loginctl lock-session`)가 모두 `LockRouter`를 거친다. 마시멜로 잠금이 선택되고 사용 가능할 때만 이를 쓰고, 그 밖의 경우 기존 bridge(swaylock) 경로를 바꾸지 않고 쓴다. 절전은 잠금이 `secure`가 된 뒤에만 `bridge.py session suspend-locked`를 호출하며, bridge는 관리 세션·절전 권한을 다시 확인하고 Suspend 직전에 `qs ipc ... call marshmallow lockState`가 `secure`인지 두 번 확인한다. 8초 안에 확인되지 않으면 절전하지 않고 잠금 요청은 그대로 둔다. 셸 IPC에는 `lockState`, `lockForSleep`만 있으며 잠금 해제 IPC는 없다.
+
+외부 절전 요청 전 잠금(`--sleep-guard`, `sleep_guard.py`)은 먼저 `lockForSleep`을 호출해 마시멜로 잠금이 선택돼 있으면 3초 예산 안에서 `lockState`가 `secure`가 될 때까지 기다린다. 선택돼 있지 않거나 셸이 응답하지 않으면 기존 swaylock 경로를 그대로 쓴다. 대기 중인 마시멜로 잠금과 swaylock을 동시에 시작하지 않는다. Rust 실험 감시기(`--native-sleep-guard`)는 아직 swaylock만 사용한다. 마시멜로 잠금이 이미 잠근 상태라면 compositor가 두 번째 잠금을 거절하므로 그 감시기는 `lock-unconfirmed`를 기록하지만 화면은 잠긴 채다.
+
+#### 문제가 생겼을 때 복구
+
+1. Ctrl+Alt+F3 등으로 다른 TTY에 같은 사용자로 로그인한다.
+2. `loginctl list-sessions`로 그래픽 세션 ID를 확인하고 `loginctl unlock-session <ID>`를 실행한다. 셸과 Rust 데몬이 살아 있으면 logind의 Unlock 신호를 받아 마시멜로 잠금을 해제한다(신호는 고정한 logind 소유자의 이 세션 객체에서 온 것만 받는다). KDE·GNOME 잠금 화면과 같은 방식이며, 같은 사용자 권한의 프로그램도 이 방법으로 해제할 수 있다는 점은 그 잠금 화면들과 같다.
+3. 셸이 이미 죽어 잠금 표면이 없다면 Unlock 신호를 받을 주체가 없다. compositor가 새 잠금 클라이언트를 허용하는 경우 그 Wayland 디스플레이에 swaylock을 실행해(`WAYLAND_DISPLAY=wayland-1 swaylock`, 이름은 `ls $XDG_RUNTIME_DIR`로 확인) 비밀번호로 해제한다. Hyprland는 먼저 `hyprctl --instance 0 keyword misc:allow_session_lock_restore 1`이 필요할 수 있다. 그래도 안 되면 `loginctl terminate-session <ID>`로 세션을 끝내고 다시 로그인한다(저장하지 않은 작업은 잃는다).
+4. 다시 로그인한 뒤 잠금 방식을 ‘기본 잠금(swaylock)’으로 되돌리거나, 설정 파일(`~/.config/marshmallow-touch.json`)의 `"lockProvider"`를 `"swaylock"`으로 바꾼다.
+
+검증 범위: 판단 로직과 화면 동작은 `tests/qml/tst_lock_screen.qml`(WlSessionLock·PamContext 대역), `tests/test_standalone_logic.js`, `tests/test_native_lock.py`, `tests/test_sleep_guard.py`로 검사한다. 실제 compositor의 잠금 확인, 실제 PAM 인증(비밀번호·faillock·지문 등 추가 질문), 다중 출력·핫플러그, 절전 복귀, 가상 키보드는 실기기에서 확인해야 한다.
+
 ## XDG Screenshot Portal 실험 모드
 
 독립 세션에서 `MARSHMALLOW_CAPTURE_BACKEND=portal sh companion-shell/standalone/start.sh --run`으로 시작하면 Spectacle 또는 grim/slurp 대신 XDG Screenshot Portal(version 2 이상)의 대화형 캡처를 사용한다. 실행 중인 Portal과 Python PyGObject(Gio)가 필요하며 자동 활성화하지 않는다. 제어 센터의 캡처 화면에서 시스템 캡처 창을 선택한다. Portal의 interactive는 힌트이며 실제 범위·포인터 선택 지원은 backend에 따라 다르다. 기존 full/current/region/window 요청은 Portal 모드에서 거절하며 기존 단축키의 의미를 바꾸지 않는다. 명시적으로 `qs ipc --path /absolute/path/to/companion-shell/shell.qml call marshmallow capture portal`로 호출할 수 있다. 기존 모드를 쓰려면 환경변수를 해제하고 다시 시작한다. 취소/거절/실패 시 다른 도구로 자동 재시도하지 않는다. 반환된 단일 로컬 PNG를 최대 256 MiB로 제한하여 기존 비공개 캡처 저장 위치에 복사하고 Portal 원본은 수정하거나 삭제하지 않는다. 실제 GUI 및 backend별 캡처 동작은 실기기에서 검증해야 한다.
@@ -217,3 +272,14 @@ The resident system-bus thread accepts bounded, typed device-action requests for
 `MARSHMALLOW_STANDALONE=1`은 `XDG_CURRENT_DESKTOP`의 KDE/Plasma 문자열보다 우선한다. 독립 KWin이나 이전 데스크톱 환경 변수가 남은 세션에서도 Plasma 연동용 `org.marshmallow.Shell` D-Bus 호환 sidecar(`--shell-bus`)를 실행하지 않는다. 독립 프로필의 `qs ipc --path ...` 경로와 Rust 창·기기 스트림은 유지한다. 공용 `start.sh --check`/`--dry-run`은 독립 모드에서 필수 파일/명령과 Rust 데몬 존재만 확인하며 Plasma용 capabilities 조회를 실행하지 않는다. 실제 연결 확인은 `standalone/start.sh --probe`를 사용한다. 공용 `--restart`는 경로가 같은 다른 로그인 세션의 셸을 종료할 수 있으므로 독립 모드에서는 거절한다. 현재 관리 세션을 안전하게 종료한 뒤 다시 시작한다. Plasma 모드의 점검/재시작/호환 sidecar 동작은 유지한다. 이 경계는 사용자 D-Bus 전체나 다른 외부 서비스의 격리를 보장하지 않는다.
 
 독립 세션의 CPU/RAM 사용량은 Rust 데몬이 /proc을 5초 간격으로 읽어 공유 device 이벤트로 전달한다. 30초 서비스 진단과 독립적으로 처리하며 값이 바뀐 경우에만 발행한다. 첫 CPU 표본, 개별 카운터 감소·카운터 수 변경 및 읽기 오류는 미확인으로 표시하고 다음 정상 구간에서 복구한다. 전용 사용량 이벤트가 실패하면 이전 진단의 값으로 되돌리지 않는다. 구형 데몬의 중첩 진단 필드 및 기존 fallback은 전용 이벤트가 없는 경우 유지한다. 실제 갱신 지연·유휴 부하는 실기기 측정이 필요하다.
+
+## 독립 세션 polkit 인증 에이전트
+
+독립 세션(`MARSHMALLOW_STANDALONE=1`)에는 polkit 인증 에이전트를 띄우는 데스크톱 환경이 없어 관리자 권한이 필요한 작업이 묻지 않고 실패했다. 이제 `shell.qml`의 `standalone/PolkitAgentGate.qml`이 독립 모드에서만 Quickshell 0.3.2의 `Quickshell.Services.Polkit` `PolkitAgent`(`standalone/PolkitAgentHost.qml`)를 실행 중에 만든다. Plasma 세션에서는 polkit-kde-agent가 담당하므로 등록하지 않는다. Polkit 모듈이 없는 Quickshell에서는 경고 한 줄만 남기고 셸은 그대로 시작한다. polkit이 없거나 다른 에이전트가 이미 세션에 등록돼 있으면 등록되지 않은 채 조용히 지나가며(5초 뒤 정보 로그 한 줄) 대화 상자를 띄우지 않는다.
+
+- 요청이 오면 사용 중인 출력에 Overlay 레이어 전체 화면 창을 열고, 요청이 살아 있는 동안만 키보드를 독점(`WlrKeyboardFocus.Exclusive`)한다. 카드는 `MaterialSurface`·`TouchButton`·`ToolField`와 `sheet` 모션(움직임 줄이기 포함)을 그대로 쓴다.
+- 작업 설명(polkit 메시지, 비어 있으면 기본 문구), 인증할 계정(전체 이름과 계정 이름, 둘 이상이면 `다른 계정`), 암호 입력란, PAM 보조·오류 메시지, `취소`·`확인`을 보여 준다. 입력란에 바로 초점이 가고 `Enter`는 제출, `Esc`는 취소한다. 세로 화면(폭 400 미만)에서는 `확인`을 위에 두고 버튼을 한 열로 쌓으며, 낮은 가로 화면에서는 카드 안을 스크롤한다.
+- 틀린 암호는 `암호가 맞지 않습니다. 다시 입력해 주세요.`를 알림 역할로 보여 주고 같은 요청에서 다시 입력하게 한다(Quickshell이 실패 후 세션을 다시 연다).
+- 응답은 `AuthFlow.submit()`으로만 넘긴다. 로그로 남기거나 속성에 보관하지 않고, 제출·실패·취소·완료·대화 상자 닫힘·새 요청 때마다 입력란을 비운다. 입력란은 민감 정보 힌트로 예측 입력을 끈다.
+
+화면 문구 판단(`PolkitLogic.js`)은 `node --test tests/test_polkit_logic.js`, 대화 상자와 독립 모드 게이트는 가짜 `AuthFlow`로 `tests/qml/tst_polkit.qml`에서 검사한다. 이는 오프스크린 대역 검사이며 실제 polkit 요청, PAM 인증, 레이어 셸 키보드 독점과 다른 에이전트와의 경합은 중첩 독립 세션이나 실기기에서 `pkexec true` 등으로 따로 확인해야 한다.

@@ -249,7 +249,8 @@ Scope {
                 theme: switcher.theme
                 surfaceRole: "panel"
                 readonly property var metrics: Layout.metrics(window.width, window.height,
-                    switcher.theme.typeScale.body, switcher.theme.typeScale.control, switcher.rows.length)
+                    switcher.theme.typeScale.body, switcher.theme.typeScale.control, switcher.rows.length,
+                    switcher.theme.typeScale.caption)
                 readonly property real pad: metrics.pad
                 readonly property real cardWidth: metrics.cardWidth
                 readonly property real cardHeight: metrics.cardHeight
@@ -401,7 +402,9 @@ Scope {
                             antialiasing: true
                         }
                         Column {
+                            objectName: "nativeSwitcherCardContent"
                             anchors.centerIn: parent
+                            anchors.verticalCenterOffset: panel.metrics.badgeBand / 2
                             width: Math.max(0, parent.width - 2 * panel.metrics.cardInset)
                             spacing: panel.metrics.iconGap
                             scale: face.scale
@@ -418,12 +421,13 @@ Scope {
                                 smooth: true
                             }
                             Text {
+                                objectName: "nativeSwitcherCardTitle"
                                 width: parent.width
                                 height: Math.min(implicitHeight, panel.metrics.titleHeight)
                                 clip: true
                                 horizontalAlignment: Text.AlignHCenter
                                 verticalAlignment: Text.AlignVCenter
-                                text: card.modelData.title
+                                text: Layout.cardTitle(card.modelData.title, card.modelData.active, panel.metrics.showBadge)
                                 textFormat: Text.PlainText
                                 wrapMode: Text.Wrap
                                 maximumLineCount: panel.metrics.titleLines
@@ -442,8 +446,8 @@ Scope {
                             anchors.right: parent.right
                             anchors.margins: 10
                             width: badge.implicitWidth + 14
-                            height: 22
-                            radius: 11
+                            height: panel.metrics.badgeHeight
+                            radius: height / 2
                             color: switcher.theme.berry
                             scale: face.scale
                             Text {

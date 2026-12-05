@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: MIT
+.pragma library
+
+// Pure helpers for the control center's audio device and per-app volume lists.
+// Nodes are Quickshell PwNode objects (or plain test objects with the same
+// fields). `properties` is only filled once a node is bound, so every rule
+// that reads it also works while it is still empty.
+
+function props(node) {
+    const value = node && node.properties;
+    return value && typeof value === "object" ? value : {};
+}
+
+function hasProps(node) {
+    return Object.keys(props(node)).length > 0;
+}
+
+function prop(node, keys) {
+    const values = props(node);
+    for (const key of keys) {
+        const value = values[key];
+        if (value !== undefined && value !== null && String(value) !== "") return String(value);
+    }
+    return "";
+}
+
+function truthy(value) {
+    return value === true || value === "true" || value === 1 || value === "1";
+}
+
+// Monitors, null sinks, filter chains and other virtual nodes are not devices
+// a person plugs in. Bound hardware nodes always carry `device.api` (alsa,
+// bluez5, ...); before binding only the name and media class can tell.
+function isVirtual(node) {
+    const name = String((node && node.name) || "");
+    if (/\.monitor$/i.test(name)) return true;
+    const values = props(node);
+    const mediaClass = prop(node, ["media.class"]);
+    if (mediaClass && mediaClass !== "Audio/Sink" && mediaClass !== "Audio/Source") return true;
+    if (truthy(values["node.virtual"]) || truthy(values["stream.monitor"])) return true;
+    if (hasProps(node) && !prop(node, ["device.api"])) return true;
+    return false;
+}
+
+// Non-stream audio nodes, before any virtual-device filtering.
+function deviceCandidates(nodes) {
+    const result = [];
+    if (!nodes) return result;
+    for (let i = 0; i < nodes.length; ++i) {
+        const node = nodes[i];
+        if (node && node.audio && node.isStream === false && Number.isInteger(node.id) && node.id > 0)
+            result.push(node);
+    }
+    return result;
+}
+
+// Real output (`sink === true`) or input devices, in PipeWire's order.
+function hardwareDevices(nodes, sink) {
+    const result = [];
+    if (!nodes) return result;
+    for (let i = 0; i < nodes.length; ++i) {
+        const node = nodes[i];
+        if (!node || !node.audio || node.isStream !== false || node.isSink !== sink) continue;
+        if (!Number.isInteger(node.id) || node.id <= 0 || isVirtual(node)) continue;
+        result.push(node);
+    }
+    return result;
+}
+
+// Playback streams of applications: a stream that sends audio towards a sink.
+function playbackStreams(nodes) {
+    const result = [];
+    if (!nodes) return result;
+    for (let i = 0; i < nodes.length; ++i) {
+        const node = nodes[i];
+        if (!node || !node.audio || node.isStream !== true || node.isSink !== false) continue;
+        if (!Number.isInteger(node.id) || node.id <= 0) continue;
+        const mediaClass = prop(node, ["media.class"]);
+        if (mediaClass && mediaClass !== "Stream/Output/Audio") continue;
+        if (truthy(props(node)["stream.monitor"])) continue;
+        result.push(node);
+    }
+    return result;
+}
+
+// Trim the technical tails ALSA adds ("Analog Stereo", "Digital Stereo
+// (HDMI 2)") only when something readable remains, and keep the name short.
+function deviceLabel(node) {
+    if (!node) return "";
+    const raw = String(node.description || node.nickname || prop(node, ["node.nick", "device.description"])
+                       || node.name || "").trim();
+    if (!raw) return "장치 " + (node.id !== undefined ? node.id : "");
+    return raw.replace(/\s+/g, " ");
+}
+
+// Icon ids that exist in icons/Fluent.js. Unknown kinds fall back to the
+// generic speaker or microphone glyph.
+function deviceKind(node, sink) {
+    const name = String((node && node.name) || "").toLowerCase();
+    const label = deviceLabel(node).toLowerCase();
+    const bus = prop(node, ["device.bus"]).toLowerCase();
+    const api = prop(node, ["device.api"]).toLowerCase();
+    const form = prop(node, ["device.form-factor", "device.form_factor"]).toLowerCase();
+    if (bus === "bluetooth" || api === "bluez5" || name.startsWith("bluez_")) return "bluetooth";
+    if (sink && (/hdmi|displayport|\bdp\b/.test(name) || /hdmi|displayport/.test(label) || form === "tv"))
+        return "display";
+    if (["headphone", "headset", "handset", "hands-free"].includes(form)
+            || /headphone|headset|헤드폰|헤드셋/.test(label))
+        return "headphones";
+    return sink ? "speaker" : "microphone";
+}
+
+function kindText(kind, sink) {
+    switch (kind) {
+    case "bluetooth": return "블루투스";
+    case "display": return "디스플레이";
+    case "headphones": return sink ? "헤드폰" : "헤드셋";
+    default: return sink ? "스피커" : "마이크";
+    }
+}
+
+// The glyph for a kind. Headphones have no own glyph in the shell's set.
+function kindSymbol(kind, sink) {
+    if (kind === "bluetooth") return "bluetooth";
+    if (kind === "display") return "display";
+    return sink ? "speaker" : "microphone";
+}
+
+function streamLabel(node) {
+    if (!node) return "";
+    const name = prop(node, ["application.name"]) || String(node.description || node.nickname || node.name || "").trim();
+    return name || "알 수 없는 앱";
+}
+
+// Candidate desktop-entry identities for the shared app-icon lookup, most
+// specific first. Lowercased, since AppIcons.entries is keyed that way.
+function streamIconKeys(node) {
+    const keys = [];
+    for (const key of ["pipewire.access.portal.app_id", "application.id", "application.icon-name",
+                       "application.icon_name", "application.process.binary", "application.name"]) {
+        let value = prop(node, [key]).trim();
+        if (!value || value.includes("/")) continue;
+        value = value.replace(/\.desktop$/i, "").toLowerCase();
+        if (!keys.includes(value)) keys.push(value);
+    }
+    return keys;
+}
+
+// 0-100 for a bound node, -1 while its volume cannot be read yet.
+function percent(node) {
+    if (!node || node.ready !== true || !node.audio) return -1;
+    const volume = Number(node.audio.volume);
+    return Number.isFinite(volume) && volume >= 0 ? Math.round(volume * 100) : -1;
+}

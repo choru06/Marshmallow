@@ -69,3 +69,21 @@ test('a temporarily unavailable output never produces negative dimensions', () =
         }
     }
 });
+
+test('active badge reserves a separate band without shrinking the standard icon', () => {
+    const m = logic.metrics(1024, 720, 16, 16, 5, 13);
+    assert.equal(m.showBadge, true);
+    assert.equal(m.iconSize, 72);
+    assert.ok(m.badgeHeight >= 22 && m.badgeBand >= m.badgeHeight + 4);
+    assert.ok(m.badgeBand + m.iconSize + m.iconGap + m.titleHeight + 2 * m.cardInset <= m.cardHeight);
+});
+
+test('compact and enlarged text cards preserve the current-window label inline', () => {
+    for (const m of [logic.metrics(320, 240, 16, 16, 5, 13), logic.metrics(1024, 720, 21, 20, 5, 17)]) {
+        assert.equal(m.showBadge, false);
+        assert.equal(m.badgeBand, 0);
+        assert.equal(logic.cardTitle('작업 문서', true, m.showBadge), '지금 · 작업 문서');
+        assert.equal(logic.cardTitle('작업 문서', false, m.showBadge), '작업 문서');
+    }
+    assert.equal(logic.cardTitle('작업 문서', true, true), '작업 문서');
+});

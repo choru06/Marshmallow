@@ -3,7 +3,7 @@
 
 // Keep the familiar desktop card when it fits. Work in logical pixels; only
 // decorations and the optional header yield before the 48px touch target.
-function metrics(width, height, bodySize, controlSize, count) {
+function metrics(width, height, bodySize, controlSize, count, captionSize = 13) {
     const w = Math.max(0, Math.floor(width));
     const h = Math.max(0, Math.floor(height));
     // Even the outer margins must yield if they would steal the minimum hit area.
@@ -24,12 +24,23 @@ function metrics(width, height, bodySize, controlSize, count) {
         : Math.min(maxHeight, Math.max(96, 2 * pad + 2 * line));
     const cardInset = Math.min(12, Math.floor(cardWidth / 8), Math.max(0, Math.floor((cardHeight - line) / 2)));
     const contentHeight = Math.max(0, cardHeight - 2 * cardInset);
-    const candidateIcon = Math.min(72, cardWidth - 2 * cardInset, contentHeight - 2 * line - 10);
+    // Reserve a separate band only when the full-size icon and both title
+    // lines still fit. Otherwise keep the active state in the title itself.
+    const badgeHeight = Math.max(22, Math.ceil(captionSize * 1.5) + 4);
+    const showBadge = cardWidth >= 140 && cardHeight >= 170
+        && contentHeight >= badgeHeight + 4 + 72 + 10 + 2 * line;
+    const badgeBand = showBadge ? badgeHeight + 4 : 0;
+    const bodyHeight = contentHeight - badgeBand;
+    const candidateIcon = Math.min(72, cardWidth - 2 * cardInset, bodyHeight - 2 * line - 10);
     const iconSize = candidateIcon >= 24 ? candidateIcon : 0;
     const iconGap = iconSize ? 10 : 0;
-    const titleHeight = Math.min(2 * line, Math.max(0, contentHeight - iconSize - iconGap));
+    const titleHeight = Math.min(2 * line, Math.max(0, bodyHeight - iconSize - iconGap));
     const titleLines = Math.max(1, Math.min(2, Math.floor(titleHeight / line)));
     return {pad, gap, panelWidth, panelHeight, headerHeight, headerGap, cardWidth, cardHeight,
         cardInset, iconSize, iconGap, titleHeight, titleLines,
-        showBadge: cardWidth >= 140 && cardHeight >= 170 && controlSize <= 24};
+        badgeHeight, badgeBand, showBadge};
+}
+
+function cardTitle(title, active, showBadge) {
+    return active && !showBadge ? "지금 · " + title : title;
 }

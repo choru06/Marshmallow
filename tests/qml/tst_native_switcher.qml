@@ -118,6 +118,33 @@ Item {
             tryCompare(switcher, "shown", false);
             compare(root.activated, ["window-1"]);
         }
+        function test_current_window_marker_survives_compact_and_large_text() {
+            show();
+            switcher.select(0);
+            tryVerify(() => inView(0));
+            const strip = part("nativeSwitcherStrip");
+            let card = strip.itemAtIndex(0);
+            let title = findChild(card, "nativeSwitcherCardTitle");
+            let badge = findChild(card, "nativeSwitcherActive");
+            verify(title !== null && badge !== null);
+            verify(title.text.startsWith("지금 · "));
+            compare(badge.visible, false);
+
+            output.width = 1024;
+            output.height = 720;
+            testTheme.applyOptions(testTheme.normalized({animationsEnabled: false, textScale: 1}));
+            tryVerify(() => inView(0));
+            tryVerify(() => {
+                const current = strip.itemAtIndex(0);
+                return current && findChild(current, "nativeSwitcherActive").visible;
+            });
+            card = strip.itemAtIndex(0);
+            title = findChild(card, "nativeSwitcherCardTitle");
+            badge = findChild(card, "nativeSwitcherActive");
+            const content = findChild(card, "nativeSwitcherCardContent");
+            compare(title.text, testMonitor.windows[0].title);
+            verify(badge.y + badge.height <= content.y, "badge does not cover the icon or title");
+        }
         function test_removed_selection_never_activates_another_window() {
             show();
             testMonitor.windows = testMonitor.windows.filter(row => row.id !== "window-1");
