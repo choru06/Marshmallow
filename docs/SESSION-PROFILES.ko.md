@@ -5,7 +5,7 @@ display manager, systemd 서비스를 수정하지 않는다. 새 프로필의 X
 프로필 안의 config 디렉터리다. 앱의 설정도 해당 디렉터리를 사용하므로 기존 설정과
 다르게 보일 수 있다. 홈 디렉터리/데이터를 완전히 격리하는 샌드박스는 아니다.
 
-Rust 데몬을 먼저 빌드한 다음, 저장소 루트에서 (실제 절대 경로로 변경):
+Rust 데몬을 빌드하거나 설치한 뒤, 저장소 또는 설치본 루트에서 (실제 절대 경로로 변경):
 
     python3 -B companion-shell/standalone/session_profile.py kwin --output "$HOME/mm-test-kwin"
     python3 -B companion-shell/standalone/session_profile.py wayfire --output "$HOME/mm-test-wayfire"
@@ -17,6 +17,34 @@ Rust 데몬을 먼저 빌드한 다음, 저장소 루트에서 (실제 절대 �
 기존 디렉터리는 덮어쓰지 않는다. Hyprland 0.54 이전에는 --hyprland-format conf를 지정한다.
 Wayfire 플러그인 이름과 버전, Labwc --session 옵션, Niri CLI, KWin 제한 프로토콜은
 설치된 버전에서 확인해야 한다. 생성 테스트는 실행/파싱 성공을 보증하지 않는다.
+
+## 독립 세션 D-Bus 실험
+
+기본 정책인 `--session-bus inherit`은 기존 로그인 bus 주소를 재사용하며, 주소가 없으면
+dbus-run-session을 시작한다. 기존 호환성을 유지하기 위한 경로이며 세션 격리를 보장하지 않는다.
+
+Plasma 등 기존 데스크톱의 세션 bus와 이름 소유권을 분리해 시험하려면 새 프로필을 생성한다.
+
+    python3 -B companion-shell/standalone/session_profile.py niri --session-bus private --output "$HOME/mm-test-niri-private"
+
+다섯 후보 모두 private 정책을 선택할 수 있다. 상속된 D-Bus 주소와 activation 관련 환경을
+제거한 뒤 dbus-run-session으로 새 bus에서 supervisor를 실행한다. dbus-run-session이 없으면
+기존 bus로 자동 복귀하지 않고 시작 전 거절한다. 새 bus는 이 실행 수명에 연결된다.
+Niri private 모드는 `--session`을 넘기지 않아 Niri의 사용자 systemd 환경 전역 import를
+피한다. 기본 inherit 모드의 Niri는 기존 `--session` 실행을 유지한다.
+선택 정책은 profile.json의 sessionBus에 기록된다.
+
+참고: https://dbus.freedesktop.org/doc/dbus-run-session.1.html
+https://github.com/niri-wm/niri/wiki/Getting-Started
+
+private bus는 전체 데스크톱 샌드박스가 아니다. XDG_RUNTIME_DIR, 홈, system bus, 사용자
+systemd 및 PipeWire 등은 공유될 수 있다. compositor/앱의 전역 설정 변경까지 차단하지 않으며,
+Niri의 세션 통합 기능과 포털/화면 공유, Fcitx5, systemd activation 서비스는 별도 검증이 필요하다.
+기존 프로필을 자동 수정하지 않으므로 새 디렉터리를 만들어 시험한다.
+
+로그인 시 Rust 데몬은 명시적인 MARSHMALLOW_DAEMON, 설치본 companion-shell/bin,
+소스 빌드 경로, PATH 순으로 선택한다. 명시 경로가 유효하지 않으면 다른 데몬으로
+자동 복귀하지 않는다. 절대 실행 파일 경로로 해석되어야 한다.
 
 ## 실행/복구
 
@@ -49,7 +77,7 @@ compositor의 잠금 정책을 유지하고 input 그룹, evdev, 권한 상승�
 ## 후속
 
 포털/화면 공유, fcitx5, 배경화면, 회전, 전원 관리, 잠금, 로그아웃 및 실제 장비 측정은
-후속 세션 검증 대상으로 남긴다. 기존 사용자 bus의 activation 환경을 전역으로 바꾸지 않는다.
+후속 세션 검증 대상으로 남긴다. 생성기는 기존 사용자 bus의 activation 환경을 직접 변경하지 않는다. Niri 기본 inherit 실행의 전역 import 동작과 private 정책의 제한은 위를 참고한다.
 
 참고: https://github.com/KDE/kwin/blob/master/src/main_wayland.cpp
 https://labwc.github.io/labwc.1.html
@@ -63,7 +91,7 @@ https://wiki.hypr.land/configuring/core/autostart/
 Hyprland=hyprland, Niri=gnome의 ScreenCast/Screenshot을 요청하며 기본 파일 선택은
 GTK를 사용한다(KWin은 kde 우선). 설치된 backend와 compositor 지원을 확인한다.
 이는 선택 정책일 뿐, 실제 DBus activation 환경이나 screen sharing을 설정 완료하지 않는다.
-공유 사용자 bus/systemd 환경을 자동 변경하지 않는다. Niri는 배포판의 niri-session 및
+생성기는 공유 사용자 bus/systemd 환경을 직접 변경하지 않는다. Niri inherit 모드 자체의 전역 import에는 유의한다. Niri는 배포판의 niri-session 및
 포털 연동이 필요할 수 있다. 실제 설정은 별도의 로그인 세션에서 확인한다.
 
     python3 -B companion-shell/standalone/session_diagnostics.py

@@ -141,7 +141,7 @@ def portal_preferences(backend):
             "org.freedesktop.impl.portal.Screenshot=" + screenshot + "\n")
 
 
-def launch_command(backend, profile, shell, hypr_format):
+def launch_command(backend, profile, shell, hypr_format, session_bus="inherit"):
     if backend == "kwin":
         return ["kwin_wayland", "--xwayland", "--exit-with-session", shell]
     if backend == "wayfire":
@@ -150,7 +150,10 @@ def launch_command(backend, profile, shell, hypr_format):
         return ["labwc", "--config-dir", profile + "/labwc", "--session", shell]
     if backend == "hyprland":
         return ["Hyprland", "--config", profile + "/hyprland." + hypr_format]
-    return ["niri", "--session", "--config", profile + "/niri.kdl"]
+    # Niri --session imports its environment into the user service manager.
+    # The private-bus experiment must not perform that global import.
+    return ["niri", *([] if session_bus == "private" else ["--session"]),
+            "--config", profile + "/niri.kdl"]
 
 
 def write_new(path, content, executable=False):
@@ -160,9 +163,11 @@ def write_new(path, content, executable=False):
     path.chmod(0o700 if executable else 0o600)
 
 
-def generate(backend, destination, repo, hypr_format="lua"):
+def generate(backend, destination, repo, hypr_format="lua", *, session_bus="inherit"):
     if backend not in BACKENDS or hypr_format not in ("lua", "conf"):
         raise ValueError("Unsupported backend or Hyprland config format")
+    if session_bus not in ("inherit", "private"):
+        raise ValueError("Unsupported session bus policy")
     dest = Path(destination)
     if not dest.is_absolute():
         raise ValueError("Destination must be absolute")
@@ -172,7 +177,8 @@ def generate(backend, destination, repo, hypr_format="lua"):
     start = safe_path(repo / "companion-shell/standalone/start.sh")
     gesture = safe_path(repo / "companion-shell/standalone/gesture.sh")
     supervisor = safe_path(repo / "companion-shell/standalone/session_supervisor.py")
-    daemon = safe_path(repo / "build/standalone-rust/release/marshmallow-daemon")
+    bundled_daemon = safe_path(repo / "companion-shell/bin/marshmallow-daemon")
+    built_daemon = safe_path(repo / "build/standalone-rust/release/marshmallow-daemon")
     if not Path(start).is_file() or not Path(gesture).is_file() or not Path(supervisor).is_file():
         raise ValueError("Incomplete Marshmallow source directory")
     # Existing directories (even empty ones), symlinks and files are refused.
@@ -182,7 +188,7 @@ def generate(backend, destination, repo, hypr_format="lua"):
     dest.mkdir(mode=0o700, exist_ok=False)
     child = root + "/shell.sh"
     desktop = {"kwin": "KDE", "wayfire": "Wayfire", "labwc": "labwc", "hyprland": "Hyprland", "niri": "niri"}[backend]
-    cmd = launch_command(backend, root, child, hypr_format)
+    cmd = launch_command(backend, root, child, hypr_format, session_bus)
     write_new(dest / "shell.sh", "#!/bin/sh\nset -eu\nexec " + shlex.quote(start) + " --run\n", True)
     login = """#!/bin/sh
 set -eu
@@ -195,17 +201,39 @@ fi
 command -v qs >/dev/null && command -v python3 >/dev/null && command -v busctl >/dev/null || { echo 'Missing shell dependency.' >&2; exit 1; }
 """
     login += "command -v " + shlex.quote(cmd[0]) + " >/dev/null || { echo 'Missing compositor.' >&2; exit 1; }\n"
-    login += "[ -x " + shlex.quote(daemon) + " ] || { echo 'Build the Rust daemon first.' >&2; exit 1; }\n"
+    # Resolve at login rather than generation, so a later build or installed
+    # bundle works and an explicit override is never silently ignored.
+    login += """if [ -n "${MARSHMALLOW_DAEMON:-}" ]; then
+    candidate=$MARSHMALLOW_DAEMON
+elif [ -x """ + shlex.quote(bundled_daemon) + """ ]; then
+    candidate=""" + shlex.quote(bundled_daemon) + """
+elif [ -x """ + shlex.quote(built_daemon) + """ ]; then
+    candidate=""" + shlex.quote(built_daemon) + """
+else
+    candidate=marshmallow-daemon
+fi
+daemon=$(command -v "$candidate") || { echo 'Rust daemon not found.' >&2; exit 1; }
+case "$daemon" in
+    /*) [ -f "$daemon" ] && [ -x "$daemon" ] || { echo 'Rust daemon is not executable.' >&2; exit 1; } ;;
+    *) echo 'Rust daemon must resolve to an absolute executable path.' >&2; exit 1 ;;
+esac
+export MARSHMALLOW_DAEMON="$daemon"
+"""
     login += "export XDG_CONFIG_HOME=" + shlex.quote(root + "/config") + "\n"
     login += "export XDG_CURRENT_DESKTOP=" + desktop + "\nexport XDG_SESSION_DESKTOP=" + desktop + "\nexport XDG_SESSION_TYPE=wayland\n"
-    login += "export MARSHMALLOW_STANDALONE=1\nexport MARSHMALLOW_COMPOSITOR=" + backend + "\nexport MARSHMALLOW_DAEMON=" + shlex.quote(daemon) + "\n"
+    login += "export MARSHMALLOW_STANDALONE=1\nexport MARSHMALLOW_COMPOSITOR=" + backend + "\n"
+    login += "unset KDE_FULL_SESSION KDE_SESSION_VERSION KDE_SESSION_UID HYPRLAND_INSTANCE_SIGNATURE NIRI_SOCKET WAYFIRE_SOCKET MARSHMALLOW_SESSION_CONTROL MARSHMALLOW_HYPRLAND_FORMAT\n"
     if backend == "hyprland":
         login += "export MARSHMALLOW_HYPRLAND_FORMAT=" + hypr_format + "\n"
-    login += "unset KDE_FULL_SESSION HYPRLAND_INSTANCE_SIGNATURE NIRI_SOCKET WAYFIRE_SOCKET MARSHMALLOW_SESSION_CONTROL\n"
-    # Never propagate stale compositor sockets. Use existing login bus if
-    # provided; no global activation-environment mutation from this script.
     command = " ".join(shlex.quote(arg) for arg in ["python3", "-B", supervisor, "--", *cmd])
-    login += 'if [ -z "$' + '{DBUS_SESSION_BUS_ADDRESS:-}" ]; then\n    exec dbus-run-session -- ' + command + '\nfi\nexec ' + command + '\n'
+    private_bus = ("command -v dbus-run-session >/dev/null || { echo 'Missing dbus-run-session.' >&2; exit 1; }\n"
+                   "unset DBUS_SESSION_BUS_ADDRESS DBUS_SESSION_BUS_PID DBUS_SESSION_BUS_WINDOWID DBUS_STARTER_ADDRESS DBUS_STARTER_BUS_TYPE\n"
+                   "exec dbus-run-session -- " + command + "\n")
+    if session_bus == "private":
+        login += private_bus
+    else:
+        # Preserve existing login behavior when compatibility is requested.
+        login += 'if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then\n' + private_bus + 'fi\nexec ' + command + '\n'
     write_new(dest / "login.sh", login, True)
     (dest / "config").mkdir(mode=0o700)
     write_new(dest / "config/xdg-desktop-portal/portals.conf", portal_preferences(backend))
@@ -217,7 +245,8 @@ command -v qs >/dev/null && command -v python3 >/dev/null && command -v busctl >
              "TryExec=" + root + "/login.sh\nDesktopNames=" + desktop + ";\n")
     write_new(dest / ("marshmallow-" + backend + ".desktop"), entry)
     write_new(dest / "profile.json", json.dumps({"version": 1, "backend": backend, "repo": str(repo),
-              "command": cmd, "configuration": root + "/config", "hyprlandFormat": hypr_format if backend == "hyprland" else None}, indent=2) + "\n")
+              "command": cmd, "configuration": root + "/config", "sessionBus": session_bus,
+              "hyprlandFormat": hypr_format if backend == "hyprland" else None}, indent=2) + "\n")
     return dest
 
 
@@ -226,9 +255,12 @@ def main(argv=None):
     parser.add_argument("backend", choices=BACKENDS)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--hyprland-format", choices=("lua", "conf"), default="lua")
+    parser.add_argument("--session-bus", choices=("inherit", "private"), default="inherit",
+                        help="reuse the login bus or start an experimental private session bus")
     args = parser.parse_args(argv)
     try:
-        directory = generate(args.backend, args.output, Path(__file__).resolve().parents[2], args.hyprland_format)
+        directory = generate(args.backend, args.output, Path(__file__).resolve().parents[2], args.hyprland_format,
+                             session_bus=args.session_bus)
     except (OSError, ValueError) as error:
         print("profile generation failed: " + str(error), file=sys.stderr)
         return 1
