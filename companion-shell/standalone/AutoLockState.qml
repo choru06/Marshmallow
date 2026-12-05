@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: MIT
+pragma ComponentBehavior: Bound
+import QtQuick
+import Quickshell
+import ".."
+
+// Shared by every output. No input hooks, wall-clock polling, sleep request,
+// delayed action queue or automatic retry of an already delivered lock.
+Scope {
+    id: policy
+    property int minutes: 0
+    property bool protocolAvailable: false
+    property var lifecycle: null
+    property bool inhibited: false
+    property url monitorSource: Quickshell.shellPath("standalone/AutoLockMonitor.qml")
+    property bool started: false
+    property bool verified: false
+    property bool attempted: false
+    property bool gracePassed: false
+    property int epoch: 0
+    property string message: ""
+    readonly property bool validDuration: [5,10,15,30].includes(minutes)
+    readonly property bool localActive: !!lifecycle && lifecycle.active === true
+        && lifecycle.preparingForSleep === false && lifecycle.lockedHint === false
+    readonly property bool canProbe: protocolAvailable && monitor.status === Loader.Ready && localActive
+    readonly property bool available: canProbe && verified
+    readonly property bool busy: probe.running || locking.running
+    readonly property bool watching: started && available && validDuration && !inhibited
+    readonly property bool idle: monitor.item !== null && monitor.item.isIdle === true
+
+    function refresh() {
+        if (!started || !canProbe || probe.running || locking.running) return false;
+        verified = false;
+        message = qsTr("잠금 도구 확인 중…");
+        probe.epoch = epoch;
+        if (probe.start(["python3", "-B", Quickshell.shellPath("bridge.py"), "auto-lock-check"])) return true;
+        message = qsTr("잠금 도구를 확인하지 못했습니다.");
+        return false;
+    }
+    function resetInterval() {
+        grace.stop();
+        gracePassed = false;
+        attempted = false;
+        if (watching) grace.restart();
+    }
+    function considerLock() {
+        if (!watching || !gracePassed || !idle || attempted || locking.running) return false;
+        // Claim this idle period even if the helper cannot start. Never replay
+        // an old idle event when another operation completes.
+        attempted = true;
+        locking.epoch = epoch;
+        message = qsTr("화면 잠금 요청 중…");
+        if (locking.start(["python3", "-B", Quickshell.shellPath("bridge.py"), "auto-lock"])) return true;
+        message = qsTr("자동 잠금을 시작하지 못했습니다.");
+        return false;
+    }
+    onCanProbeChanged: {
+        epoch++;
+        verified = false;
+        message = "";
+        if (started && canProbe) refresh();
+    }
+    onWatchingChanged: resetInterval()
+    onMinutesChanged: resetInterval()
+    onIdleChanged: {
+        if (!idle) attempted = false;
+        else considerLock();
+    }
+    Component.onCompleted: {
+        started = true;
+        if (canProbe) refresh();
+    }
+    Component.onDestruction: started = false
+
+    Loader {
+        id: monitor
+        active: policy.protocolAvailable
+        source: policy.monitorSource
+    }
+    Binding {
+        target: monitor.item
+        property: "timeout"
+        value: policy.validDuration ? policy.minutes * 60 : 300
+        when: monitor.item !== null
+    }
+    Binding {
+        target: monitor.item
+        property: "enabled"
+        value: policy.watching
+        when: monitor.item !== null
+    }
+    Timer {
+        id: grace
+        objectName: "autoLockGrace"
+        interval: policy.validDuration ? policy.minutes * 60000 : 300000
+        onTriggered: {
+            if (!policy.watching) return;
+            policy.gracePassed = true;
+            policy.considerLock();
+        }
+    }
+    BridgeProcess {
+        id: probe
+        objectName: "autoLockProbe"
+        timeoutMs: 35000
+        property int epoch: -1
+        onFinished: result => {
+            if (!policy.started) return;
+            if (epoch !== policy.epoch) {
+                if (policy.canProbe) Qt.callLater(policy.refresh);
+                return;
+            }
+            policy.verified = policy.canProbe && result.ok && !!result.value && result.value.available === true;
+            policy.message = policy.verified ? "" : result.message || qsTr("자동 잠금을 사용할 수 없습니다. 잠금 도구를 확인하세요.");
+        }
+    }
+    BridgeProcess {
+        id: locking
+        objectName: "autoLockRequest"
+        timeoutMs: 45000
+        property int epoch: -1
+        onFinished: result => {
+            if (!policy.started) return;
+            if (epoch !== policy.epoch) {
+                if (policy.canProbe) Qt.callLater(policy.refresh);
+                return;
+            }
+            const accepted = result.ok && result.value
+                && ((result.value.requested === true && result.value.alreadyLocked === false)
+                    || (result.value.requested === false && result.value.alreadyLocked === true));
+            policy.message = accepted ? qsTr("화면 잠금 요청을 마쳤습니다.")
+                : result.message || qsTr("자동 잠금을 확인하지 못했습니다. 직접 잠그세요.");
+        }
+    }
+}

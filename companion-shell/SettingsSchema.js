@@ -324,6 +324,8 @@ function normalize(data, design) {
         wallpaperMediaPath: wallpaperPath(data.wallpaperMediaPath),
         focusMinutes: Math.round(bounded(data.focusMinutes, 25, 5, 120)),
         breakMinutes: Math.round(bounded(data.breakMinutes, 5, 1, 30)),
+        // A security policy is private, not part of exported appearance presets.
+        autoLockMinutes: choice(data.autoLockMinutes, [0, 5, 10, 15, 30], 0),
         islandEnabled: flag(data.islandEnabled, true),
         islandShowMedia: flag(data.islandShowMedia, true),
         islandShowTimer: flag(data.islandShowTimer, true),

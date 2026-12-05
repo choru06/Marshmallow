@@ -35,6 +35,7 @@ QtObject {
     readonly property var displays: displayRows
     property var displayRecords: null
     property bool idleInhibitAvailable: false
+    property bool idleNotifyAvailable: false
     onSnapshotChanged: publishAuxiliary()
     onDisplayRecordsChanged: publishAuxiliary()
     function publishAuxiliary() {
@@ -163,6 +164,7 @@ QtObject {
         connectionDetail = message;
         displayRecords = null;
         idleInhibitAvailable = false;
+        idleNotifyAvailable = false;
         deviceRecords = ({});
         nativeFields = ({});
         radioControls = ({});
@@ -189,6 +191,7 @@ QtObject {
         launchCheck.stop();
         displayRecords = null;
         idleInhibitAvailable = false;
+        idleNotifyAvailable = false;
         deviceRecords = ({});
         nativeFields = ({});
         radioControls = ({});
@@ -218,6 +221,7 @@ QtObject {
         try { value = JSON.parse(line); } catch (_) { stopUnresponsive("창 데몬 응답 형식이 올바르지 않습니다."); return; }
         if (value && value.kind === "display") {
             idleInhibitAvailable = value.version === 1 && value.idleInhibitAvailable === true;
+            idleNotifyAvailable = value.version === 1 && value.idleNotifyAvailable === true;
             displayRecords = Logic.decodeDisplayService(value);
             return;
         }

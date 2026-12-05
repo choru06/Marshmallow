@@ -86,7 +86,7 @@ for file in DdayWidget.qml HabitWidget.qml ShortcutsWidget.qml SystemWidget.qml 
             app-icons/AppIcons.qml app-icons/qmldir app-icons/originals.py \
             BridgeProcess.qml DeviceState.qml AudioPrivacyState.qml AudioPrivacyLogic.js NotifierState.qml PairingPanel.qml ClockWindowState.qml window-state/ActiveWindowState.qml window-state/ActiveWindowMonitor.qml window-state/qmldir \
             window-state/KWinWindowFeed.qml window-state/WindowStateLogic.js window-state/windowstate.py window-state/windowstate.js \
-            standalone/StandaloneWindowMonitor.qml standalone/IdleInhibitState.qml standalone/ScreenIdleAdapter.qml standalone/StandaloneLogic.js standalone/backend.py standalone/daemon.py standalone/gesture.sh standalone/session_profile.py standalone/session_diagnostics.py standalone/session_supervisor.py standalone/outputctl.py \
+            standalone/StandaloneWindowMonitor.qml standalone/IdleInhibitState.qml standalone/ScreenIdleAdapter.qml standalone/AutoLockState.qml standalone/AutoLockMonitor.qml AutoLockCard.qml standalone/StandaloneLogic.js standalone/backend.py standalone/daemon.py standalone/gesture.sh standalone/session_profile.py standalone/session_diagnostics.py standalone/session_supervisor.py standalone/outputctl.py \
             NotificationAction.qml notification-center/NotificationCenter.qml notification-center/qmldir notification-center/open_history.py \
             pairing/backend/pairctl.py pairing/backend/windowpair.js \
             AppLab.qml AppLabState.qml AppLabTransport.qml WeatherSettings.qml WeatherWidget.qml \

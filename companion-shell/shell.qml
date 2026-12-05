@@ -95,6 +95,16 @@ ShellRoot {
             when: idleChoice.item !== null
         }
     }
+    // One idle policy per login, not one timer per screen.
+    Loader {
+        id: automaticLock
+        active: root.standaloneMode && Quickshell.env("MARSHMALLOW_SESSION_CONTROL") !== ""
+        source: Quickshell.shellPath("standalone/AutoLockState.qml")
+        Binding { target: automaticLock.item; property: "minutes"; value: palette.autoLockMinutes; when: automaticLock.item !== null }
+        Binding { target: automaticLock.item; property: "protocolAvailable"; value: !!root.taskMonitor && root.taskMonitor.idleNotifyAvailable === true && Quickshell.screens.length > 0; when: automaticLock.item !== null }
+        Binding { target: automaticLock.item; property: "lifecycle"; value: root.taskMonitor ? root.taskMonitor.sessionLifecycle : null; when: automaticLock.item !== null }
+        Binding { target: automaticLock.item; property: "inhibited"; value: !!idleChoice.item && idleChoice.item.busy; when: automaticLock.item !== null }
+    }
     NotifierState {
         id: notifier
         standaloneMode: root.standaloneMode
@@ -337,6 +347,7 @@ ShellRoot {
             sessionExtras: sharedSessionExtras
             notificationState: notifier
             idleInhibit: idleChoice.item
+            autoLockState: automaticLock.item
             appLab: appLaboratory
             weather: currentWeather
             notify: notifyCenter.item

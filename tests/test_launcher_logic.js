@@ -200,7 +200,7 @@ test('settings only name allowlisted focus targets', () => {
     assert.deepEqual(targets, {brightness: 'brightnessSlider', sound: 'volumeSlider', network: 'wifiToggle',
         bluetooth: 'bluetoothToggle', font: 'fontSelector', contrast:'highContrastToggle',
         transparency:'reduceTransparencyToggle', 'text-size':'textScaleSelector',
-        'reduce-motion':'reducedMotionToggle', profiles: 'backupSection'});
+        'reduce-motion':'reducedMotionToggle', profiles: 'backupSection', 'auto-lock':'autoLockToggle'});
     assert.equal(logic.settingFocusTarget({focusTarget: 'resetCustomization'}), '');
     assert.equal(logic.settingFocusTarget(null), '');
 });
@@ -348,4 +348,15 @@ test('trash navigation uses whole normalized aliases only', () => {
         assert.equal(logic.isTrashQuery(query),true);
     for (const query of ['휴지','휴지통 비우기','trash empty','trash:/','/home/trash','설정: 휴지통',''])
         assert.equal(logic.isTrashQuery(query),false);
+});
+
+test('automatic lock settings are navigation only and require managed standalone support', () => {
+    for (const word of ['자동 잠금','화면 잠금','잠금 시간','auto lock','idle lock']) {
+        assert.equal(logic.settingMatches(word, {}).some(entry => entry.id === 'auto-lock'), false);
+        const row = logic.settingMatches(word, {autoLock:true}).find(entry => entry.id === 'auto-lock');
+        assert.ok(row, word);
+        assert.equal(logic.settingFocusTarget(row), 'autoLockToggle');
+        assert.equal(row.run, undefined);
+        assert.ok(logic.settingSuggestions(word, {autoLock:true}).some(entry => entry.id === 'auto-lock'), word);
+    }
 });

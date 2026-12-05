@@ -253,6 +253,7 @@ Item {
         onTriggered: controls.remainingSeconds = Math.max(0, Math.ceil((controls.confirmationEnd - Date.now()) / 1000))
     }
     readonly property var idleInhibit: stateModel.standaloneMode === true ? (stateModel.idleInhibit || null) : null
+    readonly property var autoLock: stateModel.standaloneMode === true ? (stateModel.autoLockState || null) : null
     readonly property var extras: stateModel.sessionExtras || null
 
     // ONE power mode control. The bridge's status is preferred; the session
@@ -329,6 +330,7 @@ Item {
     property bool moreExpanded: false
     property bool infoExpanded: false
     property bool recentFilesExpanded: false
+    property bool autoLockExpanded: false
     property var storageSpace: null
     property string storageMessage: ""
     property bool storageAccept: false
@@ -486,6 +488,7 @@ Item {
         diagnosticMessage = "";
         infoExpanded = false;
         recentFilesExpanded = false;
+        autoLockExpanded = false;
         editingShortcuts = false;
         timerCard.optionsOpen = false;
     }
@@ -2243,6 +2246,25 @@ Item {
                 RecentFilesCard {
                     theme: controls.theme
                     requested: controls.visible && controls.recentFilesExpanded
+                }
+            }
+
+            DisclosureRow {
+                id: autoLockToggle
+                objectName: "autoLockToggle"
+                visible: controls.autoLock !== null
+                text: qsTr("자동 잠금")
+                label: text
+                symbol: "lock"
+                expanded: controls.autoLockExpanded
+                onClicked: controls.autoLockExpanded = !controls.autoLockExpanded
+            }
+            Reveal {
+                expanded: controls.autoLockExpanded && autoLockToggle.visible
+                opener: () => { controls.autoLockExpanded = true; }
+                AutoLockCard {
+                    theme: controls.theme
+                    policy: controls.autoLock
                 }
             }
 

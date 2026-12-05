@@ -1152,6 +1152,57 @@ def capture_available():
     return bool(shutil.which("spectacle"))
 
 
+def auto_lock_context():
+    """Resolve only the currently active, local supervised login."""
+    if os.environ.get("MARSHMALLOW_STANDALONE") != "1" or not managed_session_request("probe"):
+        raise BridgeError("auto-lock-unavailable", "관리형 로그인 세션에서 자동 잠금을 사용할 수 있습니다.")
+    context = local_session()
+    if not context:
+        raise BridgeError("auto-lock-unavailable", "현재 로그인 세션을 확인하지 못했습니다.")
+    owner, path = context
+    for key in ("PreparingForSleep", "PreparingForShutdown"):
+        if system_bus_scalar(["get-property", owner, LOGIN1_PATH, LOGIN1_MANAGER, key], "b") is not False:
+            raise BridgeError("auto-lock-unavailable", "로그인 세션의 전원 상태를 확인하세요.")
+    locked = system_bus_scalar(["get-property", owner, path, LOGIN1_SESSION, "LockedHint"], "b")
+    if type(locked) is not bool:
+        raise BridgeError("auto-lock-unavailable", "화면 잠금 상태를 확인하지 못했습니다.")
+    locker = standalone_locker()
+    if locker is None:
+        raise BridgeError("auto-lock-unavailable", "지원하는 화면 잠금 도구가 필요합니다.")
+    return context, locker, locked
+
+
+def auto_lock_request(apply):
+    try:
+        context, locker, locked = auto_lock_context()
+        if not apply:
+            return {"available": True}
+        # LockedHint is only a reason to suppress another lock; it is not
+        # treated as proof of a secure lock or permission to suspend.
+        if locked:
+            return {"requested": False, "alreadyLocked": True}
+        endpoint = Path(os.environ["MARSHMALLOW_SESSION_CONTROL"])
+        fd = os.open(endpoint.parent / "auto-lock.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_mode & 0o077:
+                raise ValueError("invalid auto-lock guard")
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            observed, selected, locked = auto_lock_context()
+            if observed != context or selected != locker:
+                raise BridgeError("auto-lock-changed", "로그인 세션 또는 잠금 도구가 바뀌었습니다.")
+            if locked:
+                return {"requested": False, "alreadyLocked": True}
+            lock_standalone(locker=locker, context=context)
+            return {"requested": True, "alreadyLocked": False}
+        finally:
+            os.close(fd)
+    except BridgeError:
+        raise
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise BridgeError("auto-lock-unavailable", "자동 잠금 요청을 확인하지 못했습니다. 잠금 도구와 세션을 확인하세요.") from error
+
+
 def settings_modules():
     """Only advertise installed, allowlisted Plasma settings pages."""
     if not shutil.which("systemsettings"):
@@ -1262,6 +1313,10 @@ def main(args):
     if args == ["capture-check"]:
         # The capture panel re-checks after an install without the full, slower probe.
         return {"capture": capture_available()}
+    if args == ["auto-lock-check"]:
+        return auto_lock_request(False)
+    if args == ["auto-lock"]:
+        return auto_lock_request(True)
     if args == ["storage"]:
         return home_storage()
     if args == ["external-storage"]:
