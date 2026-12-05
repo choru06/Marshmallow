@@ -87,6 +87,12 @@ OPTIONAL_TOOLS = (
     ("copy-image", "캡처 이미지 복사", ("wl-copy",), "wl-clipboard를 설치하세요. 파일 경로 복사는 계속 사용할 수 있습니다."),
     ("lock", "화면 잠금", ("loginctl",), "systemd의 loginctl이 필요합니다."),
     ("timer", "타이머 시스템 알림", ("notify-send",), "libnotify의 notify-send가 필요합니다."),
+    ("clipboard", "클립보드 기록", ("wl-paste",), "Wayland의 wl-clipboard가 필요합니다."),
+    ("power-profiles", "전원 프로필", ("powerprofilesctl",), "전원 프로필 서비스 및 CLI를 확인하세요."),
+    ("image-palette", "사진 색 추천", ("kdialog",), "KDialog와 Python Pillow가 필요합니다."),
+    ("desktop-shortcut", "바탕 화면 바로가기", ("xdg-user-dir",), "xdg-user-dirs와 바탕 화면 폴더를 확인하세요."),
+    ("auto-paste", "Wayland 자동 붙여넣기", ("ydotool",), "이미 설정된 사용자 입력 서비스를 사용합니다. 기본은 복사만 합니다."),
+    ("ime-panel", "Fcitx5 후보창", ("fcitx5",), "Fcitx5, Kimpanel, python3-dbus와 GLib이 필요합니다."),
 )
 SERVICES = (
     ("kwin", "KWin 세션", "org.kde.KWin", True),

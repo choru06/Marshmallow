@@ -4,7 +4,7 @@ import QtQml
 import org.kde.taskmanager as TaskManager
 
 // One Plasma task model serves every output. It reads the active window's state and screen
-// geometry, and the application IDs of open windows for the dock. Captions are never read.
+// geometry and application IDs. Captions are read only for an opened dock menu.
 QtObject {
     id: monitor
 
@@ -15,16 +15,23 @@ QtObject {
     // Open windows per application ID, for the dock's one or two dots.
     property var appCounts: ({})
     property string activeAppId: ""
+    property string activeKey: ""
+    property int windowRevision: 0
 
     readonly property TaskManager.TasksModel tasks: TaskManager.TasksModel {
         groupMode: TaskManager.TasksModel.GroupDisabled
         sortMode: TaskManager.TasksModel.SortDisabled
         launcherList: []
         onActiveTaskChanged: monitor.refresh()
-        onCountChanged: { monitor.refresh(); monitor.refreshApps() }
-        onRowsInserted: monitor.refreshApps()
-        onRowsRemoved: monitor.refreshApps()
+        onCountChanged: { monitor.refresh(); monitor.refreshApps(); ++monitor.windowRevision }
+        onRowsInserted: { monitor.refreshApps(); ++monitor.windowRevision }
+        onRowsRemoved: { monitor.refreshApps(); ++monitor.windowRevision }
         onDataChanged: function(first, last, roles) {
+            const role = TaskManager.AbstractTasksModel
+            // Do not rebuild preview rows for unrelated task metadata changes.
+            if (!roles.length || [0, role.AppId, role.WinIdList, role.IsMinimized, role.ScreenGeometry, role.IsExcludedFromCapture]
+                    .some(value => roles.indexOf(value) !== -1))
+                ++monitor.windowRevision
             // Wayland may report a window before its desktop/app identity is known.
             // An identity update on an inactive row must also update the dock; it
             // does not change the task count or necessarily activate the window.
@@ -34,14 +41,14 @@ QtObject {
             const index = activeTask
             if (!index.valid || index.row < first.row || index.row > last.row)
                 return
-            if (identityChanged || roles.indexOf(TaskManager.AbstractTasksModel.IsActive) !== -1 ||
+            if (identityChanged || !roles.length || roles.indexOf(role.WinIdList) !== -1 || roles.indexOf(TaskManager.AbstractTasksModel.IsActive) !== -1 ||
                     roles.indexOf(TaskManager.AbstractTasksModel.IsFullScreen) !== -1 ||
                     roles.indexOf(TaskManager.AbstractTasksModel.IsMaximized) !== -1 ||
                     roles.indexOf(TaskManager.AbstractTasksModel.IsMinimized) !== -1 ||
                     roles.indexOf(TaskManager.AbstractTasksModel.ScreenGeometry) !== -1)
                 monitor.refresh()
         }
-        onModelReset: { monitor.refresh(); monitor.refreshApps() }
+        onModelReset: { monitor.refresh(); monitor.refreshApps(); ++monitor.windowRevision }
     }
 
     function refresh() {
@@ -50,10 +57,12 @@ QtObject {
             fullscreen = false
             activeScreen = Qt.rect(0, 0, 0, 0)
             activeAppId = ""
+            activeKey = ""
             return
         }
         const index = tasks.activeTask
         const role = TaskManager.AbstractTasksModel
+        activeKey = tasks.data(index, role.IsActive) === true ? windowKey(index.row) : ""
         const bounds = tasks.data(index, role.ScreenGeometry)
         const full = tasks.data(index, role.IsFullScreen)
         const isLarge = full || tasks.data(index, role.IsMaximized)
@@ -114,6 +123,46 @@ QtObject {
                 return local
         }
         return rows
+    }
+
+    // Never keep a QModelIndex or row number across a hover/close operation.
+    function windowKey(row) {
+        const index = tasks.makeModelIndex(row)
+        if (!index.valid) return ""
+        const ids = tasks.data(index, TaskManager.AbstractTasksModel.WinIdList)
+        if (!ids || ids.length !== 1) return ""
+        const key = String(ids[0])
+        return /^(?:\{?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\}?|[0-9]+|0x[0-9a-f]+)$/i.test(key) ? key : ""
+    }
+    function windowCards(id, screenRect) {
+        const role = TaskManager.AbstractTasksModel
+        const rows = rowsFor(id)
+        if (validRect(screenRect))
+            rows.sort((a, b) => Number(rowOnScreen(b, screenRect)) - Number(rowOnScreen(a, screenRect)))
+        const cards = []
+        const seen = new Set()
+        const duplicates = new Set()
+        for (const row of rows) {
+            const key = windowKey(row)
+            if (!key) continue
+            if (seen.has(key)) { duplicates.add(key); continue }
+            seen.add(key)
+            const index = tasks.makeModelIndex(row)
+            cards.push({key: key, title: String(tasks.data(index, 0) || "제목 없는 창").slice(0, 160),
+                minimized: tasks.data(index, role.IsMinimized) === true,
+                captureAllowed: role.IsExcludedFromCapture !== undefined && tasks.data(index, role.IsExcludedFromCapture) === false})
+        }
+        return cards.filter(card => !duplicates.has(card.key)).slice(0, 24)
+    }
+    function requestWindow(id, key, close) {
+        if (typeof key !== "string" || !key) return false
+        const matching = rowsFor(id).filter(row => windowKey(row) === key)
+        if (matching.length !== 1) return false
+        const index = tasks.makeModelIndex(matching[0])
+        if (!index.valid) return false
+        if (close === true) tasks.requestClose(index)
+        else tasks.requestActivate(index)
+        return true
     }
 
     // Plasma's native geometry hint. The QRect is in screen coordinates

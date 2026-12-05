@@ -1,0 +1,173 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2021 Google LLC (CAM16 and color-space equations).
+# Marshmallow contributors: Python adaptation with bounded binary gamut solver.
+# Based on material-foundation/material-color-utilities, Apache-2.0.
+# See colorize/LICENSE.txt and THIRD_PARTY.md for attribution.
+"""CAM16 hue/chroma and CIE L* tone, with an sRGB-only gamut solver.
+
+The viewing conditions match Material Color Utilities' default D65 surround.
+Unlike its optimized boundary solver, this implementation uses bounded binary
+searches in lightness and chroma. It preserves hue and L* when possible and
+reduces chroma rather than clipping channels. No compiled dependency.
+"""
+import math
+
+RGB_XYZ = ((.41233895, .35762064, .18051042),
+           (.2126, .7152, .0722),
+           (.01932141, .11916382, .95034478))
+XYZ_RGB = ((3.2413774792388685, -1.5376652402851851, -.49885366846268053),
+           (-.9691452513005321, 1.8758853451067872, .04156585616912061),
+           (.05562093689691305, -.20395524564742123, 1.0571799111220335))
+XYZ_CONE = ((.401288, .650173, -.051461),
+            (-.250268, 1.204414, .045854),
+            (-.002079, .048952, .953127))
+CONE_XYZ = ((1.86206786, -1.01125463, .14918677),
+            (.38752654, .62144744, -.00897398),
+            (-.01584150, -.03412294, 1.04996444))
+D65 = (95.047, 100., 108.883)
+EPSILON = 216 / 24389
+KAPPA = 24389 / 27
+
+
+def mat(matrix, values):
+    return tuple(sum(a * b for a, b in zip(row, values)) for row in matrix)
+
+
+def linear(channel):
+    c = channel / 255
+    return 100 * (c / 12.92 if c <= .04045 else ((c + .055) / 1.055) ** 2.4)
+
+
+def delinear(channel):
+    c = min(1., max(0., channel / 100))
+    return round(255 * (12.92 * c if c <= .0031308 else 1.055 * c ** (1 / 2.4) - .055))
+
+
+def y_from_tone(tone):
+    return 100 * (((tone + 16) / 116) ** 3 if tone > 8 else tone / KAPPA)
+
+
+def tone_from_y(y):
+    normalized = max(0., y / 100)
+    return 116 * normalized ** (1 / 3) - 16 if normalized > EPSILON else KAPPA * normalized
+
+
+# Default viewing conditions: D65, L*=50, surround 2, adapted luminance.
+_N = y_from_tone(50) / 100
+_LA = 200 / math.pi * _N
+_F = 1.
+_C = .69
+_Z = 1.48 + math.sqrt(_N)
+_NBB = .725 / _N ** .2
+_K4 = (1 / (5 * _LA + 1)) ** 4
+_FL = _K4 * _LA + .1 * (1 - _K4) ** 2 * (5 * _LA) ** (1 / 3)
+_D = max(0., min(1., 1 - math.exp((-_LA - 42) / 92) / 3.6))
+_RGB_D = tuple(_D * 100 / value + 1 - _D for value in mat(XYZ_CONE, D65))
+_ALPHA_SCALE = (1.64 - .29 ** _N) ** .73
+
+
+def adapt(value):
+    magnitude = (_FL * abs(value) / 100) ** .42
+    return math.copysign(400 * magnitude / (magnitude + 27.13), value)
+
+
+def unadapt(value):
+    magnitude = min(399.999999, abs(value))
+    return math.copysign(100 / _FL * (27.13 * magnitude / (400 - magnitude)) ** (1 / .42), value)
+
+
+def adapted_xyz(xyz):
+    return tuple(adapt(value * factor) for value, factor in zip(mat(XYZ_CONE, xyz), _RGB_D))
+
+
+_WHITE_A = adapted_xyz(D65)
+_AW = (2 * _WHITE_A[0] + _WHITE_A[1] + .05 * _WHITE_A[2]) * _NBB
+
+
+def hct_from_rgb(rgb):
+    """Return hue degrees, CAM16 chroma, and L* tone."""
+    xyz = mat(RGB_XYZ, tuple(linear(value) for value in rgb))
+    r, g, b = adapted_xyz(xyz)
+    opponent_a = (11 * r - 12 * g + b) / 11
+    opponent_b = (r + g - 2 * b) / 9
+    hue = math.degrees(math.atan2(opponent_b, opponent_a)) % 360
+    achromatic = (2 * r + g + .05 * b) * _NBB
+    j = 100 * max(0., achromatic / _AW) ** (_C * _Z)
+    eccentricity = .25 * (math.cos(math.radians(hue) + 2) + 3.8)
+    p1 = 50000 / 13 * eccentricity * _NBB
+    t = max(0., p1 * math.hypot(opponent_a, opponent_b) / max(.000001, r + g + 1.05 * b + .305))
+    chroma = t ** .9 * _ALPHA_SCALE * math.sqrt(j / 100)
+    return hue, chroma, tone_from_y(xyz[1])
+
+
+def xyz_from_jch(j, chroma, hue):
+    """Inverse CAM16 under the same fixed conditions."""
+    if j <= 0:
+        return (0., 0., 0.)
+    radians = math.radians(hue)
+    sine, cosine = math.sin(radians), math.cos(radians)
+    t = (chroma / math.sqrt(j / 100) / _ALPHA_SCALE) ** (1 / .9)
+    ac = _AW * (j / 100) ** (1 / (_C * _Z))
+    p2 = ac / _NBB
+    p1 = .25 * (math.cos(radians + 2) + 3.8) * 50000 / 13 * _NBB
+    denominator = 23 * p1 + t * (11 * cosine + 108 * sine)
+    if abs(denominator) < 1e-12:
+        raise ValueError("Degenerate CAM16 response")
+    gamma = 23 * (p2 + .305) * t / denominator
+    a, b = gamma * cosine, gamma * sine
+    responses = ((460 * p2 + 451 * a + 288 * b) / 1403,
+                 (460 * p2 - 891 * a - 261 * b) / 1403,
+                 (460 * p2 - 220 * a - 6300 * b) / 1403)
+    cones = tuple(unadapt(value) / factor for value, factor in zip(responses, _RGB_D))
+    return mat(CONE_XYZ, cones)
+
+
+def rgb_at_tone(hue, chroma, tone):
+    # Fixed target Y. Newton's method with a conservative starting point,
+    # followed by a residual and gamut check; no out-of-gamut clipping.
+    target = y_from_tone(tone)
+    j = min(100., max(.001, math.sqrt(target) * 11))
+    try:
+        for _ in range(12):
+            xyz = xyz_from_jch(j, chroma, hue)
+            current = xyz[1]
+            if current <= 0 or not math.isfinite(current):
+                return None
+            if abs(current - target) < .0005:
+                break
+            next_j = j - (current - target) * j / (2 * current)
+            if not 0 < next_j <= 100.1:
+                return None
+            j = next_j
+        xyz = xyz_from_jch(j, chroma, hue)
+        rgb = mat(XYZ_RGB, xyz)
+        if abs(xyz[1] - target) > .005 or any(not -.001 <= value <= 100.001 for value in rgb):
+            return None
+        return tuple(delinear(value) for value in rgb)
+    except (OverflowError, ZeroDivisionError, ValueError):
+        return None
+
+
+def solve_hct(hue, chroma, tone):
+    """Choose the requested HCT or a lower-chroma in-gamut color."""
+    if not all(math.isfinite(value) for value in (hue, chroma, tone)):
+        raise ValueError("Nonfinite HCT")
+    hue %= 360
+    chroma = min(150., max(0., chroma))
+    tone = min(100., max(0., tone))
+    grey = delinear(y_from_tone(tone))
+    if chroma < .001 or tone < .001 or tone > 99.999:
+        return (grey, grey, grey)
+    exact = rgb_at_tone(hue, chroma, tone)
+    if exact is not None:
+        return exact
+    low, high = 0., chroma
+    best = (grey, grey, grey)
+    for _ in range(17):
+        candidate = (low + high) / 2
+        rgb = rgb_at_tone(hue, candidate, tone)
+        if rgb is None:
+            high = candidate
+        else:
+            low, best = candidate, rgb
+    return best

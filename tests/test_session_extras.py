@@ -1,0 +1,119 @@
+"""Pure helper regressions; no real power, clipboard or D-Bus operations."""
+import importlib.util
+import sys
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'companion-shell'))
+from cam16_hct import hct_from_rgb, solve_hct
+
+SPEC = importlib.util.spec_from_file_location("session_extras", Path(__file__).resolve().parents[1] / "companion-shell/session_extras.py")
+extras = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(extras)
+
+
+class SessionExtrasTests(unittest.TestCase):
+    def test_profiles_are_allowlisted_and_current(self):
+        self.assertEqual(extras.parse_profiles("* balanced:\n  Driver: x\n power-saver:\n unknown:\n", "balanced\n"),
+                         {"profiles": ["power-saver", "balanced"], "active": "balanced"})
+        with self.assertRaises(ValueError):
+            extras.parse_profiles("balanced:", "performance")
+
+    def test_invalid_profile_never_written(self):
+        with patch.object(extras, "power_status", return_value={"profiles": ["balanced"], "active": "balanced"}), \
+                patch.object(extras, "command") as command:
+            with self.assertRaises(ValueError):
+                extras.set_power("performance")
+            command.assert_not_called()
+
+    def test_paste_refuses_wrong_focus_and_invalid_wayland_id(self):
+        with patch.dict(extras.os.environ, {"XDG_SESSION_TYPE": "x11"}, clear=True), \
+                patch.object(extras, "command", return_value="999\n") as command:
+            with self.assertRaises(ValueError):
+                extras.paste_key("42")
+            command.assert_called_once_with(["xdotool", "getwindowfocus"], timeout=1)
+        with patch.dict(extras.os.environ, {"WAYLAND_DISPLAY": "wayland-0"}, clear=True), \
+                patch.object(extras, "command") as command:
+            with self.assertRaises(ValueError):
+                extras.paste_key("invalid")
+            command.assert_not_called()
+
+    def test_local_image_only(self):
+        self.assertEqual(extras.local_path("file:///tmp/my%20cover.png"), Path("/tmp/my cover.png"))
+        for url in ["https://example.org/x.png", "file://other/tmp/x.png", "file:relative.png", "file:///tmp/x?y"]:
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                extras.local_path(url)
+
+    def test_cam16_reference_primaries(self):
+        # Reference values from Material Color Utilities hct_test.ts.
+        for rgb, expected in (((255, 0, 0), (27.408, 113.358, 53.233)),
+                              ((0, 255, 0), (142.140, 108.410, 87.737)),
+                              ((0, 0, 255), (282.788, 87.231, 32.302))):
+            with self.subTest(rgb=rgb):
+                for actual, reference in zip(hct_from_rgb(rgb), expected):
+                    self.assertAlmostEqual(actual, reference, delta=.02)
+
+    def test_hct_solver_preserves_tone_and_hue_in_gamut(self):
+        for hue in (0, 30, 90, 142, 200, 282, 350):
+            for tone in (40, 60, 92):
+                rgb = solve_hct(hue, 48, tone)
+                actual_hue, chroma, actual_tone = hct_from_rgb(rgb)
+                self.assertTrue(all(0 <= value <= 255 for value in rgb))
+                self.assertAlmostEqual(actual_tone, tone, delta=.6)
+                if chroma > 8:
+                    self.assertLess(min(abs(actual_hue - hue), 360 - abs(actual_hue - hue)), 5)
+                self.assertLessEqual(chroma, 51)
+
+    def test_palette_ignores_transparent_pixels(self):
+        result = extras.palette_from_pixels([(0, 0, 255, 0)] * 100 + [(220, 35, 65, 255)] * 20)
+        self.assertRegex(result["accent"], r"^#[0-9A-F]{6}$")
+        self.assertRegex(result["tint"], r"^#[0-9A-F]{6}$")
+        self.assertGreater(int(result["accent"][1:3], 16), int(result["accent"][5:7], 16))
+        with self.assertRaises(ValueError):
+            extras.palette_from_pixels([(0, 0, 0, 0)])
+
+    def test_palette_has_distinct_options_and_contrast(self):
+        pixels = [(245, 30, 45, 255)] * 100 + [(20, 170, 60, 255)] * 80 + [(30, 70, 240, 255)] * 70
+        value = extras.palette_from_pixels(pixels)
+        alternatives = value["alternatives"]
+        self.assertEqual(len(alternatives), 3)
+        self.assertEqual(len({x["accent"] for x in alternatives}), 3)
+        self.assertEqual(value["accent"], alternatives[0]["accent"])
+        for pair in alternatives + [extras.pastel_pair(.16, .65)]:
+            def lum(color):
+                return extras.relative_luminance(tuple(int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)))
+            self.assertGreaterEqual((lum(pair["tint"]) + .05) / (lum(pair["accent"]) + .05), 4.5)
+        neutral = extras.palette_from_pixels([(127, 127, 127, 255)] * 10)
+        self.assertEqual(len(neutral["alternatives"]), 1)
+        self.assertEqual(neutral["accent"][1:3], neutral["accent"][3:5])
+
+    def test_only_relevant_power_signals_trigger_refresh(self):
+        for service, _ in extras.POWER_SERVICES:
+            self.assertTrue(extras.power_signal_relevant(service, {"ActiveProfile": "balanced"}, []))
+            self.assertTrue(extras.power_signal_relevant(service, {}, ["Profiles"]))
+            self.assertFalse(extras.power_signal_relevant(service, {"Unrelated": 1}, []))
+        self.assertFalse(extras.power_signal_relevant("org.example.Other", {"ActiveProfile": "balanced"}, []))
+
+    def test_invalid_clipboard_duration_does_not_start_child(self):
+        with patch.object(extras, "parent_guard") as guard:
+            for minutes in (-1, 1, 999):
+                with self.assertRaises(ValueError):
+                    extras.watch_clipboard(minutes)
+            guard.assert_not_called()
+
+    def test_invalid_lease_does_not_touch_bus(self):
+        with patch.object(extras, "parent_guard") as guard:
+            for minutes in (-1, 1, 999):
+                with self.assertRaises(ValueError):
+                    extras.keep_awake(minutes)
+            guard.assert_not_called()
+
+    def test_sensitive_clipboard_not_read(self):
+        with patch.dict(extras.os.environ, {"CLIPBOARD_STATE": "sensitive"}), patch.object(extras.sys, "stdin") as stdin:
+            extras.clipboard_event()
+            stdin.buffer.read.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -53,7 +53,8 @@ class DeviceStateTests(unittest.TestCase):
         (quickshell / "Quickshell.qml").write_text(
             'pragma Singleton\nimport QtQml\nQtObject { function shellPath(path) { return "/fixture/" + path; } }\n')
         (quickshell / "Scope.qml").write_text(
-            'import QtQml\nQtObject { default property list<QtObject> data }\n')
+            'import QtQml\nQtObject { id: scope; default property list<QtObject> data; '
+            'function callJson(method, payload) { return scope[method].apply(scope, JSON.parse(payload)); } }\n')
         (io / "qmldir").write_text("module Quickshell.Io\nProcess 1.0 Process.qml\nStdioCollector 1.0 StdioCollector.qml\n")
         (io / "StdioCollector.qml").write_text(
             'import QtQml\nQtObject { property string text: ""; signal streamFinished() }\n')

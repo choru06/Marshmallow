@@ -1,0 +1,276 @@
+// SPDX-License-Identifier: MIT
+pragma ComponentBehavior: Bound
+import QtQuick
+import Quickshell
+import Quickshell.Io
+import "SessionExtrasLogic.js" as Logic
+
+// One session-local owner across all outputs. Nothing here is a saved preference.
+Scope {
+    id: extras
+    readonly property string helper: Quickshell.shellPath("session_extras.py")
+    property var history: []
+    // Session opt-in: capturing windows is never enabled merely by hovering.
+    property bool liveThumbnails: false
+    property bool automaticPaste: false
+    onRecordingChanged: if (!recording) automaticPaste = false
+    readonly property ImeState ime: ImeState {}
+    property bool recording: false
+    property bool recordingReady: false
+    property int recordingMinutes: 30
+    property real recordingDeadline: 0
+    readonly property int recordingRemaining: recordingDeadline > 0 ? Math.max(0, Math.ceil((recordingDeadline - now) / 60000)) : 0
+    property string clipboardMessage: ""
+    property bool awakeRequested: false
+    property bool awake: false
+    property int awakeMinutes: 30
+    property real awakeDeadline: 0
+    property string awakeMessage: ""
+    readonly property int awakeRemaining: awakeDeadline > 0 ? Math.max(0, Math.ceil((awakeDeadline - now) / 60000)) : 0
+    property real now: Date.now()
+    Timer {
+        interval: 1000
+        repeat: true
+        running: extras.awakeRequested || extras.recording
+        onTriggered: {
+            extras.now = Date.now();
+            if (extras.recording && extras.recordingDeadline > 0 && extras.now >= extras.recordingDeadline) {
+                extras.setRecording(false);
+                extras.clipboardMessage = "설정한 시간이 지나 기록을 중지하고 지웠습니다.";
+            }
+            if (extras.awakeDeadline > 0 && extras.now >= extras.awakeDeadline) {
+                extras.setAwake(false);
+                extras.awakeMessage = "설정한 시간이 지나 화면 꺼짐 방지를 해제했습니다.";
+            }
+        }
+    }
+    property var power: null
+    property string powerMessage: ""
+    readonly property bool powerBusy: powerRequest.running
+    property var powerViewers: []
+    readonly property bool powerVisible: powerViewers.length > 0
+    property bool powerWatchReady: false
+    property bool powerWatchFailed: false
+    property bool powerWatchStopping: false
+    property bool powerRefreshPending: false
+
+    function watchPower(owner, wanted) {
+        const present = powerViewers.includes(owner);
+        if (wanted && !present) powerViewers = powerViewers.concat([owner]);
+        else if (!wanted && present) powerViewers = powerViewers.filter(viewer => viewer !== owner);
+    }
+    onPowerVisibleChanged: {
+        if (powerVisible) {
+            powerWatchFailed = false;
+            refreshPower();
+            startPowerWatcher();
+        } else {
+            powerWatchReady = false;
+            powerRefreshPending = false;
+            powerWatchStart.stop();
+            if (powerWatcher.running) {
+                powerWatchStopping = true;
+                powerWatcher.signal(15);
+            }
+        }
+    }
+    function startPowerWatcher() {
+        if (!powerVisible || powerWatchFailed || powerWatcher.running || powerWatchStopping) return;
+        powerWatcher.running = true;
+        powerWatchStart.restart();
+    }
+    Process {
+        id: powerWatcher
+        objectName: "powerWatcher"
+        command: ["python3", extras.helper, "power-watch"]
+        stdout: SplitParser {
+            onRead: line => {
+                const value = extras.parse(line);
+                if (!extras.powerVisible || extras.powerWatchStopping || !value) return;
+                if (value.ready === true) {
+                    extras.powerWatchReady = true;
+                    powerWatchStart.stop();
+                    extras.refreshPower();
+                } else if (value.changed === true) extras.refreshPower();
+            }
+        }
+        onExited: {
+            powerWatchStart.stop();
+            extras.powerWatchReady = false;
+            const expected = extras.powerWatchStopping;
+            extras.powerWatchStopping = false;
+            // A page reopened while its previous watcher was draining can
+            // restart exactly once; real startup failure uses the fallback.
+            if (extras.powerVisible && expected) Qt.callLater(extras.startPowerWatcher);
+            else if (extras.powerVisible) extras.powerWatchFailed = true;
+        }
+    }
+    Timer {
+        id: powerWatchStart
+        interval: 4000
+        onTriggered: {
+            if (extras.powerWatchReady) return;
+            extras.powerWatchFailed = true;
+            if (powerWatcher.running) powerWatcher.signal(15);
+        }
+    }
+    Timer {
+        // A rare reconciliation read even with signals, faster only on fallback.
+        interval: extras.powerWatchReady ? 60000 : 5000
+        repeat: true
+        running: extras.powerVisible
+        onTriggered: extras.refreshPower()
+    }
+
+    function parse(line) {
+        try { return JSON.parse(line); } catch (_) { return null; }
+    }
+    function setRecording(wanted) {
+        if (wanted && (clipboardWatcher.running || ![15, 30, 60, 0].includes(recordingMinutes))) return;
+        recording = wanted;
+        recordingReady = false;
+        clipboardMessage = wanted ? "준비 중…" : "";
+        if (!wanted) {
+            clipboardStart.stop();
+            recordingDeadline = 0;
+            history = [];
+            if (clipboardWatcher.running) clipboardWatcher.signal(15);
+        } else {
+            now = Date.now();
+            recordingDeadline = recordingMinutes > 0 ? now + recordingMinutes * 60000 : 0;
+            clipboardWatcher.command = ["python3", helper, "clipboard-watch", String(recordingMinutes)];
+            clipboardWatcher.running = true;
+            clipboardStart.restart();
+        }
+    }
+    function clearHistory() { history = []; }
+    function forgetText(value) {
+        history = history.filter(item => item !== value);
+    }
+    function copy(value) {
+        if (!recording || !history.includes(value)) return;
+        Quickshell.clipboardText = value;
+        clipboardMessage = "복사했습니다. 원래 앱에서 붙여넣으세요.";
+    }
+    Process {
+        id: clipboardWatcher
+        objectName: "clipboardWatcher"
+        command: ["python3", extras.helper, "clipboard-watch", "30"]
+        stdout: SplitParser {
+            onRead: line => {
+                if (!extras.recording) return;
+                const value = extras.parse(line);
+                if (value && value.ready === true) {
+                    extras.recordingReady = true;
+                    extras.clipboardMessage = "";
+                    clipboardStart.stop();
+                } else if (value && value.expired === true) {
+                    extras.setRecording(false);
+                    extras.clipboardMessage = "설정한 시간이 지나 기록을 중지하고 지웠습니다.";
+                } else if (extras.recordingReady && value && typeof value.text === "string") {
+                    extras.history = Logic.addText(extras.history, value.text);
+                }
+            }
+        }
+        onExited: {
+            clipboardStart.stop();
+            if (extras.recording) extras.clipboardMessage = "클립보드 감시를 시작할 수 없습니다. wl-clipboard와 Wayland 지원을 확인하세요.";
+            extras.recording = false;
+            extras.recordingDeadline = 0;
+            extras.recordingReady = false;
+            extras.history = [];
+        }
+    }
+    Timer {
+        id: clipboardStart
+        interval: 5000
+        onTriggered: if (!extras.recordingReady) {
+            extras.setRecording(false);
+            extras.clipboardMessage = "클립보드 감시를 시작할 수 없습니다.";
+        }
+    }
+
+    function setAwake(wanted) {
+        if (wanted && (awakeLease.running || ![0, 15, 30, 60].includes(awakeMinutes))) return;
+        awakeRequested = wanted;
+        awakeMessage = wanted ? "준비 중…" : "";
+        if (wanted) {
+            now = Date.now();
+            awakeDeadline = awakeMinutes > 0 ? now + awakeMinutes * 60000 : 0;
+            awakeLease.command = ["python3", helper, "keep-awake", String(awakeMinutes)];
+            awakeLease.running = true;
+            awakeStart.restart();
+        } else {
+            awakeDeadline = 0;
+            awakeStart.stop();
+            awake = false;
+            if (awakeLease.running) awakeLease.signal(15);
+        }
+    }
+    Process {
+        id: awakeLease
+        objectName: "awakeLease"
+        command: ["python3", extras.helper, "keep-awake", "30"]
+        stdout: SplitParser {
+            onRead: line => {
+                const value = extras.parse(line);
+                if (!extras.awakeRequested || !value) return;
+                if (value.expired === true) {
+                    // The helper uses CLOCK_BOOTTIME, so it can expire first
+                    // after a suspend or a wall-clock change.
+                    extras.setAwake(false);
+                    extras.awakeMessage = "설정한 시간이 지나 화면 꺼짐 방지를 해제했습니다.";
+                } else if (value.ready === true) {
+                    extras.awake = true;
+                    extras.awakeMessage = "";
+                    awakeStart.stop();
+                }
+            }
+        }
+        onExited: {
+            awakeStart.stop();
+            if (extras.awakeRequested) extras.awakeMessage = "화면 절전 방지를 사용할 수 없습니다. Plasma 화면 보호기와 python3-dbus를 확인하세요.";
+            extras.awakeRequested = false;
+            extras.awakeDeadline = 0;
+            extras.awake = false;
+        }
+    }
+    Timer {
+        id: awakeStart
+        interval: 8000
+        onTriggered: if (!extras.awake) {
+            extras.setAwake(false);
+            extras.awakeMessage = "화면 절전 방지 요청에 응답하지 않습니다.";
+        }
+    }
+
+    function refreshPower() {
+        if (powerBusy) {
+            powerRefreshPending = true;
+            return;
+        }
+        powerRefreshPending = false;
+        powerRequest.start(["python3", helper, "power"]);
+    }
+    function choosePower(name) {
+        if (powerBusy || !Logic.validPower(power) || !power.profiles.includes(name) || power.active === name) return;
+        powerMessage = "";
+        powerRequest.start(["python3", helper, "power-set", name]);
+    }
+    BridgeProcess {
+        id: powerRequest
+        objectName: "powerRequest"
+        timeoutMs: 20000
+        onFinished: result => {
+            if (result && result.ok && Logic.validPower(result.value)) {
+                extras.power = result.value;
+                extras.powerMessage = "";
+            } else {
+                extras.powerMessage = "전원 프로필을 읽거나 변경하지 못했습니다.";
+                extras.power = null;
+            }
+            if (extras.powerRefreshPending && extras.powerVisible)
+                Qt.callLater(() => { if (extras.powerVisible && extras.powerRefreshPending) extras.refreshPower(); });
+        }
+    }
+}

@@ -14,7 +14,9 @@ ShellRoot {
         id: palette
         onBatteryPower: powerSource.item !== null && powerSource.item.onBatteryPower === true
     }
+    StartupReveal { id: startupSequence; theme: palette }
     DeviceState { id: devices }
+    SessionExtras { id: sharedSessionExtras }
     AppLabState {
         id: appLaboratory
         theme: palette
@@ -98,6 +100,15 @@ ShellRoot {
     function outputAt(rect) {
         return WindowLogic.outputAt(rect, Quickshell.screens);
     }
+    readonly property string imeOutput: {
+        const state = sharedSessionExtras.ime.state;
+        if (state && (state.rect[0] || state.rect[1] || state.rect[2] || state.rect[3])) {
+            const rect = state.rect;
+            const output = outputAt(Qt.rect(rect[0], rect[1], Math.max(1, rect[2]), Math.max(1, rect[3])));
+            if (output) return output;
+        }
+        return activeOutput;
+    }
     readonly property string activeOutput: {
         const screens = Quickshell.screens;
         for (let i = 0; i < screens.length; ++i) if (screens[i].name === lastActiveOutput) return lastActiveOutput;
@@ -122,6 +133,10 @@ ShellRoot {
         function toggleApps(): void { root.togglePage("apps"); }
         function toggleControls(): void { root.togglePage("controls"); }
         function toggleWindows(): void { root.togglePage("windows"); }
+        function openSessionExtras(): void {
+            const scene = root.sceneFor("controls");
+            if (scene) scene.openSessionExtras();
+        }
         function toggleNotifications(): void { root.togglePage(notifyCenter.item ? "notifications" : "controls"); }
         function toggleDock(): void {
             const scene = root.sceneFor("");
@@ -141,11 +156,13 @@ ShellRoot {
             required property var modelData
             targetScreen: modelData
             theme: palette
+            startupReveal: startupSequence
             blurAvailable: palette.usesBackdropBlur && blurMonitor.available
             clock: minuteClock
             shellFocus: focusHold
             shellTimer: countdown
             deviceState: devices
+            sessionExtras: sharedSessionExtras
             notificationState: notifier
             appLab: appLaboratory
             weather: currentWeather
@@ -158,6 +175,7 @@ ShellRoot {
             sheetOwner: openSheet
             taskMonitor: root.taskMonitor
             activeOutput: root.activeOutput
+            imeOutput: root.imeOutput
         }
     }
 }

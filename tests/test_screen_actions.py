@@ -118,6 +118,7 @@ Scope {
     property var progressMedia: null
     function probeCapabilities() { }
     property bool countedFocus: false
+    property int sessionExtrasRequest: 0
     property QtObject shellFocus: QtObject { property int count: 0 }
     property int windowRefreshes: 0
     property var notices: []

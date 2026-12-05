@@ -97,6 +97,10 @@ Item {
     id: scene
     required property var targetScreen
     required property var theme
+    property var startupReveal: null
+    property var sessionExtras: null
+    function finishStartup() {}
+    function rememberFocusReturn() {}
     readonly property color panelColor: theme.surfaceColor(false)
     readonly property color dockColor: theme.surfaceColor(false, "dock")
     property bool dockBlurAvailable: false
@@ -113,6 +117,7 @@ Item {
     QtObject { id: top; property bool visible: false }
     property string actionMessage: ""
     property bool calendarOpen: false
+    property int sessionExtrasRequest: 0
     property string initialQuery: ""
     property string homeAction: "home"
     property var pinnedEntries: []

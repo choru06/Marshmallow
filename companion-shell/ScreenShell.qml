@@ -18,6 +18,8 @@ Scope {
     required property var targetScreen
     required property var theme
     required property var clock
+    property var startupReveal: null
+    function finishStartup() { if (startupReveal) startupReveal.finish(); }
     MotionStyle { id: panelMotion; theme: scene.theme; channel: "sheet" }
     property bool blurAvailable: false
     readonly property bool panelBlurAvailable: blurAvailable && theme.surfaceColor(true, "panel").a < 1
@@ -59,7 +61,10 @@ Scope {
     onPageChanged: {
         if (page !== "") displayedPage = page;
         // "프리셋을 적용했습니다." belongs to the sheet it was shown on, not to the next one.
-        else if (typeof theme.dismissNotice === "function") theme.dismissNotice();
+        else {
+            sessionExtrasRequest = 0;
+            if (typeof theme.dismissNotice === "function") theme.dismissNotice();
+        }
         if (deviceState) deviceState.watch(scene, page === "controls" || page === "appearance");
         if (page !== "" && !capabilitiesComplete) probeCapabilities();
     }
@@ -152,6 +157,38 @@ Scope {
     required property var shellFocus
     required property var shellTimer
     required property var deviceState
+    property var sessionExtras: null
+    property string focusReturnKey: ""
+    ClipboardPasteGate {
+        id: pasteGate
+        allowed: !!scene.sessionExtras && scene.sessionExtras.automaticPaste && scene.sessionExtras.recording
+        activeKey: scene.taskMonitor ? String(scene.taskMonitor.activeKey || "") : ""
+        shellFocused: scene.shellFocused || scene.shellHeld
+        onMessageChanged: if (message) scene.showNotice(message)
+    }
+    function rememberFocusReturn() {
+        if (page === "") focusReturnKey = taskMonitor && !shellHeld ? String(taskMonitor.activeKey || "") : "";
+    }
+    function pastePrevious(value) {
+        if (!sessionExtras || !sessionExtras.recording || !sessionExtras.automaticPaste || !sessionExtras.history.includes(value)) return;
+        sessionExtras.copy(value);
+        if (!pasteGate.arm(focusReturnKey, value)) {
+            showNotice("이전 창을 확인할 수 없어 복사만 했습니다. 직접 붙여넣으세요.");
+            return;
+        }
+        if (!closeSheet()) pasteGate.cancel("열린 작업이 끝나면 다시 시도하세요.");
+    }
+    readonly property var trayParentWindow: overlay
+    property int sessionExtrasRequest: 0
+    property int sessionExtrasSerial: 0
+    function openSessionExtras() {
+        if (!sessionExtras || !openPage("controls")) return false;
+        sessionExtrasRequest = ++sessionExtrasSerial;
+        return true;
+    }
+    function createDesktopShortcut(id) {
+        if (typeof id === "string" && id) runAction("desktop-shortcut", id);
+    }
     property var notificationState: null
     property var appLab: null
     property var weather: null
@@ -512,6 +549,7 @@ Scope {
                                         || (dockKeyboard && (dockApps.visualFocus || dockHome.visualFocus || dockWindows.visualFocus))
                                         || (!dockTouch && (edgeHover.hovered || dockHover.hovered))
     function revealDock(keyboard, touch) {
+        finishStartup();
         if (page !== "" || overlay.visible || notificationBusy) return;
         dockTouch = touch === true;
         dockKeyboard = keyboard === true;
@@ -629,7 +667,9 @@ Scope {
     // Opens a sheet unless an operation on this output must finish first.
     // Returns whether the sheet opened.
     function openPage(name, origin) {
+        finishStartup();
         if (notificationBusy || (content.item && content.item.operationBusy)) return false;
+        rememberFocusReturn();
         captureSheetSource(origin);
         island.collapse();
         dockPending = false;
@@ -642,7 +682,10 @@ Scope {
         if (name === "tips" && !theme.tipsSeen) theme.setOption("tipsSeen", true);
         actionMessage = "";
         if (name === "windows") refreshWindows();
-        if (name !== "controls") calendarOpen = false;
+        if (name !== "controls") {
+            calendarOpen = false;
+            sessionExtrasRequest = 0;
+        }
         return true;
     }
     // The same request again closes the sheet: a shortcut, or a second tap.
@@ -882,9 +925,12 @@ Scope {
                 // a queued capture or window action is dropped with it.
                 scene.actionQueue = scene.actionQueue.filter(keep);
                 scene.actionMessage = result.message || "실행하지 못했습니다. 다시 시도하세요.";
+                if (verb === "desktop-shortcut") scene.showNotice(scene.actionMessage);
                 if (verb === "activate" || verb === "close") scene.refreshWindows();
             } else if (scene.deviceVerbs.includes(verb)) {
                 // DeviceState publishes this result on every output.
+            } else if (verb === "desktop-shortcut") {
+                scene.showNotice("바탕 화면에 앱 바로가기를 만들었습니다.");
             } else if (verb === "close") {
                 // The window needs a moment to go, or to ask about unsaved work.
                 closeRefresh.restart();
@@ -1008,6 +1054,8 @@ Scope {
         WlrLayershell.layer: WlrLayer.Overlay
         MaterialSurface {
             id: leadBody
+            opacity: scene.startupReveal ? scene.startupReveal.bar : 1
+            Behavior on opacity { enabled: !!scene.startupReveal && scene.startupReveal.enabled; NumberAnimation { duration: 180 } }
             theme: scene.theme
             surfaceRole: "dock"
             decorative: false
@@ -1100,6 +1148,13 @@ Scope {
         }
     }
     ToastStack { shell: scene }
+    property string imeOutput: ""
+    ImePopup {
+        theme: scene.theme
+        targetScreen: scene.targetScreen
+        ime: scene.sessionExtras ? scene.sessionExtras.ime : null
+        ownerOutput: scene.imeOutput
+    }
     // Centre: the island for a timer, music, or a level that just changed.
     PanelWindow {
         id: islandWindow
@@ -1210,6 +1265,8 @@ Scope {
         WlrLayershell.layer: WlrLayer.Overlay
         MaterialSurface {
             id: statusBody
+            opacity: scene.startupReveal ? scene.startupReveal.bar : 1
+            Behavior on opacity { enabled: !!scene.startupReveal && scene.startupReveal.enabled; NumberAnimation { duration: 180 } }
             theme: scene.theme
             surfaceRole: "dock"
             decorative: false
@@ -1440,25 +1497,94 @@ Scope {
         property Item bubbleItem: null
         property bool bubbleMenu: false
         property bool bubbleByKey: false
+        property bool bubbleAuto: false
+        readonly property bool previewAvailable: !!scene.taskMonitor
+            && typeof scene.taskMonitor.windowCards === "function"
+            && typeof scene.taskMonitor.requestWindow === "function"
+        readonly property var previewRows: {
+            if (!bubbleMenu || !previewAvailable || !bubbleRow || !bubbleRow.running) return [];
+            const revision = scene.taskMonitor.windowRevision;
+            return scene.taskMonitor.windowCards(bubbleRow.running, scene.outputRect);
+        }
+        ListModel { id: windowCardRows }
+        function syncPreview() {
+            const keys = [];
+            const values = Object.create(null);
+            for (const row of previewRows) {
+                keys.push(row.key);
+                values[row.key] = {windowTitle: row.title, minimized: row.minimized, captureAllowed: row.captureAllowed === true};
+            }
+            ListSync.syncKeyed(windowCardRows, "windowKey", keys, values);
+        }
+        onPreviewRowsChanged: syncPreview()
         readonly property bool bubbleShown: bubbleText !== "" && scene.dockShown
         function showBubble(text, item, row, menu) {
             bubbleRest.stop();
+            previewDwell.stop();
+            previewLeave.stop();
             bubbleText = text;
             bubbleItem = item;
             bubbleRow = row;
             bubbleByKey = menu === "key";
+            bubbleAuto = false;
             bubbleMenu = (menu === true || menu === "key") && row !== null;
             if (bubbleMenu) bubbleRest.restart();
+            else if (previewAvailable && row && row.running && item.hovered
+                     && Number(scene.runningCounts[row.running]) >= 2)
+                previewDwell.restart();
         }
         function hideBubble() {
             bubbleRest.stop();
+            previewDwell.stop();
+            previewLeave.stop();
             bubbleText = "";
             bubbleRow = null;
             bubbleItem = null;
             bubbleMenu = false;
             bubbleByKey = false;
+            bubbleAuto = false;
         }
-        function leaveBubble(item) { if (bubbleItem === item && !bubbleMenu) hideBubble(); }
+        function leaveBubble(item) {
+            if (bubbleItem !== item) return;
+            previewDwell.stop();
+            if (bubbleAuto) previewLeave.restart();
+            else if (!bubbleMenu) hideBubble();
+        }
+        function restoreBubbleFocus() {
+            const from = bubbleItem;
+            hideBubble();
+            if (from) from.forceActiveFocus(Qt.BacktabFocusReason);
+        }
+        function windowAction(key, close) {
+            const row = bubbleRow;
+            if (!row || !row.running || !previewAvailable
+                    || !scene.taskMonitor.requestWindow(row.running, key, close)) {
+                scene.showNotice("해당 창이 이미 닫혔거나 사용할 수 없습니다.");
+                return;
+            }
+            if (!close) {
+                hideBubble();
+                scene.dismissDock();
+            }
+        }
+        Timer {
+            id: previewDwell
+            interval: 360
+            onTriggered: {
+                if (!dock.bubbleItem || !dock.bubbleItem.hovered || !dock.bubbleRow
+                        || !dock.previewAvailable || Number(scene.runningCounts[dock.bubbleRow.running]) < 2)
+                    return;
+                dock.bubbleAuto = true;
+                dock.bubbleMenu = true;
+                if (!dock.previewRows.length) dock.hideBubble();
+            }
+        }
+        Timer {
+            id: previewLeave
+            interval: 160
+            onTriggered: if (dock.bubbleAuto && !bubbleHover.hovered
+                && (!dock.bubbleItem || !dock.bubbleItem.hovered)) dock.hideBubble()
+        }
         // Dock icons are rows keyed by app. A window opening or closing, or a
         // settings save, updates only the rows it changes, so the other icons
         // keep their press, keyboard focus and long-press menu.
@@ -1490,6 +1616,7 @@ Scope {
             if (bubbleRow && bubbleRow.entry) {
                 const key = String(bubbleRow.entry.id).toLowerCase();
                 if (values[key]) bubbleRow = rowFor(key, values[key].running, values[key].isPinned);
+                else hideBubble();
             }
         }
         function pinnedVersion(key) {
@@ -1503,8 +1630,8 @@ Scope {
             target: scene
             function onPinnedEntriesChanged() { dock.syncPinned(); }
         }
-        Component.onCompleted: syncPinned()
-        Timer { id: bubbleRest; interval: 5000; onTriggered: dock.hideBubble() }
+        Component.onCompleted: { syncPinned(); syncPreview(); }
+        Timer { id: bubbleRest; interval: 5000; onTriggered: if (!bubbleHover.hovered) dock.hideBubble() }
         Connections {
             target: scene
             function onDockShownChanged() { if (!scene.dockShown) dock.hideBubble(); }
@@ -1585,7 +1712,7 @@ Scope {
             nativeBackdropBlur: scene.dockBlurAvailable
             visible: scene.dockShown || edgeSwipe.active || dockTransition.running
             enabled: scene.dockShown
-            opacity: dockMotion.fade ? Math.max(0, Math.min(1, dock.fadeAmount)) : 1
+            opacity: (dockMotion.fade ? Math.max(0, Math.min(1, dock.fadeAmount)) : 1) * (scene.startupReveal ? scene.startupReveal.dock : 1)
             transformOrigin: Item.Bottom
             scale: dockMotion.spatial ? Math.min(1.04, dockTransition.poseScale) : 1
             HoverHandler {
@@ -1741,7 +1868,10 @@ Scope {
                                 Keys.onReturnPressed: scene.launchPinned(row, pinned)
                                 Keys.onEnterPressed: scene.launchPinned(row, pinned)
                                 Keys.onMenuPressed: dock.showBubble(row.entry.name, pinned, row, "key")
-                                onClicked: dock.bubbleMenu ? dock.hideBubble() : scene.launchPinned(row, pinned)
+                                onClicked: {
+                                    if (dock.bubbleMenu && !dock.bubbleAuto) dock.hideBubble();
+                                    else { dock.hideBubble(); scene.launchPinned(row, pinned); }
+                                }
                                 onPressAndHold: dock.showBubble(row.entry.name, pinned, row, true)
                                 // A mouse's right button opens the same menu as a long
                                 // press; its middle button always starts a new window.
@@ -1925,7 +2055,7 @@ Scope {
             visible: dock.bubbleShown
             x: Math.max(4, Math.min(parent.width - width - 4, anchorX - width / 2))
             y: dockBody.y - height - 10
-            width: Math.min(parent.width - 8, Math.max(bubbleTitle.implicitWidth, bubbleActions.implicitWidth) + 24)
+            width: Math.min(parent.width - 8, Math.max(bubbleTitle.implicitWidth, bubbleActions.implicitWidth, previewStrip.implicitWidth) + 24)
             height: bubbleColumn.implicitHeight + (dock.bubbleMenu ? 20 : 14)
             radius: dock.bubbleMenu ? 18 : height / 2
             color: scene.theme.isDark ? scene.theme.card : scene.theme.ink
@@ -1935,6 +2065,18 @@ Scope {
             Behavior on scale {
                 enabled: dockMotion.spatial && !dock.snappingMotion
                 NumberAnimation { id: bubbleMotion; duration: dockMotion.duration("enter"); easing.type: dockMotion.easing("enter"); easing.bezierCurve: dockMotion.bezierCurve("enter"); easing.overshoot: dockMotion.overshoot }
+            }
+            HoverHandler {
+                id: bubbleHover
+                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                enabled: dock.bubbleMenu
+                onHoveredChanged: {
+                    if (hovered) {
+                        previewLeave.stop();
+                        bubbleRest.stop();
+                    } else if (dock.bubbleAuto) previewLeave.restart();
+                    else if (dock.bubbleMenu) bubbleRest.restart();
+                }
             }
             Column {
                 id: bubbleColumn
@@ -1955,6 +2097,100 @@ Scope {
                     font.weight: Font.Bold
                     font.pixelSize: 14
                 }
+                Flickable {
+                    id: previewStrip
+                    objectName: "dockWindowCards"
+                    visible: dock.bubbleMenu && dock.previewRows.length > 0
+                    width: parent.width
+                    implicitWidth: visible ? Math.min(360, dock.previewRows.length * 168 + Math.max(0, dock.previewRows.length - 1) * 6) : 0
+                    height: visible ? (scene.sessionExtras && scene.sessionExtras.liveThumbnails ? 186 : 108) : 0
+                    contentWidth: previewCards.implicitWidth
+                    contentHeight: height
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    flickableDirection: Flickable.HorizontalFlick
+                    Row {
+                        id: previewCards
+                        spacing: 6
+                        Repeater {
+                            model: windowCardRows
+                            SquircleSurface {
+                                id: windowCard
+                                required property string windowKey
+                                required property string windowTitle
+                                required property bool minimized
+                                required property bool captureAllowed
+                                width: Math.min(168, previewStrip.width)
+                                height: previewStrip.height
+                                radius: 14
+                                color: scene.theme.card
+                                ColumnLayout {
+                                    anchors.fill: parent
+                                    anchors.margins: 6
+                                    spacing: 4
+                                    Loader {
+                                        id: livePreview
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: visible ? 74 : 0
+                                        visible: !!scene.sessionExtras && scene.sessionExtras.liveThumbnails
+                                        asynchronous: true
+                                        active: visible && dock.bubbleShown && windowCard.captureAllowed && !windowCard.minimized
+                                            && /^\{?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\}?$/i.test(windowCard.windowKey)
+                                            && windowCard.x >= previewStrip.contentX - 2
+                                            && windowCard.x < previewStrip.contentX + previewStrip.width
+                                        source: active ? Qt.resolvedUrl("DockLiveThumbnail.qml") : ""
+                                        onLoaded: if (item) item.windowId = windowCard.windowKey
+                                    }
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        Image {
+                                            Layout.preferredWidth: 24
+                                            Layout.preferredHeight: 24
+                                            sourceSize: Qt.size(48, 48)
+                                            fillMode: Image.PreserveAspectFit
+                                            source: dock.bubbleRow ? Artwork.AppIcons.source(dock.bubbleRow.entry, "", "application-x-executable") : ""
+                                        }
+                                        Text {
+                                            Layout.fillWidth: true
+                                            Layout.fillHeight: true
+                                            text: windowCard.windowTitle + (windowCard.minimized ? " · 최소화" : "")
+                                            color: scene.theme.ink
+                                            textFormat: Text.PlainText
+                                            font.family: scene.theme.fontFamily
+                                            font.pixelSize: 13
+                                            elide: Text.ElideRight
+                                            wrapMode: Text.Wrap
+                                            maximumLineCount: 2
+                                        }
+                                    }
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 2
+                                        TouchButton {
+                                            objectName: "dockWindowOpen-" + windowCard.windowKey
+                                            theme: scene.theme
+                                            Layout.fillWidth: true
+                                            Layout.preferredWidth: 1
+                                            text: "열기"
+                                            label: windowCard.windowTitle + " 열기"
+                                            Keys.onEscapePressed: dock.restoreBubbleFocus()
+                                            onClicked: dock.windowAction(windowCard.windowKey, false)
+                                        }
+                                        TouchButton {
+                                            objectName: "dockWindowClose-" + windowCard.windowKey
+                                            theme: scene.theme
+                                            Layout.preferredWidth: 48
+                                            symbol: "window-close"
+                                            label: windowCard.windowTitle + " 닫기"
+                                            Keys.onEscapePressed: dock.restoreBubbleFocus()
+                                            onClicked: dock.windowAction(windowCard.windowKey, true)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 Row {
                     id: bubbleActions
                     visible: dock.bubbleMenu
@@ -1962,7 +2198,7 @@ Scope {
                     spacing: 6
                     Repeater {
                         model: !dock.bubbleMenu ? [] : [["new", "새 창"]].concat(
-                            !!dock.bubbleRow && dock.bubbleRow.running && scene.canCloseApps ? [["close", "창 닫기"]] : [],
+                            !!dock.bubbleRow && dock.bubbleRow.running && scene.canCloseApps ? [["close", dock.previewRows.length ? "모두 닫기" : "창 닫기"]] : [],
                             [["pin", bubble.pinnedApp ? "독에서 빼기" : "독에 고정"]])
                         QQC.Button {
                             id: choice
@@ -1974,7 +2210,7 @@ Scope {
                             // Reachable with Tab and the arrow keys once the menu key has opened the menu.
                             focusPolicy: Qt.StrongFocus
                             Accessible.name: modelData[1]
-                            Keys.onEscapePressed: { const from = dock.bubbleItem; dock.hideBubble(); if (from) from.forceActiveFocus(Qt.BacktabFocusReason); }
+                            Keys.onEscapePressed: dock.restoreBubbleFocus()
                             Keys.onLeftPressed: nextItemInFocusChain(false).forceActiveFocus(Qt.BacktabFocusReason)
                             Keys.onRightPressed: nextItemInFocusChain(true).forceActiveFocus(Qt.TabFocusReason)
                             Component.onCompleted: if (index === 0 && dock.bubbleByKey) forceActiveFocus(Qt.TabFocusReason)

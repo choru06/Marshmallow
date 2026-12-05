@@ -4,6 +4,7 @@ import QtQml
 // controller state, Loader readiness, and Qt signal delivery remain real.
 QtObject {
     property bool running: false
+    property int timeoutMs: 45000
     property var commands: []
     signal finished(var result)
     function start(command) {
