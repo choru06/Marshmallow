@@ -572,7 +572,11 @@ def open_trash():
     else:
         raise BridgeError("trash-unavailable", "휴지통을 열 수 없습니다. 파일 관리자의 휴지통을 확인하세요.")
     try:
-        output(command, timeout=6)
+        # The launcher hands the URL to a file manager that outlives it. Give it
+        # no pipe of ours: an inherited one would keep this call waiting until
+        # that file manager exits, and report a trash that did open as failed.
+        subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, start_new_session=True, check=True, timeout=6)
     except (OSError, subprocess.SubprocessError) as error:
         raise BridgeError("trash-open-failed", "휴지통 열기 요청에 실패했습니다. 파일 관리자에서 다시 시도하세요.") from error
     return {"requested": True}

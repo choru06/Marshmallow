@@ -80,6 +80,11 @@ class BridgeHelperTests(unittest.TestCase):
                                    env={"XDG_CURRENT_DESKTOP":"KDE"})
         self.assertEqual(reply["error"],"trash-open-failed")
         self.assertEqual(calls,["kioclient6 exec trash:/"])
+        # A file manager that outlives the launcher must not hold the reply.
+        started = time.monotonic()
+        reply, calls = self.bridge({"gio":"/bin/sleep 9 &\nexit 0"},"open-trash",env={"XDG_CURRENT_DESKTOP":"niri"})
+        self.assertTrue(reply["ok"],reply)
+        self.assertLess(time.monotonic()-started,5)
         reply, calls = self.bridge({},"open-trash")
         self.assertEqual(reply["error"],"trash-unavailable")
         self.assertEqual(calls,[])
