@@ -33,26 +33,30 @@ def contrast(a, b):
     return (y + 0.05) / (x + 0.05)
 
 
-def shell_preferences(path=None, *, hour=None):
-    """Read only local appearance/motion settings; never write or expose other fields."""
-    if path is None:
-        xdg = Path(os.environ.get("XDG_CONFIG_HOME", ""))
-        path = (xdg if xdg.is_absolute() else Path.home() / ".config") / "marshmallow-touch.json"
+def shell_settings_path():
+    xdg = Path(os.environ.get("XDG_CONFIG_HOME", ""))
+    return (xdg if xdg.is_absolute() else Path.home() / ".config") / "marshmallow-touch.json"
+
+
+def shell_preferences(path=None, *, hour=None, system_dark=False, strict=False):
+    """Strict reads distinguish failed reads from valid default settings."""
+    path = shell_settings_path() if path is None else Path(path)
+    invalid = None if strict else {}
     try:
         with Path(path).open("rb") as source:
             raw = source.read(1024 * 1024 + 1)
         if len(raw) > 1024 * 1024:
-            return {}
+            return invalid
         def invalid_constant(value):
             raise ValueError(value)
         data = json.loads(raw, parse_constant=invalid_constant)
         if type(data) is not dict:
-            return {}
+            return invalid
         version = data.get("schemaVersion", 0)
         if type(version) is not int or not 0 <= version <= 5:
-            return {}
+            return invalid
     except (OSError, ValueError, RecursionError):
-        return {}
+        return invalid
     result = {}
     if data.get("flavour") in FLAVOURS:
         result["flavour"] = data["flavour"]
@@ -63,7 +67,7 @@ def shell_preferences(path=None, *, hour=None):
         start = start if type(start) is int and 0 <= start <= 23 else 19
         end = end if type(end) is int and 0 <= end <= 23 else 7
         evening = start <= current < end if start <= end else current >= start or current < end
-        result["dark"] = mode == "dark" or (mode == "evening" and evening)
+        result["dark"] = mode == "dark" or (mode == "evening" and evening) or (mode == "system" and system_dark)
     radius = data.get("surfaceRoundness", data.get("surfaceRadius"))
     if type(radius) is int and 8 <= radius <= 40:
         result["radius"] = radius
@@ -80,7 +84,34 @@ def shell_preferences(path=None, *, hour=None):
         motion.pop("motionOverrides", None)
     if type(motion.get("animationsEnabled")) is not bool:
         motion["animationsEnabled"] = motion.get("animationScale") != 0
+    if type(motion.get("speed")) not in (int, float):
+        scale = motion.get("animationScale")
+        if type(scale) in (int, float) and 0 < scale <= 1e6:
+            motion["speed"] = max(0.5, min(2, 1 / scale))
     result["motion_settings"] = motion
+    appearance = {}
+    material_ids = ("milk", "wallpaper", "translucent", "pudding", "glass", "jelly",
+                    "marshmallow", "porcelain", "paper", "honey", "sorbet", "knit", "sticker", "pearl")
+    for key, choices in {
+        "colorMode": ("palette", "accent", "custom"), "accentMode": ("palette", "custom"),
+        "pressColorMode": ("palette", "custom"), "material": material_ids
+    }.items():
+        if data.get(key) in choices:
+            appearance[key] = data[key]
+    for key in ("customAccent", "customTint", "customPressColor"):
+        if isinstance(data.get(key), str) and HEX.fullmatch(data[key]):
+            appearance[key] = data[key]
+    for key in ("customColorsEnabled", "highContrast", "reduceTransparency"):
+        if type(data.get(key)) is bool:
+            appearance[key] = data[key]
+    if type(data.get("opacityPercent")) in (int, float) and -1e6 <= data["opacityPercent"] <= 1e6:
+        appearance["opacityPercent"] = max(82, min(96, data["opacityPercent"]))
+    if type(data.get("surfaceMaterials")) is dict:
+        appearance["surfaceMaterials"] = {k: v for k, v in data["surfaceMaterials"].items()
+            if k in ("panel", "dock", "widget", "control") and v in ("inherit",) + material_ids}
+    if type(data.get("textScale")) in (int, float) and -1e6 <= data["textScale"] <= 1e6:
+        appearance["textScale"] = max(0.9, min(1.3, data["textScale"]))
+    result["appearance_settings"] = appearance
     return result
 
 

@@ -732,11 +732,11 @@ function frameReportJSON(samples, refreshRate, context) {
     if (!valid.length) return "";
     var hz = bounded(refreshRate, 60, 30, 360);
     var c = context || {};
-    var channel = ["dock","sheet","launcher","notifications"].indexOf(c.channel) >= 0 ? c.channel : "sheet";
-    var source = ["drag","curve","recorded"].indexOf(c.source) >= 0 ? c.source : "curve";
+    var channel = ["dock","sheet","launcher","notifications","island"].indexOf(c.channel) >= 0 ? c.channel : "sheet";
+    var source = ["drag","curve","recorded","live"].indexOf(c.source) >= 0 ? c.source : "curve";
     var report = {format: "marshmallow-frame-callback-report", version: 1,
         source: "qt-frame-animation", unit: "ms", targetHz: hz,
-        context: {channel: channel, source: source, scenario: c.scenario === "exit" ? "exit" : "settle",
+        context: {channel: channel, source: source, scenario: c.scenario === "exit" ? "exit" : c.scenario === "morph" ? "morph" : "settle",
             playbackRate: bounded(c.playbackRate, 1, 0.1, 2)},
         intervals: valid, statistics: frameStats(valid, hz)};
     // Optional fields extend v1 without breaking older report readers.

@@ -10,3 +10,4 @@ MallowTabButton 1.0 MallowTabButton.qml
 MallowConfirmDialog 1.0 MallowConfirmDialog.qml
 MallowAdaptivePane 1.0 MallowAdaptivePane.qml
 MallowTextArea 1.0 MallowTextArea.qml
+MallowPageMotion 1.0 MallowPageMotion.qml

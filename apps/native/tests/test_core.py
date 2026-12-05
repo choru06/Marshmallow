@@ -42,7 +42,9 @@ class ThemeTests(unittest.TestCase):
                         nightStartHour=19, nightEndHour=7, surfaceRoundness=28,
                         reducedMotion=True, motionDessert="jelly", speed=1.5,
                         motionOverrides={"stretch": 1.5, "unknown": {"secret": "private"}},
-                        memo="private", weatherLatitude=1)
+                        memo="private", weatherLatitude=1, colorMode="custom", customAccent="#00FF00",
+                        material="glass", surfaceMaterials={"widget": "jelly", "unknown": "private"},
+                        highContrast=True, reduceTransparency=True, textScale=1.2)
             raw = json.dumps(data)
             path.write_text(raw)
             prefs = shell_preferences(path, hour=22)
@@ -52,10 +54,14 @@ class ThemeTests(unittest.TestCase):
             self.assertEqual(prefs["radius"], 28)
             self.assertEqual(prefs["motion_settings"]["motionOverrides"], {"stretch": 1.5})
             self.assertNotIn("private", json.dumps(prefs))
+            self.assertEqual(prefs["appearance_settings"]["surfaceMaterials"], {"widget": "jelly"})
+            self.assertEqual(prefs["appearance_settings"]["customAccent"], "#00FF00")
+            self.assertTrue(prefs["appearance_settings"]["highContrast"])
             self.assertEqual(path.read_text(), raw)
             self.assertFalse(shell_preferences(path, hour=12)["dark"])
             path.write_text('{"schemaVersion": 999}')
             self.assertEqual(shell_preferences(path), {})
+            self.assertIsNone(shell_preferences(path, strict=True))
             path.write_text('{"speed": NaN}')
             self.assertEqual(shell_preferences(path), {})
 

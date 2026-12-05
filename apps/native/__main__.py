@@ -18,6 +18,7 @@ def main(argv=None):
     options = parser.parse_args(argv)
 
     from PySide6.QtGui import QFontDatabase, QGuiApplication
+    from PySide6.QtCore import Qt
     from PySide6.QtQuickControls2 import QQuickStyle
     from .host import make_host, create_engine
 
@@ -34,16 +35,19 @@ def main(argv=None):
             family = families[0] if families else ""
     family = family or app.font().family()
 
-    preferences = shell_preferences()
+    preferences = shell_preferences(system_dark=app.styleHints().colorScheme() == Qt.ColorScheme.Dark)
+    overrides = {}
     if options.flavour is not None:
-        preferences["flavour"] = options.flavour
+        overrides["flavour"] = options.flavour
     if options.dark or options.light:
-        preferences["dark"] = options.dark
+        overrides["dark"] = options.dark
     if options.radius is not None:
-        preferences["radius"] = options.radius
+        overrides["radius"] = options.radius
     if options.reduced_motion:
-        preferences["reduced_motion"] = True
+        overrides["reduced_motion"] = True
+    preferences.update(overrides)
     host = make_host(options.app, font_family=family, ai_demo=options.ai_demo, **preferences)
+    host.follow_shell(overrides=overrides)
     engine, url = create_engine(options.app, host)
     engine.load(url)
     if not engine.rootObjects():

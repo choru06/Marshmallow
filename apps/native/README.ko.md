@@ -11,7 +11,7 @@ python -m apps.native calculator
 python -m apps.native gallery --flavour Mint --dark --reduced-motion
 ```
 Qt 플랫폼 플러그인 및 디스플레이 환경은 배포판에 맞게 준비한다.
-`--radius 8..40`, `--light/--dark`, `--flavour`, `--reduced-motion`은 실행별 옵션이다. 기본은 시작 시 셸 설정의 팔레트·밝기·반경·모션을 읽고, 파일이 없거나 지원되지 않으면 딸기우유 밝은 테마로 실행한다. 명시한 실행 옵션은 우선하며 파일을 수정하지 않는다. 실시간 동기화 및 사용자 정의 색·재질은 후속이다. 글꼴은 번들 나눔스퀘어라운드 등록 실패 시 Qt 기본 글꼴.
+`--radius 8..40`, `--light/--dark`, `--flavour`, `--reduced-motion`은 실행별 옵션이다. 기본은 시작 시 셸 설정의 팔레트·밝기·반경·모션을 읽고, 파일이 없거나 지원되지 않으면 딸기우유 밝은 테마로 실행한다. 명시한 실행 옵션은 우선하며 파일을 수정하지 않는다. 실행 중에는 설정 파일의 원자적 교체를 감시하여 테마를 갱신하며, 잘못된 파일은 마지막 정상 상태를 유지한다. 시스템 색상 모드 및 저녁 모드도 갱신한다. 명시한 CLI 옵션과 갤러리에서 직접 바꾼 값은 프로세스 내부 우선순위를 유지한다. 사용자 정의 색상, 고대비, 글자 배율 및 표면 역할별 재질 톤은 공통 ThemeCatalog.js에서 해석한다. 글꼴은 번들 나눔스퀘어라운드 등록 실패 시 Qt 기본 글꼴.
 갤러리 변경은 현재 프로세스에서만 유지된다. 계산기 입력은 최대 128자, 사칙연산·괄호·단항 부호·소수/과학 표기. 결과를 직접 복사하거나 다음 식에 사용한다. Decimal 34자리 문맥(반올림 가능), 유한한 중간 결과·지수 범위 제한. 백분율/공학용/기록은 후속.
 
 ## 검증
@@ -19,7 +19,7 @@ Qt 플랫폼 플러그인 및 디스플레이 환경은 배포판에 맞게 준�
 python -m unittest discover -s apps/native/tests -p 'test_core.py' -v
 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software python -m unittest discover -s apps/native/tests -p 'test_qml.py' -v
 ```
-실제 Wayland/물리 터치/IME/스크린리더/분수 배율/전체 기존 CI는 별도 검증. QML 모듈 `Marshmallow.Kit 1.0`은 일반 Qt Quick Controls 기반; 외부 앱은 import path에 `apps/native/qml`을 추가하고 theme 계약을 주입한다. Python host는 참조 구현이며 공통 motion.js의 controls 레시피에서 버튼 눌림·복귀 시간, 곡선, 스케일, 이동 깊이를 해석한다. 모션 파일을 읽지 못하면 공간 모션 없이 작동한다. C++ 배포/설치, 테마 IPC, 네이티브 재질과 페이지 모션 통합은 후속이다.
+실제 Wayland/물리 터치/IME/스크린리더/분수 배율/전체 기존 CI는 별도 검증. QML 모듈 `Marshmallow.Kit 1.0`은 일반 Qt Quick Controls 기반; 외부 앱은 import path에 `apps/native/qml`을 추가하고 theme 계약을 주입한다. Python host는 참조 구현이며 공통 motion.js의 controls 레시피에서 버튼 눌림·복귀 시간, 곡선, 스케일, 이동 깊이를 해석한다. 모션 파일을 읽지 못하면 공간 모션 없이 작동한다. C++ 배포/설치, 실제 네이티브 배경 블러/장식 텍스처 및 GPU 재질은 미지원이며, 색상·재질 톤은 불투명 표면에 적용한다. 갤러리 탭·메모/휴지통 목록·좁은 화면의 탐색/편집 전환은 MallowPageMotion으로 공통 시트 레시피의 X/Y/스케일/페이드 트랙을 사용한다. 기존 객체를 보존하며 모션 정책 변경 시 즉시 정착한다. 현재 페이지 교체는 등장 안무만 적용한다. 네이티브 확인 대화상자의 종료 전환 및 완전한 페이지 속도 인계는 후속이다.
 
 ## 모듈 API (1.0 개발 후보)
 | 구성 | 용도 |

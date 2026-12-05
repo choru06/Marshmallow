@@ -6,6 +6,14 @@ ApplicationWindow {
     required property var host
     readonly property var theme: host.theme
     color: theme.window
+    palette.window: theme.window
+    palette.windowText: theme.ink
+    palette.base: theme.view
+    palette.text: theme.ink
+    palette.button: theme.controlSurface || theme.card
+    palette.buttonText: theme.ink
+    palette.highlight: theme.accent
+    palette.highlightedText: theme.onAccent
     font.family: theme.fontFamily
     font.pixelSize: theme.body
     minimumWidth: 320

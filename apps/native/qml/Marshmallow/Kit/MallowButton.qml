@@ -49,7 +49,7 @@ Button {
     background: Rectangle {
         radius: Math.min(control.theme.radius, width / 2, height / 2)
         color: control.primary && control.enabled ? control.theme.accent
-              : control.down || control.hovered || control.checked ? control.theme.tint : control.theme.card
+              : control.down || control.hovered || control.checked ? control.theme.tint : (control.theme.controlSurface || control.theme.card)
         border.width: control.visualFocus ? 2 : 0
         border.color: control.primary ? control.theme.onAccent : control.theme.accent
         // Only paint moves; the real input area never changes.
