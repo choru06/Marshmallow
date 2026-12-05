@@ -38,7 +38,9 @@ function storageBytes(value) {
     if (!Number.isSafeInteger(value) || value < 0) return "";
     const units = ["B", "KB", "MB", "GB", "TB", "PB"];
     let scaled = value, index = 0;
-    while (scaled >= 1000 && index < units.length - 1) {
+    // Compare the one-decimal value that is shown, so 999.95 KB reads 1.0 MB.
+    while ((index === 0 ? scaled : Math.round(scaled * 10) / 10) >= 1000
+            && index < units.length - 1) {
         scaled /= 1000;
         index++;
     }
