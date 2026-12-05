@@ -94,8 +94,8 @@ class ThemeTests(unittest.TestCase):
             source.write_bytes(b"source")
             binary.write_bytes(b"binary")
             self.assertFalse(shader_pack_ready(root))
-            stamp.write_text(hashlib.sha256(b"source").hexdigest() + "  -\\n"
-                             + hashlib.sha256(b"binary").hexdigest() + "  -\\n")
+            stamp.write_text(hashlib.sha256(b"source").hexdigest() + "  -\n"
+                             + hashlib.sha256(b"binary").hexdigest() + "  -\n")
             self.assertTrue(shader_pack_ready(root))
             binary.write_bytes(b"changed")
             self.assertFalse(shader_pack_ready(root))

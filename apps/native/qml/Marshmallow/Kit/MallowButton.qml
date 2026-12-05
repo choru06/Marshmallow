@@ -53,6 +53,7 @@ Button {
         transform: Translate { y: control.paintedY }
     }
     background: MallowMaterialSurface {
+        id: paintedBackground
         theme: control.theme
         material: control.theme.controlMaterial || "milk"
         effectOpacity: control.theme.controlFxOpacity || 0
@@ -69,9 +70,9 @@ Button {
         // Only paint moves; the real input area never changes.
         transform: [
             Translate { y: control.paintedY },
-            Scale { origin.x: control.background.width / 2; origin.y: control.background.height / 2
+            Scale { origin.x: paintedBackground.width / 2; origin.y: paintedBackground.height / 2
                     xScale: control.paintedScaleX; yScale: control.paintedScaleY },
-            Rotation { origin.x: control.background.width / 2; origin.y: control.background.height / 2
+            Rotation { origin.x: paintedBackground.width / 2; origin.y: paintedBackground.height / 2
                        angle: control.paintedRotation }
         ]
     }
