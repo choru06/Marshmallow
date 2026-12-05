@@ -6,7 +6,7 @@ const vm = require('node:vm');
 const {test} = require('node:test');
 const code = fs.readFileSync(path.join(__dirname, '../companion-shell/AudioMixerLogic.js'), 'utf8');
 const logic = vm.createContext({});
-vm.runInContext(code.replace(/^\.pragma library\s*/, ''), logic);
+vm.runInContext(code.replace(/^\s*\.pragma library\s*$/m, ''), logic);
 
 function stream(id, extra = {}) {
     return {id, isSink:false, isStream:true, ready:true, audio:{volume:0.4, muted:false},
