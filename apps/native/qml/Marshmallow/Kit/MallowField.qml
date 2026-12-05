@@ -5,7 +5,7 @@ import QtQuick.Layouts
 TextField {
     id: field
     required property var theme
-    implicitWidth: Math.max(theme.target, contentWidth + 24)
+    // Keep the native implicit width stable as the user types.
     implicitHeight: Math.max(theme.target, contentHeight + 20)
     Layout.minimumWidth: theme.target
     Layout.minimumHeight: theme.target

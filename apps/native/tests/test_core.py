@@ -164,6 +164,24 @@ class ThemeTests(unittest.TestCase):
                             self.assertGreaterEqual(contrast(repaired[fg], repaired[bg]), minimum)
                         self.assertEqual(accessible_palette(repaired, dark, minimum), repaired)
 
+    def test_accessible_palette_randomized_regression(self):
+        import random
+        rng = random.Random(51)
+        backgrounds = ("window", "view", "card", "controlSurface", "tint")
+        roles = backgrounds + ("accent", "ink", "muted", "pressed", "pressedStrong")
+        for dark in (False, True):
+            for minimum in (4.5, 7):
+                for _ in range(64):
+                    original = {key: f"#{rng.randrange(16777216):06X}" for key in roles}
+                    repaired = accessible_palette(original, dark, minimum)
+                    self.assertEqual(accessible_palette(repaired, dark, minimum), repaired)
+                    for foreground in ("ink", "muted", "accent"):
+                        for background in backgrounds:
+                            self.assertGreaterEqual(contrast(repaired[foreground], repaired[background]), minimum)
+                    for fg, bg in (("onAccent", "accent"), ("onPressed", "pressed"),
+                                   ("onPressedStrong", "pressedStrong")):
+                        self.assertGreaterEqual(contrast(repaired[fg], repaired[bg]), minimum)
+
     def test_all_palettes(self):
         for flavour in FLAVOURS:
             for dark in (False, True):
