@@ -371,6 +371,49 @@ Item {
             compare(media.player, first);
             compare(media.preferredPlayer, first.dbusName, "the swap button is an explicit choice");
         }
+        function test_explicit_pin_can_return_to_automatic_selection() {
+            first.playbackState = MprisPlaybackState.Paused;
+            Mpris.players.values = [first, second];
+            verify(media.selectPlayer(first.dbusName));
+            compare(media.player, first);
+            verify(media.pinned);
+            verify(media.releasePlayer());
+            compare(media.preferredPlayer, "");
+            compare(media.recentPlayer, "");
+            compare(media.playingAtChoice.length, 0);
+            compare(media.player, second, "return to the currently playing app");
+            verify(!media.pinned);
+            verify(!media.releasePlayer(), "already automatic is a no-op");
+            second.playbackState = MprisPlaybackState.Paused;
+            compare(media.player, second, "with everything paused the last shown app stays");
+            first.playbackState = MprisPlaybackState.Playing;
+            compare(media.player, first);
+        }
+        function test_card_pin_toggle_works_with_keyboard_and_a_single_player() {
+            const button = findChild(card, "mediaCardSelectionMode");
+            verify(button.visible);
+            verify(button.width >= 48 && button.height >= 48);
+            compare(button.text, "현재 재생기 고정");
+            button.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(media.pinned);
+            compare(button.text, "고정 해제 · 자동 선택");
+            first.playbackState = MprisPlaybackState.Paused;
+            Mpris.players.values = [first, second];
+            compare(media.player, first);
+            keyClick(Qt.Key_Return);
+            verify(!media.pinned);
+            compare(media.player, second);
+            compare(button.text, "현재 재생기 고정");
+            compare(button.activeFocus, true, "the mode action keeps focus");
+            card.width = 232;
+            wait(20);
+            const point = button.mapToItem(card, 0, 0);
+            verify(point.x >= 0 && point.x + button.width <= card.width + 1);
+            Mpris.players.values = [];
+            compare(button.visible, false);
+            verify(!media.togglePlayerSelection());
+        }
         function test_card_names_the_position_and_next_player() {
             Mpris.players.values = [first, second];
             const status = findChild(card, "mediaCardStatus");

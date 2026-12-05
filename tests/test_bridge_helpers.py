@@ -35,6 +35,37 @@ class BridgeHelperTests(unittest.TestCase):
                                     capture_output=True, text=True, timeout=30)
             return result, time.monotonic() - started
 
+    def test_home_storage_counts_available_not_reserved_blocks_and_never_paths(self):
+        from types import SimpleNamespace
+        spec = importlib.util.spec_from_file_location("bridge_storage", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        info = SimpleNamespace(f_frsize=4096, f_bsize=8192, f_blocks=1000, f_bfree=250, f_bavail=200)
+        with patch.object(bridge.Path, "home", return_value=Path("/fixture/home")), \
+                patch.object(bridge.os, "statvfs", return_value=info) as probe:
+            self.assertEqual(bridge.main(["storage"]), {"total":4096000, "available":819200})
+            probe.assert_called_once_with(Path("/fixture/home"))
+            info.f_bavail = 0
+            self.assertEqual(bridge.home_storage()["available"], 0)
+            info.f_frsize = 0
+            self.assertEqual(bridge.home_storage()["total"], 8192000)
+            for total, available in ((0, 0), (100, -1), (100, 101), (2**53, 1)):
+                info.f_blocks, info.f_bavail = total, available
+                with self.assertRaises(bridge.BridgeError):
+                    bridge.home_storage()
+        with patch.object(bridge.os, "statvfs", side_effect=OSError):
+            with self.assertRaises(bridge.BridgeError) as failed:
+                bridge.home_storage()
+            self.assertEqual(failed.exception.code, "storage-unavailable")
+
+    def test_home_storage_bridge_needs_no_external_tools(self):
+        result, _ = self.run_bridge({}, "storage")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        value = json.loads(result.stdout)["value"]
+        self.assertEqual(set(value), {"total", "available"})
+        self.assertGreater(value["total"], 0)
+        self.assertTrue(0 <= value["available"] <= value["total"])
+
     def test_trash_open_uses_only_fixed_virtual_location_and_no_fallback(self):
         for desktop, tools, expected in (
                 ("KDE", {"kioclient6":"exit 0","gio":"exit 99"}, "kioclient6 exec trash:/"),

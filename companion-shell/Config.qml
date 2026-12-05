@@ -100,7 +100,7 @@ Scope {
     property bool startHintShown: false
     // A running countdown (TimerState), so a restart resumes it. Private.
     property var timerSession: null
-    // Runtime only, never saved: memo text whose save failed or was refused (Memo.qml).
+    // Runtime only, never saved: newest committed input not yet durable (Memo.qml).
     property var memoDraft: null
     // Runtime only, never saved: screen name -> desktop widgets that did not fit there.
     property var widgetOverflow: ({})
@@ -291,7 +291,10 @@ Scope {
             // A memo written as its sheet closed has no page left to keep it:
             // keep the newest unsaved text here, so reopening shows and saves it.
             const attempted = config.queuedOptions || config.pendingOptions;
-            if (attempted && typeof attempted.memo === "string" && attempted.memo !== config.memo)
+            // The editor may already have typed a newer value that has not
+            // reached the settings queue. Only recover the attempted value
+            // when no newer draft is available (an empty string is a draft).
+            if (config.memoDraft === null && attempted && typeof attempted.memo === "string" && attempted.memo !== config.memo)
                 config.memoDraft = attempted.memo;
             config.pendingOptions = null;
             config.queuedOptions = null;
@@ -713,7 +716,8 @@ Scope {
         // not clear the history of a newer recipe still in the queue.
         if (undoGeneration > 0 && undoGeneration === themeUndoGeneration)
             themeUndoOptions = null;
-        if (memoDraft !== null && saved.memo === memoDraft) memoDraft = null;
+        if (memoDraft !== null && saved.memo === memoDraft
+                && (!queuedOptions || queuedOptions.memo === memoDraft)) memoDraft = null;
         showMessage(pendingMessage);
         scheduleBackup();
         optionsSaved(saved);
