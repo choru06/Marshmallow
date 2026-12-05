@@ -278,6 +278,22 @@ Shell.DeviceState {
         self.assertTrue(self.state.property("stale"))
         self.assertEqual(value(self.state, "value"), FULL)
 
+    def test_microphone_gain_is_optional_validated_and_replaced_by_device_removal(self):
+        self.initialize()
+        available = {"available": True, "muted": True, "value": 45}
+        self.assertTrue(self.call_json("validPartial", {"mic": available}))
+        for bad in (-1, "45", None, True):
+            self.assertFalse(self.call_json("validPartial", {"mic": {**available, "value": bad}}))
+        self.assertFalse(self.call_json("validPartial", {"mic": {"available": False, "muted": False, "value": 45}}))
+        self.assertTrue(self.call_json("validPartial", {"mic": {"available": True, "muted": False}}))
+        token = call(self.state, "beginMutation", self.owners[0])
+        call(self.state, "finishMutation", token, {"ok": True, "value": {"mic": available}})
+        self.assertEqual(value(self.state, "value")["mic"], available)
+        call(self.state, "refresh", True)
+        unavailable = {"available": False, "muted": False}
+        self.complete({**FULL, "mic": unavailable})
+        self.assertEqual(value(self.state, "value")["mic"], unavailable)
+
     def test_blocked_wifi_reply_updates_state_and_releases_the_mutation_lease(self):
         self.initialize()
         token = call(self.state, "beginMutation", self.owners[0])

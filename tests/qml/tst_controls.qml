@@ -22,6 +22,7 @@ Item {
         property var clock: clock
         property var device: null
         property var liveVolume: null
+        property var audioState: null
         property var modules: []
         property var sessionActions: []
         property bool standaloneMode: false
@@ -56,6 +57,7 @@ Item {
         property bool muted: false
         property bool micAvailable: sourceReady
         property bool micMuted: false
+        property int micPercent: 45
         property bool sourceReady: false
         property bool sinkReady: false
         property var outputs: []
@@ -114,7 +116,9 @@ Item {
             scene.actionMessage = "";
             scene.device = null;
             scene.liveVolume = null;
+            scene.audioState = null;
             pipewire.percent = 30;
+            pipewire.micPercent = 45;
             pipewire.muted = false;
             pipewire.micMuted = false;
             pipewire.sourceReady = false;
@@ -1126,6 +1130,38 @@ Item {
             verify(!controls.focusControl(""));
             scene.device = {wifi: null};
             verify(!controls.focusControl("brightnessSlider"), "hidden controls are not focused");
+        }
+        function test_microphone_gain_live_snapshot_keyboard_and_reflow() {
+            const bar = findChild(controls, "micVolumeSlider");
+            verify(!bar.visible);
+            scene.device = {mic: {available: true, muted: true, value: 30}};
+            tryCompare(bar, "visible", true);
+            compare(bar.value, 30);
+            verify(bar.stackedLabel);
+            verify(bar.height >= 48 + bar.headerHeight);
+            const fill = findChild(bar, "levelFill");
+            verify(fill.height >= 48);
+            mouseClick(bar, Math.round(bar.width * 0.8), bar.headerHeight / 2);
+            compare(bar.value, 30, "touching the stacked heading does not change gain");
+            compare(scene.actions.length, 0);
+            bar.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Right);
+            compare(scene.actions[0], {action: "mic-volume", value: "35"});
+            scene.device = {mic: {available: true, muted: true, value: 35}};
+            tryCompare(bar, "value", 35);
+            verify(controls.micMuted, "changing gain must not unmute the input");
+            scene.audioState = pipewire;
+            pipewire.sourceReady = true;
+            compare(bar.value, 45, "a live microphone works without a live speaker");
+            pipewire.micPercent = 70;
+            compare(bar.value, 70);
+            controls.width = 620;
+            tryCompare(bar, "stackedLabel", false);
+            pipewire.sourceReady = false;
+            scene.device = {mic: {available: false, muted: false}};
+            tryCompare(bar, "visible", false);
+            scene.device = {mic: {available: true, muted: false}};
+            verify(!bar.visible, "an older helper with no level must not invent a reading");
         }
         function test_microphone_and_outputs_use_live_controls_then_snapshot_fallback() {
             scene.liveVolume = pipewire;
