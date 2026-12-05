@@ -113,11 +113,13 @@ def run_suite(command, suite, env):
             env = dict(env, QT_IM_MODULE="qtvirtualkeyboard", QT_VIRTUALKEYBOARD_DESKTOP_DISABLE="1")
         try:
             result = subprocess.run([*command, "-input", str(source), "-import", str(imports)],
-                                    env=env, cwd=work, capture_output=True, text=True, timeout=120)
+                                    env=env, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    text=True, timeout=120)
         except subprocess.TimeoutExpired as error:
             print(f"[{suite.stem[4:]}]\nFAIL: suite exceeded 120 seconds\n{error}")
             return False
-        output = result.stdout + result.stderr
+        # Preserve warning/test order to locate the specific failing action.
+        output = result.stdout
         ran_tests = "Totals:" in output
         warnings = any(line.startswith(("QWARN", "file:", "qrc:")) for line in output.splitlines())
         passed = result.returncode == 0 and ran_tests and not warnings

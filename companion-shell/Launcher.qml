@@ -85,7 +85,9 @@ ColumnLayout {
     readonly property var searchIndex: Logic.buildIndex(Array.from(DesktopEntries.applications.values))
     // Typing searches every app; the chips only narrow browsing.
     readonly property bool searching: search.text.trim() !== ""
-    readonly property var ranking: Logic.ranked(searchIndex, search.text, searching ? "" : category)
+    readonly property var settingQuery: Logic.settingQuery(search.text)
+    readonly property bool settingsSearching: settingQuery !== null
+    readonly property var ranking: settingsSearching ? [] : Logic.ranked(searchIndex, search.text, searching ? "" : category)
     readonly property var entries: ranking.map(result => result.entry)
     // The best app is named exactly or by its beginning ("li" → LibreOffice).
     readonly property bool strongApp: searching && ranking.length > 0 && ranking[0].tier <= 1
@@ -179,6 +181,15 @@ ColumnLayout {
     // A one-syllable keyword ("비", "눈", "창", "색") counts only as the whole word:
     // "비디오" or "창원" are not about the weather or windows.
     readonly property var actions: {
+        if (settingsSearching) {
+            const results = Logic.settingMatches(settingQuery, {captureReady: stateModel.captureReady === true});
+            return results.map(entry => ({label: entry.name, hint: entry.hint, symbol: "configure", exact: true,
+                run: () => {
+                    if (entry.section && typeof stateModel.openCustomization === "function")
+                        stateModel.openCustomization(entry.section);
+                    else stateModel.openPage(entry.page);
+                }}));
+        }
         const typed = search.text.trim().toLocaleLowerCase();
         if (typed.length === 0) return [];
         const s = stateModel;
@@ -222,6 +233,7 @@ ColumnLayout {
         offer(["열린", "창", "window"], "열린 창 보기", "", "preferences-system-windows", () => s.openPage("windows"));
         if (s.notify) offer(["알림", "notification"], "알림 보기", "", "notifications", () => s.openPage("notifications"));
         if (s.captureReady) offer(["캡처", "스크린샷", "화면", "capture", "screenshot"], "캡처 도구 열기", "영역·창·지연 촬영", "camera", () => s.openPage("capture"));
+        if (s.remoteTool) offer(["원격", "원격 데스크톱", "rdp", "windows", "윈도우", "remote"], "원격 데스크톱", "고선명 Windows RDP · HDR 보정", "display", () => s.openPage("remote"));
         offer(["도구", "tools", "단위", "변환", "unit", "convert"], "단위 변환", "길이·각도·질량·온도·용량", "configure", () => s.openTools("units"));
         offer(["비율", "크기", "퍼센트", "백분율", "ratio", "resize", "percent"], "비율과 백분율 계산", "크기를 비율대로 바꿉니다", "configure", () => s.openTools("ratio"));
         offer(["색상코드", "색상 코드", "대비", "hex", "rgb", "color"], "색상 코드와 대비", "HEX·RGB·HSL", "preferences-desktop-color", () => s.openTools("color"));
@@ -253,7 +265,7 @@ ColumnLayout {
         else if (enterTarget === "app") launch(entries[0]);
     }
     // Plain arithmetic typed into the search field is answered in place.
-    readonly property string answer: Logic.calculate(search.text)
+    readonly property string answer: settingsSearching ? "" : Logic.calculate(search.text)
     function launch(entry) {
         if (!entry) return;
         library.appLauncher.launch(entry, theme.styleApps, theme.flavour);
@@ -478,7 +490,7 @@ ColumnLayout {
             Layout.preferredHeight: 56
             leftPadding: 54
             rightPadding: 20
-            placeholderText: "앱, 키워드 또는 빠른 동작 검색"
+            placeholderText: "앱·빠른 동작 검색 (설정: 밝기)"
             maximumLength: 120
             Accessible.name: "앱 검색"
             Accessible.description: "앱 이름이나 키워드를 입력하세요. 아래 방향키로 검색 결과에 이동합니다."

@@ -19,9 +19,17 @@ Item {
     Layout.fillWidth: true
     implicitHeight: 60
     opacity: enabled ? 1 : 0.48
-    onValueChanged: if (!slider.pressed) slider.value = value
-    Component.onCompleted: slider.value = value
-    function reconcile() { if (!slider.pressed) slider.value = value; }
+    property bool syncingValue: false
+    onValueChanged: reconcile()
+    Component.onCompleted: reconcile()
+    onVisibleChanged: slider.cancelPointer()
+    onEnabledChanged: slider.cancelPointer()
+    function reconcile() {
+        if (slider.pressed || slider.releasePending) return;
+        syncingValue = true;
+        slider.value = value;
+        syncingValue = false;
+    }
 
     Rectangle {
         visible: row.divider
@@ -60,15 +68,45 @@ Item {
             focusPolicy: Qt.StrongFocus
             Accessible.name: row.title
             Accessible.description: Number(value.toFixed(2)) + row.unit
+            // A visibility or enabled change can cancel the press while its
+            // binding is still evaluating. Defer pointer release processing;
+            // keyboard moves remain synchronous.
+            property bool pointerArmed: false
+            property bool releasePending: false
+            function cancelPointer() {
+                if (!pointerArmed && !releasePending) return;
+                pointerArmed = false;
+                releasePending = false;
+                Qt.callLater(row.reconcile);
+            }
+            function finishRelease() {
+                if (!releasePending) return;
+                releasePending = false;
+                if (!pressed && !pointerArmed) commit();
+            }
             function commit() {
+                if (row.syncingValue) return;
+                if (!row.enabled || !row.visible) {
+                    Qt.callLater(row.reconcile);
+                    return;
+                }
                 if (Math.abs(value - row.value) <= 0.0001) return;
                 row.settled(value);
                 // An accepted change has already moved row.value (the pending
                 // value). A refused one has not: put the thumb back on what is in effect.
                 Qt.callLater(row.reconcile);
             }
-            onPressedChanged: if (!pressed) commit()
-            onMoved: if (!pressed) commit()
+            onPressedChanged: {
+                if (pressed) {
+                    pointerArmed = true;
+                    releasePending = false;
+                } else if (pointerArmed) {
+                    pointerArmed = false;
+                    releasePending = true;
+                    Qt.callLater(finishRelease);
+                }
+            }
+            onMoved: if (!pressed && !pointerArmed && !releasePending) commit()
             background: Item {
                 Rectangle {
                     anchors.fill: parent

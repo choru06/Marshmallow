@@ -151,6 +151,16 @@ QtObject {
         QTest.qWait(10)
         self.assertEqual(self.results, [{"ok": True, "value": 2}])
 
+    def test_exit_can_precede_stdout_by_more_than_one_event_turn(self):
+        self.start()
+        call(self.worker, "finish", 0, 0)
+        QTest.qWait(50)
+        self.assertTrue(self.request.property("running"))
+        self.assertEqual(self.results, [])
+        call(self.worker, "output", '{"ok":true,"value":3}')
+        QTest.qWait(10)
+        self.assertEqual(self.results, [{"ok": True, "value": 3}])
+
     def test_malformed_scalar_array_and_missing_ok_are_rejected(self):
         for payload in ("", "{", "null", "true", "42", '"ok"', "[]", "{}", '{"ok":1}', '{"ok":"true"}'):
             with self.subTest(payload=payload):
@@ -208,7 +218,7 @@ QtObject {
         self.finish('{"ok":true,"value":"old"}')
         self.start()
         call(self.worker, "finish", 0, 0)
-        QTest.qWait(10)
+        QTest.qWait(650)
         self.assertEqual(self.results, [{"ok": True, "value": "old"},
                                         {"ok": False, "error": "invalid-response"}])
 

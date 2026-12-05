@@ -25,6 +25,7 @@ TestCase {
     SignalSpy { id: paletteSpy; target: config; signalName: "paletteChanged" }
     SignalSpy { id: editingSpy; target: config; signalName: "editingOptionsChanged" }
     function init() {
+        failOnWarning(/Binding loop detected/);
         config.pendingOptions = null;
         config.queuedOptions = null;
         config.settingsWritable = true;
@@ -36,6 +37,71 @@ TestCase {
         appearance.visible = false;
         appearance.selectedSection = "appearance";
     }
+    function test_hidden_appearance_uses_current_snapshot_when_opened() {
+        appearance.visible = false;
+        verify(config.setOptions({roundedEdges: false, graphicsQuality: "detail"}));
+        compare(appearance.optionsSnapshot.graphicsQuality, "detail");
+        compare(appearance.optionsSnapshot.roundedEdges, false);
+        store.finishSave();
+        appearance.visible = true;
+        tryCompare(findChild(appearance, "graphicsQuality"), "current", "detail");
+        tryCompare(findChild(appearance, "edgeRadiusSlider"), "enabled", false);
+        verify(config.setOption("roundedEdges", true));
+        tryCompare(findChild(appearance, "edgeRadiusSlider"), "enabled", true);
+        store.finishSave();
+    }
+
+    function test_graphics_quality_persists_and_presets_leave_it_alone() {
+        verify(config.setOption("graphicsQuality", "simple"));
+        compare(config.editingOptions.graphicsQuality, "simple");
+        compare(config.graphicsQuality, "balanced");
+        store.finishSave();
+        compare(config.graphicsQuality, "simple");
+        verify(config.applyPreset("focus"));
+        flushAll();
+        compare(config.graphicsQuality, "simple");
+        verify(config.resetCustomization());
+        flushAll();
+        compare(config.graphicsQuality, "simple");
+        compare(config.animationsEnabled, true);
+    }
+
+    function test_battery_quality_override_is_optional_and_not_persisted_as_runtime_state() {
+        verify(config.setOptions({graphicsQuality: "detail", graphicsOnBattery: true}));
+        flushAll();
+        compare(config.effectiveGraphicsQuality, "detail");
+        const writes = store.writeCount;
+        config.onBatteryPower = true;
+        compare(config.effectiveGraphicsQuality, "simple");
+        compare(config.graphicsQuality, "detail");
+        compare(config.editingOptions.graphicsQuality, "detail");
+        compare(config.editingOptions.onBatteryPower, undefined);
+        compare(store.writeCount, writes);
+        config.onBatteryPower = false;
+        compare(config.effectiveGraphicsQuality, "detail");
+        compare(store.writeCount, writes);
+        config.applyPreset("focus");
+        flushAll();
+        compare(config.graphicsOnBattery, true);
+    }
+
+    function test_direct_batch_publishes_one_complete_editing_snapshot() {
+        const snapshots = [];
+        const observe = () => snapshots.push([config.editingOptions.flavour, config.editingOptions.islandWidth]);
+        config.editingOptionsChanged.connect(observe);
+        try {
+            config.applyOptions({flavour: "Mint", islandWidth: 420});
+            compare(snapshots.length, 1);
+            compare(snapshots[0], ["Mint", 420]);
+            compare(config.editingOptions.flavour, "Mint");
+            compare(config.editingOptions.islandWidth, 420);
+            config.flavour = "Cream";
+            compare(config.editingOptions.flavour, "Cream", "direct updates remain synchronous");
+        } finally {
+            config.editingOptionsChanged.disconnect(observe);
+        }
+    }
+
     function test_batch_is_atomic_and_applied_only_after_success() {
         verify(config.setOptions({flavour: "Mint", islandWidth: 420, widgetEnabled: ["memo"]}));
         compare(store.writeCount, 1);

@@ -17,9 +17,13 @@ QtObject {
     property int failures: 0
 
     function accept(line) {
+        if (!helper.running) return;
         const next = Logic.parseLine(line);
-        if (!next)
+        if (!next) {
+            ready = false;
+            status = "invalid-report";
             return;
+        }
         if (!next.ok) {
             ready = false;
             status = next.error;
@@ -43,16 +47,17 @@ QtObject {
             feed.ready = false;
             if (feed.status === "kwin" || feed.status === "starting")
                 feed.status = "stopped";
-            // A restarted KWin or shell session gets a few tries, further apart each time.
-            if (feed.failures < 5)
-                feed.retry.restart();
+            // A long suspend or compositor restart can outlast the first retries.
+            // Keep recovering at a bounded cadence instead of giving up forever.
+            feed.retry.restart();
         }
     }
 
     readonly property Timer retry: Timer {
-        interval: 1500 * (feed.failures + 1)
+        interval: Math.min(60000, 1500 * Math.pow(2, Math.min(6, feed.failures)))
         onTriggered: {
-            feed.failures += 1;
+            if (feed.helper.running) return;
+            feed.failures = Math.min(50, feed.failures + 1);
             feed.helper.running = true;
         }
     }

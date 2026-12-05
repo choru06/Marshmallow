@@ -35,16 +35,13 @@ function capabilities(previous, answer) {
     const before = key => names(known[key]);
     const value = answer && answer.ok === true && answer.value && typeof answer.value === "object"
         && !Array.isArray(answer.value) ? answer.value : {};
-    const longer = (key, field) => {
-        const next = names(value[field || key]);
-        return next.length >= before(key).length ? next : before(key);
-    };
+    const union = key => Array.from(new Set(before(key).concat(names(value[key]))));
     const result = {
-        shortcuts: longer("shortcuts"),
+        shortcuts: union("shortcuts"),
         homeAction: typeof value.homeAction === "string" && value.homeAction ? value.homeAction
             : typeof known.homeAction === "string" ? known.homeAction : "",
-        modules: longer("modules"),
-        session: longer("session"),
+        modules: union("modules"),
+        session: union("session"),
         capture: known.capture === true || value.capture === true,
         pairing: known.pairing === true || value.pairing === true,
         windowState: known.windowState === true || value.windowState === true,

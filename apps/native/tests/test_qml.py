@@ -1,0 +1,213 @@
+"""Real Qt Quick offscreen smoke with actual key/click events."""
+import os
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("QT_QUICK_BACKEND", "software")
+import unittest
+import tempfile
+from pathlib import Path
+from PySide6.QtCore import Qt, QPoint
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQuickControls2 import QQuickStyle
+from PySide6.QtTest import QTest
+from apps.native.host import make_host, create_engine
+from apps.native.core import FLAVOURS
+
+
+class QmlTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        QQuickStyle.setStyle("Basic")
+        cls.app = QGuiApplication.instance() or QGuiApplication([])
+
+    def load(self, name):
+        self.notes_temp = tempfile.TemporaryDirectory() if name == "notes" else None
+        self.host = make_host(name, reduced_motion=True,
+                              notes_path=Path(self.notes_temp.name) / "notes.sqlite3" if self.notes_temp else None)
+        self.engine, url = create_engine(name, self.host)
+        self.warnings = []
+        self.engine.warnings.connect(lambda errors: self.warnings.extend(e.toString() for e in errors))
+        self.engine.load(url)
+        self.assertTrue(self.engine.rootObjects(), self.warnings)
+        self.window = self.engine.rootObjects()[0]
+        self.window.resize(320, 700)
+        self.window.show()
+        QTest.qWait(150)
+        self.addCleanup(self.close)
+
+    def close(self):
+        self.window.close()
+        self.engine.deleteLater()
+        QTest.qWait(30)
+        if self.notes_temp:
+            self.host.close_store()
+            self.notes_temp.cleanup()
+
+    def item(self, name):
+        # Repeater delegates are visual children of the layout, not necessarily
+        # QObject descendants of the root window. Search the real visual tree.
+        pending = [self.window.contentItem()]
+        while pending:
+            item = pending.pop()
+            if item.objectName() == name:
+                return item
+            pending.extend(item.childItems())
+        self.fail("Missing visual item: " + name)
+
+    def click(self, name):
+        item = self.item(name)
+        p = item.mapToScene(item.boundingRect().center())
+        self.assertGreaterEqual(item.width(), 48)
+        self.assertGreaterEqual(item.height(), 48)
+        QTest.mouseClick(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(round(p.x()), round(p.y())))
+        QTest.qWait(30)
+
+    def test_calculator(self):
+        self.load("calculator")
+        field = self.item("expression")
+        field.forceActiveFocus()
+        for key in (Qt.Key.Key_0, Qt.Key.Key_Period, Qt.Key.Key_1, Qt.Key.Key_Plus,
+                    Qt.Key.Key_0, Qt.Key.Key_Period, Qt.Key.Key_2):
+            QTest.keyClick(self.window, key)
+        self.assertEqual(field.property("text"), "0.1+0.2")
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        QTest.qWait(30)
+        self.assertEqual(self.item("result").property("text"), "0.3")
+        self.click("copy")
+        self.assertEqual(self.app.clipboard().text(), "0.3")
+        field.setProperty("text", "")
+        self.click("key7")
+        self.click("key+")
+        self.click("key2")
+        self.click("key=")
+        self.assertEqual(self.item("result").property("text"), "9")
+        field.setProperty("text", "1/0")
+        field.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        QTest.qWait(30)
+        self.assertTrue(self.item("error").property("text"))
+        self.assertFalse(self.item("copy").property("enabled"))
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_ai_calculator(self):
+        self.load("calculator")
+        self.window.resize(390, 1100)
+        QTest.qWait(80)
+        field = self.item("expression")
+        field.setProperty("text", "12+1")
+        self.click("toggleAssistant")
+        hello = self.host.intent_hello()
+        scope = hello["sessionId"]
+        revision = self.host.intent_observe(scope)["revision"]
+        self.host.intent_prepare(scope, revision, "calculator.preview", {"expression":"5*6"})
+        QTest.qWait(80)
+        self.assertEqual(field.property("text"), "12+1")
+        self.assertEqual(self.item("proposalText").property("text"), "5*6 = 30")
+        self.click("acceptProposal")
+        self.assertEqual(field.property("text"), "5*6")
+        self.assertEqual(self.item("result").property("text"), "30")
+        self.host.intent_prepare(scope, self.host.intent_observe(scope)["revision"],
+                                 "calculator.preview", {"expression":"8*8"})
+        QTest.qWait(50)
+        self.click("rejectProposal")
+        self.assertEqual(field.property("text"), "5*6")
+        self.host.intent_prepare(scope, self.host.intent_observe(scope)["revision"],
+                                 "calculator.preview", {"expression":"7*7"})
+        field.setProperty("text", "3+4")
+        QTest.qWait(50)
+        self.assertFalse(self.item("proposalText").property("visible"))
+        self.click("toggleAssistant")
+        self.assertFalse(self.host.assistant["active"])
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_notes(self):
+        self.load("notes")
+        self.assertFalse(hasattr(self.host, "intent_prepare"))
+        self.click("newNote")
+        title = self.item("noteTitle")
+        body = self.item("noteBody")
+        title.setProperty("text", "프로젝트")
+        body.setProperty("text", "작업 초안")
+        self.assertTrue(self.window.property("dirty"))
+        self.window.resize(840, 700)
+        QTest.qWait(50)
+        self.assertEqual(body.property("text"), "작업 초안")
+        self.window.resize(320, 700)
+        QTest.qWait(50)
+        self.assertEqual(body.property("text"), "작업 초안")
+        self.click("saveNote")
+        self.assertFalse(self.window.property("dirty"))
+        note_id = self.window.property("noteId")
+        self.assertEqual(self.host.readNote(note_id)["value"]["body"], "작업 초안")
+        body.setProperty("text", "미저장")
+        self.assertTrue(self.window.property("dirty"))
+        self.assertFalse(self.item("newNote").property("enabled"))
+        self.assertFalse(self.item("backToNotes").property("enabled"))
+        self.click("discardNote")
+        self.assertEqual(body.property("text"), "작업 초안")
+        self.click("moveTrash")
+        self.click("confirmButton")
+        self.assertEqual(self.host.listNotes("", True)["value"][0]["id"], note_id)
+        self.click("restoreNote")
+        self.assertEqual(self.host.listNotes("", False)["value"][0]["id"], note_id)
+        self.click("backToNotes")
+        self.click("note_" + note_id)
+        self.assertEqual(body.property("text"), "작업 초안")
+        # Another process updates the saved note. Our draft is preserved and
+        # can be saved as a separate note, never silently overwrite it.
+        from apps.native.notes_store import NotesStore
+        other = NotesStore(Path(self.notes_temp.name) / "notes.sqlite3")
+        try:
+            latest = other.get(note_id)
+            other.save(note_id, latest["revision"], latest["title"], "외부 수정")
+            body.setProperty("text", "내 초안")
+            self.click("saveNote")
+            self.assertEqual(body.property("text"), "내 초안")
+            self.assertTrue(self.window.property("dirty"))
+            self.assertEqual(other.get(note_id)["body"], "외부 수정")
+            self.click("saveCopy")
+            self.assertFalse(self.window.property("dirty"))
+            self.assertNotEqual(self.window.property("noteId"), note_id)
+            self.assertEqual(other.get(self.window.property("noteId"))["body"], "내 초안")
+        finally:
+            other.close()
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_gallery(self):
+        self.load("gallery")
+        self.click("paletteMint")
+        self.assertEqual(self.host.theme["flavour"], "Mint")
+        self.click("toggleDark")
+        self.assertTrue(self.host.theme["dark"])
+        for flavour in FLAVOURS:
+            self.click("palette" + flavour)
+            self.assertEqual(self.host.theme["flavour"], flavour)
+            self.click("toggleDark")
+            self.assertFalse(self.host.theme["dark"])
+            self.click("toggleDark")
+            self.assertTrue(self.host.theme["dark"])
+        before = self.host.theme["reducedMotion"]
+        self.click("toggleMotion")
+        self.assertEqual(self.host.theme["reducedMotion"], not before)
+        self.click("toggleMotion")
+        self.assertEqual(self.host.theme["reducedMotion"], before)
+        self.click("tabDialogs")
+        self.click("openConfirm")
+        self.assertTrue(self.item("cancelButton").property("activeFocus"))
+        self.click("confirmButton")
+        self.assertEqual(self.window.property("statusText"), "계속하기를 선택했습니다.")
+        self.click("openConfirm")
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        QTest.qWait(50)
+        # Escape closes the popup; accepted callback must not run.
+        self.click("openConfirm")
+        self.click("cancelButton")
+        self.assertEqual(self.window.property("statusText"), "취소했습니다.")
+        self.click("tabControls")
+        previous = self.host.theme
+        self.assertFalse(self.host.selectTheme("invalid", False, 16, False))
+        self.assertEqual(self.host.theme, previous)
+        self.assertFalse(self.warnings, self.warnings)
+
+
+if __name__ == "__main__":
+    unittest.main()

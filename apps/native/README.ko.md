@@ -1,0 +1,47 @@
+# MallowKit Phase 0
+일반 Qt Quick 앱을 Quickshell 없이 실행하는 독립 참조 구현. 설치/자동 시작/셸 설정을 변경하지 않는다.
+
+## 실행 (리포지토리 루트)
+Python 3.10+, PySide6-Essentials 6.12.1 권장 (기존 CI와 동일).
+```sh
+python3 -m venv .venv-native
+. .venv-native/bin/activate
+python -m pip install PySide6-Essentials==6.12.1
+python -m apps.native calculator
+python -m apps.native gallery --flavour Mint --dark --reduced-motion
+```
+Qt 플랫폼 플러그인 및 디스플레이 환경은 배포판에 맞게 준비한다.
+`--radius 8..40`, `--light/--dark`, `--flavour`, `--reduced-motion`은 실행별 옵션이다. 기본은 딸기우유 밝은 테마. 시스템/셸 테마 live sync는 아직 없다. 글꼴은 번들 나눔스퀘어라운드 등록 실패 시 Qt 기본 글꼴.
+갤러리 변경은 현재 프로세스에서만 유지된다. 계산기 입력은 최대 128자, 사칙연산·괄호·단항 부호·소수/과학 표기. 결과를 직접 복사하거나 다음 식에 사용한다. Decimal 34자리 문맥(반올림 가능), 유한한 중간 결과·지수 범위 제한. 백분율/공학용/기록은 후속.
+
+## 검증
+```sh
+python -m unittest discover -s apps/native/tests -p 'test_core.py' -v
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software python -m unittest discover -s apps/native/tests -p 'test_qml.py' -v
+```
+실제 Wayland/물리 터치/IME/스크린리더/분수 배율/전체 기존 CI는 별도 검증. QML 모듈 `Marshmallow.Kit 1.0`은 일반 Qt Quick Controls 기반; 외부 앱은 import path에 `apps/native/qml`을 추가하고 theme 계약을 주입한다. Python host는 참조 구현이며 C++ 배포/설치, 테마 IPC, 네이티브 재질은 후속이다.
+
+## 모듈 API (1.0 개발 후보)
+| 구성 | 용도 |
+| --- | --- |
+| MallowWindow | 시스템 창 장식, 공통 배경·글꼴, host.theme |
+| MallowButton / MallowField | 실제 Qt Controls 버튼·입력, 네이티브 포커스와 키보드 |
+| MallowCard / MallowLabel | 조용한 데이터 표면·제목·본문 |
+| MallowSwitch | 실제 Switch 상태, 키보드·터치·텍스트 이름 |
+| MallowTabBar / MallowTabButton | 선택 상태와 네이티브 탭 탐색 |
+| MallowConfirmDialog | 모달, 취소 기본 포커스, Esc, 명시적 확인/취소 |
+
+컨트롤은 `required property var theme`으로 검증한 snapshot을 받는다. `MallowWindow`는 host의 `theme` 속성을 사용한다. 앱별 기능은 host/backend에서 구현하고 공통 컨트롤에 넣지 않는다. 텍스트가 없는 버튼·입력은 Accessible.name을 명시한다. 새 컨트롤은 갤러리에 추가하고 실제 키보드/클릭 검증을 연결한다. 아직 SDK API의 호환성 고정/패키징 전 단계다.
+
+## AI와 메모 앱 (후속 개발)
+```sh
+python -m apps.native calculator --ai-demo
+python -m apps.native notes
+```
+계산 제안은 사용자가 5분 동안 활성화하고 화면의 승인 버튼을 눌러야 적용됩니다. --ai-demo는 고정 식의 오프라인 시연입니다. #15 실제 provider/transport 연결은 아직 없습니다. [연동 계약](../../docs/NATIVE-APP-AI.ko.md).
+메모는 여러 문서·제목 검색·명시적 저장·변경 취소·휴지통·복원을 지원하며 720px 기준 반응형 앱 내비게이션을 사용합니다. 저장 전 원본을 유지하고 충돌 시 기존/새 초안을 덮어쓰지 않습니다. 충돌한 초안은 '복사본으로 저장'으로 별도 보관할 수 있습니다. 미저장 상태에서 좁은 창의 뒤로가기 및 다른 문서 선택을 막습니다. 저장소는 `$XDG_DATA_HOME/marshmallow/notes/notes.sqlite3` (기본 ~/.local/share)이며 Phase 0에서 기존 셸 메모의 migration/자동 저장은 하지 않습니다. 영구 삭제 없음. 앱 내부에 AI 메모 도구 없음. XDG 전용 디렉터리 0700 및 파일 0600, schema version 및 실제 schema/예상하지 못한 trigger 검증. 앱별 데이터는 테마와 분리합니다.
+새 공통 컴포넌트: MallowAdaptivePane (두 영역의 객체 수명 보존), MallowTextArea (평문 편집).
+```sh
+python -m unittest discover -s apps/native/tests -p test_intents.py -v
+python -m unittest discover -s apps/native/tests -p test_notes.py -v
+```

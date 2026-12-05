@@ -1,0 +1,240 @@
+# SPDX-License-Identifier: MIT
+"""Explicit, side-effect-free launch planning for optional installed runtimes.
+
+A plan is not an app compatibility result or a security sandbox.
+"""
+from dataclasses import dataclass
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import sys
+
+from .identity import optional_fingerprint
+
+
+class CompatError(ValueError):
+    """A user-actionable planning error."""
+
+
+@dataclass(frozen=True)
+class Runtime:
+    command: str
+    description: str
+
+
+RUNTIMES = {
+    "wine": Runtime("wine", "Windows EXE/MSI; selected Wine prefix"),
+    "android": Runtime("waydroid", "Installed Android package"),
+    "apk": Runtime("waydroid", "Explicit APK installation"),
+    "flatpak": Runtime("flatpak", "Installed Flatpak application"),
+    "flatpak-user": Runtime("flatpak", "Exact per-user Flatpak app ref"),
+    "flatpak-system": Runtime("flatpak", "Exact default system Flatpak app ref"),
+    "snap": Runtime("snap", "Installed Snap application"),
+    "steam": Runtime("steam", "Steam app; Steam selects native/Proton"),
+    "appimage": Runtime("", "Executable local AppImage"),
+}
+OPTIONAL = {
+    "bottles": "bottles",
+    "gamescope": "gamescope",
+    "distrobox": "distrobox",
+    "qemu": "qemu-system-x86_64",
+    "rdp": "sdl-freerdp3",
+    "box64": "box64",
+    "fex": "FEXInterpreter",
+}
+SUFFIXES = {".exe": "wine", ".msi": "wine", ".apk": "apk",
+            ".appimage": "appimage"}
+PACKAGE = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+")
+FLATPAK = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\.[A-Za-z_][A-Za-z0-9_-]*")
+SNAP = re.compile(r"[a-z0-9][a-z0-9-]*(?:\.[a-z0-9][a-z0-9-]*)?")
+STEAM = re.compile(r"[1-9][0-9]{0,9}")
+
+
+@dataclass(frozen=True)
+class Plan:
+    engine: str
+    operation: str
+    argv: tuple
+    environment: tuple = ()
+    identities: tuple = ()
+
+    def public(self):
+        return {"engine": self.engine, "operation": self.operation,
+                "argv": list(self.argv), "environment": dict(self.environment),
+                "verification": "not-tested",
+                "identity_snapshot": "captured" if self.identities and all(x[2] is not None for x in self.identities) else "incomplete",
+                "warning": "실행 요청은 앱 호환성 또는 보안 격리를 보장하지 않습니다."}
+
+
+def command(name, lookup):
+    value = lookup(name)
+    if not isinstance(value, str) or not os.path.isabs(value):
+        raise CompatError(f"{name} 실행 파일을 찾지 못했습니다. 신뢰하는 배포판 패키지로 설치해 주세요.")
+    return value
+
+
+def probe(lookup=shutil.which):
+    """Check PATH only; never start a session, service, or installer."""
+    def status(name):
+        value = lookup(name)
+        return "command-found" if isinstance(value, str) and os.path.isabs(value) else "command-missing"
+
+    return {
+        "engines": {key: {"status": status(spec.command) if spec.command else "file-required",
+                          "description": spec.description}
+                    for key, spec in RUNTIMES.items()},
+        "future": {key: {"status": status(name), "adapter": "not-implemented"}
+                   for key, name in OPTIONAL.items()},
+        "verification": "presence-only",
+    }
+
+
+def checked_file(value, suffixes):
+    if not isinstance(value, str) or not value or len(value) > 4096 or "\0" in value:
+        raise CompatError("파일 경로를 확인해 주세요.")
+    try:
+        path = Path(value).expanduser().resolve(strict=True)
+        info = path.stat()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise CompatError("선택한 파일을 읽을 수 없습니다.") from exc
+    if not stat.S_ISREG(info.st_mode) or path.suffix.lower() not in suffixes:
+        raise CompatError("지원되는 확장자의 일반 파일을 선택해 주세요.")
+    if not os.access(path, os.R_OK):
+        raise CompatError("선택한 파일에 읽기 권한이 없습니다.")
+    return path
+
+
+def checked_prefix(value):
+    if not isinstance(value, str) or not value or len(value) > 4096 or "\0" in value:
+        raise CompatError("Wine에는 명시적으로 선택한 전용 prefix 폴더가 필요합니다.")
+    try:
+        path = Path(value).expanduser()
+        if path.is_symlink():
+            raise CompatError("Wine prefix 자체는 심볼릭 링크일 수 없습니다.")
+        path = path.resolve(strict=True)
+        info = path.stat()
+    except (OSError, RuntimeError) as exc:
+        raise CompatError("Wine prefix 폴더가 없습니다. 사용자 전용 폴더를 먼저 만들어 주세요.") from exc
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+            or info.st_mode & 0o022 or not os.access(path, os.R_OK | os.W_OK | os.X_OK)):
+        raise CompatError("현재 사용자가 소유한 쓰기 가능한 비공유 Wine prefix를 선택해 주세요.")
+    return str(path)
+
+
+def checked_appimage(path):
+    # O_NONBLOCK prevents a replaced FIFO from blocking preflight. No chmod,
+    # extraction, mount, or execution is performed by this check.
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise CompatError("일반 AppImage 파일이 필요합니다.")
+            header = stream.read(12)
+    except OSError as exc:
+        raise CompatError("AppImage 헤더를 읽을 수 없습니다.") from exc
+    if header[:4] != b"\x7fELF" or header[8:11] not in (b"AI\x01", b"AI\x02"):
+        raise CompatError("AppImage 헤더를 확인하지 못했습니다.")
+    if not os.access(path, os.X_OK):
+        raise CompatError("AppImage 실행 권한이 없습니다. 신뢰하는 파일인지 확인 후 직접 부여해 주세요.")
+
+
+def valid_id(pattern, target):
+    if not isinstance(target, str) or not 0 < len(target) <= 255 or not pattern.fullmatch(target):
+        raise CompatError("지원되는 앱 ID 형식을 확인해 주세요.")
+    return target
+
+
+def valid_flatpak_ref(target):
+    if not isinstance(target, str) or len(target) > 512:
+        raise CompatError("Flatpak 앱 ref 형식을 확인해 주세요.")
+    parts = target.split("/")
+    if len(parts) != 4 or parts[0] != "app":
+        raise CompatError("app/ID/ARCH/BRANCH 형식으로 앱을 선택해 주세요.")
+    valid_id(FLATPAK, parts[1])
+    for item in parts[2:]:
+        if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", item) or item in (".", ".."):
+            raise CompatError("Flatpak 아키텍처 또는 브랜치를 확인해 주세요.")
+    return target
+
+
+def guarded_plan(engine, operation, argv, environment=(), *, target=None, prefix=None):
+    paths = [(argv[0], False)]
+    if target is not None and str(target) != argv[0]:
+        paths.append((str(target), False))
+    if prefix is not None:
+        paths.append((str(prefix), True))
+    identities = tuple((path, directory, optional_fingerprint(path, directory))
+                       for path, directory in paths)
+    return Plan(engine, operation, argv, environment, identities)
+
+
+def validate_plan_identity(plan):
+    if not plan.identities:
+        raise CompatError("실행 환경을 다시 확인해 주세요.")
+    for path, directory, expected in plan.identities:
+        if expected is None or optional_fingerprint(path, directory) != expected:
+            raise CompatError("실행 파일 또는 환경이 바뀌었습니다. 다시 확인하고 실행해 주세요.")
+    if plan.engine == "wine":
+        checked_prefix(dict(plan.environment).get("WINEPREFIX"))
+
+
+def make_plan(engine, target, prefix=None, lookup=shutil.which):
+    """Plan an explicit target; never download, initialize, install, or spawn."""
+    if sys.platform != "linux":
+        raise CompatError("이 실행 계층은 Linux 호스트용입니다.")
+    if not isinstance(engine, str) or not isinstance(target, str) or len(target) > 4096 or "\0" in target:
+        raise CompatError("실행 엔진과 대상을 확인해 주세요.")
+    if engine == "auto":
+        # Extension is a routing hint, not validation or a trust decision.
+        engine = SUFFIXES.get(Path(target).suffix.lower(), "")
+    if engine not in RUNTIMES:
+        raise CompatError("지원하는 파일 확장자 또는 실행 엔진을 선택해 주세요.")
+    if prefix is not None and engine != "wine":
+        raise CompatError("Wine 이외의 엔진에는 prefix를 지정할 수 없습니다.")
+    if engine == "wine":
+        path = checked_file(target, {".exe", ".msi"})
+        env = (("WINEPREFIX", checked_prefix(prefix)),)
+        binary = command("wine", lookup)
+        argv = (binary, "msiexec", "/i", str(path)) if path.suffix.lower() == ".msi" else (binary, str(path))
+        return guarded_plan(engine, "install" if path.suffix.lower() == ".msi" else "launch", argv, env, target=path, prefix=env[0][1])
+    if engine == "apk":
+        path = checked_file(target, {".apk"})
+        return guarded_plan(engine, "install", (command("waydroid", lookup), "app", "install", str(path)), target=path)
+    if engine == "appimage":
+        path = checked_file(target, {".appimage"})
+        checked_appimage(path)
+        return guarded_plan(engine, "launch", (str(path),))
+    if engine == "android":
+        return guarded_plan(engine, "launch", (command("waydroid", lookup), "app", "launch", valid_id(PACKAGE, target)))
+    if engine == "flatpak":
+        return guarded_plan(engine, "launch", (command("flatpak", lookup), "run", valid_id(FLATPAK, target)))
+    if engine in ("flatpak-user", "flatpak-system"):
+        ref = valid_flatpak_ref(target)
+        scope = "--user" if engine == "flatpak-user" else "--system"
+        return guarded_plan(engine, "launch", (command("flatpak", lookup), "run", scope, ref))
+    if engine == "snap":
+        return guarded_plan(engine, "launch", (command("snap", lookup), "run", valid_id(SNAP, target)))
+    if engine == "steam":
+        app_id = valid_id(STEAM, target)
+        if int(app_id) > 4294967295:
+            raise CompatError("Steam 앱 ID 범위를 확인해 주세요.")
+        return guarded_plan(engine, "launch", (command("steam", lookup), "-applaunch", app_id))
+    raise CompatError("지원하지 않는 실행 엔진입니다.")
+
+
+def execute(plan):
+    """Explicit foreground execution under the user's account, never sudo."""
+    if os.geteuid() == 0:
+        raise CompatError("관리자(root) 계정에서는 앱을 실행하지 않습니다.")
+    validate_plan_identity(plan)
+    env = os.environ.copy()
+    env.update(dict(plan.environment))
+    try:
+        result = subprocess.run(plan.argv, env=env, shell=False, check=False)
+    except OSError as exc:
+        raise CompatError("실행 파일을 시작하지 못했습니다. 설치 상태와 권한을 확인해 주세요.") from exc
+    # A return code describes the invocation, not a usable window or app.
+    return result.returncode

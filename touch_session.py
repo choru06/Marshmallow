@@ -3,6 +3,7 @@
 """Inspect, install, update, remove or recover the optional Marshmallow touch session."""
 
 import argparse
+import errno
 from contextlib import ExitStack, contextmanager
 import fcntl
 import hashlib
@@ -776,6 +777,10 @@ def running_shells(layout):
 
 def stop_shells(shell, *, include_directory=False):
     pids = shell_pids(shell, include_directory=include_directory)
+    unsupported = "이 환경에서는 안전한 셸 자동 종료를 지원하지 않습니다. 셸을 직접 종료한 뒤 다시 실행하세요."
+    if pids and not (callable(getattr(os, "pidfd_open", None)) and
+                     callable(getattr(signal, "pidfd_send_signal", None))):
+        raise ValueError(unsupported)
     poll = select.poll()
     waiting = set()
     with ExitStack() as handles:
@@ -790,6 +795,10 @@ def stop_shells(shell, *, include_directory=False):
                 signal.pidfd_send_signal(fd, signal.SIGTERM)
             except ProcessLookupError:
                 continue
+            except OSError as error:
+                if error.errno in (errno.ENOSYS, errno.EOPNOTSUPP):
+                    raise ValueError(unsupported) from error
+                raise
             poll.register(fd, select.POLLIN)
             waiting.add(fd)
         deadline = time.monotonic() + 5

@@ -3,26 +3,35 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import "motion.js" as Recipes
+import "SettingsSchema.js" as SettingsSchema
 
 // Looks on the left, behaviour on the right. On a narrow sheet the two stack.
 GridLayout {
     id: settings
     required property var theme
-    // Publish the editor's snapshot outside binding evaluation. Focus changes
-    // in child controls may synchronously read this property during a save.
-    property var options: theme.editingOptions
-    function syncOptions() { if (theme) options = theme.editingOptions; }
-    onThemeChanged: syncOptions()
-    Component.onCompleted: syncOptions()
-    Connections {
-        target: settings.theme
-        ignoreUnknownSignals: true
-        function onEditingOptionsChanged() { settings.syncOptions(); }
-    }
     property bool blurAvailable: false
     signal switchNotifier(bool toShell)
     property var notificationState: null
-    readonly property bool moving: options.animationsEnabled && !options.reducedMotion
+    // Do not read a live Config binding while a hidden page is being built.
+    // A published snapshot is copied by reference after completion and then
+    // updated by the change signal, outside the child bindings' evaluations.
+    property var optionsSnapshot: SettingsSchema.normalize({})
+    property bool optionsReady: false
+    function refreshOptions() {
+        if (optionsReady && theme && theme.editingOptions)
+            optionsSnapshot = theme.editingOptions;
+    }
+    Component.onCompleted: {
+        optionsReady = true;
+        refreshOptions();
+    }
+    onThemeChanged: refreshOptions()
+    Connections {
+        target: settings.theme
+        ignoreUnknownSignals: true
+        function onEditingOptionsChanged() { settings.refreshOptions(); }
+    }
+    readonly property bool moving: optionsSnapshot.animationsEnabled && !optionsSnapshot.reducedMotion
     property string selectedSection: "appearance"
     // Sections are built the first time they are shown and then kept (with
     // their state, such as a preset's undo), so opening 위젯 or 프리셋 does
@@ -39,8 +48,8 @@ GridLayout {
         visitedSections = next;
     }
     readonly property string motionSummary: {
-        const base = Recipes.bases.find(item => item.id === options.motionBase);
-        const dessert = Recipes.desserts.find(item => item.id === options.motionDessert);
+        const base = Recipes.bases.find(item => item.id === optionsSnapshot.motionBase);
+        const dessert = Recipes.desserts.find(item => item.id === optionsSnapshot.motionDessert);
         return (base ? base.label : "") + " × " + (dessert ? dessert.label : "");
     }
     signal openMotionSettings()
@@ -221,7 +230,7 @@ GridLayout {
                 Layout.fillWidth: true
                 label: "누를 때의 반응"
                 options: [["classic", "기본"], ["squish", "말랑"], ["lift", "둥실"], ["tilt", "갸웃"]]
-                current: settings.options.pressResponse
+                current: settings.optionsSnapshot.pressResponse
                 onChosen: value => settings.theme.setOption("pressResponse", value)
             }
             InteractionPreview {
@@ -230,7 +239,7 @@ GridLayout {
             }
             Caption {
                 objectName: "pressResponseStill"
-                visible: !settings.moving || settings.options.motionDistance === 0 || settings.options.motionStrength === 0
+                visible: !settings.moving || settings.optionsSnapshot.motionDistance === 0 || settings.optionsSnapshot.motionStrength === 0
                 text: "움직임이 꺼져 있거나 줄어 있어 누름 반응이 보이지 않습니다."
                 wrapMode: Text.Wrap
                 Accessible.role: Accessible.StaticText
@@ -242,7 +251,7 @@ GridLayout {
                     theme: settings.theme
                     toggle: true
                     text: "애니메이션"
-                    current: settings.options.animationsEnabled
+                    current: settings.optionsSnapshot.animationsEnabled
                     onClicked: settings.theme.toggleOption("animationsEnabled")
                 }
                 ListRow {
@@ -251,8 +260,8 @@ GridLayout {
                     toggle: true
                     text: "움직임 줄이기"
                     note: "이동과 반동 없이 페이드만"
-                    enabled: settings.options.animationsEnabled
-                    current: settings.options.reducedMotion
+                    enabled: settings.optionsSnapshot.animationsEnabled
+                    current: settings.optionsSnapshot.reducedMotion
                     onClicked: settings.theme.toggleOption("reducedMotion")
                 }
                 ListRow {
@@ -273,7 +282,7 @@ GridLayout {
                 Layout.fillWidth: true
                 label: "글꼴"
                 options: [["rounded", "둥근 글꼴"], ["suit", "SUIT"], ["system", "시스템"]]
-                current: settings.options.fontChoice
+                current: settings.optionsSnapshot.fontChoice
                 onChosen: value => settings.theme.setOption("fontChoice", value)
             }
         }
@@ -297,7 +306,7 @@ GridLayout {
                     text: "스와이프 제스처"
                     note: "독·패널·알림을 밀어서 열고 닫기"
                     // Read and flip the pending value, so a second tap during a write is not lost.
-                    current: settings.options.touchGesturesEnabled
+                    current: settings.optionsSnapshot.touchGesturesEnabled
                     onClicked: settings.theme.toggleOption("touchGesturesEnabled")
                 }
                 ListRow {
@@ -305,7 +314,7 @@ GridLayout {
                     theme: settings.theme
                     toggle: true
                     text: "독 자동 숨기기"
-                    current: settings.options.dockAutoHide
+                    current: settings.optionsSnapshot.dockAutoHide
                     onClicked: settings.theme.toggleOption("dockAutoHide")
                 }
                 ListRow {
@@ -315,7 +324,7 @@ GridLayout {
                     text: "알림을 셸에서 표시"
                     note: settings.notificationState && settings.notificationState.message
                         ? settings.notificationState.message : "Plasma 알림 대신 사용"
-                    current: settings.notificationState ? settings.notificationState.shellEnabled : settings.options.shellNotifications
+                    current: settings.notificationState ? settings.notificationState.shellEnabled : settings.optionsSnapshot.shellNotifications
                     enabled: !settings.notificationState || (!settings.notificationState.busy && !settings.notificationState.preparing)
                     onClicked: settings.switchNotifier(!current)
                 }
@@ -333,7 +342,7 @@ GridLayout {
                     theme: settings.theme
                     toggle: true
                     text: "지원 앱에도 테마 사용"
-                    current: settings.options.styleApps
+                    current: settings.optionsSnapshot.styleApps
                     onClicked: settings.theme.toggleOption("styleApps")
                 }
                 ListRow {
@@ -341,16 +350,16 @@ GridLayout {
                     theme: settings.theme
                     toggle: true
                     text: "화면 모서리 둥글게"
-                    current: settings.options.roundedEdges
-                    divider: settings.options.roundedEdges
+                    current: settings.optionsSnapshot.roundedEdges
+                    divider: settings.optionsSnapshot.roundedEdges
                     onClicked: settings.theme.toggleOption("roundedEdges")
                 }
                 AdjustRow {
                     theme: settings.theme
-                    visible: settings.options.roundedEdges
+                    enabled: settings.optionsSnapshot.roundedEdges
                     title: "반경"
                     keyName: "edgeRadius"
-                    value: settings.options.edgeRadius
+                    value: settings.optionsSnapshot.edgeRadius
                     minimum: 0
                     maximum: 48
                     increment: 4
@@ -359,6 +368,41 @@ GridLayout {
                     onSettled: amount => settings.theme.setOption("edgeRadius", amount)
                 }
             }
+        }
+    }
+    ColumnLayout {
+        visible: settings.selectedSection === "appearance"
+        Layout.fillWidth: true
+        Layout.columnSpan: settings.columns
+        spacing: 8
+        Caption { text: "그래픽 품질" }
+        Segmented {
+            objectName: "graphicsQuality"
+            theme: settings.theme
+            Layout.fillWidth: true
+            label: "그래픽 품질"
+            options: [["simple", "간소화"], ["balanced", "균형"], ["detail", "정밀"]]
+            current: settings.optionsSnapshot.graphicsQuality || "balanced"
+            onChosen: value => settings.theme.setOption("graphicsQuality", value)
+        }
+        Group {
+            theme: settings.theme
+            ListRow {
+                objectName: "graphicsOnBatteryToggle"
+                theme: settings.theme
+                toggle: true
+                text: "배터리 사용 시 간소화"
+                note: settings.theme.graphicsOnBattery === true && settings.theme.onBatteryPower === true
+                    ? "현재 간소화 적용 중" : "전원 연결 시 선택한 품질로 복귀"
+                current: settings.optionsSnapshot.graphicsOnBattery === true
+                divider: false
+                onClicked: settings.theme.toggleOption("graphicsOnBattery")
+            }
+        }
+        Caption {
+            text: "간소화는 장식과 그림자 래스터를 쉬게 합니다. 균형은 기존 품질, 정밀은 크기가 바뀔 때 더 자주 갱신합니다. 움직임 설정은 그대로 유지됩니다."
+            wrapMode: Text.Wrap
+            font.pixelSize: settings.theme.typeScale.caption
         }
     }
     Loader {

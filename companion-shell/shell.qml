@@ -4,10 +4,16 @@ import Quickshell
 import Quickshell.Io
 import "app-icons" as Artwork
 import "weather" as Weather
+import "window-state/WindowStateLogic.js" as WindowLogic
 
 ShellRoot {
     id: root
-    Config { id: palette }
+    // UPower is optional: unknown power state leaves the chosen quality alone.
+    Loader { id: powerSource; source: Quickshell.shellPath("BatteryState.qml") }
+    Config {
+        id: palette
+        onBatteryPower: powerSource.item !== null && powerSource.item.onBatteryPower === true
+    }
     DeviceState { id: devices }
     AppLabState {
         id: appLaboratory
@@ -63,6 +69,7 @@ ShellRoot {
     }
     SystemClock { id: minuteClock; precision: SystemClock.Minutes }
     CaptureState { id: sharedCapture }
+    RemoteState { id: sharedRemote }
     // One player choice for every output. A missing MPRIS service only hides media.
     Loader { id: playerChoice; source: Quickshell.shellPath("MediaState.qml") }
     // Plasma's task model for the dock (window cycling, counts, closing) and
@@ -85,25 +92,11 @@ ShellRoot {
     // task, so the last known output stays until another window is activated.
     property string lastActiveOutput: ""
     readonly property rect activeWindowScreen: taskMonitor ? taskMonitor.activeScreen : Qt.rect(0, 0, 0, 0)
-    onActiveWindowScreenChanged: {
-        const name = outputAt(activeWindowScreen);
-        if (name) lastActiveOutput = name;
-    }
-    // The output containing a rectangle's centre, else the one it overlaps most.
+    // Track geometry and output-list changes as well as new active windows.
+    readonly property string currentActiveOutput: outputAt(activeWindowScreen)
+    onCurrentActiveOutputChanged: if (currentActiveOutput) lastActiveOutput = currentActiveOutput
     function outputAt(rect) {
-        if (!rect || !(rect.width > 0 && rect.height > 0)) return "";
-        const cx = rect.x + rect.width / 2, cy = rect.y + rect.height / 2;
-        let best = "", bestArea = 0;
-        const screens = Quickshell.screens;
-        for (let i = 0; i < screens.length; ++i) {
-            const output = screens[i];
-            if (cx >= output.x && cx < output.x + output.width && cy >= output.y && cy < output.y + output.height)
-                return output.name;
-            const w = Math.min(rect.x + rect.width, output.x + output.width) - Math.max(rect.x, output.x);
-            const h = Math.min(rect.y + rect.height, output.y + output.height) - Math.max(rect.y, output.y);
-            if (w > 0 && h > 0 && w * h > bestArea) { best = output.name; bestArea = w * h; }
-        }
-        return best;
+        return WindowLogic.outputAt(rect, Quickshell.screens);
     }
     readonly property string activeOutput: {
         const screens = Quickshell.screens;
@@ -159,7 +152,9 @@ ShellRoot {
             notify: notifyCenter.item
             firstScreen: Quickshell.screens.length > 0 && modelData.name === Quickshell.screens[0].name
             captureTool: sharedCapture
+            remoteTool: sharedRemote
             sharedMedia: playerChoice.item
+            sharedBattery: powerSource.item
             sheetOwner: openSheet
             taskMonitor: root.taskMonitor
             activeOutput: root.activeOutput

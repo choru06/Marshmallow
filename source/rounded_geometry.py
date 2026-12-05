@@ -1,5 +1,7 @@
 """SVG geometry shared by the Plasma surfaces and Aurorae window frames."""
 
+import math
+
 # In a unit corner the inward diagonal crossing of x^4 + y^4 = 1 is
 # (d, d). The two cubics meet there with the same tangent and curvature.
 # At each straight edge the first three control points are collinear,
@@ -18,15 +20,16 @@ def round_corner(radius, radius_y=None):
     """
     rx = radius
     ry = radius if radius_y is None else radius_y
-    if min(rx, ry) < 0:
-        raise ValueError("Corner radii must be nonnegative")
+    if not all(math.isfinite(value) and value >= 0 for value in (rx, ry)):
+        raise ValueError("Corner radii must be finite and nonnegative")
     d = DIAGONAL
     a = TANGENT_CONTROL
     controls = ((0, a-1), (0, 2*d-1), (d, d-1),
                 (d, -d), (a-d, -d), (1-d, -d))
 
     def coordinate(value):
-        return f"{value:.5f}".rstrip("0").rstrip(".") or "0"
+        rounded = f"{value:.5f}".rstrip("0").rstrip(".")
+        return "0" if rounded in ("", "-0") else rounded
 
     points = [f"{coordinate(x*rx)},{coordinate(y*ry)}" for x, y in controls]
     return "c " + " ".join(points[:3]) + " c " + " ".join(points[3:])

@@ -70,6 +70,7 @@ Scope {
     property bool captureReady: false
     property bool calendarOpen: false
     property var captureTool: null
+    property var remoteTool: null
     property string toolTab: "units"
     function openTools(tab) {
         if (["units", "ratio", "color", "date"].includes(tab)) toolTab = tab;
@@ -127,6 +128,20 @@ Scope {
                 scene.captureOpenPending = false;
                 if (tool.errorMessage) scene.showNotice(tool.errorMessage);
             }
+        }
+    }
+    Connections {
+        target: scene.remoteTool
+        function onHideRequested() {
+            if (scene.sheetOperationBusy) return;
+            scene.page = "";
+            scene.dockPending = false;
+            scene.dismissDock();
+            dock.hideBubble();
+            island.collapse();
+        }
+        function onNotified(message) {
+            if (message) scene.showNotice(message);
         }
     }
     property var windows: []
@@ -262,15 +277,15 @@ Scope {
         levelRest.restart();
     }
     Connections {
-        target: battery.item
+        target: scene.batteryState
         ignoreUnknownSignals: true
         function onLowChanged() {
-            if (scene.levelArmed && battery.item.low)
-                scene.showNotice("배터리 " + battery.item.percent + "% · 충전기를 연결하세요");
+            if (scene.levelArmed && scene.batteryState.low)
+                scene.showNotice("배터리 " + scene.batteryState.percent + "% · 충전기를 연결하세요");
         }
         function onPluggedChanged() {
-            if (scene.levelArmed && battery.item.present)
-                scene.showNotice(battery.item.plugged ? "전원 연결 · " + battery.item.percent + "%" : "배터리 사용 · " + battery.item.percent + "%");
+            if (scene.levelArmed && scene.batteryState.present)
+                scene.showNotice(scene.batteryState.plugged ? "전원 연결 · " + scene.batteryState.percent + "%" : "배터리 사용 · " + scene.batteryState.percent + "%");
         }
     }
     onLiveFullscreenChanged: syncWindowState()
@@ -363,8 +378,12 @@ Scope {
         scene.trackFirstLaunch(row,source);
         pinnedLauncher.launch(row.entry, scene.theme.styleApps, scene.theme.flavour);
     }
-    Loader { id: battery; source: Qt.resolvedUrl("BatteryState.qml") }
-    readonly property bool charging: battery.item !== null && battery.item.present === true && battery.item.plugged === true
+    // The root supplies one shared monitor; an independently created scene
+    // can still monitor its own optional battery.
+    property var sharedBattery: undefined
+    Loader { id: battery; active: scene.sharedBattery === undefined; source: Qt.resolvedUrl("BatteryState.qml") }
+    readonly property var batteryState: sharedBattery === undefined ? battery.item : sharedBattery
+    readonly property bool charging: scene.batteryState !== null && scene.batteryState.present === true && scene.batteryState.plugged === true
     property string windowMessage: ""
     property string actionMessage: ""
     readonly property string helper: Quickshell.shellPath("bridge.py")
@@ -573,6 +592,7 @@ Scope {
         function showTips(): void { scene.openPage("tips"); }
         function showTools(): void { scene.openTools("units"); }
         function showCapture(): void { scene.openPage("capture"); }
+        function showRemote(): void { scene.openPage("remote"); }
         function showCalendar(): void { scene.openCalendar(); }
         function showNotifications(): void { scene.openPage(scene.notify ? "notifications" : "controls"); }
         function showPairing(): void {
@@ -1278,7 +1298,7 @@ Scope {
                     Layout.preferredHeight: 16
                 }
                 RowLayout {
-                    visible: battery.item !== null && battery.item.present === true
+                    visible: scene.batteryState !== null && scene.batteryState.present === true
                     spacing: 4
                     ShellGlyph {
                         theme: scene.theme
@@ -1288,12 +1308,12 @@ Scope {
                         Layout.preferredHeight: 18
                     }
                     Text {
-                        text: battery.item ? battery.item.percent + "%" : ""
+                        text: scene.batteryState ? scene.batteryState.percent + "%" : ""
                         font.family: scene.theme.fontFamily
                         font.pixelSize: 14
-                        font.weight: battery.item && battery.item.low ? Font.Bold : Font.Normal
-                        font.variableAxes: scene.theme.fontAxes(battery.item && battery.item.low ? Font.Bold : Font.Normal)
-                        color: battery.item && battery.item.low ? scene.theme.berry : scene.theme.ink
+                        font.weight: scene.batteryState && scene.batteryState.low ? Font.Bold : Font.Normal
+                        font.variableAxes: scene.theme.fontAxes(scene.batteryState && scene.batteryState.low ? Font.Bold : Font.Normal)
+                        color: scene.batteryState && scene.batteryState.low ? scene.theme.berry : scene.theme.ink
                     }
                 }
                 Text {
