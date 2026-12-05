@@ -237,6 +237,7 @@ ColumnLayout {
     readonly property var settingFeatures: ({captureReady: stateModel.captureReady === true, brightness: hasBrightness,
         nightLight: stateModel.standaloneMode === true && !!stateModel.nightLight && stateModel.nightLight.hidden === false,
         standalone: stateModel.standaloneMode === true,
+        magnifier: stateModel.magnifierAvailable === true,
         modules: stateModel.standaloneMode === true || !Array.isArray(stateModel.modules) ? [] : stateModel.modules})
     // The scene reads devices only while a page showing them is open, so the
     // first search asks once whether there is a brightness control at all.

@@ -204,7 +204,7 @@ test('settings only name allowlisted focus targets', () => {
     assert.deepEqual(targets, {brightness: 'brightnessSlider', sound: 'volumeSlider', network: 'wifiToggle',
         bluetooth: 'bluetoothToggle', font: 'fontSelector', contrast:'highContrastToggle',
         transparency:'reduceTransparencyToggle', 'text-size':'textScaleSelector',
-        'reduce-motion':'reducedMotionToggle', profiles: 'backupSection', 'default-apps':'defaultAppsToggle'});
+        'reduce-motion':'reducedMotionToggle', profiles: 'backupSection', 'default-apps':'defaultAppsToggle', magnifier:'magnifierToggle'});
     assert.equal(logic.settingFocusTarget({focusTarget: 'resetCustomization'}), '');
     assert.equal(logic.settingFocusTarget(null), '');
 });
@@ -363,5 +363,16 @@ test('default app search only navigates to the independent session control', () 
         assert.equal(found.page, 'controls');
         assert.equal(found.run, undefined);
         assert.ok(logic.settingSuggestions(word, {standalone:true}).some(entry => entry.id === 'default-apps'), word);
+    }
+});
+
+test('screen magnifier search is capability gated and only navigates', () => {
+    for (const word of ['화면 확대','돋보기','magnifier','magnification','screen zoom']) {
+        assert.equal(logic.settingMatches(word, {}).some(entry => entry.id === 'magnifier'), false);
+        const row = logic.settingMatches(word, {magnifier:true}).find(entry => entry.id === 'magnifier');
+        assert.ok(row, word);
+        assert.equal(logic.settingFocusTarget(row), 'magnifierToggle');
+        assert.equal(row.run, undefined);
+        assert.ok(logic.settingSuggestions(word, {magnifier:true}).some(entry => entry.id === 'magnifier'), word);
     }
 });

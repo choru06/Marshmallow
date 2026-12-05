@@ -288,6 +288,7 @@ var settingPages = [
     {id:"app-lab", name:"앱 아이콘과 앱별 테마", keywords:["실험실","아이콘","앱 꾸미기","app lab","icon","application theme"], page:"app-lab", hint:"앱 꾸미기 실험실"},
     {id:"notifications", name:"알림과 방해 금지", keywords:["알림","방해 금지","방해금지","notifications","dnd","do not disturb"], page:"controls", hint:"제어 센터 · 알림"},
     {id:"default-apps", name:"기본 앱과 연결 프로그램", keywords:["기본 앱","기본 프로그램","연결 프로그램","파일 연결","파일 형식","기본 브라우저","default apps","default browser","file associations","open with"], page:"controls", hint:"제어 센터 · 기본 앱과 연결 프로그램", feature:"standalone", focusTarget:"defaultAppsToggle"},
+    {id:"magnifier", name:"화면 돋보기", keywords:["화면 확대","돋보기","화면 배율 확대","magnifier","magnification","screen zoom"], page:"controls", hint:"제어 센터 · 화면 돋보기", feature:"magnifier", focusTarget:"magnifierToggle"},
     {id:"capture", name:"화면 캡처", keywords:["캡처","스크린샷","screenshot","capture"], page:"capture", hint:"화면 캡처 · Spectacle 필요", feature:"captureReady"},
     {id:"night-light", name:"야간 모드", keywords:["야간 모드","블루라이트 필터","블루라이트","색 온도","눈 보호","night light","blue light","color temperature"], page:"nightlight", hint:"독립 세션 · 야간 모드", feature:"nightLight"}
 ];
@@ -376,7 +377,7 @@ function settingSuggestions(text, features, taken) {
 
 // The only controls a settings result may ask the destination page to focus.
 var settingFocusTargets = ["wifiToggle", "brightnessSlider", "volumeSlider", "bluetoothToggle",
-    "fontSelector", "backupSection", "highContrastToggle", "reduceTransparencyToggle", "textScaleSelector", "reducedMotionToggle", "defaultAppsToggle"];
+    "fontSelector", "backupSection", "highContrastToggle", "reduceTransparencyToggle", "textScaleSelector", "reducedMotionToggle", "defaultAppsToggle", "magnifierToggle"];
 function settingFocusTarget(entry) {
     if (entry && entry.module && entry.module === entry.focusTarget && inputSettingModules.includes(entry.module))
         return entry.focusTarget;

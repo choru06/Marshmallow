@@ -102,6 +102,8 @@ def configs(backend, profile, shell, gesture, hypr_format):
             lines.append('hl.bind("SUPER + Super_L", hl.dsp.exec_cmd(' + json.dumps(apps) + '), { release = true })')
             for key, command in [*chords, ("SUPER + SHIFT + S", region), ("Print", full)]:
                 lines.append('hl.bind("' + key + '", hl.dsp.exec_cmd(' + json.dumps(command) + '))')
+            # Native reset works even if the shell or bridge is unavailable.
+            lines.append('hl.bind("SUPER + ALT + 0", function() hl.config({ cursor = { zoom_factor = 1 } }) end)')
             lines += ['-- Optional touchpad experiment (not touchscreen):', '-- hl.gesture({ fingers = 4, direction = "up", action = function() hl.exec_cmd(' + json.dumps(gesture + " apps") + ') end })']
             return {"hyprland.lua": "\n".join(lines) + "\n"}
         lines = ["monitor = , preferred, auto, 1", "exec-once = " + shell]
@@ -110,6 +112,7 @@ def configs(backend, profile, shell, gesture, hypr_format):
         lines += ["bindr = SUPER, Super_L, exec, " + apps]
         lines += ["bind = " + chord.rsplit(" + ", 1)[0].replace(" + ", " ") + ", Tab, exec, " + command for chord, command in chords]
         lines += ["bind = SUPER SHIFT, S, exec, " + region, "bind = , Print, exec, " + full]
+        lines.append("bind = SUPER ALT, 0, exec, hyprctl keyword cursor:zoom_factor 1")
         lines += ["# Optional touchpad gesture, Hyprland 0.51-0.54:", "# gesture = 4, up, dispatcher, exec, " + gesture + " apps"]
         return {"hyprland.conf": "\n".join(lines) + "\n"}
     spawn = lambda argv: "spawn " + " ".join(json.dumps(arg) for arg in argv) + ";"
@@ -198,6 +201,8 @@ def generate(backend, destination, repo, hypr_format="lua", *, session_bus="inhe
     # Do not claim these shortcuts in a manual or KWin session.
     shortcut_marker = ("export MARSHMALLOW_PROFILE_SHORTCUTS=2\n" if backend != "kwin"
                        else "unset MARSHMALLOW_PROFILE_SHORTCUTS\n")
+    shortcut_marker += ("export MARSHMALLOW_MAGNIFIER_RESET=1\n" if backend == "hyprland"
+                        else "unset MARSHMALLOW_MAGNIFIER_RESET\n")
     write_new(dest / "shell.sh", "#!/bin/sh\nset -eu\n" + shortcut_marker
               + "exec " + shlex.quote(start) + " --run\n", True)
     login = """#!/bin/sh

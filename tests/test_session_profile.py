@@ -56,6 +56,25 @@ class SessionProfileTests(unittest.TestCase):
             profile.generate("hyprland", legacy, ROOT, "conf")
             self.assertIn("exec-once", (legacy / "hyprland.conf").read_text())
 
+    def test_magnifier_reset_binding_and_marker_are_hyprland_only(self):
+        with tempfile.TemporaryDirectory(prefix="mm-magnifier-") as folder:
+            parent = Path(folder)
+            for fmt in ("lua", "conf"):
+                dest = profile.generate("hyprland", parent / fmt, ROOT, fmt)
+                shell = (dest / "shell.sh").read_text()
+                self.assertIn("export MARSHMALLOW_MAGNIFIER_RESET=1", shell)
+                config = (dest / ("hyprland." + fmt)).read_text()
+                if fmt == "lua":
+                    self.assertIn('hl.bind("SUPER + ALT + 0", function() hl.config({ cursor = { zoom_factor = 1 } }) end)', config)
+                else:
+                    self.assertIn("bind = SUPER ALT, 0, exec, hyprctl keyword cursor:zoom_factor 1", config)
+                subprocess.run(["/bin/sh", "-n", str(dest / "shell.sh")], check=True)
+            for backend in ("kwin", "wayfire", "labwc", "niri"):
+                dest = profile.generate(backend, parent / backend, ROOT)
+                shell = (dest / "shell.sh").read_text()
+                self.assertIn("unset MARSHMALLOW_MAGNIFIER_RESET", shell)
+                self.assertNotIn("export MARSHMALLOW_MAGNIFIER_RESET", shell)
+
     def test_sleep_guard_is_explicit_and_non_kwin_only(self):
         with tempfile.TemporaryDirectory(prefix="mm-guard-profile-") as folder:
             parent = Path(folder)
