@@ -434,10 +434,12 @@ Item {
             compare(findChild(board, "widget-timer"), timer);
             verify(timer.reflowing);
             verify(timer.offsetY > 0 && timer.offsetY <= previous + 1);
+            tryVerify(() => timer.scale < 0.999, 500, "reflow includes a bounded scale track");
             theme.reducedMotion = true;
             tryCompare(timer, "reflowing", false);
             compare(timer.offsetX, 0);
             compare(timer.offsetY, 0);
+            compare(timer.scale, 1);
             compare(timer.y, 0);
         }
         function test_visibility_and_reordering_follow_settings() {
