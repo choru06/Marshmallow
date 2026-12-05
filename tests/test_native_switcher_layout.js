@@ -52,3 +52,20 @@ test('empty state stays inside narrow outputs and single window does not fill th
     const m = check(1024, 720, 16, 16, 1);
     assert.equal(m.panelWidth, m.cardWidth + 2 * m.pad);
 });
+
+test('margins yield before the 48px hit target whenever the output can fit it', () => {
+    for (const [w, h] of [[48, 48], [50, 240], [240, 50], [53, 53], [60, 64]]) {
+        check(w, h, 16, 16, 3);
+    }
+});
+
+test('a temporarily unavailable output never produces negative dimensions', () => {
+    for (const [w, h] of [[0, 0], [320, 0], [0, 240]]) {
+        for (const count of [0, 5]) {
+            const m = logic.metrics(w, h, 16, 16, count);
+            assert.ok(m.panelWidth >= 0 && m.panelWidth <= w);
+            assert.ok(m.panelHeight >= 0 && m.panelHeight <= h);
+            assert.ok(m.cardWidth >= 0 && m.cardHeight >= 0 && m.titleHeight >= 0);
+        }
+    }
+});

@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: MIT
+import QtQuick
+import QtTest
+import Quickshell.Io
+import "shell" as Shell
+import "shell/standalone" as Standalone
+
+Item {
+    id: root
+    width: 1024
+    height: 720
+    property var activated: []
+    Shell.Config { id: testTheme }
+    QtObject {
+        id: output
+        property int width: 320
+        property int height: 240
+    }
+    QtObject {
+        id: testMonitor
+        property bool ready: true
+        property bool canActivate: true
+        property var snapshot: ({sessionEpoch: 1})
+        property var windows: []
+    }
+    Component {
+        id: component
+        Standalone.NativeSwitcherFixture {
+            targetScreen: output
+            theme: testTheme
+            monitor: testMonitor
+            onActivateRequested: windowId => root.activated = root.activated.concat([windowId])
+        }
+    }
+    TestCase {
+        name: "NativeSwitcher"
+        when: windowShown
+        property var switcher: null
+
+        function init() {
+            failOnWarning(/.?/);
+            TestFileStore.reset();
+            testTheme.applyOptions(testTheme.normalized({animationsEnabled: false, textScale: 1.3}));
+            output.width = 320;
+            output.height = 240;
+            root.activated = [];
+            testMonitor.windows = Array.from({length: 10}, (_, i) => ({
+                id: "window-" + i, title: "작업 문서 " + i + " — 긴 창 제목", appId: "app",
+                active: i === 0, output: "test"
+            }));
+            switcher = createTemporaryObject(component, root);
+            verify(switcher !== null);
+        }
+        function cleanup() {
+            if (switcher) switcher.destroy();
+            switcher = null;
+            wait(0);
+        }
+        function part(name) {
+            const item = findChild(switcher, name);
+            verify(item !== null, name);
+            return item;
+        }
+        function inView(index) {
+            const strip = part("nativeSwitcherStrip");
+            const card = strip.itemAtIndex(index);
+            if (!card) return false;
+            const point = card.mapToItem(strip, 0, 0);
+            return point.x >= -1 && point.x + card.width <= strip.width + 1;
+        }
+        function show() {
+            compare(switcher.open(false, true), "opened");
+            tryVerify(() => inView(switcher.currentIndex));
+            wait(0);
+        }
+        function assertBounds() {
+            const panel = part("nativeSwitcherPanel");
+            const strip = part("nativeSwitcherStrip");
+            verify(panel.x >= 0 && panel.x + panel.width <= output.width);
+            verify(panel.y >= 0 && panel.y + panel.height <= output.height);
+            verify(strip.x >= 0 && strip.x + strip.width <= panel.width);
+            verify(strip.y >= 0 && strip.y + strip.height <= panel.height);
+            const card = strip.itemAtIndex(switcher.currentIndex);
+            verify(card !== null);
+            verify(card.width >= 48 && card.height >= 48);
+        }
+        function test_geometry_rotation_and_keyboard_commit() {
+            show();
+            compare(switcher.currentIndex, 1);
+            verify(part("nativeSwitcherHeader").text.startsWith("2/10"));
+            assertBounds();
+            const surface = part("nativeSwitcher");
+            tryVerify(() => surface.activeFocus);
+            keyClick(Qt.Key_End);
+            tryCompare(switcher, "currentIndex", 9);
+            tryVerify(() => inView(9));
+            output.width = 240;
+            output.height = 320;
+            tryVerify(() => inView(9));
+            assertBounds();
+            compare(switcher.currentIndex, 9);
+            keyClick(Qt.Key_Return);
+            tryCompare(switcher, "shown", false);
+            compare(root.activated, ["window-9"]);
+        }
+        function test_reopen_reveals_unchanged_selection_and_card_click() {
+            show();
+            const strip = part("nativeSwitcherStrip");
+            strip.positionViewAtIndex(9, ListView.End);
+            tryVerify(() => !inView(1));
+            compare(switcher.currentIndex, 1);
+            compare(switcher.cancel(), "cancelled");
+            show();
+            compare(switcher.currentIndex, 1);
+            tryVerify(() => inView(1));
+            const card = strip.itemAtIndex(1);
+            mouseClick(card, card.width / 2, card.height / 2);
+            tryCompare(switcher, "shown", false);
+            compare(root.activated, ["window-1"]);
+        }
+        function test_removed_selection_never_activates_another_window() {
+            show();
+            testMonitor.windows = testMonitor.windows.filter(row => row.id !== "window-1");
+            tryCompare(switcher, "currentIndex", -1);
+            compare(switcher.commit(), "empty");
+            compare(root.activated.length, 0);
+        }
+    }
+}

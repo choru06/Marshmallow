@@ -6,8 +6,9 @@
 function metrics(width, height, bodySize, controlSize, count) {
     const w = Math.max(0, Math.floor(width));
     const h = Math.max(0, Math.floor(height));
-    const maxWidth = w - 2 * Math.min(48, Math.floor(w * 0.05));
-    const maxHeight = h - 2 * Math.min(24, Math.floor(h * 0.05));
+    // Even the outer margins must yield if they would steal the minimum hit area.
+    const maxWidth = w - 2 * Math.min(48, Math.floor(w * 0.05), Math.max(0, Math.floor((w - 48) / 2)));
+    const maxHeight = h - 2 * Math.min(24, Math.floor(h * 0.05), Math.max(0, Math.floor((h - 48) / 2)));
     const pad = Math.min(16, Math.max(0, Math.floor((Math.min(maxWidth, maxHeight) - 48) / 4)));
     const innerHeight = Math.max(0, maxHeight - 2 * pad);
     const desiredHeader = Math.ceil((bodySize + 1) * 1.5);

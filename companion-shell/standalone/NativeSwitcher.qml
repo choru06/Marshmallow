@@ -200,7 +200,11 @@ Scope {
             focus: true
             Connections {
                 target: switcher
-                function onShownChanged() { if (switcher.shown) surface.forceActiveFocus(); }
+                function onShownChanged() {
+                    if (!switcher.shown) return;
+                    surface.forceActiveFocus();
+                    strip.queueReveal();
+                }
             }
             Shell.MotionTransition {
                 id: revealPose
@@ -266,6 +270,7 @@ Scope {
 
                 Text {
                     id: header
+                    objectName: "nativeSwitcherHeader"
                     visible: switcher.rows.length > 0 && height > 0
                     x: panel.pad + 4
                     y: panel.pad
@@ -328,12 +333,19 @@ Scope {
                     keyNavigationEnabled: false
                     Accessible.role: Accessible.List
                     Accessible.name: "열린 창"
-                    onCurrentIndexChanged: if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain)
-                    // Rotation or a scale change must keep the selected card in view.
-                    onWidthChanged: Qt.callLater(() => {
-                        if (strip.currentIndex >= 0 && strip.currentIndex < strip.count)
-                            strip.positionViewAtIndex(strip.currentIndex, ListView.Contain);
-                    })
+                    // Defer until the model and viewport have both settled. The
+                    // same callback is coalesced across selection/geometry changes.
+                    function queueReveal() { Qt.callLater(strip.revealSelection); }
+                    function revealSelection() {
+                        const index = switcher.currentIndex;
+                        if (!switcher.shown || index < 0 || index >= count || width <= 0) return;
+                        cancelFlick();
+                        forceLayout();
+                        positionViewAtIndex(index, ListView.Contain);
+                    }
+                    onCurrentIndexChanged: queueReveal()
+                    onWidthChanged: queueReveal()
+                    onCountChanged: queueReveal()
                     delegate: Item {
                         id: card
                         required property var modelData
