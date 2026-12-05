@@ -514,7 +514,8 @@ Item {
                 const pose = part("dockMotionTransition");
                 fuzzyCompare(pose.poseY, part("dock").baseHeight * (1 - reveal), 0.01);
                 compare(pose.poseX, 0);
-                compare(part("dockBody").scale, 1);
+                verify(part("dockBody").scale >= 0.94 && part("dockBody").scale <= 1.04);
+                fuzzyCompare(part("dockBody").scale, Math.min(1.04, pose.poseScale), 0.001);
                 compare(part("dockBody").opacity, 1);
                 if (i > 1) verify(reveal > last, "reveal grows with the finger: " + reveal + " > " + last);
                 last = reveal;
@@ -566,6 +567,7 @@ Item {
             compare(part("motionRevealAnimation").easing.type, part("dockMotion").easing("enter"));
             compare(part("motionRevealAnimation").duration, part("dockMotion").duration("enter"));
             wait(45);
+            verify(part("dockBody").scale !== 1, "ordinary opening also scales the dock");
             verify(part("dock").reveal > 0 && part("dock").reveal < 1,
                    "opening reveal=" + part("dock").reveal + " requested=" + scene.dockRequested + " shown=" + scene.dockShown + " page=" + scene.page + " duration=" + part("dockMotion").duration("enter"));
             testTheme.motionDessert = "pudding";

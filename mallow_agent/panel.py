@@ -7,6 +7,9 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Property, QProcess, QSettings, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlApplicationEngine
+from PySide6.QtQuickControls2 import QQuickStyle
+from apps.native.core import ROOT, shell_preferences
+from apps.native.host import AppHost
 
 from .openai_provider import MODEL
 from .protocol import MAX_FRAME, pairs, nonfinite
@@ -422,14 +425,21 @@ class AssistantHost(QObject):
                 self._process.waitForFinished(1000)
 
 
-def make_engine(host):
+def make_engine(host, preferences=None):
     engine = QQmlApplicationEngine()
+    engine.addImportPath(str(ROOT / "apps/native/qml"))
+    # Local chrome follows shell preferences. The AI virtual theme remains
+    # separate, and no local appearance or motion data enters its protocol.
+    chrome = AppHost(**(shell_preferences() if preferences is None else preferences))
+    chrome.setParent(engine)
+    engine.rootContext().setContextProperty("panelThemeHost", chrome)
     engine.rootContext().setContextProperty("assistant", host)
     engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name("Panel.qml"))))
     return engine
 
 
 def main():
+    QQuickStyle.setStyle("Basic")
     app = QGuiApplication(sys.argv)
     app.setApplicationName("Mallow AI Preview")
     host = AssistantHost()

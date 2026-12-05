@@ -75,20 +75,26 @@ KWin.TabBoxSwitcher {
             readonly property int selectionDuration: motion.select
             // Geometry may overshoot with a spring recipe; the fade never does.
             property real entryPhase: 1
+            property real shiftPhase: 1
             property real risePhase: 1
             property real fadePhase: 1
             opacity: Motion.fadeOpacity(motion, fadePhase)
             scale: Motion.entryScale(motion, entryPhase)
-            transform: Translate { y: Motion.entryShift(surface.motion, surface.risePhase, surface.shadowRoom) }
+            transform: Translate {
+                x: Motion.entryShiftX(surface.motion, surface.shiftPhase, surface.shadowRoom)
+                y: Motion.entryShift(surface.motion, surface.risePhase, surface.shadowRoom)
+            }
             function showMotion() {
                 entryAnimation.stop();
+                shiftAnimation.stop();
                 riseAnimation.stop();
                 fadeAnimation.stop();
                 if (switcher.visible) readMotion();
                 entryPhase = switcher.visible && motion.enter > 0 ? 0 : 1;
+                shiftPhase = entryPhase;
                 risePhase = entryPhase;
                 fadePhase = switcher.visible && motion.fadeDuration > 0 ? 0 : 1;
-                if (entryPhase < 1) { entryAnimation.start(); riseAnimation.start(); }
+                if (entryPhase < 1) { entryAnimation.start(); shiftAnimation.start(); riseAnimation.start(); }
                 if (fadePhase < 1) fadeAnimation.start();
             }
             Component.onCompleted: showMotion()
@@ -104,6 +110,15 @@ KWin.TabBoxSwitcher {
                 duration: surface.motion.enter
                 easing.type: Easing.BezierSpline
                 easing.bezierCurve: surface.motion.scaleCurve
+            }
+            NumberAnimation {
+                id: shiftAnimation
+                target: surface
+                property: "shiftPhase"
+                to: 1
+                duration: surface.motion.enter
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: surface.motion.xCurve
             }
             NumberAnimation {
                 id: riseAnimation
@@ -348,7 +363,7 @@ KWin.TabBoxSwitcher {
                                 // Only the thumbnail paint scales. The grid
                                 // cell, tap target, keyboard focus and selected
                                 // accessible state remain at the final geometry.
-                                scale: Motion.thumbnailScale(cell.selectionPhase)
+                                scale: surface.motion.spatial ? Motion.thumbnailScale(cell.selectionPhase) : 1
 
                                 // Empty native frames and software rendering retain the window's own app icon.
                                 Kirigami.Icon {
@@ -419,7 +434,7 @@ KWin.TabBoxSwitcher {
                                 Rectangle {
                                     id: marker
                                     visible: cell.selected
-                                    scale: Motion.markerScale(cell.selectionPhase)
+                                    scale: surface.motion.spatial ? Motion.markerScale(cell.selectionPhase) : 1
                                     anchors.right: parent.right
                                     anchors.rightMargin: 4
                                     anchors.verticalCenter: parent.verticalCenter

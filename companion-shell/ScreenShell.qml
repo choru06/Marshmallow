@@ -1690,9 +1690,12 @@ Scope {
         margins.top: Math.max(0, standardMargin + (scene.theme.islandTopMargin === "tight" ? -4
             : scene.theme.islandTopMargin === "relaxed" ? 6 : 0))
         readonly property int islandShadowPad: 22
-        // Keep the compositor's horizontal centre fixed throughout the morph.
+        // Reserve one bounded output-local surface. Activity changes and
+        // animation frames change only the internal pill and input mask.
+        readonly property int islandOverlayHeight: Motion.islandOverlayHeight(
+            scene.targetScreen.height, margins.top, islandShadowPad, island.layoutScale)
         implicitWidth: Math.ceil(island.widthLimit) + 2 * islandShadowPad
-        implicitHeight: Math.max(Design.touchTarget, Math.ceil(island.height)) + islandShadowPad
+        implicitHeight: islandOverlayHeight + islandShadowPad
         color: "transparent"
         // The input region follows the pill's destination, not its animation.
         mask: Region {
@@ -1731,7 +1734,7 @@ Scope {
             availableWidth: islandWindow.separateRow
                 ? Math.max(1, scene.targetScreen.width - 2 * islandWindow.islandShadowPad - 16)
                 : islandWindow.compactSafeWidth
-            availableHeight: Math.max(48, scene.targetScreen.height - islandWindow.margins.top - islandWindow.islandShadowPad - 8)
+            availableHeight: islandWindow.islandOverlayHeight
             compactHeight: Math.round((scene.flatClock && !islandWindow.separateRow ? 26 : 34) * island.layoutScale)
             presentationActive: islandWindow.visible
             gesturesEnabled: scene.gesturesEnabled
@@ -2274,8 +2277,8 @@ Scope {
             exitX: 0
             entryY: dockMotion.spatial ? dock.baseHeight : 0
             exitY: dockMotion.spatial ? dock.baseHeight : 0
-            entryScale: 1
-            exitScale: 1
+            entryScale: dockMotion.spatial ? Math.max(0.94, Math.min(0.96, dockMotion.entryScale)) : 1
+            exitScale: dockMotion.spatial ? Math.max(0.94, Math.min(0.96, dockMotion.exitScale)) : 1
             shown: scene.dockShown
             tracking: edgeSwipe.active
             // The dock rises with the finger: one dock height of travel is a full reveal.
@@ -2324,10 +2327,13 @@ Scope {
             }
             Region {
                 id: dockHit
-                x: Math.round(dockBody.x); y: Math.round(dockBody.y)
-                width: scene.dockShown ? dockBody.width : 0
-                height: scene.dockShown ? dockBody.height : 0
-                radius: dockBody.radius
+                // Bottom-centred visual transform; keep the native hit and
+                // blur region aligned with the scaled surface.
+                x: Math.round(dockBody.x + dockBody.width * (1 - dockBody.scale) / 2)
+                y: Math.round(dockBody.y + dockBody.height * (1 - dockBody.scale))
+                width: scene.dockShown ? Math.round(dockBody.width * dockBody.scale) : 0
+                height: scene.dockShown ? Math.round(dockBody.height * dockBody.scale) : 0
+                radius: Math.round(dockBody.radius * dockBody.scale)
             }
             Region { item: edgeArea }
         }

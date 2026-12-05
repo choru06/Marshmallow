@@ -42,36 +42,55 @@ function curve(raw, fallback) {
 // read(key) returns the stored value or undefined. platform is
 // Kirigami.Units.shortDuration: 0 when KDE's animations are turned off,
 // which always wins so the OS-wide switch is honoured here too.
+function monotoneCurve(raw) {
+    var points = curve(raw, FALLBACK_CURVE);
+    var previous = [0, 0];
+    for (var i = 0; i < points.length; i += 2) {
+        if (points[i] < previous[0] || points[i+1] < previous[1]
+                || points[i] > 1 || points[i+1] > 1) return FALLBACK_CURVE.slice();
+        previous = [points[i], points[i+1]];
+    }
+    return points;
+}
+
 function profile(read, platform) {
     var get = function(key) { try { return read(key); } catch (error) { return undefined; } };
     var platformOn = Number.isFinite(platform) && platform > 0;
     var mirrored = Number(get("version")) === VERSION;
     if (!mirrored) {
         var short = duration(platform, CAPS.fade);
-        return {source: "platform", enabled: short > 0, reduced: false, spatial: false, fade: short > 0,
+        return {source: "platform", enabled: short > 0, reduced: false, spatial: short > 0, fade: short > 0,
                 enter: short, fadeDuration: short, select: short,
-                entryScale: 1, entryY: 0, entryOpacity: 0.72,
-                scaleCurve: FALLBACK_CURVE.slice(), yCurve: FALLBACK_CURVE.slice(),
+                entryScale: short > 0 ? 0.96 : 1, entryX: 0, entryY: short > 0 ? 6 : 0,
+                entryOpacity: short > 0 ? 0.72 : 1,
+                scaleCurve: FALLBACK_CURVE.slice(), xCurve: FALLBACK_CURVE.slice(), yCurve: FALLBACK_CURVE.slice(),
                 fadeCurve: FALLBACK_CURVE.slice(), selectCurve: FALLBACK_CURVE.slice()};
     }
     var enabled = platformOn && flag(get("enabled"), true);
     var reduced = flag(get("reduced"), false);
     var spatial = enabled && !reduced && flag(get("spatial"), false);
-    var fade = enabled && flag(get("fade"), true);
     var limit = function(cap) { return reduced ? Math.min(cap, CAPS.reduced) : cap; };
     var time = function(key, cap) { return enabled ? Math.round(number(get(key), 0, 0, limit(cap))) : 0; };
+    var enter = spatial ? time("enter", CAPS.enter) : 0;
+    var fade = enabled && (reduced || enter > 0) && flag(get("fade"), true);
+    var x = spatial ? number(get("entryX"), 0, -96, 96) : 0;
+    var y = spatial ? number(get("entryY"), 0, -96, 96) : 0;
+    // Old v1 mirrors omitted the horizontal track. Never turn a legacy
+    // zoom/fade record into a dry-fade just because that track is absent.
+    if (spatial && x === 0 && y === 0) y = 6;
     return {
         source: "marshmallow", enabled: enabled, reduced: reduced, spatial: spatial, fade: fade,
-        enter: spatial ? time("enter", CAPS.enter) : 0,
+        enter: enter,
         fadeDuration: fade ? time("fadeDuration", CAPS.fade) : 0,
-        select: time("select", CAPS.select),
-        // Reduced motion and fade-only recipes keep the geometry at rest.
-        entryScale: spatial ? number(get("entryScale"), 1, 0.7, 1) : 1,
-        entryY: spatial ? number(get("entryY"), 0, -96, 96) : 0,
+        select: spatial ? time("select", CAPS.select) : 0,
+        entryScale: spatial ? number(get("entryScale"), 0.96, 0.7, 0.98) : 1,
+        entryX: x,
+        entryY: y,
         entryOpacity: fade ? number(get("entryOpacity"), 0, 0, 1) : 1,
         scaleCurve: curve(get("scaleCurve"), FALLBACK_CURVE),
+        xCurve: curve(get("xCurve"), FALLBACK_CURVE),
         yCurve: curve(get("yCurve"), FALLBACK_CURVE),
-        fadeCurve: curve(get("fadeCurve"), FALLBACK_CURVE),
+        fadeCurve: monotoneCurve(get("fadeCurve")),
         selectCurve: curve(get("selectCurve"), FALLBACK_CURVE)
     };
 }
@@ -82,6 +101,10 @@ function entryScale(profile, progress) {
 }
 function entryShift(profile, progress, room) {
     var travel = Math.max(-room, Math.min(room, profile.entryY));
+    return travel * (1 - (Number.isFinite(progress) ? progress : 1));
+}
+function entryShiftX(profile, progress, room) {
+    var travel = Math.max(-room, Math.min(room, profile.entryX || 0));
     return travel * (1 - (Number.isFinite(progress) ? progress : 1));
 }
 function fadeOpacity(profile, progress) {

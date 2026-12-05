@@ -106,7 +106,7 @@ FocusScope {
             const card = cards.itemAt(i);
             if (card && card.place && card.item)
                 before[card.modelData] = {x: card.x + card.offsetX, y: card.y + card.offsetY,
-                    targetX: card.x, targetY: card.y};
+                    targetX: card.x, targetY: card.y, scale: card.scale, velocity: card.currentVelocity()};
         }
         const measured = measuredHeights();
         const cache = Object.assign({}, compact ? compactHeights : comfortableHeights, measured);
@@ -256,12 +256,18 @@ FocusScope {
                 property real offsetX: 0
                 property real offsetY: 0
                 readonly property bool reflowing: reflow.running
+                property real scaleStart: 1
+                property real scaleDepth: 0
+                property real reflowScale: 1
                 // Paint and input share the transform, not a detached ghost.
+                scale: widgetMotion.spatial ? reflowScale : 1
                 transform: Translate { x: card.offsetX; y: card.offsetY }
+                function currentVelocity() { return reflow.currentVelocities(); }
                 function settle() {
                     reflow.stop();
                     offsetX = 0;
                     offsetY = 0;
+                    reflowScale = 1;
                 }
                 function relocate(old, extentWidth, extentHeight) {
                     const sameTarget = Math.abs(old.targetX - x) < 0.01 && Math.abs(old.targetY - y) < 0.01;
@@ -274,16 +280,32 @@ FocusScope {
                     const strength = sameTarget ? 1 : widgetMotion.resolved.widgetReflow;
                     const dx = Motion.reflowOffset(old.x, x, width, extentWidth, strength);
                     const dy = Motion.reflowOffset(old.y, y, item.implicitHeight, extentHeight, strength);
-                    reflow.stop();
                     const time = widgetMotion.duration("settle");
+                    if (Math.abs(dx) + Math.abs(dy) < 0.01 || time <= 0) { settle(); return; }
+                    const maxX = Math.max(0, extentWidth - width) - x;
+                    const maxY = Math.max(0, extentHeight - item.implicitHeight) - y;
+                    // Retarget from the visible pose; a clamped axis loses only
+                    // its outward tangent. Both paths stay inside the new board.
+                    const vx = Math.abs(old.x - x - dx) < 0.01
+                        ? Motion.boundedPoseVelocity(dx, old.velocity[0] || 0, -x, maxX) : 0;
+                    const vy = Math.abs(old.y - y - dy) < 0.01
+                        ? Motion.boundedPoseVelocity(dy, old.velocity[1] || 0, -y, maxY) : 0;
+                    const recipe = Object.assign({}, widgetMotion.resolved, {gestureMomentum: 1});
+                    scaleStart = old.scale;
+                    scaleDepth = 0.025 * Math.min(1, Math.hypot(dx, dy) / 48);
                     reflow.start([
-                        Motion.kineticPlan(widgetMotion.resolved, dx, 0, 0, time, "exit"),
-                        Motion.kineticPlan(widgetMotion.resolved, dy, 0, 0, time, "exit")
+                        Motion.limitKineticPlan(Motion.kineticPlan(Motion.axisRecipe(recipe, "x"), dx, 0, vx, time, "settle"), -x, maxX, 1),
+                        Motion.limitKineticPlan(Motion.kineticPlan(Motion.axisRecipe(recipe, "y"), dy, 0, vy, time, "settle"), -y, maxY, 1)
                     ]);
                 }
                 KineticDriver {
                     id: reflow
-                    onSampled: values => { card.offsetX = values[0]; card.offsetY = values[1]; }
+                    onSampled: values => {
+                        card.offsetX = values[0]; card.offsetY = values[1];
+                        const p = Math.max(0, Math.min(1, reflow.phase));
+                        card.reflowScale = p >= 1 ? 1 : Math.max(0.94, Math.min(1,
+                            1 + (card.scaleStart - 1) * (1 - p) - card.scaleDepth * Math.sin(Math.PI * p)));
+                    }
                 }
                 readonly property var place: board.placements[modelData] || null
                 // A card that cannot fit whole is left out, never drawn cut off.

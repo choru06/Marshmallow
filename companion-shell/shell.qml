@@ -230,9 +230,10 @@ ShellRoot {
                 "spatial=" + (resolved.spatial === true), "fade=" + (resolved.fade === true),
                 "enter=" + style.duration("enter"), "fadeDuration=" + style.duration("fade"),
                 "select=" + style.duration("press"),
-                "entryScale=" + round(style.entryScale), "entryY=" + round(style.entryY),
+                "entryScale=" + round(style.entryScale), "entryX=" + round(style.entryX), "entryY=" + round(style.entryY),
                 "entryOpacity=" + round(style.entryOpacity),
                 "scaleCurve=" + list(style.transitionCurve("enter", "scale")),
+                "xCurve=" + list(style.transitionCurve("enter", "x")),
                 "yCurve=" + list(style.transitionCurve("enter", "y")),
                 "fadeCurve=" + list(style.fadeCurve(true)),
                 "selectCurve=" + list(style.bezierCurve("settle")), ""].join("\n");
