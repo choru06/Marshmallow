@@ -484,11 +484,14 @@ Scope {
         for (const id of runningIds) add(id, false);
         return rows;
     }
-    // One launcher for the whole output: the library page uses it too, so a
-    // launch still being prepared outlives the sheet it was started from.
+    // One feedback endpoint for this output and its library. The root owns
+    // the execution queue, so neither closing a sheet nor removing an output
+    // interrupts an already accepted request. Isolated scenes use a local queue.
+    property var sharedAppLauncher: null
     property alias appLauncher: pinnedLauncher
     AppLaunch.AppLauncher {
         id: pinnedLauncher
+        sharedLauncher: scene.sharedAppLauncher
         dark: scene.theme.isDark === true
         onLaunchFailed: (appId, appName, message) => scene.handleLaunchFailure(appId, appName, message)
     }
@@ -526,8 +529,8 @@ Scope {
                 : !!windowState.item && windowState.item.activateApp(row.running);
             if (shown) return;
         }
-        scene.trackFirstLaunch(row,source);
         const entry = row.entry;
+        if (!pinnedLauncher.hasPendingProfile(entry.id)) scene.trackFirstLaunch(row,source);
         scene.trackLaunch(entry.id, entry.name, () => scene.launchPinned({entry: entry, pinned: row.pinned, running: ""}, null));
         pinnedLauncher.launch(entry, scene.theme.styleApps, scene.theme.flavour);
     }
@@ -656,7 +659,13 @@ Scope {
     }
     function trackLaunch(appId, name, retry) {
         const id = String(appId || "").toLowerCase();
-        if (!id || appIsRunning(id) || pinnedLauncher.hasPendingProfile(appId)) return false;
+        if (!id || appIsRunning(id)) return false;
+        if (pinnedLauncher.hasPendingProfile(appId)) {
+            // A second output may ask for the same launch; do not create a
+            // second window observation, retry action or animation anchor.
+            if (!pendingLaunch) showNotice(quotedAppName(name || appId) + " 실행 준비 중…");
+            return false;
+        }
         const label = String(name || appId);
         pendingLaunch = {id: id, desktopId: String(appId), name: label, retry: retry || null,
                          notice: quotedAppName(label) + " 여는 중…"};

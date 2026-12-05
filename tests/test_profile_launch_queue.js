@@ -11,29 +11,35 @@ function fixture() {
     let now = 1000;
     const state = {
         queuedProfiles: [], launchToken: 0, profileBusy: false, activeProfile: null, drainingProfile: null,
-        dark: false, profileQueueTimeout: 8000, Date: {now: () => now},
+        dark: false, sharedLauncher: null, originId: 0, nextOriginId: 0,
+        profileQueueTimeout: 8000, Date: {now: () => now},
         Artwork: {AppIcons: {profiles: {a: "p-a", b: "p-b", c: "p-c", A: "p-A"}}},
         profileTransport: {item: {available: true, run(token, payload) {
             state.started.push(payload.appId);
             return state.accept;
         }}},
         Qt: {callLater() {}}, DesktopEntry: function () {},
-        started: [], failed: [], uncertain: [], handedOff: [], accept: true,
+        started: [], failed: [], uncertain: [], handedOff: [], routed: [], listeners: [], accept: true,
+        routedProfileResult(...args) {
+            state.routed.push(args);
+            for (const listener of state.listeners) listener.receiveProfileResult(...args);
+        },
         launchFailed(id) { state.failed.push(id); },
         launchOutcomeUnknown(id) { state.uncertain.push(id); },
         profileLaunchAccepted(id) { state.handedOff.push(id); },
         setNow(value) { now = value; }
     };
-    const names = ["launch", "flushProfiles", "hasPendingProfile", "expireQueuedProfiles", "completeProfile", "transportAvailable"];
+    const names = ["launch", "launchFor", "registerOrigin", "receiveProfileResult", "notifyProfileResult", "reportProfileResult",
+        "flushProfiles", "hasPendingProfile", "expireQueuedProfiles", "completeProfile", "transportAvailable"];
     const functions = names.map(name => {
         const start = source.indexOf("    function " + name + "(");
         assert.ok(start >= 0, name);
         const end = source.indexOf("\n    }", start);
         assert.ok(end > start, name);
-        return source.slice(start, end + 6).replace(/: (var|bool|string|void)(?=[,)\s])/g, "");
+        return source.slice(start, end + 6).replace(/: (var|bool|string|void|int)(?=[,)\s])/g, "");
     });
     const api = new Function("state", "with (state) {\n" + functions.join("\n")
-        + "\nreturn {launch,flushProfiles,completeProfile,transportAvailable}; }")(state);
+        + "\nreturn {" + names.join(",") + "}; }")(state);
     return {state, ...api, click(id) { api.launch({id}, false, ""); },
         complete() { api.completeProfile(state.launchToken, {ok: true}); }};
 }
@@ -147,4 +153,65 @@ test("a stale result cannot retire a different launch", () => {
     assert.equal(f.state.activeProfile.appId, "a");
     assert.deepEqual(f.state.uncertain, []);
     assert.deepEqual(f.state.failed, []);
+});
+
+function endpoint(root) {
+    const client = fixture();
+    client.state.sharedLauncher = root;
+    root.state.listeners.push(client);
+    return client;
+}
+
+test("two outputs share one queue and only the initiating output receives completion", () => {
+    const root = fixture(), left = endpoint(root), right = endpoint(root);
+    left.click("a"); right.click("a"); right.click("b"); left.click("b");
+    assert.deepEqual(root.state.started, ["p-a"]);
+    assert.deepEqual(root.state.queuedProfiles.map(r => r.appId), ["b"]);
+    assert.ok(right.hasPendingProfile("a"));
+    assert.notEqual(left.state.originId, right.state.originId);
+    assert.deepEqual(left.state.started, []);
+    assert.deepEqual(right.state.started, []);
+    root.complete();
+    assert.deepEqual(left.state.handedOff, ["a"]);
+    assert.deepEqual(right.state.handedOff, []);
+    root.completeProfile(root.state.launchToken, {ok: false, message: "failed"});
+    assert.deepEqual(left.state.failed, []);
+    assert.deepEqual(right.state.failed, ["b"]);
+});
+
+test("expiry, uncertain outcome and queue saturation route to the request owner", () => {
+    const root = fixture(), left = endpoint(root), right = endpoint(root);
+    left.click("a"); right.click("b");
+    root.state.setNow(9000);
+    root.expireQueuedProfiles(9000);
+    assert.deepEqual(right.state.failed, ["b"]);
+    assert.deepEqual(left.state.failed, []);
+    root.state.profileTransport.item.available = false;
+    root.completeProfile(root.state.launchToken, {ok: false, outcomeUnknown: true});
+    right.click("a");
+    assert.ok(right.hasPendingProfile("a"));
+    assert.deepEqual(root.state.queuedProfiles, []);
+    assert.deepEqual(left.state.uncertain, ["a"]);
+    assert.deepEqual(right.state.uncertain, []);
+    root.state.queuedProfiles = Array.from({length:8}, (_, i) => ({appId: "other" + i, queuedAt:9000}));
+    right.click("b");
+    assert.deepEqual(right.state.failed, ["b", "b"]);
+    assert.deepEqual(left.state.failed, []);
+});
+
+test("removing and reattaching an output cannot cancel or inherit an old request", () => {
+    const root = fixture(), removed = endpoint(root), other = endpoint(root);
+    removed.click("a"); other.click("b");
+    root.state.listeners = [other];
+    const reattached = endpoint(root);
+    reattached.click("a"); // suppressed, does not inherit old ownership
+    assert.notEqual(reattached.state.originId, removed.state.originId);
+    root.complete(); root.complete();
+    assert.deepEqual(root.state.started, ["p-a", "p-b"]);
+    assert.deepEqual(other.state.handedOff, ["b"]);
+    assert.deepEqual(reattached.state.handedOff, []);
+    assert.deepEqual(removed.state.handedOff, []);
+    reattached.click("a");
+    root.complete();
+    assert.deepEqual(reattached.state.handedOff, ["a"]);
 });

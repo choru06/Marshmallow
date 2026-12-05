@@ -1208,6 +1208,15 @@ Item {
             verify(feedback.running);
             compare(scene.islandNoticeAction, null);
         }
+        function test_duplicate_profile_request_without_local_observation_shows_no_retry() {
+            scene.appLauncher.pendingProfiles = ["test.app3"];
+            verify(!scene.trackLaunch("test.app3", "테스트 앱 3"));
+            compare(scene.pendingLaunch, null);
+            verify(scene.islandNotice.includes("실행 준비 중"));
+            compare(scene.islandNoticeAction, null);
+            verify(!part("dockLaunchFeedback").running);
+            scene.appLauncher.pendingProfiles = [];
+        }
         function test_profile_failure_keeps_other_app_feedback() {
             scene.taskMonitor = tasks;
             scene.trackLaunch("test.app3", "테스트 앱 3");

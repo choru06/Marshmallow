@@ -4,6 +4,7 @@ import QtCore
 import Quickshell
 import Quickshell.Io
 import "app-icons" as Artwork
+import "app-launch" as AppLaunch
 import "weather" as Weather
 import "window-state/WindowStateLogic.js" as WindowLogic
 import "standalone/StandaloneLogic.js" as Standalone
@@ -31,6 +32,8 @@ ShellRoot {
         id: palette
         onBatteryPower: powerSource.onBatteryPower
     }
+    // One profile execution queue survives the lifetime of any one output.
+    AppLaunch.AppLauncher { id: rootAppLauncher; dark: palette.isDark === true }
     StartupReveal { id: startupSequence; theme: palette }
     DeviceState {
         id: devices
@@ -420,6 +423,7 @@ ShellRoot {
             idleInhibit: idleChoice.item
             nightLight: nightLightChoice.item
             appLab: appLaboratory
+            sharedAppLauncher: rootAppLauncher
             weather: currentWeather
             notify: notifyCenter.item
             firstScreen: Quickshell.screens.length > 0 && modelData.name === Quickshell.screens[0].name
