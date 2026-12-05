@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtQuick.Dialogs as NativeDialogs
 import QtQuick.Layouts
 import Marshmallow.Kit 1.0
+import "NoteEditor.js" as NoteEditor
 
 MallowWindow {
     id: root
@@ -24,6 +25,15 @@ MallowWindow {
     property string statusText: host.notesStatus
     property bool navigating: false
     property bool closeConfirmed: false
+    property bool bodySearchOpen: false
+    property var bodyMatches: []
+    property int bodyMatchIndex: -1
+    readonly property int bodyCharacterCount: NoteEditor.characterCount(editor.text)
+    readonly property int activeBodyMatch: bodyMatchIndex >= 0 && bodyMatchIndex < bodyMatches.length
+        && editor.selectionStart === bodyMatches[bodyMatchIndex]
+        && editor.selectionEnd === bodyMatches[bodyMatchIndex] + bodySearchField.text.length
+        ? bodyMatchIndex : -1
+    readonly property bool bodySearchReady: bodySearchOpen && !composing && !bodySearchField.inputMethodComposing
     // Destination waiting on the unsaved-changes dialog; "" means a new note.
     property string pendingId: ""
     readonly property bool dialogOpen: switchDialog.visible || closeDialog.visible || trashDialog.visible
@@ -58,14 +68,15 @@ MallowWindow {
     }
     function fill(note) {
         navigating = true
+        closeBodySearch(false)
         noteId = note.id
         revision = note.revision
         noteTrashed = !!note.trashed
         notePinned = !!note.pinned
         originalTitle = note.title
         originalBody = note.body
-        titleField.text = note.title
-        editor.text = note.body
+        NoteEditor.resetText(titleField, note.title)
+        NoteEditor.resetText(editor, note.body)
         selected = true
         pane.detailSelected = true
         navigating = false
@@ -121,6 +132,46 @@ MallowWindow {
         if (!pendingId) startNote()
         else openNote(pendingId)
     }
+    function openBodySearch() {
+        if (!selected || composing) return
+        pane.detailSelected = true
+        bodySearchOpen = true
+        bodySearchField.forceActiveFocus()
+        bodySearchField.selectAll()
+    }
+    function closeBodySearch(restoreFocus) {
+        bodySearchOpen = false
+        bodyMatchIndex = -1
+        bodyMatches = []
+        bodySearchField.clear()
+        if (restoreFocus) {
+            editor.deselect()
+            editor.forceActiveFocus()
+        }
+    }
+    function rebuildBodyMatches(selectFirst) {
+        if (!bodySearchOpen) return
+        bodyMatchIndex = -1
+        bodyMatches = NoteEditor.matchStarts(editor.text, bodySearchField.text)
+        if (selectFirst && bodySearchReady) {
+            if (bodyMatches.length) stepBodyMatch(1)
+            else editor.deselect()
+        }
+    }
+    function stepBodyMatch(direction) {
+        if (!bodySearchReady) return
+        const next = NoteEditor.stepMatch(bodyMatches.length, activeBodyMatch, direction)
+        if (next < 0) return
+        bodyMatchIndex = next
+        const start = bodyMatches[next]
+        editor.select(start, start + bodySearchField.text.length)
+    }
+    function editBody(redo) {
+        if (!selected || noteTrashed || composing) return
+        if (redo && editor.canRedo) editor.redo()
+        else if (!redo && editor.canUndo) editor.undo()
+        editor.forceActiveFocus()
+    }
     function findNotes() {
         if (pane.compact) pane.detailSelected = false
         searchField.forceActiveFocus()
@@ -151,8 +202,9 @@ MallowWindow {
             statusText = qsTr("입력 중인 글자를 먼저 확정하세요.")
             return
         }
-        titleField.text = originalTitle
-        editor.text = originalBody
+        closeBodySearch(false)
+        NoteEditor.resetText(titleField, originalTitle)
+        NoteEditor.resetText(editor, originalBody)
         statusText = qsTr("저장하지 않은 변경을 취소했습니다.")
     }
     function exportBackup(url) {
@@ -385,6 +437,11 @@ MallowWindow {
         sequences: [StandardKey.Find]
         enabled: !root.dialogOpen
         onActivated: root.findNotes()
+    }
+    Shortcut {
+        sequence: "Ctrl+Shift+F"
+        enabled: !root.dialogOpen && root.selected && !root.composing
+        onActivated: root.openBodySearch()
     }
 
     ColumnLayout {
@@ -633,6 +690,106 @@ MallowWindow {
                             Accessible.name: qsTr("메모 제목")
                             Layout.fillWidth: true
                         }
+                        RowLayout {
+                            visible: root.selected && !root.bodySearchOpen
+                            Layout.fillWidth: true
+                            spacing: 4
+                            MallowButton {
+                                theme: root.theme
+                                objectName: "undoNoteBody"
+                                text: qsTr("실행 취소")
+                                Accessible.name: qsTr("본문 실행 취소")
+                                enabled: !root.noteTrashed && !root.composing && editor.canUndo
+                                Layout.fillWidth: true
+                                onClicked: root.editBody(false)
+                            }
+                            MallowButton {
+                                theme: root.theme
+                                objectName: "redoNoteBody"
+                                text: qsTr("다시 실행")
+                                Accessible.name: qsTr("본문 다시 실행")
+                                enabled: !root.noteTrashed && !root.composing && editor.canRedo
+                                Layout.fillWidth: true
+                                onClicked: root.editBody(true)
+                            }
+                            MallowButton {
+                                theme: root.theme
+                                objectName: "openBodySearch"
+                                text: qsTr("찾기")
+                                Accessible.name: qsTr("현재 메모 본문 찾기")
+                                enabled: !root.composing
+                                Layout.fillWidth: true
+                                onClicked: root.openBodySearch()
+                            }
+                        }
+                        RowLayout {
+                            visible: root.selected && root.bodySearchOpen
+                            Layout.fillWidth: true
+                            spacing: 4
+                            MallowField {
+                                id: bodySearchField
+                                objectName: "bodySearchField"
+                                theme: root.theme
+                                Layout.fillWidth: true
+                                Layout.preferredWidth: 96
+                                maximumLength: 120
+                                placeholderText: qsTr("본문 찾기")
+                                Accessible.name: qsTr("본문 검색어 (대소문자 구분)")
+                                onTextChanged: {
+                                    if (!inputMethodComposing) root.rebuildBodyMatches(true)
+                                }
+                                onInputMethodComposingChanged: {
+                                    if (!inputMethodComposing) root.rebuildBodyMatches(true)
+                                }
+                                onAccepted: if (!inputMethodComposing) root.stepBodyMatch(1)
+                                Keys.onEscapePressed: event => {
+                                    if (inputMethodComposing) {
+                                        event.accepted = false
+                                        return
+                                    }
+                                    root.closeBodySearch(true)
+                                    event.accepted = true
+                                }
+                            }
+                            MallowButton {
+                                theme: root.theme
+                                objectName: "previousBodyMatch"
+                                text: "↑"
+                                Accessible.name: qsTr("이전 검색 결과")
+                                enabled: root.bodySearchReady && root.bodyMatches.length > 0
+                                Layout.preferredWidth: 48
+                                onClicked: root.stepBodyMatch(-1)
+                            }
+                            MallowButton {
+                                theme: root.theme
+                                objectName: "nextBodyMatch"
+                                text: "↓"
+                                Accessible.name: qsTr("다음 검색 결과")
+                                enabled: root.bodySearchReady && root.bodyMatches.length > 0
+                                Layout.preferredWidth: 48
+                                onClicked: root.stepBodyMatch(1)
+                            }
+                            MallowButton {
+                                theme: root.theme
+                                objectName: "closeBodySearch"
+                                text: "×"
+                                Accessible.name: qsTr("본문 검색 닫기")
+                                enabled: !bodySearchField.inputMethodComposing && !root.composing
+                                Layout.preferredWidth: 48
+                                onClicked: root.closeBodySearch(true)
+                            }
+                        }
+                        MallowLabel {
+                            theme: root.theme
+                            objectName: "bodySearchStatus"
+                            visible: root.selected && root.bodySearchOpen
+                            Layout.fillWidth: true
+                            text: bodySearchField.inputMethodComposing ? qsTr("입력 중…")
+                                  : !bodySearchField.text.length ? qsTr("대소문자를 구분하여 찾습니다.")
+                                  : !root.bodyMatches.length ? qsTr("검색 결과가 없습니다.")
+                                  : root.activeBodyMatch < 0 ? qsTr("%1개 일치").arg(root.bodyMatches.length)
+                                  : qsTr("%1 / %2개").arg(root.activeBodyMatch + 1).arg(root.bodyMatches.length)
+                        }
                         ScrollView {
                             visible: root.selected
                             Layout.fillWidth: true
@@ -646,16 +803,39 @@ MallowWindow {
                                 readOnly: root.noteTrashed
                                 placeholderText: qsTr("여기에 기록하세요")
                                 Accessible.name: qsTr("메모 본문")
+                                persistentSelection: root.bodySearchOpen
+                                onTextChanged: root.rebuildBodyMatches(false)
+                                Keys.onEscapePressed: event => {
+                                    if (!root.bodySearchOpen || inputMethodComposing) {
+                                        event.accepted = false
+                                        return
+                                    }
+                                    root.closeBodySearch(true)
+                                    event.accepted = true
+                                }
                             }
                         }
-                        MallowLabel {
-                            theme: root.theme
+                        RowLayout {
                             visible: root.selected
                             Layout.fillWidth: true
-                            objectName: "noteState"
-                            text: root.dirty ? qsTr("저장하지 않은 변경")
-                                  : root.noteTrashed ? qsTr("휴지통의 메모")
-                                  : root.noteId ? qsTr("저장됨") : qsTr("아직 저장하지 않은 새 메모")
+                            spacing: 4
+                            MallowLabel {
+                                theme: root.theme
+                                Layout.fillWidth: true
+                                objectName: "noteState"
+                                text: root.dirty ? qsTr("저장하지 않은 변경")
+                                      : root.noteTrashed ? qsTr("휴지통의 메모")
+                                      : root.noteId ? qsTr("저장됨") : qsTr("아직 저장하지 않은 새 메모")
+                            }
+                            MallowLabel {
+                                theme: root.theme
+                                objectName: "bodyCharacterCount"
+                                font.pixelSize: root.theme.caption
+                                text: root.bodyCharacterCount > 65536
+                                    ? qsTr("%1자 · 한도 초과").arg(root.bodyCharacterCount)
+                                    : qsTr("%1 / 65536자").arg(root.bodyCharacterCount)
+                                Accessible.name: qsTr("본문 글자 수: %1자, 최대 65536자").arg(root.bodyCharacterCount)
+                            }
                         }
                         RowLayout {
                             visible: root.selected && !root.noteTrashed

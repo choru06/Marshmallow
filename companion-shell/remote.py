@@ -767,7 +767,7 @@ def cmd_connect():
                 pass
 
         started_at = time.monotonic()
-        announced_connected = False
+        announced_running = False
         while True:
             if STOP_REQUESTED:
                 stop_child(process)
@@ -775,10 +775,12 @@ def cmd_connect():
             code = process.poll()
             if code is not None:
                 break
-            if not announced_connected and (time.monotonic() - started_at) >= 1.5:
-                announced_connected = True
+            # A live process can still be waiting on the first certificate
+            # or authentication. This event reports liveness, never readiness.
+            if not announced_running and (time.monotonic() - started_at) >= 1.5:
+                announced_running = True
                 emit({
-                    "event": "connected",
+                    "event": "client-running",
                     "server": profile["server"],
                     "monitor": target["label"] if target else "",
                     "dpi": dpi,

@@ -46,6 +46,11 @@ Item {
         property bool canGoPrevious: true
         property bool canSeek: true
         property bool canRaise: true
+        property bool canControl: true
+        property bool shuffleSupported: false
+        property bool shuffle: false
+        property bool loopSupported: false
+        property int loopState: MprisLoopState.None
         property bool positionSupported: true
         property bool lengthSupported: true
         property real length: 240
@@ -87,6 +92,11 @@ Item {
                 player.uniqueId = 1;
                 player.canSeek = true;
                 player.canRaise = true;
+                player.canControl = true;
+                player.shuffleSupported = false;
+                player.shuffle = false;
+                player.loopSupported = false;
+                player.loopState = MprisLoopState.None;
                 player.canTogglePlaying = true;
                 player.canGoNext = true;
                 player.canGoPrevious = true;
@@ -112,6 +122,64 @@ Item {
         }
         // C27: every output shares one MediaState; each asks for the progress
         // clock on its own, and a card given a MediaState builds no other one.
+        function test_queue_controls_capabilities_keyboard_and_reflow() {
+            const shuffle = findChild(card, "mediaCardShuffle");
+            const repeat = findChild(card, "mediaCardRepeat");
+            verify(!shuffle.visible);
+            verify(!repeat.visible);
+            first.shuffleSupported = true;
+            first.loopSupported = true;
+            card.width = 300;
+            tryVerify(() => shuffle.visible && repeat.visible);
+            verify(shuffle.width >= 48 && shuffle.height >= 48);
+            verify(repeat.width >= 48 && repeat.height >= 48);
+            // The narrow card stacks the two buttons on its next layout pass.
+            tryVerify(() => repeat.mapToItem(card, 0, 0).y > shuffle.mapToItem(card, 0, 0).y);
+            shuffle.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            compare(first.shuffle, true);
+            compare(shuffle.text, "셔플 켜짐");
+            repeat.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(first.loopState, MprisLoopState.Playlist);
+            keyClick(Qt.Key_Space);
+            compare(first.loopState, MprisLoopState.Track);
+            keyClick(Qt.Key_Space);
+            compare(first.loopState, MprisLoopState.None);
+            verify(!media.pinned);
+            first.canControl = false;
+            tryVerify(() => !shuffle.visible && !repeat.visible);
+        }
+        function test_queue_gesture_does_not_change_replacement_player() {
+            first.shuffleSupported = true;
+            second.shuffleSupported = true;
+            first.loopSupported = true;
+            second.loopSupported = true;
+            Mpris.players.values = [first, second];
+            verify(media.selectPlayer(first.dbusName));
+            const shuffle = findChild(card, "mediaCardShuffle");
+            tryVerify(() => shuffle.visible);
+            mousePress(shuffle);
+            const revision = media.playerRevision;
+            verify(media.selectPlayer(second.dbusName));
+            mouseRelease(shuffle);
+            compare(second.shuffle, false);
+            compare(first.shuffle, false);
+            verify(!media.changeLoop(revision, "none"));
+            compare(second.loopState, MprisLoopState.None);
+            // Switching players relays the card out; click where the button now is.
+            waitForRendering(card);
+            mouseClick(shuffle);
+            compare(second.shuffle, true);
+            // Even a change that returns to the original state invalidates
+            // a held gesture, rather than acting on a stale observation.
+            mousePress(shuffle);
+            second.shuffle = false;
+            second.shuffle = true;
+            mouseRelease(shuffle);
+            compare(second.shuffle, true);
+            verify(media.pinned);
+        }
         function test_shared_media_state_watchers_and_no_private_copy() {
             compare(findChild(card, "ownMediaState").active, false, "the host's MediaState is used");
             const a = {}, b = {};
