@@ -386,9 +386,12 @@ esac"""
             env = {"MARSHMALLOW_STANDALONE":"1", "MARSHMALLOW_COMPOSITOR":"kwin",
                    "MARSHMALLOW_SESSION_CONTROL":folder + "/control", "WAYLAND_DISPLAY":"test"}
             for active in (True, False):
-                replies = [False, False, False, None, active]
+                context = (":1.42", "/org/freedesktop/login1/session/_32")
+                replies = [False, False, None, active] + ([True] if active else [])
                 with patch.dict(os.environ, env, clear=True), patch.object(bridge, "managed_session_request", return_value=True), \
-                     patch.object(bridge, "suspend_context", return_value=(":1.42", "session")), \
+                     patch.object(bridge, "local_session", return_value=context), \
+                     patch.object(bridge, "screensaver_binding", return_value=":1.9"), \
+                     patch.object(bridge, "suspend_context", return_value=context), \
                      patch.object(bridge, "dbus", side_effect=replies) as screen, patch.object(bridge, "output") as power, \
                      patch.object(bridge.time, "monotonic", side_effect=[0,1,5]), patch.object(bridge.time, "sleep"):
                     if active:
@@ -398,7 +401,9 @@ esac"""
                         with self.assertRaises(bridge.BridgeError):
                             bridge.main(["session","suspend"])
                         power.assert_not_called()
-                    self.assertEqual([call.args[3] for call in screen.call_args_list][-2:], ["Lock","GetActive"])
+                    methods = [call.args[3] for call in screen.call_args_list]
+                    self.assertEqual(methods, ["GetActive", "GetActive", "Lock", "GetActive"] + (["GetActive"] if active else []))
+                    self.assertTrue(all(call.args[0] == ":1.9" for call in screen.call_args_list))
 
     def test_standalone_lock_accepts_only_hex_theme_colors(self):
         env = {"MARSHMALLOW_STANDALONE":"1","MARSHMALLOW_COMPOSITOR":"niri","WAYLAND_DISPLAY":"wayland-test"}
