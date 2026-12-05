@@ -12,8 +12,10 @@ ToolPage {
     readonly property var startDate: CivilDate.parseInput(startField.text)
     readonly property var endDate: CivilDate.parseInput(endField.text)
     readonly property var difference: CivilDate.difference(startDate, endDate)
-    readonly property bool weekdaysOnly: countingMode.currentIndex === 1
-    readonly property var periodCount: weekdaysOnly ? CivilDate.weekdaysBetween(startDate, endDate) : difference
+    readonly property bool weekdaysOnly: countingMode.currentValue === "weekdays"
+    readonly property bool inclusivePeriod: countingMode.currentValue === "inclusive"
+    readonly property var periodCount: weekdaysOnly ? CivilDate.weekdaysBetween(startDate, endDate)
+        : inclusivePeriod ? CivilDate.calendarDaysBetween(startDate, endDate) : difference
     readonly property var offset: CivilDate.parseDays(offsetField.text)
     readonly property string offsetUnit: weekdaysOnly ? "weekday" : (offsetUnitChoice.currentValue || "day")
     readonly property string offsetLabel: ({day: "일", weekday: "평일", week: "주", month: "개월", year: "년"})[offsetUnit] || "일"
@@ -84,12 +86,18 @@ ToolPage {
             objectName: "dateCountingMode"
             theme: calculator.theme
             label: "날짜 계산 방식"
-            model: [{id: "calendar", label: "모든 날짜"}, {id: "weekdays", label: "평일만 · 월~금"}]
+            model: [{id: "calendar", label: "날짜 차이"}, {id: "weekdays", label: "평일만 · 월~금"},
+                    {id: "inclusive", label: "기간 · 양 끝 포함"}]
         }
         Caption {
             objectName: "dateWeekdayNotice"
             visible: calculator.weekdaysOnly
             text: "토·일만 뺍니다. 공휴일은 포함하고, 양 끝 날짜도 셉니다."
+        }
+        Caption {
+            objectName: "dateInclusiveNotice"
+            visible: calculator.inclusivePeriod
+            text: "시작일과 종료일을 모두 셉니다."
         }
         Caption { text: "기준 날짜" }
         RowLayout {
@@ -165,6 +173,8 @@ ToolPage {
                     text: calculator.periodCount === null ? "날짜를 확인하세요"
                           : calculator.weekdaysOnly ? "평일 " + Math.abs(calculator.periodCount) + "일"
                               + (calculator.periodCount < 0 ? " · 역순" : "")
+                          : calculator.inclusivePeriod ? "기간 " + Math.abs(calculator.periodCount) + "일"
+                              + (calculator.periodCount < 0 ? " · 역순" : "")
                           : calculator.difference === 0 ? "같은 날짜 · 0일"
                           : Math.abs(calculator.difference) + (calculator.difference > 0 ? "일 뒤" : "일 전")
                 }
@@ -172,7 +182,8 @@ ToolPage {
                     objectName: "dateCopyDifference"
                     theme: calculator.theme
                     Layout.fillWidth: true
-                    text: calculator.weekdaysOnly ? "평일 수 복사" : "일수 복사"
+                    text: calculator.weekdaysOnly ? "평일 수 복사"
+                        : calculator.inclusivePeriod ? "기간 일수 복사" : "일수 복사"
                     label: calculator.periodCount === null ? text : text + ", " + calculator.periodCount
                     enabled: calculator.periodCount !== null
                     onClicked: calculator.copyRequested(String(calculator.periodCount))

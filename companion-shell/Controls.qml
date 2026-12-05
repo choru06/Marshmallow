@@ -7,6 +7,7 @@ import Quickshell.Io
 import "icons/Fluent.js" as Fluent
 import "SettingsSchema.js" as SettingsSchema
 import "Format.js" as Format
+import "BatteryLogic.js" as BatteryLogic
 import "standalone/StandaloneLogic.js" as Standalone
 
 // The control center in three short tiers: 연결과 소리, 지금 and 바로 가기.
@@ -18,6 +19,29 @@ Item {
     readonly property var theme: stateModel.theme
     MotionStyle { id: motion; theme: controls.theme; channel: "controls" }
     readonly property var device: stateModel.device
+    // Read the shared, validated source rather than caching a device snapshot.
+    readonly property var batteryReading: stateModel.batteryState?.reading || null
+    function batteryStateLabel(reading) {
+        if (!reading) return "";
+        switch (reading.state) {
+        case "charging": return qsTr("충전 중");
+        case "discharging": return qsTr("배터리 사용");
+        case "full": return qsTr("충전 완료");
+        case "empty": return qsTr("배터리 방전");
+        case "pending-charge": return qsTr("충전 대기");
+        case "pending-discharge": return qsTr("방전 대기");
+        default: return reading.plugged ? qsTr("전원 연결") : qsTr("배터리 사용");
+        }
+    }
+    function batteryEstimateLabel(reading) {
+        if (!reading || (reading.state !== "charging" && reading.state !== "discharging")) return "";
+        const minutes = BatteryLogic.estimateMinutes(reading.remainingSeconds);
+        if (!minutes) return "";
+        const hours = Math.floor(minutes / 60), rest = minutes % 60;
+        const duration = hours && rest ? qsTr("%1시간 %2분").arg(hours).arg(rest)
+            : hours ? qsTr("%1시간").arg(hours) : qsTr("%1분").arg(rest);
+        return reading.state === "charging" ? qsTr("완충까지 약 %1").arg(duration) : qsTr("약 %1 사용 가능").arg(duration);
+    }
     // PipeWire's default output, read live so hardware keys and a new output show
     // at once. The polled snapshot is the fallback where PipeWire is unavailable.
     readonly property var liveVolume: stateModel.liveVolume || null
@@ -3195,6 +3219,45 @@ Item {
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+
+                Group {
+                    objectName: "batteryInfoGroup"
+                    theme: controls.theme
+                    visible: controls.batteryReading !== null
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.margins: 12
+                        spacing: 6
+                        Text {
+                            Layout.fillWidth: true
+                            text: qsTr("배터리")
+                            color: controls.theme.ink
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.control
+                            Accessible.role: Accessible.Heading
+                        }
+                        Text {
+                            objectName: "batteryInfoStatus"
+                            Layout.fillWidth: true
+                            text: controls.batteryReading
+                                ? qsTr("%1% · %2").arg(controls.batteryReading.percent).arg(controls.batteryStateLabel(controls.batteryReading)) : ""
+                            color: controls.theme.ink
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.control
+                            wrapMode: Text.Wrap
+                        }
+                        Text {
+                            objectName: "batteryInfoEstimate"
+                            Layout.fillWidth: true
+                            text: controls.batteryEstimateLabel(controls.batteryReading)
+                            visible: text !== ""
+                            color: controls.theme.secondary
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.caption
+                            wrapMode: Text.Wrap
                         }
                     }
                 }

@@ -132,6 +132,19 @@ Item {
             verify(capture.errorMessage.length > 0);
             compare(worker().running, false);
         }
+        function test_custom_delay_still_hides_both_outputs_and_can_cancel() {
+            verify(capture.start("full", 60, false));
+            compare(capture.phase, "waiting");
+            compare(capture.remainingSeconds, 60);
+            compare(first.hides, 1);
+            compare(second.hides, 1);
+            verify(!worker().running);
+            verify(capture.cancel());
+            compare(capture.phase, "idle");
+            compare(completed.count, 1);
+            verify(completed.signalArguments[0][0].cancelled);
+            verify(!worker().running);
+        }
         function test_arrangement_started_during_countdown_cancels_the_capture() {
             verify(capture.start("region", 3, false));
             compare(capture.phase, "waiting");
