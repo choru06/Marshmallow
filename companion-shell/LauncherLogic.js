@@ -409,6 +409,21 @@ function filePlaceMatches(query) {
     return wanted ? ranked(filePlaceIndex,wanted,"",false).map(result=>result.entry) : filePlaces.slice();
 }
 
+// Unlike keyword search, filesystem paths are literal and case-sensitive.
+// Only normalize the namespace, never the path that follows it.
+function folderQuery(text) {
+    if (typeof text !== "string") return null;
+    const match = /^(?:폴더|folder)[ \t]*[:：][ \t]*([\s\S]*)$/i.exec(text);
+    return match ? match[1] : null;
+}
+function validFolderPath(path) {
+    return typeof path === "string" && path.length > 0 && path.length <= 4096
+        && (path.startsWith("~/") || path.startsWith("/"))
+        && !path.includes("//") && !path.includes("\\")
+        && !path.split("/").includes("..")
+        && !/[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(path);
+}
+
 // Trash is a navigation command, never a deletion or empty-trash command.
 function isTrashQuery(text) {
     return ["휴지통","삭제한 파일","trash","recycle bin"].includes(normalized(text));

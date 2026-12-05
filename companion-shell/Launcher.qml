@@ -144,7 +144,13 @@ ColumnLayout {
     readonly property bool settingsSearching: settingQuery !== null
     readonly property var fileQuery: !settingsSearching && typeof stateModel.openFilePlace === "function"
         ? Logic.fileQuery(search.text) : null
-    readonly property bool fileSearching: fileQuery !== null
+    readonly property var folderQuery: !settingsSearching && typeof stateModel.openFilePlace === "function"
+        ? Logic.folderQuery(search.text) : null
+    readonly property bool fileSearching: fileQuery !== null || folderQuery !== null
+    function openFolderPath(path) {
+        if (folderQuery !== path || !Logic.validFolderPath(path) || stateModel.filePlaceBusy === true) return false;
+        return stateModel.openFilePlace("folder:" + path);
+    }
     readonly property bool navigationSearching: settingsSearching || fileSearching
     readonly property var ranking: navigationSearching ? [] : Logic.ranked(searchIndex, search.text, searching ? "" : category)
     readonly property var entries: ranking.map(result => result.entry)
@@ -281,6 +287,12 @@ ColumnLayout {
     // "비디오" or "창원" are not about the weather or windows.
     readonly property var actions: {
         if (settingsSearching) return Logic.settingMatches(settingQuery, settingFeatures).map(settingAction);
+        if (folderQuery !== null) {
+            if (!Logic.validFolderPath(folderQuery)) return [];
+            const path = folderQuery;
+            return [{label: qsTr("폴더 열기"), hint: qsTr("기본 파일 관리자"), symbol: "home", exact: true,
+                run: () => library.openFolderPath(path)}];
+        }
         if (fileSearching) return Logic.filePlaceMatches(fileQuery).map(place => ({
             label: place.name, hint: qsTr("기본 파일 관리자에서 열기"), symbol: "home", exact: true,
             run: () => stateModel.openFilePlace(place.id)
@@ -849,7 +861,7 @@ ColumnLayout {
             Accessible.name: library.settingsMode ? "설정 검색" : "앱 검색"
             Accessible.description: (library.settingsMode ? "설정 이름을 입력하세요. Esc로 앱 검색으로 돌아갑니다. "
                 : "앱 이름이나 키워드를 입력하세요. " + (typeof library.stateModel.openFilePlace === "function"
-                    ? "파일:을 입력하면 파일 위치를 찾습니다. " : "")) + "아래 방향키로 검색 결과에 이동합니다."
+                    ? "파일:은 파일 위치, 폴더:는 홈 안의 경로를 엽니다. " : "")) + "아래 방향키로 검색 결과에 이동합니다."
             font.family: library.theme.fontFamily
             font.variableAxes: library.theme.fontAxes(Font.Normal)
             font.pixelSize: library.theme.typeScale.body
@@ -929,7 +941,7 @@ ColumnLayout {
         Layout.leftMargin: 20
         Layout.topMargin: -8
         text: typeof library.stateModel.openFilePlace === "function"
-            ? "파일: · 타이머 10분 · 계산식 · 설정 이름 · 휴지통"
+            ? "파일: · 폴더: ~/경로 · 타이머 · 계산식 · 설정 · 휴지통"
             : "타이머 10분, 계산식, 설정 이름, 휴지통도 입력할 수 있어요."
         textFormat: Text.PlainText
         elide: Text.ElideRight
@@ -1562,7 +1574,8 @@ ColumnLayout {
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
                 visible: library.noResults
-                text: library.fileSearching ? "맞는 파일 위치가 없습니다."
+                text: library.folderQuery !== null ? "폴더: ~/문서/프로젝트처럼 홈 안의 폴더 경로를 입력하세요."
+                    : library.fileSearching ? "맞는 파일 위치가 없습니다."
                     : library.settingsMode ? "맞는 설정이 없습니다." : "검색 결과가 없습니다."
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
@@ -1590,7 +1603,7 @@ ColumnLayout {
                 objectName: "noResultsClear"
                 theme: library.theme
                 text: "검색어 지우기"
-                onClicked: library.replaceSearch(library.fileSearching ? "파일:" : "")
+                onClicked: library.replaceSearch(library.folderQuery !== null ? "폴더:" : library.fileSearching ? "파일:" : "")
                 Keys.onUpPressed: library.focusResult(-1)
                 Keys.onRightPressed: if (findSettingButton.visible) findSettingButton.forceActiveFocus(Qt.TabFocusReason)
             }

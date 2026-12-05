@@ -195,6 +195,34 @@ Item {
             tryCompare(grid, "count", 1);
             compare(launcher.enterTarget, "app");
         }
+        function test_literal_folder_path_is_explicit_and_stale_rows_do_not_open() {
+            launcher.settingsMode = false;
+            search.text = "폴더: ~/Work/Blender #1";
+            tryCompare(launcher,"fileSearching",true);
+            compare(grid.count,0);
+            compare(launcher.actions.length,1);
+            const stale=launcher.actions[0];
+            search.text="folder: ~/Work/CaseSensitive";
+            stale.run();
+            compare(model.openedPlaces.length,0);
+            search.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(model.openedPlaces,["folder:~/Work/CaseSensitive"]);
+            model.filePlaceBusy=true;
+            keyClick(Qt.Key_Return);
+            compare(model.openedPlaces.length,1);
+            model.filePlaceBusy=false;
+            search.text="폴더: ~/../etc";
+            tryCompare(launcher,"noResults",true);
+            verify(!findChild(launcher,"noResultsSettings").visible);
+            keyClick(Qt.Key_Return);
+            compare(model.openedPlaces.length,1);
+            search.text="파일: ~/Work";
+            compare(launcher.actions.length,0);
+            search.text="폴더: ~/Work";
+            keyClick(Qt.Key_Escape);
+            verify(!launcher.fileSearching);
+        }
         function finishTrash(result, code) {
             const request = findChild(launcher,"trashRequest");
             const worker = findChild(request,"bridgeWorker");
