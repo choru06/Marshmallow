@@ -16,6 +16,16 @@ equal(schema.normalize({textScale: 3}).textScale, 1.3);
 equal(schema.normalize({textScale: -1}).textScale, 0.9);
 equal(schema.normalize({textScale: "1.3"}).textScale, 1);
 equal(schema.lookOnly({textScale: 1.3, flavour: "Mint"}), {flavour: "Mint"});
+equal(defaults.pressColorMode, "auto");
+equal(defaults.customPressColor, "");
+equal(schema.normalize({pressColorMode: "invalid", customPressColor: "#ABC"}).customPressColor, "");
+const accessibility = {highContrast: true, reduceTransparency: true};
+equal(schema.lookOnly({...accessibility, pressColorMode: "custom"}), {pressColorMode: "custom"});
+for (const key of Object.keys(accessibility)) {
+    equal(defaults[key], false);
+    equal(schema.normalize({[key]: "true"})[key], false);
+}
+equal(schema.normalize({customPressColor: "#ab12cd"}).customPressColor, "#AB12CD");
 equal(defaults.material, "milk");
 equal(defaults.decoration, "none");
 equal(defaults.customColorsEnabled, false);

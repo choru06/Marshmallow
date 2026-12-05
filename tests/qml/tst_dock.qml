@@ -255,6 +255,64 @@ Item {
             compare(scene.page, "");
             compare(scene.launches, 0);
         }
+        function test_resting_on_a_pinned_icon_holds_the_row_and_the_icon_follows() {
+            root.width = 360;
+            wait(40);
+            const scroll = part("pinnedScroll");
+            verify(scroll.contentWidth > scroll.width);
+            const button = part("pinned-test.app0");
+            const pull = findChild(button, "pressPointerPull");
+            verify(pull !== null);
+            const p = button.mapToItem(root, button.width / 2, button.height / 2);
+            const finger = touchEvent(root);
+            finger.press(0, root, p.x, p.y).commit();
+            compare(scroll.interactionLocks, 1);
+            compare(scroll.interactive, true, "a drag that starts at once would still scroll");
+            tryCompare(scroll, "interactive", false, 400);
+            for (let i = 1; i <= 5; ++i) {
+                finger.move(0, root, p.x + i * 16, p.y).commit();
+                wait(16);
+            }
+            compare(scroll.contentX, 0, "the row stays still under a resting finger");
+            compare(scroll.interactionLocks, 1, "still held after sliding off the icon");
+            verify(pull.offset.x > 0 && pull.offset.x <= 6, "the icon leans after the finger: " + pull.offset.x);
+            finger.release(0, root, p.x + 80, p.y).commit();
+            tryCompare(scroll, "interactionLocks", 0);
+            compare(scroll.interactive, true);
+            compare(scene.launches, 0, "letting go elsewhere launches nothing");
+            tryVerify(() => pull.offset.x === 0);
+            // The same row still scrolls with a drag that starts at once.
+            const touch = begin(scroll, -100, 0);
+            release(touch);
+            verify(scroll.contentX > 10);
+            compare(scroll.interactionLocks, 0);
+        }
+        function test_every_dock_control_leans_after_a_held_pointer() {
+            for (const name of ["dockApps", "dockHome", "dockWindows"]) {
+                const button = part(name);
+                const pull = findChild(button, "pressPointerPull");
+                verify(pull !== null, name);
+                mousePress(button, button.width / 2, button.height / 2);
+                mouseMove(button, button.width / 2 + 30, button.height / 2 - 6, 20);
+                tryVerify(() => pull.offset.x > 0 && pull.offset.x <= 6 && pull.offset.y < 0, 1000, name);
+                mouseRelease(button, button.width / 2 + 30, button.height / 2 - 6);
+                tryVerify(() => pull.offset.x === 0 && pull.offset.y === 0, 2000, name);
+            }
+            // The menu's choices too.
+            const pinned = part("pinned-test.app0");
+            mouseClick(pinned, pinned.width / 2, pinned.height / 2, Qt.RightButton);
+            const choice = part("dockMenuChoice-0");
+            tryVerify(() => choice.width > 0 && choice.visible);
+            wait(150);
+            const pull = findChild(choice, "dockMenuChoicePull");
+            verify(pull !== null);
+            mousePress(choice, choice.width / 2, choice.height / 2);
+            mouseMove(choice, choice.width / 2 + 30, choice.height / 2, 20);
+            tryVerify(() => pull.offset.x > 0 && pull.offset.x <= 6);
+            // Released away from the choice: nothing is chosen.
+            mouseRelease(choice, choice.width / 2 + 30, choice.height / 2 + 80);
+            compare(scene.launches, 0);
+        }
         function test_upward_swipe_opens_apps_only_after_release_and_is_not_clipped() {
             const touch = begin(part("dockApps"), 0, -90);
             verify(part("dockSwipe").active);

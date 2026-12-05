@@ -53,6 +53,28 @@ Item {
             store.persistedText = "";
             wait(20);
         }
+        function test_visual_accessibility_switches_persist_independently() {
+            failOnWarning(/.*/);
+            config.applyOptions(config.normalized({material: "glass", opacityPercent: 82}));
+            const settings = createTemporaryObject(appearanceComponent, root);
+            settings.selectedSection = "behavior";
+            const contrast = findChild(settings, "highContrastToggle");
+            const solid = findChild(settings, "reduceTransparencyToggle");
+            contrast.clicked();
+            store.finishSave();
+            compare(config.highContrast, true);
+            compare(config.stroke, config.berry);
+            verify(config.surfaceColor(true, "panel").a < 1);
+            solid.clicked();
+            store.finishSave();
+            compare(config.usesBackdropBlur, false);
+            for (const role of Catalog.surfaceRoles) compare(config.surfaceColor(true, role).a, 1);
+            compare(JSON.parse(store.persistedText).reduceTransparency, true);
+            contrast.clicked();
+            store.finishSave();
+            compare(config.highContrast, false);
+            compare(config.surfaceColor(true).a, 1);
+        }
         function test_tab_entry_scales_and_slides_only_with_spatial_motion() {
             failOnWarning(/.*/);
             config.applyOptions(config.normalized({animationsEnabled: true, reducedMotion: false}));

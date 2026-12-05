@@ -16,9 +16,9 @@ MaterialSurface {
     property color baseColor: filled ? theme.card : theme.paper
     surfaceRole: "control"
     decorative: false
-    preserveContentColor: strong || keyboardFocus || pressed || baseColor.a === 0
+    preserveContentColor: theme.highContrast === true || strong || keyboardFocus || pressed || baseColor.a === 0
     property bool snappingMotion: false
-    readonly property color targetColor: strong ? theme.berry : keyboardFocus || pressed ? theme.pressed
+    readonly property color targetColor: strong ? (pressed ? theme.pressedStrong || theme.berry : theme.berry) : keyboardFocus || pressed ? theme.pressed
         : selected ? theme.tint : hovered ? theme.hover : baseColor
     MotionStyle {
         id: motion
@@ -89,6 +89,8 @@ MaterialSurface {
     readonly property real contentOffsetX: animatePress ? pull.offset.x * offsetScale : 0
     readonly property real contentOffset: animatePress ? (pressDepth + pull.offset.y + responseLift) * offsetScale : 0
     radius: Math.max(0, Math.min(curve, width / 2, height / 2))
+    border.width: theme.highContrast ? 2 : 0
+    border.color: theme.stroke || theme.berry
     antialiasing: true
     color: targetColor
     // Only the painted surface deforms. The parent owns the fixed input plane;
@@ -106,9 +108,8 @@ MaterialSurface {
     ]
     // Press and hover change colour quickly on the way in and ease back out.
     Behavior on color {
-        id: colorBehavior
         enabled: motion.enabled && !surface.snappingMotion
-        ColorAnimation { id: colorAnimation; duration: motion.duration(Qt.colorEqual(colorBehavior.targetValue, surface.theme.pressed) ? "press" : "fade") }
+        ColorAnimation { id: colorAnimation; duration: motion.duration(surface.pressed ? "press" : "fade") }
     }
     PointerPull {
         id: pull
@@ -128,7 +129,7 @@ MaterialSurface {
         radius: width / 2
         color: "transparent"
         border.width: Math.min(2, width / 2)
-        border.color: surface.foreground
+        border.color: surface.theme.pressRippleColor || surface.foreground
         opacity: surface.ripplePose.opacity
     }
     Behavior on pressure {
@@ -162,6 +163,7 @@ MaterialSurface {
         }
     }
     Rectangle {
+        objectName: "pressFocusRing"
         visible: surface.keyboardFocus
         anchors.fill: parent
         // An inset contrasting ring stays visible on an emphasized action even
@@ -169,7 +171,7 @@ MaterialSurface {
         anchors.margins: surface.strong ? 3 : -3
         radius: surface.strong ? Math.max(0, surface.radius - 3) : surface.radius + 3
         color: "transparent"
-        border.width: 2
+        border.width: surface.theme.highContrast ? 3 : 2
         border.color: surface.strong ? surface.theme.paper : surface.theme.berry
     }
 }

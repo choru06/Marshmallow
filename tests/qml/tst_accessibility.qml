@@ -21,6 +21,7 @@ Item {
         property color berry: "#934358"
         property color secondary: "#7b5d66"
         property color ink: "#493239"
+        property bool highContrast: false
         property bool isDark: false
         property bool motionEnabled: false
         property real motionStrength: 1
@@ -97,6 +98,7 @@ Item {
         when: windowShown
 
         function init() {
+            theme.highContrast = false;
             theme.motionEnabled = false;
             theme.travel = 0;
             setPalette(Palettes.light.Strawberry, false);
@@ -160,6 +162,16 @@ Item {
             // Check the painted focus outline, not merely an internal focus flag.
             const image = grabImage(strongButton);
             fuzzyCompare(image.pixel(Math.floor(strongButton.width / 2), 4), theme.paper, 0.02);
+        }
+
+        function test_keyboard_focus_ring_tracks_high_contrast() {
+            strongButton.forceActiveFocus(Qt.TabFocusReason);
+            const ring = findChild(strongButton, "pressFocusRing");
+            verify(ring.visible);
+            compare(ring.border.width, 2);
+            theme.highContrast = true;
+            compare(ring.border.width, 3);
+            compare(strongButton.background.border.width, 2);
         }
 
         function test_compact_buttons_keep_a_48_pixel_touch_target() {

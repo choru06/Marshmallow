@@ -29,7 +29,7 @@ ColumnLayout {
         return theme.themeRecipes.filter(recipe => recipe.category === recipeFilter);
     }
     readonly property var displayedRecipes: filteredRecipes.length > galleryLimit ? filteredRecipes.slice(0, galleryLimit) : filteredRecipes
-    readonly property bool hasTranslucentSurface: [options.material].concat(Object.values(options.surfaceMaterials || {}))
+    readonly property bool hasTranslucentSurface: !options.reduceTransparency && [options.material].concat(Object.values(options.surfaceMaterials || {}))
         .some(material => material === "glass" || material === "translucent")
     property bool saveOpen: false
     property bool hexOpen: false
@@ -73,6 +73,7 @@ ColumnLayout {
         // Colours typed earlier do not count while the palette's own colours are used.
         if (look.colorMode === "palette") { delete look.customAccent; delete look.customTint; }
         // Fresh installs start at 24px; settings migrated from schema 2 keep their 16px.
+        if (look.pressColorMode === "auto") delete look.customPressColor;
         delete look.surfaceRadius;
         delete look.surfaceRoundness;
         return JSON.stringify(look);
@@ -209,6 +210,7 @@ ColumnLayout {
     component ColorSwatches: GridLayout {
         id: swatches
         property bool tint: false
+        property bool press: false
         Layout.fillWidth: true
         columns: width >= 440 ? 6 : 3
         columnSpacing: 8
@@ -226,20 +228,21 @@ ColumnLayout {
             Button {
                 id: accentSwatch
                 required property var modelData
-                readonly property bool selected: studio.colorMode !== "palette"
+                readonly property bool selected: swatches.press ? studio.options.customPressColor === modelData.color : studio.colorMode !== "palette"
                     && AppearanceColors.normalizeHex(swatches.tint ? studio.options.customTint : studio.options.customAccent)
                         === AppearanceColors.normalizeHex(modelData.color)
-                objectName: (swatches.tint ? "themeTintSwatch_" : "themeAccentSwatch_") + modelData.name
+                objectName: (swatches.press ? "themePressSwatch_" : swatches.tint ? "themeTintSwatch_" : "themeAccentSwatch_") + modelData.name
                 Layout.fillWidth: true
                 Layout.preferredWidth: 1
                 implicitHeight: 48
                 focusPolicy: Qt.StrongFocus
                 Accessible.role: Accessible.RadioButton
-                Accessible.name: modelData.name + (swatches.tint ? " 바탕색" : " 강조색")
+                Accessible.name: modelData.name + (swatches.press ? " 눌림 색" : swatches.tint ? " 바탕색" : " 강조색")
                 Accessible.checkable: true
                 Accessible.checked: selected
                 onClicked: {
-                    if (swatches.tint) {
+                    if (swatches.press) studio.theme.setOption("customPressColor", modelData.color);
+                    else if (swatches.tint) {
                         tintField.text = modelData.color;
                         studio.theme.setOptions({colorMode: "custom", customTint: modelData.color});
                     } else studio.chooseAccent(modelData.color);
@@ -653,6 +656,27 @@ ColumnLayout {
             ColorSwatches {}
             Caption { visible: studio.colorMode === "custom"; text: "바탕색" }
             ColorSwatches { tint: true; visible: studio.colorMode === "custom" }
+            Caption { text: "눌림 색" }
+            RowLayout {
+                Layout.fillWidth: true
+                Segmented {
+                    objectName: "pressColorMode"
+                    Layout.fillWidth: true
+                    theme: studio.theme
+                    label: "눌림 색"
+                    options: [["auto", "자동"], ["custom", "직접 선택"]]
+                    current: studio.options.pressColorMode || "auto"
+                    onChosen: value => studio.theme.setOption("pressColorMode", value)
+                }
+                TouchButton {
+                    objectName: "pressColorSample"
+                    theme: studio.theme
+                    text: "눌러 보기"
+                    label: "눌림 색 눌러 보기"
+                    strong: true
+                }
+            }
+            ColorSwatches { press: true; visible: studio.options.pressColorMode === "custom" }
             TouchButton {
                 objectName: "themeHexToggle"
                 theme: studio.theme
@@ -666,6 +690,27 @@ ColumnLayout {
                 theme: studio.theme
                 expanded: studio.hexOpen
                 spacing: 8
+                RowLayout {
+                    Layout.fillWidth: true
+                    visible: studio.options.pressColorMode === "custom"
+                    StudioField {
+                        id: pressField
+                        objectName: "customPressColorField"
+                        placeholderText: "#3978BA"
+                        Accessible.name: "눌림 색 6자리 HEX"
+                        text: studio.options.customPressColor || ""
+                        submit: () => {
+                            const hex = AppearanceColors.normalizeHex(text);
+                            if (hex) studio.theme.setOption("customPressColor", hex);
+                        }
+                    }
+                    TouchButton {
+                        theme: studio.theme
+                        text: "눌림 색 적용"
+                        enabled: !!AppearanceColors.normalizeHex(pressField.text)
+                        onClicked: pressField.submit()
+                    }
+                }
                 GridLayout {
                     Layout.fillWidth: true
                     columns: 2

@@ -224,11 +224,12 @@ Item {
                 compare(button.background.color, config.berry);
                 compare(button.background.foreground, config.paper);
                 mousePress(button, button.width / 2, button.height / 2);
-                compare(button.background.color, config.berry);
+                compare(button.background.color, config.pressedStrong);
+                verify(!Qt.colorEqual(config.pressedStrong, config.berry));
                 mouseRelease(button, button.width / 2, button.height / 2);
                 button.forceActiveFocus(Qt.TabFocusReason);
                 keyPress(Qt.Key_Space);
-                compare(button.background.color, config.berry);
+                compare(button.background.color, config.pressedStrong);
                 compare(button.background.preserveContentColor, true);
                 keyRelease(Qt.Key_Space);
                 verify(button.width >= 48 && button.height >= 48);
@@ -266,6 +267,32 @@ Item {
             compare(config.textureStrength, 35);
             compare(config.decorationStrength, 75);
             compare(config.shadowStrength, 20);
+        }
+        function test_press_color_chooser_and_sample() {
+            studio.mode = "mix";
+            const chooser = findChild(appearance, "pressColorMode");
+            const autoColor = config.pressedStrong.toString();
+            chooser.chosen("custom");
+            flush();
+            const swatch = focusControl("themePressSwatch_바다");
+            keyClick(Qt.Key_Space);
+            flush();
+            compare(config.customPressColor, "#3978BA");
+            verify(!Qt.colorEqual(config.pressedStrong, autoColor));
+            const sample = focusControl("pressColorSample");
+            keyPress(Qt.Key_Space);
+            compare(sample.background.color, config.pressedStrong);
+            compare(findChild(sample, "pressRippleRing").border.color, config.pressRippleColor);
+            keyRelease(Qt.Key_Space);
+            studio.hexOpen = true;
+            const field = focusControl("customPressColorField");
+            field.text = "#abc123";
+            keyClick(Qt.Key_Return);
+            flush();
+            compare(config.customPressColor, "#ABC123");
+            chooser.chosen("auto");
+            flush();
+            compare(config.pressedStrong.toString(), autoColor);
         }
         function test_custom_color_draft_validation_apply_and_external_resync() {
             studio.mode = "mix";

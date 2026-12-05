@@ -46,7 +46,7 @@ var categories = [
 var surfaceRoles = ["panel", "dock", "widget", "control"];
 var appearanceKeys = ["colorMode", "accentMode", "surfaceRadius", "flavour", "material", "opacityPercent", "decoration", "surfaceRoundness",
     "glossStrength", "textureStrength", "decorationStrength", "shadowStrength",
-    "customColorsEnabled", "customAccent", "customTint", "effectLayers", "effectStrength", "surfaceMaterials"];
+    "customColorsEnabled", "customAccent", "customTint", "pressColorMode", "customPressColor", "effectLayers", "effectStrength", "surfaceMaterials"];
 
 function inheritedMaterials() {
     return {panel: "inherit", dock: "inherit", widget: "inherit", control: "inherit"};
@@ -55,7 +55,7 @@ function look(flavour, material, decoration, roundness, gloss, texture, ornament
     return {flavour: flavour, material: material, opacityPercent: 90, decoration: decoration,
         surfaceRoundness: roundness, surfaceRadius: roundness, colorMode: "custom", accentMode: "custom", glossStrength: gloss, textureStrength: texture,
         decorationStrength: ornaments, shadowStrength: shadow, customColorsEnabled: true,
-        customAccent: accent, customTint: tint, effectLayers: layers ? layers.slice() : [],
+        pressColorMode: "auto", customPressColor: "", customAccent: accent, customTint: tint, effectLayers: layers ? layers.slice() : [],
         effectStrength: typeof strength === "number" ? strength : 55, surfaceMaterials: inheritedMaterials()};
 }
 var recipes = [
@@ -143,6 +143,8 @@ function matchRecipe(options) {
     for (var i = 0; i < recipes.length; ++i) {
         var expected = recipes[i].settings;
         var same = appearanceKeys.every(function (key) {
+            if (key === "pressColorMode") return (options.pressColorMode || "auto") === expected.pressColorMode;
+            if (key === "customPressColor" && expected.pressColorMode === "auto") return true;
             if (!expected.customColorsEnabled && (key === "customAccent" || key === "customTint")) return true;
             if (key === "customAccent" || key === "customTint")
                 return typeof options[key] === "string" && options[key].toUpperCase() === expected[key].toUpperCase();
@@ -171,7 +173,7 @@ function surprise(options, seed, keepColors) {
     var family = recipes.filter(function (entry) { return entry.category === colourRecipe.category; });
     var materialRecipe = pick(family);
     var result = recipe(materialRecipe.id);
-    ["flavour", "colorMode", "accentMode", "customColorsEnabled", "customAccent", "customTint"].forEach(function (key) { result[key] = colourRecipe.settings[key]; });
+    ["flavour", "colorMode", "accentMode", "customColorsEnabled", "customAccent", "customTint", "pressColorMode", "customPressColor"].forEach(function (key) { result[key] = colourRecipe.settings[key]; });
     result.decoration = pick([colourRecipe.settings.decoration, materialRecipe.settings.decoration, "none"]);
     var layerPools = {
         honey: ["sugar", "bubbles", "foil"], sorbet: ["sugar", "bubbles", "prism"], knit: ["stitches", "sugar"],
@@ -189,7 +191,7 @@ function surprise(options, seed, keepColors) {
     }
     result.effectStrength = 40 + Math.floor(random() * 31);
     if (keepColors && options) {
-        ["flavour", "colorMode", "accentMode", "customColorsEnabled", "customAccent", "customTint"].forEach(function (key) {
+        ["flavour", "colorMode", "accentMode", "customColorsEnabled", "customAccent", "customTint", "pressColorMode", "customPressColor"].forEach(function (key) {
             if (Object.prototype.hasOwnProperty.call(options, key)) result[key] = options[key];
         });
     }
@@ -223,11 +225,11 @@ function contrast(a, b) {
     var first = luminance(a), second = luminance(b);
     return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
 }
-function readable(colour, backgrounds, dark) {
+function readable(colour, backgrounds, dark, minimum) {
     var target = dark ? "#FFFFFF" : "#000000";
     for (var step = 0; step <= 100; ++step) {
         var candidate = mix(colour, target, step / 100);
-        if (backgrounds.every(function (background) { return contrast(candidate, background) >= 4.5; })) return candidate;
+        if (backgrounds.every(function (background) { return contrast(candidate, background) >= (minimum || 4.5); })) return candidate;
     }
     return target;
 }
@@ -255,7 +257,7 @@ function textBackgrounds(palette, options) {
     [undefined].concat(surfaceRoles).forEach(function (role) {
         var material = effectiveMaterial(options, role), body = surfaceTone(palette, material);
         backgrounds.push(body);
-        if (isTranslucent(material)) backgrounds.push(mix("#000000", body, opacity), mix("#FFFFFF", body, opacity));
+        if (!(options && options.reduceTransparency) && isTranslucent(material)) backgrounds.push(mix("#000000", body, opacity), mix("#FFFFFF", body, opacity));
     });
     return backgrounds.filter(function (colour, index) { return backgrounds.indexOf(colour) === index; });
 }
@@ -264,17 +266,47 @@ function textBackgrounds(palette, options) {
 // again on every related change, so recent answers are kept. Results are
 // shared: treat them as read-only.
 var paletteCache = [];
-var paletteKeys = ["colorMode", "accentMode", "customColorsEnabled", "customAccent", "customTint", "material", "opacityPercent", "surfaceMaterials"];
+var paletteKeys = ["colorMode", "accentMode", "customColorsEnabled", "customAccent", "customTint", "pressColorMode", "customPressColor", "highContrast", "reduceTransparency", "material", "opacityPercent", "surfaceMaterials"];
 function resolvePalette(base, options, dark) {
-    if (!options) return Object.assign({}, base);
+    options = options || {};
     var key = JSON.stringify([base, dark === true, paletteKeys.map(function (name) { return options[name]; })]);
     for (var index = 0; index < paletteCache.length; ++index) {
         if (paletteCache[index].key === key) return paletteCache[index].value;
     }
     var value = computePalette(base, options, dark);
+    resolveInteractionColors(value, base, options, dark);
     paletteCache.unshift({key: key, value: value});
     if (paletteCache.length > 24) paletteCache.length = 24;
     return value;
+}
+function resolveInteractionColors(result, base, options, dark) {
+    var minimum = options.highContrast ? 7 : 4.5;
+    if (options.highContrast) {
+        var pole = dark ? "#000000" : "#FFFFFF";
+        result.paper = mix(result.paper, pole, 0.40);
+        result.wallpaper = mix(result.wallpaper, pole, 0.40);
+        result.tint = mix(result.paper, result.tint, 0.65);
+        // Hover and tint mixes depend on berry. Check them after each adjustment.
+        var accent = result.berry;
+        for (var step = 0; step <= 100; ++step) {
+            result.berry = mix(accent, dark ? "#FFFFFF" : "#000000", step / 100);
+            if (textBackgrounds(result, options).every(function (bg) { return contrast(result.berry, bg) >= minimum; })) break;
+        }
+        var grounds = textBackgrounds(result, options);
+        result.ink = readable(result.ink, grounds, dark, minimum);
+        result.secondary = readable(result.secondary, grounds, dark, minimum);
+    }
+    var customAccentActive = options.colorMode ? options.colorMode !== "palette"
+        : options.customColorsEnabled || options.accentMode === "custom";
+    var seed = options.pressColorMode === "custom" && validHex(options.customPressColor) ? options.customPressColor
+        : customAccentActive && validHex(options.customAccent) ? options.customAccent : base.berry;
+    result.pressed = readable(mix(result.tint, seed, 0.58), [result.ink, result.secondary, result.berry], !dark, minimum);
+    result.pressRippleColor = readable(seed, [result.pressed], dark, minimum);
+    // Pick between two readable shades of the same hue, including when the
+    // chosen colour already matches the resting button or is pure black/white.
+    var edge = readable(mix(seed, result.paper, 0.65), [result.paper], dark, minimum);
+    var deep = mix(readable(seed, [result.paper], dark, minimum), dark ? "#FFFFFF" : "#000000", 0.48);
+    result.pressedStrong = contrast(edge, result.berry) > contrast(deep, result.berry) ? edge : deep;
 }
 function computePalette(base, options, dark) {
     var result = Object.assign({}, base);

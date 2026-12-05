@@ -1586,6 +1586,8 @@ Scope {
                 id: leadRow
                 anchors.centerIn: parent
                 spacing: 8
+                // The chip and its input area stay put; its contents lean after the finger.
+                transform: Translate { x: leadPull.offset.x; y: leadPull.offset.y }
                 Image {
                     visible: scene.activeEntry !== null
                     Layout.preferredWidth: 18
@@ -1626,6 +1628,7 @@ Scope {
             contentItem: null
             background: null
             onClicked: scene.openPage("windows", "lead")
+            PointerPull { id: leadPull; objectName: "leadPointerPull"; control: leadButton; theme: scene.theme; pressed: leadButton.down }
             SwipeGesture {
                 id: leadSwipe
                 visualSmoothing: panelMotion.resolved.gestureVelocitySmoothing
@@ -1671,9 +1674,9 @@ Scope {
         // where it sits between the chips. It only takes a row of its own
         // under them when the expanded controls would not fit between the chips.
         readonly property bool separateRow: compactSafeWidth < 240
-        // Beside the chips the island starts where they do, inside the reserved strip.
-        margins.top: separateRow ? Math.max(lead.implicitHeight, top.implicitHeight) + 8
-                                 : scene.flatClock ? 0 : scene.floatingChipTop
+        // Give the island visible breathing room from the top edge and bar.
+        margins.top: separateRow ? Math.max(lead.implicitHeight, top.implicitHeight) + 10
+                                 : scene.flatClock ? 3 : 8
         readonly property int islandShadowPad: 22
         // Keep the compositor's horizontal centre fixed throughout the morph.
         implicitWidth: Math.ceil(island.widthLimit) + 2 * islandShadowPad
@@ -1687,12 +1690,12 @@ Scope {
             radius: island.inputRadius
             Region { item: islandReach }
         }
-        // On the flat bar the folded pill is drawn 32px tall. A tap just under
-        // it still opens it, so the target stays a full 48px.
+        // When the folded pill is sleeker than 48px, a tap just under it still
+        // opens it so the accessible touch target stays a full 48px.
         Item {
             id: islandReach
             objectName: "islandReach"
-            readonly property bool wanted: scene.flatClock && !islandWindow.separateRow && island.active
+            readonly property bool wanted: !islandWindow.separateRow && island.active
                 && !island.expanded && island.inputHeight < Design.touchTarget
             x: Math.round(island.x + (island.width - island.inputWidth) / 2 + island.inputRadius)
             y: island.y + island.inputHeight
@@ -1717,8 +1720,9 @@ Scope {
                 ? Math.max(1, scene.targetScreen.width - 2 * islandWindow.islandShadowPad - 16)
                 : islandWindow.compactSafeWidth
             availableHeight: Math.max(48, scene.targetScreen.height - islandWindow.margins.top - islandWindow.islandShadowPad - 8)
-            compactHeight: scene.flatClock && !islandWindow.separateRow ? 32 : 48
+            compactHeight: scene.flatClock && !islandWindow.separateRow ? 26 : 34
             presentationActive: islandWindow.visible
+            gesturesEnabled: scene.gesturesEnabled
             timer: scene.shellTimer
             media: scene.shellMedia
             level: scene.shownLevel
@@ -1845,6 +1849,8 @@ Scope {
                 x: (parent.width - width) / 2
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 12
+                // The chip and its input area stay put; its contents lean after the finger.
+                transform: Translate { x: statusPull.offset.x; y: statusPull.offset.y }
                 Text {
                     // On a narrow screen the date gives way so the island keeps the centre.
                     visible: scene.targetScreen.width >= 720
@@ -1874,6 +1880,8 @@ Scope {
                     }
                     Text {
                         text: scene.notify ? scene.notify.count : ""
+                        // Digits keep one width each, so a changing number never shifts the chip.
+                        font.features: ({"tnum": 1})
                         font.family: scene.theme.fontFamily
                         font.pixelSize: 13
                         font.weight: Font.Bold
@@ -1909,6 +1917,7 @@ Scope {
                     }
                     Text {
                         text: scene.batteryState ? scene.batteryState.percent + "%" : ""
+                        font.features: ({"tnum": 1})
                         font.family: scene.theme.fontFamily
                         font.pixelSize: 14
                         font.weight: scene.batteryState && scene.batteryState.low ? Font.Bold : Font.Normal
@@ -1918,6 +1927,7 @@ Scope {
                 }
                 Text {
                     text: status.text
+                    font.features: ({"tnum": 1})
                     font.family: scene.theme.fontFamily
                     font.pixelSize: 15
                     font.weight: Font.Bold
@@ -1992,6 +2002,7 @@ Scope {
                 }
             }
             Timer { id: wheelRest; interval: 400; onTriggered: statusWheel.pending = 0 }
+            PointerPull { id: statusPull; objectName: "statusPointerPull"; control: status; theme: scene.theme; pressed: status.down }
             SwipeGesture {
                 id: statusSwipe
                 visualSmoothing: panelMotion.resolved.gestureVelocitySmoothing
@@ -2460,7 +2471,32 @@ Scope {
                     contentWidth: pinnedRow.implicitWidth
                     contentHeight: height
                     clip: true
-                    interactive: contentWidth > width
+                    // A finger resting on an icon keeps the row still, so the icon
+                    // can follow it (see PointerPull). The row is all icons, so a
+                    // drag that starts at once still scrolls it.
+                    property int interactionLocks: 0
+                    property bool holdLocked: false
+                    function acquireScrollLock() {
+                        interactionLocks = Math.max(0, interactionLocks) + 1;
+                        if (interactionLocks === 1 && !holdLocked && !dragging) pinnedHold.restart();
+                    }
+                    function releaseScrollLock() {
+                        interactionLocks = Math.max(0, interactionLocks - 1);
+                        if (interactionLocks > 0) return;
+                        pinnedHold.stop();
+                        holdLocked = false;
+                    }
+                    onDraggingChanged: if (dragging) pinnedHold.stop()
+                    Timer {
+                        id: pinnedHold
+                        interval: 160
+                        onTriggered: {
+                            if (pinnedScroll.interactionLocks <= 0 || pinnedScroll.dragging) return;
+                            pinnedScroll.holdLocked = true;
+                            pinnedScroll.cancelFlick();
+                        }
+                    }
+                    interactive: contentWidth > width && !holdLocked
                     flickableDirection: Flickable.HorizontalFlick
                     boundsBehavior: Flickable.StopAtBounds
                     onMovementStarted: dock.hideBubble()
@@ -2770,6 +2806,30 @@ Scope {
                     clip: true
                     boundsBehavior: Flickable.StopAtBounds
                     flickableDirection: Flickable.HorizontalFlick
+                    // As in the icon row: a resting finger holds the cards still.
+                    property int interactionLocks: 0
+                    property bool holdLocked: false
+                    function acquireScrollLock() {
+                        interactionLocks = Math.max(0, interactionLocks) + 1;
+                        if (interactionLocks === 1 && !holdLocked && !dragging) previewHold.restart();
+                    }
+                    function releaseScrollLock() {
+                        interactionLocks = Math.max(0, interactionLocks - 1);
+                        if (interactionLocks > 0) return;
+                        previewHold.stop();
+                        holdLocked = false;
+                    }
+                    onDraggingChanged: if (dragging) previewHold.stop()
+                    Timer {
+                        id: previewHold
+                        interval: 160
+                        onTriggered: {
+                            if (previewStrip.interactionLocks <= 0 || previewStrip.dragging) return;
+                            previewStrip.holdLocked = true;
+                            previewStrip.cancelFlick();
+                        }
+                    }
+                    interactive: !holdLocked
                     Row {
                         id: previewCards
                         spacing: 6
@@ -2928,11 +2988,15 @@ Scope {
                                         Qt.callLater(panel.reopenMenu, source, kind, byKey);
                                 } else shell.togglePinned(row.entry);
                             }
+                            // The choice's input area stays put; its face follows the finger.
+                            PointerPull { id: choicePull; objectName: "dockMenuChoicePull"; control: choice; theme: scene.theme; pressed: choice.down }
                             background: Rectangle {
                                 radius: height / 2
                                 color: Qt.rgba(bubble.text.r, bubble.text.g, bubble.text.b, choice.down || choice.visualFocus ? 0.34 : 0.16)
+                                transform: Translate { x: choicePull.offset.x; y: choicePull.offset.y }
                             }
                             contentItem: Text {
+                                transform: Translate { x: choicePull.offset.x; y: choicePull.offset.y }
                                 text: choice.modelData[1]
                                 verticalAlignment: Text.AlignVCenter
                                 color: bubble.text
@@ -3126,8 +3190,9 @@ Scope {
             Connections {
                 target: content.item
                 function onPresentationAnimatingChanged() {
-                    overlay.surfaceAnimating = content.item.presentationAnimating;
-                    if (!content.item.presentationAnimating) scene.settlePull();
+                    const animating = !!content.item && content.item.presentationAnimating === true;
+                    overlay.surfaceAnimating = animating;
+                    if (!animating) scene.settlePull();
                 }
             }
         }

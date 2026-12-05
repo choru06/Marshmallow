@@ -28,6 +28,10 @@ Scope {
     property string accentMode: "palette"
     property bool customColorsEnabled: false
     property string customAccent: "#A34F70"
+    property string pressColorMode: "auto"
+    property string customPressColor: ""
+    property bool highContrast: false
+    property bool reduceTransparency: false
     property string customTint: "#F5CEDB"
     property var effectLayers: []
     property int effectStrength: 55
@@ -202,15 +206,16 @@ Scope {
     readonly property var palettes: isDark ? darkPalettes : lightPalettes
     readonly property var palette: ThemeCatalog.resolvePalette(palettes[flavour] || palettes.Strawberry,
         {colorMode: colorMode, accentMode: accentMode, customColorsEnabled: customColorsEnabled, customAccent: customAccent, customTint: customTint,
+         pressColorMode: pressColorMode, customPressColor: customPressColor, highContrast: highContrast, reduceTransparency: reduceTransparency,
          material: material, opacityPercent: opacityPercent, surfaceMaterials: surfaceMaterials}, isDark)
     readonly property color paper: palette.paper
     readonly property color wallpaper: palette.wallpaper
-    readonly property real translucentOpacity: opacityPercent / 100
+    readonly property real translucentOpacity: reduceTransparency ? 1 : opacityPercent / 100
     readonly property var materialOptions: ({material: material, surfaceMaterials: surfaceMaterials})
     // Only panel and dock own native blur regions. Their overrides can enable
     // the compositor monitor even when the overall theme uses an opaque material.
-    readonly property bool usesBackdropBlur: ThemeCatalog.isTranslucent(ThemeCatalog.effectiveMaterial(materialOptions, "panel"))
-        || ThemeCatalog.isTranslucent(ThemeCatalog.effectiveMaterial(materialOptions, "dock"))
+    readonly property bool usesBackdropBlur: !reduceTransparency && (ThemeCatalog.isTranslucent(ThemeCatalog.effectiveMaterial(materialOptions, "panel"))
+        || ThemeCatalog.isTranslucent(ThemeCatalog.effectiveMaterial(materialOptions, "dock")))
     readonly property bool glassInk: [undefined].concat(ThemeCatalog.surfaceRoles).some(role => ThemeCatalog.isTranslucent(ThemeCatalog.effectiveMaterial(materialOptions, role)))
     function surfaceColor(blurAvailable, role) {
         const selected = ThemeCatalog.effectiveMaterial(materialOptions, role);
@@ -220,12 +225,14 @@ Scope {
     }
     readonly property color card: palette.card
     readonly property color ink: palette.ink
-    readonly property color secondary: colorMode === "palette" && glassInk ? Qt.tint(palette.secondary, Qt.rgba(ink.r, ink.g, ink.b, 0.65)) : palette.secondary
+    readonly property color secondary: !highContrast && colorMode === "palette" && glassInk ? Qt.tint(palette.secondary, Qt.rgba(ink.r, ink.g, ink.b, 0.65)) : palette.secondary
     readonly property color tint: palette.tint
-    readonly property color berry: colorMode === "palette" && glassInk ? Qt.tint(palette.berry, Qt.rgba(ink.r, ink.g, ink.b, 0.57)) : palette.berry
-    readonly property color stroke: Qt.tint(paper, Qt.rgba(berry.r, berry.g, berry.b, 0.24))
+    readonly property color berry: !highContrast && colorMode === "palette" && glassInk ? Qt.tint(palette.berry, Qt.rgba(ink.r, ink.g, ink.b, 0.57)) : palette.berry
+    readonly property color stroke: highContrast ? berry : Qt.tint(paper, Qt.rgba(berry.r, berry.g, berry.b, 0.24))
     readonly property color hover: Qt.tint(paper, Qt.rgba(berry.r, berry.g, berry.b, 0.08))
-    readonly property color pressed: Qt.tint(tint, Qt.rgba(berry.r, berry.g, berry.b, 0.15))
+    readonly property color pressed: palette.pressed
+    readonly property color pressedStrong: palette.pressedStrong
+    readonly property color pressRippleColor: palette.pressRippleColor
 
     function fontFile(relativePath) {
         return "file://" + Quickshell.shellPath("../typography/" + relativePath).split("/").map(encodeURIComponent).join("/");

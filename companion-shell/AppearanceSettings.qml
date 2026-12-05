@@ -336,6 +336,24 @@ ColumnLayout {
                 Caption { text: "화면" }
                 Group {
                     theme: settings.theme
+                    border.width: theme.highContrast ? 2 : 0
+                    border.color: theme.stroke || theme.berry
+                    ListRow {
+                        objectName: "highContrastToggle"
+                        theme: settings.theme
+                        toggle: true
+                        text: "고대비 모드"
+                        current: settings.optionsSnapshot.highContrast === true
+                        onClicked: settings.theme.toggleOption("highContrast")
+                    }
+                    ListRow {
+                        objectName: "reduceTransparencyToggle"
+                        theme: settings.theme
+                        toggle: true
+                        text: "투명도 줄이기"
+                        current: settings.optionsSnapshot.reduceTransparency === true
+                        onClicked: settings.theme.toggleOption("reduceTransparency")
+                    }
                     ListRow {
                         objectName: "touchGesturesToggle"
                         theme: settings.theme
@@ -431,6 +449,8 @@ ColumnLayout {
                 }
                 Group {
                     theme: settings.theme
+                    border.width: theme.highContrast ? 2 : 0
+                    border.color: theme.stroke || theme.berry
                     ListRow {
                         objectName: "animationsToggle"
                         theme: settings.theme
@@ -476,6 +496,8 @@ ColumnLayout {
                 }
                 Group {
                     theme: settings.theme
+                    border.width: theme.highContrast ? 2 : 0
+                    border.color: theme.stroke || theme.berry
                     ListRow {
                         objectName: "graphicsOnBatteryToggle"
                         theme: settings.theme

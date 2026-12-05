@@ -15,8 +15,8 @@ var surfaceRoles = ["panel", "dock", "widget", "control"];
 var profileKeys = [
     "flavour", "appearanceMode", "nightStartHour", "nightEndHour", "material", "opacityPercent",
     "colorMode", "accentMode", "surfaceRadius", "decoration", "surfaceRoundness", "glossStrength", "textureStrength", "decorationStrength", "shadowStrength",
-    "customColorsEnabled", "customAccent", "customTint", "effectLayers", "effectStrength", "surfaceMaterials",
-    "styleApps", "dockAutoHide", "touchGesturesEnabled", "fontChoice", "textScale", "animationsEnabled", "reducedMotion", "pressResponse", "motionStrength",
+    "customColorsEnabled", "customAccent", "customTint", "pressColorMode", "customPressColor", "effectLayers", "effectStrength", "surfaceMaterials",
+    "styleApps", "dockAutoHide", "touchGesturesEnabled", "fontChoice", "textScale", "highContrast", "reduceTransparency", "animationsEnabled", "reducedMotion", "pressResponse", "motionStrength",
     "speed", "motionDistance", "graphicsQuality", "graphicsOnBattery", "motionSchema", "motionBase", "motionDessert", "motionOverrides",
     "roundedEdges", "edgeRadius", "fades", "desktopWidget", "widgetOrder",
     "widgetEnabled", "widgetPosition", "widgetSize", "widgetClockFormat", "widgetShowMascot",
@@ -27,7 +27,7 @@ var profileKeys = [
 ];
 // Accessibility and behaviour choices. Presets, saved presets and "기본값으로"
 // change the look; they never switch these, which stay the user's own.
-var behaviourKeys = ["textScale", "animationsEnabled", "reducedMotion", "fades", "touchGesturesEnabled", "dockAutoHide", "weatherUnits", "graphicsQuality", "graphicsOnBattery"];
+var behaviourKeys = ["textScale", "highContrast", "reduceTransparency", "animationsEnabled", "reducedMotion", "fades", "touchGesturesEnabled", "dockAutoHide", "weatherUnits", "graphicsQuality", "graphicsOnBattery"];
 
 function isObject(value) {
     return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -249,6 +249,10 @@ function normalize(data, design) {
         accentMode: mode === "palette" ? "palette" : "custom",
         customColorsEnabled: mode === "custom",
         customAccent: colour(data.customAccent, mode === "accent" ? "#934358" : "#A34F70"),
+        pressColorMode: choice(data.pressColorMode, ["auto", "custom"], "auto"),
+        customPressColor: colour(data.customPressColor, ""),
+        highContrast: flag(data.highContrast, false),
+        reduceTransparency: flag(data.reduceTransparency, false),
         customTint: colour(data.customTint, "#F5CEDB"),
         effectLayers: Array.isArray(data.effectLayers) ? unique(data.effectLayers, effectIds).slice(0, 2) : [],
         effectStrength: Math.round(bounded(data.effectStrength, 55, 0, 100)),
@@ -369,7 +373,7 @@ function importProfile(text, design) {
     keys.forEach(function (key) {
         if (profileKeys.indexOf(key) < 0) throw new Error("지원하지 않는 설정이 있습니다: " + key);
         var supplied = data.settings[key];
-        if ((key === "customAccent" || key === "customTint") && typeof supplied === "string") supplied = supplied.toUpperCase();
+        if ((key === "customAccent" || key === "customTint" || key === "customPressColor") && typeof supplied === "string") supplied = supplied.toUpperCase();
         // Version 1 exports from the four/six-widget shells remain valid. Append new
         // widgets after the old complete order; arbitrary partial orders still fail.
         var legacyOrder = key === "widgetOrder" && Array.isArray(supplied)

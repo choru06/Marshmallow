@@ -158,8 +158,27 @@ const night = {name: "딸기우유", wallpaper: n.window, paper: n.view, card: n
     berry: n.accent, ink: n.ink, secondary: n.muted};
 for (const dark of [false, true]) {
     const base = dark ? night : day;
-    equal(catalog.resolvePalette(base, {customColorsEnabled: false, customAccent: "#000000"}, dark), base,
-        "disabling custom colours restores the original palette");
+    const native = catalog.resolvePalette(base, {customColorsEnabled: false, customAccent: "#000000"}, dark);
+    for (const key of Object.keys(base)) equal(native[key], base[key]);
+    for (const highContrast of [false, true]) {
+        for (const colorMode of ["palette", "accent", "custom"]) {
+            for (const customPressColor of ["#000000", "#FFFFFF", "#FA2078", "#106AFF"]) {
+                const options = {highContrast, colorMode, material: "glass", opacityPercent: 82,
+                    customAccent: "#00FFBB", customTint: "#FFFFFF", pressColorMode: "custom", customPressColor};
+                const p = catalog.resolvePalette(base, options, dark);
+                const minimum = highContrast ? 7 : 4.5;
+                check(catalog.contrast(p.ink, p.pressed) >= minimum);
+                check(catalog.contrast(p.paper, p.pressedStrong) >= minimum);
+                check(catalog.contrast(p.pressRippleColor, p.pressed) >= minimum);
+                check(p.pressedStrong !== p.berry);
+                if (highContrast) {
+                    for (const bg of [...catalog.textBackgrounds(p, options), p.pressed]) {
+                        for (const fg of [p.ink, p.secondary, p.berry]) check(catalog.contrast(fg, bg) >= 7, JSON.stringify({dark, colorMode, bg, fg, p}));
+                    }
+                }
+            }
+        }
+    }
     const before = JSON.stringify(base);
     const overrideSets = [null, {panel: "glass", dock: "honey", widget: "knit", control: "sticker"},
         {panel: "pearl", dock: "translucent", widget: "sorbet", control: "jelly"}];

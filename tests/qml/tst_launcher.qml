@@ -173,6 +173,77 @@ Item {
             tap.release(0, pin, pin.width / 2, pin.height / 2).commit();
             compare(testTheme.pinnedApps[0], "test.app0");
         }
+        function test_resting_on_a_tile_holds_the_grid_and_the_category() {
+            testTheme.motionEnabled = true;
+            testTheme.travel = 12;
+            wait(50);
+            launcher.finishMotion();
+            const grid = part("appGrid");
+            const tile = part("appTile-4");
+            const pull = findChild(tile, "pressPointerPull");
+            verify(pull !== null);
+            const start = tile.mapToItem(root, tile.width / 2, tile.height / 2);
+            const finger = touchEvent(root);
+            finger.press(0, root, start.x, start.y).commit();
+            compare(grid.interactionLocks, 1);
+            compare(grid.interactive, true, "a drag that starts at once would still scroll");
+            tryCompare(grid, "interactive", false, 400);
+            // Up, then sideways: neither the list nor the category moves.
+            for (let step = 1; step <= 5; ++step) {
+                finger.move(0, root, start.x, start.y - step * 24).commit();
+                wait(16);
+            }
+            for (let step = 1; step <= 6; ++step) {
+                finger.move(0, root, start.x - step * 30, start.y - 120).commit();
+                wait(16);
+            }
+            compare(grid.contentY, grid.originY);
+            compare(part("categorySwipe").active, false);
+            compare(grid.interactionLocks, 1, "still held after sliding off the tile");
+            verify(pull.offset.x < 0 && pull.offset.y < 0, "the tile leans after the finger");
+            verify(Math.hypot(pull.offset.x, pull.offset.y) <= 6.001);
+            finger.release(0, root, start.x - 180, start.y - 120).commit();
+            tryCompare(grid, "interactionLocks", 0);
+            compare(grid.interactive, true);
+            compare(launcher.category, "");
+            compare(scene.page, "apps", "letting go elsewhere launches nothing");
+            compare(part("appContextMenu").visible, false);
+            // The grid scrolls again with the next quick drag.
+            touchDrag(grid, grid.width * 0.45, 240, 4, -180, true);
+            verify(grid.contentY > 20);
+            tryCompare(grid, "moving", false, 3000);
+        }
+        function test_resting_on_a_recent_app_a_chip_or_a_result_holds_its_list() {
+            root.width = 360;
+            testTheme.recentApps = ["test.app0", "test.app1", "test.app2", "test.app3", "test.app4", "test.app5", "test.app6"];
+            waitForRendering(launcher);
+            for (const [control, list] of [["recentApp-1", "recentAppsScroll"], ["category-1", "categoryStrip"]]) {
+                const view = part(list);
+                const item = part(control);
+                const start = item.mapToItem(root, item.width / 2, item.height / 2);
+                const finger = touchEvent(root);
+                finger.press(0, root, start.x, start.y).commit();
+                compare(view.interactionLocks, 1, control);
+                tryCompare(view, "interactive", false, 400);
+                const before = view.contentX;
+                for (let step = 1; step <= 5; ++step) {
+                    finger.move(0, root, start.x - step * 24, start.y).commit();
+                    wait(16);
+                }
+                compare(view.contentX, before, list + " stays still");
+                finger.release(0, root, start.x - 120, start.y).commit();
+                tryCompare(view, "interactionLocks", 0);
+                compare(view.interactive, true);
+            }
+            compare(scene.page, "apps");
+            compare(launcher.category, "");
+            // A drag that starts at once still scrolls the same strip.
+            const recent = part("recentAppsScroll");
+            touchDrag(recent, recent.width - 30, recent.height / 2, -150, 2, true);
+            verify(recent.contentX > 20, "recents still scroll under a moving finger");
+            tryCompare(recent, "moving", false, 3000);
+            compare(recent.interactionLocks, 0);
+        }
         function test_keyboard_menu_restores_focus_and_honors_pin_limit() {
             const tile = part("appTile-0");
             tile.forceActiveFocus(Qt.TabFocusReason);

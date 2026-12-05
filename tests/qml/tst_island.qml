@@ -286,6 +286,145 @@ Item {
             compare(scroll.interactionLocks, 0);
             compare(countdown.remaining, 360);
         }
+        function livelyTimer() {
+            theme.motionEnabled = true;
+            theme.travel = 12;
+            theme.fades = true;
+            countdown.running = true;
+            wait(50);
+            island.finishMotion();
+            compare(island.moving, true);
+        }
+        // Drags from a point of the pill, pausing before release so the
+        // result depends on the distance and never on a leftover flick.
+        function pullPill(x, y, dy, check) {
+            const pill = island.body;
+            const start = pill.mapToItem(root, x, y);
+            mousePress(root, start.x, start.y);
+            const steps = Math.max(2, Math.ceil(Math.abs(dy) / 12));
+            for (let step = 1; step <= steps; ++step)
+                mouseMove(root, start.x, start.y + dy * step / steps, 16);
+            wait(160);
+            if (check) check();
+            mouseRelease(root, start.x, start.y + dy);
+        }
+        function test_pulling_the_folded_pill_down_opens_it_under_the_finger() {
+            livelyTimer();
+            const folded = island.body.height, narrow = island.body.width;
+            const top = island.body.mapToItem(root, 0, 0).y;
+            ownerHeights.clear();
+            pullPill(narrow / 2, folded / 2, 96, () => {
+                compare(island.pulling, true);
+                compare(island.expanded, false, "nothing opens before the finger lifts");
+                verify(island.pullProgress > 0.1 && island.pullProgress < 1);
+                verify(island.body.height > folded + 40, "the pill grew with the finger: " + island.body.height);
+                verify(island.body.width > narrow);
+                fuzzyCompare(island.contentMix, island.pullProgress, 0.001);
+                compare(island.body.mapToItem(root, 0, 0).y, top, "it grows down from its own top edge");
+                compare(island.sizeHeld, true);
+                compare(island.inputHeight, island.foldedHeight, "input stays where the pill rests");
+                verify(island.height >= island.openHeight, "the owner already has room for the opened island");
+                compare(ownerHeights.count, 1, "the owner was resized once for the whole pull");
+            });
+            compare(island.pulling, false);
+            compare(island.expanded, true);
+            tryCompare(island, "morphing", false, 3000);
+            tryCompare(island, "contentMix", 1, 3000);
+            compare(island.body.height, island.openHeight);
+            compare(island.body.width, island.openWidth);
+            compare(island.height, island.targetHeight);
+        }
+        function test_a_short_pull_springs_back_and_a_tap_still_opens() {
+            livelyTimer();
+            const folded = island.body.height, narrow = island.body.width;
+            pullPill(narrow / 2, folded / 2, 48, () => {
+                compare(island.pulling, true);
+                verify(island.body.height > folded);
+            });
+            compare(island.expanded, false);
+            compare(island.pulling, false);
+            tryCompare(island, "morphing", false, 3000);
+            tryCompare(island, "contentMix", 0, 3000);
+            compare(island.body.height, folded);
+            compare(island.body.width, narrow);
+            compare(island.height, island.targetHeight);
+            mouseClick(findChild(island, "islandExpand"));
+            compare(island.expanded, true);
+        }
+        function test_swiping_the_opened_island_up_folds_it_under_the_finger() {
+            livelyTimer();
+            island.expand();
+            tryCompare(island, "morphing", false, 3000);
+            tryCompare(island, "contentMix", 1, 3000);
+            const opened = island.body.height;
+            // Not far enough: it opens again.
+            pullPill(60, 24, -48, () => {
+                compare(island.pulling, true);
+                verify(island.body.height < opened);
+            });
+            compare(island.expanded, true);
+            tryCompare(island, "morphing", false, 3000);
+            compare(island.body.height, opened);
+            tryCompare(island, "contentMix", 1, 3000);
+            // From a quiet part of the body, far enough: it folds.
+            const label = findChild(island, "islandTimerClock").mapToItem(island.body, 20, 12);
+            pullPill(label.x, label.y, -110, () => {
+                compare(island.pulling, true);
+                compare(island.expanded, true, "nothing folds before the finger lifts");
+                verify(island.body.height < opened - 40);
+                verify(island.contentMix > 0 && island.contentMix < 1);
+            });
+            compare(island.expanded, false);
+            tryCompare(island, "morphing", false, 3000);
+            tryCompare(island, "contentMix", 0, 3000);
+            compare(island.body.height, island.foldedHeight);
+        }
+        function test_a_flick_hands_its_speed_to_the_morph() {
+            livelyTimer();
+            const pill = island.body;
+            const start = pill.mapToItem(root, pill.width / 2, pill.height / 2);
+            mousePress(root, start.x, start.y);
+            for (let step = 1; step <= 4; ++step) mouseMove(root, start.x, start.y + step * 10, 8);
+            mouseRelease(root, start.x, start.y + 40);
+            compare(island.expanded, true, "a quick short pull is enough");
+            wait(0);
+            compare(island.kineticMorphing, true, "the release continues as one kinetic morph");
+            tryCompare(island, "morphing", false, 3000);
+            compare(island.body.height, island.openHeight);
+        }
+        function test_pull_gestures_respect_reduced_motion_the_switch_and_held_controls() {
+            livelyTimer();
+            theme.reducedMotion = true;
+            wait(20);
+            const folded = island.body.height;
+            pullPill(island.body.width / 2, folded / 2, 96, () => {
+                compare(island.body.height, folded, "reduced motion draws no live pull");
+            });
+            compare(island.expanded, true, "but the gesture still opens it");
+            island.collapse();
+            theme.reducedMotion = false;
+            tryCompare(island, "morphing", false, 3000);
+            island.gesturesEnabled = false;
+            pullPill(island.body.width / 2, folded / 2, 96, () => compare(island.pulling, false));
+            compare(island.expanded, false);
+            island.gesturesEnabled = true;
+            island.expand();
+            tryCompare(island, "morphing", false, 3000);
+            // A held control keeps the island open, however the finger moves.
+            const more = findChild(island, "islandAddMinute");
+            const at = more.mapToItem(island.body, 30, 24);
+            pullPill(at.x, at.y, -110, () => compare(island.pulling, false));
+            compare(island.expanded, true);
+            tryCompare(findChild(island, "islandScroll"), "interactionLocks", 0);
+            pullPill(60, 24, -110);
+            compare(island.expanded, false, "the next swipe from the header still folds it");
+        }
+        function test_ticking_text_uses_tabular_figures() {
+            countdown.running = true;
+            wait(20);
+            compare(findChild(island, "islandCompactLabel").font.features["tnum"], 1);
+            compare(findChild(island, "islandTimerClock").font.features["tnum"], 1);
+        }
         function test_timer_pause_add_resume_and_cancel() {
             openTimer();
             const pause = findChild(island, "islandTimerPause");

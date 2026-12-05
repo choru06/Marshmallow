@@ -32,6 +32,8 @@ FocusScope {
     property int compactHeight: 48
     property bool expanded: false
     property bool pinned: false
+    // The owner turns touch gestures off together with the rest of the shell's.
+    property bool gesturesEnabled: true
 
     readonly property bool hasTimer: theme.islandShowTimer !== false && !!timer
         && (timer.running || timer.paused === true || timer.finished)
@@ -127,7 +129,73 @@ FocusScope {
     property real contentMix: expanded ? 1 : 0
     property real displayLevel: Math.max(0, Math.min(100, levelMuted ? 0 : level))
     readonly property bool kineticMorphing: kineticMorph.running
-    readonly property bool morphing: morphPending || morph.running || kineticMorphing
+    readonly property bool morphing: pulling || morphPending || morph.running || kineticMorphing
+    // A finger on the folded pill pulls it open, and one on the opened island
+    // pushes it shut. While it is down the size and the two layouts follow it;
+    // letting go hands its speed to the same morph a tap would have started.
+    property bool pulling: false
+    property bool pullOpening: true
+    property real pullBase: 0
+    property real pullProgress: 0
+    property var pullHandoff: null
+    readonly property real pullSpan: Math.max(48, openHeight - foldedHeight)
+    readonly property real pullCommit: Math.max(32, Math.min(72, pullSpan * 0.4))
+    function beginPull(opening, translation) {
+        if (pulling || !active || !presentationVisible || expanded === opening) return;
+        morphTurn.stop();
+        morphPending = false;
+        morph.stop();
+        kineticMorph.stop();
+        contentsFade.stop();
+        pullHandoff = null;
+        pullOpening = opening;
+        pullBase = translation;
+        // Reserve the far end first, so the owner is resized once.
+        if (moving) {
+            morphStartWidth = opening ? openWidth : foldedWidth;
+            morphStartHeight = opening ? openHeight : foldedHeight;
+        }
+        pulling = true;
+        rest.stop();
+        trackPull(translation);
+    }
+    function trackPull(translation) {
+        if (!pulling) return;
+        const travel = pullOpening ? translation - pullBase : pullBase - translation;
+        const amount = Math.max(0, Math.min(1, travel / pullSpan));
+        pullProgress = pullOpening ? amount : 1 - amount;
+        // Reduced motion keeps the gesture and drops only its live picture.
+        if (!moving) return;
+        // The far end of the pull is the reserved size, as for a morph.
+        morphStartWidth = pullOpening ? openWidth : foldedWidth;
+        morphStartHeight = pullOpening ? openHeight : foldedHeight;
+        displayWidth = foldedWidth + (openWidth - foldedWidth) * pullProgress;
+        displayHeight = foldedHeight + (openHeight - foldedHeight) * pullProgress;
+        contentMix = pullProgress;
+    }
+    function endPull(commit, velocity) {
+        if (!pulling) return;
+        const opening = pullOpening;
+        pulling = false;
+        pullProgress = 0;
+        if (moving && active && presentationVisible) {
+            // The finger moves the height one to one; the width keeps pace with it.
+            const speed = Number.isFinite(velocity) ? velocity : 0;
+            pullHandoff = [speed * (openWidth - foldedWidth) / pullSpan, speed * (openHeight - foldedHeight) / pullSpan];
+        }
+        if (commit) {
+            if (opening) expand();
+            else collapse();
+        }
+        // A cancelled pull changes no target, so the way back starts here.
+        scheduleMorph();
+        settleContents();
+        restartRest();
+    }
+    // A gesture that ends without reporting either result still lets go.
+    function abandonPull() {
+        if (pulling && !openSwipe.active && !closeSwipe.active) endPull(false, 0);
+    }
     // While a morph runs the owner's native window, its input region and the
     // opened layout hold one size. They change once when the morph starts and
     // once when it ends, never on every frame in between.
@@ -136,7 +204,7 @@ FocusScope {
     function holding() {
         return moving && active && presentationVisible
             && (morphPending || morph.running || kineticMorphing
-                || Math.abs(displayWidth - targetWidth) > 0.01 || Math.abs(displayHeight - targetHeight) > 0.01);
+                || pulling || Math.abs(displayWidth - targetWidth) > 0.01 || Math.abs(displayHeight - targetHeight) > 0.01);
     }
     // The larger end of the morph, with room for the spring's bounded overshoot.
     function reserve(start, target, limit) {
@@ -171,7 +239,7 @@ FocusScope {
     readonly property real compactScale: choreographed ? 1 - 0.08 * blendPhase : 1
     readonly property real expandedScale: choreographed ? 0.92 + 0.08 * blendPhase : 1
     // The folded row keeps its place in the top strip while the pill grows down.
-    readonly property real compactRest: Math.min(Math.max(0, availableHeight), Math.max(32, compactHeight))
+    readonly property real compactRest: Math.min(Math.max(0, availableHeight), Math.max(24, compactHeight))
     MotionStyle {
         id: islandMotion
         theme: island.theme
@@ -182,11 +250,16 @@ FocusScope {
     readonly property color ground: theme.isDark ? theme.card : theme.ink
     readonly property color text: theme.isDark ? theme.ink : theme.paper
     readonly property color faint: Qt.rgba(text.r, text.g, text.b, 0.74)
-    readonly property real targetWidth: expanded ? widthLimit : Math.min(widthLimit,
+    // Both ends are always known, so a pull can run between them before
+    // the island has actually opened or closed.
+    readonly property real foldedWidth: Math.min(widthLimit,
         shownKind === "volume" ? 240 : Math.max(104, compactMetrics.width + 68 + (otherActivities > 0 ? 32 : 0) + compactActionWidth))
+    readonly property real openWidth: widthLimit
+    readonly property real targetWidth: expanded ? openWidth : foldedWidth
     readonly property real expandedHeight: openHeader.implicitHeight + 14 + activities.implicitHeight + 28
-    readonly property real targetHeight: Math.min(Math.max(0, availableHeight),
-        expanded ? expandedHeight : Math.max(32, compactHeight))
+    readonly property real foldedHeight: Math.min(Math.max(0, availableHeight), Math.max(24, compactHeight))
+    readonly property real openHeight: Math.min(Math.max(0, availableHeight), expandedHeight)
+    readonly property real targetHeight: expanded ? openHeight : foldedHeight
     readonly property alias body: pill
 
     width: holding() ? reserve(morphStartWidth, targetWidth, availableWidth) : Math.max(pill.width, targetWidth)
@@ -224,6 +297,8 @@ FocusScope {
     }
 
     function clock(seconds) { return Format.countdown(seconds); }
+    // Ticking digits keep one width each, so a countdown never shifts sideways.
+    readonly property var tabularFigures: ({"tnum": 1})
     function finishMotion() {
         morphTurn.stop();
         morphPending = false;
@@ -245,14 +320,17 @@ FocusScope {
         if (level >= 0) displayLevel = Math.max(0, Math.min(100, levelMuted ? 0 : level));
     }
     function scheduleMorph() {
-        if (!motionReady || morphPending) return;
+        // A pull owns the size until it ends, which then schedules the morph.
+        if (!motionReady || morphPending || pulling) return;
         morphPending = true;
         morphTurn.restart();
     }
     Timer { id: morphTurn; interval: 0; onTriggered: island.updateMorph() }
     function updateMorph() {
         morphPending = false;
-        const inherited = kineticMorph.running ? kineticMorph.currentVelocities() : [0, 0];
+        const released = pullHandoff;
+        pullHandoff = null;
+        const inherited = released || (kineticMorph.running ? kineticMorph.currentVelocities() : [0, 0]);
         morph.stop();
         kineticMorph.stop();
         if (displayWidth === targetWidth && displayHeight === targetHeight) return;
@@ -263,7 +341,8 @@ FocusScope {
             morphStartHeight = targetHeight;
             return;
         }
-        const amount = islandMotion.resolved.islandMorphMomentum;
+        // A released finger always passes its speed on, at full strength.
+        const amount = released ? 1 : islandMotion.resolved.islandMorphMomentum;
         if (amount <= 0) {
             // Preserve the original default morph exactly.
             morphStartWidth = displayWidth;
@@ -358,7 +437,7 @@ FocusScope {
     function collapse() { expanded = false; pinned = false; }
     function toggleExpanded() { if (expanded) collapse(); else expand(); }
     function restartRest() {
-        if (expanded && !pinned && autoCollapseMs > 0 && !pointer.hovered
+        if (expanded && !pinned && autoCollapseMs > 0 && !pointer.hovered && !pulling
             && !mediaSeek.editing && !activityScroll.moving) rest.restart();
         else rest.stop();
     }
@@ -415,6 +494,9 @@ FocusScope {
             forceActiveFocus(Qt.PopupFocusReason);
         }
         restartRest();
+        settleContents();
+    }
+    function settleContents() {
         if (!motionReady) return;
         contentsFade.stop();
         contentsFade.to = expanded ? 1 : 0;
@@ -452,6 +534,7 @@ FocusScope {
         font.family: island.theme.fontFamily
         font.pixelSize: 14
         font.weight: Font.DemiBold
+        font.features: island.tabularFigures
     }
 
     ParallelAnimation {
@@ -740,9 +823,11 @@ FocusScope {
                 progress: island.displayLevel / 100
             }
             Label {
+                objectName: "islandCompactLabel"
                 Layout.fillWidth: island.shownKind !== "volume"
                 text: island.compactLabel
                 textWeight: Font.DemiBold
+                font.features: island.tabularFigures
             }
             Label {
                 visible: island.otherActivities > 0
@@ -820,7 +905,8 @@ FocusScope {
                     function acquireScrollLock() { interactionLocks = Math.max(0, interactionLocks) + 1; }
                     function releaseScrollLock() { interactionLocks = Math.max(0, interactionLocks - 1); }
                     onInteractionLocksChanged: if (interactionLocks > 0) cancelFlick()
-                    interactive: island.expanded && contentHeight > height && interactionLocks === 0
+                    readonly property bool scrollable: contentHeight > height
+                    interactive: island.expanded && scrollable && interactionLocks === 0
                     clip: true
                     onMovementStarted: island.restartRest()
                     onMovementEnded: island.restartRest()
@@ -883,7 +969,10 @@ FocusScope {
                                 Layout.fillWidth: true
                                 progress: island.displayLevel / 100
                             }
-                            Label { text: island.levelMuted ? "음소거" : Math.max(0, Math.min(100, island.level)) + "%" }
+                            Label {
+                                text: island.levelMuted ? "음소거" : Math.max(0, Math.min(100, island.level)) + "%"
+                                font.features: island.tabularFigures
+                            }
                         }
                         ColumnLayout {
                             visible: island.hasTimer
@@ -904,9 +993,11 @@ FocusScope {
                                 }
                             }
                             Label {
+                                objectName: "islandTimerClock"
                                 Layout.fillWidth: true
                                 text: island.timer && island.timer.finished ? "시간이 다 됐습니다" : island.clock(island.timer ? island.timer.remaining : 0)
                                 textWeight: Font.Bold
+                                font.features: island.tabularFigures
                                 font.pixelSize: island.timer && island.timer.finished ? 23 : 32
                             }
                             ProgressTrack {
@@ -1111,6 +1202,47 @@ FocusScope {
                     }
                 }
             }
+        }
+        // Both gestures sit over input areas of a fixed size, because the pill
+        // under the finger changes size while they run. The pill clips them.
+        component PullGesture: SwipeGesture {
+            required property bool opening
+            x: (pill.width - width) / 2
+            width: island.widthLimit
+            z: 2
+            axis: Qt.Vertical
+            direction: opening ? 1 : -1
+            commitDistance: island.pullCommit
+            minimumFlickDistance: 20
+            visualSmoothing: islandMotion.resolved.gestureVelocitySmoothing
+            distanceSensitivity: islandMotion.resolved.gestureDistanceSensitivity
+            flickSensitivity: islandMotion.resolved.gestureFlickSensitivity
+            deviceFactors: islandMotion.resolved.gestureDeviceFactors
+            holdDuration: islandMotion.resolved.gestureHoldDuration
+            onActiveChanged: {
+                if (active) island.beginPull(opening, translation);
+                else Qt.callLater(island.abandonPull);
+            }
+            onTranslationChanged: if (active) island.trackPull(translation)
+            onCommitted: island.endPull(true, visualVelocity)
+            onCanceled: island.endPull(false, visualVelocity)
+        }
+        PullGesture {
+            id: openSwipe
+            objectName: "islandPullDown"
+            opening: true
+            height: island.foldedHeight
+            enabled: island.gesturesEnabled && island.active && island.presentationVisible && !island.expanded
+        }
+        // Swiping up anywhere on the opened island folds it. Activities that
+        // scroll keep their own drag, and so does a control that is held.
+        PullGesture {
+            id: closeSwipe
+            objectName: "islandSwipeUp"
+            opening: false
+            height: activityScroll.scrollable ? Math.min(island.openHeight, 14 + openHeader.height + 7) : island.openHeight
+            enabled: island.gesturesEnabled && island.active && island.presentationVisible && island.expanded
+                && activityScroll.interactionLocks === 0 && !mediaSeek.editing
         }
     }
 

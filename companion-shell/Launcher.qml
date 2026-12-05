@@ -550,6 +550,36 @@ ColumnLayout {
 
     // What Enter in the search field runs is told by place, not by a badge:
     // the tinted tile or row gets a thin accent ring that follows its shape.
+    // A finger that rests on a tile, row or chip keeps its list still, so the
+    // control can follow the finger instead (see PointerPull). The lists here
+    // are covered with such controls, so a drag that starts at once still
+    // scrolls: only a press that stays put for a moment takes the hold.
+    component HoldLock: Timer {
+        id: hold
+        required property Flickable view
+        // Another gesture already owns the finger.
+        property bool busy: false
+        property int holders: 0
+        property bool locked: false
+        readonly property bool scrolling: busy || view.dragging
+        interval: 160
+        function acquire() {
+            holders = Math.max(0, holders) + 1;
+            if (holders === 1 && !locked && !scrolling) restart();
+        }
+        function release() {
+            holders = Math.max(0, holders - 1);
+            if (holders > 0) return;
+            stop();
+            locked = false;
+        }
+        onScrollingChanged: if (scrolling) stop()
+        onTriggered: {
+            if (holders <= 0 || scrolling) return;
+            locked = true;
+            view.cancelFlick();
+        }
+    }
     component EnterRing: Rectangle {
         objectName: "enterRing"
         anchors.fill: parent
@@ -855,6 +885,11 @@ ColumnLayout {
         contentHeight: height
         clip: true
         boundsBehavior: Flickable.StopAtBounds
+        HoldLock { id: filterHold; view: filterStrip }
+        readonly property int interactionLocks: filterHold.holders
+        function acquireScrollLock() { filterHold.acquire(); }
+        function releaseScrollLock() { filterHold.release(); }
+        interactive: !filterHold.locked
         Row {
             id: filters
             y: 2
@@ -957,8 +992,12 @@ ColumnLayout {
         visible: library.actions.length > 0
         contentWidth: width
         contentHeight: actionColumn.implicitHeight
-        interactive: contentHeight > height
-        clip: interactive
+        HoldLock { id: actionHold; view: actionScroll }
+        readonly property int interactionLocks: actionHold.holders
+        function acquireScrollLock() { actionHold.acquire(); }
+        function releaseScrollLock() { actionHold.release(); }
+        interactive: contentHeight > height && !actionHold.locked
+        clip: contentHeight > height
         boundsBehavior: Flickable.StopAtBounds
         flickableDirection: Flickable.VerticalFlick
         ScrollIndicator.vertical: ScrollIndicator {}
@@ -1013,6 +1052,11 @@ ColumnLayout {
                 flickableDirection: Flickable.HorizontalFlick
                 boundsBehavior: Flickable.StopAtBounds
                 clip: true
+                HoldLock { id: recentHold; view: recentScroll }
+                readonly property int interactionLocks: recentHold.holders
+                function acquireScrollLock() { recentHold.acquire(); }
+                function releaseScrollLock() { recentHold.release(); }
+                interactive: !recentHold.locked
                 ScrollIndicator.horizontal: ScrollIndicator {}
                 Row {
                     id: recentRow
@@ -1148,7 +1192,8 @@ ColumnLayout {
             anchors.fill: parent
             z: 1
             axis: Qt.Horizontal
-            enabled: library.theme.touchGesturesEnabled !== false && !appMenu.visible
+            // A held tile keeps the category too, not only the scroll position.
+            enabled: library.theme.touchGesturesEnabled !== false && !appMenu.visible && !gridHold.locked
             commitDistance: Math.min(120, Math.max(64, width * 0.16))
             onPressedChanged: {
                 if (pressed) {
@@ -1178,6 +1223,11 @@ ColumnLayout {
             onMovementStarted: library.settleAppearances()
             boundsBehavior: Flickable.StopAtBounds
             flickableDirection: Flickable.VerticalFlick
+            HoldLock { id: gridHold; view: grid; busy: categorySwipe.active }
+            readonly property int interactionLocks: gridHold.holders
+            function acquireScrollLock() { gridHold.acquire(); }
+            function releaseScrollLock() { gridHold.release(); }
+            interactive: !gridHold.locked
             readonly property int columns: Math.max(1, Math.floor(gridFrame.width / 148))
             cellWidth: Math.floor(width / columns)
             readonly property int remainder: Math.round(width - columns * cellWidth)
