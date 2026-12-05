@@ -11,8 +11,10 @@ Scope {
     property bool standaloneMode: false
     property string outputName: ""
     property string captureOutput: ""
-    readonly property var supportedModes: standaloneMode ? ["full", "current", "region"] : ["full", "current", "region", "window"]
-    property string mode: "full"
+    // Explicit opt-in: the portal owns capture target and cursor selection.
+    property bool portalMode: false
+    readonly property var supportedModes: portalMode ? ["portal"] : standaloneMode ? ["full", "current", "region"] : ["full", "current", "region", "window"]
+    property string mode: portalMode ? "portal" : "full"
     property int delaySeconds: 0
     property bool includePointer: false
     property string phase: "idle"
@@ -81,11 +83,12 @@ Scope {
     function startForOutput(selectedMode, seconds, pointer, selectedOutput) {
         if (busy || opening) return false;
         if (!available) {
-            errorMessage = standaloneMode ? "grim과 slurp를 설치한 뒤 다시 시도하세요." : "Spectacle을 설치한 뒤 다시 시도하세요.";
+            errorMessage = portalMode ? "실행 중인 Screenshot Portal과 PyGObject를 확인하세요."
+                : standaloneMode ? "grim과 slurp를 설치한 뒤 다시 시도하세요." : "Spectacle을 설치한 뒤 다시 시도하세요.";
             return false;
         }
         if (!supportedModes.includes(selectedMode)
-                || ![0, 3, 5].includes(seconds) || typeof pointer !== "boolean") {
+                || ![0, 3, 5].includes(seconds) || typeof pointer !== "boolean" || (portalMode && pointer)) {
             errorMessage = "캡처 설정을 다시 선택하세요.";
             return false;
         }
@@ -144,12 +147,14 @@ Scope {
         preparationDeadline.stop();
         phase = "capturing";
         remainingSeconds = 0;
-        statusText = mode === "region" ? "영역을 고른 뒤 Enter. 취소는 Esc." : "저장하고 있습니다.";
+        statusText = mode === "portal" ? "시스템 캡처 창에서 범위를 선택하세요."
+            : mode === "region" ? "영역을 고른 뒤 Enter. 취소는 Esc." : "저장하고 있습니다.";
         worker.reply = "";
         worker.outputDone = false;
         worker.exitDone = false;
         worker.ticket = serial;
-        worker.command = standaloneMode ? ["python3", helper, "capture-wayland", mode, includePointer ? "true" : "false", captureOutput]
+        worker.command = mode === "portal" ? ["python3", helper, "capture-portal"]
+            : standaloneMode ? ["python3", helper, "capture-wayland", mode, includePointer ? "true" : "false", captureOutput]
             : ["python3", helper, "capture", mode, includePointer ? "true" : "false"];
         worker.running = true;
         launchCheck.restart();
