@@ -252,6 +252,43 @@ Item {
             verify(!weather.stale);
             compare(weather.data.temperature, 10);
         }
+        function test_refresh_before_deferred_configure_never_relabels_old_weather() {
+            selectSaved();
+            network.respond(0, forecast(71, 12));
+            verify(weather.dataValid);
+            compare(findChild(settings, "weatherTemperature").text, "12°C");
+            config.applyOptions(config.normalized({weatherEnabled: true, weatherLocationName: "부산",
+                weatherLatitude: 35.18, weatherLongitude: 129.07, animationsEnabled: false}));
+            // No event-loop turn: configure() is still queued. The widget
+            // must not display the old temperature under the new name.
+            verify(!weather.dataValid);
+            compare(findChild(settings, "weatherTemperature").text, "—");
+            verify(weather.refresh());
+            compare(network.requests.length, 2);
+            compare(weather.data, null);
+            network.respond(1, {error: true}, 503);
+            verify(!weather.dataValid);
+            compare(findChild(settings, "weatherTemperature").text, "—");
+            wait(30);
+            verify(!weather.dataValid);
+        }
+        function test_visibility_refresh_replaces_inflight_request_for_new_location() {
+            selectSaved();
+            network.respond(0, forecast(0, 12));
+            verify(weather.refresh());
+            config.applyOptions(config.normalized({weatherEnabled: true, weatherLocationName: "부산",
+                weatherLatitude: 35.18, weatherLongitude: 129.07, animationsEnabled: false}));
+            verify(weather.refreshIfDue(), "new location is due even if the old one is loading and recent");
+            verify(network.requests[1].aborted);
+            compare(network.requests.length, 3);
+            network.respond(1, forecast(0, 30));
+            verify(!weather.dataValid);
+            wait(30);
+            compare(network.requests.length, 3, "deferred configure does not duplicate the request");
+            network.respond(2, forecast(61, 5));
+            verify(weather.dataValid);
+            compare(findChild(settings, "weatherTemperature").text, "5°C");
+        }
         function test_location_change_and_disabled_weather_abort_and_ignore_old_replies() {
             selectSaved();
             config.setOptions({weatherLatitude: 35.18, weatherLongitude: 129.07, weatherLocationName: "부산"});

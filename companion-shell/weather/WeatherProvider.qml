@@ -19,7 +19,7 @@ QtObject {
     // load(locationKey) -> reading or null; save(locationKey, reading); save("", null) forgets it.
     property var cache: null
     property var data: null
-    readonly property bool dataValid: data !== null
+    readonly property bool dataValid: enabled && locationValid && loadedLocation === locationKey && data !== null
     property bool loading: false
     property string error: ""
     property var results: []
@@ -31,7 +31,7 @@ QtObject {
     readonly property string attribution: "Open-Meteo · 기상 모델 기반"
     readonly property bool locationValid: locationName.trim() !== "" && Logic.validCoordinates(latitude, longitude)
     readonly property string locationKey: locationValid ? latitude.toFixed(5) + "," + longitude.toFixed(5) + ":" + locationName : ""
-    readonly property bool stale: data !== null && (error !== "" || clockNow - data.fetchedAt > 60 * 60 * 1000 || clockNow - data.updatedAt > 90 * 60 * 1000)
+    readonly property bool stale: dataValid && (error !== "" || clockNow - data.fetchedAt > 60 * 60 * 1000 || clockNow - data.updatedAt > 90 * 60 * 1000)
     property double clockNow: Date.now()
     // Automatic refresh cadence. QTimer runs on the monotonic clock, which
     // stops during suspend, so due-ness is judged on the wall clock instead.
@@ -78,8 +78,9 @@ QtObject {
         searchDeadline.stop();
         if (active && typeof active.abort === "function") active.abort();
     }
-    function configure() {
-        if (!ready) return;
+    // A manual/visibility refresh can run before the coalesced configure().
+    // Reconcile first; never relabel the old reading with the new location.
+    function reconcileLocation() {
         const changed = loadedLocation !== locationKey;
         if (!enabled || !locationValid || changed) {
             abortForecast();
@@ -90,13 +91,19 @@ QtObject {
             loadedLocation = locationKey;
             if (enabled && locationValid) data = cachedReading();
         }
-        if (enabled && locationValid && (changed || !data)) refresh();
+        return changed;
+    }
+    function configure() {
+        if (!ready) return;
+        const changed = reconcileLocation();
+        if (enabled && locationValid && (changed || (!data && nextRetryAt === 0))) refresh();
     }
     function refresh() {
-        if (!enabled || !locationValid || loading) return false;
+        if (!enabled || !locationValid) return false;
+        if (loadedLocation !== locationKey) reconcileLocation();
+        if (loading) return false;
         const key = locationKey;
         const token = ++forecastToken;
-        loadedLocation = key;
         loading = true;
         error = "";
         wakeRetryTimer.stop();
@@ -159,7 +166,9 @@ QtObject {
         const now = Date.now();
         clockNow = now;
         observeWake(now);
-        if (!enabled || !locationValid || loading || !due(now)) return false;
+        if (!enabled || !locationValid) return false;
+        if (loadedLocation !== locationKey) return refresh();
+        if (loading || !due(now)) return false;
         return refresh();
     }
     // Called every minute. A wall-clock gap much longer than the tick means
