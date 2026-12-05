@@ -147,6 +147,7 @@ Item {
             compare(TestFileStore.files[path],precious);
             theme.memoDraft = "미저장 메모";
             verify(!button.enabled);
+            verify(status.text.includes("먼저 저장하세요"));
             verify(!theme.createRecoveryBackup());
             theme.memoDraft = null;
             verify(button.enabled);

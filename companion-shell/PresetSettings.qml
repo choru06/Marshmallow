@@ -401,7 +401,7 @@ ColumnLayout {
                 Accessible.role: Accessible.Heading
             }
             Caption {
-                text: "이미 저장된 메모·할 일·타이머 및 설정이 포함됩니다. 이 장치에만 보관하며 개인화 내보내기와 다릅니다. 작성 중인 초안은 먼저 저장하세요."
+                text: "저장된 메모·할 일·타이머·설정과 앱 사용 기록이 포함될 수 있습니다. 로컬 설정 폴더에 보관하며 개인화 내보내기와 다릅니다. 작성 중인 초안은 먼저 저장하세요."
             }
             TouchButton {
                 objectName: "createRecoveryBackup"
@@ -418,13 +418,13 @@ ColumnLayout {
                 text: {
                     const state = settings.theme.manualBackupState;
                     if (state === "running") return "저장된 설정 파일을 확인하고 복구 백업을 만드는 중입니다.";
-                    if (state === "saved") return "복구 백업을 만들었습니다. 이후 변경 내용은 포함되지 않을 수 있습니다.";
-                    if (state === "kept") return "기존 정상 백업을 보존했습니다. 현재 파일로 교체하지 않았습니다.";
-                    if (state === "failed") return "복구 백업을 확인하지 못했습니다. 저장 공간과 설정 폴더를 확인하고 다시 시도하세요.";
                     if (settings.theme.settingsQuarantined === true) return "설정 파일 복구를 먼저 진행하세요.";
                     if (settings.theme.saveStatus === "failed" || typeof settings.theme.memoDraft === "string")
                         return "저장하지 못한 내용을 먼저 저장하세요.";
                     if (settings.theme.savingSettings === true || settings.theme.rescueBusy === true) return "저장 또는 복구 작업이 끝난 뒤 다시 시도하세요.";
+                    if (state === "saved") return "복구 백업을 만들었습니다. 이후 변경 내용은 포함되지 않을 수 있습니다.";
+                    if (state === "kept") return "기존 정상 백업을 보존했습니다. 현재 파일로 교체하지 않았습니다.";
+                    if (state === "failed") return "복구 백업을 확인하지 못했습니다. 저장 공간과 설정 폴더를 확인하고 다시 시도하세요.";
                     return "";
                 }
                 Accessible.role: settings.theme.manualBackupState === "failed" ? Accessible.AlertMessage : Accessible.StaticText
