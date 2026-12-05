@@ -57,3 +57,13 @@ python3 -B tests/motion_report.py island-motion.json --json --require-island-geo
 - `--require-island-geometry`는 실제 모핑 콜백, 일치하는 주사율 메타데이터, 창 치수 변경 0회가 모두 확인된 경우에만 종료 코드 0을 반환한다. 프레임 성능 자체의 합격 기준은 아니다.
 - `python3 -B tests/shell_smoke.py --require-runtime`은 독립 가상 KWin에서 실제 셸의 펼침/접기 및 이 크기 불변 게이트를 실행한다. 물리 GPU/입력 검증으로 간주하지 않는다.
 - 측정 결과는 실제 장치에서 실행하기 전까지 미검증으로 둔다. 개인 화면 내용/출력 이름은 보고서에 넣지 않는다.
+
+## 모핑 중 장식 래스터 검증
+
+진행 중인 일 및 시트의 크기·모서리 모핑은 MaterialDecoration의 기존 캐시를 스케일로 재사용한다. 활성화된 hold 중에는 기하 변화로 Canvas를 재작화하지 않으며, 정착 시 최종 크기·반경을 한 번 동기화한다. 사용자 테마/색/장식 변경은 기하 변화와 별도로 반영된다. 단순 그래픽 모드의 숨겨진 표면은 작업하지 않고, 다시 표시될 때 최신 크기를 사용한다.
+
+```sh
+python3 -B tests/shell_components.py --require-runtime --suite material_paint --suite island
+```
+
+고정 캐시 크기, 보류된 스로틀 작업, 정착 및 모션 줄이기 변경을 회귀 검사한다. 이 검사는 실제 물리 GPU의 텍스처 업로드 또는 프레임 시간을 직접 측정하지 않는다.
