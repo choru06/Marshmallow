@@ -46,6 +46,11 @@ Item {
         property bool canGoPrevious: true
         property bool canSeek: true
         property bool canRaise: true
+        property bool canControl: true
+        property bool shuffleSupported: false
+        property bool shuffle: false
+        property bool loopSupported: false
+        property int loopState: MprisLoopState.None
         property bool positionSupported: true
         property bool lengthSupported: true
         property real length: 240
@@ -64,6 +69,8 @@ Item {
     }
     Player { id: first; dbusName: "org.mpris.MediaPlayer2.first" }
     Player { id: second; dbusName: "org.mpris.MediaPlayer2.second"; identity: "다른 재생기" }
+    Player { id: third; dbusName: "org.mpris.MediaPlayer2.third"; identity: "세 번째 재생기" }
+    Player { id: replacement; dbusName: "org.mpris.MediaPlayer2.second"; identity: "새 재생기" }
     Shell.MediaState { id: media }
     Shell.MediaSeekBar { id: progress; theme: theme; media: media; x: 20; y: 20; width: 320 }
     Shell.MediaArtwork { id: artwork; theme: theme; x: 380; y: 20; active: false }
@@ -74,16 +81,22 @@ Item {
         when: windowShown
         function init() {
             failOnWarning(/.*/);
+            card.pickerOpen = false;
             Mpris.players.values = [];
             media.preferredPlayer = "";
             media.recentPlayer = "";
             media.lastShown = "";
             media.trackProgress = false;
-            for (const player of [first, second]) {
+            for (const player of [first, second, third, replacement]) {
                 player.playbackState = MprisPlaybackState.Playing;
                 player.uniqueId = 1;
                 player.canSeek = true;
                 player.canRaise = true;
+                player.canControl = true;
+                player.shuffleSupported = false;
+                player.shuffle = false;
+                player.loopSupported = false;
+                player.loopState = MprisLoopState.None;
                 player.canTogglePlaying = true;
                 player.canGoNext = true;
                 player.canGoPrevious = true;
@@ -109,6 +122,64 @@ Item {
         }
         // C27: every output shares one MediaState; each asks for the progress
         // clock on its own, and a card given a MediaState builds no other one.
+        function test_queue_controls_capabilities_keyboard_and_reflow() {
+            const shuffle = findChild(card, "mediaCardShuffle");
+            const repeat = findChild(card, "mediaCardRepeat");
+            verify(!shuffle.visible);
+            verify(!repeat.visible);
+            first.shuffleSupported = true;
+            first.loopSupported = true;
+            card.width = 300;
+            tryVerify(() => shuffle.visible && repeat.visible);
+            verify(shuffle.width >= 48 && shuffle.height >= 48);
+            verify(repeat.width >= 48 && repeat.height >= 48);
+            // The narrow card stacks the two buttons on its next layout pass.
+            tryVerify(() => repeat.mapToItem(card, 0, 0).y > shuffle.mapToItem(card, 0, 0).y);
+            shuffle.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            compare(first.shuffle, true);
+            compare(shuffle.text, "셔플 켜짐");
+            repeat.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(first.loopState, MprisLoopState.Playlist);
+            keyClick(Qt.Key_Space);
+            compare(first.loopState, MprisLoopState.Track);
+            keyClick(Qt.Key_Space);
+            compare(first.loopState, MprisLoopState.None);
+            verify(!media.pinned);
+            first.canControl = false;
+            tryVerify(() => !shuffle.visible && !repeat.visible);
+        }
+        function test_queue_gesture_does_not_change_replacement_player() {
+            first.shuffleSupported = true;
+            second.shuffleSupported = true;
+            first.loopSupported = true;
+            second.loopSupported = true;
+            Mpris.players.values = [first, second];
+            verify(media.selectPlayer(first.dbusName));
+            const shuffle = findChild(card, "mediaCardShuffle");
+            tryVerify(() => shuffle.visible);
+            mousePress(shuffle);
+            const revision = media.playerRevision;
+            verify(media.selectPlayer(second.dbusName));
+            mouseRelease(shuffle);
+            compare(second.shuffle, false);
+            compare(first.shuffle, false);
+            verify(!media.changeLoop(revision, "none"));
+            compare(second.loopState, MprisLoopState.None);
+            // Switching players relays the card out; click where the button now is.
+            waitForRendering(card);
+            mouseClick(shuffle);
+            compare(second.shuffle, true);
+            // Even a change that returns to the original state invalidates
+            // a held gesture, rather than acting on a stale observation.
+            mousePress(shuffle);
+            second.shuffle = false;
+            second.shuffle = true;
+            mouseRelease(shuffle);
+            compare(second.shuffle, true);
+            verify(media.pinned);
+        }
         function test_shared_media_state_watchers_and_no_private_copy() {
             compare(findChild(card, "ownMediaState").active, false, "the host's MediaState is used");
             const a = {}, b = {};
@@ -467,6 +538,68 @@ Item {
             Mpris.players.values = [];
             compare(button.visible, false);
             verify(!media.togglePlayerSelection());
+        }
+        function test_direct_player_selection_rejects_replaced_instance() {
+            Mpris.players.values = [first, second, third];
+            verify(media.selectPlayerInstance(third));
+            compare(media.player, third);
+            verify(media.pinned);
+            Mpris.players.values = [first, replacement, third];
+            verify(!media.selectPlayerInstance(second));
+            compare(media.player, third);
+            verify(!media.selectPlayerInstance(null));
+            verify(media.selectPlayerInstance(replacement));
+            compare(media.player, replacement);
+        }
+        function test_direct_picker_keyboard_selects_any_player_and_restores_focus() {
+            Mpris.players.values = [first, second, third];
+            card.width = 232;
+            const opener = findChild(card, "mediaCardPickerToggle");
+            verify(opener.visible);
+            opener.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(card.pickerOpen);
+            const row = findChild(card, "mediaPicker_" + third.dbusName);
+            verify(row && row.visible);
+            verify(row.width >= 48 && row.height >= 48);
+            verify(row.label.includes(third.identity));
+            verify(row.label.includes(third.trackTitle));
+            row.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(media.player, third);
+            verify(media.pinned);
+            verify(!card.pickerOpen);
+            verify(opener.activeFocus);
+            keyClick(Qt.Key_Return);
+            findChild(card, "mediaPicker_" + first.dbusName).forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Escape);
+            verify(!card.pickerOpen);
+            verify(opener.activeFocus);
+            compare(media.player, third);
+            findChild(card, "mediaCardSelectionMode").click();
+            verify(!media.pinned);
+        }
+        function test_direct_picker_keeps_rows_on_metadata_and_list_changes() {
+            Mpris.players.values = [first, second, third];
+            const opener = findChild(card, "mediaCardPickerToggle");
+            opener.click();
+            const row = findChild(card, "mediaPicker_" + third.dbusName);
+            row.forceActiveFocus(Qt.TabFocusReason);
+            const before = third.trackTitle;
+            third.trackTitle = "변경된 곡";
+            verify(row.label.includes("변경된 곡"));
+            Mpris.players.values = [third, first, replacement];
+            compare(findChild(card, "mediaPicker_" + third.dbusName), row);
+            verify(row.activeFocus);
+            third.trackTitle = before;
+            const old = findChild(card, "mediaPicker_" + replacement.dbusName);
+            old.forceActiveFocus(Qt.TabFocusReason);
+            Mpris.players.values = [third, first, second];
+            tryVerify(() => opener.activeFocus);
+            verify(findChild(card, "mediaPicker_" + second.dbusName) !== old);
+            Mpris.players.values = [first];
+            verify(!card.pickerOpen);
+            verify(!opener.visible);
         }
         function test_card_names_the_position_and_next_player() {
             Mpris.players.values = [first, second];

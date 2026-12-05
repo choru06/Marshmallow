@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const source = fs.readFileSync(path.join(__dirname, "../companion-shell/SessionExtrasLogic.js"), "utf8").replace(/^\.pragma library\s*$/m, "");
-const logic = vm.runInNewContext(source + "\n({addText, togglePin, historyLimit, pinLimit, validPower, validPalette, paletteOptions, filterHistory, nextAfterRemoval})");
+const logic = vm.runInNewContext(source + "\n({addText, togglePin, historyLimit, pinLimit, validPower, validPalette, paletteOptions, filterHistory, nextAfterRemoval, clearRecorded})");
 test("clipboard history is bounded, deduplicated and ignores invalid inputs", () => {
     let history = [];
     for (let i = 0; i < 60; i++) history = logic.addText(history, "item " + i);
@@ -120,4 +120,27 @@ test("clipboard deletion chooses a surviving neighbor without changing the list"
         assert.equal(logic.nextAfterRemoval(values, removed), expected);
         assert.deepEqual(values, original);
     }
+});
+
+test("clipboard bulk clear preserves pins and refuses stale confirmation", () => {
+    const original = {pinned: ["a", "b"], recent: ["x", "y"]};
+    const keep = logic.clearRecorded(original, original, true);
+    assert.equal(keep.pinned, original.pinned);
+    assert.equal(keep.recent.length, 0);
+    assert.equal(original.recent.length, 2);
+    const all = logic.clearRecorded(original, original, false);
+    assert.equal(all.pinned.length, 0);
+    assert.equal(all.recent.length, 0);
+    for (const changed of [
+        {pinned: original.pinned, recent: ["new", ...original.recent]},
+        logic.togglePin(original, "x"), logic.togglePin(original, "a"),
+        {pinned: [], recent: []}, {...original}
+    ]) {
+        assert.equal(logic.clearRecorded(changed, original, true), changed);
+        assert.equal(logic.clearRecorded(changed, original, false), changed);
+    }
+    assert.equal(logic.clearRecorded(original, null, true), original);
+    assert.equal(logic.clearRecorded(original, original, "true"), original);
+    assert.equal(logic.clearRecorded(keep, keep, true), keep);
+    assert.equal(logic.clearRecorded(all, all, false), all);
 });

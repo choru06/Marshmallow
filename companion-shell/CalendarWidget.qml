@@ -82,7 +82,9 @@ FocusScope {
         return select(dateAtNoon(first.getFullYear(), first.getMonth(), Math.min(anchor, lastDay)), focusDate, anchor);
     }
     function showToday() {
-        const focusDate = dayHasFocus();
+        // The Today button disappears after selecting today. Return its
+        // keyboard focus to the selected cell instead of losing the Tab stop.
+        const focusDate = dayHasFocus() || !!(todayButton && todayButton.activeFocus);
         select(today, focusDate);
         followingToday = true;
     }
@@ -99,7 +101,9 @@ FocusScope {
         else return;
         event.accepted = true;
     }
-    onTodayChanged: if (followingToday) showToday()
+    // The shared clock changes every minute, not just at midnight. Do not
+    // emit a selection or pull a manually scrolled week back on every tick.
+    onTodayChanged: if (followingToday && !sameDate(selectedDate, today)) showToday()
     onFirstWeekdayChanged: {
         const focusDate = dayHasFocus();
         Qt.callLater(() => calendar.revealSelected(focusDate));
@@ -255,6 +259,7 @@ FocusScope {
                 font.pixelSize: calendar.theme.typeScale.caption + 1
             }
             TouchButton {
+                id: todayButton
                 objectName: "calendarToday"
                 theme: calendar.theme
                 baseHeight: 48

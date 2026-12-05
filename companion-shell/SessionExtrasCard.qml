@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import "SessionExtrasLogic.js" as Logic
+import "templates" as Templates
 
 // Clipboard history, the input candidate window and live window previews.
 // Power mode and "화면 켜 두기" live once, in the control center's 지금 tier.
@@ -13,6 +14,25 @@ Group {
     property string artwork: ""
     property var stateModel: null
     property bool pinnedOnly: false
+    property var clearSnapshot: null
+    property bool keepPins: true
+    function askClear(preserve, opener) {
+        if (!extras.recordingReady || !(preserve ? extras.clipboardHistory.recent.length : extras.history.length)) return;
+        keepPins = preserve;
+        clearSnapshot = extras.clipboardHistory;
+        clearBar.ask(opener);
+    }
+    function confirmClear() {
+        const snapshot = clearSnapshot;
+        clearSnapshot = null;
+        if (extras.clearConfirmedHistory(snapshot, keepPins))
+            filter.forceActiveFocus(Qt.TabFocusReason);
+    }
+    function cancelClear() {
+        if (clearBar && clearBar.confirming) clearBar.cancelConfirmation();
+        clearSnapshot = null;
+    }
+    onVisibleChanged: if (!visible) cancelClear()
     readonly property bool compact: width < 360 || theme.typeScale.control > 18
     readonly property var visibleHistory: extras.recording
         ? Logic.filterHistory(extras.clipboardHistory, filter.text, pinnedOnly) : []
@@ -44,7 +64,15 @@ Group {
     }
     Connections {
         target: card.extras
-        function onRecordingChanged() { if (!card.extras.recording) card.resetFilter(); }
+        function onRecordingChanged() {
+            if (!card.extras.recording) {
+                card.cancelClear();
+                card.resetFilter();
+            }
+        }
+        function onClipboardHistoryChanged() {
+            if (clearBar.confirming && card.clearSnapshot !== card.extras.clipboardHistory) card.cancelClear();
+        }
     }
     ColumnLayout {
         Layout.fillWidth: true
@@ -130,33 +158,55 @@ Group {
                 onClicked: { filter.clear(); filter.forceActiveFocus(Qt.OtherFocusReason); }
             }
         }
-        GridLayout {
-            Layout.fillWidth: true
+        TouchButton {
+            objectName: "clipboardPinnedOnly"
             visible: card.extras.recording
-            columns: card.compact ? 1 : 2
-            columnSpacing: 4
-            rowSpacing: 4
-            TouchButton {
-                objectName: "clipboardPinnedOnly"
-                theme: card.theme
+            theme: card.theme
+            Layout.fillWidth: true
+            text: card.pinnedOnly ? "전체 기록 보기" : "고정한 기록만"
+            accent: card.pinnedOnly
+            Accessible.role: Accessible.CheckBox
+            Accessible.checkable: true
+            Accessible.checked: card.pinnedOnly
+            onClicked: card.pinnedOnly = !card.pinnedOnly
+        }
+        Templates.InlineConfirmBar {
+            id: clearBar
+            objectName: "clipboardClearConfirmation"
+            theme: card.theme
+            visible: card.extras.recording
+            confirmText: "지우기"
+            message: !card.clearSnapshot ? "" : card.keepPins
+                ? "고정하지 않은 기록 " + card.clearSnapshot.recent.length + "개를 지웁니다. 고정 기록과 현재 클립보드는 유지합니다."
+                : "고정한 기록을 포함해 " + (card.clearSnapshot.pinned.length + card.clearSnapshot.recent.length)
+                    + "개를 지웁니다. 현재 클립보드는 유지합니다."
+            onConfirmed: card.confirmClear()
+            onCanceled: card.clearSnapshot = null
+            GridLayout {
                 Layout.fillWidth: true
-                text: card.pinnedOnly ? "전체 기록 보기" : "고정한 기록만"
-                accent: card.pinnedOnly
-                Accessible.role: Accessible.CheckBox
-                Accessible.checkable: true
-                Accessible.checked: card.pinnedOnly
-                onClicked: card.pinnedOnly = !card.pinnedOnly
-            }
-            TouchButton {
-                objectName: "clipboardClearHistory"
-                theme: card.theme
-                Layout.fillWidth: true
-                text: "모든 기록 지우기"
-                enabled: card.extras.history.length > 0
-                onClicked: {
-                    const keyboard = visualFocus;
-                    card.extras.clearHistory();
-                    if (keyboard) filter.forceActiveFocus(Qt.TabFocusReason);
+                columns: card.compact ? 1 : 2
+                columnSpacing: 4
+                rowSpacing: 4
+                TouchButton {
+                    id: clearRecent
+                    objectName: "clipboardClearUnpinned"
+                    theme: card.theme
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    text: "고정 외 지우기"
+                    label: "고정하지 않은 모든 기록 지우기"
+                    enabled: card.extras.recordingReady && card.extras.clipboardHistory.recent.length > 0
+                    onClicked: card.askClear(true, clearRecent)
+                }
+                TouchButton {
+                    id: clearAll
+                    objectName: "clipboardClearHistory"
+                    theme: card.theme
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    text: "모든 기록 지우기"
+                    enabled: card.extras.recordingReady && card.extras.history.length > 0
+                    onClicked: card.askClear(false, clearAll)
                 }
             }
         }

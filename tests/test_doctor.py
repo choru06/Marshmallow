@@ -250,6 +250,25 @@ class DoctorTests(unittest.TestCase):
         for key, names in groups.items():
             self.assertTrue(names or key == "shell", key)
 
+    def test_standalone_file_manifest_excludes_only_plasma_adapters(self):
+        shared = set(doctor.required_files(self.shell, standalone=True))
+        plasma = set(self.required) - shared
+        self.assertIn("ClockWindowState.qml", plasma)
+        self.assertIn("../native-notifications/desktop_history.py", plasma)
+        for name in ("window-state/WindowStateLogic.js", "PairingPanel.qml",
+                     "pairing/backend/pairctl.py", "NotifyCenter.qml"):
+            self.assertIn(name, shared)
+        for name in plasma:
+            (self.shell / name).unlink()
+        for backend in ("kwin", "niri"):
+            self.env.update(MARSHMALLOW_STANDALONE="1", MARSHMALLOW_COMPOSITOR=backend)
+            self.assertTrue(self.report()["ok"])
+        self.env.pop("MARSHMALLOW_STANDALONE")
+        self.assertFalse(self.report()["ok"])
+        self.env["MARSHMALLOW_STANDALONE"] = "1"
+        (self.shell / "window-state/WindowStateLogic.js").unlink()
+        self.assertFalse(self.report()["ok"])
+
     def test_every_listed_file_fails_the_report_when_missing(self):
         groups = doctor.grouped_files(self.required)
         group_of = {name: key for key, names in groups.items() for name in names}

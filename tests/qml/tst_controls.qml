@@ -65,6 +65,18 @@ Item {
         property bool sinkReady: false
         property var outputs: []
         property var defaultSink: null
+        property var source: null
+        property var sourceNodes: []
+        property bool sourceSelectionBusy: false
+        property string sourceSelectionMessage: ""
+        property var requestedSource: null
+        function selectSource(node) {
+            if (!sourceNodes.includes(node) || sourceSelectionBusy) return false;
+            requestedSource = node;
+            sourceSelectionBusy = true;
+            sourceSelectionMessage = "입력 전환 중…";
+            return true;
+        }
         function toggleMic() { micMuted = !micMuted; }
         function selectSink(id) { defaultSink = id; }
     }
@@ -121,6 +133,7 @@ Item {
             controls.editingShortcuts = false;
             controls.moreExpanded = false;
             controls.infoExpanded = false;
+            controls.defaultAppsExpanded = false;
             findChild(controls, "timerCard").optionsOpen = false;
             scene.sessionExtrasRequest = 0;
             scene.sessionExtrasFocusRequested = false;
@@ -148,6 +161,11 @@ Item {
             pipewire.sinkReady = false;
             pipewire.outputs = [];
             pipewire.defaultSink = null;
+            pipewire.source = null;
+            pipewire.sourceNodes = [];
+            pipewire.sourceSelectionBusy = false;
+            pipewire.sourceSelectionMessage = "";
+            pipewire.requestedSource = null;
             scene.actions = [];
             wait(20);
         }
@@ -571,6 +589,32 @@ Item {
             verify(findChild(controls, "wifiNearbyMessage").text.includes("다시 시도"));
             verify(findChild(controls, "wifiNearby_" + row.bssid) === null);
         }
+        function test_bluetooth_battery_is_optional_and_does_not_change_actions() {
+            const address = "00:11:22:AA:BB:CC";
+            const name = "btDevice_" + address;
+            function update(connected, level) {
+                const device = {address: address, name: "헤드폰", connected: connected};
+                if (level !== undefined) device.batteryPercent = level;
+                scene.device = {wifi: {enabled: false, name: ""}, bluetooth: {enabled: true}, btDevices: [device]};
+            }
+            update(true, 64);
+            activate("bluetoothSettings");
+            tryVerify(() => findChild(controls, name) !== null);
+            compare(button(name).detail, "배터리 64%");
+            compare(button(name).status, "연결됨");
+            compare(button(name).Accessible.description, "연결됨, 배터리 64%");
+            update(true, 0);
+            tryCompare(button(name), "detail", "배터리 0%");
+            update(true, 101);
+            tryCompare(button(name), "detail", "");
+            update(true, undefined);
+            tryCompare(button(name), "detail", "");
+            update(false, 64);
+            tryCompare(button(name), "detail", "");
+            compare(button(name).status, "연결");
+            activate(name);
+            compare(scene.actions[scene.actions.length - 1], {action: "bt-connect", value: address});
+        }
         function test_cached_radio_rows_switch_devices_and_close_with_controls() {
             const address = "00:11:22:AA:BB:CC";
             scene.device = {
@@ -585,6 +629,8 @@ Item {
             verify(drawer.visible);
             const current = button("wifiProfile_우리 집");
             compare(current.status, "연결됨");
+            // Rows now lay out a label column; click once the drawer has settled.
+            waitForRendering(controls);
             mouseClick(current);
             compare(scene.actions.length, 1);
             const work = button("wifiProfile_작업실");
@@ -909,6 +955,51 @@ Item {
             controls.infoExpanded = false;
             compare(scene.actions.length,0);
         }
+        function test_default_apps_requires_explicit_selection_and_confirmed_result() {
+            const request = findChild(controls, "defaultAppsRequest");
+            const card = findChild(controls, "defaultAppsCard");
+            const worker = findChild(request, "bridgeWorker");
+            const a = {id:"browser.a.desktop",label:"A"};
+            const b = {id:"browser.b.desktop",label:"B"};
+            const mime = "x-scheme-handler/https";
+            verify(!findChild(controls, "defaultAppsToggle").visible);
+            scene.standaloneMode = true;
+            verify(controls.focusControl("defaultAppsToggle"));
+            verify(!request.running, "search focus does not read or change the setting");
+            activate("defaultAppsToggle");
+            tryVerify(() => request.running);
+            compare(worker.command.slice(-2), ["default-app", mime]);
+            finishRequest(request, {mime:mime,current:a,apps:[a,b]});
+            verify(!button("defaultAppApply").enabled);
+            card.chosen = b.id;
+            verify(!request.running, "choosing an app does not write");
+            activate("defaultAppApply");
+            compare(worker.command.slice(-4), ["set-default-app", mime, b.id, a.id]);
+            verify(!button("defaultAppApply").enabled);
+            finishRequest(request, {mime:mime,current:b,apps:[a,b]});
+            compare(card.snapshot.current.id,b.id);
+            compare(card.chosen,"");
+            verify(card.message.includes("변경했습니다"));
+            card.chosen = a.id;
+            activate("defaultAppApply");
+            finishRequest(request, {mime:mime,current:b,apps:[a,b]});
+            compare(card.snapshot,null,"a different observed default is not success");
+            activate("defaultAppRefresh");
+            controls.defaultAppsExpanded = false;
+            controls.defaultAppsExpanded = true;
+            worker.stdout.text = JSON.stringify({ok:true,value:{mime:mime,current:b,apps:[a,b]}});
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(0,0);
+            tryVerify(() => request.running && request.generation === card.generation);
+            compare(card.snapshot,null, "the previous opening's response is ignored");
+            finishRequest(request, {mime:mime,current:b,apps:[a,b]});
+            card.selectType("application/pdf");
+            compare(worker.command.slice(-2), ["default-app", "application/pdf"]);
+            finishRequest(request, {mime:"application/pdf",current:null,apps:[a,a]});
+            compare(card.snapshot,null,"duplicate ids are not accepted");
+            controls.defaultAppsExpanded = false;
+        }
         function test_session_diagnostics_is_on_demand_and_rejects_invalid_reply() {
             scene.standaloneMode=true;
             const request=findChild(controls,"standaloneDiagnosticRequest");
@@ -989,12 +1080,12 @@ Item {
             scene.standaloneMode = true;
             controls.infoExpanded = true;
             const preview = findChild(controls,"displayPreview");
-            const ready = {canApply:true, outputs:[{name:"DP-1", rotation:"normal", scale:1}]};
+            const ready = {canApply:true, expectedState:"a".repeat(64), outputs:[{name:"DP-1", rotation:"normal", scale:1}]};
             finishRequest(preview, ready);
             const worker = findChild(controls,"displayApply");
             for (const keep of [true,false]) {
                 controls.changeDisplay("--rotation", "90");
-                compare(worker.command.slice(-6), ["--apply","--gui-confirm","--output","DP-1","--rotation","90"]);
+                compare(worker.command.slice(-8), ["--expected-state",ready.expectedState,"--apply","--gui-confirm","--output","DP-1","--rotation","90"]);
                 worker.stdout.read(JSON.stringify({event:"pending",seconds:15,output:"DP-1",transform:"90",scale:1}));
                 compare(controls.remainingSeconds,15);
                 if (keep) controls.answerDisplay(true);
@@ -1008,6 +1099,62 @@ Item {
                     finishRequest(preview, ready);
                 }
             }
+        }
+        function test_display_closed_request_cannot_reopen_confirmation() {
+            scene.standaloneMode = true;
+            controls.infoExpanded = true;
+            const preview = findChild(controls,"displayPreview");
+            const ready = {canApply:true, expectedState:"b".repeat(64), outputs:[{name:"DP-1",rotation:"normal",scale:1}]};
+            finishRequest(preview, ready);
+            const worker = findChild(controls,"displayApply");
+            const before = worker.writes.length;
+            verify(controls.changeDisplay("--rotation","90"));
+            controls.infoExpanded = false;
+            controls.infoExpanded = true;
+            worker.stdout.read(JSON.stringify({event:"pending",seconds:15,output:"DP-1",transform:"90",scale:1}));
+            compare(controls.remainingSeconds,0);
+            verify(!controls.answerDisplay(true));
+            compare(worker.writes.slice(before),["REVERT\n"]);
+            worker.stdout.read(JSON.stringify({event:"reverted"}));
+            worker.running = false;
+            worker.exited(0,0);
+            tryVerify(() => preview.running);
+            finishRequest(preview, ready);
+            verify(controls.changeDisplay("--scale",1.25));
+            worker.stdout.read(JSON.stringify({event:"pending",seconds:15,output:"OTHER",transform:"normal",scale:1.25}));
+            compare(controls.remainingSeconds,0);
+            compare(worker.writes[worker.writes.length-1],"REVERT\n");
+            worker.running = false;
+            worker.exited(1,0);
+            tryVerify(() => preview.running);
+            finishRequest(preview,ready);
+        }
+        function test_display_preview_from_closed_panel_is_discarded() {
+            scene.standaloneMode = true;
+            controls.infoExpanded = true;
+            const preview = findChild(controls,"displayPreview");
+            controls.infoExpanded = false;
+            controls.infoExpanded = true;
+            const row = {name:"DP-1",rotation:"normal",scale:1};
+            const serial = preview.serial;
+            const previewWorker = findChild(preview,"bridgeWorker");
+            verify(previewWorker.running);
+            previewWorker.stdout.text = JSON.stringify({ok:true,value:{canApply:true,expectedState:"a".repeat(64),outputs:[row]}});
+            previewWorker.stdout.streamFinished();
+            previewWorker.running = false;
+            previewWorker.exited(0,0);
+            tryVerify(() => preview.running && preview.serial > serial);
+            compare(controls.editableOutput,null);
+            finishRequest(preview,{canApply:true,expectedState:"b".repeat(64),outputs:[row]});
+            compare(controls.displayExpectedState,"b".repeat(64));
+            verify(controls.changeDisplay("--rotation","90"));
+            const worker = findChild(controls,"displayApply");
+            worker.stdout.read(JSON.stringify({event:"stale"}));
+            worker.running = false;
+            worker.exited(1,0);
+            verify(controls.displayMessage.includes("바뀌었습니다"));
+            tryVerify(() => preview.running);
+            finishRequest(preview,{canApply:true,expectedState:"c".repeat(64),outputs:[row]});
         }
         function test_suspend_requires_fresh_confirmation_and_capability() {
             scene.standaloneMode=true;
@@ -1500,6 +1647,47 @@ Item {
             verify(picker.visible);
             compare(picker.note, "기본 출력");
         }
+        function test_input_picker_observes_default_and_keeps_keyboard_focus() {
+            scene.standaloneMode = true;
+            scene.audioState = pipewire;
+            const internal = {id: 51, description: "내장 마이크"};
+            const usb = {id: 52, description: "USB 마이크"};
+            pipewire.sourceNodes = [internal, usb];
+            pipewire.source = internal;
+            pipewire.sourceReady = true;
+            const picker = button("audioInputPicker");
+            tryCompare(picker, "visible", true);
+            compare(picker.note, "내장 마이크");
+            activate("audioInputPicker");
+            wait(20);
+            const row = button("audioInput_52");
+            verify(row.visible);
+            verify(!row.current);
+            activate("audioInput_52");
+            compare(pipewire.requestedSource, usb);
+            verify(picker.activeFocus);
+            compare(picker.note, "내장 마이크");
+            verify(!row.enabled);
+            verify(!findChild(controls, "micVolumeSlider").enabled);
+            pipewire.source = usb;
+            pipewire.sourceSelectionBusy = false;
+            pipewire.sourceSelectionMessage = "";
+            tryCompare(row, "current", true);
+            compare(picker.note, "USB 마이크");
+            verify(row.enabled);
+            compare(scene.actions.length, 0, "no bridge or implicit gain/mute write");
+            row.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Escape);
+            verify(picker.activeFocus);
+            verify(!picker.expanded);
+            const stale = controls.sourceChoiceRows[1];
+            const replacement = {id:52, description:"새 USB 마이크"};
+            pipewire.sourceNodes = [internal, replacement];
+            compare(controls.sourceChoiceNode(stale), null, "old delegate must not target reused device ID");
+            compare(controls.sourceChoiceNode(controls.sourceChoiceRows[1]), replacement);
+            pipewire.sourceNodes = [];
+            tryCompare(picker, "visible", false);
+        }
         function test_audio_picker_can_load_outputs_from_a_basic_status() {
             scene.device = {sound: {value: 42, muted: false}};
             const picker = activate("audioOutputPicker");
@@ -1623,6 +1811,59 @@ Item {
             compare(bar.value, 80);
             pipewire.percent = 60;
             compare(bar.value, 60, "later changes, such as hardware keys, show again");
+        }
+        function test_output_change_cancels_held_volume_and_old_echoes() {
+            pipewire.defaultSink = 3;
+            scene.liveVolume = pipewire;
+            const bar = findChild(controls, "volumeSlider");
+            wait(20);
+            const y = bar.height / 2;
+            mouseClick(bar, 20, y);
+            const finger = touchEvent(bar);
+            finger.press(0, bar, 60, y).commit();
+            finger.move(0, bar, 60 + bar.width / 4, y).commit();
+            tryVerify(() => bar.held);
+            tryVerify(() => volumeActions().length > 0, 1000);
+            const sent = volumeActions().length;
+            // Even if the new output reports an earlier queued value, the
+            // old gesture and its echo suppression no longer own this slider.
+            pipewire.defaultSink = 4;
+            pipewire.percent = 15;
+            compare(bar.held, false);
+            compare(bar.awaitingEcho, false);
+            compare(bar.value, 15);
+            finger.move(0, bar, 60 + bar.width / 2, y).commit();
+            wait(200);
+            finger.release(0, bar, 60 + bar.width / 2, y).commit();
+            compare(volumeActions().length, sent);
+            compare(bar.value, 15);
+            bar.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Right);
+            compare(volumeActions().length, sent + 1);
+            compare(volumeActions()[sent].value, "20");
+        }
+        function test_output_change_cancels_mouse_press_and_same_level_echo() {
+            pipewire.defaultSink = 3;
+            scene.liveVolume = pipewire;
+            const bar = findChild(controls, "volumeSlider");
+            wait(20);
+            bar.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Right);
+            verify(bar.awaitingEcho);
+            compare(bar.value, 35);
+            // The next output has the same reported volume. It must still
+            // discard the previous device's optimistic value and echo timer.
+            pipewire.defaultSink = 4;
+            compare(bar.value, 30);
+            verify(!bar.awaitingEcho);
+            const count = volumeActions().length;
+            mousePress(bar, bar.width - 20, bar.height / 2);
+            verify(bar.held);
+            pipewire.defaultSink = 5;
+            pipewire.percent = 10;
+            mouseRelease(bar, bar.width - 20, bar.height / 2);
+            compare(volumeActions().length, count);
+            compare(bar.value, 10);
         }
         function test_failed_write_shows_the_actual_level_after_waiting() {
             scene.liveVolume = pipewire;

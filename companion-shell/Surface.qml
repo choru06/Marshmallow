@@ -734,6 +734,7 @@ FocusScope {
         id: panel
         theme: view.theme
         surfaceRole: "panel"
+        holdFinishRaster: (view.chipMorph && view.chipProgress < 1) || panelWidthMotion.running || panelHeightMotion.running
         readonly property int available: Math.max(1, view.height - 2 * view.inset)
         readonly property real targetWidth: view.full ? Math.min(1120, view.width)
              : Math.min(view.shown === "motion" ? 960 : view.wide ? 780 : view.quick ? 400 : 760, Math.max(1, view.width - 2 * view.inset))
@@ -793,7 +794,7 @@ FocusScope {
                 cornerRadius: view.panelRadius
                 paddingDepth: motion.spatial && motion.resolved.gestureElevation > 0 ? 1.35 : 1
                 // Moving between pages resizes the sheet; its shadow rides along.
-                holdRaster: (view.chipMorph && view.chipProgress < 1) || panelWidthMotion.running || panelHeightMotion.running
+                holdRaster: panel.holdFinishRaster
                 depth: Motion.gestureShadowDepth(Math.hypot(view.dragY, view.paintedDragX),
                     88, motion.resolved.gestureElevation, motion.spatial)
                 motionBlurStrength: motion.resolved.surfaceMotionBlur
@@ -1066,7 +1067,12 @@ FocusScope {
                         FocusScrollView {
                             id: tasksScroll
                             anchors.fill: parent
-                            TasksWidget { id: tasks; width: tasksScroll.availableWidth; theme: view.theme }
+                            TasksWidget {
+                                id: tasks
+                                width: tasksScroll.availableWidth
+                                theme: view.theme
+                                draftKey: view.stateModel.targetScreen ? String(view.stateModel.targetScreen.name || "") : ""
+                            }
                         }
                     }
                 }
