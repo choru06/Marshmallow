@@ -721,9 +721,25 @@ Item {
             worker.exited(0,0);
             tryVerify(() => !request.running);
         }
+        function test_native_power_observations_fail_closed() {
+            scene.standaloneMode = true;
+            compare(controls.powerActions, []);
+            scene.device = {powerCapabilities:{available:true,reboot:true,powerOff:true}};
+            compare(controls.powerActions, []);
+            scene.device = {powerCapabilities:{sessionVerified:true,available:true,suspend:false,reboot:true,powerOff:false}};
+            compare(controls.powerActions, ["reboot"]);
+            activate("session_reboot");
+            verify(controls.confirming);
+            scene.device = {powerCapabilities:{sessionVerified:false,available:false,suspend:false,reboot:false,powerOff:false}};
+            tryVerify(()=>!controls.confirming);
+            compare(controls.powerActions, []);
+            scene.device = null;
+            compare(controls.powerActions, []);
+            verify(!findChild(controls, "standaloneSessionRequest").running);
+        }
         function test_standalone_power_confirms_selected_operation() {
             scene.standaloneMode = true;
-            controls.powerActions = ["reboot","poweroff"];
+            scene.device = {powerCapabilities:{sessionVerified:true,available:true,suspend:true,reboot:true,powerOff:true}};
             const request = findChild(controls, "standaloneSessionRequest");
             for (const [kind, suffix] of [["reboot","Reboot"],["poweroff","Poweroff"]]) {
                 activate("session_" + kind);

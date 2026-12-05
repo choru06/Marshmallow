@@ -1160,6 +1160,28 @@ Item {
             compare(scene.subjectParticle("메모"), "가");
             scene.taskMonitor = null;
         }
+        function test_profile_failure_keeps_other_app_feedback() {
+            scene.taskMonitor = tasks;
+            scene.trackLaunch("test.app3", "테스트 앱 3");
+            const retry = () => {};
+            scene.trackLaunch("test.app4", "테스트 앱 4", retry);
+            const timer = part("dockLaunchFeedback");
+            scene.appLauncher.launchFailed("test.app3", "테스트 앱 3", "실행 실패");
+            compare(scene.pendingLaunch.id, "test.app4");
+            compare(scene.pendingLaunch.retry, retry);
+            verify(timer.running);
+            compare(scene.islandNotice, "‘테스트 앱 3’: 실행 실패");
+            tasks.appCounts = {"test.app4":1};
+            compare(scene.pendingLaunch, null);
+            verify(!timer.running);
+            scene.trackLaunch("test.app5", "테스트 앱 5", retry);
+            scene.appLauncher.launchFailed("TEST.APP5", "별개의 앱", "다른 앱 실패");
+            compare(scene.pendingLaunch.desktopId, "test.app5", "case-distinct desktop IDs remain separate");
+            scene.appLauncher.launchFailed("test.app5", "테스트 앱 5", "실행 실패");
+            compare(scene.pendingLaunch, null);
+            verify(!timer.running);
+            compare(scene.islandNotice, "‘테스트 앱 5’: 실행 실패");
+        }
         // C23: a full dock says so instead of ignoring the request.
         function test_pinning_a_ninth_app_explains_the_limit() {
             testTheme.pinnedApps = ["test.app0", "test.app1", "test.app2", "test.app3",
