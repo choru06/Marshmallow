@@ -86,7 +86,7 @@ for file in DdayWidget.qml HabitWidget.qml ShortcutsWidget.qml SystemWidget.qml 
             app-icons/AppIcons.qml app-icons/qmldir app-icons/originals.py \
             BridgeProcess.qml DeviceState.qml AudioPrivacyState.qml AudioPrivacyLogic.js AudioDeviceState.qml AudioDeviceLogic.js AudioDevicePanel.qml NotifierState.qml PairingPanel.qml ClockWindowState.qml window-state/ActiveWindowState.qml window-state/ActiveWindowMonitor.qml window-state/qmldir \
             window-state/KWinWindowFeed.qml window-state/WindowStateLogic.js window-state/windowstate.py window-state/windowstate.js \
-            standalone/StandaloneWindowMonitor.qml standalone/IdleInhibitState.qml standalone/NightLightState.qml standalone/NightLightSettings.qml standalone/NightLightLogic.js standalone/ScreenIdleAdapter.qml standalone/StandaloneLogic.js standalone/PolkitAgentGate.qml standalone/PolkitAgentHost.qml standalone/PolkitPrompt.qml standalone/PolkitLogic.js standalone/backend.py standalone/daemon.py standalone/gesture.sh standalone/session_profile.py standalone/session_diagnostics.py standalone/session_supervisor.py standalone/outputctl.py \
+            standalone/StandaloneWindowMonitor.qml standalone/IdleInhibitState.qml standalone/LockScreen.qml standalone/LockScreenController.qml standalone/LockSurface.qml standalone/LockRouter.qml standalone/LockScreenSettings.qml standalone/lock_capability.py standalone/NightLightState.qml standalone/NightLightSettings.qml standalone/NightLightLogic.js standalone/ScreenIdleAdapter.qml standalone/StandaloneLogic.js standalone/PolkitAgentGate.qml standalone/PolkitAgentHost.qml standalone/PolkitPrompt.qml standalone/PolkitLogic.js standalone/backend.py standalone/daemon.py standalone/gesture.sh standalone/session_profile.py standalone/session_diagnostics.py standalone/session_supervisor.py standalone/outputctl.py \
             NotificationAction.qml notification-center/NotificationCenter.qml notification-center/qmldir notification-center/open_history.py \
             pairing/backend/pairctl.py pairing/backend/windowpair.js \
             AppLab.qml AppLabState.qml AppLabTransport.qml WeatherSettings.qml WeatherWidget.qml \
@@ -98,6 +98,8 @@ for file in DdayWidget.qml HabitWidget.qml ShortcutsWidget.qml SystemWidget.qml 
             ../apps/styles/Strawberry.qss ../apps/styles/StrawberryDark.qss ../apps/styles/Cream.qss ../apps/styles/CreamDark.qss \
             ../apps/styles/Lavender.qss ../apps/styles/LavenderDark.qss ../apps/styles/Mint.qss ../apps/styles/MintDark.qss \
             ../native-notifications/desktop_history.py \
+            ../art/Strawberry-Portrait.svg ../art/Strawberry-Landscape.svg ../art/Cream-Portrait.svg ../art/Cream-Landscape.svg \
+            ../art/Lavender-Portrait.svg ../art/Lavender-Landscape.svg ../art/Mint-Portrait.svg ../art/Mint-Landscape.svg \
             icons/apps.svg icons/home.svg icons/windows.svg icons/settings.svg icons/search.svg icons/bell.svg \
             icons/wifi.svg icons/bluetooth.svg icons/next.svg icons/back.svg icons/display.svg icons/battery.svg icons/moon.svg icons/pin.svg icons/lock.svg icons/logout.svg \
             icons/restart.svg icons/power.svg icons/play.svg icons/pause.svg icons/skip-next.svg icons/skip-back.svg icons/timer.svg icons/camera.svg icons/edit.svg icons/help.svg \

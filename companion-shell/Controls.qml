@@ -312,7 +312,10 @@ Item {
     }
     function runSession(kind) {
         if (!sessionActions.includes(kind) || sessionRequest.running) return;
-        if (!standaloneVisible || kind === "logout") {
+        // The Marshmallow lock (standalone/LockRouter.qml) when it is the
+        // provider; swaylock keeps the direct bridge request below.
+        const router = standaloneVisible ? stateModel.lockRouter : null;
+        if (!standaloneVisible || kind === "logout" || (!!router && router.handles(kind))) {
             stateModel.runAction("session", kind);
             return;
         }

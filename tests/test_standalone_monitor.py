@@ -112,6 +112,20 @@ QtObject {
         self.worker.setProperty("running",False)
         self.assertFalse(prop(self.monitor,"idleInhibitAvailable"))
 
+    def test_logind_lock_requests_are_forwarded_only_when_well_formed(self):
+        requests = []
+        self.monitor.sessionRequested.connect(lambda request: requests.append(request))
+        self.accept({"version":1,"kind":"session-request","request":"unlock"})
+        self.accept({"version":1,"kind":"session-request","request":"lock"})
+        for bad in ({"version":2,"kind":"session-request","request":"unlock"},
+                    {"version":1,"kind":"session-request","request":"suspend"},
+                    {"version":1,"kind":"session-request","request":["unlock"]},
+                    {"version":1,"kind":"session-request"}):
+            self.accept(bad)
+        self.assertEqual(requests, ["unlock", "lock"])
+        # A request is not a state: nothing about the snapshot or lifecycle changes.
+        self.assertIsNone(prop(self.monitor,"sessionLifecycle"))
+
     def test_native_session_lifecycle_is_independent_and_cleared_on_bad_record_or_exit(self):
         lifecycle = {"version":1,"kind":"session-lifecycle","available":True,
                      "active":True,"preparingForSleep":False,"lockedHint":False}

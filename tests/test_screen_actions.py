@@ -129,6 +129,7 @@ Scope {
     property bool standaloneMonitor: false
     property var taskMonitor: null
     property var sessionActions: []
+    property var lockRouter: null
     property var audioState: null
     readonly property var liveVolume: audioState && audioState.ready === true && audioState.percent >= 0 ? audioState : null
     property bool countedFocus: false
@@ -330,6 +331,29 @@ QtObject {
         self.complete(self.worker_a,{"ok":True,"value":{**FULL,"brightness":80}})
         self.assertTrue(call(self.a,"runAction","session","suspend"))
         self.assertEqual(self.command(self.worker_a),["session","suspend"])
+
+    def test_native_lock_router_takes_lock_and_suspend_without_bridge(self):
+        router = QQmlComponent(self.engine)
+        router.setData(b"""import QtQml
+QtObject {
+    property bool nativeOn: true
+    property var requests: []
+    function handles(kind) { return nativeOn && (kind === "lock" || kind === "suspend"); }
+    function request(kind) { requests = requests.concat([kind]); return true; }
+}""", self.component.url().resolved(QUrl("RouterDouble.qml")))
+        double = router.create()
+        self.router_double = double
+        self.a.setProperty("standaloneMode", True)
+        self.a.setProperty("sessionActions", ["lock", "suspend", "logout"])
+        self.a.setProperty("lockRouter", double)
+        self.assertTrue(call(self.a, "runAction", "session", "lock"))
+        self.assertTrue(call(self.a, "runAction", "session", "suspend"))
+        self.assertEqual(value(double, "requests"), ["lock", "suspend"])
+        self.assertEqual(self.worker_a.property("starts"), 0)
+        # Logout and a swaylock provider keep the unchanged bridge path.
+        double.setProperty("nativeOn", False)
+        self.assertTrue(call(self.a, "runAction", "session", "lock"))
+        self.assertEqual(self.command(self.worker_a), ["session", "lock"])
 
     def test_workspace_focus_routes_to_native_monitor_only(self):
         self.enable_native_radios()

@@ -83,6 +83,10 @@ Scope {
     property int nightLightTemperature: 4000
     property int nightLightStartMinute: 1260
     property int nightLightEndMinute: 420
+    // Standalone lock provider: "swaylock" (default) or the opt-in Marshmallow
+    // lock (standalone/LockScreen.qml), which falls back to swaylock when
+    // unavailable. A device choice, never part of an appearance profile.
+    property string lockProvider: "swaylock"
     property int focusMinutes: 25
     property int breakMinutes: 5
     property bool islandEnabled: true

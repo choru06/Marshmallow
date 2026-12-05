@@ -13,6 +13,7 @@ import "icons/Fluent.js" as Fluent
 import "app-icons" as Artwork
 import "app-launch" as AppLaunch
 import "standalone" as StandaloneUi
+import "standalone/StandaloneLogic.js" as StandaloneLogic
 
 Scope {
     id: scene
@@ -80,7 +81,14 @@ Scope {
     property var shortcuts: []
     property string homeAction: ""
     property var modules: []
-    property var sessionActions: []
+    // The bridge's verified session actions, plus "lock" (and "suspend" with
+    // the bridge's permission) when the Marshmallow lock is the provider.
+    property var bridgeSessionActions: []
+    property bool nativeSuspendReady: false
+    // standalone/LockRouter.qml, shared by every output (standalone only).
+    property var lockRouter: null
+    readonly property bool nativeLockEffective: standaloneMode && !!lockRouter && lockRouter.nativeEffective === true
+    property var sessionActions: StandaloneLogic.lockSessionActions(bridgeSessionActions, nativeLockEffective, nativeSuspendReady)
     property bool captureReady: false
     property bool calendarOpen: false
     property var captureTool: null
@@ -1285,6 +1293,13 @@ Scope {
                 actionMessage = "앞선 작업을 마친 뒤 다시 시도하세요.";
                 return false;
             }
+            // The Marshmallow lock, when chosen and available; otherwise the
+            // unchanged bridge (swaylock) path below.
+            if (standaloneMode && lockRouter && lockRouter.handles(arg)) {
+                actionMessage = "";
+                page = "";
+                return lockRouter.request(arg);
+            }
             startAction(verb,arg);
             return true;
         }
@@ -1455,7 +1470,8 @@ Scope {
         shortcuts = known.shortcuts;
         homeAction = known.homeAction;
         modules = known.modules;
-        sessionActions = known.session;
+        bridgeSessionActions = known.session;
+        nativeSuspendReady = known.nativeSuspend === true;
         captureReady = known.capture;
         if (captureTool) captureTool.available = captureReady;
         pairingVerified = known.pairing && (!standaloneMode || Quickshell.env("MARSHMALLOW_COMPOSITOR") === "kwin");

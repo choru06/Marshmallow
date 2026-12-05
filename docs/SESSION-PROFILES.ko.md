@@ -141,7 +141,12 @@ preparingForSleep, lockedHint 불리언이 있다. unavailable 레코드는 이�
 QML의 StandaloneWindowMonitor.sessionLifecycle은 관측값만 노출하며 데몬 종료 시 지워진다.
 
 LockedHint는 logind에 보고된 힌트이지 compositor 잠금 완료 증거가 아니다. 이 스트림은
-잠금/절전/로그아웃 실행 권한에 사용하지 않고 시스템 상태를 변경하지 않는다.
+절전/로그아웃 실행 권한에 사용하지 않고 시스템 상태를 변경하지 않는다.
+예외로 고정한 logind 소유자가 대상 세션 객체에서 보낸 Session.Lock/Unlock 신호
+(`loginctl lock-session`/`unlock-session`)는 `{"version":1,"kind":"session-request",
+"request":"lock"|"unlock"}` 레코드로 전달한다. 셸은 마시멜로 잠금 화면이 선택·사용 중일
+때만 이를 따르며(docs/STANDALONE.ko.md의 ‘마시멜로 잠금 화면’), swaylock 경로에는
+영향이 없다.
 신호는 상태 재조회 계기이므로 매우 짧은 절전 전이의 모든 이벤트 전달을 보장하지 않는다.
 외부 절전 inhibitor와 화면 잠금의 실제 작동은 별도 기능 및 실기기 검증 범위이다.
 참고: https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.login1.html

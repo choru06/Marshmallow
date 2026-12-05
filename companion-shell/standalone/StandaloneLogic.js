@@ -640,3 +640,61 @@ function btNearbyStatus(row) {
     const signal = btLookup({3: "신호 강함", 2: "신호 보통", 1: "신호 약함"}, row && row.signal, "");
     return [btKindLabel(row && row.kind), signal].filter(Boolean).join(" · ");
 }
+// ---- Marshmallow lock screen (standalone/LockScreen.qml) ------------------
+// swaylock stays the default. The native lock is used only when the user chose
+// it AND every requirement was verified (ext-session-lock-v1, the Pam module,
+// a readable PAM service). Anything else keeps the swaylock path unchanged.
+var lockProviders = ["swaylock", "native"];
+function lockProviderPlan(setting, nativeAvailable) {
+    return setting === "native" && nativeAvailable === true ? "native" : "swaylock";
+}
+// Services tried in order inside /etc/pam.d. swaylock's own policy first (the
+// same rules as the default locker), then the distribution's login policy,
+// which is also Quickshell's default. Never a custom or writable path.
+var lockPamServices = ["swaylock", "login"];
+function lockPamService(found) {
+    if (!Array.isArray(found)) return "";
+    for (const name of lockPamServices) if (found.indexOf(name) >= 0) return name;
+    return "";
+}
+// The control center lists the bridge's verified actions. A native lock adds
+// "lock"; suspend needs the bridge's separate permission check as well.
+function lockSessionActions(bridgeActions, nativeEffective, nativeSuspend) {
+    const result = Array.isArray(bridgeActions) ? bridgeActions.filter(name => typeof name === "string") : [];
+    if (nativeEffective === true) {
+        if (result.indexOf("lock") < 0) result.push("lock");
+        if (nativeSuspend === true && result.indexOf("suspend") < 0) result.push("suspend");
+    }
+    return result;
+}
+// The first two wrong answers retry at once; then a short delay that doubles
+// up to 30 seconds. PAM (pam_faillock) may apply its own, longer policy.
+function lockRetryDelayMs(failures) {
+    const count = Number.isInteger(failures) && failures > 0 ? failures : 0;
+    if (count < 3) return 0;
+    return Math.min(30000, 2000 * Math.pow(2, Math.min(count - 3, 10)));
+}
+// PAM results, by name, from the PamResult enum or a test double. Only
+// "success" unlocks; every other or unknown value keeps the session locked.
+function lockAuthOutcome(result) {
+    if (result === "success") return {unlock: true, failure: false, message: ""};
+    if (result === "failed") return {unlock: false, failure: true, message: "비밀번호가 맞지 않습니다. 다시 입력하세요."};
+    if (result === "maxTries") return {unlock: false, failure: true, message: "시도 횟수를 넘었습니다. 잠시 뒤 다시 시도하세요."};
+    return {unlock: false, failure: false, message: "인증 중 문제가 생겼습니다. 화면은 잠긴 상태로 유지됩니다."};
+}
+function lockPamErrorMessage(error) {
+    if (error === "startFailed") return "인증을 시작하지 못했습니다. 잠시 뒤 다시 시도하세요.";
+    if (error === "tryAuthFailed") return "인증을 확인하지 못했습니다. 다시 시도하세요.";
+    return "인증 모듈에 문제가 생겼습니다. 화면은 잠긴 상태로 유지됩니다.";
+}
+// Externally visible state for IPC and the sleep guards.
+function lockStateName(locked, secure) {
+    return secure === true ? "secure" : locked === true ? "pending" : "unlocked";
+}
+// Clock and date in Korean, following the widget's 12/24-hour choice.
+function lockClockFormat(choice) { return choice === "12h" ? "AP h:mm" : "HH:mm"; }
+// A short weather line from the shared provider, never a location name.
+function lockWeatherSummary(data, label, temperature) {
+    if (!data || typeof label !== "string" || !label) return "";
+    return typeof temperature === "string" && temperature && temperature !== "—" ? label + " · " + temperature : label;
+}
