@@ -26,3 +26,20 @@ test('the seek step follows the setting within 5 to 60 seconds', () => {
     assert.equal(format.seekStep({}), 10);
     assert.equal(format.seekStep(null), 10);
 });
+
+
+test('storage capacity is validated and formatted without treating zero as missing', () => {
+    const valid = format.storageSpace({total: 1000000000000, available: 250000000000});
+    assert.equal(valid.total, 1000000000000);
+    assert.equal(valid.available, 250000000000);
+    assert.equal(format.storageBytes(valid.total), '1.0 TB');
+    assert.equal(format.storageBytes(valid.available), '250.0 GB');
+    assert.equal(format.storageBytes(0), '0 B');
+    assert.equal(format.storageBytes(100), '100 B');
+    assert.equal(format.storageBytes(1000), '1.0 KB');
+    assert.equal(format.storageSpace({total: 100, available: 0}).available, 0);
+    for (const bad of [null, [], {total:0,available:0}, {total:10,available:11},
+        {total:10,available:-1}, {total:10,available:0.5}, {total:'10',available:1},
+        {total:Number.MAX_SAFE_INTEGER+1,available:1}, {total:10,available:Infinity}])
+        assert.equal(format.storageSpace(bad), null);
+});
