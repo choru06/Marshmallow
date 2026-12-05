@@ -1066,7 +1066,12 @@ FocusScope {
                         FocusScrollView {
                             id: tasksScroll
                             anchors.fill: parent
-                            TasksWidget { id: tasks; width: tasksScroll.availableWidth; theme: view.theme }
+                            TasksWidget {
+                                id: tasks
+                                width: tasksScroll.availableWidth
+                                theme: view.theme
+                                draftKey: view.stateModel.targetScreen ? String(view.stateModel.targetScreen.name || "") : ""
+                            }
                         }
                     }
                 }
