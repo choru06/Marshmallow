@@ -307,10 +307,13 @@ FocusScope {
         Frame {
             title: "기기 상태"
             widgetId: "system"
+            // Read here, so the card shows the same numbers in every session
+            // type and refreshes every few seconds, only while it is on screen.
+            SystemMetrics { id: liveMetrics; active: board.presentationActive && board.visible }
             SystemWidget {
                 Layout.fillWidth: true
                 theme: board.theme
-                metrics: board.shell.deviceState?.systemMetrics ?? board.shell.device?.systemMetrics ?? null
+                metrics: liveMetrics.value ?? board.shell.deviceState?.systemMetrics ?? board.shell.device?.systemMetrics ?? null
                 battery: board.shell.batteryState || null
                 powerProfile: board.shell.device?.powerProfile || ""
                 onControlsRequested: board.open("controls")

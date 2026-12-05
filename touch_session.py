@@ -305,10 +305,16 @@ def require_distribution(layout):
                          "새로 받은 배포 폴더에서 python3 touch_session.py update를 실행하세요.")
 
 
+def built_daemon():
+    """The locally built daemon, which also serves org.marshmallow.Shell, or None."""
+    daemon = SOURCE / "build/standalone-rust/release/marshmallow-daemon"
+    return daemon if daemon.is_file() and os.access(daemon, os.X_OK) else None
+
+
 def sources(layout, requested):
     result = {"bundle": {name: SOURCE / name for name in BUNDLE_FILES}}
-    daemon = SOURCE / "build/standalone-rust/release/marshmallow-daemon"
-    if daemon.is_file() and os.access(daemon, os.X_OK):
+    daemon = built_daemon()
+    if daemon:
         result["bundle"]["companion-shell/bin/marshmallow-daemon"] = daemon
     if "desktop-font" in requested:
         result["desktop-font"] = {name: SOURCE / "typography/rounded" / name for name in FONT_FILES}
@@ -1011,9 +1017,14 @@ def run():
         if meta is not None and (not isinstance(meta, dict) or set(meta) != {"present", "value"}
                                  or type(meta["present"]) is not bool or not isinstance(meta["value"], str)):
             raise ValueError("잘못된 KWin Meta 키 설치 기록입니다.")
-        configure_meta = (args.apply and args.action in ("install", "update") and plasma_session()
-                          and shutil.which("kwriteconfig6") and shutil.which("kreadconfig6"))
-        new_meta = meta
+        kwin_tools = shutil.which("kwriteconfig6") and shutil.which("kreadconfig6")
+        installing = args.apply and args.action in ("install", "update")
+        # The Meta key calls org.marshmallow.Shell, which only the bundled daemon
+        # serves. Without it the key would do nothing at all, so it is left alone.
+        configure_meta = bool(installing and plasma_session() and kwin_tools and built_daemon())
+        # An earlier install bound the key, and this bundle can no longer answer it.
+        release_meta = bool(installing and meta is not None and kwin_tools and not built_daemon())
+        new_meta = None if release_meta else meta
         if configure_meta and meta is None:
             new_meta = read_kwin_meta(layout)
         if drift:
@@ -1032,7 +1043,7 @@ def run():
         if args.action == "update" and added and not args.details:
             print("변경 경로는 --details로 확인할 수 있습니다.")
         # A remove always retires the receipt, even when every unit is already gone.
-        if not added and not removed and not forget and not (args.action == "remove" and current) and not (configure_meta and new_meta != meta):
+        if not added and not removed and not forget and not (args.action == "remove" and current) and new_meta == meta:
             print("변경할 설치 항목이 없습니다.")
         elif args.apply:
             if args.restart or args.stop_shell:
@@ -1048,8 +1059,10 @@ def run():
                     raise ValueError("KWin Meta 키를 복원하려면 kwriteconfig6와 kreadconfig6가 필요합니다.")
                 if read_kwin_meta(layout) == {"present": True, "value": META_BINDING}:
                     write_kwin_meta(layout, meta)
+            if release_meta and read_kwin_meta(layout) == {"present": True, "value": META_BINDING}:
+                write_kwin_meta(layout, meta)
             transact(layout, added, removed, current, previous, forget, new_meta,
-                     refresh_receipt=bool(configure_meta and new_meta != meta))
+                     refresh_receipt=new_meta != meta)
             print("업데이트를 완료했습니다." if args.action == "update" else "설치를 완료했습니다." if added else "제거를 완료했습니다.")
         else:
             print("미리보기입니다. 실행하려면 --apply를 추가하세요.")

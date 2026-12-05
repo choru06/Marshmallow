@@ -178,13 +178,51 @@ Item {
             compare(heldScroll.flickable.interactive, true);
             heldScroll.releaseScrollLock();
             compare(heldScroll.interactionLocks, 0);
-            heldScroll.acquireScrollLock();
+            // A slider's hold is immediate and lasts until every holder lets go.
+            heldScroll.acquireScrollLock(true);
             heldScroll.acquireScrollLock();
             compare(heldScroll.flickable.interactive, false);
             heldScroll.releaseScrollLock();
             compare(heldScroll.flickable.interactive, false);
             heldScroll.releaseScrollLock();
             compare(heldScroll.flickable.interactive, true);
+            // Any other control takes the hold only after resting for a moment.
+            heldScroll.acquireScrollLock();
+            compare(heldScroll.interactionLocks, 1);
+            compare(heldScroll.flickable.interactive, true, "a fresh press can still become a scroll");
+            tryCompare(heldScroll.flickable, "interactive", false, 1000);
+            heldScroll.releaseScrollLock();
+            compare(heldScroll.flickable.interactive, true);
+            // A press released early never locks.
+            heldScroll.acquireScrollLock();
+            heldScroll.releaseScrollLock();
+            wait(220);
+            compare(heldScroll.flickable.interactive, true);
+        }
+        function test_a_drag_that_starts_at_once_on_a_button_or_row_scrolls_the_view_data() {
+            return [{tag: "button"}, {tag: "row"}, {tag: "segment"}];
+        }
+        function test_a_drag_that_starts_at_once_on_a_button_or_row_scrolls_the_view(data) {
+            openHeld();
+            const item = {button: heldButton, row: heldRow, segment: heldSegments}[data.tag];
+            const x = item.width / 4, y = item.height / 2;
+            const start = item.mapToItem(root, x, y);
+            const finger = touchEvent(root);
+            finger.press(0, root, start.x, start.y).commit();
+            compare(heldScroll.flickable.interactive, true, "not locked from the first contact");
+            // The topmost control sits near the window's edge: stay inside it.
+            const travel = Math.min(120, start.y - 2);
+            for (let step = 1; step <= 8; ++step) {
+                finger.move(0, root, start.x, start.y - step * travel / 8).commit();
+                wait(10);
+            }
+            verify(heldScroll.flickable.contentY > heldScroll.flickable.originY, "the page scrolled");
+            wait(220);
+            compare(heldScroll.flickable.interactive, true, "a scroll in progress is never locked");
+            finger.release(0, root, start.x, start.y - travel).commit();
+            tryCompare(heldScroll, "interactionLocks", 0);
+            compare(heldClicks.count, 0, "a scroll is not a click");
+            heldScroll.scrollToTop();
         }
         function test_held_controls_keep_the_view_still_under_a_dragging_finger_data() {
             return [{tag: "button"}, {tag: "row"}, {tag: "segment"}, {tag: "level"}, {tag: "slider"}];
@@ -199,6 +237,9 @@ Item {
             finger.press(0, root, start.x, start.y).commit();
             wait(20);
             compare(heldScroll.interactionLocks, 1);
+            // Sliders hold at once; the other controls after the finger has rested.
+            if (data.tag === "level" || data.tag === "slider") compare(heldScroll.flickable.interactive, false);
+            else tryCompare(heldScroll.flickable, "interactive", false, 1000);
             for (let step = 1; step <= 6; ++step) {
                 finger.move(0, root, start.x, start.y - step * 20).commit();
                 wait(20);

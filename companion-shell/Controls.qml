@@ -933,7 +933,7 @@ Item {
         Accessible.onToggleAction: if (tile.enabled) tile.click()
         readonly property bool visualPressed: pressed || down || tilePull.tracking
         z: (visualPressed || tilePull.activeMotion) ? 20 : 0
-        readonly property bool lit: on && (visualPressed || (!hovered && !visualFocus))
+        readonly property bool lit: on && (visualPressed || !visualFocus)
         Keys.onReturnPressed: event => {
             event.accepted = true;
             if (!event.isAutoRepeat && enabled) click();
@@ -951,8 +951,10 @@ Item {
             border.width: tile.visualFocus ? 2 : 0
             border.color: controls.theme.berry
             readonly property color targetColor: tile.visualPressed && tile.on ? controls.theme.pressedStrong
-                : tile.visualPressed || tile.visualFocus ? controls.theme.pressed : tile.hovered ? controls.theme.hover
-                : tile.on ? controls.theme.berry : controls.theme.card
+                : tile.visualPressed || tile.visualFocus ? controls.theme.pressed
+                // A switched-on tile stays recognisably on under the pointer.
+                : tile.on ? (tile.hovered ? Qt.tint(controls.theme.berry, Qt.rgba(controls.theme.paper.r, controls.theme.paper.g, controls.theme.paper.b, 0.14)) : controls.theme.berry)
+                : tile.hovered ? controls.theme.hover : controls.theme.card
             color: targetColor
             Behavior on color {
                 enabled: motion.enabled && !tileFace.snappingMotion
@@ -1031,12 +1033,35 @@ Item {
     Flickable {
         id: scroller
         objectName: "controlsScroller"
-        // Held controls keep the sheet still (see PointerPull).
+        // Held controls keep the sheet still (see PointerPull). The sheet is
+        // covered with tiles and rows, so a drag that starts at once still
+        // scrolls it: only a slider, or a press that stays put, takes the hold.
         property int interactionLocks: 0
-        function acquireScrollLock() { interactionLocks = Math.max(0, interactionLocks) + 1; }
-        function releaseScrollLock() { interactionLocks = Math.max(0, interactionLocks - 1); }
-        onInteractionLocksChanged: if (interactionLocks > 0) cancelFlick()
-        interactive: interactionLocks === 0
+        property bool holdLocked: false
+        function acquireScrollLock(immediate) {
+            interactionLocks = Math.max(0, interactionLocks) + 1;
+            if (holdLocked) return;
+            if (immediate === true) lockHold();
+            else if (!sheetHold.running && !dragging) sheetHold.restart();
+        }
+        function releaseScrollLock() {
+            interactionLocks = Math.max(0, interactionLocks - 1);
+            if (interactionLocks > 0) return;
+            sheetHold.stop();
+            holdLocked = false;
+        }
+        function lockHold() {
+            sheetHold.stop();
+            holdLocked = true;
+            cancelFlick();
+        }
+        onDraggingChanged: if (dragging) sheetHold.stop()
+        Timer {
+            id: sheetHold
+            interval: 160
+            onTriggered: if (scroller.interactionLocks > 0 && !scroller.dragging) scroller.lockHold()
+        }
+        interactive: !holdLocked
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
@@ -1204,15 +1229,37 @@ Item {
                     Flickable {
                         id: radioList
                         objectName: "radioDrawerList"
+                        // As for the sheet: the list is all rows, so only a resting press holds it.
                         property int interactionLocks: 0
-                        function acquireScrollLock() { interactionLocks = Math.max(0, interactionLocks) + 1; }
-                        function releaseScrollLock() { interactionLocks = Math.max(0, interactionLocks - 1); }
-                        onInteractionLocksChanged: if (interactionLocks > 0) cancelFlick()
+                        property bool holdLocked: false
+                        function acquireScrollLock(immediate) {
+                            interactionLocks = Math.max(0, interactionLocks) + 1;
+                            if (holdLocked) return;
+                            if (immediate === true) lockHold();
+                            else if (!radioHold.running && !dragging) radioHold.restart();
+                        }
+                        function releaseScrollLock() {
+                            interactionLocks = Math.max(0, interactionLocks - 1);
+                            if (interactionLocks > 0) return;
+                            radioHold.stop();
+                            holdLocked = false;
+                        }
+                        function lockHold() {
+                            radioHold.stop();
+                            holdLocked = true;
+                            cancelFlick();
+                        }
+                        onDraggingChanged: if (dragging) radioHold.stop()
+                        Timer {
+                            id: radioHold
+                            interval: 160
+                            onTriggered: if (radioList.interactionLocks > 0 && !radioList.dragging) radioList.lockHold()
+                        }
                         Layout.fillWidth: true
                         implicitHeight: Math.min(contentHeight, 240)
                         contentWidth: width
                         contentHeight: radioRows.implicitHeight
-                        interactive: contentHeight > height && interactionLocks === 0
+                        interactive: contentHeight > height && !holdLocked
                         flickableDirection: Flickable.VerticalFlick
                         boundsBehavior: Flickable.StopAtBounds
                         clip: true

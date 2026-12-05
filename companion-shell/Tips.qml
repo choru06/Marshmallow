@@ -32,13 +32,17 @@ Item {
     // Keyboard shortcuts, one line each: what to press, then what opens.
     readonly property var shortcuts: [
         {keys: ["Super"], label: "앱 보관함"},
-        {keys: ["Alt+Tab", "Super+Tab"], label: "창 전환"},
+        {keys: ["Alt+Tab", "Super+Tab"], label: "창 전환", plasmaKeys: ["Alt+Tab"]},
         {keys: ["Super+C"], label: "제어 센터"},
         {keys: ["Super+N"], label: "알림"},
         {keys: ["Super+I"], label: "진행 중인 일"},
         {keys: ["Super+Shift+S"], label: "화면 캡처"},
-        {keys: ["Super+L"], label: "화면 잠금"}
+        {keys: ["Super+L"], label: "화면 잠금", plasmaKeys: ["Super+L"]}
     ]
+    // The standalone session binds every key above itself. Under Plasma only
+    // the ones KWin already provides are certain to work, so only those show.
+    readonly property var shownShortcuts: stateModel.standaloneMode !== false ? shortcuts
+        : shortcuts.filter(item => item.plasmaKeys).map(item => ({keys: item.plasmaKeys, label: item.label}))
     implicitHeight: Math.min(560, column.implicitHeight)
 
     // The guide counts as seen only once the user acts on it: one of its
@@ -213,7 +217,7 @@ Item {
                 objectName: "beginnerGuideShortcuts"
                 theme: page.theme
                 Repeater {
-                    model: page.shortcuts
+                    model: page.shownShortcuts
                     Item {
                         id: shortcut
                         required property var modelData
@@ -224,7 +228,7 @@ Item {
                         Accessible.role: Accessible.StaticText
                         Accessible.name: modelData.label + ": " + modelData.keys.join(", ")
                         Rectangle {
-                            visible: shortcut.index < page.shortcuts.length - 1
+                            visible: shortcut.index < page.shownShortcuts.length - 1
                             anchors.left: parent.left
                             anchors.right: parent.right
                             anchors.bottom: parent.bottom

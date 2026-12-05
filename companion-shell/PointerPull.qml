@@ -38,7 +38,9 @@ Item {
         const views = [];
         for (let node = control.parent; node; node = node.parent) {
             if (typeof node.acquireScrollLock !== "function") continue;
-            node.acquireScrollLock();
+            // A slider owns the finger at once. Other controls cover whole
+            // sheets, so the view may wait a moment to tell a hold from a scroll.
+            node.acquireScrollLock(!follows);
             views.push(node);
         }
         lockedViews = views;

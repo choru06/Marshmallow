@@ -236,7 +236,7 @@ Scope {
     property string activeAppId: ""
     readonly property var activeEntry: activeAppId ? (Artwork.AppIcons.entries[activeAppId] || null) : null
     readonly property bool shellFocused: page !== "" || overlay.visible || island.keyboardFocused
-                                        || islandPress.pressed || reachPress.pressed || island.expanded || island.morphing || pullActive
+                                        || islandPress.pressed || reachPress.pressed || island.morphing || pullActive
                                         || status.pressed || statusSwipe.pressed || leadButton.pressed || leadSwipe.pressed
                                         || desktopWidgets.keyboardActive || dockKeyboardGrant
                                         || (dockShown && (dockAutomatic || dockProtected || dockKeyboard))
@@ -971,7 +971,12 @@ Scope {
         if (wallpaperPicker.running) return false;
         wallpaperPickerMessage = "";
         wallpaperPicking = true;
-        closeSheet();
+        // The chooser is an ordinary window: under a sheet that stays open it
+        // could not be seen or reached.
+        if (page !== "" && closeSheet() === false) {
+            wallpaperPicking = false;
+            return false;
+        }
         wallpaperPicker.running = true;
         return true;
     }
@@ -993,7 +998,8 @@ Scope {
             } else if (code === 127) {
                 scene.wallpaperPickerMessage = "사진 고르기 창이 없어요. 경로를 직접 넣어 주세요.";
             }
-            scene.openPage("wallpaper");
+            // Come back with the result, but never over a sheet opened meanwhile.
+            if (scene.page === "" || scene.page === "wallpaper") scene.openPage("wallpaper");
         }
     }
 
@@ -2333,7 +2339,7 @@ Scope {
             nativeBackdropBlur: scene.dockBlurAvailable
             visible: scene.dockShown || edgeSwipe.active || dockTransition.running
             enabled: scene.dockShown
-            opacity: dockMotion.spatial ? 1 : (dockMotion.fade ? Math.max(0, Math.min(1, dock.fadeAmount)) : 1) * (scene.startupReveal ? scene.startupReveal.dock : 1)
+            opacity: (dockMotion.spatial ? 1 : dockMotion.fade ? Math.max(0, Math.min(1, dock.fadeAmount)) : 1) * (scene.startupReveal ? scene.startupReveal.dock : 1)
             transformOrigin: Item.Bottom
             scale: dockMotion.spatial ? Math.min(1.04, dockTransition.poseScale) : 1
             HoverHandler {

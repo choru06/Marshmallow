@@ -61,7 +61,7 @@ for tool in qs python3 busctl; do
     command -v "$tool" >/dev/null || fail "필수 명령을 찾을 수 없습니다: $tool"
 done
 python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' || fail 'Python 3.9 이상이 필요합니다.'
-for file in DdayWidget.qml HabitWidget.qml ShortcutsWidget.qml SystemWidget.qml \
+for file in DdayWidget.qml HabitWidget.qml ShortcutsWidget.qml SystemWidget.qml SystemMetrics.qml SystemMetrics.js \
             standalone/NativeSwitcher.qml standalone/NativeWallpaper.qml standalone/NativeWallpaperSettings.qml \
             templates/DisclosureSection.qml templates/EmptyStateCard.qml templates/InlineConfirmBar.qml templates/MarshmallowSection.qml templates/ScreenPageTemplate.qml templates/StatusChip.qml \
             icons/calendar.svg icons/clipboard.svg icons/cpu.svg icons/heart.svg icons/memo.svg icons/remote.svg icons/sparkle.svg icons/tasks.svg icons/tools.svg icons/volume-mute.svg icons/weather.svg \
@@ -198,6 +198,22 @@ cleanup_bridge() {
         bridge_pid=
     fi
 }
-trap 'cleanup_bridge' EXIT
+# sh runs a trap only after its foreground command returns, so the shell runs
+# in the background and is waited for: a signal sent to this script still
+# reaches it, as it did when the script exec'ed qs directly.
+shell_pid=
+stop_shell() {
+    if [ -n "$shell_pid" ]; then
+        kill "$shell_pid" 2>/dev/null || :
+        wait "$shell_pid" 2>/dev/null || :
+        shell_pid=
+    fi
+}
+trap 'stop_shell; cleanup_bridge' EXIT
 trap 'exit 1' HUP INT TERM
-qs --no-duplicate --path "$base/shell.qml"
+qs --no-duplicate --path "$base/shell.qml" &
+shell_pid=$!
+status=0
+wait "$shell_pid" || status=$?
+shell_pid=
+exit "$status"

@@ -15,16 +15,41 @@ ScrollView {
     ScrollBar.vertical.policy: ScrollBar.AsNeeded
 
     // A held control owns the pointer: the view neither flicks nor moves under
-    // it until every holder has let go.
+    // it until every holder has let go. Pages are covered with buttons and
+    // rows, so a drag that starts at once still scrolls: only a slider, or a
+    // press that stays put for a moment, takes the hold.
     property int interactionLocks: 0
     readonly property bool interactionLocked: interactionLocks > 0
+    property bool holdLocked: false
     property bool revealPending: false
-    function acquireScrollLock() { interactionLocks = Math.max(0, interactionLocks) + 1; }
-    function releaseScrollLock() { interactionLocks = Math.max(0, interactionLocks - 1); }
+    function acquireScrollLock(immediate) {
+        interactionLocks = Math.max(0, interactionLocks) + 1;
+        if (holdLocked) return;
+        if (immediate === true) lockHold();
+        else if (!holdDelay.running && !(flickable && flickable.dragging)) holdDelay.restart();
+    }
+    function releaseScrollLock() {
+        interactionLocks = Math.max(0, interactionLocks - 1);
+        if (interactionLocks > 0) return;
+        holdDelay.stop();
+        holdLocked = false;
+    }
+    function lockHold() {
+        holdDelay.stop();
+        holdLocked = true;
+        if (flickable) flickable.cancelFlick();
+    }
+    Timer {
+        id: holdDelay
+        interval: 160
+        onTriggered: if (view.interactionLocks > 0 && !(view.flickable && view.flickable.dragging)) view.lockHold()
+    }
+    Connections {
+        target: view.flickable
+        function onDraggingChanged() { if (view.flickable.dragging) holdDelay.stop(); }
+    }
     onInteractionLockedChanged: {
-        if (interactionLocked) {
-            if (flickable) flickable.cancelFlick();
-        } else if (revealPending) {
+        if (!interactionLocked && revealPending) {
             revealPending = false;
             scheduleReveal();
         }
@@ -111,7 +136,7 @@ ScrollView {
     Binding {
         target: view.flickable
         property: "interactive"
-        value: view.interactionLocks === 0
+        value: !view.holdLocked
         when: view.flickable !== null
     }
     Binding {
