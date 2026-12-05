@@ -64,3 +64,15 @@ function timerDuration(minutes, seconds) {
     const total = m * 60 + s;
     return validTimerSeconds(total) ? total : null;
 }
+
+// Delayed screenshots share the same integer validation at input and launch.
+function validCaptureDelay(seconds) {
+    return Number.isInteger(seconds) && seconds >= 0 && seconds <= 60;
+}
+
+function captureDelay(value) {
+    // An empty edit must not silently become an immediate screenshot.
+    if (typeof value !== "string" || !value.trim()) return null;
+    const seconds = timerPart(value, 2);
+    return validCaptureDelay(seconds) ? seconds : null;
+}
