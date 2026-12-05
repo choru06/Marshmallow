@@ -273,6 +273,37 @@ class RemoteHelperTests(unittest.TestCase):
         self.assertTrue(events[-1]["brightnessRestored"])
         self.assertEqual(events[-1]["brightnessRestoreStatus"], "restored")
 
+    def test_connect_keeps_user_brightness_and_reports_restore_status(self):
+        monitor = remote.parse_kscreen_outputs(KSCREEN_SAMPLE)[0]
+        body = {"profile": {"server": "pc.local", "username": "tester",
+                            "monitor": monitor["output"], "hdrBrightness": 60}, "password": "pw"}
+        for outputs, expected, message in [
+            ([{**monitor, "brightness": 45}], "changed", "변경된 화면 밝기는 유지했습니다."),
+            ([], "unverified", "밝기 설정을 확인하세요."),
+        ]:
+            with self.subTest(expected=expected):
+                process = MagicMock()
+                process.stdin = io.StringIO()
+                process.stderr = io.StringIO("")
+                process.poll.return_value = 0
+                process.returncode = 0
+                out = io.StringIO()
+                with patch.object(remote.shutil, "which", return_value="/usr/bin/sdl-freerdp3"), \
+                     patch.object(remote, "read_stdin_json", return_value=body), \
+                     patch.object(remote, "require_reachable"), \
+                     patch.object(remote, "detect_monitors", return_value=[monitor]), \
+                     patch.object(remote, "read_kscreen_outputs", side_effect=[[monitor], outputs]), \
+                     patch.object(remote, "set_output_brightness", return_value=True) as write, \
+                     patch.object(remote.subprocess, "Popen", return_value=process), \
+                     patch.object(remote.sys, "stdout", out):
+                    self.assertEqual(remote.cmd_connect(), 0)
+                write.assert_called_once_with(monitor["output"], 60)
+                finished = json.loads(out.getvalue().splitlines()[-1])
+                self.assertEqual(finished["event"], "finished")
+                self.assertFalse(finished["brightnessRestored"])
+                self.assertEqual(finished["brightnessRestoreStatus"], expected)
+                self.assertIn(message, finished["message"])
+
     def test_brightness_restore_preserves_changed_or_unverified_output(self):
         target = remote.parse_kscreen_outputs(KSCREEN_SAMPLE)[0]
         for label, outputs, expected in [
