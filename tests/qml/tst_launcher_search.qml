@@ -58,6 +58,8 @@ Item {
         property string page: "apps"
         property string initialQuery: ""
         property bool captureReady: false
+        property bool standaloneMode: false
+        property var modules: []
         property var notify: null
         property bool calendarOpen: false
         property var shellTimer: QtObject {
@@ -130,6 +132,8 @@ Item {
             model.page = "apps";
             model.customization = "";
             model.captureReady = false;
+            model.standaloneMode = false;
+            model.modules = [];
             Quickshell.testLastLaunch = "";
             Quickshell.clipboardText = "";
             model.shellTimer.started = 0;
@@ -280,6 +284,35 @@ Item {
             search.text = "설정: 10분";
             compare(launcher.actions.length, 0);
             compare(model.shellTimer.started, 0);
+        }
+        function test_input_settings_search_only_navigates_and_checks_availability() {
+            let focused = "";
+            model.focusSetting = target => { focused = target; };
+            for (const pair of [["단축키", "kcm_keys"], ["keyboard layout", "kcm_keyboard"],
+                               ["마우스", "kcm_mouse"], ["trackpad", "kcm_touchpad"]]) {
+                model.page = "apps";
+                model.modules = [];
+                search.text = "설정: " + pair[0];
+                compare(launcher.actions.length, 0);
+                model.modules = [pair[1]];
+                compare(launcher.actions.length, 1);
+                const action = launcher.actions[0];
+                model.modules = [];
+                action.run();
+                compare(model.page, "apps", "a stale search result is refused");
+                model.modules = [pair[1]];
+                search.forceActiveFocus(Qt.TabFocusReason);
+                keyClick(Qt.Key_Return);
+                compare(model.page, "controls");
+                compare(focused, pair[1]);
+                compare(Quickshell.testLastLaunch, "");
+                model.page = "apps";
+                search.text = pair[0];
+                verify(launcher.settingRows.some(row => row.destination === "controls//" + pair[1]));
+                model.standaloneMode = true;
+                compare(launcher.settingRows.length, 0);
+                model.standaloneMode = false;
+            }
         }
         function test_down_arrow_reaches_action_only_results() {
             search.text = "메모";
