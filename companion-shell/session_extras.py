@@ -16,6 +16,7 @@ import subprocess
 import sys
 import time
 from urllib.parse import unquote, urlsplit
+from portal_picker import pick_image
 
 PROFILES = ("power-saver", "balanced", "performance")
 MAX_TEXT = 32768
@@ -380,15 +381,12 @@ def paste_key(key):
 
 
 def pick_palette_image():
-    # Standalone sessions must not need KDE's dialog executable. Keep the
-    # existing Plasma chooser and never retry a cancelled/failed selection.
+    # Standalone uses the shared portal/Zenity picker; keep Plasma's
+    # existing chooser and never retry a cancelled or failed selection.
     if os.environ.get("MARSHMALLOW_STANDALONE") == "1":
-        argv = ["zenity", "--file-selection", "--title=사진에서 색 추천",
-                "--filename=" + str(Path.home()) + "/",
-                "--file-filter=Images | *.png *.jpg *.jpeg *.webp *.bmp *.gif *.PNG *.JPG *.JPEG *.WEBP *.BMP *.GIF"]
-    else:
-        argv = ["kdialog", "--getopenfilename", str(Path.home()),
-                "Images (*.png *.jpg *.jpeg *.webp *.bmp *.gif)"]
+        return image_palette(pick_image("palette"))
+    argv = ["kdialog", "--getopenfilename", str(Path.home()),
+            "Images (*.png *.jpg *.jpeg *.webp *.bmp *.gif)"]
     selected = command(argv, timeout=100).rstrip("\n")
     path = Path(selected)
     if not selected or not path.is_absolute():

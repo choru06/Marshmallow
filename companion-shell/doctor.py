@@ -116,7 +116,7 @@ def session_tools(kind, locker=""):
     if kind == "plasma":
         return OPTIONAL_TOOLS
     replacements = {
-        "image-palette": ("image-palette", "사진 색 추천", ("zenity",), "Zenity와 Python Pillow가 필요합니다."),
+        "image-palette": ("image-palette", "사진 선택 대체 도구", ("zenity",), "실행 중인 XDG FileChooser portal과 PyGObject를 먼저 사용합니다. Zenity는 대체 도구이며 색 추출에는 Python Pillow가 필요합니다."),
         "lock": ("lock", "화면 잠금", ("swaylock",), "swaylock과 compositor의 session-lock 지원을 확인하세요."),
     }
     if kind == "wayland":

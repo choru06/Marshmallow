@@ -982,8 +982,11 @@ Scope {
     }
     Process {
         id: wallpaperPicker
-        // Fixed script, no user input: the first installed chooser wins.
-        command: ["sh", "-c",
+        // Independent sessions use the same explicit portal request as the
+        // palette picker. Keep the legacy Plasma chooser unchanged.
+        command: scene.standaloneMode
+            ? ["python3", "-B", Quickshell.shellPath("portal_picker.py"), "wallpaper"]
+            : ["sh", "-c",
             "if [ \"${MARSHMALLOW_STANDALONE:-}\" != 1 ] && command -v kdialog >/dev/null 2>&1; then exec kdialog --title '바탕화면 사진' --getopenfilename \"$HOME\" "
             + "'image/png image/jpeg image/webp image/gif image/bmp image/svg+xml'; fi; "
             + "if command -v zenity >/dev/null 2>&1; then exec zenity --file-selection --title='바탕화면 사진' "
@@ -991,7 +994,8 @@ Scope {
             + "exit 127"]
         stdout: StdioCollector { id: wallpaperPickerOutput }
         onExited: (code, status) => {
-            const path = String(wallpaperPickerOutput.text || "").split("\n")[0].trim();
+            const output = String(wallpaperPickerOutput.text || "");
+            const path = scene.standaloneMode ? output.replace(/\n$/, "") : output.split("\n")[0].trim();
             scene.wallpaperPicking = false;
             if (code === 0 && path) {
                 scene.theme.setOptions({wallpaperMode: "media", wallpaperMediaPath: path}, "바탕화면 사진을 바꿨습니다.");
