@@ -100,7 +100,7 @@ ShellRoot {
         id: automaticLock
         active: root.standaloneMode && Quickshell.env("MARSHMALLOW_SESSION_CONTROL") !== ""
         source: Quickshell.shellPath("standalone/AutoLockState.qml")
-        Binding { target: automaticLock.item; property: "minutes"; value: palette.autoLockMinutes; when: automaticLock.item !== null }
+        Binding { target: automaticLock.item; property: "minutes"; value: palette.settingsLoaded && palette.settingsWritable ? palette.autoLockMinutes : 0; when: automaticLock.item !== null }
         Binding { target: automaticLock.item; property: "protocolAvailable"; value: !!root.taskMonitor && root.taskMonitor.idleNotifyAvailable === true && Quickshell.screens.length > 0; when: automaticLock.item !== null }
         Binding { target: automaticLock.item; property: "lifecycle"; value: root.taskMonitor ? root.taskMonitor.sessionLifecycle : null; when: automaticLock.item !== null }
         Binding { target: automaticLock.item; property: "inhibited"; value: !!idleChoice.item && idleChoice.item.busy; when: automaticLock.item !== null }

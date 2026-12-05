@@ -1173,6 +1173,9 @@ def auto_lock_context():
 
 
 def auto_lock_request(apply):
+    # An idle observation is time sensitive. Never queue a lock behind a slow
+    # service response; lock only when the preflight completed promptly.
+    deadline = time.monotonic() + 5
     try:
         context, locker, locked = auto_lock_context()
         if not apply:
@@ -1193,6 +1196,8 @@ def auto_lock_request(apply):
                 raise BridgeError("auto-lock-changed", "로그인 세션 또는 잠금 도구가 바뀌었습니다.")
             if locked:
                 return {"requested": False, "alreadyLocked": True}
+            if time.monotonic() >= deadline:
+                raise BridgeError("auto-lock-expired", "자동 잠금 확인 시간이 지났습니다. 다음 유휴 상태에서 다시 확인합니다.")
             lock_standalone(locker=locker, context=context)
             return {"requested": True, "alreadyLocked": False}
         finally:

@@ -31,7 +31,7 @@ var profileKeys = [
 ];
 // Accessibility and behaviour choices. Presets, saved presets and "기본값으로"
 // change the look; they never switch these, which stay the user's own.
-var behaviourKeys = ["textScale", "highContrast", "reduceTransparency", "animationsEnabled", "reducedMotion", "fades", "touchGesturesEnabled", "dockAutoHide", "weatherUnits", "graphicsQuality", "graphicsOnBattery"];
+var behaviourKeys = ["textScale", "highContrast", "reduceTransparency", "animationsEnabled", "reducedMotion", "fades", "touchGesturesEnabled", "dockAutoHide", "weatherUnits", "graphicsQuality", "graphicsOnBattery", "autoLockMinutes"];
 
 function isObject(value) {
     return value !== null && typeof value === "object" && !Array.isArray(value);

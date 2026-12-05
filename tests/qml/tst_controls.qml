@@ -13,6 +13,12 @@ Item {
     Shell.MediaState { id: sharedMedia }
     Standalone.IdleInhibitState { id: idleLease; executable:"fixture-daemon" }
     Component { id: extrasComponent; Shell.SessionExtras {} }
+    Component {
+        id: autoLockFixture
+        Standalone.AutoLockState {
+            monitorSource: Qt.resolvedUrl("AutoLockMonitorFixture.qml")
+        }
+    }
     QtObject { id: clock; property date date: new Date(2026, 11, 2, 18, 30) }
     QtObject {
         id: scene
@@ -28,6 +34,7 @@ Item {
         property var sessionActions: []
         property bool standaloneMode: false
         property var idleInhibit: null
+        property var autoLockState: null
         property var sessionExtras: null
         property int sessionExtrasRequest: 0
         property bool sessionExtrasFocusRequested: false
@@ -107,6 +114,8 @@ Item {
             scene.sessionActions = [];
             scene.standaloneMode = false;
             scene.idleInhibit = null;
+            scene.autoLockState = null;
+            controls.autoLockExpanded = false;
             scene.screenIdleReady=false;
             idleLease.screenAvailable=false;
             const idleWorker=findChild(idleLease,"idleInhibitWorker");
@@ -884,6 +893,58 @@ Item {
             verify(controls.externalStorageMessage.includes("확인하지 못했습니다"));
             controls.infoExpanded = false;
             compare(scene.actions.length,0);
+        }
+        function test_auto_lock_only_attempts_once_per_fresh_idle_period() {
+            const policy = createTemporaryObject(autoLockFixture, root);
+            verify(policy !== null);
+            const local = {active:true,preparingForSleep:false,lockedHint:false};
+            policy.lifecycle = local;
+            policy.protocolAvailable = true;
+            const probe = findChild(policy,"autoLockProbe");
+            const request = findChild(policy,"autoLockRequest");
+            const grace = findChild(policy,"autoLockGrace");
+            tryVerify(() => probe.running);
+            finishRequest(probe,{available:true});
+            verify(policy.available);
+            verify(!policy.watching,"default off");
+            scene.standaloneMode = true;
+            scene.autoLockState = policy;
+            verify(controls.focusControl("autoLockToggle"));
+            verify(!request.running);
+            policy.minutes = 5;
+            tryVerify(() => policy.watching && grace.running);
+            const monitor = findChild(policy,"autoLockMonitorFixture");
+            verify(monitor !== null);
+            compare(monitor.timeout,300);
+            monitor.isIdle = true;
+            verify(!request.running,"old idle cannot immediately lock");
+            grace.triggered();
+            tryVerify(() => request.running);
+            compare(findChild(request,"bridgeWorker").command.slice(-1),["auto-lock"]);
+            finishRequest(request,{requested:true,alreadyLocked:false});
+            verify(!policy.considerLock(),"same idle period never retries");
+            monitor.isIdle = false;
+            monitor.isIdle = true;
+            tryVerify(() => request.running);
+            finishRequest(request,{requested:false,alreadyLocked:true});
+            policy.inhibited = true;
+            verify(!policy.watching);
+            verify(!monitor.enabled);
+            policy.inhibited = false;
+            verify(policy.watching);
+            verify(!policy.gracePassed);
+            verify(!request.running);
+            policy.lifecycle = {active:false,preparingForSleep:false,lockedHint:false};
+            verify(!policy.watching);
+            grace.triggered();
+            verify(!request.running);
+            policy.lifecycle = local;
+            tryVerify(() => probe.running);
+            policy.protocolAvailable = false;
+            finishRequest(probe,{available:true});
+            verify(!policy.available);
+            verify(!request.running);
+            scene.autoLockState = null;
         }
         function test_session_diagnostics_is_on_demand_and_rejects_invalid_reply() {
             scene.standaloneMode=true;

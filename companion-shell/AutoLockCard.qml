@@ -11,6 +11,16 @@ Group {
     readonly property int savedMinutes: typeof theme.autoLockMinutes === "number" ? theme.autoLockMinutes : 0
     readonly property bool saving: theme.optionsSaving === true
     property int selectedMinutes: savedMinutes
+    property bool submitted: false
+    property int submittedMinutes: 0
+    property string saveMessage: ""
+    onSavingChanged: {
+        if (!saving && submitted) {
+            saveMessage = savedMinutes === submittedMinutes ? qsTr("자동 잠금 설정을 저장했습니다.")
+                : qsTr("저장하지 못했습니다. 기존 설정이 유지됩니다.")
+            submitted = false;
+        }
+    }
     onSavedMinutesChanged: selectedMinutes = savedMinutes
     onPolicyChanged: selectedMinutes = savedMinutes
 
@@ -18,7 +28,20 @@ Group {
         if (!policy || saving || policy.busy || selectedMinutes === savedMinutes
                 || !durations.some(row => row.id === selectedMinutes)
                 || (selectedMinutes !== 0 && !policy.available) || theme.settingsWritable !== true) return false;
-        return theme.setOption("autoLockMinutes", selectedMinutes);
+        submittedMinutes = selectedMinutes;
+        submitted = true;
+        saveMessage = "";
+        if (!theme.setOption("autoLockMinutes", selectedMinutes)) {
+            submitted = false;
+            saveMessage = qsTr("저장하지 못했습니다. 기존 설정이 유지됩니다.");
+            return false;
+        }
+        if (!saving && submitted) {
+            saveMessage = savedMinutes === submittedMinutes ? qsTr("자동 잠금 설정을 저장했습니다.")
+                : qsTr("저장하지 못했습니다. 기존 설정이 유지됩니다.");
+            submitted = false;
+        }
+        return true;
     }
     ColumnLayout {
         Layout.fillWidth: true
@@ -35,7 +58,8 @@ Group {
             text: !card.policy ? qsTr("관리형 세션에서만 사용할 수 있습니다.")
                 : card.policy.inhibited && card.savedMinutes > 0 ? qsTr("화면 켜 두기 중에는 잠시 멈춥니다.")
                 : !card.policy.available ? qsTr("잠금 도구 또는 유휴 감지를 사용할 수 없습니다.")
-                : card.policy.watching ? qsTr("자동 잠금 대기 중") : qsTr("자동 잠금 사용 가능")
+                : card.policy.watching ? qsTr("자동 잠금 대기 중")
+                : card.savedMinutes > 0 ? qsTr("자동 잠금 일시 중지") : qsTr("자동 잠금 사용 가능")
         }
         ToolChoice {
             objectName: "autoLockMinutes"
@@ -44,7 +68,7 @@ Group {
             model: card.durations
             currentIndex: Math.max(0, card.durations.findIndex(row => row.id === card.selectedMinutes))
             enabled: !!card.policy && !card.policy.busy && !card.saving && card.theme.settingsWritable === true
-            onActivated: card.selectedMinutes = currentValue
+            onActivated: { card.selectedMinutes = currentValue; card.saveMessage = ""; }
         }
         TouchButton {
             objectName: "autoLockApply"
@@ -63,6 +87,12 @@ Group {
             theme: card.theme
             visible: card.saving
             text: qsTr("설정을 저장하는 중…")
+        }
+        ToolLabel {
+            theme: card.theme
+            visible: card.saveMessage !== ""
+            text: card.saveMessage
+            Accessible.role: Accessible.AlertMessage
         }
         ToolLabel {
             theme: card.theme

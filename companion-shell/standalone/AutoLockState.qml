@@ -38,6 +38,7 @@ Scope {
         return false;
     }
     function resetInterval() {
+        if (!started || !grace) return;
         grace.stop();
         gracePassed = false;
         attempted = false;
@@ -58,7 +59,7 @@ Scope {
         epoch++;
         verified = false;
         message = "";
-        if (started && canProbe) refresh();
+        if (started && canProbe) Qt.callLater(policy.refresh);
     }
     onWatchingChanged: resetInterval()
     onMinutesChanged: resetInterval()
