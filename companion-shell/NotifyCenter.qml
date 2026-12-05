@@ -10,19 +10,16 @@ Scope {
     // Do not disturb: keep notifications in the list but show no popup, except critical ones.
     property bool quiet: false
     readonly property var tracked: server.trackedNotifications.values.slice()
-    // Newest first. An entry its app updated in place moves up with its new time.
-    readonly property var list: {
-        const notes = tracked.filter(note => !note.transient).reverse();
-        const times = arrived;
-        const order = notes.map((note, index) => ({note: note, index: index, at: times[note.id] || 0}));
-        order.sort((a, b) => (b.at - a.at) || (a.index - b.index));
-        return order.map(item => item.note);
-    }
+    // Newest presentation first, including in-place updates.
+    readonly property var list: Policy.historyNewestFirst(tracked, arrivalOrder)
     readonly property int count: list.length
     readonly property int historyLimit: 100
     property var popups: []
     // When each notification arrived, by its ID.
     property var arrived: ({})
+    // Separate the display age from the ordering/confirmation revision.
+    property var arrivalOrder: ({})
+    property double nextArrival: 0
     onQuietChanged: if (quiet) suppressOrdinaryPopups()
     onTrackedChanged: Qt.callLater(pruneHistory)
     function suppressOrdinaryPopups() {
@@ -36,9 +33,10 @@ Scope {
     function pruneHistory() {
         const live = server.trackedNotifications.values.slice();
         popups = popups.filter(note => live.includes(note));
-        for (const note of Policy.expiredHistory(live, popups, historyLimit, NotificationUrgency.Critical))
+        for (const note of Policy.expiredHistory(live, popups, historyLimit, NotificationUrgency.Critical, arrivalOrder))
             note.expire();
         arrived = Policy.retainedTimes(server.trackedNotifications.values, arrived);
+        arrivalOrder = Policy.retainedTimes(server.trackedNotifications.values, arrivalOrder);
     }
     function age(note, now) {
         const since = arrived[note.id];
@@ -53,6 +51,9 @@ Scope {
     // A new notification, or one whose app replaced its text: it becomes the
     // newest entry and pops up again unless do-not-disturb holds it back.
     function present(note) {
+        const order = Object.assign({}, arrivalOrder);
+        order[note.id] = ++nextArrival;
+        arrivalOrder = order;
         const times = Object.assign({}, arrived);
         times[note.id] = Date.now();
         arrived = times;

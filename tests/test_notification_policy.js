@@ -8,6 +8,39 @@ const policy = vm.createContext({});
 const code = fs.readFileSync(path.join(__dirname, '../companion-shell/NotificationPolicy.js'), 'utf8');
 vm.runInContext(code.replace(/^\.pragma library\s*/, ''), policy);
 
+test('retention and display use last presentation order, not original object order or clock time', () => {
+    const notes = Array.from({length: 6}, (_, id) => ({id, urgency: 1}));
+    notes[3].resident = true;
+    notes[4].urgency = 2;
+    notes[5].transient = true;
+    const order = {0: 9, 1: 2, 2: 3, 3: 4, 4: 5, 5: 6};
+    assert.deepEqual(Array.from(policy.expiredHistory(notes, [], 2, 2, order), note => note.id), [1]);
+    assert.deepEqual(Array.from(policy.expiredHistory(notes, [notes[1]], 1, 2, order), note => note.id), [2]);
+    assert.deepEqual(Array.from(policy.historyNewestFirst(notes, order), note => note.id), [0, 4, 3, 2, 1]);
+    assert.deepEqual(Array.from(notes, note => note.id), [0, 1, 2, 3, 4, 5], 'the server order is not mutated');
+    assert.deepEqual(Array.from(policy.historyNewestFirst(notes.slice(0, 3), {}), note => note.id), [2, 1, 0]);
+});
+
+test('bulk clear confirmation is bound to the exact visible notifications and their revisions', () => {
+    const a = {id: 1, summary: 'first'}, b = {id: 2, summary: 'second'}, c = {id: 3};
+    const entries = [{key: '1', app: 'Mail', note: a}, {key: '2', app: 'Chat', note: b}];
+    const order = {1: 10, 2: 11, 3: 12};
+    const all = policy.clearTargets(entries, '', order);
+    const mail = policy.clearTargets(entries, 'Mail', order);
+    assert.equal(mail.length, 1);
+    assert.ok(policy.sameClearTargets(all, policy.clearTargets(entries.slice().reverse(), '', order)));
+    const extra = entries.concat([{key: '3', app: 'Chat', note: c}]);
+    assert.equal(policy.sameClearTargets(all, policy.clearTargets(extra, '', order)), false);
+    assert.ok(policy.sameClearTargets(mail, policy.clearTargets(extra, 'Mail', order)));
+    assert.equal(policy.sameClearTargets(all, policy.clearTargets(entries.slice(1), '', order)), false);
+    assert.equal(policy.sameClearTargets(all, policy.clearTargets(entries, '', {...order, 1: 13})), false);
+    const replaced = [{key: '1', app: 'Mail', note: {...a}}, entries[1]];
+    assert.equal(policy.sameClearTargets(all, policy.clearTargets(replaced, '', order)), false);
+    a.summary = 'updated';
+    assert.equal(policy.sameClearTargets(mail, policy.clearTargets(entries, 'Mail', order)), false);
+    assert.equal(policy.sameClearTargets(mail, all), false);
+});
+
 test('normal history is bounded without expiring resident, critical or visible notifications', () => {
     const notes = Array.from({length: 110}, (_, id) => ({id, urgency: 1}));
     notes[0].resident = true;
