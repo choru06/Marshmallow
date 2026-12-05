@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const load = require('./qml_js_loader.js');
-const { visibleRows, folderChoices, copyValue } = load('RecentFileView.js');
+const { visibleRows, folderChoices, copyValue, extensionOf, extensionChoices } = load('RecentFileView.js');
 const rows = [
     {id: '1', name: 'Zulu.blend', folder: '/home/user/Work', canOpen: true},
     {id: '2', name: 'alpha.txt', folder: '/home/user/work', canOpen: false},
@@ -58,4 +58,34 @@ test('rejects malformed paths, unsafe display characters and unknown copy kinds'
     assert.equal(copyValue(null, 'path'), null);
     assert.equal(copyValue({name: 'a.txt', folder: '/tmp'}, 'url'), null);
     assert.equal(copyValue({name: 42, folder: '/tmp'}, 'name'), null);
+});
+
+
+test('extension uses the last literal dot and ignores case without changing filenames', () => {
+    for (const [name, expected] of [
+        ['Model.BLEND', '.blend'], ['archive.tar.GZ', '.gz'], ['.bashrc', 'none'],
+        ['.config.JSON', '.json'], ['README', 'none'], ['name.', 'none'],
+        ['..hidden', 'none'], ['file．png', 'none'], ['texture.한글', '.한글'],
+        ['file.NONE', '.none'], ['model.blend1', '.blend1'],
+    ]) assert.equal(extensionOf(name), expected, name);
+});
+
+test('extension choices deduplicate and preserve a missing selection on refresh', () => {
+    const samples = [{name:'a.PNG'}, {name:'b.png'}, {name:'.env'}, {name:'x.txt'}];
+    assert.deepEqual(ids(extensionChoices(samples, '')), ['', '.png', '.txt', 'none']);
+    assert.deepEqual(ids(extensionChoices([], '.blend')), ['', '.blend']);
+    assert.deepEqual(ids(extensionChoices([], 'none')), ['', 'none']);
+    assert.deepEqual(ids(extensionChoices([], '')), ['']);
+});
+
+test('extension filters compose with folder search and sort, preserving row identity', () => {
+    const more = rows.concat([{id:'5', name:'.env', folder:'/home/user/Work', canOpen:false},
+        {id:'6', name:'other.BLEND1', folder:'/home/user/Work', canOpen:true}]);
+    assert.deepEqual(ids(visibleRows(more, 'work', '/home/user/Work', 'name', '.blend')), ['3','1']);
+    assert.deepEqual(ids(visibleRows(more, '', '/home/user/Work', 'recent', 'none')), ['5']);
+    assert.deepEqual(ids(visibleRows(more, '', '', 'recent', '.blend1')), ['6']);
+    assert.deepEqual(ids(visibleRows(more, '', '', 'recent', '.missing')), []);
+    assert.equal(visibleRows(more, '', '', 'recent', 'none')[0], more[4]);
+    assert.equal(visibleRows(more, '', '', 'recent', 'none')[0].canOpen, false);
+    assert.deepEqual(ids(more), ['1','2','3','4','5','6']);
 });

@@ -241,6 +241,49 @@ Item {
             card.copyRecord(key, "path");
             compare(copied, "/script.sh");
         }
+        function test_extension_filter_composes_and_preserves_selection() {
+            card.requested = true;
+            const first = {id: key, name: "Model.BLEND", folder: "/home/user/Work", canOpen: true};
+            const second = {id: "b".repeat(64), name: "texture.png", folder: "/home/user/Work", canOpen: true};
+            const third = {id: "c".repeat(64), name: ".env", folder: "/home/user/Other", canOpen: false};
+            reply({ok:true,value:{rows:[first,second,third]}});
+            tryCompare(card, "busy", false);
+            const serial = request.serial;
+            const choice = findChild(card, "recentFilesExtensionFilter");
+            tryVerify(() => choice.width >= 48 && choice.height >= 48);
+            choice.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            tryCompare(card, "selectedExtension", ".blend");
+            compare(card.shownRows.map(item => item.id), [first.id]);
+            const search = findChild(card, "recentFilesSearch");
+            search.text = "work model";
+            compare(card.shownRows.map(item => item.id), [first.id]);
+            search.text = "";
+            card.copyRecord(second.id, "path");
+            card.select(second.id, "file");
+            compare(copied, "");
+            compare(request.serial, serial);
+            card.refresh();
+            reply({ok:true,value:{rows:[second,third]}});
+            tryCompare(card, "busy", false);
+            compare(card.selectedExtension, ".blend");
+            compare(choice.currentValue, ".blend");
+            compare(card.shownRows.length, 0);
+            choice.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            tryCompare(card, "selectedExtension", ".png");
+            compare(card.shownRows.map(item => item.id), [second.id]);
+            keyClick(Qt.Key_Down);
+            tryCompare(card, "selectedExtension", "none");
+            compare(card.shownRows.map(item => item.id), [third.id]);
+            card.select(third.id, "file");
+            verify(!card.busy);
+            card.copyRecord(third.id, "path");
+            compare(copied, "/home/user/Other/.env");
+            card.requested = false;
+            compare(card.selectedExtension, "");
+            compare(card.shownRows.length, 0);
+        }
         function test_rejects_invalid_rows_and_nonlocal_reply() {
             card.requested = true;
             reply({ok:true,value:{rows:[row(true),row(true)]}});
