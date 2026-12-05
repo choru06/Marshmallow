@@ -343,6 +343,7 @@ Item {
             compare(scene.launched.running, "firefox");
         }
         function test_shortcuts_pages_show_every_pin_without_growing_card() {
+            failOnWarning(/Model size of .* is less than 0/);
             const original = DesktopEntries.applications;
             const entries = Array.from({length: 8}, (_, i) => ({
                 id: "test-pinned-" + i, name: "Test App " + i, keywords: [], categories: []

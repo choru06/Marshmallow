@@ -117,7 +117,9 @@ ColumnLayout {
         // Empty grid columns otherwise collapse on a short final page.
         // Reserve only the unused app slots, without adding focusable items.
         Repeater {
-            model: widget.pageCount > 1 ? widget.pageSize - widget.entries.length : 0
+            // QML can evaluate pageSize before entries has caught up during
+            // a compact-mode or pin-count transition. Never create a negative model.
+            model: widget.pageCount > 1 ? Math.max(0, widget.pageSize - widget.entries.length) : 0
             Item {
                 Layout.minimumWidth: 48
                 Layout.preferredWidth: 48
