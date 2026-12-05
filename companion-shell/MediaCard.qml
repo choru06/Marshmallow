@@ -159,14 +159,17 @@ Rectangle {
         GridLayout {
             id: queueControls
             Layout.fillWidth: true
-            visible: shuffleButton.visible || repeatButton.visible
-            columns: content.width < 300 || card.theme.typeScale.control > 18 ? 1 : 2
+            visible: shuffleButton.available || repeatButton.available
+            columns: !shuffleButton.available || !repeatButton.available
+                || content.width < 300 || card.theme.typeScale.control > 18 ? 1 : 2
             columnSpacing: 8
             rowSpacing: 4
             // Capture the player revision and observed setting at press, so a
             // player switch/restart or external change cannot redirect a tap.
             component QueueButton: TouchButton {
                 required property var observed
+                required property bool available
+                visible: available
                 property int pressedRevision: -1
                 property var pressedValue: null
                 property var pressedPlayback: null
@@ -199,7 +202,7 @@ Rectangle {
                 id: shuffleButton
                 objectName: "mediaCardShuffle"
                 observed: card.playback.shuffleValue
-                visible: card.present && typeof observed === "boolean"
+                available: card.present && typeof observed === "boolean"
                     && typeof card.playback.changeShuffle === "function"
                 accent: observed === true
                 text: observed === true ? "셔플 켜짐" : "셔플 꺼짐"
@@ -214,7 +217,7 @@ Rectangle {
                 id: repeatButton
                 objectName: "mediaCardRepeat"
                 observed: card.playback.loopMode
-                visible: card.present && ["none", "playlist", "track"].includes(observed)
+                available: card.present && ["none", "playlist", "track"].includes(observed)
                     && typeof card.playback.changeLoop === "function"
                 accent: observed === "playlist" || observed === "track"
                 text: observed === "playlist" ? "전체 반복" : observed === "track" ? "한 곡 반복" : "반복 꺼짐"
