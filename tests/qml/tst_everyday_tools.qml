@@ -326,6 +326,47 @@ Item {
             typeInto("colorForeground", "oops");
             compare(notice.visible, false);
         }
+        function test_color_contrast_suggestion_applies_in_every_input_mode_data() {
+            return [{tag: "hex", mode: 0}, {tag: "rgb", mode: 1}, {tag: "hsl", mode: 2}];
+        }
+        function test_color_contrast_suggestion_applies_in_every_input_mode(row) {
+            create(toolsComponent, {width: 300, height: 320});
+            click(child("toolTab_color"));
+            typeInto("colorForeground", "#777");
+            typeInto("colorBackground", "#fff");
+            selectColorMode(row.mode);
+            const notice = child("colorContrastSuggestion");
+            const apply = child("applyColorContrastSuggestion");
+            verify(notice.visible);
+            verify(notice.text.includes("#767676") && notice.text.includes("4.54:1"));
+            verify(child("colorSourceCodes").text.startsWith("#777777"), "recommendation must not silently change the color");
+            apply.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => fullyVisible(apply));
+            verify(apply.width >= 48 && apply.height >= 48);
+            keyClick(Qt.Key_Return);
+            verify(child("colorSourceCodes").text.startsWith("#767676"));
+            verify(child("colorContrastLevels").text.includes("일반 글자 AA 충족"));
+            compare(child("colorMode").currentIndex, row.mode);
+            compare(child("colorBackground").text, "#fff", "the background stays exactly as typed");
+            compare(child("colorOpacity").text, "100");
+            verify(!apply.visible);
+            tryVerify(() => child(["colorForeground", "colorRed", "colorHue"][row.mode]).activeFocus);
+        }
+        function test_color_contrast_suggestion_does_not_change_opacity_or_fake_a_pass() {
+            create(toolsComponent);
+            click(child("toolTab_color"));
+            typeInto("colorForeground", "#000"); typeInto("colorBackground", "#fff");
+            typeInto("colorOpacity", "50");
+            const notice = child("colorContrastSuggestion");
+            const apply = child("applyColorContrastSuggestion");
+            verify(notice.visible && notice.text.includes("불투명도를 높여"));
+            verify(!apply.visible);
+            compare(child("colorOpacity").text, "50");
+            typeInto("colorOpacity", "100");
+            verify(!notice.visible);
+            typeInto("colorForeground", "oops");
+            verify(!notice.visible && !apply.visible);
+        }
         function test_color_hsl_narrow_short_keyboard_reaches_composite_copy() {
             create(toolsComponent, {width: 300, height: 140});
             click(child("toolTab_color"));

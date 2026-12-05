@@ -329,6 +329,42 @@ test("rounded contrast boundaries disclose why the displayed target still fails"
     assert.equal(math.contrast("#777", "#fff").roundedBoundary, 0);
     assert.equal(math.contrast("#000", "#fff").roundedBoundary, 0);
 });
+test("AA suggestion corrects the exact threshold and leaves passing colors unchanged", () => {
+    assert.equal(math.suggestContrast("#777", "#fff", 100).hex, "#767676");
+    assert.equal(math.suggestContrast("#008580", "#fff", 100).hex, "#00847F");
+    const valid = math.suggestContrast("#888", "#000", 100);
+    assert.equal(valid.changed, false); assert.equal(valid.hex, "#888888");
+    for (const args of [["#000", "#fff", 50], ["#123456", "#fedcba", 0],
+        ["oops", "#fff", 100], ["#000", "oops", 100], ["#000", "#fff", 101]])
+        assert.equal(math.suggestContrast(...args).ok, false);
+});
+test("AA suggestion agrees with exhaustive two-path search at the same opacity", () => {
+    const palette = ["#000", "#fff", "#777", "#008580", "#FF8888", "#123456", "#FEDCBA", "#808080"];
+    for (const front of palette) for (const back of palette) for (const opacity of [0, 50, 80, 100]) {
+        const original = math.color(front);
+        const suggestion = math.suggestContrast(front, back, opacity);
+        if (math.contrast(front, back, opacity).aa) {
+            assert.equal(suggestion.changed, false);
+            assert.equal(suggestion.hex, original.hex);
+            continue;
+        }
+        let best = null;
+        for (const end of [0, 255]) for (let step = 1; step <= 255; step++) {
+            const shade = math.rgbColor(...original.rgb.map(channel => Math.round(channel + (end - channel) * step / 255)));
+            if (!math.contrast(shade.hex, back, opacity).aa) continue;
+            const distance = shade.rgb.reduce((sum, channel, i) => sum + (channel - original.rgb[i]) ** 2, 0);
+            if (!best || distance < best.distance) best = {hex: shade.hex, distance};
+            break;
+        }
+        assert.equal(suggestion.ok, !!best, [front, back, opacity].join(" "));
+        if (best) {
+            assert.equal(suggestion.hex, best.hex);
+            assert.equal(suggestion.changed, true);
+            assert.ok(math.contrast(suggestion.hex, back, opacity).aa);
+            assert.equal(math.hslColor(...math.color(suggestion.hex).hsl.map(math.format)).hex, suggestion.hex);
+        }
+    }
+});
 test("resize reports a readable scale percentage", () => {
     assert.equal(math.resize("1920", "1080", "1280", "width").scale, "66.67");
     assert.equal(math.resize("100", "100", "250", "width").scale, "250");
