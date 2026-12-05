@@ -459,6 +459,10 @@ Item {
             compare(label.text, "D-Day");
             clock.date = new Date(2026, 11, 4, 0, 0);
             compare(label.text, "D+1");
+            theme.ddayTitle = "수능";
+            theme.ddayDate = "2026-12-24";
+            compare(findChild(button, "widgetDdayDetail").text, "2026년 12월 24일 목요일 · 약 3주 남음");
+            verify(button.label.startsWith("수능까지 20일 남았습니다"));
             theme.ddayDate = "2026-02-31";
             compare(label.text, "");
             compare(label.font.family, theme.fontFamily);

@@ -64,7 +64,7 @@ for tool in qs python3 busctl; do
     command -v "$tool" >/dev/null || fail "필수 명령을 찾을 수 없습니다: $tool"
 done
 python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' || fail 'Python 3.9 이상이 필요합니다.'
-for file in DdayWidget.qml HabitWidget.qml ShortcutsWidget.qml SystemWidget.qml SystemMetrics.qml SystemMetrics.js SystemMetricFeed.js \
+for file in DdayWidget.qml DdayText.js HabitWidget.qml ShortcutsWidget.qml SystemWidget.qml SystemMetrics.qml SystemMetrics.js SystemMetricFeed.js \
             standalone/NativeSwitcher.qml standalone/NativeWallpaper.qml standalone/NativeWallpaperSettings.qml \
             templates/DisclosureSection.qml templates/EmptyStateCard.qml templates/InlineConfirmBar.qml templates/MarshmallowSection.qml templates/ScreenPageTemplate.qml templates/StatusChip.qml \
             icons/calendar.svg icons/clipboard.svg icons/cpu.svg icons/heart.svg icons/memo.svg icons/remote.svg icons/sparkle.svg icons/tasks.svg icons/tools.svg icons/volume-mute.svg icons/weather.svg \
