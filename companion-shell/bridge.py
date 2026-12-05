@@ -15,6 +15,7 @@ import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 
@@ -872,6 +873,44 @@ def suspend_context():
     return context if can_power(context, "Suspend") else None
 
 
+SWAYLOCK_READY_TIMEOUT = 8
+
+
+def start_swaylock_for_suspend(executable, background="f9eef1", ring="a64368"):
+    """Wait for the actual lock notification and retain the foreground child."""
+    try:
+        background, ring = lock_color(background), lock_color(ring)
+        # Use an anonymous regular file, not a pipe: a late readiness write
+        # after helper timeout must not cause SIGPIPE in a possible live locker.
+        with tempfile.TemporaryFile() as ready:
+            fd = ready.fileno()
+            # Ignore config for this transaction so it cannot enable daemonize
+            # or override the readiness FD. Manual lock keeps its usual config.
+            child = subprocess.Popen([executable, "--config", "/dev/null", "--ready-fd", str(fd),
+                                      "--color", background, "--ring-color", ring],
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL, start_new_session=True, pass_fds=(fd,))
+            deadline = time.monotonic() + SWAYLOCK_READY_TIMEOUT
+            while True:
+                if child.poll() is not None:
+                    raise BridgeError("lock-unconfirmed", "잠금 도구가 준비 신호를 보내기 전에 종료했습니다.")
+                signal_bytes = os.pread(fd, 2, 0)
+                if signal_bytes:
+                    if signal_bytes == b"\n" and child.poll() is None:
+                        return child
+                    raise BridgeError("lock-unconfirmed", "잠금 준비 신호를 확인하지 못했습니다.")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise BridgeError("lock-unconfirmed", "잠금 준비 시간이 초과되었습니다. 잠금은 유지될 수 있습니다.")
+                time.sleep(min(0.05, remaining))
+    except BridgeError:
+        raise
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise BridgeError("lock-unconfirmed", "잠금 도구의 준비 신호를 확인하지 못했습니다.") from error
+    # Never terminate an uncertain or confirmed locker just to recover an
+    # error: the compositor may already have locked the session.
+
+
 def lock_and_suspend(*colors):
     # Recheck the session and locker when the user confirms.
     locker = standalone_locker()
@@ -888,13 +927,19 @@ def lock_and_suspend(*colors):
             if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid() or metadata.st_nlink != 1 or metadata.st_mode & 0o077:
                 raise ValueError("invalid suspend lock")
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            # lock_standalone waits for swaylock or a positive GetActive.
-            # Recheck the actual local session and unique logind owner after lock.
-            lock_standalone(*colors, locker=locker, context=context)
+            # Keep the exact swaylock child alive through the final recheck.
+            # For KWin retain the pinned ScreenSaver identity instead.
+            lock_process = None
+            if locker[0] == "swaylock":
+                lock_process = start_swaylock_for_suspend(locker[1], *colors)
+            else:
+                lock_standalone(*colors, locker=locker, context=context)
             if not managed_session_request("probe") or suspend_context() != context:
                 raise BridgeError("suspend-unavailable", "잠금 이후 세션 또는 절전 권한이 변경되었습니다.")
             if locker[0] == "kwin" and not screensaver_confirmed(locker[1], context):
                 raise BridgeError("suspend-unconfirmed", "절전 직전에 현재 세션의 잠금 상태를 확인하지 못했습니다.")
+            if lock_process is not None and lock_process.poll() is not None:
+                raise BridgeError("suspend-unconfirmed", "절전 직전에 잠금 도구가 종료되었습니다.")
             owner, _ = context
             output(["busctl", "--system", "--allow-interactive-authorization=no", "--auto-start=no", "call", owner, LOGIN1_PATH, LOGIN1_MANAGER, "Suspend", "b", "false"], timeout=10)
         finally:

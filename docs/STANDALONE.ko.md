@@ -143,7 +143,7 @@ Wayfire list-methods의 실제 객체 응답(`{"methods":[...]}`)을 검증하�
 
 ## 독립 세션 잠금
 
-KWin에서는 이미 실행 중인 org.freedesktop.ScreenSaver 서비스의 D-Bus 고유 소유자와 PID를 확인하고 logind에서 현재 활성 로컬 로그인 세션에 속하는 경우만 사용한다. 고유 소유자에 직접 Lock/GetActive를 호출하며 절전 직전 소유자·세션·GetActive를 다시 확인한다. 사용자 systemd 서비스 등 세션 소속을 확인할 수 없는 잠금 서비스는 자동 사용하지 않는다(지원되는 세션에서 명시적으로 swaylock 선택 가능). 이는 관측 기반 확인이며 마지막 확인과 절전 사이의 경합을 원자적으로 막지는 못한다. Wayfire/Labwc/Hyprland/Niri는 swaylock이 설치돼 있으면 --daemonize로 잠금을 요청한다(ext-session-lock-v1 실제 지원 필요). MARSHMALLOW_LOCKER=swaylock으로 명시 선택 가능하나 세션에서 반드시 테스트한다. 임의 명령 문자열, 가짜 QML 잠금 화면, 자동 로그아웃/재부팅/종료를 제공하지 않는다. 잠금은 실제 장치에서 외부 화면/절전 복귀/PAM 인증까지 검증해야 하며 capability는 설치 가능성만 의미한다.
+KWin에서는 이미 실행 중인 org.freedesktop.ScreenSaver 서비스의 D-Bus 고유 소유자와 PID를 확인하고 logind에서 현재 활성 로컬 로그인 세션에 속하는 경우만 사용한다. 고유 소유자에 직접 Lock/GetActive를 호출하며 절전 직전 소유자·세션·GetActive를 다시 확인한다. 사용자 systemd 서비스 등 세션 소속을 확인할 수 없는 잠금 서비스는 자동 사용하지 않는다(지원되는 세션에서 명시적으로 swaylock 선택 가능). 이는 관측 기반 확인이며 마지막 확인과 절전 사이의 경합을 원자적으로 막지는 못한다. Wayfire/Labwc/Hyprland/Niri는 swaylock이 설치돼 있으면 일반 잠금에서 --daemonize로 잠금을 요청한다(ext-session-lock-v1 실제 지원 필요). MARSHMALLOW_LOCKER=swaylock으로 명시 선택 가능하나 세션에서 반드시 테스트한다. 임의 명령 문자열, 가짜 QML 잠금 화면, 자동 로그아웃/재부팅/종료를 제공하지 않는다. 잠금은 실제 장치에서 외부 화면/절전 복귀/PAM 인증까지 검증해야 하며 capability는 설치 가능성만 의미한다.
 
 KWin 독립 세션에서 기존 PairingPanel을 재활용한다. KWin Scripting D-Bus 및 dbus-python/PyGObject 의존성이 확인된 경우만 두 창 나란히 UI를 제공한다. KWin 버전별 출력/데스크톱 API, 창 크기 승인, 복원/rollback 경로의 실제 검증이 필요하다. 기존 KDE 단축키 호출은 독립 모드에서 계속 차단한다.
 
@@ -191,3 +191,9 @@ The resident system-bus thread accepts bounded, typed device-action requests for
     MARSHMALLOW_STANDALONE=1 MARSHMALLOW_COMPOSITOR=niri sh companion-shell/start.sh --doctor
 
 독립 사진 색 추천과 배경 사진 선택에는 선택형 Zenity를 사용한다. 사진 색 추출에는 Pillow도 필요하다. Plasma의 KDialog 경로는 유지하며, 독립 실행 실패 알림은 notify-send 또는 stderr를 사용한다. 실제 비-Plasma Wayland에서 파일 선택 창의 포커스 및 창 배치는 별도 검증해야 한다.
+
+### swaylock 잠금 후 절전
+
+절전 트랜잭션에서는 swaylock의 `--ready-fd`에 개행이 기록될 때까지 최대 8초 기다리고 직접 시작한 foreground 프로세스를 유지한다. 세션·절전 권한을 다시 검사한 뒤 그 프로세스가 살아 있을 때만 Suspend를 요청한다. 준비 신호가 없거나 지원되지 않는 구버전, 잘못된 신호, 조기 종료, 세션 변경은 절전을 거절한다. 사용자 config의 daemonize나 ready-fd 설정이 프로세스 추적을 깨뜨리지 않도록 이 트랜잭션에서만 `--config /dev/null`과 셸의 잠금 색을 사용한다. 일반 잠금의 설정은 변경하지 않는다. 실패해도 잠금이 이미 완료됐을 수 있으므로 잠금 프로세스를 강제 종료하지 않는다. 이 방식은 마지막 프로세스 생존 확인과 시스템 절전 사이를 원자적으로 보장하지 않으며, 실제 compositor의 잠금/절전 복귀는 실기기 검증이 필요하다.
+
+참고: https://man.archlinux.org/man/swaylock.1
