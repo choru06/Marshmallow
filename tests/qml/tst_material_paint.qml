@@ -79,6 +79,60 @@ Item {
             const finish = findChild(surface, "materialFinish");
             compare(finish.width, 420);
         }
+        function test_graphics_quality_reduces_raster_work_and_restores_appearance() {
+            const surface = make();
+            const finish = findChild(surface, "materialFinish");
+            const shadow = findChild(surface, "shadowRaster");
+            verify(shadow !== null);
+            compare(config.graphicsQuality, "balanced");
+            const originalColor = surface.color;
+            config.applyOptions({graphicsQuality: "simple"});
+            compare(finish.visible, false);
+            compare(shadow.visible, false);
+            compare(surface.color, originalColor);
+            compare(config.animationsEnabled, true);
+            const oldFinish = finish.width, oldShadow = shadow.width;
+            surface.width += 50;
+            wait(50);
+            compare(finish.width, oldFinish);
+            compare(shadow.width, oldShadow);
+            config.applyOptions({graphicsQuality: "detail"});
+            tryCompare(finish, "visible", true);
+            tryCompare(shadow, "visible", true);
+            tryCompare(finish, "width", surface.width);
+            compare(finish.throttleAboveMs, 8);
+            compare(shadow.throttleAboveMs, 8);
+            config.applyOptions({graphicsQuality: "balanced"});
+            compare(finish.throttleAboveMs, 4);
+        }
+
+        function test_optional_battery_mode_uses_simple_rendering_then_restores_chosen_quality() {
+            const surface = make();
+            const finish = findChild(surface, "materialFinish");
+            config.applyOptions({graphicsQuality: "detail", graphicsOnBattery: true});
+            compare(finish.visible, true);
+            config.onBatteryPower = true;
+            compare(finish.visible, false);
+            compare(config.graphicsQuality, "detail");
+            config.onBatteryPower = false;
+            tryCompare(finish, "visible", true);
+            compare(finish.throttleAboveMs, 8);
+        }
+
+        function test_hidden_finish_does_not_resize_its_raster_until_shown() {
+            const surface = make();
+            const finish = findChild(surface, "materialFinish");
+            const oldWidth = finish.width;
+            surface.preserveContentColor = true;
+            compare(finish.visible, false);
+            for (let i = 0; i < 20; ++i) surface.width = 220 + i;
+            wait(100);
+            compare(finish.width, oldWidth);
+            surface.preserveContentColor = false;
+            tryCompare(finish, "width", surface.width);
+            compare(finish.visible, true);
+        }
+
         function test_shadow_cache_tracks_padding_after_throttled_resize() {
             const surface = make();
             let shadow = null;

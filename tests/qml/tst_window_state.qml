@@ -48,6 +48,19 @@ Item {
             compare(second.activeAppId, "org.kde.dolphin");
         }
 
+        function test_output_selection_handles_rotation_negative_origins_and_removal() {
+            const landscape = {name: "main", x: -1920, y: 0, width: 1920, height: 1080};
+            const portrait = {name: "tablet", x: 0, y: -200, width: 800, height: 1280};
+            const bounds = Qt.rect(40, 10, 700, 900);
+            compare(Logic.outputAt(bounds, [landscape, portrait]), "tablet");
+            compare(Logic.outputAt(Qt.rect(-100, 0, 200, 200), [landscape, portrait]), "tablet");
+            compare(Logic.outputAt(Qt.rect(-1900, 10, 1000, 500), [landscape, portrait]), "main");
+            compare(Logic.outputAt(bounds, [landscape, null]), "", "unplugged output is not selected");
+            compare(Logic.outputAt(bounds, [{name: "tablet", x: 0, y: 0, width: 1280, height: 800}]), "tablet");
+            compare(Logic.outputAt(Qt.rect(0, 0, 0, 0), [portrait]), "");
+            compare(Logic.outputAt(Qt.rect(700, 1000, 500, 500), [portrait]), "tablet", "overlap fallback");
+        }
+
         function test_parse_rejects_unusable_lines() {
             compare(Logic.parseLine("not json"), null);
             compare(Logic.parseLine("[]"), null);
@@ -126,6 +139,18 @@ Item {
             verify(second.expanded && second.fullscreen);
             root.say(root.line({"HDMI-A-1": {maximized: false, fullscreen: false, windows: 1}}));
             verify(!second.expanded, "KWin's report replaces the fallback as soon as it returns");
+        }
+
+        function test_retry_stays_available_after_long_kwin_outage() {
+            root.feed.failures = 50;
+            root.feed.helper.running = false;
+            verify(root.feed.retry.running);
+            compare(root.feed.retry.interval, 60000);
+            root.feed.retry.stop();
+            root.feed.helper.running = true;
+            root.say(root.line({}));
+            compare(root.feed.failures, 0);
+            compare(root.feed.retry.interval, 1500);
         }
 
         function test_invalid_report_clears_stale_state() {

@@ -77,7 +77,12 @@ Scope {
             && snapshotFields[key](snapshot[key]));
     }
     function accept(snapshot, full) {
-        const next = Object.assign({}, full ? {} : value || {}, snapshot);
+        const next = Object.assign({}, full ? {} : value || {});
+        // Keep forward compatibility without copying unexpected helper keys
+        // (including __proto__) into the shared state.
+        for (const key of Object.keys(snapshotFields)) {
+            if (Object.prototype.hasOwnProperty.call(snapshot, key)) next[key] = snapshot[key];
+        }
         // Periodic status omits on-demand fields. Keep them available while a
         // drawer is open and on the next open while its refresh is in flight.
         if (full && value) {

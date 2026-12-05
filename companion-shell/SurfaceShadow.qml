@@ -10,6 +10,7 @@ Item {
     property real strength: theme && typeof theme.shadowStrength === "number" && isFinite(theme.shadowStrength) ? Math.max(0, Math.min(100, theme.shadowStrength)) / 100 : 1
     property bool dark: false
     readonly property color tone: dark ? "#09060a" : "#51313c"
+    readonly property string graphics: theme ? (theme.effectiveGraphicsQuality || theme.graphicsQuality || "balanced") : "balanced"
     // Keep the surrounding layer geometry steady during a press animation.
     readonly property int padding: Math.ceil((Design.elevation.panel.blur + Design.elevation.panel.y)
                                              * Math.max(1, Math.min(1.5, depth) * 2 - 1)) + 1
@@ -22,6 +23,7 @@ Item {
     Canvas {
         id: raster
         objectName: "shadowRaster"
+        visible: shadow.graphics !== "simple"
         antialiasing: true
         // Qt repaints a Canvas on every geometry change. A shadow that paints
         // quickly follows every frame of a resize; a costly one (a sheet's)
@@ -46,19 +48,28 @@ Item {
         // costly raster follows at most every 90 ms, and once more at the final size.
         property bool resizePending: false
         property real paintMs: 0
-        property real throttleAboveMs: 4
+        property real throttleAboveMs: shadow.graphics === "detail" ? 8 : 4
         property double paintStarted: 0
         onPainted: paintMs = Date.now() - paintStarted
         function resized() {
+            if (!visible) return;
             if (resizePaint.running) { resizePending = true; return; }
             syncRaster();
             if (paintMs > throttleAboveMs) resizePaint.start();
         }
         Timer {
             id: resizePaint
-            interval: 90
+            interval: shadow.graphics === "detail" ? 60 : 90
             onTriggered: if (raster.resizePending) { raster.resizePending = false; raster.syncRaster(); restart(); }
         }
+        onVisibleChanged: {
+            if (visible) syncRaster();
+            else {
+                resizePaint.stop();
+                resizePending = false;
+            }
+        }
+        Component.onCompleted: if (visible) syncRaster()
         Connections {
             target: shadow
             function onWidthChanged() { raster.resized(); }
@@ -78,7 +89,7 @@ Item {
             const bodyWidth = raster.rasterSize.width - 2 * padding;
             const bodyHeight = raster.rasterSize.height - 2 * padding;
             const elevation = shadow.paintedDepth;
-            if (bodyWidth <= 0 || bodyHeight <= 0 || elevation === 0 || shadow.strength <= 0) return;
+            if (!visible || bodyWidth <= 0 || bodyHeight <= 0 || elevation === 0 || shadow.strength <= 0) return;
             // The three elevations share one raster path so a pressed control can
             // interpolate without a shader or a second copy of its contents.
             let low, high, t;

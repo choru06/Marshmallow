@@ -53,7 +53,7 @@ class DoctorTests(unittest.TestCase):
 
         self.patched(Path, "stat", autospec=True, side_effect=stat_fixture)
         self.env = {"WAYLAND_DISPLAY": "wayland-test", "XDG_RUNTIME_DIR": str(self.root)}
-        self.which = self.patched(doctor.shutil, "which", side_effect=lambda name: "/usr/bin/" + name)
+        self.which = self.patched(doctor.shutil, "which", side_effect=lambda name, **_: "/usr/bin/" + name)
         self.owner = self.patched(doctor, "service_owner", return_value=True)
         self.modules = self.patched(doctor, "module_available", return_value=True)
 
@@ -78,7 +78,7 @@ class DoctorTests(unittest.TestCase):
         self.assertEqual(json.loads(json.dumps(report)), report)
 
     def test_collects_all_missing_prerequisites_without_early_exit(self):
-        self.which.side_effect = lambda _: None
+        self.which.side_effect = lambda *_, **__: None
         self.env = {}
         (self.shell / "Surface.qml").unlink()
         (self.shell / "ColorTool.qml").unlink()
@@ -93,7 +93,7 @@ class DoctorTests(unittest.TestCase):
         self.assertFalse(report["ok"])
 
     def test_optional_tools_fonts_modules_do_not_block_startup_prerequisites(self):
-        self.which.side_effect = lambda name: "/usr/bin/" + name if name in ("qs", "busctl") else None
+        self.which.side_effect = lambda name, **_: "/usr/bin/" + name if name in ("qs", "busctl") else None
         self.modules.return_value = False
         (self.shell.parent / "typography/SUIT-Variable.ttf").unlink()
         report = self.report()
@@ -118,7 +118,7 @@ class DoctorTests(unittest.TestCase):
         secret = "private-account-and-network"
         self.env.update(HOME="/home/" + secret, DBUS_SESSION_BUS_ADDRESS=secret,
                         XDG_CURRENT_DESKTOP=secret, USER=secret)
-        self.which.side_effect = lambda name: "/home/" + secret + "/bin/" + name
+        self.which.side_effect = lambda name, **_: "/home/" + secret + "/bin/" + name
         self.owner.return_value = None
         report = self.report()
         for output in (json.dumps(report), doctor.render(report)):
@@ -134,6 +134,14 @@ class DoctorTests(unittest.TestCase):
                     {"WAYLAND_DISPLAY": str(regular)}, {"WAYLAND_DISPLAY": "/missing/socket"},
                     {"WAYLAND_DISPLAY": "\0", "XDG_RUNTIME_DIR": str(self.root)}):
             self.assertFalse(doctor.wayland_socket(env), env)
+
+    def test_explicit_environment_path_and_optional_image_copy(self):
+        self.env["PATH"] = "/fixture/bin"
+        self.which.side_effect = lambda name, **kw: None if name == "wl-copy" else "/fixture/bin/" + name
+        report = self.report()
+        self.assertTrue(report["ok"])
+        self.assertEqual(self.item(report, "feature-copy-image")["status"], "warn")
+        self.assertTrue(all(call.kwargs.get("path") == self.env["PATH"] for call in self.which.call_args_list))
 
     def test_readability_error_is_reported_without_throwing(self):
         self.patched(doctor.os, "access", return_value=False)

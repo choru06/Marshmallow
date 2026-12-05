@@ -232,15 +232,15 @@ Scope {
         levelRest.restart();
     }
     Connections {
-        target: battery.item
+        target: scene.batteryState
         ignoreUnknownSignals: true
         function onLowChanged() {
-            if (scene.levelArmed && battery.item.low)
-                scene.showNotice("배터리 " + battery.item.percent + "% · 충전기를 연결하세요");
+            if (scene.levelArmed && scene.batteryState.low)
+                scene.showNotice("배터리 " + scene.batteryState.percent + "% · 충전기를 연결하세요");
         }
         function onPluggedChanged() {
-            if (scene.levelArmed && battery.item.present)
-                scene.showNotice(battery.item.plugged ? "전원 연결 · " + battery.item.percent + "%" : "배터리 사용 · " + battery.item.percent + "%");
+            if (scene.levelArmed && scene.batteryState.present)
+                scene.showNotice(scene.batteryState.plugged ? "전원 연결 · " + scene.batteryState.percent + "%" : "배터리 사용 · " + scene.batteryState.percent + "%");
         }
     }
     onLiveFullscreenChanged: syncWindowState()
@@ -327,8 +327,12 @@ Scope {
         }
         pinnedLauncher.launch(row.entry, scene.theme.styleApps, scene.theme.flavour);
     }
-    Loader { id: battery; source: Qt.resolvedUrl("BatteryState.qml") }
-    readonly property bool charging: battery.item !== null && battery.item.present === true && battery.item.plugged === true
+    // The root supplies one shared monitor; an independently created scene
+    // can still monitor its own optional battery.
+    property var sharedBattery: undefined
+    Loader { id: battery; active: scene.sharedBattery === undefined; source: Qt.resolvedUrl("BatteryState.qml") }
+    readonly property var batteryState: sharedBattery === undefined ? battery.item : sharedBattery
+    readonly property bool charging: scene.batteryState !== null && scene.batteryState.present === true && scene.batteryState.plugged === true
     property string windowMessage: ""
     property string actionMessage: ""
     readonly property string helper: Quickshell.shellPath("bridge.py")
@@ -1174,7 +1178,7 @@ Scope {
                     Layout.preferredHeight: 16
                 }
                 RowLayout {
-                    visible: battery.item !== null && battery.item.present === true
+                    visible: scene.batteryState !== null && scene.batteryState.present === true
                     spacing: 4
                     ShellGlyph {
                         theme: scene.theme
@@ -1184,12 +1188,12 @@ Scope {
                         Layout.preferredHeight: 18
                     }
                     Text {
-                        text: battery.item ? battery.item.percent + "%" : ""
+                        text: scene.batteryState ? scene.batteryState.percent + "%" : ""
                         font.family: scene.theme.fontFamily
                         font.pixelSize: 14
-                        font.weight: battery.item && battery.item.low ? Font.Bold : Font.Normal
-                        font.variableAxes: scene.theme.fontAxes(battery.item && battery.item.low ? Font.Bold : Font.Normal)
-                        color: battery.item && battery.item.low ? scene.theme.berry : scene.theme.ink
+                        font.weight: scene.batteryState && scene.batteryState.low ? Font.Bold : Font.Normal
+                        font.variableAxes: scene.theme.fontAxes(scene.batteryState && scene.batteryState.low ? Font.Bold : Font.Normal)
+                        color: scene.batteryState && scene.batteryState.low ? scene.theme.berry : scene.theme.ink
                     }
                 }
                 Text {

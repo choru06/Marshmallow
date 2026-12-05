@@ -32,6 +32,30 @@ function parseLine(text) {
     return { ok: true, showingDesktop: data.showingDesktop, screens: screens };
 }
 
+// The output containing a rectangle's centre, else the one it overlaps most.
+// This accepts both Qt screen objects and plain test fixtures.
+function validRect(rect) {
+    return !!rect && Number.isFinite(rect.x) && Number.isFinite(rect.y)
+        && Number.isFinite(rect.width) && Number.isFinite(rect.height)
+        && rect.width > 0 && rect.height > 0;
+}
+
+function outputAt(rect, screens) {
+    if (!validRect(rect) || !screens) return "";
+    const cx = rect.x + rect.width / 2, cy = rect.y + rect.height / 2;
+    let best = "", bestArea = 0;
+    for (let i = 0; i < screens.length; ++i) {
+        const output = screens[i];
+        if (!validRect(output) || typeof output.name !== "string" || !output.name) continue;
+        if (cx >= output.x && cx < output.x + output.width && cy >= output.y && cy < output.y + output.height)
+            return output.name;
+        const w = Math.min(rect.x + rect.width, output.x + output.width) - Math.max(rect.x, output.x);
+        const h = Math.min(rect.y + rect.height, output.y + output.height) - Math.max(rect.y, output.y);
+        if (w > 0 && h > 0 && w * h > bestArea) { best = output.name; bestArea = w * h; }
+    }
+    return best;
+}
+
 // What one screen's shell surfaces follow. KWin's report covers every visible window on
 // that screen's current desktop and activity, so keyboard focus does not change it.
 // Without the report, fall back to the active task alone.

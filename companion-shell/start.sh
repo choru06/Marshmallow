@@ -18,6 +18,7 @@ fi
 for tool in qs python3 busctl; do
     command -v "$tool" >/dev/null || { echo "필수 명령을 찾을 수 없습니다: $tool" >&2; exit 1; }
 done
+python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' || { echo 'Python 3.9 이상이 필요합니다.' >&2; exit 1; }
 for file in shell.qml ScreenShell.qml Surface.qml SurfaceShadow.qml Corner.qml Controls.qml \
             AppearanceSettings.qml InteractionPreview.qml MotionSettings.qml MotionPreview.qml MotionStyle.qml MotionTransition.qml Launcher.qml Windows.qml TouchButton.qml PointerPull.qml ShellGlyph.qml GlyphCache.js PressSurface.qml Config.qml \
             MaterialSurface.qml MaterialDecoration.qml ThemeStudio.qml ThemeRecipeCard.qml ThemePreview.qml ThemeCatalog.js SettingsSchema.js \
@@ -76,7 +77,10 @@ fi
 case ${WAYLAND_DISPLAY:-} in
     /*) socket=$WAYLAND_DISPLAY ;;
     "") echo 'KDE Plasma Wayland 세션에서 실행하세요.' >&2; exit 1 ;;
-    *) socket=${XDG_RUNTIME_DIR:-}/$WAYLAND_DISPLAY ;;
+    *) case ${XDG_RUNTIME_DIR:-} in
+           /*) socket=$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY ;;
+           *) echo '절대 경로인 XDG_RUNTIME_DIR이 필요합니다.' >&2; exit 1 ;;
+       esac ;;
 esac
 [ -S "$socket" ] || { echo '현재 세션의 Wayland 소켓을 열 수 없습니다.' >&2; exit 1; }
 # Apps started from the shell inherit this environment. Pinning plain "wayland"

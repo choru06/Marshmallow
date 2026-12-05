@@ -49,17 +49,21 @@ Canvas {
     property bool resizePending: false
     // How long the last paint took, and the cost above which resizes are throttled.
     property real paintMs: 0
-    property real throttleAboveMs: 4
+    readonly property bool detailed: (theme.effectiveGraphicsQuality || theme.graphicsQuality) === "detail"
+    property real throttleAboveMs: detailed ? 8 : 4
     property double paintStarted: 0
     onPainted: paintMs = Date.now() - paintStarted
     function resized() {
+        // Hidden finishes must not resize backing rasters or paint while the
+        // user edits another sheet; catch up once when they become visible.
+        if (!visible) return;
         if (resizePaint.running) { resizePending = true; return; }
         syncRaster();
         if (paintMs > throttleAboveMs) resizePaint.start();
     }
     Timer {
         id: resizePaint
-        interval: 90
+        interval: finish.detailed ? 60 : 90
         onTriggered: if (finish.resizePending) { finish.resizePending = false; finish.syncRaster(); restart(); }
     }
     onTargetWidthChanged: resized()
@@ -77,7 +81,14 @@ Canvas {
     onTintChanged: requestPaint()
     onInkChanged: requestPaint()
     onDarkChanged: requestPaint()
-    onVisibleChanged: if (visible) requestPaint()
+    onVisibleChanged: {
+        if (visible) syncRaster();
+        else {
+            resizePaint.stop();
+            resizePending = false;
+        }
+    }
+    Component.onCompleted: if (visible) syncRaster()
 
     function alpha(tone, amount) { return Qt.rgba(tone.r, tone.g, tone.b, Math.max(0, Math.min(1, amount))); }
     function mix(a, b, amount) {
@@ -90,8 +101,8 @@ Canvas {
         p.reset();
         const w = rasterSize.width, h = rasterSize.height;
         p.clearRect(0, 0, w, h);
-        if (w <= 0 || h <= 0 || !filled) return;
-        const r = Math.min(rasterRadius, w / 2, h / 2);
+        if (w <= 0 || h <= 0 || !filled || !visible) return;
+        const r = Math.max(0, Math.min(rasterRadius, w / 2, h / 2));
         const small = h < 72 || w < 100;
         const white = Qt.rgba(1, 1, 1, 1);
         const shine = gloss * (dark ? 0.45 : 1);

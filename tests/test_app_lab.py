@@ -80,6 +80,21 @@ class AppLabTests(unittest.TestCase):
         self.assertFalse({"hidden", "foreign", "private", "missing"}.intersection(entries))
         self.assertEqual(entries["paint"]["rawExec"], "lab-fixture %F")
 
+    def test_locale_modifier_survives_encoding_and_uses_fallbacks(self):
+        keys = {"Name": "Default", "Name[sr]": "Language",
+                "Name[sr@latin]": "Language modifier", "Name[sr_RS]": "Country",
+                "Name[sr_RS@latin]": "Exact"}
+        env = {"LANG": "sr_RS.UTF-8@latin"}
+        self.assertEqual(catalog.localized(keys, "Name", env), "Exact")
+        del keys["Name[sr_RS@latin]"]
+        self.assertEqual(catalog.localized(keys, "Name", env), "Country")
+        del keys["Name[sr_RS]"]
+        self.assertEqual(catalog.localized(keys, "Name", env), "Language modifier")
+
+    def test_invalid_icon_uri_does_not_break_catalog(self):
+        self.assertIsNone(catalog.icon_file({"icon": "broken"}, {"broken": "file://["}))
+        self.assertIsNone(catalog.icon_file({"icon": "broken"}, {"broken": "file:///bad%00.png"}))
+
     def test_desktop_entry_semantics_not_ini_semantics(self):
         # Generated Wine/Steam/AppImage entries repeat keys; KConfig and GLib keep the last.
         self.write_entry("wine", "Name=Wine App\nKeywords=one;\nExec=lab-fixture\nKeywords=two;")

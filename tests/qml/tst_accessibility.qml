@@ -188,7 +188,8 @@ Item {
             choices.chooseIndex(2);
             compare(root.Window.activeFocusItem.Accessible.name, "시스템");
             choices.current = "light";
-            compare(root.Window.activeFocusItem.Accessible.name, "낮");
+            tryVerify(() => root.Window.activeFocusItem.Accessible.name === "낮",
+                      1000, "external change transfers focus after the binding settles");
             keyClick(Qt.Key_Tab);
             tryCompare(toggleRow, "activeFocus", true);
         }

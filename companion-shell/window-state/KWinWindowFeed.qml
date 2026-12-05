@@ -47,17 +47,17 @@ QtObject {
             feed.ready = false;
             if (feed.status === "kwin" || feed.status === "starting")
                 feed.status = "stopped";
-            // A compositor may come back minutes later. Retry indefinitely at
-            // a bounded interval, rather than permanently disabling the feed.
+            // A long suspend or compositor restart can outlast the first retries.
+            // Keep recovering at a bounded cadence instead of giving up forever.
             feed.retry.restart();
         }
     }
 
     readonly property Timer retry: Timer {
-        interval: Math.min(30000, 1500 * Math.pow(2, Math.min(feed.failures, 5)))
+        interval: Math.min(60000, 1500 * Math.pow(2, Math.min(6, feed.failures)))
         onTriggered: {
             if (feed.helper.running) return;
-            feed.failures = Math.min(feed.failures + 1, 5);
+            feed.failures = Math.min(50, feed.failures + 1);
             feed.helper.running = true;
         }
     }
