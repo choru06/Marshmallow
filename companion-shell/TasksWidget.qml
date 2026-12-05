@@ -100,6 +100,7 @@ ColumnLayout {
     // seconds after the last deletion. undoItem is the one the button restores next.
     property var undoStack: []
     property string pendingUndo: ""
+    property bool pendingUndoFocus: false
     readonly property bool canUndo: tasks.writable && !tasks.saving && !pendingUndo && undoStack.length > 0
     readonly property var undoItem: undoStack.length ? undoStack[undoStack.length - 1].item : null
     // 0 lists every task; a desktop card shows the first few and links to the page.
@@ -227,9 +228,14 @@ ColumnLayout {
             return;
         }
         submissionMessage = "";
+        pendingUndoFocus = undoButton.activeFocus;
+        if (pendingUndoFocus) entry.forceActiveFocus(Qt.TabFocusReason);
         pendingUndo = last.item.id;
         if (!tasks.restore(last.item, last.index)) {
             pendingUndo = "";
+            if (pendingUndoFocus && entry.activeFocus && undoButton.enabled)
+                undoButton.forceActiveFocus(Qt.TabFocusReason);
+            pendingUndoFocus = false;
             undoWindow.restart();
             return;
         }
@@ -238,7 +244,9 @@ ColumnLayout {
     function resolveUndo() {
         if (tasks.saving) return;
         const id = pendingUndo;
+        const restoreFocus = pendingUndoFocus && entry.activeFocus;
         pendingUndo = "";
+        pendingUndoFocus = false;
         // Remove only records whose task is actually present in the durable
         // list: a failed deletion or a successful restoration needs no undo.
         const remaining = undoStack.filter(record => !tasks.savedItems.some(item => item.id === record.item.id));
@@ -247,8 +255,10 @@ ColumnLayout {
             const restored = tasks.savedItems.some(item => item.id === id);
             submissionMessage = restored ? "삭제한 할 일을 되살렸습니다."
                 : "할 일을 되살리지 못했습니다. 다시 시도하세요.";
-            if (restored && (undoButton.activeFocus || entry.activeFocus))
-                focusTask(id);
+            if (restoreFocus) {
+                if (restored) focusTask(id);
+                else if (undoButton.enabled) undoButton.forceActiveFocus(Qt.TabFocusReason);
+            }
             if (undoStack.length) undoWindow.restart();
             else undoWindow.stop();
         } else if (!undoStack.length) undoWindow.stop();

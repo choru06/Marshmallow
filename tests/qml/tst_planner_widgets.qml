@@ -66,6 +66,7 @@ Item {
             tasks.pendingEditText = "";
             tasks.pendingClear = [];
             tasks.pendingUndo = "";
+            tasks.pendingUndoFocus = false;
             tasks.undoStack = [];
             tasks.clearTarget = [];
             tasks.rowLimit = 0;
@@ -713,7 +714,7 @@ Item {
             verify(!tasks.canUndo);
             store.failSave();
             tryCompare(tasks, "canUndo", true);
-            compare(tasks.undoStack.length, 1);
+            tryVerify(() => tasks.undoStack.length === 1);
             compare(tasks.undoItem.id, "a");
             compare(config.tasks.map(item => item.id).join(","), "b");
             tasks.undoRemove();
