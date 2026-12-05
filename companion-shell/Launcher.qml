@@ -72,7 +72,9 @@ ColumnLayout {
     readonly property var searchIndex: Logic.buildIndex(Array.from(DesktopEntries.applications.values))
     // Typing searches every app; the chips only narrow browsing.
     readonly property bool searching: search.text.trim() !== ""
-    readonly property var ranking: Logic.ranked(searchIndex, search.text, searching ? "" : category)
+    readonly property var settingQuery: Logic.settingQuery(search.text)
+    readonly property bool settingsSearching: settingQuery !== null
+    readonly property var ranking: settingsSearching ? [] : Logic.ranked(searchIndex, search.text, searching ? "" : category)
     readonly property var entries: ranking.map(result => result.entry)
     // The best app is named exactly or by its beginning ("li" → LibreOffice).
     readonly property bool strongApp: searching && ranking.length > 0 && ranking[0].tier <= 1
@@ -157,6 +159,15 @@ ColumnLayout {
     // A one-syllable keyword ("비", "눈", "창", "색") counts only as the whole word:
     // "비디오" or "창원" are not about the weather or windows.
     readonly property var actions: {
+        if (settingsSearching) {
+            const results = Logic.settingMatches(settingQuery, {captureReady: stateModel.captureReady === true});
+            return results.map(entry => ({label: entry.name, hint: entry.hint, symbol: "configure", exact: true,
+                run: () => {
+                    if (entry.section && typeof stateModel.openCustomization === "function")
+                        stateModel.openCustomization(entry.section);
+                    else stateModel.openPage(entry.page);
+                }}));
+        }
         const typed = search.text.trim().toLocaleLowerCase();
         if (typed.length === 0) return [];
         const s = stateModel;
@@ -232,7 +243,7 @@ ColumnLayout {
         else if (enterTarget === "app") launch(entries[0]);
     }
     // Plain arithmetic typed into the search field is answered in place.
-    readonly property string answer: Logic.calculate(search.text)
+    readonly property string answer: settingsSearching ? "" : Logic.calculate(search.text)
     function launch(entry) {
         if (!entry) return;
         library.appLauncher.launch(entry, theme.styleApps, theme.flavour);
@@ -450,7 +461,7 @@ ColumnLayout {
             Layout.preferredHeight: 56
             leftPadding: 54
             rightPadding: 20
-            placeholderText: "앱, 키워드 또는 빠른 동작 검색"
+            placeholderText: "앱·빠른 동작 검색 (설정: 밝기)"
             maximumLength: 120
             Accessible.name: "앱 검색"
             Accessible.description: "앱 이름이나 키워드를 입력하세요. 아래 방향키로 검색 결과에 이동합니다."

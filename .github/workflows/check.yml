@@ -29,6 +29,7 @@ jobs:
           python3 -B tests/test_remote.py
           python3 -B tests/test_system_surfaces.py
           python3 -B tests/test_start_here.py
+          python3 -B tests/test_perf_probe.py
           node --test tests/test_*.js
 
       - name: 설치와 제거 / Install and remove

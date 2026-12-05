@@ -354,14 +354,15 @@ Item {
             compare(open.visible, true);
             verify(open.width >= 48 && open.height >= 48);
             // expanded changes before scheduleMorph's queued geometry update.
-            // Wait for the actual layout/frame before clicking through its clip.
+            // The renderer may already be idle; wait for the actual geometry
+            // rather than requiring an additional rendered frame.
             tryCompare(island, "morphPending", false);
-            verify(waitForRendering(island), "the expanded island has been rendered");
-            compare(island.body.height, island.targetHeight);
+            tryCompare(island.body, "height", island.targetHeight);
             const scroll = findChild(island, "islandScroll");
-            const actionPosition = open.mapToItem(scroll, 0, 0);
-            verify(actionPosition.y >= 0 && actionPosition.y + open.height <= scroll.height + 0.5,
-                "the whole action is inside the rendered scroll viewport");
+            tryVerify(function() {
+                const position = open.mapToItem(scroll, 0, 0);
+                return position.y >= 0 && position.y + open.height <= scroll.height + 0.5;
+            }, 2000, "the whole action is inside the scroll viewport");
             mouseClick(open);
             compare(noticeActions.count, 2);
             // Hidden notices never offer an action.

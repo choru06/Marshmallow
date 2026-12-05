@@ -20,6 +20,15 @@ ScrollView {
         flickable.cancelFlick();
         flickable.contentY = flickable.originY;
     }
+    // Map all four corners explicitly for rotation and nested transforms.
+    function verticalBounds(item, target) {
+        const corners = [item.mapToItem(target, 0, 0),
+                         item.mapToItem(target, item.width, 0),
+                         item.mapToItem(target, 0, item.height),
+                         item.mapToItem(target, item.width, item.height)];
+        const ys = corners.map(point => point.y);
+        return {top: Math.min(...ys), bottom: Math.max(...ys)};
+    }
     function ensureFocusVisible() {
         const scroll = flickable;
         const focused = focusedItem;
@@ -38,16 +47,18 @@ ScrollView {
         // Ignore focus in another surface, in this view's scrollbar, or in its frame.
         if (ancestor !== canvas || focused === canvas) return;
 
-        const position = focused.mapToItem(canvas, 0, 0);
-        let top = position.y;
-        let bottom = top + focused.height;
+        // Map the full rectangle: a scaled or rotated control's painted bounds
+        // are not its untransformed height (e.g. an animated widget card).
+        const position = verticalBounds(focused, canvas);
+        let top = position.top;
+        let bottom = position.bottom;
         // A nested editor has its own scrolling. Reveal its visible viewport,
         // not the entire JSON document inside it, and leave its cursor alone.
         for (ancestor = focused.parent; ancestor && ancestor !== canvas; ancestor = ancestor.parent) {
             if (ancestor.clip && ancestor.height > 0) {
-                const clipTop = ancestor.mapToItem(canvas, 0, 0).y;
-                top = Math.max(top, clipTop);
-                bottom = Math.min(bottom, clipTop + ancestor.height);
+                const bounds = verticalBounds(ancestor, canvas);
+                top = Math.max(top, bounds.top);
+                bottom = Math.min(bottom, bounds.bottom);
             }
         }
         if (!Number.isFinite(top) || !Number.isFinite(bottom) || bottom <= top) return;
@@ -73,7 +84,12 @@ ScrollView {
     Connections {
         target: view.focusedItem
         function onHeightChanged() { view.scheduleReveal(); }
+        function onWidthChanged() { view.scheduleReveal(); }
         function onYChanged() { view.scheduleReveal(); }
+        function onXChanged() { view.scheduleReveal(); }
+        function onScaleChanged() { view.scheduleReveal(); }
+        function onRotationChanged() { view.scheduleReveal(); }
+        function onParentChanged() { view.scheduleReveal(); }
     }
     Binding {
         target: view.flickable

@@ -36,8 +36,10 @@ def decode_string(value):
 
 def localized(keys, key, env):
     language = env.get("LC_ALL") or env.get("LC_MESSAGES") or env.get("LANG") or ""
-    locale = language.split(".")[0]
-    country, _, modifier = locale.partition("@")
+    # The modifier follows the optional encoding: sr_RS.UTF-8@latin.
+    encoded, _, modifier = language.partition("@")
+    country = encoded.split(".", 1)[0]
+    locale = country + ("@" + modifier if modifier else "")
     base = country.split("_")[0]
     variants = [locale, country, base + ("@" + modifier if modifier else ""), base]
     for variant in dict.fromkeys(variants):
@@ -135,13 +137,14 @@ def icon_file(entry, icons):
         candidate = name
     if not candidate:
         return None
-    if candidate.startswith("file:"):
-        url = urlsplit(candidate)
-        if url.scheme != "file" or url.netloc not in ("", "localhost") or url.query or url.fragment:
-            return None
-        candidate = unquote(url.path)
-    path = Path(candidate)
     try:
+        if candidate.startswith("file:"):
+            url = urlsplit(candidate)
+            if url.scheme != "file" or url.netloc not in ("", "localhost") or url.query or url.fragment:
+                return None
+            candidate = unquote(url.path)
+        path = Path(candidate)
         return path.resolve() if path.is_absolute() and path.is_file() else None
-    except OSError:
+    except (OSError, ValueError, RuntimeError):
+        # Invalid URLs, embedded NULs and symlink loops are unavailable icons.
         return None

@@ -38,10 +38,13 @@ Rectangle {
         return -1;
     }
     readonly property real slot: width / Math.max(1, options.length)
-    onChosenIndexChanged: {
-        // A setting can also change from another view. Move an existing focus
-        // before removing the old choice from the group's single tab stop.
-        if (!choices) return;
+    // A setting can change while its binding is still evaluating. Focus
+    // changes read current through the delegates' focusPolicy and must not
+    // run inside that binding. Direct user navigation already focuses the
+    // destination in chooseIndex().
+    onChosenIndexChanged: Qt.callLater(syncChoiceFocus)
+    function syncChoiceFocus() {
+        if (!choices || !visible || !enabled) return;
         const selected = choices.itemAt(chosenIndex);
         if (!selected) return;
         for (let index = 0; index < choices.count; ++index) {

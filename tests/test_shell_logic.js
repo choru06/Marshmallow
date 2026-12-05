@@ -92,6 +92,21 @@ test('capability answers only add features and report whether shortcuts are know
         capture: false, pairing: false, windowState: false, notifications: false, complete: false});
 });
 
+test('partial capability replies merge names rather than replacing equally sized lists', () => {
+    const early = queue.capabilities({}, {ok: true, value: {
+        shortcuts: ['Overview'], modules: ['kcm_kscreen', 'kcm_audio'],
+        session: ['lock'], pending: ['shortcuts']
+    }});
+    const later = queue.capabilities(early, {ok: true, value: {
+        shortcuts: ['Show Desktop'], modules: ['kcm_bluetooth'],
+        session: ['logout', 'logout'], pending: []
+    }});
+    assert.deepEqual(plain(later.shortcuts), ['Overview', 'Show Desktop']);
+    assert.deepEqual(plain(later.modules), ['kcm_kscreen', 'kcm_audio', 'kcm_bluetooth']);
+    assert.deepEqual(plain(later.session), ['lock', 'logout']);
+    assert.equal(later.complete, true);
+});
+
 test('a helper that lists pending probes is asked again until nothing is pending', () => {
     const base = {shortcuts: [], homeAction: '', modules: [], session: ['lock'], capture: false,
         windowState: true, notifications: true};

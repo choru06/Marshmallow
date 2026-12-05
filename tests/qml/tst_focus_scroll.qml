@@ -76,6 +76,26 @@ Item {
         }
     }
 
+    Shell.FocusScrollView {
+        id: transformedScroll
+        width: 300
+        height: 240
+        visible: root.panel === "transformed"
+        Item {
+            width: transformedScroll.availableWidth
+            implicitHeight: 620
+            height: implicitHeight
+            Button {
+                id: transformedButton
+                x: 10; y: 190
+                width: 100; height: 40
+                transformOrigin: Item.TopLeft
+                scale: 2
+                text: "확대된 버튼"
+            }
+        }
+    }
+
     TestCase {
         name: "KeyboardFocusScrolling"
         when: windowShown
@@ -92,6 +112,9 @@ Item {
             widgetsScroll.scrollToTop();
             appearanceScroll.scrollToTop();
             tallScroll.scrollToTop();
+            transformedButton.scale = 2;
+            transformedButton.rotation = 0;
+            transformedScroll.scrollToTop();
             wait(30);
         }
         function visibleIn(item, viewport) {
@@ -150,6 +173,28 @@ Item {
             tryVerify(() => Math.abs(tallEditor.mapToItem(tallScroll, 0, 0).y - tallScroll.focusPadding) < 1);
             tallScroll.scrollToTop();
             compare(tallScroll.flickable.contentY, tallScroll.flickable.originY);
+        }
+        function test_transformed_focus_reveals_painted_bounds() {
+            root.panel = "transformed";
+            wait(20);
+            transformedButton.forceActiveFocus(Qt.TabFocusReason);
+            function fullyVisible() {
+                const button = transformedButton;
+                const corners = [button.mapToItem(transformedScroll, 0, 0),
+                                 button.mapToItem(transformedScroll, button.width, 0),
+                                 button.mapToItem(transformedScroll, 0, button.height),
+                                 button.mapToItem(transformedScroll, button.width, button.height)];
+                const ys = corners.map(point => point.y);
+                return Math.min(...ys) >= -1 && Math.max(...ys) <= transformedScroll.height + 1;
+            }
+            verify(transformedScroll.flickable.contentHeight > transformedScroll.flickable.height);
+            tryVerify(fullyVisible);
+            verify(transformedScroll.flickable.contentY > transformedScroll.flickable.originY);
+            transformedButton.scale = 3;
+            tryVerify(fullyVisible);
+            transformedButton.scale = 1;
+            transformedButton.rotation = 60;
+            tryVerify(fullyVisible);
         }
         function test_hidden_section_focus_does_not_override_scroll_to_top() {
             root.panel = "appearance";

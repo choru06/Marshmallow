@@ -31,6 +31,7 @@ Canvas {
     property real targetWidth: parent ? parent.width : 0
     property real targetHeight: parent ? parent.height : 0
     property size rasterSize: Qt.size(0, 0)
+    property real rasterRadius: 0
     width: rasterSize.width
     height: rasterSize.height
     transform: Scale {
@@ -38,6 +39,8 @@ Canvas {
         yScale: finish.rasterSize.height > 0 ? finish.targetHeight / finish.rasterSize.height : 1
     }
     function syncRaster() {
+        // A throttled resize must paint the old size with its old corner radius.
+        rasterRadius = Number.isFinite(cornerRadius) ? Math.max(0, cornerRadius) : 0;
         rasterSize = Qt.size(Math.max(0, targetWidth), Math.max(0, targetHeight));
         requestPaint();
     }
@@ -46,17 +49,21 @@ Canvas {
     property bool resizePending: false
     // How long the last paint took, and the cost above which resizes are throttled.
     property real paintMs: 0
-    property real throttleAboveMs: 4
+    readonly property bool detailed: (theme.effectiveGraphicsQuality || theme.graphicsQuality) === "detail"
+    property real throttleAboveMs: detailed ? 8 : 4
     property double paintStarted: 0
     onPainted: paintMs = Date.now() - paintStarted
     function resized() {
+        // Hidden finishes must not resize backing rasters or paint while the
+        // user edits another sheet; catch up once when they become visible.
+        if (!visible) return;
         if (resizePaint.running) { resizePending = true; return; }
         syncRaster();
         if (paintMs > throttleAboveMs) resizePaint.start();
     }
     Timer {
         id: resizePaint
-        interval: 90
+        interval: finish.detailed ? 60 : 90
         onTriggered: if (finish.resizePending) { finish.resizePending = false; finish.syncRaster(); restart(); }
     }
     onTargetWidthChanged: resized()
@@ -74,7 +81,14 @@ Canvas {
     onTintChanged: requestPaint()
     onInkChanged: requestPaint()
     onDarkChanged: requestPaint()
-    onVisibleChanged: if (visible) requestPaint()
+    onVisibleChanged: {
+        if (visible) syncRaster();
+        else {
+            resizePaint.stop();
+            resizePending = false;
+        }
+    }
+    Component.onCompleted: if (visible) syncRaster()
 
     function alpha(tone, amount) { return Qt.rgba(tone.r, tone.g, tone.b, Math.max(0, Math.min(1, amount))); }
     function mix(a, b, amount) {
@@ -87,8 +101,8 @@ Canvas {
         p.reset();
         const w = rasterSize.width, h = rasterSize.height;
         p.clearRect(0, 0, w, h);
-        if (w <= 0 || h <= 0 || !filled) return;
-        const r = Math.max(0, Math.min(cornerRadius, w / 2, h / 2));
+        if (w <= 0 || h <= 0 || !filled || !visible) return;
+        const r = Math.max(0, Math.min(rasterRadius, w / 2, h / 2));
         const small = h < 72 || w < 100;
         const white = Qt.rgba(1, 1, 1, 1);
         const shine = gloss * (dark ? 0.45 : 1);
@@ -104,9 +118,11 @@ Canvas {
             p.fillStyle = gradient; p.fillRect(0, 0, w, h);
         }
         function outline(inset, lineWidth, tone) {
-            const innerRadius = Math.max(0, r - inset);
+            const innerWidth = w - 2 * inset, innerHeight = h - 2 * inset;
+            if (innerWidth <= 0 || innerHeight <= 0 || lineWidth <= 0) return;
+            const innerRadius = Math.max(0, Math.min(r - inset, innerWidth / 2, innerHeight / 2));
             p.strokeStyle = tone; p.lineWidth = lineWidth;
-            p.beginPath(); p.roundedRect(inset, inset, Math.max(0, w - 2 * inset), Math.max(0, h - 2 * inset), innerRadius, innerRadius); p.stroke();
+            p.beginPath(); p.roundedRect(inset, inset, innerWidth, innerHeight, innerRadius, innerRadius); p.stroke();
         }
         function ellipse(x, y, ew, eh, tone) {
             if (ew <= 0 || eh <= 0) return;
@@ -114,8 +130,12 @@ Canvas {
         }
         function topGlint(length, thickness, opacity) {
             const left = Math.min(r + 7, w * 0.18);
+            const glintWidth = Math.min(length, w - left * 2);
+            const glintHeight = Math.min(thickness, h - 5);
+            if (glintWidth <= 0 || glintHeight <= 0) return;
+            const glintRadius = Math.min(glintWidth, glintHeight) / 2;
             p.fillStyle = alpha(white, opacity * shine);
-            p.beginPath(); p.roundedRect(left, 5, Math.max(0, Math.min(length, w - left * 2)), thickness, thickness / 2, thickness / 2); p.fill();
+            p.beginPath(); p.roundedRect(left, 5, glintWidth, glintHeight, glintRadius, glintRadius); p.fill();
         }
         function star(x, y, size, tone) {
             p.fillStyle = tone;

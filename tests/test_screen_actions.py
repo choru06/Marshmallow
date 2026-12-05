@@ -112,7 +112,7 @@ Scope {
     property string page: ""
     property string displayedPage: ""
     // Unused UI dependencies referenced by the extracted lifecycle handlers.
-    property var theme: ({})
+    property QtObject theme: QtObject { function dismissNotice() {} }
     property bool capabilitiesComplete: true
     property var sheetOwner: null
     property var progressMedia: null

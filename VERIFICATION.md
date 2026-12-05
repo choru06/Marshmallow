@@ -229,3 +229,26 @@ PR #2의 `9ddf5fb`에 있는 앱 실험실·날씨·배경을 테마 공방 확�
 Python 회귀 검사는 아이콘 **26건**, 테마 **14건**, 저장·요청 **27건**, 설치된 앱 실험실 **1건**, 기존 패키지 **15건**, 시스템 표면 **2건**, 배경 패키지 **3건**을 통과했습니다. 전체 Qt 집계 중 앱 실험실 화면·전송·셸 연동은 **41 passed**입니다. GTK 3.24.49 생성 CSS 8가지 조합은 파싱 경고 0으로 확인했으며 네이티브 GTK 화면 검증은 포함하지 않습니다. 디자인 생성물 검사도 통과했습니다.
 
 실제 설치 앱을 임의로 실행하지 않았으며, 저장·실행 실패와 프로세스 신호는 격리한 데이터와 테스트 대역을 사용했습니다. 현재 환경의 Quickshell·KWin 부재와 실제 기기 확인 항목은 앞선 범위와 같습니다. [재현한 문제·수정 근거·명령](docs/APP-LAB-REVIEW.ko.md) · [앱 실험실 사용법](docs/APP-LAB.ko.md)
+
+## PR #10 후속 런타임 검증 (2026-12-03)
+
+설정 복구의 원자성, 화면 출력 전환, 장식 렌더링 비용, 장시간 연결 복구 및 설치 환경 호환성을 보강했다. 아래 명령은 회귀 검증용이며, 실제 하드웨어에서 측정한 결과를 의미하지 않는다.
+
+```sh
+python3 tests/test_settings_rescue.py
+python3 tests/test_bridge_process.py --require-runtime
+python3 tests/test_screen_actions.py
+python3 tests/test_security.py
+python3 tests/test_touch_update.py
+python3 tests/shell_components.py --require-runtime --suite settings --suite window_state --suite widgets --suite material_paint --suite glyph_cache --suite island
+```
+
+실제 Plasma Wayland 장비의 출시 전 확인 항목 (미검증):
+
+- 테스트 전용 HOME/XDG 또는 가상 머신에서 설정 저장 중 프로세스 종료 및 손상 복구 후 기존 설정/백업 보존 확인.
+- 외부 모니터 연결·해제, 주 화면 교체, 세로/가로 회전 및 서로 다른 배율에서 위젯과 아일랜드 위치/입력 확인.
+- 애니메이션 활성·비활성 및 동작 줄이기에서 동일한 화면의 유휴 CPU/GPU 사용률, 프레임 시간, RSS를 비교하고 8시간 이상 반복 실행에서 증가 추세 확인.
+- 테스트 세션의 KWin 재시작 및 도우미 종료 후 재연결과 요청 복구, 남은 자식 프로세스 확인.
+- Fedora KDE, Arch KDE, Kubuntu의 지원되는 Plasma 6 환경에서 `sh companion-shell/start.sh --doctor` 실행 후 설치·업데이트·제거 검증. 안전한 Linux 원자 이동/프로세스 핸들을 지원하지 않는 환경에서는 무리한 대체 작업 없이 오류나 수동 종료 안내가 표시되어야 한다.
+
+실제 장비가 필요한 검증은 CI의 offscreen/software 및 테스트 대역 결과와 구분하여 기록한다.

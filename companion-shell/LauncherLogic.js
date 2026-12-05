@@ -213,3 +213,42 @@ function calculate(text) {
         return "";
     }
 }
+
+// Settings search is a navigation-only namespace. A search can never toggle
+// a preference, run an arbitrary command or invoke a system module by name.
+var settingPages = [
+    {id:"display", name:"화면 밝기와 화면 설정", keywords:["밝기","화면","배율","모니터","brightness","display","screen","scale","rotation"], page:"controls", hint:"제어 센터 · 화면"},
+    {id:"sound", name:"소리와 마이크", keywords:["음량","볼륨","음소거","오디오","마이크","volume","audio","sound","microphone"], page:"controls", hint:"제어 센터 · 소리"},
+    {id:"network", name:"인터넷과 Wi-Fi", keywords:["네트워크","무선","와이파이","wifi","wi-fi","network","internet"], page:"controls", hint:"제어 센터 · 인터넷"},
+    {id:"bluetooth", name:"블루투스", keywords:["블루투스","이어폰","bluetooth"], page:"controls", hint:"제어 센터 · 블루투스"},
+    {id:"appearance", name:"테마와 색상", keywords:["모양","테마","색상","다크 모드","밝은 모드","강조색","theme","color","appearance","dark mode","light mode","accent"], page:"appearance", section:"appearance", hint:"모양 · 테마 공방"},
+    {id:"materials", name:"재질과 장식", keywords:["재질","토핑","광택","질감","효과","material","texture","effect"], page:"appearance", section:"appearance", hint:"모양 · 직접 조합"},
+    {id:"font", name:"글꼴", keywords:["서체","글자","나눔스퀘어라운드","suit","font","typography"], page:"appearance", section:"appearance", hint:"모양 · 글꼴"},
+    {id:"edges", name:"화면 모서리", keywords:["둥근","모서리","반경","radius","corner","rounded edges"], page:"appearance", section:"appearance", hint:"모양 · 화면"},
+    {id:"graphics", name:"그래픽 품질", keywords:["성능","그래픽","저사양","절전","graphics","performance","quality"], page:"appearance", section:"appearance", hint:"모양 · 화면"},
+    {id:"dock", name:"독과 스와이프 제스처", keywords:["앱 바","독","제스처","자동 숨기기","dock","gesture","touch","auto hide"], page:"appearance", section:"appearance", hint:"모양 · 화면"},
+    {id:"motion", name:"움직임과 접근성", keywords:["모션","애니메이션","움직임 줄이기","motion","animation","reduced motion","accessibility"], page:"motion", hint:"디저트 모션 스튜디오"},
+    {id:"widgets", name:"바탕 화면 위젯", keywords:["위젯","카드","시계","달력","widget","clock","calendar"], page:"appearance", section:"widgets", hint:"꾸미기 · 위젯"},
+    {id:"island", name:"다이나믹 아일랜드", keywords:["아일랜드","음악","미디어","자동 접기","island","media","music"], page:"appearance", section:"island", hint:"꾸미기 · 아일랜드"},
+    {id:"profiles", name:"프리셋과 설정 백업", keywords:["프리셋","백업","가져오기","내보내기","복원","preset","profile","backup","restore","import","export"], page:"appearance", section:"profiles", hint:"꾸미기 · 프리셋"},
+    {id:"weather", name:"날씨와 배경", keywords:["날씨","지역","배경화면","잠금화면","weather","wallpaper","location"], page:"weather", hint:"날씨와 배경"},
+    {id:"app-lab", name:"앱 아이콘과 앱별 테마", keywords:["실험실","아이콘","앱 꾸미기","app lab","icon","application theme"], page:"app-lab", hint:"앱 꾸미기 실험실"},
+    {id:"notifications", name:"알림과 방해 금지", keywords:["알림","방해 금지","방해금지","notifications","dnd","do not disturb"], page:"controls", hint:"제어 센터 · 알림"},
+    {id:"capture", name:"화면 캡처", keywords:["캡처","스크린샷","screenshot","capture"], page:"capture", hint:"화면 캡처 · Spectacle 필요", feature:"captureReady"}
+];
+var settingIndex = buildIndex(settingPages);
+
+// null means ordinary app search. A colon permits browsing the settings index
+// with an empty query; the legacy exact "설정" command still opens Controls.
+function settingQuery(text) {
+    const value = normalized(text);
+    const match = /^(?:설정|settings)(?:\s*:\s*|\s+)(.*)$/.exec(value);
+    return match ? match[1].trim().slice(0, 120) : null;
+}
+function settingMatches(query, features) {
+    if (query === null || typeof query !== "string") return [];
+    const wanted = normalized(query).slice(0, 120);
+    const allowed = entry => !entry.feature || (features && features[entry.feature] === true);
+    if (!wanted) return settingPages.filter(allowed).slice(0, 3);
+    return ranked(settingIndex, wanted, "").map(result => result.entry).filter(allowed).slice(0, 3);
+}

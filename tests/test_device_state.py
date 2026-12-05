@@ -31,6 +31,11 @@ def value(obj, name):
 
 
 def call(obj, method, *args):
+    # Production BridgeProcess uses JSON.parse. PySide QVariantList/QVariantMap
+    # wrapping can turn nested arrays into sequences and null into undefined.
+    # Exercise the same JSON types for bridge replies, not Python conversions.
+    if any(isinstance(arg, (dict, list)) for arg in args):
+        method, args = "invokeJson", (method, json.dumps(args, ensure_ascii=False))
     result = QMetaObject.invokeMethod(obj, method, Q_RETURN_ARG("QVariant"),
                                      *[Q_ARG("QVariant", arg) for arg in args])
     return result.toVariant() if hasattr(result, "toVariant") else result
@@ -83,7 +88,15 @@ QtObject {
         self.addCleanup(lambda: qInstallMessageHandler(previous))
         self.engine = QQmlEngine()
         self.engine.addImportPath(str(imports))
-        self.component = QQmlComponent(self.engine, QUrl.fromLocalFile(str(ROOT / "companion-shell/DeviceState.qml")))
+        self.component = QQmlComponent(self.engine)
+        self.component.setData(b'''import QtQml
+import "." as Shell
+Shell.DeviceState {
+    id: device
+    function invokeJson(method, argumentsJson) {
+        return device[method].apply(device, JSON.parse(argumentsJson));
+    }
+}''', QUrl.fromLocalFile(str(ROOT / "companion-shell/DeviceStateTestHarness.qml")))
         self.assertEqual(self.component.status(), QQmlComponent.Ready,
                          "\n".join(error.toString() for error in self.component.errors()))
         self.state = self.component.create()
@@ -205,6 +218,16 @@ QtObject {
             with self.subTest(fields=fields):
                 self.assertFalse(call(self.state, "validPartial", fields))
                 self.assertFalse(call(self.state, "validSnapshot", {**FULL, **fields}, True))
+
+    def test_full_snapshots_reject_unknown_and_invalid_optional_fields(self):
+        self.initialize()
+        for fields in ({"unknown": True}, {"sinks": None}, {"mic": None}, {"wifiList": None}):
+            with self.subTest(fields=fields):
+                self.assertFalse(call(self.state, "validSnapshot", {**FULL, **fields}, True))
+        call(self.state, "refresh", True)
+        self.complete({**FULL, "wifiList": None})
+        self.assertTrue(self.state.property("stale"))
+        self.assertEqual(value(self.state, "value"), FULL)
 
     def test_blocked_wifi_reply_updates_state_and_releases_the_mutation_lease(self):
         self.initialize()
