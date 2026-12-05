@@ -79,6 +79,8 @@ Item {
             theme.motionBase = "house";
             theme.motionDessert = "marshmallow";
             theme.motionOverrides = {};
+            surface.sharedSourceRect = Qt.rect(0, 0, 0, 0);
+            surface.sharedSourceRadius = 0;
             theme.durationLimit = 60;
             surface.reveal = 1;
             surface.sheetOrigin = "";
@@ -116,6 +118,161 @@ Item {
             mouseClick(backdrop, 40, 300);
             compare(state.page, "", "a tap still closes the sheet");
         }
+        function test_local_pair_pad_commits_on_last_release_and_is_opt_in() {
+            const pad = findChild(surface, "sheetPairPad");
+            verify(pad !== null);
+            compare(pad.visible, false);
+            theme.motionOverrides = {sheetPinchInAction: "close", sheetPinchOutAction: "apps"};
+            theme.reducedMotion = true;
+            tryCompare(pad, "visible", true);
+            const x = pad.width/2, y = pad.height/2;
+            let touch = touchEvent(pad);
+            touch.press(0,pad,x-30,y).press(1,pad,x+30,y).commit();
+            touch.move(0,pad,x-10,y).move(1,pad,x+10,y).commit();
+            tryCompare(pad, "candidate", -1);
+            compare(state.page, "controls");
+            touch.release(0,pad,x-10,y).stationary(1).commit();
+            compare(state.page, "controls");
+            touch.release(1,pad,x+10,y).commit();
+            tryCompare(state, "page", "");
+            state.openPage("controls");
+            tryCompare(pad, "visible", true);
+            touch = touchEvent(pad);
+            touch.press(0,pad,x-30,y).press(1,pad,x+30,y).commit();
+            touch.move(0,pad,x-56,y).move(1,pad,x+56,y).commit();
+            tryCompare(pad, "candidate", 1);
+            touch.stationary(0).stationary(1).press(2,pad,x,y+30).commit();
+            touch.release(0,pad,x-56,y).release(1,pad,x+56,y).release(2,pad,x,y+30).commit();
+            compare(state.page, "controls");
+            touch = touchEvent(pad);
+            touch.press(0,pad,x-30,y).press(1,pad,x+30,y).commit();
+            touch.move(0,pad,x-56,y).move(1,pad,x+56,y).commit();
+            tryCompare(pad, "candidate", 1);
+            touch.release(0,pad,x-56,y).release(1,pad,x+56,y).commit();
+            tryCompare(state, "page", "apps");
+            compare(pad.visible, false);
+        }
+        function test_local_three_finger_pad_is_exclusive_and_release_only() {
+            const pad=findChild(surface,"sheetPairPad");
+            theme.reducedMotion=true;
+            theme.motionOverrides={sheetContactMode:"three",sheetThreeLeftAction:"close",sheetThreeRightAction:"apps",
+                sheetPinchInAction:"close",sheetPinchOutAction:"apps"};
+            tryCompare(pad,"visible",true);
+            verify(pad.triple);
+            const x=pad.width/2-25,y=pad.height/2;
+            let touch=touchEvent(pad);
+            // Two contacts cannot trigger the pinch action in triple mode.
+            touch.press(0,pad,x-24,y).press(1,pad,x+24,y).commit();
+            touch.move(0,pad,x-8,y).move(1,pad,x+8,y).commit();
+            touch.release(0,pad,x-8,y).release(1,pad,x+8,y).commit();
+            compare(state.page,"controls");
+            touch=touchEvent(pad);
+            touch.press(0,pad,x-24,y).press(1,pad,x+24,y).press(2,pad,x,y+24).commit();
+            touch.move(0,pad,x+26,y).move(1,pad,x+74,y).move(2,pad,x+50,y+24).commit();
+            tryCompare(pad,"candidate",1);
+            touch.release(0,pad,x+26,y).stationary(1).stationary(2).commit();
+            compare(state.page,"controls");
+            touch.release(1,pad,x+74,y).stationary(2).commit();
+            compare(state.page,"controls");
+            touch.release(2,pad,x+50,y+24).commit();
+            tryCompare(state,"page","apps");
+        }
+        function test_multifinger_mode_and_page_change_cancel_pending_candidate() {
+            const pad=findChild(surface,"sheetPairPad");
+            theme.reducedMotion=true;
+            theme.motionOverrides={sheetContactMode:"three",sheetThreeLeftAction:"close",sheetThreeRightAction:"apps",
+                sheetPinchInAction:"close",sheetPinchOutAction:"apps"};
+            tryCompare(pad,"visible",true);
+            const x=pad.width/2-25,y=pad.height/2;
+            let touch=touchEvent(pad);
+            touch.press(0,pad,x-24,y).press(1,pad,x+24,y).press(2,pad,x,y+24).commit();
+            touch.move(0,pad,x+26,y).move(1,pad,x+74,y).move(2,pad,x+50,y+24).commit();
+            tryCompare(pad,"candidate",1);
+            theme.motionOverrides={sheetPinchInAction:"close",sheetPinchOutAction:"apps"};
+            touch.release(0,pad,x+26,y).release(1,pad,x+74,y).release(2,pad,x+50,y+24).commit();
+            compare(state.page,"controls");
+            compare(pad.candidate,0);
+            touch=touchEvent(pad);
+            touch.press(0,pad,x-30,y).press(1,pad,x+30,y).commit();
+            touch.move(0,pad,x-10,y).move(1,pad,x+10,y).commit();
+            tryCompare(pad,"candidate",-1);
+            state.openPage("appearance");
+            touch.release(0,pad,x-10,y).release(1,pad,x+10,y).commit();
+            compare(state.page,"appearance");
+        }
+        function test_local_pair_sensitivity_is_live_and_cancels_old_session() {
+            const pad=findChild(surface,"sheetPairPad");
+            theme.reducedMotion=true;
+            theme.motionOverrides={sheetPinchInAction:"close",sheetPairSensitivity:1.5};
+            tryCompare(pad,"visible",true);
+            compare(pad.sensitivity,1.5);
+            const x=pad.width/2,y=pad.height/2;
+            let touch=touchEvent(pad);
+            touch.press(0,pad,x-30,y).press(1,pad,x+30,y).commit();
+            touch.move(0,pad,x-21,y).move(1,pad,x+21,y).commit();
+            tryCompare(pad,"candidate",-1);
+            theme.motionOverrides={sheetPinchInAction:"close",sheetPairSensitivity:0.75};
+            touch.release(0,pad,x-21,y).release(1,pad,x+21,y).commit();
+            compare(state.page,"controls");
+            touch=touchEvent(pad);
+            touch.press(0,pad,x-30,y).press(1,pad,x+30,y).commit();
+            touch.move(0,pad,x-21,y).move(1,pad,x+21,y).commit();
+            compare(pad.candidate,0);
+            touch.release(0,pad,x-21,y).release(1,pad,x+21,y).commit();
+            compare(state.page,"controls");
+        }
+        function test_local_corner_pad_never_overlaps_panel_and_commits_on_release() {
+            const pad=findChild(surface,"sheetPairPad");
+            theme.reducedMotion=true;
+            theme.motionOverrides={sheetContactMode:"corner",sheetCornerAction:"close"};
+            tryCompare(pad,"visible",true);
+            verify(pad.corner);
+            const panel=surface.panelBounds;
+            verify(pad.x+pad.width<=panel.x || pad.x>=panel.x+panel.width);
+            const x=pad.useLeft?12:pad.width-12, y=pad.height-12,dx=pad.useLeft?42:-42;
+            let touch=touchEvent(pad);
+            touch.press(0,pad,x,y).commit();
+            touch.move(0,pad,x+dx,y-42).commit();
+            tryCompare(pad,"candidate",1);
+            compare(state.page,"controls");
+            touch.move(0,pad,x,y).commit();
+            touch.release(0,pad,x,y).commit();
+            compare(state.page,"controls");
+            touch=touchEvent(pad);
+            touch.press(0,pad,x,y).commit();
+            touch.move(0,pad,x+dx,y-42).commit();
+            tryCompare(pad,"candidate",1);
+            touch.release(0,pad,x+dx,y-42).commit();
+            tryCompare(state,"page","");
+            state.openPage("controls");
+            root.width=400;
+            tryCompare(pad,"visible",false);
+        }
+        function test_local_pad_layout_across_orientation_and_page_width() {
+            const pad=findChild(surface,"sheetPairPad");
+            theme.reducedMotion=true;
+            for(const kind of ["auto","three","corner"]){
+                theme.motionOverrides={sheetContactMode:kind,sheetCornerAction:"close",sheetThreeLeftAction:"close",sheetPinchInAction:"close"};
+                for(const size of [[400,800],[800,400],[1000,800],[800,1000],[1280,720]]){
+                    root.width=size[0]; root.height=size[1];
+                    for(const page of ["controls","appearance","apps"]){
+                        state.openPage(page);
+                        wait(100);
+                        if(page==="apps") verify(!pad.visible);
+                        if(!pad.visible) continue;
+                        const b=surface.panelBounds;
+                        verify(pad.x>=surface.inset && pad.y>=surface.inset);
+                        verify(pad.x+pad.width<=root.width-surface.inset+0.01);
+                        verify(pad.y+pad.height<=root.height-surface.inset+0.01);
+                        verify(pad.x+pad.width<=b.x-surface.inset+0.01
+                            || pad.x>=b.x+b.width+surface.inset-0.01);
+                    }
+                }
+            }
+            root.width=400; root.height=800;
+            state.openPage("controls");
+            tryCompare(pad,"visible",false);
+        }
         function test_standalone_handle() {
             const handle = createTemporaryObject(standaloneHandle, root, {theme: theme});
             waitForRendering(handle);
@@ -124,6 +281,35 @@ Item {
             release(touch);
         }
         // C31: the grip follows the sheet's motion recipe, like every other control.
+        function test_actual_sheet_glass_fallback_keeps_input_and_geometry() {
+            const shadow=findChild(surface,"sheetGestureShadow");
+            verify(shadow!==null);
+            const body=shadow.parent.parent;
+            const pad=shadow.padding, bounds=surface.panelBounds;
+            theme.motionOverrides={surfaceGlass:1};
+            compare(body.glassStrength,1);
+            compare(body.gpuGlassSurface,false);
+            compare(findChild(body,"surfaceGlassShader").active,false);
+            compare(shadow.padding,pad);
+            compare(surface.panelBounds,bounds);
+            theme.motionOverrides={surfaceGlass:1,motionQuality:"economy"};
+            compare(body.glassStrength,0);
+        }
+        function test_actual_sheet_gpu_trail_has_software_fallback() {
+            const shadow=findChild(surface,"sheetGestureShadow");
+            verify(shadow!==null);
+            const pad=shadow.padding;
+            theme.motionOverrides={surfaceMotionBlur:1};
+            compare(shadow.motionBlurStrength,1);
+            compare(shadow.gpuTrailAvailable,false);
+            compare(findChild(shadow,"surfaceMotionBlurShader").active,false);
+            const touch=begin(grip(),0,-40);
+            compare(shadow.trailVector,[0,0]);
+            compare(shadow.padding,pad);
+            release(touch);
+            theme.reducedMotion=true;
+            compare(shadow.motionBlurStrength,0);
+        }
         function test_grip_does_not_stretch_without_spatial_motion() {
             const handle = createTemporaryObject(standaloneHandle, root, {theme: theme});
             waitForRendering(handle);
@@ -158,6 +344,25 @@ Item {
             compare(state.page, "");
             verify(surface.closingOffset < -80, "release position is preserved during exit");
         }
+        function test_committed_pull_keeps_pose_and_clears_its_own_edge() {
+            theme.durationLimit = 1200;
+            theme.motionOverrides = {sheetFactor: 2, gestureSettleFactor: 1.5};
+            const touch = begin(grip(), 0, -120);
+            const held = surface.dragY;
+            wait(180);
+            touch.sequence.release(0, root, touch.x, touch.y).commit();
+            pendingTouch = null;
+            compare(state.page, "");
+            fuzzyCompare(surface.closingOffset, held, 2);
+            verify(surface.presentationAnimating, "the closing surface stays alive");
+            wait(80);
+            verify(surface.closingOffset < held, "the sheet continues toward the pull edge");
+            tryVerify(() => !surface.presentationAnimating, 2500);
+            verify(surface.closingOffset <= -surface.panelBounds.height, "the sheet is fully off its edge");
+            state.openPage("controls");
+            compare(surface.closingOffset, 0);
+            compare(surface.dragY, 0);
+        }
         function test_downward_app_sheet_dismisses() {
             state.openPage("apps");
             wait(100);
@@ -166,14 +371,82 @@ Item {
             release(touch);
             compare(state.page, "");
         }
+        function test_shared_element_morph_preserves_logical_page_and_stops() {
+            theme.durationLimit = 1200;
+            theme.motionOverrides = {sheetSharedElement: 1};
+            state.page = "";
+            wait(50);
+            surface.sharedSourceRect = Qt.rect(20, 10, 100, 32);
+            surface.sharedSourceRadius = 16;
+            state.openPage("controls");
+            const shape = findChild(surface, "sheetSharedElement");
+            verify(surface.sharedAnimating && shape.visible && !shape.enabled);
+            compare(state.page, "controls");
+            verify(surface.panelBounds.width > shape.width, "the target layout is not shrunk into the source");
+            tryCompare(surface, "sharedAnimating", false, 2000);
+            compare(shape.visible, false);
+            compare(surface.sharedContentOpacity, 1);
+            state.page = "";
+            theme.reducedMotion = true;
+            state.openPage("controls");
+            compare(surface.sharedAnimating, false);
+            compare(shape.visible, false);
+        }
+        function test_predictive_back_shows_real_destination_and_cancels() {
+            state.openPage("tips");
+            wait(100);
+            const back = findChild(surface, "sheetBackGesture");
+            const touch = begin(back, 40, 0);
+            verify(surface.predictiveVisible);
+            compare(surface.previewPage, "controls");
+            const destination = findChild(surface, "sheetPredictiveDestination");
+            const loader = findChild(surface, "sheetPredictivePage");
+            verify(destination.visible && !destination.enabled);
+            tryCompare(loader, "status", Loader.Ready);
+            verify(loader.item !== null);
+            compare(state.page, "tips", "preview must not navigate");
+            wait(180);
+            release(touch);
+            compare(state.page, "tips");
+            tryCompare(surface, "dragX", 0, 2000);
+            tryCompare(surface, "previewPage", "");
+            compare(destination.visible, false);
+            theme.reducedMotion = true;
+            const next = begin(back, 125, 0);
+            compare(surface.predictiveVisible, false);
+            release(next);
+            compare(state.page, "controls");
+        }
+        function test_predictive_back_releases_destination_on_recipe_edit() {
+            state.openPage("tips");
+            wait(100);
+            const back = findChild(surface, "sheetBackGesture");
+            const touch = begin(back, 125, 0);
+            verify(surface.predictiveVisible);
+            theme.motionOverrides = {sheetBackPreview: 0};
+            compare(surface.previewPage, "");
+            release(touch);
+            compare(state.page, "tips");
+            compare(surface.predictiveVisible, false);
+        }
         function test_header_swipe_goes_back_without_closing() {
             state.openPage("tips");
             wait(100);
             const back = findChild(surface, "sheetBackGesture");
             const touch = begin(back, 125, 0);
             verify(surface.dragX > 30);
-            release(touch);
+            const held = surface.dragX;
+            // release() waits 30ms, enough for a short test animation to have
+            // travelled significantly. Capture the synchronous handoff first.
+            touch.sequence.release(0, root, touch.x, touch.y).commit();
+            pendingTouch = null;
             compare(state.page, "controls");
+            compare(surface.previewPage, "");
+            fuzzyCompare(surface.dragX, held, 2);
+            wait(30);
+            verify(surface.dragX < held, "the new page has begun its return");
+            tryCompare(surface, "dragX", 0, 2000);
+            tryCompare(surface, "backAlignmentX", 0, 2000);
         }
         function test_reduced_motion_keeps_the_gesture() {
             theme.reducedMotion = true;
@@ -325,6 +598,23 @@ Item {
             compare(pose.poseX, 0);
             compare(pose.poseY, 0);
             compare(pose.poseScale, 1);
+            compare(state.page, "controls");
+        }
+        function test_sheet_ordinary_retarget_uses_same_kinetic_pose_driver() {
+            theme.durationLimit = 1200;
+            theme.motionOverrides = {entryStyle: "slide", exitStyle: "sink", sheetFactor: 2,
+                transitionMomentum: 1, curve: "spring", damping: 0};
+            const pose = findChild(surface, "sheetMotionTransition");
+            pose.settle();
+            state.page = "";
+            tryVerify(() => pose.ordinaryPhase > 0.01 && pose.ordinaryPhase < 0.9, 1000);
+            verify(pose.ordinaryVelocities()[2] < 0, "top sheet moves upward on close");
+            const before = [pose.reveal, pose.poseX, pose.poseY, pose.poseScale];
+            state.page = "controls";
+            compare([pose.reveal, pose.poseX, pose.poseY, pose.poseScale], before);
+            verify(pose.kineticActive);
+            tryCompare(pose, "running", false, 2500);
+            compare([pose.reveal, pose.poseX, pose.poseY, pose.poseScale], [1, 0, 0, 1]);
             compare(state.page, "controls");
         }
         function test_recipe_change_finishes_a_canceled_pull() {

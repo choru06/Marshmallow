@@ -129,6 +129,25 @@ Item {
             compare(clicks.count, 2, "input remains usable after an interrupted release");
         }
 
+        function test_opt_in_ripple_uses_contact_and_stops_on_accessibility_change() {
+            theme.setMotionOption("pressRipple", 1);
+            theme.setMotionOption("speed", 0.5);
+            settleSettings();
+            root.mouseHeld = true;
+            mousePress(button, 100, 36);
+            const face = button.background;
+            const pull = part(face, "pressPointerPull");
+            const ring = part(face, "pressRippleRing");
+            tryCompare(face, "rippleRunning", true);
+            tryVerify(() => pull.contactPosition.x > 0.5, 500);
+            tryVerify(() => ring.width > 0, 500, "wait for the first nonzero rendered animation sample");
+            theme.setOption("reducedMotion", true);
+            settleSettings();
+            compare(face.rippleRunning, false);
+            compare(ring.visible, false);
+            releaseButton(100, 36);
+            compare(clicks.count, 1);
+        }
         function test_real_press_and_release_use_distinct_curves() {
             theme.applyDessert("jelly");
             theme.setMotionOption("curve", "spring");

@@ -3,6 +3,8 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import Quickshell
+import "motion.js" as Motion
+import "gesture.js" as Gesture
 
 FocusScope {
     id: view
@@ -16,6 +18,7 @@ FocusScope {
         onSignatureChanged: {
             if (!pageSlide || !pageFade) return;
             view.cancelGestures();
+            view.stopSharedEntry();
             pageSlide.stop();
             pageFade.stop();
             view.pageOffset = 0;
@@ -43,7 +46,54 @@ FocusScope {
     readonly property bool closing: stateModel.page === ""
     readonly property real motionOffset: sheetTransition.poseY
     readonly property real motionOffsetX: sheetTransition.poseX
-    readonly property bool presentationAnimating: sheetTransition.running
+    readonly property bool presentationAnimating: sheetTransition.running || gestureDeparture.running || sharedAnimating
+    property rect sharedSourceRect: Qt.rect(0, 0, 0, 0)
+    property real sharedSourceRadius: 0
+    property bool sharedReady: false
+    property real sharedProgress: 1
+    readonly property bool sharedAnimating: sharedStart.running || sharedClock.running
+    readonly property bool sharedAvailable: motion.spatial && motion.resolved.sheetSharedElement > 0
+        && Motion.validSharedRect(sharedSourceRect, width, height)
+    readonly property var sharedPose: Motion.sharedElementPose(sharedSourceRect, panelBounds,
+        sharedSourceRadius, panelRadius, sharedProgress, sharedAvailable ? motion.resolved.sheetSharedElement : 0)
+    readonly property real sharedContentOpacity: sharedAnimating && sharedAvailable ? sharedPose.contentOpacity : 1
+    function stopSharedEntry() {
+        if (!sharedReady) return;
+        sharedStart.stop();
+        sharedClock.stop();
+        sharedProgress = 1;
+    }
+    function requestSharedEntry() {
+        stopSharedEntry();
+        if (!sharedReady || closing || !sharedAvailable || motion.duration("enter") <= 0) return;
+        sharedProgress = 0;
+        sharedStart.restart();
+    }
+    onSharedAvailableChanged: if (!sharedAvailable && sharedReady) stopSharedEntry()
+    onClosingChanged: if (sharedReady) {
+        if (closing) stopSharedEntry();
+        else requestSharedEntry();
+    }
+    Timer {
+        id: sharedStart
+        interval: 0
+        onTriggered: {
+            if (!view.closing && view.sharedAvailable) sharedClock.restart();
+            else view.stopSharedEntry();
+        }
+    }
+    NumberAnimation {
+        id: sharedClock
+        objectName: "sheetSharedClock"
+        target: view
+        property: "sharedProgress"
+        from: 0
+        to: 1
+        duration: motion.duration("enter")
+        // Geometry interpolation stays monotone; spring remains on the
+        // independent panel pose and is not allowed to invert the rectangle.
+        easing.type: Easing.OutCubic
+    }
     MotionTransition {
         id: sheetTransition
         objectName: "sheetMotionTransition"
@@ -53,6 +103,7 @@ FocusScope {
         exitY: motion.exitY * (view.full ? 1.25 : 1) * (view.fromTop ? -1 : 1)
         entryScale: view.full ? 1 : view.anchoredScale(motion.entryScale)
         exitScale: view.full ? 1 : view.anchoredScale(motion.exitScale)
+        measurePaintVelocity: !!panelShadow.item && panelShadow.item.gpuTrailAvailable
     }
     // A sheet hanging from a chip grows out of that chip's corner by a small,
     // fixed amount (with the top slide), so it reads as opened from there:
@@ -82,40 +133,80 @@ FocusScope {
     property real restingY: 0
     property real gestureBaseX: 0
     property real gestureBaseY: 0
-    // Live input bypasses animations. Only a released/canceled position rebounds.
+    // Page model and displayedPage may notify in different orders. A guarded
+    // handoff keeps the painted pose stable throughout both notifications.
+    property bool backHandoff: false
+    // The destination is an actual, non-interactive page instance. Its
+    // logical name is frozen for the lifetime of this pointer session.
+    property string previewPage: ""
+    property real backAlignmentX: 0
+    readonly property real paintedDragX: dragX + backAlignmentX
+    readonly property bool predictiveEnabled: positionalMotion && motion.resolved.sheetBackPreview > 0
+    readonly property var previewPose: Motion.backPreviewPose(dragX, backSwipe.effectiveCommitDistance, motion.resolved.sheetBackPreview)
+    readonly property bool predictiveVisible: predictiveEnabled && previewPage !== "" && previewPose.opacity > 0
+    function beginBackPreview() {
+        if (!predictiveEnabled || !sub) return;
+        // Never instantiate a second editable page with navigation handlers.
+        previewPage = backPage;
+    }
+    function clearBackPreview() { previewPage = ""; }
+    // Input remains direct up to the detent; paint resistance thereafter
+    // uses the same value on the last drag frame and the first release frame.
+    readonly property var verticalResponse: motion.dragResponse(dismissGesture.translation, dismissGesture.effectiveCommitDistance, gestureBaseY)
+    readonly property var horizontalResponse: motion.boundedDragResponse(backSwipe.translation,
+        backSwipe.effectiveCommitDistance, gestureBaseX, 0, panel.width * 0.35)
+    readonly property real liveY: verticalResponse.offset
+    readonly property real liveX: horizontalResponse.offset
     readonly property real dragY: positionalMotion ? (gestureClosing ? closingOffset
-        : dismissGesture.active ? gestureBaseY + dismissGesture.translation : restingY) : 0
-    readonly property real dragX: positionalMotion ? (backSwipe.active
-        ? Math.max(0, Math.min(panel.width * 0.35, gestureBaseX + backSwipe.translation)) : restingX) : 0
+        : dismissGesture.active ? liveY : restingY) : 0
+    readonly property real dragX: positionalMotion ? (backSwipe.active ? liveX : restingX) : 0
+    readonly property real titleLagX: motion.layerLag(dragX, backSwipe.active
+        ? motion.boundaryVelocity(horizontalResponse, backSwipe.visualVelocity)
+        : horizontalRebound.running && horizontalRebound.velocities.length ? horizontalRebound.velocities[0] : 0, 5)
+    readonly property real titleLagY: motion.layerLag(dragY, dismissGesture.active
+        ? dismissGesture.visualVelocity * verticalResponse.gain
+        : verticalRebound.running && verticalRebound.velocities.length ? verticalRebound.velocities[0] : 0, 5)
     property real pageOffset: 0
-    function returnVertical() {
-        if (gestureClosing) return;
+    function returnVertical(velocity) {
+        if (gestureClosing || verticalRebound.running) return;
         if (!positionalMotion) restingY = 0;
-        else verticalRebound.restart();
+        else {
+            verticalRebound.start([motion.gesturePlan(restingY, 0, velocity || 0, "settle")]);
+        }
     }
-    function returnHorizontal() {
-        if (!positionalMotion) restingX = 0;
-        else horizontalRebound.restart();
+    function returnHorizontal(velocity) {
+        if (horizontalRebound.running) return;
+        if (!positionalMotion) {
+            restingX = 0;
+            backAlignmentX = 0;
+            clearBackPreview();
+        } else {
+            const primary = motion.boundedGesturePlan(restingX, 0, velocity || 0, "settle",
+                Math.min(0, restingX), Math.max(restingX, panel.width * 0.35));
+            const duration = primary.duration || (Math.abs(backAlignmentX) > 0.001 ? motion.duration("settle") : 0);
+            const alignment = Motion.kineticPlan(motion.resolved, backAlignmentX, 0, 0, duration, "settle");
+            horizontalRebound.start([primary, alignment]);
+            if (!horizontalRebound.running) clearBackPreview();
+        }
     }
-    NumberAnimation {
+    KineticDriver {
         id: verticalRebound
-        target: view
-        property: "restingY"
-        to: 0
-        duration: view.positionalMotion ? motion.duration("settle") : 0
-        easing.type: motion.easing("settle")
-        easing.bezierCurve: motion.bezierCurve("settle")
-        easing.overshoot: motion.overshoot
+        onSampled: values => view.restingY = values[0]
     }
-    NumberAnimation {
+    KineticDriver {
         id: horizontalRebound
-        target: view
-        property: "restingX"
-        to: 0
-        duration: view.positionalMotion ? motion.duration("settle") : 0
-        easing.type: motion.easing("settle")
-        easing.bezierCurve: motion.bezierCurve("settle")
-        easing.overshoot: motion.overshoot
+        onSampled: values => {
+            view.restingX = values[0];
+            view.backAlignmentX = values[1];
+        }
+        onRunningChanged: if (!running && !backSwipe.pressed && !backSwipe.active && view.restingX === 0)
+            view.clearBackPreview()
+    }
+    // Keep the presentation alive until the pulled sheet has actually cleared
+    // its edge, even if its independent opacity/reveal finished earlier.
+    KineticDriver {
+        id: gestureDeparture
+        onSampled: values => view.closingOffset = values[0]
     }
     Connections {
         target: view.dismissGesture
@@ -129,9 +220,9 @@ FocusScope {
         }
         function onActiveChanged() {
             if (view.dismissGesture.active) verticalRebound.stop();
-            else view.restingY = view.gestureBaseY + view.dismissGesture.translation;
+            else view.restingY = view.liveY;
         }
-        function onCanceled() { view.returnVertical(); }
+        function onCanceled() { view.returnVertical(view.dismissGesture.visualVelocity * view.verticalResponse.gain); }
     }
     Connections {
         target: backSwipe
@@ -144,16 +235,23 @@ FocusScope {
             });
         }
         function onActiveChanged() {
-            if (backSwipe.active) horizontalRebound.stop();
-            else view.restingX = Math.max(0, Math.min(panel.width * 0.35, view.gestureBaseX + backSwipe.translation));
+            if (backSwipe.active) {
+                horizontalRebound.stop();
+                view.beginBackPreview();
+            } else view.restingX = view.liveX;
         }
-        function onCanceled() { view.returnHorizontal(); }
+        function onCanceled() {
+            const velocity = motion.boundaryVelocity(view.horizontalResponse, backSwipe.visualVelocity);
+            view.returnHorizontal(velocity);
+        }
     }
     function cancelGestures() {
         if (upperGrip) upperGrip.gesture.cancel();
         if (lowerGrip) lowerGrip.gesture.cancel();
         if (backSwipe) backSwipe.cancel();
+        if (pairPad) pairPad.abort();
         gestureClosing = false;
+        gestureDeparture.stop();
         closingOffset = 0;
         verticalRebound.stop();
         horizontalRebound.stop();
@@ -161,36 +259,81 @@ FocusScope {
         restingY = 0;
         gestureBaseX = 0;
         gestureBaseY = 0;
+        backAlignmentX = 0;
+        clearBackPreview();
     }
     function dismissFromGrip() {
         if (operationBusy) return;
-        closingOffset = gestureBaseY + dismissGesture.translation;
+        const fromSwipe = dismissGesture.finishing && dismissGesture.translation !== 0;
+        const velocity = dismissGesture.visualVelocity * verticalResponse.gain;
+        closingOffset = liveY;
         gestureClosing = true;
+        verticalRebound.stop();
+        if (fromSwipe && positionalMotion) {
+            // Start at the exact released pose and fly toward the same edge.
+            // A swipe remains directional even with a zoom/fade entry recipe.
+            const distance = Math.max(Math.abs(closingOffset), panel.height + inset + shadowPadding);
+            const destination = (fromTop ? -1 : 1) * distance;
+            gestureDeparture.start([motion.gesturePlan(closingOffset, destination, velocity, "exit")]);
+        }
         closePage();
     }
-    function goBack() {
-        if (sub && !operationBusy) stateModel.openPage(backPage);
+    function goBack(fromSwipe) {
+        if (!sub || operationBusy) return;
+        const previousPage = stateModel.page;
+        const carry = fromSwipe === true && positionalMotion ? liveX : 0;
+        const velocity = motion.boundaryVelocity(horizontalResponse, backSwipe.visualVelocity);
+        backHandoff = fromSwipe === true && positionalMotion;
+        const alignDestination = backHandoff && predictiveVisible && backPreviewLoader.status === Loader.Ready;
+        const previewX = alignDestination ? backPreview.x : 0;
+        if (backHandoff) {
+            horizontalRebound.stop();
+            restingX = carry;
+            pageSlide.stop();
+            pageOffset = 0;
+        }
+        stateModel.openPage(backPage);
+        const handedOff = backHandoff && stateModel.page !== previousPage;
+        backHandoff = false;
+        if (handedOff) {
+            restingX = carry;
+            // Align the newly loaded page to the painted destination, then
+            // settle both geometry channels on the same finite clock.
+            if (alignDestination) {
+                backAlignmentX += previewX - panel.x;
+                pageFade.stop();
+                pageLoader.opacity = 1;
+            }
+            clearBackPreview();
+            returnHorizontal(velocity);
+        } else if (fromSwipe === true) returnHorizontal(0);
     }
     // Rotation, interruption and a new page never complete an old gesture.
-    onWidthChanged: cancelGestures()
-    onHeightChanged: cancelGestures()
+    onWidthChanged: { cancelGestures(); stopSharedEntry(); }
+    onHeightChanged: { cancelGestures(); stopSharedEntry(); }
     Connections {
         target: view.stateModel
-        function onPageChanged() { if (view.stateModel.page !== "") view.cancelGestures(); }
+        function onPageChanged() { if (view.stateModel.page !== "" && !view.backHandoff) view.cancelGestures(); }
     }
 
     // True once the opening motion has finished, so later size changes can animate.
     property bool settled: false
-    Component.onCompleted: settled = reveal >= 1
+    Component.onCompleted: {
+        settled = reveal >= 1;
+        sharedReady = true;
+        requestSharedEntry();
+    }
     onRevealChanged: if (reveal >= 1) settled = true; else if (reveal <= 0) settled = false
     onShownChanged: {
-        cancelGestures();
+        if (!backHandoff) cancelGestures();
         if (settled) {
             pageFade.restart();
             // Set here: this handler can run before a binding on the animation
             // has seen the new page, which reversed the slide's direction.
-            pageSlide.from = positionalMotion ? motion.travel * (shown === "controls" || shown === "appearance" ? -2 : 2) : 0;
-            pageSlide.restart();
+            if (!backHandoff) {
+                pageSlide.from = positionalMotion ? motion.travel * (shown === "controls" || shown === "appearance" ? -2 : 2) : 0;
+                pageSlide.restart();
+            }
         }
     }
     function closePage() {
@@ -211,7 +354,7 @@ FocusScope {
         preserveContentColor: !view.full
         anchors.fill: parent
         color: view.full ? view.theme.surfaceColor(false, "panel") : "#3d493239"
-        opacity: view.full ? 1 : 1 - 0.45 * Math.min(1, Math.abs(view.dragY) / 160)
+        opacity: view.full ? view.sharedContentOpacity : 1 - 0.45 * Math.min(1, Math.abs(view.dragY) / 160)
         transform: Translate { y: view.full ? view.motionOffset + view.dragY : 0 }
         radius: view.theme.roundedEdges ? view.theme.edgeRadius : 0
         antialiasing: radius > 0
@@ -228,13 +371,212 @@ FocusScope {
             onClicked: if (!moved) view.closePage()
         }
     }
+    // Explicit local touch target in unused backdrop space. It does not
+    // overlap a page, grip, or scrolling control. Full/narrow screens keep
+    // their original input policy. Physical input is independent of motion.
+    Rectangle {
+        id: pairPad
+        objectName: "sheetPairPad"
+        readonly property bool triple: motion.resolved.sheetContactMode==="three"
+        readonly property bool corner: motion.resolved.sheetContactMode==="corner"
+        readonly property var placement: Gesture.contactPadGeometry(view.width,view.height,panel.x,panel.width,view.inset,corner)
+        readonly property bool useLeft: placement.left
+        readonly property real sensitivity: corner ? motion.resolved.sheetCornerSensitivity
+            : triple ? motion.resolved.sheetThreeSensitivity : motion.resolved.sheetPairSensitivity
+        onSensitivityChanged: abort()
+        readonly property string inAction: corner ? "auto" : triple ? motion.resolved.sheetThreeLeftAction : motion.resolved.sheetPinchInAction
+        readonly property string outAction: corner ? motion.resolved.sheetCornerAction : triple ? motion.resolved.sheetThreeRightAction : motion.resolved.sheetPinchOutAction
+        function available(action) {
+            return action==="close" || (action==="back" && view.sub)
+                || (["apps","windows","controls"].includes(action) && view.shown!==action);
+        }
+        readonly property bool inAvailable: available(inAction)
+        readonly property bool outAvailable: !triple && !corner && outAction==="apps" ? true : available(outAction)
+        function actionLabel(action) {
+            return ({close:"닫기",back:"뒤로가기",apps:"앱 보관함",windows:"열린 창",controls:"제어 센터"})[action] || "";
+        }
+        function dispatch(action) {
+            if(!available(action) && !(!triple && !corner && action==="apps")) return;
+            if(action==="close") view.closePage();
+            else if(action==="back") view.goBack(false);
+            else if(["apps","windows","controls"].includes(action)) view.stateModel.openPage(action);
+        }
+        property var session: Gesture.pairIdle()
+        readonly property int candidate: session.candidate
+        readonly property bool engaged: session.stage !== "idle" && session.stage !== "blocked"
+        readonly property bool ready: visible && view.gesturesEnabled && !view.closing
+            && !view.operationBusy && !view.dragging
+        width: placement.width
+        height: placement.height
+        x: placement.x
+        y: placement.y
+        visible: view.gesturesEnabled && !view.full && !view.closing && !view.dragging
+            && !view.presentationAnimating && !horizontalRebound.running && !verticalRebound.running
+            && !panelWidthMotion.running && !panelHeightMotion.running && !pageSlide.running
+            && placement.available && (inAvailable || outAvailable)
+        radius: 20
+        color: view.theme.card
+        border.width: 1
+        border.color: candidate !== 0 ? view.theme.berry : view.theme.tint
+        Accessible.ignored: true
+        function abort() {
+            session = (engaged || session.stage==="blocked") ? Gesture.pairBlocked() : Gesture.pairIdle();
+        }
+        function update(points) {
+            if (!ready) { abort(); return; }
+            const contacts=Array.from(points,p=>({id:p.pointId,x:p.x,y:p.y}));
+            const next=corner ? Gesture.cornerUpdate(session,contacts,useLeft?1:-1,width,height,sensitivity)
+                : triple ? Gesture.tripleUpdate(session,contacts,sensitivity) : Gesture.pairUpdate(session,contacts,sensitivity);
+            session=next;
+            if(next.action<0 && inAvailable) dispatch(inAction);
+            else if(next.action>0 && outAvailable) dispatch(outAction);
+        }
+        onReadyChanged: if (!ready) abort()
+        onWidthChanged: abort()
+        onXChanged: abort()
+        onYChanged: abort()
+        onTripleChanged: abort()
+        onCornerChanged: abort()
+        onHeightChanged: abort()
+        onUseLeftChanged: abort()
+        onInActionChanged: abort()
+        onOutActionChanged: abort()
+        onInAvailableChanged: abort()
+        onOutAvailableChanged: abort()
+        Column {
+            anchors.centerIn: parent
+            width: parent.width - 20
+            spacing: 7
+            Text {
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                text: pairPad.corner ? (pairPad.useLeft?"↗ 모서리":"↖ 모서리") : pairPad.triple ? "세 손가락 제스처" : "두 손가락 제스처"
+                color: view.theme.ink
+                font.family: view.theme.fontFamily
+                font.pixelSize: view.theme.typeScale.control
+                font.weight: Font.DemiBold
+            }
+            Text {
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                text: (pairPad.inAvailable ? (pairPad.triple?"왼쪽 · ":"오므리기 · ")+pairPad.actionLabel(pairPad.inAction) : "")
+                    + (pairPad.inAvailable && pairPad.outAvailable ? "\n" : "")
+                    + (pairPad.outAvailable ? (pairPad.corner?"":pairPad.triple?"오른쪽 · ":"벌리기 · ")+pairPad.actionLabel(pairPad.outAction) : "")
+                color: view.theme.secondary
+                font.family: view.theme.fontFamily
+                font.pixelSize: view.theme.typeScale.caption
+            }
+            Text {
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                text: (pairPad.candidate < 0 && pairPad.inAvailable) || (pairPad.candidate > 0 && pairPad.outAvailable)
+                    ? (pairPad.corner?"놓아 실행":"모든 손가락을 놓아 실행") : (pairPad.corner?"안쪽 위로":pairPad.triple?"세 손가락을 함께 이동":"두 손가락을 함께 이동")
+                color: view.theme.berry
+                font.family: view.theme.fontFamily
+                font.pixelSize: view.theme.typeScale.caption
+            }
+        }
+        // Keep mouse clicks transparent. Touch is explicitly owned by this
+        // pad, so a single tap inside it cannot trigger the backdrop close.
+        MultiPointTouchArea {
+            anchors.fill: parent
+            enabled: pairPad.ready
+            mouseEnabled: false
+            minimumTouchPoints: 1
+            onTouchUpdated: points => pairPad.update(points)
+            onCanceled: points => pairPad.abort()
+            onEnabledChanged: {
+                if (!enabled) pairPad.session = Gesture.pairIdle();
+            }
+        }
+    }
+    // A painted surface connects the caller to the actual panel without
+    // cloning the interactive button, taking a texture snapshot or changing
+    // the native hit mask. Inaccessible source geometry uses normal entry.
+    Rectangle {
+        objectName: "sheetSharedElement"
+        z: 3
+        visible: view.sharedAnimating && view.sharedAvailable && view.sharedPose.shellOpacity > 0
+        enabled: false
+        Accessible.ignored: true
+        x: view.sharedPose.x
+        y: view.sharedPose.y
+        width: view.sharedPose.width
+        height: view.sharedPose.height
+        radius: view.sharedPose.radius
+        color: typeof view.theme.surfaceColor === "function"
+            ? view.theme.surfaceColor(false, "panel") : view.stateModel.panelColor
+        opacity: view.sharedPose.shellOpacity
+        antialiasing: true
+    }
+    // Draw the previous page behind the moving sheet, without a hit target
+    // or navigation signals. Allocate only during a gesture/its cancellation.
+    Rectangle {
+        id: backPreview
+        objectName: "sheetPredictiveDestination"
+        visible: view.predictiveVisible
+        enabled: false
+        Accessible.ignored: true
+        x: panel.x - view.paintedDragX + view.previewPose.shift
+        y: panel.y - view.dragY
+        width: panel.width
+        height: panel.height
+        radius: panel.radius
+        color: view.stateModel.panelColor
+        opacity: view.previewPose.opacity
+        scale: view.previewPose.scale
+        transformOrigin: Item.Left
+        clip: true
+        ColumnLayout {
+            anchors.fill: parent
+            anchors.margins: view.pad
+            spacing: 16
+            Text {
+                Layout.fillWidth: true
+                text: view.previewPage === "appearance" ? "모양과 움직임" : Qt.formatTime(view.stateModel.clock.date, "HH:mm")
+                color: view.theme.ink
+                font.family: view.theme.fontFamily
+                font.pixelSize: view.previewPage === "appearance" ? 24 : 40
+                font.weight: Font.Bold
+                elide: Text.ElideRight
+            }
+            Loader {
+                id: backPreviewLoader
+                objectName: "sheetPredictivePage"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                active: view.previewPage !== "" && view.predictiveEnabled
+                sourceComponent: view.previewPage === "appearance" ? previewAppearance : controlsPage
+            }
+        }
+    }
+    Component {
+        id: previewAppearance
+        Item {
+            implicitHeight: previewSettings.implicitHeight
+            FocusScrollView {
+                id: previewScroll
+                anchors.fill: parent
+                contentHeight: previewSettings.implicitHeight
+                AppearanceSettings {
+                    id: previewSettings
+                    width: previewScroll.availableWidth
+                    theme: view.theme
+                    notificationState: view.stateModel.notificationState || null
+                    selectedSection: view.stateModel.appearanceSection
+                    blurAvailable: view.stateModel.blurAvailable === true
+                    // No handlers: this is only a visual destination.
+                }
+            }
+        }
+    }
     MaterialSurface {
         id: panel
         theme: view.theme
         surfaceRole: "panel"
         readonly property int available: Math.max(1, view.height - 2 * view.inset)
         x: (view.quick ? view.width - width - view.inset : view.leading ? view.inset
-            : Math.round((view.width - width) / 2)) + view.dragX + view.motionOffsetX
+            : Math.round((view.width - width) / 2)) + view.paintedDragX + view.motionOffsetX
         y: (view.full ? 0 : view.fromTop ? view.inset : view.height - height - view.inset)
            + view.motionOffset + view.dragY
         readonly property real targetWidth: view.full ? Math.min(1120, view.width)
@@ -247,6 +589,9 @@ FocusScope {
         radius: view.panelRadius
         antialiasing: radius > 0
         color: view.full ? "transparent" : view.stateModel.panelColor
+        glassStrength: view.full ? 0 : motion.resolved.surfaceGlass
+        nativeBackdropBlur: view.stateModel.blurAvailable === true
+        opacity: view.sharedContentOpacity
         // A sheet grows out of the edge it belongs to: the status chip or the dock.
         transformOrigin: view.quick ? Item.TopRight : view.leading ? Item.TopLeft : Item.Bottom
         scale: view.full || !motion.spatial ? 1 : Math.min(1.025, sheetTransition.poseScale)
@@ -275,7 +620,23 @@ FocusScope {
             anchors.fill: parent
             active: !view.full
             z: -1
-            sourceComponent: SurfaceShadow { theme: view.theme; dark: view.theme.isDark; cornerRadius: view.panelRadius }
+            sourceComponent: SurfaceShadow {
+                objectName: "sheetGestureShadow"
+                theme: view.theme
+                dark: view.theme.isDark
+                cornerRadius: view.panelRadius
+                paddingDepth: motion.spatial && motion.resolved.gestureElevation > 0 ? 1.35 : 1
+                depth: Motion.gestureShadowDepth(Math.hypot(view.dragY, view.paintedDragX),
+                    88, motion.resolved.gestureElevation, motion.spatial)
+                motionBlurStrength: motion.resolved.surfaceMotionBlur
+                velocityX: gpuTrailAvailable ? sheetTransition.paintVelocity[0] + (backSwipe.active
+                    ? motion.boundaryVelocity(view.horizontalResponse,backSwipe.visualVelocity)
+                    : horizontalRebound.running ? horizontalRebound.velocities[0] || 0 : 0) : 0
+                velocityY: gpuTrailAvailable ? sheetTransition.paintVelocity[1] + (gestureDeparture.running
+                    ? gestureDeparture.velocities[0] || 0 : view.dismissGesture.active
+                    ? view.dismissGesture.visualVelocity*view.verticalResponse.gain
+                    : verticalRebound.running ? verticalRebound.velocities[0] || 0 : 0) : 0
+            }
         }
         MouseArea { anchors.fill: parent }
         ColumnLayout {
@@ -288,7 +649,7 @@ FocusScope {
                 id: upperGrip
                 objectName: "sheetBottomGrip"
                 theme: view.theme
-                feedbackOffset: Qt.point(view.dragX / panel.scale, view.dragY / panel.scale)
+                feedbackOffset: Qt.point(view.paintedDragX / panel.scale, view.dragY / panel.scale)
                 direction: 1
                 visible: !view.fromTop && view.theme.touchGesturesEnabled !== false
                 enabled: view.gesturesEnabled
@@ -322,16 +683,21 @@ FocusScope {
                     implicitHeight: Math.max(48, titleColumn.implicitHeight)
                     SwipeGesture {
                         id: backSwipe
+                        visualSmoothing: motion.resolved.gestureVelocitySmoothing
+                        distanceSensitivity: motion.resolved.gestureDistanceSensitivity
+                        flickSensitivity: motion.resolved.gestureFlickSensitivity
+                        deviceFactors: motion.resolved.gestureDeviceFactors
+                        holdDuration: motion.resolved.gestureHoldDuration
                         objectName: "sheetBackGesture"
                         anchors.fill: parent
                         z: 1
                         // The invisible input plane stays at rest while the panel follows the finger.
-                        transform: Translate { x: -view.dragX / panel.scale; y: -view.dragY / panel.scale }
+                        transform: Translate { x: -view.paintedDragX / panel.scale; y: -view.dragY / panel.scale }
                         enabled: view.gesturesEnabled && view.sub
                         axis: Qt.Horizontal
                         direction: 1
                         commitDistance: Math.min(100, panel.width * 0.25)
-                        onCommitted: view.goBack()
+                        onCommitted: view.goBack(true)
                     }
                     ColumnLayout {
                         id: titleColumn
@@ -340,6 +706,7 @@ FocusScope {
                         Text {
                             Layout.fillWidth: true
                             objectName: "sheetTitle"
+                            transform: Translate { x: view.titleLagX; y: view.titleLagY }
                             text: view.shown === "controls" ? Qt.formatTime(view.stateModel.clock.date, "HH:mm")
                                 : view.shown === "motion" ? "모션 스튜디오" : view.shown === "app-lab" ? "앱 꾸미기 실험실"
                                 : view.shown === "weather" ? "날씨와 배경" : view.shown === "tools" ? "빠른 도구" : view.shown === "capture" ? "화면 캡처" : view.shown === "remote" ? "원격 데스크톱"
@@ -517,7 +884,7 @@ FocusScope {
                 id: lowerGrip
                 objectName: "sheetTopGrip"
                 theme: view.theme
-                feedbackOffset: Qt.point(view.dragX / panel.scale, view.dragY / panel.scale)
+                feedbackOffset: Qt.point(view.paintedDragX / panel.scale, view.dragY / panel.scale)
                 direction: -1
                 visible: view.fromTop && view.theme.touchGesturesEnabled !== false
                 enabled: view.gesturesEnabled

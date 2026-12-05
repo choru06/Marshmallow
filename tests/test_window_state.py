@@ -19,7 +19,7 @@ os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
 try:
     from PySide6.QtCore import (QAbstractListModel, QCoreApplication, QEnum,
-                               QModelIndex, QObject, Property, QRectF, Signal, Slot)
+                               QModelIndex, QObject, Property, QRect, QRectF, Signal, Slot)
     from PySide6.QtQml import QQmlComponent, QQmlEngine, qmlRegisterType, qmlRegisterUncreatableType
 except ImportError:
     if "--require-runtime" in sys.argv:
@@ -63,6 +63,7 @@ class TasksModel(QAbstractListModel):
         self.rows = []
         self.active_row = -1
         self.activated = []
+        self.anchors = []
         self.read_roles = []
         self._group = 0
         self._sort = 0
@@ -96,6 +97,11 @@ class TasksModel(QAbstractListModel):
         if index.isValid():
             self.activated.append(index.row())
 
+    @Slot(QModelIndex, QRect, QObject)
+    def requestPublishDelegateGeometry(self, index, geometry, delegate):
+        if index.isValid():
+            self.anchors.append((index.row(), geometry, delegate))
+
     def reset_rows(self, rows, active=-1):
         self.beginResetModel()
         self.rows = [{ROLE.AppId: app_id, ROLE.IsActive: i == active,
@@ -107,6 +113,7 @@ class TasksModel(QAbstractListModel):
         self.countChanged.emit()
         self.activeTaskChanged.emit()
         self.activated.clear()
+        self.anchors.clear()
         self.read_roles.clear()
 
     def change(self, row, values, roles=None):
@@ -134,7 +141,7 @@ class WindowStateTests(unittest.TestCase):
         cls.warnings = []
         cls.engine.warnings.connect(lambda warnings: cls.warnings.extend(str(w) for w in warnings))
         cls.component = QQmlComponent(cls.engine)
-        cls.component.setData(b'import QtQml\nimport "state" as State\nQtObject { property QtObject monitor: State.ActiveWindowMonitor }',
+        cls.component.setData(b'import QtQml\nimport "state" as State\nQtObject { property QtObject monitor: State.ActiveWindowMonitor; property QtObject delegate: QtObject { property bool visible: true; property real width: 48; property real height: 48; function mapToGlobal(x,y) { return Qt.point(100+x,700+y) } } }',
                               (work / "Harness.qml").as_uri())
         cls.harness = cls.component.create()
         if not cls.harness:
@@ -167,6 +174,22 @@ class WindowStateTests(unittest.TestCase):
         self.assertEqual(self.monitor.property("activeAppId"), "org.kde.konsole")
         self.assertTrue(self.monitor.activateApp("org.kde.dolphin"))
         self.assertEqual(self.tasks.activated, [1])
+
+    def test_native_anchor_uses_only_matching_local_rows_and_finite_delegate(self):
+        self.tasks.reset_rows(["org.kde.kate", "org.kde.kate", "org.kde.konsole"])
+        self.tasks.change(1, {ROLE.ScreenGeometry: QRectF(1280, 0, 1280, 800)})
+        delegate = self.harness.property("delegate")
+        output = QRectF(0, 0, 1280, 800)
+        self.assertTrue(self.monitor.publishAppAnchor("org.kde.kate", output, delegate))
+        self.assertEqual([a[0] for a in self.tasks.anchors], [0])
+        self.assertEqual(self.tasks.anchors[0][1], QRect(100, 700, 48, 48))
+        self.assertEqual(self.tasks.anchors[0][2], delegate)
+        self.assertFalse(self.monitor.publishAppAnchor("missing", output, delegate))
+        delegate.setProperty("visible", False)
+        self.assertFalse(self.monitor.publishAppAnchor("org.kde.kate", output, delegate))
+        delegate.setProperty("visible", True)
+        self.assertFalse(self.monitor.publishAppAnchor("org.kde.kate", QRectF(), delegate))
+        self.assertEqual(len(self.tasks.anchors), 1)
 
     def test_active_window_identity_updates_without_focus_change(self):
         self.tasks.reset_rows([""], active=0)

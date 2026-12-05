@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import "motion.js" as Motion
 import QtQuick.Controls as QQC
 import QtQuick.Layouts
 import Quickshell
@@ -24,6 +25,35 @@ Scope {
     readonly property color panelColor: theme.surfaceColor(panelBlurAvailable, "panel")
     readonly property color dockColor: theme.surfaceColor(dockBlurAvailable, "dock")
     property string page: ""
+    // All source coordinates are output-local logical pixels. Do not assume
+    // Wayland exposes a globally positioned native window.
+    property rect sheetSourceRect: Qt.rect(0, 0, 0, 0)
+    property real sheetSourceRadius: 0
+    function captureSheetSource(origin) {
+        sheetSourceRect = Qt.rect(0, 0, 0, 0);
+        sheetSourceRadius = 0;
+        if (page !== "" || !panelMotion.spatial || panelMotion.resolved.sheetSharedElement <= 0) return;
+        let rect, corner;
+        if (origin === "lead" && lead.visible) {
+            rect = Qt.rect(lead.margins.left + leadBody.x, leadBody.y, leadBody.width, leadBody.height);
+            corner = leadBody.radius;
+        } else if (origin === "status" && top.visible) {
+            rect = Qt.rect(targetScreen.width - top.width - top.margins.right + statusBody.x,
+                statusBody.y, statusBody.width, statusBody.height);
+            corner = statusBody.radius;
+        } else if ((origin === "dock-apps" || origin === "dock-windows") && dock.visible && dockBody.visible) {
+            const button = origin === "dock-apps" ? dockApps : dockWindows;
+            const a = button.mapToItem(dockBody.parent, 0, 0);
+            const b = button.mapToItem(dockBody.parent, button.width, button.height);
+            rect = Qt.rect((targetScreen.width - dock.width) / 2 + a.x,
+                targetScreen.height - dock.height + a.y, b.x - a.x, b.y - a.y);
+            corner = button.curve;
+        }
+        if (Motion.validSharedRect(rect, targetScreen.width, targetScreen.height)) {
+            sheetSourceRect = rect;
+            sheetSourceRadius = Math.max(0, Math.min(corner, rect.width / 2, rect.height / 2));
+        }
+    }
     property string appearanceSection: "appearance"
     property string displayedPage: ""
     onPageChanged: {
@@ -314,7 +344,7 @@ Scope {
     AppLaunch.AppLauncher {
         id: pinnedLauncher
         dark: scene.theme.isDark === true
-        onLaunchFailed: message => scene.showNotice(message)
+        onLaunchFailed: message => { scene.clearLaunchAnchor(); scene.showNotice(message); }
     }
     function togglePinned(entry) {
         // The pending list, so two quick pins keep both.
@@ -330,7 +360,12 @@ Scope {
         }
         theme.setOption("pinnedApps", pins);
     }
-    function launchPinned(row) {
+    function launchPinned(row, source) {
+        // Publish the actual visible delegate BEFORE hiding the dock.
+        // KWin owns the minimize/restore animation and can ignore the hint.
+        if (row.running && source && dockShown && dockMotion.resolved.dockWindowAnchor
+                && taskMonitor && typeof taskMonitor.publishAppAnchor === "function")
+            taskMonitor.publishAppAnchor(row.running, outputRect, source);
         dismissDock();
         // An app that is already open comes to the front instead of starting again.
         // Plasma's task model also cycles its windows and minimizes the one in front.
@@ -340,6 +375,7 @@ Scope {
                 : !!windowState.item && windowState.item.activateApp(row.running);
             if (shown) return;
         }
+        scene.trackFirstLaunch(row,source);
         pinnedLauncher.launch(row.entry, scene.theme.styleApps, scene.theme.flavour);
     }
     // The root supplies one shared monitor; an independently created scene
@@ -356,6 +392,55 @@ Scope {
     // every output through shell.qml. Null where it is not available.
     property var taskMonitor: null
     readonly property var runningCounts: taskMonitor && taskMonitor.appCounts ? taskMonitor.appCounts : ({})
+    // One bounded in-memory observation per output. Only a permanently
+    // visible dock can safely publish a new task's delegate after launch.
+    property var pendingLaunchAnchor: null
+    readonly property bool launchAnchorAvailable: dockPinned && dockShown && !fullscreenWindow
+        && page==="" && dockMotion.resolved.dockWindowAnchor && !!taskMonitor
+        && typeof taskMonitor.publishAppAnchor==="function"
+    function clearLaunchAnchor() {
+        pendingLaunchAnchor=null;
+        if (launchAnchorExpiry) launchAnchorExpiry.stop();
+    }
+    function trackFirstLaunch(row,source) {
+        clearLaunchAnchor();
+        const id=Motion.launchAnchorId(row && row.entry && row.entry.id);
+        if(!launchAnchorAvailable || !source || !source.visible || !id || row.running
+            || Motion.launchAnchorDecision({id:id,until:Date.now()+5000},runningCounts,Date.now(),true)!=="wait")
+            return;
+        pendingLaunchAnchor={id:id,until:Date.now()+5000,source:source,monitor:taskMonitor,
+            output:[outputRect.x,outputRect.y,outputRect.width,outputRect.height]};
+        launchAnchorExpiry.restart();
+    }
+    function observeLaunchAnchor() {
+        const request=pendingLaunchAnchor;
+        if(!request) return;
+        const decision=Motion.launchAnchorDecision(request,runningCounts,Date.now(),launchAnchorAvailable
+            && request.monitor===taskMonitor && JSON.stringify(request.output)===JSON.stringify(
+                [outputRect.x,outputRect.y,outputRect.width,outputRect.height]));
+        if(decision==="wait") return;
+        clearLaunchAnchor();
+        if(decision!=="observed") return;
+        const source=request.source;
+        if(!source || !source.visible || !source.row || !source.row.entry || Motion.launchAnchorId(source.row.entry.id)!==request.id
+            || source.width<=0 || source.height<=0) return;
+        const point=source.mapToItem(pinnedScroll,0,0);
+        if(![point.x,point.y,source.width,source.height].every(Number.isFinite)
+            || point.x<0 || point.y<0 || point.x+source.width>pinnedScroll.width+0.01
+            || point.y+source.height>pinnedScroll.height+0.01) return;
+        taskMonitor.publishAppAnchor(request.id,outputRect,source);
+    }
+    onRunningCountsChanged: observeLaunchAnchor()
+    onLaunchAnchorAvailableChanged: if (!launchAnchorAvailable) clearLaunchAnchor()
+    onTaskMonitorChanged: clearLaunchAnchor()
+    onOutputRectChanged: clearLaunchAnchor()
+    Timer {
+        id: launchAnchorExpiry
+        objectName: "dockLaunchAnchorExpiry"
+        interval: 5000
+        repeat: false
+        onTriggered: scene.clearLaunchAnchor()
+    }
     readonly property bool canCloseApps: !!taskMonitor && typeof taskMonitor.closeApp === "function"
     readonly property rect outputRect: Qt.rect(Number(targetScreen.x) || 0, Number(targetScreen.y) || 0,
                                                Number(targetScreen.width) || 0, Number(targetScreen.height) || 0)
@@ -366,7 +451,12 @@ Scope {
         dismissDock();
         pinnedLauncher.launch(entry, scene.theme.styleApps, scene.theme.flavour);
     }
-    function closeAppWindows(row) {
+    function closeAppWindows(row,source) {
+        // Publish the existing native hint for local windows before close.
+        // Applications can still display unsaved-work dialogs; no effect is forced.
+        if(row && row.running && source && dockShown && dockMotion.resolved.dockWindowAnchor
+                && taskMonitor && typeof taskMonitor.publishAppAnchor==="function")
+            taskMonitor.publishAppAnchor(row.running,outputRect,source);
         dismissDock();
         if (!row || !row.running || !canCloseApps || !taskMonitor.closeApp(row.running))
             showNotice("닫을 창이 없습니다.");
@@ -440,6 +530,14 @@ Scope {
         dockRequested = false;
         dockKeyboard = false;
         dockKeyboardGrant = false;
+    }
+    function switchWorkspace(actionName) {
+        const shortcut=Motion.workspaceShortcut(actionName);
+        if(!shortcut || !shortcuts.includes(shortcut) || action.running || actionQueue.length>0)
+            return false;
+        dismissDock();
+        runAction("shortcut",shortcut);
+        return true;
     }
     function showHome() {
         if (!homeAction || action.running) return;
@@ -532,6 +630,7 @@ Scope {
     // Returns whether the sheet opened.
     function openPage(name, origin) {
         if (notificationBusy || (content.item && content.item.operationBusy)) return false;
+        captureSheetSource(origin);
         island.collapse();
         dockPending = false;
         dismissDock();
@@ -984,6 +1083,11 @@ Scope {
             onClicked: scene.openPage("windows", "lead")
             SwipeGesture {
                 id: leadSwipe
+                visualSmoothing: panelMotion.resolved.gestureVelocitySmoothing
+                distanceSensitivity: panelMotion.resolved.gestureDistanceSensitivity
+                flickSensitivity: panelMotion.resolved.gestureFlickSensitivity
+                deviceFactors: panelMotion.resolved.gestureDeviceFactors
+                holdDuration: panelMotion.resolved.gestureHoldDuration
                 anchors.fill: parent
                 z: 1
                 enabled: scene.gesturesEnabled && scene.page === ""
@@ -1260,7 +1364,7 @@ Scope {
             onClicked: {
                 const toBell = bellPressed;
                 bellPressed = false;
-                scene.openPage(toBell ? "notifications" : "controls");
+                scene.openPage(toBell ? "notifications" : "controls", "status");
             }
             // The wheel over the chip changes the volume, one step per notch.
             // Trackpads send many small deltas; they add up to whole steps.
@@ -1290,6 +1394,11 @@ Scope {
             Timer { id: wheelRest; interval: 400; onTriggered: statusWheel.pending = 0 }
             SwipeGesture {
                 id: statusSwipe
+                visualSmoothing: panelMotion.resolved.gestureVelocitySmoothing
+                distanceSensitivity: panelMotion.resolved.gestureDistanceSensitivity
+                flickSensitivity: panelMotion.resolved.gestureFlickSensitivity
+                deviceFactors: panelMotion.resolved.gestureDeviceFactors
+                holdDuration: panelMotion.resolved.gestureHoldDuration
                 anchors.fill: parent
                 z: 1
                 enabled: scene.gesturesEnabled && scene.page === ""
@@ -1297,7 +1406,7 @@ Scope {
                 direction: 1
                 commitDistance: 48
                 minimumFlickDistance: 24
-                onCommitted: scene.openPage("controls")
+                onCommitted: scene.openPage("controls", "status")
             }
         }
     }
@@ -1312,7 +1421,12 @@ Scope {
             onSignatureChanged: {
                 if (!bubble) return;
                 dock.snappingMotion = true;
-                dock.swipeOffset = Qt.binding(() => dock.targetSwipeOffset);
+                if (dockSwipe) dockSwipe.cancel();
+                if (edgeSwipe) edgeSwipe.cancel();
+                if (edgeDwell) edgeDwell.stop();
+                dockReboundMotion.stop();
+                dock.restingSwipeOffset = 0;
+                dock.swipeStartOffset = 0;
                 bubble.scale = Qt.binding(() => bubble.targetScale);
                 dock.snappingMotion = false;
             }
@@ -1402,14 +1516,30 @@ Scope {
             shown: scene.dockShown
             tracking: edgeSwipe.active
             trackProgress: Math.min(1, Math.max(0, -edgeSwipe.translation) / 64)
+            trackVelocity: trackProgress >= 1 ? 0 : -edgeSwipe.visualVelocity / 64
+            measurePaintVelocity: dockShadow.gpuTrailAvailable
         }
         readonly property real reveal: dockTransition.reveal
         readonly property real fadeAmount: dockTransition.fadeAmount
-        readonly property real targetSwipeOffset: dockMotion.spatial && scene.dockShown ? Math.max(-88, Math.min(64, dockSwipe.translation)) : 0
-        property real swipeOffset: targetSwipeOffset
-        Behavior on swipeOffset {
-            enabled: !dockSwipe.active && dockMotion.spatial && !dock.snappingMotion
-            NumberAnimation { id: dockReboundMotion; duration: dockMotion.duration("settle"); easing.type: dockMotion.easing("settle"); easing.bezierCurve: dockMotion.bezierCurve("settle"); easing.overshoot: dockMotion.overshoot }
+        property real restingSwipeOffset: 0
+        property real swipeStartOffset: 0
+        readonly property var swipeResponse: dockMotion.boundedDragResponse(dockSwipe.translation,
+            dockSwipe.effectiveCommitDistance, swipeStartOffset, Math.min(-88, swipeStartOffset), Math.max(64, swipeStartOffset))
+        function liveSwipeOffset() { return swipeResponse.offset; }
+        readonly property real targetSwipeOffset: dockMotion.spatial && scene.dockShown && dockSwipe.active ? liveSwipeOffset() : 0
+        readonly property real swipeOffset: !dockMotion.spatial ? 0 : dockSwipe.active ? liveSwipeOffset() : restingSwipeOffset
+        function returnDockDrag(velocity) {
+            if (dockReboundMotion.running) return;
+            if (!dockMotion.spatial) restingSwipeOffset = 0;
+            else {
+                const v = velocity || 0;
+                dockReboundMotion.start([dockMotion.boundedGesturePlan(restingSwipeOffset, 0, v, "settle",
+                    Math.min(-88, restingSwipeOffset), Math.max(64, restingSwipeOffset))]);
+            }
+        }
+        KineticDriver {
+            id: dockReboundMotion
+            onSampled: values => dock.restingSwipeOffset = values[0]
         }
         screen: scene.targetScreen
         anchors.bottom: true
@@ -1451,6 +1581,8 @@ Scope {
             radius: Math.min(typeof scene.theme.surfaceRoundness === "number" ? scene.theme.surfaceRoundness + 8 : height / 2, width / 2, height / 2)
             antialiasing: radius > 0
             color: scene.dockColor
+            glassStrength: dockMotion.resolved.surfaceGlass
+            nativeBackdropBlur: scene.dockBlurAvailable
             visible: scene.dockShown || edgeSwipe.active || dockTransition.running
             enabled: scene.dockShown
             opacity: dockMotion.fade ? Math.max(0, Math.min(1, dock.fadeAmount)) : 1
@@ -1476,6 +1608,11 @@ Scope {
             // Commit on release; pulling back or losing the grab cancels safely.
             SwipeGesture {
                 id: dockSwipe
+                visualSmoothing: dockMotion.resolved.gestureVelocitySmoothing
+                distanceSensitivity: dockMotion.resolved.gestureDistanceSensitivity
+                flickSensitivity: dockMotion.resolved.gestureFlickSensitivity
+                deviceFactors: dockMotion.resolved.gestureDeviceFactors
+                holdDuration: dockMotion.resolved.gestureHoldDuration
                 anchors.fill: parent
                 z: 1
                 enabled: scene.gesturesEnabled && scene.dockShown && !dock.bubbleMenu
@@ -1484,21 +1621,52 @@ Scope {
                 // A downward pull must finish before the finger leaves the display.
                 commitDistance: translation > 0 ? 40 : 64
                 minimumFlickDistance: 28
+                onPressedChanged: {
+                    if (pressed) {
+                        dockReboundMotion.stop();
+                        dock.swipeStartOffset = dock.restingSwipeOffset;
+                    } else Qt.callLater(() => {
+                        if (!dockSwipe.pressed && !dockSwipe.active) dock.returnDockDrag(0);
+                    });
+                }
+                onActiveChanged: if (!active) dock.restingSwipeOffset = dock.liveSwipeOffset()
+                onCanceled: dock.returnDockDrag(dockMotion.boundaryVelocity(dock.swipeResponse, visualVelocity))
                 onCommitted: direction => {
-                    if (direction < 0) scene.openPage("apps");
-                    else scene.dismissDock();
+                    dock.returnDockDrag(dockMotion.boundaryVelocity(dock.swipeResponse, visualVelocity));
+                    const action = Motion.dockSwipeAction(dockMotion.resolved, direction);
+                    if (action === "dismiss") scene.dismissDock();
+                    else if (Motion.workspaceShortcut(action)) {
+                        if (!scene.switchWorkspace(action))
+                            scene.showNotice("현재 작업 공간 전환을 사용할 수 없습니다.");
+                    } else if (action !== "none") scene.openPage(action);
                 }
             }
             Rectangle {
                 anchors.horizontalCenter: parent.horizontalCenter
                 y: 2
-                width: 36 + 28 * dockSwipe.progress
+                readonly property real feedback: dockSwipe.active ? dockSwipe.progress
+                    : dockMotion.spatial ? Math.min(1, Math.abs(dock.restingSwipeOffset) / 64) : 0
+                width: dockMotion.spatial ? 36 + 28 * feedback : 36
                 height: 3
                 radius: 1.5
                 color: scene.theme.berry
-                visible: dockSwipe.active
+                opacity: dockSwipe.active ? 1 : feedback
+                visible: dockSwipe.active || feedback > 0.01
             }
-            SurfaceShadow { id: dockShadow; theme: scene.theme; dark: scene.theme.isDark; cornerRadius: dockBody.radius }
+            SurfaceShadow {
+                id: dockShadow
+                objectName: "dockGestureShadow"
+                theme: scene.theme
+                dark: scene.theme.isDark
+                cornerRadius: dockBody.radius
+                paddingDepth: dockMotion.spatial && dockMotion.resolved.gestureElevation > 0 ? 1.35 : 1
+                depth: Motion.gestureShadowDepth(dock.swipeOffset, 64, dockMotion.resolved.gestureElevation, dockMotion.spatial)
+                motionBlurStrength: dockMotion.resolved.surfaceMotionBlur
+                velocityX: gpuTrailAvailable ? dockTransition.paintVelocity[0] : 0
+                velocityY: gpuTrailAvailable ? dockTransition.paintVelocity[1] + (dockSwipe.active
+                    ? dockMotion.boundaryVelocity(dock.swipeResponse,dockSwipe.visualVelocity)
+                    : dockReboundMotion.running ? dockReboundMotion.velocities[0] || 0 : 0) : 0
+            }
             RowLayout {
                 id: dockRow
                 anchors.fill: parent
@@ -1516,9 +1684,9 @@ Scope {
                     symbol: "view-grid"
                     label: "앱 보관함"
                     strong: true
-                    Keys.onReturnPressed: scene.openPage("apps")
-                    Keys.onEnterPressed: scene.openPage("apps")
-                    onClicked: scene.openPage("apps")
+                    Keys.onReturnPressed: scene.openPage("apps", "dock-apps")
+                    Keys.onEnterPressed: scene.openPage("apps", "dock-apps")
+                    onClicked: scene.openPage("apps", "dock-apps")
                 }
                 Rectangle {
                     visible: scene.pinnedEntries.length > 0
@@ -1562,16 +1730,18 @@ Scope {
                                 readonly property int windowCount: row.running === "" ? 0
                                     : Math.max(1, Number(scene.runningCounts[row.running]) || 1)
                                 readonly property real indicatorWidth: windowCount >= 2 ? 6 : windowCount === 1 ? 14 : 4
+                                readonly property bool launchPending: !!scene.pendingLaunchAnchor
+                                    && scene.pendingLaunchAnchor.id===Motion.launchAnchorId(row.entry.id)
                                 Layout.preferredWidth: dock.buttonSize
                                 Layout.preferredHeight: dock.buttonSize
                                 padding: 0
                                 focusPolicy: Qt.StrongFocus
                                 Accessible.name: row.entry.name + (windowCount >= 2 ? ", 창 " + windowCount + "개 열림"
-                                                                   : row.running ? ", 실행 중" : "")
-                                Keys.onReturnPressed: scene.launchPinned(row)
-                                Keys.onEnterPressed: scene.launchPinned(row)
+                                                                   : row.running ? ", 실행 중" : launchPending ? ", 실행 요청 중" : "")
+                                Keys.onReturnPressed: scene.launchPinned(row, pinned)
+                                Keys.onEnterPressed: scene.launchPinned(row, pinned)
                                 Keys.onMenuPressed: dock.showBubble(row.entry.name, pinned, row, "key")
-                                onClicked: dock.bubbleMenu ? dock.hideBubble() : scene.launchPinned(row)
+                                onClicked: dock.bubbleMenu ? dock.hideBubble() : scene.launchPinned(row, pinned)
                                 onPressAndHold: dock.showBubble(row.entry.name, pinned, row, true)
                                 // A mouse's right button opens the same menu as a long
                                 // press; its middle button always starts a new window.
@@ -1647,7 +1817,7 @@ Scope {
                                         anchors.horizontalCenterOffset: pinned.windowCount >= 2 ? -5 : 0
                                         anchors.bottom: parent.bottom
                                         anchors.bottomMargin: 1
-                                        opacity: pinned.row.running !== "" ? 1 : 0
+                                        opacity: pinned.row.running !== "" ? 1 : pinned.launchPending ? 0.55 : 0
                                         width: pinned.indicatorWidth
                                         Behavior on width {
                                             enabled: dockMotion.spatial && !runningIndicator.snappingMotion
@@ -1738,9 +1908,9 @@ Scope {
                     symbol: "preferences-system-windows"
                     label: "열린 창"
                     plain: true
-                    Keys.onReturnPressed: scene.openPage("windows")
-                    Keys.onEnterPressed: scene.openPage("windows")
-                    onClicked: scene.openPage("windows")
+                    Keys.onReturnPressed: scene.openPage("windows", "dock-windows")
+                    Keys.onEnterPressed: scene.openPage("windows", "dock-windows")
+                    onClicked: scene.openPage("windows", "dock-windows")
                 }
             }
         }
@@ -1813,11 +1983,12 @@ Scope {
                                 // with it: take what the action needs first.
                                 const row = dock.bubbleRow;
                                 const kind = modelData[0];
+                                const source = dock.bubbleItem;
                                 const shell = scene;
                                 dock.hideBubble();
                                 if (!row) return;
                                 if (kind === "new") shell.launchNewWindow(row.entry);
-                                else if (kind === "close") shell.closeAppWindows(row);
+                                else if (kind === "close") shell.closeAppWindows(row,source);
                                 else shell.togglePinned(row.entry);
                             }
                             background: Rectangle {
@@ -1889,6 +2060,11 @@ Scope {
             }
             SwipeGesture {
                 id: edgeSwipe
+                visualSmoothing: dockMotion.resolved.gestureVelocitySmoothing
+                distanceSensitivity: dockMotion.resolved.gestureDistanceSensitivity
+                flickSensitivity: dockMotion.resolved.gestureFlickSensitivity
+                deviceFactors: dockMotion.resolved.gestureDeviceFactors
+                holdDuration: dockMotion.resolved.gestureHoldDuration
                 anchors.fill: parent
                 z: 1
                 enabled: scene.gesturesEnabled
@@ -1969,8 +2145,9 @@ Scope {
                 }
             }
             Behavior on fadeAmount {
+                id: panelFadeBehavior
                 enabled: !content.snappingMotion
-                NumberAnimation { id: panelOpacityMotion; duration: panelMotion.duration("fade"); easing.type: panelMotion.easing("fade"); easing.bezierCurve: panelMotion.bezierCurve("fade") }
+                NumberAnimation { id: panelOpacityMotion; duration: panelMotion.duration("fade"); easing.type: panelMotion.easing("fade"); easing.bezierCurve: panelMotion.fadeCurve(panelFadeBehavior.targetValue > panelMotion.exitOpacity) }
             }
             Connections {
                 target: panelMotion
@@ -1983,7 +2160,13 @@ Scope {
             }
             opacity: panelMotion.fade ? Math.max(0, Math.min(1, fadeAmount)) : 1
             enabled: scene.page !== ""
-            sourceComponent: Surface { stateModel: scene; reveal: content.reveal; sheetOrigin: scene.sheetOrigin }
+            sourceComponent: Surface {
+                stateModel: scene
+                reveal: content.reveal
+                sheetOrigin: scene.sheetOrigin
+                sharedSourceRect: scene.sheetSourceRect
+                sharedSourceRadius: scene.sheetSourceRadius
+            }
             onItemChanged: overlay.surfaceAnimating = !!item && item.presentationAnimating
             Connections {
                 target: content.item

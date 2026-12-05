@@ -5,6 +5,7 @@ import QtQuick.Layouts
 import Quickshell.Services.Notifications
 import "icons/Fluent.js" as Fluent
 import "NotificationPolicy.js" as Policy
+import "motion.js" as Motion
 
 // The hit area stays still while the painted card follows the finger.
 FocusScope {
@@ -15,6 +16,35 @@ FocusScope {
     property bool floating: false
     // Popup owners pause the reading window while the card is clipped or scrolling.
     property bool expiryPaused: false
+    // Expansion is a reading affordance, not a gesture or activation.
+    // Keep it independent of motion preferences and bound the visible text.
+    property bool bodyExpanded: false
+    property real bodyReveal: 1
+    property real collapsedBodyHeight: 0
+    readonly property bool expandingBody: bodyRevealMotion.running
+    readonly property bool canExpandBody: bodyExpanded || bodyText.truncated
+    function toggleBody() {
+        if (activationBlocked || dismissing || swipe.active || !canExpandBody) return;
+        bodyRevealMotion.stop();
+        if (bodyExpanded) {
+            bodyExpanded = false;
+            bodyReveal = 1;
+        } else {
+            collapsedBodyHeight = bodyText.implicitHeight;
+            bodyExpanded = true;
+            bodyReveal = 1;
+            const amount = notificationMotion.resolved.notificationExpandReveal;
+            if (moving && amount > 0 && notificationMotion.duration("settle") > 0) {
+                bodyReveal = 1 - amount;
+                bodyRevealMotion.start();
+            }
+        }
+    }
+    onNoteChanged: {
+        bodyExpanded = false;
+        bodyRevealMotion.stop();
+        bodyReveal = 1;
+    }
     // Shown after the app name in the list, such as "3분 전".
     property string when: ""
     signal closeRequested()
@@ -39,13 +69,24 @@ FocusScope {
     }
     readonly property bool moving: notificationMotion.spatial
     readonly property bool interacting: contact.active || swipe.pressed || swipe.active || hover.hovered || card.activeFocus
-    readonly property real dragOffset: moving ? (swipe.active ? gestureStartOffset + swipe.translation : restingOffset) : 0
+    readonly property var dragResponse: notificationMotion.dragResponse(swipe.translation, swipe.effectiveCommitDistance, gestureStartOffset)
+    readonly property real liveOffset: dragResponse.offset
+    readonly property real dragOffset: moving ? (swipe.active ? liveOffset : restingOffset) : 0
+    readonly property real paintedVelocity: swipe.active ? swipe.visualVelocity * dragResponse.gain
+        : dismissing && departurePlan ? Motion.samplePlanVelocity(departurePlan, departurePhase * departurePlan.duration)
+        : rebound.running && rebound.velocities.length ? rebound.velocities[0] : 0
+    readonly property var dragShape: notificationMotion.gestureShape(dragOffset, swipe.effectiveCommitDistance, paintedVelocity)
+    readonly property real iconLag: notificationMotion.layerLag(dragOffset, paintedVelocity, 5)
     readonly property point entranceOffset: Qt.point(notificationMotion.entryX * (1 - entranceProgress), notificationMotion.entryY * (1 - entranceProgress))
-    readonly property real swipeProgress: Math.min(1, Math.abs(dragOffset) / swipe.commitDistance)
+    readonly property real swipeProgress: Math.min(1, Math.abs(dragOffset) / swipe.effectiveCommitDistance)
     property real restingOffset: 0
     property real layoutY: 0
     property real stackOffsetY: 0
     property real gestureStartOffset: 0
+    property var departurePlan: null
+    property real departurePhase: 0
+    onDeparturePhaseChanged: if (departurePlan)
+        restingOffset = Motion.samplePlan(departurePlan, departurePhase * departurePlan.duration)
     property real dismissalOpacity: 1
     property real dismissalY: 0
     property real dismissalScale: 1
@@ -58,6 +99,7 @@ FocusScope {
     property real entranceProgress: 1
     property real entranceOpacity: 1
     readonly property bool arriving: arrivalMove.running || arrivalFade.running
+    readonly property bool returning: rebound.running
     Component.onCompleted: {
         layoutY = y;
         motionReady = true;
@@ -112,12 +154,20 @@ FocusScope {
         else swiped();
     }
     function finishMotion() {
+        // Cancel the old pointer session before settling the recipe. A held
+        // notification must never be dismissed by lifting after a style change.
+        swipe.cancel();
+        releaseFallback.stop();
         // Preference changes settle the requested state, including an in-flight dismissal.
         finishEntrance();
         finishRestack();
+        bodyRevealMotion.stop();
+        bodyReveal = 1;
         rebound.stop();
         departure.stop();
+        departurePlan = null;
         restingOffset = 0;
+        gestureStartOffset = 0;
         dismissalY = 0;
         dismissalScale = 1;
         if (dismissing) finishDismissal();
@@ -131,11 +181,12 @@ FocusScope {
         if (main) main.invoke();
         activated();
     }
-    function returnToRest() {
-        if (dismissing) return;
-        rebound.stop();
+    function returnToRest(velocity) {
+        if (dismissing || rebound.running) return;
         if (!moving) restingOffset = 0;
-        else rebound.restart();
+        else {
+            rebound.start([notificationMotion.gesturePlan(restingOffset, 0, velocity || 0, "settle")]);
+        }
     }
     function dismissWithSwipe(direction) {
         if (dismissing) return;
@@ -145,16 +196,25 @@ FocusScope {
         rebound.stop();
         finishEntrance();
         // A committed swipe keeps its direction; the recipe adds a gentle shrink.
-        departureX.to = moving ? direction * (width + Math.abs(notificationMotion.exitX) + 24) : 0;
+        const destination = moving ? direction * (width + Math.abs(notificationMotion.exitX) + 24) : 0;
+        prepareDeparture(destination, swipe.visualVelocity * dragResponse.gain, true);
         departureY.to = 0;
         departure.restart();
     }
+    function prepareDeparture(destination, velocity, gesture) {
+        departurePlan = null;
+        departurePhase = 0;
+        departurePlan = notificationMotion.gesturePlan(restingOffset, destination, velocity, "exit", gesture);
+        if (departurePlan.duration === 0) restingOffset = destination;
+    }
     function expirePopup() {
-        if (dismissing || interacting || expiryPaused) return;
+        if (dismissing || interacting || expiryPaused || bodyExpanded) return;
+        // Stop the return writer before starting a programmatic departure.
+        rebound.stop();
         dismissing = true;
         dismissalReason = "expired";
         finishEntrance();
-        departureX.to = notificationMotion.exitX;
+        prepareDeparture(notificationMotion.exitX, 0, false);
         departureY.to = notificationMotion.exitY;
         departure.restart();
     }
@@ -197,12 +257,18 @@ FocusScope {
         x: card.dragOffset + card.entranceOffset.x
         y: card.entranceOffset.y + card.dismissalY + card.stackOffsetY
         scale: notificationMotion.spatial ? (notificationMotion.entryScale + (1 - notificationMotion.entryScale) * card.entranceProgress) * card.dismissalScale : 1
+        transform: Scale {
+            origin.x: visual.width / 2
+            origin.y: visual.height / 2
+            xScale: card.dragShape.along
+            yScale: card.dragShape.cross
+        }
         width: card.width
         height: card.height
         radius: typeof card.theme.surfaceRoundness === "number" ? card.theme.surfaceRoundness : 20
         color: card.floating ? card.theme.paper : card.theme.card
         border.width: swipe.active && !card.moving ? 2 : 0
-        border.color: swipe.progress >= 1 ? card.theme.berry : card.theme.secondary
+        border.color: swipe.releaseCandidate !== 0 ? card.theme.berry : card.theme.secondary
         opacity: card.entranceOpacity * card.dismissalOpacity * (notificationMotion.fade ? (1 - Math.min(0.32, Math.abs(card.dragOffset) / Math.max(1, width) * 0.4)) : 1)
         activeFocusOnTab: true
         Accessible.role: Accessible.Button
@@ -269,8 +335,10 @@ FocusScope {
                     Layout.preferredHeight: 40
                     radius: 12
                     color: card.theme.tint
+                    clip: true
                     Image {
                         id: picture
+                        transform: Translate { x: card.iconLag }
                         anchors.fill: parent
                         anchors.margins: card.note.image ? 0 : 6
                         visible: status === Image.Ready
@@ -283,6 +351,7 @@ FocusScope {
                         width: 20
                         height: 20
                         visible: !picture.visible
+                        transform: Translate { x: card.iconLag }
                         theme: card.theme
                         tone: card.theme.berry
                         source: Fluent.urlFor("notifications")
@@ -316,18 +385,34 @@ FocusScope {
                         font.pixelSize: card.theme.typeScale.control
                         color: card.theme.ink
                     }
-                    Text {
+                    Item {
+                        id: bodySlot
                         Layout.fillWidth: true
-                        visible: text !== ""
-                        text: card.center.clean(card.note.body)
-                        textFormat: Text.PlainText
-                        wrapMode: Text.Wrap
-                        maximumLineCount: card.floating ? 3 : 6
-                        elide: Text.ElideRight
-                        font.family: card.theme.fontFamily
-                        font.variableAxes: card.theme.fontAxes(Font.Normal)
-                        font.pixelSize: card.theme.typeScale.caption + 1
-                        color: card.theme.ink
+                        implicitHeight: bodyText.implicitHeight
+                        visible: bodyText.text !== ""
+                        // Layout reaches the final size immediately. Only the
+                        // non-interactive text is clipped during expansion.
+                        Item {
+                            width: parent.width
+                            height: Math.min(parent.height, card.bodyExpanded
+                                ? card.collapsedBodyHeight + Math.max(0, parent.height - card.collapsedBodyHeight) * card.bodyReveal
+                                : parent.height)
+                            clip: true
+                            Text {
+                                id: bodyText
+                                objectName: "notificationBody"
+                                width: parent.width
+                                text: card.center.clean(card.note.body)
+                                textFormat: Text.PlainText
+                                wrapMode: Text.Wrap
+                                maximumLineCount: card.bodyExpanded ? 24 : card.floating ? 3 : 6
+                                elide: Text.ElideRight
+                                font.family: card.theme.fontFamily
+                                font.variableAxes: card.theme.fontAxes(Font.Normal)
+                                font.pixelSize: card.theme.typeScale.caption + 1
+                                color: card.theme.ink
+                            }
+                        }
                     }
                 }
                 TouchButton {
@@ -344,6 +429,18 @@ FocusScope {
                     label: "알림 지우기"
                     onClicked: if (!card.activationBlocked && !card.dismissing) card.closeRequested()
                 }
+            }
+            TouchButton {
+                objectName: "notificationExpandBody"
+                theme: card.theme
+                Layout.fillWidth: true
+                visible: card.canExpandBody
+                enabled: !card.dismissing
+                plain: true
+                text: card.bodyExpanded ? "본문 접기" : "본문 더 보기"
+                Accessible.checkable: true
+                Accessible.checked: card.bodyExpanded
+                onClicked: card.toggleBody()
             }
             Flow {
                 id: actionFlow
@@ -383,9 +480,7 @@ FocusScope {
         acceptedButtons: Qt.LeftButton
         onActiveChanged: {
             if (active) card.activationBlocked = false;
-            else Qt.callLater(() => {
-                if (!contact.active && !swipe.pressed) card.activationBlocked = false;
-            });
+            else activationReset.restart();
         }
         onPointChanged: {
             if (active && Math.hypot(point.scenePosition.x - point.scenePressPosition.x,
@@ -395,6 +490,11 @@ FocusScope {
     }
     SwipeGesture {
         id: swipe
+        visualSmoothing: notificationMotion.resolved.gestureVelocitySmoothing
+        distanceSensitivity: notificationMotion.resolved.gestureDistanceSensitivity
+        flickSensitivity: notificationMotion.resolved.gestureFlickSensitivity
+        deviceFactors: notificationMotion.resolved.gestureDeviceFactors
+        holdDuration: notificationMotion.resolved.gestureHoldDuration
         objectName: "notificationSwipe"
         anchors.fill: parent
         z: 1
@@ -409,25 +509,37 @@ FocusScope {
                 card.gestureStartOffset = card.restingOffset;
                 card.activationBlocked = false;
             } else if (!active && !card.dismissing) {
-                Qt.callLater(() => { if (!swipe.pressed && !swipe.active) card.returnToRest(); });
+                releaseFallback.restart();
             }
         }
         onActiveChanged: {
             if (active) card.activationBlocked = true;
-            else card.restingOffset = card.gestureStartOffset + translation;
+            else card.restingOffset = card.liveOffset;
         }
-        onCanceled: card.returnToRest()
+        onCanceled: card.returnToRest(swipe.visualVelocity * card.dragResponse.gain)
         onCommitted: direction => card.dismissWithSwipe(direction)
     }
-    NumberAnimation {
+    Timer {
+        id: activationReset
+        interval: 0
+        onTriggered: if (!contact.active && !swipe.pressed) card.activationBlocked = false
+    }
+    Timer {
+        id: releaseFallback
+        interval: 0
+        onTriggered: if (!swipe.pressed && !swipe.active) card.returnToRest()
+    }
+    KineticDriver {
         id: rebound
+        onSampled: values => card.restingOffset = values[0]
+    }
+    NumberAnimation {
+        id: bodyRevealMotion
         target: card
-        property: "restingOffset"
-        to: 0
-        duration: card.moving ? notificationMotion.duration("settle") : 0
-        easing.type: notificationMotion.easing("settle")
-        easing.bezierCurve: notificationMotion.bezierCurve("settle")
-        easing.overshoot: notificationMotion.overshoot
+        property: "bodyReveal"
+        to: 1
+        duration: notificationMotion.duration("settle")
+        easing.type: Easing.OutCubic
     }
     NumberAnimation {
         id: restack
@@ -445,11 +557,11 @@ FocusScope {
             NumberAnimation {
                 id: departureX
                 target: card
-                property: "restingOffset"
-                duration: card.moving ? notificationMotion.duration("exit") : 0
-                easing.type: notificationMotion.easing("exit")
-                easing.bezierCurve: notificationMotion.bezierCurve("exit")
-                easing.overshoot: notificationMotion.overshoot
+                property: "departurePhase"
+                from: 0
+                to: 1
+                duration: card.departurePlan ? card.departurePlan.duration : 0
+                easing.type: Easing.Linear
             }
             NumberAnimation {
                 id: departureY
@@ -497,7 +609,7 @@ FocusScope {
     Timer {
         objectName: "notificationExpiry"
         interval: Policy.popupDuration(card.note.expireTimeout)
-        running: card.floating && !card.critical && interval > 0 && !card.expiryPaused && !card.interacting && !card.dismissing && !card.arriving
+        running: card.floating && !card.critical && interval > 0 && !card.expiryPaused && !card.interacting && !card.dismissing && !card.arriving && !card.returning && !card.bodyExpanded && !card.expandingBody
         onTriggered: card.expirePopup()
     }
 }

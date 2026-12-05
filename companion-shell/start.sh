@@ -3,13 +3,37 @@ set -eu
 base=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 
 usage() {
-    echo '사용법: start.sh [--check | --dry-run | --doctor | --run | --restart]' >&2
+    echo '사용법: start.sh [--check | --dry-run | --doctor | --bake-shaders | --shader-status | --run | --restart]' >&2
     exit 2
 }
 
 [ "$#" -le 1 ] || usage
 mode=${1:---check}
-case "$mode" in --check|--dry-run|--doctor|--run|--restart) ;; *) usage ;; esac
+case "$mode" in --check|--dry-run|--doctor|--bake-shaders|--shader-status|--run|--restart) ;; *) usage ;; esac
+# The compiled binary must match the current source and its own recorded
+# digest. Old packs or interrupted bakes silently fall back, not load.
+shader_ready() {
+    source="$base/shaders/$1.frag"
+    binary="$source.qsb"
+    stamp="$binary.stamp"
+    [ -r "$source" ] && [ -s "$binary" ] && [ -r "$binary" ] && [ -r "$stamp" ] || return 1
+    command -v sha256sum >/dev/null 2>&1 || return 1
+    source_sum=$(sha256sum < "$source") || return 1
+    binary_sum=$(sha256sum < "$binary") || return 1
+    recorded=$(cat "$stamp") || return 1
+    [ "$recorded" = "$source_sum
+$binary_sum" ]
+}
+if [ "$mode" = "--shader-status" ]; then
+    for shader in liquid motion-blur glass surface-glass; do
+        if shader_ready "$shader"; then printf '%s: ready\n' "$shader"
+        else printf '%s: unavailable\n' "$shader"; fi
+    done
+    exit 0
+fi
+if [ "$mode" = "--bake-shaders" ]; then
+    exec sh "$base/shaders/bake.sh"
+fi
 if [ "$mode" = "--doctor" ]; then
     command -v python3 >/dev/null || { echo '환경 점검에는 Python 3가 필요합니다.' >&2; exit 1; }
     [ -r "$base/doctor.py" ] || { echo '배포 파일을 읽을 수 없습니다: doctor.py' >&2; exit 1; }
@@ -20,7 +44,7 @@ for tool in qs python3 busctl; do
 done
 python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' || { echo 'Python 3.9 이상이 필요합니다.' >&2; exit 1; }
 for file in shell.qml ScreenShell.qml Surface.qml SurfaceShadow.qml Corner.qml Controls.qml \
-            AppearanceSettings.qml InteractionPreview.qml MotionSettings.qml MotionPreview.qml MotionStyle.qml MotionTransition.qml Launcher.qml Windows.qml TouchButton.qml PointerPull.qml ShellGlyph.qml GlyphCache.js PressSurface.qml Config.qml \
+            AppearanceSettings.qml InteractionPreview.qml MotionSettings.qml MotionPreview.qml MotionGesturePreview.qml MotionStyle.qml MotionTransition.qml KineticDriver.qml Launcher.qml Windows.qml TouchButton.qml PointerPull.qml ShellGlyph.qml GlyphCache.js PressSurface.qml Config.qml \
             MaterialSurface.qml MaterialDecoration.qml ThemeStudio.qml ThemeRecipeCard.qml ThemePreview.qml ThemeCatalog.js SettingsSchema.js \
             ThemeEffectsSettings.qml ThemeRoleSettings.qml \
             AccentPreview.qml AppearanceColors.js CalendarWidget.qml TasksWidget.qml TasksState.qml \
@@ -104,5 +128,23 @@ try:
 except (OSError, ValueError) as error:
     sys.exit(f"셸을 다시 시작하지 못했습니다. {error}")
 ' "$base/shell.qml"
+fi
+# Optional, locally baked shader pack. Never compile during shell launch.
+# The QML loader checks this flag and the rendering API before loading.
+unset MARSHMALLOW_LIQUID_SHADER
+if shader_ready liquid; then
+    export MARSHMALLOW_LIQUID_SHADER=1
+fi
+unset MARSHMALLOW_MOTION_BLUR_SHADER
+if shader_ready motion-blur; then
+    export MARSHMALLOW_MOTION_BLUR_SHADER=1
+fi
+unset MARSHMALLOW_GLASS_SHADER
+if shader_ready glass; then
+    export MARSHMALLOW_GLASS_SHADER=1
+fi
+unset MARSHMALLOW_SURFACE_GLASS_SHADER
+if shader_ready surface-glass; then
+    export MARSHMALLOW_SURFACE_GLASS_SHADER=1
 fi
 exec qs --no-duplicate --path "$base/shell.qml"

@@ -613,6 +613,33 @@ Item {
             }
         }
 
+        // Use the actual compositor actions, not a shell-side illusion of
+        // switching workspaces. Unsupported actions never dispatch.
+        RowLayout {
+            objectName: "windowWorkspaceActions"
+            Layout.fillWidth: true
+            visible: page.stateModel.shortcuts.includes("Switch to Previous Desktop")
+                || page.stateModel.shortcuts.includes("Switch to Next Desktop")
+            spacing: 8
+            Repeater {
+                model: [["Switch to Previous Desktop","이전 작업 공간","back"],["Switch to Next Desktop","다음 작업 공간","next"]]
+                TouchButton {
+                    required property var modelData
+                    required property int index
+                    objectName: index===0 ? "windowWorkspacePrevious" : "windowWorkspaceNext"
+                    theme: page.theme
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    enabled: page.stateModel.shortcuts.includes(modelData[0])
+                    text: modelData[1]
+                    symbol: modelData[2]
+                    plain: true
+                    Accessible.description: enabled ? "" : "현재 KWin 세션에서 사용할 수 없습니다."
+                    onClicked: page.stateModel.runAction("shortcut",modelData[0])
+                }
+            }
+        }
+
         GridLayout {
             id: actions
             Layout.fillWidth: true

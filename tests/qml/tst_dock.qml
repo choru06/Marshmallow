@@ -62,7 +62,15 @@ Item {
         property var activated: []
         property var closed: []
         property var lastRect: null
-        function activateApp(id, rect) { activated = activated.concat([id]); lastRect = rect; return true; }
+        property var anchorCalls: []
+        property var actionOrder: []
+        function publishAppAnchor(id, rect, delegate) {
+            anchorCalls = anchorCalls.concat([{id:id,visible:delegate.visible,width:delegate.width,height:delegate.height,
+                shown:delegate.visible, rect:rect}]);
+            actionOrder = actionOrder.concat(["anchor"]);
+            return true;
+        }
+        function activateApp(id, rect) { actionOrder=actionOrder.concat(["activate"]); activated = activated.concat([id]); lastRect = rect; return true; }
         function closeApp(id) { closed = closed.concat([id]); return true; }
     }
     Component {
@@ -100,6 +108,8 @@ Item {
             tasks.activated = [];
             tasks.closed = [];
             tasks.lastRect = null;
+            tasks.anchorCalls = [];
+            tasks.actionOrder = [];
             if (scene) scene.destroy();
             scene = null;
             wait(0);
@@ -123,6 +133,56 @@ Item {
         function release(touch) {
             touch.finger.release(0, root, touch.x, touch.y).commit();
             wait(0);
+        }
+        function test_shared_source_is_captured_before_dock_hides() {
+            testTheme.motionOverrides = {sheetSharedElement: 1};
+            const app = part("dockApps");
+            const topLeft = app.mapToItem(root, 0, 0);
+            mouseClick(app);
+            compare(scene.page, "apps");
+            verify(scene.sheetSourceRect.width > 0 && scene.sheetSourceRect.height > 0);
+            fuzzyCompare(scene.sheetSourceRect.x, topLeft.x, 2);
+            fuzzyCompare(scene.sheetSourceRect.y, topLeft.y, 2);
+            compare(scene.sheetSourceRadius, app.curve);
+            scene.closeSheet();
+            scene.openPage("controls");
+            compare(scene.sheetSourceRect.width, 0, "keyboard/IPC has no stale dock origin");
+        }
+        function test_actual_dock_gpu_glass_is_opt_in_and_safe_on_software() {
+            const body=part("dockBody");
+            compare(body.glassStrength,0);
+            testTheme.motionOverrides={surfaceGlass:1};
+            compare(body.glassStrength,1);
+            scene.dockBlurAvailable=true;
+            compare(body.gpuGlassSurface,false);
+            compare(findChild(body,"surfaceGlassShader").active,false);
+            compare(findChild(body,"surfaceGlassShader").item,null);
+            testTheme.reducedMotion=true;
+            compare(body.glassStrength,0);
+        }
+        function test_actual_dock_gpu_trail_has_software_fallback() {
+            const shadow=part("dockGestureShadow"),pad=shadow.padding;
+            testTheme.motionOverrides={surfaceMotionBlur:1};
+            compare(shadow.motionBlurStrength,1);
+            compare(shadow.gpuTrailAvailable,false);
+            compare(part("surfaceMotionBlurShader").active,false);
+            const touch=begin(part("dockApps"),0,-40);
+            compare(shadow.trailVector,[0,0]);
+            compare(shadow.padding,pad);
+            release(touch);
+            testTheme.reducedMotion=true;
+            compare(shadow.motionBlurStrength,0);
+        }
+        function test_gesture_shadow_keeps_dock_padding_and_input_stable() {
+            testTheme.motionOverrides = {gestureElevation: 1};
+            const shadow = part("dockGestureShadow");
+            const padding = shadow.padding;
+            const touch = begin(part("dockApps"), 0, -40);
+            verify(shadow.depth > 1);
+            compare(shadow.padding, padding);
+            testTheme.reducedMotion = true;
+            compare(shadow.depth, 1);
+            release(touch);
         }
         function test_opening_a_page_retires_the_first_start_hint() {
             testTheme.startHintShown = false;
@@ -192,6 +252,62 @@ Item {
             compare(scene.page, "apps");
             compare(scene.launches, 0);
         }
+        function test_custom_dock_swipe_mapping_and_cancel_on_change() {
+            testTheme.motionOverrides = {dockSwipeUpAction: "windows"};
+            testTheme.reducedMotion = true;
+            let touch = begin(part("dockApps"), 0, -90);
+            verify(part("dockSwipe").active);
+            compare(scene.page, "");
+            testTheme.motionOverrides = {dockSwipeUpAction: "controls"};
+            release(touch);
+            compare(scene.page, "", "a setting change cancels the original gesture");
+            touch = begin(part("dockApps"), 0, -90);
+            release(touch);
+            compare(scene.page, "controls", "mapping works with reduced motion");
+            scene.closeSheet();
+            scene.revealDock(false, true);
+            wait(120);
+            testTheme.motionOverrides = {dockSwipeUpAction: "none", dockSwipeDownAction: "windows"};
+            touch = begin(part("dockApps"), 0, -90);
+            release(touch);
+            compare(scene.page, "");
+            compare(scene.launches, 0);
+            touch = begin(part("dockApps"), 0, 44);
+            wait(180);
+            release(touch);
+            compare(scene.page, "windows");
+        }
+        function test_workspace_swipe_is_capability_gated_and_release_only() {
+            testTheme.motionOverrides={dockSwipeUpAction:"workspaceNext",dockSwipeDownAction:"workspacePrevious"};
+            testTheme.reducedMotion=true;
+            let touch=begin(part("dockApps"),0,-90);
+            compare(scene.lastAction,"");
+            release(touch);
+            compare(scene.lastAction,"");
+            verify(scene.dockShown);
+            scene.shortcuts=["Switch to Next Desktop","Switch to Previous Desktop"];
+            touch=begin(part("dockApps"),0,-90);
+            compare(scene.lastAction,"");
+            release(touch);
+            compare(scene.lastAction,"shortcut");
+            compare(scene.lastArgument,"Switch to Next Desktop");
+            compare(scene.page,"");
+            scene.revealDock(false,true);
+            wait(120);
+            scene.lastAction="";
+            touch=begin(part("dockApps"),0,44);
+            wait(180);
+            release(touch);
+            compare(scene.lastAction,"shortcut");
+            compare(scene.lastArgument,"Switch to Previous Desktop");
+            scene.revealDock(false,true);
+            wait(120);
+            scene.lastAction="";
+            scene.actionQueue=[["volume","50"]];
+            touch=begin(part("dockApps"),0,-90);
+            release(touch);
+            compare(scene.lastAction,"");
+        }
         function test_held_short_pull_returns_without_action() {
             const touch = begin(part("dockApps"), 0, -32);
             wait(180);
@@ -226,6 +342,22 @@ Item {
             compare(scene.dockRequested, true);
             compare(scene.page, "");
             compare(grip.width, 0, "edge overlay relinquishes input once dock is visible");
+        }
+        function test_recipe_change_cancels_edge_swipe_without_opening() {
+            scene.dismissDock();
+            wait(120);
+            const grip = part("edgeArea");
+            const touch = begin(grip, 0, -48);
+            verify(part("dock").reveal > 0);
+            testTheme.motionOverrides = {dockGestureResistance: 1.5};
+            release(touch);
+            wait(100);
+            compare(scene.dockRequested, false);
+            compare(scene.page, "");
+            tryCompare(part("dock"), "reveal", 0);
+            const next = begin(grip, 0, -48);
+            release(next);
+            compare(scene.dockRequested, true);
         }
         function test_edge_short_pull_stays_hidden_after_release() {
             scene.dismissDock();
@@ -450,6 +582,74 @@ Item {
             tryCompare(part("bubble"), "visible", true);
             compare(part("dockMenuChoice-1").modelData[0], "pin");
             scene.taskMonitor = null;
+        }
+        function test_first_launch_anchor_waits_for_exact_task_and_cancels() {
+            scene.taskMonitor=tasks;
+            testTheme.dockAutoHide=false;
+            testTheme.motionOverrides={dockWindowAnchor:"on"};
+            wait(120);
+            const source=part("pinned-test.app1");
+            mouseClick(source);
+            compare(scene.launches,1);
+            compare(tasks.anchorCalls.length,0);
+            verify(source.launchPending);
+            tasks.appCounts={"unrelated.app":1};
+            compare(tasks.anchorCalls.length,0);
+            verify(source.launchPending);
+            tasks.appCounts={"unrelated.app":1,"test.app1":1};
+            compare(tasks.anchorCalls.length,1);
+            compare(tasks.anchorCalls[0].id,"test.app1");
+            compare(source.launchPending,false);
+            tasks.appCounts={"test.app1":2};
+            compare(tasks.anchorCalls.length,1);
+            const second=part("pinned-test.app0");
+            mouseClick(second);
+            verify(second.launchPending);
+            testTheme.reducedMotion=true;
+            compare(second.launchPending,false);
+            tasks.appCounts={"test.app0":1,"test.app1":2};
+            compare(tasks.anchorCalls.length,1);
+            testTheme.reducedMotion=false;
+            const expiry=part("dockLaunchAnchorExpiry");
+            expiry.interval=50;
+            const third=part("pinned-test.app2");
+            mouseClick(third);
+            verify(third.launchPending);
+            tryCompare(third,"launchPending",false,1000);
+            tasks.appCounts={"test.app0":1,"test.app1":2,"test.app2":1};
+            compare(tasks.anchorCalls.length,1);
+            testTheme.dockAutoHide=true;
+            scene.revealDock(false,true);
+            wait(120);
+            mouseClick(part("pinned-test.app2"));
+            compare(scene.pendingLaunchAnchor,null,"hidden dock must not publish late geometry");
+        }
+        function test_native_window_anchor_precedes_activation_and_preserves_defaults() {
+            scene.taskMonitor=tasks;
+            tasks.appCounts={"test.app1":1};
+            const entries=scene.pinnedEntries.map(row=>Object.assign({},row));
+            entries[1].running="test.app1";
+            scene.pinnedEntries=entries;
+            wait(30);
+            mouseClick(part("pinned-test.app1"));
+            compare(tasks.anchorCalls.length,0);
+            compare(tasks.actionOrder,["activate"]);
+            scene.revealDock(false,true);
+            wait(120);
+            testTheme.motionOverrides={dockWindowAnchor:"on"};
+            mouseClick(part("pinned-test.app1"));
+            compare(tasks.actionOrder,["activate","anchor","activate"]);
+            compare(tasks.anchorCalls.length,1);
+            verify(tasks.anchorCalls[0].visible && tasks.anchorCalls[0].width>=48);
+            compare(tasks.anchorCalls[0].rect.width,root.width);
+            compare(tasks.anchorCalls[0].id,"test.app1");
+            compare(scene.launches,0);
+            scene.revealDock(false,true);
+            wait(120);
+            testTheme.reducedMotion=true;
+            mouseClick(part("pinned-test.app1"));
+            compare(tasks.anchorCalls.length,1);
+            compare(tasks.activated.length,3);
         }
         function test_toggles_open_and_close_with_their_origin() {
             compare(scene.togglePage("apps"), true);

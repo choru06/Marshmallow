@@ -871,6 +871,29 @@ Scope {
             value = SettingsSchema.bounded(value, definition.defaultValue, definition.min, definition.max);
             if (["speed", "motionStrength", "motionDistance"].includes(key))
                 return setOption(key, value);
+            if (key === "curveX1") value = Math.min(value, Motion.value(currentOptions(), "curveX2"));
+            if (key === "curveX2") value = Math.max(value, Motion.value(currentOptions(), "curveX1"));
+            if (/^timeline(?:X|Y|Scale|Rotation|Opacity)?Count$/.test(key)) value = Math.round(value);
+            const opacityMatch=/^timelineOpacityValue([1-6])$/.exec(key);
+            if(opacityMatch){
+                const points=Motion.timelineTrackHandles(currentOptions(),"opacity");
+                const i=(Number(opacityMatch[1])-1)*2;
+                if(i<points.length){
+                    const low=i>0?points[i-1]:0, high=i+2<points.length?points[i+3]:1;
+                    value=Motion.bounded(value,points[i+1],low,high);
+                }
+            }
+            const match = /^timeline(X|Y|Scale|Rotation|Opacity)?Time([1-6])$/.exec(key);
+            if (match) {
+                const axis=match[1] ? match[1].toLowerCase() : "master";
+                const handles = Motion.timelineTrackHandles(currentOptions(),axis);
+                const i = (Number(match[2])-1)*2;
+                if (i < handles.length) {
+                    const low = i > 0 ? handles[i-2]+0.04 : 0.04;
+                    const high = i+2 < handles.length ? handles[i+2]-0.04 : 0.96;
+                    value = Motion.bounded(value, handles[i], low, high);
+                }
+            }
         } else if (key === "ambientEnabled") {
             if (typeof value !== "boolean") return false;
         } else {
@@ -880,6 +903,72 @@ Scope {
         const overrides = Object.assign({}, currentOptions().motionOverrides);
         overrides[key] = value;
         return setOption("motionOverrides", Motion.normalizeOverrides(overrides));
+    }
+    function setMotionKeyframes(points) {
+        if (!Array.isArray(points) || points.length !== 4 || !points.every(Number.isFinite)) return false;
+        const overrides = Object.assign({}, currentOptions().motionOverrides, {
+            keyframeTime1: Motion.bounded(points[0], 0.25, 0.1, 0.45),
+            keyframeValue1: Motion.bounded(points[1], 0.45, -0.3, 1.3),
+            keyframeTime2: Motion.bounded(points[2], 0.7, 0.55, 0.9),
+            keyframeValue2: Motion.bounded(points[3], 1.05, -0.3, 1.3)
+        });
+        return setOption("motionOverrides", Motion.normalizeOverrides(overrides));
+    }
+    function setMotionTimeline(points, axis, operation, index) {
+        if (!Array.isArray(points) || points.length < 2 || points.length > 12
+                || points.length % 2 !== 0 || !points.every(Number.isFinite)) return false;
+        if (axis !== undefined && axis !== "master" && !Motion.timelineAxisKey(axis)) return false;
+        const overrides = Motion.timelineEdit(currentOptions(), points, axis || "master", operation, index);
+        return overrides !== null && setOption("motionOverrides", overrides);
+    }
+    function setMotionTimelineTiming(axis,detach) {
+        const next=Motion.timelineRetiming(currentOptions(),axis,detach===true);
+        return next!==null && setOption("motionOverrides",next);
+    }
+    function linkMotionTimeline(axis) {
+        const key = Motion.timelineAxisKey(axis);
+        return !!key && setMotionOption("timeline"+key+"Mode", "auto");
+    }
+    function setCustomBezier(points) {
+        if (!Array.isArray(points) || points.length !== 4 || !points.every(Number.isFinite)) return false;
+        const x1 = Motion.bounded(points[0], 0.22, 0, 1);
+        const x2 = Motion.bounded(points[2], 0.28, 0, 1);
+        const overrides = Object.assign({}, currentOptions().motionOverrides, {
+            curveX1: Math.min(x1, x2), curveY1: Motion.bounded(points[1], 0.7, -0.3, 1.3),
+            curveX2: Math.max(x1, x2), curveY2: Motion.bounded(points[3], 1, -0.3, 1.3)
+        });
+        return setOption("motionOverrides", Motion.normalizeOverrides(overrides));
+    }
+    function resetMotionOption(key) {
+        const defaultValue = Motion.defaultValue(key);
+        if (key === "curveX1" || key === "curveX2") {
+            const points = Motion.customBezier(currentOptions()).slice(0, 4);
+            if (key === "curveX1") {
+                points[0] = defaultValue;
+                points[2] = Math.max(points[2], defaultValue);
+            } else {
+                points[2] = defaultValue;
+                points[0] = Math.min(points[0], defaultValue);
+            }
+            return setCustomBezier(points);
+        }
+        return defaultValue !== undefined && setMotionOption(key, defaultValue);
+    }
+    function exportMotionRecipe(name) { return Motion.exportRecipe(currentOptions(), name); }
+    function importMotionRecipe(text) {
+        let recipe;
+        try { recipe = Motion.importRecipe(text); }
+        catch (error) { showMessage(error.message); return false; }
+        const recipes = currentOptions().motionRecipes.slice();
+        if (recipes.some(item => item.name === recipe.name)) {
+            showMessage("같은 이름의 조합이 있습니다. JSON 이름을 바꾼 뒤 다시 가져오세요.");
+            return false;
+        }
+        if (recipes.length >= 4) {
+            showMessage("조합은 4개까지 저장됩니다. 기존 조합을 정리한 뒤 가져오세요.");
+            return false;
+        }
+        return setOptions({motionRecipes: recipes.concat([recipe])}, "조합을 저장했습니다. 불러오기를 누르면 적용됩니다.");
     }
     function resetMotionOverrides() {
         return setOptions({speed: 1, motionStrength: 1, motionDistance: Design.travel, motionOverrides: {}});

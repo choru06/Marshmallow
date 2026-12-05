@@ -15,25 +15,35 @@ ColumnLayout {
     property bool motionReady: false
     readonly property bool enteringSpatial: launcherMotion.spatial
         && (launcherMotion.entryX !== 0 || launcherMotion.entryY !== 0 || launcherMotion.entryScale !== 1)
-    property int appearanceEpoch: 0
     signal settleAppearances()
-    onSettleAppearances: appearanceEpoch++
+    onSettleAppearances: appearanceTurn.stop()
+    Timer { id: appearanceTurn; interval: 0; onTriggered: library.beginAppearance() }
+    Timer {
+        id: categoryReleaseTurn
+        interval: 0
+        onTriggered: if (!categorySwipe.pressed && !categorySwipe.active) library.returnCategoryDrag()
+    }
     MotionStyle {
         id: launcherMotion
         theme: library.theme
         channel: "launcher"
-        onSignatureChanged: if (library.motionReady) library.finishMotion()
+        onSignatureChanged: if (library.motionReady) {
+            categorySwipe.cancel();
+            library.finishMotion();
+        }
     }
     Component.onCompleted: {
         motionReady = true;
         queueAppearance();
     }
     function queueAppearance() {
-        const requested = appearanceEpoch;
-        Qt.callLater(() => { if (requested === appearanceEpoch) beginAppearance(); });
+        appearanceTurn.restart();
     }
     function finishMotion() {
+        categoryReleaseTurn.stop();
         categoryEnter.stop();
+        categoryX.stop();
+        categoryKinetic.stop();
         categoryFade.stop();
         gestureRebound.stop();
         menuArrival.stop();
@@ -58,10 +68,13 @@ ColumnLayout {
                 item.appear(index - first);
         }
     }
-    function returnCategoryDrag() {
-        gestureRebound.stop();
-        if (launcherMotion.spatial) gestureRebound.restart();
-        else gridFrame.restingDrag = 0;
+    function returnCategoryDrag(velocity) {
+        categoryReleaseTurn.stop();
+        if (gestureRebound.running) return;
+        if (launcherMotion.spatial) {
+            gestureRebound.start([launcherMotion.boundedGesturePlan(gridFrame.restingDrag, 0, velocity || 0, "settle",
+                Math.min(-28, gridFrame.restingDrag), Math.max(28, gridFrame.restingDrag))]);
+        } else gridFrame.restingDrag = 0;
     }
     property string category: ""
     readonly property var categories: [
@@ -87,19 +100,28 @@ ColumnLayout {
     onWidthChanged: if (appMenu) appMenu.close()
     onHeightChanged: if (appMenu) appMenu.close()
 
-    function chooseCategory(index, direction) {
+    function chooseCategory(index, direction, velocity) {
         if (index < 0 || index >= categories.length || index === categoryIndex) {
-            returnCategoryDrag();
+            returnCategoryDrag(velocity);
             return;
         }
+        const gesture = Number.isFinite(velocity);
+        const carry = gesture ? gridFrame.dragOffset : 0;
         appMenu.close();
         finishMotion();
         category = categories[index][0];
-        if (enteringSpatial) {
+        if (gesture && launcherMotion.spatial) {
+            // Preserve the full horizontal pose even when ordinary entrances
+            // are fade-only. No unrelated vertical/scale jump on a swipe.
+            gridFrame.settleOffset = carry;
+            categoryKinetic.start([launcherMotion.boundedGesturePlan(carry, 0, velocity, "settle",
+                Math.min(-28, carry), Math.max(28, carry))]);
+        } else if (enteringSpatial) {
             gridFrame.settleOffset = direction * launcherMotion.entryX;
             gridFrame.settleY = launcherMotion.entryY;
             gridFrame.settleScale = launcherMotion.entryScale;
             categoryEnter.restart();
+            categoryX.restart();
         }
         if (launcherMotion.fade) {
             gridFrame.opacity = 1 - (1 - launcherMotion.entryOpacity) * 0.25;
@@ -312,7 +334,7 @@ ColumnLayout {
         id: categoryEnter
         NumberAnimation {
             target: gridFrame
-            properties: "settleOffset,settleY"
+            property: "settleY"
             to: 0
             duration: launcherMotion.duration("enter")
             easing.type: launcherMotion.easing("enter")
@@ -337,14 +359,21 @@ ColumnLayout {
         duration: launcherMotion.duration("fade")
     }
     NumberAnimation {
-        id: gestureRebound
+        id: categoryX
         target: gridFrame
-        property: "restingDrag"
+        property: "settleOffset"
         to: 0
-        duration: launcherMotion.duration("settle")
-        easing.type: launcherMotion.easing("settle")
-        easing.bezierCurve: launcherMotion.bezierCurve("settle")
-        easing.overshoot: launcherMotion.overshoot
+        duration: launcherMotion.duration("enter")
+        easing.type: launcherMotion.easing("enter")
+        easing.bezierCurve: launcherMotion.bezierCurve("enter")
+    }
+    KineticDriver {
+        id: categoryKinetic
+        onSampled: values => gridFrame.settleOffset = values[0]
+    }
+    KineticDriver {
+        id: gestureRebound
+        onSampled: values => gridFrame.restingDrag = values[0]
     }
     NumberAnimation {
         id: menuArrival
@@ -832,10 +861,18 @@ ColumnLayout {
         property real settleScale: 1
         property real restingDrag: 0
         property real initialDrag: 0
-        readonly property real dragOffset: !launcherMotion.spatial ? 0 : categorySwipe.active
-            ? initialDrag + Math.max(-28, Math.min(28, categorySwipe.translation * 0.25)) : restingDrag
+        readonly property var dragResponse: launcherMotion.boundedDragResponse(categorySwipe.translation * 0.25,
+            categorySwipe.effectiveCommitDistance * 0.25, initialDrag, Math.min(-28, initialDrag), Math.max(28, initialDrag))
+        readonly property real liveDrag: dragResponse.offset
+        readonly property real dragOffset: !launcherMotion.spatial ? 0 : categorySwipe.active ? liveDrag : restingDrag
+        readonly property real dragVelocity: launcherMotion.boundaryVelocity(dragResponse, categorySwipe.visualVelocity * 0.25)
         SwipeGesture {
             id: categorySwipe
+            visualSmoothing: launcherMotion.resolved.gestureVelocitySmoothing
+            distanceSensitivity: launcherMotion.resolved.gestureDistanceSensitivity
+            flickSensitivity: launcherMotion.resolved.gestureFlickSensitivity
+            deviceFactors: launcherMotion.resolved.gestureDeviceFactors
+            holdDuration: launcherMotion.resolved.gestureHoldDuration
             objectName: "categorySwipe"
             anchors.fill: parent
             z: 1
@@ -844,16 +881,17 @@ ColumnLayout {
             commitDistance: Math.min(120, Math.max(64, width * 0.16))
             onPressedChanged: {
                 if (pressed) {
-                    const continuation = gridFrame.dragOffset;
+                    const continuation = gridFrame.dragOffset + gridFrame.settleOffset;
                     library.finishMotion();
                     gridFrame.initialDrag = continuation;
                     gridFrame.restingDrag = continuation;
-                } else if (!active) Qt.callLater(() => { if (!categorySwipe.pressed) library.returnCategoryDrag(); });
+                } else if (!active) categoryReleaseTurn.restart();
             }
             onActiveChanged: if (!active)
-                gridFrame.restingDrag = gridFrame.initialDrag + Math.max(-28, Math.min(28, translation * 0.25))
-            onCanceled: library.returnCategoryDrag()
-            onCommitted: direction => library.chooseCategory(library.categoryIndex + (direction < 0 ? 1 : -1), direction < 0 ? 1 : -1)
+                gridFrame.restingDrag = gridFrame.liveDrag
+            // The quarter-speed grid has its own resistance and travel cap.
+            onCanceled: library.returnCategoryDrag(gridFrame.dragVelocity)
+            onCommitted: direction => library.chooseCategory(library.categoryIndex + (direction < 0 ? 1 : -1), direction < 0 ? 1 : -1, gridFrame.dragVelocity)
         }
         GridView {
             id: grid

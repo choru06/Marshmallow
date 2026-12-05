@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import "motion.js" as Motion
 
 // A finite pose transition. Coordinates are animated independently so changing
 // direction never reinterprets a partially completed reveal on another axis.
@@ -7,8 +8,20 @@ Item {
     id: transition
     required property var style
     property bool shown: true
+    // The real shell animates on creation; the laboratory starts at rest.
+    property bool animateOnCompleted: true
     property bool tracking: false
     property real trackProgress: 0
+    // Progress velocity is in reveal units per second, not pixels.
+    property real trackVelocity: 0
+    property real releaseVelocity: 0
+    property real anchorX: 0
+    property real anchorY: 0
+    property real anchorScale: 1
+    property real anchorRotation: 0
+    property real anchorReveal: 0
+    property real anchorFade: 0
+    property bool releasePending: false
     property real entryX: style.entryX
     property real entryY: style.entryY
     property real exitX: style.exitX
@@ -18,40 +31,98 @@ Item {
     property real poseX: 0
     property real poseY: 0
     property real poseScale: 1
+    property real entryRotation: 0
+    property real poseRotation: 0
     property real fadeAmount: 1
     property real reveal: 1
     property bool initialized: false
     property bool restingClosed: false
-    readonly property bool running: movement.running || fade.running
+    // The ordinary Qt easing remains authoritative until interrupted.
+    // A linear sibling in the same finite animation group supplies its
+    // normalized time; snapshots prevent changed targets from altering
+    // the outgoing derivative.
+    property real ordinaryPhase: 0
+    property int ordinaryDuration: 0
+    property var ordinaryFrom: []
+    property var ordinaryTo: []
+    property var ordinaryCurve: []
+    property var ordinaryCurves: []
+    property bool measurePaintVelocity: false
+    readonly property var paintVelocity: !measurePaintVelocity || !style.spatial ? [0,0]
+        : tracking ? [-anchorX*trackVelocity,-anchorY*trackVelocity]
+        : kineticMovement.running ? [kineticMovement.velocities[1] || 0,kineticMovement.velocities[2] || 0]
+        : movement.running && ordinaryDuration>0 ? [ordinaryAxisVelocity(1),ordinaryAxisVelocity(2)] : [0,0]
+    function ordinaryAxisVelocity(i) {
+        return (ordinaryTo[i]-ordinaryFrom[i])*Motion.splineSlope(ordinaryCurves[i]||ordinaryCurve,ordinaryPhase)*1000/ordinaryDuration;
+    }
+
+    function ordinaryVelocities() {
+        if (!movement.running || ordinaryDuration <= 0) return [0, 0, 0, 0, 0];
+        return ordinaryFrom.map((from, i) => (ordinaryTo[i] - from)
+            * Motion.splineSlope(ordinaryCurves[i] || ordinaryCurve, ordinaryPhase) * 1000 / ordinaryDuration);
+    }
+    // A terminal input signal and its deferred release form one presentation.
+    // Keep the surface alive between the two, including a cancelled dock reveal.
+    readonly property bool running: releasePending || movement.running || kineticMovement.running || fade.running
+    readonly property bool kineticActive: kineticMovement.running
 
     function stop() {
         movement.stop();
+        kineticMovement.stop();
         fade.stop();
     }
+    function captureAnchor(fresh) {
+        anchorX = fresh ? entryX : poseX;
+        anchorY = fresh ? entryY : poseY;
+        anchorScale = fresh ? entryScale : poseScale;
+        anchorRotation = fresh ? entryRotation : poseRotation;
+        anchorReveal = fresh ? 0 : Math.max(0, Math.min(1, reveal));
+        anchorFade = fresh ? style.entryOpacity : Math.max(0, Math.min(1, fadeAmount));
+    }
     function follow() {
-        stop();
         restingClosed = false;
         const progress = Math.max(0, Math.min(1, trackProgress));
-        reveal = progress;
-        poseX = entryX * (1 - progress);
-        poseY = entryY * (1 - progress);
-        poseScale = 1 + (entryScale - 1) * (1 - progress);
-        fadeAmount = style.fade ? style.entryOpacity + (1 - style.entryOpacity) * progress : 1;
+        reveal = anchorReveal + (1 - anchorReveal) * progress;
+        poseX = anchorX * (1 - progress);
+        poseY = anchorY * (1 - progress);
+        poseScale = 1 + (anchorScale - 1) * (1 - progress);
+        poseRotation = anchorRotation * (1-progress);
+        fadeAmount = style.fade ? anchorFade + (1 - anchorFade) * progress : 1;
     }
     function settle() {
         stop();
-        if (tracking) { follow(); return; }
+        releaseTurn.stop();
+        releasePending = false;
+        releaseVelocity = 0;
+        if (tracking) {
+            captureAnchor(true);
+            follow();
+            return;
+        }
         reveal = shown ? 1 : 0;
         poseX = shown ? 0 : exitX;
         poseY = shown ? 0 : exitY;
         poseScale = shown ? 1 : exitScale;
+        poseRotation = 0;
         fadeAmount = shown || !style.fade ? 1 : style.exitOpacity;
         restingClosed = !shown;
     }
     function moveToTarget(restartEntry) {
         if (!initialized) return;
         if (tracking) { follow(); return; }
-        const freshEntry = shown && (restartEntry === true || restingClosed);
+        let inherited = !restartEntry && !releasePending && kineticMovement.running
+            ? kineticMovement.currentVelocities() : null;
+        if (inherited === null && !restartEntry && !releasePending && movement.running
+                && style.spatial && style.resolved.transitionMomentum > 0 && ordinaryDuration > 0) {
+            const weight = style.resolved.transitionMomentum;
+            const velocities = ordinaryVelocities().map(value => value * weight);
+            if (velocities.some(value => Math.abs(value) > 0.000001)) inherited = velocities;
+        }
+        const kinetic = (releasePending || inherited !== null) && !restartEntry;
+        const velocity = releaseVelocity;
+        releaseTurn.stop();
+        releaseVelocity = 0;
+        const freshEntry = !kinetic && shown && (restartEntry === true || restingClosed);
         stop();
         if (!style.enabled) { settle(); return; }
         if (freshEntry) {
@@ -59,46 +130,102 @@ Item {
             poseX = entryX;
             poseY = entryY;
             poseScale = entryScale;
+            poseRotation = entryRotation;
             fadeAmount = style.fade ? style.entryOpacity : 1;
         }
         restingClosed = false;
         // Set every target before starting. A shownChanged handler can run
         // before dependent QML bindings have updated their old role/target.
         const role = shown ? "enter" : "exit";
-        for (const animation of [progressAnimation, xAnimation, yAnimation, scaleAnimation]) {
-            animation.duration = style.duration(role);
-            animation.easing.bezierCurve = style.bezierCurve(role);
+        if (!kinetic || !style.spatial) {
+            const animations = [progressAnimation, xAnimation, yAnimation, scaleAnimation, rotationAnimation];
+            const axes = ["master","x","y","scale","rotation"];
+            for (let i=0; i<animations.length; i++) {
+                animations[i].duration = style.duration(role);
+                animations[i].easing.bezierCurve = style.transitionCurve(role, axes[i]);
+            }
         }
         progressAnimation.to = shown ? 1 : 0;
         xAnimation.to = shown ? 0 : exitX;
         yAnimation.to = shown ? 0 : exitY;
         scaleAnimation.to = shown ? 1 : exitScale;
+        rotationAnimation.to = 0;
+        const plans = kinetic && style.spatial ? style.coupledGesturePlans(
+            [reveal, poseX, poseY, poseScale, poseRotation],
+            [progressAnimation.to, xAnimation.to, yAnimation.to, scaleAnimation.to, 0],
+            inherited || [(1 - anchorReveal) * velocity, -anchorX * velocity, -anchorY * velocity, (1 - anchorScale) * velocity, -anchorRotation * velocity],
+            role, 0, inherited !== null) : null;
         fade.to = shown ? 1 : style.exitOpacity;
         fade.duration = style.duration("fade");
-        fade.easing.bezierCurve = style.bezierCurve("fade");
-        movement.restart();
+        fade.easing.bezierCurve = style.fadeCurve(shown && !kinetic);
+        if (plans) kineticMovement.start(plans);
+        else {
+            ordinaryFrom = [reveal, poseX, poseY, poseScale, poseRotation];
+            ordinaryTo = [progressAnimation.to, xAnimation.to, yAnimation.to, scaleAnimation.to, 0];
+            ordinaryCurve = style.bezierCurve(role).slice();
+            ordinaryCurves = ["master","x","y","scale","rotation"].map(axis => style.transitionCurve(role,axis).slice());
+            ordinaryDuration = style.spatial && (style.resolved.transitionMomentum > 0 || measurePaintVelocity)
+                ? progressAnimation.duration : 0;
+            ordinaryPhase = 0;
+            ordinaryClock.duration = ordinaryDuration;
+            movement.restart();
+        }
         if (style.fade) fade.restart();
         else fadeAmount = 1;
+        releasePending = false;
     }
     function replay() { if (shown) moveToTarget(true); }
-    onShownChanged: moveToTarget(false)
+    onShownChanged: if (!releasePending) moveToTarget(false)
     onTrackingChanged: if (initialized) {
-        if (tracking) follow();
-        else moveToTarget(false);
+        if (tracking) {
+            releasePending = false;
+            releaseTurn.stop();
+            captureAnchor(restingClosed);
+            // Stop only when the gesture takes ownership, not on every move.
+            stop();
+            follow();
+        } else {
+            // SwipeGesture emits commit/cancel synchronously after active=false.
+            // Wait one turn to resolve that final logical target exactly once.
+            releaseVelocity = trackVelocity;
+            releasePending = true;
+            releaseTurn.restart();
+        }
+    }
+    Timer {
+        id: releaseTurn
+        interval: 0
+        onTriggered: if (transition.releasePending && !transition.tracking) transition.moveToTarget(false)
     }
     onTrackProgressChanged: if (initialized && tracking) follow()
     onRunningChanged: if (!running && !shown && !tracking) restingClosed = true
     Component.onCompleted: {
         initialized = true;
-        if (shown) moveToTarget(true);
+        if (shown && animateOnCompleted) moveToTarget(true);
         else settle();
     }
     Connections {
         target: transition.style
         function onSignatureChanged() { if (transition.initialized) transition.settle(); }
     }
+    KineticDriver {
+        id: kineticMovement
+        onSampled: values => {
+            transition.reveal = values[0];
+            transition.poseX = values[1];
+            transition.poseY = values[2];
+            transition.poseScale = values[3];
+            transition.poseRotation = values[4];
+        }
+    }
     ParallelAnimation {
         id: movement
+        NumberAnimation {
+            id: ordinaryClock
+            target: transition; property: "ordinaryPhase"
+            from: 0; to: 1
+            easing.type: Easing.Linear
+        }
         NumberAnimation {
             id: progressAnimation
             objectName: "motionRevealAnimation"
@@ -118,6 +245,11 @@ Item {
         NumberAnimation {
             id: scaleAnimation
             target: transition; property: "poseScale"
+            easing.type: Easing.BezierSpline
+        }
+        NumberAnimation {
+            id: rotationAnimation
+            target: transition; property: "poseRotation"
             easing.type: Easing.BezierSpline
         }
     }

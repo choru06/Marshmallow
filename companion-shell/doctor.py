@@ -37,7 +37,7 @@ INTEGRATION_FILES = frozenset("""
 """.split())
 FILE_GROUPS = (
     ("shell", "셸 핵심 파일", None),
-    ("motion", "모션 파일", lambda name: name.startswith("Motion") or name == "motion.js"),
+    ("motion", "모션 파일", lambda name: name.startswith("Motion") or name in ("motion.js", "KineticDriver.qml")),
     ("tools", "빠른 도구 파일", lambda name: name in TOOL_FILES),
     ("capture", "화면 캡처 파일", lambda name: name in CAPTURE_FILES),
     ("remote", "원격 데스크톱 파일", lambda name: name in REMOTE_FILES),

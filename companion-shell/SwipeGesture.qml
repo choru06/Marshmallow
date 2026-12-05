@@ -14,13 +14,56 @@ Item {
     property real minimumFlickDistance: 28
     property real flickVelocity: 650
     property int dragThreshold: 12
+    // Only the visual filter is customizable; never the action threshold.
+    property real visualSmoothing: 32
+    // Action sensitivity is separate from all visual filtering.
+    property real distanceSensitivity: 1
+    property real flickSensitivity: 1
+    property var deviceFactors: ({})
+    // Keep the final session's device until the next press. Terminal handlers
+    // and recorded-preview replay can therefore use the same detent.
+    property string inputDevice: "mouse"
+    readonly property string devicePolicyKey: JSON.stringify([
+        deviceFactors.touchDistance, deviceFactors.touchFlick,
+        deviceFactors.touchpadDistance, deviceFactors.touchpadFlick])
+    readonly property var effectiveSensitivity: Gesture.deviceSensitivity(
+        distanceSensitivity, flickSensitivity, inputDevice, deviceFactors)
+    onDevicePolicyKeyChanged: if (tracking) cancel()
+    property int holdDuration: 0
+    property int holdReadyDirection: 0
+    readonly property int holdCandidate: holdDuration > 0 && tracking && claimed && !rejected
+        && Math.abs(displacement) >= effectiveCommitDistance ? rawCandidate : 0
+    readonly property bool awaitingHold: active && holdCandidate !== 0 && holdReadyDirection !== holdCandidate
+    onHoldCandidateChanged: {
+        holdConfirmation.stop();
+        holdReadyDirection = 0;
+        if (holdCandidate !== 0) holdConfirmation.restart();
+    }
+    onHoldDurationChanged: if (tracking) cancel()
+    readonly property var effectiveThresholds: Gesture.thresholds(commitDistance,
+        minimumFlickDistance, flickVelocity, dragThreshold, effectiveSensitivity.distance, effectiveSensitivity.flick)
+    readonly property real effectiveCommitDistance: effectiveThresholds.distance
+    readonly property real effectiveMinimumFlickDistance: effectiveThresholds.minimum
+    readonly property real effectiveFlickVelocity: effectiveThresholds.velocity
+    onDistanceSensitivityChanged: if (tracking) cancel()
+    onFlickSensitivityChanged: if (tracking) cancel()
     property int acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchScreen | PointerDevice.TouchPad
     readonly property bool pressed: pointer.active || extraPoint.active
     readonly property bool active: drag.active && claimed && !finishing && !rejected
     readonly property bool dragging: active
     readonly property real translation: claimed || finishing ? displacement : 0
-    readonly property real progress: Math.min(1, Math.abs(translation) / Math.max(1, commitDistance))
+    readonly property real progress: Math.min(1, Math.abs(translation) / effectiveCommitDistance)
     readonly property real velocity: claimed || finishing ? speed : 0
+    // Visual velocity is filtered separately; commit thresholds still use the raw sample.
+    readonly property real visualVelocity: claimed || finishing ? visualSpeed : 0
+    // Predict the action if released now, not just the distance detent.
+    // A one-shot timer expires flick momentum while a finger is held still.
+    property bool velocityFresh: false
+    readonly property int rawCandidate: Gesture.commitDirection(displacement,
+        velocityFresh ? speed : 0, direction, effectiveCommitDistance,
+        effectiveMinimumFlickDistance, effectiveFlickVelocity)
+    readonly property int releaseCandidate: active && (holdDuration <= 0 || holdReadyDirection === rawCandidate)
+        ? rawCandidate : 0
 
     // These signals run with active=false and the final translation/progress/
     // velocity still available. The feedback resets AFTER synchronous handlers
@@ -37,15 +80,21 @@ Item {
     property point origin: Qt.point(0, 0)
     property real displacement: 0
     property real speed: 0
+    property real visualSpeed: 0
     property real lastPosition: 0
     property double lastMoveTime: 0
     readonly property var hostWindow: Window.window
 
     function clearFeedback() {
+        flickFreshness.stop();
+        holdConfirmation.stop();
+        holdReadyDirection = 0;
+        velocityFresh = false;
         claimed = false;
         acceptedIntent = false;
         displacement = 0;
         speed = 0;
+        visualSpeed = 0;
         lastPosition = 0;
         lastMoveTime = 0;
     }
@@ -56,7 +105,10 @@ Item {
             cancel();
             return;
         }
+        lostGrabCheck.stop();
         clearFeedback();
+        inputDevice = point.device.type === PointerDevice.TouchScreen ? "touch"
+            : point.device.type === PointerDevice.TouchPad ? "touchpad" : "mouse";
         primaryPoint = handler;
         origin = point.scenePosition;
         lastMoveTime = Date.now();
@@ -82,21 +134,29 @@ Item {
             const elapsed = now - lastMoveTime;
             // Long pauses and a clock adjustment must not leave a stale fling.
             speed = elapsed > 0 && elapsed <= 150 ? (primary - lastPosition) * 1000 / Math.max(8, elapsed) : 0;
+            visualSpeed = Gesture.visualVelocitySample(visualSpeed, primary - lastPosition, elapsed, visualSmoothing);
             lastPosition = primary;
             lastMoveTime = now;
+            velocityFresh = true;
+            flickFreshness.restart();
         }
         displacement = primary;
     }
     function finish(handler, point) {
         if (!tracking || finishing || handler !== primaryPoint) return;
+        lostGrabCheck.stop();
         // eventPoint is still valid here even though handlerPoint has reset.
         update(point);
         const hadGrab = claimed && !rejected;
+        const age = Date.now() - lastMoveTime;
+        if (age < 0 || age > 100) speed = 0;
+        visualSpeed = Gesture.releaseVisualVelocity(visualSpeed, age);
+        const rawResult = hadGrab ? Gesture.commitDirection(displacement, speed, direction,
+            effectiveCommitDistance, effectiveMinimumFlickDistance, effectiveFlickVelocity) : 0;
+        const result = holdDuration <= 0 || (holdReadyDirection === rawResult
+            && Math.abs(displacement) >= effectiveCommitDistance) ? rawResult : 0;
         finishing = true;
         tracking = false;
-        if (Date.now() - lastMoveTime > 100) speed = 0;
-        const result = hadGrab ? Gesture.commitDirection(displacement, speed, direction,
-            Math.max(1, commitDistance), Math.max(dragThreshold, minimumFlickDistance), Math.max(1, flickVelocity)) : 0;
         if (hadGrab) {
             if (result !== 0) committed(result);
             else canceled();
@@ -108,7 +168,10 @@ Item {
     }
     function cancel() {
         if (finishing) return;
+        lostGrabCheck.stop();
         const hadGrab = claimed;
+        // System interruption (second finger, rotation, lost grab) has no fling.
+        visualSpeed = 0;
         finishing = true;
         rejected = pressed; // Reject the current press, never the next one.
         if (!pressed) {
@@ -126,6 +189,23 @@ Item {
     onWidthChanged: if (tracking) cancel()
     onHeightChanged: if (tracking) cancel()
 
+    // Owned by the recognizer: a destroyed delegate cannot leave a deferred
+    // closure referring to its old pointer handlers or cancel the next press.
+    Timer {
+        id: holdConfirmation
+        interval: Math.max(1, Math.min(350, swipe.holdDuration))
+        onTriggered: if (swipe.holdCandidate !== 0) swipe.holdReadyDirection = swipe.holdCandidate
+    }
+    Timer {
+        id: flickFreshness
+        interval: 101
+        onTriggered: swipe.velocityFresh = false
+    }
+    Timer {
+        id: lostGrabCheck
+        interval: 0
+        onTriggered: if (swipe.tracking && swipe.claimed && !drag.active) swipe.cancel()
+    }
     PointHandler {
         id: pointer
         target: null
@@ -169,12 +249,13 @@ Item {
         yAxis.enabled: swipe.axis === Qt.Vertical
         onActiveChanged: {
             if (active && swipe.tracking && !swipe.rejected) {
+                lostGrabCheck.stop();
                 swipe.claimed = true;
                 swipe.update(centroid);
             } else if (!active && swipe.claimed && !swipe.finishing) {
                 // Normal release is finalized by the passive point above. Any
                 // other loss of the exclusive grab must never commit an action.
-                Qt.callLater(() => { if (swipe.tracking && swipe.claimed && !drag.active) swipe.cancel(); });
+                lostGrabCheck.restart();
             }
         }
         onCanceled: swipe.cancel()

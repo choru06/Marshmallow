@@ -115,13 +115,14 @@ Item {
             mouseRelease(item, x + dx, y + dy);
             wait(0);
         }
-        function touchDrag(item, x, y, dx, dy) {
+        function touchDrag(item, x, y, dx, dy, settleBeforeRelease) {
             const finger = touchEvent(item);
             finger.press(0, item, x, y).commit();
             for (let step = 1; step <= 8; ++step) {
                 finger.move(0, item, x + dx * step / 8, y + dy * step / 8).commit();
                 wait(24);
             }
+            if (settleBeforeRelease) wait(180);
             finger.release(0, item, x + dx, y + dy).commit();
             wait(0);
         }
@@ -208,14 +209,22 @@ Item {
             root.height = 640;
             waitForRendering(launcher);
             const frame = part("appGridFrame");
-            touchDrag(frame, frame.width * 0.7, 100, -180, 4);
+            touchDrag(frame, frame.width * 0.7, 100, -180, 4, true);
             compare(launcher.category, "Office");
             compare(scene.page, "apps");
             const grid = part("appGrid");
-            touchDrag(grid, grid.width * 0.45, 240, 4, -180);
+            tryCompare(grid,"moving",false,3000);
+            waitForRendering(grid);
+            // This tests directional ownership, not native fling inertia.
+            // Hold at the endpoint before release so Qt does not schedule
+            // an unrelated Flickable coast while its gesture is finishing.
+            touchDrag(grid, grid.width * 0.45, 240, 4, -180, true);
             compare(launcher.category, "Office");
             verify(grid.contentY > 20, "a finger can still scroll apps vertically");
             compare(part("appContextMenu").visible, false);
+            // Do not destroy the fixture while Qt's native Flickable driver
+            // is completing the touch scroll. Test the actual settled state.
+            tryCompare(grid,"moving",false,3000);
         }
         function test_category_chips_follow_a_swipe_to_the_last_category() {
             root.width = 360;

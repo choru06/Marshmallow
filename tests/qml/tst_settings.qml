@@ -337,6 +337,31 @@ TestCase {
         copy.pinnedApps.push("changed");
         compare(config.pinnedApps.length, 1, "currentOptions() stays a private copy");
     }
+    function test_persisted_snapshot_covers_exact_schema_keys() {
+        compare(Object.keys(config.propertyOptions()).sort(), Object.keys(config.normalized({})).sort());
+        compare(config.propertyOptions().motionOverrides, config.motionOverrides);
+    }
+    function test_motion_edit_snapshot_is_stable_across_persisted_and_pending_values() {
+        const initial = config.editingOptions;
+        compare(config.editingOptions, initial);
+        verify(config.setMotionOption("dockGestureSpring", 1.6));
+        const pending = config.editingOptions;
+        compare(pending.motionOverrides.dockGestureSpring, 1.6);
+        compare(pending, config.pendingOptions);
+        store.finishSave();
+        compare(config.editingOptions, pending, "saved request retains its exact identity");
+        verify(config.setMotionOption("notificationsGestureResistance", 0.5));
+        const next = config.editingOptions;
+        compare(next.motionOverrides.dockGestureSpring, 1.6);
+        compare(next.motionOverrides.notificationsGestureResistance, 0.5);
+        store.finishSave();
+        compare(config.editingOptions, next);
+        config.applyOptions({memo: "직접 변경"});
+        const direct = config.editingOptions;
+        compare(direct.memo, "직접 변경");
+        compare(config.editingOptions, direct, "direct property reads keep the computed snapshot");
+        compare(direct.motionOverrides.dockGestureSpring, 1.6);
+    }
     function test_bad_import_does_not_write_or_change_choices() {
         verify(!config.importCustomization("null"));
         verify(!config.importCustomization('{"format":"marshmallow-customization","version":1,"settings":{"islandWidth":999}}'));
