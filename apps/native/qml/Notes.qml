@@ -46,7 +46,7 @@ MallowWindow {
         || backupDialog.visible || exportDialog.visible || importDialog.visible
         || exportDocumentDialog.visible || importDocumentDialog.visible
         || recoveryDialog.visible || discardRecoveryDialog.visible
-        || tagDialog.visible || tagFilterDialog.visible
+        || tagDialog.visible || tagFilterDialog.visible || formatDialog.visible
     readonly property bool composing: titleField.inputMethodComposing || editor.inputMethodComposing
     readonly property bool dirty: selected && !noteTrashed &&
         (recoveredDraft || composing || titleField.text !== originalTitle || editor.text !== originalBody)
@@ -273,6 +273,39 @@ MallowWindow {
         bodyMatchIndex = next
         const start = bodyMatches[next]
         editor.select(start, start + bodySearchField.text.length)
+    }
+    function beginFormat() {
+        if (!selected || noteTrashed || composing || previewOpen || bodySearchOpen) return
+        formatDialog.targetId = noteId
+        formatDialog.source = editor.text
+        formatDialog.rangeStart = editor.selectionStart
+        formatDialog.rangeEnd = editor.selectionEnd
+        formatDialog.command = "bold"
+        formatDialog.open()
+    }
+    function applyFormat(command, id, source, start, end) {
+        if (!selected || noteTrashed || composing || previewOpen || bodySearchOpen
+                || noteId !== id || editor.text !== source) {
+            statusText = qsTr("편집 상태가 변경되었습니다. 다시 시도하세요.")
+            return
+        }
+        const edit = NoteEditor.formatEdit(source, start, end, command)
+        if (!edit) {
+            statusText = qsTr("적용할 수 있는 범위인지, 본문 길이 한도를 넘지 않는지 확인하세요.")
+            return
+        }
+        // Use TextEdit's public mutation methods, not text assignment.
+        // Keep native undo history and suppress intermediate draft writes.
+        navigating = true
+        try {
+            if (edit.end > edit.start) editor.remove(edit.start, edit.end)
+            if (edit.text.length) editor.insert(edit.start, edit.text)
+            editor.select(edit.selectionStart, edit.selectionEnd)
+        } finally {
+            navigating = false
+            scheduleDraft()
+        }
+        statusText = qsTr("서식을 적용했습니다.")
     }
     function editBody(redo) {
         if (!selected || noteTrashed || composing) return
@@ -522,6 +555,65 @@ MallowWindow {
         onAccepted: root.setTrash(true)
     }
 
+    MallowConfirmDialog {
+        id: formatDialog
+        objectName: "noteFormatDialog"
+        property string targetId: ""
+        property string source: ""
+        property int rangeStart: 0
+        property int rangeEnd: 0
+        property string command: "bold"
+        parent: Overlay.overlay
+        width: Math.min(420, parent.width - 32)
+        theme: root.theme
+        title: qsTr("Markdown 서식")
+        confirmationText: qsTr("적용")
+        contentItem: ColumnLayout {
+            spacing: 8
+            MallowLabel {
+                theme: root.theme
+                Layout.fillWidth: true
+                text: qsTr("선택한 본문 또는 현재 줄에 서식을 적용합니다. 체크 전환은 기존 체크 항목에만 적용됩니다.")
+            }
+            GridLayout {
+                columns: 2
+                columnSpacing: 8
+                rowSpacing: 8
+                Layout.fillWidth: true
+                Repeater {
+                    model: [
+                        {key:"heading", label:qsTr("제목")},
+                        {key:"bold", label:qsTr("굵게")},
+                        {key:"italic", label:qsTr("기울임")},
+                        {key:"code", label:qsTr("인라인 코드")},
+                        {key:"bullet", label:qsTr("목록")},
+                        {key:"quote", label:qsTr("인용")},
+                        {key:"checklist", label:qsTr("체크리스트")},
+                        {key:"toggleTask", label:qsTr("체크 전환")}
+                    ]
+                    MallowButton {
+                        required property var modelData
+                        theme: root.theme
+                        objectName: "format_" + modelData.key
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 48
+                        text: modelData.label
+                        primary: formatDialog.command === modelData.key
+                        Accessible.description: primary ? qsTr("선택됨") : ""
+                        onClicked: formatDialog.command = modelData.key
+                    }
+                }
+            }
+        }
+        onAccepted: root.applyFormat(command, targetId, source, rangeStart, rangeEnd)
+        onClosed: {
+            source = ""
+            Qt.callLater(() => {
+                if (root.visible && root.selected && !root.previewOpen && !root.dialogOpen)
+                    editor.forceActiveFocus()
+            })
+        }
+    }
     MallowConfirmDialog {
         id: tagDialog
         objectName: "noteTagsDialog"
@@ -1003,25 +1095,28 @@ MallowWindow {
                             Layout.fillWidth: true
                         }
                         RowLayout {
+                            id: editTools
                             visible: root.selected && !root.bodySearchOpen && !root.previewOpen
                             Layout.fillWidth: true
                             spacing: 4
                             MallowButton {
                                 theme: root.theme
                                 objectName: "undoNoteBody"
-                                text: qsTr("실행 취소")
+                                text: editTools.width < 400 ? "↶" : qsTr("실행 취소")
                                 Accessible.name: qsTr("본문 실행 취소")
                                 enabled: !root.noteTrashed && !root.composing && editor.canUndo
                                 Layout.fillWidth: true
+                                Layout.preferredWidth: 48
                                 onClicked: root.editBody(false)
                             }
                             MallowButton {
                                 theme: root.theme
                                 objectName: "redoNoteBody"
-                                text: qsTr("다시 실행")
+                                text: editTools.width < 400 ? "↷" : qsTr("다시 실행")
                                 Accessible.name: qsTr("본문 다시 실행")
                                 enabled: !root.noteTrashed && !root.composing && editor.canRedo
                                 Layout.fillWidth: true
+                                Layout.preferredWidth: 48
                                 onClicked: root.editBody(true)
                             }
                             MallowButton {
@@ -1031,7 +1126,18 @@ MallowWindow {
                                 Accessible.name: qsTr("현재 메모 본문 찾기")
                                 enabled: !root.composing
                                 Layout.fillWidth: true
+                                Layout.preferredWidth: 48
                                 onClicked: root.openBodySearch()
+                            }
+                            MallowButton {
+                                theme: root.theme
+                                objectName: "openNoteFormat"
+                                text: qsTr("서식")
+                                Accessible.name: qsTr("Markdown 서식 도구")
+                                enabled: !root.noteTrashed && !root.composing
+                                Layout.fillWidth: true
+                                Layout.preferredWidth: 48
+                                onClicked: root.beginFormat()
                             }
                         }
                         RowLayout {
@@ -1139,7 +1245,7 @@ MallowWindow {
                                 readOnly: root.noteTrashed
                                 placeholderText: qsTr("여기에 기록하세요")
                                 Accessible.name: qsTr("메모 본문")
-                                persistentSelection: root.bodySearchOpen || root.previewOpen
+                                persistentSelection: true
                                 onTextChanged: {
                                     root.rebuildBodyMatches(false)
                                     root.scheduleDraft()
