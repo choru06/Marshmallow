@@ -177,6 +177,10 @@ Item {
             const mins = button("timerCustomMinutes");
             const secs = button("timerCustomSeconds");
             const start = button("timerCustomStart");
+            mins.text = "1800";
+            secs.text = "0";
+            compare(mins.text, "1800", "do not truncate an invalid paste into a valid duration");
+            verify(!start.enabled);
             mins.text = "180";
             secs.text = "01";
             verify(!start.enabled);

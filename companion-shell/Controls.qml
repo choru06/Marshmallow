@@ -1621,7 +1621,7 @@ Item {
                                         theme: controls.theme
                                         label: "타이머 분, 0에서 180"
                                         placeholderText: "0"
-                                        maximumLength: 3
+                                        // Keep overlong pasted values intact for validation.
                                         Layout.minimumWidth: 48
                                         inputMethodHints: Qt.ImhDigitsOnly
                                         onAccepted: customTimer.startCustom()
@@ -1639,7 +1639,6 @@ Item {
                                         theme: controls.theme
                                         label: "타이머 초, 0에서 59"
                                         placeholderText: "0"
-                                        maximumLength: 2
                                         Layout.minimumWidth: 48
                                         inputMethodHints: Qt.ImhDigitsOnly
                                         onAccepted: customTimer.startCustom()
