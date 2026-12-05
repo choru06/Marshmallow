@@ -262,6 +262,31 @@ function hslColor(h, s, l) {
     return rgbColor.apply(null, channels.map(function(channel) { return Math.round((channel + offset) * 255); }));
 }
 
+// Read the opaque color codes that the tool itself copies, plus the
+// equivalent space-separated CSS syntax. Alpha remains a separate input;
+// reject it here rather than silently dropping transparency.
+function colorCode(text) {
+    if (typeof text !== "string" || text.length > 96) return null;
+    var input = text.normalize("NFKC").trim();
+    var hex = color(input);
+    if (hex) return hex;
+    var match = /^(rgb|hsl)\(\s*([^()]*)\s*\)$/i.exec(input);
+    if (!match || match[2].indexOf("/") !== -1) return null;
+    var body = match[2].trim();
+    var fields = body.indexOf(",") >= 0 ? body.split(",").map(function(value) { return value.trim(); })
+        : body.split(/\s+/);
+    if (fields.length !== 3) return null;
+    if (match[1].toLowerCase() === "rgb") {
+        if (!fields.every(function(value) { return /^\d{1,3}$/.test(value); })) return null;
+        return rgbColor.apply(null, fields);
+    }
+    // Require the CSS percent units on S and L. Reuse the existing hue
+    // wrapping and 8-bit conversion; no clamping or expression evaluation.
+    if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:deg)?$/i.test(fields[0])
+            || !fields.slice(1).every(function(value) { return /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)%$/.test(value); })) return null;
+    return hslColor.apply(null, fields);
+}
+
 function rgba(front, opacityText) {
     var source = color(front), percent = number(opacityText);
     if (!source) return failure("글자 색을 올바르게 입력하세요.");

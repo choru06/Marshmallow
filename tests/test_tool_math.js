@@ -396,4 +396,28 @@ test("HSL fields accept the degree and percent signs they are labelled with (P21
     assert.equal(math.hslColor("120deg", " 50 %", "50％").hex, math.hslColor("120", "50", "50").hex);
     assert.equal(math.hslColor("120%", "50", "50"), null);
 });
+test("opaque color codes can be pasted from all three copied formats", () => {
+    for (const hex of ["#123456", "#000000", "#FFFFFF", "#FF0000", "#008580", "#AABBCC"]) {
+        const source = math.color(hex);
+        for (const code of [source.hex, source.rgbText, source.hslText]) {
+            assert.equal(math.colorCode(code).hex, hex, code);
+        }
+    }
+    assert.equal(math.colorCode(" RGB( 73 50 57 ) ").hex, "#493239");
+    assert.equal(math.colorCode("hsl(-120deg 100% 50%)").hex, "#0000FF");
+    assert.equal(math.colorCode("＃ＡＢＣ").hex, "#AABBCC");
+    assert.equal(math.colorCode("hsl(360, 100%, 50%)").hex, "#FF0000");
+});
+test("color code input rejects alpha, malformed or unsupported CSS, never silently clamps", () => {
+    for (const code of ["rgba(0, 0, 0, .5)", "rgb(0 0 0 / 50%)", "#0008", "#12345678",
+        "hsla(0, 100%, 50%, .5)", "hsl(0 100% 50% / 1)", "rgb(256, 0, 0)",
+        "rgb(-1, 0, 0)", "rgb(1.5, 0, 0)", "rgb(1, 2 3)", "rgb(1,2,3,)",
+        "rgb(1,,3)", "rgb(1, 2, 3) extra", "rgb(1%, 2%, 3%)", "hsl(120, 50, 50)",
+        "hsl(0, 101%, 50%)", "hsl(0, 0%, -1%)", "hsl(calc(1), 50%, 50%)",
+        "transparent", "red", "url(file:///tmp/a)", "", null, {}, " ".repeat(96) + "#fff"]) {
+        assert.equal(math.colorCode(code), null, String(code));
+    }
+    // The lower-level strict HEX parser keeps its existing contract.
+    assert.equal(math.color("rgb(1, 2, 3)"), null);
+});
 console.log(`${count} calculation cases passed`);
