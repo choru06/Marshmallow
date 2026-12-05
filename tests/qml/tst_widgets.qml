@@ -590,6 +590,29 @@ Item {
             showCards(["habit"]);
             compare(findChild(settings, "widgetDdayDate"), null);
         }
+        function test_settings_drop_rejected_draft_when_value_changes_elsewhere() {
+            showCards(["dday"]);
+            theme.ddayDate = "2028-02-29";
+            const settings = createTemporaryObject(widgetSettings, root, {theme: theme});
+            const date = findChild(settings, "widgetDdayDate");
+            const title = findChild(settings, "widgetDdayTitle");
+            date.forceActiveFocus();
+            date.selectAll();
+            for (const key of "2027/2/29") keyClick(key);
+            keyClick(Qt.Key_Return);
+            verify(date.rejected);
+            title.forceActiveFocus();
+            // Undo, import or a preset restores another date while the draft is idle.
+            theme.setOption("ddayDate", "2030-01-01");
+            tryCompare(date, "text", "2030-01-01");
+            compare(date.rejected, false);
+            // A draft being typed is never overwritten.
+            date.forceActiveFocus();
+            date.selectAll();
+            keyClick("2");
+            theme.setOption("ddayDate", "2031-01-01");
+            compare(date.text, "2");
+        }
     }
     TestCase {
         name: "DesktopWidgetBoard"
