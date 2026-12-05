@@ -82,10 +82,15 @@ if [ "$mode" = --probe ]; then
 fi
 printf 'compositor: %s\n' "$backend"
 printf 'daemon: %s\n' "$daemon"
-case "$backend" in
-    kwin) set -- spectacle nmcli bluetoothctl wpctl swaylock ;;
-    *) set -- grim slurp nmcli bluetoothctl wpctl swaylock ;;
-esac
+if [ "${MARSHMALLOW_CAPTURE_BACKEND:-}" = portal ]; then
+    printf '%s\n' '선택 기능: Screenshot Portal (실행 중인 서비스와 PyGObject 필요)'
+    set -- nmcli bluetoothctl wpctl swaylock
+else
+    case "$backend" in
+        kwin) set -- spectacle nmcli bluetoothctl wpctl swaylock ;;
+        *) set -- grim slurp nmcli bluetoothctl wpctl swaylock ;;
+    esac
+fi
 for tool do
     if command -v "$tool" >/dev/null; then printf '선택 기능: %s 있음\n' "$tool"
     else printf '선택 기능: %s 없음\n' "$tool"; fi

@@ -873,7 +873,11 @@ def lock_and_suspend(*colors):
 
 
 def capture_available():
-    """The tools CaptureState runs: grim and slurp in a non-KWin session, otherwise Spectacle."""
+    """Check only the selected capture backend, without starting a portal."""
+    if (os.environ.get("MARSHMALLOW_STANDALONE") == "1"
+            and os.environ.get("MARSHMALLOW_CAPTURE_BACKEND") == "portal"):
+        from portal_picker import screenshot_available
+        return screenshot_available()
     if os.environ.get("MARSHMALLOW_STANDALONE") == "1" and os.environ.get("MARSHMALLOW_COMPOSITOR") != "kwin":
         return bool(shutil.which("grim") and shutil.which("slurp"))
     return bool(shutil.which("spectacle"))

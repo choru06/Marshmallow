@@ -124,7 +124,8 @@ Item {
                 visible: !panel.captureState.available
                 name: "captureToolDetails"
                 about: "캡처 도구"
-                body: panel.captureState.standaloneMode ? "화면 캡처에는 grim과 slurp가 필요합니다."
+                body: panel.captureState.portalMode ? "실행 중인 XDG Screenshot Portal(version 2 이상)과 PyGObject가 필요합니다."
+                    : panel.captureState.standaloneMode ? "화면 캡처에는 grim과 slurp가 필요합니다."
                     : "화면 캡처에는 Spectacle이 필요합니다."
             }
             TouchButton {
@@ -153,7 +154,8 @@ Item {
                 columnSpacing: 8
                 rowSpacing: 8
                 Repeater {
-                    model: [["full", "전체 화면"], ["current", panel.captureState.standaloneMode ? "이 화면" : "현재 화면"], ["region", "영역 선택"], ["window", "활성 창"]].filter(row => !panel.captureState.standaloneMode || row[0] !== "window")
+                    model: panel.captureState.portalMode ? [["portal", "시스템 캡처 창"]]
+                        : [["full", "전체 화면"], ["current", panel.captureState.standaloneMode ? "이 화면" : "현재 화면"], ["region", "영역 선택"], ["window", "활성 창"]].filter(row => !panel.captureState.standaloneMode || row[0] !== "window")
                     TouchButton {
                         required property var modelData
                         objectName: "captureMode_" + modelData[0]
@@ -183,6 +185,10 @@ Item {
                 visible: panel.captureState.mode === "region"
                 text: "끌어서 선택 · Enter 확정 · Esc 취소"
             }
+            Caption {
+                visible: panel.captureState.portalMode
+                text: "캡처 범위와 포인터는 시스템 창의 제공 옵션을 따릅니다."
+            }
             Caption { text: "지연" }
             RowLayout {
                 Layout.fillWidth: true
@@ -210,6 +216,7 @@ Item {
             }
             // A switch, so "off" is visible and not just a quiet label.
             Group {
+                visible: !panel.captureState.portalMode
                 theme: panel.theme
                 ListRow {
                     objectName: "capturePointer"

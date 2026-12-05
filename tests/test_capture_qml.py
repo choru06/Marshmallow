@@ -144,6 +144,16 @@ QtObject {
 
 
 class CaptureStateTests(CaptureFixture):
+    def test_portal_mode_never_reinterprets_legacy_ranges_or_cursor(self):
+        self.state.setProperty("portalMode", True)
+        self.assertEqual(variant(self.state.property("supportedModes")), ["portal"])
+        for mode in ("full", "current", "region", "window"):
+            self.assertFalse(call(self.state, "start", mode, 0, False))
+        self.assertFalse(call(self.state, "start", "portal", 0, True))
+        self.assertEqual(self.hide_count, 0)
+        self.start_capture("portal")
+        self.assertEqual(variant(self.worker.property("command"))[-1:], ["capture-portal"])
+
     def test_standalone_panel_output_is_frozen_during_delay(self):
         self.state.setProperty("standaloneMode", True)
         self.state.setProperty("outputName", "DP-1")
