@@ -325,6 +325,21 @@ Item {
             mouseClick(button);
             compare(scene.openedPage, "controls");
         }
+        function test_system_sparkline_follows_samples() {
+            showCards(["system"]);
+            const button = findChild(board, "widgetSystemControls");
+            const height = button.height;
+            scene.deviceState = {systemMetrics: {cpuPercent: 20, memPercent: 40}};
+            verify(!findChild(button, "systemSparkline_cpu").visible);
+            compare(button.Accessible.description, "");
+            scene.deviceState = {systemMetrics: {cpuPercent: 150, memPercent: 50}};
+            scene.deviceState = {systemMetrics: {cpuPercent: NaN, memPercent: 45}};
+            compare(button.cpuHistory.length, 2);
+            compare(button.memoryHistory.length, 3);
+            tryVerify(() => findChild(button, "systemSparkline_cpu").visible);
+            compare(button.Accessible.description, "CPU 최근 1분 최저 20%, 최고 100%, RAM 최근 1분 최저 40%, 최고 50%");
+            compare(button.height, height);
+        }
         function test_shortcuts_empty_state_and_single_tap_launch() {
             showCards(["shortcuts"]);
             mouseClick(findChild(board, "widgetShortcutsOpenApps"));
