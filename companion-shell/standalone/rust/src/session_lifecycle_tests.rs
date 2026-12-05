@@ -50,6 +50,7 @@ struct State {
 struct Manager(State);
 #[zbus::interface(name = "org.freedesktop.login1.Manager")]
 impl Manager {
+    #[zbus(name = "GetSessionByPID")]
     fn get_session_by_pid(&self, pid: u32) -> zbus::fdo::Result<OwnedObjectPath> {
         if pid != std::process::id() {
             return Err(zbus::fdo::Error::Failed("wrong pid".into()));
