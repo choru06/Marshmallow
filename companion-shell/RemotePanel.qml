@@ -835,9 +835,9 @@ Item {
 
                             Caption {
                                 text: panel.targetMonitorObj && panel.targetMonitorObj.brightness !== null
-                                    ? "밝기 " + panel.targetMonitorObj.brightness + "% → " + panel.hdrBrightness + "% · 종료 시 복원"
+                                    ? "밝기 " + panel.targetMonitorObj.brightness + "% → " + panel.hdrBrightness + "% · 변경 없으면 복원"
                                     : "연결 중에만 밝기 낮춤"
-                                Accessible.description: "HDR 원격 화면의 과도한 밝기를 줄이고 종료 시 원래 밝기로 복원합니다."
+                                Accessible.description: "HDR 원격 화면의 밝기를 낮춥니다. 종료 시 같은 화면에서 밝기가 변경되지 않았을 때만 복원합니다."
                             }
 
                             RowLayout {
