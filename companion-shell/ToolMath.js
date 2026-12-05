@@ -32,7 +32,42 @@ var categories = [
         {id: "MB", label: "MB · 1000² B", scale: 1000000},
         {id: "GB", label: "GB · 1000³ B", scale: 1000000000},
         {id: "MiB", label: "MiB · 1024² B", scale: 1048576},
-        {id: "GiB", label: "GiB · 1024³ B", scale: 1073741824}
+        {id: "GiB", label: "GiB · 1024³ B", scale: 1073741824},
+        {id: "KB", label: "KB · 1000 B", scale: 1000},
+        {id: "KiB", label: "KiB · 1024 B", scale: 1024},
+        {id: "TB", label: "TB · 1000⁴ B", scale: 1000000000000},
+        {id: "TiB", label: "TiB · 1024⁴ B", scale: 1099511627776}
+    ]},
+    {id: "area", label: "면적", units: [
+        {id: "m2", symbol: "m²", label: "m² · 제곱미터", scale: 1},
+        {id: "cm2", symbol: "cm²", label: "cm² · 제곱센티미터", scale: 0.0001},
+        {id: "mm2", symbol: "mm²", label: "mm² · 제곱밀리미터", scale: 0.000001},
+        {id: "km2", symbol: "km²", label: "km² · 제곱킬로미터", scale: 1000000},
+        {id: "ha", label: "ha · 헥타르", scale: 10000},
+        {id: "in2", symbol: "in²", label: "in² · 제곱인치", scale: 0.00064516},
+        {id: "ft2", symbol: "ft²", label: "ft² · 제곱피트", scale: 0.09290304}
+    ]},
+    {id: "volume", label: "부피", units: [
+        {id: "L", label: "L · 리터", scale: 0.001},
+        {id: "mL", label: "mL · 밀리리터", scale: 0.000001},
+        {id: "m3", symbol: "m³", label: "m³ · 세제곱미터", scale: 1},
+        {id: "cm3", symbol: "cm³", label: "cm³ · 세제곱센티미터", scale: 0.000001},
+        {id: "mm3", symbol: "mm³", label: "mm³ · 세제곱밀리미터", scale: 0.000000001},
+        {id: "in3", symbol: "in³", label: "in³ · 세제곱인치", scale: 0.000016387064},
+        {id: "ft3", symbol: "ft³", label: "ft³ · 세제곱피트", scale: 0.028316846592}
+    ]},
+    {id: "speed", label: "속도", units: [
+        {id: "kmh", symbol: "km/h", label: "km/h · 킬로미터 매시", scale: 1000 / 3600},
+        {id: "ms", symbol: "m/s", label: "m/s · 미터 매초", scale: 1},
+        {id: "mph", label: "mph · 마일 매시", scale: 1609.344 / 3600},
+        {id: "kn", label: "kn · 노트", scale: 1852 / 3600}
+    ]},
+    {id: "duration", label: "시간", units: [
+        {id: "h", symbol: "시간", label: "h · 시간", scale: 3600},
+        {id: "min", symbol: "분", label: "min · 분", scale: 60},
+        {id: "s", symbol: "초", label: "s · 초", scale: 1},
+        {id: "ms", label: "ms · 밀리초", scale: 0.001},
+        {id: "d", symbol: "일", label: "d · 일 (24시간)", scale: 86400}
     ]}
 ];
 
@@ -76,9 +111,10 @@ function format(n) {
         return (rounded < 0 ? "-" : "") + digits + "0".repeat(Math.max(0, places - digits.length));
     }
     if (abs >= 1e-15) return rounded.toFixed(12 - Math.floor(Math.log10(abs)) - 1).replace(/0+$/, "");
-    var exponent = Math.floor(Math.log10(abs));
-    var mantissa = Number((rounded / Math.pow(10, exponent)).toPrecision(12));
-    if (Math.abs(mantissa) >= 10) { mantissa /= 10; exponent += 1; }
+    // The exponent of a subnormal may be -324, for which 10^exponent
+    // underflows to zero. Decompose the number directly instead of dividing.
+    var scientific = n.toExponential(11).split("e");
+    var mantissa = Number(scientific[0]), exponent = Number(scientific[1]);
     return String(mantissa) + " × 10" + String(exponent).split("").map(function (c) { return superscripts[c]; }).join("");
 }
 // The same value as text other programs read back.
