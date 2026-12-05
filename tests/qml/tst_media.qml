@@ -126,6 +126,60 @@ Item {
             compare(findChild(card, "ownMediaState").active, true);
             card.media = media;
         }
+        function test_opening_progress_refreshes_before_the_first_interval() {
+            const watcher = {};
+            first.positionWrites = 0;
+            compare(media.progressClock.running, false);
+            media.watchProgress(watcher, true);
+            tryVerify(() => first.positionWrites > 0, 500);
+            media.watchProgress(watcher, false);
+            compare(media.progressClock.running, false);
+        }
+        function test_relative_seek_reads_live_position() {
+            // A JavaScript getter models Quickshell's interpolated C++ getter:
+            // reading returns the live position, but no notify signal is emitted.
+            let actual = 30;
+            let relative = 0;
+            const player = {
+                dbusName: "org.mpris.MediaPlayer2.interpolated",
+                identity: "Interpolated",
+                trackTitle: "Track",
+                trackArtist: "",
+                trackAlbum: "",
+                trackArtUrl: "",
+                uniqueId: 1,
+                isPlaying: true,
+                playbackState: MprisPlaybackState.Playing,
+                canTogglePlaying: false,
+                canGoNext: false,
+                canGoPrevious: false,
+                canSeek: true,
+                canRaise: false,
+                positionSupported: true,
+                lengthSupported: true,
+                length: 240,
+                get position() { return actual; },
+                set position(value) { actual = value; },
+                seek(offset) { relative = offset; },
+                positionChanged() {}
+            };
+            Mpris.players.values = [player];
+            compare(media.position, 30);
+            actual = 90;
+            compare(media.position, 30);
+            verify(media.seekBy(10, media.trackKey));
+            compare(actual, 100);
+            actual = 120;
+            verify(media.seekBy(-10, media.trackKey));
+            compare(actual, 110);
+            actual = 300;
+            verify(media.seekBy(-10, media.trackKey));
+            compare(actual, 230);
+            actual = NaN;
+            verify(media.seekBy(10, media.trackKey));
+            compare(relative, 10);
+            Mpris.players.values = [first];
+        }
         function sliderX(fraction) {
             const slider = progress.slider;
             return slider.leftPadding + slider.handle.width / 2
