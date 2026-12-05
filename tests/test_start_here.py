@@ -197,6 +197,71 @@ class StartHereTests(unittest.TestCase):
                 self.assertIn(words, result.message)
 
 
+
+class StandalonePreflightTests(unittest.TestCase):
+    def test_gesture_uses_fixed_ipc_target_and_rejects_unknown_actions(self):
+        with tempfile.TemporaryDirectory() as folder:
+            bin_dir = Path(folder)
+            qs = bin_dir / "qs"
+            qs.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
+            qs.chmod(0o755)
+            env = {"PATH": str(bin_dir) + os.pathsep + os.defpath, "MARSHMALLOW_STANDALONE": "1"}
+            script = ROOT / "companion-shell/standalone/gesture.sh"
+            def call(*args):
+                return subprocess.run(["/bin/sh", str(script), *args], env=env, capture_output=True, text=True)
+            result = call("windows", "DP-1")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines(), ["ipc", "--path", str(ROOT / "companion-shell/shell.qml"), "call", "marshmallow", "gesture", "windows", "DP-1"])
+            self.assertEqual(call("session").returncode, 2)
+            env.pop("MARSHMALLOW_STANDALONE")
+            self.assertEqual(call("windows").returncode, 1)
+
+    def test_preflight_rejects_regular_file_and_accepts_session_sockets(self):
+        import socket
+        with tempfile.TemporaryDirectory(prefix="mm-preflight-") as directory:
+            root = Path(directory)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            for name in ("qs", "python3", "busctl", "marshmallow-daemon"):
+                path = bin_dir / name
+                path.write_text("#!/bin/sh\nexit 99\n")
+                path.chmod(0o755)
+            env = {"PATH": str(bin_dir) + os.pathsep + os.defpath,
+                   "XDG_RUNTIME_DIR": directory, "WAYLAND_DISPLAY": "wayland-0",
+                   "MARSHMALLOW_COMPOSITOR": "niri", "NIRI_SOCKET": str(root / "niri")}
+            script = ROOT / "companion-shell/standalone/start.sh"
+            def check():
+                return subprocess.run(["/bin/sh", str(script), "--check"], env=env,
+                                      capture_output=True, text=True, check=False)
+            (root / "wayland-0").touch()
+            self.assertNotEqual(check().returncode, 0)
+            (root / "wayland-0").unlink()
+            with socket.socket(socket.AF_UNIX) as display, socket.socket(socket.AF_UNIX) as ipc:
+                display.bind(str(root / "wayland-0"))
+                ipc.bind(str(root / "niri"))
+                result = check()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("compositor: niri", result.stdout)
+                result = subprocess.run(["/bin/sh", str(script), "--probe"], env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 99, result.stderr)
+                env["MARSHMALLOW_COMPOSITOR"] = "labwc"
+                self.assertEqual(check().returncode, 0)
+                env["MARSHMALLOW_COMPOSITOR"] = "unknown"
+                self.assertNotEqual(check().returncode, 0)
+                env["MARSHMALLOW_COMPOSITOR"] = "hyprland"
+                env["HYPRLAND_INSTANCE_SIGNATURE"] = "../bad"
+                self.assertNotEqual(check().returncode, 0)
+                env["HYPRLAND_INSTANCE_SIGNATURE"] = "fixture"
+                ipc_dir = root / "hypr/fixture"
+                ipc_dir.mkdir(parents=True)
+                with socket.socket(socket.AF_UNIX) as requests, socket.socket(socket.AF_UNIX) as events:
+                    requests.bind(str(ipc_dir / ".socket.sock"))
+                    events.bind(str(ipc_dir / ".socket2.sock"))
+                    result = check()
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("compositor: hyprland", result.stdout)
+
+
 class TouchUpdateFlowTests(unittest.TestCase):
     """The real touch_session.py, run on a disposable distribution and profile."""
 

@@ -66,7 +66,7 @@ Scope {
             if (typeof theme.dismissNotice === "function") theme.dismissNotice();
         }
         if (deviceState) deviceState.watch(scene, page === "controls" || page === "appearance");
-        if (page !== "" && !capabilitiesComplete) probeCapabilities();
+        if (page !== "" && (!capabilitiesComplete || (standaloneMode && page === "controls"))) probeCapabilities();
     }
     property var shortcuts: []
     property string homeAction: ""
@@ -90,7 +90,7 @@ Scope {
         // interrupted; CaptureState refuses to start or fails while it runs.
         operationBusy: scene.sheetOperationBusy
         // Device changes queued before the capture finish first, in order.
-        actionBusy: action.running || scene.actionQueue.length > 0
+        actionBusy: action.running || scene.actionQueue.length > 0 || (scene.standaloneMonitor && scene.taskMonitor.actionBusy)
         panelVisible: scene.page !== "" || overlay.visible
         // The pinned dock is intentionally part of the desktop capture.
         dockVisible: dock.bubbleShown || (scene.dockAutomatic && (scene.dockShown || dockTransition.running))
@@ -150,6 +150,23 @@ Scope {
         }
     }
     property var windows: []
+    Connections {
+        target: scene.standaloneMonitor ? scene.taskMonitor : null
+        function onWindowsChanged() { scene.refreshWindows(); }
+        function onConnectionMessageChanged() { scene.refreshWindows(); }
+        function onActionBusyChanged() { if (!scene.taskMonitor.actionBusy) Qt.callLater(scene.nextAction); }
+        function onDeviceActionFinished(owner, verb, result) {
+            if (owner !== scene || action.verb !== verb || !action.mutationToken) return;
+            scene.finishNativeRadio(result);
+        }
+        function onActionFinished(owner, verb, ok, message) {
+            if (owner !== scene) return;
+            if (!ok) { scene.actionMessage = message; scene.showNotice(message); }
+            else if (verb === "activate" && scene.page === "windows") scene.closeSheet();
+            else if (verb === "move-workspace" || verb === "move-workspace-ref") scene.showNotice("작업공간 이동 요청을 전달했습니다.");
+            else if (verb === "focus-workspace") scene.showNotice("작업공간 전환 요청을 전달했습니다.");
+        }
+    }
     property bool pairingVerified: false
     property bool pairingRequested: false
     property string initialQuery: ""
@@ -190,6 +207,8 @@ Scope {
         if (typeof id === "string" && id) runAction("desktop-shortcut", id);
     }
     property var notificationState: null
+    property var idleInhibit: null
+    readonly property bool screenIdleReady: screenIdleAdapter.status === Loader.Ready && top.visible
     property var appLab: null
     property var weather: null
     // The shell's notification service, or null while Plasma serves notifications.
@@ -199,8 +218,9 @@ Scope {
     // Empty when unknown; then the first output hosts the shared popups.
     property string activeOutput: ""
     readonly property bool toastOutput: activeOutput !== "" ? activeOutput === String(targetScreen.name) : firstScreen
-    readonly property bool liveExpanded: windowState.item ? windowState.item.expanded === true : false
-    readonly property bool liveFullscreen: liveExpanded && windowState.item.fullscreen === true
+    readonly property var standaloneWindowState: standaloneMonitor ? taskMonitor.stateForOutput(String(targetScreen.name)) : null
+    readonly property bool liveExpanded: standaloneMonitor ? standaloneWindowState.expanded : windowState.item ? windowState.item.expanded === true : false
+    readonly property bool liveFullscreen: standaloneMonitor ? standaloneWindowState.fullscreen : liveExpanded && windowState.item.fullscreen === true
     // While a shell surface on any output holds keyboard focus, no task is active.
     // Keep the last app state so the bar does not change shape under an open sheet.
     property bool expandedWindow: false
@@ -220,9 +240,10 @@ Scope {
         fullscreenWindow = liveFullscreen;
         if (!held) activeAppId = liveAppId;
     }
-    readonly property string liveAppId: windowState.item && windowState.item.activeAppId ? windowState.item.activeAppId : ""
+    readonly property string liveAppId: standaloneMonitor ? (taskMonitor.activeOutput === targetScreen.name ? taskMonitor.activeAppId : "") : windowState.item && windowState.item.activeAppId ? windowState.item.activeAppId : ""
     onLiveAppIdChanged: syncWindowState()
     onLiveExpandedChanged: syncWindowState()
+    onLiveFullscreenChanged: syncWindowState()
     onLiveSteadyChanged: syncWindowState()
 
     // Island sources. Each loads on its own so a missing service only hides its part.
@@ -242,7 +263,9 @@ Scope {
     }
     onMediaProgressWantedChanged: followMediaProgress()
     onShellMediaChanged: followMediaProgress()
-    Loader { id: volumeState; source: Qt.resolvedUrl("VolumeState.qml") }
+    property var sharedVolume: null
+    Loader { id: volumeState; active: scene.sharedVolume === null; source: Qt.resolvedUrl("VolumeState.qml") }
+    readonly property var audioState: sharedVolume || volumeState.item
     // The bridge's last reading stands in while PipeWire has no default sink.
     Binding {
         target: volumeState.item
@@ -251,8 +274,8 @@ Scope {
         when: volumeState.item !== null
     }
     // The control center's volume and mute follow this live reading.
-    readonly property var liveVolume: volumeState.item && volumeState.item.ready === true
-        && volumeState.item.percent >= 0 ? volumeState.item : null
+    readonly property var liveVolume: audioState && audioState.ready === true
+        && audioState.percent >= 0 ? audioState : null
     property int shownLevel: -1
     property string islandNotice: ""
     // Optional single action for the notice: {kind, label, name, run}.
@@ -302,15 +325,15 @@ Scope {
         if (chosen) chosen.run();
     }
     Connections {
-        target: volumeState.item
+        target: scene.audioState
         ignoreUnknownSignals: true
         function onPercentChanged() { scene.flashLevel(); }
         function onMutedChanged() { scene.flashLevel(); }
     }
     function flashLevel() {
         // Skip the first reading at start, and readings while the control center shows the bar itself.
-        if (!levelArmed || page === "controls" || !volumeState.item || volumeState.item.percent < 0) return;
-        shownLevel = volumeState.item.percent;
+        if (!levelArmed || page === "controls" || !audioState || audioState.percent < 0) return;
+        shownLevel = audioState.percent;
         levelRest.restart();
     }
     Connections {
@@ -325,7 +348,6 @@ Scope {
                 scene.showNotice(scene.batteryState.plugged ? "전원 연결 · " + scene.batteryState.percent + "%" : "배터리 사용 · " + scene.batteryState.percent + "%");
         }
     }
-    onLiveFullscreenChanged: syncWindowState()
     onShellFocusedChanged: {
         if (shellFocused === countedFocus) return;
         countedFocus = shellFocused;
@@ -350,7 +372,7 @@ Scope {
     property string notificationPhase: "idle"
     readonly property bool notificationBusy: notificationPhase !== "idle"
     // Volume, brightness and radios, read while the control center is open.
-    readonly property var device: deviceState.value
+    readonly property var device: standaloneMode && deviceState.displayValue !== undefined ? deviceState.displayValue : deviceState.value
     readonly property string deviceMessage: deviceState.message
     readonly property var sound: device ? device.sound : null
     // The live PipeWire reading wins; the bridge's snapshot only stands in for it.
@@ -359,8 +381,8 @@ Scope {
                                          : !!device && !!device.dnd && device.dnd.enabled === true
     // Device, network and audio verbs: each keeps the control center open and
     // hands its (possibly partial) answer to DeviceState for every output.
-    readonly property var deviceVerbs: ["sound", "volume", "brightness", "wifi", "bluetooth", "dnd", "mic", "set-sink", "sinks", "wifi-list", "wifi-connect", "bt-list", "bt-connect", "bt-disconnect"]
-    readonly property var runningIds: windowState.item && windowState.item.appIds ? windowState.item.appIds : []
+    readonly property var deviceVerbs: ["sound", "volume", "brightness", "wifi", "bluetooth", "dnd", "mic", "set-sink", "sinks", "wifi-list", "wifi-connect", "bt-list", "bt-connect", "bt-disconnect", "power-profile"]
+    readonly property var runningIds: standaloneMonitor ? taskMonitor.appIds : windowState.item && windowState.item.appIds ? windowState.item.appIds : []
     // Pinned apps first, then other apps that have a window open.
     readonly property var pinnedEntries: {
         const rows = [];
@@ -407,6 +429,11 @@ Scope {
         // An app that is already open comes to the front instead of starting again.
         // Plasma's task model also cycles its windows and minimizes the one in front.
         if (row.running) {
+            if (standaloneMonitor) {
+                if (!taskMonitor.activateApp(row.running, outputRect, scene))
+                    showNotice("창 전환을 시작할 수 없습니다.");
+                return;
+            }
             const shown = taskMonitor && typeof taskMonitor.activateApp === "function"
                 ? taskMonitor.activateApp(row.running, outputRect)
                 : !!windowState.item && windowState.item.activateApp(row.running);
@@ -427,7 +454,9 @@ Scope {
     readonly property bool dockPinned: theme.dockAutoHide === false
     // Plasma's task model (window-state/ActiveWindowMonitor.qml), shared by
     // every output through shell.qml. Null where it is not available.
+    property bool standaloneMode: false
     property var taskMonitor: null
+    readonly property bool standaloneMonitor: !!taskMonitor && taskMonitor.standalone === true
     readonly property var runningCounts: taskMonitor && taskMonitor.appCounts ? taskMonitor.appCounts : ({})
     // One bounded in-memory observation per output. Only a permanently
     // visible dock can safely publish a new task's delegate after launch.
@@ -469,7 +498,10 @@ Scope {
     }
     onRunningCountsChanged: observeLaunchAnchor()
     onLaunchAnchorAvailableChanged: if (!launchAnchorAvailable) clearLaunchAnchor()
-    onTaskMonitorChanged: clearLaunchAnchor()
+    onTaskMonitorChanged: {
+        clearLaunchAnchor();
+        if (standaloneMode) refreshWindows();
+    }
     onOutputRectChanged: clearLaunchAnchor()
     Timer {
         id: launchAnchorExpiry
@@ -478,7 +510,13 @@ Scope {
         repeat: false
         onTriggered: scene.clearLaunchAnchor()
     }
-    readonly property bool canCloseApps: !!taskMonitor && typeof taskMonitor.closeApp === "function"
+    readonly property var standaloneWindowCapabilities: standaloneMonitor ? taskMonitor.capabilities : []
+    readonly property bool standaloneWindowBusy: standaloneMonitor && taskMonitor.actionBusy
+    readonly property var standaloneWorkspaces: standaloneMonitor ? taskMonitor.workspaces : []
+    readonly property var standaloneDisplays: standaloneMonitor ? taskMonitor.displays : []
+    readonly property var standaloneScreens: standaloneMode ? Quickshell.screens.map(screen=>({
+        name:screen.name,x:screen.x,y:screen.y,width:screen.width,height:screen.height})) : []
+    readonly property bool canCloseApps: !!taskMonitor && typeof taskMonitor.closeApp === "function" && (!standaloneMonitor || taskMonitor.canClose)
     readonly property rect outputRect: Qt.rect(Number(targetScreen.x) || 0, Number(targetScreen.y) || 0,
                                                Number(targetScreen.width) || 0, Number(targetScreen.height) || 0)
     // Where the open sheet was asked for: "lead" from the top-left app chip.
@@ -495,7 +533,7 @@ Scope {
                 && taskMonitor && typeof taskMonitor.publishAppAnchor==="function")
             taskMonitor.publishAppAnchor(row.running,outputRect,source);
         dismissDock();
-        if (!row || !row.running || !canCloseApps || !taskMonitor.closeApp(row.running))
+        if (!row || !row.running || !canCloseApps || !(standaloneMonitor ? taskMonitor.closeApp(row.running, scene) : taskMonitor.closeApp(row.running)))
             showNotice("닫을 창이 없습니다.");
     }
     function toggleDock() {
@@ -709,6 +747,12 @@ Scope {
     }
     Timer { id: closeRefresh; interval: 450; onTriggered: scene.refreshWindows() }
     function refreshWindows() {
+        if (standaloneMode) {
+            windows = standaloneMonitor ? taskMonitor.windows : [];
+            windowMessage = standaloneMonitor ? (taskMonitor.ready ? "열린 창이 없습니다." : taskMonitor.connectionMessage)
+                : "창 데몬이 연결되지 않았습니다.";
+            return;
+        }
         if (!readWindows.running) readWindows.running = true;
     }
     property var actionQueue: []
@@ -724,8 +768,97 @@ Scope {
     function openModule(moduleName) {
         runAction("settings", moduleName);
     }
+    function nativeAudio(verb) {
+        return standaloneMode && liveVolume && liveVolume.sinkReady === true && ["sound","volume"].includes(verb);
+    }
+    function startNativeAudio(verb,arg) {
+        let expected = null;
+        try { expected = liveVolume.requestSound(verb,arg); } catch (_) {}
+        if (!expected) { finishNativeRadio({ok:false,message:"소리 설정을 시작하지 못했습니다."}); return; }
+        audioConfirm.expected = expected;
+        audioConfirm.attempts = 0;
+        audioConfirm.restart();
+    }
+    Timer {
+        id: audioConfirm
+        interval: 150
+        repeat: true
+        property var expected: null
+        property int attempts: 0
+        onTriggered: {
+            attempts++;
+            const observed = scene.liveVolume ? scene.liveVolume.soundObservation(expected) : null;
+            if ((observed && observed.matches) || attempts >= 12 || !observed) {
+                stop();
+                expected = null;
+                scene.finishNativeRadio({ok:!!observed && observed.matches,value:observed ? observed.value : null,
+                    message:"소리 설정 결과를 확인하지 못했습니다."});
+            }
+        }
+    }
+    function nativeRadio(verb) {
+        return standaloneMonitor && taskMonitor.canRadio(verb);
+    }
+    function deviceActionBlocked(verb) {
+        return deviceVerbs.includes(verb) && (deviceState.mutationBusy || (standaloneMonitor && (taskMonitor.radioBusy || (nativeRadio(verb) && taskMonitor.actionBusy))));
+    }
+    function finishNativeRadio(result) {
+        const token = action.mutationToken;
+        action.mutationToken = 0;
+        deviceState.finishMutation(token, result);
+        if (!result.ok) {
+            actionQueue = actionQueue.filter(item => deviceVerbs.includes(item[0]));
+            actionMessage = result.message || "무선 제어를 완료하지 못했습니다.";
+        }
+        Qt.callLater(nextAction);
+    }
     function runAction(verb, arg) {
-        if (action.running || actionQueue.length > 0 || (deviceVerbs.includes(verb) && deviceState.mutationBusy)) {
+        if (standaloneMode && (["home", "shortcut", "settings", "notifier", "dnd"].includes(verb) || (verb === "session" && (!["lock","logout","suspend"].includes(arg) || !sessionActions.includes(arg))))) {
+            actionMessage = "이 독립 세션에서 아직 지원하지 않는 작업입니다.";
+            return;
+        }
+        if (verb === "move-workspace-ref") {
+            if (!standaloneMode || !standaloneMonitor || !arg || typeof arg.id !== "string"
+                    || typeof arg.workspaceRef !== "string" || !taskMonitor.moveToWorkspace(arg.id,arg.workspaceRef,scene)) {
+                actionMessage = "작업공간 이동을 시작할 수 없습니다.";
+                return false;
+            }
+            actionMessage = "";
+            return true;
+        }
+        if (verb === "focus-workspace") {
+            if (!standaloneMode || !standaloneMonitor || typeof arg !== "string" || !taskMonitor.focusWorkspace(arg,scene)) {
+                actionMessage = "작업공간 전환을 시작할 수 없습니다.";
+                return false;
+            }
+            actionMessage = "";
+            return true;
+        }
+        if (verb === "move-workspace") {
+            // Never send workspace requests to the legacy Plasma bridge.
+            if (!standaloneMode || !standaloneMonitor || !arg || typeof arg.id !== "string"
+                    || !taskMonitor.windowAction(verb, arg.id, scene, arg.workspace)) {
+                actionMessage = "작업공간 이동을 시작할 수 없습니다.";
+                return false;
+            }
+            actionMessage = "";
+            return true;
+        }
+        if (standaloneMode && ["activate", "close", "minimize", "restore", "maximize", "unmaximize", "fullscreen", "unfullscreen", "snap-left", "snap-right"].includes(verb)) {
+            if (!standaloneMonitor || !taskMonitor.windowAction(verb, arg, scene))
+                actionMessage = "창 작업을 시작할 수 없습니다.";
+            return;
+        }
+        // Power/session operations must never be queued for later delivery.
+        if (standaloneMode && verb === "session") {
+            if (action.running || action.mutationToken || actionQueue.length > 0 || deviceState.mutationBusy) {
+                actionMessage = "앞선 작업을 마친 뒤 다시 시도하세요.";
+                return false;
+            }
+            startAction(verb,arg);
+            return true;
+        }
+        if (action.running || action.mutationToken || actionQueue.length > 0 || deviceActionBlocked(verb)) {
             // Keep taps made while the helper is busy, such as repeated volume steps.
             const queued = ActionQueue.append(actionQueue, verb, arg, 8);
             if (queued) actionQueue = queued;
@@ -739,6 +872,20 @@ Scope {
         actionMessage = "";
         action.verb = verb;
         action.mutationToken = deviceVerbs.includes(verb) ? deviceState.beginMutation(scene) : 0;
+        if (nativeAudio(verb)) { startNativeAudio(verb,arg); return; }
+        if (standaloneMonitor && verb === "bt-list" && Array.isArray(taskMonitor.deviceFields.btDevices)) {
+            finishNativeRadio({ok:true,value:{btDevices:taskMonitor.deviceFields.btDevices}});
+            return;
+        }
+        if (verb === "power-profile" && !nativeRadio(verb)) {
+            finishNativeRadio({ok:false,message:"전원 프로필 서비스를 사용할 수 없습니다."});
+            return;
+        }
+        if (nativeRadio(verb)) {
+            if (!action.mutationToken || !taskMonitor.sendRadio(verb, arg, scene))
+                finishNativeRadio({ok:false,message:"무선 제어를 시작할 수 없습니다."});
+            return;
+        }
         // One-word verbs ("sinks", "wifi-list") are sent without an empty argument.
         // The bridge still reads "home" as the pair ["home", ""].
         const command = ["python3", helper, verb];
@@ -747,9 +894,9 @@ Scope {
         action.start(command);
     }
     function nextAction() {
-        if (action.running || actionQueue.length === 0) return;
+        if (action.running || action.mutationToken || actionQueue.length === 0) return;
         const next = actionQueue[0];
-        if (deviceVerbs.includes(next[0]) && deviceState.mutationBusy) return;
+        if (deviceActionBlocked(next[0])) return;
         actionQueue = actionQueue.slice(1);
         startAction(next[0], next[1]);
     }
@@ -832,7 +979,7 @@ Scope {
     }
     Loader {
         id: windowState
-        active: scene.windowStateModule
+        active: scene.windowStateModule && !scene.standaloneMode && !scene.standaloneMonitor
         Binding {
             target: windowState.item
             property: "screen"
@@ -853,13 +1000,14 @@ Scope {
     // Waits before each retry while a probe is pending, growing to a minute.
     readonly property var capabilityBackoff: [2000, 4000, 8000, 15000, 30000, 60000]
     function probeCapabilities() {
-        if (capabilitiesComplete || capabilityProbe.running) return;
+        if (capabilityProbe.running || (capabilitiesComplete && !(standaloneMode && page === "controls"))) return;
+        if (capabilitiesComplete) capabilityAttempts = 0;
         capabilityAttempts += 1;
         capabilityProbe.running = true;
     }
     property var capabilityState: ({})
     function applyCapabilities(text) {
-        const known = ActionQueue.capabilities(capabilityState, parse(text));
+        const known = ActionQueue.capabilities(capabilityState, parse(text), standaloneMode);
         capabilityState = known;
         shortcuts = known.shortcuts;
         homeAction = known.homeAction;
@@ -867,7 +1015,7 @@ Scope {
         sessionActions = known.session;
         captureReady = known.capture;
         if (captureTool) captureTool.available = captureReady;
-        pairingVerified = known.pairing;
+        pairingVerified = known.pairing && (!standaloneMode || Quickshell.env("MARSHMALLOW_COMPOSITOR") === "kwin");
         windowStateModule = known.windowState;
         notificationModule = known.notifications;
         capabilitiesComplete = known.complete;
@@ -907,7 +1055,7 @@ Scope {
             }
         }
     }
-    Timer { interval: 5000; running: scene.page === "windows"; repeat: true; onTriggered: scene.refreshWindows() }
+    Timer { interval: 5000; running: scene.page === "windows" && !scene.standaloneMode; repeat: true; onTriggered: scene.refreshWindows() }
     BridgeProcess {
         id: action
         property string verb: ""
@@ -1213,13 +1361,20 @@ Scope {
             timer: scene.shellTimer
             media: scene.shellMedia
             level: scene.shownLevel
-            levelMuted: volumeState.item ? volumeState.item.muted === true : false
+            levelMuted: audioState ? audioState.muted === true : false
             notice: scene.islandNotice
             noticeAction: scene.islandNoticeAction ? scene.islandNoticeAction.label : ""
             noticeActionName: scene.islandNoticeAction ? scene.islandNoticeAction.name || "" : ""
             onNoticeActionTriggered: scene.runNoticeAction()
             onExpandedChanged: if (expanded) island.requestControlsFocus()
         }
+    }
+    Loader {
+        id: screenIdleAdapter
+        active: scene.standaloneMode && !!scene.idleInhibit && scene.idleInhibit.screenAvailable
+        source: Qt.resolvedUrl("standalone/ScreenIdleAdapter.qml")
+        Binding { target: screenIdleAdapter.item; property: "window"; value: top; when: screenIdleAdapter.item !== null }
+        Binding { target: screenIdleAdapter.item; property: "enabled"; value: !!scene.idleInhibit && scene.idleInhibit.screenRequested && top.visible; when: screenIdleAdapter.item !== null }
     }
     PanelWindow {
         id: top

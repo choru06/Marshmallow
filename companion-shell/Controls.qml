@@ -5,6 +5,7 @@ import QtQuick.Layouts
 import Quickshell
 import "icons/Fluent.js" as Fluent
 import "Format.js" as Format
+import "standalone/StandaloneLogic.js" as Standalone
 
 Item {
     id: controls
@@ -31,8 +32,42 @@ Item {
     readonly property var bluetooth: (device && device.bluetooth) || null
     readonly property var dnd: (device && device.dnd) || null
     readonly property bool hasBrightness: !!device && typeof device.brightness === "number" && Number.isFinite(device.brightness)
-    readonly property var modules: stateModel.modules || []
+    readonly property var modules: stateModel.standaloneMode === true ? [] : stateModel.modules || []
+    readonly property var displays: stateModel.standaloneMode === true ? (stateModel.standaloneDisplays || []) : []
+    readonly property var displayLayout: Standalone.screenLayout(stateModel.standaloneMode === true ? (stateModel.standaloneScreens || []) : [])
+    readonly property string currentDisplay: stateModel.targetScreen ? String(stateModel.targetScreen.name) : ""
+    function displayGeometry(name) { return displayLayout.find(row=>row.name===name) || null; }
     readonly property var sessionActions: stateModel.sessionActions || []
+    readonly property var idleInhibit: stateModel.standaloneMode === true ? (stateModel.idleInhibit || null) : null
+    property bool logoutConfirmation: false
+    property bool suspendConfirmation: false
+    property bool diagnosticsExpanded: false
+    property var diagnosticRows: []
+    property string diagnosticMessage: ""
+    function refreshDiagnostics() {
+        if (stateModel.standaloneMode !== true || !diagnosticsExpanded || diagnosticsRequest.running) return;
+        diagnosticRows=[];
+        diagnosticMessage=qsTr("세션을 확인하는 중입니다.");
+        if (!diagnosticsRequest.start(["python3","-B",Quickshell.shellPath("standalone/session_diagnostics.py"),"--bridge"]))
+            diagnosticMessage=qsTr("진단을 시작하지 못했습니다.");
+    }
+    BridgeProcess {
+        id: diagnosticsRequest
+        objectName: "standaloneDiagnosticRequest"
+        onFinished: result => {
+            if (!controls.diagnosticsExpanded || controls.stateModel.standaloneMode !== true) return;
+            const rows=result.ok ? Standalone.diagnosticRows(result.value) : null;
+            controls.diagnosticRows=rows || [];
+            controls.diagnosticMessage=rows ? qsTr("현재 관측된 상태입니다. 실제 캡처·입력·잠금 동작을 보장하지 않습니다.")
+                : qsTr("세션 진단에 실패했습니다. 다시 확인하세요.");
+        }
+    }
+    Timer { id: logoutDeadline; interval: 15000; onTriggered: controls.logoutConfirmation = false }
+    Timer { id: suspendDeadline; interval: 15000; onTriggered: controls.suspendConfirmation = false }
+    onSessionActionsChanged: {
+        if (!sessionActions.includes("logout")) { logoutConfirmation=false; logoutDeadline.stop(); }
+        if (!sessionActions.includes("suspend")) { suspendConfirmation=false; suspendDeadline.stop(); }
+    }
     // System Settings modules offered by name, when installed.
     readonly property var systemPages: [["kcm_kscreen", "화면", "display"], ["kcm_networkmanagement", "인터넷", "wifi"],
                                         ["kcm_pulseaudio", "소리", "audio-volume-high"], ["kcm_bluetooth", "블루투스", "bluetooth"]]
@@ -40,7 +75,7 @@ Item {
     // Cards follow the roundness setting like every Group on this sheet.
     readonly property real cardRadius: typeof theme.surfaceRoundness === "number" ? theme.surfaceRoundness : theme.radius
 
-    onVisibleChanged: if (!visible) radioDrawer.expanded = false
+    onVisibleChanged: if (!visible) { radioDrawer.expanded = false; logoutConfirmation = false; logoutDeadline.stop(); suspendConfirmation=false; suspendDeadline.stop(); diagnosticsExpanded=false; diagnosticRows=[]; diagnosticMessage=""; }
     onWifiChanged: if (!wifi && radioDrawer.isWifi) radioDrawer.expanded = false
     onBluetoothChanged: if (!bluetooth && !radioDrawer.isWifi) radioDrawer.expanded = false
 
@@ -822,7 +857,7 @@ Item {
                             curve: 24
                             strong: true
                             text: "집중 " + controls.theme.focusMinutes + "분"
-                            label: text + (controls.theme.shellNotifications ? ", 끝날 때까지 알림 팝업을 숨깁니다" : " 시작")
+                            label: text + (controls.stateModel.standaloneMode === true || controls.theme.shellNotifications ? ", 끝날 때까지 알림 팝업을 숨깁니다" : " 시작")
                             onClicked: timerCard.timer.startFocus()
                         }
                         TouchButton {
@@ -914,13 +949,91 @@ Item {
                 }
             }
 
-            // Leaving the session. Log out, restart and shut down open KDE's own confirmation.
+            Group {
+                theme: controls.theme
+                visible: !!controls.device && Array.isArray(controls.device.powerProfiles) && controls.device.powerProfiles.length > 0
+                Text { text: "전원 모드"; Layout.fillWidth: true; color: controls.theme.ink; font.family: controls.theme.fontFamily; font.pixelSize: controls.theme.typeScale.body }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Repeater {
+                        model: controls.device && controls.device.powerProfiles ? controls.device.powerProfiles : []
+                        TouchButton {
+                            required property string modelData
+                            theme: controls.theme
+                            Layout.fillWidth: true
+                            objectName: "powerProfile-" + modelData
+                            text: (controls.device && controls.device.powerProfile === modelData ? "✓ " : "") + ({"power-saver":"절전","balanced":"균형","performance":"성능"})[modelData]
+                            plain: true
+                            onClicked: controls.stateModel.runAction("power-profile", modelData)
+                        }
+                    }
+                }
+            }
+            Group {
+                theme: controls.theme
+                visible: controls.logoutConfirmation && controls.sessionActions.includes("logout")
+                Text {
+                    Layout.fillWidth: true
+                    Layout.margins: 12
+                    text: "로그아웃하면 이 실험 세션의 창이 종료됩니다. 저장하지 않은 작업을 먼저 저장하세요."
+                    wrapMode: Text.WordWrap
+                    color: controls.theme.ink
+                    font.pixelSize: controls.theme.typeScale.body
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    TouchButton { theme: controls.theme; Layout.fillWidth: true; text: "취소"; plain: true; onClicked: { controls.logoutConfirmation = false; logoutDeadline.stop(); } }
+                    TouchButton {
+                        objectName: "confirmStandaloneLogout"
+                        theme: controls.theme
+                        Layout.fillWidth: true
+                        text: "로그아웃 확인"
+                        plain: true
+                        onClicked: {
+                            controls.logoutConfirmation = false;
+                            logoutDeadline.stop();
+                            controls.stateModel.runAction("session", "logout");
+                        }
+                    }
+                }
+            }
+            Group {
+                theme: controls.theme
+                visible: controls.suspendConfirmation && controls.sessionActions.includes("suspend")
+                Text {
+                    Layout.fillWidth: true
+                    Layout.margins: 12
+                    text: qsTr("화면을 잠근 뒤 컴퓨터 전체를 절전합니다. 다른 세션의 작업도 일시 중지됩니다.")
+                    wrapMode: Text.WordWrap
+                    color: controls.theme.ink
+                    font.pixelSize: controls.theme.typeScale.body
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    TouchButton { objectName:"cancelStandaloneSuspend"; theme:controls.theme; Layout.fillWidth:true; text:qsTr("취소"); plain:true; onClicked:{controls.suspendConfirmation=false; suspendDeadline.stop();} }
+                    TouchButton {
+                        objectName:"confirmStandaloneSuspend"
+                        theme:controls.theme
+                        Layout.fillWidth:true
+                        text:qsTr("잠금 및 절전")
+                        plain:true
+                        enabled:controls.sessionActions.includes("suspend")
+                        onClicked:{
+                            controls.suspendConfirmation=false;
+                            suspendDeadline.stop();
+                            controls.stateModel.runAction("session","suspend");
+                        }
+                    }
+                }
+            }
+            // Leaving the session. Log out, restart and shut down open KDE's own confirmation;
+            // managed (standalone) sessions use an explicit shell confirmation above.
             RowLayout {
                 Layout.fillWidth: true
                 visible: controls.sessionActions.length > 0
                 spacing: 0
                 Repeater {
-                    model: [["lock", "잠금", "lock"], ["logout", "로그아웃", "logout"],
+                    model: [["lock", "잠금", "lock"], ["logout", "로그아웃", "logout"], ["suspend", "절전", "power"],
                             ["reboot", "다시 시작", "restart"], ["shutdown", "종료", "power"]]
                     Item {
                         id: leave
@@ -941,7 +1054,16 @@ Item {
                                 curve: 24
                                 symbol: leave.modelData[2]
                                 label: leave.modelData[1]
-                                onClicked: controls.stateModel.runAction("session", leave.modelData[0])
+                                onClicked: {
+                                    if (leave.modelData[0] === "logout" && controls.stateModel.standaloneMode === true) {
+                                        controls.suspendConfirmation=false; suspendDeadline.stop();
+                                        controls.logoutConfirmation = true;
+                                        logoutDeadline.restart();
+                                    } else if (leave.modelData[0] === "suspend" && controls.stateModel.standaloneMode === true) {
+                                        controls.logoutConfirmation=false; logoutDeadline.stop();
+                                        controls.suspendConfirmation=true; suspendDeadline.restart();
+                                    } else controls.stateModel.runAction("session", leave.modelData[0]);
+                                }
                             }
                             Text {
                                 Layout.alignment: Qt.AlignHCenter
@@ -1067,6 +1189,269 @@ Item {
                 }
             }
 
+            Group {
+                objectName: "standaloneDisplayGroup"
+                theme: controls.theme
+                visible: controls.stateModel.standaloneMode === true
+                Item {
+                    Layout.fillWidth: true
+                    implicitHeight: displayHeading.implicitHeight + 24
+                    Text {
+                        id: displayHeading
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.margins: 14
+                        text: controls.displayLayout.length || controls.displays.length
+                            ? qsTr("연결된 디스플레이 · %1개").arg(controls.displayLayout.length || controls.displays.length)
+                            : qsTr("디스플레이 정보 · 현재 컴포지터에서 세부 정보를 제공하지 않습니다.")
+                        wrapMode: Text.Wrap
+                        color: controls.theme.ink
+                        font.family: controls.theme.fontFamily
+                        font.pixelSize: controls.theme.typeScale.control
+                        Accessible.role: Accessible.Heading
+                    }
+                }
+                Item {
+                    id: displayMap
+                    objectName: "standaloneDisplayLayout"
+                    Layout.fillWidth: true
+                    visible: controls.displayLayout.length > 0
+                    Layout.preferredHeight: visible ? 154 : 0
+                    implicitHeight: visible ? 154 : 0
+                    Accessible.role: Accessible.Graphic
+                    Accessible.name: qsTr("디스플레이 논리적 배치")
+                    readonly property var preview: Standalone.layoutPreview(controls.displayLayout,width,height,12)
+                    Repeater {
+                        model: displayMap.preview
+                        Rectangle {
+                            required property var modelData
+                            objectName: "displayLayout-" + modelData.name
+                            x: modelData.x; y: modelData.y
+                            width: modelData.width; height: modelData.height
+                            radius: Math.min(8,width/4,height/4)
+                            color: modelData.name === controls.currentDisplay ? controls.theme.card : "transparent"
+                            border.color: modelData.name === controls.currentDisplay ? controls.theme.ink : controls.theme.secondary
+                            border.width: modelData.name === controls.currentDisplay ? 2 : 1
+                            clip: true
+                            Text {
+                                anchors.centerIn: parent
+                                width: Math.max(0,parent.width-8)
+                                text: modelData.name
+                                textFormat: Text.PlainText
+                                horizontalAlignment: Text.AlignHCenter
+                                elide: Text.ElideRight
+                                color: controls.theme.ink
+                                font.family: controls.theme.fontFamily
+                                font.pixelSize: 11
+                                visible: parent.width>=24 && parent.height>=16
+                            }
+                        }
+                    }
+                }
+                Repeater {
+                    model: controls.displayLayout.filter(row=>!controls.displays.some(detail=>detail.name===row.name))
+                    Item {
+                        required property var modelData
+                        objectName: "standaloneDisplayFallback-" + modelData.name
+                        Layout.fillWidth: true
+                        implicitHeight: fallbackInfo.implicitHeight + 20
+                        Text {
+                            id: fallbackInfo
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.margins: 14
+                            text: modelData.name + (modelData.name===controls.currentDisplay ? qsTr(" · 이 화면") : "")
+                                + "\n" + qsTr("논리 크기 %1 × %2 · 위치 (%3, %4)").arg(modelData.width).arg(modelData.height).arg(modelData.x).arg(modelData.y)
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            color: controls.theme.secondary
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.caption
+                        }
+                    }
+                }
+                Repeater {
+                    model: controls.displays
+                    Item {
+                        required property var modelData
+                        objectName: "standaloneDisplay-" + modelData.name
+                        Layout.fillWidth: true
+                        implicitHeight: displayInfo.implicitHeight + 20
+                        ColumnLayout {
+                            id: displayInfo
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.margins: 14
+                            spacing: 4
+                            Text {
+                                Layout.fillWidth: true
+                                text: modelData.name + (controls.stateModel.targetScreen && controls.stateModel.targetScreen.name === modelData.name ? qsTr(" · 이 화면") : "")
+                                textFormat: Text.PlainText
+                                color: controls.theme.ink
+                                font.family: controls.theme.fontFamily
+                                font.pixelSize: controls.theme.typeScale.control
+                                elide: Text.ElideRight
+                            }
+                            Text {
+                                objectName: "standaloneDisplayMode-" + modelData.name
+                                Layout.fillWidth: true
+                                text: qsTr("%1 × %2 · %3 Hz").arg(modelData.width).arg(modelData.height)
+                                    .arg(Math.round(modelData.refreshHz * 100) / 100)
+                                    + (modelData.scaleKind === "integer-buffer" ? qsTr(" · 버퍼 배율 %1×").arg(modelData.scale)
+                                        : qsTr(" · %1%").arg(Math.round(modelData.scale * 100)))
+                                    + (modelData.transform && modelData.transform !== "normal" ? qsTr(" · 변환 %1").arg(modelData.transform) : "")
+                                color: controls.theme.secondary
+                                font.family: controls.theme.fontFamily
+                                font.pixelSize: controls.theme.typeScale.caption
+                                wrapMode: Text.Wrap
+                            }
+                            Text {
+                                readonly property var geometry: controls.displayGeometry(modelData.name)
+                                visible: geometry !== null
+                                Layout.fillWidth: true
+                                text: geometry ? qsTr("논리 크기 %1 × %2 · 위치 (%3, %4)").arg(geometry.width).arg(geometry.height).arg(geometry.x).arg(geometry.y) : ""
+                                color: controls.theme.secondary
+                                font.family: controls.theme.fontFamily
+                                font.pixelSize: controls.theme.typeScale.caption
+                                wrapMode: Text.Wrap
+                            }
+                        }
+                    }
+                }
+            }
+            Group {
+                objectName:"standaloneIdleGroup"
+                theme:controls.theme
+                visible:controls.idleInhibit !== null
+                Text {
+                    Layout.fillWidth:true
+                    Layout.margins:12
+                    text:qsTr("유휴 절전 및 화면 유지")
+                    color:controls.theme.ink
+                    font.family:controls.theme.fontFamily
+                    font.pixelSize:controls.theme.typeScale.control
+                    Accessible.role:Accessible.Heading
+                }
+                Text {
+                    Layout.fillWidth:true
+                    Layout.leftMargin:12
+                    Layout.rightMargin:12
+                    text:controls.idleInhibit && controls.idleInhibit.message ? controls.idleInhibit.message
+                        : qsTr("시스템 유휴 절전과 컴포지터 화면 유휴 억제는 서로 별개입니다. 수동 잠금 및 절전은 막지 않습니다.")
+                    wrapMode:Text.Wrap
+                    color:controls.theme.secondary
+                    font.family:controls.theme.fontFamily
+                    font.pixelSize:controls.theme.typeScale.caption
+                }
+                RowLayout {
+                    Layout.fillWidth:true
+                    visible:controls.idleInhibit !== null && !controls.idleInhibit.busy
+                    Repeater {
+                        model:[15,30,60]
+                        TouchButton {
+                            required property int modelData
+                            objectName:"idleInhibit-"+modelData
+                            theme:controls.theme
+                            Layout.fillWidth:true
+                            plain:true
+                            text:qsTr("시스템 %1분").arg(modelData)
+                            onClicked:if (controls.idleInhibit) controls.idleInhibit.start(modelData)
+                        }
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth:true
+                    visible:controls.idleInhibit !== null && !controls.idleInhibit.busy && controls.stateModel.screenIdleReady === true
+                    Repeater {
+                        model:[15,30,60]
+                        TouchButton {
+                            required property int modelData
+                            objectName:"screenIdle-"+modelData
+                            theme:controls.theme
+                            Layout.fillWidth:true
+                            plain:true
+                            text:qsTr("화면 %1분").arg(modelData)
+                            onClicked:if (controls.idleInhibit && controls.stateModel.screenIdleReady === true) controls.idleInhibit.startScreen(modelData)
+                        }
+                    }
+                }
+                TouchButton {
+                    objectName:"idleInhibitStop"
+                    theme:controls.theme
+                    Layout.fillWidth:true
+                    visible:controls.idleInhibit !== null && controls.idleInhibit.busy
+                    enabled:controls.idleInhibit !== null && controls.idleInhibit.phase!=="stopping"
+                    plain:true
+                    text:qsTr("해제")
+                    onClicked:if (controls.idleInhibit) controls.idleInhibit.stop()
+                }
+            }
+            Group {
+                objectName:"standaloneDiagnosticsGroup"
+                theme:controls.theme
+                visible:controls.stateModel.standaloneMode === true
+                ActionButton {
+                    objectName:"standaloneDiagnosticsToggle"
+                    Layout.fillWidth:true
+                    text:controls.diagnosticsExpanded ? qsTr("세션 진단 닫기") : qsTr("세션 진단")
+                    symbol:"help"
+                    plain:true
+                    onClicked:{
+                        controls.diagnosticsExpanded=!controls.diagnosticsExpanded;
+                        if (controls.diagnosticsExpanded) controls.refreshDiagnostics();
+                        else { controls.diagnosticRows=[]; controls.diagnosticMessage=""; }
+                    }
+                }
+                ColumnLayout {
+                    Layout.fillWidth:true
+                    Layout.margins:12
+                    visible:controls.diagnosticsExpanded
+                    Text {
+                        objectName:"standaloneDiagnosticMessage"
+                        Layout.fillWidth:true
+                        text:controls.diagnosticMessage
+                        wrapMode:Text.Wrap
+                        font.family:controls.theme.fontFamily
+                        font.pixelSize:controls.theme.typeScale.caption
+                        color:controls.theme.secondary
+                        Accessible.role:Accessible.StaticText
+                    }
+                    Repeater {
+                        model:controls.diagnosticRows
+                        RowLayout {
+                            required property var modelData
+                            Layout.fillWidth:true
+                            Text {
+                                Layout.fillWidth:true
+                                text:modelData.label
+                                textFormat:Text.PlainText
+                                elide:Text.ElideRight
+                                color:controls.theme.ink
+                                font.family:controls.theme.fontFamily
+                                font.pixelSize:controls.theme.typeScale.caption
+                            }
+                            Text {
+                                text:modelData.value
+                                textFormat:Text.PlainText
+                                color:controls.theme.secondary
+                                font.family:controls.theme.fontFamily
+                                font.pixelSize:controls.theme.typeScale.caption
+                            }
+                        }
+                    }
+                    ActionButton {
+                        objectName:"standaloneDiagnosticsRefresh"
+                        Layout.fillWidth:true
+                        text:qsTr("다시 확인")
+                        plain:true
+                        enabled:!diagnosticsRequest.running
+                        onClicked:controls.refreshDiagnostics()
+                    }
+                }
+            }
             Group {
                 theme: controls.theme
                 visible: controls.systemPages.some(page => controls.modules.includes(page[0]))

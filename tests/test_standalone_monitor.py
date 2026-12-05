@@ -1,0 +1,345 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Real Qt QML monitor, isolated fake Quickshell process transport."""
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from PySide6.QtCore import QObject, QMetaObject, Q_ARG, Q_RETURN_ARG, QUrl, QEvent, QCoreApplication, qInstallMessageHandler
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQml import QQmlComponent, QQmlEngine
+from PySide6.QtTest import QTest
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = QGuiApplication.instance() or QGuiApplication([])
+ROW = {"id":"0xabc", "appId":"firefox", "output":"DP-1", "active":True}
+SNAPSHOT = {"version":1,"backend":"hyprland","ok":True,"windows":[ROW],"outputs":["DP-1"],"capabilities":["window-list","window-focus","window-close"]}
+
+
+def call(obj, method, *args):
+    return QMetaObject.invokeMethod(obj, method, Q_RETURN_ARG("QVariant"), *[Q_ARG("QVariant", arg) for arg in args])
+
+
+def prop(obj, name):
+    value = obj.property(name)
+    return value.toVariant() if hasattr(value, "toVariant") else value
+
+
+class MonitorTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="mm-monitor-")
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        io = root / "Quickshell/Io"
+        io.mkdir(parents=True)
+        (root / "Quickshell/qmldir").write_text("module Quickshell\nsingleton Quickshell 1.0 Quickshell.qml\n")
+        (root / "Quickshell/Quickshell.qml").write_text('pragma Singleton\nimport QtQml\nQtObject { property var screens: []; function env(key) { return key === "MARSHMALLOW_COMPOSITOR" ? "hyprland" : ""; } }\n')
+        (io / "qmldir").write_text("module Quickshell.Io\nProcess 1.0 Process.qml\nSplitParser 1.0 SplitParser.qml\n")
+        (io / "SplitParser.qml").write_text("import QtQml\nQtObject { signal read(string line) }\n")
+        (io / "Process.qml").write_text("""import QtQml
+QtObject {
+    property var command: []
+    property bool stdinEnabled: false
+    property bool running: false
+    property QtObject stdout
+    property int starts: 0
+    property int kills: 0
+    property var writes: []
+    onRunningChanged: if (running) starts++
+    function write(line) { writes = writes.concat([line]); }
+    function signal(number) { kills++; running = false; }
+}
+""")
+        self.warnings = []
+        previous = qInstallMessageHandler(lambda kind, context, message: self.warnings.append(message))
+        self.addCleanup(lambda: qInstallMessageHandler(previous))
+        self.engine = QQmlEngine()
+        self.engine.addImportPath(str(root))
+        self.component = QQmlComponent(self.engine, QUrl.fromLocalFile(str(ROOT / "companion-shell/standalone/StandaloneWindowMonitor.qml")))
+        self.assertEqual(self.component.status(), QQmlComponent.Ready, "\n".join(e.toString() for e in self.component.errors()))
+        self.monitor = self.component.createWithInitialProperties({"restartMinimumMs":20,"restartMaximumMs":80,"initialTimeoutMs":200,"actionTimeoutMs":50,"stableMs":100})
+        self.assertIsNotNone(self.monitor)
+        self.worker = self.monitor.findChild(QObject, "standaloneDaemon")
+        self.events = []
+        self.monitor.actionFinished.connect(lambda owner, verb, ok, message: self.events.append((verb,ok,message)))
+        QTest.qWait(15)
+
+    def tearDown(self):
+        self.monitor.deleteLater()
+        self.component.deleteLater()
+        self.engine.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        self.assertEqual(self.warnings, [])
+
+    def accept(self, value):
+        call(self.monitor, "accept", json.dumps(value))
+
+    def action(self):
+        return call(self.monitor, "windowAction", "close", "0xabc", None, None)
+
+    def test_auxiliary_lists_publish_only_when_their_content_changes(self):
+        ws={"id":"hyprland:1","index":1,"name":"one","output":"DP-1","active":True,"focused":True}
+        display={"name":"DP-1","width":1920,"height":1080,"scale":1.25,"refreshHz":60,"transform":"normal"}
+        snap={**SNAPSHOT,"sessionEpoch":1,
+              "capabilities":SNAPSHOT["capabilities"]+["workspace-list","display-details"],
+              "workspaces":[ws],"displays":[display]}
+        workspace_changes=[];display_changes=[]
+        self.monitor.workspacesChanged.connect(lambda:workspace_changes.append(1))
+        self.monitor.displaysChanged.connect(lambda:display_changes.append(1))
+        self.accept(snap)
+        self.assertEqual(len(workspace_changes),1)
+        self.assertEqual(len(display_changes),1)
+        self.accept({**snap,"windows":[{**ROW,"title":"new title"}]})
+        self.accept({**snap,"windows":[]})
+        self.assertEqual(len(workspace_changes),1)
+        self.assertEqual(len(display_changes),1)
+        self.accept({**snap,"workspaces":[{**ws,"name":"renamed"}]})
+        self.assertEqual(len(workspace_changes),2)
+        self.assertEqual(len(display_changes),1)
+        self.accept({**snap,"displays":[{**display,"refreshHz":120}]})
+        self.assertEqual(len(display_changes),2)
+        self.accept({"version":1,"backend":"hyprland","ok":False,"error":"disconnected","sessionEpoch":1})
+        self.assertEqual(prop(self.monitor,"workspaces"),[])
+        self.assertEqual(prop(self.monitor,"displays"),[])
+        self.assertEqual(len(display_changes),3)
+
+    def test_idle_protocol_availability_is_independent_and_revocable(self):
+        self.accept({"version":1,"kind":"display","ok":False,"displays":[],"idleInhibitAvailable":True})
+        self.assertTrue(prop(self.monitor,"idleInhibitAvailable"))
+        self.accept({"version":1,"kind":"display","ok":False,"displays":[],"idleInhibitAvailable":"true"})
+        self.assertFalse(prop(self.monitor,"idleInhibitAvailable"))
+        self.accept({"version":1,"kind":"display","ok":False,"displays":[],"idleInhibitAvailable":True})
+        self.worker.setProperty("running",False)
+        self.assertFalse(prop(self.monitor,"idleInhibitAvailable"))
+
+    def test_display_feed_survives_window_protocol_failure_and_clears_on_daemon_exit(self):
+        display={"name":"DP-1","width":1920,"height":1080,"refreshHz":60,"scale":2,
+                 "transform":"normal","scaleKind":"integer-buffer"}
+        self.accept({"version":1,"kind":"display","ok":True,"displays":[display]})
+        self.assertFalse(prop(self.monitor,"ready"))
+        self.assertEqual(prop(self.monitor,"displays"),[display])
+        self.accept({**SNAPSHOT,"sessionEpoch":1})
+        self.accept({"version":1,"backend":"hyprland","ok":False,
+                     "error":"window-protocol-unavailable","sessionEpoch":1})
+        self.assertFalse(prop(self.monitor,"ready"))
+        self.assertEqual(prop(self.monitor,"displays"),[display])
+        self.accept({"version":1,"kind":"display","ok":True,"displays":[{**display,"scale":1.5}]})
+        self.assertEqual(prop(self.monitor,"displays"),[])
+        self.accept({"version":1,"kind":"display","ok":True,"displays":[display]})
+        self.worker.setProperty("running",False)
+        self.assertEqual(prop(self.monitor,"displays"),[])
+
+    def test_crash_clears_snapshot_and_never_replays_action(self):
+        self.accept(SNAPSHOT)
+        self.assertTrue(prop(self.monitor,"ready"))
+        # send() takes undefined workspace; invoke through the real QML method
+        # with a valid explicit request (no workspace field).
+        self.assertTrue(call(self.monitor, "activateApp", "firefox", None, None))
+        self.assertEqual(len(prop(self.worker,"writes")),1)
+        self.worker.setProperty("running",False)
+        self.assertFalse(prop(self.monitor,"ready"))
+        self.assertFalse(self.events[0][1])
+        QTest.qWait(40)
+        self.assertEqual(prop(self.worker,"starts"),2)
+        self.accept(SNAPSHOT)
+        self.assertTrue(prop(self.monitor,"ready"))
+        self.assertEqual(len(prop(self.worker,"writes")),1)
+
+    def test_timeout_and_malformed_ack_restart_without_replay(self):
+        self.accept(SNAPSHOT)
+        self.assertTrue(call(self.monitor,"activateApp","firefox",None,None))
+        QTest.qWait(70)
+        self.assertEqual(prop(self.worker,"kills"),1)
+        self.assertFalse(prop(self.monitor,"ready"))
+        self.assertEqual(len(self.events),1)
+        QTest.qWait(35)
+        self.accept(SNAPSHOT)
+        self.assertTrue(call(self.monitor,"activateApp","firefox",None,None))
+        request = json.loads(prop(self.worker,"writes")[-1])
+        self.accept({"version":1,"kind":"action","backend":"hyprland","requestId":request["requestId"],"ok":True,"completed":0})
+        self.assertEqual(prop(self.worker,"kills"),2)
+        self.assertEqual(len(self.events),2)
+        self.assertTrue(all(not e[1] for e in self.events))
+
+    def test_radio_action_is_separate_from_compositor_and_never_replayed(self):
+        self.accept(SNAPSHOT)
+        self.accept({"version":1,"kind":"device","service":"network","ok":True,"value":{"wifi":{"enabled":True,"name":"test"},"radioControl":True}})
+        replies = []
+        self.monitor.deviceActionFinished.connect(lambda owner, verb, result: replies.append((verb,result.toVariant() if hasattr(result,"toVariant") else result)))
+        self.assertTrue(call(self.monitor,"canRadio","wifi"))
+        self.assertTrue(call(self.monitor,"sendRadio","wifi","off",None))
+        self.assertTrue(prop(self.monitor,"radioBusy"))
+        self.assertFalse(call(self.monitor,"sendRadio","wifi","on",None))
+        req=json.loads(prop(self.worker,"writes")[-1])
+        self.assertEqual(req["kind"],"device-action")
+        self.accept({"version":1,"backend":"hyprland","ok":False,"error":"disconnected"})
+        self.assertTrue(prop(self.monitor,"radioBusy"))
+        self.accept({"version":1,"kind":"device-action","service":"network","requestId":req["requestId"],"ok":True,"error":"","value":{"wifi":{"enabled":False,"name":""},"radioControl":True,"radioSetting":False}})
+        self.assertFalse(prop(self.monitor,"radioBusy"))
+        self.assertEqual(len(replies),1)
+        self.assertTrue(replies[0][1]["ok"])
+        self.assertFalse(prop(self.monitor,"deviceFields")["wifi"]["enabled"])
+        self.assertTrue(call(self.monitor,"sendRadio","wifi","on",None))
+        self.worker.setProperty("running",False)
+        self.assertEqual(len(replies),2)
+        self.assertFalse(replies[1][1]["ok"])
+        QTest.qWait(40)
+        self.assertEqual(len(prop(self.worker,"writes")),2)
+
+    def test_backend_mismatch_invalidates_pending_window_action(self):
+        self.accept(SNAPSHOT)
+        self.assertTrue(call(self.monitor, "activateApp", "firefox", None, None))
+        request = json.loads(prop(self.worker, "writes")[-1])
+        self.accept({"version":1,"backend":"ext-toplevel","ok":True,
+                     "windows":[],"outputs":[],"capabilities":["window-list"]})
+        self.assertFalse(prop(self.monitor,"ready"))
+        self.assertEqual(prop(self.worker,"kills"),1)
+        self.assertEqual(len(self.events),1)
+        self.assertFalse(self.events[0][1])
+        self.accept({"version":1,"kind":"action","backend":"hyprland",
+                     "requestId":request["requestId"],"ok":True,"completed":1})
+        self.assertEqual(len(self.events),1)
+        QTest.qWait(40)
+        self.accept(SNAPSHOT)
+        self.assertTrue(prop(self.monitor,"ready"))
+        self.assertEqual(len(prop(self.worker,"writes")),1)
+
+    def test_reconnect_epoch_rejects_old_ack(self):
+        self.accept({**SNAPSHOT, "sessionEpoch": 1})
+        self.assertTrue(call(self.monitor,"activateApp","firefox",None,None))
+        old = json.loads(prop(self.worker,"writes")[-1])
+        self.assertEqual(old["sessionEpoch"],1)
+        self.accept({**SNAPSHOT, "sessionEpoch": 2})
+        self.assertEqual(len(self.events),1)
+        self.assertFalse(self.events[0][1])
+        self.assertTrue(prop(self.monitor,"ready"))
+        self.assertTrue(call(self.monitor,"activateApp","firefox",None,None))
+        new = json.loads(prop(self.worker,"writes")[-1])
+        self.assertEqual(new["sessionEpoch"],2)
+        ack = {"version":1,"kind":"action","backend":"hyprland","requestId":new["requestId"],
+               "ok":True,"completed":1}
+        self.accept({**ack,"sessionEpoch":1})
+        self.assertTrue(prop(self.monitor,"actionBusy"))
+        self.accept({**ack,"sessionEpoch":2})
+        self.assertFalse(prop(self.monitor,"actionBusy"))
+        self.assertEqual(len(self.events),2)
+        self.assertTrue(self.events[-1][1])
+        self.assertEqual(len(prop(self.worker,"writes")),2)
+
+    def test_connection_messages_distinguish_unavailable_protocol_and_recovery(self):
+        self.assertEqual(prop(self.monitor,"connectionState"),"connecting")
+        self.assertTrue(prop(self.monitor,"connectionMessage"))
+        self.accept({"version":1,"backend":"hyprland","ok":False,
+                     "error":"window-protocol-unavailable","sessionEpoch":1})
+        self.assertEqual(prop(self.monitor,"connectionState"),"unavailable")
+        self.assertIn("권한",prop(self.monitor,"connectionMessage"))
+        self.accept({**SNAPSHOT,"sessionEpoch":2})
+        self.assertEqual(prop(self.monitor,"connectionState"),"ready")
+        self.assertEqual(prop(self.monitor,"connectionMessage"),"")
+        self.accept({"version":1,"backend":"hyprland","ok":False,
+                     "error":"disconnected","sessionEpoch":2})
+        self.assertEqual(prop(self.monitor,"connectionState"),"reconnecting")
+        self.assertIn("연결",prop(self.monitor,"connectionMessage"))
+        self.worker.setProperty("running",False)
+        self.assertEqual(prop(self.monitor,"connectionState"),"restarting")
+        QTest.qWait(40)
+        self.assertEqual(prop(self.monitor,"connectionState"),"connecting")
+
+    def test_oversized_record_is_rejected_before_parsing(self):
+        self.accept(SNAPSHOT)
+        call(self.monitor,"accept","x"*(8*1024*1024+1))
+        self.assertFalse(prop(self.monitor,"ready"))
+        self.assertEqual(prop(self.worker,"kills"),1)
+        self.assertIn("크기",prop(self.monitor,"connectionMessage"))
+
+    def test_retired_epochs_cannot_restore_snapshot_or_clear_new_connection(self):
+        self.accept({**SNAPSHOT,"sessionEpoch":1})
+        self.accept({"version":1,"backend":"hyprland","ok":False,"error":"disconnected","sessionEpoch":1})
+        self.assertFalse(prop(self.monitor,"ready"))
+        self.accept({**SNAPSHOT,"sessionEpoch":1})
+        self.assertFalse(prop(self.monitor,"ready"))
+        self.accept({**SNAPSHOT,"sessionEpoch":2})
+        self.assertTrue(prop(self.monitor,"ready"))
+        self.accept({"version":1,"backend":"hyprland","ok":False,"error":"disconnected","sessionEpoch":1})
+        self.assertTrue(prop(self.monitor,"ready"))
+        self.accept({**SNAPSHOT,"sessionEpoch":1})
+        self.assertEqual(prop(self.monitor,"snapshot")["sessionEpoch"],2)
+        self.accept(SNAPSHOT)
+        self.assertFalse(prop(self.monitor,"ready"))
+        self.assertEqual(prop(self.worker,"kills"),1)
+        QTest.qWait(40)
+        self.accept({**SNAPSHOT,"sessionEpoch":1})
+        self.assertTrue(prop(self.monitor,"ready"),"new daemon process may begin at epoch one")
+
+    def test_existing_workspace_move_requires_current_window_and_destination(self):
+        snapshot={**SNAPSHOT,"sessionEpoch":1,
+            "capabilities":SNAPSHOT["capabilities"]+["workspace-list","workspace-focus","window-move-workspace-ref"],
+            "windows":[{**ROW,"workspace":1}],
+            "workspaces":[{"id":"hyprland:1","index":1,"name":"1","output":"DP-1","active":True,"focused":True},
+                          {"id":"hyprland:2","index":2,"name":"2","output":"DP-1","active":False,"focused":False}]}
+        self.accept(snapshot)
+        for window,destination in (("0xabc","hyprland:1"),("0xabc","hyprland:3"),("0xdef","hyprland:2")):
+            self.assertFalse(call(self.monitor,"moveToWorkspace",window,destination,None))
+        self.assertTrue(call(self.monitor,"moveToWorkspace","0xabc","hyprland:2",None))
+        req=json.loads(prop(self.worker,"writes")[-1])
+        self.assertEqual(req["verb"],"move-workspace-ref")
+        self.assertEqual(req["workspaceRef"],"hyprland:2")
+        self.assertEqual(req["targets"],[{"id":"0xabc","appId":"firefox"}])
+        self.assertFalse(call(self.monitor,"focusWorkspace","hyprland:2",None))
+        self.accept({"version":1,"kind":"action","backend":"hyprland","sessionEpoch":1,
+                     "requestId":req["requestId"],"ok":True,"completed":1})
+        self.assertEqual(self.events[-1][:2],("move-workspace-ref",True))
+
+    def test_workspace_focus_uses_existing_id_and_serializes_requests(self):
+        snapshot={**SNAPSHOT,"sessionEpoch":1,"capabilities":SNAPSHOT["capabilities"]+["workspace-list","workspace-focus"],
+                  "workspaces":[{"id":"hyprland:1","index":1,"name":"1","output":"DP-1","active":True,"focused":True},
+                                {"id":"hyprland:2","index":2,"name":"2","output":"DP-1","active":False,"focused":False}]}
+        self.accept(snapshot)
+        for bad in ("hyprland:1","hyprland:3","niri:2",None):
+            self.assertFalse(call(self.monitor,"focusWorkspace",bad,None))
+        self.assertTrue(call(self.monitor,"focusWorkspace","hyprland:2",None))
+        self.assertFalse(call(self.monitor,"focusWorkspace","hyprland:2",None))
+        req=json.loads(prop(self.worker,"writes")[-1])
+        self.assertEqual(req["targets"],[])
+        self.assertEqual(req["workspaceRef"],"hyprland:2")
+        self.assertEqual(req["sessionEpoch"],1)
+        self.accept({"version":1,"kind":"action","backend":"hyprland","sessionEpoch":1,
+                     "requestId":req["requestId"],"ok":True,"completed":1})
+        self.assertEqual(self.events[-1][:2],("focus-workspace",True))
+        self.accept({"version":1,"backend":"hyprland","ok":False,"error":"disconnected","sessionEpoch":1})
+        self.assertEqual(prop(self.monitor,"workspaces"),[])
+        self.assertFalse(call(self.monitor,"focusWorkspace","hyprland:2",None))
+
+    def test_workspace_move_validates_target_and_never_writes_invalid_requests(self):
+        snapshot = {**SNAPSHOT, "sessionEpoch": 1,
+                    "capabilities": SNAPSHOT["capabilities"] + ["window-move-workspace"],
+                    "windows": [{**ROW,"workspace":2}]}
+        self.accept(snapshot)
+        for target in (0, 2, 10000, "3", 1.5, None):
+            self.assertFalse(call(self.monitor,"windowAction","move-workspace","0xabc",None,target))
+        self.assertEqual(len(prop(self.worker,"writes")),0)
+        self.assertTrue(call(self.monitor,"windowAction","move-workspace","0xabc",None,3))
+        req = json.loads(prop(self.worker,"writes")[-1])
+        self.assertEqual(req["workspace"],3)
+        self.assertEqual(req["sessionEpoch"],1)
+        self.assertEqual(req["targets"],[{"id":"0xabc","appId":"firefox"}])
+
+    def test_invalid_device_record_clears_only_that_service(self):
+        self.accept(SNAPSHOT)
+        self.accept({"version":1,"kind":"device","service":"network","ok":True,"value":{"wifi":{"enabled":True,"name":"test"}}})
+        self.assertIn("wifi",prop(self.monitor,"deviceFields"))
+        self.accept({"version":1,"kind":"device","service":"power-profiles","ok":True,
+                     "value":{"powerProfile":"balanced","powerProfiles":["balanced","power-saver"],"profileControl":True}})
+        self.assertTrue(call(self.monitor,"canRadio","power-profile"))
+        self.accept({"version":1,"kind":"device","service":"network","ok":True,"value":{"wifi":{"enabled":1}}})
+        self.assertNotIn("wifi",prop(self.monitor,"deviceFields"))
+        self.assertEqual(prop(self.monitor,"deviceFields")["powerProfile"],"balanced")
+        self.assertTrue(prop(self.monitor,"ready"))
+        self.accept({"version":1,"kind":"device","service":"power-profiles","ok":True,
+                     "value":{"powerProfile":"invalid","powerProfiles":["balanced"]}})
+        self.assertNotIn("powerProfile",prop(self.monitor,"deviceFields"))
+        self.assertFalse(call(self.monitor,"canRadio","power-profile"))
+
+
+if __name__ == "__main__":
+    unittest.main()

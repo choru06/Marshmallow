@@ -3,9 +3,13 @@
 """Malformed service replies must not hide valid windows or report false success."""
 import importlib.util
 import json
+import os
 from pathlib import Path
+import socket
 import subprocess
 import tempfile
+import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -18,6 +22,142 @@ SECOND = "0_{22222222-2222-2222-2222-222222222222}"
 
 
 class BridgeProtocolTests(unittest.TestCase):
+    def test_native_backlight_reads_without_process_and_confirms_logind_write(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name, kind, maximum, current in (("raw0","raw",100,80),("firmware0","firmware",200,100)):
+                device = root / name
+                device.mkdir()
+                for key, val in (("type",kind),("max_brightness",maximum),("brightness",current)):
+                    (device / key).write_text(str(val))
+            with patch.object(bridge,"SYS_BACKLIGHT",root), patch.dict(os.environ,{"MARSHMALLOW_STANDALONE":"1"},clear=True), patch.object(bridge.shutil,"which",return_value="/usr/bin/busctl"):
+                with patch.object(bridge,"output") as output:
+                    self.assertEqual(bridge.brightness(),50)
+                    output.assert_not_called()
+                def apply(args, **kwargs):
+                    self.assertEqual(args[-4:],["ssu","backlight","firmware0","10"])
+                    (root / "firmware0/brightness").write_text("10")
+                    return ""
+                with patch.object(bridge,"output",side_effect=apply):
+                    self.assertEqual(bridge.main(["brightness","0"]),{"brightness":5})
+                with patch.object(bridge,"output",return_value="") as output:
+                    with self.assertRaises(bridge.BridgeError):
+                        bridge.main(["brightness","80"])
+                    self.assertEqual(output.call_count,1)
+                with patch.object(bridge,"output",side_effect=subprocess.CalledProcessError(1,"busctl")) as output:
+                    with self.assertRaises(bridge.BridgeError):
+                        bridge.main(["brightness","80"])
+                    self.assertEqual(output.call_count,1)
+
+    def test_managed_session_client_reads_fragmented_status_and_rejects_invalid_frames(self):
+        with tempfile.TemporaryDirectory() as runtime:
+            folder=Path(runtime)/"mm-session-test"
+            folder.mkdir(mode=0o700)
+            endpoint=folder/"control"
+            with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as server:
+                server.bind(str(endpoint)); endpoint.chmod(0o600); server.listen(1)
+                server.settimeout(2)
+                failures=[]
+                def reply():
+                    try:
+                        for parts in ((b"sta",b"lled\n"),(b"ready\naccepted\n",)):
+                            conn,_=server.accept()
+                            with conn:
+                                conn.settimeout(1)
+                                self.assertEqual(conn.recv(32),b"status\n")
+                                for part in parts:
+                                    conn.sendall(part)
+                                    time.sleep(.02)
+                    except BaseException as error:
+                        failures.append(error)
+                worker=threading.Thread(target=reply,daemon=True)
+                worker.start()
+                with patch.dict(os.environ,{"XDG_RUNTIME_DIR":runtime,"MARSHMALLOW_SESSION_CONTROL":str(endpoint)},clear=True):
+                    self.assertEqual(bridge.managed_session_state(),"stalled")
+                    self.assertEqual(bridge.managed_session_state(),"unavailable")
+                worker.join(3)
+                self.assertFalse(worker.is_alive())
+                self.assertEqual(failures,[])
+
+    def test_managed_session_logout_is_capability_gated(self):
+        env = {"MARSHMALLOW_STANDALONE":"1","MARSHMALLOW_COMPOSITOR":"wayfire"}
+        with patch.dict(os.environ,env,clear=True), patch.object(bridge,"standalone_locker",return_value=None), patch.object(bridge,"managed_session_request",side_effect=[True,True,False]) as request:
+            self.assertEqual(bridge.capabilities()["session"],["logout"])
+            self.assertIsNone(bridge.main(["session","logout"]))
+            with self.assertRaises(bridge.BridgeError):
+                bridge.main(["session","logout"])
+            self.assertEqual([call.args[0] for call in request.call_args_list],["probe","logout","logout"])
+
+    def test_suspend_context_checks_unique_owner_local_session_and_authorization(self):
+        path="/org/freedesktop/login1/session/_32"
+        with patch.object(bridge,"system_bus_scalar",side_effect=[":1.42",path,True,False,"yes"]) as bus:
+            self.assertEqual(bridge.suspend_context(),(":1.42",path))
+            self.assertEqual(bus.call_args.args[0][-1],"CanSuspend")
+        for replies in ([":1.42",path,False],[":1.42",path,True,True],[":1.42",path,True,False,"challenge"],["org.freedesktop.login1"]):
+            with patch.object(bridge,"system_bus_scalar",side_effect=replies):
+                self.assertIsNone(bridge.suspend_context())
+
+    def test_suspend_locks_first_and_rechecks_session_without_replaying(self):
+        context=(":1.42","/org/freedesktop/login1/session/_32")
+        with tempfile.TemporaryDirectory() as tmp:
+            env={"MARSHMALLOW_STANDALONE":"1","MARSHMALLOW_SESSION_CONTROL":str(Path(tmp)/"control")}
+            with patch.dict(os.environ,env,clear=True), patch.object(bridge,"standalone_locker",return_value=("swaylock","/usr/bin/swaylock")), patch.object(bridge,"managed_session_request",return_value=True):
+                with patch.object(bridge,"suspend_context",side_effect=[context,context]),patch.object(bridge,"lock_standalone") as lock,patch.object(bridge,"output") as output:
+                    def suspend(args,**kwargs):
+                        lock.assert_called_once()
+                        self.assertEqual(args[-3:],["Suspend","b","false"])
+                        self.assertIn(":1.42",args)
+                        return ""
+                    output.side_effect=suspend
+                    bridge.main(["session","suspend"])
+                    output.assert_called_once()
+                with patch.object(bridge,"suspend_context",side_effect=[context,None]),patch.object(bridge,"lock_standalone") as lock,patch.object(bridge,"output") as output:
+                    with self.assertRaises(bridge.BridgeError):
+                        bridge.main(["session","suspend"])
+                    lock.assert_called_once(); output.assert_not_called()
+                with patch.object(bridge,"suspend_context",return_value=context),patch.object(bridge,"lock_standalone",side_effect=bridge.BridgeError("lock-unconfirmed","failed")),patch.object(bridge,"output") as output:
+                    with self.assertRaises(bridge.BridgeError):
+                        bridge.main(["session","suspend"])
+                    output.assert_not_called()
+
+    def test_standalone_pairing_probes_kwin_only_and_retries_pending(self):
+        env = {"MARSHMALLOW_STANDALONE": "1", "MARSHMALLOW_COMPOSITOR": "kwin"}
+        with patch.dict(os.environ, env, clear=True), patch.object(bridge, "pairing_available", side_effect=[None, True, False]) as pairing, patch.object(bridge, "standalone_locker", return_value=None):
+            first = bridge.capabilities()
+            self.assertFalse(first["pairing"])
+            self.assertEqual(first["pending"], ["pairing"])
+            self.assertTrue(bridge.capabilities()["pairing"])
+            self.assertFalse(bridge.capabilities()["pairing"])
+            os.environ["MARSHMALLOW_COMPOSITOR"] = "wayfire"
+            self.assertFalse(bridge.capabilities()["pairing"])
+            self.assertEqual(pairing.call_count, 3)
+
+    def test_standalone_lock_selects_only_known_native_locker(self):
+        env = {"MARSHMALLOW_STANDALONE": "1", "WAYLAND_DISPLAY": "wayland-0", "MARSHMALLOW_COMPOSITOR": "kwin"}
+        with patch.dict(os.environ, env, clear=True), patch.object(bridge, "dbus", side_effect=[False, False, None, True]) as bus:
+            bridge.main(["session", "lock"])
+            self.assertEqual([call.args[3] for call in bus.call_args_list], ["GetActive", "GetActive", "Lock", "GetActive"])
+        with patch.dict(os.environ, {**env, "MARSHMALLOW_COMPOSITOR": "wayfire"}, clear=True), patch.object(bridge.shutil, "which", return_value="/usr/bin/swaylock"), patch.object(bridge.subprocess, "run") as run:
+            self.assertEqual(bridge.capabilities()["session"], ["lock"])
+            bridge.main(["session", "lock"])
+            self.assertEqual(run.call_args.args[0], ["/usr/bin/swaylock", "--daemonize"])
+            self.assertTrue(run.call_args.kwargs["check"])
+            with self.assertRaisesRegex(bridge.BridgeError, "종료"):
+                bridge.main(["session", "shutdown"])
+            self.assertEqual(run.call_count, 1)
+
+    def test_standalone_lock_unavailable_or_failed_never_reports_success(self):
+        env = {"MARSHMALLOW_STANDALONE": "1", "WAYLAND_DISPLAY": "wayland-0", "MARSHMALLOW_COMPOSITOR": "wayfire"}
+        with patch.dict(os.environ, {**env, "MARSHMALLOW_LOCKER": "arbitrary-command"}, clear=True), patch.object(bridge.subprocess, "run") as run:
+            self.assertEqual(bridge.capabilities()["session"], [])
+            with self.assertRaises(bridge.BridgeError):
+                bridge.main(["session", "lock"])
+            run.assert_not_called()
+        with patch.dict(os.environ, env, clear=True), patch.object(bridge.shutil, "which", return_value="/usr/bin/swaylock"), patch.object(bridge.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "swaylock")):
+            with self.assertRaises(bridge.BridgeError) as error:
+                bridge.main(["session", "lock"])
+            self.assertEqual(error.exception.code, "lock-unconfirmed")
+
     def test_invalid_connection_targets_never_reach_a_device_tool(self):
         with patch.object(bridge, "output") as output:
             for name in ("", "a" * 257, "bad\0profile", "bad\nprofile", "bad\rprofile", None):

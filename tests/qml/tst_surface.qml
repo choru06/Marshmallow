@@ -63,6 +63,13 @@ Item {
     Shell.Surface { id: surface; anchors.fill: parent; stateModel: state }
 
     Component { id: standaloneHandle; Shell.SheetHandle { x: 30; y: 30 } }
+    Component {
+        id: shadowFixture
+        Item {
+            width: 200; height: 100
+            Shell.SurfaceShadow { objectName: "fixtureShadow"; cornerRadius: 16; strength: 1 }
+        }
+    }
 
     TestCase {
         name: "TabletSheets"
@@ -272,6 +279,28 @@ Item {
             root.width=400; root.height=800;
             state.openPage("controls");
             tryCompare(pad,"visible",false);
+        }
+        function test_shadow_switch_keeps_raster_fallback_and_geometry() {
+            const fixture = createTemporaryObject(shadowFixture, root);
+            verify(fixture !== null);
+            const shadow = findChild(fixture, "fixtureShadow");
+            verify(shadow !== null);
+            tryVerify(() => findChild(shadow, "shadowRaster") !== null);
+            const padding = shadow.padding;
+            shadow.sceneGraphEnabled = true;
+            tryVerify(() => findChild(shadow, "shadowSceneGraph") !== null);
+            tryVerify(() => findChild(shadow, "shadowRaster") === null);
+            compare(shadow.padding, padding);
+            const layer = findChild(shadow, "shadowGeometryLayer-8");
+            verify(layer !== null);
+            compare(layer.width, 200);
+            compare(layer.height, 100);
+            fixture.width = 300;
+            tryCompare(layer, "width", 300);
+            shadow.depth = 0;
+            compare(findChild(shadow, "shadowSceneGraph").visible, false);
+            shadow.sceneGraphEnabled = false;
+            tryVerify(() => findChild(shadow, "shadowRaster") !== null);
         }
         function test_standalone_handle() {
             const handle = createTemporaryObject(standaloneHandle, root, {theme: theme});

@@ -9,6 +9,7 @@ Scope {
     id: state
     required property var theme
     required property var deviceState
+    property bool standaloneMode: false
     property bool preparing: false
     property bool serviceLoaded: false
     property bool serviceReady: false
@@ -25,10 +26,14 @@ Scope {
     // If even the compensating save fails, preserve the old service for this
     // session and offer an explicit retry instead of pretending the disk agrees.
     property int runtimeOverride: -1
-    readonly property bool shellEnabled: runtimeOverride < 0 ? theme.shellNotifications : runtimeOverride === 1
+    readonly property bool shellEnabled: standaloneMode || (runtimeOverride < 0 ? theme.shellNotifications : runtimeOverride === 1)
 
     function request(toShell) {
         if (typeof toShell !== "boolean") return false;
+        if (standaloneMode) {
+            if (!toShell) message = "독립 세션에서는 Plasma 알림 전환을 지원하지 않습니다.";
+            return toShell;
+        }
         if (busy || preparing || theme.optionsSaving || deviceState.mutationBusy) {
             message = "앞선 작업을 마친 뒤 다시 시도해 주세요.";
             return false;

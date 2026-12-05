@@ -1,0 +1,315 @@
+// SPDX-License-Identifier: MIT
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const test = require("node:test");
+const context = vm.createContext({});
+vm.runInContext(fs.readFileSync(path.join(__dirname, "../companion-shell/standalone/StandaloneLogic.js"), "utf8").replace(/^\.pragma library\s*$/m, ""), context);
+const decode = value => JSON.parse(JSON.stringify(context.decode(JSON.stringify(value))));
+const base = {version: 1, backend: "hyprland", ok: true, outputs: ["DP-1"], capabilities: ["window-list"]};
+const row = {id: "0xabc", appId: "firefox", output: "DP-1", active: true};
+test("normalizes counts and active output", () => {
+    assert.deepEqual(decode({...base, windows: [row, {...row, id: "0xdef", active: false}]}),
+        {appIds: ["firefox"], appCounts: {firefox: 2}, activeAppId: "firefox", activeOutput: "DP-1", backend: "hyprland", sessionEpoch: 0, capabilities: ["window-list"], windows: [{...row, title:"firefox", icon:"firefox"}, {...row, id:"0xdef", active:false, title:"firefox", icon:"firefox"}]});
+});
+test("rejects stale, malformed or incompatible reports", () => {
+    for (const v of [{...base, ok: false}, {...base, version: 2}, {...base, windows: [row, row]}, {...base, windows: [{...row, active: 1}]}])
+        assert.equal(decode(v), null);
+});
+test("prototype-like app IDs are ordinary data", () => {
+    assert.deepEqual(decode({...base, windows: [{...row, appId: "__proto__"}]}).appCounts, JSON.parse('{"__proto__":1}'));
+});
+
+test("cycle app windows prefers the requested output", () => {
+    const second = {...row, id:"0xdef", active:false};
+    const remote = {...row, id:"0x123", output:"DP-2", active:false};
+    assert.equal(context.chooseWindow([row, second, remote], "firefox", "DP-1").id, "0xdef");
+    assert.equal(context.chooseWindow([row, second, remote], "firefox", "DP-2").id, "0x123");
+    assert.equal(context.chooseWindow([row], "other", "DP-1"), null);
+});
+
+test("Niri opaque IDs remain strings and cannot be mixed with Hyprland IDs", () => {
+    const v = {...base, backend:"niri", windows:[{...row,id:"niri:18446744073709551615"}]};
+    assert.equal(decode(v).windows[0].id,"niri:18446744073709551615");
+    assert.equal(decode({...v,windows:[row]}),null);
+});
+
+test("device records are separate from compositor snapshots and clear on failure", () => {
+    const wifi = {enabled:true,name:"home"};
+    const r = {version:1,kind:"device",service:"network",ok:true,value:{wifi}};
+    assert.deepEqual(JSON.parse(JSON.stringify(context.decodeDevice(r))),{service:"network",value:{wifi}});
+    assert.deepEqual(JSON.parse(JSON.stringify(context.decodeDevice({...r,ok:false}))),{service:"network",value:null});
+    assert.equal(context.decodeDevice({...r,value:{wifi:{enabled:1,name:"home"}}}),null);
+    assert.deepEqual(JSON.parse(JSON.stringify(context.deviceFields({network:{wifi},bluetooth:null}))),{wifi});
+});
+
+test("Wayfire IDs are backend scoped", () => {
+ const v={...base,backend:"wayfire",windows:[{...row,id:"wayfire:42"}]};
+ assert.equal(decode(v).windows[0].id,"wayfire:42");
+ assert.equal(decode({...v,windows:[row]}),null);
+});
+
+test("KWin UUIDs and logical geometry map to the largest output overlap", () => {
+ const id="kwin:{aabbccdd-1234-1234-1234-1234567890ab}";
+ const v={...base,backend:"kwin",windows:[{...row,id,output:null,geometry:{x:900,y:0,width:400,height:200},closeable:true}]};
+ const r=decode(v); assert.equal(r.windows[0].id,id);
+ assert.equal(context.outputForGeometry(r.windows[0].geometry,[{name:"left",x:0,y:0,width:1000,height:1000},{name:"right",x:1000,y:0,width:1000,height:1000}]),"right");
+ assert.equal(decode({...v,windows:[{...row,id:"kwin:bad"}]}),null);
+});
+
+test("Labwc window identifiers are not interchangeable with other backends", () => {
+ const v={...base,backend:"labwc",windows:[{...row,id:"labwc:42"}]};
+ assert.equal(decode(v).windows[0].id,"labwc:42");
+ assert.equal(decode({...v,windows:[row]}),null);
+ assert.equal(decode({...v,windows:[{...row,id:"labwc:0"}]}),null);
+});
+
+test("dock minimizes only one supported active window; multi-window apps still cycle", () => {
+ const caps=["window-focus","window-minimize"];
+ const a={...row,minimized:false,minimizable:true};
+ assert.equal(context.dockAction([a],"firefox","DP-1",caps).verb,"minimize");
+ assert.equal(context.dockAction([{...a,minimizable:false}],"firefox","DP-1",caps).verb,"activate");
+ assert.equal(context.dockAction([a],"firefox","DP-1",["window-focus"]).verb,"activate");
+ assert.equal(context.dockAction([a,{...a,id:"0xdef",active:false}],"firefox","DP-1",caps).row.id,"0xdef");
+ assert.equal(context.dockAction([{...a,active:false,minimized:true}],"firefox","DP-1",caps).verb,"activate");
+ assert.equal(context.dockAction([row],"firefox","DP-1",caps).verb,"activate");
+});
+
+test("only known active fullscreen/maximized windows change output layout", () => {
+ const a={...row,maximized:true};
+ assert.deepEqual(JSON.parse(JSON.stringify(context.activeWindowState([a],"DP-1"))),{expanded:true,fullscreen:false});
+ assert.deepEqual(JSON.parse(JSON.stringify(context.activeWindowState([{...a,fullscreen:true}],"DP-1"))),{expanded:true,fullscreen:true});
+ for (const rows of [[{...a,active:false}],[{...a,minimized:true}],[row]])
+   assert.equal(context.activeWindowState(rows,"DP-1").expanded,false);
+ assert.equal(context.activeWindowState([a],"DP-2").expanded,false);
+});
+
+test("layout choices are capability and per-window gated",()=>{
+ const a={...row,maximized:false,fullscreen:false,maximizable:true,fullscreenable:true};
+ const caps=["window-maximize","window-fullscreen","window-snap-left","window-snap-right"];
+ const verbs=(r,c)=>Array.from(context.layoutActions(r,c),x=>x[0]);
+ assert.deepEqual(verbs(a,caps),["maximize","fullscreen","snap-left","snap-right"]);
+ assert.deepEqual(verbs({...a,maximized:true,fullscreen:true},caps),["unfullscreen"]);
+ assert.deepEqual(verbs({...a,maximizable:false},["window-maximize"]),[]);
+ assert.deepEqual(verbs(row,["window-maximize","window-fullscreen"]),[]);
+ assert.equal(context.actionCapability("__proto__"),"");
+});
+
+test("completed compositor gestures map to fixed idempotent shell actions", () => {
+    assert.equal(context.gesturePlan("apps").page,"apps");
+    assert.equal(context.gesturePlan("windows").page,"windows");
+    assert.equal(context.gesturePlan("controls").page,"controls");
+    assert.equal(context.gesturePlan("dock").kind,"dock");
+    assert.equal(context.gesturePlan("dismiss").kind,"close");
+    for (const value of ["toggleApps","close","session","__proto__","apps; exec",null]) assert.equal(context.gesturePlan(value),null);
+});
+
+test("restart backoff is bounded and action acknowledgements require exact counts", () => {
+ assert.equal(context.nextRestartDelay(1000,1000,30000),2000);
+ assert.equal(context.nextRestartDelay(16000,1000,30000),30000);
+ assert.equal(context.nextRestartDelay(30000,1000,30000),30000);
+ assert.equal(context.actionResult({version:1,ok:true,completed:1},2),null);
+ assert.equal(context.actionResult({version:1,ok:true,completed:2},2).ok,true);
+ assert.equal(context.actionResult({version:1,ok:false,completed:1,error:"dispatch-failed"},2).message.includes("1/2"),true);
+ assert.equal(context.actionResult({version:1,ok:false,completed:3},2),null);
+});
+
+test("native radio acknowledgements cannot report mismatched state as success",()=>{
+ const r={version:1,kind:"device-action",service:"network",ok:true,value:{wifi:{enabled:false,name:""},radioControl:true,radioSetting:false}};
+ assert.equal(context.radioResult(r,"wifi","off").ok,true);
+ assert.equal(context.radioResult(r,"wifi","on"),null);
+ assert.equal(context.radioResult(r,"bluetooth","off"),null);
+ assert.equal(context.radioResult({...r,ok:false,error:"blocked"},"wifi","on").ok,false);
+ assert.equal(context.radioResult({...r,value:null},"wifi","off"),null);
+});
+
+test("saved connection requests validate targets and observed state",()=>{
+ assert.equal(context.validDeviceSetting("wifi-connect","Saved profile"),true);
+ assert.equal(context.validDeviceSetting("wifi-connect","bad\nname"),false);
+ assert.equal(context.validDeviceSetting("bt-connect","--help"),false);
+ const r={version:1,kind:"device-action",service:"network",ok:true,value:{wifi:{enabled:true,name:"Saved profile"}}};
+ assert.equal(context.radioResult(r,"wifi-connect","Saved profile").ok,true);
+ assert.equal(context.radioResult(r,"wifi-connect","Other"),null);
+});
+
+test("power profiles use advertised supported values",()=>{
+ const r={version:1,kind:"device-action",service:"power-profiles",ok:true,value:{powerProfile:"balanced",powerProfiles:["balanced","power-saver"],profileControl:true}};
+ assert.equal(context.radioResult(r,"power-profile","balanced").ok,true);
+ assert.equal(context.radioResult(r,"power-profile","performance"),null);
+ assert.equal(context.validDeviceSetting("power-profile","arbitrary"),false);
+});
+
+test("standard foreign toplevel list is strictly read-only", () => {
+    const w = {id:"ext-toplevel:42",appId:"firefox",output:null,active:false};
+    const v = {...base,backend:"ext-toplevel",outputs:[],windows:[w]};
+    const result = decode(v);
+    assert.equal(result.windows[0].id,"ext-toplevel:42");
+    assert.equal(result.activeAppId,"");
+    assert.equal(context.dockAction(result.windows,"firefox","",result.capabilities),null);
+    assert.equal(context.canWindowAction(w,"close",result.capabilities),false);
+    for (const patch of [{active:true},{output:"DP-1"},{workspace:1},{fullscreen:true},{id:"0xabc"},{id:"ext-toplevel:0"}])
+        assert.equal(decode({...v,windows:[{...w,...patch}]}),null);
+    assert.equal(decode({...v,capabilities:["window-list","window-focus"]}),null);
+    assert.equal(decode({...v,outputs:["DP-1"]}),null);
+});
+
+test("malformed known device records clear only that service", () => {
+    const wifi = {enabled:true,name:"home"};
+    const power = {battery:{present:true,plugged:false,percent:50}};
+    const state = {network:{wifi},power};
+    const plain = x => JSON.parse(JSON.stringify(x));
+    const invalid = {version:1,kind:"device",service:"network",ok:true,value:{wifi:{enabled:1,name:"home"}}};
+    assert.deepEqual(plain(context.updateDeviceRecords(state,invalid)),{network:null,power});
+    assert.deepEqual(plain(context.updateDeviceRecords(state,{...invalid,service:"unknown"})),state);
+    assert.deepEqual(plain(context.updateDeviceRecords(state,{...invalid,value:{wifi}})),state);
+    const bt = {address:"AA:BB:CC:DD:EE:FF",name:"headset",connected:true};
+    const duplicate = {version:1,kind:"device",service:"bluetooth",ok:true,
+        value:{bluetooth:{enabled:true},btDevices:[bt,{...bt,address:bt.address.toLowerCase()}]}};
+    assert.equal(context.decodeDevice(duplicate),null);
+});
+
+
+test("connection epochs are bounded integers and preserved in decoded snapshots", () => {
+    assert.equal(decode({...base,windows:[row],sessionEpoch:1}).sessionEpoch,1);
+    assert.equal(decode({...base,windows:[row]}).sessionEpoch,0);
+    for (const epoch of [0,-1,1.5,2147483648,"1",null])
+        assert.equal(decode({...base,windows:[row],sessionEpoch:epoch}),null);
+});
+
+
+test("numbered workspace targets are strict and capability gated", () => {
+    const moved = decode({...base,windows:[{...row,workspace:2}]}).windows[0];
+    assert.equal(moved.workspace,2);
+    const caps = ["window-move-workspace"];
+    assert.equal(context.canMoveWorkspace(moved,3,caps),true);
+    assert.equal(context.canMoveWorkspace(moved,2,caps),false);
+    assert.equal(context.canMoveWorkspace(moved,3,[]),false);
+    assert.equal(context.workspaceTarget("9999"),9999);
+    for (const bad of ["0","10000","-1","01","1.5","2;exec"," 1",null]) assert.equal(context.workspaceTarget(bad),null);
+    assert.equal(decode({...base,backend:"niri",windows:[{...row,id:"niri:1",workspace:18446744073709551615}]}).windows[0].workspace,undefined);
+});
+
+
+test("workspace list isolates malformed optional data and preserves opaque IDs",()=>{
+    const ws={id:"niri:18446744073709551615",index:1,name:"work",output:"DP-1",active:true,focused:true};
+    const record={...base,backend:"niri",windows:[{...row,id:"niri:1",workspaceRef:ws.id}],capabilities:["window-list","workspace-list","workspace-focus"],workspaces:[ws]};
+    assert.equal(decode(record).workspaces[0].id,ws.id);
+    assert.equal(decode(record).windows[0].workspaceRef,ws.id);
+    assert.equal(context.canFocusWorkspace([ws],ws.id,record.capabilities),false);
+    for(const workspaces of [[ws,ws],[{...ws,id:"niri:18446744073709551616"}],[{...ws,active:false}]]) {
+        const result=decode({...record,workspaces});
+        assert.equal(result.workspaces,undefined); assert.deepEqual(result.capabilities,["window-list"]);
+        assert.equal(result.windows.length,1);
+    }
+});
+
+
+test("existing workspace move requires explicit distinct live target",()=>{
+    const row={workspaceRef:"niri:1"};
+    const rows=[{id:"niri:1"},{id:"niri:18446744073709551615"}];
+    const caps=["window-move-workspace-ref"];
+    assert.equal(context.canMoveToWorkspace(row,rows,rows[1].id,caps),true);
+    assert.equal(context.canMoveToWorkspace(row,rows,rows[0].id,caps),false);
+    assert.equal(context.canMoveToWorkspace(row,rows,"niri:2",caps),false);
+    assert.equal(context.canMoveToWorkspace(row,rows,rows[1].id,[]),false);
+});
+
+
+test("workspace filter does not infer unknown membership or mutate the global list",()=>{
+    const rows=[{id:"1",workspaceRef:"niri:1"},{id:"2",workspaceRef:"niri:2"},{id:"3"}];
+    assert.equal(context.workspaceFilterRows(rows,"").length,3);
+    assert.equal(context.workspaceFilterRows(rows,"niri:1")[0].id,"1");
+    assert.equal(context.workspaceFilterRows(rows,"niri:3").length,0);
+    assert.equal(context.workspaceLabel(rows[0],[{id:"niri:1",name:"work",index:1}]),"work");
+    assert.equal(context.workspaceLabel(rows[2],[]),"");
+});
+
+
+test("structured decode matches JSON decode and exposes specific diagnostics",()=>{
+    const record={...base,windows:[row]};
+    assert.deepEqual(JSON.parse(JSON.stringify(context.decodeValue(record))),decode(record));
+    assert.equal(context.decodeValue(null),null);
+    assert.match(context.connectionFailure("window-protocol-unavailable"),/권한/);
+    assert.match(context.connectionFailure("disconnected"),/연결/);
+});
+
+
+test("display details are optional, bounded, and omit invalid or private fields",()=>{
+    const rowDisplay={name:"DP-1",width:2560,height:1440,refreshHz:119.88,scale:1.5,transform:"normal",serial:"private"};
+    const record={...base,windows:[row],capabilities:["window-list","display-details"],displays:[rowDisplay]};
+    const result=decode(record);assert.equal(result.displays[0].refreshHz,119.88);assert.equal(result.displays[0].serial,undefined);
+    for(const displays of [[rowDisplay,rowDisplay],[{...rowDisplay,width:0}],[{...rowDisplay,name:"DP-2"}],[{...rowDisplay,scale:"1"}]]) {
+        const invalid=decode({...record,displays});assert.equal(invalid.displays,undefined);assert.deepEqual(invalid.capabilities,["window-list"]);
+    }
+});
+
+
+test("Wayland output buffer scale is explicitly distinguished from fractional UI scale",()=>{
+    const display={name:"DP-1",width:2560,height:1440,scale:2,refreshHz:119.88,transform:"90",scaleKind:"integer-buffer"};
+    for(const backend of ["kwin","labwc"]) {
+        const record={...base,backend,windows:[],capabilities:["window-list","display-details"],displays:[display]};
+        assert.equal(decode(record).displays[0].scaleKind,"integer-buffer");
+        assert.equal(decode({...record,displays:[{...display,scale:1.5}]}).displays,undefined);
+    }
+});
+
+
+test("standalone display feed remains separate and topology wins over stale native rows",()=>{
+    const standard={name:"DP-1",width:1920,height:1080,refreshHz:60,scale:2,transform:"normal",scaleKind:"integer-buffer"};
+    const native={name:"DP-1",width:1920,height:1080,refreshHz:60.01,scale:1.25,transform:"normal"};
+    const service={version:1,kind:"display",ok:true,displays:[standard]};
+    assert.equal(context.decodeDisplayService(service)[0].scaleKind,"integer-buffer");
+    assert.equal(context.decodeDisplayService({...service,ok:false}),null);
+    assert.equal(context.decodeDisplayService({...service,displays:[{...standard,scale:1.5}]}),null);
+    assert.equal(context.mergeDisplayRows([native],[standard])[0].scale,1.25);
+    assert.equal(context.mergeDisplayRows([{...standard,scale:1}],[standard])[0].scale,2);
+    assert.equal(context.mergeDisplayRows([{...native,width:2560}],[standard])[0].scale,2);
+    assert.equal(context.mergeDisplayRows([native],[]).length,0);
+    assert.equal(context.mergeDisplayRows([native],null)[0].scale,1.25);
+});
+
+
+test("flat auxiliary rows compare by ordered values, not JS object identity",()=>{
+    const a=[{id:"niri:1",name:"one",active:true},{id:"niri:2",name:"two",active:false}];
+    assert.equal(context.sameRows(a,[{active:true,name:"one",id:"niri:1"},{...a[1]}]),true);
+    assert.equal(context.sameRows(a,[a[1],a[0]]),false);
+    assert.equal(context.sameRows(a,[{...a[0],active:false},a[1]]),false);
+    assert.equal(context.sameRows(a,[{...a[0],extra:0},a[1]]),false);
+    assert.equal(context.sameRows(a,[]),false);
+});
+
+
+test("display topology preview preserves negative positions, orientation and aspect",()=>{
+    const rows=context.screenLayout([{name:"right",x:0,y:0,width:1920,height:1080},{name:"left",x:-1080,y:-100,width:1080,height:1920},{name:"bad",x:0,y:0,width:0,height:1}]);
+    assert.equal(rows.length,2);assert.equal(rows[0].name,"left");
+    const p=context.layoutPreview(rows,300,150,12);
+    assert.ok(p[0].x<p[1].x && p[0].y<p[1].y);
+    assert.ok(Math.abs(p[0].width/p[0].height-1080/1920)<1e-9);
+    assert.ok(p.every(r=>r.x>=0 && r.y>=0 && r.x+r.width<=300.000001 && r.y+r.height<=150.000001));
+    assert.equal(context.layoutPreview(rows,10,10,12).length,0);
+});
+
+
+test("diagnostics only renders known observation fields and never service identities",()=>{
+    const v={schema:1,backend:"niri",waylandSocket:true,pipewireSocket:true,managedSession:"ready",
+        services:{portal:"running",fcitx5:"not-running",screensaver:"unknown"},
+        portalVersions:{ScreenCast:5,Screenshot:2,FileChooser:3,GlobalShortcuts:null},
+        imeEnvironment:{GTK_IM_MODULE:"fcitx",QT_IM_MODULE:"unset",XMODIFIERS:"other"},
+        tools:{swaylock:true,grim:true,slurp:false,spectacle:false},private:"/home/user"};
+    const rows=context.diagnosticRows(v);assert.equal(rows.length,18);
+    assert.ok(!JSON.stringify(rows).includes("/home/user"));
+    assert.equal(context.diagnosticRows({...v,managedSession:"__proto__"}),null);
+    assert.equal(context.diagnosticRows({...v,managedSession:{toString:null}}),null);
+    assert.equal(context.diagnosticRows({...v,services:{...v.services,portal:{toString:null}}}),null);
+    assert.equal(context.diagnosticRows({...v,portalVersions:{...v.portalVersions,ScreenCast:"5"}}),null);
+    assert.equal(context.diagnosticRows({...v,imeEnvironment:{...v.imeEnvironment,QT_IM_MODULE:"secret"}}),null);
+});
+
+
+test("Fcitx optional observation rejects unknown selection, duplicate and unsafe IDs",()=>{
+    const input={current:"hangul",configured:["keyboard-us","hangul"]};
+    assert.equal(context.decodeInputMethods(input).current,"hangul");
+    for (const bad of [{...input,current:"unknown"},{...input,configured:["hangul","hangul"]},{...input,configured:["<b>hangul</b>"]},{...input,current:2}]) assert.equal(context.decodeInputMethods(bad),null);
+    assert.equal(context.decodeInputMethods({current:null,configured:[]}).configured.length,0);
+});

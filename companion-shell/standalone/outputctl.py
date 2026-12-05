@@ -1,0 +1,341 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Experimental output scaling/rotation adapters.
+
+Query and preview in existing standalone sessions. Apply only in a generated
+managed session with one enabled output; use a TTY confirmation and rollback.
+No enable/disable, mode changes, arbitrary compositor commands or config edits.
+"""
+import argparse
+import fcntl
+import json
+import math
+import os
+from pathlib import Path
+import re
+import select
+import signal
+import stat
+import subprocess
+import termios
+import sys
+import time
+
+BACKENDS = ("kwin", "wayfire", "labwc", "hyprland", "niri")
+ROTATIONS = ("normal", "90", "180", "270")
+KWIN_ROT = {1:"normal", 2:"90", 4:"180", 8:"270"}
+KWIN_ARG = {"normal":"normal","90":"left","180":"inverted","270":"right"}
+HYPR_ROT = {i: name for i, name in enumerate(ROTATIONS)}
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+
+
+def run(args):
+    result = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True,
+                            text=True, encoding="utf-8", errors="replace", check=True,
+                            env={**os.environ, "LC_ALL":"C"}, timeout=5)
+    return result.stdout
+
+
+def valid_scale(scale):
+    return type(scale) in (int,float) and math.isfinite(scale) and 0.5 <= scale <= 4
+
+
+def row(name, scale, rotation, **extra):
+    if not isinstance(name,str) or not NAME.fullmatch(name) or not valid_scale(scale) or rotation not in ROTATIONS:
+        raise ValueError("unsupported output name, scale or rotation")
+    return {"name":name,"scale":float(scale),"rotation":rotation,**extra}
+
+
+def parse_wlr(text):
+    result = []
+    current = None
+    def append():
+        if current is None:
+            return
+        if current.get("enabled") is None:
+            raise ValueError("missing enabled state")
+        if current["enabled"]:
+            result.append(row(current["name"], current.get("scale"), current.get("rotation")))
+    for line in text.splitlines():
+        if line and not line[0].isspace():
+            append()
+            current = {"name":line.split(" ",1)[0]}
+        elif current is not None:
+            value = line.strip()
+            if value.startswith("Enabled: "):
+                enabled = value.removeprefix("Enabled: ")
+                if enabled not in ("yes","no"):
+                    raise ValueError("invalid output state")
+                current["enabled"] = enabled == "yes"
+            elif value.startswith("Scale: "):
+                current["scale"] = float(value.removeprefix("Scale: "))
+            elif value.startswith("Transform: "):
+                current["rotation"] = value.removeprefix("Transform: ")
+    append()
+    return result
+
+
+def parse_outputs(backend, raw):
+    if backend in ("wayfire","labwc"):
+        rows = parse_wlr(raw)
+    else:
+        data = json.loads(raw)
+        rows = []
+        if backend == "kwin":
+            for item in data["outputs"]:
+                if item.get("connected") is False or item.get("enabled") is False:
+                    continue
+                if item.get("connected") is not True or item.get("enabled") is not True:
+                    raise ValueError("cannot establish KWin output state")
+                ident = item["id"]
+                if type(ident) is not int or ident < 0 or ident > 2**31-1:
+                    raise ValueError("invalid KWin output ID")
+                rows.append(row(item["name"],item["scale"],KWIN_ROT.get(item["rotation"]),id=ident))
+        elif backend == "niri":
+            for item in data.values():
+                if item["current_mode"] is None:
+                    continue
+                logical = item["logical"]
+                if not isinstance(logical,dict):
+                    raise ValueError("missing Niri logical state")
+                rotation = {"Normal":"normal","90":"90","180":"180","270":"270"}.get(logical["transform"])
+                rows.append(row(item["name"],logical["scale"],rotation))
+        elif backend == "hyprland":
+            for item in data:
+                if item.get("disabled") is True:
+                    continue
+                # Never rewrite a mirror or unknown mode. Monitor rules can
+                # carry additional properties: only generated profiles may apply.
+                if item.get("mirrorOf") not in (None,"","none") or item.get("dpmsStatus") is False:
+                    raise ValueError("mirrored or powered-off output unsupported")
+                width,height,refresh = item["width"],item["height"],item["refreshRate"]
+                x,y = item["x"],item["y"]
+                if not all(type(v) is int and abs(v)<=65535 for v in (width,height,x,y)) or min(width,height)<=0 or type(refresh) not in (float,int) or not math.isfinite(refresh) or not 0<refresh<1000:
+                    raise ValueError("invalid Hyprland mode")
+                # Some versions expose transformed dimensions. Resolve the
+                # current mode against the compositor's advertised modes.
+                matches = []
+                for mode in item.get("availableModes",[]):
+                    m = re.fullmatch(r"([0-9]+)x([0-9]+)@([0-9]+(?:\.[0-9]+)?)Hz",mode)
+                    if m and (int(m[1]),int(m[2])) in ((width,height),(height,width)) and abs(float(m[3])-refresh)<0.03:
+                        matches.append(mode.removesuffix("Hz"))
+                matches = sorted(set(matches))
+                if len(matches)!=1:
+                    raise ValueError("cannot uniquely resolve current Hyprland mode")
+                rows.append(row(item["name"],item["scale"],HYPR_ROT.get(item["transform"]),mode=matches[0],position=f"{x}x{y}"))
+        else:
+            raise ValueError("unsupported backend")
+    if len({r["name"] for r in rows}) != len(rows):
+        raise ValueError("duplicate output names")
+    return rows
+
+
+def current_outputs(backend):
+    command = {"kwin":["kscreen-doctor","-j"],"wayfire":["wlr-randr"],
+               "labwc":["wlr-randr"],"niri":["niri","msg","-j","outputs"],
+               "hyprland":["hyprctl","-j","monitors"]}[backend]
+    return parse_outputs(backend,run(command))
+
+
+def plan(backend, state, scale, rotation, hypr_format=""):
+    name = state["name"]
+    if not NAME.fullmatch(name) or not valid_scale(scale) or rotation not in ROTATIONS:
+        raise ValueError("invalid requested settings")
+    number = format(scale,".6g")
+    if backend == "kwin":
+        ident = state["id"]
+        if type(ident) is not int or ident < 0:
+            raise ValueError("invalid output id")
+        return [["kscreen-doctor",f"output.{ident}.scale.{number}",f"output.{ident}.rotation.{KWIN_ARG[rotation]}"]]
+    if backend in ("wayfire","labwc"):
+        return [["wlr-randr","--output",name,"--scale",number,"--transform",rotation]]
+    if backend == "niri":
+        return [["niri","msg","output",name,"scale",number],
+                ["niri","msg","output",name,"transform",rotation]]
+    if backend == "hyprland":
+        mode,position = state["mode"],state["position"]
+        if not re.fullmatch(r"[0-9]+x[0-9]+@[0-9]+(?:\.[0-9]+)?",mode) or not re.fullmatch(r"-?[0-9]+x-?[0-9]+",position):
+            raise ValueError("invalid current mode/position")
+        transform=ROTATIONS.index(rotation)
+        if hypr_format=="conf":
+            return [["hyprctl","keyword","monitor",f"{name},{mode},{position},{number},transform,{transform}"]]
+        if hypr_format=="lua":
+            # The expression contains only validated name, mode, position
+            # and numeric fields. No arbitrary Lua from the caller.
+            expr=f'hl.monitor({{ output = "{name}", mode = "{mode}", position = "{position}", scale = {number}, transform = {transform} }})'
+            return [["hyprctl","eval",expr]]
+        raise ValueError("Hyprland profile format must be lua or conf")
+    raise ValueError("unsupported backend")
+
+
+def apply_commands(commands):
+    for command in commands:
+        reply = run(command)
+        if command[0]=="hyprctl" and reply.strip()!="ok":
+            raise ValueError("Hyprland did not acknowledge output configuration")
+
+
+def single_output(backend,name):
+    states=current_outputs(backend)
+    if len(states)!=1 or states[0]["name"]!=name:
+        raise ValueError("apply requires exactly one active output, with the requested name")
+    return states[0]
+
+
+def check_identity(backend,original,state):
+    if state["name"]!=original["name"] or (backend=="kwin" and state["id"]!=original["id"]):
+        raise ValueError("output identity changed; manual recovery required")
+
+
+def verify(backend,original,scale,rotation):
+    for _ in range(4):
+        state=single_output(backend,original["name"])
+        check_identity(backend,original,state)
+        if abs(state["scale"]-scale)<0.015 and state["rotation"]==rotation:
+            if backend=="hyprland" and (state["mode"]!=original["mode"] or state["position"]!=original["position"]):
+                raise ValueError("mode/position changed unexpectedly")
+            return
+        time.sleep(.2)
+    raise ValueError("output change not confirmed")
+
+
+def managed_socket():
+    # Import only for writes. Existing sessions can use read-only commands.
+    sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+    from bridge import managed_session_request
+    if not managed_session_request("probe"):
+        raise ValueError("apply is restricted to a generated managed session")
+    return Path(os.environ["MARSHMALLOW_SESSION_CONTROL"])
+
+
+def open_output_lock(endpoint):
+    """Open only an owned, private regular lock file, never a symlink."""
+    fd=os.open(endpoint.parent/"output.lock",os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW|os.O_CLOEXEC|os.O_NONBLOCK,0o600)
+    try:
+        metadata=os.fstat(fd)
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid!=os.getuid() or metadata.st_nlink!=1 or metadata.st_mode&0o077:
+            raise ValueError("invalid output lock file")
+        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        return os.fdopen(fd,"r+")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def transact(backend,original,scale,rotation,hypr_format,confirm):
+    name=original["name"]
+    commands=plan(backend,original,scale,rotation,hypr_format)
+    restore=plan(backend,original,original["scale"],original["rotation"],hypr_format)
+    if scale==original["scale"] and rotation==original["rotation"]:
+        verify(backend,original,scale,rotation)
+        return True
+    if backend in ("wayfire","labwc"):
+        run(["wlr-randr","--dryrun",*commands[0][1:]])
+    changed=False
+    try:
+        changed=True
+        apply_commands(commands)
+        verify(backend,original,scale,rotation)
+        if confirm():
+            # The output may have changed while the confirmation was visible.
+            verify(backend,original,scale,rotation)
+            changed=False
+            return True
+        return False
+    finally:
+        if changed:
+            # Do not target a newly attached different output or guess an ID.
+            current=single_output(backend,name)
+            check_identity(backend,original,current)
+            apply_commands(restore)
+            verify(backend,original,original["scale"],original["rotation"])
+
+
+def read_confirmation(fd,timeout=15):
+    """A fixed deadline also bounds fragmented input and missing newlines."""
+    expires=time.monotonic()+timeout
+    data=bytearray()
+    while len(data)<32:
+        remaining=expires-time.monotonic()
+        if remaining<=0 or not select.select([fd],[],[],remaining)[0]:
+            return False
+        chunk=os.read(fd,32-len(data))
+        if not chunk:
+            return False
+        data.extend(chunk)
+        if b"\n" in data:
+            return bytes(data) in (b"KEEP\n",b"KEEP\r\n")
+    return False
+
+
+def confirm_tty():
+    fd=sys.stdin.fileno()
+    # Discard pre-existing keystrokes; confirmation must follow the prompt.
+    termios.tcflush(fd,termios.TCIFLUSH)
+    print("Type KEEP and press Enter within 15 seconds to retain the change.",flush=True)
+    return read_confirmation(fd)
+
+
+def main(argv=None):
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output")
+    parser.add_argument("--scale",type=float)
+    parser.add_argument("--rotation",choices=ROTATIONS)
+    parser.add_argument("--apply",action="store_true",help="apply then require TTY confirmation; default is preview")
+    args=parser.parse_args(argv)
+    try:
+        backend=os.environ.get("MARSHMALLOW_COMPOSITOR")
+        if os.environ.get("MARSHMALLOW_STANDALONE")!="1" or backend not in BACKENDS or not os.environ.get("WAYLAND_DISPLAY"):
+            raise ValueError("run inside a standalone Wayland session")
+        states=current_outputs(backend)
+        if not args.output:
+            if args.apply or args.scale is not None or args.rotation:
+                raise ValueError("an output name is required")
+            print(json.dumps({"backend":backend,"outputs":states},ensure_ascii=False,indent=2))
+            return 0
+        matches=[s for s in states if s["name"]==args.output]
+        if len(matches)!=1 or (args.scale is None and args.rotation is None):
+            raise ValueError("select an existing output and scale or rotation")
+        original=matches[0]
+        scale=original["scale"] if args.scale is None else args.scale
+        rotation=original["rotation"] if args.rotation is None else args.rotation
+        if args.scale is not None and (not valid_scale(scale) or not 1<=scale<=3):
+            raise ValueError("experimental scale range is 1 to 3")
+        hypr_format=os.environ.get("MARSHMALLOW_HYPRLAND_FORMAT","")
+        commands=plan(backend,original,scale,rotation,hypr_format)
+        if not args.apply:
+            print(json.dumps({"backend":backend,"original":original,"scale":scale,"rotation":rotation,
+                              "commands":commands,"canApply":len(states)==1},ensure_ascii=False,indent=2))
+            return 0
+        if not sys.stdin.isatty():
+            raise ValueError("interactive terminal required for safe confirmation")
+        endpoint=managed_socket()
+        with open_output_lock(endpoint):
+            # A competing tool may have changed scale/rotation since preview.
+            # Refuse rather than overwrite an unrequested attribute.
+            current=single_output(backend,args.output)
+            if current!=original:
+                raise ValueError("output changed before transaction; run again with current state")
+            if managed_socket()!=endpoint:
+                raise ValueError("managed session changed before transaction")
+            interrupted_once=False
+            def interrupted(*_):
+                nonlocal interrupted_once
+                if not interrupted_once:
+                    interrupted_once=True
+                    raise KeyboardInterrupt
+            previous={sig:signal.signal(sig,interrupted) for sig in (signal.SIGTERM,signal.SIGHUP,signal.SIGINT)}
+            try:
+                kept=transact(backend,current,scale,rotation,hypr_format,confirm_tty)
+            finally:
+                for sig,handler in previous.items():
+                    signal.signal(sig,handler)
+        print("Kept new output configuration." if kept else "Restored previous output configuration.")
+        return 0
+    except (OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError,KeyboardInterrupt) as error:
+        print("Output control failed; check the current state and use your recovery TTY if needed: "+str(error),file=sys.stderr)
+        return 1
+
+
+if __name__=="__main__":
+    sys.exit(main())

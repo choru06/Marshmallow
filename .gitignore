@@ -25,3 +25,4 @@ __pycache__/
 # Optional locally baked Qt shader pack
 /companion-shell/shaders/*.qsb
 /companion-shell/shaders/*.qsb.stamp
+/companion-shell/standalone/rust/target/

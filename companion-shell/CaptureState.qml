@@ -8,6 +8,10 @@ import Quickshell.Io
 Scope {
     id: capture
     property bool available: false
+    property bool standaloneMode: false
+    property string outputName: ""
+    property string captureOutput: ""
+    readonly property var supportedModes: standaloneMode ? ["full", "current", "region"] : ["full", "current", "region", "window"]
     property string mode: "full"
     property int delaySeconds: 0
     property bool includePointer: false
@@ -72,14 +76,21 @@ Scope {
     }
 
     function start(selectedMode, seconds, pointer) {
+        return startForOutput(selectedMode, seconds, pointer, outputName);
+    }
+    function startForOutput(selectedMode, seconds, pointer, selectedOutput) {
         if (busy || opening) return false;
         if (!available) {
-            errorMessage = "Spectacle을 설치한 뒤 다시 시도하세요.";
+            errorMessage = standaloneMode ? "grim과 slurp를 설치한 뒤 다시 시도하세요." : "Spectacle을 설치한 뒤 다시 시도하세요.";
             return false;
         }
-        if (!["full", "current", "region", "window"].includes(selectedMode)
+        if (!supportedModes.includes(selectedMode)
                 || ![0, 3, 5].includes(seconds) || typeof pointer !== "boolean") {
             errorMessage = "캡처 설정을 다시 선택하세요.";
+            return false;
+        }
+        if (standaloneMode && selectedMode === "current" && (typeof selectedOutput !== "string" || !selectedOutput || selectedOutput.length > 128 || /[\x00-\x1f\x7f]/.test(selectedOutput))) {
+            errorMessage = "캡처할 화면을 확인할 수 없습니다.";
             return false;
         }
         // Another output's window arrangement or notification hand-off must not
@@ -89,6 +100,8 @@ Scope {
             return false;
         }
         mode = selectedMode;
+        // Freeze the panel output at the user gesture, not the current pointer or focus.
+        captureOutput = standaloneMode && selectedMode === "current" ? selectedOutput : "";
         delaySeconds = seconds;
         includePointer = pointer;
         errorMessage = "";
@@ -136,7 +149,8 @@ Scope {
         worker.outputDone = false;
         worker.exitDone = false;
         worker.ticket = serial;
-        worker.command = ["python3", helper, "capture", mode, includePointer ? "true" : "false"];
+        worker.command = standaloneMode ? ["python3", helper, "capture-wayland", mode, includePointer ? "true" : "false", captureOutput]
+            : ["python3", helper, "capture", mode, includePointer ? "true" : "false"];
         worker.running = true;
         launchCheck.restart();
         deadline.restart();

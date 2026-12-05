@@ -144,6 +144,23 @@ QtObject {
 
 
 class CaptureStateTests(CaptureFixture):
+    def test_standalone_panel_output_is_frozen_during_delay(self):
+        self.state.setProperty("standaloneMode", True)
+        self.state.setProperty("outputName", "DP-1")
+        self.assertTrue(call(self.state, "startForOutput", "current", 3, False, "DP-2"))
+        self.state.setProperty("outputName", "HDMI-A-1")
+        self.timer("captureCountdown")
+        self.timer("captureSettle")
+        self.assertEqual(variant(self.worker.property("command"))[-4:], ["capture-wayland", "current", "false", "DP-2"])
+        self.complete()
+
+    def test_unknown_standalone_output_does_not_hide_surfaces(self):
+        self.state.setProperty("standaloneMode", True)
+        for output in ("", "DP-1\nDP-2", "x" * 129):
+            self.assertFalse(call(self.state, "startForOutput", "current", 0, False, output))
+        self.assertEqual(self.hide_count, 0)
+        self.assertEqual(self.worker.property("starts"), 0)
+
     def test_current_monitor_starts_capture(self):
         self.start_capture("current")
         self.assertEqual(variant(self.worker.property("command"))[-3:], ["capture", "current", "false"])

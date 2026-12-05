@@ -32,6 +32,28 @@ QtObject {
     readonly property bool micMuted: sourceReady ? source.audio.muted === true
         : !!(snapshot && snapshot.mic && snapshot.mic.available && snapshot.mic.muted)
 
+    // Native audio writes. Return expected state, not a server acknowledgement.
+    function requestSound(verb, argument) {
+        if (!sinkReady) return null;
+        const node = sink;
+        let level = Math.round(node.audio.volume * 100);
+        let mute = node.audio.muted === true;
+        if (verb === "volume" && /^[0-9]{1,3}$/.test(String(argument)) && Number(argument) <= 100)
+            level = Number(argument);
+        else if (verb === "sound" && argument === "up") level = Math.min(100, level + 5);
+        else if (verb === "sound" && argument === "down") level = Math.max(0, Math.min(100, level - 5));
+        else if (verb === "sound" && argument === "mute") mute = !mute;
+        else return null;
+        if (verb === "sound" && argument === "mute") node.audio.muted = mute;
+        else node.audio.volume = level / 100;
+        return {id:node.id, level:level, muted:mute};
+    }
+    function soundObservation(expected) {
+        if (!sinkReady || !expected || sink.id !== expected.id) return null;
+        const current = {value:Math.round(sink.audio.volume * 100),muted:sink.audio.muted === true};
+        return {matches:current.value === expected.level && current.muted === expected.muted,value:{sound:current}};
+    }
+
     function selectSink(id) {
         const node = outputNodes.find(output => output.id === id);
         if (!node || !Pipewire.ready) return false;

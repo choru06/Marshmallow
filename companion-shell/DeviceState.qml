@@ -9,6 +9,31 @@ Scope {
     id: state
     property string helper: Quickshell.shellPath("bridge.py")
     property var value: null
+    property var eventFields: ({})
+    property bool standaloneMode: false
+    readonly property var displayValue: {
+        if (value === null && Object.keys(eventFields).length === 0) return null;
+        const merged = Object.assign({}, value || {}, eventFields);
+        // Power profile support is live-only; a completed write cannot keep
+        // controls visible after the daemon or profile service disappears.
+        if (!Object.prototype.hasOwnProperty.call(eventFields, "powerProfiles")) {
+            delete merged.powerProfiles; delete merged.powerProfile;
+        }
+        return merged;
+    }
+    readonly property var liveRadios: ["wifi", "bluetooth", "sound"].filter(key => Object.keys(eventFields).includes(key))
+    property var previousLiveRadios: []
+    onLiveRadiosChanged: {
+        const lost = previousLiveRadios.some(key => !liveRadios.includes(key));
+        previousLiveRadios = liveRadios.slice();
+        if (lost) {
+            // An in-flight reduced read cannot satisfy a full fallback read.
+            revision++;
+            pending = true;
+            pendingFull = true;
+            Qt.callLater(pump);
+        }
+    }
     property bool stale: false
     property string message: ""
     property var viewers: []
@@ -42,6 +67,8 @@ Scope {
     }
     readonly property var onDemandFields: ["mic", "sinks", "defaultSink", "wifiList", "btDevices"]
     readonly property var snapshotFields: ({
+        powerProfile: item => ["power-saver","balanced","performance"].includes(item),
+        powerProfiles: item => Array.isArray(item) && item.every(profile => ["power-saver","balanced","performance"].includes(profile)),
         wifi: item => item === null || (object(item) && typeof item.enabled === "boolean"
             && typeof item.name === "string" && (item.blocked === undefined || typeof item.blocked === "boolean")),
         wifiList: item => Array.isArray(item) && item.every(profile => object(profile)
@@ -60,7 +87,21 @@ Scope {
             && Number.isInteger(sink.id) && sink.id > 0 && typeof sink.name === "string"),
         defaultSink: item => item === null || (Number.isInteger(item) && item > 0)
     })
+    function plainSnapshot(snapshot) {
+        if (!object(snapshot)) return snapshot;
+        const result = {};
+        for (const key of Object.keys(snapshot)) {
+            const item = snapshot[key];
+            if (item === undefined) result[key] = undefined;
+            else {
+                try { result[key] = JSON.parse(JSON.stringify(item)); }
+                catch (_) { result[key] = undefined; }
+            }
+        }
+        return result;
+    }
     function validSnapshot(snapshot, full) {
+        snapshot = plainSnapshot(snapshot);
         if (!object(snapshot)) return false;
         const required = full ? ["wifi", "dnd", "bluetooth", "notifier", "brightness", "sound"] : ["wifi", "dnd"];
         const owns = key => Object.prototype.hasOwnProperty.call(snapshot, key);
@@ -71,12 +112,14 @@ Scope {
             Object.prototype.hasOwnProperty.call(snapshotFields, key) && snapshotFields[key](snapshot[key]));
     }
     function validPartial(snapshot) {
+        snapshot = plainSnapshot(snapshot);
         if (!object(snapshot)) return false;
         const keys = Object.keys(snapshot);
         return keys.length > 0 && keys.every(key => Object.prototype.hasOwnProperty.call(snapshotFields, key)
             && snapshotFields[key](snapshot[key]));
     }
     function accept(snapshot, full) {
+        snapshot = plainSnapshot(snapshot);
         const next = Object.assign({}, full ? {} : value || {});
         // Keep forward compatibility without copying unexpected helper keys
         // (including __proto__) into the shared state.
@@ -99,6 +142,8 @@ Scope {
     }
     function refresh(full) {
         const needFull = full === true || value === null || stale;
+        // Native notification and Wi-Fi events already own idle glance fields.
+        if (standaloneMode && !needFull && liveRadios.includes("wifi") && !pending && !activeRead && !mutationBusy) return;
         // A current full read also satisfies another screen opening its controls.
         // A glance cannot satisfy that request, so remember the full follow-up.
         if (activeRead && reader.generation === revision && !mutationBusy
@@ -115,7 +160,9 @@ Scope {
         activeRead = reader.ticket;
         pending = false;
         pendingFull = false;
-        reader.start(["python3", helper, reader.full ? "status" : "glance"]);
+        const verb = reader.full ? "status" : "glance";
+        // Live fields are overlaid independently, not written into an in-flight mutation.
+        reader.start(["python3", helper, liveRadios.length ? verb + "-live" : verb].concat(liveRadios));
     }
     function finishRead(ticket, result) {
         if (activeRead !== ticket || ticket === 0) return;
