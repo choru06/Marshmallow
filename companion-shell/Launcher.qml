@@ -230,7 +230,8 @@ ColumnLayout {
     readonly property bool browsing: category === "" && !searching
     readonly property bool hasBrightness: !!stateModel.device && typeof stateModel.device.brightness === "number"
         && Number.isFinite(stateModel.device.brightness)
-    readonly property var settingFeatures: ({captureReady: stateModel.captureReady === true, brightness: hasBrightness})
+    readonly property var settingFeatures: ({captureReady: stateModel.captureReady === true, brightness: hasBrightness,
+        modules: stateModel.standaloneMode === true || !Array.isArray(stateModel.modules) ? [] : stateModel.modules})
     // The scene reads devices only while a page showing them is open, so the
     // first search asks once whether there is a brightness control at all.
     function readCapabilities() {
@@ -241,6 +242,8 @@ ColumnLayout {
     onSearchingChanged: readCapabilities()
     // Opening a settings result only navigates; it never changes a setting.
     function openSetting(entry) {
+        // A result can outlive its capability until the next model update.
+        if (!Logic.settingAllowed(entry, settingFeatures)) return;
         const scene = stateModel;
         const target = Logic.settingFocusTarget(entry);
         const customize = !!entry.section && typeof scene.openCustomization === "function";

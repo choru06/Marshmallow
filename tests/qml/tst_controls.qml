@@ -260,7 +260,8 @@ Item {
             compare(scene.page, "tips", "help remains available after onboarding");
         }
         function test_system_settings_shortcuts_have_visible_names_and_fit_narrow_layouts() {
-            scene.modules = ["kcm_kscreen", "kcm_networkmanagement", "kcm_pulseaudio", "kcm_bluetooth"];
+            scene.modules = ["kcm_kscreen", "kcm_networkmanagement", "kcm_pulseaudio", "kcm_bluetooth",
+                "kcm_keys", "kcm_keyboard", "kcm_mouse", "kcm_touchpad"];
             verify(!findChild(controls, "kcm_kscreen").visible, "device settings start folded away");
             controls.infoExpanded = true;
             for (const width of [300, 240]) {
@@ -281,6 +282,28 @@ Item {
             verify(button("kcm_kscreen").visible);
             verify(!findChild(controls, "kcm_networkmanagement").visible,
                    "unavailable system modules are not offered");
+        }
+        function test_input_settings_focus_and_activation_are_separate() {
+            controls.height = 260;
+            scene.modules = ["kcm_keys", "kcm_keyboard", "kcm_mouse", "kcm_touchpad"];
+            for (const module of scene.modules) {
+                verify(controls.focusControl(module));
+                const item = findChild(controls, module);
+                verify(item.activeFocus);
+                compare(scene.actions.length, 0);
+                keyClick(Qt.Key_Return);
+                compare(scene.actions.length, 1);
+                compare(scene.actions[0], {action:"settings", value:module});
+                scene.actions = [];
+            }
+            scene.modules = ["kcm_keys"];
+            verify(!controls.focusControl("kcm_touchpad"));
+            controls.openModule("kcm_touchpad");
+            controls.openModule("arbitrary");
+            compare(scene.actions.length, 0);
+            scene.standaloneMode = true;
+            verify(!controls.hasSystemPages);
+            verify(!controls.focusControl("kcm_keys"));
         }
         function test_radio_power_and_drawers_have_separate_targets() {
             scene.device = {wifi: {enabled: false, blocked: true}, bluetooth: {enabled: true}};

@@ -344,7 +344,9 @@ Item {
     }
     // System Settings modules offered by name, when installed.
     readonly property var systemPages: [["kcm_kscreen", "화면", "display"], ["kcm_networkmanagement", "인터넷", "wifi"],
-                                        ["kcm_pulseaudio", "소리", "audio-volume-high"], ["kcm_bluetooth", "블루투스", "bluetooth"]]
+                                        ["kcm_pulseaudio", "소리", "audio-volume-high"], ["kcm_bluetooth", "블루투스", "bluetooth"],
+                                        ["kcm_keys", "시스템 단축키", "input-keyboard"], ["kcm_keyboard", "키보드", "input-keyboard"],
+                                        ["kcm_mouse", "마우스", "configure"], ["kcm_touchpad", "터치패드", "configure"]]
     readonly property bool hasSystemPages: systemPages.some(page => modules.includes(page[0]))
     implicitHeight: contents.implicitHeight + (sessionFooter.visible ? sessionFooter.height + 8 : 0)
     // Cards follow the roundness setting like every Group on this sheet.
@@ -367,6 +369,7 @@ Item {
     function clock(seconds) { return Format.countdown(seconds); }
 
     function openModule(module) {
+        if (!modules.includes(module) || !systemPages.some(page => page[0] === module)) return;
         if (typeof stateModel.openModule === "function") {
             stateModel.openModule(module);
         } else {

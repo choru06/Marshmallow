@@ -24,7 +24,7 @@ SECOND = "0_{22222222-2222-2222-2222-222222222222}"
 class BridgeProtocolTests(unittest.TestCase):
     def test_standalone_rejects_plasma_actions_before_external_calls(self):
         actions = [["windows"], ["home", ""], ["activate", FIRST], ["close", FIRST],
-                   ["settings", "kcm_kscreen"], ["shortcut", "Overview"],
+                   *[["settings", module] for module in bridge.SETTINGS_MODULES], ["shortcut", "Overview"],
                    ["notifier", "shell"], ["notifier", "plasma"], ["dnd", "on"], ["dnd", "off"]]
         for backend in ("kwin", "wayfire", "labwc", "hyprland", "niri", "ext-toplevel"):
             env = {"MARSHMALLOW_STANDALONE": "1", "MARSHMALLOW_COMPOSITOR": backend}
@@ -268,8 +268,9 @@ class BridgeProtocolTests(unittest.TestCase):
             output.assert_not_called()
 
     def test_settings_launches_only_known_modules_without_waiting_for_the_window(self):
-        with patch.object(bridge.subprocess, "Popen") as launch:
-            for module in ("kcm_networkmanagement", "kcm_bluetooth"):
+        with patch.object(bridge, "settings_modules", return_value=list(bridge.SETTINGS_MODULES)), \
+                patch.object(bridge.subprocess, "Popen") as launch:
+            for module in bridge.SETTINGS_MODULES:
                 self.assertIsNone(bridge.main(["settings", module]))
                 launch.assert_called_with(["systemsettings", module], stdin=subprocess.DEVNULL,
                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -278,6 +279,42 @@ class BridgeProtocolTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 bridge.main(["settings", "--help"])
             launch.assert_not_called()
+
+    def test_input_settings_are_discovered_and_rechecked_before_launch(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            apps = root / "applications"
+            apps.mkdir()
+            modules = ("kcm_keys", "kcm_keyboard", "kcm_mouse", "kcm_touchpad")
+            for name in (*modules, "arbitrary"):
+                (apps / (name + ".desktop")).touch()
+            with patch.dict(os.environ, {"XDG_DATA_DIRS": temp}, clear=True), \
+                    patch.object(bridge.shutil, "which", return_value="/usr/bin/systemsettings"), \
+                    patch.object(bridge, "shortcut_names", return_value=[]), \
+                    patch.object(bridge, "pairing_available", return_value=False), \
+                    patch.object(bridge.subprocess, "Popen") as launch:
+                self.assertEqual(bridge.capabilities()["modules"], list(modules))
+                for name in modules:
+                    self.assertIsNone(bridge.main(["settings", name]))
+                    launch.assert_called_with(["systemsettings", name], stdin=subprocess.DEVNULL,
+                                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                              start_new_session=True)
+                launch.reset_mock()
+                (apps / "kcm_touchpad.desktop").unlink()
+                self.assertNotIn("kcm_touchpad", bridge.capabilities()["modules"])
+                with self.assertRaises(bridge.BridgeError) as error:
+                    bridge.main(["settings", "kcm_touchpad"])
+                self.assertEqual(error.exception.code, "settings-unavailable")
+                with self.assertRaises(ValueError):
+                    bridge.main(["settings", "arbitrary"])
+                launch.assert_not_called()
+            with patch.dict(os.environ, {"XDG_DATA_DIRS": temp}, clear=True), \
+                    patch.object(bridge.shutil, "which", return_value=None), \
+                    patch.object(bridge.subprocess, "Popen") as launch:
+                self.assertEqual(bridge.settings_modules(), [])
+                with self.assertRaises(bridge.BridgeError):
+                    bridge.main(["settings", "kcm_keys"])
+                launch.assert_not_called()
 
     def reply(self, payload):
         with patch.object(bridge, "output", return_value=json.dumps(payload)):
