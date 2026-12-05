@@ -156,6 +156,74 @@ Rectangle {
                 ? "선택한 재생기를 계속 표시하고 있습니다." : "재생 중인 앱을 자동으로 선택합니다."
             onClicked: card.playback.togglePlayerSelection()
         }
+        GridLayout {
+            id: queueControls
+            Layout.fillWidth: true
+            visible: shuffleButton.visible || repeatButton.visible
+            columns: content.width < 300 || card.theme.typeScale.control > 18 ? 1 : 2
+            columnSpacing: 8
+            rowSpacing: 4
+            // Capture the player revision and observed setting at press, so a
+            // player switch/restart or external change cannot redirect a tap.
+            component QueueButton: TouchButton {
+                required property var observed
+                property int pressedRevision: -1
+                property var pressedValue: null
+                property var pressedPlayback: null
+                theme: card.theme
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                baseHeight: 48
+                onPressed: {
+                    pressedRevision = card.playback.playerRevision;
+                    pressedValue = observed;
+                    pressedPlayback = card.playback;
+                }
+                onCanceled: resetPress()
+                function resetPress() {
+                    pressedRevision = -1;
+                    pressedValue = null;
+                    pressedPlayback = null;
+                }
+                function applyChange(method) {
+                    const hasPress = pressedRevision !== -1;
+                    const revision = hasPress ? pressedRevision : card.playback.playerRevision;
+                    const value = hasPress ? pressedValue : observed;
+                    const same = !hasPress || pressedPlayback === card.playback;
+                    resetPress();
+                    if (same && typeof card.playback[method] === "function")
+                        card.playback[method](revision, value);
+                }
+            }
+            QueueButton {
+                id: shuffleButton
+                objectName: "mediaCardShuffle"
+                observed: card.playback.shuffleValue
+                visible: card.present && typeof observed === "boolean"
+                    && typeof card.playback.changeShuffle === "function"
+                accent: observed === true
+                text: observed === true ? "셔플 켜짐" : "셔플 꺼짐"
+                label: "셔플"
+                Accessible.role: Accessible.CheckBox
+                Accessible.checkable: true
+                Accessible.checked: observed === true
+                Accessible.description: text
+                onClicked: applyChange("changeShuffle")
+            }
+            QueueButton {
+                id: repeatButton
+                objectName: "mediaCardRepeat"
+                observed: card.playback.loopMode
+                visible: card.present && ["none", "playlist", "track"].includes(observed)
+                    && typeof card.playback.changeLoop === "function"
+                accent: observed === "playlist" || observed === "track"
+                text: observed === "playlist" ? "전체 반복" : observed === "track" ? "한 곡 반복" : "반복 꺼짐"
+                label: "반복 재생: " + text
+                Accessible.description: observed === "none" ? "전체 반복으로 변경" : observed === "playlist"
+                    ? "한 곡 반복으로 변경" : "반복 끄기"
+                onClicked: applyChange("changeLoop")
+            }
+        }
         MediaSeekBar {
             objectName: "mediaCardSeek"
             theme: card.theme
