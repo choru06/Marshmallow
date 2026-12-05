@@ -288,6 +288,44 @@ class QmlTests(unittest.TestCase):
         self.click("discardNote")
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_notes_document_exchange_preserves_draft_and_revision(self):
+        from PySide6.QtCore import QUrl
+        self.load("notes")
+        first = self.host.saveNote("", 0, "saved", "original")["value"]
+        self.shortcut(Qt.Key.Key_F)
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        QTest.qWait(50)
+        self.click("openNotesBackup")
+        self.assertTrue(self.item("importNoteDocument").property("visible"))
+        self.click("cancelButton")
+        self.click("note_" + first["id"])
+        export = self.item("exportNoteDocument")
+        self.assertTrue(export.property("enabled"))
+        body = self.item("noteBody")
+        body.setProperty("text", "draft")
+        self.assertFalse(export.property("enabled"))
+        path = Path(self.notes_temp.name) / "external.md"
+        path.write_text("# Heading", encoding="utf-8")
+        imported = self.host.importNoteDocument(QUrl.fromLocalFile(str(path)))
+        self.assertTrue(imported["ok"])
+        self.assertEqual(imported["value"]["title"], "external")
+        self.assertEqual(body.property("text"), "draft")
+        self.assertTrue(self.window.property("dirty"))
+        self.assertEqual(self.window.property("noteId"), first["id"])
+        self.click("discardNote")
+        self.assertTrue(export.property("enabled"))
+        target = Path(self.notes_temp.name) / "saved.txt"
+        url = QUrl.fromLocalFile(str(target))
+        self.assertTrue(self.host.exportNoteDocument(url, first["id"], 1)["ok"])
+        self.assertEqual(target.read_text(encoding="utf-8"), "saved\n\noriginal")
+        self.assertFalse(self.host.exportNoteDocument(url, first["id"], 1)["ok"])
+        self.host.saveNote(first["id"], 1, "new", "updated")
+        stale = Path(self.notes_temp.name) / "stale.txt"
+        self.assertFalse(self.host.exportNoteDocument(QUrl.fromLocalFile(str(stale)), first["id"], 1)["ok"])
+        self.assertFalse(stale.exists())
+        self.assertFalse(self.host.importNoteDocument(QUrl("https://example.invalid/note.md"))["ok"])
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_notes_sort_pin_and_draft_protection(self):
         self.load("notes")
         first = self.host.saveNote("", 0, "Zulu", "shared")["value"]["id"]

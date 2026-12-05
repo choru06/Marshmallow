@@ -28,6 +28,7 @@ MallowWindow {
     property string pendingId: ""
     readonly property bool dialogOpen: switchDialog.visible || closeDialog.visible || trashDialog.visible
         || backupDialog.visible || exportDialog.visible || importDialog.visible
+        || exportDocumentDialog.visible || importDocumentDialog.visible
     readonly property bool composing: titleField.inputMethodComposing || editor.inputMethodComposing
     readonly property bool dirty: selected && !noteTrashed &&
         (composing || titleField.text !== originalTitle || editor.text !== originalBody)
@@ -168,6 +169,30 @@ MallowWindow {
         // Refresh only the list. Even a dirty editor keeps its identity and text.
         refresh()
     }
+    function beginDocumentExport() {
+        if (!selected || !noteId || dirty || composing) return
+        exportDocumentDialog.targetId = noteId
+        exportDocumentDialog.targetRevision = revision
+        exportDocumentDialog.open()
+    }
+    function exportDocument(url, id, expectedRevision) {
+        if (!selected || dirty || composing || noteId !== id || revision !== expectedRevision) {
+            statusText = qsTr("메모가 변경되었습니다. 저장 후 다시 내보내세요.")
+            return
+        }
+        const result = host.exportNoteDocument(url, id, expectedRevision)
+        statusText = result.ok ? qsTr("메모 파일을 저장했습니다.") : result.error
+    }
+    function importDocument(url) {
+        const result = host.importNoteDocument(url)
+        if (!result.ok) {
+            statusText = result.error
+            return
+        }
+        // Import as a separate saved note without navigating away from a draft.
+        refresh()
+        statusText = qsTr("새 메모로 가져왔습니다. 메모 탭에서 찾을 수 있습니다.")
+    }
     function setPin(pinned) {
         if (!selected || !noteId || noteTrashed || dirty || composing) return
         const result = host.pinNote(noteId, revision, pinned)
@@ -276,7 +301,7 @@ MallowWindow {
         anchors.centerIn: parent
         width: Math.min(420, parent.width - 32)
         theme: root.theme
-        title: qsTr("메모 백업 및 복원")
+        title: qsTr("메모 파일 및 백업")
         message: qsTr("저장된 메모와 휴지통을 평문 JSON 파일로 내보냅니다. 미저장 초안은 포함하지 않습니다. 가져올 때 기존 메모는 덮어쓰지 않습니다. 백업은 안전한 장소에 보관하세요.")
         confirmationText: qsTr("백업 파일 저장")
         cancelText: qsTr("닫기")
@@ -297,6 +322,16 @@ MallowWindow {
                     Qt.callLater(() => importDialog.open())
                 }
             }
+            MallowButton {
+                objectName: "importNoteDocument"
+                theme: root.theme
+                text: qsTr("TXT·Markdown 가져오기")
+                Layout.fillWidth: true
+                onClicked: {
+                    backupDialog.close()
+                    Qt.callLater(() => importDocumentDialog.open())
+                }
+            }
         }
         onAccepted: Qt.callLater(() => exportDialog.open())
     }
@@ -314,6 +349,24 @@ MallowWindow {
         fileMode: NativeDialogs.FileDialog.OpenFile
         nameFilters: [qsTr("JSON 파일 (*.json)")]
         onAccepted: root.importBackup(selectedFile)
+    }
+
+    NativeDialogs.FileDialog {
+        id: exportDocumentDialog
+        property string targetId: ""
+        property double targetRevision: 0
+        title: qsTr("메모 파일 저장 (평문)")
+        fileMode: NativeDialogs.FileDialog.SaveFile
+        nameFilters: [qsTr("텍스트 (*.txt)"), qsTr("Markdown (*.md *.markdown)")]
+        defaultSuffix: selectedNameFilter.index === 1 ? "md" : "txt"
+        onAccepted: root.exportDocument(selectedFile, targetId, targetRevision)
+    }
+    NativeDialogs.FileDialog {
+        id: importDocumentDialog
+        title: qsTr("새 메모로 가져올 문서 선택")
+        fileMode: NativeDialogs.FileDialog.OpenFile
+        nameFilters: [qsTr("텍스트 및 Markdown (*.txt *.md *.markdown)")]
+        onAccepted: root.importDocument(selectedFile)
     }
 
     Shortcut {
@@ -634,14 +687,28 @@ MallowWindow {
                             Layout.fillWidth: true
                             onClicked: root.save(true)
                         }
-                        MallowButton {
-                            theme: root.theme
-                            objectName: "pinNote"
-                            visible: root.selected && root.noteId.length > 0 && !root.noteTrashed
-                            enabled: root.host.notesAvailable && !root.dirty && !root.composing
-                            text: root.notePinned ? qsTr("고정 해제") : qsTr("메모 고정")
+                        RowLayout {
+                            visible: root.selected && root.noteId.length > 0
                             Layout.fillWidth: true
-                            onClicked: root.setPin(!root.notePinned)
+                            spacing: 8
+                            MallowButton {
+                                theme: root.theme
+                                objectName: "pinNote"
+                                visible: !root.noteTrashed
+                                enabled: root.host.notesAvailable && !root.dirty && !root.composing
+                                text: root.notePinned ? qsTr("고정 해제") : qsTr("메모 고정")
+                                Layout.fillWidth: true
+                                onClicked: root.setPin(!root.notePinned)
+                            }
+                            MallowButton {
+                                theme: root.theme
+                                objectName: "exportNoteDocument"
+                                text: qsTr("내보내기")
+                                Accessible.name: qsTr("저장된 메모를 TXT 또는 Markdown으로 내보내기")
+                                enabled: root.host.notesAvailable && !root.dirty && !root.composing
+                                Layout.fillWidth: true
+                                onClicked: root.beginDocumentExport()
+                            }
                         }
                         MallowButton {
                             theme: root.theme
