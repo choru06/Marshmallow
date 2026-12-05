@@ -264,11 +264,15 @@ Item {
     readonly property var powerOptions: powerState
         ? [["power-saver", "절전"], ["balanced", "균형"], ["performance", "성능"]].filter(option => powerState.profiles.includes(option[0]))
         : []
-    readonly property bool powerBusy: !devicePower && !!extras && extras.powerBusy === true
+    readonly property bool powerBusy: stateModel.powerProfileBusy === true || (!!extras && extras.powerBusy === true)
+    readonly property string powerMessage: devicePower
+        ? String(stateModel.deviceState && stateModel.deviceState.powerProfileMessage || "")
+        : String(extras && extras.powerMessage || stateModel.deviceState && stateModel.deviceState.powerProfileMessage || "")
     function choosePower(name) {
-        if (!powerState || !powerState.profiles.includes(name) || powerState.active === name) return;
-        if (devicePower) stateModel.runAction("power-profile", name);
-        else if (extras) extras.choosePower(name);
+        if (powerBusy || !powerState || !powerState.profiles.includes(name) || powerState.active === name) return false;
+        if (devicePower) return stateModel.runAction("power-profile", name);
+        if (extras) return extras.choosePower(name);
+        return false;
     }
     // The helper reads profiles only while someone is looking at them.
     property var watchedExtras: null
@@ -1972,7 +1976,7 @@ Item {
             Group {
                 objectName: "powerAndAwake"
                 theme: controls.theme
-                visible: controls.powerOptions.length > 0 || controls.keepAwakeAvailable
+                visible: controls.powerOptions.length > 0 || controls.keepAwakeAvailable || controls.powerMessage !== ""
                 ColumnLayout {
                     Layout.fillWidth: true
                     Layout.margins: 12
@@ -2001,6 +2005,13 @@ Item {
                             enabled: !controls.powerBusy
                             onChosen: value => controls.choosePower(value)
                         }
+                    }
+                    ToolLabel {
+                        objectName: "powerModeStatus"
+                        theme: controls.theme
+                        visible: (controls.powerOptions.length > 0 && controls.powerBusy) || controls.powerMessage !== ""
+                        text: controls.powerBusy ? qsTr("전원 모드 작업 중…") : controls.powerMessage
+                        Accessible.role: Accessible.AlertMessage
                     }
                     ColumnLayout {
                         objectName: "keepAwakeRow"

@@ -276,6 +276,46 @@ Item {
             compare(worker.sentSignals[0], 15);
             stop(worker);
         }
+        function test_power_provider_reopening_drops_old_reply_and_checks_requested_value() {
+            const request = process("powerRequest");
+            const worker = findChild(request,"bridgeWorker");
+            function finish(value) {
+                verify(worker.running);
+                worker.stdout.text = JSON.stringify({ok:true,value:value});
+                worker.stdout.streamFinished();
+                worker.running = false;
+                worker.exited(0,0);
+                tryVerify(() => !request.running || request.epoch === extras.powerEpoch);
+            }
+            extras.watchPower(first,true);
+            verify(request.running);
+            const previous = request.epoch;
+            extras.watchPower(first,false);
+            compare(extras.power,null);
+            extras.watchPower(second,true);
+            verify(extras.powerEpoch !== previous);
+            verify(!extras.choosePower("power-saver"));
+            finish({profiles:["balanced","power-saver"],active:"balanced"});
+            tryVerify(() => request.running && request.epoch === extras.powerEpoch);
+            compare(extras.power,null);
+            finish({profiles:["balanced","power-saver"],active:"balanced"});
+            tryVerify(() => !request.running);
+            compare(extras.power.active,"balanced");
+            verify(extras.choosePower("power-saver"));
+            verify(!extras.choosePower("power-saver"));
+            finish({profiles:["balanced","power-saver"],active:"balanced"});
+            tryVerify(() => !request.running);
+            compare(extras.power.active,"balanced");
+            verify(extras.powerMessage.includes("확인하지 못했습니다"));
+            verify(extras.choosePower("power-saver"));
+            finish({profiles:["balanced","power-saver"],active:"power-saver"});
+            tryVerify(() => !request.running);
+            compare(extras.power.active,"power-saver");
+            verify(extras.powerMessage.includes("변경했습니다"));
+            extras.watchPower(second,false);
+            compare(extras.power,null);
+            verify(!extras.choosePower("balanced"));
+        }
         function test_shared_power_watch_and_reopen_during_stop() {
             const watcher = process("powerWatcher");
             extras.watchPower(first, true);
