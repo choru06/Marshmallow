@@ -48,7 +48,7 @@ QtObject {
         target = "";
         observedLoss = false;
         deadline.stop();
-        if (!worker.start(["python3", Quickshell.shellPath("session_extras.py"), "paste-key", key]))
+        if (!worker.start(["python3", "-B", Quickshell.shellPath("session_extras.py"), "paste-key", key]))
             message = "붙여넣기 도구를 실행하지 못했습니다.";
     }
     onAllowedChanged: if (!allowed) cancel("기록이 중지되어 붙여넣기를 취소했습니다.")

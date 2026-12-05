@@ -158,4 +158,7 @@ unset MARSHMALLOW_SURFACE_GLASS_SHADER
 if shader_ready surface-glass; then
     export MARSHMALLOW_SURFACE_GLASS_SHADER=1
 fi
+# Helpers must never write bytecode into the installed tree: the installer
+# treats any new file there as a local modification and refuses to update.
+export PYTHONDONTWRITEBYTECODE=1
 exec qs --no-duplicate --path "$base/shell.qml"

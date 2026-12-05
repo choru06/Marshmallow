@@ -115,5 +115,21 @@ class SessionExtrasTests(unittest.TestCase):
             stdin.buffer.read.assert_not_called()
 
 
+
+class InstalledTreeTests(unittest.TestCase):
+    def test_shell_never_launches_python_helpers_that_write_bytecode(self):
+        # A __pycache__ in the installed copy makes the installer refuse to update.
+        shell = Path(__file__).resolve().parents[1] / "companion-shell"
+        offenders = []
+        # session_extras.py imports a sibling module, so only its launches (and the
+        # other session-comfort helpers) can leave a cache without the flag.
+        for path in (shell / name for name in ("SessionExtras.qml", "ClipboardPasteGate.qml",
+                                               "PalettePicker.qml", "ImeState.qml")):
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                if '"python3"' in line and '"python3", "-B"' not in line and '"python3","-B"' not in line:
+                    offenders.append(f"{path.relative_to(shell)}:{number}")
+        self.assertEqual(offenders, [])
+        self.assertIn("export PYTHONDONTWRITEBYTECODE=1", (shell / "start.sh").read_text(encoding="utf-8"))
+
 if __name__ == "__main__":
     unittest.main()
