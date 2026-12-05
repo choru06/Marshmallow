@@ -564,7 +564,13 @@ Item {
         if (idleInhibit) {
             if (idleInhibit.phase === "starting") return "준비 중…";
             if (idleInhibit.phase === "stopping") return "끄는 중…";
-            if (idleInhibit.phase === "active") return idleInhibit.minutes + "분 동안 화면을 켜 둡니다";
+            if (idleInhibit.phase === "active") {
+                const remaining = idleInhibit.remainingMinutes;
+                if (idleInhibit.mode === "screen")
+                    return "화면 유휴 억제 · 약 " + remaining + "분 남음";
+                return remaining > 0 ? "시스템 유휴 억제 · 약 " + remaining + "분 남음"
+                    : "시스템 유휴 억제 · 해제 확인 중";
+            }
             return String(idleInhibit.message || "").includes("사용할 수 없") ? "이 기기에서는 사용할 수 없습니다"
                 : "화면이 저절로 꺼지지 않게 합니다";
         }
@@ -2741,10 +2747,11 @@ Item {
                         visible: controls.keepAwakeAvailable
                         Layout.fillWidth: true
                         spacing: 6
-                        RowLayout {
+                        ColumnLayout {
                             Layout.fillWidth: true
-                            spacing: 8
+                            spacing: 3
                             Text {
+                                Layout.fillWidth: true
                                 text: "화면 켜 두기"
                                 textFormat: Text.PlainText
                                 font.family: controls.theme.fontFamily
@@ -2759,8 +2766,8 @@ Item {
                                 Layout.fillWidth: true
                                 text: controls.keepAwakeStatus
                                 textFormat: Text.PlainText
-                                elide: Text.ElideRight
-                                horizontalAlignment: Text.AlignRight
+                                wrapMode: Text.Wrap
+                                Accessible.name: text
                                 font.family: controls.theme.fontFamily
                                 font.variableAxes: controls.theme.fontAxes(Font.Normal)
                                 font.pixelSize: controls.theme.typeScale.caption
