@@ -45,6 +45,7 @@ Item {
         property string page: "controls"
         property string actionMessage: ""
         property var actions: []
+        signal wifiOpenJoinFinished(bool ok, string message)
         function openPage(name) { page = name; }
         function openNotifications() {}
         function showDockFromControls(keyboard) { runAction("dock", keyboard); }
@@ -126,6 +127,10 @@ Item {
             findChild(controls, "controlsScroller").contentY = 0;
             controls.diagnosticRows = [];
             controls.diagnosticMessage = "";
+            // A saved-network or nearby join left pending by an earlier case
+            // would otherwise disable every Wi-Fi row in the next one.
+            controls.finishWifiConnect();
+            controls.nearbyJoining = "";
             scene.notify = null;
             scene.page = "controls";
             scene.actionMessage = "";
@@ -430,6 +435,78 @@ Item {
             scene.modules = ["kcm_networkmanagement"];
             verify(!hint.visible);
             verify(button("radioDrawerSettings").visible);
+        }
+        function test_nearby_wifi_scan_explicit_and_open_join() {
+            const open = {name: "Cafe", bssid: "00:11:22:33:44:55", signal: 78, open: true, active: false};
+            const secure = {name: "Home", bssid: "00:11:22:33:44:66", signal: 81, open: false, active: false};
+            scene.device = {wifi: {enabled: true, name: "", state: "disconnected"}, wifiList: []};
+            const request = findChild(controls, "nearbyWifiRequest");
+            const worker = findChild(request, "bridgeWorker");
+            activate("wifiSettings");
+            verify(!request.running, "opening saved networks must not scan");
+            activate("wifiNearbyScan");
+            verify(request.running);
+            compare(worker.command[worker.command.length - 1], "wifi-nearby");
+            worker.stdout.text = JSON.stringify({ok: true, value: {wifiNearby: [open, secure]}});
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(0, 0);
+            tryVerify(() => !request.running);
+            verify(!button("wifiNearby_" + secure.bssid).enabled, "no credential UI means no insecure fallback");
+            const item = activate("wifiNearby_" + open.bssid);
+            compare(scene.actions[1].action, "wifi-join-open");
+            compare(JSON.parse(scene.actions[1].value), {bssid: open.bssid, name: open.name});
+            compare(item.status, "연결 중…");
+            verify(!item.enabled);
+            scene.wifiOpenJoinFinished(true, "");
+            verify(controls.nearbyJoining === "");
+            compare(findChild(controls, "wifiNearbyMessage").text, "연결했습니다. 다시 검색하세요.");
+            // A join whose new profile still autoconnects is not reported as success.
+            activate("wifiNearbyScan");
+            worker.stdout.text = JSON.stringify({ok: true, value: {wifiNearby: [open, secure]}});
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(0, 0);
+            tryVerify(() => !request.running);
+            activate("wifiNearby_" + open.bssid);
+            compare(scene.actions[2].action, "wifi-join-open");
+            const warning = "연결했지만 자동 연결을 끄지 못했습니다. 인터넷 설정에서 이 네트워크의 자동 연결을 꺼 주세요.";
+            scene.wifiOpenJoinFinished(false, warning);
+            verify(controls.nearbyJoining === "");
+            compare(findChild(controls, "wifiNearbyMessage").text, warning);
+            activate("wifiNearbyScan");
+            worker.stdout.text = JSON.stringify({ok: true, value: {wifiNearby: [open]}});
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(0, 0);
+            tryVerify(() => !request.running);
+            activate("wifiNearby_" + open.bssid);
+            scene.wifiOpenJoinFinished(false, "");
+            compare(findChild(controls, "wifiNearbyMessage").text, "연결하지 못했습니다. 다시 검색하세요.");
+        }
+        function test_nearby_wifi_discards_late_results_and_rejects_malformed_rows() {
+            scene.device = {wifi: {enabled: true, name: "", state: "disconnected"}, wifiList: []};
+            activate("wifiSettings");
+            const request = findChild(controls, "nearbyWifiRequest");
+            const worker = findChild(request, "bridgeWorker");
+            const row = {name: "Cafe", bssid: "00:11:22:33:44:55", signal: 78, open: true, active: false};
+            activate("wifiNearbyScan");
+            activate("wifiSettings");
+            worker.stdout.text = JSON.stringify({ok: true, value: {wifiNearby: [row]}});
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(0, 0);
+            tryVerify(() => !request.running);
+            activate("wifiSettings");
+            verify(findChild(controls, "wifiNearby_" + row.bssid) === null);
+            activate("wifiNearbyScan");
+            worker.stdout.text = JSON.stringify({ok: true, value: {wifiNearby: [Object.assign({}, row, {signal: 101})]}});
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(0, 0);
+            tryVerify(() => !request.running);
+            verify(findChild(controls, "wifiNearbyMessage").text.includes("다시 시도"));
+            verify(findChild(controls, "wifiNearby_" + row.bssid) === null);
         }
         function test_cached_radio_rows_switch_devices_and_close_with_controls() {
             const address = "00:11:22:AA:BB:CC";

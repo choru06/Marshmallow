@@ -188,6 +188,7 @@ Scope {
     ClipboardPasteGate {
         id: pasteGate
         allowed: !!scene.sessionExtras && scene.sessionExtras.automaticPaste && scene.sessionExtras.recording
+        eligibleValues: scene.sessionExtras ? scene.sessionExtras.history : []
         activeKey: scene.taskMonitor ? String(scene.taskMonitor.activeKey || "") : ""
         shellFocused: scene.shellFocused || scene.shellHeld
         onMessageChanged: if (message) scene.showNotice(message)
@@ -413,7 +414,7 @@ Scope {
                                          : !!device && !!device.dnd && device.dnd.enabled === true
     // Device, network and audio verbs: each keeps the control center open and
     // hands its (possibly partial) answer to DeviceState for every output.
-    readonly property var deviceVerbs: ["sound", "volume", "brightness", "wifi", "bluetooth", "dnd", "mic", "mic-volume", "set-sink", "sinks", "wifi-list", "wifi-connect", "bt-list", "bt-connect", "bt-disconnect", "power-profile"]
+    readonly property var deviceVerbs: ["sound", "volume", "brightness", "wifi", "bluetooth", "dnd", "mic", "mic-volume", "set-sink", "sinks", "wifi-list", "wifi-connect", "wifi-join-open", "bt-list", "bt-connect", "bt-disconnect", "power-profile"]
     readonly property var runningIds: standaloneMonitor ? taskMonitor.appIds : windowState.item && windowState.item.appIds ? windowState.item.appIds : []
     // Pinned apps first, then other apps that have a window open. The dock
     // shows ten icons and counts the rest on its "+N" button.
@@ -485,6 +486,7 @@ Scope {
     readonly property bool charging: scene.batteryState !== null && scene.batteryState.present === true && scene.batteryState.plugged === true
     property string windowMessage: ""
     property string actionMessage: ""
+    signal wifiOpenJoinFinished(bool ok, string message)
     readonly property string helper: Quickshell.shellPath("bridge.py")
     readonly property bool dockPinned: theme.dockAutoHide === false
     // Apps with a window asking for attention. Plasma's task model reports
@@ -1449,6 +1451,7 @@ Scope {
                 scene.actionQueue = scene.actionQueue.filter(keep);
                 scene.page = "";
             }
+            if (verb === "wifi-join-open") scene.wifiOpenJoinFinished(result.ok, result.ok ? "" : result.message || "");
             Qt.callLater(scene.nextAction);
         }
     }
