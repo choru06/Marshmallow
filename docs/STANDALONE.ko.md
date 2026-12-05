@@ -172,7 +172,7 @@ The resident system-bus thread accepts bounded, typed device-action requests for
 
 무선 제어 CI에는 새 private dbus-daemon을 시작하는 모의 NetworkManager 왕복 테스트를 포함한다. 실제 사용자 system bus나 하드웨어를 건드리지 않는다. 차단/거부/만료/이미 적용된 상태 및 소프트웨어 스위치와 하드웨어 상태의 차이를 검증한다.
 
-저장된 Wi-Fi 프로필 활성화 및 페어링된 BlueZ 장치 연결/해제를 native D-Bus로 수행한다. 중복 이름/주소는 거절하며, GetSecrets·페어링을 수행하지 않는다. 신규 연결 저장은 아래의 암호 Wi-Fi 연결 한 경우뿐이다. UI는 connectionControl capability를 확인한다. 실제 활성화 상태를 확인하고 실패 시 CLI로 자동 재시도하지 않는다. Wi-Fi 프로필 목록은 현재 기존 bridge를 유지한다. 다중 Wi-Fi 환경에서 다른 연결이 대표 상태가 되면 보수적으로 미확인 처리한다.
+저장된 Wi-Fi 프로필 활성화 및 페어링된 BlueZ 장치 연결/해제를 native D-Bus로 수행한다. 중복 이름/주소는 거절하며, GetSecrets를 수행하지 않는다. 새 블루투스 기기 페어링은 아래 별도 작업자가 맡는다. 신규 연결 저장은 아래의 암호 Wi-Fi 연결 한 경우뿐이다. UI는 connectionControl capability를 확인한다. 실제 활성화 상태를 확인하고 실패 시 CLI로 자동 재시도하지 않는다. Wi-Fi 프로필 목록은 현재 기존 bridge를 유지한다. 다중 Wi-Fi 환경에서 다른 연결이 대표 상태가 되면 보수적으로 미확인 처리한다.
 
 독립 모드의 밝기 조회는 sysfs의 backlight metadata를 직접 읽고 firmware/platform/raw 우선순위를 적용한다. logind Session.SetBrightness는 호출 프로세스의 세션에만 요청하며 5% 하한과 실제 커널 값 확인을 유지한다. 권한 거절/미확인 후 다른 도구로 재실행하지 않는다. sysfs가 없을 때 기존 brightnessctl 경로를 유지한다. Plasma의 DND 조회는 독립 모드에서 제거했다.
 
@@ -192,6 +192,18 @@ The resident system-bus thread accepts bounded, typed device-action requests for
 - 검증: `wifi_join_tests.rs`의 private dbus-daemon 모의 NetworkManager로 성공, SAE 선택, 저장된 프로필 거절, 잘못된 암호 후 프로필 삭제, 사유 fallback, 삭제 실패, 거부, 미지원 보안, BSSID/이름 불일치, 시간 초과 후 삭제, 그리고 게시되는 레코드·ACK·Debug 출력에 암호가 없음을 확인한다. 실제 AP·드라이버·wpa_supplicant에서 잘못된 암호가 어떤 사유로 보고되는지, SAE 전용 AP 연결은 실기기에서 확인이 필요하다.
 
 격리된 D-Bus 회귀 테스트를 저장된 Wi-Fi 연결, 페어링된 BlueZ 기기 및 전원 프로필까지 확대했다. 실제 서비스 대신 메모리의 fixture만 변경하며 중복 대상/미등록 기기/미지원 전원 프로필은 호출하지 않는지 검증한다.
+
+### 새 블루투스 기기 찾기·페어링
+
+독립 세션 제어 센터의 블루투스 목록에 "새 기기 찾기"가 있다. 데몬(`bt_pairing.rs`)이 bluetooth device 레코드에 `pairingControl`(어댑터가 정확히 하나이고 BlueZ AgentManager1이 있음)을 보고할 때만 보인다. Plasma 세션과 이전 데몬은 바뀌지 않으며 기존 `kcm_bluetooth` 경로를 유지한다. Quickshell.Bluetooth 모듈은 페어링 agent(숫자 확인·표시)를 제공하지 않아 사용하지 않는다.
+
+- 별도 스레드·별도 system bus 연결·별도 요청 큐(`bt-pairing-action`)를 쓴다. 페어링이 진행되는 동안에도 숫자 확인 응답과 취소가 바로 전달되고, 창·무선 요청을 막지 않는다. 첫 요청 전에는 system bus에 연결하지 않는다.
+- 검색: 사용자가 누를 때만 켜진 단일 어댑터에서 `StartDiscovery`를 호출한다. 어댑터를 켜지 않는다(꺼져 있으면 거절). 30초 뒤, "찾기 멈추기", 페어링 시작 전, 목록·제어 센터를 닫을 때(그 화면이 시작한 경우) `StopDiscovery`로 멈춘다. 프로세스가 끝나면 BlueZ가 연결 종료와 함께 검색 세션을 정리한다.
+- 목록: 페어링되지 않았고, 차단되지 않았고, 실제 이름(`Name`, 주소 모양 제외)이 있으며, 이번 검색 중 RSSI로 관측된 기기만 최대 24개 표시한다. 이름 없는 주소뿐인 기기와 이전 검색의 캐시 기기는 숨긴다. 종류(오디오·키보드·마우스·게임패드·휴대폰·컴퓨터)와 신호(강함·보통·약함)는 BlueZ가 알려 줄 때만 표시한다.
+- 페어링: 목록에 있던 기기를 누르면 그 기기 하나에 대해서만 `org.bluez.Agent1`(DisplayYesNo)을 등록하고 `Device1.Pair`를 호출한다. agent는 BlueZ 고유 소유자가 보낸, 대상 기기에 대한 요청에만 답한다. 숫자 확인은 "두 기기에 같은 숫자가 보이나요?"와 6자리 숫자, "취소"/"같은 숫자예요"로 묻고 30초 안에 답이 없으면 거절한다(키보드 포커스는 취소에 먼저 놓인다). 키보드는 입력할 숫자를 표시한다. 이 셸에서 PIN을 입력하는 구형 방식은 지원하지 않는다. 페어링이 끝나면 agent를 해제하고 `Trusted=true`, `Connect`를 차례로 호출한 뒤 BlueZ의 Paired·Trusted·Connected를 다시 읽어 결과를 보고한다(연결만 실패하면 "페어링했지만 연결하지 못했습니다"). 실패 이유는 거절·시간 초과(60초)·이미 페어링됨·취소로 나누어 보여 준다. 자동 재시도는 없다.
+- 기기 지우기: 페어링된 기기 줄의 지우기 버튼은 확인 카드(취소에 포커스)를 거쳐 `Adapter1.RemoveDevice`를 호출하고, 객체가 사라졌는지 확인한다. 페어링된 기기만 대상이 된다.
+
+검증 범위: Rust는 새 private dbus-daemon 위의 메모리 BlueZ fixture(Adapter1·Device1·AgentManager1, fixture가 agent에 숫자 확인/표시를 다시 호출)로 검색 시간 제한, 잡음 숨김, 확인·거절·취소·시간 초과·이미 존재·숫자 표시, trust+connect, 지우기를 검사한다(`private_bus_` 테스트, `--ignored`). QML·JS·모니터 테스트는 상태별 화면과 요청 형식을 검사한다. 실제 BlueZ·어댑터·헤드셋/키보드와의 페어링, 실제 BlueZ의 오류 이름과 시간 동작은 실기기에서 아직 확인하지 않았다.
 
 ### Plasma 전용 helper 경계
 

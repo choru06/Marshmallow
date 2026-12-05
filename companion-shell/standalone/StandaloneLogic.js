@@ -523,3 +523,120 @@ function windowOutputName(row, names) {
 function windowOutputFilterRows(windows, output, names) {
     return output && names.includes(output) ? windows.filter(row => row.output === output) : windows;
 }
+
+// Bluetooth discovery and pairing (daemon bt_pairing.rs). The daemon owns all
+// BlueZ state; these helpers only validate its records and word them.
+const btAddressPattern = /^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/;
+const btKinds = ["audio", "keyboard", "mouse", "gamepad", "phone", "computer", "other"];
+function btText(value, max) {
+    return typeof value === "string" && value.trim() !== "" && value.length <= max && !/[\x00-\x1f\x7f]/.test(value);
+}
+function decodeBtPairing(record) {
+    if (!record || record.version !== 1 || record.kind !== "bt-pairing" || typeof record.discovering !== "boolean"
+            || !Array.isArray(record.nearby) || record.nearby.length > 24) return null;
+    const seen = new Set();
+    const nearby = [];
+    for (const row of record.nearby) {
+        if (!row || typeof row.address !== "string" || !btAddressPattern.test(row.address) || seen.has(row.address.toUpperCase())
+                || !btText(row.name, 64) || !btKinds.includes(row.kind) || !(row.signal === null || [1, 2, 3].includes(row.signal))) return null;
+        seen.add(row.address.toUpperCase());
+        nearby.push({address: row.address.toUpperCase(), name: row.name, kind: row.kind, signal: row.signal});
+    }
+    let pairing = null;
+    const p = record.pairing;
+    if (p !== null) {
+        if (!p || typeof p.address !== "string" || !btAddressPattern.test(p.address) || typeof p.name !== "string" || p.name.length > 64
+                || !["pairing", "confirm", "display", "connecting"].includes(p.phase) || typeof p.passkey !== "string") return null;
+        const passkeyValid = p.phase === "confirm" ? /^[0-9]{6}$/.test(p.passkey)
+            : p.phase === "display" ? /^[0-9A-Za-z]{1,16}$/.test(p.passkey) : p.passkey === "";
+        if (!passkeyValid) return null;
+        pairing = {address: p.address.toUpperCase(), name: p.name, phase: p.phase, passkey: p.passkey};
+    }
+    let result = null;
+    const r = record.result;
+    if (r !== null) {
+        if (!r || typeof r.address !== "string" || !btAddressPattern.test(r.address) || typeof r.name !== "string" || r.name.length > 64
+                || typeof r.ok !== "boolean" || typeof r.error !== "string" || r.ok !== (r.error === "") || typeof r.connected !== "boolean"
+                || (r.connected && !r.ok)) return null;
+        result = {address: r.address.toUpperCase(), name: r.name, ok: r.ok, error: r.error, connected: r.connected};
+    }
+    return {discovering: record.discovering, nearby: nearby, pairing: pairing, result: result};
+}
+// One typed request; anything else is refused before it reaches the daemon.
+function btPairingRequest(id, verb, arg) {
+    if (!Number.isInteger(id) || id < 1 || id > 2147483647) return null;
+    const request = {version: 1, kind: "bt-pairing-action", requestId: id, verb: verb};
+    if (["discover-start", "discover-stop", "cancel"].includes(verb))
+        return arg === undefined || arg === null || arg === "" ? request : null;
+    if (verb === "pair" || verb === "remove") {
+        if (typeof arg !== "string" || !btAddressPattern.test(arg)) return null;
+        request.address = arg.toUpperCase();
+        return request;
+    }
+    if (verb === "confirm" && typeof arg === "boolean") {
+        request.accept = arg;
+        return request;
+    }
+    return null;
+}
+function btPairingReply(record) {
+    if (!record || record.version !== 1 || record.kind !== "bt-pairing-action" || !Number.isInteger(record.requestId)
+            || typeof record.ok !== "boolean" || typeof record.error !== "string" || record.ok !== (record.error === "")) return null;
+    return {requestId: record.requestId, ok: record.ok, error: record.error};
+}
+const btRequestErrors = {
+    "powered-off": "블루투스가 꺼져 있습니다.",
+    "ambiguous-adapter": "블루투스 어댑터를 하나로 특정할 수 없습니다.",
+    "ambiguous-target": "같은 주소의 기기가 여러 개입니다.",
+    "target-unavailable": "기기를 찾을 수 없습니다. 다시 찾아 보세요.",
+    "already-exists": "이미 페어링된 기기입니다. 목록에서 연결하세요.",
+    busy: "진행 중인 페어링이 끝난 뒤 다시 시도하세요.",
+    "invalid-state": "이미 끝난 요청입니다.",
+    rejected: "블루투스 서비스가 요청을 거절했습니다.",
+    unconfirmed: "결과를 확인하지 못했습니다. 목록을 다시 확인하세요.",
+    unavailable: "블루투스 서비스에 연결할 수 없습니다."
+};
+function btPairingReplyMessage(error) {
+    return Object.prototype.hasOwnProperty.call(btRequestErrors, error) ? btRequestErrors[error] : "블루투스 요청을 완료하지 못했습니다.";
+}
+const btResultErrors = {
+    rejected: "페어링이 거절되었습니다.",
+    timeout: "기기가 제때 응답하지 않았습니다. 기기를 페어링 모드로 두고 다시 찾아 보세요.",
+    "already-exists": "이미 페어링된 기기입니다. 목록에서 연결하세요.",
+    cancelled: "페어링을 취소했습니다.",
+    busy: "다른 페어링이 진행 중입니다.",
+    unconfirmed: "페어링 결과를 확인하지 못했습니다.",
+    unavailable: "블루투스 서비스에 연결할 수 없습니다.",
+    "target-unavailable": "기기를 찾을 수 없습니다. 다시 찾아 보세요."
+};
+// The current step, or the last result, in one sentence.
+function btPairingMessage(state) {
+    if (!state) return "";
+    const p = state.pairing;
+    if (p) {
+        const name = "‘" + (p.name || p.address) + "’";
+        if (p.phase === "confirm") return "두 기기에 같은 숫자가 보이나요?";
+        if (p.phase === "display") return name + " 기기에서 이 숫자를 입력하고 Enter 키를 누르세요.";
+        if (p.phase === "connecting") return name + " 기기에 연결하는 중…";
+        return name + " 기기와 페어링하는 중…";
+    }
+    const r = state.result;
+    if (!r) return "";
+    const name = "‘" + (r.name || r.address) + "’";
+    if (r.ok) return r.connected ? name + " 기기를 페어링하고 연결했습니다."
+                                 : name + " 기기를 페어링했지만 연결하지 못했습니다. 목록에서 다시 연결하세요.";
+    return Object.prototype.hasOwnProperty.call(btResultErrors, r.error) ? btResultErrors[r.error] : "페어링하지 못했습니다.";
+}
+function btLookup(map, key, fallback) {
+    return Object.prototype.hasOwnProperty.call(map, key) ? map[key] : fallback;
+}
+function btKindLabel(kind) {
+    return btLookup({audio: "오디오", keyboard: "키보드", mouse: "마우스", gamepad: "게임패드", phone: "휴대폰", computer: "컴퓨터"}, kind, "기기");
+}
+function btKindSymbol(kind) {
+    return btLookup({audio: "speaker", keyboard: "keyboard", computer: "display"}, kind, "bluetooth");
+}
+function btNearbyStatus(row) {
+    const signal = btLookup({3: "신호 강함", 2: "신호 보통", 1: "신호 약함"}, row && row.signal, "");
+    return [btKindLabel(row && row.kind), signal].filter(Boolean).join(" · ");
+}

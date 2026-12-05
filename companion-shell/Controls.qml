@@ -81,6 +81,10 @@ Item {
         }
         // A failure can still be a joined network whose autoconnect could not
         // be switched off; the helper's own message says which.
+        function onBtPairingReplied(verb, ok, message) {
+            if (!ok) controls.btPairingNotice = message;
+            else if (verb === "remove") controls.btPairingNotice = "기기를 지웠습니다. 다시 쓰려면 새 기기 찾기로 페어링하세요.";
+        }
         function onWifiOpenJoinFinished(ok, message) {
             controls.nearbyJoining = "";
             if (!radioDrawer.nearbyOpen) return;
@@ -227,6 +231,59 @@ Item {
         nearbyJoining = row.bssid;
         stateModel.runAction("wifi-join-open", JSON.stringify({bssid: row.bssid, name: row.name}));
     }
+    // New Bluetooth devices, standalone daemon only (pairingControl). The
+    // daemon bounds discovery, runs one pairing and owns the passkey prompt;
+    // this sheet starts and answers each step on an explicit tap.
+    readonly property bool btPairingAvailable: stateModel.btPairingAvailable === true
+        && typeof stateModel.btPairingAction === "function"
+    readonly property var btPairing: btPairingAvailable ? stateModel.btPairing || null : null
+    readonly property var btSession: btPairing && btPairing.pairing ? btPairing.pairing : null
+    readonly property bool btPairingShown: radioDrawer.expanded && !radioDrawer.isWifi && radioDrawer.radioOn && btPairingAvailable
+    property string btPairingNotice: ""
+    property string btForgetAddress: ""
+    property string btForgetName: ""
+    function btAction(verb, arg) {
+        if (!btPairingAvailable) return false;
+        btPairingNotice = "";
+        const sent = stateModel.btPairingAction(verb, arg);
+        if (!sent) btPairingNotice = "블루투스 요청을 시작할 수 없습니다.";
+        return sent;
+    }
+    function toggleBtDiscovery() {
+        if (!btPairingShown || btSession) return;
+        btForgetAddress = "";
+        radioDrawer.btNearbyOpen = true;
+        btAction(btPairing && btPairing.discovering ? "discover-stop" : "discover-start");
+    }
+    function pairBtDevice(row) {
+        if (!btPairingShown || btSession || !btPairing
+                || !btPairing.nearby.some(item => item.address === row.address)) return;
+        btForgetAddress = "";
+        btAction("pair", row.address);
+    }
+    function askForgetBtDevice(row) {
+        if (!btPairingShown || btSession) return;
+        btForgetAddress = row.address;
+        btForgetName = row.name || row.address;
+        Qt.callLater(() => { if (btForgetCancel.visible) btForgetCancel.forceActiveFocus(Qt.TabFocusReason); });
+    }
+    function forgetBtDevice() {
+        const address = btForgetAddress;
+        btForgetAddress = "";
+        if (address !== "" && btPairingShown && !btSession) btAction("remove", address);
+    }
+    // Closing the list ends what this screen started: discovery stops, and a
+    // pairing still waiting on a person is cancelled rather than left open.
+    function endBtSession() {
+        radioDrawer.btNearbyOpen = false;
+        btForgetAddress = "";
+        btPairingNotice = "";
+        if (!btPairingAvailable || stateModel.btPairingOwned !== true || !btPairing) return;
+        if (btSession && btSession.phase !== "connecting") btAction("cancel");
+        else if (btPairing.discovering) btAction("discover-stop");
+    }
+    onBtSessionChanged: if (btSession && btSession.phase === "confirm" && btPairingShown)
+        Qt.callLater(() => { if (btPairingReject.visible) btPairingReject.forceActiveFocus(Qt.TabFocusReason); })
     onDeviceChanged: {
         if (wifiConnecting === "" || !device) return;
         const list = Array.isArray(device.wifiList) ? device.wifiList : [];
@@ -917,6 +974,15 @@ Item {
         contentItem: RowLayout {
             spacing: 8
             transform: Translate { x: row.background.contentOffsetX; y: row.background.contentOffset }
+            ShellGlyph {
+                visible: row.symbol !== ""
+                theme: controls.theme
+                source: row.symbol !== "" ? Fluent.urlFor(row.symbol) : ""
+                tone: row.background.foreground
+                Layout.preferredWidth: 18
+                Layout.preferredHeight: 18
+                Accessible.ignored: true
+            }
             Text {
                 Layout.fillWidth: true
                 text: row.text
@@ -1503,9 +1569,10 @@ Item {
                     nearbyRows = [];
                     nearbyMessage = "";
                 }
-                onExpandedChanged: if (!expanded) clearNearby()
-                onIsWifiChanged: if (!isWifi) clearNearby()
-                onRadioOnChanged: if (!radioOn) clearNearby()
+                property bool btNearbyOpen: false
+                onExpandedChanged: if (!expanded) { clearNearby(); controls.endBtSession(); }
+                onIsWifiChanged: if (!isWifi) clearNearby(); else controls.endBtSession()
+                onRadioOnChanged: if (!radioOn) { clearNearby(); if (!isWifi) controls.endBtSession(); }
 
                 Group {
                     theme: controls.theme
@@ -1535,6 +1602,17 @@ Item {
                         enabled: !nearbyScan.running && controls.nearbyJoining === "" && controls.wifiConnecting === ""
                         text: nearbyScan.running && radioDrawer.nearbyOpen ? "찾는 중…" : "주변 Wi-Fi 찾기"
                         onClicked: controls.scanNearbyWifi()
+                    }
+                    DrawerRow {
+                        objectName: "btDiscover"
+                        visible: controls.btPairingShown
+                        enabled: !controls.btSession
+                        symbol: "search"
+                        readonly property bool discovering: !!controls.btPairing && controls.btPairing.discovering
+                        text: discovering ? "찾기 멈추기" : "새 기기 찾기"
+                        status: discovering ? "찾는 중…" : ""
+                        label: discovering ? "새 블루투스 기기 찾기 멈추기" : "새 블루투스 기기 찾기"
+                        onClicked: controls.toggleBtDiscovery()
                     }
                     Flickable {
                         id: radioList
@@ -1595,8 +1673,13 @@ Item {
                             spacing: 0
                             Repeater {
                                 model: radioDrawer.radioOn ? radioDrawer.entries || [] : []
-                                DrawerRow {
+                                RowLayout {
+                                    id: entryRow
                                     required property var modelData
+                                    Layout.fillWidth: true
+                                    spacing: 0
+                                DrawerRow {
+                                    readonly property var modelData: entryRow.modelData
                                     objectName: radioDrawer.isWifi ? "wifiProfile_" + modelData.name : "btDevice_" + modelData.address
                                     text: modelData.name || modelData.address
                                     readonly property bool connecting: radioDrawer.isWifi && !current
@@ -1608,6 +1691,19 @@ Item {
                                             if (!current) controls.connectWifi(modelData.name);
                                         } else controls.stateModel.runAction(current ? "bt-disconnect" : "bt-connect", modelData.address);
                                     }
+                                }
+                                ActionButton {
+                                    objectName: "btForget_" + entryRow.modelData.address
+                                    visible: controls.btPairingShown
+                                    enabled: !controls.btSession
+                                    plain: true
+                                    symbol: "dismiss"
+                                    text: ""
+                                    label: (entryRow.modelData.name || entryRow.modelData.address) + " 기기 지우기"
+                                    curve: Math.min(controls.cardRadius, 12)
+                                    Layout.preferredWidth: 48
+                                    onClicked: controls.askForgetBtDevice(entryRow.modelData)
+                                }
                                 }
                             }
                             DrawerMessage {
@@ -1641,6 +1737,31 @@ Item {
                                     status: current ? "연결됨" : controls.nearbyJoining === modelData.bssid ? "연결 중…"
                                         : kindText + " · " + modelData.signal + "%"
                                     onClicked: controls.joinNearbyWifi(modelData, nearbyRow)
+                                }
+                            }
+                            DrawerMessage {
+                                objectName: "btNearbyHeading"
+                                visible: controls.btPairingShown && radioDrawer.btNearbyOpen
+                                text: controls.btPairing && controls.btPairing.nearby.length > 0 ? "주변 기기"
+                                    : controls.btPairing && controls.btPairing.discovering ? "주변 기기를 찾는 중…"
+                                    : controls.btPairing ? "새 기기를 찾지 못했습니다. 기기를 페어링 모드로 두고 다시 찾아 보세요." : ""
+                                wrapMode: Text.Wrap
+                                elide: Text.ElideNone
+                                Layout.preferredHeight: Math.max(48, implicitHeight)
+                                Accessible.role: Accessible.Heading
+                            }
+                            Repeater {
+                                model: controls.btPairingShown && radioDrawer.btNearbyOpen && controls.btPairing ? controls.btPairing.nearby : []
+                                DrawerRow {
+                                    required property var modelData
+                                    objectName: "btNearby_" + modelData.address
+                                    symbol: Standalone.btKindSymbol(modelData.kind)
+                                    text: modelData.name
+                                    readonly property bool pairing: !!controls.btSession && controls.btSession.address === modelData.address
+                                    enabled: !controls.btSession
+                                    status: pairing ? "페어링 중…" : Standalone.btNearbyStatus(modelData)
+                                    label: modelData.name + " 페어링"
+                                    onClicked: controls.pairBtDevice(modelData)
                                 }
                             }
                         }
@@ -1760,6 +1881,163 @@ Item {
                         font.pixelSize: controls.theme.typeScale.caption
                         color: controls.theme.secondary
                         Accessible.role: Accessible.StaticText
+                    }
+                    // One pairing step at a time; the number is never typed here.
+                    Rectangle {
+                        objectName: "btPairingPrompt"
+                        visible: controls.btPairingShown && !!controls.btSession
+                        Layout.fillWidth: true
+                        implicitHeight: promptColumn.implicitHeight + 24
+                        radius: Math.min(controls.cardRadius, 16)
+                        color: controls.theme.card
+                        Accessible.role: Accessible.AlertMessage
+                        Accessible.name: promptText.text + (passkeyText.visible ? " " + passkeyText.text.split("").join(" ") : "")
+                        ColumnLayout {
+                            id: promptColumn
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: 12
+                            spacing: 8
+                            Text {
+                                id: promptText
+                                objectName: "btPairingStep"
+                                Layout.fillWidth: true
+                                text: Standalone.btPairingMessage(controls.btPairing)
+                                textFormat: Text.PlainText
+                                wrapMode: Text.Wrap
+                                color: controls.theme.ink
+                                font.family: controls.theme.fontFamily
+                                font.variableAxes: controls.theme.fontAxes(Font.Normal)
+                                font.pixelSize: controls.theme.typeScale.control
+                            }
+                            Text {
+                                id: passkeyText
+                                objectName: "btPairingPasskey"
+                                visible: !!controls.btSession && controls.btSession.passkey !== ""
+                                Layout.fillWidth: true
+                                horizontalAlignment: Text.AlignHCenter
+                                text: controls.btSession ? controls.btSession.passkey : ""
+                                textFormat: Text.PlainText
+                                color: controls.theme.ink
+                                font.family: controls.theme.fontFamily
+                                font.variableAxes: controls.theme.fontAxes(Font.Bold)
+                                font.weight: Font.Bold
+                                font.pixelSize: controls.theme.typeScale.section || Math.round(controls.theme.typeScale.control * 1.6)
+                                font.letterSpacing: 4
+                                Accessible.ignored: true
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                visible: !!controls.btSession && controls.btSession.phase !== "connecting"
+                                TouchButton {
+                                    id: btPairingReject
+                                    objectName: "btPairingReject"
+                                    theme: controls.theme
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
+                                    baseHeight: 48
+                                    curve: 24
+                                    plain: true
+                                    text: "취소"
+                                    label: "블루투스 페어링 취소"
+                                    onClicked: controls.btSession && controls.btSession.phase === "confirm"
+                                        ? controls.btAction("confirm", false) : controls.btAction("cancel")
+                                }
+                                TouchButton {
+                                    objectName: "btPairingAccept"
+                                    visible: !!controls.btSession && controls.btSession.phase === "confirm"
+                                    theme: controls.theme
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
+                                    baseHeight: 48
+                                    curve: 24
+                                    strong: true
+                                    text: "같은 숫자예요"
+                                    label: "두 기기의 숫자가 같음, 페어링 확인"
+                                    onClicked: controls.btAction("confirm", true)
+                                }
+                            }
+                        }
+                    }
+                    Rectangle {
+                        objectName: "btForgetConfirm"
+                        visible: controls.btPairingShown && controls.btForgetAddress !== "" && !controls.btSession
+                        Layout.fillWidth: true
+                        implicitHeight: forgetColumn.implicitHeight + 24
+                        radius: Math.min(controls.cardRadius, 16)
+                        color: controls.theme.card
+                        Accessible.role: Accessible.AlertMessage
+                        Accessible.name: forgetText.text
+                        ColumnLayout {
+                            id: forgetColumn
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: 12
+                            spacing: 8
+                            Text {
+                                id: forgetText
+                                Layout.fillWidth: true
+                                text: "‘" + controls.btForgetName + "’ 기기를 지울까요? 다시 쓰려면 새로 페어링해야 합니다."
+                                textFormat: Text.PlainText
+                                wrapMode: Text.Wrap
+                                color: controls.theme.ink
+                                font.family: controls.theme.fontFamily
+                                font.variableAxes: controls.theme.fontAxes(Font.Normal)
+                                font.pixelSize: controls.theme.typeScale.control
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                TouchButton {
+                                    id: btForgetCancel
+                                    objectName: "btForgetCancel"
+                                    theme: controls.theme
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
+                                    baseHeight: 48
+                                    curve: 24
+                                    plain: true
+                                    text: "취소"
+                                    label: "기기 지우기 취소"
+                                    onClicked: controls.btForgetAddress = ""
+                                }
+                                TouchButton {
+                                    objectName: "btForgetAccept"
+                                    theme: controls.theme
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
+                                    baseHeight: 48
+                                    curve: 24
+                                    strong: true
+                                    text: "기기 지우기"
+                                    label: controls.btForgetName + " 기기 지우기 확인"
+                                    onClicked: controls.forgetBtDevice()
+                                }
+                            }
+                        }
+                    }
+                    Text {
+                        objectName: "btPairingMessage"
+                        readonly property string resultText: radioDrawer.btNearbyOpen && controls.btPairing && !controls.btSession
+                            ? Standalone.btPairingMessage(controls.btPairing) : ""
+                        visible: controls.btPairingShown && text !== ""
+                        Layout.fillWidth: true
+                        leftPadding: 12
+                        rightPadding: 12
+                        topPadding: 6
+                        bottomPadding: 6
+                        text: controls.btPairingNotice || resultText
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        font.family: controls.theme.fontFamily
+                        font.variableAxes: controls.theme.fontAxes(Font.Normal)
+                        font.pixelSize: controls.theme.typeScale.caption
+                        color: controls.theme.secondary
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: text
                     }
                     DrawerRow {
                         objectName: "radioDrawerSettings"

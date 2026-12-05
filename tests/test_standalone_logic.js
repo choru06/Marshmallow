@@ -426,3 +426,62 @@ test("window output filtering uses connected screens and never guesses unknown l
     assert.equal(context.windowOutputFilterRows(rows,"HDMI-A-1",["DP-1","HDMI-A-1"]).map(row=>row.id).join(","),"b");
     assert.equal(context.windowOutputFilterRows(rows,"gone",["DP-1","HDMI-A-1"]).length,4);
 });
+const btRecord = extra => ({version: 1, kind: "bt-pairing", discovering: true, nearby: [], pairing: null, result: null, ...extra});
+const btRow = {address: "aa:bb:cc:00:00:01", name: "키보드", kind: "keyboard", signal: 3};
+test("bluetooth pairing records are validated and normalized", () => {
+    const plain = value => JSON.parse(JSON.stringify(value));
+    assert.deepEqual(plain(context.decodeBtPairing(btRecord({nearby: [btRow, {...btRow, address: "AA:BB:CC:00:00:02", signal: null}]}))).nearby,
+        [{...btRow, address: "AA:BB:CC:00:00:01"}, {...btRow, address: "AA:BB:CC:00:00:02", signal: null}]);
+    const confirm = {address: "AA:BB:CC:00:00:01", name: "키보드", phase: "confirm", passkey: "012345"};
+    assert.deepEqual(plain(context.decodeBtPairing(btRecord({pairing: confirm}))).pairing, confirm);
+    assert.equal(context.decodeBtPairing(btRecord({pairing: {...confirm, phase: "display", passkey: "0000"}})).pairing.passkey, "0000");
+    const ok = {address: "AA:BB:CC:00:00:01", name: "키보드", ok: true, error: "", connected: true};
+    assert.deepEqual(plain(context.decodeBtPairing(btRecord({result: ok}))).result, ok);
+    for (const bad of [
+        btRecord({version: 2}), btRecord({kind: "bt-pairing-action"}), btRecord({discovering: "yes"}),
+        btRecord({nearby: [btRow, {...btRow, address: "AA:BB:CC:00:00:01"}]}),
+        btRecord({nearby: [{...btRow, name: ""}]}), btRecord({nearby: [{...btRow, name: "a\nb"}]}),
+        btRecord({nearby: [{...btRow, name: "가".repeat(65)}]}), btRecord({nearby: [{...btRow, kind: "toaster"}]}),
+        btRecord({nearby: [{...btRow, signal: 4}]}), btRecord({nearby: [{...btRow, address: "AA:BB"}]}),
+        btRecord({nearby: Array.from({length: 25}, (_, i) => ({...btRow, address: "AA:BB:CC:00:00:" + String(i).padStart(2, "0")}))}),
+        btRecord({pairing: {...confirm, passkey: "12345"}}), btRecord({pairing: {...confirm, phase: "pairing"}}),
+        btRecord({pairing: {...confirm, phase: "connected"}}), btRecord({result: {...ok, ok: false}}),
+        btRecord({result: {...ok, ok: false, error: "rejected"}}), btRecord({result: {...ok, error: "rejected"}}),
+        btRecord({pairing: undefined}), null
+    ]) assert.equal(context.decodeBtPairing(bad), null, JSON.stringify(bad));
+});
+test("bluetooth pairing requests are typed and replies must agree with themselves", () => {
+    const plain = value => JSON.parse(JSON.stringify(value));
+    assert.deepEqual(plain(context.btPairingRequest(4, "discover-start")), {version: 1, kind: "bt-pairing-action", requestId: 4, verb: "discover-start"});
+    assert.deepEqual(plain(context.btPairingRequest(5, "pair", "aa:bb:cc:00:00:01")).address, "AA:BB:CC:00:00:01");
+    assert.equal(context.btPairingRequest(6, "confirm", true).accept, true);
+    for (const [id, verb, arg] of [[0, "cancel"], [7, "cancel", "x"], [7, "pair", "AA:BB"], [7, "remove"], [7, "confirm", "yes"],
+                                   [7, "power-on"], [7, "pair", ["AA:BB:CC:00:00:01"]]])
+        assert.equal(context.btPairingRequest(id, verb, arg), null, verb);
+    assert.deepEqual(plain(context.btPairingReply({version: 1, kind: "bt-pairing-action", requestId: 3, verb: "pair", ok: false, error: "busy"})),
+        {requestId: 3, ok: false, error: "busy"});
+    assert.equal(context.btPairingReply({version: 1, kind: "bt-pairing-action", requestId: 3, ok: true, error: "busy"}), null);
+    assert.equal(context.btPairingReply({version: 1, kind: "bt-pairing-action", requestId: null, ok: false, error: "invalid-action"}), null);
+    assert.equal(context.btPairingReplyMessage("powered-off"), "블루투스가 꺼져 있습니다.");
+    assert.equal(context.btPairingReplyMessage("__proto__"), "블루투스 요청을 완료하지 못했습니다.");
+});
+test("bluetooth pairing steps and results are worded for people", () => {
+    const step = (phase, passkey = "") => context.btPairingMessage({pairing: {address: "AA:BB:CC:00:00:01", name: "키보드", phase, passkey}, result: null});
+    assert.equal(step("pairing"), "‘키보드’ 기기와 페어링하는 중…");
+    assert.equal(step("confirm", "123456"), "두 기기에 같은 숫자가 보이나요?");
+    assert.equal(step("display", "654321"), "‘키보드’ 기기에서 이 숫자를 입력하고 Enter 키를 누르세요.");
+    assert.equal(step("connecting"), "‘키보드’ 기기에 연결하는 중…");
+    const result = extra => context.btPairingMessage({pairing: null, result: {address: "AA:BB:CC:00:00:01", name: "", ok: false, error: "", connected: false, ...extra}});
+    assert.equal(result({ok: true, connected: true}), "‘AA:BB:CC:00:00:01’ 기기를 페어링하고 연결했습니다.");
+    assert.match(result({ok: true}), /연결하지 못했습니다/);
+    assert.equal(result({error: "rejected"}), "페어링이 거절되었습니다.");
+    assert.match(result({error: "timeout"}), /제때 응답하지/);
+    assert.equal(result({error: "already-exists"}), "이미 페어링된 기기입니다. 목록에서 연결하세요.");
+    assert.equal(result({error: "cancelled"}), "페어링을 취소했습니다.");
+    assert.equal(result({error: "constructor"}), "페어링하지 못했습니다.");
+    assert.equal(context.btPairingMessage(null), "");
+    assert.equal(context.btNearbyStatus({kind: "audio", signal: 2}), "오디오 · 신호 보통");
+    assert.equal(context.btNearbyStatus({kind: "other", signal: null}), "기기");
+    assert.equal(context.btKindSymbol("keyboard"), "keyboard");
+    assert.equal(context.btKindSymbol("toString"), "bluetooth");
+});
