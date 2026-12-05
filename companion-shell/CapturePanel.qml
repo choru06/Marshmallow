@@ -29,7 +29,7 @@ Item {
         if (!captureProbe.running) recheckMessage = "";
         historyExpanded = false;
         selectedPath = "";
-        delayField.text = String(captureState.delaySeconds);
+        if (delayField) delayField.text = String(captureState.delaySeconds);
     }
     Connections {
         target: panel.captureState
@@ -264,9 +264,11 @@ Item {
                     maximumLength: 16
                     Layout.minimumWidth: 48
                     enabled: !panel.captureState.busy && !panel.captureState.opening
-                    onTextEdited: {
+                    // Commit a whole valid edit on Enter/focus loss, never
+                    // broadcast an intermediate digit to the other screens.
+                    onEditingFinished: {
                         if (panel.requestedDelay !== null && !inputMethodComposing)
-                            panel.captureState.delaySeconds = panel.requestedDelay;
+                            panel.chooseDelay(panel.requestedDelay);
                     }
                 }
                 Caption { Layout.fillWidth: false; text: "초" }
