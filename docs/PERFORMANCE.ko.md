@@ -34,3 +34,26 @@ python3 -B tests/shell_components.py --require-runtime --suite material_paint --
 ```
 
 측정 스크립트는 대상의 설정을 변경하지 않고 stdout으로만 기록한다. 자동 수치 합격 기준은 실제 기준 장비의 반복 측정 뒤 결정한다.
+
+## 실제 아일랜드 모핑 검증
+
+실제 셸의 아일랜드가 보이고 정지한 상태에서 다음 명령을 실행한다. 테스트 전용 세션에서 `OUTPUT`을 실제 출력 이름으로, 120을 해당 화면의 실제 주사율로 바꾼다. 측정 자체는 활동을 실행하거나 설정을 변경하지 않는다.
+
+```sh
+# 저장소 루트
+SHELL_PATH="$PWD/companion-shell/shell.qml"
+OUTPUT='실제 출력 이름'
+qs ipc --path "$SHELL_PATH" call "dock-$OUTPUT" beginIslandMotionProbe 120
+# 알약을 여러 차례 펼침/접기. 각 회차에서 모핑이 끝나도록 기다린다.
+qs ipc --path "$SHELL_PATH" call "dock-$OUTPUT" endIslandMotionProbe > island-motion.json
+python3 -B tests/motion_report.py island-motion.json --json --require-island-geometry
+```
+
+- 30초 또는 240점까지, 실제 모핑 중에만 Qt FrameAnimation 콜백을 수집한다. 첫 콜백은 제외한다. 기본적으로 꺼져 있다.
+- `ownerGeometry.widthChanges/heightChanges`는 안정된 화면/설정에서 각각 0이어야 한다. `morphRuns > 0` 및 유효 콜백을 확인한다. 이는 Qt 창 치수 변경의 증거이며 Wayland 버퍼 할당/컴포지터 present 횟수를 직접 재는 것은 아니다.
+- 화면/배율/예약 크기 변경 또는 창 숨김은 해당 측정을 무효화한다. 측정 실패나 샘플 없음은 정상 측정으로 간주하지 않는다.
+- 동일 조건으로 60/120/144Hz 및 DPR 1/1.25/2, 가로/세로 화면을 비교한다. CPU/RSS는 위 perf_probe, GPU/전력/실제 present 및 buffer allocation은 KWin/드라이버 프로파일러의 별도 결과가 필요하다.
+- 실제 터치/마우스로 독·아일랜드 경계 바깥의 다른 창이 클릭되는지, 축소 모션 전환 중 터치/키보드 입력이 유지되는지 확인한다. Alt+Tab 실제 KWin 렌더 및 메모 IME 보존도 기록한다.
+- `--require-island-geometry`는 실제 모핑 콜백, 일치하는 주사율 메타데이터, 창 치수 변경 0회가 모두 확인된 경우에만 종료 코드 0을 반환한다. 프레임 성능 자체의 합격 기준은 아니다.
+- `python3 -B tests/shell_smoke.py --require-runtime`은 독립 가상 KWin에서 실제 셸의 펼침/접기 및 이 크기 불변 게이트를 실행한다. 물리 GPU/입력 검증으로 간주하지 않는다.
+- 측정 결과는 실제 장치에서 실행하기 전까지 미검증으로 둔다. 개인 화면 내용/출력 이름은 보고서에 넣지 않는다.

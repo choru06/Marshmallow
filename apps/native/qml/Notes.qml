@@ -217,7 +217,6 @@ MallowWindow {
     NotesConfirmDialog {
         id: closeDialog
         parent: Overlay.overlay
-        anchors.centerIn: parent
         width: Math.min(420, parent.width - 32)
         theme: root.theme
         title: qsTr("저장하지 않은 메모")
@@ -232,7 +231,6 @@ MallowWindow {
         id: switchDialog
         objectName: "switchDialog"
         parent: Overlay.overlay
-        anchors.centerIn: parent
         width: Math.min(420, parent.width - 32)
         theme: root.theme
         title: qsTr("저장하지 않은 메모")
@@ -263,7 +261,6 @@ MallowWindow {
     NotesConfirmDialog {
         id: trashDialog
         parent: Overlay.overlay
-        anchors.centerIn: parent
         width: Math.min(420, parent.width - 32)
         theme: root.theme
         title: qsTr("메모를 휴지통으로 이동할까요?")
@@ -388,6 +385,7 @@ MallowWindow {
                                 if (root.navigating) return
                                 root.trashView = currentIndex === 1
                                 root.refresh()
+                                if (listMotion) listMotion.replay()
                             }
                             MallowTabButton { theme: root.theme; text: qsTr("메모"); objectName: "notesTab" }
                             MallowTabButton { theme: root.theme; text: qsTr("휴지통"); objectName: "trashTab" }
@@ -426,6 +424,15 @@ MallowWindow {
                                 onClicked: root.clearSearch()
                             }
                         }
+                        MallowPageMotion {
+                            id: listMotion
+                            objectName: "notesListMotion"
+                            theme: root.theme
+                            // The adaptive slot already animates compact
+                            // list/detail changes; this only replays the
+                            // list for notes/trash switches.
+                            active: pane.visible
+                        }
                         MallowTabBar {
                             theme: root.theme
                             objectName: "notesSort"
@@ -456,6 +463,10 @@ MallowWindow {
                         }
                         ListView {
                             id: list
+                            scale: listMotion.scale
+                            opacity: listMotion.opacity
+                            transformOrigin: Item.Top
+                            transform: Translate { x: listMotion.x; y: listMotion.y }
                             objectName: "notesList"
                             Layout.fillWidth: true
                             Layout.fillHeight: true

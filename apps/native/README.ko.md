@@ -11,7 +11,7 @@ python -m apps.native calculator
 python -m apps.native gallery --flavour Mint --dark --reduced-motion
 ```
 Qt 플랫폼 플러그인 및 디스플레이 환경은 배포판에 맞게 준비한다.
-`--radius 8..40`, `--light/--dark`, `--flavour`, `--reduced-motion`은 실행별 옵션이다. 기본은 시작 시 셸 설정의 팔레트·밝기·반경·모션을 읽고, 파일이 없거나 지원되지 않으면 딸기우유 밝은 테마로 실행한다. 명시한 실행 옵션은 우선하며 파일을 수정하지 않는다. 실시간 동기화 및 사용자 정의 색·재질은 후속이다. 글꼴은 번들 나눔스퀘어라운드 등록 실패 시 Qt 기본 글꼴.
+`--radius 8..40`, `--light/--dark`, `--flavour`, `--reduced-motion`은 실행별 옵션이다. 기본은 시작 시 셸 설정의 팔레트·밝기·반경·모션을 읽고, 파일이 없거나 지원되지 않으면 딸기우유 밝은 테마로 실행한다. 명시한 실행 옵션은 우선하며 파일을 수정하지 않는다. 실행 중에는 설정 파일의 원자적 교체를 감시하여 테마를 갱신하며, 잘못된 파일은 마지막 정상 상태를 유지한다. 시스템 색상 모드 및 저녁 모드도 갱신한다. 명시한 CLI 옵션과 갤러리에서 직접 바꾼 값은 프로세스 내부 우선순위를 유지한다. 사용자 정의 색상, 고대비, 글자 배율 및 표면 역할별 재질 톤은 공통 ThemeCatalog.js에서 해석한다. 글꼴은 실행 중 셸의 나눔스퀘어라운드/SUIT/시스템 선택을 반영하며 등록 실패 시 안전하게 폴백한다. 그래픽 절전 스위치는 셸과 동일하게 켰을 때만 배터리에서 간소화한다. 버튼 눌림 형태(classic/squish/lift/tilt)는 공통 pressResponsePose를 사용하고 사용자 지정 눌림 색상도 공통 팔레트에서 가져온다. 실제 눌림 배경에 맞추어 글자 대비를 검증한다.
 갤러리 변경은 현재 프로세스에서만 유지된다. 계산기 입력은 최대 128자, 사칙연산·괄호·단항 부호·소수/과학 표기·후위 백분율(%). 결과를 직접 복사하거나 다음 식에 사용한다. Decimal 34자리 문맥(반올림 가능), 유한한 중간 결과·지수 범위 제한. 공학용은 후속.
 
 백분율은 앞의 숫자 또는 괄호를 100으로 나누는 식 연산자다. 키패드의 % 또는 키보드로 입력한다. 예: `200 × 10% = 20`, `200 × (1 − 10%) = 180`. `200 + 10%`는 220이 아니라 200.1이며, 10% 증가는 `200 × (1 + 10%)`로 계산한다. 나머지 연산이나 연속 %%는 지원하지 않는다.
@@ -23,7 +23,7 @@ Qt 플랫폼 플러그인 및 디스플레이 환경은 배포판에 맞게 준�
 python -m unittest discover -s apps/native/tests -p 'test_core.py' -v
 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software python -m unittest discover -s apps/native/tests -p 'test_qml.py' -v
 ```
-실제 Wayland/물리 터치/IME/스크린리더/분수 배율/전체 기존 CI는 별도 검증. QML 모듈 `Marshmallow.Kit 1.0`은 일반 Qt Quick Controls 기반; 외부 앱은 import path에 `apps/native/qml`을 추가하고 theme 계약을 주입한다. Python host는 참조 구현이며 공통 motion.js의 controls 레시피에서 버튼 눌림·복귀 시간, 곡선, 스케일, 이동 깊이를 해석한다. 모션 파일을 읽지 못하면 공간 모션 없이 작동한다. C++ 배포/설치, 테마 IPC, 네이티브 재질과 페이지 모션 통합은 후속이다.
+실제 Wayland/물리 터치/IME/스크린리더/분수 배율/전체 기존 CI는 별도 검증. QML 모듈 `Marshmallow.Kit 1.0`은 일반 Qt Quick Controls 기반; 외부 앱은 import path에 `apps/native/qml`을 추가하고 theme 계약을 주입한다. Python host는 참조 구현이며 공통 motion.js의 controls 레시피에서 버튼 눌림·복귀 시간, 곡선, 스케일, 이동 깊이를 해석한다. 모션 파일을 읽지 못하면 공간 모션 없이 작동한다. C++ 배포/설치, 네이티브 표면은 기존 MaterialDecoration의 정적 재질·장식 텍스처를 재사용한다. 준비된 surface-glass 셰이더와 QtQuick.Effects로 유리 윤곽과 앱 소유 배경만의 국소 블러를 사용한다. 시스템 전체 데스크톱·다른 창·실제 컴포지터 배경은 캡처하거나 흐리지 않는다. GPU 미지원/고대비/투명도 줄이기/간소화 또는 배터리 정책에서는 안전 폴백한다. 갤러리 탭·메모/휴지통 목록·좁은 화면의 탐색/편집 전환은 MallowPageMotion으로 공통 시트 레시피의 X/Y/스케일/페이드 트랙을 사용한다. 기존 객체를 보존하며 모션 정책 변경 시 즉시 정착한다. MallowPageMotion은 셸 MotionStyle/MotionTransition/KineticDriver 자체를 재사용하여 빠른 반전 시 현재 포즈와 속도를 인계한다. 좁은 화면에서는 이전 슬롯의 퇴장도 그리되 입력/접근성 소유권은 즉시 새 슬롯으로 이동한다. 갤러리 탭도 실제 이전 페이지를 퇴장 완료까지 그리며, 입력과 접근성은 즉시 선택된 페이지로 이동한다. 스크롤 높이는 전환 중 큰 페이지를 유지하고 종료 시 선택 페이지로 복귀한다. 스위치의 직접 드래그는 Qt 위치를 따르고 확정 전환은 공통 settle 곡선으로 정착한다. 버튼과 탭의 압력 트랙은 MallowPressMotion을 공유한다. 확인 대화상자는 Qt의 모달 수명과 공통 컨트롤러의 진입/퇴장을 결합한다. 움직임 줄이기에서는 대화상자 수명을 즉시 전환한다.
 
 ## 모듈 API (1.0 개발 후보)
 | 구성 | 용도 |
@@ -52,3 +52,5 @@ python -m unittest discover -s apps/native/tests -p test_intents.py -v
 python -m unittest discover -s apps/native/tests -p test_notes.py -v
 python -m unittest discover -s apps/native/tests -p test_notes_backup.py -v
 ```
+
+공통 버튼·탭·스위치는 Enter/Return과 Space를 지원하며 키 반복으로 중복 실행하지 않는다(Enter). 레이아웃에 48 논리 px 최소 크기를 명시한다. 공유 팔레트 해석이 실패해도 네이티브 실제 불투명 표면의 대비를 보정하고 고대비 선택을 유지한다. 기본 4.5:1, 고대비 7:1에서 본문·보조·강조 색과 눌림 상태의 글자를 검사한다.
