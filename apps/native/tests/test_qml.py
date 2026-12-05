@@ -207,6 +207,49 @@ class QmlTests(unittest.TestCase):
             other.close()
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_notes_sort_pin_and_draft_protection(self):
+        self.load("notes")
+        first = self.host.saveNote("", 0, "Zulu", "shared")["value"]["id"]
+        second = self.host.saveNote("", 0, "Alpha", "shared")["value"]["id"]
+        self.shortcut(Qt.Key.Key_F)
+        search = self.item("noteSearch")
+        for key in (Qt.Key.Key_S, Qt.Key.Key_H):
+            QTest.keyClick(self.window, key)
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        QTest.qWait(50)
+        def displayed_ids():
+            entries = self.window.property("entries")
+            if hasattr(entries, "toVariant"):
+                entries = entries.toVariant()
+            return [n["id"] for n in entries]
+
+        self.click("sortOldest")
+        self.assertEqual(self.window.property("sortMode"), "oldest")
+        self.assertEqual(displayed_ids(), [first, second])
+        self.click("sortTitle")
+        self.assertEqual(self.window.property("sortMode"), "title")
+        self.assertEqual(displayed_ids(), [second, first])
+        self.click("note_" + first)
+        body = self.item("noteBody")
+        body.setProperty("text", "unsaved")
+        self.assertFalse(self.item("pinNote").property("enabled"))
+        self.click("discardNote")
+        self.click("pinNote")
+        self.assertTrue(self.window.property("notePinned"))
+        self.assertEqual(body.property("text"), "shared")
+        self.assertFalse(self.window.property("dirty"))
+        self.assertEqual(self.item("pinNote").property("text"), "고정 해제")
+        self.click("backToNotes")
+        self.assertEqual(displayed_ids(), [first, second])
+        self.assertEqual(search.property("text"), "sh")
+        self.click("sortOldest")
+        self.assertEqual(self.window.property("sortMode"), "oldest")
+        self.click("note_" + first)
+        self.click("pinNote")
+        self.assertFalse(self.window.property("notePinned"))
+        self.assertEqual(self.host.readNote(first)["value"]["pinned"], 0)
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_notes_search_coalesces_edits_and_recovers_empty_results(self):
         self.load("notes")
         first = self.host.saveNote("", 0, "Alpha", "Project")["value"]["id"]
