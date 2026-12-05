@@ -153,7 +153,7 @@ class CalculatorSession:
             raise Rejected("invalid-expression")
         # Prevent invisible/control/bidi characters in the approval preview.
         # Restrict the model-facing input to the visible calculator grammar.
-        allowed = "0123456789.eE+-*/() ×÷−"
+        allowed = "0123456789.eE+-*/()% ×÷−"
         if any(char not in allowed for char in expression):
             raise Rejected("invalid-expression")
         result = calculate(expression)
