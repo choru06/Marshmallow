@@ -28,6 +28,9 @@ Scope {
         if (!Object.prototype.hasOwnProperty.call(eventFields, "powerProfiles")) {
             delete merged.powerProfiles; delete merged.powerProfile;
         }
+        // Session authorization observations are live-only too.
+        if (!Object.prototype.hasOwnProperty.call(eventFields, "powerCapabilities"))
+            delete merged.powerCapabilities;
         return merged;
     }
     readonly property var liveRadios: ["wifi", "bluetooth", "sound"].filter(key => Object.keys(eventFields).includes(key))

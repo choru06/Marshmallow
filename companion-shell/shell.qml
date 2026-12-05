@@ -48,6 +48,8 @@ ShellRoot {
         source: Quickshell.shellPath("VolumeState.qml")
         Binding { target: volumeChoice.item; property: "snapshot"; value: devices.value; when: volumeChoice.item !== null }
     }
+    // One optional PipeWire capture observer for both session types and all outputs.
+    Loader { id: audioPrivacy; source: Quickshell.shellPath("AudioPrivacyState.qml") }
     SessionExtras { id: sharedSessionExtras }
     AppLabState {
         id: appLaboratory
@@ -344,6 +346,7 @@ ShellRoot {
             sharedMedia: playerChoice.item
             sharedBattery: powerSource
             sharedVolume: volumeChoice.item
+            privacyState: audioPrivacy.item
             sheetOwner: openSheet
             standaloneMode: root.standaloneMode
             taskMonitor: root.taskMonitor
