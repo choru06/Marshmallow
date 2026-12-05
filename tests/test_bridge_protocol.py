@@ -120,20 +120,21 @@ class BridgeProtocolTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             env={"MARSHMALLOW_STANDALONE":"1","MARSHMALLOW_SESSION_CONTROL":str(Path(tmp)/"control")}
             with patch.dict(os.environ,env,clear=True), patch.object(bridge,"standalone_locker",return_value=("swaylock","/usr/bin/swaylock")), patch.object(bridge,"managed_session_request",return_value=True):
-                with patch.object(bridge,"suspend_context",side_effect=[context,context]),patch.object(bridge,"lock_standalone") as lock,patch.object(bridge,"output") as output:
+                with patch.object(bridge,"suspend_context",side_effect=[context,context]),patch.object(bridge,"start_swaylock_for_suspend") as lock,patch.object(bridge,"output") as output:
+                    lock.return_value.poll.return_value = None
                     def suspend(args,**kwargs):
-                        lock.assert_called_once()
+                        lock.assert_called_once_with("/usr/bin/swaylock")
                         self.assertEqual(args[-3:],["Suspend","b","false"])
                         self.assertIn(":1.42",args)
                         return ""
                     output.side_effect=suspend
                     bridge.main(["session","suspend"])
                     output.assert_called_once()
-                with patch.object(bridge,"suspend_context",side_effect=[context,None]),patch.object(bridge,"lock_standalone") as lock,patch.object(bridge,"output") as output:
+                with patch.object(bridge,"suspend_context",side_effect=[context,None]),patch.object(bridge,"start_swaylock_for_suspend") as lock,patch.object(bridge,"output") as output:
                     with self.assertRaises(bridge.BridgeError):
                         bridge.main(["session","suspend"])
                     lock.assert_called_once(); output.assert_not_called()
-                with patch.object(bridge,"suspend_context",return_value=context),patch.object(bridge,"lock_standalone",side_effect=bridge.BridgeError("lock-unconfirmed","failed")),patch.object(bridge,"output") as output:
+                with patch.object(bridge,"suspend_context",return_value=context),patch.object(bridge,"start_swaylock_for_suspend",side_effect=bridge.BridgeError("lock-unconfirmed","failed")),patch.object(bridge,"output") as output:
                     with self.assertRaises(bridge.BridgeError):
                         bridge.main(["session","suspend"])
                     output.assert_not_called()
