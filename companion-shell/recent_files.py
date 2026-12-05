@@ -1,0 +1,146 @@
+# SPDX-License-Identifier: MIT
+"""Read the existing local XBEL recent-file provider, only on request."""
+from datetime import datetime
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+from urllib.parse import unquote, urlsplit
+import xml.etree.ElementTree as ET
+
+MAX_BYTES = 2 * 1024 * 1024
+LIMIT = 20
+UNSAFE_SUFFIXES = {'.desktop', '.appimage', '.sh', '.bash', '.zsh', '.fish', '.run', '.exe', '.bat', '.cmd', '.com', '.msi', '.lnk', '.url', '.service', '.py', '.pl', '.jar'}
+PRIVATE = '{http://www.freedesktop.org/standards/desktop-bookmarks}private'
+
+
+class RecentError(ValueError):
+    pass
+
+
+def database(env):
+    home = Path(env.get('HOME') or str(Path.home()))
+    data = Path(env.get('XDG_DATA_HOME') or '.')
+    return (data if data.is_absolute() else home / '.local/share') / 'recently-used.xbel'
+
+
+def local_path(uri):
+    try:
+        if not isinstance(uri, str) or len(uri) > 8192 or any(ord(c) < 32 for c in uri):
+            return None
+        parts = urlsplit(uri)
+        if parts.scheme != 'file' or parts.netloc not in ('', 'localhost') or parts.query or parts.fragment:
+            return None
+        if re.search(r'%(?![0-9a-fA-F]{2})', parts.path):
+            return None
+        decoded = unquote(parts.path, errors='strict')
+        if any(ord(c) < 32 or 127 <= ord(c) <= 159 or c in '\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069' for c in decoded):
+            return None
+        path = Path(decoded)
+        if not path.is_absolute() or '..' in path.parts or decoded.startswith('//'):
+            return None
+        return path
+    except (ValueError, UnicodeError):
+        return None
+
+
+def read_bookmarks(path):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return []
+    except OSError as error:
+        raise RecentError('최근 파일 기록을 읽지 못했습니다.') from error
+    try:
+        with os.fdopen(fd, 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+                raise RecentError('최근 파일 기록을 확인할 수 없습니다.')
+            raw = stream.read(MAX_BYTES + 1)
+        if len(raw) > MAX_BYTES or b'\0' in raw:
+            raise RecentError('최근 파일 기록의 크기나 형식을 확인하세요.')
+        text = raw.decode('utf-8-sig')
+        if '<!DOCTYPE' in text or '<!ENTITY' in text:
+            raise RecentError('지원하지 않는 최근 파일 기록 형식입니다.')
+        root = ET.fromstring(text)
+        if root.tag != 'xbel':
+            raise RecentError('지원하지 않는 최근 파일 기록 형식입니다.')
+        return root.findall('bookmark')
+    except (OSError, UnicodeError, ET.ParseError) as error:
+        raise RecentError('최근 파일 기록을 읽지 못했습니다.') from error
+
+
+def date_of(bookmark):
+    for key in ('visited', 'modified', 'added'):
+        try:
+            value = datetime.fromisoformat(bookmark.get(key, '').replace('Z', '+00:00'))
+            if value.tzinfo is not None:
+                return value.timestamp()
+        except (ValueError, OverflowError, OSError):
+            pass
+    return 0
+
+
+def entries(path):
+    records = {}
+    private = set()
+    for item in read_bookmarks(path):
+        target = local_path(item.get('href'))
+        if target is None:
+            continue
+        if any(node.tag == PRIVATE or node.tag == 'private' for node in item.iter()):
+            private.add(target)
+            continue
+        records[target] = max(records.get(target, float('-inf')), date_of(item))
+    rows = []
+    for target, _ in sorted(records.items(), key=lambda pair: (-pair[1], str(pair[0]))):
+        if target in private:
+            continue
+        try:
+            mode = target.lstat().st_mode
+            if not stat.S_ISREG(mode) or not os.access(target, os.R_OK):
+                continue
+            uri = target.as_uri()
+            key = hashlib.sha256(uri.encode('utf-8')).hexdigest()
+            can_open = not mode & 0o111 and target.suffix.casefold() not in UNSAFE_SUFFIXES
+            rows.append(({'id': key, 'name': target.name, 'folder': str(target.parent), 'canOpen': can_open}, target))
+        except (OSError, UnicodeError, ValueError):
+            continue
+        if len(rows) == LIMIT:
+            break
+    return rows
+
+
+def list_recent(path):
+    return [row for row, _ in entries(path)]
+
+
+def resolve(path, key, kind):
+    if not isinstance(key, str) or not re.fullmatch(r'[0-9a-f]{64}', key) or kind not in ('file', 'folder'):
+        raise RecentError('최근 파일을 다시 선택하세요.')
+    for row, target in entries(path):
+        if row['id'] == key:
+            if kind == 'file' and not row['canOpen']:
+                raise RecentError('이 파일은 파일 관리자에서 확인하세요.')
+            return (target if kind == 'file' else target.parent).as_uri()
+    raise RecentError('파일이나 기록이 바뀌었습니다. 목록을 새로 고치세요.')
+
+
+def main(args):
+    path = database(os.environ)
+    if args == ['list']:
+        return {'rows': list_recent(path)}
+    if len(args) == 3 and args[0] == 'resolve':
+        return {'uri': resolve(path, args[1], args[2])}
+    raise RecentError('최근 파일 요청을 확인하세요.')
+
+
+if __name__ == '__main__':
+    try:
+        print(json.dumps({'ok': True, 'value': main(sys.argv[1:])}, ensure_ascii=True))
+    except RecentError as error:
+        print(json.dumps({'ok': False, 'message': str(error)}, ensure_ascii=True))
+        sys.exit(1)
