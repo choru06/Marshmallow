@@ -436,11 +436,7 @@ Scope {
     AppLaunch.AppLauncher {
         id: pinnedLauncher
         dark: scene.theme.isDark === true
-        onLaunchFailed: message => {
-            scene.clearLaunchAnchor();
-            scene.cancelLaunchFeedback();
-            scene.showNotice(message);
-        }
+        onLaunchFailed: (appId, appName, message) => scene.handleLaunchFailure(appId, appName, message)
     }
     function togglePinned(entry) {
         // The pending list, so two quick pins keep both.
@@ -595,6 +591,23 @@ Scope {
         pendingLaunch = null;
         launchFeedback.stop();
         if (request && islandNotice === request.notice) islandNotice = "";
+    }
+    // A queued App Lab request can finish after the user has started a
+    // different app. Never clear that newer app's geometry or feedback.
+    function handleLaunchFailure(appId, appName, message) {
+        const id = String(appId || "").toLowerCase();
+        if (!id) return;
+        if (pendingLaunchAnchor && pendingLaunchAnchor.id === Motion.launchAnchorId(id)) clearLaunchAnchor();
+        const request = pendingLaunch && pendingLaunch.id === id ? pendingLaunch : null;
+        if (request) cancelLaunchFeedback();
+        const label = String(appName || appId);
+        const detail = quotedAppName(label) + ": " + String(message || qsTr("앱을 열지 못했습니다."));
+        // Preserve another app's pending timer and retry. The error identifies
+        // its own app even when the island is showing a more recent launch.
+        if (request && !appIsRunning(id))
+            showNotice(detail, {kind: "launch", label: "다시 시도", name: "launchRetry", run: () => scene.retryLaunch(request)});
+        else
+            showNotice(detail);
     }
     function settleLaunch() {
         if (pendingLaunch && appIsRunning(pendingLaunch.id)) cancelLaunchFeedback();

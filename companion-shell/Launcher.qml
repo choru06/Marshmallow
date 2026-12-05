@@ -193,8 +193,9 @@ ColumnLayout {
     AppLaunch.AppLauncher {
         id: localLauncher
         dark: library.theme.isDark === true
-        onLaunchFailed: message => {
-            if (typeof library.stateModel.showNotice === "function") library.stateModel.showNotice(message);
+        onLaunchFailed: (appId, appName, message) => {
+            if (typeof library.stateModel.showNotice === "function")
+                library.stateModel.showNotice("‘" + (appName || appId) + "’: " + message);
         }
     }
     // The last few apps opened from here, newest first.
