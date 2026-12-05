@@ -23,6 +23,7 @@ Item {
         property var device: null
         property var liveVolume: null
         property var audioState: null
+        property var privacyState: null
         property var modules: []
         property var sessionActions: []
         property bool standaloneMode: false
@@ -74,6 +75,20 @@ Item {
     TestCase {
         name: "ControlCenterActions"
         when: windowShown
+        function test_audio_input_indicator_is_not_a_mute_indicator() {
+            const label = findChild(controls, "audioInputPrivacyStatus");
+            verify(label !== null);
+            scene.device = {mic: {available: true, muted: false, value: 50}};
+            verify(!label.visible);
+            scene.privacyState = {active: true, activeInputStreams: 2};
+            verify(label.visible);
+            scene.device = {mic: {available: true, muted: true, value: 50}};
+            verify(label.visible, "a muted input can still have an active stream");
+            scene.privacyState = {active: false, activeInputStreams: 0};
+            verify(!label.visible);
+            scene.privacyState = null;
+            verify(!label.visible);
+        }
         function init() {
             countdown.cancel();
             config.pendingOptions = null;
@@ -117,6 +132,7 @@ Item {
             scene.device = null;
             scene.liveVolume = null;
             scene.audioState = null;
+            scene.privacyState = null;
             pipewire.percent = 30;
             pipewire.micPercent = 45;
             pipewire.muted = false;
@@ -634,6 +650,46 @@ Item {
             tryCompare(idleLease,"phase","idle");
             verify(idleLease.message.includes("사용할 수 없습니다"));
         }
+        function test_home_storage_is_on_demand_and_clears_late_results() {
+            controls.width = 240;
+            controls.height = 320;
+            const request = findChild(controls, "storageRequest");
+            const refresh = findChild(controls, "homeStorageRefresh");
+            const capacity = findChild(controls, "homeStorageCapacity");
+            const message = findChild(controls, "homeStorageMessage");
+            verify(findChild(controls, "deviceInfoToggle").visible);
+            verify(!refresh.visible);
+            verify(!request.running);
+            activate("deviceInfoToggle");
+            verify(refresh.visible);
+            verify(!request.running, "opening the section does not probe");
+            activate("homeStorageRefresh");
+            verify(request.running);
+            verify(!refresh.enabled);
+            compare(findChild(request, "bridgeWorker").command.slice(-1), ["storage"]);
+            finishRequest(request, {total:100000000000,available:0});
+            compare(capacity.text, "0 B 사용 가능 / 전체 100.0 GB");
+            verify(capacity.visible);
+            verify(message.text.includes("1 GB 미만"));
+            verify(refresh.width >= 48 && refresh.height >= 48);
+            tryVerify(() => refresh.mapToItem(controls, refresh.width, 0).x <= controls.width);
+            activate("homeStorageRefresh");
+            finishRequest(request, {total:10,available:11});
+            verify(!capacity.visible);
+            verify(message.text.includes("확인하지 못했습니다"));
+            activate("homeStorageRefresh");
+            controls.infoExpanded = false;
+            controls.infoExpanded = true;
+            finishRequest(request, {total:10000000000,available:5000000000});
+            verify(!capacity.visible, "a previous disclosure's late reply is ignored");
+            activate("homeStorageRefresh");
+            finishRequest(request, {total:10000000000,available:5000000000});
+            compare(capacity.text, "5.0 GB 사용 가능 / 전체 10.0 GB");
+            compare(message.text, "");
+            controls.infoExpanded = false;
+            verify(!capacity.visible);
+            compare(controls.storageSpace, null);
+        }
         function test_session_diagnostics_is_on_demand_and_rejects_invalid_reply() {
             scene.standaloneMode=true;
             const request=findChild(controls,"standaloneDiagnosticRequest");
@@ -681,9 +737,25 @@ Item {
             worker.exited(0,0);
             tryVerify(() => !request.running);
         }
+        function test_native_power_observations_fail_closed() {
+            scene.standaloneMode = true;
+            compare(controls.powerActions, []);
+            scene.device = {powerCapabilities:{available:true,reboot:true,powerOff:true}};
+            compare(controls.powerActions, []);
+            scene.device = {powerCapabilities:{sessionVerified:true,available:true,suspend:false,reboot:true,powerOff:false}};
+            compare(controls.powerActions, ["reboot"]);
+            activate("session_reboot");
+            verify(controls.confirming);
+            scene.device = {powerCapabilities:{sessionVerified:false,available:false,suspend:false,reboot:false,powerOff:false}};
+            tryVerify(()=>!controls.confirming);
+            compare(controls.powerActions, []);
+            scene.device = null;
+            compare(controls.powerActions, []);
+            verify(!findChild(controls, "standaloneSessionRequest").running);
+        }
         function test_standalone_power_confirms_selected_operation() {
             scene.standaloneMode = true;
-            controls.powerActions = ["reboot","poweroff"];
+            scene.device = {powerCapabilities:{sessionVerified:true,available:true,suspend:true,reboot:true,powerOff:true}};
             const request = findChild(controls, "standaloneSessionRequest");
             for (const [kind, suffix] of [["reboot","Reboot"],["poweroff","Poweroff"]]) {
                 activate("session_" + kind);

@@ -121,11 +121,12 @@ Scope {
         function onCompleted(result) {
             const tool = scene.captureTool;
             if (result && result.ok === true && tool.lastCapture) {
-                // Every screen shows the result; any one of them opens the file.
+                // Freeze the exact saved result, not whatever was captured later.
+                const savedPath = result.value.path;
                 scene.showNotice(tool.statusText, {
                     kind: "capture", label: "열기", name: "저장한 스크린샷 열기",
                     run: () => {
-                        scene.captureOpenPending = tool.openLastFile();
+                        scene.captureOpenPending = tool.openCapture("file", savedPath);
                         if (!scene.captureOpenPending)
                             scene.showNotice("지금은 파일을 열 수 없습니다. 캡처 패널에서 다시 시도하세요.");
                     }
@@ -280,6 +281,8 @@ Scope {
     }
     onMediaProgressWantedChanged: followMediaProgress()
     onShellMediaChanged: followMediaProgress()
+    property var privacyState: null
+    readonly property bool audioInputActive: !!privacyState && privacyState.active === true
     property var sharedVolume: null
     Loader { id: volumeState; active: scene.sharedVolume === null; source: Qt.resolvedUrl("VolumeState.qml") }
     readonly property var audioState: sharedVolume || volumeState.item
@@ -433,11 +436,7 @@ Scope {
     AppLaunch.AppLauncher {
         id: pinnedLauncher
         dark: scene.theme.isDark === true
-        onLaunchFailed: message => {
-            scene.clearLaunchAnchor();
-            scene.cancelLaunchFeedback();
-            scene.showNotice(message);
-        }
+        onLaunchFailed: (appId, appName, message) => scene.handleLaunchFailure(appId, appName, message)
     }
     function togglePinned(entry) {
         // The pending list, so two quick pins keep both.
@@ -521,7 +520,7 @@ Scope {
         if(!launchAnchorAvailable || !source || !source.visible || !id || row.running
             || Motion.launchAnchorDecision({id:id,until:Date.now()+5000},runningCounts,Date.now(),true)!=="wait")
             return;
-        pendingLaunchAnchor={id:id,until:Date.now()+5000,source:source,monitor:taskMonitor,
+        pendingLaunchAnchor={id:id,desktopId:String(row.entry.id),until:Date.now()+5000,source:source,monitor:taskMonitor,
             output:[outputRect.x,outputRect.y,outputRect.width,outputRect.height]};
         launchAnchorExpiry.restart();
     }
@@ -591,7 +590,7 @@ Scope {
         const id = String(appId || "").toLowerCase();
         if (!id || appIsRunning(id)) return false;
         const label = String(name || appId);
-        pendingLaunch = {id: id, name: label, retry: retry || null,
+        pendingLaunch = {id: id, desktopId: String(appId), name: label, retry: retry || null,
                          notice: quotedAppName(label) + " 여는 중…"};
         showNotice(pendingLaunch.notice);
         launchFeedback.interval = Math.max(1000, launchFeedbackTimeout);
@@ -603,6 +602,24 @@ Scope {
         pendingLaunch = null;
         launchFeedback.stop();
         if (request && islandNotice === request.notice) islandNotice = "";
+    }
+    // A queued App Lab request can finish after the user has started a
+    // different app. Never clear that newer app's geometry or feedback.
+    function handleLaunchFailure(appId, appName, message) {
+        const desktopId = String(appId || "");
+        if (!desktopId) return;
+        const id = desktopId.toLowerCase();
+        if (pendingLaunchAnchor && pendingLaunchAnchor.desktopId === desktopId) clearLaunchAnchor();
+        const request = pendingLaunch && pendingLaunch.desktopId === desktopId ? pendingLaunch : null;
+        if (request) cancelLaunchFeedback();
+        const label = String(appName || appId);
+        const detail = quotedAppName(label) + ": " + String(message || qsTr("앱을 열지 못했습니다."));
+        // Preserve another app's pending timer and retry. The error identifies
+        // its own app even when the island is showing a more recent launch.
+        if (request && !appIsRunning(id))
+            showNotice(detail, {kind: "launch", label: "다시 시도", name: "launchRetry", run: () => scene.retryLaunch(request)});
+        else
+            showNotice(detail);
     }
     function settleLaunch() {
         if (pendingLaunch && appIsRunning(pendingLaunch.id)) cancelLaunchFeedback();
@@ -616,7 +633,7 @@ Scope {
         const entry = request.retry && request.retry.id ? request.retry : (Artwork.AppIcons.entries || {})[request.id];
         if (!entry) return;
         dismissDock();
-        trackLaunch(request.id, request.name, request.retry);
+        trackLaunch(entry.id, request.name, request.retry);
         pinnedLauncher.launch(entry, scene.theme.styleApps, scene.theme.flavour);
     }
     Timer {
@@ -1910,6 +1927,16 @@ Scope {
                     Layout.preferredWidth: 16
                     Layout.preferredHeight: 16
                 }
+                ShellGlyph {
+                    objectName: "audioInputIndicator"
+                    visible: scene.audioInputActive
+                    theme: scene.theme
+                    tone: scene.theme.berry
+                    source: Fluent.urlFor("audio-input-microphone")
+                    Layout.preferredWidth: 18
+                    Layout.preferredHeight: 18
+                    Accessible.ignored: true
+                }
                 // Only while muted: why there is no sound, without opening Controls.
                 ShellGlyph {
                     visible: scene.soundMuted
@@ -1966,6 +1993,7 @@ Scope {
             text: Qt.formatTime(scene.clock.date, "HH:mm")
             Accessible.name: "제어 센터 열기, " + text
                 + (bellSegment.visible ? ", 알림 " + scene.notify.count + "개" : "")
+                + (scene.audioInputActive ? ", 오디오 입력 연결 중" : "")
                 + (scene.soundMuted ? ", 음소거" : "")
                 + (scene.charging ? ", 충전 중" : "")
             focusPolicy: Qt.StrongFocus

@@ -237,7 +237,20 @@ def spawn_opener(command):
 def open_result(kind, filename):
     if kind not in ("file", "folder") or not FILENAME.fullmatch(filename):
         raise CaptureError("invalid-file", "캡처 결과를 다시 선택하세요.")
-    target = screenshot_folder() / filename
+    return open_target(kind, screenshot_folder() / filename)
+
+
+def open_result_path(kind, filename):
+    """Refuse a stale folder rather than opening a same-named file elsewhere."""
+    target = Path(filename)
+    if kind not in ("file", "folder") or not FILENAME.fullmatch(target.name):
+        raise CaptureError("invalid-file", "캡처 결과를 다시 선택하세요.")
+    if target.parent != screenshot_folder():
+        raise CaptureError("folder-changed", "캡처 저장 폴더가 바뀌었습니다. 경로를 복사해 파일 관리자에서 열어 주세요.")
+    return open_target(kind, target)
+
+
+def open_target(kind, target):
     if kind == "file":
         try:
             image_info(target)
@@ -324,6 +337,8 @@ def main(args):
         return capture(args[1], args[2])
     if len(args) == 3 and args[0] == "open":
         return open_result(args[1], args[2])
+    if len(args) == 3 and args[0] == "open-path":
+        return open_result_path(args[1], args[2])
     if len(args) == 2 and args[0] == "copy-image":
         return copy_image(args[1])
     raise CaptureError("invalid-options", "알 수 없는 캡처 요청입니다.")

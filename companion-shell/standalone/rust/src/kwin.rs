@@ -15,6 +15,7 @@ const MINIMIZABLE:u32=0x200;
 const MAXIMIZABLE:u32=0x400;
 const FULLSCREENABLE:u32=0x800;
 const CLOSEABLE:u32=0x100;
+const DEMANDS_ATTENTION:u32=0x80;
 const SKIP_TASKBAR:u32=0x1000;
 const SKIP_SWITCHER:u32=0x40000;
 fn transport(error:impl std::fmt::Display)->io::Error{io::Error::other(error.to_string())}
@@ -34,7 +35,7 @@ impl Entry{
         let app=self.app.strip_suffix(".desktop").unwrap_or(&self.app).to_lowercase();
         let geometry=self.geometry.map(|(x,y,w,h)|json!({"x":x,"y":y,"width":w,"height":h}));
         json!({"id":format!("kwin:{id}"),"appId":app,"title":self.title,"output":null,
-            "workspace":null,"active":active,"geometry":geometry,"closeable":self.flags&CLOSEABLE!=0,"minimized":self.flags&MINIMIZED!=0,"minimizable":self.flags&MINIMIZABLE!=0,"maximized":self.flags&MAXIMIZED!=0,"fullscreen":self.flags&FULLSCREEN!=0,"maximizable":self.flags&MAXIMIZABLE!=0,"fullscreenable":self.flags&FULLSCREENABLE!=0})
+            "workspace":null,"active":active,"geometry":geometry,"closeable":self.flags&CLOSEABLE!=0,"urgent":!active&&self.flags&DEMANDS_ATTENTION!=0,"minimized":self.flags&MINIMIZED!=0,"minimizable":self.flags&MINIMIZABLE!=0,"maximized":self.flags&MAXIMIZED!=0,"fullscreen":self.flags&FULLSCREEN!=0,"maximizable":self.flags&MAXIMIZABLE!=0,"fullscreenable":self.flags&FULLSCREENABLE!=0})
     }
 }
 #[derive(Default)]

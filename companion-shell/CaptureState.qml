@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import "CaptureHistory.js" as History
 
 // Share one instance between screens. Closing a panel never destroys a capture.
 Scope {
@@ -22,7 +23,8 @@ Scope {
     property int remainingSeconds: 0
     property string statusText: ""
     property string errorMessage: ""
-    property var lastCapture: null
+    property var recentCaptures: []
+    readonly property var lastCapture: recentCaptures.length ? recentCaptures[0] : null
     property bool opening: false
     readonly property bool copyingImage: opening && opener.copyImage
     readonly property string helper: Quickshell.shellPath("capture.py")
@@ -218,8 +220,10 @@ Scope {
     function presentResult(result) {
         phase = "idle";
         remainingSeconds = 0;
+        if (result.ok && !validImage(result.value))
+            result = {ok: false, error: "invalid-response", message: "저장된 파일 경로를 확인하지 못했습니다."};
         if (result.ok) {
-            lastCapture = result.value;
+            recentCaptures = History.remember(recentCaptures, result.value);
             // Also the toast text after the panel has closed: no "아래에서".
             statusText = "스크린샷을 저장했습니다 · " + result.value.file;
             errorMessage = "";
@@ -238,9 +242,21 @@ Scope {
             finish(ticket, worker.exitCode, worker.exitStatus);
     }
 
+    function lookupCapture(path) { return History.find(recentCaptures, path); }
+    function openCapture(kind, path) {
+        const entry = lookupCapture(path);
+        if (!["file", "folder"].includes(kind) || !entry) return false;
+        return runResultAction(["open-path", kind, entry.path]);
+    }
     function openLast(kind) {
-        if (!["file", "folder"].includes(kind) || !lastCapture) return false;
-        return runResultAction(["open", kind, lastCapture.file]);
+        return !!lastCapture && openCapture(kind, lastCapture.path);
+    }
+    function clearRecent() {
+        if (busy || opening || opener.running) return false;
+        recentCaptures = [];
+        statusText = "";
+        errorMessage = "";
+        return true;
     }
     function runResultAction(args) {
         if (busy || opening || opener.running) return false;
@@ -260,12 +276,16 @@ Scope {
     }
     function openLastFile() { return openLast("file"); }
     function openLastFolder() { return openLast("folder"); }
-    function copyLastImage() {
-        return !!lastCapture && runResultAction(["copy-image", lastCapture.path]);
+    function copyCaptureImage(path) {
+        const entry = lookupCapture(path);
+        return !!entry && runResultAction(["copy-image", entry.path]);
     }
-    function copyLastPath() {
-        if (!lastCapture || busy || opening) return false;
-        Quickshell.clipboardText = lastCapture.path;
+    function copyLastImage() { return !!lastCapture && copyCaptureImage(lastCapture.path); }
+    function copyLastPath() { return !!lastCapture && copyCapturePath(lastCapture.path); }
+    function copyCapturePath(path) {
+        const entry = lookupCapture(path);
+        if (!entry || busy || opening || opener.running) return false;
+        Quickshell.clipboardText = entry.path;
         errorMessage = "";
         statusText = "경로를 복사했습니다.";
         return true;

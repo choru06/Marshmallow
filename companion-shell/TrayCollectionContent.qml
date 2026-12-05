@@ -17,15 +17,12 @@ ColumnLayout {
     readonly property var queryWords: words(search ? search.text : "")
     readonly property bool searching: queryWords.length > 0
     readonly property var shown: matchingEntries(entries, queryWords, showPassive, passiveStatus, attentionStatus)
-    // Keys belong to live objects, not app names or positions. A replacement
-    // object gets a fresh key even if it exposes the same application ID.
-    property var rowItems: ({})
-    property int nextRowKey: 0
     spacing: 6
 
     function words(value) {
         return String(value || "").normalize("NFKC").toLowerCase().trim().split(/\s+/).filter(word => word !== "");
     }
+    // Searching also finds passive apps; apps asking for attention come first.
     function matchingEntries(items, tokens, includePassive, passive, attention) {
         const matches = items.filter((item, index) => item && items.indexOf(item) === index
             && (tokens.length > 0 || includePassive || item.status !== passive)
@@ -33,42 +30,56 @@ ColumnLayout {
         return matches.filter(item => item.status === attention)
             .concat(matches.filter(item => item.status !== attention));
     }
-    ListModel { id: rows }
-    function syncRows() {
-        if (!rows || !search || !repeater) return;
-        const previous = rowItems;
-        const next = {};
-        const keys = [];
+
+    // Use session-local object identity, not app titles or reusable service IDs.
+    // A replacement object must never inherit an old button's in-flight action.
+    // Search filtering and attention ordering only move or remove these rows.
+    property var rowRecords: []
+    property int nextRowKey: 0
+    property bool rowsReady: false
+    ListModel { id: rowModel }
+    function itemFor(key) {
+        const record = rowRecords.find(record => record.key === key);
+        return record ? record.item : null;
+    }
+    function syncShown() {
+        const next = [];
         for (const item of shown) {
-            const key = Object.keys(previous).find(key => previous[key] === item) || String(++nextRowKey);
-            next[key] = item;
-            keys.push(key);
+            const existing = rowRecords.find(record => record.item === item);
+            if (!next.some(record => record.item === item))
+                next.push(existing || {key: String(++nextRowKey), item: item});
         }
-        // Only return focus to search if its focused row is being removed.
-        for (let index = 0; index < repeater.count; ++index) {
-            const row = repeater.itemAt(index);
-            if (row && !keys.includes(row.rowKey) && (row.actionControl.activeFocus || row.menuControl.activeFocus)) {
+        const keys = next.map(record => record.key);
+        // Only return focus to search if the focused row is being removed.
+        for (let index = 0; index < rowRepeater.count; ++index) {
+            const row = rowRepeater.itemAt(index);
+            if (row && !keys.includes(row.entryKey) && (row.actionControl.activeFocus || row.menuControl.activeFocus)) {
                 search.forceActiveFocus(Qt.TabFocusReason);
                 break;
             }
         }
-        rowItems = Object.assign({}, previous, next);
-        ListSync.syncKeyed(rows, "rowKey", keys);
-        rowItems = next;
+        // Publish the lookup before inserting delegates; rows which stay keep
+        // their key and therefore their controls, focus and pressed state.
+        if (next.length !== rowRecords.length || next.some((record, index) => record !== rowRecords[index]))
+            rowRecords = next;
+        ListSync.syncKeyed(rowModel, "entryKey", keys);
     }
-    onShownChanged: syncRows()
-    Component.onCompleted: syncRows()
+    onShownChanged: if (rowsReady) syncShown()
+    Component.onCompleted: {
+        rowsReady = true;
+        syncShown();
+    }
 
     function titleFor(item) {
         return item ? String(item.title || item.tooltipTitle || item.id || item.objectName || "앱").slice(0, 80) : "앱";
     }
     function menuFor(item, anchor) {
-        if (!panelWindow || !item || !entries.includes(item) || !item.hasMenu || !anchor) return;
+        if (!panelWindow || !item || !shown.includes(item) || !item.hasMenu || !anchor) return;
         const point = anchor.mapToItem(null, 0, anchor.height);
         item.display(panelWindow, Math.round(point.x), Math.round(point.y));
     }
     function activate(item, anchor) {
-        if (!item || !entries.includes(item)) return;
+        if (!item || !shown.includes(item)) return;
         if (item.onlyMenu) menuFor(item, anchor);
         else item.activate();
     }
@@ -94,8 +105,8 @@ ColumnLayout {
             }
             Keys.onDownPressed: event => {
                 if (inputMethodComposing) { event.accepted = false; return; }
-                for (let index = 0; index < repeater.count; ++index) {
-                    const row = repeater.itemAt(index);
+                for (let index = 0; index < rowRepeater.count; ++index) {
+                    const row = rowRepeater.itemAt(index);
                     if (row && row.actionControl.enabled) {
                         row.actionControl.forceActiveFocus(Qt.TabFocusReason);
                         event.accepted = true;
@@ -139,21 +150,21 @@ ColumnLayout {
         onClicked: collection.showPassive = !collection.showPassive
     }
     Repeater {
-        id: repeater
-        model: rows
+        id: rowRepeater
+        model: rowModel
         RowLayout {
             id: entry
-            required property string rowKey
-            readonly property var modelData: collection.rowItems[rowKey] || null
+            required property string entryKey
+            readonly property var trayItem: collection.itemFor(entryKey)
             readonly property alias actionControl: activateButton
             readonly property alias menuControl: menuButton
             Layout.fillWidth: true
             spacing: 6
-            readonly property bool attention: modelData && modelData.status === collection.attentionStatus
+            readonly property bool attention: !!trayItem && trayItem.status === collection.attentionStatus
             Image {
                 Layout.preferredWidth: 28
                 Layout.preferredHeight: 28
-                source: entry.modelData ? entry.modelData.icon || "" : ""
+                source: entry.trayItem ? entry.trayItem.icon || "" : ""
                 sourceSize: Qt.size(56, 56)
                 asynchronous: true
                 fillMode: Image.PreserveAspectFit
@@ -161,25 +172,25 @@ ColumnLayout {
             }
             TouchButton {
                 id: activateButton
-                objectName: "trayActivate-" + (entry.modelData ? (entry.modelData.id || entry.modelData.objectName || "") : "")
+                objectName: "trayActivate-" + (entry.trayItem ? (entry.trayItem.id || entry.trayItem.objectName || "") : "")
                 theme: collection.theme
                 Layout.fillWidth: true
-                text: collection.titleFor(entry.modelData)
-                label: text + (entry.attention ? ", 확인 필요" : "") + (entry.modelData && entry.modelData.onlyMenu ? ", 메뉴" : "")
+                text: collection.titleFor(entry.trayItem)
+                label: text + (entry.attention ? ", 확인 필요" : "") + (entry.trayItem && entry.trayItem.onlyMenu ? ", 메뉴" : "")
                 accent: entry.attention
-                enabled: !!entry.modelData && (!entry.modelData.onlyMenu || (!!collection.panelWindow && entry.modelData.hasMenu))
-                onClicked: collection.activate(entry.modelData, activateButton)
+                enabled: !!entry.trayItem && (!entry.trayItem.onlyMenu || (!!collection.panelWindow && entry.trayItem.hasMenu))
+                onClicked: collection.activate(entry.trayItem, activateButton)
             }
             TouchButton {
                 id: menuButton
-                objectName: "trayMenu-" + (entry.modelData ? (entry.modelData.id || entry.modelData.objectName || "") : "")
+                objectName: "trayMenu-" + (entry.trayItem ? (entry.trayItem.id || entry.trayItem.objectName || "") : "")
                 theme: collection.theme
                 Layout.preferredWidth: 64
                 text: "메뉴"
-                label: collection.titleFor(entry.modelData) + " 메뉴"
-                visible: !!entry.modelData && entry.modelData.hasMenu && !entry.modelData.onlyMenu
+                label: collection.titleFor(entry.trayItem) + " 메뉴"
+                visible: !!entry.trayItem && entry.trayItem.hasMenu && !entry.trayItem.onlyMenu
                 enabled: !!collection.panelWindow
-                onClicked: collection.menuFor(entry.modelData, menuButton)
+                onClicked: collection.menuFor(entry.trayItem, menuButton)
             }
         }
     }
