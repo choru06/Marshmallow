@@ -19,9 +19,9 @@ MallowWindow {
 
     MallowConfirmDialog {
         id: confirmation
+        objectName: "galleryConfirmDialog"
         parent: Overlay.overlay
         theme: root.theme
-        anchors.centerIn: parent
         width: Math.min(420, parent.width - 32)
         title: qsTr("예제 확인")
         message: qsTr("이 대화상자는 실제 파일이나 설정을 바꾸지 않습니다.")

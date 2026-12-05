@@ -8,6 +8,34 @@ Dialog {
     property string message
     property string confirmationText: qsTr("확인")
     property string cancelText: qsTr("취소")
+    // Qt owns modal lifetime, escape/accept/reject and focus restoration.
+    // The shared controller owns the painted pose. No deferred data action.
+    property bool presentationRequested: false
+    readonly property bool presentationRunning: dialogMotion.running
+    readonly property real presentationScale: dialogMotion.scale
+    readonly property real presentationY: dialogMotion.y
+    MallowPageMotion {
+        id: dialogMotion
+        theme: control.theme
+        active: control.presentationRequested
+        // Reduced motion uses immediate native popup lifecycle (0ms).
+        allowReducedFade: false
+    }
+    x: parent ? Math.round((parent.width - width) / 2) + dialogMotion.x : 0
+    y: parent ? Math.round((parent.height - height) / 2) + dialogMotion.y : 0
+    scale: dialogMotion.scale
+    opacity: presentationRequested || dialogMotion.running ? dialogMotion.opacity : 0
+    transformOrigin: Popup.Center
+    onAboutToShow: presentationRequested = true
+    onAboutToHide: presentationRequested = false
+    // Keep the actual popup alive while the common controller paints the
+    // transition; Qt retains modal input ownership until the exit finishes.
+    enter: Transition {
+        PauseAnimation { duration: dialogMotion.enterMs }
+    }
+    exit: Transition {
+        PauseAnimation { duration: dialogMotion.exitMs }
+    }
     modal: true
     focus: true
     closePolicy: Popup.CloseOnEscape
@@ -60,4 +88,5 @@ Dialog {
     }
     // Safe default: focus cancellation, not the action that changes data.
     onOpened: cancelButton.forceActiveFocus()
+    onVisibleChanged: if (visible && presentationRequested) cancelButton.forceActiveFocus()
 }

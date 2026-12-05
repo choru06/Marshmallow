@@ -150,6 +150,7 @@ class AppHost(QObject):
                      pressDepth=0.0, pressMs=0, releaseMs=0,
                      pressCurve=[0.2, 0, 0.4, 1, 1, 1],
                      releaseCurve=[1/3, 1, 2/3, 1, 1, 1],
+                     pageMotionSettings={"animationsEnabled": False},
                      pageSpatial=False, pageFade=False, pageEnterMs=0, pageFadeMs=0,
                      pageEntryScale=1, pageX=0, pageY=0, pageEntryOpacity=1,
                      pageScaleCurve=[1/3, 1, 2/3, 1, 1, 1], pageXCurve=[1/3, 1, 2/3, 1, 1, 1],
@@ -181,7 +182,7 @@ class AppHost(QObject):
                     return min(cap, max(0, math.floor(page["durations"][role] / page["speed"] + 0.5)))
                 tracks = page.get("transitionTracks") or {}
                 enter = page["curves"]["enter"]["points"]
-                theme.update(pageSpatial=page["spatial"], pageFade=page["fade"],
+                theme.update(pageMotionSettings=settings, pageSpatial=page["spatial"], pageFade=page["fade"],
                              pageEnterMs=page_time("enter", 1600) if page["spatial"] else 0,
                              pageFadeMs=page_time("fade", 120 if page["reduced"] else 400) if page["fade"] else 0,
                              pageEntryScale=page["entryScale"], pageX=page["entryX"], pageY=page["entryY"],

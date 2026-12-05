@@ -382,6 +382,40 @@ class QmlTests(unittest.TestCase):
         self.assertLessEqual(self.host.theme["pageFadeMs"], 120)
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_page_reversal_keeps_pose_and_dialog_exit_is_modal(self):
+        from PySide6.QtCore import QObject, QMetaObject
+        self.load("gallery", reduced_motion=False, motion_settings={"speed": 0.5})
+        self.click("tabDialogs")
+        motion = self.window.findChild(QObject, "galleryDialogsMotion")
+        self.assertTrue(motion.property("running"))
+        y = motion.property("y")
+        scale = motion.property("scale")
+        # Retarget synchronously, before the next animation tick.
+        motion.setProperty("active", False)
+        self.assertAlmostEqual(motion.property("y"), y, delta=0.1)
+        self.assertAlmostEqual(motion.property("scale"), scale, delta=0.002)
+        self.assertTrue(motion.property("kineticActive"))
+        motion.setProperty("active", True)
+        QTest.qWait(40)
+        self.assertTrue(motion.property("running"))
+        QTest.qWait(1000)
+        self.click("openConfirm")
+        dialog = self.window.findChild(QObject, "galleryConfirmDialog")
+        self.assertTrue(dialog.property("visible"))
+        self.assertTrue(dialog.property("presentationRunning"))
+        QTest.qWait(1000)
+        self.assertTrue(self.item("cancelButton").property("activeFocus"))
+        QMetaObject.invokeMethod(dialog, "reject")
+        QTest.qWait(20)
+        self.assertFalse(dialog.property("presentationRequested"))
+        self.assertTrue(dialog.property("visible"), "exit holds the real modal popup")
+        self.assertTrue(dialog.property("presentationRunning"))
+        self.assertLess(dialog.property("presentationScale"), 1)
+        QTest.qWait(1700)
+        self.assertFalse(dialog.property("visible"))
+        self.assertEqual(self.window.property("statusText"), "취소했습니다.")
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_shared_motion_resolver_and_reduced_motion(self):
         self.load("gallery", reduced_motion=False, motion_settings={
             "motionDessert": "jelly", "speed": 0.5, "motionOverrides": {"curve": "spring", "stretch": 1.5}})

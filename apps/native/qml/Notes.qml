@@ -183,7 +183,6 @@ MallowWindow {
     NotesConfirmDialog {
         id: closeDialog
         parent: Overlay.overlay
-        anchors.centerIn: parent
         width: Math.min(420, parent.width - 32)
         theme: root.theme
         title: qsTr("저장하지 않은 메모")
@@ -198,7 +197,6 @@ MallowWindow {
         id: switchDialog
         objectName: "switchDialog"
         parent: Overlay.overlay
-        anchors.centerIn: parent
         width: Math.min(420, parent.width - 32)
         theme: root.theme
         title: qsTr("저장하지 않은 메모")
@@ -229,7 +227,6 @@ MallowWindow {
     NotesConfirmDialog {
         id: trashDialog
         parent: Overlay.overlay
-        anchors.centerIn: parent
         width: Math.min(420, parent.width - 32)
         theme: root.theme
         title: qsTr("메모를 휴지통으로 이동할까요?")
