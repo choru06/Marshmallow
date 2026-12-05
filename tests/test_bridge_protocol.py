@@ -316,6 +316,91 @@ class BridgeProtocolTests(unittest.TestCase):
                     bridge.main(["settings", "kcm_keys"])
                 launch.assert_not_called()
 
+    def test_startup_apps_are_profile_local_and_launch_once_per_login(self):
+        launches = []
+        class App:
+            def __init__(self, key, show=True, works=True):
+                self.key, self.show, self.works = key, show, works
+            def get_id(self): return self.key
+            def should_show(self): return self.show
+            def get_display_name(self): return self.key
+            def get_executable(self): return "fixture"
+            def launch(self, files, context):
+                launches.append(self.key)
+                return self.works
+        a, b, hidden = App("a.desktop"), App("b.desktop", works=False), App("hidden.desktop", show=False)
+        apps = {app.key:app for app in (a,b,hidden)}
+        class Provider:
+            class AppInfo:
+                @staticmethod
+                def get_all(): return list(apps.values())
+            class DesktopAppInfo:
+                @staticmethod
+                def new(key): return apps.get(key)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            config = root / "config"
+            config.mkdir(mode=0o700)
+            session = root / "mm-session-first"
+            session.mkdir(mode=0o700)
+            other = root / "other"
+            other.mkdir(mode=0o700)
+            unrelated = config / "autostart"
+            unrelated.mkdir()
+            (unrelated / "existing.desktop").write_text("unchanged")
+            env = {"MARSHMALLOW_STANDALONE":"1", "MARSHMALLOW_STARTUP_APPS":"1",
+                   "XDG_CONFIG_HOME":str(config), "MARSHMALLOW_SESSION_CONTROL":str(session / "control")}
+            with patch.dict(os.environ, env, clear=True), patch.object(bridge, "managed_session_request", return_value=True), \
+                    patch.object(bridge, "startup_api", return_value=Provider):
+                self.assertEqual(bridge.main(["startup-apps"])["selected"], [])
+                with self.assertRaises(bridge.BridgeError) as error:
+                    bridge.main(["startup-apps","add","a.desktop","[]"])
+                self.assertEqual(error.exception.code, "startup-not-ready")
+                self.assertEqual(bridge.main(["startup-apps-run"])["failed"], [])
+                self.assertEqual(launches, [])
+                self.assertEqual(bridge.main(["startup-apps","add","a.desktop","[]"])["selected"][0]["id"], "a.desktop")
+                for key, expected in (("b.desktop","[]"),("hidden.desktop",'["a.desktop"]'),("../bad.desktop",'["a.desktop"]')):
+                    with self.assertRaises(bridge.BridgeError):
+                        bridge.main(["startup-apps","add",key,expected])
+                bridge.main(["startup-apps","add","b.desktop",'["a.desktop"]'])
+                self.assertTrue(bridge.main(["startup-apps-run"])["alreadyStarted"])
+                self.assertEqual(launches, [], "edits never run in the current login")
+                # A new supervisor directory represents a new login.
+                second = root / "mm-session-second"
+                second.mkdir(mode=0o700)
+                os.environ["MARSHMALLOW_SESSION_CONTROL"] = str(second / "control")
+                self.assertEqual(bridge.main(["startup-apps-run"])["failed"], ["b.desktop"])
+                self.assertEqual(launches, ["a.desktop","b.desktop"])
+                self.assertTrue(bridge.main(["startup-apps-run"])["alreadyStarted"])
+                self.assertEqual(launches, ["a.desktop","b.desktop"])
+                del apps["b.desktop"]
+                self.assertFalse(bridge.main(["startup-apps"])["selected"][1]["available"])
+                bridge.main(["startup-apps","remove","b.desktop",'["a.desktop","b.desktop"]'])
+                self.assertEqual(json.loads((config / "marshmallow-startup-apps.json").read_text()), ["a.desktop"])
+                self.assertEqual((config / "marshmallow-startup-apps.json").stat().st_mode & 0o777, 0o600)
+                self.assertEqual((unrelated / "existing.desktop").read_text(), "unchanged")
+                os.environ["XDG_CONFIG_HOME"] = str(other)
+                self.assertEqual(bridge.main(["startup-apps"])["selected"], [])
+                os.environ["MARSHMALLOW_STARTUP_APPS"] = "0"
+                with self.assertRaises(bridge.BridgeError):
+                    bridge.main(["startup-apps"])
+
+    def test_startup_apps_reject_corrupt_and_linked_storage(self):
+        with tempfile.TemporaryDirectory() as temp:
+            config = Path(temp)
+            target = config / "marshmallow-startup-apps.json"
+            target.write_text('["a.desktop","a.desktop"]')
+            target.chmod(0o600)
+            with self.assertRaises(bridge.BridgeError):
+                bridge.startup_read(config)
+            target.unlink()
+            sentinel = config / "sentinel"
+            sentinel.write_text("untouched")
+            target.symlink_to(sentinel)
+            with self.assertRaises(OSError):
+                bridge.startup_read(config)
+            self.assertEqual(sentinel.read_text(), "untouched")
+
     def reply(self, payload):
         with patch.object(bridge, "output", return_value=json.dumps(payload)):
             return bridge.dbus("service", "/path", "interface", "method")

@@ -27,6 +27,7 @@ Item {
         property var modules: []
         property var sessionActions: []
         property bool standaloneMode: false
+        property bool startupAppsAvailable: false
         property var idleInhibit: null
         property var sessionExtras: null
         property int sessionExtrasRequest: 0
@@ -106,6 +107,8 @@ Item {
             scene.modules = [];
             scene.sessionActions = [];
             scene.standaloneMode = false;
+            scene.startupAppsAvailable = false;
+            controls.startupAppsExpanded = false;
             scene.idleInhibit = null;
             scene.screenIdleReady=false;
             idleLease.screenAvailable=false;
@@ -884,6 +887,49 @@ Item {
             verify(controls.externalStorageMessage.includes("확인하지 못했습니다"));
             controls.infoExpanded = false;
             compare(scene.actions.length,0);
+        }
+        function test_startup_apps_explicit_add_remove_and_stale_reply() {
+            const request = findChild(controls, "startupAppsRequest");
+            const card = findChild(controls, "startupAppsCard");
+            const worker = findChild(request, "bridgeWorker");
+            const a = {id:"a.desktop",label:"A"};
+            const b = {id:"b.desktop",label:"B"};
+            verify(!controls.focusControl("startupAppsToggle"));
+            scene.standaloneMode = true;
+            scene.startupAppsAvailable = true;
+            verify(controls.focusControl("startupAppsToggle"));
+            verify(controls.infoExpanded);
+            verify(!request.running, "settings focus never loads or changes the list");
+            activate("startupAppsToggle");
+            tryVerify(() => request.running);
+            compare(worker.command.slice(-1), ["startup-apps"]);
+            finishRequest(request, {selected:[],apps:[a,b],truncated:false});
+            verify(!button("startupAppAdd").enabled);
+            card.choice = a.id;
+            verify(!request.running);
+            activate("startupAppAdd");
+            compare(worker.command.slice(-4), ["startup-apps","add",a.id,"[]"]);
+            verify(!button("startupAppAdd").enabled);
+            const selected = [{id:a.id,label:a.label,available:true}];
+            finishRequest(request, {selected:selected,apps:[b],truncated:false});
+            compare(card.snapshot.selected[0].id,a.id);
+            verify(card.message.includes("다음 로그인"));
+            activate("startupRemove_a.desktop");
+            compare(worker.command.slice(-4), ["startup-apps","remove",a.id,JSON.stringify([a.id])]);
+            finishRequest(request, {selected:[],apps:[a,b],truncated:false});
+            compare(card.snapshot.selected.length,0);
+            activate("startupAppsRefresh");
+            controls.startupAppsExpanded = false;
+            controls.startupAppsExpanded = true;
+            worker.stdout.text = JSON.stringify({ok:true,value:{selected:selected,apps:[b],truncated:false}});
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(0,0);
+            tryVerify(() => request.running && request.generation === card.generation);
+            compare(card.snapshot,null);
+            finishRequest(request,{selected:[],apps:[a,a],truncated:false});
+            compare(card.snapshot,null,"duplicate app IDs cannot be used");
+            controls.startupAppsExpanded = false;
         }
         function test_session_diagnostics_is_on_demand_and_rejects_invalid_reply() {
             scene.standaloneMode=true;

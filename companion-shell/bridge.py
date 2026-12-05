@@ -1249,6 +1249,11 @@ def startup_request(action, key="", expected=""):
             return startup_snapshot(startup_read(config), startup_catalog(api))
         if action not in ("add", "remove") or not startup_valid_id(key) or len(expected) > 16384:
             raise BridgeError("startup-id", "자동 시작 앱을 다시 선택하세요.")
+        # Do not accept edits until the login's launch snapshot has been read.
+        # Even a fast edit just after the shell appears applies next login only.
+        ready = Path(os.environ["MARSHMALLOW_SESSION_CONTROL"]).parent / "startup-apps.ready"
+        if not ready.is_file():
+            raise BridgeError("startup-not-ready", "로그인 준비 중입니다. 새로 고침한 뒤 다시 시도하세요.")
         fd = os.open(config / "marshmallow-startup-apps.lock",
                      os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
         try:
@@ -1289,6 +1294,11 @@ def startup_run():
         return {"alreadyStarted": True, "failed": []}
     os.close(fd)
     ids = startup_read(config)
+    # The snapshot above is immutable for this login even if the settings UI
+    # saves a different selection while applications are being launched.
+    ready = marker.with_name("startup-apps.ready")
+    fd = os.open(ready, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    os.close(fd)
     if not ids:
         return {"alreadyStarted": False, "failed": []}
     apps = startup_catalog(startup_api())
