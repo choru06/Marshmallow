@@ -20,6 +20,7 @@ Process {
         } else if (!wanted) {
             retry.stop();
             restarts = 0;
+            available = false;
             running = false;
         }
     }
@@ -36,7 +37,10 @@ Process {
         retry.restart();
     }
     stdout: SplitParser {
-        onRead: line => monitor.available = line.trim() === "1"
+        onRead: line => {
+            // A queued line from the old process must not restore blur after stop.
+            if (monitor.wanted && monitor.running) monitor.available = line.trim() === "1";
+        }
     }
     property Timer retry: Timer { onTriggered: monitor.follow() }
 }

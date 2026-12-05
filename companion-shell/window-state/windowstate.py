@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import signal
 import sys
+import time
 
 SERVICE = "org.marshmallow.WindowState"
 OBJECT = "/org/marshmallow/WindowState"
@@ -30,6 +31,24 @@ def valid_report(data):
                 and type(screen.get("windows")) is int and 0 <= screen["windows"] < 100000):
             return False
     return True
+
+
+def decode_report(payload):
+    """Bound UTF-8 bytes and reject malformed/ambiguous JSON before publication."""
+    if len(payload) > REPORT_LIMIT or len(payload.encode("utf-8")) > REPORT_LIMIT:
+        return None
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate report key")
+            result[key] = value
+        return result
+    try:
+        data = json.loads(payload, object_pairs_hook=unique)
+    except (ValueError, RecursionError):
+        return None
+    return data if valid_report(data) else None
 
 
 def combine(report, showing_desktop):
@@ -77,6 +96,8 @@ def main():
         return 2
     parent = os.getppid()
     die_with_parent()
+    if os.getppid() != parent:
+        return 0
     DBusGMainLoop(set_as_default=True)
     loop = GLib.MainLoop()
     try:
@@ -97,7 +118,7 @@ def main():
         emit({"ok": False, "error": "busy"})
         return 1
 
-    state = {"owner": "", "report": None, "showing": False, "sent": None, "script": False}
+    state = {"owner": "", "report": None, "showing": False, "sent": None, "script": False, "generation": 0, "loaded_at": 0.0}
 
     def send(payload):
         if payload != state["sent"]:
@@ -116,15 +137,16 @@ def main():
     class Receiver(dbus.service.Object):
         @dbus.service.method(INTERFACE, in_signature="s", out_signature="", sender_keyword="sender")
         def Update(self, payload, sender=None):
-            if not state["owner"] or sender != state["owner"] or len(payload) > REPORT_LIMIT:
+            if not state["owner"] or sender != state["owner"]:
                 raise dbus.exceptions.DBusException(name="org.freedesktop.DBus.Error.AccessDenied")
-            try:
-                data = json.loads(str(payload))
-            except ValueError:
+            data = decode_report(str(payload))
+            if data is None:
+                # Do not retain fullscreen or maximized state after a corrupt
+                # report from the authorized compositor.
+                fail("invalid-report")
                 return
-            if valid_report(data):
-                state["report"] = data
-                publish()
+            state["report"] = data
+            publish()
 
     receiver = Receiver(name, OBJECT)
 
@@ -156,6 +178,10 @@ def main():
 
     def load():
         """(Re)start the script in the current KWin. False when KWin cannot run it."""
+        state["generation"] += 1
+        state["script"] = False
+        state["report"] = None
+        state["loaded_at"] = time.monotonic()
         try:
             state["owner"] = str(bus.get_name_owner("org.kde.KWin"))
             scripting = kwin("/Scripting", "org.kde.kwin.Scripting")
@@ -173,17 +199,17 @@ def main():
                 return False
             kwin(f"/Scripting/Script{number}", "org.kde.kwin.Script").run(timeout=3)
             state["script"] = True
-            GLib.timeout_add(1000, nudge, number)
+            GLib.timeout_add(1000, nudge, state["generation"])
             return True
         except dbus.DBusException:
             state["script"] = False
             return False
 
-    def nudge(number):
+    def nudge(generation):
         """KWin numbers a script by the count of loaded scripts, so after another script is
         unloaded the number can name an older script and run() reaches that one instead.
         Without a first report, let KWin start every script that is loaded but not running."""
-        if state["report"] is None and state["script"]:
+        if generation == state["generation"] and state["report"] is None and state["script"]:
             try:
                 kwin("/Scripting", "org.kde.kwin.Scripting").start(timeout=3)
             except dbus.DBusException:
@@ -201,8 +227,13 @@ def main():
                 SCRIPT_NAME, signature="s", timeout=2)) if owner == state["owner"] else False
         except dbus.DBusException:
             owner, loaded = "", False
-        if not loaded and not load():
-            fail("scripting")
+        missing_report = loaded and state["report"] is None and time.monotonic() - state["loaded_at"] >= 10
+        if not loaded or missing_report:
+            # Invalidate the previous compositor immediately, even if loading
+            # its replacement succeeds but the first report is delayed.
+            fail("starting")
+            if not load():
+                fail("scripting")
         return True
 
     try:

@@ -5,7 +5,9 @@
 function parseLine(text) {
     let data;
     try {
-        data = JSON.parse(String(text));
+        const line = String(text);
+        if (line.length > 256 * 1024) return null;
+        data = JSON.parse(line);
     } catch (error) {
         return null;
     }
@@ -15,18 +17,19 @@ function parseLine(text) {
         return { ok: false, error: typeof data.error === "string" && data.error ? data.error : "unavailable" };
     if (!data.screens || typeof data.screens !== "object" || Array.isArray(data.screens))
         return null;
-    const screens = {};
-    for (const name in data.screens) {
+    if (typeof data.showingDesktop !== "boolean") return null;
+    const names = Object.keys(data.screens);
+    if (names.length > 64) return null;
+    const screens = Object.create(null);
+    for (const name of names) {
         const screen = data.screens[name];
-        if (!screen || typeof screen !== "object")
-            continue;
-        screens[name] = {
-            maximized: screen.maximized === true,
-            fullscreen: screen.fullscreen === true,
-            windows: Math.max(0, Math.floor(Number(screen.windows) || 0))
-        };
+        if (!name.length || name.length > 128 || !screen || typeof screen !== "object" || Array.isArray(screen)
+                || typeof screen.maximized !== "boolean" || typeof screen.fullscreen !== "boolean"
+                || !Number.isInteger(screen.windows) || screen.windows < 0 || screen.windows >= 100000)
+            return null;
+        screens[name] = {maximized: screen.maximized, fullscreen: screen.fullscreen, windows: screen.windows};
     }
-    return { ok: true, showingDesktop: data.showingDesktop === true, screens: screens };
+    return { ok: true, showingDesktop: data.showingDesktop, screens: screens };
 }
 
 // The output containing a rectangle's centre, else the one it overlaps most.
@@ -58,7 +61,8 @@ function outputAt(rect, screens) {
 // Without the report, fall back to the active task alone.
 function screenState(feed, screenName, fallback) {
     if (feed && feed.ready === true) {
-        const screen = feed.showingDesktop === true || !feed.screens ? null : feed.screens[screenName];
+        const screen = feed.showingDesktop === true || !feed.screens
+            || !Object.prototype.hasOwnProperty.call(feed.screens, screenName) ? null : feed.screens[screenName];
         const fullscreen = !!screen && screen.fullscreen === true;
         return {
             source: "kwin", steady: true, fullscreen: fullscreen,

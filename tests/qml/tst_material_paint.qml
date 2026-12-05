@@ -133,6 +133,33 @@ Item {
             compare(finish.visible, true);
         }
 
+        function test_shadow_cache_tracks_padding_after_throttled_resize() {
+            const surface = make();
+            let shadow = null;
+            for (const child of surface.children)
+                for (const inner of (child.item ? [child.item] : []))
+                    if (inner.depth !== undefined) shadow = inner;
+            verify(shadow !== null);
+            const raster = findChild(shadow, "shadowRaster");
+            raster.throttleAboveMs = -1;
+            shadow.depth = 1.5;
+            surface.width = 360;
+            tryCompare(raster, "rasterPadding", shadow.padding);
+            tryCompare(raster, "width", shadow.width);
+            compare(raster.rasterRadius, shadow.cornerRadius);
+        }
+        function test_finish_radius_is_cached_with_the_raster_geometry() {
+            const surface = make();
+            const finish = findChild(surface, "materialFinish");
+            finish.throttleAboveMs = -1;
+            finish.cornerRadius = 20;
+            finish.targetWidth = 360;
+            finish.cornerRadius = 8;
+            tryCompare(finish, "width", 360);
+            tryCompare(finish, "rasterRadius", 8);
+            finish.cornerRadius = -1;
+            tryCompare(finish, "rasterRadius", 0);
+        }
         function test_press_depth_repaints_the_shadow_in_steps() {
             const surface = make();
             let shadow = null;

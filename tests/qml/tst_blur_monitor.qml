@@ -27,6 +27,14 @@ Item {
             monitor.running = false;
             compare(monitor.retry.interval, 2000, "repeated exits wait longer");
         }
+        function test_late_output_does_not_enable_disabled_blur() {
+            monitor.wanted = true;
+            monitor.stdout.read("1");
+            compare(monitor.available, true);
+            monitor.wanted = false;
+            monitor.stdout.read("1");
+            compare(monitor.available, false);
+        }
         function test_not_restarted_when_blur_is_not_wanted() {
             monitor.wanted = true;
             monitor.wanted = false;

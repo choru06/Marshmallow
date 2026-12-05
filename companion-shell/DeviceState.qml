@@ -63,9 +63,12 @@ Scope {
     function validSnapshot(snapshot, full) {
         if (!object(snapshot)) return false;
         const required = full ? ["wifi", "dnd", "bluetooth", "notifier", "brightness", "sound"] : ["wifi", "dnd"];
-        const has = key => Object.prototype.hasOwnProperty.call(snapshot, key);
-        if (!required.every(key => has(key) && snapshotFields[key](snapshot[key]))) return false;
-        return !full || onDemandFields.every(key => !has(key) || snapshotFields[key](snapshot[key]));
+        const owns = key => Object.prototype.hasOwnProperty.call(snapshot, key);
+        if (!required.every(key => owns(key) && snapshotFields[key](snapshot[key]))) return false;
+        // A complete reply may omit on-demand fields, but an explicit null or
+        // malformed value is not an omission. Reject unknown fields as well.
+        return !full || Object.keys(snapshot).every(key =>
+            Object.prototype.hasOwnProperty.call(snapshotFields, key) && snapshotFields[key](snapshot[key]));
     }
     function validPartial(snapshot) {
         if (!object(snapshot)) return false;

@@ -111,12 +111,13 @@ Scope {
     property string helper: "/fixture/bridge.py"
     property string page: ""
     property string displayedPage: ""
-    property bool countedFocus: false
+    // Unused UI dependencies referenced by the extracted lifecycle handlers.
+    property QtObject theme: QtObject { function dismissNotice() {} }
     property bool capabilitiesComplete: true
     property var sheetOwner: null
     property var progressMedia: null
-    property QtObject theme: QtObject { function dismissNotice() {} }
-    function probeCapabilities() {}
+    function probeCapabilities() { }
+    property bool countedFocus: false
     property QtObject shellFocus: QtObject { property int count: 0 }
     property int windowRefreshes: 0
     property var notices: []
@@ -216,14 +217,14 @@ QtObject {
     def command(self, worker):
         return value(worker, "command")[2:]
 
-    def test_queued_volume_keeps_priority_over_later_settings(self):
+    def test_queued_volume_keeps_priority_over_later_close(self):
         call(self.a, "runAction", "brightness", "80")
         call(self.b, "runAction", "volume", "65")
-        call(self.b, "runAction", "settings", "kcm_kscreen")
+        call(self.b, "runAction", "close", "123")
         QTest.qWait(10)
         self.assertEqual(self.worker_a.property("starts"), 1)
         self.assertEqual(self.worker_b.property("starts"), 0)
-        self.assertEqual(value(self.b, "actionQueue"), [["volume", "65"], ["settings", "kcm_kscreen"]])
+        self.assertEqual(value(self.b, "actionQueue"), [["volume", "65"], ["close", "123"]])
         changed = copy.deepcopy(FULL)
         changed["brightness"] = 80
         self.complete(self.worker_a, {"ok": True, "value": changed})
@@ -232,11 +233,13 @@ QtObject {
         self.assertEqual(self.worker_b.property("starts"), 1)
         changed["sound"]["value"] = 65
         self.complete(self.worker_b, {"ok": True, "value": changed})
-        self.assertEqual(self.command(self.worker_b), ["settings", "kcm_kscreen"])
+        self.assertEqual(self.command(self.worker_b), ["close", "123"])
         self.assertFalse(self.state.property("mutationBusy"))
         self.assertEqual(self.worker_b.property("starts"), 2)
-        self.complete(self.worker_b, {"ok": True, "value": None})
-        self.assertEqual(self.b.property("page"), "", "a successful settings action closes its sheet")
+        self.complete(self.worker_b, {"ok": True})
+        # Closing a window schedules a refresh rather than a capture notice.
+        QTest.qWait(500)
+        self.assertEqual(value(self.b, "windowRefreshes"), 1)
         self.assertEqual(value(self.b, "actionQueue"), [])
         self.assertEqual(value(self.state, "value"), changed)
 
@@ -244,7 +247,7 @@ QtObject {
         call(self.a, "runAction", "brightness", "80")
         for volume in ("10", "20", "35"):
             call(self.b, "runAction", "volume", volume)
-        call(self.b, "runAction", "settings", "kcm_kscreen")
+        call(self.b, "runAction", "close", "123")
         for volume in ("45", "60"):
             call(self.b, "runAction", "volume", volume)
         QTest.qWait(10)
@@ -253,19 +256,19 @@ QtObject {
         self.assertTrue(self.state.property("mutationBusy"))
         self.assertEqual(self.worker_b.property("starts"), 0)
         self.assertEqual(value(self.b, "actionQueue"),
-                         [["volume", "35"], ["settings", "kcm_kscreen"], ["volume", "60"]])
+                         [["volume", "35"], ["close", "123"], ["volume", "60"]])
 
         changed = copy.deepcopy(FULL)
         changed["brightness"] = 80
         self.complete(self.worker_a, {"ok": True, "value": changed})
         self.assertEqual(self.command(self.worker_b), ["volume", "35"])
         self.assertTrue(self.state.property("mutationBusy"))
-        self.assertEqual(value(self.b, "actionQueue"), [["settings", "kcm_kscreen"], ["volume", "60"]])
+        self.assertEqual(value(self.b, "actionQueue"), [["close", "123"], ["volume", "60"]])
         changed["sound"]["value"] = 35
         self.complete(self.worker_b, {"ok": True, "value": changed})
-        self.assertEqual(self.command(self.worker_b), ["settings", "kcm_kscreen"])
+        self.assertEqual(self.command(self.worker_b), ["close", "123"])
         self.assertFalse(self.state.property("mutationBusy"))
-        self.complete(self.worker_b, {"ok": True, "value": None})
+        self.complete(self.worker_b, {"ok": True})
         self.assertEqual(self.command(self.worker_b), ["volume", "60"])
         self.assertTrue(self.state.property("mutationBusy"))
         changed["sound"]["value"] = 60
@@ -284,7 +287,7 @@ QtObject {
         queued = [["sound", "toggle"]] * 7 + [["volume", "65"]]
         self.assertEqual(value(self.b, "actionQueue"), queued)
         token = self.state.property("mutationToken")
-        call(self.b, "runAction", "settings", "kcm_kscreen")
+        call(self.b, "runAction", "close", "123")
         QTest.qWait(10)
         self.assertEqual(value(self.b, "actionQueue"), queued)
         self.assertIn("앞선 작업", self.b.property("actionMessage"))
@@ -318,7 +321,7 @@ QtObject {
 
     def test_failure_clears_its_queue_and_releases_other_screen(self):
         call(self.a, "runAction", "volume", "72")
-        call(self.a, "runAction", "settings", "kcm_kscreen")
+        call(self.a, "runAction", "close", "123")
         call(self.b, "runAction", "brightness", "50")
         self.complete(self.worker_a, {"ok": False, "message": "Device unavailable"}, code=1)
         self.assertEqual(value(self.a, "actionQueue"), [])

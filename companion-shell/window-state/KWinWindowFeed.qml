@@ -17,9 +17,13 @@ QtObject {
     property int failures: 0
 
     function accept(line) {
+        if (!helper.running) return;
         const next = Logic.parseLine(line);
-        if (!next)
+        if (!next) {
+            ready = false;
+            status = "invalid-report";
             return;
+        }
         if (!next.ok) {
             ready = false;
             status = next.error;
@@ -52,6 +56,7 @@ QtObject {
     readonly property Timer retry: Timer {
         interval: Math.min(60000, 1500 * Math.pow(2, Math.min(6, feed.failures)))
         onTriggered: {
+            if (feed.helper.running) return;
             feed.failures = Math.min(50, feed.failures + 1);
             feed.helper.running = true;
         }
