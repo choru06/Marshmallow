@@ -492,6 +492,44 @@ Item {
             part("windowFilterField").text = "없는 창";
             compare(part("windowGrid").count, 0);
         }
+        function test_multiple_window_terms_and_omitted_korean_spacing() {
+            windowState.standaloneMode = true;
+            windowState.standaloneWindowCapabilities = ["window-list", "window-focus"];
+            root.width = 340;
+            root.height = 640;
+            open([
+                {id: "a", title: "받은 편지함", appId: "org.mozilla.firefox", icon: "browser"},
+                {id: "b", title: "편지 초안", appId: "org.kde.kate", icon: "editor"},
+                {id: "c", title: "기록", appId: "org.mozilla.firefox", icon: "browser"},
+                {id: "d", title: "카카오톡", appId: "kakaotalk", icon: ""}
+            ], "");
+            page.openFilter();
+            const field = part("windowFilterField");
+            const grid = part("windowGrid");
+            tryVerify(() => field.activeFocus);
+            for (const pair of [["firefox 편지", "a"], ["편지 firefox", "a"],
+                ["ＦＩＲＥＦＯＸ　편지", "a"], ["firefox  ㅍㅈㅎ", "a"],
+                ["받은편지함", "a"], ["zkzk kakaotalk", "d"],
+                ["browser 기록", "c"], ["편지 kate", "b"]]) {
+                field.text = pair[0];
+                tryCompare(grid, "count", 1);
+                tryVerify(() => grid.currentItem && grid.currentItem.windowId === pair[1]);
+                compare(part("windowFilterCount").text, "1개");
+            }
+            compare(windowState.calls.length, 0, "searching never activates a window");
+            field.text = "firefox 없는";
+            tryCompare(grid, "count", 0);
+            keyClick(Qt.Key_Return);
+            compare(windowState.calls.length, 0, "Enter with no results does nothing");
+            field.text = "firefox 편지";
+            tryCompare(grid, "count", 1);
+            keyClick(Qt.Key_Return);
+            compare(lastCall().action, "activate");
+            compare(lastCall().argument, "a");
+            keyClick(Qt.Key_Escape);
+            tryCompare(grid, "count", 4);
+            compare(root.sheetCloses, 0);
+        }
         function test_backspace_and_escape_clear_the_filter_before_closing() {
             open(namedRows(), "");
             tryVerify(() => part("windowActivate-a").activeFocus);
