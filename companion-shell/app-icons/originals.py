@@ -23,12 +23,31 @@ def data_dirs(environment=None):
     return list(dict.fromkeys(p for p in paths if p.is_absolute()))
 
 
+ICON_INDEX_LIMIT = 512 * 1024
+DESKTOP_ENTRY_LIMIT = 128 * 1024
+
+
+def read_regular_text(path, limit):
+    """Bound local configuration reads, even if a path is replaced by a FIFO."""
+    descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    with os.fdopen(descriptor, "rb") as source:
+        info = os.fstat(source.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+            return None
+        content = source.read(limit + 1)
+    if len(content) > limit:
+        return None
+    return content.decode("utf-8")
+
+
 def declared_dirs(theme):
     """Read hicolor's directory layout; directory names need not encode a size."""
     index = configparser.RawConfigParser(interpolation=None, strict=False)
     try:
-        with (theme / "index.theme").open(encoding="utf-8") as source:
-            index.read_file(source)
+        content = read_regular_text(theme / "index.theme", ICON_INDEX_LIMIT)
+        if content is None:
+            return None
+        index.read_string(content)
         if not index.has_option("Icon Theme", "Directories"):
             return None
         names = (index.get("Icon Theme", "Directories", fallback="") + ","
@@ -89,6 +108,8 @@ def icon_dirs(theme, declared=None):
             if not match:
                 continue
             size = min(int(match[1]), int(match[2])) * int(match[3] or 1)
+            if size <= 0:
+                continue
             rank = (1, size - 64) if size >= 64 else (2, 64 - size)
         ranked.append((rank, folder / "apps"))
     return [folder for _, folder in sorted(ranked)]
@@ -112,22 +133,9 @@ def collect(folder, icons):
         icons.setdefault(path.stem, url)
 
 
-DESKTOP_ENTRY_LIMIT = 128 * 1024
-
-
 def read_desktop_entry(desktop):
     """Read one desktop file, refusing FIFOs, devices and oversized entries."""
-    # A malformed desktop entry must not block the entire icon scan. Inspect
-    # the opened descriptor, not the path, and bound the read too.
-    descriptor = os.open(desktop, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
-    with os.fdopen(descriptor, "rb") as entry:
-        info = os.fstat(entry.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_size > DESKTOP_ENTRY_LIMIT:
-            return None
-        content = entry.read(DESKTOP_ENTRY_LIMIT + 1)
-    if len(content) > DESKTOP_ENTRY_LIMIT:
-        return None
-    return content.decode("utf-8")
+    return read_regular_text(desktop, DESKTOP_ENTRY_LIMIT)
 
 
 def desktop_icon_names(desktop):
