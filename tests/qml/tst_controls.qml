@@ -23,6 +23,7 @@ Item {
         property var device: null
         property var liveVolume: null
         property var audioState: null
+        property var privacyState: null
         property var modules: []
         property var sessionActions: []
         property bool standaloneMode: false
@@ -74,6 +75,20 @@ Item {
     TestCase {
         name: "ControlCenterActions"
         when: windowShown
+        function test_audio_input_indicator_is_not_a_mute_indicator() {
+            const label = findChild(controls, "audioInputPrivacyStatus");
+            verify(label !== null);
+            scene.device = {mic: {available: true, muted: false, value: 50}};
+            verify(!label.visible);
+            scene.privacyState = {active: true, activeInputStreams: 2};
+            verify(label.visible);
+            scene.device = {mic: {available: true, muted: true, value: 50}};
+            verify(label.visible, "a muted input can still have an active stream");
+            scene.privacyState = {active: false, activeInputStreams: 0};
+            verify(!label.visible);
+            scene.privacyState = null;
+            verify(!label.visible);
+        }
         function init() {
             countdown.cancel();
             config.pendingOptions = null;
@@ -117,6 +132,7 @@ Item {
             scene.device = null;
             scene.liveVolume = null;
             scene.audioState = null;
+            scene.privacyState = null;
             pipewire.percent = 30;
             pipewire.micPercent = 45;
             pipewire.muted = false;
@@ -721,9 +737,25 @@ Item {
             worker.exited(0,0);
             tryVerify(() => !request.running);
         }
+        function test_native_power_observations_fail_closed() {
+            scene.standaloneMode = true;
+            compare(controls.powerActions, []);
+            scene.device = {powerCapabilities:{available:true,reboot:true,powerOff:true}};
+            compare(controls.powerActions, []);
+            scene.device = {powerCapabilities:{sessionVerified:true,available:true,suspend:false,reboot:true,powerOff:false}};
+            compare(controls.powerActions, ["reboot"]);
+            activate("session_reboot");
+            verify(controls.confirming);
+            scene.device = {powerCapabilities:{sessionVerified:false,available:false,suspend:false,reboot:false,powerOff:false}};
+            tryVerify(()=>!controls.confirming);
+            compare(controls.powerActions, []);
+            scene.device = null;
+            compare(controls.powerActions, []);
+            verify(!findChild(controls, "standaloneSessionRequest").running);
+        }
         function test_standalone_power_confirms_selected_operation() {
             scene.standaloneMode = true;
-            controls.powerActions = ["reboot","poweroff"];
+            scene.device = {powerCapabilities:{sessionVerified:true,available:true,suspend:true,reboot:true,powerOff:true}};
             const request = findChild(controls, "standaloneSessionRequest");
             for (const [kind, suffix] of [["reboot","Reboot"],["poweroff","Poweroff"]]) {
                 activate("session_" + kind);

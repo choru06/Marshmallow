@@ -112,6 +112,28 @@ QtObject {
         self.worker.setProperty("running",False)
         self.assertFalse(prop(self.monitor,"idleInhibitAvailable"))
 
+    def test_native_session_lifecycle_is_independent_and_cleared_on_bad_record_or_exit(self):
+        lifecycle = {"version":1,"kind":"session-lifecycle","available":True,
+                     "active":True,"preparingForSleep":False,"lockedHint":False}
+        self.accept(lifecycle)
+        expected = {"active":True,"preparingForSleep":False,"lockedHint":False}
+        self.assertEqual(prop(self.monitor,"sessionLifecycle"),expected)
+        self.accept({**SNAPSHOT,"sessionEpoch":1})
+        self.accept({"version":1,"backend":"hyprland","ok":False,
+                     "error":"window-protocol-unavailable","sessionEpoch":1})
+        self.assertEqual(prop(self.monitor,"sessionLifecycle"),expected)
+        self.accept({**lifecycle,"preparingForSleep":True,"lockedHint":True})
+        self.assertEqual(prop(self.monitor,"sessionLifecycle"),
+                         {**expected,"preparingForSleep":True,"lockedHint":True})
+        self.accept({**lifecycle,"lockedHint":"true"})
+        self.assertIsNone(prop(self.monitor,"sessionLifecycle"))
+        self.accept(lifecycle)
+        self.accept({"version":1,"kind":"session-lifecycle","available":False})
+        self.assertIsNone(prop(self.monitor,"sessionLifecycle"))
+        self.accept(lifecycle)
+        self.worker.setProperty("running",False)
+        self.assertIsNone(prop(self.monitor,"sessionLifecycle"))
+
     def test_display_feed_survives_window_protocol_failure_and_clears_on_daemon_exit(self):
         display={"name":"DP-1","width":1920,"height":1080,"refreshHz":60,"scale":2,
                  "transform":"normal","scaleKind":"integer-buffer"}
@@ -270,6 +292,15 @@ QtObject {
         QTest.qWait(40)
         self.accept({**SNAPSHOT,"sessionEpoch":1})
         self.assertTrue(prop(self.monitor,"ready"),"new daemon process may begin at epoch one")
+
+    def test_urgent_windows_reach_the_app_bar_and_clear_with_the_snapshot(self):
+        self.assertEqual(prop(self.monitor,"attentionIds"),[])
+        self.accept({**SNAPSHOT,"sessionEpoch":1,
+            "windows":[ROW,{**ROW,"id":"0xdef","appId":"chat","active":False,"urgent":True}]})
+        self.assertEqual(prop(self.monitor,"attentionIds"),["chat"])
+        self.accept({**SNAPSHOT,"sessionEpoch":1,
+            "windows":[{**ROW,"active":False},{**ROW,"id":"0xdef","appId":"chat","active":True,"urgent":True}]})
+        self.assertEqual(prop(self.monitor,"attentionIds"),[])
 
     def test_existing_workspace_move_requires_current_window_and_destination(self):
         snapshot={**SNAPSHOT,"sessionEpoch":1,

@@ -214,8 +214,9 @@ ColumnLayout {
     AppLaunch.AppLauncher {
         id: localLauncher
         dark: library.theme.isDark === true
-        onLaunchFailed: message => {
-            if (typeof library.stateModel.showNotice === "function") library.stateModel.showNotice(message);
+        onLaunchFailed: (appId, appName, message) => {
+            if (typeof library.stateModel.showNotice === "function")
+                library.stateModel.showNotice("‘" + (appName || appId) + "’: " + message);
         }
     }
     // The last few apps opened from here, newest first.
@@ -296,6 +297,9 @@ ColumnLayout {
         const change = (words, label, hint, symbol, run) => {
             if (words.includes(typed)) add(true, label, hint, symbol, run);
         };
+        if (Logic.isTrashQuery(typed))
+            add(true, qsTr("휴지통 열기"), qsTr("파일 관리자에서 삭제한 파일 복구"), "restore",
+                () => library.openTrash());
         const minutes = /^(?:(?:타이머|timer)\s*(\d{1,3})\s*(?:분|m|min|minutes?)?|(\d{1,3})\s*(?:분|m|min|minutes?))$/.exec(typed);
         const amount = minutes ? Number(minutes[1] || minutes[2]) : 0;
         if (amount > 0 && amount <= 180)
@@ -341,6 +345,48 @@ ColumnLayout {
         }
         // A whole command is listed before a guess; at most three rows.
         return found.filter(action => action.exact).concat(found.filter(action => !action.exact)).slice(0, 3);
+    }
+    property bool trashPending: false
+    property string trashMessage: ""
+    readonly property bool trashQuery: !settingsSearching && Logic.isTrashQuery(search.text)
+    Connections {
+        target: search
+        function onTextChanged() {
+            library.trashPending = false;
+            library.trashMessage = "";
+        }
+    }
+    Connections {
+        target: library.stateModel
+        function onPageChanged() {
+            library.trashPending = false;
+            library.trashMessage = "";
+        }
+    }
+    function openTrash() {
+        if (!trashQuery || trashRequest.running || stateModel.page !== "apps") return false;
+        trashPending = true;
+        trashMessage = qsTr("휴지통을 여는 중입니다.");
+        if (!trashRequest.start(["python3","-B",Quickshell.shellPath("bridge.py"),"open-trash"])) {
+            trashPending = false;
+            trashMessage = qsTr("휴지통 열기 요청에 실패했습니다. 다시 시도하세요.");
+            return false;
+        }
+        return true;
+    }
+    BridgeProcess {
+        id: trashRequest
+        objectName: "trashRequest"
+        timeoutMs: 8000
+        onFinished: result => {
+            if (!library.trashPending || !library.trashQuery || library.stateModel.page !== "apps") return;
+            library.trashPending = false;
+            if (result.ok && result.value && result.value.requested === true) {
+                library.stateModel.page = "";
+            } else {
+                library.trashMessage = qsTr("휴지통을 열지 못했습니다. 파일 관리자에서 확인하거나 다시 시도하세요.");
+            }
+        }
     }
     // What Enter in the search field does, shown on that row or tile:
     // the calculator answer; else an app named exactly or by its beginning;
@@ -875,14 +921,25 @@ ColumnLayout {
         Layout.leftMargin: 20
         Layout.topMargin: -8
         text: typeof library.stateModel.openFilePlace === "function"
-            ? "파일: · 타이머 10분 · 계산식 · 설정 이름"
-            : "타이머 10분, 계산식, 설정 이름도 입력할 수 있어요."
+            ? "파일: · 타이머 10분 · 계산식 · 설정 이름 · 휴지통"
+            : "타이머 10분, 계산식, 설정 이름, 휴지통도 입력할 수 있어요."
         textFormat: Text.PlainText
         elide: Text.ElideRight
         color: library.theme.secondary
         font.family: library.theme.fontFamily
         font.variableAxes: library.theme.fontAxes(Font.Normal)
         font.pixelSize: library.theme.typeScale.caption
+    }
+    Text {
+        objectName: "trashOpenStatus"
+        visible: library.trashQuery && library.trashMessage !== ""
+        Layout.fillWidth: true
+        text: library.trashMessage
+        wrapMode: Text.Wrap
+        color: library.theme.secondary
+        font.family: library.theme.fontFamily
+        font.pixelSize: library.theme.typeScale.caption
+        Accessible.role: Accessible.StaticText
     }
     RowLayout {
         objectName: "settingsModeHeader"

@@ -575,12 +575,38 @@ def file_place(place):
             if not configured.is_absolute():
                 raise ValueError("Relative user directory")
             folder = configured.resolve(strict=True)
-            # XDG disables a special directory by pointing it at HOME.
-            if folder == home or not folder.is_dir():
-                raise ValueError("Disabled or missing user directory")
+            # XDG disables a special directory by pointing it at HOME. A
+            # user-dirs.dirs entry is user-editable, so like the desktop
+            # shortcut helper only hand off a folder inside HOME.
+            if folder == home or home not in folder.parents or not folder.is_dir():
+                raise ValueError("Disabled, missing or outside user directory")
         return {"url": folder.as_uri()}
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         raise BridgeError("place-unavailable", "이 폴더를 찾지 못했습니다. 파일 관리자에서 위치를 확인하세요.") from error
+
+
+def open_trash():
+    """Delegate recovery to a trash-aware file manager, never edit its contents."""
+    desktop = os.environ.get("XDG_CURRENT_DESKTOP", "").casefold().split(":")
+    kio = shutil.which("kioclient6") or shutil.which("kioclient")
+    gio = shutil.which("gio")
+    # On KDE use its virtual trash URL; elsewhere use GIO if installed.
+    # Do not try a second launcher after a failed/possibly accepted request.
+    if kio and ("kde" in desktop or not gio):
+        command = [kio, "exec", "trash:/"]
+    elif gio:
+        command = [gio, "open", "trash:///"]
+    else:
+        raise BridgeError("trash-unavailable", "휴지통을 열 수 없습니다. 파일 관리자의 휴지통을 확인하세요.")
+    try:
+        # The launcher hands the URL to a file manager that outlives it. Give it
+        # no pipe of ours: an inherited one would keep this call waiting until
+        # that file manager exits, and report a trash that did open as failed.
+        subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, start_new_session=True, check=True, timeout=6)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise BridgeError("trash-open-failed", "휴지통 열기 요청에 실패했습니다. 파일 관리자에서 다시 시도하세요.") from error
+    return {"requested": True}
 
 
 def desktop_shortcut(app_id):
@@ -1112,6 +1138,8 @@ def main(args):
         return {"capture": capture_available()}
     if args == ["storage"]:
         return home_storage()
+    if args == ["open-trash"]:
+        return open_trash()
     if args == ["status"]:
         return status()
     if args and args[0] in ("status-live", "glance-live"):

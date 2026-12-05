@@ -6,6 +6,7 @@ use std::{
     io::{self, BufRead, BufReader, Read, Write},
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
+    sync::Mutex,
     time::{Duration, Instant},
 };
 
@@ -186,11 +187,14 @@ fn hypr_workspaces(workspaces: &Value, monitors: &Value) -> io::Result<Value> {
 
 pub struct HyprlandBackend {
     path: PathBuf,
+    // Hyprland reports urgency only as an event, so the windows that asked
+    // are remembered here until they are focused or closed.
+    urgent: Mutex<BTreeSet<String>>,
 }
 
 impl HyprlandBackend {
     pub fn new(path: PathBuf) -> Self {
-        Self { path }
+        Self { path, urgent: Mutex::new(BTreeSet::new()) }
     }
 
     fn request_bytes(&self, command: &str) -> io::Result<Vec<u8>> {
@@ -400,12 +404,24 @@ impl WindowBackend for HyprlandBackend {
         if std::str::from_utf8(&data).is_ok_and(|s| s.trim() == "ok") { Ok(()) } else { Err(invalid()) }
     }
 
+    fn next_change(&self, reader: &mut dyn BufRead) -> io::Result<()> {
+        let line = next_event(reader)?;
+        let mut urgent = self.urgent.lock().map_err(|_| invalid())?;
+        if let Some(address) = event_address(&line, "urgent") {
+            if urgent.len() < URGENT_LIMIT { urgent.insert(address); }
+        } else if let Some(address) = event_address(&line, "activewindowv2") {
+            urgent.remove(&address);
+        }
+        Ok(())
+    }
+
     fn snapshot(&self) -> io::Result<Value> {
         // IPC queries are not atomic. Events queued during the snapshot repair races.
         let clients = self.request("j/clients")?;
         let monitors = self.request("j/monitors")?;
         let active = self.request("j/activewindow")?;
         let mut snapshot = normalize(&clients,&monitors,&active)?;
+        apply_urgent(&mut snapshot, &mut *self.urgent.lock().map_err(|_| invalid())?);
         if let Ok(rows) = hypr_displays(&monitors) {
             snapshot["displays"] = rows;
             snapshot["capabilities"].as_array_mut().unwrap().push(json!("display-details"));
@@ -431,12 +447,42 @@ fn relevant(line: &[u8]) -> bool {
     [b"activewindow".as_slice(), b"openwindow", b"closewindow", b"movewindow",
      b"monitor", b"workspace", b"focusedmon", b"changefloatingmode",
      b"fullscreen", b"windowtitle", b"activespecial", b"configreloaded",
-     b"createworkspace", b"destroyworkspace", b"moveworkspace", b"renameworkspace"]
+     b"createworkspace", b"destroyworkspace", b"moveworkspace", b"renameworkspace", b"urgent"]
         .iter().any(|prefix| event.starts_with(prefix))
+}
+
+const URGENT_LIMIT: usize = 4096;
+
+/// The window address of an `EVENT>>ADDRESS` record, in the `0x…` form of the client list.
+fn event_address(line: &[u8], event: &str) -> Option<String> {
+    let text = std::str::from_utf8(line).ok()?.trim_end_matches('\n');
+    let address = text.strip_prefix(event)?.strip_prefix(">>")?;
+    let digits = address.strip_prefix("0x").unwrap_or(address);
+    if digits.is_empty() || digits.len() > 16 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("0x{digits}"))
+}
+
+/// Mark the remembered windows and forget those that are in front or gone.
+fn apply_urgent(snapshot: &mut Value, urgent: &mut BTreeSet<String>) {
+    let mut waiting = BTreeSet::new();
+    for row in snapshot["windows"].as_array_mut().into_iter().flatten() {
+        let Some(id) = row["id"].as_str().map(str::to_owned) else { continue; };
+        if row["active"] != true && urgent.contains(&id) {
+            row["urgent"] = json!(true);
+            waiting.insert(id);
+        }
+    }
+    *urgent = waiting;
 }
 
 /// Bound event allocation while blocking on the socket; EOF invalidates the snapshot.
 pub fn next_change(reader: &mut dyn BufRead) -> io::Result<()> {
+    next_event(reader).map(|_| ())
+}
+
+fn next_event(reader: &mut dyn BufRead) -> io::Result<Vec<u8>> {
     loop {
         let mut line = Vec::new();
         let count = reader.take((EVENT_LIMIT + 1) as u64).read_until(b'\n', &mut line)?;
@@ -447,7 +493,7 @@ pub fn next_change(reader: &mut dyn BufRead) -> io::Result<()> {
             return Err(invalid());
         }
         if relevant(&line) {
-            return Ok(());
+            return Ok(line);
         }
     }
 }
@@ -490,6 +536,26 @@ mod tests {
         assert_eq!(v["outputs"], json!(["DP-1"]));
         assert!(normalize(&json!([c.clone(), c]), &m, &a).is_err());
         assert!(normalize(&json!({}), &m, &a).is_err());
+    }
+
+    #[test]
+    fn urgent_events_mark_windows_until_they_are_focused_or_closed() {
+        assert_eq!(event_address(b"urgent>>abc\n","urgent").as_deref(),Some("0xabc"));
+        assert_eq!(event_address(b"urgent>>0xABC\n","urgent").as_deref(),Some("0xABC"));
+        assert_eq!(event_address(b"activewindowv2>>abc\n","activewindowv2").as_deref(),Some("0xabc"));
+        for bad in [&b"urgent>>\n"[..],b"urgent>>xyz\n",b"urgent>>abc,def\n",b"urgentx>>abc\n",b"urgent>>0123456789abcdef0\n",b"activewindow>>class,title\n"] {
+            assert!(event_address(bad,"urgent").is_none());
+        }
+        assert!(relevant(b"urgent>>abc\n"));
+        let mut urgent: BTreeSet<String> = ["0xabc","0xdef","0x999"].into_iter().map(String::from).collect();
+        let mut snapshot = json!({"windows":[{"id":"0xabc","active":false},{"id":"0xdef","active":true},{"id":"0x111","active":false}]});
+        apply_urgent(&mut snapshot,&mut urgent);
+        assert_eq!(snapshot["windows"], json!([{"id":"0xabc","active":false,"urgent":true},{"id":"0xdef","active":true},{"id":"0x111","active":false}]));
+        assert_eq!(urgent.into_iter().collect::<Vec<_>>(), ["0xabc"], "focused and closed windows stop asking");
+        let backend = HyprlandBackend::new(PathBuf::from("/nonexistent"));
+        let mut events = io::Cursor::new(b"urgent>>abc\nurgent>>def\nactivewindowv2>>abc\n".to_vec());
+        for _ in 0..3 { backend.next_change(&mut events).unwrap(); }
+        assert_eq!(backend.urgent.lock().unwrap().iter().cloned().collect::<Vec<_>>(), ["0xdef"]);
     }
 
     #[test]
