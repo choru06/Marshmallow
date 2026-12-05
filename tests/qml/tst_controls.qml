@@ -21,6 +21,7 @@ Item {
         property var shellMedia: sharedMedia
         property var clock: clock
         property var device: null
+        property var batteryState: null
         property var liveVolume: null
         property var audioState: null
         property var privacyState: null
@@ -135,6 +136,7 @@ Item {
             scene.page = "controls";
             scene.actionMessage = "";
             scene.device = null;
+            scene.batteryState = null;
             scene.liveVolume = null;
             scene.audioState = null;
             scene.privacyState = null;
@@ -787,6 +789,28 @@ Item {
             worker.running=false;
             tryCompare(idleLease,"phase","idle");
             verify(idleLease.message.includes("사용할 수 없습니다"));
+        }
+        function test_battery_information_uses_shared_reading_and_hides_unknown_time() {
+            controls.width = 240;
+            controls.infoExpanded = true;
+            const group = findChild(controls,"batteryInfoGroup");
+            const status = findChild(controls,"batteryInfoStatus");
+            const estimate = findChild(controls,"batteryInfoEstimate");
+            verify(!group.visible);
+            scene.batteryState = {reading:{present:true,plugged:false,percent:50,state:"discharging",remainingSeconds:3661}};
+            verify(group.visible);
+            compare(status.text,"50% · 배터리 사용");
+            compare(estimate.text,"약 1시간 2분 사용 가능");
+            verify(estimate.visible);
+            scene.batteryState = {reading:{present:true,plugged:true,percent:51,state:"charging",remainingSeconds:60}};
+            compare(status.text,"51% · 충전 중");
+            compare(estimate.text,"완충까지 약 1분");
+            scene.batteryState = {reading:{present:true,plugged:true,percent:100,state:"full"}};
+            compare(status.text,"100% · 충전 완료");
+            verify(!estimate.visible);
+            scene.batteryState = {reading:null};
+            verify(!group.visible);
+            controls.infoExpanded = false;
         }
         function test_home_storage_is_on_demand_and_clears_late_results() {
             controls.width = 240;
