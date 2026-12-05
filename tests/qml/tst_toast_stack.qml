@@ -372,7 +372,7 @@ Item {
             const secondExpiry = findChild(second, "notificationExpiry");
             tryCompare(firstExpiry, "running", true);
             tryCompare(secondExpiry, "running", true);
-            center.arrivalOrder = Object.fromEntries([[first.note.id, 1], [second.note.id, 2]]);
+            center.arrivalOrder = ({[first.note.id]: 1, [second.note.id]: 2});
             firstExpiry.interval = 1000;
             secondExpiry.interval = 1000;
             firstExpiry.restart();
