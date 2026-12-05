@@ -76,10 +76,10 @@ def one_report(raw):
         # Optional since older live reports have no finish-cache evidence.
         if "finishRaster" in raw:
             finish = raw["finishRaster"]
-            keys = ("visibleSamples", "heldSamples", "rasterChanges", "paintedDuringMorph")
+            keys = ("visibleSamples", "heldSamples", "comparedPairs", "rasterChanges", "paintedDuringMorph")
             if not isinstance(finish, dict) or not all(type(finish.get(k)) is int and 0 <= finish[k] <= 100000 for k in keys):
                 raise ValueError("invalid live island finish counters")
-            if not (finish["rasterChanges"] <= max(0, finish["heldSamples"] - 1)
+            if not (finish["rasterChanges"] <= finish["comparedPairs"] <= max(0, finish["heldSamples"] - 1)
                     and finish["heldSamples"] <= finish["visibleSamples"] <= len(samples)):
                 raise ValueError("inconsistent live island finish counters")
             result["finishRaster"] = {k: finish[k] for k in keys}
@@ -103,7 +103,7 @@ def island_finish_cache_pass(result):
     return (island_geometry_pass(result) and isinstance(finish, dict)
             and finish["visibleSamples"] >= 2
             and finish["heldSamples"] == finish["visibleSamples"]
-            and finish["rasterChanges"] == 0)
+            and finish["comparedPairs"] >= 1 and finish["rasterChanges"] == 0)
 
 
 def read_report(filename):

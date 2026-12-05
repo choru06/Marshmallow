@@ -1805,6 +1805,7 @@ Scope {
             property int finishVisibleSamples: 0
             property int finishHeldSamples: 0
             property int finishRasterChanges: 0
+            property int finishComparedPairs: 0
             property int finishPainted: 0
             property string previousHeldRaster: ""
             property var intervals: []
@@ -1825,7 +1826,8 @@ Scope {
                 targetHz = refresh;
                 intervals = []; widthChanges = 0; heightChanges = 0; morphRuns = 0;
                 finishVisibleSamples = 0; finishHeldSamples = 0;
-                finishRasterChanges = 0; finishPainted = 0; previousHeldRaster = "";
+                finishRasterChanges = 0; finishComparedPairs = 0;
+                finishPainted = 0; previousHeldRaster = "";
                 captureDisplay = display; invalidated = false; armed = true;
                 deadline.restart();
                 return "armed";
@@ -1839,7 +1841,8 @@ Scope {
                 const result = JSON.parse(report);
                 result.ownerGeometry = {widthChanges: widthChanges, heightChanges: heightChanges, morphRuns: morphRuns};
                 result.finishRaster = {visibleSamples: finishVisibleSamples, heldSamples: finishHeldSamples,
-                    rasterChanges: finishRasterChanges, paintedDuringMorph: finishPainted};
+                    comparedPairs: finishComparedPairs, rasterChanges: finishRasterChanges,
+                    paintedDuringMorph: finishPainted};
                 return JSON.stringify(result);
             }
             Timer { id: deadline; interval: 30000; onTriggered: islandProbe.armed = false }
@@ -1854,7 +1857,7 @@ Scope {
                 }
             }
             Connections {
-                target: island.body.finishRaster
+                target: island.body ? island.body.finishRaster : null
                 enabled: islandProbe.armed
                 function onPainted() {
                     if (island.morphing && island.body.finishRaster.visible)
@@ -1874,7 +1877,10 @@ Scope {
                 }
                 ++finishHeldSamples;
                 const key = JSON.stringify([raster.rasterSize.width, raster.rasterSize.height, raster.rasterRadius]);
-                if (previousHeldRaster !== "" && key !== previousHeldRaster) ++finishRasterChanges;
+                if (previousHeldRaster !== "") {
+                    ++finishComparedPairs;
+                    if (key !== previousHeldRaster) ++finishRasterChanges;
+                }
                 previousHeldRaster = key;
             }
             FrameAnimation {

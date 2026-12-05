@@ -72,17 +72,18 @@ class MotionReport(unittest.TestCase):
         raw["context"].update(channel="island", source="live", scenario="morph", captureTargetHz=120)
         raw["ownerGeometry"] = {"widthChanges": 0, "heightChanges": 0, "morphRuns": 2}
         self.assertFalse(report.island_finish_cache_pass(report.one_report(raw)))
-        raw["finishRaster"] = {"visibleSamples": 8, "heldSamples": 8, "rasterChanges": 0,
+        raw["finishRaster"] = {"visibleSamples": 8, "heldSamples": 8, "comparedPairs": 6, "rasterChanges": 0,
                                "paintedDuringMorph": 2, "private": "secret"}
         result = report.one_report(raw)
         self.assertTrue(report.island_finish_cache_pass(result))
         self.assertNotIn("secret", json.dumps(result))
         self.assertEqual(result["finishRaster"]["paintedDuringMorph"], 2)
-        for changed in (dict(visibleSamples=0, heldSamples=0), dict(heldSamples=7),
-                        dict(rasterChanges=1), dict(visibleSamples=1, heldSamples=1)):
+        for changed in (dict(visibleSamples=0, heldSamples=0, comparedPairs=0), dict(heldSamples=7),
+                        dict(rasterChanges=1), dict(comparedPairs=0),
+                        dict(visibleSamples=1, heldSamples=1, comparedPairs=0)):
             data = dict(raw, finishRaster=dict(raw["finishRaster"], **changed))
             self.assertFalse(report.island_finish_cache_pass(report.one_report(data)))
-        for changed in (dict(visibleSamples=9), dict(heldSamples=9), dict(rasterChanges=8),
+        for changed in (dict(visibleSamples=9), dict(heldSamples=9), dict(rasterChanges=8), dict(comparedPairs=8),
                         dict(paintedDuringMorph=True), dict(paintedDuringMorph=-1)):
             data = dict(raw, finishRaster=dict(raw["finishRaster"], **changed))
             with self.assertRaises(ValueError):
