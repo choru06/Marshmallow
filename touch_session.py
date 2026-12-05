@@ -36,6 +36,8 @@ BUNDLE_FILES = (
     "apps/__init__.py", "apps/run_app.py", "apps/styles", "apps/lab", "apps/gtk3/gtk.css.in",
     "data/plasma/wallpapers/org.marshmallow.lockscreen/contents/ui/weather", "typography/SUIT-Variable.ttf",
     "typography/OFL-SUIT.txt", *("typography/rounded/" + name for name in FONT_FILES),
+    # Lock screen artwork (companion-shell/standalone/LockSurface.qml).
+    *("art/%s-%s.svg" % (flavour, shape) for flavour in FLAVOURS for shape in ("Portrait", "Landscape")),
     "LICENSE", "THIRD_PARTY.md", "touch_session.py", "manage.py", "docs/TOUCH-SESSION.ko.md", "docs/UPDATES.ko.md", "docs/SESSION-COMFORT.ko.md",
 )
 STANDALONE_DOCS = ("docs/STANDALONE.ko.md", "docs/SESSION-PROFILES.ko.md")
