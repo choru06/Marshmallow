@@ -183,6 +183,19 @@ class CalculationHistoryTests(unittest.TestCase):
             self.calc.reuse_calculation(row["id"], True)
         self.assertEqual(self.calc.state()["expression"], "2+3")
 
+    def test_reused_entries_stay_within_visible_grammar(self):
+        from apps.native.intents import VISIBLE_CHARS
+        self.evaluate("２００×１０％\t")
+        self.evaluate(" 2 + 3 ")
+        rows = self.calc.calculation_history()
+        # Full-width digits, em spaces and tabs are stored in their visible form.
+        self.assertEqual([(row["expression"], row["answer"]) for row in rows],
+                         [("2 + 3", "5"), ("200×10%", "20")])
+        for row in rows:
+            for use_answer in (False, True):
+                self.calc.reuse_calculation(row["id"], use_answer)
+                self.assertLessEqual(set(self.calc.state()["expression"]), VISIBLE_CHARS)
+
     def test_only_approved_ai_calculation_is_recorded_and_history_stays_private(self):
         self.evaluate("314159+1")
         session = self.calc.open()["sessionId"]

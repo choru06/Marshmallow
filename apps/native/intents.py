@@ -7,6 +7,7 @@ from collections import OrderedDict
 from copy import deepcopy
 import secrets
 import time
+import unicodedata
 
 from .core import calculate, MAX_INPUT
 
@@ -18,6 +19,9 @@ class Rejected(ValueError):
 
 
 HISTORY_LIMIT = 20
+# The visible calculator grammar; anything else is rejected from model input
+# and never offered back for reuse from the local history.
+VISIBLE_CHARS = frozenset("0123456789.eE+-*/()% ×÷−")
 
 
 class CalculatorSession:
@@ -52,12 +56,19 @@ class CalculatorSession:
     def _record_calculation(self):
         if not self._answer or self._error:
             return
+        # The calculator accepts NFKC compatibility forms and ASCII whitespace.
+        # Store the equivalent visible form so reuse cannot reinsert e.g.
+        # full-width digits or tabs that the intent allowlist would reject.
+        expression = " ".join(unicodedata.normalize("NFKC", self._expression).split())
+        if (not 1 <= len(expression) <= MAX_INPUT or not set(expression) <= VISIBLE_CHARS
+                or not set(self._answer) <= VISIBLE_CHARS):
+            return
         for index, entry in enumerate(self._calculations):
-            if (entry["expression"], entry["answer"]) == (self._expression, self._answer):
+            if (entry["expression"], entry["answer"]) == (expression, self._answer):
                 self._calculations.insert(0, self._calculations.pop(index))
                 return
         self._calculations.insert(0, {"id": self._next_calculation_id,
-                                      "expression": self._expression, "answer": self._answer})
+                                      "expression": expression, "answer": self._answer})
         self._next_calculation_id += 1
         del self._calculations[HISTORY_LIMIT:]
 
@@ -193,8 +204,7 @@ class CalculatorSession:
             raise Rejected("invalid-expression")
         # Prevent invisible/control/bidi characters in the approval preview.
         # Restrict the model-facing input to the visible calculator grammar.
-        allowed = "0123456789.eE+-*/()% ×÷−"
-        if any(char not in allowed for char in expression):
+        if any(char not in VISIBLE_CHARS for char in expression):
             raise Rejected("invalid-expression")
         result = calculate(expression)
         if not result["ok"]:
