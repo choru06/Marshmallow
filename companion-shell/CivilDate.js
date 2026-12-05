@@ -83,6 +83,12 @@ function difference(from, to) {
     return first === null || last === null ? null : last - first;
 }
 
+// A period includes both endpoints, with the sign matching difference().
+function calendarDaysBetween(from, to) {
+    var delta = difference(from, to);
+    return delta === null ? null : delta < 0 ? delta - 1 : delta + 1;
+}
+
 function addDays(value, amount) {
     var number = dayNumber(value);
     return number === null || !Number.isInteger(amount) ? null : fromDayNumber(number + amount);
