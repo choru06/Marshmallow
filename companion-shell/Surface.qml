@@ -1115,7 +1115,7 @@ FocusScope {
                     }
                 }
                 Component { id: toolsPage; ToolsPanel { stateModel: view.stateModel } }
-                Component { id: capturePage; CapturePanel { theme: view.theme; stateModel: view.stateModel; captureState: view.stateModel.captureTool; requestingOutput: view.stateModel.targetScreen ? String(view.stateModel.targetScreen.name) : "" } }
+                Component { id: capturePage; CapturePanel { theme: view.theme; stateModel: view.stateModel; clock: view.stateModel.clock; captureState: view.stateModel.captureTool; requestingOutput: view.stateModel.targetScreen ? String(view.stateModel.targetScreen.name) : "" } }
                 Component { id: remotePage; RemotePanel { theme: view.theme; remoteState: view.stateModel.remoteTool } }
                 Component {
                     id: appearancePage
