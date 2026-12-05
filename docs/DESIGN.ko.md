@@ -79,3 +79,4 @@
 - [마시멜로 0.1 화면 검수 기록](UNSLOP-REVIEW.ko.md)
 - [디저트 모션 스튜디오 상세 레시피](MOTION-RECIPES.ko.md)
 - [상단바 창 상태 동작 규격](상단바-창-상태.md)
+- [6대 OS 접근성·일상 인체공학 벤치마크 및 로드맵](research/OS-ACCESSIBILITY-AND-ERGONOMICS-BENCHMARK.ko.md)
