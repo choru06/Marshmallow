@@ -190,6 +190,47 @@ Item {
             click(findChild(child("percentResult"), "copyResult"));
             compare(Quickshell.clipboardText, "50");
         }
+        function test_ratio_fit_bounds_upscale_and_independent_inputs() {
+            create(toolsComponent);
+            click(child("toolTab_ratio"));
+            const mode = child("ratioAxis"), result = child("ratioResult");
+            mode.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down); keyClick(Qt.Key_Down);
+            tryCompare(mode,"currentValue","fit");
+            compare(result.value,"1024 × 576 px");
+            verify(result.detail.includes("가로 기준"));
+            typeInto("ratioWidth","480"); typeInto("ratioHeight","640");
+            compare(result.value,"480 × 640 px");
+            verify(result.detail.includes("원본 유지"));
+            click(child("ratioAllowUpscale"));
+            compare(result.value,"768 × 1024 px");
+            verify(result.detail.includes("세로 기준"));
+            typeInto("ratioMaxWidth","300"); typeInto("ratioMaxHeight","500");
+            compare(result.value,"300 × 400 px");
+            click(findChild(result,"copyResult"));
+            compare(Quickshell.clipboardText,"300 × 400");
+            typeInto("ratioMaxHeight","0");
+            verify(!result.valid);
+            verify(!findChild(result,"copyResult").visible);
+            mode.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Up); keyClick(Qt.Key_Up);
+            tryCompare(mode,"currentValue","width");
+            compare(child("ratioTarget").text,"1280");
+            compare(result.value,"1280 × 1707 px");
+            keyClick(Qt.Key_Down); keyClick(Qt.Key_Down);
+            tryCompare(mode,"currentValue","fit");
+            compare(child("ratioMaxWidth").text,"300");
+            compare(child("ratioMaxHeight").text,"0");
+            verify(!result.valid);
+            typeInto("ratioMaxHeight","500");
+            widget.width = 300; widget.height = 240;
+            const copy = findChild(result,"copyResult");
+            copy.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => fullyVisible(copy));
+            verify(copy.width >= 48 && copy.height >= 48);
+            keyClick(Qt.Key_Space);
+            compare(Quickshell.clipboardText,"300 × 400");
+        }
         function test_color_modes_preserve_values_and_reject_invalid_rgb() {
             create(toolsComponent);
             click(child("toolTab_color"));

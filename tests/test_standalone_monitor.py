@@ -112,6 +112,28 @@ QtObject {
         self.worker.setProperty("running",False)
         self.assertFalse(prop(self.monitor,"idleInhibitAvailable"))
 
+    def test_native_session_lifecycle_is_independent_and_cleared_on_bad_record_or_exit(self):
+        lifecycle = {"version":1,"kind":"session-lifecycle","available":True,
+                     "active":True,"preparingForSleep":False,"lockedHint":False}
+        self.accept(lifecycle)
+        expected = {"active":True,"preparingForSleep":False,"lockedHint":False}
+        self.assertEqual(prop(self.monitor,"sessionLifecycle"),expected)
+        self.accept({**SNAPSHOT,"sessionEpoch":1})
+        self.accept({"version":1,"backend":"hyprland","ok":False,
+                     "error":"window-protocol-unavailable","sessionEpoch":1})
+        self.assertEqual(prop(self.monitor,"sessionLifecycle"),expected)
+        self.accept({**lifecycle,"preparingForSleep":True,"lockedHint":True})
+        self.assertEqual(prop(self.monitor,"sessionLifecycle"),
+                         {**expected,"preparingForSleep":True,"lockedHint":True})
+        self.accept({**lifecycle,"lockedHint":"true"})
+        self.assertIsNone(prop(self.monitor,"sessionLifecycle"))
+        self.accept(lifecycle)
+        self.accept({"version":1,"kind":"session-lifecycle","available":False})
+        self.assertIsNone(prop(self.monitor,"sessionLifecycle"))
+        self.accept(lifecycle)
+        self.worker.setProperty("running",False)
+        self.assertIsNone(prop(self.monitor,"sessionLifecycle"))
+
     def test_display_feed_survives_window_protocol_failure_and_clears_on_daemon_exit(self):
         display={"name":"DP-1","width":1920,"height":1080,"refreshHz":60,"scale":2,
                  "transform":"normal","scaleKind":"integer-buffer"}
@@ -332,6 +354,28 @@ QtObject {
         self.assertEqual(req["workspace"],3)
         self.assertEqual(req["sessionEpoch"],1)
         self.assertEqual(req["targets"],[{"id":"0xabc","appId":"firefox"}])
+
+    def test_system_metrics_are_independent_of_diagnostics_and_clear_on_failure(self):
+        self.accept(SNAPSHOT)
+        reading = {"cpuPercent": 32, "memPercent": 75, "memUsedMb": 6, "memTotalMb": 8}
+        record = {"version": 1, "kind": "device", "service": "system-metrics", "ok": True,
+                  "value": {"systemMetrics": reading}}
+        self.accept(record)
+        self.assertEqual(prop(self.monitor, "deviceFields")["systemMetrics"], reading)
+        self.accept({"version": 1, "kind": "device", "service": "session-services", "ok": True,
+                     "value": {"sessionServices": {"available": True, "services": {
+                         key: "owned" for key in ("notifications", "statusNotifierWatcher", "impanel", "fcitx5")},
+                         "systemMetrics": {**reading, "cpuPercent": 2}}}})
+        self.assertEqual(prop(self.monitor, "deviceFields")["systemMetrics"], reading)
+        self.accept({**record, "ok": False, "value": None})
+        self.assertIsNone(prop(self.monitor, "deviceFields")["systemMetrics"])
+        self.assertIn("serviceDiagnostics", prop(self.monitor, "deviceFields"))
+        self.accept({**record, "value": {"systemMetrics": {**reading, "cpuPercent": 101}}})
+        self.assertIsNone(prop(self.monitor, "deviceFields")["systemMetrics"])
+        self.accept(record)
+        self.assertEqual(prop(self.monitor, "deviceFields")["systemMetrics"], reading)
+        call(self.monitor, "helperStopped")
+        self.assertNotIn("systemMetrics", prop(self.monitor, "deviceFields"))
 
     def test_invalid_device_record_clears_only_that_service(self):
         self.accept(SNAPSHOT)

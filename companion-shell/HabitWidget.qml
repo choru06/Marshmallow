@@ -7,7 +7,9 @@ ColumnLayout {
     id: widget
     required property var theme
     readonly property int count: theme.editingOptions?.habitCount ?? theme.habitCount
-    readonly property int goal: theme.habitGoal
+    readonly property int goal: theme.editingOptions?.habitGoal ?? theme.habitGoal
+    readonly property string title: (theme.editingOptions?.habitTitle ?? theme.habitTitle).trim() || "습관"
+    signal resetRequested()
     readonly property int maximumCount: 99
     readonly property bool achieved: count >= goal
     readonly property bool writable: theme.settingsWritable !== false
@@ -24,7 +26,7 @@ ColumnLayout {
         spacing: 8
         Text {
             Layout.fillWidth: true
-            text: widget.theme.habitTitle.trim() || "습관"
+            text: widget.title
             textFormat: Text.PlainText
             elide: Text.ElideRight
             color: widget.theme.ink
@@ -40,6 +42,19 @@ ColumnLayout {
             color: widget.theme.berry
             font.family: widget.theme.fontFamily
             font.pixelSize: widget.theme.typeScale.caption
+        }
+        // Open the existing settings confirmation, rather than expanding a
+        // desktop card that may no longer fit on the current screen.
+        TouchButton {
+            objectName: "widgetHabitResetShortcut"
+            theme: widget.theme
+            Layout.preferredWidth: 48
+            baseHeight: 48
+            plain: true
+            symbol: "restart"
+            label: "습관 횟수 초기화 설정"
+            enabled: widget.writable && widget.count > 0
+            onClicked: widget.resetRequested()
         }
     }
     Rectangle {

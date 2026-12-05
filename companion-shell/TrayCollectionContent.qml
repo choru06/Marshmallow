@@ -14,11 +14,26 @@ ColumnLayout {
     property bool showPassive: false
     readonly property int passiveCount: entries.filter(item => item && item.status === passiveStatus).length
     readonly property int attentionCount: entries.filter(item => item && item.status === attentionStatus).length
-    readonly property var shown: entries.filter(item => item && (showPassive || item.status !== passiveStatus))
+    readonly property var queryWords: words(search ? search.text : "")
+    readonly property bool searching: queryWords.length > 0
+    readonly property var shown: matchingEntries(entries, queryWords, showPassive, passiveStatus, attentionStatus)
     spacing: 6
+
+    function words(value) {
+        return String(value || "").normalize("NFKC").toLowerCase().trim().split(/\s+/).filter(word => word !== "");
+    }
+    // Searching also finds passive apps; apps asking for attention come first.
+    function matchingEntries(items, tokens, includePassive, passive, attention) {
+        const matches = items.filter((item, index) => item && items.indexOf(item) === index
+            && (tokens.length > 0 || includePassive || item.status !== passive)
+            && tokens.every(word => words([titleFor(item), item.tooltipTitle || "", item.id || ""].join(" ")).join(" ").includes(word)));
+        return matches.filter(item => item.status === attention)
+            .concat(matches.filter(item => item.status !== attention));
+    }
 
     // Use session-local object identity, not app titles or reusable service IDs.
     // A replacement object must never inherit an old button's in-flight action.
+    // Search filtering and attention ordering only move or remove these rows.
     property var rowRecords: []
     property int nextRowKey: 0
     property bool rowsReady: false
@@ -34,11 +49,20 @@ ColumnLayout {
             if (!next.some(record => record.item === item))
                 next.push(existing || {key: String(++nextRowKey), item: item});
         }
+        const keys = next.map(record => record.key);
+        // Only return focus to search if the focused row is being removed.
+        for (let index = 0; index < rowRepeater.count; ++index) {
+            const row = rowRepeater.itemAt(index);
+            if (row && !keys.includes(row.entryKey) && (row.actionControl.activeFocus || row.menuControl.activeFocus)) {
+                search.forceActiveFocus(Qt.TabFocusReason);
+                break;
+            }
+        }
         // Publish the lookup before inserting delegates; rows which stay keep
         // their key and therefore their controls, focus and pressed state.
         if (next.length !== rowRecords.length || next.some((record, index) => record !== rowRecords[index]))
             rowRecords = next;
-        ListSync.syncKeyed(rowModel, "entryKey", next.map(record => record.key));
+        ListSync.syncKeyed(rowModel, "entryKey", keys);
     }
     onShownChanged: if (rowsReady) syncShown()
     Component.onCompleted: {
@@ -65,27 +89,75 @@ ColumnLayout {
         heading: true
         text: collection.attentionCount > 0 ? "확인이 필요한 앱 " + collection.attentionCount + "개" : "앱 상태"
     }
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: 6
+        ToolField {
+            id: search
+            objectName: "traySearch"
+            theme: collection.theme
+            label: "앱 상태 검색"
+            placeholderText: "앱 이름 검색"
+            Keys.onEscapePressed: event => {
+                if (inputMethodComposing || !text.length) { event.accepted = false; return; }
+                clear();
+                event.accepted = true;
+            }
+            Keys.onDownPressed: event => {
+                if (inputMethodComposing) { event.accepted = false; return; }
+                for (let index = 0; index < rowRepeater.count; ++index) {
+                    const row = rowRepeater.itemAt(index);
+                    if (row && row.actionControl.enabled) {
+                        row.actionControl.forceActiveFocus(Qt.TabFocusReason);
+                        event.accepted = true;
+                        return;
+                    }
+                }
+                event.accepted = false;
+            }
+        }
+        TouchButton {
+            objectName: "traySearchClear"
+            theme: collection.theme
+            Layout.preferredWidth: 48
+            baseHeight: 48
+            plain: true
+            text: "×"
+            label: "앱 상태 검색 지우기"
+            visible: search.text.length > 0
+            onClicked: {
+                search.forceActiveFocus(Qt.TabFocusReason);
+                search.clear();
+            }
+        }
+    }
     ToolLabel {
+        objectName: "trayResultMessage"
         theme: collection.theme
         Layout.fillWidth: true
-        text: collection.shown.length === 0 ? "표시할 앱이 없습니다." : "앱을 누르면 기본 동작을 실행합니다."
+        text: collection.searching
+            ? (collection.shown.length ? "검색 결과 " + collection.shown.length + "개" : "일치하는 앱이 없습니다.")
+            : collection.shown.length === 0 ? "표시할 앱이 없습니다." : "앱을 누르면 기본 동작을 실행합니다."
     }
     TouchButton {
         objectName: "trayPassiveToggle"
         theme: collection.theme
         Layout.fillWidth: true
-        visible: collection.passiveCount > 0 || collection.showPassive
+        visible: !collection.searching && (collection.passiveCount > 0 || collection.showPassive)
         text: collection.showPassive ? "대기 중인 앱 숨기기" : "대기 중인 앱 " + collection.passiveCount + "개 표시"
         Accessible.checkable: true
         Accessible.checked: collection.showPassive
         onClicked: collection.showPassive = !collection.showPassive
     }
     Repeater {
+        id: rowRepeater
         model: rowModel
         RowLayout {
             id: entry
             required property string entryKey
             readonly property var trayItem: collection.itemFor(entryKey)
+            readonly property alias actionControl: activateButton
+            readonly property alias menuControl: menuButton
             Layout.fillWidth: true
             spacing: 6
             readonly property bool attention: !!trayItem && trayItem.status === collection.attentionStatus

@@ -62,6 +62,41 @@ check(iso(civilDate.addDays(parse("9999-12-31"), -3652058)), "0001-01-01", "nega
 check(civilDate.fromDayNumber(Infinity), null, "nonfinite day number");
 check(civilDate.fromDayNumber(1.5), null, "fractional day number");
 
+// Calendar month/year offsets clamp only once, in the destination month.
+for (const [start, amount, unit, expected] of [
+    ["2024-01-31", 1, "month", "2024-02-29"],
+    ["2025-01-31", 1, "month", "2025-02-28"],
+    ["2025-01-31", 2, "month", "2025-03-31"],
+    ["2024-03-31", -1, "month", "2024-02-29"],
+    ["2026-12-31", 1, "month", "2027-01-31"],
+    ["2026-01-31", -1, "month", "2025-12-31"],
+    ["2024-02-29", 1, "year", "2025-02-28"],
+    ["2024-02-29", 4, "year", "2028-02-29"],
+    ["2000-02-29", -100, "year", "1900-02-28"],
+    ["2000-02-29", 400, "year", "2400-02-29"],
+    ["0099-12-31", 1, "month", "0100-01-31"],
+    ["0001-01-31", 119987, "month", "9999-12-31"],
+    ["9999-12-31", -119987, "month", "0001-01-31"],
+    ["0001-01-01", 9998, "year", "9999-01-01"],
+    ["9999-12-31", -9998, "year", "0001-12-31"],
+    ["2024-02-29", 0, "year", "2024-02-29"],
+    ["2026-03-07", 1, "week", "2026-03-14"],
+    ["2026-01-01", -1, "week", "2025-12-25"],
+    ["2026-12-02", 7, "day", "2026-12-09"],
+    ["2026-12-05", 1, "weekday", "2026-12-07"],
+]) check(iso(civilDate.shiftDate(parse(start), amount, unit)), expected, "calendar offset " + start + " " + amount + " " + unit);
+for (const [start, amount, unit] of [
+    ["0001-01-01", -1, "month"], ["9999-12-31", 1, "month"],
+    ["0001-01-01", -1, "year"], ["9999-12-31", 1, "year"],
+    ["0001-01-01", -1, "week"], ["9999-12-31", 1, "week"],
+    ["2026-01-01", 9999999, "month"], ["2026-01-01", 9999999, "year"],
+    ["2026-01-01", 1, "unknown"],
+]) check(civilDate.shiftDate(parse(start), amount, unit), null, "out-of-range or unknown calendar offset");
+for (const unit of ["day", "weekday", "week", "month", "year"]) {
+    for (const value of [NaN, Infinity, 0.5, null, "1", Number.MAX_VALUE])
+        check(civilDate.shiftDate(parse("2026-01-01"), value, unit), null, "invalid offset " + unit);
+    check(civilDate.shiftDate(null, 1, unit), null, "invalid origin " + unit);
+}
 // Calendar periods include both endpoints; date offsets exclude their origin.
 for (const [from, to, expected] of [
     ["2026-12-04", "2026-12-07", 2], ["2026-12-07", "2026-12-04", -2],

@@ -35,14 +35,16 @@ const BACKLIGHT_ROOT: &str = "/sys/class/backlight";
 // Linux reports guest time inside user/nice; only the first eight counters
 // contribute to the total. Treat counter resets and wraps as a fresh baseline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct CpuSample { total: u64, idle: u64 }
+struct CpuSample { total: u64, idle: u64, counters: [u64; 8], count: usize }
 
 fn parse_cpu(input: &str) -> Option<CpuSample> {
     let mut fields = input.lines().next()?.split_whitespace();
     if fields.next()? != "cpu" { return None; }
     let mut total = 0u64;
     let mut idle = 0u64;
-    for index in 0..8 {
+    let mut counters = [0; 8];
+    let mut count = 0;
+    for (index, counter) in counters.iter_mut().enumerate() {
         let value = match fields.next() {
             Some(field) => field.parse::<u64>().ok()?,
             None if index >= 4 => break,
@@ -50,11 +52,17 @@ fn parse_cpu(input: &str) -> Option<CpuSample> {
         };
         total = total.checked_add(value)?;
         if index == 3 || index == 4 { idle = idle.checked_add(value)?; }
+        *counter = value;
+        count += 1;
     }
-    Some(CpuSample { total, idle })
+    Some(CpuSample { total, idle, counters, count })
 }
 
 fn cpu_percent(previous: CpuSample, current: CpuSample) -> Option<u64> {
+    // Even when the sum grows, individual counters may reset (hotplug/iowait).
+    if previous.count != current.count || previous.counters.iter().zip(current.counters.iter()).any(|(old, new)| new < old) {
+        return None;
+    }
     let total = current.total.checked_sub(previous.total)?;
     let idle = current.idle.checked_sub(previous.idle)?;
     if total == 0 || idle > total { return None; }
@@ -659,7 +667,12 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
     let mut backlight_timer = tokio::time::interval(Duration::from_secs(2));
     let mut diagnostic_timer = tokio::time::interval(Duration::from_secs(30));
     let mut diagnostic_read = None;
+    // Independent from potentially slow D-Bus diagnostics. Skip missed ticks
+    // instead of collecting a burst of near-identical /proc samples.
+    let mut metrics_timer = tokio::time::interval(Duration::from_secs(5));
+    metrics_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut previous_cpu = None;
+    let mut latest_metrics = Value::Null;
     loop {
         let next = recovery.values().filter_map(|r|r.next).min();
         let deadline = next.unwrap_or_else(||tokio::time::Instant::now()+Duration::from_secs(3600));
@@ -670,10 +683,16 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
                 if last.get(BACKLIGHT) != Some(&v) { publish(&v).ok()?; last.insert(BACKLIGHT,v); }
                 continue;
             }
-            _ = diagnostic_timer.tick(), if diagnostic_read.is_none() => {
-                let metrics = system_metrics(&mut previous_cpu);
-                let record = diagnostic_record("system-metrics", json!({"systemMetrics":metrics.clone()}));
+            _ = metrics_timer.tick() => {
+                latest_metrics = system_metrics(&mut previous_cpu);
+                let record = diagnostic_record("system-metrics", json!({"systemMetrics":latest_metrics.clone()}));
                 if last.get("system-metrics") != Some(&record) { publish(&record).ok()?; last.insert("system-metrics", record); }
+                continue;
+            }
+            _ = diagnostic_timer.tick(), if diagnostic_read.is_none() => {
+                // Keep the old nested field for older shell versions; the new
+                // shell prioritizes the independently delivered reading.
+                let metrics = latest_metrics.clone();
                 diagnostic_read = Some(Box::pin(async {
                     let (power, mut session) = diagnostics(&conn).await;
                     session["sessionServices"]["systemMetrics"] = metrics;
@@ -756,7 +775,7 @@ pub fn run(publish: fn(&Value) -> io::Result<()>,mut requests:mpsc::Receiver<Rad
                 if publish(&record(service,None)).is_err() {return;}
             }
             if publish(&record(BACKLIGHT,None)).is_err() { return; }
-            for service in ["power-capabilities", "session-services"] {
+            for service in ["power-capabilities", "session-services", "system-metrics"] {
                 if publish(&json!({"version":1,"kind":"device","service":service,"ok":false,"value":null})).is_err() { return; }
             }
             let delay=tokio::time::sleep(Duration::from_secs(5));
@@ -1245,13 +1264,26 @@ mod tests {
         assert_eq!(cpu_percent(first, next), Some(30));
         assert_eq!(cpu_percent(first, first), None);
         assert_eq!(cpu_percent(next, first), None);
-        assert_eq!(cpu_percent(CpuSample { total: 10, idle: 8 }, CpuSample { total: 20, idle: 19 }), None);
-        assert_eq!(cpu_percent(CpuSample { total: u64::MAX, idle: 0 }, CpuSample { total: 1, idle: 0 }), None);
-        assert_eq!(cpu_percent(CpuSample { total: 0, idle: 0 }, CpuSample { total: u64::MAX, idle: 0 }), Some(100));
-        assert_eq!(parse_cpu("cpu 1 2 3 4"), Some(CpuSample { total: 10, idle: 4 }));
+        let sample = |line| parse_cpu(line).unwrap();
+        assert_eq!(cpu_percent(sample("cpu 2 0 0 8"), sample("cpu 1 0 0 19")), None);
+        assert_eq!(cpu_percent(sample("cpu 18446744073709551615 0 0 0"), sample("cpu 1 0 0 0")), None);
+        assert_eq!(cpu_percent(sample("cpu 0 0 0 0"), sample("cpu 18446744073709551615 0 0 0")), Some(100));
+        let short = sample("cpu 1 2 3 4");
+        assert_eq!((short.total, short.idle, short.count), (10, 4, 4));
         for invalid in ["", "cpu0 1 2 3 4", "cpu 1 2 3", "cpu 1 2 nope 4", "cpu 18446744073709551615 1 0 0"] {
             assert_eq!(parse_cpu(invalid), None);
         }
+    }
+
+    #[test]
+    fn cpu_counter_resets_and_changed_shape_require_a_new_baseline() {
+        let first = parse_cpu("cpu 100 20 30 400 10 5 6 9").unwrap();
+        let reset = parse_cpu("cpu 90 20 80 450 10 5 6 9").unwrap();
+        assert_eq!(cpu_percent(first, reset), None);
+        let recovered = parse_cpu("cpu 100 20 80 490 10 5 6 9").unwrap();
+        assert_eq!(cpu_percent(reset, recovered), Some(20));
+        assert_eq!(cpu_percent(first, parse_cpu("cpu 120 20 30 450 5 5 6 9").unwrap()), None);
+        assert_eq!(cpu_percent(first, parse_cpu("cpu 120 20 30 450").unwrap()), None);
     }
 
     #[test]

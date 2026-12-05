@@ -9,6 +9,9 @@ import Quickshell
 QtObject {
     id: gate
     property bool allowed: false
+    // Null is the unbound/test mode. The shell binds this to the shared history.
+    property var eligibleValues: null
+    function eligible(value) { return eligibleValues === null || eligibleValues.includes(value); }
     property string activeKey: ""
     property bool shellFocused: false
     property string target: ""
@@ -19,7 +22,7 @@ QtObject {
     readonly property bool busy: pending || worker.running
 
     function arm(key, value) {
-        if (!allowed || busy || !key || typeof value !== "string" || !value || !shellFocused || activeKey !== "") return false;
+        if (!allowed || busy || !key || typeof value !== "string" || !value || !eligible(value) || !shellFocused || activeKey !== "") return false;
         target = key;
         expected = value;
         observedLoss = true;
@@ -39,6 +42,7 @@ QtObject {
     }
     function check() {
         if (!pending) return;
+        if (!eligible(expected)) { cancel("기록이 삭제되어 붙여넣기를 취소했습니다."); return; }
         if (activeKey && activeKey !== target) { cancel("다른 창이 활성화되어 붙여넣기를 취소했습니다."); return; }
         if (shellFocused || !observedLoss || activeKey !== target) return;
         if (Quickshell.clipboardText !== expected) { cancel("클립보드가 바뀌어 붙여넣기를 취소했습니다."); return; }
@@ -52,6 +56,7 @@ QtObject {
             message = "붙여넣기 도구를 실행하지 못했습니다.";
     }
     onAllowedChanged: if (!allowed) cancel("기록이 중지되어 붙여넣기를 취소했습니다.")
+    onEligibleValuesChanged: if (pending && !eligible(expected)) cancel("기록이 삭제되어 붙여넣기를 취소했습니다.")
     onActiveKeyChanged: check()
     onShellFocusedChanged: check()
     readonly property Timer deadline: Timer {

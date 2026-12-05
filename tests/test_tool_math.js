@@ -84,6 +84,25 @@ test("area, volume, speed and duration use the correct dimension and symbols", (
     assert.equal(math.convert(1, "speed", "kmh", "km").ok, false);
     assert.equal(math.convert(1, "duration", "h", "day").ok, false);
 });
+test("yards, miles and weeks extend length and duration with exact factors", () => {
+    for (const [input, kind, from, to, expected, symbol] of [
+        [1, "length", "yd", "ft", 3, "ft"],
+        [1, "length", "yd", "m", 0.9144, "m"],
+        [1, "length", "mi", "m", 1609.344, "m"],
+        [1, "length", "mi", "yd", 1760, "yd"],
+        [1, "duration", "wk", "d", 7, "일"],
+        [1, "duration", "wk", "s", 604800, "초"],
+        [336, "duration", "h", "wk", 2, "주"]
+    ]) {
+        const result = math.convert(input, kind, from, to);
+        assert.equal(result.ok, true, kind + " " + from + " → " + to);
+        near(result.value, expected);
+        assert.equal(result.symbol, symbol);
+    }
+    assert.equal(math.convert(1, "length", "mi", "m").copy, "1609.344");
+    assert.equal(math.convert(1, "length", "mi", "kmh").ok, false);
+    assert.equal(math.convert(1, "duration", "wk", "week").ok, false);
+});
 test("extreme finite values never display Infinity or NaN and remain copyable", () => {
     for (const input of ["5e-324", "-5e-324", "1e-323", "9.99e-309", "1e-308", "-1e-300"]) {
         const result = math.convert(input, "length", "mm", "mm");
@@ -149,6 +168,52 @@ test("invalid ratio, zero result and oversized output cannot be copied", () => {
     for (const args of [[0, 2, 100, "width"], [3.5, 2, 100, "width"], [1, 2, 0, "height"],
         [10000000, 1, 1, "width"], [1, 10000000, 10000000, "width"], [1, 1, 10000001, "width"], [1, 1, 10, "depth"]])
         assert.equal(math.resize(...args).ok, false);
+});
+test("fit chooses the limiting axis and preserves the original ratio", () => {
+    for (const [w,h,mw,mh,up,text,axis] of [
+        [3840,2160,1024,1024,false,"1024 × 576","width"],
+        [2160,3840,1024,1024,false,"576 × 1024","height"],
+        [1920,1080,1280,720,false,"1280 × 720","width"],
+        [640,480,1024,1024,false,"640 × 480","original"],
+        [640,480,1024,1024,true,"1024 × 768","width"],
+        [640,480,1000,600,true,"800 × 600","height"],
+        [3,2,1000,1000,true,"1000 × 667","width"],
+        [10000000,10000000,10000000,10000000,true,"10000000 × 10000000","width"],
+        ["１,９２０","1080","1,280","720",false,"1280 × 720","width"],
+    ]) {
+        const result = math.fitSize(w,h,mw,mh,up);
+        assert.equal(result.ok,true); assert.equal(result.text,text); assert.equal(result.limitingAxis,axis);
+    }
+    const rounded = math.fitSize(3,2,1000,1000,true);
+    assert.equal(rounded.rounded,true);
+    assert.equal(rounded.exact,"666.666666667");
+    assert.equal(math.fitSize(320,240,640,480,false).scale,"100");
+});
+test("fit rejects invalid dimensions and impossible subpixel outputs", () => {
+    for (const args of [[0,2,100,100,false],[2,0,100,100,false],[2,2,0,100,false],
+        [2,2,100,0,false],[2,2,100.5,100,false],[2,2,100,10000001,false],
+        [1,10000000,1,1,true],[10000000,1,1,1,false],["",2,100,100,true],
+        [2,2,100,100,"true"]])
+        assert.equal(math.fitSize(...args).ok,false);
+});
+test("fit never exceeds either bound, uses nearest pixel rounding and respects no-upscale", () => {
+    for (const w of [1,2,3,7,63,1920,10000000])
+        for (const h of [1,2,5,9,64,1080,10000000])
+            for (const mw of [1,2,17,1024,10000000])
+                for (const mh of [1,3,23,768,10000000])
+                    for (const up of [false,true]) {
+                        const scale = Math.min(mw/w,mh/h,up ? Infinity : 1);
+                        const ew = Math.round(w*scale), eh = Math.round(h*scale);
+                        const result = math.fitSize(w,h,mw,mh,up);
+                        if (ew < 1 || eh < 1) { assert.equal(result.ok,false); continue; }
+                        assert.equal(result.ok,true);
+                        // At a floating-point half tie the independently computed
+                        // scale can round one ULP lower than the exact integer ratio.
+                        assert.ok(Math.abs(result.width-w*scale) <= 0.50000001);
+                        assert.ok(Math.abs(result.height-h*scale) <= 0.50000001);
+                        assert.ok(result.width <= mw && result.height <= mh);
+                        if (!up) assert.ok(result.width <= w && result.height <= h);
+                    }
 });
 test("percentage, change and discount are distinct operations", () => {
     assert.equal(math.percent(200, 25, "part").value, 50);
