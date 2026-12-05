@@ -18,6 +18,7 @@ TestCase {
         config.queuedOptions = null;
         config.settingsWritable = true;
         config.applyOptions(config.normalized({shellNotifications: true}));
+        countdown.clearRetryState();
         store.writeCount = 0;
         store.persistedText = "";
     }
@@ -25,6 +26,7 @@ TestCase {
         countdown.cancel();
         config.pendingOptions = null;
         config.queuedOptions = null;
+        countdown.clearRetryState();
     }
     function finishBothWrites() {
         store.finishSave();
@@ -110,6 +112,65 @@ TestCase {
         finishBothWrites();
         compare(config.doNotDisturb, false);
         compare(config.flavour, "Mint");
+    }
+    function failClearAndRecover() {
+        verify(config.pendingOptions !== null);
+        store.failSave();
+        tryVerify(() => !config.recoveringStore);
+        verify(countdown.quietRetry.running, "a failed terminal write schedules a retry");
+    }
+    function test_cancelled_plain_timer_is_cleared_after_failed_save() {
+        countdown.start(10, false);
+        store.finishSave();
+        verify(config.timerSession !== null);
+        countdown.cancel();
+        failClearAndRecover();
+        countdown.retryClear();
+        compare(config.currentOptions().timerSession, null);
+        store.finishSave();
+        compare(JSON.parse(store.persistedText).timerSession, null);
+        compare(countdown.clearPending, false);
+        compare(countdown.quietRetry.running, false);
+    }
+    function test_completed_focus_retries_session_and_quiet_restore_together() {
+        countdown.startFocus();
+        store.finishSave();
+        compare(config.doNotDisturb, true);
+        countdown.tick(countdown.endsAt + 1000);
+        failClearAndRecover();
+        countdown.retryClear();
+        compare(config.currentOptions().doNotDisturb, false);
+        compare(config.currentOptions().timerSession, null);
+        store.finishSave();
+        compare(config.doNotDisturb, false);
+        compare(JSON.parse(store.persistedText).timerSession, null);
+        compare(countdown.finished, true);
+        compare(countdown.clearPending, false);
+    }
+    function test_new_timer_supersedes_failed_clear_retry() {
+        countdown.start(10, false);
+        store.finishSave();
+        countdown.cancel();
+        failClearAndRecover();
+        countdown.start(20, false);
+        compare(countdown.clearPending, false);
+        compare(countdown.quietRetry.running, false);
+        countdown.retryClear();
+        store.finishSave();
+        compare(JSON.parse(store.persistedText).timerSession.total, 1200);
+        verify(countdown.running);
+    }
+    function test_plain_timer_clear_preserves_manually_enabled_quiet() {
+        config.setOption("doNotDisturb", true);
+        store.finishSave();
+        countdown.start(10, false);
+        store.finishSave();
+        countdown.cancel();
+        failClearAndRecover();
+        countdown.retryClear();
+        store.finishSave();
+        compare(config.doNotDisturb, true);
+        compare(config.timerSession, null);
     }
     function test_failed_initial_write_keeps_the_previous_quiet_state() {
         countdown.startFocus();

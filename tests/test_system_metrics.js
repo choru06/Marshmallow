@@ -11,7 +11,9 @@ test("cpu samples use the first eight counters and count iowait as idle", () => 
     const next = metrics.parseCpu("cpu 120 20 40 460 20 5 6 9 999 999");
     assert.deepEqual({total: first.total, idle: first.idle}, {total: 580, idle: 410});
     assert.equal(metrics.cpuPercent(first, next), 30);
-    assert.deepEqual({...metrics.parseCpu("cpu 1 2 3 4")}, {total: 10, idle: 4});
+    const older = metrics.parseCpu("cpu 1 2 3 4");
+    assert.deepEqual({total: older.total, idle: older.idle}, {total: 10, idle: 4});
+    assert.equal(metrics.cpuPercent(older, metrics.parseCpu("cpu 2 2 3 5")), 50);
 });
 test("invalid lines, resets and an unchanged sample give no figure", () => {
     for (const text of ["", "cpu0 1 2 3 4", "cpu 1 2 3", "cpu 1 2 nope 4"]) assert.equal(metrics.parseCpu(text), null);
@@ -34,5 +36,34 @@ test("a reading keeps memory while the first cpu sample is still alone", () => {
         {cpuPercent: null, memPercent: 50, memUsedMb: 0, memTotalMb: 0});
     assert.equal(metrics.reading(first, metrics.parseCpu("cpu 60 0 0 140"), memory).cpuPercent, 50);
     assert.equal(metrics.reading(null, null, ""), null);
+});
+test("a backwards individual CPU counter invalidates only that interval", () => {
+    const baseline = metrics.parseCpu("cpu 100 20 30 400 10 5 6 9");
+    const reset = metrics.parseCpu("cpu 90 20 80 450 10 5 6 9");
+    const memory = "MemTotal: 8192 kB\nMemAvailable: 2048 kB";
+    assert.deepEqual({...metrics.reading(baseline, reset, memory)},
+        {cpuPercent: null, memPercent: 75, memUsedMb: 6, memTotalMb: 8});
+    assert.equal(metrics.cpuPercent(reset, metrics.parseCpu("cpu 100 20 80 490 10 5 6 9")), 20);
+    // iowait can decrease while the combined idle count still grows.
+    assert.equal(metrics.cpuPercent(baseline, metrics.parseCpu("cpu 120 20 30 450 5 5 6 9")), null);
+    assert.equal(metrics.cpuPercent(baseline, metrics.parseCpu("cpu 120 20 30 450")), null);
+});
+test("unsafe CPU counters and their sum cannot become a usage figure", () => {
+    for (const text of ["cpu 9007199254740992 0 0 0", "cpu 9007199254740991 1 0 0",
+                        "cpu " + "9".repeat(400) + " 0 0 0"])
+        assert.equal(metrics.parseCpu(text), null);
+    const large = metrics.parseCpu("cpu 9007199254740000 0 0 0");
+    assert.equal(metrics.cpuPercent(large, metrics.parseCpu("cpu 9007199254740001 0 0 1")), 50);
+});
+test("invalid or unsafe memory counters cannot appear as RAM usage", () => {
+    for (const text of ["MemTotal: 9007199254740992 kB\nMemAvailable: 1 kB",
+                        "MemTotal: " + "9".repeat(400) + " kB\nMemAvailable: 0 kB",
+                        "MemTotal: 8192 kB\nMemAvailable: 2048 kB\nMemAvailable: broken",
+                        "MemTotal: 8192 kB\nMemAvailable: 2048 kB\nMemTotal: 8 MB"])
+        assert.equal(metrics.parseMemory(text), null);
+    const first = metrics.parseCpu("cpu 10 0 0 90");
+    const next = metrics.parseCpu("cpu 60 0 0 140");
+    assert.deepEqual({...metrics.reading(first, next, "MemTotal: invalid")},
+        {cpuPercent: 50, memPercent: null, memUsedMb: null, memTotalMb: null});
 });
 console.log(count + " system metrics tests passed");

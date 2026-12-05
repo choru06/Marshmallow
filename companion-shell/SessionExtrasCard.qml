@@ -105,10 +105,11 @@ Group {
             spacing: 4
             ToolField {
                 id: filter
-                objectName: "clipboardSearch"
+                objectName: "clipboardHistorySearch"
                 theme: card.theme
-                Layout.minimumWidth: 48
                 Layout.fillWidth: true
+                Layout.minimumWidth: 48
+                Layout.minimumHeight: 48
                 placeholderText: "기록 검색"
                 label: "클립보드 기록 검색"
                 maximumLength: 128
@@ -202,6 +203,14 @@ Group {
             theme: card.theme
             visible: card.extras.automaticPaste
             text: "이전 창으로 돌아간 것이 확인될 때만 붙여넣습니다."
+        }
+        ToolLabel {
+            objectName: "clipboardEmptyState"
+            theme: card.theme
+            Layout.fillWidth: true
+            visible: card.extras.recordingReady && records.count === 0
+            text: filter.text !== "" ? "일치하는 기록이 없습니다." : "복사한 텍스트가 여기에 표시됩니다."
+            wrapMode: Text.Wrap
         }
         Repeater {
             id: records

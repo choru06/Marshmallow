@@ -38,7 +38,10 @@ Item {
         {keys: ["Super+I"], label: "진행 중인 일"},
         {keys: ["Super+Shift+S"], label: "화면 캡처"},
         {keys: ["Super+L"], label: "화면 잠금", plasmaKeys: ["Super+L"]}
-    ]
+    ].concat(stateModel.profileShortcuts === true ? [
+        {keys: ["Super+E"], label: "파일 관리자"},
+        {keys: ["Super+V"], label: "클립보드 기록"}
+    ] : [])
     // The standalone session binds every key above itself. Under Plasma only
     // the ones KWin already provides are certain to work, so only those show.
     readonly property var shownShortcuts: stateModel.standaloneMode !== false ? shortcuts

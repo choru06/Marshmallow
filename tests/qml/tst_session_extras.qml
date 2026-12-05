@@ -142,7 +142,7 @@ Item {
             extras.togglePin("내일 회의");
             send(watcher, {text: "회의\n오늘"});
             extras.automaticPaste = true;
-            const search = findChild(card, "clipboardSearch");
+            const search = findChild(card, "clipboardHistorySearch");
             search.text = "오늘 회의";
             compare(card.visibleHistory.length, 1);
             compare(card.visibleHistory[0], "회의\n오늘");
@@ -183,7 +183,7 @@ Item {
             del.forceActiveFocus(Qt.TabFocusReason);
             keyClick(Qt.Key_Space);
             compare(extras.history.length, 0);
-            tryVerify(() => findChild(card, "clipboardSearch").activeFocus);
+            tryVerify(() => findChild(card, "clipboardHistorySearch").activeFocus);
             extras.setRecording(false);
             stop(watcher);
         }
