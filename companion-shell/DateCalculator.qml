@@ -49,6 +49,8 @@ ToolPage {
         Accessible.role: Accessible.Heading
     }
     component Input: TextField {
+        // Mark the field that holds the mistake, not only the caption below.
+        property bool invalid: false
         Layout.fillWidth: true
         Layout.preferredHeight: 50
         leftPadding: 12
@@ -65,8 +67,8 @@ ToolPage {
         background: Rectangle {
             color: calculator.theme.card
             radius: 14
-            border.width: parent.activeFocus ? 2 : 1
-            border.color: parent.activeFocus ? calculator.theme.berry : calculator.theme.stroke
+            border.width: parent.activeFocus || parent.invalid ? 2 : 1
+            border.color: parent.activeFocus || parent.invalid ? calculator.theme.berry : calculator.theme.stroke
         }
         // Accept "2026.12.3" while typing; show the canonical form once done.
         onEditingFinished: {
@@ -98,6 +100,7 @@ ToolPage {
             Input {
                 id: startField
                 objectName: "dateStart"
+                invalid: !calculator.startDate
                 placeholderText: "2026-12-02"
                 inputMethodHints: Qt.ImhDate
                 Accessible.name: "기준 날짜, 연-월-일"
@@ -116,6 +119,7 @@ ToolPage {
             visible: !calculator.startDate
             text: "날짜를 확인하세요. 예: 2026-12-02"
             color: calculator.theme.berry
+            Accessible.role: Accessible.AlertMessage
         }
         Caption { text: "비교 날짜" }
         RowLayout {
@@ -124,6 +128,7 @@ ToolPage {
             Input {
                 id: endField
                 objectName: "dateEnd"
+                invalid: !calculator.endDate
                 placeholderText: "2026-12-09"
                 inputMethodHints: Qt.ImhDate
                 Accessible.name: "비교 날짜, 연-월-일"
@@ -146,6 +151,7 @@ ToolPage {
             visible: !calculator.endDate
             text: "날짜를 확인하세요. 예: 2026-12-09"
             color: calculator.theme.berry
+            Accessible.role: Accessible.AlertMessage
         }
         Rectangle {
             Layout.fillWidth: true
@@ -195,6 +201,7 @@ ToolPage {
             Input {
                 id: offsetField
                 objectName: "dateOffset"
+                invalid: calculator.offset === null
                 text: "7"
                 maximumLength: 9
                 inputMethodHints: Qt.ImhFormattedNumbersOnly
@@ -217,6 +224,7 @@ ToolPage {
                 : calculator.offset === null ? calculator.offsetLabel + " 단위는 정수로 입력하세요. 빼려면 -를 붙이세요."
                 : "0001년~9999년 범위를 벗어납니다."
             color: calculator.theme.berry
+            Accessible.role: Accessible.AlertMessage
         }
         Rectangle {
             Layout.fillWidth: true
