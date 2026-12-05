@@ -146,3 +146,52 @@ test('standalone session capabilities are authoritative and fail closed',()=>{
     assert.deepEqual(plain(queue.capabilities(ready,{ok:false},true).session),[]);
     assert.deepEqual(plain(queue.capabilities(ready,{ok:true,value:{session:"lock"}},true).session),[]);
 });
+
+
+test('session actions cannot enter the delayed action queue', () => {
+    const pending = [['brightness', '60']];
+    for (const kind of ['lock', 'logout', 'reboot', 'shutdown', 'suspend', 'poweroff']) {
+        assert.equal(queue.append([], 'session', kind, 8), null);
+        assert.equal(queue.append(pending, 'session', kind, 8), null);
+    }
+    assert.deepEqual(pending, [['brightness', '60']]);
+    assert.deepEqual(plain(queue.append(pending, 'volume', '70', 8)),
+        [['brightness', '60'], ['volume', '70']]);
+});
+
+test('production session dispatch refuses busy requests in Plasma and standalone', () => {
+    const source = fs.readFileSync(path.join(__dirname, '../companion-shell', 'ScreenShell.qml'), 'utf8');
+    const start = source.indexOf('    function runAction(');
+    const end = source.indexOf('\n    }', start);
+    assert.ok(start >= 0 && end > start);
+    const makeRun = new Function('scope', 'with (scope) {' + source.slice(start, end + 6) + '; return runAction;}');
+    for (const standaloneMode of [false, true]) {
+        const kinds = standaloneMode ? ['lock', 'logout', 'suspend'] : ['lock', 'logout', 'reboot', 'shutdown'];
+        for (const kind of kinds) {
+            for (const busy of ['running', 'mutationToken', 'queue', 'shared']) {
+                const pending = busy === 'queue' ? [['volume', '65']] : [];
+                const calls = [];
+                const scope = {
+                    standaloneMode, sessionActions: kinds, actionMessage: '',
+                    action: {running: busy === 'running', mutationToken: busy === 'mutationToken' ? 1 : 0},
+                    actionQueue: pending.slice(), deviceState: {mutationBusy: busy === 'shared'},
+                    ActionQueue: queue, deviceActionBlocked: () => false,
+                    Qt: {callLater() {}}, nextAction() {},
+                    startAction(verb, arg) { calls.push([verb, arg]); }
+                };
+                const run = makeRun(scope);
+                assert.equal(run('session', kind), false, kind + ' / ' + busy);
+                assert.deepEqual(scope.actionQueue, pending);
+                assert.deepEqual(calls, []);
+                assert.match(scope.actionMessage, /다시 시도/);
+                // Merely becoming idle must not dispatch a session action.
+                scope.action = {running: false, mutationToken: 0};
+                scope.deviceState.mutationBusy = false;
+                scope.actionQueue = [];
+                assert.deepEqual(calls, []);
+                assert.equal(run('session', kind), true);
+                assert.deepEqual(calls, [['session', kind]]);
+            }
+        }
+    }
+});

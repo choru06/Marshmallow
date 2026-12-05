@@ -437,3 +437,34 @@ function powerActions(p) {
             || !["suspend", "reboot", "powerOff"].every(key => typeof p[key] === "boolean")) return [];
     return (p.reboot ? ["reboot"] : []).concat(p.powerOff ? ["poweroff"] : []);
 }
+
+// Validate the bounded read-only bridge contract.
+function externalStorageRows(value) {
+    if (!value || !Array.isArray(value.rows) || value.rows.length > 32 || typeof value.truncated !== "boolean")
+        return null;
+    const seen = new Set();
+    const rows = [];
+    for (const row of value.rows) {
+        if (!row || typeof row.device !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(row.device)
+            || seen.has(row.device) || typeof row.label !== "string" || !row.label || row.label.length > 120
+            || typeof row.mounted !== "boolean" || typeof row.url !== "string" || row.url.length > 8192
+            || (row.url !== "" && (!row.mounted || !row.url.startsWith("file:///")))) return null;
+        seen.add(row.device);
+        rows.push({device:row.device,label:row.label,mounted:row.mounted,url:row.url});
+    }
+    return {rows:rows,truncated:value.truncated};
+}
+
+// A monitor filter is only meaningful when the shell knows multiple connected
+// outputs and at least one actual window location. Unknown rows stay in All.
+function windowOutputNames(screens, windows, current) {
+    const names = screenLayout(screens).map(row => row.name);
+    if (names.length < 2 || !windows.some(row => names.includes(row.output))) return [];
+    return names.sort((a,b) => Number(b === current) - Number(a === current));
+}
+function windowOutputName(row, names) {
+    return row && names.includes(row.output) ? row.output : "";
+}
+function windowOutputFilterRows(windows, output, names) {
+    return output && names.includes(output) ? windows.filter(row => row.output === output) : windows;
+}
