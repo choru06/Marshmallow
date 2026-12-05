@@ -18,7 +18,16 @@ Scope {
     signal completed(int token, var result)
 
     function run(requestToken, request) {
-        if (!available) return false;
+        if (!available || !Number.isInteger(requestToken) || requestToken < 0 || requestToken > 2147483647) return false;
+        // Serialize before changing the transport state: circular objects, an
+        // invalid request, or a throwing toJSON cannot leave the queue draining.
+        let serialized;
+        try {
+            if (!request || typeof request !== "object" || Array.isArray(request)) return false;
+            serialized = JSON.stringify(request);
+            const decoded = JSON.parse(serialized);
+            if (!decoded || typeof decoded !== "object" || Array.isArray(decoded)) return false;
+        } catch (_) { return false; }
         draining = true;
         token = requestToken;
         output = "";
@@ -27,7 +36,7 @@ Scope {
         exitCode = 0;
         exitStatus = 0;
         killDeadline.stop();
-        process.command = ["python3", Quickshell.shellPath("../apps/lab/cli.py"), "--request", JSON.stringify(request)];
+        process.command = ["python3", Quickshell.shellPath("../apps/lab/cli.py"), "--request", serialized];
         process.running = true;
         launchCheck.restart();
         deadline.restart();
