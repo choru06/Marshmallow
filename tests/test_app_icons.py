@@ -155,6 +155,33 @@ Context=Applications
         expected = self.image(self.user / "icons/hicolor/scalable/apps/editor.svg")
         self.assertEqual(icons.original_icons()["editor"], expected.as_uri())
 
+    def test_fifo_index_falls_back_without_waiting_for_writer(self):
+        theme = self.user / "icons/hicolor"
+        theme.mkdir(parents=True)
+        os.mkfifo(theme / "index.theme")
+        expected = self.image(theme / "scalable/apps/editor.svg")
+        self.assertEqual(icons.original_icons()["editor"], expected.as_uri())
+
+    def test_oversized_index_falls_back_to_next_valid_root(self):
+        self.index(self.user, "#" * (icons.ICON_INDEX_LIMIT + 1))
+        self.index(self.system, "[Icon Theme]\nDirectories=brand/apps\n[brand/apps]\nSize=64\n")
+        expected = self.image(self.user / "icons/hicolor/brand/apps/editor.svg")
+        self.assertEqual(icons.original_icons()["editor"], expected.as_uri())
+
+    def test_fifo_desktop_file_does_not_block_other_entries(self):
+        path = self.desktop("blocked.desktop", "")
+        path.unlink()
+        os.mkfifo(path)
+        good = self.image(self.home / "good.svg")
+        self.desktop("good.desktop", f"[Desktop Entry]\nIcon={good}\n")
+        self.assertEqual(icons.original_icons()[str(good)], good.as_uri())
+
+    def test_invalid_zero_size_conventional_directory_is_ignored(self):
+        theme = self.user / "icons/hicolor"
+        self.image(theme / "0x0/apps/invalid.svg")
+        expected = self.image(theme / "32x32@2/apps/editor.svg")
+        self.assertEqual(icons.original_icons(), {"editor": expected.as_uri()})
+
     def test_unreadable_icon_does_not_discard_its_neighbors(self):
         folder = self.user / "icons/hicolor/scalable/apps"
         broken = self.image(folder / "broken.svg")
