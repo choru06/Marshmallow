@@ -68,6 +68,8 @@ ColumnLayout {
     MotionTransition {
         id: tabEntry
         objectName: "toolsTabTransition"
+        // This is a controller, not an extra ColumnLayout row.
+        visible: false
         style: tabMotion
         animateOnCompleted: false
         entryScale: tabMotion.spatial ? 0.96 : 1
