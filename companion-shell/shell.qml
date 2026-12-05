@@ -70,6 +70,21 @@ ShellRoot {
         command: ["python3", Quickshell.shellPath("bridge.py"), "prepare-notifications"]
         running: !root.standaloneMode
     }
+    // One attempt per supervised login, not per output or shell restart.
+    BridgeProcess {
+        id: startupApps
+        timeoutMs: 60000
+        onFinished: result => {
+            if (!result.ok || (result.value && result.value.failed && result.value.failed.length))
+                console.warn("Marshmallow: some startup apps could not be launched; check the startup app settings.")
+        }
+    }
+    Timer {
+        interval: 1500
+        running: root.standaloneMode && Quickshell.env("MARSHMALLOW_STARTUP_APPS") === "1"
+        repeat: false
+        onTriggered: startupApps.start(["python3", "-B", Quickshell.shellPath("bridge.py"), "startup-apps-run"])
+    }
     BlurMonitor { id: blurMonitor; wanted: palette.usesBackdropBlur }
     QtObject { id: focusHold; property int count: 0 }
     // The output whose sheet is open; opening a sheet elsewhere closes it.
