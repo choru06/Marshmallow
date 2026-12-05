@@ -9,7 +9,9 @@ var categories = [
         {id: "m", label: "m · 미터", scale: 1},
         {id: "km", label: "km · 킬로미터", scale: 1000},
         {id: "in", label: "in · 인치", scale: 0.0254},
-        {id: "ft", label: "ft · 피트", scale: 0.3048}
+        {id: "ft", label: "ft · 피트", scale: 0.3048},
+        {id: "yd", label: "yd · 야드", scale: 0.9144},
+        {id: "mi", label: "mi · 마일", scale: 1609.344}
     ]},
     {id: "angle", label: "각도", units: [
         {id: "deg", symbol: "°", label: "° · 도", scale: Math.PI / 180},
@@ -29,10 +31,39 @@ var categories = [
     ]},
     {id: "data", label: "데이터 용량", units: [
         {id: "B", label: "B · 바이트", scale: 1},
+        {id: "kB", label: "kB · 1000 B", scale: 1000},
         {id: "MB", label: "MB · 1000² B", scale: 1000000},
         {id: "GB", label: "GB · 1000³ B", scale: 1000000000},
+        {id: "TB", label: "TB · 1000⁴ B", scale: 1000000000000},
+        {id: "KiB", label: "KiB · 1024 B", scale: 1024},
         {id: "MiB", label: "MiB · 1024² B", scale: 1048576},
-        {id: "GiB", label: "GiB · 1024³ B", scale: 1073741824}
+        {id: "GiB", label: "GiB · 1024³ B", scale: 1073741824},
+        {id: "TiB", label: "TiB · 1024⁴ B", scale: 1099511627776}
+    ]},
+    {id: "area", label: "면적", units: [
+        {id: "mm2", symbol: "mm²", label: "mm² · 제곱밀리미터", scale: 0.000001},
+        {id: "cm2", symbol: "cm²", label: "cm² · 제곱센티미터", scale: 0.0001},
+        {id: "m2", symbol: "m²", label: "m² · 제곱미터", scale: 1},
+        {id: "km2", symbol: "km²", label: "km² · 제곱킬로미터", scale: 1000000},
+        {id: "ha", label: "ha · 헥타르", scale: 10000},
+        {id: "in2", symbol: "in²", label: "in² · 제곱인치", scale: 0.00064516},
+        {id: "ft2", symbol: "ft²", label: "ft² · 제곱피트", scale: 0.09290304}
+    ]},
+    {id: "volume", label: "부피", units: [
+        {id: "mL", label: "mL · 밀리리터", scale: 0.000001},
+        {id: "L", label: "L · 리터", scale: 0.001},
+        {id: "cm3", symbol: "cm³", label: "cm³ · 세제곱센티미터", scale: 0.000001},
+        {id: "m3", symbol: "m³", label: "m³ · 세제곱미터", scale: 1},
+        {id: "in3", symbol: "in³", label: "in³ · 세제곱인치", scale: 0.000016387064},
+        {id: "ft3", symbol: "ft³", label: "ft³ · 세제곱피트", scale: 0.028316846592}
+    ]},
+    {id: "time", label: "시간", units: [
+        {id: "ms", label: "ms · 밀리초", scale: 0.001},
+        {id: "s", label: "s · 초", scale: 1},
+        {id: "min", label: "min · 분", scale: 60},
+        {id: "h", label: "h · 시간", scale: 3600},
+        {id: "day", symbol: "일", label: "일 · 24시간", scale: 86400},
+        {id: "week", symbol: "주", label: "주 · 7일", scale: 604800}
     ]}
 ];
 

@@ -136,6 +136,34 @@ Item {
             typeInto("unitAmount", "180");
             verify(child("unitResult").value.startsWith("3.14159265359"));
         }
+        function test_extended_units_keyboard_and_copy() {
+            create(toolsComponent);
+            const category = child("unitCategory");
+            category.forceActiveFocus(Qt.TabFocusReason);
+            for (let i = 0; i < 5; i++) keyClick(Qt.Key_Down);
+            tryCompare(category, "currentValue", "area");
+            tryCompare(child("unitFrom"), "currentValue", "mm2");
+            tryCompare(child("unitTo"), "currentValue", "cm2");
+            typeInto("unitAmount", "100");
+            compare(child("unitResult").value, "1 cm²");
+            click(findChild(child("unitResult"), "copyResult"));
+            compare(Quickshell.clipboardText, "1");
+
+            category.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            tryCompare(category, "currentValue", "volume");
+            tryCompare(child("unitFrom"), "currentValue", "mL");
+            tryCompare(child("unitTo"), "currentValue", "L");
+            typeInto("unitAmount", "1000");
+            compare(child("unitResult").value, "1 L");
+
+            category.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            tryCompare(category, "currentValue", "time");
+            tryCompare(child("unitFrom"), "currentValue", "ms");
+            tryCompare(child("unitTo"), "currentValue", "s");
+            compare(child("unitResult").value, "1 s");
+        }
         function test_ratio_axis_rounding_and_percent_validation() {
             create(toolsComponent);
             click(child("toolTab_ratio"));
