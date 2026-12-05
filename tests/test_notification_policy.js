@@ -174,3 +174,16 @@ test('search index reflects the latest notification body and query terms are bou
     assert.equal(policy.matchesSearch(policy.searchIndex('메일', note), policy.searchTerms('새 내용')), true);
     assert.equal(policy.searchTerms('a'.repeat(200))[0].length, 120);
 });
+
+test('copy returns full plain title and body without opening links or actions', () => {
+    const body = '긴 본문<br/>두 번째 줄 &amp; <b>강조</b> ' + '가'.repeat(2000);
+    const note = {summary: '<b>인증</b>', body, appName: '앱', actions: [{text: '열기'}]};
+    const original = JSON.stringify(note);
+    assert.equal(policy.copyText(note), '인증\n긴 본문\n두 번째 줄 & 강조 ' + '가'.repeat(2000));
+    assert.equal(JSON.stringify(note), original);
+    assert.equal(policy.copyText({summary: '  ', body: '  내용  '}), '  내용  ');
+    assert.equal(policy.copyText({summary: '제목', body: ''}), '제목');
+    assert.equal(policy.copyText({body: '&amp;lt;'}), '&lt;');
+    assert.equal(policy.copyText({summary: '<b></b>', body: ' \n'}), '');
+    assert.equal(policy.copyText(null), '');
+});

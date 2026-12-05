@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import QtQuick
 import QtTest
+import Quickshell
 import "shell" as Shell
 
 Item {
@@ -98,6 +99,7 @@ Item {
             root.actionCalls = 0;
             root.dismissCalls = 0;
             root.clearAllCalls = 0;
+            Quickshell.clipboardText = "";
             notificationCenter.list = [];
             notificationCenter.arrivalOrder = ({});
             notificationState.page = "notifications";
@@ -239,6 +241,62 @@ Item {
             tryVerify(() => Math.abs(card.height - collapsed) < 1);
             compare(root.defaultCalls, 0);
             compare(swiped.count, 0);
+        }
+        function test_history_copy_full_text_without_activation_or_dismissal() {
+            const value = root.note(93);
+            value.summary = "<b>제목</b>";
+            value.body = "첫 줄<br/>둘째 &amp; " + "긴 본문 ".repeat(100);
+            notificationCenter.list = [value];
+            notificationTheme.motionEnabled = false;
+            const history = createTemporaryObject(historyComponent, root, {width: 280, height: 650});
+            verify(history !== null);
+            const list = findChild(history, "notificationHistory");
+            tryCompare(list, "count", 1);
+            tryVerify(() => list.itemAtIndex(0) !== null);
+            const row = list.itemAtIndex(0);
+            const copy = findChild(row, "notificationCopyText");
+            verify(copy !== null && copy.visible);
+            tryVerify(() => copy.width >= 48 && copy.height >= 48);
+            copy.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(Quickshell.clipboardText, "제목\n첫 줄\n둘째 & " + "긴 본문 ".repeat(100));
+            compare(copy.text, "복사했습니다");
+            compare(root.defaultCalls, 0);
+            compare(root.actionCalls, 0);
+            compare(root.dismissCalls, 0);
+            compare(notificationState.page, "notifications");
+            compare(notificationCenter.list.length, 1);
+            keyClick(Qt.Key_Space);
+            compare(root.defaultCalls, 0);
+            const stale = makeCard({historyCopyEnabled: true, note: value});
+            const other = root.note(93);
+            other.body = "새 알림";
+            notificationCenter.list = [other];
+            verify(!stale.copyContents(), "a stale row must not copy an already replaced notification");
+        }
+        function test_copy_is_history_only_and_does_not_override_swipe_or_empty_content() {
+            const value = root.note(94);
+            notificationCenter.list = [value];
+            const popup = makeCard({floating: true, historyCopyEnabled: true, note: value});
+            verify(!findChild(popup, "notificationCopyText").visible);
+            verify(!popup.copyContents());
+            const row = makeCard({historyCopyEnabled: true, note: value});
+            row.activationBlocked = true;
+            verify(!row.copyContents());
+            row.activationBlocked = false;
+            row.dismissing = true;
+            verify(!row.copyContents());
+            row.dismissing = false;
+            notificationCenter.list = [];
+            verify(!row.copyContents());
+            const empty = root.note(95);
+            empty.summary = "";
+            empty.body = " ";
+            notificationCenter.list = [empty];
+            row.note = empty;
+            verify(!findChild(row, "notificationCopyText").visible);
+            verify(!row.copyContents());
+            compare(Quickshell.clipboardText, "");
         }
         function test_actions_and_close_have_large_touch_targets() {
             const card = makeCard();
