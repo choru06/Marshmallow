@@ -1,0 +1,194 @@
+# SPDX-License-Identifier: MIT
+"""Opt-in logind before-sleep integration for managed non-KWin sessions.
+
+swayidle owns the delay inhibitor and re-arms it on resume. Never request
+sleep or unlock, and never terminate a possibly active screen locker.
+"""
+from contextlib import contextmanager
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+
+import bridge
+
+LOGIN1 = 'org.freedesktop.login1'
+MANAGER = LOGIN1 + '.Manager'
+SESSION = LOGIN1 + '.Session'
+LOGIN_PATH = '/org/freedesktop/login1'
+BUDGET = 3.0
+BACKENDS = ('wayfire', 'labwc', 'hyprland', 'niri')
+
+
+def enabled(env):
+    return (env.get('MARSHMALLOW_STANDALONE') == '1'
+            and env.get('MARSHMALLOW_SLEEP_GUARD') == '1'
+            and env.get('MARSHMALLOW_COMPOSITOR') in BACKENDS
+            and env.get('MARSHMALLOW_LOCKER', '') in ('', 'swaylock')
+            and bool(env.get('WAYLAND_DISPLAY'))
+            and bool(env.get('MARSHMALLOW_SESSION_CONTROL')))
+
+
+def scalar(args, signature, deadline):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise ValueError('Session query deadline expired')
+    result = subprocess.run(['busctl', '--system', '--auto-start=no', '--json=short', *args],
+                            check=True, capture_output=True, text=True,
+                            timeout=min(0.4, remaining), env={**os.environ, 'LC_ALL': 'C'})
+    record = json.loads(result.stdout)
+    if not isinstance(record, dict) or record.get('type') != signature:
+        raise ValueError('Unexpected logind reply')
+    value = record.get('data')
+    if isinstance(value, list):
+        if len(value) != 1:
+            raise ValueError('Unexpected logind arguments')
+        value = value[0]
+    return value
+
+
+def active_session(deadline):
+    try:
+        owner = scalar(['call', 'org.freedesktop.DBus', '/org/freedesktop/DBus',
+                        'org.freedesktop.DBus', 'GetNameOwner', 's', LOGIN1], 's', deadline)
+        if not isinstance(owner, str) or not re.fullmatch(r':[0-9]+\.[0-9]+', owner):
+            return None
+        path = scalar(['call', owner, LOGIN_PATH, MANAGER, 'GetSessionByPID', 'u', str(os.getpid())], 'o', deadline)
+        if not isinstance(path, str) or not re.fullmatch(r'/org/freedesktop/login1/session/[A-Za-z0-9_]+', path):
+            return None
+        for key, expected in (('Active', True), ('Remote', False)):
+            if scalar(['get-property', owner, path, SESSION, key], 'b', deadline) is not expected:
+                return None
+        return owner, path
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def watcher_command(executable, python, helper):
+    # swayidle executes event commands through a shell. Only fixed arguments
+    # and quoted absolute executable paths belong in that command.
+    callback = shlex.join([python, '-B', helper, 'before-sleep'])
+    return [executable, '-C', '/dev/null', '-w', 'before-sleep', callback]
+
+
+@contextmanager
+def singleton(path):
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_mode & 0o077:
+            raise ValueError('Invalid guard lock')
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
+
+
+def lock_before_deadline(executable, deadline):
+    if time.monotonic() >= deadline:
+        return False
+    try:
+        # An anonymous file avoids SIGPIPE if readiness arrives after timeout.
+        # Ignore config to prevent daemonization or an overridden ready FD.
+        with tempfile.TemporaryFile() as ready:
+            fd = ready.fileno()
+            child = subprocess.Popen([executable, '--config', '/dev/null', '--ready-fd', str(fd),
+                                      '--color', 'f9eef1', '--ring-color', 'a64368'],
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL, start_new_session=True, pass_fds=(fd,))
+            while time.monotonic() < deadline and child.poll() is None:
+                data = os.pread(fd, 2, 0)
+                if data:
+                    return data == b'\n' and child.poll() is None
+                time.sleep(min(.05, max(0, deadline - time.monotonic())))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    # A late lock may already be active. Never terminate it to recover.
+    return False
+
+
+def before_sleep(expected):
+    deadline = time.monotonic() + BUDGET
+    if not enabled(os.environ) or not bridge.managed_session_request('probe'):
+        return False
+    if not expected or active_session(deadline) != expected:
+        return False
+    executable = shutil.which('swaylock')
+    return bool(executable and lock_before_deadline(executable, deadline))
+
+
+def stop_watcher(child):
+    if child.poll() is None:
+        child.terminate()
+        try:
+            child.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            # Only the watcher PID, not its process group or the locker.
+            child.kill()
+            child.wait(timeout=2)
+
+
+def watch():
+    if not enabled(os.environ) or not bridge.managed_session_request('probe'):
+        return 1
+    context = active_session(time.monotonic() + BUDGET)
+    idle = shutil.which('swayidle')
+    if not context or not idle or not shutil.which('swaylock'):
+        return 1
+    parent = os.getppid()
+    if parent <= 1:
+        return 1
+    stopping = False
+
+    def stop(*_):
+        nonlocal stopping
+        stopping = True
+
+    old = {sig: signal.signal(sig, stop) for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
+    try:
+        with singleton(Path(os.environ['MARSHMALLOW_SESSION_CONTROL']).parent / 'sleep-guard.lock'):
+            if stopping or os.getppid() != parent:
+                return 0
+            child = subprocess.Popen(watcher_command(idle, sys.executable, str(Path(__file__).resolve())),
+                                     env={**os.environ, 'MARSHMALLOW_GUARD_OWNER': context[0],
+                                          'MARSHMALLOW_GUARD_SESSION': context[1]},
+                                     stdin=subprocess.DEVNULL, start_new_session=True)
+            try:
+                while not stopping and os.getppid() == parent and child.poll() is None:
+                    time.sleep(.1)
+                return 0 if stopping or os.getppid() != parent else 1
+            finally:
+                stop_watcher(child)
+    finally:
+        for sig, handler in old.items():
+            signal.signal(sig, handler)
+
+
+def main(args):
+    if os.getuid() == 0:
+        return 1
+    try:
+        if args == ['watch']:
+            return watch()
+        if args == ['before-sleep']:
+            expected = (os.environ.get('MARSHMALLOW_GUARD_OWNER'), os.environ.get('MARSHMALLOW_GUARD_SESSION'))
+            return 0 if before_sleep(expected) else 1
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return 1
+
+
+if __name__ == '__main__':
+    code = main(sys.argv[1:])
+    if code:
+        print('Marshmallow sleep guard: unavailable or lock not confirmed', file=sys.stderr, flush=True)
+    raise SystemExit(code)

@@ -81,7 +81,7 @@ for file in DdayWidget.qml HabitWidget.qml ShortcutsWidget.qml SystemWidget.qml 
             ToolsPanel.qml ToolPage.qml ToolLabel.qml ToolField.qml ToolChoice.qml ToolResult.qml \
             ToolMath.js UnitTool.qml RatioTool.qml ColorTool.qml CivilDate.js DateCalculator.qml \
             CaptureState.qml CaptureSurface.qml CapturePanel.qml capture.py RemoteState.qml RemotePanel.qml remote.py doctor.py \
-            bridge.py blur-capability.py BlurMonitor.qml design.js motion.js app-launch/AppLauncher.qml app-launch/qmldir icons/Fluent.js \
+            bridge.py sleep_guard.py blur-capability.py BlurMonitor.qml design.js motion.js app-launch/AppLauncher.qml app-launch/qmldir icons/Fluent.js \
             session_extras.py portal_picker.py cam16_hct.py colorize/LICENSE.txt SessionExtras.qml SessionExtrasCard.qml SessionExtrasLogic.js PalettePicker.qml ClipboardPasteGate.qml DockLiveThumbnail.qml ImeState.qml ImePopup.qml kimpanel_bridge.py TrayDrawer.qml TrayCollection.qml TrayCollectionContent.qml \
             app-icons/AppIcons.qml app-icons/qmldir app-icons/originals.py \
             BridgeProcess.qml DeviceState.qml NotifierState.qml PairingPanel.qml ClockWindowState.qml window-state/ActiveWindowState.qml window-state/ActiveWindowMonitor.qml window-state/qmldir \
@@ -212,10 +212,22 @@ stop_shell() {
         shell_pid=
     fi
 }
-trap 'stop_shell; cleanup_bridge' EXIT
+guard_pid=
+cleanup_guard() {
+    if [ -n "$guard_pid" ]; then
+        kill "$guard_pid" 2>/dev/null || :
+        wait "$guard_pid" 2>/dev/null || :
+        guard_pid=
+    fi
+}
+trap 'cleanup_guard; stop_shell; cleanup_bridge' EXIT
 trap 'exit 1' HUP INT TERM
 qs --no-duplicate --path "$base/shell.qml" &
 shell_pid=$!
+if [ "${MARSHMALLOW_STANDALONE:-}" = 1 ] && [ "${MARSHMALLOW_SLEEP_GUARD:-}" = 1 ]; then
+    python3 -B "$base/sleep_guard.py" watch &
+    guard_pid=$!
+fi
 status=0
 wait "$shell_pid" || status=$?
 shell_pid=
