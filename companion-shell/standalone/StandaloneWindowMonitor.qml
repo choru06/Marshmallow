@@ -8,7 +8,14 @@ QtObject {
     id: monitor
     readonly property bool standalone: true
     readonly property bool ready: snapshot !== null
+    property string connectionState: "starting"
+    property string connectionDetail: ""
+    readonly property string connectionMessage: ready ? "" :
+        connectionDetail || (connectionState === "restarting" ? "창 데몬을 다시 시작하는 중입니다." : "창 데몬에 연결하는 중입니다.")
     property var snapshot: null
+    // High-water mark lives for the daemon process, including disconnects.
+    property int observedEpoch: 0
+    property bool epochRetired: false
     property var deviceRecords: ({})
     property var radioControls: ({})
     readonly property var deviceFields: Logic.deviceFields(deviceRecords)
@@ -16,6 +23,20 @@ QtObject {
     readonly property var appCounts: ready ? snapshot.appCounts : ({})
     readonly property var windows: ready ? snapshot.windows.map(row => Object.assign({}, row, {output: row.output || Logic.outputForGeometry(row.geometry, Quickshell.screens)})) : []
     readonly property var capabilities: ready ? snapshot.capabilities : []
+    property var workspaceRows: []
+    property var displayRows: []
+    readonly property var workspaces: workspaceRows
+    readonly property var displays: displayRows
+    property var displayRecords: null
+    property bool idleInhibitAvailable: false
+    onSnapshotChanged: publishAuxiliary()
+    onDisplayRecordsChanged: publishAuxiliary()
+    function publishAuxiliary() {
+        const nextWorkspaces=snapshot ? (snapshot.workspaces || []) : [];
+        const nextDisplays=Logic.mergeDisplayRows(snapshot ? (snapshot.displays || []) : [],displayRecords);
+        if (!Logic.sameRows(workspaceRows,nextWorkspaces)) workspaceRows=nextWorkspaces;
+        if (!Logic.sameRows(displayRows,nextDisplays)) displayRows=nextDisplays;
+    }
     readonly property string activeAppId: ready ? snapshot.activeAppId : ""
     readonly property string activeOutput: ready ? (snapshot.activeOutput || (windows.find(row => row.active) || {}).output || "") : ""
     function stateForOutput(output) { return Logic.activeWindowState(windows, output); }
@@ -71,9 +92,7 @@ QtObject {
         const record = Logic.decodeDevice(value);
         if (!record && !["network", "bluetooth", "power", "power-profiles"].includes(value.service)) return;
         const service = record ? record.service : value.service;
-        const next = Object.assign({}, deviceRecords);
-        next[service] = record ? record.value : null;
-        deviceRecords = next;
+        deviceRecords = Logic.updateDeviceRecords(deviceRecords, value, record);
         const controls = Object.assign({}, radioControls);
         controls[service] = !!record && !!record.value && (value.value.radioControl === true || (service === "power-profiles" && value.value.profileControl === true));
         controls[service + "Connection"] = !!record && !!record.value && value.value.connectionControl === true;
@@ -100,6 +119,10 @@ QtObject {
     function stopUnresponsive(message) {
         if (terminating) return;
         terminating = true;
+        connectionState = "restarting";
+        connectionDetail = message;
+        displayRecords = null;
+        idleInhibitAvailable = false;
         deviceRecords = ({});
         radioControls = ({});
         invalidate(message);
@@ -111,6 +134,10 @@ QtObject {
     }
     function startHelper() {
         if (!started || helper.running || terminating) return;
+        observedEpoch = 0;
+        epochRetired = false;
+        connectionState = "connecting";
+        connectionDetail = "";
         initialDeadline.restart();
         helper.running = true;
         launchCheck.restart();
@@ -119,8 +146,12 @@ QtObject {
         initialDeadline.stop();
         stableTimer.stop();
         launchCheck.stop();
+        displayRecords = null;
+        idleInhibitAvailable = false;
         deviceRecords = ({});
         radioControls = ({});
+        connectionState = "restarting";
+        if (!connectionDetail) connectionDetail = "창 데몬이 종료되었습니다. 다시 시작하는 중입니다.";
         invalidate("창 데몬이 종료되었습니다.");
         complete(false,"시스템 데몬이 종료되었습니다.");
         terminating = false;
@@ -137,8 +168,17 @@ QtObject {
     Component.onDestruction: { started = false; restartTimer.stop(); }
     function accept(line) {
         if (!started || terminating || !helper.running) return;
+        // Bound parsing work and avoid parsing each snapshot twice.
+        if (typeof line !== "string" || line.length > 8 * 1024 * 1024) {
+            stopUnresponsive("창 데몬의 응답 크기가 제한을 초과했습니다."); return;
+        }
         let value;
         try { value = JSON.parse(line); } catch (_) { stopUnresponsive("창 데몬 응답 형식이 올바르지 않습니다."); return; }
+        if (value && value.kind === "display") {
+            idleInhibitAvailable = value.version === 1 && value.idleInhibitAvailable === true;
+            displayRecords = Logic.decodeDisplayService(value);
+            return;
+        }
         if (value && value.kind === "device") { updateDevice(value); return; }
         if (value && value.kind === "device-action") {
             if (radioBusy && value.requestId === pending && value.service === pendingService) {
@@ -153,26 +193,60 @@ QtObject {
         }
         if (value && value.kind === "action") {
             if (pending && !radioBusy && snapshot && value.requestId === pending && value.backend === snapshot.backend) {
+                // Ignore acknowledgements from a retired connection.
+                if (snapshot.sessionEpoch && value.sessionEpoch !== snapshot.sessionEpoch) return;
                 const result = Logic.actionResult(value, pendingCount);
                 if (!result) stopUnresponsive("창 작업 응답 형식이 올바르지 않습니다.");
                 else complete(result.ok, result.message);
             }
             return;
         }
-        const next = Logic.decode(line);
+        const next = Logic.decodeValue(value);
         if (next && (!expectedBackend || next.backend === expectedBackend)) {
+            if (observedEpoch && !next.sessionEpoch) {
+                stopUnresponsive("창 데몬의 연결 세대가 누락되었습니다.");
+                return;
+            }
+            if (next.sessionEpoch < observedEpoch || (epochRetired && next.sessionEpoch === observedEpoch)) return;
+            // A pending command belongs to the old compositor instance.
+            if (snapshot && snapshot.backend !== next.backend) {
+                stopUnresponsive("컴포지터가 변경되었습니다. 창 작업을 다시 확인하세요.");
+                return;
+            }
+            if (snapshot && snapshot.sessionEpoch !== next.sessionEpoch) {
+                stableTimer.stop();
+                invalidate("컴포지터 연결이 변경되었습니다. 창을 다시 선택하세요.");
+            }
+            observedEpoch = next.sessionEpoch;
+            epochRetired = false;
             initialDeadline.stop();
             snapshot = next;
+            connectionState = "ready";
+            connectionDetail = "";
             if (!stableTimer.running) stableTimer.start();
         } else if (value && value.version === 1 && value.ok === false && (!expectedBackend || value.backend === expectedBackend)) {
+            const epoch = value.sessionEpoch;
+            if (epoch !== undefined && (!Number.isInteger(epoch) || epoch < 1 || epoch > 2147483647)) {
+                stopUnresponsive("창 데몬의 연결 세대가 잘못되었습니다."); return;
+            }
+            if (observedEpoch && epoch === undefined) {
+                stopUnresponsive("창 데몬의 연결 세대가 누락되었습니다."); return;
+            }
+            if (epoch !== undefined && epoch < observedEpoch) return;
+            if (epoch !== undefined) { observedEpoch = epoch; epochRetired = true; }
             initialDeadline.stop();
             stableTimer.stop();
-            invalidate(value.error === "window-protocol-unavailable" ? "컴포지터 창 관리 프로토콜 또는 권한을 확인하세요." : "컴포지터 연결이 끊겼습니다.");
+            connectionState = value.error === "window-protocol-unavailable" ? "unavailable" : "reconnecting";
+            connectionDetail = Logic.connectionFailure(value.error);
+            invalidate(connectionDetail);
         } else stopUnresponsive("창 데몬 응답 형식이 올바르지 않습니다.");
     }
     function send(verb, rows, owner, workspace) {
         if (!ready || !helper.running || actionBusy || !rows.length || rows.length > 16) return false;
         if (!rows.every(row => Logic.canWindowAction(row, verb, capabilities))) return false;
+        if (verb === "move-workspace") {
+            if (rows.length !== 1 || !Logic.canMoveWorkspace(rows[0], workspace, capabilities)) return false;
+        } else if (workspace !== undefined) return false;
         serial = serial >= 2147483646 ? 1 : serial + 1;
         pending = serial;
         pendingCount = rows.length;
@@ -180,10 +254,41 @@ QtObject {
         pendingVerb = verb;
         const request = {version: 1, requestId: serial, verb: verb,
                          targets: rows.map(row => ({id: row.id, appId: row.appId}))};
+        if (snapshot.sessionEpoch) request.sessionEpoch = snapshot.sessionEpoch;
         if (workspace !== undefined) request.workspace = workspace;
         deadline.restart();
         try { helper.write(JSON.stringify(request) + "\n"); }
         catch (_) { stopUnresponsive("창 작업을 전달하지 못했습니다."); return false; }
+        return true;
+    }
+    function moveToWorkspace(windowId,id,owner) {
+        const row = windows.find(w=>w.id===windowId);
+        if (!ready || !helper.running || actionBusy || !Logic.canMoveToWorkspace(row,workspaces,id,capabilities)) return false;
+        serial = serial >= 2147483646 ? 1 : serial + 1;
+        pendingCount = 1;
+        pendingOwner = owner || null;
+        pendingVerb = "move-workspace-ref";
+        pending = serial;
+        const request = {version:1,requestId:serial,verb:"move-workspace-ref",
+            targets:[{id:row.id,appId:row.appId}],workspaceRef:id};
+        if (snapshot.sessionEpoch) request.sessionEpoch = snapshot.sessionEpoch;
+        deadline.restart();
+        try { helper.write(JSON.stringify(request) + "\n"); }
+        catch (_) { stopUnresponsive("작업공간 이동 요청을 전달하지 못했습니다."); return false; }
+        return true;
+    }
+    function focusWorkspace(id, owner) {
+        if (!ready || !helper.running || actionBusy || !Logic.canFocusWorkspace(workspaces,id,capabilities)) return false;
+        serial = serial >= 2147483646 ? 1 : serial + 1;
+        pendingCount = 1;
+        pendingOwner = owner || null;
+        pendingVerb = "focus-workspace";
+        pending = serial;
+        const request = {version:1,requestId:serial,verb:"focus-workspace",targets:[],workspaceRef:id};
+        if (snapshot.sessionEpoch) request.sessionEpoch = snapshot.sessionEpoch;
+        deadline.restart();
+        try { helper.write(JSON.stringify(request) + "\n"); }
+        catch (_) { stopUnresponsive("작업공간 전환 요청을 전달하지 못했습니다."); return false; }
         return true;
     }
     function windowAction(verb, id, owner, workspace) {
@@ -219,7 +324,7 @@ QtObject {
     readonly property string expectedBackend: Quickshell.env("MARSHMALLOW_COMPOSITOR") || ""
     readonly property string executable: Quickshell.env("MARSHMALLOW_DAEMON") || "marshmallow-daemon"
     readonly property Process helper: Process {
-        command: [monitor.executable, "--interactive", "--devices"]
+        command: [monitor.executable, "--interactive", "--devices", "--displays"]
         stdinEnabled: true
         objectName: "standaloneDaemon"
         running: false

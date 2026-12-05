@@ -2,6 +2,7 @@
 import QtQuick
 import QtTest
 import "../../companion-shell" as Shell
+import "../../companion-shell/standalone" as Standalone
 
 Item {
     id: root
@@ -10,6 +11,7 @@ Item {
     Shell.Config { id: config }
     Shell.TimerState { id: countdown; theme: config }
     Shell.MediaState { id: sharedMedia }
+    Standalone.IdleInhibitState { id: idleLease; executable:"fixture-daemon" }
     QtObject { id: clock; property date date: new Date(2026, 11, 2, 18, 30) }
     QtObject {
         id: scene
@@ -22,6 +24,11 @@ Item {
         property var modules: []
         property var sessionActions: []
         property bool standaloneMode: false
+        property var idleInhibit: null
+        property bool screenIdleReady: false
+        property var standaloneDisplays: []
+        property var standaloneScreens: []
+        property var targetScreen: ({name:"DP-1"})
         property var notify: null
         property bool quiet: false
         property bool calendarOpen: false
@@ -66,6 +73,7 @@ Item {
             config.pendingOptions = null;
             config.queuedOptions = null;
             config.applyOptions(config.normalized({focusMinutes: 40, breakMinutes: 7, animationsEnabled: false}));
+            countdown.standaloneMode = false;
             controls.height = 740;
             controls.width = 300;
             controls.visible = true;
@@ -76,7 +84,19 @@ Item {
             scene.modules = [];
             scene.sessionActions = [];
             scene.standaloneMode = false;
+            scene.idleInhibit = null;
+            scene.screenIdleReady=false;
+            idleLease.screenAvailable=false;
+            const idleWorker=findChild(idleLease,"idleInhibitWorker");
+            idleWorker.running=false;
+            idleLease.finish(idleLease.ticket);
+            scene.standaloneDisplays = [];
+            scene.standaloneScreens = [];
             controls.logoutConfirmation = false;
+            controls.suspendConfirmation = false;
+            controls.diagnosticsExpanded = false;
+            controls.diagnosticRows = [];
+            controls.diagnosticMessage = "";
             scene.notify = null;
             scene.page = "controls";
             scene.actionMessage = "";
@@ -105,6 +125,17 @@ Item {
             wait(20);
             keyClick(Qt.Key_Space);
             return item;
+        }
+        function test_standalone_focus_owns_quiet_even_without_plasma_preference() {
+            scene.standaloneMode=true;
+            countdown.standaloneMode=true;
+            config.applyOptions(config.normalized({shellNotifications:false,doNotDisturb:false,animationsEnabled:false}));
+            verify(!config.shellNotifications);
+            verify(countdown.startFocus(5));
+            verify(countdown.quietOwned);
+            countdown.cancel();
+            verify(!countdown.quietOwned);
+            verify(!countdown.active);
         }
         function test_configured_focus_pause_resume_cancel() {
             activate("focusStart");
@@ -339,6 +370,49 @@ Item {
             compare(glyph.rotation, 90);
             compare(drawer.reveal, 1);
         }
+        function test_display_layout_uses_logical_geometry_even_without_native_details() {
+            scene.standaloneMode=true;
+            scene.standaloneScreens=[{name:"DP-1",x:0,y:0,width:1280,height:720},
+                {name:"HDMI-A-1",x:-1080,y:-100,width:1080,height:1920}];
+            const map=findChild(controls,"standaloneDisplayLayout");
+            verify(map.visible);
+            // Qt Quick lays out the newly visible group and creates delegates
+            // on a later polish pass, rather than synchronously on assignment.
+            tryVerify(()=>findChild(controls,"displayLayout-HDMI-A-1")!==null
+                && findChild(controls,"displayLayout-DP-1")!==null);
+            const left=findChild(controls,"displayLayout-HDMI-A-1");
+            const right=findChild(controls,"displayLayout-DP-1");
+            tryVerify(()=>left.x<right.x && left.height>right.height);
+            verify(findChild(controls,"standaloneDisplayFallback-HDMI-A-1")!==null);
+            scene.standaloneDisplays=[{name:"DP-1",width:2560,height:1440,scale:2,refreshHz:60,transform:"normal"}];
+            tryVerify(()=>findChild(controls,"standaloneDisplayFallback-DP-1")===null);
+            scene.standaloneScreens=[scene.standaloneScreens[0]];
+            tryVerify(()=>findChild(controls,"displayLayout-HDMI-A-1")===null);
+            compare(scene.actions.length,0);
+        }
+        function test_standalone_display_information_is_read_only_and_hides_kde_routes() {
+            scene.standaloneMode = true;
+            scene.modules = ["kcm_kscreen"];
+            scene.standaloneDisplays = [{name:"DP-1",width:2560,height:1440,refreshHz:119.88,scale:1.5,transform:"normal"}];
+            const group=findChild(controls,"standaloneDisplayGroup");
+            verify(group.visible);
+            compare(controls.modules.length,0);
+            const mode=findChild(controls,"standaloneDisplayMode-DP-1");
+            verify(mode!==null);
+            verify(mode.text.includes("2560 × 1440"));
+            verify(mode.text.includes("119.88 Hz"));
+            verify(mode.text.includes("150%"));
+            compare(scene.actions.length,0);
+            scene.standaloneDisplays=[{name:"DP-1",width:2560,height:1440,refreshHz:119.88,scale:2,scaleKind:"integer-buffer",transform:"90"}];
+            tryVerify(()=>findChild(controls,"standaloneDisplayMode-DP-1").text.includes("버퍼 배율 2×"));
+            verify(findChild(controls,"standaloneDisplayMode-DP-1").text.includes("변환 90"));
+            verify(!findChild(controls,"standaloneDisplayMode-DP-1").text.includes("200%"));
+            scene.standaloneDisplays=[];
+            tryVerify(()=>findChild(controls,"standaloneDisplayMode-DP-1")===null);
+            scene.standaloneMode=false;
+            tryCompare(group,"visible",false);
+            compare(controls.modules.length,1);
+        }
         function test_standalone_logout_requires_explicit_confirmation() {
             scene.standaloneMode = true;
             scene.sessionActions = ["logout"];
@@ -351,6 +425,113 @@ Item {
             keyClick(Qt.Key_Space);
             tryCompare(scene, "actions", [{action:"session",value:"logout"}]);
             verify(!controls.logoutConfirmation);
+        }
+        function test_screen_idle_request_is_independent_bounded_and_revocable() {
+            scene.standaloneMode=true;
+            scene.idleInhibit=idleLease;
+            verify(!idleLease.startScreen(15));
+            idleLease.screenAvailable=true;
+            scene.screenIdleReady=true;
+            activate("screenIdle-15");
+            verify(idleLease.screenRequested);
+            compare(idleLease.mode,"screen");
+            verify(!idleLease.start(30));
+            verify(!findChild(idleLease,"idleInhibitWorker").running);
+            idleLease.tickScreen(idleLease.screenDeadline);
+            verify(!idleLease.screenRequested);
+            compare(idleLease.phase,"idle");
+            verify(idleLease.startScreen(30));
+            idleLease.screenAvailable=false;
+            compare(idleLease.phase,"idle");
+            idleLease.screenAvailable=true;
+            verify(!idleLease.screenRequested,"no replay after recovery");
+            verify(idleLease.startScreen(60));
+            activate("idleInhibitStop");
+            verify(!idleLease.screenRequested);
+        }
+        function test_idle_inhibit_is_shared_bounded_and_requires_active_ack() {
+            scene.standaloneMode=true;
+            scene.idleInhibit=idleLease;
+            const worker=findChild(idleLease,"idleInhibitWorker");
+            verify(!idleLease.start(61));
+            activate("idleInhibit-15");
+            compare(worker.command,["fixture-daemon","--idle-inhibit","15"]);
+            compare(idleLease.phase,"starting");
+            verify(!idleLease.start(30));
+            worker.stdout.read(JSON.stringify({version:1,kind:"idle-inhibit",state:"active",minutes:30}));
+            compare(idleLease.phase,"starting");
+            worker.stdout.read(JSON.stringify({version:1,kind:"idle-inhibit",state:"active",minutes:15}));
+            compare(idleLease.phase,"active");
+            activate("idleInhibitStop");
+            compare(idleLease.phase,"stopping");
+            verify(worker.sentSignals.includes(15));
+            const watchdog=findChild(idleLease,"idleInhibitShutdown");
+            verify(watchdog.running);
+            watchdog.triggered();
+            verify(worker.sentSignals.includes(9));
+            worker.stdout.read(JSON.stringify({version:1,kind:"idle-inhibit",state:"active",minutes:15}));
+            compare(idleLease.phase,"stopping");
+            worker.running=false;
+            tryCompare(idleLease,"phase","idle");
+            verify(!worker.running);
+            activate("idleInhibit-30");
+            worker.stdout.read(JSON.stringify({version:1,kind:"idle-inhibit",state:"unavailable"}));
+            worker.running=false;
+            tryCompare(idleLease,"phase","idle");
+            verify(idleLease.message.includes("사용할 수 없습니다"));
+        }
+        function test_session_diagnostics_is_on_demand_and_rejects_invalid_reply() {
+            scene.standaloneMode=true;
+            const request=findChild(controls,"standaloneDiagnosticRequest");
+            const worker=findChild(request,"bridgeWorker");
+            verify(!request.running);
+            activate("standaloneDiagnosticsToggle");
+            verify(request.running);
+            compare(worker.command[worker.command.length-1],"--bridge");
+            verify(!findChild(controls,"standaloneDiagnosticsRefresh").enabled);
+            worker.stdout.text=JSON.stringify({ok:true,value:{schema:1,backend:"<b>private</b>"}});
+            worker.stdout.streamFinished();
+            worker.running=false;
+            worker.exited(0,0);
+            tryVerify(()=>!request.running);
+            compare(controls.diagnosticRows.length,0);
+            verify(controls.diagnosticMessage.includes("실패"));
+            activate("standaloneDiagnosticsRefresh");
+            verify(request.running);
+            const value={schema:1,backend:"niri",waylandSocket:true,pipewireSocket:true,managedSession:"ready",
+                services:{portal:"running",fcitx5:"not-running",screensaver:"unknown"},
+                portalVersions:{ScreenCast:5,Screenshot:2,FileChooser:3,GlobalShortcuts:null},
+                imeEnvironment:{GTK_IM_MODULE:"fcitx",QT_IM_MODULE:"unset",XMODIFIERS:"other"},
+                tools:{swaylock:true,grim:true,slurp:false,spectacle:false},
+                inputMethods:{current:"hangul",configured:["keyboard-us","hangul"]}};
+            worker.stdout.text=JSON.stringify({ok:true,value:value});
+            worker.stdout.streamFinished();
+            worker.running=false;
+            worker.exited(0,0);
+            tryVerify(()=>!request.running);
+            compare(controls.diagnosticRows.length,22);
+            verify(controls.diagnosticRows.some(row=>row.label==="Fcitx5 현재 입력기" && row.value==="hangul"));
+            verify(controls.diagnosticMessage.includes("관측"));
+            activate("standaloneDiagnosticsToggle");
+            verify(!controls.diagnosticsExpanded);
+            compare(scene.actions.length,0);
+        }
+        function test_suspend_requires_fresh_confirmation_and_capability() {
+            scene.standaloneMode=true;
+            scene.sessionActions=["lock","logout","suspend"];
+            activate("session_suspend");
+            verify(controls.suspendConfirmation);
+            compare(scene.actions.length,0);
+            activate("cancelStandaloneSuspend");
+            verify(!controls.suspendConfirmation);
+            activate("session_suspend");
+            scene.sessionActions=["lock","logout"];
+            verify(!controls.suspendConfirmation);
+            scene.sessionActions=["lock","logout","suspend"];
+            activate("session_suspend");
+            activate("confirmStandaloneSuspend");
+            tryCompare(scene,"actions",[{action:"session",value:"suspend"}]);
+            verify(!controls.suspendConfirmation);
         }
         function test_power_profile_buttons_follow_supported_values() {
             scene.device = {powerProfile:"balanced",powerProfiles:["power-saver","balanced"]};

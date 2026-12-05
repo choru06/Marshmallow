@@ -53,9 +53,21 @@ ShellRoot {
     TimerState {
         id: countdown
         theme: palette
+        standaloneMode: root.standaloneMode
         onCompleted: wasFocus => {
             Quickshell.execDetached(["notify-send", "-a", "마시멜로 터치", "-i", "org.marshmallow.launcher",
                                      wasFocus ? "집중 시간이 끝났습니다" : "타이머가 끝났습니다"]);
+        }
+    }
+    Loader {
+        id: idleChoice
+        active: root.standaloneMode
+        source: Quickshell.shellPath("standalone/IdleInhibitState.qml")
+        Binding {
+            target: idleChoice.item
+            property: "screenAvailable"
+            value: !!root.taskMonitor && root.taskMonitor.idleInhibitAvailable === true && Quickshell.screens.length > 0
+            when: idleChoice.item !== null
         }
     }
     NotifierState {
@@ -201,6 +213,7 @@ ShellRoot {
             shellTimer: countdown
             deviceState: devices
             notificationState: notifier
+            idleInhibit: idleChoice.item
             appLab: appLaboratory
             weather: currentWeather
             notify: notifyCenter.item

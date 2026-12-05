@@ -510,14 +510,42 @@ Scope {
     // the saved values themselves. No copy is made, so reading it is cheap.
     // After a save it stays the very snapshot that was written, so readers see
     // one change per save (the request), not a second one when it lands.
-    readonly property var editingOptions: queuedOptions || pendingOptions || savedOptions()
-    // Every persisted key, computed once.
+    property var editingOptions: normalized({})
+    property bool publishingEditingOptions: false
+    property bool applyingOptions: false
     readonly property var optionKeys: Object.keys(normalized({}))
-    // Explicitly committed snapshots are assigned only by the write completion
-    // handler, never by a binding evaluation. Direct property edits are exposed
-    // through a separate pure binding, without mutating either snapshot.
-    property var savedSnapshot: null
-    readonly property var liveOptions: propertyOptions()
+    readonly property var savedSnapshot: ({value: null})
+    // A computed object with an onChanged handler can be evaluated lazily by
+    // a reader during its own binding evaluation. Publishing from that handler
+    // re-enters the reader. Observe the actual persisted property signals
+    // instead; batched writes still publish one coherent snapshot.
+    function committedOptionChanged() {
+        if (settingsLoaded && !applyingOptions && !queuedOptions && !pendingOptions)
+            publishEditingOptions();
+    }
+    function connectCommittedOptions() {
+        for (const name of optionKeys)
+            config[name + "Changed"].connect(config.committedOptionChanged);
+    }
+    onQueuedOptionsChanged: publishEditingOptions()
+    onPendingOptionsChanged: publishEditingOptions()
+    function publishEditingOptions() {
+        if (!settingsLoaded || applyingOptions) return;
+        if (publishingEditingOptions) {
+            Qt.callLater(publishEditingOptions);
+            return;
+        }
+        const pending = queuedOptions || pendingOptions;
+        const next = pending || savedOptions();
+        if (!next || editingOptions === next
+                || (!pending && SettingsSchema.sameValue(editingOptions, next))) return;
+        publishingEditingOptions = true;
+        try {
+            editingOptions = next;
+        } finally {
+            publishingEditingOptions = false;
+        }
+    }
     readonly property var themeRecipes: ThemeCatalog.recipes
     readonly property var materialCatalog: ThemeCatalog.materials
     readonly property var decorationCatalog: ThemeCatalog.decorations
@@ -541,24 +569,31 @@ Scope {
         // Only changed values are assigned: an unrelated save (memo, a recent
         // app) must not hand every array and object a new identity and wake
         // every binding, repaint and MotionStyle that reads them.
-        for (const key of Object.keys(values)) {
-            if (key === "tasks") {
-                // Task delegates follow the identity of the queued list.
-                if (config.tasks !== values.tasks) config.tasks = values.tasks;
-            } else if (!SettingsSchema.sameValue(config[key], values[key])) {
-                config[key] = SettingsSchema.clone(values[key]);
+        const wasApplying = applyingOptions;
+        applyingOptions = true;
+        try {
+            for (const key of Object.keys(values)) {
+                if (key === "tasks") {
+                    // Task delegates follow the identity of the queued list.
+                    if (config.tasks !== values.tasks) config.tasks = values.tasks;
+                } else if (!SettingsSchema.sameValue(config[key], values[key])) {
+                    config[key] = SettingsSchema.clone(values[key]);
+                }
             }
+        } finally {
+            applyingOptions = wasApplying;
         }
+        if (!wasApplying) publishEditingOptions();
     }
     function propertyOptions() {
         const options = {};
         for (const name of optionKeys) options[name] = config[name];
         return options;
     }
-    // Pure read: keep the last committed object while every persisted value is equal.
+    // Reuse the committed snapshot when equal; keep binding evaluation read-only.
     function savedOptions() {
-        const fresh = liveOptions;
-        const last = savedSnapshot;
+        const fresh = propertyOptions();
+        const last = savedSnapshot.value;
         if (last && optionKeys.every(key => last[key] === fresh[key] || SettingsSchema.sameValue(last[key], fresh[key])))
             return last;
         return fresh;
@@ -620,7 +655,7 @@ Scope {
         }
         // Keep optimistic task models alive until their saved snapshot is installed.
         applyOptions(saved);
-        savedSnapshot = saved;
+        savedSnapshot.value = saved;
         pendingOptions = null;
         pendingText = "";
         pendingUndoGeneration = 0;
@@ -682,10 +717,10 @@ Scope {
         // intent (undo/redo) of the write it is composed over.
         const action = historyAction || (JSON.stringify(Motion.snapshot(previous)) === JSON.stringify(Motion.snapshot(requested))
                 ? inheritedAction : "change");
-        queuedOptions = requested;
         queuedMessage = message || "";
         queuedUndoGeneration = typeof undoGeneration === "number" ? undoGeneration : inheritedUndo;
         queuedHistoryAction = action;
+        queuedOptions = requested;
         flushOptions();
         return true;
     }
@@ -888,10 +923,12 @@ Scope {
         return setOption("motionRecipes", recipes);
     }
     Component.onCompleted: {
+        connectCommittedOptions();
         // The blocking read reports loaded/loadFailed before text() returns.
         const raw = store.text();
         loadSettings(raw, storeLoadState);
         settingsLoaded = true;
+        publishEditingOptions();
         checkDarkPalettes();
     }
 }

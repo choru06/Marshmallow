@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: MIT
 import importlib.util
 import json
+import os
+import tempfile
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -49,6 +51,49 @@ class OutputTests(unittest.TestCase):
         with patch.object(out,"apply_commands") as apply,patch.object(out,"verify"):
             self.assertTrue(out.transact("kwin",original,1.5,"90","",lambda:True))
             self.assertEqual(apply.call_count,1)
+
+    def test_confirmation_is_bounded_and_exact(self):
+        for payload,expected in ((b"KEEP\n",True),(b"KEEP\r\n",True),(b"KEEP",False),
+                                 (b"KEEP\nKEEP\n",False),(b" KEEP\n",False),(b"x"*32,False)):
+            read,write=os.pipe()
+            try:
+                os.write(write,payload)
+                self.assertEqual(out.read_confirmation(read,.02),expected)
+            finally:
+                os.close(read);os.close(write)
+
+    def test_private_lock_rejects_symlink_and_competing_writer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            endpoint=Path(tmp)/"control"
+            lock=endpoint.parent/"output.lock"
+            target=endpoint.parent/"outside"
+            target.write_text("untouched")
+            lock.symlink_to(target)
+            with self.assertRaises(OSError):
+                out.open_output_lock(endpoint)
+            self.assertEqual(target.read_text(),"untouched")
+            lock.unlink()
+            with out.open_output_lock(endpoint):
+                self.assertEqual(lock.stat().st_mode&0o777,0o600)
+                with self.assertRaises(OSError):
+                    out.open_output_lock(endpoint)
+            with out.open_output_lock(endpoint):
+                pass
+
+    def test_keep_rechecks_state_and_rejects_replaced_identity(self):
+        original=out.row("DP-1",1.0,"normal",id=1)
+        replaced=out.row("DP-1",1.5,"90",id=2)
+        with patch.object(out,"single_output",return_value=replaced):
+            with self.assertRaisesRegex(ValueError,"identity"):
+                out.verify("kwin",original,1.5,"90")
+        with patch.object(out,"apply_commands") as apply,patch.object(out,"verify",side_effect=[None,ValueError("changed"),None]),patch.object(out,"single_output",return_value=original):
+            with self.assertRaisesRegex(ValueError,"changed"):
+                out.transact("kwin",original,1.5,"90","",lambda:True)
+            self.assertEqual(apply.call_count,2)
+        with patch.object(out,"apply_commands") as apply,patch.object(out,"verify") as verify:
+            self.assertTrue(out.transact("kwin",original,1.0,"normal","",lambda:False))
+            apply.assert_not_called()
+            verify.assert_called_once()
 
     def test_wlr_dry_run_failure_does_not_apply(self):
         original=out.row("DP-1",1.0,"normal")

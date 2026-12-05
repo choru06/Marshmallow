@@ -13,6 +13,8 @@ import re
 import shutil
 import subprocess
 import sys
+import time
+from contextvars import ContextVar
 
 PORTAL = "org.freedesktop.portal.Desktop"
 PORTAL_PATH = "/org/freedesktop/portal/desktop"
@@ -22,9 +24,16 @@ INTERFACES = ("ScreenCast", "Screenshot", "FileChooser", "GlobalShortcuts")
 NAMES = {"portal": PORTAL, "fcitx5": "org.fcitx.Fcitx5", "screensaver": "org.freedesktop.ScreenSaver"}
 
 
+QUERY_DEADLINE = ContextVar("diagnostics_deadline", default=None)
+
+
 def query(args):
+    deadline = QUERY_DEADLINE.get()
+    timeout = min(3, deadline - time.monotonic()) if deadline is not None else 3
+    if timeout <= 0:
+        raise subprocess.TimeoutExpired("busctl", 0)
     result = subprocess.run(["busctl", "--user", "--auto-start=no", "--json=short", *args],
-                            stdin=subprocess.DEVNULL, capture_output=True, check=True, text=True, timeout=3)
+                            stdin=subprocess.DEVNULL, capture_output=True, check=True, text=True, timeout=timeout)
     data = json.loads(result.stdout)
     if not isinstance(data, dict):
         raise ValueError("invalid bus response")
@@ -75,6 +84,53 @@ def portal_versions(owner):
     return versions
 
 
+FCITX = "org.fcitx.Fcitx5"
+CONTROLLER = "org.fcitx.Fcitx.Controller1"
+ENGINE_ID = re.compile(r"[A-Za-z0-9_.+-]{1,128}")
+
+
+def input_method_details(owner):
+    """Observe only the configured current group, not text or input contexts."""
+    if not isinstance(owner, str):
+        return None
+    def call(method, *args):
+        return query(["call", owner, "/controller", CONTROLLER, method, *args])
+    try:
+        current = scalar(call("CurrentInputMethod"), "s")
+        group = scalar(call("CurrentInputMethodGroup"), "s")
+        if not isinstance(current, str) or (current and not ENGINE_ID.fullmatch(current)):
+            return None
+        if not isinstance(group, str) or not 0 < len(group) <= 256 or any(ord(ch) < 32 for ch in group):
+            return None
+        record = call("InputMethodGroupInfo", "s", group)
+        data = record.get("data")
+        if record.get("type") != "sa(ss)" or not isinstance(data, list) or len(data) != 2:
+            return None
+        layout, entries = data
+        if not isinstance(layout, str) or not isinstance(entries, list) or len(entries) > 128:
+            return None
+        ids = []
+        for entry in entries:
+            if not isinstance(entry, list) or len(entry) != 2:
+                return None
+            name, override = entry
+            if not isinstance(name, str) or not ENGINE_ID.fullmatch(name) or name in ids or not isinstance(override, str):
+                return None
+            ids.append(name)
+        # Do not combine a prior group's list with another group's selection.
+        if scalar(call("CurrentInputMethodGroup"), "s") != group:
+            return None
+        if scalar(call("CurrentInputMethod"), "s") != current or get_owner(FCITX) != owner:
+            return None
+        if current and current not in ids:
+            return None
+        # The arbitrary user-defined group name and layout overrides are
+        # intentionally not exported, nor are any input-context strings.
+        return {"current": current or None, "configured": ids}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
 def socket_present(path):
     try:
         return path.is_absolute() and path.is_socket()
@@ -82,9 +138,28 @@ def socket_present(path):
         return False
 
 
+def managed_state():
+    # Read only the inherited private socket; never start a supervisor.
+    if not os.environ.get("MARSHMALLOW_SESSION_CONTROL"):
+        return "unmanaged"
+    sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+    from bridge import managed_session_state
+    return managed_session_state()
+
+
 def diagnose():
+    # Keep the full read under the QML process timeout even if several
+    # services stall. Each unobserved optional value remains unknown.
+    token = QUERY_DEADLINE.set(time.monotonic() + 12)
+    try:
+        return collect()
+    finally:
+        QUERY_DEADLINE.reset(token)
+
+
+def collect():
     backend = os.environ.get("MARSHMALLOW_COMPOSITOR", "")
-    if backend not in ("kwin", "wayfire", "labwc", "hyprland", "niri"):
+    if backend not in ("kwin", "wayfire", "labwc", "hyprland", "niri", "ext-toplevel"):
         backend = "unknown"
     runtime = Path(os.environ.get("XDG_RUNTIME_DIR") or "")
     display = os.environ.get("WAYLAND_DISPLAY") or ""
@@ -104,14 +179,27 @@ def diagnose():
         ime["XMODIFIERS"] = xmod[4:]
     return {"schema": 1, "backend": backend, "waylandSocket": wayland,
             "pipewireSocket": socket_present(runtime / "pipewire-0"),
-            "services": states, "portalVersions": portal_versions(owners["portal"]),
+            "services": states, "managedSession": managed_state(), "portalVersions": portal_versions(owners["portal"]),
             "tools": tools, "imeEnvironment": ime,
+            "inputMethods": input_method_details(owners["fcitx5"]),
             "note": "Read-only observations; running interfaces do not prove capture, lock or IME functionality."}
 
 
 def main(argv=None):
-    argparse.ArgumentParser(description=__doc__).parse_args(argv)
-    print(json.dumps(diagnose(), ensure_ascii=False, indent=2))
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--bridge",action="store_true",help="emit one shell response envelope")
+    args=parser.parse_args(argv)
+    if args.bridge and os.environ.get("MARSHMALLOW_STANDALONE")!="1":
+        print(json.dumps({"ok":False,"error":"unsupported"}))
+        return 1
+    try:
+        value=diagnose()
+    except (OSError,ValueError,subprocess.SubprocessError):
+        if not args.bridge:
+            raise
+        print(json.dumps({"ok":False,"error":"diagnostics-unavailable"}))
+        return 1
+    print(json.dumps({"ok":True,"value":value} if args.bridge else value,ensure_ascii=False,indent=None if args.bridge else 2))
     return 0
 
 

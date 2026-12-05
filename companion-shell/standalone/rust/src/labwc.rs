@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Labwc wlr-foreign-toplevel-management, a native Wayland client.
-use crate::{invalid, WindowBackend};
+use crate::{invalid, WindowBackend, wayland_outputs::{self,OutputState}};
 use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},io::{self,BufRead,BufReader,Read},sync::{Arc,Mutex,atomic::{AtomicU64,Ordering}}};
 use wayland_client::{Connection,Dispatch,EventQueue,Proxy,QueueHandle,protocol::{wl_registry,wl_output,wl_seat}};
@@ -15,11 +15,11 @@ struct Data{app:String,title:String,outputs:BTreeSet<u32>,active:bool,minimized:
 #[derive(Clone)]
 struct Entry{proxy:handle::ZwlrForeignToplevelHandleV1,serial:u64,pending:Data,current:Option<Data>}
 #[derive(Default)]
-struct Shared{connection:Option<Connection>,windows:BTreeMap<u32,Entry>,outputs:BTreeMap<u32,String>,seats:Vec<wl_seat::WlSeat>,manager_version:u32}
+struct Shared{connection:Option<Connection>,windows:BTreeMap<u32,Entry>,outputs:BTreeMap<u32,String>,seats:Vec<wl_seat::WlSeat>,manager_version:u32,displays:Option<Vec<Value>>}
 struct State{
     manager:Option<(u32,manager::ZwlrForeignToplevelManagerV1)>,
     windows:BTreeMap<u32,Entry>,
-    outputs:BTreeMap<u32,(wl_output::WlOutput,String)>,
+    outputs:BTreeMap<u32,(wl_output::WlOutput,OutputState)>,
     seats:BTreeMap<u32,wl_seat::WlSeat>,
     serial:Arc<AtomicU64>
 }
@@ -31,7 +31,7 @@ impl Dispatch<wl_registry::WlRegistry,()> for State{
                 "zwlr_foreign_toplevel_manager_v1" if s.manager.is_none()&&version>=1=>{
                     s.manager=Some((name,r.bind::<manager::ZwlrForeignToplevelManagerV1,_,_>(name,version.min(3),q,())));
                 }
-                "wl_output" if version>=4=>{s.outputs.insert(name,(r.bind::<wl_output::WlOutput,_,_>(name,4,q,name),String::new()));}
+                "wl_output" if version>=4=>{s.outputs.insert(name,(r.bind::<wl_output::WlOutput,_,_>(name,4,q,name),OutputState::default()));}
                 "wl_seat" if version>=1=>{s.seats.insert(name,r.bind::<wl_seat::WlSeat,_,_>(name,version.min(7),q,()));}
                 _=>()
             },
@@ -46,7 +46,7 @@ impl Dispatch<wl_registry::WlRegistry,()> for State{
 }
 impl Dispatch<wl_output::WlOutput,u32> for State{
     fn event(s:&mut Self,_:&wl_output::WlOutput,e:wl_output::Event,name:&u32,_:&Connection,_:&QueueHandle<Self>){
-        if let wl_output::Event::Name{name:label}=e{if let Some((_,v))=s.outputs.get_mut(name){*v=label;}}
+        if let Some((_,v))=s.outputs.get_mut(name){v.event(e);}
     }
 }
 impl Dispatch<wl_seat::WlSeat,()> for State{
@@ -99,7 +99,8 @@ impl Feed{
         let mut shared=self.shared.lock().map_err(|_|invalid())?;
         shared.connection=Some(self.connection.clone());
         shared.windows=self.state.windows.clone();
-        shared.outputs=self.state.outputs.values().filter(|(_,name)|!name.is_empty()).map(|(output,name)|(output.id().protocol_id(),name.clone())).collect();
+        shared.outputs=self.state.outputs.values().filter_map(|(output,data)|data.name().map(|name|(output.id().protocol_id(),name.to_owned()))).collect();
+        shared.displays=wayland_outputs::details(self.state.outputs.values().map(|(_,data)|data));
         shared.seats=self.state.seats.values().cloned().collect();
         shared.manager_version=self.state.manager.as_ref().map(|(_,p)|p.version()).unwrap_or(0);
         Ok(())
@@ -143,7 +144,12 @@ impl WindowBackend for LabwcBackend{
         if s.manager_version>=2{caps.push("window-fullscreen");}
         if s.seats.len()==1{caps.push("window-focus");}
         let outputs:BTreeSet<_>=s.outputs.values().collect();
-        Ok(json!({"version":1,"backend":"labwc","ok":true,"windows":rows,"outputs":outputs,"capabilities":caps}))
+        let mut result=json!({"version":1,"backend":"labwc","ok":true,"windows":rows,"outputs":outputs,"capabilities":caps});
+        if let Some(displays)=&s.displays {
+            result["displays"]=json!(displays);
+            result["capabilities"].as_array_mut().unwrap().push(json!("display-details"));
+        }
+        Ok(result)
     }
     fn validate_action(&self,verb:&str,id:&str,workspace:Option<i64>)->io::Result<()>{
         if workspace.is_none()&&["activate","close","minimize","restore","maximize","unmaximize","fullscreen","unfullscreen"].contains(&verb)&&parse_id(id).is_some(){Ok(())}else{Err(invalid())}

@@ -26,6 +26,7 @@ pub fn detect_backend(env: impl Fn(&str) -> String) -> io::Result<&'static str> 
             "wayfire" => Ok("wayfire"),
             "labwc" => Ok("labwc"),
             "kwin" => Ok("kwin"),
+            "ext-toplevel" => Ok("ext-toplevel"),
             _ => Err(invalid()),
         };
     }
@@ -65,6 +66,9 @@ pub mod niri;
 pub mod wayfire;
 pub mod kwin;
 pub mod labwc;
+pub mod ext_toplevel;
+mod wayland_outputs;
+pub use wayland_outputs::stream_displays;
 
 pub trait WindowBackend: Send + Sync {
     fn name(&self) -> &'static str { "hyprland" }
@@ -73,6 +77,8 @@ pub trait WindowBackend: Send + Sync {
     }
     fn dispatch(&self, _verb: &str, _id: &str, _workspace: Option<i64>) -> io::Result<()> { Err(invalid()) }
     fn next_change(&self, reader: &mut dyn BufRead) -> io::Result<()> { next_change(reader) }
+    fn focus_workspace(&self, _id: &str) -> io::Result<()> { Err(invalid()) }
+    fn move_to_workspace(&self, _window: &str, _workspace: &str) -> io::Result<()> { Err(invalid()) }
     fn snapshot(&self) -> io::Result<Value>;
     fn subscribe(&self) -> io::Result<Box<dyn BufRead>>;
 }
@@ -123,6 +129,59 @@ pub fn normalize(clients: &Value, monitors: &Value, active: &Value) -> io::Resul
     Ok(json!({"version": 1, "backend": "hyprland", "ok": true,
               "windows": windows.into_values().collect::<Vec<_>>(), "outputs": names,
               "capabilities": ["window-list", "active-window", "output-list", "window-focus", "window-close", "window-move-workspace"]}))
+}
+
+// Display telemetry is optional and never authorizes writes. Do not include
+// EDID serials, manufacturer strings or any physical identifiers.
+pub(crate) fn display_detail(name: &str, width: u64, height: u64, scale: f64, hz: f64, transform: &str) -> io::Result<Value> {
+    if name.is_empty() || name.len() > 128 || name.chars().any(char::is_control)
+        || !(1..=65535).contains(&width) || !(1..=65535).contains(&height)
+        || !scale.is_finite() || !(0.1..=16.0).contains(&scale)
+        || !hz.is_finite() || !(0.1..=1000.0).contains(&hz)
+        || !["normal","90","180","270","flipped","flipped-90","flipped-180","flipped-270"].contains(&transform) {
+        return Err(invalid());
+    }
+    Ok(json!({"name":name,"width":width,"height":height,"scale":scale,"refreshHz":hz,"transform":transform}))
+}
+fn hypr_displays(monitors: &Value) -> io::Result<Value> {
+    let mut rows = BTreeMap::new();
+    let transforms = ["normal","90","180","270","flipped","flipped-90","flipped-180","flipped-270"];
+    for item in monitors.as_array().filter(|rows| rows.len() <= 128).ok_or_else(invalid)? {
+        if item["disabled"] == true { continue; }
+        let name = item["name"].as_str().ok_or_else(invalid)?;
+        let transform = item["transform"].as_u64().and_then(|i| transforms.get(i as usize)).ok_or_else(invalid)?;
+        let row = display_detail(name,item["width"].as_u64().ok_or_else(invalid)?,
+            item["height"].as_u64().ok_or_else(invalid)?,item["scale"].as_f64().ok_or_else(invalid)?,
+            item["refreshRate"].as_f64().ok_or_else(invalid)?,transform)?;
+        if rows.insert(name,row).is_some() { return Err(invalid()); }
+    }
+    Ok(json!(rows.into_values().collect::<Vec<_>>()))
+}
+
+/// Only numbered Hyprland workspaces are addressable through this contract.
+fn hypr_workspace_id(id: &str) -> Option<i64> {
+    let raw = id.strip_prefix("hyprland:")?;
+    let number = raw.parse::<i64>().ok()?;
+    ((1..=9999).contains(&number) && raw == number.to_string()).then_some(number)
+}
+fn hypr_workspaces(workspaces: &Value, monitors: &Value) -> io::Result<Value> {
+    let mut active = BTreeMap::new();
+    for monitor in monitors.as_array().ok_or_else(invalid)? {
+        if let Some(id) = monitor["activeWorkspace"]["id"].as_i64() {
+            if active.insert(id, monitor["focused"].as_bool().unwrap_or(false)).is_some() { return Err(invalid()); }
+        }
+    }
+    let mut rows = BTreeMap::new();
+    for ws in workspaces.as_array().filter(|rows| rows.len() <= 4096).ok_or_else(invalid)? {
+        let id = ws["id"].as_i64().ok_or_else(invalid)?;
+        if !(1..=9999).contains(&id) { continue; }
+        let output = ws["monitor"].as_str().filter(|s| !s.is_empty()).ok_or_else(invalid)?;
+        let name: String = ws["name"].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(128).collect();
+        let row = json!({"id":format!("hyprland:{id}"),"index":id,"name":name,"output":output,
+            "active":active.contains_key(&id),"focused":active.get(&id)==Some(&true)});
+        if rows.insert(id,row).is_some() { return Err(invalid()); }
+    }
+    Ok(json!(rows.into_values().collect::<Vec<_>>()))
 }
 
 pub struct HyprlandBackend {
@@ -178,7 +237,20 @@ pub fn action_command(verb: &str, id: &str, workspace: Option<i64>) -> io::Resul
 }
 
 pub fn action_reply(backend: &dyn WindowBackend, request: &Value) -> Value {
-    let serial = request["requestId"].as_u64().filter(|n| *n <= 2_147_483_647);
+    guarded_action_reply(backend, request, || true)
+}
+
+/// Interactive requests must belong to the currently published connection.
+pub fn session_action_reply(backend: &dyn WindowBackend, request: &Value, current_epoch: impl Fn() -> u32) -> Value {
+    let epoch = request["sessionEpoch"].as_u64()
+        .filter(|n| (1..=2_147_483_647).contains(n)).map(|n| n as u32);
+    let mut reply = guarded_action_reply(backend, request, || epoch.is_some_and(|e| e == current_epoch()));
+    reply["sessionEpoch"] = json!(epoch);
+    reply
+}
+
+fn guarded_action_reply(backend: &dyn WindowBackend, request: &Value, current: impl Fn() -> bool) -> Value {
+    let serial = request["requestId"].as_u64().filter(|n| (1..=2_147_483_647).contains(n));
     let reply = |ok: bool, error: &str, completed: usize| json!({
         "version":1, "backend":backend.name(), "kind":"action", "requestId":serial,
         "ok":ok, "error":error, "completed":completed
@@ -186,6 +258,55 @@ pub fn action_reply(backend: &dyn WindowBackend, request: &Value) -> Value {
     let Some(verb) = request["verb"].as_str() else { return reply(false, "invalid-action", 0); };
     let Some(targets) = request["targets"].as_array() else { return reply(false, "invalid-action", 0); };
     let workspace = request["workspace"].as_i64();
+    if verb == "focus-workspace" {
+        let Some(id) = request["workspaceRef"].as_str().filter(|id| !id.is_empty() && id.len() <= 64) else {
+            return reply(false, "invalid-action", 0);
+        };
+        if request["version"] != 1 || serial.is_none() || !targets.is_empty() || request.get("workspace").is_some() {
+            return reply(false, "invalid-action", 0);
+        }
+        if !current() { return reply(false, "stale-session", 0); }
+        let Ok(snapshot) = backend.snapshot() else { return reply(false,"disconnected",0); };
+        if !snapshot["capabilities"].as_array().is_some_and(|caps| caps.iter().any(|c| c == "workspace-focus")) {
+            return reply(false,"unsupported-action",0);
+        }
+        let Some(row) = snapshot["workspaces"].as_array().and_then(|rows| rows.iter().find(|w| w["id"] == id)) else {
+            return reply(false,"workspace-unavailable",0);
+        };
+        if !current() { return reply(false,"stale-session",0); }
+        if row["focused"] == true { return reply(true,"",1); }
+        if backend.focus_workspace(id).is_err() { return reply(false,"dispatch-failed",0); }
+        return if current() { reply(true,"",1) } else { reply(false,"stale-session",1) };
+    }
+    if verb == "move-workspace-ref" {
+        let Some(destination) = request["workspaceRef"].as_str().filter(|s| !s.is_empty() && s.len() <= 64) else {
+            return reply(false,"invalid-action",0);
+        };
+        if request["version"] != 1 || serial.is_none() || targets.len() != 1 || request.get("workspace").is_some() {
+            return reply(false,"invalid-action",0);
+        }
+        let (Some(id),Some(app)) = (targets[0]["id"].as_str(),targets[0]["appId"].as_str()) else {
+            return reply(false,"invalid-action",0);
+        };
+        if !current() { return reply(false,"stale-session",0); }
+        let Ok(snapshot) = backend.snapshot() else { return reply(false,"disconnected",0); };
+        if !snapshot["capabilities"].as_array().is_some_and(|caps| caps.iter().any(|c| c == "window-move-workspace-ref")) {
+            return reply(false,"unsupported-action",0);
+        }
+        if !snapshot["workspaces"].as_array().is_some_and(|rows| rows.iter().any(|w| w["id"] == destination)) {
+            return reply(false,"workspace-unavailable",0);
+        }
+        let Some(row) = snapshot["windows"].as_array().and_then(|rows| rows.iter().find(|w| w["id"] == id && w["appId"] == app)) else {
+            return reply(false,"window-closed",0);
+        };
+        if !current() { return reply(false,"stale-session",0); }
+        let same = row["workspaceRef"] == destination || (backend.name()=="hyprland" &&
+            hypr_workspace_id(destination).is_some_and(|n| row["workspace"] == n));
+        if same { return reply(true,"",1); }
+        if backend.move_to_workspace(id,destination).is_err() { return reply(false,"dispatch-failed",0); }
+        return if current() { reply(true,"",1) } else { reply(false,"stale-session",1) };
+    }
+    if request.get("workspaceRef").is_some() { return reply(false,"invalid-action",0); }
     if request["version"] != 1 || serial.is_none() || targets.is_empty() || targets.len() > 16
         || (verb != "close" && targets.len() != 1) ||
         (request.get("workspace").is_some() && workspace.is_none()) {
@@ -203,6 +324,7 @@ pub fn action_reply(backend: &dyn WindowBackend, request: &Value) -> Value {
     }
     // Revalidate identities against the compositor immediately before dispatch.
     // Addresses remain session-local; no action is retried automatically.
+    if !current() { return reply(false, "stale-session", 0); }
     let Ok(snapshot) = backend.snapshot() else { return reply(false, "disconnected", 0); };
     let Some(windows) = snapshot["windows"].as_array() else { return reply(false, "disconnected", 0); };
     let capability = match verb { "activate" => "window-focus", "close" => "window-close", "minimize" | "restore" => "window-minimize", "maximize" | "unmaximize" => "window-maximize", "fullscreen" | "unfullscreen" => "window-fullscreen", "snap-left" => "window-snap-left", "snap-right" => "window-snap-right", "move-workspace" => "window-move-workspace", _ => "" };
@@ -217,13 +339,38 @@ pub fn action_reply(backend: &dyn WindowBackend, request: &Value) -> Value {
     if !allowed.is_empty() && commands.iter().any(|(id, _)| windows.iter().any(|w| w["id"].as_str() == Some(*id) && w[allowed].as_bool() == Some(false))) {
         return reply(false, "unsupported-window-action", 0);
     }
-    for (completed, (id, _)) in commands.iter().enumerate() {
+    for (completed, (id, app)) in commands.iter().enumerate() {
+        if !current() { return reply(false, "stale-session", completed); }
+        // Refresh each subsequent member; a prior close may change the list.
+        if completed > 0 {
+            let Ok(fresh) = backend.snapshot() else { return reply(false, "disconnected", completed); };
+            if !fresh["capabilities"].as_array().is_some_and(|caps| caps.iter().any(|cap| cap.as_str() == Some(capability))) {
+                return reply(false, "unsupported-action", completed);
+            }
+            let Some(row) = fresh["windows"].as_array().and_then(|rows| rows.iter().find(|w|
+                w["id"].as_str() == Some(*id) && w["appId"].as_str() == Some(*app))) else {
+                return reply(false, "window-closed", completed);
+            };
+            if !allowed.is_empty() && row[allowed].as_bool() == Some(false) {
+                return reply(false, "unsupported-window-action", completed);
+            }
+            if !current() { return reply(false, "stale-session", completed); }
+        }
         if backend.dispatch(verb, id, workspace).is_err() { return reply(false, "dispatch-failed", completed); }
     }
+    if !current() { return reply(false, "stale-session", commands.len()); }
     reply(true, "", commands.len())
 }
 
 impl WindowBackend for HyprlandBackend {
+    fn move_to_workspace(&self, window: &str, workspace: &str) -> io::Result<()> {
+        self.dispatch("move-workspace",window,Some(hypr_workspace_id(workspace).ok_or_else(invalid)?))
+    }
+    fn focus_workspace(&self, id: &str) -> io::Result<()> {
+        let number = hypr_workspace_id(id).ok_or_else(invalid)?;
+        let data = self.request_bytes(&format!("dispatch workspace {number}"))?;
+        if std::str::from_utf8(&data).is_ok_and(|s| s.trim() == "ok") { Ok(()) } else { Err(invalid()) }
+    }
     fn dispatch(&self, verb: &str, id: &str, workspace: Option<i64>) -> io::Result<()> {
         let data = self.request_bytes(&action_command(verb, id, workspace)?)?;
         if std::str::from_utf8(&data).is_ok_and(|s| s.trim() == "ok") { Ok(()) } else { Err(invalid()) }
@@ -231,8 +378,21 @@ impl WindowBackend for HyprlandBackend {
 
     fn snapshot(&self) -> io::Result<Value> {
         // IPC queries are not atomic. Events queued during the snapshot repair races.
-        normalize(&self.request("j/clients")?, &self.request("j/monitors")?,
-                  &self.request("j/activewindow")?)
+        let clients = self.request("j/clients")?;
+        let monitors = self.request("j/monitors")?;
+        let active = self.request("j/activewindow")?;
+        let mut snapshot = normalize(&clients,&monitors,&active)?;
+        if let Ok(rows) = hypr_displays(&monitors) {
+            snapshot["displays"] = rows;
+            snapshot["capabilities"].as_array_mut().unwrap().push(json!("display-details"));
+        }
+        // Workspace data is optional: a failed list must not erase working
+        // window control. Omit the capabilities until the next valid event.
+        if let Ok(rows) = self.request("j/workspaces").and_then(|v| hypr_workspaces(&v,&monitors)) {
+            snapshot["workspaces"] = rows;
+            snapshot["capabilities"].as_array_mut().unwrap().extend([json!("workspace-list"),json!("workspace-focus"),json!("window-move-workspace-ref")]);
+        }
+        Ok(snapshot)
     }
 
     fn subscribe(&self) -> io::Result<Box<dyn BufRead>> {
@@ -246,7 +406,8 @@ fn relevant(line: &[u8]) -> bool {
     let event = &line[..sep];
     [b"activewindow".as_slice(), b"openwindow", b"closewindow", b"movewindow",
      b"monitor", b"workspace", b"focusedmon", b"changefloatingmode",
-     b"fullscreen", b"windowtitle", b"activespecial", b"configreloaded"]
+     b"fullscreen", b"windowtitle", b"activespecial", b"configreloaded",
+     b"createworkspace", b"destroyworkspace", b"moveworkspace", b"renameworkspace"]
         .iter().any(|prefix| event.starts_with(prefix))
 }
 
@@ -290,6 +451,7 @@ mod tests {
     fn detects_and_validates_session() {
         assert_eq!(detect_backend(|k| if k == "HYPRLAND_INSTANCE_SIGNATURE" { "abc".into() } else { "".into() }).unwrap(), "hyprland");
         assert!(detect_backend(|_| "bogus".into()).is_err());
+        assert_eq!(detect_backend(|k| if k == "MARSHMALLOW_COMPOSITOR" { "ext-toplevel".into() } else { "".into() }).unwrap(), "ext-toplevel");
         assert!(hyprland_path(Path::new("/tmp"), "../bad").is_err());
         assert!(hyprland_path(Path::new("tmp"), "abc").is_err());
     }
@@ -307,6 +469,81 @@ mod tests {
     }
 
     #[test]
+    fn display_details_are_bounded_and_omit_disabled_outputs() {
+        let monitor=json!({"name":"DP-1","width":2560,"height":1440,"refreshRate":143.98,"scale":1.25,"transform":1,
+            "serial":"private"});
+        let rows=hypr_displays(&json!([monitor.clone(),{"disabled":true}])).unwrap();
+        assert_eq!(rows[0],json!({"name":"DP-1","width":2560,"height":1440,"refreshHz":143.98,"scale":1.25,"transform":"90"}));
+        assert!(hypr_displays(&json!([monitor.clone(),monitor])).is_err());
+        assert!(display_detail("bad\n",100,100,1.0,60.0,"normal").is_err());
+        assert!(display_detail("DP-1",100,100,f64::NAN,60.0,"normal").is_err());
+    }
+    #[test]
+    fn workspace_list_distinguishes_active_and_focused_and_excludes_special() {
+        let rows = hypr_workspaces(&json!([{"id":2,"name":"2","monitor":"DP-2"},
+            {"id":1,"name":"1","monitor":"DP-1"},{"id":-99,"name":"special","monitor":"DP-1"}]),
+            &json!([{"activeWorkspace":{"id":1},"focused":true},{"activeWorkspace":{"id":2},"focused":false}])).unwrap();
+        assert_eq!(rows.as_array().unwrap().len(),2);
+        assert_eq!(rows[0]["focused"],true); assert_eq!(rows[1]["active"],true);
+        assert_eq!(rows[1]["focused"],false);
+        for bad in ["hyprland:01","hyprland:-1","hyprland:10000","hyprland:1;exec","niri:1"] { assert!(hypr_workspace_id(bad).is_none()); }
+        assert_eq!(hypr_workspace_id("hyprland:9999"),Some(9999));
+    }
+
+    #[test]
+    fn workspace_focus_checks_existence_epoch_and_avoids_duplicate_focus() {
+        use std::sync::atomic::{AtomicU32,Ordering};
+        struct Fake(AtomicU32);
+        impl WindowBackend for Fake {
+            fn snapshot(&self)->io::Result<Value>{Ok(json!({"capabilities":["workspace-focus"],"workspaces":[
+                {"id":"hyprland:1","focused":true},{"id":"hyprland:2","focused":false}]}))}
+            fn subscribe(&self)->io::Result<Box<dyn BufRead>>{Err(invalid())}
+            fn focus_workspace(&self,id:&str)->io::Result<()>{assert_eq!(id,"hyprland:2");self.0.fetch_add(1,Ordering::SeqCst);Ok(())}
+        }
+        let backend=Fake(AtomicU32::new(0));
+        let mut req=json!({"version":1,"requestId":1,"sessionEpoch":3,"verb":"focus-workspace","targets":[],"workspaceRef":"hyprland:1"});
+        assert_eq!(session_action_reply(&backend,&req,||3)["ok"],true);
+        assert_eq!(backend.0.load(Ordering::SeqCst),0);
+        req["workspaceRef"]=json!("hyprland:2");
+        assert_eq!(session_action_reply(&backend,&req,||4)["error"],"stale-session");
+        assert_eq!(session_action_reply(&backend,&req,||3)["completed"],1);
+        req["workspaceRef"]=json!("hyprland:3");
+        assert_eq!(session_action_reply(&backend,&req,||3)["error"],"workspace-unavailable");
+        assert_eq!(backend.0.load(Ordering::SeqCst),1);
+    }
+
+    #[test]
+    fn workspace_move_ref_revalidates_window_destination_and_session() {
+        use std::sync::atomic::{AtomicU32,Ordering};
+        struct Fake(AtomicU32);
+        impl WindowBackend for Fake {
+            fn name(&self)->&'static str {"niri"}
+            fn snapshot(&self)->io::Result<Value>{Ok(json!({"capabilities":["window-move-workspace-ref"],
+                "workspaces":[{"id":"niri:1"},{"id":"niri:18446744073709551615"}],
+                "windows":[{"id":"niri:4","appId":"browser","workspaceRef":"niri:1"}]}))}
+            fn subscribe(&self)->io::Result<Box<dyn BufRead>>{Err(invalid())}
+            fn move_to_workspace(&self,w:&str,d:&str)->io::Result<()>{
+                assert_eq!(w,"niri:4");assert_eq!(d,"niri:18446744073709551615");
+                self.0.fetch_add(1,Ordering::SeqCst);Ok(())
+            }
+        }
+        let backend=Fake(AtomicU32::new(0));
+        let mut req=json!({"version":1,"requestId":1,"sessionEpoch":3,"verb":"move-workspace-ref",
+            "targets":[{"id":"niri:4","appId":"browser"}],"workspaceRef":"niri:1"});
+        assert_eq!(session_action_reply(&backend,&req,||3)["ok"],true);
+        assert_eq!(backend.0.load(Ordering::SeqCst),0);
+        req["workspaceRef"]=json!("niri:18446744073709551615");
+        assert_eq!(session_action_reply(&backend,&req,||4)["error"],"stale-session");
+        req["targets"][0]["appId"]=json!("different");
+        assert_eq!(session_action_reply(&backend,&req,||3)["error"],"window-closed");
+        req["targets"][0]["appId"]=json!("browser");
+        assert_eq!(session_action_reply(&backend,&req,||3)["ok"],true);
+        req["workspaceRef"]=json!("niri:3");
+        assert_eq!(session_action_reply(&backend,&req,||3)["error"],"workspace-unavailable");
+        assert_eq!(backend.0.load(Ordering::SeqCst),1);
+    }
+
+    #[test]
     fn validates_typed_actions() {
         assert_eq!(action_command("activate", "0xabc", None).unwrap(), "dispatch focuswindow address:0xabc");
         assert_eq!(action_command("close", "0xabc", None).unwrap(), "dispatch closewindow address:0xabc");
@@ -316,6 +553,43 @@ mod tests {
         }
         assert!(action_command("exec", "0xabc", None).is_err());
         assert!(action_command("move-workspace", "0xabc", Some(-1)).is_err());
+    }
+
+    #[test]
+    fn session_guard_rejects_stale_requests_and_rechecks_batch_identity() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        struct Fake { epoch: AtomicU32, calls: AtomicU32, replace_second: bool, retire: bool }
+        impl WindowBackend for Fake {
+            fn snapshot(&self) -> io::Result<Value> {
+                let second = if self.replace_second && self.calls.load(Ordering::SeqCst) > 0 { "other" } else { "browser" };
+                Ok(json!({"capabilities":["window-close"],"windows":[
+                    {"id":"0xa","appId":"browser"},{"id":"0xb","appId":second}]}))
+            }
+            fn subscribe(&self) -> io::Result<Box<dyn BufRead>> { Err(invalid()) }
+            fn dispatch(&self, _: &str, _: &str, _: Option<i64>) -> io::Result<()> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                if self.retire { self.epoch.store(2, Ordering::SeqCst); }
+                Ok(())
+            }
+        }
+        let request = json!({"version":1,"requestId":1,"sessionEpoch":1,"verb":"close",
+            "targets":[{"id":"0xa","appId":"browser"},{"id":"0xb","appId":"browser"}]});
+        let make = |epoch, replace_second, retire| Fake { epoch: AtomicU32::new(epoch), calls: AtomicU32::new(0), replace_second, retire };
+        let stale = make(2,false,false);
+        let response = session_action_reply(&stale,&request,||stale.epoch.load(Ordering::SeqCst));
+        assert_eq!(response["error"],"stale-session");
+        assert_eq!(response["sessionEpoch"],1);
+        assert_eq!(stale.calls.load(Ordering::SeqCst),0);
+        let mut missing = request.clone(); missing.as_object_mut().unwrap().remove("sessionEpoch");
+        assert_eq!(session_action_reply(&stale,&missing,||2)["error"],"stale-session");
+        let changed = make(1,true,false);
+        let response = session_action_reply(&changed,&request,||changed.epoch.load(Ordering::SeqCst));
+        assert_eq!(response["error"],"window-closed"); assert_eq!(response["completed"],1);
+        let retired = make(1,false,true);
+        let response = session_action_reply(&retired,&request,||retired.epoch.load(Ordering::SeqCst));
+        assert_eq!(response["error"],"stale-session"); assert_eq!(response["completed"],1);
+        let good = make(1,false,false);
+        assert_eq!(session_action_reply(&good,&request,||1)["completed"],2);
     }
 
     #[test]
@@ -338,15 +612,16 @@ mod tests {
         let events = UnixListener::bind(path.join(".socket2.sock")).unwrap();
         let (requests_tx, requests_rx) = mpsc::channel();
         let server = thread::spawn(move || {
-            for i in 0..9 {
+            for i in 0..12 {
                 let (mut conn, _) = commands.accept().unwrap();
                 conn.set_read_timeout(Some(TIMEOUT)).unwrap();
                 let mut request = [0; 32];
                 let n = conn.read(&mut request).unwrap();
                 let reply = match &request[..n] {
-                    b"j/clients" if i < 6 => r#"[{"address":"0xabc","mapped":true,"class":"Browser","monitor":2}]"#,
+                    b"j/clients" if i < 8 => r#"[{"address":"0xabc","mapped":true,"class":"Browser","monitor":2}]"#,
                     b"j/clients" => "[]",
-                    b"j/monitors" => r#"[{"id":2,"name":"DP-1"}]"#,
+                    b"j/monitors" => r#"[{"id":2,"name":"DP-1","activeWorkspace":{"id":1},"focused":true}]"#,
+                    b"j/workspaces" => r#"[{"id":1,"name":"1","monitor":"DP-1"}]"#,
                     b"j/activewindow" => r#"{"address":"0xabc"}"#,
                     other => panic!("unexpected request: {other:?}"),
                 };
@@ -363,7 +638,7 @@ mod tests {
         let (mut event_socket, _) = events.accept().unwrap();
         assert_eq!(records_rx.recv_timeout(TIMEOUT).unwrap()["windows"].as_array().unwrap().len(), 1);
         event_socket.write_all(b"activewindowv2>>abc\n").unwrap();
-        for i in 0..6 { assert_eq!(requests_rx.recv_timeout(TIMEOUT).unwrap(), i); }
+        for i in 0..8 { assert_eq!(requests_rx.recv_timeout(TIMEOUT).unwrap(), i); }
         event_socket.write_all(b"closewindow>>abc\n").unwrap();
         assert_eq!(records_rx.recv_timeout(TIMEOUT).unwrap()["windows"], json!([]));
         drop(event_socket);

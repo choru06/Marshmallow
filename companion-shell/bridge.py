@@ -2,6 +2,7 @@
 """Read KDE session data. All state-changing commands originate from a UI gesture."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
+import fcntl
 import gettext
 import importlib.util
 import json
@@ -636,39 +637,144 @@ def shortcut_names():
     return [name for name in names if isinstance(name, str)]
 
 
-def managed_session_request(command):
+def managed_session_reply(command):
     """Only contact the supervisor socket inherited from the generated session."""
-    if command not in ("probe", "logout"):
-        return False
+    if command not in ("probe", "logout", "status"):
+        return None
     runtime = os.environ.get("XDG_RUNTIME_DIR", "")
     endpoint = os.environ.get("MARSHMALLOW_SESSION_CONTROL", "")
     if not runtime or not endpoint:
-        return False
+        return None
     path = Path(endpoint)
     try:
         if (not path.is_absolute() or path.name != "control"
                 or not path.parent.name.startswith("mm-session-")
                 or path.parent.parent != Path(runtime)
                 or path.parent.is_symlink() or path.is_symlink()):
-            return False
+            return None
         parent, info = path.parent.stat(), path.stat()
         if (parent.st_uid != os.getuid() or parent.st_mode & 0o077
                 or info.st_uid != os.getuid() or not stat.S_ISSOCK(info.st_mode)):
-            return False
+            return None
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            expires=time.monotonic()+1
             client.settimeout(1)
             client.connect(endpoint)
+            # The endpoint is private; also verify the connected peer UID.
+            import struct
+            _, uid, _ = struct.unpack("3i", client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
+            if uid != os.getuid():
+                return None
             client.sendall((command + "\n").encode("ascii"))
-            return client.recv(32) == (b"ready\n" if command == "probe" else b"accepted\n")
+            reply=bytearray()
+            while len(reply)<32:
+                remaining=expires-time.monotonic()
+                if remaining<=0:
+                    return None
+                client.settimeout(remaining)
+                chunk=client.recv(32-len(reply))
+                if not chunk:
+                    return None
+                reply.extend(chunk)
+                if b"\n" in reply:
+                    return bytes(reply) if bytes(reply) in (b"ready\n",b"accepted\n",b"denied\n",b"stopping\n",b"stalled\n") else None
+            return None
     except OSError:
+        return None
+
+
+def managed_session_request(command):
+    if command not in ("probe","logout"):
         return False
+    return managed_session_reply(command) == (b"ready\n" if command == "probe" else b"accepted\n")
+
+
+def managed_session_state():
+    if not os.environ.get("MARSHMALLOW_SESSION_CONTROL"):
+        return "unmanaged"
+    reply=managed_session_reply("status")
+    return {b"ready\n":"ready",b"stopping\n":"stopping",b"stalled\n":"stalled"}.get(reply,"unavailable")
+
+
+LOGIN1 = "org.freedesktop.login1"
+LOGIN1_PATH = "/org/freedesktop/login1"
+LOGIN1_MANAGER = LOGIN1 + ".Manager"
+LOGIN1_SESSION = LOGIN1 + ".Session"
+
+
+def system_bus_scalar(command, signature):
+    reply = json.loads(output(["busctl", "--system", "--auto-start=no", "--json=short", *command]))
+    if not isinstance(reply, dict) or reply.get("type") != signature:
+        raise ValueError("unexpected system bus reply")
+    value = reply.get("data")
+    if isinstance(value, list):
+        if len(value) != 1:
+            raise ValueError("unexpected system bus arguments")
+        value = value[0]
+    return value
+
+
+def suspend_context():
+    """Only offer sleep for a local, active session with noninteractive authorization."""
+    try:
+        owner = system_bus_scalar(["call", "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                                   "org.freedesktop.DBus", "GetNameOwner", "s", LOGIN1], "s")
+        if not isinstance(owner, str) or not re.fullmatch(r":[0-9]+\.[0-9]+", owner):
+            return None
+        path = system_bus_scalar(["call", owner, LOGIN1_PATH, LOGIN1_MANAGER, "GetSessionByPID", "u", str(os.getpid())], "o")
+        if not isinstance(path, str) or not re.fullmatch(r"/org/freedesktop/login1/session/[A-Za-z0-9_]+", path):
+            return None
+        for name, expected in (("Active", True), ("Remote", False)):
+            if system_bus_scalar(["get-property", owner, path, LOGIN1_SESSION, name], "b") is not expected:
+                return None
+        if system_bus_scalar(["call", owner, LOGIN1_PATH, LOGIN1_MANAGER, "CanSuspend"], "s") != "yes":
+            return None
+        return (owner, path)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def lock_and_suspend():
+    # Do not trust the UI's earlier capability probe or invoke another
+    # desktop's screen saver over a shared session bus.
+    locker = standalone_locker()
+    if not locker or locker[0] != "swaylock" or not managed_session_request("probe"):
+        raise BridgeError("suspend-unavailable", "관리 세션과 지원되는 잠금 도구가 필요합니다.")
+    endpoint = Path(os.environ["MARSHMALLOW_SESSION_CONTROL"])
+    context = suspend_context()
+    if context is None:
+        raise BridgeError("suspend-unavailable", "현재 세션에서 절전 권한을 확인하지 못했습니다.")
+    try:
+        fd = os.open(endpoint.parent / "suspend.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, 0o600)
+        try:
+            metadata = os.fstat(fd)
+            if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid() or metadata.st_nlink != 1 or metadata.st_mode & 0o077:
+                raise ValueError("invalid suspend lock")
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            # swaylock --daemonize acknowledges that the compositor locked.
+            # Recheck the actual local session and unique logind owner after lock.
+            lock_standalone()
+            if not managed_session_request("probe") or suspend_context() != context:
+                raise BridgeError("suspend-unavailable", "잠금 이후 세션 또는 절전 권한이 변경되었습니다.")
+            owner, _ = context
+            output(["busctl", "--system", "--auto-start=no", "call", owner, LOGIN1_PATH, LOGIN1_MANAGER, "Suspend", "b", "false"], timeout=10)
+        finally:
+            os.close(fd)
+    except BridgeError:
+        raise
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise BridgeError("suspend-unconfirmed", "절전 요청을 확인하지 못했습니다. 잠금은 유지될 수 있습니다.") from error
 
 
 def capabilities():
     if os.environ.get("MARSHMALLOW_STANDALONE") == "1":
         kwin = os.environ.get("MARSHMALLOW_COMPOSITOR") == "kwin"
         pairing = pairing_available() if kwin else False
-        session = (["lock"] if standalone_locker() else []) + (["logout"] if managed_session_request("probe") else [])
+        locker = standalone_locker()
+        managed = managed_session_request("probe")
+        session = (["lock"] if locker else []) + (["logout"] if managed else [])
+        if managed and locker and locker[0] == "swaylock" and suspend_context():
+            session.append("suspend")
         return {"shortcuts": [], "homeAction": "", "session": session,
                 "capture": bool(shutil.which("spectacle")) if os.environ.get("MARSHMALLOW_COMPOSITOR") == "kwin"
                 else bool(shutil.which("grim") and shutil.which("slurp")),
@@ -779,6 +885,10 @@ def main(args):
             raise WindowClosedError()
         # The runner encodes its action in the ID prefix: 0 activates, 1 asks the window to close.
         return dbus("org.kde.KWin", "/WindowsRunner", "org.kde.krunner1", "Run", "ss", "1_" + args[1][2:], "")
+    if args == ["session", "suspend"]:
+        if os.environ.get("MARSHMALLOW_STANDALONE") != "1":
+            raise BridgeError("session-unsupported", "독립 세션 전용 작업입니다.")
+        return lock_and_suspend()
     if len(args) == 2 and args[0] == "session" and args[1] in SESSION:
         if os.environ.get("MARSHMALLOW_STANDALONE") == "1":
             if args[1] == "lock":

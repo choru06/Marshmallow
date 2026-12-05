@@ -3,23 +3,42 @@
 
 // Never preserve stale compositor state after a failed or malformed record.
 function decode(line) {
+    try { return decodeValue(JSON.parse(String(line))); }
+    catch (_) { return null; }
+}
+function decodeValue(v) {
     try {
-        const v = JSON.parse(String(line));
-        if (!v || v.version !== 1 || !["hyprland", "niri", "wayfire", "kwin", "labwc"].includes(v.backend) || v.ok !== true ||
+        if (!v || v.version !== 1 || !["hyprland", "niri", "wayfire", "kwin", "labwc", "ext-toplevel"].includes(v.backend) || v.ok !== true ||
                 !Array.isArray(v.windows) || !Array.isArray(v.outputs) ||
                 !Array.isArray(v.capabilities) || !v.capabilities.includes("window-list"))
             return null;
+        if (v.sessionEpoch !== undefined && (!Number.isInteger(v.sessionEpoch) || v.sessionEpoch < 1 || v.sessionEpoch > 2147483647)) return null;
+        if (v.backend === "ext-toplevel" && (v.capabilities.length !== 1 || v.capabilities[0] !== "window-list" || v.outputs.length !== 0)) return null;
+        const workspaceRows = decodeWorkspaces(v);
+        const displays = decodeDisplays(v);
+        const capabilities = v.capabilities.filter(cap => typeof cap === "string"
+            && (workspaceRows !== null || !["workspace-list","workspace-focus","window-move-workspace-ref"].includes(cap))
+            && (displays !== null || cap !== "display-details"));
         const counts = Object.create(null), seen = Object.create(null);
         let active = null;
         const windows = [];
         for (const row of v.windows) {
-            if (!row || typeof row.id !== "string" || !(v.backend === "hyprland" ? /^0x[0-9a-fA-F]+$/ : v.backend === "niri" ? /^niri:[0-9]+$/ : v.backend === "wayfire" ? /^wayfire:[0-9]+$/ : v.backend === "labwc" ? /^labwc:[1-9][0-9]*$/ : /^kwin:(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\{[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\})$/).test(row.id) ||
+            if (!row || typeof row.id !== "string" || !(v.backend === "hyprland" ? /^0x[0-9a-fA-F]+$/ : v.backend === "niri" ? /^niri:[0-9]+$/ : v.backend === "wayfire" ? /^wayfire:[0-9]+$/ : v.backend === "labwc" ? /^labwc:[1-9][0-9]*$/ : v.backend === "ext-toplevel" ? /^ext-toplevel:[1-9][0-9]{0,19}$/ : /^kwin:(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\{[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\})$/).test(row.id) ||
                     seen[row.id] || typeof row.appId !== "string" ||
                     !(row.output === null || typeof row.output === "string") ||
                     typeof row.active !== "boolean") return null;
+            if (v.backend === "ext-toplevel" && (row.active || row.output !== null || (row.workspace !== undefined && row.workspace !== null) || ["minimized","minimizable","maximized","fullscreen","maximizable","fullscreenable","closeable","geometry"].some(key => key in row))) return null;
             seen[row.id] = true;
             const normalized = {id: row.id, appId: row.appId, output: row.output, active: row.active,
                 title: typeof row.title === "string" && row.title ? row.title : row.appId || "창", icon: row.appId};
+            // Hyprland numbered workspaces have a bounded, safe integer contract.
+            // Niri workspace IDs are u64 and must not be rounded by JavaScript.
+            if (v.backend === "hyprland" && validWorkspace(row.workspace)) {
+                normalized.workspace = row.workspace;
+                if (workspaceRows !== null) normalized.workspaceRef = "hyprland:" + row.workspace;
+            }
+            if (v.backend === "niri" && validWorkspaceRef(row.workspaceRef, "niri"))
+                normalized.workspaceRef = row.workspaceRef;
             for (const flag of ["minimized", "minimizable", "maximized", "fullscreen", "maximizable", "fullscreenable"])
                 if (typeof row[flag] === "boolean") normalized[flag] = row[flag];
             if (v.backend === "kwin") {
@@ -33,8 +52,11 @@ function decode(line) {
                 active = row;
             }
         }
-        return {appIds: Object.keys(counts).sort(), appCounts: counts,
-                activeAppId: active ? active.appId : "", activeOutput: active ? active.output || "" : "", backend: v.backend, windows: windows, capabilities: v.capabilities.filter(cap => typeof cap === "string")};
+        const result = {appIds: Object.keys(counts).sort(), appCounts: counts,
+                activeAppId: active ? active.appId : "", activeOutput: active ? active.output || "" : "", backend: v.backend, sessionEpoch: v.sessionEpoch || 0, windows: windows, capabilities: capabilities};
+        if (workspaceRows !== null) result.workspaces = workspaceRows;
+        if (displays !== null) result.displays = displays;
+        return result;
     } catch (_) { return null; }
 }
 
@@ -45,6 +67,16 @@ function chooseWindow(windows, appId, output) {
     if (!rows.length) return null;
     const active = rows.findIndex(row => row.active);
     return rows[(active + 1) % rows.length];
+}
+
+// Keep every other service when a known device record is malformed.
+function updateDeviceRecords(records, value, decoded) {
+    if (!value || value.kind !== "device" ||
+            !["network", "bluetooth", "power", "power-profiles"].includes(value.service)) return records;
+    const record = decoded === undefined ? decodeDevice(value) : decoded;
+    const next = Object.assign({}, records);
+    next[value.service] = record ? record.value : null;
+    return next;
 }
 
 function decodeDevice(record) {
@@ -64,6 +96,8 @@ function decodeDevice(record) {
         if (!(bt === null || (bt && typeof bt.enabled === "boolean")) || !Array.isArray(value.btDevices) ||
             !value.btDevices.every(row => row && typeof row.address === "string" && /^(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/.test(row.address)
                 && typeof row.name === "string" && typeof row.connected === "boolean")) return null;
+        const addresses = value.btDevices.map(row => row.address.toUpperCase());
+        if (new Set(addresses).size !== addresses.length) return null;
         return {service: "bluetooth", value: {bluetooth: bt, btDevices: value.btDevices}};
     }
     if (record.service === "power-profiles") {
@@ -85,6 +119,77 @@ function validGeometry(g) {
     if (!g || !["x","y","width","height"].every(k => Number.isFinite(g[k])) || g.width <= 0 || g.height <= 0) return null;
     return {x:g.x,y:g.y,width:g.width,height:g.height};
 }
+// Geometry comes from the shell's live screen objects, not physical modes.
+// Diagnostics are observations, never authorization to control a service.
+function decodeInputMethods(value) {
+    if (!value || !Array.isArray(value.configured) || value.configured.length>128) return null;
+    const valid=id=>typeof id==="string" && /^[A-Za-z0-9_.+-]{1,128}$/.test(id);
+    if (!value.configured.every(valid) || new Set(value.configured).size!==value.configured.length
+            || !(value.current===null || (valid(value.current) && value.configured.includes(value.current)))) return null;
+    return {current:value.current,configured:value.configured.slice()};
+}
+function diagnosticRows(v) {
+    if (!v || v.schema!==1 || !["kwin","wayfire","labwc","hyprland","niri","ext-toplevel","unknown"].includes(v.backend)
+            || typeof v.waylandSocket!=="boolean" || typeof v.pipewireSocket!=="boolean"
+            || !v.services || !v.portalVersions || !v.imeEnvironment || !v.tools) return null;
+    const stateLabels={"running":"실행 중","not-running":"실행되지 않음","unknown":"확인할 수 없음"};
+    const managedLabels={"ready":"관리 세션","unmanaged":"외부 세션","stopping":"종료 중","stalled":"종료 지연","unavailable":"연결 불가"};
+    const has=(obj,key)=>typeof key==="string" && Object.prototype.hasOwnProperty.call(obj,key);
+    if (!has(managedLabels,v.managedSession)) return null;
+    const rows=[{label:"컴포지터",value:v.backend},{label:"세션",value:managedLabels[v.managedSession]},
+        {label:"Wayland 소켓",value:v.waylandSocket?"확인됨":"없음"},
+        {label:"PipeWire 소켓",value:v.pipewireSocket?"확인됨":"없음"}];
+    for (const name of ["portal","fcitx5","screensaver"]) {
+        if (!has(stateLabels,v.services[name])) return null;
+        rows.push({label:({portal:"Desktop Portal",fcitx5:"Fcitx5",screensaver:"ScreenSaver"})[name],value:stateLabels[v.services[name]]});
+    }
+    // Optional, independently validated Fcitx controller observation.
+    const ime=decodeInputMethods(v.inputMethods);
+    if (ime) {
+        rows.push({label:"Fcitx5 현재 입력기",value:ime.current || "확인 안 됨"});
+        rows.push({label:"현재 그룹 입력기",value:String(ime.configured.length)+"개"});
+        for (const id of ime.configured)
+            rows.push({label:id,value:id===ime.current?"현재 선택":"설정됨"});
+    }
+    for (const name of ["ScreenCast","Screenshot","FileChooser","GlobalShortcuts"]) {
+        const version=v.portalVersions[name];
+        if (version!==null && (!Number.isInteger(version)||version<1||version>4294967295)) return null;
+        rows.push({label:name,value:version===null?"확인 안 됨":"v"+version});
+    }
+    for (const name of ["GTK_IM_MODULE","QT_IM_MODULE","XMODIFIERS"]) {
+        const value=v.imeEnvironment[name];
+        if (!["fcitx","fcitx5","ibus","xim","wayland","none","unset","other"].includes(value)) return null;
+        rows.push({label:name,value:value==="unset"?"미설정":value==="other"?"기타":value});
+    }
+    for (const tool of ["swaylock","grim","slurp","spectacle"]) {
+        if (typeof v.tools[tool]!=="boolean") return null;
+        rows.push({label:tool,value:v.tools[tool]?"설치됨":"없음"});
+    }
+    return rows;
+}
+function screenLayout(screens) {
+    const rows=[], names=new Set();
+    for (const screen of screens || []) {
+        if (!screen || typeof screen.name !== "string" || !screen.name || screen.name.length>128
+                || names.has(screen.name) || ![screen.x,screen.y,screen.width,screen.height].every(Number.isFinite)
+                || screen.width<=0 || screen.height<=0 || Math.abs(screen.x)>1000000 || Math.abs(screen.y)>1000000
+                || screen.width>1000000 || screen.height>1000000) continue;
+        names.add(screen.name);
+        rows.push({name:screen.name,x:screen.x,y:screen.y,width:screen.width,height:screen.height});
+        if (rows.length>=128) break;
+    }
+    return rows.sort((a,b)=>a.x-b.x || a.y-b.y || a.name.localeCompare(b.name));
+}
+function layoutPreview(rows,width,height,padding) {
+    if (!rows.length || width<=2*padding || height<=2*padding) return [];
+    const left=Math.min(...rows.map(r=>r.x)), top=Math.min(...rows.map(r=>r.y));
+    const right=Math.max(...rows.map(r=>r.x+r.width)), bottom=Math.max(...rows.map(r=>r.y+r.height));
+    const scale=Math.min((width-2*padding)/(right-left),(height-2*padding)/(bottom-top));
+    if (!Number.isFinite(scale) || scale<=0) return [];
+    const x0=(width-(right-left)*scale)/2, y0=(height-(bottom-top)*scale)/2;
+    return rows.map(r=>({name:r.name,x:x0+(r.x-left)*scale,y:y0+(r.y-top)*scale,
+        width:r.width*scale,height:r.height*scale}));
+}
 function outputForGeometry(g, screens) {
     if (!g) return "";
     let best="", area=0;
@@ -104,7 +209,7 @@ function dockAction(windows, appId, output, capabilities) {
     const matches = windows.filter(w => w.appId === appId);
     if (matches.length === 1 && row.active && row.minimized === false && row.minimizable !== false && capabilities.includes("window-minimize"))
         return {verb: "minimize", row: row};
-    return {verb: "activate", row: row};
+    return capabilities.includes("window-focus") ? {verb: "activate", row: row} : null;
 }
 
 // Only the active application can establish current output expansion. A window
@@ -123,6 +228,114 @@ function canWindowAction(row, verb, caps) {
     if (!row || !actionCapability(verb) || !caps.includes(actionCapability(verb))) return false;
     const flags={close:"closeable",minimize:"minimizable",restore:"minimizable",maximize:"maximizable",unmaximize:"maximizable",fullscreen:"fullscreenable",unfullscreen:"fullscreenable"};
     return !flags[verb] || row[flags[verb]] !== false;
+}
+function decodeDisplays(v) {
+    if (!v.capabilities.includes("display-details") || !["hyprland","niri","kwin","labwc"].includes(v.backend)) return null;
+    return decodeDisplayRows(v.displays,v.outputs,["kwin","labwc"].includes(v.backend));
+}
+function decodeDisplayService(v) {
+    if (!v || v.version !== 1 || v.kind !== "display" || v.ok !== true) return null;
+    return decodeDisplayRows(v.displays,null,true);
+}
+function decodeDisplayRows(displays,outputs,integerBuffer) {
+    if (!Array.isArray(displays) || displays.length > 128) return null;
+    const names = new Set(), rows = [];
+    for (const row of displays) {
+        if (!row || typeof row.name !== "string" || !row.name || row.name.length > 128
+                || /[\x00-\x1f\x7f]/.test(row.name) || names.has(row.name) || (outputs !== null && !outputs.includes(row.name))
+                || ![row.width,row.height].every(n=>Number.isInteger(n) && n>=1 && n<=65535)
+                || !Number.isFinite(row.scale) || row.scale<0.1 || row.scale>16
+                || !Number.isFinite(row.refreshHz) || row.refreshHz<0.1 || row.refreshHz>1000
+                || !["normal","90","180","270","flipped","flipped-90","flipped-180","flipped-270"].includes(row.transform)) return null;
+        names.add(row.name);
+        if (integerBuffer && (row.scaleKind !== "integer-buffer" || !Number.isInteger(row.scale))) return null;
+        if (!integerBuffer && row.scaleKind !== undefined) return null;
+        const normalized={name:row.name,width:row.width,height:row.height,scale:row.scale,refreshHz:row.refreshHz,transform:row.transform};
+        if (integerBuffer) normalized.scaleKind="integer-buffer";
+        rows.push(normalized);
+    }
+    return rows;
+}
+// The independent Wayland feed establishes the live output topology. Use
+// compositor-specific fractional scale only when the reported mode agrees.
+// Auxiliary records have flat, primitive fields. Preserve the published
+// list identity when the compositor reports unrelated window changes.
+function sameRows(a,b) {
+    if (a === b) return true;
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i=0;i<a.length;i++) {
+        const keys=Object.keys(a[i]);
+        if (keys.length!==Object.keys(b[i]).length
+                || keys.some(key=>!Object.prototype.hasOwnProperty.call(b[i],key) || a[i][key]!==b[i][key])) return false;
+    }
+    return true;
+}
+function mergeDisplayRows(native,wayland) {
+    if (wayland === null) return native;
+    return wayland.map(row=>{
+        const match=native.find(n=>n.name===row.name && n.width===row.width && n.height===row.height
+            && n.transform===row.transform && Math.abs(n.refreshHz-row.refreshHz)<0.05);
+        // A standard integer-buffer row is fresher than another integer
+        // buffer sample from the window adapter; only prefer native UI scale.
+        return match && match.scaleKind !== "integer-buffer" ? match : row;
+    });
+}
+function validWorkspaceRef(id, backend) {
+    if (typeof id !== "string") return false;
+    if (backend === "hyprland") return /^hyprland:[1-9][0-9]{0,3}$/.test(id);
+    if (backend !== "niri" || !/^niri:(0|[1-9][0-9]{0,19})$/.test(id)) return false;
+    const raw = id.slice(5);
+    return raw.length < 20 || raw <= "18446744073709551615";
+}
+function decodeWorkspaces(v) {
+    if (!v.capabilities.includes("workspace-list") || !["hyprland","niri"].includes(v.backend)
+            || !Array.isArray(v.workspaces) || v.workspaces.length > 4096) return null;
+    const ids = new Set(), outputs = new Set();
+    let focused = false;
+    const rows = [];
+    for (const row of v.workspaces) {
+        if (!row || !validWorkspaceRef(row.id,v.backend) || ids.has(row.id) || !validWorkspace(row.index)
+                || (v.backend === "hyprland" && row.id !== "hyprland:" + row.index)
+                || (v.backend === "niri" && row.index > 255)
+                || typeof row.name !== "string" || row.name.length > 256
+                || !(row.output === null || (typeof row.output === "string" && row.output.length > 0))
+                || typeof row.active !== "boolean" || typeof row.focused !== "boolean"
+                || (row.focused && (!row.active || focused))
+                || (row.active && row.output !== null && outputs.has(row.output))) return null;
+        ids.add(row.id);
+        if (row.active && row.output !== null) outputs.add(row.output);
+        if (row.focused) focused = true;
+        rows.push({id:row.id,index:row.index,name:row.name,output:row.output,active:row.active,focused:row.focused});
+    }
+    return rows;
+}
+function orderedWorkspaces(rows, output) {
+    return rows.slice().sort((a,b) => Number(b.output === output) - Number(a.output === output)
+        || String(a.output || "").localeCompare(String(b.output || "")) || a.index-b.index || a.id.localeCompare(b.id));
+}
+function workspaceFilterRows(windows,id) {
+    return id === "" ? windows : windows.filter(row=>row.workspaceRef===id);
+}
+function workspaceLabel(row,workspaces) {
+    const workspace = row && workspaces.find(ws=>ws.id===row.workspaceRef);
+    return workspace ? (workspace.name || String(workspace.index)) : "";
+}
+function canFocusWorkspace(rows,id,caps) {
+    return caps.includes("workspace-focus") && rows.some(row=>row.id===id && !row.focused);
+}
+function canMoveToWorkspace(row,rows,id,caps) {
+    return !!row && caps.includes("window-move-workspace-ref") && row.workspaceRef !== id
+        && rows.some(workspace=>workspace.id===id);
+}
+function validWorkspace(value) {
+    return Number.isInteger(value) && value >= 1 && value <= 9999;
+}
+function canMoveWorkspace(row, target, caps) {
+    return canWindowAction(row, "move-workspace", caps) && validWorkspace(target)
+        && row.workspace !== target;
+}
+function workspaceTarget(text) {
+    return typeof text === "string" && /^[1-9][0-9]{0,3}$/.test(text) ? Number(text) : null;
 }
 function layoutActions(row,caps) {
     if (!row) return [];
@@ -144,13 +357,22 @@ function gesturePlan(action) {
     }
 }
 
+function connectionFailure(code) {
+    switch (code) {
+    case "window-protocol-unavailable": return "컴포지터의 창 관리 프로토콜 또는 접근 권한을 확인하세요.";
+    case "invalid-session-or-response": return "컴포지터의 세션 정보 또는 응답이 올바르지 않습니다.";
+    case "adapter-unimplemented": return "이 컴포지터의 창 관리 어댑터는 지원되지 않습니다.";
+    case "invalid-override": return "설정한 컴포지터 이름이 올바르지 않습니다.";
+    default: return "컴포지터 연결이 끊겼습니다. 다시 연결하는 중입니다.";
+    }
+}
 function nextRestartDelay(delay, minimum, maximum) {
     return Math.max(minimum, Math.min(maximum, delay * 2));
 }
 function actionResult(value, count) {
     if (!value || value.version !== 1 || typeof value.ok !== "boolean" || !Number.isInteger(value.completed) || value.completed < 0 || value.completed > count || (value.ok && value.completed !== count)) return null;
     if (value.ok) return {ok:true,message:""};
-    const reasons = {"window-closed":"대상 창이 이미 닫혔습니다.","unsupported-action":"이 컴포지터에서 지원하지 않는 작업입니다.","unsupported-window-action":"이 창에서는 지원하지 않는 작업입니다.","disconnected":"컴포지터 연결이 끊겼습니다.","invalid-action":"창 작업 요청이 올바르지 않습니다.","dispatch-failed":"컴포지터가 창 작업 요청을 처리하지 못했습니다."};
+    const reasons = {"window-closed":"대상 창이 이미 닫혔습니다.","unsupported-action":"이 컴포지터에서 지원하지 않는 작업입니다.","unsupported-window-action":"이 창에서는 지원하지 않는 작업입니다.","disconnected":"컴포지터 연결이 끊겼습니다.","invalid-action":"창 작업 요청이 올바르지 않습니다.","dispatch-failed":"컴포지터가 창 작업 요청을 처리하지 못했습니다.","stale-session":"컴포지터 연결이 변경되었습니다. 창을 다시 선택하세요.","workspace-unavailable":"작업공간이 사라졌습니다. 다시 선택하세요."};
     const reason = Object.prototype.hasOwnProperty.call(reasons,value.error) ? reasons[value.error] : "창 작업을 완료하지 못했습니다.";
     return {ok:false,message:reason + (value.completed > 0 ? " (" + value.completed + "/" + count + "개 요청 전달됨)" : "")};
 }

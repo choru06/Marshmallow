@@ -31,7 +31,7 @@ Scope {
         // "프리셋을 적용했습니다." belongs to the sheet it was shown on, not to the next one.
         else if (typeof theme.dismissNotice === "function") theme.dismissNotice();
         if (deviceState) deviceState.watch(scene, page === "controls" || page === "appearance");
-        if (page !== "" && !capabilitiesComplete) probeCapabilities();
+        if (page !== "" && (!capabilitiesComplete || (standaloneMode && page === "controls"))) probeCapabilities();
     }
     property var shortcuts: []
     property string homeAction: ""
@@ -103,6 +103,7 @@ Scope {
     Connections {
         target: scene.standaloneMonitor ? scene.taskMonitor : null
         function onWindowsChanged() { scene.refreshWindows(); }
+        function onConnectionMessageChanged() { scene.refreshWindows(); }
         function onActionBusyChanged() { if (!scene.taskMonitor.actionBusy) Qt.callLater(scene.nextAction); }
         function onDeviceActionFinished(owner, verb, result) {
             if (owner !== scene || action.verb !== verb || !action.mutationToken) return;
@@ -112,6 +113,8 @@ Scope {
             if (owner !== scene) return;
             if (!ok) { scene.actionMessage = message; scene.showNotice(message); }
             else if (verb === "activate" && scene.page === "windows") scene.closeSheet();
+            else if (verb === "move-workspace" || verb === "move-workspace-ref") scene.showNotice("작업공간 이동 요청을 전달했습니다.");
+            else if (verb === "focus-workspace") scene.showNotice("작업공간 전환 요청을 전달했습니다.");
         }
     }
     onTaskMonitorChanged: if (standaloneMode) refreshWindows()
@@ -123,6 +126,8 @@ Scope {
     required property var shellTimer
     required property var deviceState
     property var notificationState: null
+    property var idleInhibit: null
+    readonly property bool screenIdleReady: screenIdleAdapter.status === Loader.Ready && top.visible
     property var appLab: null
     property var weather: null
     // The shell's notification service, or null while Plasma serves notifications.
@@ -364,6 +369,11 @@ Scope {
     readonly property bool standaloneMonitor: !!taskMonitor && taskMonitor.standalone === true
     readonly property var runningCounts: taskMonitor && taskMonitor.appCounts ? taskMonitor.appCounts : ({})
     readonly property var standaloneWindowCapabilities: standaloneMonitor ? taskMonitor.capabilities : []
+    readonly property bool standaloneWindowBusy: standaloneMonitor && taskMonitor.actionBusy
+    readonly property var standaloneWorkspaces: standaloneMonitor ? taskMonitor.workspaces : []
+    readonly property var standaloneDisplays: standaloneMonitor ? taskMonitor.displays : []
+    readonly property var standaloneScreens: standaloneMode ? Quickshell.screens.map(screen=>({
+        name:screen.name,x:screen.x,y:screen.y,width:screen.width,height:screen.height})) : []
     readonly property bool canCloseApps: !!taskMonitor && typeof taskMonitor.closeApp === "function" && (!standaloneMonitor || taskMonitor.canClose)
     readonly property rect outputRect: Qt.rect(Number(targetScreen.x) || 0, Number(targetScreen.y) || 0,
                                                Number(targetScreen.width) || 0, Number(targetScreen.height) || 0)
@@ -576,7 +586,8 @@ Scope {
     function refreshWindows() {
         if (standaloneMode) {
             windows = standaloneMonitor ? taskMonitor.windows : [];
-            windowMessage = standaloneMonitor && taskMonitor.ready ? "열린 창이 없습니다." : "창 데몬이 연결되지 않았습니다.";
+            windowMessage = standaloneMonitor ? (taskMonitor.ready ? "열린 창이 없습니다." : taskMonitor.connectionMessage)
+                : "창 데몬이 연결되지 않았습니다.";
             return;
         }
         if (!readWindows.running) readWindows.running = true;
@@ -639,14 +650,50 @@ Scope {
         Qt.callLater(nextAction);
     }
     function runAction(verb, arg) {
-        if (standaloneMode && (["home", "shortcut", "settings", "notifier", "dnd"].includes(verb) || (verb === "session" && arg !== "lock" && (arg !== "logout" || !sessionActions.includes("logout"))))) {
+        if (standaloneMode && (["home", "shortcut", "settings", "notifier", "dnd"].includes(verb) || (verb === "session" && (!["lock","logout","suspend"].includes(arg) || !sessionActions.includes(arg))))) {
             actionMessage = "이 독립 세션에서 아직 지원하지 않는 작업입니다.";
             return;
+        }
+        if (verb === "move-workspace-ref") {
+            if (!standaloneMode || !standaloneMonitor || !arg || typeof arg.id !== "string"
+                    || typeof arg.workspaceRef !== "string" || !taskMonitor.moveToWorkspace(arg.id,arg.workspaceRef,scene)) {
+                actionMessage = "작업공간 이동을 시작할 수 없습니다.";
+                return false;
+            }
+            actionMessage = "";
+            return true;
+        }
+        if (verb === "focus-workspace") {
+            if (!standaloneMode || !standaloneMonitor || typeof arg !== "string" || !taskMonitor.focusWorkspace(arg,scene)) {
+                actionMessage = "작업공간 전환을 시작할 수 없습니다.";
+                return false;
+            }
+            actionMessage = "";
+            return true;
+        }
+        if (verb === "move-workspace") {
+            // Never send workspace requests to the legacy Plasma bridge.
+            if (!standaloneMode || !standaloneMonitor || !arg || typeof arg.id !== "string"
+                    || !taskMonitor.windowAction(verb, arg.id, scene, arg.workspace)) {
+                actionMessage = "작업공간 이동을 시작할 수 없습니다.";
+                return false;
+            }
+            actionMessage = "";
+            return true;
         }
         if (standaloneMode && ["activate", "close", "minimize", "restore", "maximize", "unmaximize", "fullscreen", "unfullscreen", "snap-left", "snap-right"].includes(verb)) {
             if (!standaloneMonitor || !taskMonitor.windowAction(verb, arg, scene))
                 actionMessage = "창 작업을 시작할 수 없습니다.";
             return;
+        }
+        // Power/session operations must never be queued for later delivery.
+        if (standaloneMode && verb === "session") {
+            if (action.running || action.mutationToken || actionQueue.length > 0 || deviceState.mutationBusy) {
+                actionMessage = "앞선 작업을 마친 뒤 다시 시도하세요.";
+                return false;
+            }
+            startAction(verb,arg);
+            return true;
         }
         if (action.running || action.mutationToken || actionQueue.length > 0 || deviceActionBlocked(verb)) {
             // Keep taps made while the helper is busy, such as repeated volume steps.
@@ -790,13 +837,14 @@ Scope {
     // Waits before each retry while a probe is pending, growing to a minute.
     readonly property var capabilityBackoff: [2000, 4000, 8000, 15000, 30000, 60000]
     function probeCapabilities() {
-        if (capabilitiesComplete || capabilityProbe.running) return;
+        if (capabilityProbe.running || (capabilitiesComplete && !(standaloneMode && page === "controls"))) return;
+        if (capabilitiesComplete) capabilityAttempts = 0;
         capabilityAttempts += 1;
         capabilityProbe.running = true;
     }
     property var capabilityState: ({})
     function applyCapabilities(text) {
-        const known = ActionQueue.capabilities(capabilityState, parse(text));
+        const known = ActionQueue.capabilities(capabilityState, parse(text), standaloneMode);
         capabilityState = known;
         shortcuts = known.shortcuts;
         homeAction = known.homeAction;
@@ -1140,6 +1188,13 @@ Scope {
             onNoticeActionTriggered: scene.runNoticeAction()
             onExpandedChanged: if (expanded) island.requestControlsFocus()
         }
+    }
+    Loader {
+        id: screenIdleAdapter
+        active: scene.standaloneMode && !!scene.idleInhibit && scene.idleInhibit.screenAvailable
+        source: Qt.resolvedUrl("standalone/ScreenIdleAdapter.qml")
+        Binding { target: screenIdleAdapter.item; property: "window"; value: top; when: screenIdleAdapter.item !== null }
+        Binding { target: screenIdleAdapter.item; property: "enabled"; value: !!scene.idleInhibit && scene.idleInhibit.screenRequested && top.visible; when: screenIdleAdapter.item !== null }
     }
     PanelWindow {
         id: top

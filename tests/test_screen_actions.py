@@ -263,6 +263,63 @@ QtObject {
              "value":{"wifi":{"enabled":enabled,"name":""},"radioControl":True,"radioSetting":enabled}}))
         QTest.qWait(10)
 
+    def test_standalone_session_actions_are_capability_gated_and_never_queued(self):
+        self.a.setProperty("standaloneMode",True)
+        self.a.setProperty("sessionActions",["lock","suspend"])
+        call(self.a,"runAction","session","shutdown")
+        self.assertEqual(self.worker_a.property("starts"),0)
+        call(self.a,"runAction","brightness","80")
+        self.assertFalse(call(self.a,"runAction","session","suspend"))
+        self.assertEqual(value(self.a,"actionQueue"),[])
+        self.complete(self.worker_a,{"ok":True,"value":{**FULL,"brightness":80}})
+        self.assertTrue(call(self.a,"runAction","session","suspend"))
+        self.assertEqual(self.command(self.worker_a),["session","suspend"])
+
+    def test_workspace_focus_routes_to_native_monitor_only(self):
+        self.enable_native_radios()
+        snapshot={"version":1,"backend":"hyprland","ok":True,"sessionEpoch":1,"windows":[],"outputs":["DP-1"],
+                  "capabilities":["window-list","workspace-list","workspace-focus"],
+                  "workspaces":[{"id":"hyprland:2","index":2,"name":"2","output":"DP-1","active":False,"focused":False}]}
+        call(self.monitor,"accept",json.dumps(snapshot))
+        self.assertFalse(call(self.a,"runAction","focus-workspace","hyprland:3"))
+        self.assertTrue(call(self.a,"runAction","focus-workspace","hyprland:2"))
+        self.assertFalse(call(self.b,"runAction","focus-workspace","hyprland:2"))
+        req=json.loads(value(self.daemon,"writes")[-1])
+        self.assertEqual(req["workspaceRef"],"hyprland:2")
+        self.assertEqual(req["targets"],[])
+        self.assertEqual(self.worker_a.property("starts"),0)
+        self.assertEqual(self.worker_b.property("starts"),0)
+        call(self.monitor,"accept",json.dumps({"version":1,"kind":"action","backend":"hyprland","sessionEpoch":1,
+             "requestId":req["requestId"],"ok":True,"completed":1}))
+        self.assertEqual(len(value(self.a,"notices")),1)
+
+    def test_workspace_moves_route_to_native_monitor_only(self):
+        self.enable_native_radios()
+        snapshot={"version":1,"backend":"hyprland","ok":True,"sessionEpoch":1,
+                  "windows":[{"id":"0xabc","appId":"firefox","output":"DP-1","active":True,"workspace":2}],
+                  "outputs":["DP-1"],"capabilities":["window-list","window-move-workspace"]}
+        call(self.monitor,"accept",json.dumps(snapshot))
+        for bad in ({"id":"0xabc","workspace":2},{"id":"0xabc","workspace":"3"},{"id":"0xabc"},None):
+            self.assertFalse(call(self.a,"runAction","move-workspace",bad))
+        self.assertEqual(value(self.daemon,"writes"),[])
+        self.assertEqual(self.worker_a.property("starts"),0)
+        self.assertTrue(call(self.a,"runAction","move-workspace",{"id":"0xabc","workspace":3}))
+        req=json.loads(value(self.daemon,"writes")[-1])
+        self.assertEqual(req["verb"],"move-workspace")
+        self.assertEqual(req["workspace"],3)
+        self.assertEqual(req["sessionEpoch"],1)
+        self.assertFalse(call(self.b,"runAction","move-workspace",{"id":"0xabc","workspace":4}))
+        self.assertEqual(len(value(self.daemon,"writes")),1)
+        call(self.monitor,"accept",json.dumps({"version":1,"kind":"action","backend":"hyprland",
+            "sessionEpoch":1,"requestId":req["requestId"],"ok":True,"completed":1}))
+        self.assertEqual(len(value(self.a,"notices")),1)
+        self.assertEqual(value(self.b,"notices"),[])
+        self.assertFalse(self.monitor.property("actionBusy"))
+        self.a.setProperty("standaloneMode",False)
+        self.assertFalse(call(self.a,"runAction","move-workspace",{"id":"0xabc","workspace":4}))
+        self.assertEqual(self.worker_a.property("starts"),0)
+        self.assertEqual(len(value(self.daemon,"writes")),1)
+
     def test_native_volume_holds_lease_until_observed_without_cli(self):
         self.enable_native_radios()
         self.a.setProperty("liveVolume",self.audio)

@@ -1,18 +1,41 @@
 // SPDX-License-Identifier: MIT
 mod services;
+mod idle;
 
-use marshmallow_daemon::{action_reply, detect_backend, error_record, hyprland_path, stream, HyprlandBackend, WindowBackend, niri::NiriBackend, wayfire::WayfireBackend, kwin::KwinBackend, labwc::LabwcBackend};
+use marshmallow_daemon::{session_action_reply, detect_backend, error_record, hyprland_path, stream, HyprlandBackend, WindowBackend, niri::NiriBackend, wayfire::WayfireBackend, kwin::KwinBackend, labwc::LabwcBackend, ext_toplevel::ExtToplevelBackend};
 use serde_json::Value;
-use std::{env, io::{self, BufRead, Read, Write}, path::{Path, PathBuf}, process::ExitCode, sync::Arc, thread, time::Duration};
+use std::{env, io::{self, BufRead, Read, Write}, path::{Path, PathBuf}, process::ExitCode, sync::{Arc, atomic::{AtomicU32, Ordering}}, thread, time::{Duration, Instant}};
 
-fn emit(value: &Value) -> io::Result<()> {
+const MAX_RECORD_BYTES: usize = 8 * 1024 * 1024;
+fn encode_record(value: &Value) -> io::Result<Vec<u8>> {
+    let bytes = serde_json::to_vec(value).map_err(io::Error::other)?;
+    if bytes.len() > MAX_RECORD_BYTES {
+        return Err(io::Error::new(io::ErrorKind::InvalidData,"daemon record too large"));
+    }
+    Ok(bytes)
+}
+fn emit_encoded(bytes: &[u8]) -> io::Result<()> {
     let mut output = io::stdout().lock();
-    serde_json::to_writer(&mut output, value).map_err(io::Error::other)?;
+    output.write_all(bytes)?;
     output.write_all(b"\n")?;
     output.flush()
 }
+fn emit(value: &Value) -> io::Result<()> { emit_encoded(&encode_record(value)?) }
+
+const RETRY_MIN: Duration = Duration::from_millis(250);
+const RETRY_MAX: Duration = Duration::from_secs(8);
+const STABLE_CONNECTION: Duration = Duration::from_secs(30);
+
+fn reconnect_delays(previous: Duration, stable: bool) -> (Duration, Duration) {
+    let wait = if stable { RETRY_MIN } else { previous.clamp(RETRY_MIN, RETRY_MAX) };
+    (wait, (wait * 2).min(RETRY_MAX))
+}
 
 fn run() -> io::Result<u8> {
+    let args:Vec<String>=env::args().skip(1).collect();
+    if args.first().is_some_and(|arg|arg=="--idle-inhibit"){
+        return if args.len()==2{idle::run(&args[1],emit)}else{Ok(2)};
+    }
     let env_value = |key: &str| env::var(key).unwrap_or_default();
     let name = match detect_backend(env_value) {
         Ok(name) => name,
@@ -36,6 +59,7 @@ fn run() -> io::Result<u8> {
         },
         "kwin" => Arc::new(KwinBackend::new()),
         "labwc" => Arc::new(LabwcBackend::new()),
+        "ext-toplevel" => Arc::new(ExtToplevelBackend::new()),
         _ => { emit(&error_record(name,"adapter-unimplemented"))?; return Ok(2); }
     };
     if env::args().any(|arg| arg == "--probe") {
@@ -64,8 +88,10 @@ fn run() -> io::Result<u8> {
     let devices=env::args().any(|arg|arg=="--devices");
     // Retain one sender so a read-only --devices process can keep subscribing.
     let radio_client=radio_sender.clone();
+    let active_epoch = Arc::new(AtomicU32::new(0));
     if env::args().any(|arg| arg == "--interactive") {
         let backend = Arc::clone(&backend);
+        let action_epoch = Arc::clone(&active_epoch);
         thread::spawn(move || {
             let mut input = io::stdin().lock();
             loop {
@@ -88,7 +114,7 @@ fn run() -> io::Result<u8> {
                             None=>services::invalid_radio(&request)
                         }
                     }
-                    Ok(request) => action_reply(backend.as_ref(), &request),
+                    Ok(request) => session_action_reply(backend.as_ref(), &request, || action_epoch.load(Ordering::SeqCst)),
                     Err(_) => serde_json::json!({"version":1,"backend":name,"kind":"action","ok":false,"requestId":null,"error":"invalid-action","completed":0}),
                 };
                 if emit(&reply).is_err() { std::process::exit(0); }
@@ -98,16 +124,43 @@ fn run() -> io::Result<u8> {
     if devices {
         thread::spawn(move || services::run(emit,radio_receiver));
     }
-    let mut delay = Duration::from_millis(250);
+    if env::args().any(|arg|arg=="--displays") {
+        thread::spawn(|| {
+            let mut delay=RETRY_MIN;
+            loop {
+                let mut first_publish=None;
+                let mut broken=false;
+                let _=marshmallow_daemon::stream_displays(|record| {
+                    let result=emit(record);
+                    broken=result.is_err();
+                    if result.is_ok() && record["ok"]==true && first_publish.is_none(){first_publish=Some(Instant::now());}
+                    result
+                });
+                if broken || emit(&serde_json::json!({"version":1,"kind":"display","ok":false,"displays":[]})).is_err(){return;}
+                let (wait,next)=reconnect_delays(delay,first_publish.is_some_and(|start|start.elapsed()>=STABLE_CONNECTION));
+                thread::sleep(wait);
+                delay=next;
+            }
+        });
+    }
+    let mut delay = RETRY_MIN;
+    let mut epoch = 0u32;
     loop {
-        let mut published = false;
+        epoch = epoch.checked_add(1).filter(|n| *n <= 2_147_483_647)
+            .ok_or_else(|| io::Error::other("session epoch exhausted"))?;
+        let mut first_publish = None;
         let mut output_failed = false;
         let result = stream(backend.as_ref(), |value| {
-            let result = emit(value);
+            let mut record = value.clone();
+            record["sessionEpoch"] = serde_json::json!(epoch);
+            let bytes = encode_record(&record)?;
+            active_epoch.store(epoch, Ordering::SeqCst);
+            let result = emit_encoded(&bytes);
             output_failed = result.is_err();
-            published = result.is_ok();
+            if result.is_ok() && first_publish.is_none() { first_publish = Some(Instant::now()); }
             result
         });
+        active_epoch.store(0, Ordering::SeqCst);
         if output_failed {
             return result.map(|_| 0);
         }
@@ -116,10 +169,15 @@ fn run() -> io::Result<u8> {
             Err(error) if error.kind() == io::ErrorKind::InvalidData => "invalid-session-or-response",
             _ => "disconnected",
         };
-        emit(&error_record(name, code))?;
-        if published { delay = Duration::from_millis(250); }
-        thread::sleep(delay);
-        delay = (delay * 2).min(Duration::from_secs(8));
+        let mut record = error_record(name, code);
+        record["sessionEpoch"] = serde_json::json!(epoch);
+        emit(&record)?;
+        // A connection that publishes once then immediately drops is not
+        // healthy. Only a sustained connection resets the retry budget.
+        let stable = first_publish.is_some_and(|start| start.elapsed() >= STABLE_CONNECTION);
+        let (wait, next) = reconnect_delays(delay, stable);
+        thread::sleep(wait);
+        delay = next;
     }
 }
 
@@ -128,5 +186,27 @@ fn main() -> ExitCode {
         Ok(code) => ExitCode::from(code),
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(_) => ExitCode::FAILURE,
+    }
+}
+
+#[cfg(test)]
+mod reconnect_tests {
+    use super::*;
+    #[test]
+    fn bounded_records_reject_excess_before_stdout() {
+        let good=serde_json::json!({"ok":true});
+        assert_eq!(encode_record(&good).unwrap(),br#"{"ok":true}"#);
+        let huge=serde_json::json!({"title":"한".repeat(MAX_RECORD_BYTES / 3 + 1)});
+        assert_eq!(encode_record(&huge).unwrap_err().kind(),io::ErrorKind::InvalidData);
+    }
+    #[test]
+    fn flapping_connections_back_off_until_sustained_recovery() {
+        let mut delay = RETRY_MIN;
+        for millis in [250,500,1000,2000,4000,8000,8000] {
+            let (wait,next) = reconnect_delays(delay,false);
+            assert_eq!(wait,Duration::from_millis(millis));
+            delay = next;
+        }
+        assert_eq!(reconnect_delays(delay,true),(RETRY_MIN,RETRY_MIN*2));
     }
 }

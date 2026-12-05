@@ -20,12 +20,18 @@ Item {
         property var shortcuts: ["Overview", "Grid View", "Edit Tiles"]
         property bool standaloneMode: false
         property var standaloneWindowCapabilities: []
+        property var standaloneWorkspaces: []
+        property bool standaloneWindowBusy: false
+        property bool acceptWorkspaceMove: true
         property bool pairingVerified: false
         property bool pairingRequested: false
         property string windowMessage: ""
         property string actionMessage: ""
         property var calls: []
-        function runAction(action, argument) { calls = calls.concat([{action: action, argument: argument}]); }
+        function runAction(action, argument) {
+            calls = calls.concat([{action: action, argument: argument}]);
+            return action !== "move-workspace" || acceptWorkspaceMove;
+        }
     }
     readonly property var themeObject: theme
     // Stands in for the sheet: an Esc the page leaves alone closes it.
@@ -56,6 +62,9 @@ Item {
             windowState.calls = [];
             windowState.standaloneMode = false;
             windowState.standaloneWindowCapabilities = [];
+            windowState.standaloneWorkspaces = [];
+            windowState.standaloneWindowBusy = false;
+            windowState.acceptWorkspaceMove = true;
             root.sheetCloses = 0;
         }
         function cleanup() {
@@ -87,6 +96,23 @@ Item {
             compare(lastCall().action, "activate");
             compare(lastCall().argument, "b");
         }
+        function test_read_only_backend_never_dispatches_window_actions() {
+            windowState.standaloneMode = true;
+            windowState.standaloneWindowCapabilities = ["window-list"];
+            open([windowRow("a", "browser"), windowRow("b", "editor")], "");
+            verify(part("windowReadOnlyHint").visible);
+            verify(!part("windowClose-a").visible);
+            const first = part("windowActivate-a");
+            mouseClick(first);
+            first.forceActiveFocus();
+            keyClick(Qt.Key_Return);
+            keyClick(Qt.Key_Delete);
+            mouseClick(first, first.width / 2, first.height / 2, Qt.MiddleButton);
+            keyClick(Qt.Key_Right);
+            tryVerify(() => part("windowActivate-b").activeFocus);
+            keyClick(Qt.Key_Return);
+            compare(windowState.calls.length, 0, "read-only navigation never invokes a window action");
+        }
         function test_standalone_layout_selects_without_activating_and_gates_close() {
             root.height = 650;
             windowState.standaloneMode = true;
@@ -112,6 +138,113 @@ Item {
             compare(lastCall().argument, "b");
             windowState.standaloneWindowCapabilities = ["window-focus"];
             tryCompare(part("windowLayoutBar"), "visible", false);
+        }
+        function test_workspace_filter_is_independent_of_switching_and_search() {
+            windowState.standaloneMode=true;
+            windowState.standaloneWindowCapabilities=["window-list","workspace-list","workspace-focus"];
+            const rows=[{id:"hyprland:1",index:1,name:"one",output:"DP-1",active:true,focused:true},
+                {id:"hyprland:2",index:2,name:"two",output:"DP-1",active:false,focused:false}];
+            windowState.standaloneWorkspaces=rows;
+            const a=windowRow("a","browser"); a.workspaceRef=rows[0].id;
+            const b=windowRow("b","editor"); b.workspaceRef=rows[1].id;
+            const c=windowRow("c","browser");
+            open([a,b,c],"");
+            compare(part("windowGrid").count,3);
+            page.selectWorkspaceFilter(rows[1].id);
+            tryCompare(part("windowGrid"),"count",1);
+            compare(windowState.calls.length,0);
+            page.filterText="browser";
+            tryCompare(part("windowGrid"),"count",0);
+            page.filterText="";
+            tryCompare(part("windowGrid"),"count",1);
+            windowState.standaloneWorkspaces=[rows[0]];
+            tryCompare(page,"workspaceFilter","");
+            tryCompare(part("windowGrid"),"count",3);
+            compare(windowState.calls.length,0);
+        }
+        function test_existing_workspace_move_keeps_opaque_destination_and_revalidates() {
+            root.height=650;
+            windowState.standaloneMode=true;
+            windowState.standaloneWindowCapabilities=["window-list","workspace-list","workspace-focus","window-move-workspace-ref"];
+            const a=windowRow("a"); a.workspaceRef="niri:1";
+            const b=windowRow("b"); b.workspaceRef="niri:2";
+            const rows=[{id:"niri:1",index:1,name:"one",output:"DP-1",active:true,focused:true},
+                {id:"niri:18446744073709551615",index:2,name:"two",output:"DP-1",active:false,focused:false}];
+            windowState.standaloneWorkspaces=rows;
+            open([a,b],"");
+            tryVerify(()=>focused("windowActivate-a"));
+            verify(part("windowWorkspaceDestinationRow").visible);
+            compare(page.workspaceDestinations.length,1);
+            const move=part("windowWorkspaceMoveExisting");
+            verify(!move.enabled);
+            page.chosenWorkspaceRef=rows[1].id;
+            verify(move.enabled);
+            mouseClick(move);
+            compare(lastCall().action,"move-workspace-ref");
+            compare(lastCall().argument.id,"a");
+            compare(lastCall().argument.workspaceRef,rows[1].id);
+            compare(page.chosenWorkspaceRef,"");
+            page.chosenWorkspaceRef=rows[1].id;
+            windowState.standaloneWorkspaces=[rows[0]];
+            tryCompare(page,"chosenWorkspaceRef","");
+            compare(windowState.calls.length,1);
+        }
+        function test_workspace_strip_is_available_without_windows_and_gates_focus() {
+            windowState.standaloneMode = true;
+            windowState.standaloneWindowCapabilities = ["workspace-list","workspace-focus","window-list"];
+            windowState.standaloneWorkspaces = [
+                {id:"niri:18446744073709551615",index:1,name:"work",output:"DP-1",active:true,focused:true},
+                {id:"niri:2",index:2,name:"",output:"DP-1",active:false,focused:false}];
+            open([], "");
+            verify(part("windowWorkspaceStrip").visible);
+            verify(!part("workspaceFocus-niri:18446744073709551615").enabled);
+            const other = part("workspaceFocus-niri:2");
+            verify(other.enabled);
+            mouseClick(other);
+            compare(lastCall().action,"focus-workspace");
+            compare(lastCall().argument,"niri:2");
+            windowState.standaloneWindowBusy = true;
+            verify(!other.enabled);
+            page.focusWorkspace("niri:2");
+            compare(windowState.calls.length,1);
+            windowState.standaloneWindowCapabilities = ["window-list"];
+            tryCompare(part("windowWorkspaceStrip"),"visible",false);
+        }
+        function test_numbered_workspace_move_is_capability_gated() {
+            root.height = 650;
+            windowState.standaloneMode = true;
+            windowState.standaloneWindowCapabilities = ["window-focus", "window-move-workspace"];
+            const a = windowRow("a"); a.workspace = 2;
+            const b = windowRow("b"); b.workspace = 4;
+            open([a,b], "");
+            tryVerify(() => focused("windowActivate-a"));
+            const field = part("windowWorkspaceField");
+            const move = part("windowWorkspaceMove");
+            verify(part("windowWorkspaceRow").visible);
+            field.text = "2"; verify(!move.enabled);
+            field.text = "0"; verify(!move.enabled);
+            field.text = "3"; verify(move.enabled);
+            windowState.standaloneWindowBusy = true;
+            verify(!move.enabled);
+            page.moveSelectedWorkspace();
+            compare(windowState.calls.length,0);
+            windowState.standaloneWindowBusy = false;
+            windowState.acceptWorkspaceMove = false;
+            mouseClick(move);
+            compare(field.text,"3");
+            windowState.acceptWorkspaceMove = true;
+            mouseClick(move);
+            compare(lastCall().action, "move-workspace");
+            compare(lastCall().argument.id, "a");
+            compare(lastCall().argument.workspace, 3);
+            compare(field.text, "");
+            field.text = "5";
+            mouseClick(part("windowLayoutNext"));
+            compare(page.selectedWindow.id,"b");
+            compare(field.text,"");
+            compare(windowState.calls.length,2);
+            windowState.standaloneWindowCapabilities = ["window-focus"];
+            tryCompare(part("windowWorkspaceRow"),"visible",false);
         }
         function test_a_row_can_say_it_is_active() {
             const rows = [windowRow("a"), windowRow("b")];

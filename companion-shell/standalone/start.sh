@@ -51,6 +51,9 @@ case "$backend" in
     labwc)
         printf "%s\n" 'Labwc foreign-toplevel 프로토콜 확인은 실제 실행 시 수행됩니다.'
         ;;
+    ext-toplevel)
+        printf '%s\n' '표준 Wayland 창 목록 전용 모드: 창 제어는 지원하지 않습니다.'
+        ;;
     *) fail "아직 지원하지 않는 compositor: $backend" ;;
 esac
 daemon=${MARSHMALLOW_DAEMON:-}

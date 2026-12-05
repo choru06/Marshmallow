@@ -575,6 +575,64 @@ mod tests {
         drop(server);
     }
 
+    struct FakeIdle {
+        peer:Arc<std::sync::Mutex<Option<std::os::unix::net::UnixStream>>>,
+        calls:Arc<AtomicUsize>,
+    }
+    #[zbus::interface(name="org.freedesktop.login1.Manager")]
+    impl FakeIdle {
+        fn inhibit(&self,what:&str,who:&str,why:&str,mode:&str)->zbus::fdo::Result<zbus::zvariant::OwnedFd>{
+            if what!="idle" || who!="Marshmallow" || why.is_empty() || mode!="block"{
+                return Err(zbus::fdo::Error::InvalidArgs("unexpected inhibitor".into()));
+            }
+            let (lease,peer)=std::os::unix::net::UnixStream::pair().map_err(|e|zbus::fdo::Error::Failed(e.to_string()))?;
+            peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+            *self.peer.lock().unwrap()=Some(peer);
+            self.calls.fetch_add(1,Ordering::SeqCst);
+            Ok(zbus::zvariant::OwnedFd::from(std::os::fd::OwnedFd::from(lease)))
+        }
+    }
+    #[tokio::test(flavor="current_thread")]
+    #[ignore="requires a private dbus-daemon executable; explicitly run in CI"]
+    async fn private_bus_idle_inhibit_releases_fd_on_expiry_and_cancel(){
+        use std::io::Read;
+        let bus=PrivateBus::start();
+        let calls=Arc::new(AtomicUsize::new(0));
+        let peer=Arc::new(std::sync::Mutex::new(None));
+        let server=zbus::connection::Builder::address(bus.address.as_str()).unwrap()
+            .name("org.freedesktop.login1").unwrap()
+            .serve_at("/org/freedesktop/login1",FakeIdle{peer:peer.clone(),calls:calls.clone()}).unwrap()
+            .build().await.unwrap();
+        let conn=bus.client().await;
+        for cancelled in [false,true]{
+            let changes=crate::idle::watch_owner(&conn).await.unwrap();
+            let (fd,name)=crate::idle::acquire(&conn).await.unwrap();
+            let (tx,rx)=tokio::sync::oneshot::channel();
+            let mut sender=Some(tx);
+            if cancelled{sender.take().unwrap().send(()).unwrap();}
+            let reason=crate::idle::wait_lease(Duration::from_millis(20),rx,changes,&name).await;
+            assert_eq!(reason,if cancelled{"cancelled"}else{"expired"});
+            drop(fd);
+            let mut socket=peer.lock().unwrap().take().unwrap();
+            // Let the async D-Bus sender drop its reply-side FD as well.
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            assert_eq!(socket.read(&mut [0u8;1]).unwrap(),0);
+        }
+        let changes=crate::idle::watch_owner(&conn).await.unwrap();
+        let (fd,name)=crate::idle::acquire(&conn).await.unwrap();
+        let (_tx,rx)=tokio::sync::oneshot::channel();
+        server.release_name("org.freedesktop.login1").await.unwrap();
+        let reason=tokio::time::timeout(Duration::from_secs(2),
+            crate::idle::wait_lease(Duration::from_secs(60),rx,changes,&name)).await.unwrap();
+        assert_eq!(reason,"unavailable");
+        drop(fd);
+        let mut socket=peer.lock().unwrap().take().unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(socket.read(&mut [0u8;1]).unwrap(),0);
+        assert_eq!(calls.load(Ordering::SeqCst),3);
+        drop(server);
+    }
+
     const FAKE_WIFI:&str="/org/freedesktop/NetworkManager/Devices/1";
     const FAKE_PROFILE:&str="/org/freedesktop/NetworkManager/Settings/1";
     const FAKE_DUPLICATE:&str="/org/freedesktop/NetworkManager/Settings/2";

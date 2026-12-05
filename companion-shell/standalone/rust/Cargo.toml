@@ -12,5 +12,6 @@ zbus = { version = "=4.4.0", default-features = false, features = ["tokio"] }
 tokio = { version = "=1.48.0", features = ["rt", "time", "macros", "sync"] }
 futures-util = { version = "=0.3.31", default-features = false, features = ["std"] }
 wayland-client = "=0.31.15"
+wayland-protocols = { version = "=0.32.13", features = ["client", "staging"] }
 wayland-protocols-plasma = { version = "=0.3.12", features = ["client"] }
 wayland-protocols-wlr = { version = "=0.3.12", features = ["client"] }
