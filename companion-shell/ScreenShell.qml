@@ -1035,7 +1035,7 @@ Scope {
     }
 
     function openCustomization(section, focusTarget) {
-        appearanceSection = ["appearance", "widgets", "island", "profiles"].includes(section) ? section : "appearance";
+        appearanceSection = ["appearance", "widgets", "island", "behavior", "profiles"].includes(section) ? section : "appearance";
         if (!openPage("appearance")) return false;
         focusSetting(focusTarget);
         return true;

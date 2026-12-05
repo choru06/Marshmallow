@@ -436,6 +436,10 @@ FocusScope {
             || (name === "fontSelector" ? findNamed(pageLoader.item, "fontChoice") : null);
         // A closed backup section is reached through the button that opens it.
         if (name === "backupSection" && (!item || !item.visible)) item = findNamed(pageLoader.item, "backupToggle");
+        // Reduced motion is disabled when all animation is already off. Focus
+        // the controlling switch instead; do not turn animation back on.
+        if (name === "reducedMotionToggle" && item && !item.enabled)
+            item = findNamed(pageLoader.item, "animationsToggle");
         const control = tabStop(item);
         if (!control) return false;
         control.forceActiveFocus(Qt.TabFocusReason);

@@ -109,6 +109,31 @@ Item {
             });
             compare(config.fontChoice, before);
         }
+        function test_accessibility_settings_are_focused_without_writes_data() {
+            return [{tag:"contrast", query:"고대비", control:"highContrastToggle", section:"behavior", key:"highContrast"},
+                    {tag:"transparency", query:"설정: 투명도 줄이기", control:"reduceTransparencyToggle", section:"behavior", key:"reduceTransparency"},
+                    {tag:"text", query:"설정: 글자 크기", control:"textScaleSelector", section:"appearance", key:"textScale"},
+                    {tag:"motion-disabled", query:"움직임 줄이기", control:"animationsToggle", section:"behavior", key:"reducedMotion"}];
+        }
+        function test_accessibility_settings_are_focused_without_writes(data) {
+            const before = config[data.key];
+            choose(data.query);
+            compare(scene.page, "appearance");
+            compare(scene.appearanceSection, data.section);
+            tryVerify(() => focused(data.control));
+            compare(scene.pendingSettingTarget, "");
+            compare(config[data.key], before);
+            compare(config.animationsEnabled, false);
+            compare(config.pendingOptions, null);
+            compare(scene.actions.length, 0);
+        }
+        function test_accessibility_hub_opens_existing_behavior_section() {
+            choose("접근성");
+            compare(scene.page, "appearance");
+            compare(scene.appearanceSection, "behavior");
+            tryVerify(() => findChild(surface,"highContrastToggle").visible);
+            compare(config.pendingOptions, null);
+        }
         function test_backup_search_focuses_the_closed_sections_button() {
             choose("설정: 백업");
             tryVerify(() => focused("backupToggle"));

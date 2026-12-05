@@ -276,6 +276,8 @@ ColumnLayout {
         if (typed.length === 0) return [];
         const s = stateModel;
         const found = [];
+        const accessibility = Logic.accessibilityNavigation(typed);
+        if (accessibility) found.push(settingAction(accessibility));
         const add = (exact, label, hint, symbol, run, destination) =>
             found.push({label: label, hint: hint, symbol: symbol, run: run, exact: exact, destination: destination || ""});
         // `place` is [page, section] for an action that only navigates, so the
@@ -314,7 +316,8 @@ ColumnLayout {
             offer(["클립보드", "복사 기록", "전원", "절전", "clipboard", "power"], "세션 편의 도구 열기",
                 "클립보드 기록 · 전원 프로필 · 화면 꺼짐 방지", "power", () => s.openSessionExtras());
         offer(["모양", "테마", "색", "theme"], "모양 열기", "", "preferences-desktop-color", () => s.openPage("appearance"), ["appearance"]);
-        offer(["모션", "움직임", "디저트", "motion"], "디저트 모션 열기", "눌림과 움직임을 조절합니다", "preferences-desktop-color", () => s.openPage("motion"), ["motion"]);
+        if (!accessibility)
+            offer(["모션", "움직임", "디저트", "motion"], "디저트 모션 열기", "눌림과 움직임을 조절합니다", "preferences-desktop-color", () => s.openPage("motion"), ["motion"]);
         offer(["달력", "calendar"], "달력 보기", "", "configure", () => {
             // Only when the page really opened (a busy pairing can refuse it).
             if (typeof s.openCalendar === "function") s.openCalendar();

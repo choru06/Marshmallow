@@ -290,6 +290,18 @@ Item {
             keyClick(Qt.Key_Return);
             compare(model.page, "memo");
         }
+        function test_exact_accessibility_search_uses_navigation_not_motion_studio() {
+            launcher.settingsMode = false;
+            search.text = "움직임 줄이기";
+            tryCompare(launcher, "enterTarget", "action");
+            compare(launcher.actions[0].label, "움직임 줄이기");
+            verify(!launcher.actions.some(row => row.destination === "motion//"));
+            search.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(model.page, "appearance");
+            compare(model.customization,"behavior");
+            compare(model.customizationTarget,"reducedMotionToggle");
+        }
         function test_down_arrow_opens_motion_when_no_app_matches() {
             search.text = "움직임";
             tryCompare(grid, "count", 0);
