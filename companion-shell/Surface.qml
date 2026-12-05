@@ -909,12 +909,20 @@ FocusScope {
                             text: Qt.locale("ko_KR").toString(view.stateModel.clock.date, "M월 d일 dddd")
                             Accessible.name: text + ", 달력 " + (view.stateModel.calendarOpen ? "접기" : "펼치기")
                             onClicked: view.stateModel.calendarOpen = !view.stateModel.calendarOpen
-                            background: Rectangle {
-                                radius: height / 2
-                                border.width: dateButton.visualFocus ? 2 : 0
-                                border.color: view.theme.berry
-                                color: dateButton.down || dateButton.visualFocus ? view.theme.pressed
-                                     : view.stateModel.calendarOpen ? view.theme.tint : dateButton.hovered ? view.theme.hover : "transparent"
+                            // The 48px target reaches up under the clock; the
+                            // highlight is a slimmer pill so it never touches the digits.
+                            background: Item {
+                                Rectangle {
+                                    objectName: "controlsDateHighlight"
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: parent.width
+                                    height: Math.min(parent.height, 36)
+                                    radius: height / 2
+                                    border.width: dateButton.visualFocus ? 2 : 0
+                                    border.color: view.theme.berry
+                                    color: dateButton.down || dateButton.visualFocus ? view.theme.pressed
+                                         : view.stateModel.calendarOpen ? view.theme.tint : dateButton.hovered ? view.theme.hover : "transparent"
+                                }
                             }
                             contentItem: Text {
                                 text: dateButton.text

@@ -106,6 +106,20 @@ Item {
             choose();
             compare(frame.implicitHeight, 4 * 64 + 8, "the list makes room for the editor once an app is chosen");
         }
+        function test_apps_without_an_original_icon_keep_the_row_aligned() {
+            const plain = app("example.paint");
+            const bare = app("example.files");
+            bare.icon = "";
+            bare.iconName = "";
+            lab.apps = [plain, bare];
+            wait(20);
+            const withIcon = findChild(findChild(page, "appLabApp_example.paint"), "appLabAppIcon");
+            const without = findChild(findChild(page, "appLabApp_example.files"), "appLabAppIcon");
+            verify(withIcon.visible && without.visible, "every row keeps its icon slot");
+            compare(without.x, withIcon.x);
+            compare(without.width, withIcon.width);
+            verify(findChild(without, "appLabAppIconFallback").visible, "a generic icon stands in");
+        }
         function test_app_ids_do_not_inherit_unrelated_drafts() {
             lab.apps = [app("constructor")];
             verify(lab.selectApp("constructor"));

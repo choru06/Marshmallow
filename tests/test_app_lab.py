@@ -127,6 +127,17 @@ class AppLabTests(unittest.TestCase):
         result = manager.dispatch({"op": "detail", "appId": "named"})
         self.assertEqual(result["app"]["icon"], icon.as_uri())
 
+    def test_theme_only_icon_names_reach_the_shell_for_lookup(self):
+        # Icon=network-wired lives only in a desktop icon theme, not hicolor.
+        self.write_entry("themed", "Name=Themed\nExec=lab-fixture\nIcon=network-wired")
+        self.write_entry("pathed", "Name=Pathed\nExec=lab-fixture\nIcon=/nonexistent/icon.png")
+        manager = Manager(self.env, entries=catalog.applications(self.env))
+        themed = manager.dispatch({"op": "detail", "appId": "themed"})["app"]
+        self.assertEqual(themed["icon"], "")
+        self.assertEqual(themed["iconName"], "network-wired")
+        pathed = manager.dispatch({"op": "detail", "appId": "pathed"})["app"]
+        self.assertEqual(pathed["iconName"], "", "paths are never handed to the theme lookup")
+
     def test_read_size_is_bounded_even_if_the_file_grows_after_stat(self):
         path = self.root / "growing.json"
         path.write_bytes(b"x" * 65)

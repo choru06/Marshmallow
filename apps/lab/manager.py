@@ -112,8 +112,13 @@ class Manager:
             saved = normalize_profile(saved) if saved is not None else None
         except ValueError:
             saved = None
+        # Without an original file the shell may still find a theme icon by
+        # name, as the app library does. Paths are never handed to that lookup.
+        name = entry.get("icon", "")
+        icon_name = name if not path and name and "/" not in name and not name.startswith("file:") else ""
         return {"id": entry["id"], "name": entry["name"], "genericName": entry.get("genericName", ""),
-                "icon": path.as_uri() if path else "", "iconOverride": self.store.icon_url(state["icons"].get(entry["id"])),
+                "icon": path.as_uri() if path else "", "iconName": icon_name,
+                "iconOverride": self.store.icon_url(state["icons"].get(entry["id"])),
                 "profile": saved, "allowedEngines": engines, "recommendedEngine": recommended, "reason": reason}
 
     def detail(self, entry, state=None, message=""):

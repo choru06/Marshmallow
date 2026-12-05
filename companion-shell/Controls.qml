@@ -1559,7 +1559,7 @@ Item {
                             Layout.fillWidth: true
                             objectName: "timerHeading"
                             text: timerCard.finished ? "타이머가 끝났습니다" : timerCard.counting
-                                ? (timerCard.timer.focus ? "집중 · " : "") + controls.clock(timerCard.timer.remaining)
+                                ? (timerCard.timer.focus ? "집중 · " : timerCard.timer.rest === true ? "휴식 · " : "") + controls.clock(timerCard.timer.remaining)
                                 : "타이머"
                             textFormat: Text.PlainText
                             elide: Text.ElideRight

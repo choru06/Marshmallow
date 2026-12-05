@@ -327,9 +327,12 @@ equal(schema.inspectStoreText('{"memo": "x"}', "loaded").data, {memo: "x"});
 equal(defaults.timerSession, null);
 equal(Object.hasOwn(schema.profile(defaults), "timerSession"), false);
 equal(schema.normalize({timerSession: {endsAt: 1e12, total: 600, focus: true, quietOwned: true, quietBefore: true}}).timerSession,
-      {endsAt: 1e12, total: 600, paused: false, pausedMilliseconds: 0, focus: true, quietOwned: true, quietBefore: false});
+      {endsAt: 1e12, total: 600, paused: false, pausedMilliseconds: 0, focus: true, rest: false, quietOwned: true, quietBefore: false});
 equal(schema.normalize({timerSession: {total: 600, paused: true, pausedMilliseconds: 1000, quietOwned: true}}).timerSession,
-      {endsAt: 0, total: 600, paused: true, pausedMilliseconds: 1000, focus: false, quietOwned: false, quietBefore: false});
+      {endsAt: 0, total: 600, paused: true, pausedMilliseconds: 1000, focus: false, rest: false, quietOwned: false, quietBefore: false});
+// A break is remembered as a break; a focus is never also a break.
+equal(schema.normalize({timerSession: {endsAt: 1e12, total: 300, rest: true}}).timerSession.rest, true);
+equal(schema.normalize({timerSession: {endsAt: 1e12, total: 300, focus: true, rest: true}}).timerSession.rest, false);
 for (const bad of [[], "x", {total: 0, endsAt: 1}, {total: 99999, endsAt: 1}, {total: 60, endsAt: -1},
                    {total: 60, paused: true, pausedMilliseconds: 61000}, {total: 1.5, endsAt: 5}])
     equal(schema.normalize({timerSession: bad}).timerSession, null);

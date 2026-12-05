@@ -539,6 +539,8 @@ Item {
             compare(countdown.running, true);
             compare(countdown.total, theme.breakMinutes * 60);
             compare(countdown.focus, false);
+            compare(countdown.rest, true, "the break is not shown as a plain timer");
+            compare(findChild(board, "widget-timer").item.title, "휴식");
         }
         function test_media_control_tracks_pause_and_capabilities() {
             theme.widgetEnabled = ["media"];
