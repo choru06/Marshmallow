@@ -3,7 +3,7 @@
 //! No network scan, pairing, secret retrieval, arbitrary method calls or privilege elevation.
 use futures_util::StreamExt;
 use serde_json::{json, Value};
-use std::{collections::{BTreeMap, HashMap}, io, time::{Duration, Instant}};
+use std::{collections::{BTreeMap, HashMap}, fs, io, path::Path, time::{Duration, Instant}};
 use tokio::sync::mpsc;
 use zbus::{Connection, MatchRule, Message, MessageStream, Proxy, message::Type,
            zvariant::{OwnedObjectPath, OwnedValue}};
@@ -26,8 +26,62 @@ const SESSION_SERVICES: [(&str, &str); 4] = [
 ];
 const DEADLINE: Duration = Duration::from_secs(4);
 
+const BACKLIGHT: &str = "backlight";
+const BACKLIGHT_ROOT: &str = "/sys/class/backlight";
+
+#[derive(Debug)]
+struct Backlight { name: String, max: u32, current: u32 }
+
+fn brightness_percent(current: u32, max: u32) -> Option<u32> {
+    if max == 0 { return None; }
+    Some(((u64::from(current.min(max)) * 100 + u64::from(max) / 2) / u64::from(max)) as u32)
+}
+fn brightness_raw(percent: u32, max: u32) -> u32 {
+    ((u64::from(percent.min(100)) * u64::from(max) + 50) / 100) as u32
+}
+fn read_backlight(root: &Path) -> Option<Backlight> {
+    let mut candidates = Vec::new();
+    for entry in fs::read_dir(root).ok()?.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue; };
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b)) { continue; }
+        let path = entry.path();
+        let read = |name: &str| fs::read_to_string(path.join(name)).ok()?.trim().parse::<u32>().ok();
+        let (Some(max), Some(current)) = (read("max_brightness"), read("brightness")) else { continue; };
+        if max == 0 { continue; }
+        let kind = fs::read_to_string(path.join("type")).unwrap_or_default();
+        let rank = match kind.trim() { "firmware" => 0, "platform" => 1, "raw" => 2, _ => 3 };
+        candidates.push((rank, name, max, current));
+    }
+    candidates.sort_unstable();
+    candidates.into_iter().next().map(|(_, name, max, current)| Backlight { name, max, current })
+}
+fn backlight_value(control: bool) -> Value {
+    let device = read_backlight(Path::new(BACKLIGHT_ROOT));
+    json!({"brightness":device.as_ref().and_then(|d|brightness_percent(d.current,d.max)),
+           "brightnessControl":control && device.is_some()})
+}
+async fn backlight_action(conn: &Connection, req: &RadioRequest) -> (Option<Value>, &'static str) {
+    let result = tokio::time::timeout_at(tokio::time::Instant::from_std(req.expires), async {
+        let owner = unique_owner(conn, LOGIN).await.map_err(|_| "unavailable")?.ok_or("unavailable")?;
+        let device = read_backlight(Path::new(BACKLIGHT_ROOT)).ok_or("target-unavailable")?;
+        let raw = brightness_raw(req.level.ok_or("invalid-action")?, device.max);
+        if device.current != raw {
+            let proxy = Proxy::new(conn, owner.as_str(), "/org/freedesktop/login1/session/self", "org.freedesktop.login1.Session").await.map_err(|_| "unavailable")?;
+            if req.expires <= Instant::now() { return Err("expired"); }
+            let result: zbus::Result<()> = proxy.call("SetBrightness", &("backlight", device.name.as_str(), raw)).await;
+            if result.is_err() { return Err("rejected"); }
+        }
+        if unique_owner(conn, LOGIN).await.map_err(|_| "unavailable")?.as_deref() != Some(owner.as_str()) { return Err("unavailable"); }
+        let updated = read_backlight(Path::new(BACKLIGHT_ROOT)).ok_or("unconfirmed")?;
+        if updated.name != device.name || updated.max != device.max || updated.current != raw { return Err("unconfirmed"); }
+        Ok(())
+    }).await;
+    let error = match result { Ok(Ok(())) => "", Ok(Err(e)) => e, Err(_) => "unconfirmed" };
+    (Some(backlight_value(!matches!(error, "unavailable" | "expired"))), error)
+}
+
 fn label(service: &str) -> &str {
-    match service { NM => "network", BLUEZ => "bluetooth", POWER => "power", PPD => "power-profiles", _ => "unknown" }
+    match service { NM => "network", BLUEZ => "bluetooth", POWER => "power", PPD => "power-profiles", BACKLIGHT => "backlight", _ => "unknown" }
 }
 
 async fn unique_owner(conn: &Connection, service: &str) -> zbus::Result<Option<String>> {
@@ -257,12 +311,17 @@ pub struct RadioRequest {
     enabled: bool,
     target: Option<String>,
     expires: Instant,
+    level: Option<u32>,
 }
 
 impl RadioRequest {
     pub fn parse(v: &Value) -> Option<Self> {
         if v["version"] != 1 || v["kind"] != "device-action" || v.as_object()?.len()!=5 {return None;}
         let id=v["requestId"].as_u64().filter(|n|(1..=2_147_483_647).contains(n))?;
+        if v["verb"] == "brightness" {
+            let level = v["setting"].as_u64().filter(|n| *n <= 100)? as u32;
+            return Some(Self{id,service:BACKLIGHT,enabled:true,target:None,expires:Instant::now()+Duration::from_secs(8),level:Some(level)});
+        }
         let setting=v["setting"].as_str()?;
         let (service,enabled,target)=match v["verb"].as_str()?{
             "wifi"|"bluetooth" => (if v["verb"]=="wifi"{NM}else{BLUEZ},match setting{"on"=>true,"off"=>false,_=>return None},None),
@@ -272,7 +331,7 @@ impl RadioRequest {
             _=>return None
         };
         let timeout=if target.is_some(){25}else{8};
-        Some(Self{id,service,enabled,target,expires:Instant::now()+Duration::from_secs(timeout)})
+        Some(Self{id,service,enabled,target,expires:Instant::now()+Duration::from_secs(timeout),level:None})
     }
     pub fn reply(&self, ok: bool, error: &str, value: Option<&Value>) -> Value {
         json!({"version":1,"kind":"device-action","requestId":self.id,
@@ -282,7 +341,7 @@ impl RadioRequest {
 
 pub fn invalid_radio(v:&Value)->Value{
     json!({"version":1,"kind":"device-action","requestId":v["requestId"].as_u64(),
-           "service":match v["verb"].as_str(){Some("wifi"|"wifi-connect")=>"network",Some("bluetooth"|"bt-connect"|"bt-disconnect")=>"bluetooth",Some("power-profile")=>"power-profiles",_=>"unknown"},
+           "service":match v["verb"].as_str(){Some("wifi"|"wifi-connect")=>"network",Some("bluetooth"|"bt-connect"|"bt-disconnect")=>"bluetooth",Some("power-profile")=>"power-profiles",Some("brightness")=>"backlight",_=>"unknown"},
            "ok":false,"error":"invalid-action","value":null})
 }
 
@@ -486,12 +545,19 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
         publish(&v).ok()?;
         last.insert(service,v);
     }
+    let mut backlight_timer = tokio::time::interval(Duration::from_secs(2));
     let mut diagnostic_timer = tokio::time::interval(Duration::from_secs(30));
     let mut diagnostic_read = None;
     loop {
         let next = recovery.values().filter_map(|r|r.next).min();
         let deadline = next.unwrap_or_else(||tokio::time::Instant::now()+Duration::from_secs(3600));
         let (service,owner_changed) = tokio::select! {
+            _ = backlight_timer.tick() => {
+                let control = matches!(tokio::time::timeout(DEADLINE, unique_owner(&conn, LOGIN)).await, Ok(Ok(Some(_))));
+                let v = record(BACKLIGHT, Some(backlight_value(control)));
+                if last.get(BACKLIGHT) != Some(&v) { publish(&v).ok()?; last.insert(BACKLIGHT,v); }
+                continue;
+            }
             _ = diagnostic_timer.tick(), if diagnostic_read.is_none() => {
                 diagnostic_read = Some(Box::pin(diagnostics(&conn)));
                 continue;
@@ -506,11 +572,11 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
             }
             req = requests.recv() => {
                 let req=req?;
-                let (value,error)=radio_action(&conn,&req).await;
+                let (value,error)=if req.service == BACKLIGHT { backlight_action(&conn,&req).await } else { radio_action(&conn,&req).await };
                 let v=record(req.service,value.clone());
                 if last.get(req.service)!=Some(&v){publish(&v).ok()?;last.insert(req.service,v);}
                 let reading=match value.clone(){Some(v)=>Reading::Ready(v),None=>Reading::Failed};
-                recovery.get_mut(req.service)?.observe(reading,tokio::time::Instant::now());
+                if let Some(state) = recovery.get_mut(req.service) { state.observe(reading,tokio::time::Instant::now()); }
                 publish(&req.reply(error.is_empty(),error,value.as_ref())).ok()?;
                 continue;
             }
@@ -553,6 +619,10 @@ pub fn run(publish: fn(&Value) -> io::Result<()>,mut requests:mpsc::Receiver<Rad
             for service in SERVICES {
                 if publish(&record(service,None)).is_err() {return;}
             }
+            if publish(&record(BACKLIGHT,None)).is_err() { return; }
+            for service in ["power-capabilities", "session-services"] {
+                if publish(&json!({"version":1,"kind":"device","service":service,"ok":false,"value":null})).is_err() { return; }
+            }
             let delay=tokio::time::sleep(Duration::from_secs(5));
             tokio::pin!(delay);
             loop{
@@ -571,6 +641,26 @@ pub fn run(publish: fn(&Value) -> io::Result<()>,mut requests:mpsc::Receiver<Rad
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn backlight_math_and_missing_files() {
+        assert_eq!(brightness_percent(50, 200), Some(25));
+        assert_eq!(brightness_percent(500, 200), Some(100));
+        assert_eq!(brightness_percent(1, 0), None);
+        assert_eq!(brightness_raw(150, 200), 200);
+        assert_eq!(brightness_raw(50, 255), 128);
+        let root = std::env::temp_dir().join(format!("marshmallow-backlight-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("device")).unwrap();
+        assert!(read_backlight(&root).is_none());
+        fs::write(root.join("device/max_brightness"), "0").unwrap();
+        fs::write(root.join("device/brightness"), "1").unwrap();
+        assert!(read_backlight(&root).is_none());
+        fs::write(root.join("device/max_brightness"), "200").unwrap();
+        assert_eq!(brightness_percent(read_backlight(&root).unwrap().current, 200), Some(1));
+        fs::remove_dir_all(root).unwrap();
+        assert!(RadioRequest::parse(&json!({"version":1,"kind":"device-action","requestId":1,"verb":"brightness","setting":100})).is_some());
+        assert!(RadioRequest::parse(&json!({"version":1,"kind":"device-action","requestId":1,"verb":"brightness","setting":101})).is_none());
+    }
     // Use a newly spawned private D-Bus server, not the user's session or
     // system bus. All writes target synthetic interfaces and memory only.
     struct PrivateBus {

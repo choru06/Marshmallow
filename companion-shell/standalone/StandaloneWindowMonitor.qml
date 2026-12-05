@@ -18,7 +18,8 @@ QtObject {
     property bool epochRetired: false
     property var deviceRecords: ({})
     property var radioControls: ({})
-    readonly property var deviceFields: Logic.deviceFields(deviceRecords)
+    readonly property var deviceFields: Object.assign({}, Logic.deviceFields(deviceRecords), nativeFields)
+    property var nativeFields: ({})
     readonly property var appIds: ready ? snapshot.appIds : []
     readonly property var appCounts: ready ? snapshot.appCounts : ({})
     readonly property var windows: ready ? snapshot.windows.map(row => Object.assign({}, row, {output: row.output || Logic.outputForGeometry(row.geometry, Quickshell.screens)})) : []
@@ -89,6 +90,28 @@ QtObject {
         if (!radioBusy) complete(false, message);
     }
     function updateDevice(value) {
+        if (["backlight", "power-capabilities", "session-services"].includes(value.service)) {
+            const fields = Object.assign({}, nativeFields);
+            const v = value.value;
+            const valid = value.version === 1 && value.kind === "device" && value.ok === true && v && typeof v === "object" && !Array.isArray(v);
+            if (value.service === "backlight") {
+                delete fields.brightness; delete fields.brightnessControl;
+                if (valid && (v.brightness === null || (Number.isInteger(v.brightness) && v.brightness >= 0 && v.brightness <= 100)) && typeof v.brightnessControl === "boolean") {
+                    fields.brightness = v.brightness; fields.brightnessControl = v.brightnessControl;
+                }
+            } else if (value.service === "power-capabilities") {
+                delete fields.powerCapabilities;
+                const p = valid && v.powerCapabilities;
+                if (p && ["available", "suspend", "reboot", "powerOff"].every(k => typeof p[k] === "boolean")) fields.powerCapabilities = p;
+            } else {
+                delete fields.serviceDiagnostics;
+                const d = valid && (v.serviceDiagnostics || v.sessionServices);
+                if (d && typeof d.available === "boolean" && d.services && typeof d.services === "object" && !Array.isArray(d.services) &&
+                        ["notifications", "statusNotifierWatcher", "impanel", "fcitx5"].every(k => ["owned", "unowned", "unavailable"].includes(d.services[k]))) fields.serviceDiagnostics = d;
+            }
+            nativeFields = fields;
+            return;
+        }
         const record = Logic.decodeDevice(value);
         if (!record && !["network", "bluetooth", "power", "power-profiles"].includes(value.service)) return;
         const service = record ? record.service : value.service;
@@ -99,13 +122,18 @@ QtObject {
         radioControls = controls;
     }
     function canRadio(verb) {
+        if (verb === "brightness") return nativeFields.brightnessControl === true && helper.running && !terminating;
         const service = Logic.radioService(verb);
         return !!service && radioControls[service + (["wifi-connect","bt-connect","bt-disconnect"].includes(verb) ? "Connection" : "")] === true && helper.running && !terminating;
     }
     function sendRadio(verb, setting, owner) {
-        if (!canRadio(verb) || actionBusy || !Logic.validDeviceSetting(verb, setting)) return false;
+        if (verb === "brightness") {
+            if (!/^(?:100|[0-9]{1,2})$/.test(String(setting))) return false;
+            setting = Math.max(5, Number(setting));
+        }
+        if (!canRadio(verb) || actionBusy || (verb === "brightness" ? !Number.isInteger(setting) || setting < 0 || setting > 100 : !Logic.validDeviceSetting(verb, setting))) return false;
         serial = serial >= 2147483646 ? 1 : serial + 1;
-        pendingService = Logic.radioService(verb);
+        pendingService = verb === "brightness" ? "backlight" : Logic.radioService(verb);
         pendingSetting = setting;
         pendingOwner = owner || null;
         pendingVerb = verb;
@@ -124,6 +152,7 @@ QtObject {
         displayRecords = null;
         idleInhibitAvailable = false;
         deviceRecords = ({});
+        nativeFields = ({});
         radioControls = ({});
         invalidate(message);
         complete(false,message);
@@ -149,6 +178,7 @@ QtObject {
         displayRecords = null;
         idleInhibitAvailable = false;
         deviceRecords = ({});
+        nativeFields = ({});
         radioControls = ({});
         connectionState = "restarting";
         if (!connectionDetail) connectionDetail = "창 데몬이 종료되었습니다. 다시 시작하는 중입니다.";
@@ -182,7 +212,7 @@ QtObject {
         if (value && value.kind === "device") { updateDevice(value); return; }
         if (value && value.kind === "device-action") {
             if (radioBusy && value.requestId === pending && value.service === pendingService) {
-                const result = Logic.radioResult(value, pendingVerb, pendingSetting);
+                const result = pendingVerb === "brightness" ? (value.version === 1 && typeof value.ok === "boolean" && typeof value.error === "string" ? {ok:value.ok, value:value.value, message:value.ok ? "" : "화면 밝기를 변경하지 못했습니다."} : null) : Logic.radioResult(value, pendingVerb, pendingSetting);
                 if (!result) stopUnresponsive("무선 제어 응답 형식이 올바르지 않습니다.");
                 else {
                     updateDevice({version:1,kind:"device",service:pendingService,ok:value.value !== null,value:value.value});

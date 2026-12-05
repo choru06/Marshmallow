@@ -75,9 +75,14 @@ impl Dispatch<list::ExtForeignToplevelListV1, ()> for State {
                 if s.entries.len() >= MAX_WINDOWS || s.entries.contains_key(&id) {
                     s.failed = true; return;
                 }
-                let Ok(serial) = s.serial.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1)) else {
-                    s.failed = true; return;
-                };
+                let mut serial = s.serial.load(Ordering::Relaxed);
+                loop {
+                    let Some(next) = serial.checked_add(1) else { s.failed = true; return; };
+                    match s.serial.compare_exchange_weak(serial, next, Ordering::Relaxed, Ordering::Relaxed) {
+                        Ok(_) => break,
+                        Err(current) => serial = current,
+                    }
+                }
                 s.entries.insert(id, Entry::new(serial));
             }
             list::Event::Finished => { s.manager = None; s.entries.clear(); s.failed = true; }

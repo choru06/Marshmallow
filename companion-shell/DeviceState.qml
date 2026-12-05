@@ -95,6 +95,10 @@ Scope {
             && typeof device.name === "string" && typeof device.connected === "boolean"),
         notifier: item => typeof item === "string",
         brightness: item => item === null || (Number.isFinite(item) && item >= 0 && item <= 100),
+        brightnessControl: item => typeof item === "boolean",
+        powerCapabilities: item => object(item) && ["available", "suspend", "reboot", "powerOff"].every(key => typeof item[key] === "boolean"),
+        serviceDiagnostics: item => object(item) && typeof item.available === "boolean" && object(item.services)
+            && ["notifications", "statusNotifierWatcher", "impanel", "fcitx5"].every(key => ["owned", "unowned", "unavailable"].includes(item.services[key])),
         sound: item => item === null || (object(item) && Number.isFinite(item.value)
             && item.value >= 0 && typeof item.muted === "boolean"),
         mic: item => object(item) && typeof item.available === "boolean" && typeof item.muted === "boolean",
