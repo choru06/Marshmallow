@@ -27,7 +27,10 @@ QtObject {
         ? (lastWasFocus ? "집중 끝" : lastWasRest ? "휴식 끝" : "타이머 끝")
         : focus ? "집중" : rest ? "휴식" : "타이머"
     property bool quietBefore: false
-    property bool quietOwned: false
+    // Acquisition record; queued/saved session state is authoritative after
+    // a manual change. A failed settings write can restore the prior claim.
+    property bool quietClaimed: false
+    readonly property bool quietOwned: effectiveQuietOwnership()
     readonly property bool running: endsAt > 0
     readonly property bool active: running || paused
     readonly property real progress: total > 0 ? Math.max(0, Math.min(1, (total - remaining) / total)) : 0
@@ -44,21 +47,26 @@ QtObject {
         const options = theme.editingOptions;
         return options && typeof options === "object" && key in options ? options[key] : theme[key];
     }
-    function session() {
+    function effectiveQuietOwnership() {
+        if (!quietClaimed) return false;
+        const latest = desiredOption("timerSession");
+        return !latest || latest.focus !== true || latest.quietOwned === true;
+    }
+    function session(newFocus) {
         if (!running && !paused) return null;
         return {endsAt: running ? endsAt : 0, total: total, paused: paused, pausedMilliseconds: paused ? pausedMilliseconds : 0,
-                focus: focus, rest: rest, quietOwned: quietOwned, quietBefore: quietBefore};
+                focus: focus, rest: rest, quietOwned: newFocus === true ? quietClaimed : quietOwned, quietBefore: quietBefore};
     }
     // One write carries the countdown and any quiet-mode change together, so a
     // crash can never leave quiet mode on without the session that owns it.
-    function persist(extra, retry) {
+    function persist(extra, retry, newFocus) {
         if (typeof theme.setOptions !== "function") {
             if (extra && typeof theme.setOption === "function")
                 for (const key of Object.keys(extra)) theme.setOption(key, extra[key]);
             return;
         }
         const values = extra || {};
-        values.timerSession = session();
+        values.timerSession = session(newFocus);
         // Clearing a finished/cancelled session matters even without quiet
         // mode: a failed write must not resurrect a timer on the next launch.
         if (active) clearRetryState();
@@ -96,8 +104,10 @@ QtObject {
         const values = {};
         // Only the still-persisted focus that owns quiet mode needs a restore.
         // If its session is already gone, a newer user quiet setting is theirs.
-        const saved = theme.timerSession;
-        if (quietRestore === false && saved && saved.quietOwned === true
+        const saved = desiredOption("timerSession");
+        // If both the manual write and queued clear failed, the original
+        // ownership still exists. If manual choice succeeded, leave it alone.
+        if (saved && saved.focus === true && saved.quietOwned === true
                 && desiredOption("doNotDisturb") === true) values.doNotDisturb = false;
         persist(values, true);
     }
@@ -127,7 +137,7 @@ QtObject {
         // Record the restore even when an unmute is already queued: a failed
         // write can discard that queued value along with the session clear.
         if (quietOwned) values.doNotDisturb = quietBefore;
-        quietOwned = false;
+        quietClaimed = false;
         return values;
     }
     function start(minutes, asFocus, asRest) {
@@ -151,8 +161,8 @@ QtObject {
         if (focus && !continuingFocus) {
             // The restore above is queued already; read the state it leads to.
             quietBefore = "doNotDisturb" in values ? values.doNotDisturb === true : desiredOption("doNotDisturb") === true;
-            quietOwned = (standaloneMode || desiredOption("shellNotifications") === true) && !quietBefore;
-            if (quietOwned) values.doNotDisturb = true;
+            quietClaimed = (standaloneMode || desiredOption("shellNotifications") === true) && !quietBefore;
+            if (quietClaimed) values.doNotDisturb = true;
         }
         lastTickAt = Date.now();
         endsAt = lastTickAt + total * 1000;
@@ -163,7 +173,7 @@ QtObject {
         pausedMilliseconds = 0;
         lastWasFocus = false;
         lastWasRest = false;
-        persist(values);
+        persist(values, false, focus && !continuingFocus);
         return true;
     }
     function startFocus(minutes) {
@@ -270,8 +280,8 @@ QtObject {
         focus = saved.focus === true;
         rest = !focus && saved.rest === true;
         lastWasRest = false;
-        quietOwned = focus && saved.quietOwned === true;
-        quietBefore = quietOwned ? false : saved.quietBefore === true;
+        quietClaimed = focus && saved.quietOwned === true;
+        quietBefore = quietClaimed ? false : saved.quietBefore === true;
         finished = false;
         lastWasFocus = false;
         if (saved.paused === true && saved.pausedMilliseconds > 0) {
