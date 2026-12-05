@@ -639,6 +639,8 @@ Item {
             field.text = "일치하지 않음";
             tryCompare(list, "count", 0);
             compare(count.text, "0개");
+            // The empty result relays the sheet out; click where the button ends up.
+            waitForRendering(history);
             mouseClick(clearSearch);
             tryCompare(list, "count", 2);
             verify(app.accent);
