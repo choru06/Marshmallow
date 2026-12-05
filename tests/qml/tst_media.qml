@@ -133,7 +133,8 @@ Item {
             tryVerify(() => shuffle.visible && repeat.visible);
             verify(shuffle.width >= 48 && shuffle.height >= 48);
             verify(repeat.width >= 48 && repeat.height >= 48);
-            verify(repeat.mapToItem(card, 0, 0).y > shuffle.mapToItem(card, 0, 0).y);
+            // The narrow card stacks the two buttons on its next layout pass.
+            tryVerify(() => repeat.mapToItem(card, 0, 0).y > shuffle.mapToItem(card, 0, 0).y);
             shuffle.forceActiveFocus(Qt.TabFocusReason);
             keyClick(Qt.Key_Space);
             compare(first.shuffle, true);
@@ -166,6 +167,8 @@ Item {
             compare(first.shuffle, false);
             verify(!media.changeLoop(revision, "none"));
             compare(second.loopState, MprisLoopState.None);
+            // Switching players relays the card out; click where the button now is.
+            waitForRendering(card);
             mouseClick(shuffle);
             compare(second.shuffle, true);
             // Even a change that returns to the original state invalidates
