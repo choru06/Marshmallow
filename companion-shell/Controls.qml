@@ -1337,7 +1337,9 @@ Item {
                     visible: !!controls.stateModel.notify || controls.dnd !== null
                     text: "방해 금지"
                     symbol: "moon"
-                    on: controls.stateModel.quiet === true
+                    // Allow a second tap to reverse the still-pending choice.
+                    on: controls.stateModel.notify && controls.theme.editingOptions
+                        ? controls.theme.editingOptions.doNotDisturb === true : controls.stateModel.quiet === true
                     status: on ? "알림 숨김" : "꺼짐"
                     onClicked: controls.stateModel.notify ? controls.theme.setOption("doNotDisturb", !on)
                                                           : controls.stateModel.runAction("dnd", on ? "off" : "on")
