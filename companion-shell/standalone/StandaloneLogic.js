@@ -438,7 +438,6 @@ function powerActions(p) {
     return (p.reboot ? ["reboot"] : []).concat(p.powerOff ? ["poweroff"] : []);
 }
 
- 
 // Validate the bounded read-only bridge contract.
 function externalStorageRows(value) {
     if (!value || !Array.isArray(value.rows) || value.rows.length > 32 || typeof value.truncated !== "boolean")
@@ -454,4 +453,18 @@ function externalStorageRows(value) {
         rows.push({device:row.device,label:row.label,mounted:row.mounted,url:row.url});
     }
     return {rows:rows,truncated:value.truncated};
+}
+
+// A monitor filter is only meaningful when the shell knows multiple connected
+// outputs and at least one actual window location. Unknown rows stay in All.
+function windowOutputNames(screens, windows, current) {
+    const names = screenLayout(screens).map(row => row.name);
+    if (names.length < 2 || !windows.some(row => names.includes(row.output))) return [];
+    return names.sort((a,b) => Number(b === current) - Number(a === current));
+}
+function windowOutputName(row, names) {
+    return row && names.includes(row.output) ? row.output : "";
+}
+function windowOutputFilterRows(windows, output, names) {
+    return output && names.includes(output) ? windows.filter(row => row.output === output) : windows;
 }

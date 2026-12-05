@@ -18,6 +18,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
+import urllib.parse
 
 
 UUID = r"[\da-fA-F]{8}-[\da-fA-F]{4}-[\da-fA-F]{4}-[\da-fA-F]{4}-[\da-fA-F]{12}"
@@ -614,8 +616,10 @@ def external_storage_rows(objects, username):
             folder = Path(os.fsdecode(mount))
             if not folder.is_absolute() or ".." in folder.parts:
                 raise ValueError("Invalid mount point")
-            # Only offer direct open under this user's standard automount roots.
-            if not url and any(root in folder.parents for root in roots):
+            # Only offer direct open under this user's standard automount roots,
+            # and never for a path with control, format (bidi) or unpaired characters.
+            safe = not any(unicodedata.category(ch)[0] == "C" for ch in str(folder))
+            if not url and safe and any(root in folder.parents for root in roots):
                 url = folder.as_uri()
         rows.append({"device": device, "label": label, "mounted": bool(points), "url": url})
     rows.sort(key=lambda row: (row["label"].casefold(), row["device"]))
@@ -633,6 +637,65 @@ def external_storage():
         return external_storage_rows(envelope["data"][0], pwd.getpwuid(os.getuid()).pw_name)
     except (OSError, ValueError, TypeError, AttributeError, KeyError, subprocess.SubprocessError) as error:
         raise BridgeError("storage-unavailable", "외부 저장 장치를 확인하지 못했습니다. 파일 관리자에서 확인하세요.") from error
+
+
+def launch_file_manager(kio_uri, gio_uri, unavailable, failed):
+    """Hand one fixed URI to the file manager; never execute the target itself."""
+    desktop = os.environ.get("XDG_CURRENT_DESKTOP", "").casefold().split(":")
+    kio = shutil.which("kioclient6") or shutil.which("kioclient")
+    gio = shutil.which("gio")
+    # On KDE use KIO; elsewhere use GIO if installed.
+    # Do not try a second launcher after a failed/possibly accepted request.
+    if kio and ("kde" in desktop or not gio):
+        command = [kio, "exec", kio_uri]
+    elif gio:
+        command = [gio, "open", gio_uri]
+    else:
+        raise BridgeError(*unavailable)
+    try:
+        # The launcher hands the URL to a file manager that outlives it. Give it
+        # no pipe of ours: an inherited one would keep this call waiting until
+        # that file manager exits, and report a folder that did open as failed.
+        subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, start_new_session=True, check=True, timeout=6)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise BridgeError(*failed) from error
+    return {"requested": True}
+
+
+def open_trash():
+    """Delegate recovery to a trash-aware file manager, never edit its contents."""
+    return launch_file_manager(
+        "trash:/", "trash:///",
+        ("trash-unavailable", "휴지통을 열 수 없습니다. 파일 관리자의 휴지통을 확인하세요."),
+        ("trash-open-failed", "휴지통 열기 요청에 실패했습니다. 파일 관리자에서 다시 시도하세요."))
+
+
+FILE_MANAGER_UNAVAILABLE = ("file-manager-unavailable", "파일 관리자를 열 수 없습니다. 기본 파일 관리자를 확인하세요.")
+
+
+def open_external_storage(device):
+    """Re-read UDisks and open one still-mounted automount folder in the file manager."""
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", device):
+        raise BridgeError("storage-device", "지원하지 않는 장치 이름입니다.")
+    row = next((row for row in external_storage()["rows"] if row["device"] == device), None)
+    folder = None
+    if row and row["url"].startswith("file:///"):
+        folder = Path(os.fsdecode(urllib.parse.unquote_to_bytes(row["url"][len("file://"):])))
+    # The mount may have gone between the listing and this request.
+    if folder is None or not os.path.ismount(folder):
+        raise BridgeError("storage-changed", "장치 상태가 바뀌었습니다. 다시 확인하세요.")
+    return launch_file_manager(row["url"], row["url"], FILE_MANAGER_UNAVAILABLE,
+                               ("storage-open-failed", "폴더를 열지 못했습니다. 파일 관리자에서 확인하세요."))
+
+
+def open_file_manager():
+    """Open the user's home folder, where the file manager offers safe removal."""
+    home = Path.home()
+    if not home.is_absolute() or not home.is_dir():
+        raise BridgeError(*FILE_MANAGER_UNAVAILABLE)
+    return launch_file_manager(home.as_uri(), home.as_uri(), FILE_MANAGER_UNAVAILABLE,
+                               ("file-manager-open-failed", "파일 관리자를 열지 못했습니다. 기본 파일 관리자를 확인하세요."))
 
 
 def desktop_shortcut(app_id):
@@ -1164,6 +1227,12 @@ def main(args):
         return home_storage()
     if args == ["external-storage"]:
         return external_storage()
+    if args == ["open-trash"]:
+        return open_trash()
+    if len(args) == 2 and args[0] == "open-external-storage":
+        return open_external_storage(args[1])
+    if args == ["open-file-manager"]:
+        return open_file_manager()
     if args == ["status"]:
         return status()
     if args and args[0] in ("status-live", "glance-live"):

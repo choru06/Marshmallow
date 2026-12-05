@@ -1,5 +1,4 @@
 pragma ComponentBehavior: Bound
-import QtCore
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -269,6 +268,7 @@ Item {
     // information always opens closed.
     property bool moreExpanded: false
     property bool infoExpanded: false
+    property bool recentFilesExpanded: false
     property var storageSpace: null
     property string storageMessage: ""
     property bool storageAccept: false
@@ -314,57 +314,66 @@ Item {
     property var externalStorage: null
     property string externalStorageMessage: ""
     property bool externalStorageAccept: false
-    property var externalStorageOpen: null
+    // "list", "open" or "manager": what the running bridge request was asked to do.
+    property string externalStorageMode: "list"
     Connections {
         target: controls
         function onInfoExpandedChanged() {
             if (controls.infoExpanded) return;
             controls.externalStorageAccept = false;
-            controls.externalStorageOpen = null;
             controls.externalStorage = null;
             controls.externalStorageMessage = "";
         }
     }
-    function refreshExternalStorage(row) {
+    function startExternalStorage(mode, args, pending) {
         if (!infoExpanded || externalStorageRequest.running) return;
-        externalStorageOpen = row || null;
+        externalStorageMode = mode;
         externalStorageAccept = true;
-        externalStorageMessage = qsTr("확인하는 중입니다.");
-        if (!externalStorageRequest.start(["python3","-B",Quickshell.shellPath("bridge.py"),"external-storage"])) {
+        externalStorageMessage = pending;
+        if (!externalStorageRequest.start(["python3","-B",Quickshell.shellPath("bridge.py")].concat(args))) {
             externalStorageAccept = false;
-            externalStorageOpen = null;
-            externalStorage = null;
-            externalStorageMessage = qsTr("외부 저장 장치를 확인하지 못했습니다. 다시 확인하세요.");
+            if (mode === "list") externalStorage = null;
+            externalStorageMessage = mode === "list" ? qsTr("외부 저장 장치를 확인하지 못했습니다. 다시 확인하세요.")
+                : qsTr("파일 관리자를 열지 못했습니다. 기본 파일 관리자를 확인하세요.");
         }
     }
+    function refreshExternalStorage() {
+        startExternalStorage("list", ["external-storage"], qsTr("확인하는 중입니다."));
+    }
+    // The bridge re-reads UDisks and only opens a folder that is still this
+    // device's automount; the shell never opens or runs the path itself.
+    function openExternalStorage(row) {
+        if (row && row.url) startExternalStorage("open", ["open-external-storage", row.device], qsTr("폴더를 여는 중입니다."));
+    }
     function openStorageManager() {
-        const home = StandardPaths.writableLocation(StandardPaths.HomeLocation).toString();
-        if (!home.startsWith("file:///") || !Qt.openUrlExternally(home))
-            externalStorageMessage = qsTr("파일 관리자를 열지 못했습니다. 기본 파일 관리자를 확인하세요.");
+        startExternalStorage("manager", ["open-file-manager"], qsTr("파일 관리자를 여는 중입니다."));
     }
     BridgeProcess {
         id: externalStorageRequest
         objectName: "externalStorageRequest"
-        timeoutMs: 6000
+        timeoutMs: 8000
         onFinished: result => {
             if (!controls.infoExpanded || !controls.externalStorageAccept) return;
             controls.externalStorageAccept = false;
-            const chosen = controls.externalStorageOpen;
-            controls.externalStorageOpen = null;
+            if (controls.externalStorageMode !== "list") {
+                if (result.ok) {
+                    controls.externalStorageMessage = "";
+                } else if (result.error === "storage-changed") {
+                    controls.externalStorage = null;
+                    controls.externalStorageMessage = qsTr("장치 상태가 바뀌었습니다. 다시 확인하세요.");
+                } else {
+                    controls.externalStorageMessage = controls.externalStorageMode === "open"
+                        ? qsTr("폴더를 열지 못했습니다. 파일 관리자에서 확인하세요.")
+                        : qsTr("파일 관리자를 열지 못했습니다. 기본 파일 관리자를 확인하세요.");
+                }
+                return;
+            }
             const checked = result.ok ? Standalone.externalStorageRows(result.value) : null;
             controls.externalStorage = checked;
             controls.externalStorageMessage = !checked
                 ? qsTr("외부 저장 장치를 확인하지 못했습니다. 다시 확인하세요.")
                 : checked.rows.length === 0 ? qsTr("표시할 이동식 파일시스템이 없습니다.")
                 : checked.truncated ? qsTr("처음 32개만 표시합니다.") : "";
-            if (chosen) {
-                const current = checked && checked.rows.find(row => row.device === chosen.device
-                    && row.label === chosen.label && row.url === chosen.url && row.mounted);
-                if (!current || !current.url)
-                    controls.externalStorageMessage = qsTr("장치 상태가 바뀌었습니다. 목록에서 다시 선택하세요.");
-                else if (!Qt.openUrlExternally(current.url))
-                    controls.externalStorageMessage = qsTr("폴더를 열지 못했습니다. 파일 관리자에서 확인하세요.");
-            }
         }
     }
     property bool diagnosticsExpanded: false
@@ -414,6 +423,7 @@ Item {
         diagnosticRows = [];
         diagnosticMessage = "";
         infoExpanded = false;
+        recentFilesExpanded = false;
         editingShortcuts = false;
         timerCard.optionsOpen = false;
     }
@@ -2017,6 +2027,24 @@ Item {
                 }
             }
 
+            DisclosureRow {
+                id: recentFilesToggle
+                objectName: "recentFilesToggle"
+                text: "최근 파일"
+                label: controls.recentFilesExpanded ? "최근 파일 접기" : "최근 파일 보기"
+                symbol: "list"
+                expanded: controls.recentFilesExpanded
+                onClicked: controls.recentFilesExpanded = !controls.recentFilesExpanded
+            }
+            Reveal {
+                expanded: controls.recentFilesExpanded
+                opener: () => { controls.recentFilesExpanded = true; }
+                RecentFilesCard {
+                    theme: controls.theme
+                    requested: controls.visible && controls.recentFilesExpanded
+                }
+            }
+
             // ── 기기 정보와 문제 해결 (closed by default) ──────────────────
             DisclosureRow {
                 id: infoToggle
@@ -2419,7 +2447,7 @@ Item {
                                     plain: true
                                     text: qsTr("폴더 열기")
                                     label: qsTr("%1 폴더 열기").arg(storageRow.modelData.label)
-                                    onClicked: controls.refreshExternalStorage(storageRow.modelData)
+                                    onClicked: controls.openExternalStorage(storageRow.modelData)
                                 }
                             }
                         }
@@ -2430,7 +2458,7 @@ Item {
                             plain: true
                             text: controls.externalStorage || controls.externalStorageMessage ? qsTr("다시 확인") : qsTr("장치 확인")
                             label: qsTr("외부 저장 장치 확인")
-                            onClicked: controls.refreshExternalStorage(null)
+                            onClicked: controls.refreshExternalStorage()
                         }
                         Text {
                             Layout.fillWidth: true
@@ -2444,6 +2472,7 @@ Item {
                             objectName: "externalStorageManager"
                             Layout.fillWidth: true
                             plain: true
+                            enabled: !externalStorageRequest.running
                             text: qsTr("파일 관리자 열기")
                             onClicked: controls.openStorageManager()
                         }

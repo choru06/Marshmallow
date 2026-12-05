@@ -132,3 +132,121 @@ test("no hardcoded switcher timing remains", () => {
     assert.doesNotMatch(native, /duration:\s*\d|Behavior on reveal|0\.94 \+/);
     assert.match(native, /Shell\.MotionTransition \{/);
 });
+
+
+// Exercise the exact production QML state functions with a minimal state
+// fixture. The QML engine and Wayland focus delivery are separate integration
+// checks; this harness tests the selection and activation decisions.
+function switcherFixture(windows, recent = []) {
+    const scope = {
+        rows: [], recent: recent.slice(), currentIndex: -1, shown: false, presentationRevision: 0,
+        holdToCommit: false, ready: true, canActivate: true,
+        monitor: {ready: true, windows: windows.slice()},
+        emptyClose: {restart() {}, stop() {}},
+        calls: [],
+        activateRequested(id) { scope.calls.push(id); },
+        get currentRow() { return this.rows[this.currentIndex] || null; }
+    };
+    const names = ["resetSession", "noteActive", "orderedRows", "sameWindow", "liveWindow",
+        "prune", "open", "step", "select", "selectRow", "commit", "hide"];
+    const functions = names.map(name => {
+        const start = native.indexOf("    function " + name + "(");
+        assert.ok(start >= 0, name);
+        const end = native.indexOf("\n    }", start);
+        assert.ok(end > start, name);
+        return native.slice(start, end + 6);
+    });
+    const actions = new Function("scope", "with (scope) {\n" + functions.join("\n")
+        + "\nreturn {" + names.join(",") + "}; }")(scope);
+    return {scope, ...actions};
+}
+
+const firstWindow = {id: "a", appId: "mail", active: true};
+const secondWindow = {id: "b", appId: "browser", active: false};
+const thirdWindow = {id: "c", appId: "editor", active: false};
+
+test("Alt+Tab keeps MRU order and chooses the first available window if none is active", () => {
+    const f = switcherFixture([secondWindow, firstWindow, thirdWindow], ["c", "b"]);
+    f.open(false, true);
+    assert.deepEqual(f.scope.rows.map(r => r.id), ["a", "c", "b"]);
+    assert.equal(f.scope.currentRow.id, "c");
+    f.scope.monitor.windows = [{...firstWindow, active: false}, secondWindow, thirdWindow];
+    f.open(false, true);
+    assert.equal(f.scope.currentRow.id, "a");
+    f.open(true, true);
+    assert.equal(f.scope.currentRow.id, "b");
+});
+
+test("closing the selected window never activates its neighbor on release", () => {
+    const f = switcherFixture([firstWindow, secondWindow, thirdWindow]);
+    f.open(false, true);
+    const removed = f.scope.currentRow;
+    f.scope.monitor.windows = [firstWindow, thirdWindow];
+    f.prune();
+    assert.equal(f.scope.currentIndex, -1);
+    assert.equal(f.selectRow(removed), false);
+    assert.equal(f.commit(), "empty");
+    assert.deepEqual(f.scope.calls, []);
+});
+
+test("after removal only deliberate navigation selects a new target", () => {
+    for (const delta of [1, -1]) {
+        const f = switcherFixture([firstWindow, secondWindow, thirdWindow]);
+        f.open(false, true);
+        f.scope.monitor.windows = [firstWindow, thirdWindow];
+        f.prune();
+        f.step(delta);
+        assert.equal(f.scope.currentRow.id, delta === 1 ? "a" : "c");
+        assert.equal(f.commit(), "activated");
+        assert.deepEqual(f.scope.calls, delta === 1 ? [] : ["c"]);
+    }
+});
+
+test("commit uses current focus, not the active flag captured when opening", () => {
+    const f = switcherFixture([firstWindow, secondWindow]);
+    f.open(false, true);
+    f.select(0);
+    f.scope.monitor.windows = [{...firstWindow, active: false}, {...secondWindow, active: true}];
+    assert.equal(f.commit(), "activated");
+    assert.deepEqual(f.scope.calls, ["a"]);
+    f.open(false, true);
+    f.select(f.scope.rows.findIndex(r => r.id === "a"));
+    f.scope.monitor.windows = [firstWindow, secondWindow];
+    assert.equal(f.commit(), "activated");
+    assert.deepEqual(f.scope.calls, ["a"], "no redundant activation");
+});
+
+test("stale ids, replaced apps and revoked capability cannot commit", () => {
+    for (const replacement of [[], [{...secondWindow, appId:"other"}]]) {
+        const f = switcherFixture([firstWindow, secondWindow]);
+        f.open(false, true);
+        f.scope.monitor.windows = replacement;
+        assert.equal(f.commit(), "cancelled");
+        assert.deepEqual(f.scope.calls, []);
+    }
+    const f = switcherFixture([firstWindow, secondWindow]);
+    f.open(false, true);
+    f.scope.canActivate = false;
+    assert.equal(f.commit(), "cancelled");
+    assert.deepEqual(f.scope.calls, []);
+    f.open(false, true);
+    assert.equal(f.scope.rows.length, 0);
+});
+
+test("session invalidation clears MRU, cancels the held shortcut and rejects old card objects", () => {
+    const f = switcherFixture([firstWindow, secondWindow], ["b"]);
+    f.open(false, true);
+    const oldCard = f.scope.currentRow;
+    f.resetSession();
+    assert.deepEqual(f.scope.recent, []);
+    assert.equal(f.scope.shown, false);
+    assert.equal(f.scope.holdToCommit, false);
+    assert.equal(f.commit(), "closed");
+    f.open(false, true);
+    assert.equal(f.selectRow(oldCard), false);
+    assert.equal(f.selectRow({...f.scope.currentRow}), true, "QML may expose a copied modelData object");
+    assert.equal(f.commit(), "activated");
+    assert.deepEqual(f.scope.calls, ["b"]);
+    for (const hook of ["Monitor", "Ready", "SessionEpoch", "CanActivate"])
+        assert.match(native, new RegExp("on" + hook + "Changed: [^\\n]*resetSession\\("));
+});

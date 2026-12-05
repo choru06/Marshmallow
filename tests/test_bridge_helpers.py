@@ -110,6 +110,84 @@ class BridgeHelperTests(unittest.TestCase):
         objects[prefix+"sdb1"] = block("Bad", [[1,2]])
         with self.assertRaises(ValueError):
             bridge.external_storage_rows(objects,"test")
+        # A mount path with a bidi override or control character is listed but never opened.
+        for odd in ("/run/media/test/\u202eUSB", "/run/media/test/a\nb"):
+            odd_rows = bridge.external_storage_rows({drive_path:objects[drive_path],
+                prefix+"sdc1":block("Odd",[mount(odd)])},"test")["rows"]
+            self.assertEqual(odd_rows[0]["url"],"")
+            self.assertTrue(odd_rows[0]["mounted"])
+
+    def test_external_storage_open_rechecks_mount_and_only_hands_off_to_file_manager(self):
+        spec = importlib.util.spec_from_file_location("bridge_external_open", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        listing = {"rows":[{"device":"sdb1","label":"USB","mounted":True,"url":"file:///run/media/test/USB%20%231"},
+                           {"device":"sdb2","label":"Other","mounted":True,"url":""}],"truncated":False}
+        tools = {"gio":"/usr/bin/gio","kioclient6":None,"kioclient":None}
+        with patch.object(bridge,"external_storage",return_value=listing), \
+             patch.object(bridge.shutil,"which",side_effect=tools.get), \
+             patch.dict(os.environ,{"XDG_CURRENT_DESKTOP":"niri"}), \
+             patch.object(bridge.os.path,"ismount",return_value=True) as ismount, \
+             patch.object(bridge.subprocess,"run") as run:
+            self.assertEqual(bridge.main(["open-external-storage","sdb1"]),{"requested":True})
+            ismount.assert_called_once_with(Path("/run/media/test/USB #1"))
+            command, = run.call_args.args
+            self.assertEqual(command,["/usr/bin/gio","open","file:///run/media/test/USB%20%231"])
+            self.assertTrue(run.call_args.kwargs["start_new_session"])
+            for stream in ("stdin","stdout","stderr"):
+                self.assertIs(run.call_args.kwargs[stream],subprocess.DEVNULL)
+            run.reset_mock()
+            for device in ("sdb2","sdb9"):
+                with self.assertRaises(bridge.BridgeError) as caught:
+                    bridge.main(["open-external-storage",device])
+                self.assertEqual(caught.exception.code,"storage-changed")
+            ismount.return_value = False
+            with self.assertRaises(bridge.BridgeError) as caught:
+                bridge.main(["open-external-storage","sdb1"])
+            self.assertEqual(caught.exception.code,"storage-changed")
+            with self.assertRaises(bridge.BridgeError) as caught:
+                bridge.main(["open-external-storage","../sdb1"])
+            self.assertEqual(caught.exception.code,"storage-device")
+            run.assert_not_called()
+        reply, calls = self.bridge({"busctl":"exit 1","gio":"exit 0"},"open-external-storage","sdb1")
+        self.assertEqual(reply["error"],"storage-unavailable")
+        self.assertEqual(calls,["busctl --system --auto-start=no --json=short call org.freedesktop.UDisks2 "
+                                "/org/freedesktop/UDisks2 org.freedesktop.DBus.ObjectManager GetManagedObjects"])
+        # The home hand-off uses the same detached launcher and never waits on the file manager.
+        started = time.monotonic()
+        reply, calls = self.bridge({"gio":"/bin/sleep 9 &\nexit 0"},"open-file-manager",env={"XDG_CURRENT_DESKTOP":"niri"})
+        self.assertTrue(reply["ok"],reply)
+        self.assertLess(time.monotonic()-started,5)
+        self.assertEqual(len(calls),1)
+        self.assertTrue(calls[0].startswith("gio open file:///"),calls)
+        reply, calls = self.bridge({},"open-file-manager")
+        self.assertEqual(reply["error"],"file-manager-unavailable")
+
+    def test_trash_open_uses_only_fixed_virtual_location_and_no_fallback(self):
+        for desktop, tools, expected in (
+                ("KDE", {"kioclient6":"exit 0","gio":"exit 99"}, "kioclient6 exec trash:/"),
+                ("KDE", {"kioclient":"exit 0"}, "kioclient exec trash:/"),
+                ("GNOME", {"kioclient":"exit 99","gio":"exit 0"}, "gio open trash:///"),
+                ("niri", {"kioclient":"exit 0"}, "kioclient exec trash:/")):
+            reply, calls = self.bridge(tools,"open-trash",env={"XDG_CURRENT_DESKTOP":desktop})
+            self.assertTrue(reply["ok"],reply)
+            self.assertEqual(reply["value"],{"requested":True})
+            self.assertEqual(calls,[expected])
+        reply, calls = self.bridge({"kioclient6":"exit 1","gio":"exit 0"},"open-trash",
+                                   env={"XDG_CURRENT_DESKTOP":"KDE"})
+        self.assertEqual(reply["error"],"trash-open-failed")
+        self.assertEqual(calls,["kioclient6 exec trash:/"])
+        # A file manager that outlives the launcher must not hold the reply.
+        started = time.monotonic()
+        reply, calls = self.bridge({"gio":"/bin/sleep 9 &\nexit 0"},"open-trash",env={"XDG_CURRENT_DESKTOP":"niri"})
+        self.assertTrue(reply["ok"],reply)
+        self.assertLess(time.monotonic()-started,5)
+        reply, calls = self.bridge({},"open-trash")
+        self.assertEqual(reply["error"],"trash-unavailable")
+        self.assertEqual(calls,[])
+        reply, calls = self.bridge({"gio":"exit 0"},"open-trash","/etc/passwd")
+        self.assertFalse(reply["ok"])
+        self.assertEqual(calls,[])
 
     def test_slow_tools_are_probed_side_by_side(self):
         # Two tools that each take 3 s: sequential probing took 6 s or more.

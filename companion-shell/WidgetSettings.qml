@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import "CivilDate.js" as CivilDate
+import "templates" as Templates
 
 ColumnLayout {
     id: settings
@@ -125,7 +126,76 @@ ColumnLayout {
     Component {
         id: habitFields
         ColumnLayout {
+            id: habit
             spacing: 4
+            readonly property int count: settings.options.habitCount
+            readonly property string title: settings.options.habitTitle
+            readonly property int goal: settings.options.habitGoal
+            readonly property bool writable: settings.theme.settingsWritable !== false
+            property var resetTarget: null
+            property bool resetPending: false
+            property string resetStatus: ""
+            property bool resetFailed: false
+
+            function targetMatches() {
+                return !!resetTarget && writable && count > 0 && resetTarget.count === count
+                    && resetTarget.title === title && resetTarget.goal === goal;
+            }
+            function checkConfirmation() {
+                if (resetBar && resetBar.confirming && !targetMatches()) resetBar.cancelConfirmation();
+            }
+            onCountChanged: {
+                checkConfirmation();
+                if (!resetPending && !resetFailed && count > 0) resetStatus = "";
+            }
+            onTitleChanged: checkConfirmation()
+            onGoalChanged: checkConfirmation()
+            onWritableChanged: checkConfirmation()
+            function askReset() {
+                if (!writable || count <= 0 || resetPending) return;
+                resetTarget = {count: count, title: title, goal: goal};
+                resetBar.ask(resetButton);
+            }
+            function failReset() {
+                resetPending = false;
+                resetFailed = true;
+                resetStatus = "횟수를 저장하지 못했습니다. 다시 시도하세요.";
+                if (resetButton.enabled && (goalField.activeFocus || resetButton.activeFocus))
+                    resetButton.forceActiveFocus(Qt.TabFocusReason);
+            }
+            function finishReset() {
+                if (!resetPending || settings.theme.optionsSaving === true) return;
+                resetPending = false;
+                resetFailed = false;
+                resetStatus = settings.theme.habitCount === 0 && count === 0
+                    ? "횟수를 초기화했습니다." : "";
+            }
+            function resetCount() {
+                if (!targetMatches()) { resetTarget = null; return; }
+                resetTarget = null;
+                resetPending = true;
+                resetFailed = false;
+                resetStatus = "저장 중…";
+                if (settings.theme.setOption("habitCount", 0) === false) {
+                    failReset();
+                    return;
+                }
+                // The reset control becomes disabled at zero. Keep keyboard
+                // focus in this section, not on a vanished action.
+                if (count === 0 && (resetButton.activeFocus || !resetButton.enabled))
+                    goalField.forceActiveFocus(Qt.TabFocusReason);
+                finishReset();
+            }
+            Connections {
+                target: settings.theme
+                ignoreUnknownSignals: true
+                function onOptionsSaved(snapshot) {
+                    if (habit.resetPending) Qt.callLater(habit.finishReset);
+                }
+                function onOptionsSaveFailed() {
+                    if (habit.resetPending) habit.failReset();
+                }
+            }
             Caption { text: "습관 이름" }
             OptionField {
                 objectName: "widgetHabitTitle"
@@ -153,6 +223,33 @@ ColumnLayout {
                 text: "목표 횟수를 1~99 사이로 입력해 주세요."
                 color: settings.theme.berry
                 Accessible.role: Accessible.AlertMessage
+            }
+            Templates.InlineConfirmBar {
+                id: resetBar
+                objectName: "widgetHabitResetConfirmation"
+                theme: settings.theme
+                message: habit.resetTarget ? habit.resetTarget.count + "회를 0회로 초기화합니다. 이름과 목표는 유지합니다." : ""
+                confirmText: "초기화"
+                onConfirmed: habit.resetCount()
+                onCanceled: habit.resetTarget = null
+                TouchButton {
+                    id: resetButton
+                    objectName: "widgetHabitReset"
+                    theme: settings.theme
+                    Layout.fillWidth: true
+                    plain: true
+                    text: "횟수 초기화"
+                    label: "습관 실천 횟수 초기화"
+                    enabled: habit.writable && habit.count > 0 && !habit.resetPending
+                    onClicked: habit.askReset()
+                }
+            }
+            Caption {
+                objectName: "widgetHabitResetStatus"
+                visible: text !== ""
+                text: habit.resetStatus
+                color: habit.resetFailed ? settings.theme.berry : settings.theme.secondary
+                Accessible.role: habit.resetFailed ? Accessible.AlertMessage : Accessible.StaticText
             }
         }
     }

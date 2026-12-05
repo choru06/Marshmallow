@@ -714,9 +714,27 @@ Item {
             compare(findChild(controls,"externalStorageState-1").text,"마운트되지 않음");
             verify(!findChild(controls,"externalStorageOpen-1").visible);
             verify(refresh.width >= 48 && refresh.height >= 48);
+            // Opening goes through the bridge, which re-checks the mount and
+            // hands it to the file manager; the shell never opens the URL itself.
             activate("externalStorageOpen-0");
-            finishRequest(request,{rows:[],truncated:false});
+            compare(findChild(request,"bridgeWorker").command.slice(-2),["open-external-storage","sdb1"]);
+            verify(!findChild(controls,"externalStorageManager").enabled);
+            finishRequest(request,{requested:true});
+            compare(controls.externalStorage.rows.length,2);
+            compare(controls.externalStorageMessage,"");
+            activate("externalStorageOpen-0");
+            const worker = findChild(request,"bridgeWorker");
+            worker.stdout.text = JSON.stringify({ok:false,error:"storage-changed",message:"x"});
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(1,0);
+            tryVerify(() => !request.running);
+            compare(controls.externalStorage,null);
             verify(controls.externalStorageMessage.includes("상태가 바뀌었습니다"));
+            activate("externalStorageManager");
+            compare(findChild(request,"bridgeWorker").command.slice(-1),["open-file-manager"]);
+            finishRequest(request,{requested:true});
+            compare(controls.externalStorageMessage,"");
             activate("externalStorageRefresh");
             controls.infoExpanded = false;
             controls.infoExpanded = true;
