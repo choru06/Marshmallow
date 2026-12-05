@@ -36,8 +36,9 @@ Hyprland 세션에서 (설치나 세션 종료 없이):
     sh companion-shell/standalone/start.sh --run
 
 --check는 소켓 메타데이터와 명령 유무만 확인하며 서비스나 셸을 시작하지 않는다.
---probe는 IPC를 최대 20초 동안 실제 구독/조회하며 창 제목 없이 capability와 개수만 출력한다.
-빌드 경로의 데몬을 우선 감지하고, 기존 Plasma 실행 경로는 그대로 유지한다.
+--probe는 IPC를 최대 20초 동안 실제 구독/조회하며 창 제목 없이 capability와 개수만 JSON Lines로 stdout에 출력한다. 진단 안내는 stderr로 보내며 데몬의 종료 코드를 전달한다.
+창 IPC 진단에는 Quickshell, Python, busctl 및 KWin 세션 D-Bus 주소를 요구하지 않는다. --check와 --run은 기존 셸 실행 전제 조건을 유지한다.
+데몬 탐색 순서는 명시적 MARSHMALLOW_DAEMON, 설치본 companion-shell/bin/marshmallow-daemon, 소스 빌드 경로, PATH 순이다. 기존 Plasma 실행 경로는 그대로 유지한다.
 별도 설치 또는 로그인 세션 구성 없이 현재 compositor 안에서만 실행한다.
 
 MARSHMALLOW_DAEMON으로 실행 파일 경로를 지정한다 (또는 PATH에 marshmallow-daemon을 설치한다).
@@ -61,6 +62,7 @@ UI 연결 시 실패/종료에서 스냅샷을 폐기한다.
     cargo test --locked --manifest-path companion-shell/standalone/rust/Cargo.toml --target-dir build/standalone-rust
     node --test tests/test_standalone_logic.js
     python3 -B tests/test_window_state_feed.py
+    python3 -B tests/test_standalone_start.py
     python3 -B tests/test_ci_coverage.py
 
 실제 Hyprland에서 창 열기/닫기, 포커스 변경, 작업공간 이동, 모니터 연결,
