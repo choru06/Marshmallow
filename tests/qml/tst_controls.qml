@@ -965,12 +965,12 @@ Item {
             scene.standaloneMode = true;
             controls.infoExpanded = true;
             const preview = findChild(controls,"displayPreview");
-            const ready = {canApply:true, outputs:[{name:"DP-1", rotation:"normal", scale:1}]};
+            const ready = {canApply:true, expectedState:"a".repeat(64), outputs:[{name:"DP-1", rotation:"normal", scale:1}]};
             finishRequest(preview, ready);
             const worker = findChild(controls,"displayApply");
             for (const keep of [true,false]) {
                 controls.changeDisplay("--rotation", "90");
-                compare(worker.command.slice(-6), ["--apply","--gui-confirm","--output","DP-1","--rotation","90"]);
+                compare(worker.command.slice(-8), ["--expected-state",ready.expectedState,"--apply","--gui-confirm","--output","DP-1","--rotation","90"]);
                 worker.stdout.read(JSON.stringify({event:"pending",seconds:15,output:"DP-1",transform:"90",scale:1}));
                 compare(controls.remainingSeconds,15);
                 if (keep) controls.answerDisplay(true);
@@ -984,6 +984,56 @@ Item {
                     finishRequest(preview, ready);
                 }
             }
+        }
+        function test_display_closed_request_cannot_reopen_confirmation() {
+            scene.standaloneMode = true;
+            controls.infoExpanded = true;
+            const preview = findChild(controls,"displayPreview");
+            const ready = {canApply:true, expectedState:"b".repeat(64), outputs:[{name:"DP-1",rotation:"normal",scale:1}]};
+            finishRequest(preview, ready);
+            const worker = findChild(controls,"displayApply");
+            const before = worker.writes.length;
+            verify(controls.changeDisplay("--rotation","90"));
+            controls.infoExpanded = false;
+            controls.infoExpanded = true;
+            worker.stdout.read(JSON.stringify({event:"pending",seconds:15,output:"DP-1",transform:"90",scale:1}));
+            compare(controls.remainingSeconds,0);
+            verify(!controls.answerDisplay(true));
+            compare(worker.writes.slice(before),["REVERT\n"]);
+            worker.stdout.read(JSON.stringify({event:"reverted"}));
+            worker.running = false;
+            worker.exited(0,0);
+            tryVerify(() => preview.running);
+            finishRequest(preview, ready);
+            verify(controls.changeDisplay("--scale",1.25));
+            worker.stdout.read(JSON.stringify({event:"pending",seconds:15,output:"OTHER",transform:"normal",scale:1.25}));
+            compare(controls.remainingSeconds,0);
+            compare(worker.writes[worker.writes.length-1],"REVERT\n");
+            worker.running = false;
+            worker.exited(1,0);
+            tryVerify(() => preview.running);
+            finishRequest(preview,ready);
+        }
+        function test_display_preview_from_closed_panel_is_discarded() {
+            scene.standaloneMode = true;
+            controls.infoExpanded = true;
+            const preview = findChild(controls,"displayPreview");
+            controls.infoExpanded = false;
+            controls.infoExpanded = true;
+            const row = {name:"DP-1",rotation:"normal",scale:1};
+            finishRequest(preview,{canApply:true,expectedState:"a".repeat(64),outputs:[row]});
+            compare(controls.editableOutput,null);
+            tryVerify(() => preview.running);
+            finishRequest(preview,{canApply:true,expectedState:"b".repeat(64),outputs:[row]});
+            compare(controls.displayExpectedState,"b".repeat(64));
+            verify(controls.changeDisplay("--rotation","90"));
+            const worker = findChild(controls,"displayApply");
+            worker.stdout.read(JSON.stringify({event:"stale"}));
+            worker.running = false;
+            worker.exited(1,0);
+            verify(controls.displayMessage.includes("바뀌었습니다"));
+            tryVerify(() => preview.running);
+            finishRequest(preview,{canApply:true,expectedState:"c".repeat(64),outputs:[row]});
         }
         function test_suspend_requires_fresh_confirmation_and_capability() {
             scene.standaloneMode=true;

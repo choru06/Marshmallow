@@ -178,19 +178,31 @@ Item {
 
     readonly property bool displayOpen: standaloneVisible && infoExpanded
     readonly property string displayNames: JSON.stringify(displayLayout.map(row => row.name))
-    onDisplayNamesChanged: if (displayOpen) refreshDisplay()
+    onDisplayNamesChanged: {
+        displayPreviewEpoch++;
+        if (displayApply.running) answerDisplay(false);
+        if (displayOpen) refreshDisplay();
+    }
     property var editableOutput: null
+    property string displayExpectedState: ""
+    property int displayPreviewEpoch: 0
+    property var displayRequest: null
+    property bool displayDecisionSent: false
+    property bool displayStale: false
     property string displayMessage: ""
     property int remainingSeconds: 0
     property double confirmationEnd: 0
     readonly property var outputCommand: ["python3","-B",Quickshell.shellPath("standalone/outputctl.py")]
     function refreshDisplay() {
         editableOutput = null;
-        if (!displayOpen || displayApply.running || displayPreview.running) return;
-        displayPreview.names = displayNames;
-        displayPreview.start(outputCommand.concat(["--preview"]));
+        displayExpectedState = "";
+        if (!displayOpen || displayRequest !== null || displayApply.running || displayPreview.running) return;
+        displayPreview.epoch = displayPreviewEpoch;
+        if (!displayPreview.start(outputCommand.concat(["--preview"])))
+            displayMessage = qsTr("화면 설정을 확인하지 못했습니다. 다시 열어 주세요.");
     }
     onDisplayOpenChanged: {
+        displayPreviewEpoch++;
         displayMessage = "";
         if (!displayOpen && displayApply.running) answerDisplay(false);
         refreshDisplay();
@@ -198,28 +210,66 @@ Item {
     BridgeProcess {
         id: displayPreview
         objectName: "displayPreview"
-        property string names: ""
+        property int epoch: -1
         onFinished: result => {
             if (!controls.displayOpen) return;
-            if (names !== controls.displayNames) {
+            if (epoch !== controls.displayPreviewEpoch) {
                 Qt.callLater(controls.refreshDisplay);
                 return;
             }
             const value = result.ok && result.value;
-            controls.editableOutput = value && value.canApply === true && Array.isArray(value.outputs) && value.outputs.length === 1 ? value.outputs[0] : null;
-            if (!controls.editableOutput) controls.displayMessage = (value && value.reason) || qsTr("화면 변경 기능을 확인할 수 없습니다.");
+            const row = value && value.canApply === true && Array.isArray(value.outputs) && value.outputs.length === 1 ? value.outputs[0] : null;
+            const valid = row && typeof row.name === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(row.name)
+                && typeof row.scale === "number" && Number.isFinite(row.scale) && row.scale >= 0.5 && row.scale <= 4
+                && ["normal", "90", "180", "270"].includes(row.rotation)
+                && typeof value.expectedState === "string" && /^[a-f0-9]{64}$/.test(value.expectedState);
+            controls.editableOutput = valid ? row : null;
+            controls.displayExpectedState = valid ? value.expectedState : "";
+            if (!valid) controls.displayMessage = (value && value.reason) || qsTr("화면 변경 기능을 확인할 수 없습니다.");
         }
     }
     function changeDisplay(option, value) {
-        if (!displayOpen || !editableOutput || displayApply.running) return;
+        if (!displayOpen || !editableOutput || !displayExpectedState || displayApply.running || displayRequest !== null) return false;
+        if (option === "--rotation" ? !["normal","90","180","270"].includes(value)
+                : option !== "--scale" || ![1,1.25,1.5,1.75,2,2.5,3].includes(value)) return false;
         displayMessage = "";
-        displayApply.command = outputCommand.concat(["--apply","--gui-confirm","--output",editableOutput.name,option,String(value)]);
+        displayStale = false;
+        displayDecisionSent = false;
+        confirmationEnd = 0;
+        remainingSeconds = 0;
+        displayRequest = {output: editableOutput.name,
+            scale: option === "--scale" ? value : editableOutput.scale,
+            rotation: option === "--rotation" ? value : editableOutput.rotation};
+        displayApply.command = outputCommand.concat(["--expected-state",displayExpectedState,
+            "--apply","--gui-confirm","--output",editableOutput.name,option,String(value)]);
         displayApply.running = true;
+        displayLaunchCheck.restart();
+        return true;
     }
     function answerDisplay(keep) {
-        if (!displayApply.running || (keep && (!remainingSeconds || Date.now() >= confirmationEnd))) return;
-        displayApply.write(keep ? "KEEP\n" : "REVERT\n");
+        if (!displayApply.running || !displayRequest || displayDecisionSent
+                || (keep && (!displayOpen || !remainingSeconds || Date.now() >= confirmationEnd))) return false;
+        // Latch before writing: a late pending event cannot reopen confirmation
+        // after the sheet closed or after the first decision was sent.
+        displayDecisionSent = true;
         remainingSeconds = 0;
+        try { displayApply.write(keep ? "KEEP\n" : "REVERT\n"); }
+        catch (_) { displayMessage = qsTr("확인 요청을 전달하지 못했습니다. 자동 복구를 기다려 주세요."); }
+        return true;
+    }
+    function finishDisplay(code, status) {
+        displayLaunchCheck.stop();
+        remainingSeconds = 0;
+        displayRequest = null;
+        displayDecisionSent = true;
+        if (!displayStale && (code !== 0 || status !== 0))
+            displayMessage = qsTr("화면 변경에 실패했습니다. 현재 설정을 확인하세요.");
+        Qt.callLater(refreshDisplay);
+    }
+    Timer {
+        id: displayLaunchCheck
+        interval: 1000
+        onTriggered: if (controls.displayRequest !== null && !displayApply.running) controls.finishDisplay(-1, 0)
     }
     Process {
         id: displayApply
@@ -229,22 +279,34 @@ Item {
             onRead: line => {
                 let event;
                 try { event = JSON.parse(line); } catch (_) { return; }
-                if (event.event === "pending" && event.seconds === 15) {
-                    if (!controls.displayOpen) { controls.answerDisplay(false); return; }
+                if (!event || !controls.displayRequest) return;
+                if (event.event === "pending") {
+                    if (controls.displayDecisionSent || controls.confirmationEnd !== 0) return;
+                    const request = controls.displayRequest;
+                    if (!controls.displayOpen || event.seconds !== 15 || event.output !== request.output
+                            || event.transform !== request.rotation || event.scale !== request.scale) {
+                        controls.answerDisplay(false);
+                        return;
+                    }
                     controls.confirmationEnd = Date.now() + event.seconds * 1000;
                     controls.remainingSeconds = event.seconds;
-                    Qt.callLater(() => controls.revealItem(displayDecision));
+                    Qt.callLater(() => {
+                        if (controls.displayOpen && controls.remainingSeconds > 0 && !controls.displayDecisionSent)
+                            controls.revealItem(displayDecision);
+                    });
+                } else if (event.event === "stale") {
+                    controls.displayStale = true;
+                    controls.remainingSeconds = 0;
+                    controls.displayDecisionSent = true;
+                    controls.displayMessage = qsTr("화면 설정이 바뀌었습니다. 갱신된 값에서 다시 선택하세요.");
                 } else if (event.event === "kept" || event.event === "reverted") {
                     controls.remainingSeconds = 0;
+                    controls.displayDecisionSent = true;
                     controls.displayMessage = event.event === "kept" ? qsTr("변경을 유지했습니다.") : qsTr("이전 설정으로 되돌렸습니다.");
                 }
             }
         }
-        onExited: (code, status) => {
-            controls.remainingSeconds = 0;
-            if (code !== 0 || status !== 0) controls.displayMessage = qsTr("화면 변경에 실패했습니다. 현재 설정을 확인하세요.");
-            Qt.callLater(controls.refreshDisplay);
-        }
+        onExited: (code, status) => controls.finishDisplay(code, status)
     }
     Timer {
         interval: 200
@@ -2503,7 +2565,7 @@ Item {
                     ColumnLayout {
                         Layout.fillWidth: true
                         visible: !!controls.editableOutput
-                        enabled: !displayApply.running
+                        enabled: !displayApply.running && controls.displayRequest === null
                         RowLayout {
                             Layout.fillWidth: true
                             Repeater {
