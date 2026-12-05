@@ -490,6 +490,45 @@ Item {
             theme.queuedHabitCount = 99;
             verify(!plus.enabled);
         }
+        function test_habit_count_save_feedback_and_retry() {
+            showCards(["habit"]);
+            const card = findChild(board, "widget-habit");
+            const plus = findChild(card, "widgetHabitPlus");
+            const minus = findChild(card, "widgetHabitMinus");
+            const count = findChild(card, "widgetHabitCount");
+            const status = findChild(card, "widgetHabitSaveStatus");
+            verify(!status.visible);
+            theme.holdHabitWrites = true;
+            plus.clicked();
+            plus.clicked();
+            compare(count.text, "2 / 2");
+            compare(status.text, "횟수 저장 중…");
+            verify(plus.enabled && minus.enabled);
+            // An older acknowledged snapshot must not clear the latest request.
+            theme.habitCount = 1;
+            theme.optionsSaved({habitCount: 1});
+            compare(status.text, "횟수 저장 중…");
+            theme.finishHabitWrite(false);
+            compare(count.text, "1 / 2");
+            verify(status.text.includes("저장하지 못했습니다"));
+            plus.clicked();
+            compare(status.text, "횟수 저장 중…");
+            theme.finishHabitWrite(true);
+            compare(count.text, "2 / 2");
+            verify(!status.visible);
+            // An unrelated failure cannot be presented as this card's failure.
+            theme.optionsSaveFailed();
+            verify(!status.visible);
+            theme.refuseHabitWrite = true;
+            minus.clicked();
+            compare(count.text, "2 / 2");
+            verify(status.text.includes("저장하지 못했습니다"));
+            theme.refuseHabitWrite = false;
+            theme.holdHabitWrites = false;
+            minus.clicked();
+            compare(count.text, "1 / 2");
+            verify(!status.visible);
+        }
         function test_habit_reset_shortcut_and_safe_confirmation() {
             theme.habitCount = 12;
             showCards(["habit"]);
