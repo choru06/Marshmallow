@@ -21,7 +21,6 @@ Item {
             property var server: null
             property bool tracked: false
             property bool resident: false
-            property bool transient: false
             property int urgency: 1
             property string appName: "메신저"
             property string summary: "새 메시지 3개"
