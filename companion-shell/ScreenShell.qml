@@ -509,7 +509,7 @@ Scope {
         if(!launchAnchorAvailable || !source || !source.visible || !id || row.running
             || Motion.launchAnchorDecision({id:id,until:Date.now()+5000},runningCounts,Date.now(),true)!=="wait")
             return;
-        pendingLaunchAnchor={id:id,until:Date.now()+5000,source:source,monitor:taskMonitor,
+        pendingLaunchAnchor={id:id,desktopId:String(row.entry.id),until:Date.now()+5000,source:source,monitor:taskMonitor,
             output:[outputRect.x,outputRect.y,outputRect.width,outputRect.height]};
         launchAnchorExpiry.restart();
     }
@@ -579,7 +579,7 @@ Scope {
         const id = String(appId || "").toLowerCase();
         if (!id || appIsRunning(id)) return false;
         const label = String(name || appId);
-        pendingLaunch = {id: id, name: label, retry: retry || null,
+        pendingLaunch = {id: id, desktopId: String(appId), name: label, retry: retry || null,
                          notice: quotedAppName(label) + " 여는 중…"};
         showNotice(pendingLaunch.notice);
         launchFeedback.interval = Math.max(1000, launchFeedbackTimeout);
@@ -595,10 +595,11 @@ Scope {
     // A queued App Lab request can finish after the user has started a
     // different app. Never clear that newer app's geometry or feedback.
     function handleLaunchFailure(appId, appName, message) {
-        const id = String(appId || "").toLowerCase();
-        if (!id) return;
-        if (pendingLaunchAnchor && pendingLaunchAnchor.id === Motion.launchAnchorId(id)) clearLaunchAnchor();
-        const request = pendingLaunch && pendingLaunch.id === id ? pendingLaunch : null;
+        const desktopId = String(appId || "");
+        if (!desktopId) return;
+        const id = desktopId.toLowerCase();
+        if (pendingLaunchAnchor && pendingLaunchAnchor.desktopId === desktopId) clearLaunchAnchor();
+        const request = pendingLaunch && pendingLaunch.desktopId === desktopId ? pendingLaunch : null;
         if (request) cancelLaunchFeedback();
         const label = String(appName || appId);
         const detail = quotedAppName(label) + ": " + String(message || qsTr("앱을 열지 못했습니다."));
@@ -621,7 +622,7 @@ Scope {
         const entry = request.retry && request.retry.id ? request.retry : (Artwork.AppIcons.entries || {})[request.id];
         if (!entry) return;
         dismissDock();
-        trackLaunch(request.id, request.name, request.retry);
+        trackLaunch(entry.id, request.name, request.retry);
         pinnedLauncher.launch(entry, scene.theme.styleApps, scene.theme.flavour);
     }
     Timer {
