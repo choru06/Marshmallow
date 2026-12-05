@@ -32,6 +32,44 @@ SWITCHERS = (("switcher", "super", False), ("switcher_alt", "alt", False),
              ("switcher_back", "super", True), ("switcher_alt_back", "alt", True))
 
 
+
+# Keep custom bindings in a small grammar shared by all generated backends.
+# The existing gesture, switcher, tap-Super and capture bindings stay reserved.
+def shortcut_map(overrides=()):
+    defaults = {slug: "Super+" + key for key, slug, _ in SHORTCUTS}
+    allowed_plain = set(defaults.values())
+    result = dict(defaults)
+    seen = set()
+    for item in overrides:
+        if not isinstance(item, str) or "=" not in item:
+            raise ValueError("Use --shortcut action=Super+Ctrl+K")
+        slug, chord = item.split("=", 1)
+        if slug not in defaults or slug in seen:
+            raise ValueError("Unknown or repeated shortcut action: " + slug)
+        parts = chord.strip().split("+")
+        normalized = "+".join({"super": "Super", "ctrl": "Ctrl"}.get(p.lower(), p.upper()) for p in parts)
+        if normalized not in allowed_plain and not re.fullmatch(r"Super\+Ctrl\+[A-Z]", normalized):
+            raise ValueError("Use an existing Super+letter chord or Super+Ctrl+A-Z")
+        result[slug] = normalized
+        seen.add(slug)
+    if len(set(result.values())) != len(result):
+        raise ValueError("Shortcut collision: each action needs a different chord")
+    return result
+
+
+def render_shortcut(chord, backend, hypr_format="lua"):
+    key = chord[-1]
+    ctrl = "+Ctrl+" in chord
+    if backend == "wayfire":
+        return "<super> " + ("<ctrl> " if ctrl else "") + "KEY_" + key
+    if backend == "labwc":
+        return "W-" + ("C-" if ctrl else "") + key.lower()
+    if backend == "hyprland":
+        if hypr_format == "lua":
+            return "SUPER + " + ("CTRL + " if ctrl else "") + key
+        return "SUPER" + (" CTRL" if ctrl else "") + ", " + key
+    return chord
+
 def safe_path(path):
     value = str(path)
     if not SAFE_PATH.fullmatch(value) or ".." in path.parts:
@@ -39,7 +77,10 @@ def safe_path(path):
     return value
 
 
-def configs(backend, profile, shell, gesture, hypr_format):
+def configs(backend, profile, shell, gesture, hypr_format, *, shortcuts=()):
+    keymap = shortcut_map(shortcuts)
+    if backend == "kwin" and shortcuts:
+        raise ValueError("KWin custom shortcuts are not generated")
     if backend == "kwin":
         # The running KWin process starts the session application. Keep KWin
         # config separate; access to restricted Wayland globals remains policy.
@@ -49,7 +90,7 @@ def configs(backend, profile, shell, gesture, hypr_format):
     capture = [*ipc, "capture"]
     switch_args = {name: [*ipc, "switcher", "previous" if back else "next"] for name, _, back in SWITCHERS}
     switch = {name: " ".join(args) for name, args in switch_args.items()}
-    keys = [(key, slug, [*ipc, method]) for key, slug, method in SHORTCUTS]
+    keys = [(keymap[slug], slug, [*ipc, method]) for _, slug, method in SHORTCUTS]
     apps = " ".join([*ipc, "toggleApps"])
     region = " ".join([*capture, "region"])
     full = " ".join([*capture, "full"])
@@ -61,7 +102,7 @@ def configs(backend, profile, shell, gesture, hypr_format):
             lines += ["binding_mm_" + action + " = <super> <shift> KEY_" + key,
                       "command_mm_" + action + " = " + gesture + " " + action]
         for key, slug, argv in keys:
-            lines += ["binding_mm_key_" + slug + " = <super> KEY_" + key, "command_mm_key_" + slug + " = " + " ".join(argv)]
+            lines += ["binding_mm_key_" + slug + " = " + render_shortcut(key, backend), "command_mm_key_" + slug + " = " + " ".join(argv)]
         # A modifier-only binding fires when Super is tapped and released alone.
         lines += ["binding_mm_super = <super>", "command_mm_super = " + apps]
         for name, modifier, back in SWITCHERS:
@@ -78,7 +119,7 @@ def configs(backend, profile, shell, gesture, hypr_format):
         keyboard = ET.SubElement(root, "keyboard")
         ET.SubElement(keyboard, "default")
         bindings = [("W-S-" + key.lower(), gesture + " " + action) for key, action in ACTIONS]
-        bindings += [("W-" + key.lower(), " ".join(argv)) for key, _, argv in keys]
+        bindings += [(render_shortcut(key, backend), " ".join(argv)) for key, _, argv in keys]
         bindings += [(("W-" if modifier == "super" else "A-") + ("S-" if back else "") + "Tab", switch[name])
                      for name, modifier, back in SWITCHERS]
         for key, command in [*bindings, ("W-S-s", region), ("Print", full)]:
@@ -97,7 +138,7 @@ def configs(backend, profile, shell, gesture, hypr_format):
             for key, action in ACTIONS:
                 lines.append('hl.bind("SUPER + SHIFT + ' + key + '", hl.dsp.exec_cmd(' + json.dumps(gesture + " " + action) + '))')
             for key, _, argv in keys:
-                lines.append('hl.bind("SUPER + ' + key + '", hl.dsp.exec_cmd(' + json.dumps(" ".join(argv)) + '))')
+                lines.append('hl.bind("' + render_shortcut(key, backend, hypr_format) + '", hl.dsp.exec_cmd(' + json.dumps(" ".join(argv)) + '))')
             # Super tapped alone opens the app library on release.
             lines.append('hl.bind("SUPER + Super_L", hl.dsp.exec_cmd(' + json.dumps(apps) + '), { release = true })')
             for key, command in [*chords, ("SUPER + SHIFT + S", region), ("Print", full)]:
@@ -106,7 +147,7 @@ def configs(backend, profile, shell, gesture, hypr_format):
             return {"hyprland.lua": "\n".join(lines) + "\n"}
         lines = ["monitor = , preferred, auto, 1", "exec-once = " + shell]
         lines += ["bind = SUPER SHIFT, " + key + ", exec, " + gesture + " " + action for key, action in ACTIONS]
-        lines += ["bind = SUPER, " + key + ", exec, " + " ".join(argv) for key, _, argv in keys]
+        lines += ["bind = " + render_shortcut(key, backend, hypr_format) + ", exec, " + " ".join(argv) for key, _, argv in keys]
         lines += ["bindr = SUPER, Super_L, exec, " + apps]
         lines += ["bind = " + chord.rsplit(" + ", 1)[0].replace(" + ", " ") + ", Tab, exec, " + command for chord, command in chords]
         lines += ["bind = SUPER SHIFT, S, exec, " + region, "bind = , Print, exec, " + full]
@@ -116,7 +157,7 @@ def configs(backend, profile, shell, gesture, hypr_format):
     lines = ["spawn-at-startup " + json.dumps(shell), "binds {"]
     lines += ['    Mod+Shift+' + key + ' { spawn ' + json.dumps(gesture) + " " + json.dumps(action) + "; }" for key, action in ACTIONS]
     # niri has no modifier-only (tap Super) binding; Super+A opens the app library.
-    lines += ["    Super+" + key + " { " + spawn(argv) + " }" for key, _, argv in keys]
+    lines += ["    " + render_shortcut(key, backend) + " { " + spawn(argv) + " }" for key, _, argv in keys]
     for key, mode in [("Super+Shift+S", "region"), ("Print", "full")]:
         lines.append("    " + key + " { " + spawn([*capture, mode]) + " }")
     for name, modifier, back in SWITCHERS:
@@ -164,7 +205,10 @@ def write_new(path, content, executable=False):
     path.chmod(0o700 if executable else 0o600)
 
 
-def generate(backend, destination, repo, hypr_format="lua", *, session_bus="inherit", sleep_guard=False):
+def generate(backend, destination, repo, hypr_format="lua", *, session_bus="inherit", sleep_guard=False, shortcuts=()):
+    keymap = shortcut_map(shortcuts)
+    if backend == "kwin" and shortcuts:
+        raise ValueError("KWin custom shortcuts are not generated")
     if backend not in BACKENDS or hypr_format not in ("lua", "conf"):
         raise ValueError("Unsupported backend or Hyprland config format")
     if session_bus not in ("inherit", "private"):
@@ -198,6 +242,8 @@ def generate(backend, destination, repo, hypr_format="lua", *, session_bus="inhe
     # Do not claim these shortcuts in a manual or KWin session.
     shortcut_marker = ("export MARSHMALLOW_PROFILE_SHORTCUTS=2\n" if backend != "kwin"
                        else "unset MARSHMALLOW_PROFILE_SHORTCUTS\n")
+    shortcut_marker += ("export MARSHMALLOW_PROFILE_KEYMAP=" + shlex.quote(json.dumps(keymap, separators=(",", ":"))) + "\n"
+                        if backend != "kwin" else "unset MARSHMALLOW_PROFILE_KEYMAP\n")
     write_new(dest / "shell.sh", "#!/bin/sh\nset -eu\n" + shortcut_marker
               + "exec " + shlex.quote(start) + " --run\n", True)
     login = """#!/bin/sh
@@ -250,7 +296,7 @@ export MARSHMALLOW_DAEMON="$daemon"
     write_new(dest / "login.sh", login, True)
     (dest / "config").mkdir(mode=0o700)
     write_new(dest / "config/xdg-desktop-portal/portals.conf", portal_preferences(backend))
-    for name, content in configs(backend, root, child, gesture, hypr_format).items():
+    for name, content in configs(backend, root, child, gesture, hypr_format, shortcuts=shortcuts).items():
         write_new(dest / name, content)
     # Display manager installation is a separate, explicit admin operation.
     entry = ("[Desktop Entry]\nType=Application\nName=Marshmallow (" + backend + " experimental)\n"
@@ -259,7 +305,8 @@ export MARSHMALLOW_DAEMON="$daemon"
     write_new(dest / ("marshmallow-" + backend + ".desktop"), entry)
     write_new(dest / "profile.json", json.dumps({"version": 1, "backend": backend, "repo": str(repo),
               "command": cmd, "configuration": root + "/config", "sessionBus": session_bus, "sleepGuard": bool(sleep_guard),
-              "hyprlandFormat": hypr_format if backend == "hyprland" else None}, indent=2) + "\n")
+              "hyprlandFormat": hypr_format if backend == "hyprland" else None,
+              "shortcuts": keymap if backend != "kwin" else {}}, indent=2) + "\n")
     return dest
 
 
@@ -272,10 +319,12 @@ def main(argv=None):
                         help="reuse the login bus or start an experimental private session bus")
     parser.add_argument("--sleep-guard", action="store_true",
                         help="experimental swayidle before-sleep lock in non-KWin managed sessions")
+    parser.add_argument("--shortcut", action="append", default=[], metavar="ACTION=CHORD",
+                        help="override a generated shell shortcut; repeat to configure several")
     args = parser.parse_args(argv)
     try:
         directory = generate(args.backend, args.output, Path(__file__).resolve().parents[2], args.hyprland_format,
-                             session_bus=args.session_bus, sleep_guard=args.sleep_guard)
+                             session_bus=args.session_bus, sleep_guard=args.sleep_guard, shortcuts=args.shortcut)
     except (OSError, ValueError) as error:
         print("profile generation failed: " + str(error), file=sys.stderr)
         return 1

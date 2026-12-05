@@ -79,6 +79,20 @@ swipe 예시와 Hyprland trackpad 예시는 충돌이 없는 경우만 활성화
 Niri/Labwc/KWin에서 전역 임의 touchscreen binding을 지원한다고 가정하지 않는다.
 compositor의 잠금 정책을 유지하고 input 그룹, evdev, 권한 상승을 사용하지 않는다.
 
+## 사용자 지정 키보드 단축키
+
+새 독립 프로필 생성 시 `--shortcut ACTION=CHORD`를 반복 지정할 수 있습니다.
+
+    python3 -B companion-shell/standalone/session_profile.py niri --output "$HOME/mm-custom" --shortcut apps=Super+Ctrl+K --shortcut controls=Super+Ctrl+J
+
+대상: apps, windows, controls, dock, notifications, island, lock, files, clipboard.
+기존 9개 Super+문자 조합을 서로 교환하거나 Super+Ctrl+A–Z를 지정할 수 있습니다.
+중복 조합·알 수 없는 동작·허용하지 않는 문자 및 조합은 디렉터리를 만들기 전에 거절합니다.
+Super 단독, 창 전환, 화면 캡처 및 제스처 바인딩은 유지됩니다.
+Wayfire, Labwc, Hyprland(Lua/conf), Niri에만 적용하며 KWin은 거절합니다.
+생성된 profile.json과 셸의 쓰는 법 화면에는 지정된 조합이 표시됩니다. 기존 프로필은 수정하지 않으며 실행 중 재등록 기능은 아닙니다.
+컴포지터의 기본 및 사용자가 추가한 바인딩과의 충돌은 실제 설정에서 확인해야 합니다.
+
 ## 후속
 
 포털/화면 공유, fcitx5, 배경화면, 회전, 전원 관리, 잠금, 로그아웃 및 실제 장비 측정은
