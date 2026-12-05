@@ -13,6 +13,12 @@ ColumnLayout {
     readonly property string unit: weather ? weather.units : "celsius"
     readonly property string scene: reading ? WeatherLogic.sceneForCode(reading.code) : "cloudy"
     readonly property bool configured: !!weather && weather.enabled && weather.locationValid
+    // unset / off / loading / offline / waiting / ready (WeatherLogic.widgetState).
+    readonly property string view: WeatherLogic.widgetState(!!weather && weather.enabled, !!weather && weather.locationValid,
+        !!reading, !!weather && weather.loading, weather ? weather.error : "")
+    // The provider's minute clock; no timer of its own.
+    readonly property string updatedText: reading && weather ? WeatherLogic.updatedAgoText(reading.fetchedAt, weather.clockNow) : ""
+    readonly property string placeName: weather && weather.locationName ? weather.locationName : ""
     signal configureRequested()
     spacing: compact ? 8 : 12
     // Coming back into view (for example after waking the laptop) catches up
@@ -41,27 +47,39 @@ ColumnLayout {
             Layout.minimumWidth: 0
             spacing: 4
             Text {
+                objectName: "weatherPlace"
                 Layout.fillWidth: true
-                text: widget.weather && widget.weather.locationName ? widget.weather.locationName : "날씨"
+                Layout.minimumWidth: 0
+                // A long "도시 · 도 · 나라" label ends in "…" on one line;
+                // the spoken summary below keeps the whole name.
+                text: widget.placeName || "날씨"
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
+                maximumLineCount: 1
                 color: widget.theme.secondary
                 font.family: widget.theme.fontFamily
                 font.pixelSize: widget.theme.typeScale.caption + 1
+                Accessible.ignored: !!widget.reading
             }
             Text {
                 objectName: "weatherTemperature"
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 text: widget.reading ? WeatherLogic.temperatureText(widget.reading.temperature, widget.unit) : "—"
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
                 color: widget.theme.ink
                 font.family: widget.theme.fontFamily
                 font.variableAxes: widget.theme.fontAxes(Font.Bold)
                 font.weight: Font.Bold
                 font.pixelSize: widget.compact ? 30 : 36
-                Accessible.name: widget.reading ? "기온 " + text : "날씨 정보 없음"
+                Accessible.role: Accessible.StaticText
+                // One sentence: "서울, 맑음, 3도, 체감 영하 1도".
+                Accessible.name: widget.reading ? WeatherLogic.spokenSummary(widget.placeName, widget.reading, widget.unit) : "날씨 정보 없음"
             }
         }
         TouchButton {
+            id: refreshButton
             objectName: "weatherRefresh"
             theme: widget.theme
             Layout.preferredWidth: 48
@@ -77,13 +95,29 @@ ColumnLayout {
         Layout.fillWidth: true
         objectName: "weatherCondition"
         text: widget.reading ? WeatherLogic.conditionLabel(widget.reading.code)
-            : widget.weather && widget.weather.loading ? "날씨를 받는 중…"
-            : widget.configured ? "아직 날씨를 받지 못했습니다." : "지역을 고르면 날씨가 나옵니다."
+            : widget.view === "loading" ? "날씨를 받는 중…"
+            : widget.view === "off" ? "날씨 사용이 꺼져 있습니다."
+            : widget.view === "unset" ? "지역을 고르면 날씨가 나옵니다."
+            : "아직 날씨를 받지 못했습니다."
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
         color: widget.theme.ink
         font.family: widget.theme.fontFamily
         font.pixelSize: widget.theme.typeScale.control
+        // With a reading the temperature's summary already says it.
+        Accessible.ignored: !!widget.reading
+    }
+    Text {
+        // The small card's one extra line from values already received.
+        objectName: "weatherDetailLine"
+        Layout.fillWidth: true
+        visible: widget.compact && text !== ""
+        text: widget.reading ? WeatherLogic.detailLine(widget.reading, widget.unit) : ""
+        textFormat: Text.PlainText
+        wrapMode: Text.Wrap
+        color: widget.theme.secondary
+        font.family: widget.theme.fontFamily
+        font.pixelSize: widget.theme.typeScale.caption + 1
     }
     GridLayout {
         visible: !!widget.reading && !widget.compact
@@ -115,9 +149,10 @@ ColumnLayout {
         visible: text !== ""
         text: widget.weather && widget.weather.loading && widget.reading ? "날씨를 새로 받는 중…"
             : widget.weather && widget.weather.error ? (widget.reading ? "이전 날씨 · " : "") + widget.weather.error
-            : widget.weather && widget.weather.stale ? "이전 날씨입니다. 새로 고쳐 주세요."
+            : widget.weather && widget.weather.stale ? "이전 날씨 · " + (widget.updatedText ? widget.updatedText + " · " : "") + "새로 고쳐 주세요."
             // Device time with its zone: a city elsewhere must not read as local time there.
-            : widget.reading ? "예보 기준 " + Qt.formatDateTime(new Date(widget.reading.updatedAt), "M/d HH:mm t") + " (이 기기 시각)" : ""
+            : widget.reading ? (widget.updatedText ? widget.updatedText + " · " : "")
+                + "예보 기준 " + Qt.formatDateTime(new Date(widget.reading.updatedAt), "M/d HH:mm t") + " (이 기기 시각)" : ""
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
         color: widget.weather && widget.weather.error ? widget.theme.berry : widget.theme.secondary
@@ -131,20 +166,56 @@ ColumnLayout {
         Text {
             objectName: "weatherAttribution"
             Layout.fillWidth: true
+            Layout.minimumWidth: 0
             text: widget.reading ? "Open-Meteo" : ""
+            elide: Text.ElideRight
             color: widget.theme.secondary
             font.family: widget.theme.fontFamily
             font.pixelSize: widget.theme.typeScale.caption
         }
         TouchButton {
+            id: retryButton
+            objectName: "weatherRetry"
+            theme: widget.theme
+            baseHeight: 48
+            // Its own retry is running: it stays (and stays enabled) so
+            // keyboard focus is not dropped while the request is out.
+            property bool retrying: false
+            readonly property bool busy: retrying && widget.configured && widget.weather.loading
+            text: busy ? "받는 중…" : "다시 시도"
+            label: busy ? "날씨를 받는 중" : "날씨 다시 받기"
+            // After a failure, with or without an older reading.
+            visible: widget.configured && (widget.weather.error !== "" || retrying)
+            strong: widget.view === "offline"
+            onClicked: {
+                if (busy) return;
+                retrying = true;
+                if (!widget.weather.refresh()) retrying = false;
+            }
+            // Runs after the reply handler has set data or error. On success
+            // the button goes; focus moves to the refresh button beside it.
+            function settle() {
+                const focused = activeFocus;
+                retrying = false;
+                if (!visible && focused && refreshButton.visible) refreshButton.forceActiveFocus(Qt.OtherFocusReason);
+            }
+        }
+        Connections {
+            target: widget.weather
+            ignoreUnknownSignals: true
+            function onLoadingChanged() {
+                if (retryButton.retrying && !widget.weather.loading) Qt.callLater(retryButton.settle);
+            }
+        }
+        TouchButton {
             objectName: "weatherConfigure"
             theme: widget.theme
             baseHeight: 48
-            text: widget.configured ? "지역" : "지역 고르기"
-            label: "날씨 지역 설정"
-            // The one thing to do when no location is set.
-            plain: widget.configured
-            strong: !widget.configured
+            text: widget.view === "unset" ? "지역 고르기" : widget.view === "off" ? "설정 열기" : "지역"
+            label: widget.view === "off" ? "날씨 사용 설정 열기" : "날씨 지역 설정"
+            // The one thing to do when no location is set or weather is off.
+            plain: !strong
+            strong: widget.view === "unset" || widget.view === "off"
             onClicked: widget.configureRequested()
         }
     }

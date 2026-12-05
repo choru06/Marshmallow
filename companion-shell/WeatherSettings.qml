@@ -223,6 +223,7 @@ ColumnLayout {
             Group {
                 theme: settings.theme
                 ListRow {
+                    id: enabledToggle
                     objectName: "weatherEnabledToggle"
                     theme: settings.theme
                     text: "이 지역의 날씨 사용"
@@ -354,7 +355,9 @@ ColumnLayout {
                 weather: settings.weather
                 Layout.fillWidth: true
                 compact: true
-                onConfigureRequested: search.forceActiveFocus(Qt.TabFocusReason)
+                // A saved place with weather off needs the switch, not a new search.
+                onConfigureRequested: (settings.options.weatherLocationName && !settings.options.weatherEnabled
+                    ? enabledToggle : search).forceActiveFocus(Qt.TabFocusReason)
             }
             Details {
                 name: "weatherSceneReach"
