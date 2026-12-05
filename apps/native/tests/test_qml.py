@@ -428,26 +428,38 @@ class QmlTests(unittest.TestCase):
         with patch("apps.native.host.on_battery", return_value=True):
             self.load("gallery", reduced_motion=False, appearance_settings={
                 "fontChoice": "system", "pressResponse": "squish",
+                "pressColorMode": "custom", "customPressColor": "#0055FF",
                 "graphicsQuality": "detail", "graphicsOnBattery": True})
             self.assertEqual(self.host.theme["effectiveGraphicsQuality"], "simple")
             self.assertEqual(self.host.theme["fontFamily"], QGuiApplication.font().family())
             button = self.item("paletteMint")
-            button.setProperty("pressProgress", 1.0)
+            def press():
+                point = button.mapToScene(button.boundingRect().center())
+                position = QPoint(round(point.x()), round(point.y()))
+                QTest.mousePress(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, position)
+                QTest.qWait(self.host.theme["pressMs"] + 80)
+                self.assertTrue(button.property("down"))
+                return position
+            position = press()
             self.assertGreater(button.property("paintedScaleX"), 1)
             self.assertLess(button.property("paintedScaleY"), 1)
+            self.assertGreaterEqual(contrast(self.host.theme["pressed"], self.host.theme["onPressed"]), 4.5)
+            self.assertEqual(button.property("background").property("color").name().upper(), self.host.theme["pressed"].upper())
+            QTest.mouseRelease(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, position)
             self.host._appearance_settings.update(fontChoice="suit", pressResponse="tilt",
                                                   graphicsOnBattery=False)
             self.assertTrue(self.host.selectTheme("Cream", False, 16, False))
             self.assertEqual(self.host.theme["effectiveGraphicsQuality"], "detail")
             self.assertEqual(self.host.theme["fontChoice"], "suit")
             self.assertIn("suit", self.host.theme["fontFamily"].lower())
-            button.setProperty("pressProgress", 1.0)
+            position = press()
             self.assertLess(button.property("paintedRotation"), 0)
             self.assertTrue(self.host.selectTheme("Cream", False, 16, True))
             self.assertEqual(button.property("paintedRotation"), 0)
             self.assertEqual(button.property("paintedScaleX"), 1)
             self.assertEqual(button.property("paintedScaleY"), 1)
             self.assertEqual(button.property("paintedY"), 0)
+            QTest.mouseRelease(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, position)
             self.assertFalse(self.warnings, self.warnings)
 
     def test_material_fallback_respects_accessibility(self):

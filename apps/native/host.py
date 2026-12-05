@@ -53,6 +53,7 @@ class AppHost(QObject):
                         view: palette.paper, card: card === "milk" ? palette.card : surfaceTone(palette, card),
                         controlSurface: control === "milk" ? palette.card : surfaceTone(palette, control),
                         tint: palette.tint, accent: palette.berry, ink: palette.ink, muted: palette.secondary,
+                        pressed: palette.pressed, pressedStrong: palette.pressedStrong,
                         panelMaterial: panel, cardMaterial: card, controlMaterial: control};
                 })""")
                 if resolver.isCallable():
@@ -68,7 +69,9 @@ class AppHost(QObject):
     def _apply_palette(self, theme):
         options = self._appearance_settings
         theme.update(controlSurface=theme["card"], panelMaterial="milk", cardMaterial="milk",
-                     controlMaterial="milk", highContrast=False, reduceTransparency=True)
+                     controlMaterial="milk", highContrast=False, reduceTransparency=True,
+                     pressed=theme["tint"], pressedStrong=theme["accent"],
+                     onPressed=theme["ink"], onPressedStrong=theme["onAccent"])
         scale = options.get("textScale", 1)
         if type(scale) in (float, int) and -1e6 <= scale <= 1e6:
             for role in ("body", "section", "caption"):
@@ -92,6 +95,16 @@ class AppHost(QObject):
                         return
                     palette[role] = candidate
             palette["onAccent"] = max(("#FFFFFF", "#000000"), key=lambda c: contrast(c, palette["accent"]))
+            # Native glyphs must stay readable on the actual pressed surfaces.
+            for color, foreground, preferred in (("pressed", "onPressed", "ink"),
+                                                  ("pressedStrong", "onPressedStrong", "onAccent")):
+                if contrast(palette[preferred], palette[color]) >= minimum:
+                    palette[foreground] = palette[preferred]
+                else:
+                    palette[foreground] = max(("#FFFFFF", "#000000"), key=lambda c: contrast(c, palette[color]))
+                if contrast(palette[foreground], palette[color]) < minimum:
+                    palette[color] = palette["accent"] if color == "pressedStrong" else palette["tint"]
+                    palette[foreground] = palette["onAccent"] if color == "pressedStrong" else palette["ink"]
             theme.update(palette, highContrast=minimum == 7)
         except (TypeError, ValueError, KeyError, OverflowError):
             pass

@@ -6,6 +6,8 @@ Button {
     id: control
     required property var theme
     property bool primary: false
+    readonly property color restingInk: primary && enabled ? theme.onAccent : theme.ink
+    readonly property color pressedInk: primary ? (theme.onPressedStrong || theme.onAccent) : (theme.onPressed || theme.ink)
     readonly property bool motionSpatial: theme.motionSpatial === undefined
         ? !theme.reducedMotion : theme.motionSpatial
     readonly property real pressedScale: theme.pressedScale === undefined ? 0.97 : theme.pressedScale
@@ -43,7 +45,7 @@ Button {
         textFormat: Text.PlainText
         text: control.text
         font: control.font
-        color: control.primary && control.enabled ? control.theme.onAccent : control.theme.ink
+        color: control.down && control.enabled ? control.pressedInk : control.restingInk
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
         elide: Text.ElideRight
@@ -58,8 +60,10 @@ Button {
         preserveContentColor: control.primary || !control.enabled || control.down || control.hovered || control.checked || control.visualFocus
         decorative: false
         radius: Math.min(control.theme.radius, width / 2, height / 2)
-        color: control.primary && control.enabled ? control.theme.accent
-              : control.down || control.hovered || control.checked ? control.theme.tint : (control.theme.controlSurface || control.theme.card)
+        color: control.down && control.enabled
+              ? (control.primary ? (control.theme.pressedStrong || control.theme.accent) : (control.theme.pressed || control.theme.tint))
+              : control.primary && control.enabled ? control.theme.accent
+              : control.hovered || control.checked ? control.theme.tint : (control.theme.controlSurface || control.theme.card)
         border.width: control.visualFocus ? 2 : 0
         border.color: control.primary ? control.theme.onAccent : control.theme.accent
         // Only paint moves; the real input area never changes.
