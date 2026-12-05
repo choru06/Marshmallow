@@ -47,3 +47,7 @@ store=false가 서비스의 모든 보존을 없앤다는 뜻은 아니다. 사�
 - https://developers.openai.com/api/reference/resources/responses/methods/create
 - https://developers.openai.com/api/docs/guides/function-calling
 - https://developers.openai.com/api/docs/guides/conversation-state
+
+### 미리보기 창 외형
+
+말로 창의 UI는 시작 시 셸의 로컬 팔레트·반경·접근성·모션 설정을 읽고 MallowKit 버튼/입력을 사용합니다. 가상 테마와 실제 UI 외형은 별개입니다. 로컬 설정은 수정하지 않고 AI 요청이나 가상 테마 프로토콜에 포함하지 않습니다. 실시간 갱신 및 실제 재질 렌더링은 아직 지원하지 않습니다.

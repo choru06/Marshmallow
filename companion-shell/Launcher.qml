@@ -167,8 +167,8 @@ ColumnLayout {
         settingsMode = false;
         category = categories[index][0];
         if (gesture && launcherMotion.spatial) {
-            // Preserve the full horizontal pose even when ordinary entrances
-            // are fade-only. No unrelated vertical/scale jump on a swipe.
+            // Preserve the full horizontal pose. No unrelated vertical/scale
+            // jump on a swipe; the gesture owns the position.
             gridFrame.settleOffset = carry;
             categoryKinetic.start([launcherMotion.boundedGesturePlan(carry, 0, velocity, "settle",
                 Math.min(-28, carry), Math.max(28, carry))]);
