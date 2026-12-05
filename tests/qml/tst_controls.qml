@@ -860,6 +860,13 @@ Item {
             compare(findChild(controls,"externalStorageState-0").text,"마운트되지 않음");
             verify(controls.externalStorageMessage.includes("마운트 해제를 확인"));
             verify(!findChild(controls,"externalStorageUnmount-0").visible);
+            activate("externalStorageRefresh");
+            finishRequest(request,listing);
+            activate("externalStorageUnmount-0");
+            activate("externalStorageConfirm-0");
+            finishRequest(request,{rows:[],truncated:false});
+            compare(controls.externalStorage,null);
+            verify(controls.externalStorageMessage.includes("확인하지 못했습니다"));
             controls.infoExpanded = false;
         }
         function test_external_storage_is_read_only_and_rejects_late_replies() {
