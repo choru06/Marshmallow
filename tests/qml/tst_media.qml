@@ -165,6 +165,13 @@ Item {
             compare(second.loopState, MprisLoopState.None);
             mouseClick(shuffle);
             compare(second.shuffle, true);
+            // Even a change that returns to the original state invalidates
+            // a held gesture, rather than acting on a stale observation.
+            mousePress(shuffle);
+            second.shuffle = false;
+            second.shuffle = true;
+            mouseRelease(shuffle);
+            compare(second.shuffle, true);
             verify(media.pinned);
         }
         function test_shared_media_state_watchers_and_no_private_copy() {

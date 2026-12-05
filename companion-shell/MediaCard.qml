@@ -19,6 +19,46 @@ Rectangle {
     radius: Math.min(typeof theme.surfaceRoundness === "number" ? theme.surfaceRoundness : 20, height / 2)
     color: theme.card
 
+    // Capture the player revision and observed setting at press, so a
+    // player switch/restart or external change cannot redirect a tap.
+    component QueueButton: TouchButton {
+        required property var observed
+        required property bool queueAvailable
+        visible: queueAvailable
+        enabled: queueAvailable
+        property int pressedRevision: -1
+        property var pressedValue: null
+        property var pressedPlayback: null
+        property bool invalidatedPress: false
+        theme: card.theme
+        Layout.fillWidth: true
+        Layout.preferredWidth: 1
+        baseHeight: 48
+        onPressed: {
+            pressedRevision = card.playback.playerRevision;
+            pressedValue = observed;
+            pressedPlayback = card.playback;
+            invalidatedPress = false;
+        }
+        onObservedChanged: if (pressedRevision !== -1 && observed !== pressedValue) invalidatedPress = true
+        onCanceled: resetPress()
+        function resetPress() {
+            pressedRevision = -1;
+            pressedValue = null;
+            pressedPlayback = null;
+            invalidatedPress = false;
+        }
+        function applyChange(method) {
+            const hasPress = pressedRevision !== -1;
+            const revision = hasPress ? pressedRevision : card.playback.playerRevision;
+            const value = hasPress ? pressedValue : observed;
+            const same = !hasPress || (pressedPlayback === card.playback && !invalidatedPress);
+            resetPress();
+            if (same && typeof card.playback[method] === "function")
+                card.playback[method](revision, value);
+        }
+    }
+
     // Only a card without a host's MediaState watches MPRIS itself.
     Loader {
         id: ownMedia
@@ -159,50 +199,16 @@ Rectangle {
         GridLayout {
             id: queueControls
             Layout.fillWidth: true
-            visible: shuffleButton.available || repeatButton.available
-            columns: !shuffleButton.available || !repeatButton.available
+            visible: shuffleButton.queueAvailable || repeatButton.queueAvailable
+            columns: !shuffleButton.queueAvailable || !repeatButton.queueAvailable
                 || content.width < 300 || card.theme.typeScale.control > 18 ? 1 : 2
             columnSpacing: 8
             rowSpacing: 4
-            // Capture the player revision and observed setting at press, so a
-            // player switch/restart or external change cannot redirect a tap.
-            component QueueButton: TouchButton {
-                required property var observed
-                required property bool available
-                visible: available
-                property int pressedRevision: -1
-                property var pressedValue: null
-                property var pressedPlayback: null
-                theme: card.theme
-                Layout.fillWidth: true
-                Layout.preferredWidth: 1
-                baseHeight: 48
-                onPressed: {
-                    pressedRevision = card.playback.playerRevision;
-                    pressedValue = observed;
-                    pressedPlayback = card.playback;
-                }
-                onCanceled: resetPress()
-                function resetPress() {
-                    pressedRevision = -1;
-                    pressedValue = null;
-                    pressedPlayback = null;
-                }
-                function applyChange(method) {
-                    const hasPress = pressedRevision !== -1;
-                    const revision = hasPress ? pressedRevision : card.playback.playerRevision;
-                    const value = hasPress ? pressedValue : observed;
-                    const same = !hasPress || pressedPlayback === card.playback;
-                    resetPress();
-                    if (same && typeof card.playback[method] === "function")
-                        card.playback[method](revision, value);
-                }
-            }
             QueueButton {
                 id: shuffleButton
                 objectName: "mediaCardShuffle"
                 observed: card.playback.shuffleValue
-                available: card.present && typeof observed === "boolean"
+                queueAvailable: card.present && typeof observed === "boolean"
                     && typeof card.playback.changeShuffle === "function"
                 accent: observed === true
                 text: observed === true ? "셔플 켜짐" : "셔플 꺼짐"
@@ -217,7 +223,7 @@ Rectangle {
                 id: repeatButton
                 objectName: "mediaCardRepeat"
                 observed: card.playback.loopMode
-                available: card.present && ["none", "playlist", "track"].includes(observed)
+                queueAvailable: card.present && ["none", "playlist", "track"].includes(observed)
                     && typeof card.playback.changeLoop === "function"
                 accent: observed === "playlist" || observed === "track"
                 text: observed === "playlist" ? "전체 반복" : observed === "track" ? "한 곡 반복" : "반복 꺼짐"
