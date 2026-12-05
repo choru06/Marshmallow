@@ -467,3 +467,29 @@ function filePlaceMatches(query) {
 function isTrashQuery(text) {
     return ["휴지통","삭제한 파일","trash","recycle bin"].includes(normalized(text));
 }
+
+// Explicit local recent-history search, separate from the fixed folder shortcuts.
+// Preserve the query's original case; the provider normalizes and casefolds it.
+function recentFileQuery(text) {
+    const value = String(text || "").normalize("NFKC").trim();
+    const match = /^(?:최근\s*파일|recent\s+files?)\s*:\s*(.*)$/i.exec(value);
+    return match ? match[1].trim() : null;
+}
+
+function validRecentRows(rows) {
+    return Array.isArray(rows) && rows.length <= 20
+        && rows.every(row => row && typeof row.id === "string" && /^[0-9a-f]{64}$/.test(row.id)
+            && typeof row.name === "string" && row.name.length > 0 && row.name.length <= 4096
+            && typeof row.folder === "string" && row.folder.startsWith("/") && row.folder.length <= 8192
+            && typeof row.canOpen === "boolean")
+        && new Set(rows.map(row => row.id)).size === rows.length;
+}
+
+function validRecentUri(uri) {
+    if (typeof uri !== "string" || !uri.startsWith("file:///") || /[?#\x00-\x1f]/.test(uri)) return false;
+    try {
+        const path = decodeURIComponent(uri.slice(7));
+        return path.startsWith("/") && !path.startsWith("//") && !path.split("/").includes("..")
+            && !/[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(path);
+    } catch (_) { return false; }
+}
