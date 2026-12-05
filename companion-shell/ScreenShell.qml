@@ -167,7 +167,8 @@ Scope {
         function onActionBusyChanged() { if (!scene.taskMonitor.actionBusy) Qt.callLater(scene.nextAction); }
         function onDeviceActionFinished(owner, verb, result) {
             if (owner !== scene || action.verb !== verb || !action.mutationToken) return;
-            scene.finishNativeRadio(result);
+            if (verb === "wifi-join-secure") scene.finishSecureWifiJoin(result);
+            else scene.finishNativeRadio(result);
         }
         function onActionFinished(owner, verb, ok, message) {
             if (owner !== scene) return;
@@ -528,6 +529,10 @@ Scope {
     property string windowMessage: ""
     property string actionMessage: ""
     signal wifiOpenJoinFinished(bool ok, string message)
+    // A secured join's outcome goes to the Wi-Fi list that asked for it; the
+    // error code ("wrong-password", …) lets it keep the password form open.
+    signal wifiSecureJoinFinished(bool ok, string error, string message)
+    readonly property bool wifiSecureJoinReady: standaloneMonitor && taskMonitor.canRadio("wifi-join-secure")
     readonly property string helper: Quickshell.shellPath("bridge.py")
     readonly property bool dockPinned: theme.dockAutoHide === false
     // Apps with a window asking for attention. Plasma's task model reports
@@ -1198,6 +1203,30 @@ Scope {
             actionQueue = actionQueue.filter(item => deviceVerbs.includes(item[0]));
             actionMessage = result.message || "무선 제어를 완료하지 못했습니다.";
         }
+        Qt.callLater(nextAction);
+    }
+    // Not a runAction verb: an action can wait in actionQueue, and a password
+    // must not. A busy shell refuses the join instead of holding it.
+    function joinSecureWifi(network, password) {
+        if (!wifiSecureJoinReady || action.running || action.mutationToken || actionQueue.length > 0
+                || deviceState.mutationBusy || taskMonitor.actionBusy) return false;
+        actionMessage = "";
+        action.verb = "wifi-join-secure";
+        action.mutationToken = deviceState.beginMutation(scene);
+        if (!action.mutationToken || !taskMonitor.sendWifiJoin(network, password, scene)) {
+            const token = action.mutationToken;
+            action.mutationToken = 0;
+            deviceState.finishMutation(token, {ok:false,message:""});
+            Qt.callLater(nextAction);
+            return false;
+        }
+        return true;
+    }
+    function finishSecureWifiJoin(result) {
+        const token = action.mutationToken;
+        action.mutationToken = 0;
+        deviceState.finishMutation(token, result);
+        wifiSecureJoinFinished(result.ok === true, result.error || "", result.message || "");
         Qt.callLater(nextAction);
     }
     function runAction(verb, arg) {

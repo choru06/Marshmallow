@@ -87,6 +87,91 @@ Item {
             radioDrawer.nearbyRows = [];
             radioDrawer.nearbyMessage = ok ? "연결했습니다. 다시 검색하세요." : message || "연결하지 못했습니다. 다시 검색하세요.";
         }
+        // Wrong passwords and timeouts keep the form open for another try by
+        // hand; anything else closes it and says why. Nothing retries itself.
+        function onWifiSecureJoinFinished(ok, error, message) {
+            controls.nearbyJoining = "";
+            if (!radioDrawer.nearbyOpen || controls.secureJoinTarget === null) return;
+            if (!ok && ["wrong-password", "auth-timeout", "timeout", "join-failed"].includes(error)) {
+                controls.secureJoinError = message || "연결하지 못했습니다. 암호를 확인하세요.";
+                Qt.callLater(controls.focusSecurePassword, true);
+                return;
+            }
+            controls.closeSecureJoin(false);
+            radioDrawer.nearbyRows = [];
+            radioDrawer.nearbyMessage = ok ? "연결했습니다. 다시 검색하세요." : message || "연결하지 못했습니다. 다시 검색하세요.";
+        }
+    }
+    // Password entry for a scanned secured network without a saved profile,
+    // only where the standalone daemon can join it. The password lives in the
+    // field until the form closes; it is handed to the daemon once per tap.
+    readonly property bool secureJoinReady: stateModel.standaloneMode === true && stateModel.wifiSecureJoinReady === true
+        && typeof stateModel.joinSecureWifi === "function"
+    property var secureJoinTarget: null
+    property var secureJoinOpener: null
+    property string secureJoinError: ""
+    property bool securePasswordVisible: false
+    function nearbySecurity(row) {
+        return row.open ? "open" : ["personal", "enterprise", "other"].includes(row.security) ? row.security : "unknown";
+    }
+    function savedWifi(name) {
+        const list = device && Array.isArray(device.wifiList) ? device.wifiList : [];
+        return list.some(row => row && row.name === name);
+    }
+    function openSecureJoin(row, opener) {
+        const kind = nearbySecurity(row);
+        if (kind === "enterprise" || kind === "other") {
+            closeSecureJoin(false);
+            radioDrawer.nearbyMessage = kind === "enterprise"
+                ? "‘" + row.name + "’은(는) 회사·학교용(802.1X) 보안을 씁니다. 이 보안 방식은 아직 지원하지 않습니다."
+                : "‘" + row.name + "’의 보안 방식은 아직 지원하지 않습니다.";
+            return;
+        }
+        const target = Standalone.wifiJoinSetting(row);
+        if (!target) return;
+        radioDrawer.nearbyMessage = "";
+        secureJoinTarget = target;
+        secureJoinOpener = opener || null;
+        secureJoinError = "";
+        securePasswordVisible = false;
+        securePassword.text = "";
+        Qt.callLater(focusSecurePassword, false);
+    }
+    function focusSecurePassword(select) {
+        if (secureJoinTarget === null || !securePassword.visible) return;
+        securePassword.forceActiveFocus(Qt.TabFocusReason);
+        if (select) securePassword.selectAll();
+    }
+    function closeSecureJoin(restoreFocus) {
+        const opener = secureJoinOpener;
+        securePassword.text = "";
+        secureJoinTarget = null;
+        secureJoinOpener = null;
+        secureJoinError = "";
+        securePasswordVisible = false;
+        if (restoreFocus && opener && opener.visible) opener.forceActiveFocus(Qt.TabFocusReason);
+    }
+    function cancelSecureJoin() {
+        if (nearbyJoining !== "") return;
+        closeSecureJoin(true);
+    }
+    function submitSecureJoin() {
+        if (secureJoinTarget === null || nearbyJoining !== "" || wifiConnecting !== "" || nearbyScan.running) return;
+        const problem = Standalone.wifiPasswordProblem(securePassword.text);
+        if (problem !== "") {
+            secureJoinError = problem === "short" ? "암호는 8자 이상이어야 합니다."
+                : problem === "long" ? "암호가 너무 깁니다. 63자까지 입력할 수 있습니다."
+                : problem === "invalid" ? "암호에 쓸 수 없는 문자가 있습니다."
+                : "암호를 입력하세요.";
+            focusSecurePassword(false);
+            return;
+        }
+        if (!stateModel.joinSecureWifi(secureJoinTarget, securePassword.text)) {
+            secureJoinError = "지금은 연결을 시작할 수 없습니다. 잠시 뒤 다시 시도하세요.";
+            return;
+        }
+        secureJoinError = "";
+        nearbyJoining = secureJoinTarget.bssid;
     }
     // Nearby networks are transient and read only on a deliberate gesture.
     // A late response after closing the drawer or switching radios is ignored.
@@ -118,21 +203,27 @@ Item {
     }
     function scanNearbyWifi() {
         if (!radioDrawer.expanded || !radioDrawer.isWifi || !radioDrawer.radioOn || nearbyScan.running || nearbyJoining !== "") return;
+        controls.closeSecureJoin(false);
         radioDrawer.nearbyOpen = true;
         radioDrawer.nearbyRows = [];
         radioDrawer.nearbyMessage = "";
         nearbyScan.generation = ++radioDrawer.nearbyGeneration;
         nearbyScan.start(["python3", "-B", Quickshell.shellPath("bridge.py"), "wifi-nearby"]);
     }
-    function joinNearbyWifi(row) {
+    function joinNearbyWifi(row, opener) {
         if (!radioDrawer.expanded || !radioDrawer.isWifi || !radioDrawer.radioOn
                 || !radioDrawer.nearbyOpen || nearbyScan.running || nearbyJoining !== "" || wifiConnecting !== ""
                 || !radioDrawer.nearbyRows.some(item => item.bssid === row.bssid && item.name === row.name
                     && item.open === row.open && !item.active)) return;
         if (!row.open) {
-            if (radioDrawer.moduleReady) openModule(radioDrawer.module);
+            if (secureJoinReady) {
+                // A saved profile is joined by name, never added a second time.
+                if (savedWifi(row.name)) connectWifi(row.name);
+                else openSecureJoin(row, opener);
+            } else if (radioDrawer.moduleReady) openModule(radioDrawer.module);
             return;
         }
+        closeSecureJoin(false);
         nearbyJoining = row.bssid;
         stateModel.runAction("wifi-join-open", JSON.stringify({bssid: row.bssid, name: row.name}));
     }
@@ -1406,6 +1497,7 @@ Item {
                 property var nearbyRows: []
                 property string nearbyMessage: ""
                 function clearNearby() {
+                    controls.closeSecureJoin(false);
                     nearbyGeneration++;
                     nearbyOpen = false;
                     nearbyRows = [];
@@ -1526,18 +1618,129 @@ Item {
                             Repeater {
                                 model: radioDrawer.isWifi && radioDrawer.radioOn && radioDrawer.nearbyOpen ? radioDrawer.nearbyRows : []
                                 DrawerRow {
+                                    id: nearbyRow
                                     required property var modelData
+                                    // Standalone: personal networks ask for a password here;
+                                    // other security is named, not offered.
+                                    readonly property string security: controls.nearbySecurity(modelData)
+                                    readonly property bool inlineJoin: !modelData.open && controls.secureJoinReady
+                                    readonly property bool unsupported: inlineJoin && (security === "enterprise" || security === "other")
+                                    readonly property string kindText: modelData.open ? "암호 없음"
+                                        : !inlineJoin ? "보안 설정"
+                                        : unsupported ? "지원하지 않는 보안"
+                                        : controls.savedWifi(modelData.name) ? "저장됨" : "암호 필요"
                                     objectName: "wifiNearby_" + modelData.bssid
                                     text: modelData.name
-                                    label: modelData.name + (modelData.active ? " 연결됨" : modelData.open ? " 암호 없는 Wi-Fi 연결" : " 보안 설정 열기")
+                                    label: modelData.name + (modelData.active ? " 연결됨" : modelData.open ? " 암호 없는 Wi-Fi 연결"
+                                        : !inlineJoin ? " 보안 설정 열기" : unsupported ? " 지원하지 않는 보안 방식"
+                                        : controls.savedWifi(modelData.name) ? " 저장된 Wi-Fi 연결" : " 암호 입력")
                                     current: modelData.active
                                     enabled: !current && !nearbyScan.running && controls.nearbyJoining === "" && controls.wifiConnecting === ""
-                                        && (modelData.open || radioDrawer.moduleReady)
-                                    navigation: !modelData.open && radioDrawer.moduleReady && !current
+                                        && (modelData.open || radioDrawer.moduleReady || inlineJoin)
+                                    navigation: !modelData.open && radioDrawer.moduleReady && !current && !inlineJoin
                                     status: current ? "연결됨" : controls.nearbyJoining === modelData.bssid ? "연결 중…"
-                                        : (modelData.open ? "암호 없음" : "보안 설정") + " · " + modelData.signal + "%"
-                                    onClicked: controls.joinNearbyWifi(modelData)
+                                        : kindText + " · " + modelData.signal + "%"
+                                    onClicked: controls.joinNearbyWifi(modelData, nearbyRow)
                                 }
+                            }
+                        }
+                    }
+                    ColumnLayout {
+                        id: secureJoinForm
+                        objectName: "wifiSecureJoinForm"
+                        visible: radioDrawer.isWifi && radioDrawer.nearbyOpen && controls.secureJoinTarget !== null
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 12
+                        Layout.rightMargin: 12
+                        Layout.topMargin: 4
+                        Layout.bottomMargin: 6
+                        spacing: 6
+                        // Escape from the field or a button closes the form, never the sheet.
+                        Keys.onEscapePressed: event => { event.accepted = true; controls.cancelSecureJoin(); }
+                        Text {
+                            objectName: "wifiSecureJoinTitle"
+                            Layout.fillWidth: true
+                            text: controls.secureJoinTarget ? "‘" + controls.secureJoinTarget.name + "’ 암호" : ""
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            font.family: controls.theme.fontFamily
+                            font.variableAxes: controls.theme.fontAxes(Font.DemiBold)
+                            font.pixelSize: controls.theme.typeScale.control
+                            color: controls.theme.ink
+                            Accessible.role: Accessible.Heading
+                            Accessible.name: text
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            ToolField {
+                                id: securePassword
+                                objectName: "wifiSecurePassword"
+                                theme: controls.theme
+                                label: (controls.secureJoinTarget ? controls.secureJoinTarget.name + " " : "") + "Wi-Fi 암호"
+                                placeholderText: "Wi-Fi 암호"
+                                echoMode: controls.securePasswordVisible ? TextInput.Normal : TextInput.Password
+                                inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
+                                    | (controls.securePasswordVisible ? 0 : Qt.ImhHiddenText)
+                                enabled: controls.nearbyJoining === ""
+                                Accessible.description: controls.secureJoinError || "8자 이상"
+                                onTextEdited: controls.secureJoinError = ""
+                                Keys.onReturnPressed: event => { event.accepted = true; controls.submitSecureJoin(); }
+                                Keys.onEnterPressed: event => { event.accepted = true; controls.submitSecureJoin(); }
+                            }
+                            TouchButton {
+                                objectName: "wifiSecurePasswordToggle"
+                                theme: controls.theme
+                                plain: true
+                                baseHeight: 52
+                                curve: 14
+                                text: controls.securePasswordVisible ? "숨김" : "보기"
+                                label: controls.securePasswordVisible ? "암호 숨기기" : "암호 보기"
+                                onClicked: controls.securePasswordVisible = !controls.securePasswordVisible
+                            }
+                        }
+                        Text {
+                            objectName: "wifiSecureJoinError"
+                            visible: text !== ""
+                            Layout.fillWidth: true
+                            text: controls.secureJoinError
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            font.family: controls.theme.fontFamily
+                            font.variableAxes: controls.theme.fontAxes(Font.Normal)
+                            font.pixelSize: controls.theme.typeScale.caption
+                            color: controls.theme.berry
+                            Accessible.role: Accessible.AlertMessage
+                            Accessible.name: text
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            TouchButton {
+                                objectName: "wifiSecureJoinCancel"
+                                theme: controls.theme
+                                Layout.fillWidth: true
+                                Layout.preferredWidth: 1
+                                baseHeight: 48
+                                curve: 24
+                                plain: true
+                                text: "취소"
+                                label: "Wi-Fi 암호 입력 취소"
+                                enabled: controls.nearbyJoining === ""
+                                onClicked: controls.cancelSecureJoin()
+                            }
+                            TouchButton {
+                                objectName: "wifiSecureJoinSubmit"
+                                theme: controls.theme
+                                Layout.fillWidth: true
+                                Layout.preferredWidth: 1
+                                baseHeight: 48
+                                curve: 24
+                                accent: true
+                                text: controls.nearbyJoining !== "" ? "연결 중…" : "연결"
+                                label: (controls.secureJoinTarget ? controls.secureJoinTarget.name + " " : "") + "Wi-Fi에 연결"
+                                enabled: controls.nearbyJoining === "" && securePassword.text !== ""
+                                onClicked: controls.submitSecureJoin()
                             }
                         }
                     }

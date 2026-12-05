@@ -208,6 +208,50 @@ QtObject {
         QTest.qWait(40)
         self.assertEqual(len(prop(self.worker,"writes")),2)
 
+    def test_secured_wifi_join_sends_the_password_once_and_never_keeps_it(self):
+        secret = "correct horse 7"
+        network = {"name": "Home", "bssid": "aa:bb:cc:dd:ee:0f", "signal": 80}
+        replies = []
+        self.monitor.deviceActionFinished.connect(lambda owner, verb, result: replies.append((verb, result.toVariant() if hasattr(result, "toVariant") else result)))
+        self.accept(SNAPSHOT)
+        self.accept({"version":1,"kind":"device","service":"network","ok":True,"value":{"wifi":{"enabled":True,"name":""},"radioControl":True,"connectionControl":True}})
+        self.assertFalse(call(self.monitor, "canRadio", "wifi-join-secure"), "an older daemon cannot join")
+        self.assertFalse(call(self.monitor, "sendWifiJoin", network, secret, None))
+        self.accept({"version":1,"kind":"device","service":"network","ok":True,"value":{"wifi":{"enabled":True,"name":""},"radioControl":True,"connectionControl":True,"joinControl":True}})
+        self.assertTrue(call(self.monitor, "canRadio", "wifi-join-secure"))
+        for password in ("short", "x" * 65, "tab\there!"):
+            self.assertFalse(call(self.monitor, "sendWifiJoin", network, password, None))
+        self.assertFalse(call(self.monitor, "sendWifiJoin", {**network, "bssid": "--help"}, secret, None))
+        self.assertEqual(prop(self.worker, "writes"), [])
+        self.assertTrue(call(self.monitor, "sendWifiJoin", network, secret, None))
+        self.assertFalse(call(self.monitor, "sendWifiJoin", network, secret, None), "one request at a time")
+        writes = prop(self.worker, "writes")
+        self.assertEqual(len(writes), 1)
+        req = json.loads(writes[0])
+        self.assertEqual((req["verb"], req["setting"]), ("wifi-join-secure", {"name": "Home", "bssid": "AA:BB:CC:DD:EE:0F", "password": secret}))
+        self.assertNotIn(secret, json.dumps(prop(self.monitor, "pendingSetting")))
+        failed = {"version":1,"kind":"device-action","service":"network","requestId":req["requestId"],"ok":False,
+                  "error":"wrong-password","value":{"wifi":{"enabled":True,"name":""},"radioControl":True,"joinControl":True}}
+        self.accept(failed)
+        self.assertFalse(prop(self.monitor, "radioBusy"))
+        self.assertEqual(replies[-1][0], "wifi-join-secure")
+        self.assertEqual(replies[-1][1]["error"], "wrong-password")
+        self.assertIn("암호가 맞지 않습니다", replies[-1][1]["message"])
+        self.assertNotIn(secret, json.dumps(replies))
+        self.assertEqual(prop(self.monitor, "pendingSetting"), "")
+        # Success is only what the daemon observed for this very name.
+        self.assertTrue(call(self.monitor, "sendWifiJoin", network, secret, None))
+        req = json.loads(prop(self.worker, "writes")[-1])
+        self.accept({**failed, "requestId": req["requestId"], "ok": True, "error": "", "value": {"wifi": {"enabled": True, "name": "Home"}, "joinControl": True}})
+        self.assertTrue(replies[-1][1]["ok"])
+        self.assertEqual(prop(self.monitor, "deviceFields")["wifi"]["name"], "Home")
+        # A daemon crash fails the join and nothing is written again.
+        self.assertTrue(call(self.monitor, "sendWifiJoin", network, secret, None))
+        self.worker.setProperty("running", False)
+        self.assertFalse(replies[-1][1]["ok"])
+        QTest.qWait(40)
+        self.assertEqual(len(prop(self.worker, "writes")), 3)
+
     def test_backend_mismatch_invalidates_pending_window_action(self):
         self.accept(SNAPSHOT)
         self.assertTrue(call(self.monitor, "activateApp", "firefox", None, None))

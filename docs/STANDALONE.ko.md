@@ -172,7 +172,7 @@ The resident system-bus thread accepts bounded, typed device-action requests for
 
 무선 제어 CI에는 새 private dbus-daemon을 시작하는 모의 NetworkManager 왕복 테스트를 포함한다. 실제 사용자 system bus나 하드웨어를 건드리지 않는다. 차단/거부/만료/이미 적용된 상태 및 소프트웨어 스위치와 하드웨어 상태의 차이를 검증한다.
 
-저장된 Wi-Fi 프로필 활성화 및 페어링된 BlueZ 장치 연결/해제를 native D-Bus로 수행한다. 중복 이름/주소는 거절하며, GetSecrets·신규 연결 저장·페어링을 수행하지 않는다. UI는 connectionControl capability를 확인한다. 실제 활성화 상태를 확인하고 실패 시 CLI로 자동 재시도하지 않는다. Wi-Fi 프로필 목록은 현재 기존 bridge를 유지한다. 다중 Wi-Fi 환경에서 다른 연결이 대표 상태가 되면 보수적으로 미확인 처리한다.
+저장된 Wi-Fi 프로필 활성화 및 페어링된 BlueZ 장치 연결/해제를 native D-Bus로 수행한다. 중복 이름/주소는 거절하며, GetSecrets·페어링을 수행하지 않는다. 신규 연결 저장은 아래의 암호 Wi-Fi 연결 한 경우뿐이다. UI는 connectionControl capability를 확인한다. 실제 활성화 상태를 확인하고 실패 시 CLI로 자동 재시도하지 않는다. Wi-Fi 프로필 목록은 현재 기존 bridge를 유지한다. 다중 Wi-Fi 환경에서 다른 연결이 대표 상태가 되면 보수적으로 미확인 처리한다.
 
 독립 모드의 밝기 조회는 sysfs의 backlight metadata를 직접 읽고 firmware/platform/raw 우선순위를 적용한다. logind Session.SetBrightness는 호출 프로세스의 세션에만 요청하며 5% 하한과 실제 커널 값 확인을 유지한다. 권한 거절/미확인 후 다른 도구로 재실행하지 않는다. sysfs가 없을 때 기존 brightnessctl 경로를 유지한다. Plasma의 DND 조회는 독립 모드에서 제거했다.
 
@@ -181,6 +181,15 @@ The resident system-bus thread accepts bounded, typed device-action requests for
 관리형 실험 로그인 프로필은 private session supervisor를 통해 로그아웃을 요청할 수 있다. 기존 compositor 세션에 붙여 실행하면 로그아웃 기능이 없다. 명시적으로 저장 경고를 확인해야 하며 전체 시스템 전원 종료 및 재부팅은 여전히 차단한다.
 
 독립 모드의 PipeWire 상태/추적기는 출력별 인스턴스 대신 공통 인스턴스를 우선 사용한다. 볼륨과 음소거 요청은 native QML audio 속성으로 전달하고 같은 sink의 관측값을 제한 시간 동안 확인한다(서버의 별도 ACK는 아니다). 요청 후 CLI 재시도는 없다. BlueZ 목록이 살아 있으면 bt-list는 새 프로세스를 시작하지 않으며, Wi-Fi 이벤트가 살아 있으면 idle glance Python 호출을 생략한다. 전체 조회에서는 live sound의 wpctl 호출도 생략한다. 실제 CPU/메모리 절감량은 아직 측정 전이다.
+
+#### 저장되지 않은 암호 Wi-Fi 연결
+
+제어 센터의 **주변 Wi-Fi 찾기** 결과에서 저장된 프로필이 없는 개인용 보안(WPA/WPA2/WPA3-Personal) 네트워크를 누르면, 독립 세션에서는 KDE 설정으로 넘기지 않고 목록 아래에 암호 입력 칸을 연다. 입력은 가려서 표시하고 **보기/숨김**으로 바꿀 수 있으며, Enter는 연결, Escape는 취소(누른 네트워크 행으로 포커스 복귀)이다. 8~63바이트(또는 64자리 16진수 PSK)가 아니면 보내지 않고 이유를 표시한다. 같은 이름의 저장된 프로필이 있으면 암호를 묻지 않고 저장된 프로필을 이름으로 활성화한다. 회사·학교용(802.1X), WEP, OWE 등은 "이 보안 방식은 아직 지원하지 않습니다"라고 알리고 연결을 시도하지 않는다. 데몬이 network 레코드에 `joinControl`을 광고하지 않으면(이전 데몬) 행은 기존처럼 비활성화되고, Plasma 경로는 변경하지 않는다.
+
+- 전달 경로: QML의 `joinSecureWifi` → `StandaloneWindowMonitor.sendWifiJoin` → 데몬 stdin의 `device-action` `wifi-join-secure` 한 줄. 암호는 ActionQueue, 명령 인자, pending 설정, ACK·device 레코드, 진단, 로그 어디에도 들어가지 않는다. 쉘이 바쁘면 대기열에 넣지 않고 거절한다. 데몬은 읽은 줄 버퍼를 즉시 0으로 덮고, 요청의 Debug 출력에서 암호를 가리며, 요청 객체가 사라질 때 암호 바이트를 지운다(Rust/JSON 파서 내부 사본까지 보장하지는 않는다).
+- 연결: 데몬은 BSSID와 SSID가 모두 일치하는 AP를 NetworkManager에서 다시 찾고, AP의 WpaFlags/RsnFlags로 `wpa-psk`(PSK, WPA2/WPA3 전환 모드 포함) 또는 `sae`(WPA3 전용)를 정한다. 같은 SSID나 이름의 Wi-Fi 프로필이 이미 있으면 새로 만들지 않는다(`profile-exists`). 장치 StateChanged를 먼저 구독한 뒤 `AddAndActivateConnection`을 한 번 호출한다. 암호는 NetworkManager가 프로필과 함께 저장하며(psk-flags 0), Marshmallow는 어디에도 쓰지 않는다. 새 프로필의 자동 연결은 NetworkManager 기본값(켜짐)을 따른다 — 암호를 직접 입력해 저장한 네트워크는 다시 자동 연결되는 것이 일반적인 기대이기 때문이며, 암호 없는 네트워크 연결이 자동 연결을 끄는 것과는 다르다.
+- 결과: 성공은 활성 연결 State가 activated이고 그 연결이 방금 만든 프로필이며 갱신된 Wi-Fi 이름이 일치할 때만이다. 장치가 FAILED로 바뀌면 사유로 `wrong-password`(NO_SECRETS·SUPPLICANT_DISCONNECT), `auth-timeout`(SUPPLICANT_TIMEOUT), 그 밖은 `join-failed`를 보고한다. 전체 요청은 45초이며 활성화는 그중 35초까지 기다린다(`timeout`). 실패·시간 초과이거나 activated된 연결이 방금 만든 프로필이 아니면 그 프로필을 삭제한다(활성화는 확인됐지만 갱신된 이름만 다른 `unconfirmed`는 연결을 유지한다). 응답이 유실된 경우에는 시작 전에 없던 같은 네트워크 프로필만 찾아 지운다. 삭제하지 못하면 `cleanup-failed`로 따로 알린다. 자동 재시도는 없다. 잘못된 암호·시간 초과는 입력 칸을 유지해 사용자가 직접 다시 시도할 수 있고, 다른 결과는 칸을 닫고 이유를 표시한다.
+- 검증: `wifi_join_tests.rs`의 private dbus-daemon 모의 NetworkManager로 성공, SAE 선택, 저장된 프로필 거절, 잘못된 암호 후 프로필 삭제, 사유 fallback, 삭제 실패, 거부, 미지원 보안, BSSID/이름 불일치, 시간 초과 후 삭제, 그리고 게시되는 레코드·ACK·Debug 출력에 암호가 없음을 확인한다. 실제 AP·드라이버·wpa_supplicant에서 잘못된 암호가 어떤 사유로 보고되는지, SAE 전용 AP 연결은 실기기에서 확인이 필요하다.
 
 격리된 D-Bus 회귀 테스트를 저장된 Wi-Fi 연결, 페어링된 BlueZ 기기 및 전원 프로필까지 확대했다. 실제 서비스 대신 메모리의 fixture만 변경하며 중복 대상/미등록 기기/미지원 전원 프로필은 호출하지 않는지 검증한다.
 

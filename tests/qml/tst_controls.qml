@@ -48,6 +48,14 @@ Item {
         property string actionMessage: ""
         property var actions: []
         signal wifiOpenJoinFinished(bool ok, string message)
+        signal wifiSecureJoinFinished(bool ok, string error, string message)
+        property bool wifiSecureJoinReady: false
+        property bool secureJoinAccepts: true
+        property var secureJoins: []
+        function joinSecureWifi(network, password) {
+            secureJoins = secureJoins.concat([{network: network, password: password}]);
+            return secureJoinAccepts;
+        }
         function openPage(name) { page = name; }
         function openNotifications() {}
         function showDockFromControls(keyboard) { runAction("dock", keyboard); }
@@ -135,6 +143,10 @@ Item {
             // would otherwise disable every Wi-Fi row in the next one.
             controls.finishWifiConnect();
             controls.nearbyJoining = "";
+            controls.closeSecureJoin(false);
+            scene.wifiSecureJoinReady = false;
+            scene.secureJoinAccepts = true;
+            scene.secureJoins = [];
             scene.notify = null;
             scene.page = "controls";
             scene.actionMessage = "";
@@ -548,6 +560,136 @@ Item {
             activate("wifiNearby_" + open.bssid);
             scene.wifiOpenJoinFinished(false, "");
             compare(findChild(controls, "wifiNearbyMessage").text, "연결하지 못했습니다. 다시 검색하세요.");
+        }
+        function scanNearby(rows) {
+            const request = findChild(controls, "nearbyWifiRequest");
+            const worker = findChild(request, "bridgeWorker");
+            activate("wifiNearbyScan");
+            worker.stdout.text = JSON.stringify({ok: true, value: {wifiNearby: rows}});
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(0, 0);
+            tryVerify(() => !request.running);
+        }
+        function test_standalone_secured_wifi_asks_for_a_password_inline() {
+            const home = {name: "Home", bssid: "00:11:22:33:44:66", signal: 81, open: false, security: "personal", active: false};
+            const corp = {name: "Corp", bssid: "00:11:22:33:44:77", signal: 60, open: false, security: "enterprise", active: false};
+            const saved = {name: "Saved", bssid: "00:11:22:33:44:88", signal: 50, open: false, security: "personal", active: false};
+            scene.standaloneMode = true;
+            scene.device = {wifi: {enabled: true, name: "", state: "disconnected"}, wifiList: [{name: "Saved", active: false}]};
+            activate("wifiSettings");
+            scanNearby([home, corp, saved]);
+            verify(!button("wifiNearby_" + home.bssid).enabled, "without daemon support there is no password form");
+            scene.wifiSecureJoinReady = true;
+            const row = button("wifiNearby_" + home.bssid);
+            verify(row.enabled);
+            compare(row.status, "암호 필요 · 81%");
+            verify(!row.navigation, "no hand-off to a settings module");
+            compare(button("wifiNearby_" + corp.bssid).status, "지원하지 않는 보안 · 60%");
+
+            const form = findChild(controls, "wifiSecureJoinForm");
+            const field = findChild(controls, "wifiSecurePassword");
+            verify(!form.visible);
+            activate("wifiNearby_" + home.bssid);
+            tryVerify(() => form.visible && field.activeFocus, 1000, "the form opens with the field focused");
+            compare(field.echoMode, TextInput.Password);
+            verify(field.height >= 48);
+            for (const name of ["wifiSecurePasswordToggle", "wifiSecureJoinCancel", "wifiSecureJoinSubmit"]) button(name);
+            verify(!button("wifiSecureJoinSubmit").enabled, "nothing to submit yet");
+            mouseClick(button("wifiSecurePasswordToggle"));
+            compare(field.echoMode, TextInput.Normal);
+            mouseClick(button("wifiSecurePasswordToggle"));
+            compare(field.echoMode, TextInput.Password);
+
+            // Too short: Enter explains instead of sending.
+            field.forceActiveFocus();
+            field.text = "1234567";
+            keyClick(Qt.Key_Return);
+            compare(scene.secureJoins.length, 0);
+            compare(findChild(controls, "wifiSecureJoinError").text, "암호는 8자 이상이어야 합니다.");
+            verify(field.activeFocus);
+            keyClick(Qt.Key_8);
+            compare(findChild(controls, "wifiSecureJoinError").text, "", "typing clears the complaint");
+
+            keyClick(Qt.Key_Return);
+            compare(scene.secureJoins.length, 1);
+            compare(scene.secureJoins[0].password, "12345678");
+            compare(JSON.parse(JSON.stringify(scene.secureJoins[0].network)), {name: "Home", bssid: home.bssid});
+            compare(row.status, "연결 중…");
+            verify(!field.enabled && !button("wifiSecureJoinSubmit").enabled && !button("wifiSecureJoinCancel").enabled);
+            verify(!JSON.stringify(scene.actions).includes("12345678"), "a password never enters the action queue");
+            keyClick(Qt.Key_Escape);
+            verify(form.visible, "a running join is not hidden");
+
+            // Wrong password: the form stays for another try by hand.
+            scene.wifiSecureJoinFinished(false, "wrong-password", "암호가 맞지 않습니다. 확인하고 다시 입력하세요.");
+            compare(controls.nearbyJoining, "");
+            verify(form.visible);
+            compare(findChild(controls, "wifiSecureJoinError").text, "암호가 맞지 않습니다. 확인하고 다시 입력하세요.");
+            tryVerify(() => field.activeFocus && field.selectedText === "12345678");
+            compare(scene.secureJoins.length, 1, "no automatic retry");
+
+            // Escape cancels and returns focus to the network row.
+            keyClick(Qt.Key_Escape);
+            verify(!form.visible);
+            compare(field.text, "", "the password does not outlive the form");
+            verify(row.activeFocus);
+
+            activate("wifiNearby_" + home.bssid);
+            tryVerify(() => field.activeFocus);
+            compare(field.text, "");
+            field.text = "correct horse";
+            mouseClick(button("wifiSecureJoinSubmit"));
+            compare(scene.secureJoins.length, 2);
+            scene.wifiSecureJoinFinished(true, "", "");
+            verify(!form.visible);
+            compare(field.text, "");
+            compare(findChild(controls, "wifiNearbyMessage").text, "연결했습니다. 다시 검색하세요.");
+
+            // Other outcomes close the form and say why.
+            scanNearby([home, corp, saved]);
+            activate("wifiNearby_" + home.bssid);
+            tryVerify(() => field.activeFocus);
+            field.text = "correct horse";
+            keyClick(Qt.Key_Enter);
+            scene.wifiSecureJoinFinished(false, "cleanup-failed", "연결하지 못했고 새로 만든 Wi-Fi 설정을 지우지 못했습니다. 저장된 네트워크 목록을 확인하세요.");
+            verify(!form.visible);
+            verify(findChild(controls, "wifiNearbyMessage").text.includes("지우지 못했습니다"));
+
+            // A refused start keeps the form and says so.
+            scanNearby([home, corp, saved]);
+            scene.secureJoinAccepts = false;
+            activate("wifiNearby_" + home.bssid);
+            tryVerify(() => field.activeFocus);
+            field.text = "correct horse";
+            keyClick(Qt.Key_Return);
+            compare(controls.nearbyJoining, "");
+            verify(findChild(controls, "wifiSecureJoinError").text.includes("시작할 수 없습니다"));
+            scene.secureJoinAccepts = true;
+
+            // Enterprise is named honestly; a saved network joins by name.
+            const joins = scene.secureJoins.length;
+            activate("wifiNearby_" + corp.bssid);
+            verify(!form.visible);
+            verify(findChild(controls, "wifiNearbyMessage").text.includes("아직 지원하지 않습니다"));
+            activate("wifiNearby_" + saved.bssid);
+            compare(scene.actions[scene.actions.length - 1], {action: "wifi-connect", value: "Saved"});
+            compare(scene.secureJoins.length, joins);
+        }
+        function test_secured_wifi_form_closes_with_the_drawer() {
+            const home = {name: "Home", bssid: "00:11:22:33:44:66", signal: 81, open: false, security: "personal", active: false};
+            scene.standaloneMode = true;
+            scene.wifiSecureJoinReady = true;
+            scene.device = {wifi: {enabled: true, name: "", state: "disconnected"}, wifiList: []};
+            activate("wifiSettings");
+            scanNearby([home]);
+            activate("wifiNearby_" + home.bssid);
+            const field = findChild(controls, "wifiSecurePassword");
+            tryVerify(() => field.activeFocus);
+            field.text = "secret-passphrase";
+            activate("wifiSettings");
+            compare(controls.secureJoinTarget, null);
+            compare(field.text, "");
         }
         function test_nearby_wifi_discards_late_results_and_rejects_malformed_rows() {
             scene.device = {wifi: {enabled: true, name: "", state: "disconnected"}, wifiList: []};

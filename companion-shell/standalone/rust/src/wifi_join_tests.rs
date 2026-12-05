@@ -1,0 +1,324 @@
+// SPDX-License-Identifier: MIT
+// Secured Wi-Fi join: request parsing, security classification and an
+// in-memory NetworkManager on a private dbus-daemon. Nothing here talks to
+// the system bus or changes a real network.
+use super::*;
+use super::tests::{path, text, PrivateBus, FAKE_PROFILE, FAKE_WIFI};
+use std::sync::{Arc, atomic::{AtomicBool, AtomicUsize, Ordering}};
+use super::wifi_join::{failure, key_management, valid_passphrase, valid_ssid_name, CLEANUP_RESERVE};
+use std::sync::Mutex;
+
+const PASSWORD: &str = "correct horse 7";
+const HOME: &str = "02:00:00:00:00:01";
+const CORP: &str = "02:00:00:00:00:02";
+const OLD: &str = "02:00:00:00:00:03";
+const SAVED: &str = "02:00:00:00:00:04";
+const MODERN: &str = "02:00:00:00:00:05";
+const NEW_PROFILE: &str = "/org/freedesktop/NetworkManager/Settings/9";
+const NEW_ACTIVE: &str = "/org/freedesktop/NetworkManager/ActiveConnection/9";
+const POINTS: [(&str, &str, &str, u32, u32, u32); 5] = [
+    ("/org/freedesktop/NetworkManager/AccessPoint/1", "Home", HOME, 1, 0, 0x100),
+    ("/org/freedesktop/NetworkManager/AccessPoint/2", "Corp", CORP, 1, 0, 0x200),
+    ("/org/freedesktop/NetworkManager/AccessPoint/3", "Old", OLD, 1, 0, 0),
+    ("/org/freedesktop/NetworkManager/AccessPoint/4", "Saved WiFi", SAVED, 1, 0, 0x100),
+    ("/org/freedesktop/NetworkManager/AccessPoint/5", "Modern", MODERN, 1, 0, 0x400),
+];
+
+fn join_request(name: &str, bssid: &str, password: &str) -> Value {
+    json!({"version":1,"kind":"device-action","requestId":7,"verb":"wifi-join-secure",
+           "setting":{"name":name,"bssid":bssid,"password":password}})
+}
+fn join(name: &str, bssid: &str) -> RadioRequest { RadioRequest::parse(&join_request(name, bssid, PASSWORD)).unwrap() }
+
+#[test]
+fn join_request_validates_passphrase_name_and_shape() {
+    let req = join("Home", "02:00:00:00:00:0a");
+    assert_eq!(req.service, NM);
+    assert_eq!(req.target.as_deref(), Some("Home"));
+    let target = req.join.as_ref().unwrap();
+    assert_eq!(target.bssid, "02:00:00:00:00:0A");
+    assert_eq!(target.password(), PASSWORD);
+    for password in ["1234567", "", "tab\tinside", "x".repeat(64).as_str(), "a".repeat(65).as_str()] {
+        assert!(RadioRequest::parse(&join_request("Home", HOME, password)).is_none(), "{password:?}");
+    }
+    for password in ["12345678", "x".repeat(63).as_str(), "0123456789abcdef".repeat(4).as_str(), "비밀번호여덟"] {
+        assert!(valid_passphrase(password), "{password:?}");
+        assert!(RadioRequest::parse(&join_request("Home", HOME, password)).is_some());
+    }
+    assert!(valid_ssid_name("가".repeat(10).as_str()));
+    assert!(!valid_ssid_name("가".repeat(11).as_str()), "33 bytes is longer than an SSID");
+    for (name, bssid) in [("", HOME), ("bad\nname", HOME), ("Home", "--help"), ("Home", "02:00:00:00:00")] {
+        assert!(RadioRequest::parse(&join_request(name, bssid, PASSWORD)).is_none());
+    }
+    let mut extra = join_request("Home", HOME, PASSWORD);
+    extra["setting"]["device"] = json!("/org/freedesktop/NetworkManager/Devices/2");
+    assert!(RadioRequest::parse(&extra).is_none());
+    let mut flat = join_request("Home", HOME, PASSWORD);
+    flat["setting"] = json!("Home");
+    assert!(RadioRequest::parse(&flat).is_none());
+}
+
+#[test]
+fn secret_is_redacted_from_debug_and_invalid_replies() {
+    let req = join("Home", HOME);
+    let debug = format!("{req:?}");
+    assert!(!debug.contains(PASSWORD) && debug.contains("redacted"), "{debug}");
+    let short = join_request("Home", HOME, "short");
+    let reply = invalid_radio(&short).to_string();
+    assert!(!reply.contains("short") && reply.contains("\"network\"") && reply.contains("invalid-action"));
+    let reply = req.reply(false, "wrong-password", None).to_string();
+    assert!(!reply.contains(PASSWORD));
+}
+
+#[test]
+fn only_personal_networks_are_joined() {
+    assert_eq!(key_management(0, 0x100), Ok("wpa-psk"));
+    assert_eq!(key_management(0x100, 0), Ok("wpa-psk"), "WPA1-only personal");
+    assert_eq!(key_management(0, 0x400), Ok("sae"));
+    assert_eq!(key_management(0, 0x500), Ok("wpa-psk"), "WPA2/WPA3 transition");
+    for (wpa, rsn) in [(0, 0), (0, 0x200), (0, 0x300), (0, 0x2000), (0, 0x800), (0x200, 0x100)] {
+        assert_eq!(key_management(wpa, rsn), Err("unsupported-security"), "{wpa:#x} {rsn:#x}");
+    }
+    assert_eq!(failure(Some(7)), "wrong-password");
+    assert_eq!(failure(Some(8)), "wrong-password");
+    assert_eq!(failure(Some(11)), "auth-timeout");
+    assert_eq!(failure(Some(36)), "join-failed");
+    assert_eq!(failure(None), "join-failed");
+}
+
+#[derive(Default)]
+struct JoinState {
+    mode: Mutex<&'static str>,
+    created: AtomicBool,
+    active: AtomicBool,
+    adds: AtomicUsize,
+    deletes: AtomicUsize,
+    delete_fails: AtomicBool,
+    received: Mutex<Option<(String, String, Vec<u8>, String, String)>>,
+}
+impl JoinState {
+    fn mode(&self) -> &'static str { *self.mode.lock().unwrap() }
+}
+#[derive(Clone)]
+struct FakeJoinNm(Arc<JoinState>);
+#[zbus::interface(name = "org.freedesktop.NetworkManager")]
+impl FakeJoinNm {
+    #[zbus(property)] fn wireless_enabled(&self) -> bool { true }
+    #[zbus(property)] fn wireless_hardware_enabled(&self) -> bool { true }
+    #[zbus(property)] fn active_connections(&self) -> Vec<OwnedObjectPath> {
+        if self.0.active.load(Ordering::SeqCst) { vec![path(NEW_ACTIVE)] } else { vec![] }
+    }
+    fn get_devices(&self) -> Vec<OwnedObjectPath> { vec![path(FAKE_WIFI)] }
+    #[zbus(out_args("path", "active_connection"))]
+    async fn add_and_activate_connection(&self, #[zbus(connection)] conn: &zbus::Connection, settings: Settings,
+                                         device: OwnedObjectPath, specific: OwnedObjectPath)
+                                         -> zbus::fdo::Result<(OwnedObjectPath, OwnedObjectPath)> {
+        let field = |group: &str, key: &str| settings.get(group).and_then(|g| g.get(key));
+        let text = |group: &str, key: &str| field(group, key).and_then(|v| <&str>::try_from(v).ok()).unwrap_or("").to_owned();
+        let ssid = field("802-11-wireless", "ssid").and_then(|v| match &**v {
+            zbus::zvariant::Value::Array(a) => a.inner().iter().map(|b| u8::try_from(b).ok()).collect(),
+            _ => None,
+        }).unwrap_or_default();
+        *self.0.received.lock().unwrap() = Some((text("802-11-wireless-security", "key-mgmt"),
+            text("802-11-wireless-security", "psk"), ssid, device.to_string(), specific.to_string()));
+        self.0.adds.fetch_add(1, Ordering::SeqCst);
+        if self.0.mode() == "reject" { return Err(zbus::fdo::Error::Failed("refused".into())); }
+        self.0.created.store(true, Ordering::SeqCst);
+        match self.0.mode() {
+            "ok" => self.0.active.store(true, Ordering::SeqCst),
+            // The handshake fails: the device reports FAILED / NO_SECRETS.
+            "wrong" => conn.emit_signal(None::<zbus::names::BusName<'_>>, FAKE_WIFI, "org.freedesktop.NetworkManager.Device",
+                                        "StateChanged", &(120u32, 50u32, 7u32)).await.map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?,
+            _ => (),
+        }
+        Ok((path(NEW_PROFILE), path(NEW_ACTIVE)))
+    }
+}
+struct FakeJoinSettings(Arc<JoinState>);
+#[zbus::interface(name = "org.freedesktop.NetworkManager.Settings")]
+impl FakeJoinSettings {
+    fn list_connections(&self) -> Vec<OwnedObjectPath> {
+        let mut paths = vec![path(FAKE_PROFILE)];
+        if self.0.created.load(Ordering::SeqCst) { paths.push(path(NEW_PROFILE)); }
+        paths
+    }
+}
+fn wifi_settings(id: &str) -> Settings {
+    let ssid = OwnedValue::try_from(zbus::zvariant::Value::from(id.as_bytes().to_vec())).unwrap();
+    HashMap::from([
+        ("connection".into(), HashMap::from([("id".into(), text(id)), ("type".into(), text("802-11-wireless"))])),
+        ("802-11-wireless".into(), HashMap::from([("ssid".into(), ssid)])),
+    ])
+}
+struct FakeSavedProfile;
+#[zbus::interface(name = "org.freedesktop.NetworkManager.Settings.Connection")]
+impl FakeSavedProfile {
+    fn get_settings(&self) -> Settings { wifi_settings("Saved WiFi") }
+}
+struct FakeNewProfile(Arc<JoinState>);
+#[zbus::interface(name = "org.freedesktop.NetworkManager.Settings.Connection")]
+impl FakeNewProfile {
+    fn get_settings(&self) -> Settings { wifi_settings("Home") }
+    fn delete(&self) -> zbus::fdo::Result<()> {
+        if self.0.delete_fails.load(Ordering::SeqCst) { return Err(zbus::fdo::Error::AccessDenied("test".into())); }
+        self.0.deletes.fetch_add(1, Ordering::SeqCst);
+        self.0.created.store(false, Ordering::SeqCst);
+        self.0.active.store(false, Ordering::SeqCst);
+        Ok(())
+    }
+}
+struct FakeJoinDevice(Arc<JoinState>);
+#[zbus::interface(name = "org.freedesktop.NetworkManager.Device")]
+impl FakeJoinDevice {
+    #[zbus(property)] fn device_type(&self) -> u32 { 2 }
+    #[zbus(property)] fn state(&self) -> u32 { if self.0.active.load(Ordering::SeqCst) { 100 } else { 30 } }
+    #[zbus(property)] fn active_connection(&self) -> OwnedObjectPath {
+        path(if self.0.active.load(Ordering::SeqCst) { NEW_ACTIVE } else { "/" })
+    }
+    #[zbus(property)] fn state_reason(&self) -> (u32, u32) { if self.0.mode() == "gone" { (30, 11) } else { (30, 0) } }
+}
+struct FakeWireless;
+#[zbus::interface(name = "org.freedesktop.NetworkManager.Device.Wireless")]
+impl FakeWireless {
+    #[zbus(property)] fn access_points(&self) -> Vec<OwnedObjectPath> { POINTS.iter().map(|p| path(p.0)).collect() }
+}
+struct FakePoint(&'static str, &'static str, u32, u32, u32);
+#[zbus::interface(name = "org.freedesktop.NetworkManager.AccessPoint")]
+impl FakePoint {
+    #[zbus(property)] fn ssid(&self) -> Vec<u8> { self.0.as_bytes().to_vec() }
+    #[zbus(property)] fn hw_address(&self) -> String { self.1.into() }
+    #[zbus(property)] fn flags(&self) -> u32 { self.2 }
+    #[zbus(property)] fn wpa_flags(&self) -> u32 { self.3 }
+    #[zbus(property)] fn rsn_flags(&self) -> u32 { self.4 }
+}
+struct FakeJoinActive(Arc<JoinState>);
+#[zbus::interface(name = "org.freedesktop.NetworkManager.Connection.Active")]
+impl FakeJoinActive {
+    #[zbus(property)] fn connection(&self) -> OwnedObjectPath { path(NEW_PROFILE) }
+    #[zbus(property)] fn id(&self) -> String { "Home".into() }
+    #[zbus(property)] fn state(&self) -> zbus::fdo::Result<u32> {
+        if self.0.active.load(Ordering::SeqCst) { return Ok(2); }
+        match self.0.mode() {
+            // The activation object disappears after a failure.
+            "gone" => Err(zbus::fdo::Error::UnknownObject("gone".into())),
+            _ => Ok(1),
+        }
+    }
+}
+
+async fn serve(bus: &PrivateBus, state: &Arc<JoinState>) -> zbus::Connection {
+    let mut builder = zbus::connection::Builder::address(bus.address.as_str()).unwrap().name(NM).unwrap()
+        .serve_at(NM_PATH, FakeJoinNm(state.clone())).unwrap()
+        .serve_at(SETTINGS_PATH, FakeJoinSettings(state.clone())).unwrap()
+        .serve_at(FAKE_PROFILE, FakeSavedProfile).unwrap()
+        .serve_at(NEW_PROFILE, FakeNewProfile(state.clone())).unwrap()
+        .serve_at(FAKE_WIFI, FakeJoinDevice(state.clone())).unwrap()
+        .serve_at(FAKE_WIFI, FakeWireless).unwrap()
+        .serve_at(NEW_ACTIVE, FakeJoinActive(state.clone())).unwrap();
+    for (p, ssid, hw, flags, wpa, rsn) in POINTS {
+        builder = builder.serve_at(p, FakePoint(ssid, hw, flags, wpa, rsn)).unwrap();
+    }
+    builder.build().await.unwrap()
+}
+
+// Everything the daemon would publish for this request: the device record
+// and the acknowledgement, exactly as written to stdout.
+fn published(req: &RadioRequest, value: &Option<Value>, error: &str) -> String {
+    format!("{}\n{}\n{:?}", record(NM, value.clone()), req.reply(error.is_empty(), error, value.as_ref()), req)
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires private dbus-daemon"]
+async fn private_bus_wifi_join_activates_and_never_publishes_the_secret() {
+    let bus = PrivateBus::start();
+    let state = Arc::new(JoinState::default());
+    *state.mode.lock().unwrap() = "ok";
+    let _server = serve(&bus, &state).await;
+    let client = bus.client().await;
+    let req = join("Home", HOME);
+    let (value, error) = join_action(&client, &req).await;
+    assert_eq!(error, "");
+    let value_ref = value.as_ref().unwrap();
+    assert_eq!(value_ref["wifi"]["name"], "Home");
+    assert_eq!(value_ref["joinControl"], true);
+    let (mgmt, psk, ssid, device, point) = state.received.lock().unwrap().clone().unwrap();
+    assert_eq!((mgmt.as_str(), psk.as_str(), ssid.as_slice()), ("wpa-psk", PASSWORD, b"Home".as_slice()));
+    assert_eq!((device.as_str(), point.as_str()), (FAKE_WIFI, POINTS[0].0));
+    assert_eq!(state.deletes.load(Ordering::SeqCst), 0, "a joined network keeps its profile");
+    assert!(!published(&req, &value, error).contains(PASSWORD));
+
+    // WPA3-only networks use SAE; a saved network is never added twice.
+    *state.mode.lock().unwrap() = "ok";
+    state.active.store(false, Ordering::SeqCst);
+    state.created.store(false, Ordering::SeqCst);
+    assert_eq!(join_action(&client, &join("Modern", MODERN)).await.1, "unconfirmed",
+               "the fixture's active connection belongs to another name");
+    assert_eq!(state.received.lock().unwrap().as_ref().unwrap().0, "sae");
+    let adds = state.adds.load(Ordering::SeqCst);
+    assert_eq!(join_action(&client, &join("Saved WiFi", SAVED)).await.1, "profile-exists");
+    assert_eq!(state.adds.load(Ordering::SeqCst), adds);
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires private dbus-daemon"]
+async fn private_bus_wifi_join_wrong_password_removes_the_new_profile() {
+    let bus = PrivateBus::start();
+    let state = Arc::new(JoinState::default());
+    *state.mode.lock().unwrap() = "wrong";
+    let _server = serve(&bus, &state).await;
+    let client = bus.client().await;
+    let req = join("Home", HOME);
+    let (value, error) = join_action(&client, &req).await;
+    assert_eq!(error, "wrong-password");
+    assert_eq!(state.adds.load(Ordering::SeqCst), 1, "no automatic retry");
+    assert_eq!(state.deletes.load(Ordering::SeqCst), 1);
+    assert!(!state.created.load(Ordering::SeqCst), "no broken profile is left behind");
+    assert_eq!(value.as_ref().unwrap()["wifi"]["name"], "");
+    assert!(!published(&req, &value, error).contains(PASSWORD));
+
+    // A deactivated attempt reads the device's own reason.
+    *state.mode.lock().unwrap() = "gone";
+    assert_eq!(join_action(&client, &join("Home", HOME)).await.1, "auth-timeout");
+    assert_eq!(state.deletes.load(Ordering::SeqCst), 2);
+
+    // If the profile cannot be deleted, say so instead of the plain failure.
+    *state.mode.lock().unwrap() = "wrong";
+    state.delete_fails.store(true, Ordering::SeqCst);
+    let (_, error) = join_action(&client, &join("Home", HOME)).await;
+    assert_eq!(error, "cleanup-failed");
+    state.delete_fails.store(false, Ordering::SeqCst);
+    state.created.store(false, Ordering::SeqCst);
+
+    // NetworkManager refusing the call adds nothing and deletes nothing.
+    *state.mode.lock().unwrap() = "reject";
+    assert_eq!(join_action(&client, &join("Home", HOME)).await.1, "rejected");
+    assert_eq!(state.deletes.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires private dbus-daemon"]
+async fn private_bus_wifi_join_refuses_unsupported_and_times_out_cleanly() {
+    let bus = PrivateBus::start();
+    let state = Arc::new(JoinState::default());
+    *state.mode.lock().unwrap() = "hang";
+    let _server = serve(&bus, &state).await;
+    let client = bus.client().await;
+    for (name, bssid) in [("Corp", CORP), ("Old", OLD)] {
+        assert_eq!(join_action(&client, &join(name, bssid)).await.1, "unsupported-security", "{name}");
+    }
+    assert_eq!(join_action(&client, &join("Home", "02:00:00:00:00:99")).await.1, "target-unavailable");
+    assert_eq!(join_action(&client, &join("Other", HOME)).await.1, "target-unavailable", "BSSID and name must agree");
+    assert_eq!(state.adds.load(Ordering::SeqCst), 0);
+
+    let mut req = join("Home", HOME);
+    req.expires = Instant::now() + CLEANUP_RESERVE + Duration::from_millis(800);
+    let started = Instant::now();
+    let (_, error) = join_action(&client, &req).await;
+    assert_eq!(error, "timeout");
+    assert!(started.elapsed() < CLEANUP_RESERVE, "cleanup fits in the reserved time");
+    assert_eq!(state.deletes.load(Ordering::SeqCst), 1, "an unfinished activation is removed");
+    let mut expired = join("Home", HOME);
+    expired.expires = Instant::now() - Duration::from_secs(1);
+    assert_eq!(join_action(&client, &expired).await.1, "expired");
+    assert_eq!(state.adds.load(Ordering::SeqCst), 1);
+}

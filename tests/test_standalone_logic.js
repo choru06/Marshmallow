@@ -144,6 +144,42 @@ test("saved connection requests validate targets and observed state",()=>{
  assert.equal(context.radioResult(r,"wifi-connect","Other"),null);
 });
 
+test("secured Wi-Fi passwords follow WPA passphrase rules",()=>{
+ for (const [password, problem] of [["", "empty"], ["1234567", "short"], ["12345678", ""], ["x".repeat(63), ""],
+        ["x".repeat(64), "long"], ["0123456789abcdef".repeat(4), ""], ["tab\there!", "invalid"], ["줄\u0085바꿈문자", "invalid"],
+        ["가나", "short"], ["비밀번호", ""], ["비밀번호여덟", ""], ["가".repeat(21), ""], ["가".repeat(22), "long"], [null, "empty"]])
+  assert.equal(context.wifiPasswordProblem(password), problem, JSON.stringify(password));
+ assert.equal(context.validWifiPassword("12345678"), true);
+ assert.equal(context.validWifiPassword("1234567"), false);
+});
+
+test("secured Wi-Fi joins name a scanned network and never carry the password back",()=>{
+ assert.deepEqual(JSON.parse(JSON.stringify(context.wifiJoinSetting({name:"Home",bssid:"aa:bb:cc:dd:ee:0f",signal:70}))), {name:"Home",bssid:"AA:BB:CC:DD:EE:0F"});
+ for (const row of [null, {name:"",bssid:"AA:BB:CC:DD:EE:0F"}, {name:"Home",bssid:"--help"}, {name:"bad\nname",bssid:"AA:BB:CC:DD:EE:0F"},
+        {name:"가".repeat(11),bssid:"AA:BB:CC:DD:EE:0F"}])
+  assert.equal(context.wifiJoinSetting(row), null);
+ const setting = {name:"Home",bssid:"AA:BB:CC:DD:EE:0F"};
+ assert.equal(context.validDeviceSetting("wifi-join-secure", setting), true);
+ assert.equal(context.validDeviceSetting("wifi-join-secure", {...setting, password:"12345678"}), false, "the pending setting holds no password");
+ assert.equal(context.validDeviceSetting("wifi-join-secure", {...setting, bssid:"aa:bb:cc:dd:ee:0f"}), false);
+ assert.equal(context.radioService("wifi-join-secure"), "network");
+ const joined = {version:1,kind:"device-action",service:"network",ok:true,error:"",value:{wifi:{enabled:true,name:"Home"},joinControl:true}};
+ assert.equal(context.radioResult(joined,"wifi-join-secure",setting).ok,true);
+ assert.equal(context.radioResult({...joined,value:{wifi:{enabled:true,name:"Other"}}},"wifi-join-secure",setting),null, "success needs the joined name");
+ const failed = {...joined, ok:false, value:{wifi:{enabled:true,name:""}}};
+ for (const [error, text] of [["wrong-password","암호가 맞지 않습니다"],["unsupported-security","아직 지원하지 않습니다"],
+        ["timeout","시간이 초과"],["cleanup-failed","지우지 못했습니다"],["profile-exists","이미 저장된"],["target-unavailable","다시 검색"]]) {
+  const result = context.radioResult({...failed,error:error},"wifi-join-secure",setting);
+  assert.equal(result.ok,false);
+  assert.equal(result.error,error);
+  assert.ok(result.message.includes(text), result.message);
+ }
+ const unknown = context.radioResult({...failed,error:"surprise"},"wifi-join-secure",setting);
+ assert.equal(unknown.error,"failed");
+ assert.equal(unknown.message,"Wi-Fi에 연결하지 못했습니다.");
+ assert.equal(context.radioResult({...failed,error:"target-unavailable"},"wifi-connect","Home").message,"저장된 연결 대상을 찾을 수 없습니다.", "saved-profile wording is unchanged");
+});
+
 test("power profiles use advertised supported values",()=>{
  const r={version:1,kind:"device-action",service:"power-profiles",ok:true,value:{powerProfile:"balanced",powerProfiles:["balanced","power-saver"],profileControl:true}};
  assert.equal(context.radioResult(r,"power-profile","balanced").ok,true);

@@ -389,15 +389,60 @@ function actionResult(value, count) {
 }
 
 function radioService(verb) {
-    return ["wifi","wifi-connect"].includes(verb) ? "network" : ["bluetooth","bt-connect","bt-disconnect"].includes(verb) ? "bluetooth" : verb === "power-profile" ? "power-profiles" : "";
+    return ["wifi","wifi-connect","wifi-join-secure"].includes(verb) ? "network" : ["bluetooth","bt-connect","bt-disconnect"].includes(verb) ? "bluetooth" : verb === "power-profile" ? "power-profiles" : "";
+}
+// Secured Wi-Fi join. The passphrase is checked here and in the daemon, and
+// travels only in the daemon request: it is never part of a pending setting,
+// a queue entry, a result or a message.
+function utf8Length(text) {
+    let length = 0;
+    for (const ch of String(text)) {
+        const code = ch.codePointAt(0);
+        length += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+    }
+    return length;
+}
+// WPA-PSK/SAE: 8 to 63 bytes without control characters, or 64 hex digits.
+function wifiPasswordProblem(password) {
+    if (typeof password !== "string" || password === "") return "empty";
+    if (/^[0-9a-fA-F]{64}$/.test(password)) return "";
+    if (/[\x00-\x1f\x7f-\x9f]/.test(password)) return "invalid";
+    const length = utf8Length(password);
+    return length < 8 ? "short" : length > 63 ? "long" : "";
+}
+function validWifiPassword(password) { return wifiPasswordProblem(password) === ""; }
+// The scanned network a join names; no password field.
+function wifiJoinSetting(row) {
+    if (!row || typeof row.name !== "string" || typeof row.bssid !== "string" || row.name === ""
+            || utf8Length(row.name) > 32 || /[\x00-\x1f\x7f-\x9f]/.test(row.name)
+            || !/^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/.test(row.bssid)) return null;
+    return {name: row.name, bssid: row.bssid.toUpperCase()};
 }
 function validDeviceSetting(verb, setting) {
+    if (verb === "wifi-join-secure") {
+        const valid = wifiJoinSetting(setting);
+        return !!valid && Object.keys(setting).length === 2 && valid.bssid === setting.bssid;
+    }
     if (typeof setting !== "string") return false;
     if (verb === "power-profile") return ["power-saver","balanced","performance"].includes(setting);
     if (verb === "wifi-connect") return setting.length > 0 && setting.length <= 256 && !/[\x00-\x1f\x7f]/.test(setting);
     if (verb === "bt-connect" || verb === "bt-disconnect") return /^(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/.test(setting);
     return ["wifi","bluetooth"].includes(verb) && ["on","off"].includes(setting);
 }
+const wifiJoinMessages = {
+    "wrong-password": "암호가 맞지 않습니다. 확인하고 다시 입력하세요.",
+    "auth-timeout": "인증 시간이 초과되었습니다. 암호와 신호 세기를 확인하세요.",
+    timeout: "연결 시간이 초과되었습니다. 새로 만든 설정은 지웠습니다.",
+    "join-failed": "Wi-Fi에 연결하지 못했습니다. 새로 만든 설정은 지웠습니다.",
+    "unsupported-security": "이 보안 방식은 아직 지원하지 않습니다.",
+    "profile-exists": "이미 저장된 네트워크입니다. 저장된 목록에서 연결하세요.",
+    "cleanup-failed": "연결하지 못했고 새로 만든 Wi-Fi 설정을 지우지 못했습니다. 저장된 네트워크 목록을 확인하세요.",
+    "target-unavailable": "선택한 Wi-Fi가 보이지 않습니다. 다시 검색하세요.",
+    "ambiguous-target": "선택한 Wi-Fi를 하나로 특정할 수 없습니다. 다시 검색하세요.",
+    rejected: "NetworkManager가 연결 요청을 거부했습니다. 권한을 확인하세요.",
+    unconfirmed: "연결 결과를 확인하지 못했습니다. 잠시 뒤 목록을 확인하세요.",
+    "invalid-action": "Wi-Fi 이름이나 암호 형식이 올바르지 않습니다."
+};
 function radioResult(record, verb, setting) {
     const service = radioService(verb);
     if (!service || !record || record.version !== 1 || record.kind !== "device-action" || record.service !== service || typeof record.ok !== "boolean" || !validDeviceSetting(verb,setting)) return null;
@@ -406,10 +451,14 @@ function radioResult(record, verb, setting) {
     const state = decoded.value && decoded.value[verb];
     if (record.ok && verb === "power-profile" && (!decoded.value || decoded.value.powerProfile !== setting)) return null;
     if (record.ok && verb === "wifi-connect" && (!decoded.value || (decoded.value.wifi && decoded.value.wifi.enabled) !== true || decoded.value.wifi.name !== setting)) return null;
+    if (record.ok && verb === "wifi-join-secure" && (!decoded.value || (decoded.value.wifi && decoded.value.wifi.enabled) !== true || decoded.value.wifi.name !== setting.name)) return null;
     if (record.ok && ["bt-connect","bt-disconnect"].includes(verb) && (!decoded.value || !decoded.value.btDevices.some(row => row.address.toUpperCase() === setting.toUpperCase() && row.connected === (verb === "bt-connect")))) return null;
     if (record.ok && ["wifi","bluetooth"].includes(verb) && (!state || record.value.radioControl !== true || state.enabled !== (setting === "on") || (verb === "wifi" && record.value.radioSetting !== (setting === "on")) || (setting === "on" && state.blocked === true))) return null;
     const messages = {"target-unavailable":"저장된 연결 대상을 찾을 수 없습니다.","ambiguous-target":"동일한 이름 또는 주소의 연결이 여러 개입니다.",blocked:"무선 차단 스위치나 비행기 모드를 확인하세요.",rejected:"무선 제어 권한 또는 시스템 상태를 확인하세요.","ambiguous-adapter":"블루투스 어댑터를 하나로 특정할 수 없습니다.",unavailable:"무선 서비스 연결을 확인하세요.",expired:"무선 요청이 만료되었습니다.",unconfirmed:"무선 설정 결과를 확인하지 못했습니다."};
-    return {ok:record.ok,value:decoded.value,message:record.ok ? "" : Object.prototype.hasOwnProperty.call(messages,record.error) ? messages[record.error] : "무선 제어를 완료하지 못했습니다."};
+    if (verb === "wifi-join-secure") Object.assign(messages, wifiJoinMessages);
+    const known = Object.prototype.hasOwnProperty.call(messages,record.error);
+    return {ok:record.ok,value:decoded.value,error:record.ok ? "" : known ? record.error : "failed",
+            message:record.ok ? "" : known ? messages[record.error] : verb === "wifi-join-secure" ? "Wi-Fi에 연결하지 못했습니다." : "무선 제어를 완료하지 못했습니다."};
 }
 
 /* Resolve one current window from the complete, unfiltered list. A native
