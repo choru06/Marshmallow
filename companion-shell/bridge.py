@@ -26,7 +26,7 @@ UUID = r"[\da-fA-F]{8}-[\da-fA-F]{4}-[\da-fA-F]{4}-[\da-fA-F]{4}-[\da-fA-F]{12}"
 WINDOW_ID = re.compile(rf"0_(?:\{{{UUID}\}}|{UUID})")
 MAC_ADDRESS = re.compile(r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}")
 NMCLI_ESCAPE = re.compile(r"\\([\\:])")
-WIFI_PROFILE = re.compile(r"((?:\\[\\:]|[^\\:\r\n])+):802-11-wireless:(yes|no)")
+WIFI_PROFILE = re.compile(rf"((?:\\[\\:]|[^\\:\r\n])+):802-11-wireless:(yes|no)(?::({UUID}))?")
 WORKSPACE_SHORTCUTS = ("Switch to Previous Desktop", "Switch to Next Desktop")
 SHORTCUTS = ("Overview", "Grid View", "Edit Tiles") + WORKSPACE_SHORTCUTS
 SHELL_DIR = Path(__file__).resolve().parent
@@ -339,12 +339,15 @@ def valid_wifi_name(name):
 
 def wifi_list():
     profiles = {}
-    for line in quiet(["nmcli", "-t", "-f", "NAME,TYPE,ACTIVE", "connection", "show"]).split("\n"):
+    active_ids = {}
+    for line in quiet(["nmcli", "-t", "-f", "NAME,TYPE,ACTIVE,UUID", "connection", "show"]).split("\n"):
         match = WIFI_PROFILE.fullmatch(line)
         if match:
             name = NMCLI_ESCAPE.sub(r"\1", match[1])
             if valid_wifi_name(name):
                 profiles[name] = profiles.get(name, False) or match[2] == "yes"
+                if match[2] == "yes":
+                    active_ids.setdefault(name, []).append(match[3])
     signals = {}
     try:
         visible = output(["nmcli", "-t", "-f", "SSID,SIGNAL", "device", "wifi", "list", "--rescan", "no"], timeout=1)
@@ -356,10 +359,18 @@ def wifi_list():
             name = NMCLI_ESCAPE.sub(r"\1", match[1])
             signal = int(match[2])
             signals[name] = max(signals.get(name, 0), signal)
-    return [{"name": name, "active": active} for name, active in
-            sorted(profiles.items(), key=lambda row: (not row[1], not row[1] and row[0] not in signals,
-                                                       -signals.get(row[0], 0) if not row[1] else 0,
-                                                       row[0].casefold(), row[0]))]
+    rows = []
+    for name, active in sorted(profiles.items(), key=lambda row: (not row[1], not row[1] and row[0] not in signals,
+                                                                  -signals.get(row[0], 0) if not row[1] else 0,
+                                                                  row[0].casefold(), row[0])):
+        row = {"name": name, "active": active}
+        ids = active_ids.get(name, [])
+        # Names are not identities. An ambiguous or incomplete observation
+        # remains usable for display, but cannot authorize a disconnect.
+        if len(ids) == 1 and ids[0]:
+            row["disconnectId"] = ids[0]
+        rows.append(row)
+    return rows
 
 
 def connect_wifi(name):
@@ -379,6 +390,41 @@ def connect_wifi(name):
             and not any(profile["name"] == name and profile["active"] for profile in profiles)):
         raise BridgeError("wifi-connect-failed", "Wi-Fi 연결을 확인하지 못했습니다.", value={"wifi": current, "wifiList": profiles})
     return {"wifi": current, "wifiList": profiles}
+
+
+def active_wifi_ids():
+    """Read a fresh, unambiguous active connection snapshot; never mask errors."""
+    try:
+        reply = output(["nmcli", "-t", "-f", "UUID,TYPE", "connection", "show", "--active"])
+    except (OSError, subprocess.SubprocessError) as error:
+        raise BridgeError("wifi-disconnect-unconfirmed", "Wi-Fi 연결 상태를 확인하지 못했습니다. 다시 시도하세요.") from error
+    result = set()
+    seen = set()
+    for line in reply.splitlines():
+        identifier, separator, kind = line.partition(":")
+        if not separator or not kind or ":" in kind or not re.fullmatch(UUID, identifier) or identifier.lower() in seen:
+            raise BridgeError("wifi-disconnect-unconfirmed", "Wi-Fi 연결 상태를 확인하지 못했습니다. 다시 시도하세요.")
+        identifier = identifier.lower()
+        seen.add(identifier)
+        if kind == "802-11-wireless":
+            result.add(identifier)
+    return result
+
+
+def disconnect_wifi(identifier):
+    if not isinstance(identifier, str) or not re.fullmatch(UUID, identifier):
+        raise BridgeError("wifi-invalid-id", "Wi-Fi 연결을 확인하세요.")
+    identifier = identifier.lower()
+    if identifier not in active_wifi_ids():
+        raise BridgeError("wifi-disconnect-stale", "선택한 Wi-Fi가 연결되어 있지 않습니다. 목록을 다시 확인하세요.")
+    try:
+        # Only the chosen connection, never the radio or its stored profile.
+        output(["nmcli", "--wait", "8", "connection", "down", "uuid", identifier], timeout=10)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise BridgeError("wifi-disconnect-unconfirmed", "Wi-Fi 연결 해제를 확인하지 못했습니다. 연결 상태를 확인하세요.") from error
+    if identifier in active_wifi_ids():
+        raise BridgeError("wifi-disconnect-unconfirmed", "Wi-Fi 연결 해제를 확인하지 못했습니다. 연결 상태를 확인하세요.")
+    return {"wifi": wifi(), "wifiList": wifi_list()}
 
 
 def bluetooth():
@@ -1561,6 +1607,8 @@ def main(args):
         return set_wifi(args[1])
     if len(args) == 2 and args[0] == "wifi-connect":
         return connect_wifi(args[1])
+    if len(args) == 2 and args[0] == "wifi-disconnect":
+        return disconnect_wifi(args[1])
     if len(args) == 2 and args[0] in ("bt-connect", "bt-disconnect"):
         return change_bt_connection(args[0].removeprefix("bt-"), args[1])
     if len(args) == 2 and args[0] == "set-sink" and re.fullmatch(r"[1-9][0-9]{0,9}", args[1]):

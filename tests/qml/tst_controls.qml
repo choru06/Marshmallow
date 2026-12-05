@@ -23,6 +23,7 @@ Item {
         property var clock: clock
         property var device: null
         property var batteryState: null
+        property var deviceState: ({mutationBusy: false})
         property var liveVolume: null
         property var audioState: null
         property var privacyState: null
@@ -175,6 +176,7 @@ Item {
             scene.page = "controls";
             scene.actionMessage = "";
             scene.device = null;
+            scene.deviceState = {mutationBusy: false};
             scene.batteryState = null;
             scene.liveVolume = null;
             scene.audioState = null;
@@ -504,6 +506,29 @@ Item {
             verify(!findChild(controls, "wifiDrawerTurnOff").visible);
             mouseClick(tile);
             compare(scene.actions[3], {action: "wifi", value: "off"}, "a connected tile still switches");
+        }
+        function test_standalone_wifi_can_disconnect_without_switching_the_radio_off() {
+            const id = "11111111-1111-1111-1111-111111111111";
+            scene.standaloneMode = true;
+            scene.device = {wifi: {enabled: true, name: "우리 집", state: "connected"},
+                            wifiList: [{name: "우리 집", active: true, disconnectId: id},
+                                       {name: "작업실", active: false}]};
+            activate("wifiSettings");
+            const disconnect = button("wifiDisconnect_" + id);
+            verify(disconnect.visible);
+            scene.deviceState = {mutationBusy: true};
+            verify(!disconnect.enabled);
+            scene.deviceState = {mutationBusy: false};
+            verify(disconnect.enabled);
+            disconnect.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            compare(scene.actions[1], {action: "wifi-disconnect", value: id});
+            compare(scene.actions.length, 2);
+            scene.device = {wifi: {enabled: true, name: "", state: "disconnected"},
+                            wifiList: [{name: "우리 집", active: false}, {name: "작업실", active: false}]};
+            verify(!findChild(controls, "wifiDisconnect_" + id));
+            activate("wifiProfile_우리 집");
+            compare(scene.actions[2], {action: "wifi-connect", value: "우리 집"});
         }
         function test_wifi_rows_show_connecting_until_the_result() {
             scene.device = {wifi: {enabled: true, name: "우리 집", state: "connected"},
