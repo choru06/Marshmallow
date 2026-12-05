@@ -120,3 +120,18 @@ test("notification reading motion and session confirmation follow the spatial po
     assert.match(controls, /xScale: motion\.spatial \? 1 - sessionFooter\.confirmReveal/);
     assert.match(controls, /xScale: motion\.spatial \? 1 - \(1 - sessionFooter\.confirmReveal\)/);
 });
+
+test("tool tabs and media picker retain outgoing content on the shared motion engine", () => {
+    const qml = name => fs.readFileSync(path.join(__dirname, "../companion-shell", name), "utf8");
+    const tools = qml("ToolsPanel.qml");
+    assert.doesNotMatch(tools, /StackLayout\s*\{/);
+    assert.match(tools, /component ToolPane: Item/);
+    assert.match(tools, /visible: selected \|\| entry\.running/);
+    assert.match(tools, /enabled: selected/);
+    assert.match(tools, /shown: pane\.selected/);
+    const media = qml("MediaCard.qml");
+    assert.match(media, /id: pickerPose\s+objectName: "mediaPickerTransition"\s+style: pickerMotion/);
+    assert.match(media, /pickerOpen \|\| \(pickerPose && pickerPose\.running\)/);
+    assert.match(media, /enabled: card\.pickerOpen && card\.canPick/);
+    assert.match(media, /if \(!card\.pickerRetaining\) card\.syncPicker\(\)/);
+});
