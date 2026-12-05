@@ -737,6 +737,97 @@ Item {
             compare(surface.topDrop, 0, "reduced motion keeps the sheet in place");
         }
         // The top-right chip's pull drives the control center with the finger.
+        function snapshotBounds() {
+            const b = surface.panelBounds;
+            return Qt.rect(b.x, b.y, b.width, b.height);
+        }
+        function test_chip_geometry_and_fixed_page_layout_data() {
+            return [
+                {tag: "status commit", page: "controls", origin: "status", rect: Qt.rect(854, 6, 132, 32), commit: true},
+                {tag: "lead cancel", page: "windows", origin: "lead", rect: Qt.rect(12, 4, 104, 30), commit: false}
+            ];
+        }
+        function test_chip_geometry_and_fixed_page_layout(data) {
+            const pose = closeToRest();
+            surface.sheetOrigin = data.origin;
+            surface.sharedSourceRect = data.rect;
+            surface.sharedSourceRadius = 13;
+            beginPull(data.page);
+            verify(surface.chipMorph);
+            compare(surface.panelBounds, data.rect);
+            compare(surface.panelRadius, 13);
+            const page = findChild(surface, "sheetPage");
+            wait(30);
+            const pageSize = Qt.size(page.width, page.height);
+            state.pullProgress = 1;
+            const target = snapshotBounds();
+            const radius = surface.panelRadius;
+            for (const p of [0.2, 0.65, 0.35]) {
+                state.pullProgress = p;
+                for (const field of ["x", "y", "width", "height"])
+                    fuzzyCompare(surface.panelBounds[field], data.rect[field] + (target[field] - data.rect[field]) * p, 0.01);
+                fuzzyCompare(surface.panelRadius, 13 + (radius - 13) * p, 0.01);
+                compare(Qt.size(page.width, page.height), pageSize);
+                verify(!findChild(surface, "sheetSharedElement").visible);
+            }
+            const held = snapshotBounds();
+            state.pullVelocity = data.commit ? 2.5 : -1.5;
+            state.pullActive = false;
+            if (data.commit) state.openPage(data.page);
+            compare(surface.panelBounds, held);
+            compare(pose.releaseVelocity, state.pullVelocity);
+            tryCompare(pose, "running", false, 3000);
+            compare(surface.panelBounds, data.commit ? target : data.rect);
+        }
+
+        function test_chip_release_rebound_data() {
+            return [{tag: "marshmallow"}, {tag: "overpull"}, {tag: "smooth"}, {tag: "reduced"}, {tag: "tap"}];
+        }
+        function test_chip_release_rebound(data) {
+            theme.durationLimit = 500;
+            theme.reducedMotion = data.tag === "reduced";
+            if (data.tag === "smooth") theme.motionOverrides = {curve: "smooth"};
+            const pose = closeToRest();
+            surface.sheetOrigin = "status";
+            surface.sharedSourceRect = Qt.rect(850, 8, 130, 32);
+            if (data.tag !== "tap") {
+                beginPull("controls");
+                state.pullProgress = data.tag === "overpull" ? 1.12 : 0.6;
+                state.pullVelocity = 2;
+                if (data.tag === "overpull") fuzzyCompare(surface.chipOvershoot, 0.12, 0.001);
+                state.pullActive = false;
+            }
+            state.openPage("controls");
+            let peakY = surface.panelBounds.y;
+            const deadline = Date.now() + 2000;
+            do {
+                wait(5);
+                peakY = Math.max(peakY, surface.panelBounds.y);
+            } while (pose.running && Date.now() < deadline);
+            verify(!pose.running);
+            const displacement = peakY - surface.panelBounds.y;
+            if (data.tag === "smooth" || data.tag === "reduced") compare(displacement, 0);
+            else verify(displacement > 0.1, "panel displacement beyond target = " + displacement);
+            compare(surface.chipOvershoot, 0);
+        }
+        function test_chip_tap_and_reduced_motion() {
+            const pose = closeToRest();
+            surface.sheetOrigin = "status";
+            surface.sharedSourceRect = Qt.rect(850, 5, 130, 32);
+            surface.sharedSourceRadius = 16;
+            state.openPage("controls");
+            compare(surface.panelBounds, surface.sharedSourceRect);
+            tryCompare(pose, "running", false, 3000);
+            const target = snapshotBounds();
+            theme.reducedMotion = true;
+            verify(!surface.chipMorph);
+            compare(surface.panelBounds, target);
+            theme.motionEnabled = false;
+            closeToRest();
+            state.openPage("controls");
+            compare(surface.panelBounds, target);
+            verify(!surface.presentationAnimating);
+        }
         function test_status_pull_tracks_the_sheet_live() {
             const pose = closeToRest();
             fuzzyCompare(surface.motionOffset, -surface.topDrop, 0.5);

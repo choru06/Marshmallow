@@ -21,6 +21,34 @@ ColumnLayout {
             onClicked: settings.theme.toggleOption("islandEnabled")
         }
     }
+    Repeater {
+        model: [
+            { key: "islandSize", title: "크기", choices: [["compact", "작게"], ["standard", "보통"], ["large", "크게"]] },
+            { key: "islandTopMargin", title: "상단 여백", choices: [["tight", "바짝"], ["standard", "보통"], ["relaxed", "여유"]] }
+        ]
+        RowLayout {
+            required property var modelData
+            id: settingRow
+            Layout.fillWidth: true
+            enabled: settings.options.islandEnabled
+            Text {
+                Layout.preferredWidth: 80
+                text: settingRow.modelData.title
+                color: settings.theme.ink
+                font.family: settings.theme.fontFamily
+                font.pixelSize: settings.theme.typeScale.control
+            }
+            Segmented {
+                objectName: settingRow.modelData.key + "Choice"
+                Layout.fillWidth: true
+                theme: settings.theme
+                label: settingRow.modelData.title
+                current: settings.options[settingRow.modelData.key] || "standard"
+                options: settingRow.modelData.choices
+                onChosen: value => settings.theme.setOption(settingRow.modelData.key, value)
+            }
+        }
+    }
     GridLayout {
         Layout.fillWidth: true
         columns: width >= 620 ? 2 : 1

@@ -19,6 +19,7 @@ Item {
         property color secondary: "#7b5d66"
         property color ink: "#493239"
         property bool isDark: false
+        property bool animationsEnabled: true
         property bool motionEnabled: true
         property bool reducedMotion: false
         property bool fades: true
@@ -97,6 +98,7 @@ Item {
         when: windowShown
 
         function init() {
+            ambientTheme.animationsEnabled = true;
             ambientTheme.motionEnabled = true;
             ambientTheme.reducedMotion = false;
             ambientTheme.fades = true;
@@ -163,20 +165,21 @@ Item {
         function test_equalizer_returns_to_static_bars_when_ambient_is_disabled() {
             mediaModel.playing = true;
             const island = make(islandComponent);
+            const process = findChild(island, "islandSpectrum");
             const bar = findChild(island, "islandMediaBar-0");
-            verify(bar !== null);
-            tryVerify(() => bar.pulse > 0);
-            ambientTheme.motionOverrides = ({ambientEnabled: false});
-            compare(bar.animate, false);
-            compare(bar.pulse, 0);
-            const height = bar.height;
-            wait(200);
-            compare(bar.height, height);
-            ambientTheme.motionOverrides = ({});
-            tryVerify(() => bar.pulse > 0);
-            island.visible = false;
-            compare(bar.animate, false);
-            compare(bar.pulse, 0);
+            for (const setting of ["ambient", "animations", "visible"]) {
+                tryCompare(process, "running", true);
+                process.stdout.read('{"bars":[1,0,0,0,0,0]}');
+                tryVerify(() => bar.height > 3);
+                if (setting === "ambient") ambientTheme.motionOverrides = {ambientEnabled: false};
+                if (setting === "animations") ambientTheme.animationsEnabled = false;
+                if (setting === "visible") island.visible = false;
+                compare(process.running, false);
+                tryCompare(bar, "height", 3);
+                ambientTheme.motionOverrides = {};
+                ambientTheme.animationsEnabled = true;
+                island.visible = true;
+            }
         }
         function test_reduced_motion_settles_an_opening_island() {
             timerModel.running = true;
@@ -233,7 +236,10 @@ Item {
             wait(400);
             compare(island.displayOpacity, 0, "old fade and geometry groups remain stopped");
         }
-        function test_native_window_hide_stops_ambient_work_and_reopens_collapsed() {
+        function test_native_window_hide_stops_ambient_work_and_reopens_collapsed_data() {
+            return [{tag: "folded spectrum", open: false}, {tag: "expanded controls", open: true}];
+        }
+        function test_native_window_hide_stops_ambient_work_and_reopens_collapsed(data) {
             mediaModel.playing = true;
             const host = createTemporaryObject(nativeHostComponent, root);
             verify(host !== null);
@@ -243,9 +249,12 @@ Item {
             const breathing = findChild(host.mascot, "mascotBreathing");
             const bar = findChild(host.island, "islandMediaBar-0");
             verify(bar !== null);
-            tryVerify(() => host.mascot.breathPhase > 0 && bar.pulse > 0);
-            host.island.expanded = true;
-            compare(host.island.expanded, true);
+            const process = findChild(host.island, "islandSpectrum");
+            tryCompare(process, "running", true);
+            process.stdout.read('{"bars":[1,0,0,0,0,0]}');
+            tryVerify(() => host.mascot.breathPhase > 0 && bar.height > 3);
+            host.island.expanded = data.open;
+            compare(process.running, !data.open);
             host.visible = false;
             compare(host.mascot.visible, true, "hiding a native window does not hide its Items");
             compare(host.island.visible, true);
@@ -255,16 +264,16 @@ Item {
             compare(host.island.keyboardFocused, false);
             compare(breathing.running, false);
             compare(host.mascot.breathPhase, 0);
-            compare(bar.animate, false);
-            compare(bar.pulse, 0);
+            compare(process.running, false);
+            tryCompare(bar, "height", 3);
             wait(150);
             compare(host.mascot.breathPhase, 0);
-            compare(bar.pulse, 0);
+            tryCompare(bar, "height", 3);
             host.visible = true;
             tryCompare(host.island, "presentationVisible", true);
             compare(host.island.expanded, false, "an old open panel is not restored after fullscreen");
             tryCompare(breathing, "running", true);
-            tryVerify(() => bar.pulse > 0);
+            tryCompare(process, "running", true);
         }
         function test_native_hide_cancels_a_queued_keyboard_focus_request() {
             timerModel.running = true;
@@ -350,8 +359,8 @@ Item {
             const closedWidth = island.targetWidth;
             const closedHeight = island.targetHeight;
             island.expanded = true;
-            const maximumWidth = Math.max(closedWidth, island.targetWidth) * 1.025;
-            const maximumHeight = Math.max(closedHeight, island.targetHeight) * 1.025;
+            const maximumWidth = Math.max(closedWidth, island.targetWidth) * 1.12;
+            const maximumHeight = Math.max(closedHeight, island.targetHeight) * 1.12;
             for (let frame = 0; frame < 18; ++frame) {
                 wait(30);
                 verify(island.body.width <= maximumWidth + 1);
@@ -397,8 +406,8 @@ Item {
             compare(island.activityCount, 2);
             compare(island.primaryKind, "volume");
             const bar = findChild(island, "islandMediaBar-0");
-            compare(bar.animate, false);
-            compare(bar.pulse, 0);
+            compare(findChild(island, "islandSpectrum").running, false);
+            tryCompare(bar, "height", 3);
             ambientTheme.reducedMotion = true;
             compare(island.expanded, true);
             compare(island.pinned, true);

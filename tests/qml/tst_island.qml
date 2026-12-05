@@ -29,6 +29,7 @@ Item {
         property bool islandShowMedia: true
         property bool islandShowVolume: true
         property bool islandShowNotices: true
+        property string islandSize: "standard"
         property int islandWidth: 360
         property int islandAutoCollapseSeconds: 6
         property string mediaArtworkMode: "local"
@@ -113,6 +114,7 @@ Item {
         name: "DynamicIsland"
         when: windowShown
         function init() {
+            theme.islandSize = "standard";
             theme.islandEnabled = true;
             theme.islandShowTimer = true;
             theme.islandShowMedia = true;
@@ -139,6 +141,7 @@ Item {
             first.canRaise = true;
             first.position = 30;
             first.uniqueId = 1;
+            first.trackArtUrl = "";
             theme.mediaSeekStep = 10;
             theme.mediaArtworkMode = "local";
             first.toggles = 0;
@@ -162,6 +165,21 @@ Item {
             mouseClick(findChild(island, "islandExpand"));
             tryCompare(island, "expanded", true);
             wait(20);
+        }
+        function test_size_presets_and_label_font() {
+            openTimer();
+            const normal = Qt.size(island.openWidth, island.openHeight);
+            const folded = island.foldedWidth;
+            theme.islandSize = "compact";
+            verify(island.openWidth < normal.width && island.openHeight < normal.height);
+            verify(island.foldedWidth < folded);
+            theme.islandSize = "large";
+            verify(island.openWidth > normal.width && island.openHeight > normal.height);
+            verify(island.foldedWidth > folded);
+            island.availableWidth = 280;
+            compare(island.openWidth, 280);
+            for (const name of ["islandCompactLabel", "islandTimerClock", "islandMediaTitle", "islandMediaAlbum"])
+                compare(findChild(island, name).font.family, theme.fontFamily);
         }
         function test_kinetic_island_retargets_and_settles_on_accessibility_change() {
             theme.motionEnabled = true;
@@ -204,7 +222,12 @@ Item {
                 ownerHeights.clear();
                 ownerWidths.clear();
                 pillHeights.clear();
+                const paintedHeight = island.body.height;
                 if (opening) island.expand(); else island.collapse();
+                if (!opening) {
+                    compare(island.body.height, paintedHeight, "collapse preserves the painted starting height");
+                    verify(island.height >= paintedHeight, "the owner contains the open pill before the next frame");
+                }
                 compare(island.sizeHeld, true, "the size is held from the first evaluation");
                 // Laying the opened controls out can move the target more than
                 // once before the first frame; nothing after that may.
@@ -334,6 +357,18 @@ Item {
             compare(island.body.width, island.openWidth);
             compare(island.height, island.targetHeight);
         }
+        function test_overpull_releases_from_bounded_dimensions() {
+            livelyTimer();
+            island.beginPull(true, 0);
+            island.trackPull(island.pullSpan + 120);
+            verify(island.body.height > island.openHeight && island.body.height <= island.openHeight + 16);
+            verify(island.body.width > island.openWidth && island.body.width <= island.openWidth + 10);
+            island.endPull(true, 240);
+            tryCompare(island, "kineticMorphing", true);
+            tryCompare(island, "morphing", false);
+            compare(island.body.height, island.openHeight);
+            compare(island.body.width, island.openWidth);
+        }
         function test_a_short_pull_springs_back_and_a_tap_still_opens() {
             livelyTimer();
             const folded = island.body.height, narrow = island.body.width;
@@ -445,6 +480,45 @@ Item {
             mouseClick(cancel);
             compare(island.active, false);
             compare(island.expanded, false);
+        }
+        function test_folded_media_artwork_and_spectrum() {
+            theme.motionEnabled = true;
+            theme.travel = 12;
+            island.spectrumCommand = ["fixture-spectrum", "--audio-spectrum"];
+            Mpris.players.values = [first];
+            const process = findChild(island, "islandSpectrum");
+            tryCompare(process, "running", true);
+            compare(process.command[0], "fixture-spectrum");
+            const glyph = findChild(island, "islandCompactGlyph");
+            const artwork = findChild(island, "islandCompactArtwork");
+            verify(glyph.visible);
+            first.trackArtUrl = Qt.resolvedUrl("shell/icons/play.svg").toString();
+            tryCompare(artwork, "showingArtwork", true);
+            compare(glyph.visible, false);
+            const bars = [];
+            for (let i = 0; i < 6; ++i) bars.push(findChild(island, "islandMediaBar-" + i));
+            const frame = [1, 0.8, 0.6, 0.4, 0.2, 0];
+            process.stdout.read(JSON.stringify({bars: frame}));
+            for (let i = 0; i < bars.length; ++i) {
+                tryCompare(bars[i], "height", 3 + 13 * frame[i]);
+                fuzzyCompare(bars[i].y + bars[i].height, 16, 0.001);
+            }
+            process.stdout.read('{"bars":[0,0,0,0,0,0]}');
+            tryCompare(bars[0], "height", 3);
+            process.stdout.read(JSON.stringify({bars: frame}));
+            first.togglePlaying();
+            compare(process.running, false);
+            tryCompare(bars[0], "height", 3);
+            first.trackArtUrl = "";
+            tryCompare(glyph, "visible", true);
+            first.togglePlaying();
+            tryCompare(process, "running", true);
+            theme.reducedMotion = true;
+            compare(process.running, false);
+            theme.reducedMotion = false;
+            island.presentationActive = false;
+            compare(process.running, false);
+            island.presentationActive = true;
         }
         function test_media_pause_keeps_player_and_controls() {
             Mpris.players.values = [first, second];

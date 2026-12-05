@@ -17,11 +17,15 @@ ColumnLayout {
     property var theme: stockThemes[flavour] || stockThemes.Strawberry
     property bool reducedMotion: theme.reducedMotion === true
     readonly property string textFamily: theme.fontFamily || Application.font.family
+    // Stock flavours carry no type scale; the design defaults fill any gap.
+    readonly property var typeScale: Object.assign({}, Design.typeScale, theme.typeScale || {})
     readonly property var controlTheme: ({
         card: theme.card, paper: theme.paper || theme.card, ink: theme.ink, berry: theme.berry,
         tint: theme.tint, hover: theme.hover || theme.tint,
         pressed: theme.pressed || Qt.darker(theme.tint, 1.06),
-        radius: Design.radius, typeScale: Design.typeScale, secondary: theme.secondary,
+        pressedStrong: theme.pressedStrong || theme.berry, stroke: theme.stroke || theme.berry,
+        pressRippleColor: theme.pressRippleColor, highContrast: theme.highContrast === true,
+        radius: Design.radius, typeScale: panel.typeScale, secondary: theme.secondary,
         fontFamily: textFamily, isDark: theme.isDark === true,
         fontAxes: weight => typeof theme.fontAxes === "function" ? theme.fontAxes(weight) : ({}),
         motionEnabled: !reducedMotion && theme.motionEnabled !== false && theme.animationsEnabled !== false,
@@ -329,7 +333,7 @@ ColumnLayout {
                 text: session.portrait ? (pane.slot ? "아래쪽" : "위쪽") : (pane.slot ? "오른쪽" : "왼쪽")
                 color: panel.theme.secondary
                 font.family: panel.textFamily
-                font.pixelSize: Design.typeScale.caption
+                font.pixelSize: panel.typeScale.caption
             }
             Text {
                 width: parent.width
@@ -341,7 +345,7 @@ ColumnLayout {
                 wrapMode: Text.Wrap
                 color: pane.chosen ? panel.theme.ink : panel.theme.secondary
                 font.family: panel.textFamily
-                font.pixelSize: Design.typeScale.caption + 1
+                font.pixelSize: panel.typeScale.caption + 1
                 font.weight: pane.chosen ? Font.Bold : Font.Normal
             }
         }
@@ -363,7 +367,7 @@ ColumnLayout {
                 Layout.fillWidth: true
                 color: panel.theme.secondary
                 font.family: panel.textFamily
-                font.pixelSize: Design.typeScale.control
+                font.pixelSize: panel.typeScale.control
                 wrapMode: Text.Wrap
                 textFormat: Text.PlainText
                 text: {
@@ -436,7 +440,7 @@ ColumnLayout {
                                     textFormat: Text.PlainText
                                     color: row.unavailable ? panel.theme.secondary : panel.theme.ink
                                     font.family: panel.textFamily
-                                    font.pixelSize: Design.typeScale.body
+                                    font.pixelSize: panel.typeScale.body
                                     maximumLineCount: 2
                                     elide: Text.ElideRight
                                     wrapMode: Text.WrapAnywhere
@@ -448,7 +452,7 @@ ColumnLayout {
                                     textFormat: Text.PlainText
                                     color: panel.theme.secondary
                                     font.family: panel.textFamily
-                                    font.pixelSize: Design.typeScale.caption
+                                    font.pixelSize: panel.typeScale.caption
                                     wrapMode: Text.Wrap
                                 }
                             }
@@ -465,7 +469,7 @@ ColumnLayout {
                                     text: row.position
                                     color: panel.controlTheme.paper
                                     font.family: panel.textFamily
-                                    font.pixelSize: Design.typeScale.caption
+                                    font.pixelSize: panel.typeScale.caption
                                     font.weight: Font.Bold
                                 }
                             }
@@ -522,7 +526,7 @@ ColumnLayout {
                     text: session.portrait ? "위 : 아래" : "왼쪽 : 오른쪽"
                     color: panel.theme.secondary
                     font.family: panel.textFamily
-                    font.pixelSize: Design.typeScale.caption
+                    font.pixelSize: panel.typeScale.caption
                 }
                 Segmented {
                     objectName: "pairRatio"

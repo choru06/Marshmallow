@@ -256,6 +256,7 @@ Item {
                         visible: card.selected
                         text: "✓"
                         color: studio.theme.berry
+                        font.family: studio.theme.fontFamily
                         font.pixelSize: 14
                         Accessible.ignored: true
                     }
@@ -273,6 +274,7 @@ Item {
                     visible: card.selected && !card.dessert
                     text: "✓"
                     color: studio.theme.berry
+                    font.family: studio.theme.fontFamily
                     font.pixelSize: 16
                     Accessible.ignored: true
                 }

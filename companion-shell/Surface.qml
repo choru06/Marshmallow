@@ -25,8 +25,8 @@ FocusScope {
             view.pageOffset = 0;
             pageLoader.opacity = 1;
             view.snappingMotion = true;
-            panel.width = Qt.binding(() => panel.targetWidth);
-            panel.height = Qt.binding(() => panel.targetHeight);
+            panel.layoutWidth = Qt.binding(() => panel.targetWidth);
+            panel.layoutHeight = Qt.binding(() => panel.targetHeight);
             view.snappingMotion = false;
         }
     }
@@ -54,7 +54,12 @@ FocusScope {
     property bool sharedReady: false
     property real sharedProgress: 1
     readonly property bool sharedAnimating: sharedStart.running || sharedClock.running
-    readonly property bool sharedAvailable: motion.spatial && motion.resolved.sheetSharedElement > 0
+    readonly property bool chipMorph: motion.spatial
+        && ((sheetOrigin === "lead" && shown === "windows") || (sheetOrigin === "status" && shown === "controls"))
+        && Motion.validSharedRect(sharedSourceRect, width, height)
+    readonly property real chipOvershoot: chipMorph ? Math.max(0, Math.min(0.28, sheetTransition.reveal - 1)) : 0
+    readonly property real chipProgress: Math.max(0, Math.min(1, sheetTransition.reveal))
+    readonly property bool sharedAvailable: !chipMorph && motion.spatial && motion.resolved.sheetSharedElement > 0
         && Motion.validSharedRect(sharedSourceRect, width, height)
     readonly property var sharedPose: Motion.sharedElementPose(sharedSourceRect, panelBounds,
         sharedSourceRadius, panelRadius, sharedProgress, sharedAvailable ? motion.resolved.sheetSharedElement : 0)
@@ -103,8 +108,9 @@ FocusScope {
         shown: !view.closing
         // A downward pull on a top chip owns the sheet's progress until release.
         tracking: view.pullTracking
-        trackProgress: view.pullTracking ? Math.max(0, Math.min(1, Number(view.stateModel.pullProgress) || 0)) : 0
-        trackVelocity: view.pullTracking ? Number(view.stateModel.pullVelocity) || 0 : 0
+        function follow() { Motion.followEdgePull(sheetTransition); }
+        trackProgress: Math.max(0, Number(view.stateModel.pullProgress) || 0)
+        trackVelocity: Number(view.stateModel.pullVelocity) || 0
         entryY: view.fromTop ? -view.topDrop : motion.entryY * (view.full ? 1.25 : 1)
         exitY: view.fromTop ? -view.topDrop : motion.exitY * (view.full ? 1.25 : 1)
         entryScale: view.full ? 1 : view.anchoredScale(motion.entryScale)
@@ -131,7 +137,7 @@ FocusScope {
     readonly property int pad: full ? (width < 580 ? 16 : 40) : width < 560 ? 16 : 20
     readonly property rect panelBounds: Qt.rect(panel.x, panel.y, panel.width, panel.height)
     // A sheet holds 16–20px cards at a 20px inset, so its own corner is larger.
-    readonly property int panelRadius: full ? 0 : Math.min(theme.surfaceRoundness !== undefined ? theme.surfaceRoundness + 12 : 28, panel.width / 2, panel.height / 2)
+    readonly property real panelRadius: panel.radius
     readonly property int shadowPadding: panelShadow.item ? panelShadow.item.padding : 0
     // The window sheet's second step names what it does.
     readonly property bool choosingPair: shown === "windows" && !!pageLoader.item && pageLoader.item.choosingPair === true
@@ -455,7 +461,7 @@ FocusScope {
     onRevealChanged: if (reveal >= 1) settled = true; else if (reveal <= 0) settled = false
     onShownChanged: {
         if (!backHandoff) cancelGestures();
-        if (settled) {
+        if (settled && !chipMorph) {
             pageFade.restart();
             // Set here: this handler can run before a binding on the animation
             // has seen the new page, which reversed the slide's direction.
@@ -504,7 +510,7 @@ FocusScope {
         preserveContentColor: !view.full
         anchors.fill: parent
         color: view.full ? view.theme.surfaceColor(false, "panel") : "#3d493239"
-        opacity: view.full ? view.sharedContentOpacity : 1 - 0.45 * Math.min(1, Math.abs(view.dragY) / 160)
+        opacity: view.chipMorph ? view.chipProgress : view.full ? view.sharedContentOpacity : 1 - 0.45 * Math.min(1, Math.abs(view.dragY) / 160)
         transform: Translate { y: view.full ? view.motionOffset + view.dragY : 0 }
         radius: view.theme.roundedEdges ? view.theme.edgeRadius : 0
         antialiasing: radius > 0
@@ -725,18 +731,24 @@ FocusScope {
         theme: view.theme
         surfaceRole: "panel"
         readonly property int available: Math.max(1, view.height - 2 * view.inset)
-        x: (view.quick ? view.width - width - view.inset : view.leading ? view.inset
-            : Math.round((view.width - width) / 2)) + view.paintedDragX + view.motionOffsetX
-        y: (view.full ? 0 : view.fromTop ? view.inset : view.height - height - view.inset)
-           + view.motionOffset + view.dragY
         readonly property real targetWidth: view.full ? Math.min(1120, view.width)
              : Math.min(view.shown === "motion" ? 960 : view.wide ? 780 : view.quick ? 400 : 760, Math.max(1, view.width - 2 * view.inset))
-        width: targetWidth
-        // Sheets are as tall as their contents, up to the screen.
         readonly property real targetHeight: view.full ? view.height
               : Math.min(available, layout.implicitHeight + 2 * view.pad)
-        height: targetHeight
-        radius: view.panelRadius
+        property real layoutWidth: targetWidth
+        property real layoutHeight: targetHeight
+        readonly property real targetX: view.quick ? view.width - layoutWidth - view.inset : view.leading ? view.inset
+            : Math.round((view.width - layoutWidth) / 2)
+        readonly property real targetY: view.full ? 0 : view.fromTop ? view.inset : view.height - layoutHeight - view.inset
+        readonly property real targetRadius: view.full ? 0 : Math.min(view.theme.surfaceRoundness !== undefined
+            ? view.theme.surfaceRoundness + 12 : 28, layoutWidth / 2, layoutHeight / 2)
+        readonly property var chipPose: Motion.sharedElementPose(view.sharedSourceRect,
+            Qt.rect(targetX, targetY, layoutWidth, layoutHeight), view.sharedSourceRadius, targetRadius, view.chipProgress, 1)
+        x: (view.chipMorph ? chipPose.x : targetX + view.motionOffsetX) + view.paintedDragX
+        y: (view.chipMorph ? chipPose.y + (view.fromTop ? 1 : -1) * view.chipOvershoot * 40 : targetY + view.motionOffset) + view.dragY
+        width: view.chipMorph ? chipPose.width : layoutWidth
+        height: view.chipMorph ? chipPose.height : layoutHeight
+        radius: view.chipMorph ? chipPose.radius : targetRadius
         antialiasing: radius > 0
         color: view.full ? "transparent" : view.stateModel.panelColor
         glassStrength: view.full ? 0 : motion.resolved.surfaceGlass
@@ -744,10 +756,10 @@ FocusScope {
         opacity: view.sharedContentOpacity
         // A sheet grows out of the edge it belongs to: the status chip or the dock.
         transformOrigin: view.quick ? Item.TopRight : view.leading ? Item.TopLeft : Item.Bottom
-        scale: view.full || !motion.spatial ? 1 : Math.min(1.025, sheetTransition.poseScale)
+        scale: view.chipMorph ? 1 + view.chipOvershoot * 0.12 : view.full || !motion.spatial ? 1 : Math.min(1.06, sheetTransition.poseScale)
         // Moving between the control center and its settings resizes the same sheet.
-        Behavior on width {
-            enabled: view.settled && motion.spatial && !view.snappingMotion
+        Behavior on layoutWidth {
+            enabled: view.settled && (!view.chipMorph || view.chipProgress >= 1) && motion.spatial && !view.snappingMotion
             NumberAnimation {
                 id: panelWidthMotion
                 duration: motion.duration("settle")
@@ -756,8 +768,8 @@ FocusScope {
                 easing.bezierCurve: motion.bezierCurve("fade")
             }
         }
-        Behavior on height {
-            enabled: view.settled && motion.spatial && !view.snappingMotion
+        Behavior on layoutHeight {
+            enabled: view.settled && (!view.chipMorph || view.chipProgress >= 1) && motion.spatial && !view.snappingMotion
             NumberAnimation {
                 id: panelHeightMotion
                 duration: motion.duration("settle")
@@ -777,7 +789,7 @@ FocusScope {
                 cornerRadius: view.panelRadius
                 paddingDepth: motion.spatial && motion.resolved.gestureElevation > 0 ? 1.35 : 1
                 // Moving between pages resizes the sheet; its shadow rides along.
-                holdRaster: panelWidthMotion.running || panelHeightMotion.running
+                holdRaster: (view.chipMorph && view.chipProgress < 1) || panelWidthMotion.running || panelHeightMotion.running
                 depth: Motion.gestureShadowDepth(Math.hypot(view.dragY, view.paintedDragX),
                     88, motion.resolved.gestureElevation, motion.spatial)
                 motionBlurStrength: motion.resolved.surfaceMotionBlur
@@ -791,10 +803,23 @@ FocusScope {
             }
         }
         MouseArea { anchors.fill: parent }
+        Item {
+            id: viewport
+            // Inset the rectangular content clip to stay inside the rounded corners.
+            readonly property real clipInset: view.chipMorph ? (1 - Math.SQRT1_2) * panel.radius : 0
+            anchors.fill: parent
+            anchors.margins: clipInset
+            clip: view.chipMorph && view.chipProgress < 1
+        }
         ColumnLayout {
             id: layout
-            anchors.fill: parent
-            anchors.margins: view.pad
+            parent: viewport
+            x: view.pad - viewport.clipInset + (view.chipMorph && view.quick ? panel.width - panel.layoutWidth : 0)
+            y: view.pad - viewport.clipInset
+            width: Math.max(0, panel.layoutWidth - 2 * view.pad)
+            height: Math.max(0, panel.layoutHeight - 2 * view.pad)
+            transformOrigin: view.quick ? Item.TopRight : Item.TopLeft
+            scale: view.chipMorph ? 0.92 + 0.08 * view.chipProgress : 1
             spacing: 16
 
             SheetHandle {

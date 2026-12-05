@@ -73,6 +73,7 @@ Group {
                 id: filter
                 Layout.fillWidth: true
                 placeholderText: "기록 검색"
+                font.family: card.theme.fontFamily
                 maximumLength: 128
                 Accessible.name: "클립보드 기록 검색"
                 onVisibleChanged: if (!visible) text = ""

@@ -93,6 +93,7 @@ ColumnLayout {
                             visible: effect.selected
                             text: "✓"
                             color: settings.previewTheme.berry
+                            font.family: settings.theme.fontFamily
                             font.pixelSize: 18
                         }
                     }

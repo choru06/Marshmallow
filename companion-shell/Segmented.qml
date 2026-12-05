@@ -17,13 +17,21 @@ Rectangle {
         theme: track.theme
         channel: "controls"
         onSignatureChanged: {
-            if (!indicator) return;
+            if (!indicator || !choices) return;
             track.snappingMotion = true;
             indicator.x = Qt.binding(() => indicator.targetX);
+            for (let index = 0; index < choices.count; ++index) choices.itemAt(index)?.snapColor();
             track.snappingMotion = false;
         }
     }
 
+    z: {
+        for (let i = 0; i < choices.count; ++i) {
+            const item = choices.itemAt(i);
+            if (item && item.pullRaised) return 20;
+        }
+        return 0;
+    }
     implicitHeight: Design.touchTarget
     implicitWidth: Math.max(1, options.length) * Design.touchTarget
     Layout.minimumHeight: Design.touchTarget
@@ -105,7 +113,12 @@ Rectangle {
                 required property var modelData
                 readonly property bool on: track.current === modelData[0]
                 readonly property point pullOffset: pull.offset
-                PointerPull { id: pull; objectName: "segmentPointerPull"; control: option; theme: track.theme; pressed: option.down }
+                // The chosen segment is an emphasized surface: holding it deepens the fill.
+                readonly property bool pullRaised: pressed || down || pull.activeMotion
+                z: pullRaised ? 20 : 0
+                readonly property bool strongPress: on && (pressed || down || pull.tracking) && !!track.theme.pressedStrong
+                function snapColor() { face.color = Qt.binding(() => face.targetColor); }
+                PointerPull { id: pull; objectName: "segmentPointerPull"; control: option; theme: track.theme; pressed: option.pressed || option.down }
                 width: track.width / Math.max(1, track.options.length)
                 height: track.height
                 // The group is one tab stop. Arrow keys move both focus and choice.
@@ -128,14 +141,35 @@ Rectangle {
                 }
                 background: Item {
                     Rectangle {
+                        id: face
+                        objectName: "segmentFace"
                         anchors.fill: parent
                         anchors.margins: 4
                         transform: Translate { x: pull.offset.x; y: pull.offset.y }
                         radius: height / 2
-                        border.width: option.visualFocus ? 2 : 0
+                        border.width: track.theme.highContrast ? 2 : 0
+                        border.color: track.theme.stroke || track.theme.berry
+                        // Idle faces are a clear hover tone, so fades never pass through black.
+                        readonly property color targetColor: option.strongPress ? track.theme.pressedStrong
+                            : option.visualFocus || option.pressed || option.down || pull.tracking ? track.theme.pressed
+                            : option.hovered && !option.on ? track.theme.hover
+                            : Qt.rgba(track.theme.hover.r, track.theme.hover.g, track.theme.hover.b, 0)
+                        color: targetColor
+                        Behavior on color {
+                            enabled: motion.enabled && !track.snappingMotion
+                            ColorAnimation { duration: motion.duration((option.pressed || option.down || pull.tracking) ? "press" : "fade") }
+                        }
+                    }
+                    Rectangle {
+                        objectName: "segmentFocusRing"
+                        visible: option.visualFocus
+                        anchors.fill: parent
+                        anchors.margins: 1
+                        transform: Translate { x: pull.offset.x; y: pull.offset.y }
+                        radius: height / 2
+                        color: "transparent"
+                        border.width: track.theme.highContrast ? 3 : 2
                         border.color: track.theme.berry
-                        color: option.visualFocus || option.down ? track.theme.pressed
-                             : option.hovered && !option.on ? track.theme.hover : "transparent"
                     }
                 }
                 contentItem: Text {
@@ -149,7 +183,8 @@ Rectangle {
                     font.variableAxes: track.theme.fontAxes(option.on ? Font.Bold : Font.Normal)
                     font.weight: option.on ? Font.Bold : Font.Normal
                     font.pixelSize: track.theme.typeScale.control
-                    color: option.on && !option.down && !option.visualFocus ? track.theme.berry : track.theme.ink
+                    color: option.strongPress ? track.theme.paper
+                         : option.on && !option.pressed && !option.down && !pull.tracking && !option.visualFocus ? track.theme.berry : track.theme.ink
                 }
             }
         }

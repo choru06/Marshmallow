@@ -25,6 +25,9 @@ Item {
         property real travel: 0
         property int radius: 16
         property string fontFamily: "sans"
+        property color pressedStrong: "#5f2434"
+        property color stroke: "#d9b8be"
+        property bool highContrast: false
         property var typeScale: ({caption: 13, control: 15, body: 16})
         function fontAxes(weight) { return {}; }
         function duration(ms) { return 0; }
@@ -269,6 +272,70 @@ Item {
             compare(pressed.count, 1);
             button.enabled = true;
             verify(button.height >= 48 && button.width >= 48, "touch target");
+        }
+
+        function test_button_keeps_pressed_feedback_when_dragged_outside() {
+            const surface = button.background;
+            const pull = findChild(button, "pressPointerPull");
+            verify(pull !== null);
+            mousePress(button, button.width / 2, button.height / 2);
+            verify(surface.pressed);
+            compare(button.z, 20);
+            mouseMove(button, button.width + 20, button.height / 2);
+            verify(surface.visualPressed, "pressed feedback remains while the pointer is held outside");
+            compare(button.z, 20);
+            mouseRelease(button, button.width + 20, button.height / 2);
+            tryCompare(button, "z", 0);
+            verify(!surface.pressed);
+        }
+
+        function test_button_text_follows_the_theme_type_scale() {
+            const label = findLabel(button.contentItem, "누르기");
+            verify(label !== null);
+            compare(label.font.pixelSize, 15);
+            theme.typeScale = {caption: 20, control: 23, body: 24};
+            compare(label.font.pixelSize, 23);
+            theme.typeScale = {caption: 13, control: 15, body: 16};
+        }
+        function findLabel(item, text) {
+            if (item.text === text && item.font !== undefined) return item;
+            for (const child of item.children) {
+                const found = findLabel(child, text);
+                if (found) return found;
+            }
+            return null;
+        }
+
+        function test_holding_the_chosen_segment_uses_the_strong_pressed_color() {
+            segmented.current = "a";
+            const first = findChild(segmented, "segmentFace");
+            mousePress(segmented, segmented.width / 6, segmented.height / 2);
+            tryVerify(() => Qt.colorEqual(first.color, theme.pressedStrong));
+            mouseRelease(segmented, segmented.width / 6, segmented.height / 2);
+            // An unchosen segment only takes the quiet pressed tone.
+            mousePress(segmented, segmented.width / 2, segmented.height / 2);
+            verify(!Qt.colorEqual(theme.pressed, theme.pressedStrong));
+            tryVerify(() => segmentedFaces(segmented).some(face => Qt.colorEqual(face.color, theme.pressed)));
+            mouseRelease(segmented, segmented.width / 2, segmented.height / 2);
+            segmented.current = "a";
+        }
+        function segmentedFaces(item) {
+            let result = item.objectName === "segmentFace" ? [item] : [];
+            for (const child of item.children) result = result.concat(segmentedFaces(child));
+            return result;
+        }
+
+        function test_list_row_focus_ring_thickens_in_high_contrast() {
+            const ring = findChild(toggleRow, "listRowFocusRing");
+            verify(ring !== null);
+            toggleRow.forceActiveFocus(Qt.TabFocusReason);
+            compare(ring.visible, true);
+            compare(ring.border.width, 2);
+            theme.highContrast = true;
+            compare(ring.border.width, 3);
+            theme.highContrast = false;
+            button.forceActiveFocus(Qt.TabFocusReason);
+            compare(ring.visible, false);
         }
 
         function test_return_and_enter_activate_buttons_once() {

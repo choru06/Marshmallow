@@ -4,6 +4,8 @@ import "motion.js" as Motion
 MaterialSurface {
     id: surface
     property bool pressed: false
+    readonly property bool pullActive: pull.activeMotion
+    readonly property bool visualPressed: pressed || pull.tracking
     property bool hovered: false
     property bool selected: false
     property bool keyboardFocus: false
@@ -12,13 +14,13 @@ MaterialSurface {
     // Only surfaces that float above the page cast a shadow. Controls inside a sheet stay flat.
     property bool raised: false
     property real curve: theme.radius
-    readonly property color foreground: strong ? theme.paper : selected && !pressed && !keyboardFocus ? theme.berry : theme.ink
+    readonly property color foreground: strong ? theme.paper : selected && !visualPressed && !keyboardFocus ? theme.berry : theme.ink
     property color baseColor: filled ? theme.card : theme.paper
     surfaceRole: "control"
     decorative: false
-    preserveContentColor: theme.highContrast === true || strong || keyboardFocus || pressed || baseColor.a === 0
+    preserveContentColor: theme.highContrast === true || strong || keyboardFocus || visualPressed || baseColor.a === 0
     property bool snappingMotion: false
-    readonly property color targetColor: strong ? (pressed ? theme.pressedStrong || theme.berry : theme.berry) : keyboardFocus || pressed ? theme.pressed
+    readonly property color targetColor: strong ? (visualPressed ? theme.pressedStrong || theme.berry : theme.berry) : keyboardFocus || visualPressed ? theme.pressed
         : selected ? theme.tint : hovered ? theme.hover : baseColor
     MotionStyle {
         id: motion
@@ -48,7 +50,7 @@ MaterialSurface {
         ripplePhase = 0;
         rippleMotion.restart();
     }
-    onPressedChanged: if (pressed) startRipple()
+    onVisualPressedChanged: if (visualPressed) startRipple()
     onRippleEnabledChanged: if (!rippleEnabled) stopRipple()
     onVisibleChanged: if (!visible) stopRipple()
     onEnabledChanged: if (!enabled) stopRipple()
@@ -61,8 +63,8 @@ MaterialSurface {
         duration: Math.max(1, motion.duration("release"))
         easing.type: Easing.Linear
     }
-    readonly property real targetPressure: animatePress && pressed ? 1 : 0
-    readonly property real targetHoverPresence: animatePress && hovered && !pressed ? 1 : 0
+    readonly property real targetPressure: animatePress && visualPressed ? 1 : 0
+    readonly property real targetHoverPresence: animatePress && hovered && !visualPressed ? 1 : 0
     property real pressure: targetPressure
     property real hoverPresence: targetHoverPresence
     readonly property real effectivePressure: !animatePress || pull.suppressed ? 0 : pressure
@@ -109,7 +111,7 @@ MaterialSurface {
     // Press and hover change colour quickly on the way in and ease back out.
     Behavior on color {
         enabled: motion.enabled && !surface.snappingMotion
-        ColorAnimation { id: colorAnimation; duration: motion.duration(surface.pressed ? "press" : "fade") }
+        ColorAnimation { id: colorAnimation; duration: motion.duration(surface.visualPressed ? "press" : "fade") }
     }
     PointerPull {
         id: pull
@@ -159,7 +161,7 @@ MaterialSurface {
             theme: surface.theme
             dark: surface.theme.isDark === true
             cornerRadius: surface.radius
-            depth: surface.animatePress ? 0.55 - 0.30 * surface.effectivePressure : surface.pressed ? 0.25 : 0.55
+            depth: surface.animatePress ? 0.55 - 0.30 * surface.effectivePressure : surface.visualPressed ? 0.25 : 0.55
         }
     }
     Rectangle {

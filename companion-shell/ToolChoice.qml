@@ -30,6 +30,7 @@ ComboBox {
         anchors.verticalCenter: parent.verticalCenter
         text: "⌄"
         color: choice.theme.berry
+        font.family: choice.theme.fontFamily
         font.pixelSize: 22
         Accessible.ignored: true
     }

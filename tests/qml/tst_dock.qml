@@ -460,6 +460,43 @@ Item {
             compare(scene.dockRequested, true, "a mouse click on the grip still reveals it");
             compare(scene.dockTouch, false);
         }
+        function test_floating_chip_outer_insets() {
+            for (const width of [80, 132, 214]) {
+                for (const leading of [true, false]) {
+                    const box = scene.floatingChipGeometry(leading, width, 22);
+                    compare(box.y, 8);
+                    compare(leading ? box.x : box.windowWidth - box.x - width, box.y);
+                }
+            }
+        }
+        function test_edge_release_rebound_data() {
+            return [{tag: "marshmallow"}, {tag: "smooth"}, {tag: "reduced"}, {tag: "overpull"}];
+        }
+        function test_edge_release_rebound(data) {
+            testTheme.durationLimit = 500;
+            testTheme.reducedMotion = data.tag === "reduced";
+            if (data.tag === "smooth") testTheme.motionOverrides = {curve: "smooth"};
+            scene.dismissDock();
+            const pose = part("dockMotionTransition");
+            tryCompare(pose, "running", false);
+            const touch = begin(part("edgeArea"), 0, data.tag === "overpull" ? -180 : -48);
+            if (data.tag === "overpull") {
+                verify(pose.poseY < 0 && pose.poseY >= -24, "held dock y = " + pose.poseY);
+                verify(pose.trackVelocity > 0);
+            }
+            release(touch);
+            verify(scene.dockRequested);
+            let peak = 0;
+            const deadline = Date.now() + 2000;
+            do {
+                peak = Math.max(peak, -pose.poseY);
+                wait(5);
+            } while (pose.running && Date.now() < deadline);
+            verify(!pose.running);
+            if (data.tag === "smooth" || data.tag === "reduced") compare(peak, 0);
+            else verify(peak > 0.1, "upward travel past the resting slot = " + peak);
+            compare(pose.poseY, 0);
+        }
         function test_edge_swipe_reveals_the_dock_with_the_finger() {
             scene.dismissDock();
             wait(120);
@@ -474,6 +511,11 @@ Item {
                 finger.move(0, root, p.x, p.y - 12 * i).commit();
                 wait(20);
                 const reveal = part("dock").reveal;
+                const pose = part("dockMotionTransition");
+                fuzzyCompare(pose.poseY, part("dock").baseHeight * (1 - reveal), 0.01);
+                compare(pose.poseX, 0);
+                compare(part("dockBody").scale, 1);
+                compare(part("dockBody").opacity, 1);
                 if (i > 1) verify(reveal > last, "reveal grows with the finger: " + reveal + " > " + last);
                 last = reveal;
             }
@@ -584,7 +626,7 @@ Item {
             fuzzyCompare(icon.pressScale, 1, 0.001);
             compare(scene.launches, 1);
         }
-        function test_reversing_custom_dock_axes_keeps_the_current_pose() {
+        function test_reversing_bottom_slide_keeps_the_current_pose() {
             scene.dismissDock();
             wait(120);
             testTheme.durationLimit = 1200;
@@ -592,7 +634,8 @@ Item {
             scene.revealDock(false, true);
             const pose = part("dockMotionTransition");
             wait(45);
-            verify(pose.poseX > 0);
+            compare(pose.poseX, 0);
+            verify(pose.poseY > 0);
             let before = [pose.poseX, pose.poseY, pose.poseScale, pose.fadeAmount];
             scene.dismissDock();
             fuzzyCompare(pose.poseX, before[0], 0.01);

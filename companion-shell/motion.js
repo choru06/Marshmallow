@@ -498,8 +498,11 @@ function kineticCurve(initialSlope, rebound, damping, frequency) {
         // Monotone Hermite for exits and zero-elasticity recipes.
         return [1 / 3, Math.max(0, Math.min(3, slope)) / 3, 2 / 3, 1, 1, 1];
     }
-    var decay = 4.5 + 5 * damping;
-    var omega = Math.min(19, (3 + 5 * Math.sqrt(rebound)) * frequency);
+    // At the house/marshmallow detent the first peak is ~12.6% above rest.
+    // The blend keeps lighter recipes gentle and tends to zero with elasticity.
+    var weight = 1 - Math.pow(1 - Math.min(1, rebound), 9);
+    var decay = 4.3 + 4 * damping;
+    var omega = Math.min(19, (5 + 5 * Math.sqrt(rebound)) * frequency);
     var b = (decay - slope) / omega;
     function sample(t) {
         var c = Math.cos(omega * t), s = Math.sin(omega * t);
@@ -514,7 +517,6 @@ function kineticCurve(initialSlope, rebound, damping, frequency) {
         // The zero-bounce limit is monotone even for reversed or excessively
         // fast input. Blend its clamped tangent continuously into the true
         // signed spring tangent, rather than jumping at bounce=0.
-        var weight = Math.min(1, rebound);
         var monotoneSlope = Math.max(0, Math.min(3, slope));
         var monotone = t * t * (3 - 2 * t) + monotoneSlope * t * (1 - t) * (1 - t);
         var monotoneDerivative = 6 * t * (1 - t) + monotoneSlope * (1 - 4 * t + 3 * t * t);
@@ -906,6 +908,32 @@ function dragResponse(distance, detent, resistance) {
     var divisor = 1 + resistance * excess / detent;
     return { offset: (distance < 0 ? -1 : 1) * (detent + excess / divisor),
         gain: 1 / (divisor * divisor) };
+}
+
+// Preserve unit gain through the detent, then compress the excess into
+// the available headroom. Apply the same derivative to release velocity.
+function pullResponse(style, distance, span, headroom) {
+    var excess = Math.max(0, distance - span);
+    if (excess === 0) return {offset: Math.max(0, distance), gain: distance < 0 ? 0 : 1};
+    if (!style.spatial || style.resolved.overshoot <= 0 || style.resolved.gestureSpring <= 0
+            || style.resolved.curveChoice === "smooth" || style.resolved.curveChoice === "snappy")
+        return {offset: span, gain: 0};
+    var drag = style.dragResponse(excess, headroom, 0);
+    var divisor = 1 + drag.offset / headroom;
+    return {offset: span + drag.offset / divisor, gain: drag.gain / (divisor * divisor)};
+}
+
+// Edge reveals can travel past rest. Keep alpha bounded while handing
+// the painted geometry directly to MotionTransition's kinetic driver.
+function followEdgePull(pose) {
+    var p = pose.trackProgress;
+    pose.restingClosed = false;
+    pose.reveal = pose.anchorReveal + (1 - pose.anchorReveal) * p;
+    pose.poseX = pose.anchorX * (1 - p);
+    pose.poseY = pose.anchorY * (1 - p);
+    pose.poseScale = 1 + (pose.anchorScale - 1) * (1 - p);
+    pose.poseRotation = pose.anchorRotation * (1 - p);
+    pose.fadeAmount = pose.style.fade ? pose.anchorFade + (1 - pose.anchorFade) * Math.min(1, p) : 1;
 }
 
 // Continue resistance in the same coordinate space after a re-grab. Invert
@@ -1570,7 +1598,7 @@ function resolve(settings, channel) {
         else if (choice === "spring" && role !== "press" && role !== "exit") curves[role] = { type: "back", points: [1 / 3, 1 + overshoot / 3, 2 / 3, 1, 1, 1] };
         else if (role === "press") curves[role] = { type: "bezier", points: [0.2, 0, 0.4, 1, 1, 1] };
         else if (role === "exit") curves[role] = { type: "bezier", points: [0.4, 0, 0.8, 1, 1, 1] };
-        else curves[role] = { type: "bezier", points: [base.curve[0], base.curve[1], base.curve[2], base.curve[3] + overshoot * 0.22, 1, 1] };
+        else curves[role] = { type: "bezier", points: [base.curve[0], base.curve[1], base.curve[2], base.curve[3] + Math.min(0.85, overshoot * 0.55), 1, 1] };
     });
     var entryMoves = spatial && (entryStyle === "rise" || entryStyle === "slide");
     var exitMoves = spatial && (exitStyle === "sink" || exitStyle === "slide");

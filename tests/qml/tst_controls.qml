@@ -97,6 +97,7 @@ Item {
             controls.logoutConfirmation = false;
             controls.suspendConfirmation = false;
             controls.diagnosticsExpanded = false;
+            controls.editingShortcuts = false;
             controls.moreExpanded = false;
             controls.infoExpanded = false;
             findChild(controls, "timerCard").optionsOpen = false;
@@ -835,6 +836,60 @@ Item {
             verify(findChild(controls, "openDock") === null, "the app bar has its own gesture and key");
             compare(scene.actions.length, 4);
         }
+        function test_shortcut_editor_moves_hides_and_restores() {
+            activate("editShortcuts");
+            const editor = findChild(controls, "shortcutEditor");
+            compare(editor.reveal, 1);
+            verify(!button("visibility_appearance").enabled);
+            verify(!button("visibility_tips").enabled);
+
+            activate("earlier_tools");
+            tryVerify(() => button("earlier_tools").activeFocus);
+            const grid = findChild(controls, "shellPageShortcuts");
+            compare(visibleTiles(grid).map(tile => tile.objectName),
+                ["notificationCenter", "openMemo", "openTasks", "captureScreen", "appearanceTab", "openTools"]);
+            verify(controls.focusControl("openTips"));
+            verify(controls.moreExpanded);
+
+            activate("visibility_memo");
+            verify(!controls.focusControl("openMemo"));
+            compare(visibleTiles(grid)[5].objectName, "openTips");
+            activate("earlier_memo");
+            tryVerify(() => button("later_memo").activeFocus);
+            verify(!button("earlier_memo").enabled);
+            activate("later_memo");
+            tryVerify(() => button("later_memo").activeFocus);
+
+            activate("resetShortcuts");
+            const store = findChild(config, "settingsStore");
+            store.finishSave();
+            tryVerify(() => config.pendingOptions !== null);
+            store.finishSave();
+            verify(!config.savingSettings);
+            compare(config.controlCenterHidden, []);
+            compare(config.controlCenterShortcuts, ["notifications", "memo", "tasks", "capture", "appearance", "tips"]);
+            compare(visibleTiles(grid)[1].objectName, "openMemo");
+            compare(visibleTiles(grid)[5].objectName, "openTips");
+            activate("editShortcuts");
+            compare(editor.reveal, 0);
+        }
+        function test_held_controls_follow_palette_changes() {
+            scene.device = {wifi: {enabled: true, name: "우리 집"}, wifiList: [{name: "우리 집", active: true}]};
+            activate("wifiSettings");
+            for (const [name, token] of [["wifiToggle", "pressedStrong"], ["wifiProfile_우리 집", "pressed"], ["openMemo", "pressed"]]) {
+                verify(controls.focusControl(name));
+                const item = button(name);
+                keyPress(Qt.Key_Space);
+                verify(item.down);
+                compare(item.background.color, config[token]);
+                const previous = config[token].toString();
+                config.pressColorMode = "custom";
+                config.customPressColor = config.customPressColor === "#238566" ? "#764180" : "#238566";
+                verify(config[token].toString() !== previous);
+                compare(item.background.color, config[token]);
+                keyRelease(Qt.Key_Space);
+            }
+        }
         function visibleTiles(grid) {
             return grid.children.filter(item => item.visible && item.objectName !== "" && item.symbol !== undefined);
         }
@@ -1212,6 +1267,33 @@ Item {
             compare(flick.contentY, before, "the sheet stayed still");
             compare(flick.interactionLocks, 0);
             compare(flick.interactive, true);
+        }
+        function test_quick_toggle_drag_outside_keeps_press_and_stacking() {
+            config.applyOptions(config.normalized({animationsEnabled: true, motionDistance: 12}));
+            scene.device = {wifi: {enabled: true, name: "연결됨"}, dnd: {}};
+            wait(20);
+            const tile = button("wifiToggle");
+            const sibling = button("dndToggle");
+            const pull = findChild(tile, "tilePointerPull");
+            const wrapper = tile.parent;
+            mousePress(tile, 30, 30);
+            compare(tile.visualPressed, true);
+            mouseMove(tile, tile.width + 35, 30, 30);
+            tryCompare(pull, "tracking", true);
+            compare(tile.visualPressed, true, "the press remains visible outside the tile");
+            verify(pull.offset.x > 0, "the face follows the drag");
+            verify(tile.z > sibling.z, "the tile is raised above its siblings");
+            verify(wrapper.z > sibling.z, "the radio wrapper is raised above the grid siblings");
+            compare(tile.background.targetScale < 1, true, "the face stays pressed");
+            mouseRelease(tile, tile.width + 35, 30);
+            compare(tile.visualPressed, false);
+            if (pull.activeMotion) {
+                verify(tile.z > sibling.z, "the tile stays raised during rebound");
+                verify(wrapper.z > sibling.z, "the wrapper stays raised during rebound");
+            }
+            tryCompare(pull, "activeMotion", false);
+            compare(tile.z, 0);
+            compare(wrapper.z, 0);
         }
         function test_held_quick_toggle_locks_the_sheet_and_its_content_follows() {
             config.applyOptions(config.normalized({animationsEnabled: true, motionDistance: 12}));

@@ -23,6 +23,7 @@ Item {
     readonly property point offset: Qt.point(displacement.x * fraction, displacement.y * fraction)
     property point displacement: Qt.point(0, 0)
     property real fraction: 1
+    readonly property bool activeMotion: tracking || rebound.running || (pressed && (offset.x !== 0 || offset.y !== 0))
     property bool tracking: false
     property bool suppressed: false
     // Normalized contact is frozen for the duration of a painted ripple.
@@ -127,8 +128,7 @@ Item {
         target: pull.control
         ignoreUnknownSignals: true
         // Letting go outside the button also reports a cancel; let that rebound finish.
-        function onCanceled() { pull.unhold(); if (!rebound.running) pull.cancel(); }
-        function onActiveFocusChanged() { if (!pull.control.activeFocus) pull.cancel(); }
+        function onCanceled() { if (!pointer.active) { pull.unhold(); if (!rebound.running) pull.cancel(); } }
     }
     Connections {
         target: pull.hostWindow

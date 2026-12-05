@@ -29,6 +29,7 @@ Button {
     focusPolicy: Qt.StrongFocus
     Accessible.name: label
     opacity: enabled ? 1 : 0.48
+    z: (pressed || down || buttonSurface.pullActive) ? 20 : 0
 
     // Return and keypad Enter activate the focused button, like Space. A held
     // key repeats nothing; a page's own Keys.onReturnPressed still wins.
@@ -44,7 +45,7 @@ Button {
     background: PressSurface {
         id: buttonSurface
         theme: control.theme
-        pressed: control.down
+        pressed: control.pressed || control.down
         hovered: control.hovered
         selected: control.accent
         strong: control.strong
@@ -78,10 +79,10 @@ Button {
                 textFormat: Text.PlainText
                 font.family: control.theme.fontFamily
                 font.variableAxes: control.theme.fontAxes(Font.DemiBold)
-                font.pixelSize: Design.typeScale.control
+                font.pixelSize: control.theme.typeScale.control
                 font.weight: Font.DemiBold
                 elide: Text.ElideRight
-                color: !control.strong && control.plain && !control.accent && !control.down && !control.visualFocus ? control.theme.secondary
+                color: !control.strong && control.plain && !control.accent && !control.pressed && !control.down && !control.visualFocus ? control.theme.secondary
                      : buttonSurface.foreground
             }
         }

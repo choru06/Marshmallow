@@ -5,6 +5,7 @@ import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
 import "icons/Fluent.js" as Fluent
+import "SettingsSchema.js" as SettingsSchema
 import "Format.js" as Format
 import "standalone/StandaloneLogic.js" as Standalone
 
@@ -327,6 +328,7 @@ Item {
         diagnosticRows = [];
         diagnosticMessage = "";
         infoExpanded = false;
+        editingShortcuts = false;
         timerCard.optionsOpen = false;
     }
     onWifiChanged: if (!wifi && radioDrawer.isWifi) radioDrawer.expanded = false
@@ -769,6 +771,94 @@ Item {
         }
     }
 
+    property bool editingShortcuts: false
+    readonly property var shortcutInfo: ({
+        notifications: ["notificationCenter", "알림", "notifications"],
+        memo: ["openMemo", "메모", "edit"],
+        tasks: ["openTasks", "할 일", "list"],
+        capture: ["captureScreen", "화면 캡처", "camera"],
+        appearance: ["appearanceTab", "모양 바꾸기", "palette"],
+        tips: ["openTips", "쓰는 법", "help"],
+        tools: ["openTools", "빠른 도구", "grid"],
+        remote: ["openRemote", "원격 데스크톱", "display"],
+        weather: ["openWeather", "날씨와 배경", "sun"],
+        applab: ["openAppLab", "앱 꾸미기", "apps"],
+        search: ["settingsSearch", "설정 검색", "search"],
+        pairing: ["openPairing", "두 창 나란히", "columns"]
+    })
+    // Include queued edits so consecutive key presses compose before disk acknowledgement.
+    readonly property var layoutOptions: theme.queuedOptions || theme.pendingOptions || theme
+    readonly property var hiddenShortcuts: layoutOptions.controlCenterHidden || []
+    readonly property string orderedKeys: {
+        const order = layoutOptions.controlCenterShortcuts || SettingsSchema.defaultShortcuts;
+        return order.concat(SettingsSchema.shortcutIds.filter(id => !order.includes(id))).join(",");
+    }
+    readonly property var shortcutOrder: orderedKeys.split(",")
+    function lockedShortcut(id) { return id === "appearance" || id === "tips"; }
+    readonly property string visibleKeys: shortcutOrder.filter(id =>
+        (lockedShortcut(id) || !hiddenShortcuts.includes(id))
+        && (id !== "remote" || !!stateModel.remoteTool)
+        && (id !== "search" || typeof stateModel.openAppSearch === "function")
+        && (id !== "pairing" || stateModel.pairingVerified === true)).join(",")
+    readonly property var visibleShortcuts: visibleKeys.split(",")
+    function moveShortcut(id, offset, restoreFocus) {
+        const order = shortcutOrder.slice();
+        const from = order.indexOf(id);
+        const to = from + offset;
+        if (from < 0 || to < 0 || to >= order.length) return;
+        order.splice(from, 1);
+        order.splice(to, 0, id);
+        if (theme.setOption("controlCenterShortcuts", order) && restoreFocus) {
+            const earlier = to === order.length - 1 || (offset < 0 && to > 0);
+            Qt.callLater(() => focusControl((earlier ? "earlier_" : "later_") + id));
+        }
+    }
+    function shortcutNote(id) {
+        switch (id) {
+        case "notifications": return stateModel.notify ? (stateModel.notify.count ? stateModel.notify.count + "개" : "없음") : "";
+        case "memo": return theme.memo.trim().split("\n")[0].slice(0, 18);
+        case "tasks":
+            const count = (theme.tasks || []).filter(task => !task.done).length;
+            return count ? count + "개 남음" : "";
+        case "capture": return captureAvailable ? "" : "설치 필요";
+        case "appearance": return theme.palette.name;
+        case "remote": return stateModel.remoteTool && stateModel.remoteTool.connected ? "연결됨"
+            : stateModel.remoteTool && stateModel.remoteTool.active ? "연결 중…" : "Windows RDP";
+        case "weather": return theme.weatherLocationName || "";
+        default: return "";
+        }
+    }
+    function activateShortcut(id) {
+        if (id === "notifications" && !stateModel.notify) stateModel.openNotifications();
+        else if (id === "search") stateModel.openAppSearch("설정:");
+        else if (id === "pairing") {
+            stateModel.pairingRequested = true;
+            if (stateModel.openPage("windows") === false) stateModel.pairingRequested = false;
+        } else stateModel.openPage(id === "applab" ? "app-lab" : id);
+    }
+    component ShortcutGrid: GridLayout {
+        id: grid
+        required property var keys
+        Layout.fillWidth: true
+        columns: width >= 240 ? 2 : 1
+        columnSpacing: 6
+        rowSpacing: 6
+        Repeater {
+            model: grid.keys
+            ShortcutTile {
+                required property string modelData
+                readonly property var info: controls.shortcutInfo[modelData]
+                objectName: info[0]
+                text: info[1]
+                symbol: info[2]
+                note: controls.shortcutNote(modelData)
+                enabled: modelData !== "notifications" || !!controls.stateModel.notify
+                    || (typeof controls.stateModel.openNotifications === "function" && !controls.stateModel.notificationBusy)
+                onClicked: controls.activateShortcut(modelData)
+            }
+        }
+    }
+
     component RadioTile: RowLayout {
         id: radio
         property alias text: power.text
@@ -779,6 +869,7 @@ Item {
         // When set, a tap opens the radio's list instead of switching it off.
         property bool opensList: false
         readonly property bool expanded: radioDrawer.expanded && radioDrawer.isWifi === (action === "wifi")
+        z: Math.max(power.z, toggleDrawer.z)
         Layout.fillWidth: true
         Layout.preferredWidth: 1
         spacing: 4
@@ -840,7 +931,9 @@ Item {
         Accessible.checkable: true
         Accessible.checked: on
         Accessible.onToggleAction: if (tile.enabled) tile.click()
-        readonly property bool lit: on && !down && !visualFocus
+        readonly property bool visualPressed: pressed || down || tilePull.tracking
+        z: (visualPressed || tilePull.activeMotion) ? 20 : 0
+        readonly property bool lit: on && (visualPressed || (!hovered && !visualFocus))
         Keys.onReturnPressed: event => {
             event.accepted = true;
             if (!event.isAutoRepeat && enabled) click();
@@ -849,7 +942,7 @@ Item {
             event.accepted = true;
             if (!event.isAutoRepeat && enabled) click();
         }
-        PointerPull { id: tilePull; objectName: "tilePointerPull"; control: tile; theme: controls.theme; pressed: tile.down }
+        PointerPull { id: tilePull; objectName: "tilePointerPull"; control: tile; theme: controls.theme; pressed: tile.pressed || tile.down }
         background: Rectangle {
             id: tileFace
             transform: Translate { x: tilePull.offset.x; y: tilePull.offset.y }
@@ -857,16 +950,16 @@ Item {
             radius: Math.min(controls.cardRadius, height / 2)
             border.width: tile.visualFocus ? 2 : 0
             border.color: controls.theme.berry
-            readonly property color targetColor: tile.down || tile.visualFocus ? controls.theme.pressed : tile.on ? controls.theme.berry
-                 : tile.hovered ? controls.theme.hover : controls.theme.card
+            readonly property color targetColor: tile.visualPressed && tile.on ? controls.theme.pressedStrong
+                : tile.visualPressed || tile.visualFocus ? controls.theme.pressed : tile.hovered ? controls.theme.hover
+                : tile.on ? controls.theme.berry : controls.theme.card
             color: targetColor
             Behavior on color {
-                id: tileColorBehavior
                 enabled: motion.enabled && !tileFace.snappingMotion
-                ColorAnimation { id: tileColorMotion; duration: motion.duration(Qt.colorEqual(tileColorBehavior.targetValue, controls.theme.pressed) ? "press" : "fade") }
+                ColorAnimation { id: tileColorMotion; duration: motion.duration(tile.visualPressed ? "press" : "fade") }
             }
             // A tile dips a little under the finger.
-            readonly property real targetScale: tile.down ? motion.pressedScale : 1
+            readonly property real targetScale: tile.visualPressed ? motion.pressedScale : 1
             scale: targetScale
             Behavior on scale {
                 id: tileScaleBehavior
@@ -1585,63 +1678,97 @@ Item {
             }
 
             // ── Tier 3: 바로 가기 ───────────────────────────────────────
-            SectionHeader {
-                objectName: "shortcutsHeader"
-                text: "바로 가기"
-            }
-
-            GridLayout {
-                objectName: "shellPageShortcuts"
+            RowLayout {
                 Layout.fillWidth: true
-                columns: width >= 240 ? 2 : 1
-                columnSpacing: 6
-                rowSpacing: 6
-                ShortcutTile {
-                    objectName: "notificationCenter"
-                    text: "알림"
-                    symbol: "notifications"
-                    note: controls.stateModel.notify ? (controls.stateModel.notify.count > 0 ? controls.stateModel.notify.count + "개" : "없음") : ""
-                    enabled: !!controls.stateModel.notify
-                             || (typeof controls.stateModel.openNotifications === "function" && !controls.stateModel.notificationBusy)
-                    onClicked: controls.stateModel.notify ? controls.stateModel.openPage("notifications")
-                                                          : controls.stateModel.openNotifications()
+                SectionHeader {
+                    objectName: "shortcutsHeader"
+                    text: "바로 가기"
                 }
-                ShortcutTile {
-                    objectName: "openMemo"
-                    text: "메모"
-                    note: controls.theme.memo.trim().split("\n")[0].slice(0, 18)
-                    symbol: "edit"
-                    onClicked: controls.stateModel.openPage("memo")
+                ActionButton {
+                    objectName: "editShortcuts"
+                    text: controls.editingShortcuts ? "완료" : "편집"
+                    label: controls.editingShortcuts ? "바로 가기 편집 완료" : "바로 가기 편집"
+                    plain: true
+                    Accessible.expandable: true
+                    Accessible.expanded: controls.editingShortcuts
+                    onClicked: controls.editingShortcuts = !controls.editingShortcuts
                 }
-                ShortcutTile {
-                    objectName: "openTasks"
-                    text: "할 일"
-                    readonly property int open: (controls.theme.tasks || []).filter(task => !task.done).length
-                    note: open > 0 ? open + "개 남음" : ""
-                    symbol: "list"
-                    onClicked: controls.stateModel.openPage("tasks")
+            }
+            Reveal {
+                id: shortcutEditor
+                objectName: "shortcutEditor"
+                expanded: controls.editingShortcuts
+                opener: () => { controls.editingShortcuts = true; }
+                Text {
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    font.family: controls.theme.fontFamily
+                    font.pixelSize: controls.theme.typeScale.caption
+                    color: controls.theme.secondary
+                    text: "표시된 항목 중 처음 6개가 바로 가기에 표시됩니다. 모양 바꾸기와 쓰는 법은 항상 표시됩니다."
                 }
-                ShortcutTile {
-                    objectName: "captureScreen"
-                    // Shown even without the tools: the panel says what to install.
-                    text: "화면 캡처"
-                    note: controls.captureAvailable ? "" : "설치 필요"
-                    symbol: "camera"
-                    onClicked: controls.stateModel.openPage("capture")
+                Repeater {
+                    model: shortcutEditor.visible ? controls.shortcutOrder : []
+                    GridLayout {
+                        id: editRow
+                        required property string modelData
+                        required property int index
+                        readonly property string title: controls.shortcutInfo[modelData][1]
+                        Layout.fillWidth: true
+                        columns: width >= 340 ? 4 : 2
+                        rowSpacing: 0
+                        columnSpacing: 4
+                        Text {
+                            Layout.fillWidth: true
+                            text: editRow.title
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.control
+                            color: controls.theme.ink
+                            elide: Text.ElideRight
+                        }
+                        ActionButton {
+                            objectName: "visibility_" + editRow.modelData
+                            enabled: !controls.lockedShortcut(editRow.modelData)
+                            plain: true
+                            text: !enabled ? "항상 표시" : controls.hiddenShortcuts.includes(editRow.modelData) ? "숨김" : "표시"
+                            label: editRow.title + " " + text
+                            Accessible.checkable: true
+                            Accessible.checked: !enabled || !controls.hiddenShortcuts.includes(editRow.modelData)
+                            onClicked: {
+                                const key = editRow.modelData;
+                                const hidden = controls.hiddenShortcuts;
+                                controls.theme.setOption("controlCenterHidden", hidden.includes(key)
+                                    ? hidden.filter(id => id !== key) : hidden.concat(key));
+                            }
+                        }
+                        ActionButton {
+                            objectName: "earlier_" + editRow.modelData
+                            Layout.fillWidth: true
+                            text: "앞으로"
+                            label: editRow.title + " 앞으로"
+                            enabled: editRow.index > 0
+                            onClicked: controls.moveShortcut(editRow.modelData, -1, visualFocus)
+                        }
+                        ActionButton {
+                            objectName: "later_" + editRow.modelData
+                            Layout.fillWidth: true
+                            text: "뒤로"
+                            label: editRow.title + " 뒤로"
+                            enabled: editRow.index < controls.shortcutOrder.length - 1
+                            onClicked: controls.moveShortcut(editRow.modelData, 1, visualFocus)
+                        }
+                    }
                 }
-                ShortcutTile {
-                    objectName: "appearanceTab"
-                    text: "모양 바꾸기"
-                    note: controls.theme.palette.name
-                    symbol: "palette"
-                    onClicked: controls.stateModel.openPage("appearance")
+                ActionButton {
+                    objectName: "resetShortcuts"
+                    Layout.fillWidth: true
+                    text: "기본값 복원"
+                    onClicked: controls.theme.setOptions({controlCenterShortcuts: SettingsSchema.defaultShortcuts.slice(), controlCenterHidden: []})
                 }
-                ShortcutTile {
-                    objectName: "openTips"
-                    text: "쓰는 법"
-                    symbol: "help"
-                    onClicked: controls.stateModel.openPage("tips")
-                }
+            }
+            ShortcutGrid {
+                objectName: "shellPageShortcuts"
+                keys: controls.visibleShortcuts.slice(0, 6)
             }
 
             Loader {
@@ -1657,9 +1784,10 @@ Item {
             DisclosureRow {
                 id: moreToggle
                 objectName: "moreShortcutsToggle"
+                visible: controls.visibleShortcuts.length > 6 || !!controls.stateModel.sessionExtras
                 text: "더 보기"
                 label: controls.moreExpanded ? "바로 가기 접기" : "바로 가기 더 보기"
-                note: controls.moreExpanded ? "" : "빠른 도구 · 날씨 · 앱 꾸미기"
+                note: controls.moreExpanded ? "" : controls.visibleShortcuts.slice(6, 9).map(id => controls.shortcutInfo[id][1]).join(" · ")
                 symbol: "apps"
                 expanded: controls.moreExpanded
                 onClicked: controls.moreExpanded = !controls.moreExpanded
@@ -1671,58 +1799,9 @@ Item {
                 expanded: controls.moreExpanded
                 opener: () => { controls.moreExpanded = true; }
                 onSettled: sessionCard.scrollIntoView()
-                GridLayout {
+                ShortcutGrid {
                     objectName: "secondaryShortcuts"
-                    Layout.fillWidth: true
-                    columns: width >= 240 ? 2 : 1
-                    columnSpacing: 6
-                    rowSpacing: 6
-                    ShortcutTile {
-                        objectName: "openTools"
-                        text: "빠른 도구"
-                        symbol: "grid"
-                        onClicked: controls.stateModel.openPage("tools")
-                    }
-                    ShortcutTile {
-                        objectName: "openRemote"
-                        visible: !!controls.stateModel.remoteTool
-                        text: "원격 데스크톱"
-                        note: controls.stateModel.remoteTool && controls.stateModel.remoteTool.connected ? "연결됨"
-                            : controls.stateModel.remoteTool && controls.stateModel.remoteTool.active ? "연결 중…" : "Windows RDP"
-                        symbol: "display"
-                        onClicked: controls.stateModel.openPage("remote")
-                    }
-                    ShortcutTile {
-                        objectName: "openWeather"
-                        text: "날씨와 배경"
-                        note: controls.theme.weatherLocationName || ""
-                        symbol: "sun"
-                        onClicked: controls.stateModel.openPage("weather")
-                    }
-                    ShortcutTile {
-                        objectName: "openAppLab"
-                        text: "앱 꾸미기"
-                        symbol: "apps"
-                        onClicked: controls.stateModel.openPage("app-lab")
-                    }
-                    ShortcutTile {
-                        objectName: "settingsSearch"
-                        visible: typeof controls.stateModel.openAppSearch === "function"
-                        text: "설정 검색"
-                        symbol: "search"
-                        onClicked: controls.stateModel.openAppSearch("설정:")
-                    }
-                    ShortcutTile {
-                        objectName: "openPairing"
-                        visible: controls.stateModel.pairingVerified === true
-                        text: "두 창 나란히"
-                        symbol: "columns"
-                        onClicked: {
-                            const model = controls.stateModel;
-                            model.pairingRequested = true;
-                            if (model.openPage("windows") === false) model.pairingRequested = false;
-                        }
-                    }
+                    keys: controls.visibleShortcuts.slice(6)
                 }
                 // Clipboard history, the input candidate window and window previews.
                 Loader {
@@ -1987,6 +2066,7 @@ Item {
                         RowLayout {
                             Layout.fillWidth: true
                             Text {
+                                font.family: controls.theme.fontFamily
                                 text: qsTr("배율")
                                 color: controls.theme.ink
                                 Layout.fillWidth: true
@@ -1994,6 +2074,7 @@ Item {
                             ComboBox {
                                 id: scaleSelector
                                 PointerPull { id: scalePull; control: scaleSelector; theme: controls.theme; pressed: scaleSelector.pressed }
+                                z: (scaleSelector.pressed || scalePull.activeMotion) ? 20 : 0
                                 Translate { id: scaleShift; x: scalePull.offset.x; y: scalePull.offset.y }
                                 Component.onCompleted: {
                                     if (background) background.transform = [scaleShift];
@@ -2006,7 +2087,12 @@ Item {
                                 displayText: controls.editableOutput ? Math.round(controls.editableOutput.scale * 100) + "%" : ""
                                 delegate: ItemDelegate {
                                     id: scaleChoice
-                                    PointerPull { id: choicePull; control: scaleChoice; theme: controls.theme; pressed: scaleChoice.down }
+                                    readonly property bool visualPressed: pressed || down || choicePull.tracking
+                                    down: pressed || choicePull.tracking
+                                    z: (visualPressed || choicePull.activeMotion) ? 20 : 0
+                                    PointerPull { id: choicePull; control: scaleChoice; theme: controls.theme; pressed: scaleChoice.pressed || scaleChoice.down }
+                                    Binding { target: scaleChoice.background; property: "scale"; value: scaleChoice.visualPressed ? motion.pressedScale : 1; when: scaleChoice.background !== null }
+                                    Binding { target: scaleChoice.contentItem; property: "scale"; value: scaleChoice.visualPressed ? motion.pressedScale : 1; when: scaleChoice.contentItem !== null }
                                     Component.onCompleted: {
                                         for (const part of [background, contentItem])
                                             if (part) part.transform = [choiceShift];
@@ -2025,6 +2111,7 @@ Item {
                         id: displayDecision
                         expanded: controls.remainingSeconds > 0
                         Text {
+                            font.family: controls.theme.fontFamily
                             text: qsTr("%1초 후 되돌립니다").arg(controls.remainingSeconds)
                             color: controls.theme.ink
                             Accessible.role: Accessible.AlertMessage
@@ -2036,6 +2123,7 @@ Item {
                         }
                     }
                     Text {
+                        font.family: controls.theme.fontFamily
                         Layout.fillWidth: true
                         visible: !!text
                         text: controls.displayMessage

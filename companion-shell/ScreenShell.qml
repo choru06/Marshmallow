@@ -35,16 +35,18 @@ Scope {
     function captureSheetSource(origin) {
         sheetSourceRect = Qt.rect(0, 0, 0, 0);
         sheetSourceRadius = 0;
-        if (page !== "" || !panelMotion.spatial || panelMotion.resolved.sheetSharedElement <= 0) return;
+        if (page !== "") return;
         let rect, corner;
-        if (origin === "lead" && lead.visible) {
-            rect = Qt.rect(lead.margins.left + leadBody.x, leadBody.y, leadBody.width, leadBody.height);
-            corner = leadBody.radius;
-        } else if (origin === "status" && top.visible) {
-            rect = Qt.rect(targetScreen.width - top.width - top.margins.right + statusBody.x,
-                statusBody.y, statusBody.width, statusBody.height);
-            corner = statusBody.radius;
-        } else if ((origin === "dock-apps" || origin === "dock-windows") && dock.visible && dockBody.visible) {
+        if ((origin === "lead" && lead.visible) || (origin === "status" && top.visible)) {
+            const left = origin === "lead";
+            const body = left ? leadBody : statusBody;
+            const owner = left ? lead : top;
+            const bounds = body.mapToItem(null, Qt.rect(0, 0, body.width, body.height));
+            const windowX = left ? owner.margins.left : targetScreen.width - owner.width - owner.margins.right;
+            rect = Qt.rect(windowX + bounds.x, owner.margins.top + bounds.y, bounds.width, bounds.height);
+            corner = body.radius * bounds.height / body.height;
+        } else if ((origin === "dock-apps" || origin === "dock-windows") && dock.visible && dockBody.visible
+                && panelMotion.spatial && panelMotion.resolved.sheetSharedElement > 0) {
             const button = origin === "dock-apps" ? dockApps : dockWindows;
             const a = button.mapToItem(dockBody.parent, 0, 0);
             const b = button.mapToItem(dockBody.parent, button.width, button.height);
@@ -398,9 +400,6 @@ Scope {
     }
     // A fullscreen app keeps its whole surface. Only the floating clock chip stays above it.
     readonly property bool flatClock: expandedWindow && !fullscreenWindow
-    // Floating chips and the island start this far below the screen's edge,
-    // inside the 32px strip KWin keeps free. A shadow never paints above it.
-    readonly property int floatingChipTop: 2
     property bool notificationModule: false
     property string notificationPhase: "idle"
     readonly property bool notificationBusy: notificationPhase !== "idle"
@@ -717,29 +716,32 @@ Scope {
     // release motion that followed a pull has settled.
     property bool pullDriven: false
     property bool pullCommitting: false
+    readonly property int floatingChipInset: 8
+    function floatingChipGeometry(leading, bodyWidth, shadowPadding) {
+        return {x: leading ? floatingChipInset : shadowPadding, y: floatingChipInset,
+            windowWidth: bodyWidth + floatingChipInset + shadowPadding};
+    }
     // Finger travel, in pixels, that brings a pulled sheet fully into place.
     readonly property real pullTravel: 120
     function beginPull(name, origin) {
         if (page !== "" || notificationBusy || (content.item && content.item.operationBusy)) return false;
         finishStartup();
-        // A pulled sheet is attached to the finger, not grown from the chip.
-        sheetSourceRect = Qt.rect(0, 0, 0, 0);
-        sheetSourceRadius = 0;
+        captureSheetSource(origin);
         sheetOrigin = origin;
         displayedPage = name;
         pullPage = name;
         pullOrigin = origin;
         pullProgress = 0;
         pullVelocity = 0;
-        pullDriven = true;
         pullActive = true;
+        pullDriven = true;
         return true;
     }
     function trackPull(gesture) {
         if (!pullActive || !gesture) return;
-        const progress = Math.max(0, Math.min(1, gesture.translation / pullTravel));
-        pullVelocity = progress >= 1 ? 0 : gesture.visualVelocity / pullTravel;
-        pullProgress = progress;
+        const response = Motion.pullResponse(panelMotion, gesture.translation, pullTravel, 24);
+        pullVelocity = gesture.visualVelocity * response.gain / pullTravel;
+        pullProgress = response.offset / pullTravel;
     }
     // SwipeGesture reports active=false before committed/canceled, so the
     // sheet's release begins here and the commit only decides its target.
@@ -1492,21 +1494,28 @@ Scope {
         visible: !scene.fullscreenWindow
         anchors.top: true
         anchors.left: true
-        margins.left: scene.flatClock ? 0 : 2
-        implicitWidth: leadButton.implicitWidth + 2 * leadShadow.padding
-        // The chip sits inside the reserved 32px strip, floating or flat, so it
-        // never covers a tiled window's title bar. Its shadow falls below,
-        // outside the input mask, and the touch target reaches under the chip.
+        margins.left: 0
+        margins.top: 0
+        readonly property var floatingGeometry: scene.floatingChipGeometry(true, leadButton.implicitWidth, leadShadow.padding)
+        implicitWidth: scene.flatClock ? leadButton.implicitWidth + 2 * leadShadow.padding : floatingGeometry.windowWidth
+        // Reserve room for the shadow below the floating body. Only the
+        // middle of the touch target reaches below the visible chip.
         implicitHeight: scene.flatClock ? Design.touchTarget : leadBody.y + leadBody.height + leadShadow.padding
         color: "transparent"
         mask: Region {
             Region { item: leadBody; radius: leadBody.radius }
-            // The screen's top edge above the floating chip still hits it.
+            // Join both screen edges to the body, including the outer corner.
             Region {
-                x: leadBody.x + leadBody.radius
+                x: 0
                 y: 0
-                width: leadBody.width - 2 * leadBody.radius
+                width: leadButton.width
                 height: leadBody.y
+            }
+            Region {
+                x: 0
+                y: leadBody.y
+                width: scene.flatClock ? 0 : scene.floatingChipInset
+                height: leadBody.height
             }
             Region {
                 id: leadReach
@@ -1524,6 +1533,7 @@ Scope {
         WlrLayershell.layer: WlrLayer.Overlay
         MaterialSurface {
             id: leadBody
+            visible: !(content.item && content.item.chipMorph && scene.sheetOrigin === "lead")
             opacity: scene.startupReveal ? scene.startupReveal.bar : 1
             Behavior on opacity { enabled: !!scene.startupReveal && scene.startupReveal.enabled; NumberAnimation { duration: 180 } }
             // The chip drops in from the screen's edge at a slightly smaller
@@ -1533,33 +1543,14 @@ Scope {
                 ? Math.max(0, Math.min(1, (opacity - 0.65) / 0.35)) : 1
             scale: 0.9 + 0.1 * revealPose
             transformOrigin: Item.Top
-            // While a finger pulls the chip's sheet down, the chip leans a few
-            // pixels with it and springs back once released.
-            readonly property real pullNudge: leadSwipe.active && panelMotion.spatial
-                ? Math.min(6, Math.max(0, leadSwipe.translation) * 0.08) : 0
-            transform: [
-                Translate { y: -(1 - leadBody.revealPose) * Math.min(12, panelMotion.travel) },
-                Translate {
-                    objectName: "leadBodyPullNudge"
-                    y: leadBody.pullNudge
-                    Behavior on y {
-                        enabled: !leadSwipe.active && panelMotion.spatial
-                        NumberAnimation {
-                            duration: panelMotion.duration("release")
-                            easing.type: panelMotion.easing("release")
-                            easing.bezierCurve: panelMotion.bezierCurve("release")
-                            easing.overshoot: panelMotion.overshoot
-                        }
-                    }
-                }
-            ]
+            transform: Translate { y: -(1 - leadBody.revealPose) * Math.min(12, panelMotion.travel) }
             theme: scene.theme
             surfaceRole: "dock"
             decorative: false
             preserveContentColor: scene.flatClock
-            x: scene.flatClock ? 8 : leadShadow.padding
-            y: scene.flatClock ? 0 : scene.floatingChipTop
-            width: parent.width - 2 * leadShadow.padding
+            x: scene.flatClock ? 8 : lead.floatingGeometry.x
+            y: scene.flatClock ? 0 : lead.floatingGeometry.y
+            width: scene.flatClock ? parent.width - 2 * leadShadow.padding : leadButton.implicitWidth
             height: 32
             radius: Math.min(scene.theme.radius, width / 2, height / 2)
             antialiasing: radius > 0
@@ -1618,10 +1609,10 @@ Scope {
         }
         QQC.AbstractButton {
             id: leadButton
-            x: leadBody.x
+            x: scene.flatClock ? leadBody.x : 0
             y: 0
             implicitWidth: Math.max(Design.touchTarget + 24, leadRow.implicitWidth + 28)
-            width: implicitWidth
+            width: implicitWidth + (scene.flatClock ? 0 : scene.floatingChipInset)
             height: Design.touchTarget
             Accessible.name: "열린 창 보기, " + (scene.activeEntry ? scene.activeEntry.name : "바탕 화면")
             hoverEnabled: true
@@ -1675,12 +1666,14 @@ Scope {
         // under them when the expanded controls would not fit between the chips.
         readonly property bool separateRow: compactSafeWidth < 240
         // Give the island visible breathing room from the top edge and bar.
-        margins.top: separateRow ? Math.max(lead.implicitHeight, top.implicitHeight) + 10
-                                 : scene.flatClock ? 3 : 8
+        readonly property int standardMargin: separateRow ? Math.max(lead.implicitHeight, top.implicitHeight) + 10
+                                                         : scene.flatClock ? 3 : scene.floatingChipInset
+        margins.top: Math.max(0, standardMargin + (scene.theme.islandTopMargin === "tight" ? -4
+            : scene.theme.islandTopMargin === "relaxed" ? 6 : 0))
         readonly property int islandShadowPad: 22
         // Keep the compositor's horizontal centre fixed throughout the morph.
         implicitWidth: Math.ceil(island.widthLimit) + 2 * islandShadowPad
-        implicitHeight: Math.ceil(island.height) + islandShadowPad
+        implicitHeight: Math.max(Design.touchTarget, Math.ceil(island.height)) + islandShadowPad
         color: "transparent"
         // The input region follows the pill's destination, not its animation.
         mask: Region {
@@ -1695,7 +1688,7 @@ Scope {
         Item {
             id: islandReach
             objectName: "islandReach"
-            readonly property bool wanted: !islandWindow.separateRow && island.active
+            readonly property bool wanted: island.active
                 && !island.expanded && island.inputHeight < Design.touchTarget
             x: Math.round(island.x + (island.width - island.inputWidth) / 2 + island.inputRadius)
             y: island.y + island.inputHeight
@@ -1720,7 +1713,7 @@ Scope {
                 ? Math.max(1, scene.targetScreen.width - 2 * islandWindow.islandShadowPad - 16)
                 : islandWindow.compactSafeWidth
             availableHeight: Math.max(48, scene.targetScreen.height - islandWindow.margins.top - islandWindow.islandShadowPad - 8)
-            compactHeight: scene.flatClock && !islandWindow.separateRow ? 26 : 34
+            compactHeight: Math.round((scene.flatClock && !islandWindow.separateRow ? 26 : 34) * island.layoutScale)
             presentationActive: islandWindow.visible
             gesturesEnabled: scene.gesturesEnabled
             timer: scene.shellTimer
@@ -1747,32 +1740,39 @@ Scope {
         anchors.top: true
         anchors.right: true
         margins.top: 0
-        margins.right: scene.flatClock ? 0 : 2
-        implicitWidth: status.implicitWidth + 2 * statusShadow.padding
+        margins.right: 0
+        readonly property var floatingGeometry: scene.floatingChipGeometry(false, status.implicitWidth, statusShadow.padding)
+        implicitWidth: scene.flatClock ? status.implicitWidth + 2 * statusShadow.padding : floatingGeometry.windowWidth
         // The flat bar is drawn inside the reserved 32px. Only the chip's own touch
         // target reaches 16px further, over the app's title bar under the chip.
         implicitHeight: scene.flatClock ? Design.touchTarget : statusBody.y + statusBody.height + statusShadow.padding
         color: "transparent"
         mask: Region {
             Region {
-                x: status.x; y: statusBody.y
-                width: status.width; height: statusBody.height
+                x: statusBody.x; y: statusBody.y
+                width: statusBody.width; height: statusBody.height
                 radius: statusBody.radius
             }
-            // The screen's top edge above the floating chip still hits it.
+            // Join both screen edges to the body, including the outer corner.
             Region {
-                x: status.x + statusBody.radius
+                x: statusBody.x
                 y: 0
-                width: status.width - 2 * statusBody.radius
+                width: status.width
                 height: statusBody.y
+            }
+            Region {
+                x: statusBody.x + statusBody.width
+                y: statusBody.y
+                width: scene.flatClock ? 0 : scene.floatingChipInset
+                height: statusBody.height
             }
             // Extend the middle of the target below the chip. Its rounded
             // cutouts and the rest of its shadow still pass through to other apps.
             Region {
                 id: statusReach
-                x: status.x + statusBody.radius
+                x: statusBody.x + statusBody.radius
                 y: statusBody.y + statusBody.height
-                width: status.width - 2 * statusBody.radius
+                width: statusBody.width - 2 * statusBody.radius
                 height: Math.max(0, status.y + status.height - y)
             }
         }
@@ -1785,6 +1785,7 @@ Scope {
         WlrLayershell.layer: WlrLayer.Overlay
         MaterialSurface {
             id: statusBody
+            visible: !(content.item && content.item.chipMorph && scene.sheetOrigin === "status")
             opacity: scene.startupReveal ? scene.startupReveal.bar : 1
             Behavior on opacity { enabled: !!scene.startupReveal && scene.startupReveal.enabled; NumberAnimation { duration: 180 } }
             // The chip drops in from the screen's edge at a slightly smaller
@@ -1794,34 +1795,15 @@ Scope {
                 ? Math.max(0, Math.min(1, (opacity - 0.65) / 0.35)) : 1
             scale: 0.9 + 0.1 * revealPose
             transformOrigin: Item.Top
-            // While a finger pulls the chip's sheet down, the chip leans a few
-            // pixels with it and springs back once released.
-            readonly property real pullNudge: statusSwipe.active && panelMotion.spatial
-                ? Math.min(6, Math.max(0, statusSwipe.translation) * 0.08) : 0
-            transform: [
-                Translate { y: -(1 - statusBody.revealPose) * Math.min(12, panelMotion.travel) },
-                Translate {
-                    objectName: "statusBodyPullNudge"
-                    y: statusBody.pullNudge
-                    Behavior on y {
-                        enabled: !statusSwipe.active && panelMotion.spatial
-                        NumberAnimation {
-                            duration: panelMotion.duration("release")
-                            easing.type: panelMotion.easing("release")
-                            easing.bezierCurve: panelMotion.bezierCurve("release")
-                            easing.overshoot: panelMotion.overshoot
-                        }
-                    }
-                }
-            ]
+            transform: Translate { y: -(1 - statusBody.revealPose) * Math.min(12, panelMotion.travel) }
             theme: scene.theme
             surfaceRole: "dock"
             decorative: false
             preserveContentColor: scene.flatClock
             // On the flat bar the chip keeps its place and only loses its own surface and shadow.
-            x: scene.flatClock ? parent.width - width - 8 : statusShadow.padding
-            y: scene.flatClock ? 0 : scene.floatingChipTop
-            width: parent.width - 2 * statusShadow.padding
+            x: scene.flatClock ? parent.width - width - 8 : top.floatingGeometry.x
+            y: scene.flatClock ? 0 : top.floatingGeometry.y
+            width: scene.flatClock ? parent.width - 2 * statusShadow.padding : status.implicitWidth
             height: 32
             radius: Math.min(scene.theme.radius, width / 2, height / 2)
             antialiasing: radius > 0
@@ -1941,7 +1923,7 @@ Scope {
             x: statusBody.x
             y: 0
             implicitWidth: Math.max(Design.touchTarget + 32, statusRow.implicitWidth + 28)
-            width: implicitWidth
+            width: implicitWidth + (scene.flatClock ? 0 : scene.floatingChipInset)
             height: Design.touchTarget
             text: Qt.formatTime(scene.clock.date, "HH:mm")
             Accessible.name: "제어 센터 열기, " + text
@@ -2269,12 +2251,20 @@ Scope {
             id: dockTransition
             objectName: "dockMotionTransition"
             style: dockMotion
+            entryX: 0
+            exitX: 0
+            entryY: dockMotion.spatial ? dock.baseHeight : 0
+            exitY: dockMotion.spatial ? dock.baseHeight : 0
+            entryScale: 1
+            exitScale: 1
             shown: scene.dockShown
             tracking: edgeSwipe.active
             // The dock rises with the finger: one dock height of travel is a full reveal.
             readonly property real pullTravel: Math.max(64, dock.baseHeight)
-            trackProgress: Math.min(1, Math.max(0, -edgeSwipe.translation) / pullTravel)
-            trackVelocity: trackProgress >= 1 ? 0 : -edgeSwipe.visualVelocity / pullTravel
+            readonly property var pullResponse: Motion.pullResponse(dockMotion, -edgeSwipe.translation, pullTravel, 24)
+            function follow() { Motion.followEdgePull(dockTransition); }
+            trackProgress: pullResponse.offset / pullTravel
+            trackVelocity: -edgeSwipe.visualVelocity * pullResponse.gain / pullTravel
             measurePaintVelocity: dockShadow.gpuTrailAvailable
         }
         readonly property real reveal: dockTransition.reveal
@@ -2343,7 +2333,7 @@ Scope {
             nativeBackdropBlur: scene.dockBlurAvailable
             visible: scene.dockShown || edgeSwipe.active || dockTransition.running
             enabled: scene.dockShown
-            opacity: (dockMotion.fade ? Math.max(0, Math.min(1, dock.fadeAmount)) : 1) * (scene.startupReveal ? scene.startupReveal.dock : 1)
+            opacity: dockMotion.spatial ? 1 : (dockMotion.fade ? Math.max(0, Math.min(1, dock.fadeAmount)) : 1) * (scene.startupReveal ? scene.startupReveal.dock : 1)
             transformOrigin: Item.Bottom
             scale: dockMotion.spatial ? Math.min(1.04, dockTransition.poseScale) : 1
             HoverHandler {
@@ -2585,8 +2575,6 @@ Scope {
                                         id: pinnedImage
                                         objectName: "pinnedImage-" + pinned.row.entry.id
                                         property bool snappingMotion: false
-                                        readonly property real delayFraction: Math.min(0.6, dockMotion.stagger(pinned.index) / Math.max(1, dockMotion.duration("enter")))
-                                        readonly property real itemReveal: !scene.dockShown ? 1 : Math.max(0, Math.min(1, (dock.reveal - delayFraction) / (1 - delayFraction)))
                                         property real pressScale: pinned.down ? dockMotion.pressedScale : 1
                                         anchors.centerIn: parent
                                         width: 44
@@ -2594,8 +2582,7 @@ Scope {
                                         sourceSize: Qt.size(64, 64)
                                         fillMode: Image.PreserveAspectFit
                                         source: Artwork.AppIcons.source(pinned.row.entry, "", "application-x-executable")
-                                        scale: pressScale * (dockMotion.entryScale + (1 - dockMotion.entryScale) * itemReveal)
-                                        transform: Translate { y: (1 - pinnedImage.itemReveal) * dockMotion.entryY * 0.5 }
+                                        scale: pressScale
                                         Behavior on pressScale {
                                             id: pinnedPressBehavior
                                             enabled: dockMotion.spatial && !pinnedImage.snappingMotion
@@ -3174,7 +3161,7 @@ Scope {
                 }
             }
             // A pulled sheet keeps its own tracked fade until its release settles.
-            opacity: panelMotion.fade ? Math.max(0, Math.min(1, scene.pullDriven && item ? item.transitionFade : fadeAmount)) : 1
+            opacity: item && item.chipMorph ? 1 : panelMotion.fade ? Math.max(0, Math.min(1, scene.pullDriven && item ? item.transitionFade : fadeAmount)) : 1
             enabled: scene.page !== ""
             sourceComponent: Surface {
                 stateModel: scene

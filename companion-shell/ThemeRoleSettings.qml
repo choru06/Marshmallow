@@ -77,6 +77,7 @@ ColumnLayout {
                     x: choice.width - width - 15
                     y: (choice.height - height) / 2
                     text: "⌄"
+                    font.family: settings.theme.fontFamily
                     font.pixelSize: 22
                     color: settings.theme.berry
                 }

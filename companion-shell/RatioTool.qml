@@ -17,7 +17,7 @@ ToolPage {
         Layout.fillWidth: true
         spacing: 8
         ToolField { id: sourceWidth; objectName: "ratioWidth"; theme: tool.theme; label: "원래 가로"; text: "1920"; inputMethodHints: Qt.ImhDigitsOnly }
-        Text { text: "×"; color: tool.theme.secondary; font.pixelSize: 20; Accessible.ignored: true }
+        Text { text: "×"; color: tool.theme.secondary; font.family: tool.theme.fontFamily; font.pixelSize: 20; Accessible.ignored: true }
         ToolField { id: sourceHeight; objectName: "ratioHeight"; theme: tool.theme; label: "원래 세로"; text: "1080"; inputMethodHints: Qt.ImhDigitsOnly }
         TouchButton {
             objectName: "rotateRatio"

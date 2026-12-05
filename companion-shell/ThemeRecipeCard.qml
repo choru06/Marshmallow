@@ -14,14 +14,31 @@ Item {
     readonly property var previewValues: Object.assign({appearanceMode: previewAppearanceMode}, recipe.settings)
     signal clicked()
     signal favoriteRequested()
+    z: (applyButton.pressed || applyButton.down || applyPull.activeMotion
+        || favoriteButton.pressed || favoriteButton.down || favoritePull.activeMotion) ? 20 : 0
     implicitHeight: 180
     implicitWidth: 180
+    property bool snappingMotion: false
+    MotionStyle {
+        id: motion
+        theme: card.theme
+        channel: "controls"
+        onSignatureChanged: {
+            if (!applyFace || !favoriteFace) return;
+            card.snappingMotion = true;
+            applyFace.color = Qt.binding(() => applyFace.targetColor);
+            favoriteFace.color = Qt.binding(() => favoriteFace.targetColor);
+            card.snappingMotion = false;
+        }
+    }
 
     Button {
         id: applyButton
         objectName: "themeRecipe_" + card.recipe.id
         readonly property bool chosen: card.chosen
+        readonly property bool strongPress: chosen && (pressed || down || applyPull.tracking) && !!card.theme.pressedStrong
         anchors.fill: parent
+        z: (pressed || down || applyPull.activeMotion) ? 2 : 0
         padding: 10
         focusPolicy: Qt.StrongFocus
         Accessible.role: Accessible.RadioButton
@@ -30,13 +47,37 @@ Item {
         Accessible.checkable: true
         Accessible.checked: card.chosen
         onClicked: card.clicked()
-        PointerPull { id: applyPull; objectName: "recipePointerPull"; control: applyButton; theme: card.theme; pressed: applyButton.down }
-        background: Rectangle {
-            transform: Translate { x: applyPull.offset.x; y: applyPull.offset.y }
-            radius: Math.max(4, Math.min(card.theme.radius, 22))
-            color: applyButton.down ? card.theme.pressed : applyButton.hovered ? card.theme.hover : card.theme.card
-            border.width: card.chosen || applyButton.visualFocus ? 2 : 1
-            border.color: card.chosen || applyButton.visualFocus ? card.theme.berry : card.theme.stroke
+        PointerPull { id: applyPull; objectName: "recipePointerPull"; control: applyButton; theme: card.theme; pressed: applyButton.pressed || applyButton.down }
+        background: Item {
+            property alias radius: applyFace.radius
+            Rectangle {
+                id: applyFace
+                objectName: "recipeFace"
+                anchors.fill: parent
+                transform: Translate { x: applyPull.offset.x; y: applyPull.offset.y }
+                radius: Math.max(4, Math.min(card.theme.radius, 22))
+                readonly property color targetColor: applyButton.strongPress ? card.theme.pressedStrong
+                    : applyButton.visualFocus || applyButton.pressed || applyButton.down || applyPull.tracking ? card.theme.pressed
+                    : card.chosen ? card.theme.tint : applyButton.hovered ? card.theme.hover : card.theme.card
+                color: targetColor
+                border.width: card.theme.highContrast || card.chosen ? 2 : 1
+                border.color: card.chosen ? card.theme.berry : card.theme.stroke
+                Behavior on color {
+                    enabled: motion.enabled && !card.snappingMotion
+                    ColorAnimation { duration: motion.duration((applyButton.pressed || applyButton.down || applyPull.tracking) ? "press" : "fade") }
+                }
+            }
+            Rectangle {
+                objectName: "recipeFocusRing"
+                visible: applyButton.visualFocus
+                anchors.fill: parent
+                anchors.margins: -3
+                transform: Translate { x: applyPull.offset.x; y: applyPull.offset.y }
+                radius: applyFace.radius + 3
+                color: "transparent"
+                border.width: card.theme.highContrast ? 3 : 2
+                border.color: card.theme.berry
+            }
         }
         contentItem: ColumnLayout {
             transform: Translate { x: applyPull.offset.x; y: applyPull.offset.y }
@@ -61,7 +102,7 @@ Item {
                     font.variableAxes: card.theme.fontAxes(Font.Bold)
                     font.weight: Font.Bold
                     font.pixelSize: 14
-                    color: card.theme.ink
+                    color: applyButton.strongPress ? card.theme.paper : card.theme.ink
                     elide: Text.ElideRight
                     Layout.fillHeight: true
                     verticalAlignment: Text.AlignVCenter
@@ -76,6 +117,8 @@ Item {
         anchors.bottom: parent.bottom
         anchors.rightMargin: 8
         anchors.bottomMargin: 4
+        readonly property bool strongPress: card.favorite && (pressed || down || favoritePull.tracking) && !!card.theme.pressedStrong
+        z: (pressed || down || favoritePull.activeMotion) ? 3 : 1
         width: 48
         height: 48
         padding: 0
@@ -89,17 +132,39 @@ Item {
         ToolTip.visible: hovered
         ToolTip.delay: 700
         ToolTip.text: card.favorite ? "즐겨찾기에서 빼기" : "즐겨찾기에 담기"
-        PointerPull { id: favoritePull; objectName: "favoritePointerPull"; control: favoriteButton; theme: card.theme; pressed: favoriteButton.down }
-        background: Rectangle {
-            transform: Translate { x: favoritePull.offset.x; y: favoritePull.offset.y }
-            anchors.centerIn: parent
-            width: 40
-            height: 40
-            radius: Math.max(4, Math.min(card.theme.radius, 14))
-            color: favoriteButton.down ? card.theme.pressed
-                : card.favorite ? card.theme.tint : favoriteButton.hovered ? card.theme.hover : card.theme.card
-            border.width: favoriteButton.visualFocus ? 2 : 1
-            border.color: favoriteButton.visualFocus || card.favorite ? card.theme.berry : card.theme.stroke
+        PointerPull { id: favoritePull; objectName: "favoritePointerPull"; control: favoriteButton; theme: card.theme; pressed: favoriteButton.pressed || favoriteButton.down }
+        background: Item {
+            Rectangle {
+                id: favoriteFace
+                objectName: "favoriteFace"
+                anchors.centerIn: parent
+                width: 40
+                height: 40
+                transform: Translate { x: favoritePull.offset.x; y: favoritePull.offset.y }
+                radius: Math.max(4, Math.min(card.theme.radius, 14))
+                readonly property color targetColor: favoriteButton.strongPress ? card.theme.pressedStrong
+                    : favoriteButton.visualFocus || favoriteButton.pressed || favoriteButton.down || favoritePull.tracking ? card.theme.pressed
+                    : card.favorite ? card.theme.tint : favoriteButton.hovered ? card.theme.hover : card.theme.card
+                color: targetColor
+                border.width: card.theme.highContrast ? 2 : 1
+                border.color: card.favorite ? card.theme.berry : card.theme.stroke
+                Behavior on color {
+                    enabled: motion.enabled && !card.snappingMotion
+                    ColorAnimation { duration: motion.duration((favoriteButton.pressed || favoriteButton.down || favoritePull.tracking) ? "press" : "fade") }
+                }
+            }
+            Rectangle {
+                objectName: "favoriteFocusRing"
+                visible: favoriteButton.visualFocus
+                anchors.centerIn: parent
+                width: 46
+                height: 46
+                transform: Translate { x: favoritePull.offset.x; y: favoritePull.offset.y }
+                radius: favoriteFace.radius + 3
+                color: "transparent"
+                border.width: card.theme.highContrast ? 3 : 2
+                border.color: card.theme.berry
+            }
         }
         contentItem: Text {
             transform: Translate { x: favoritePull.offset.x; y: favoritePull.offset.y }
@@ -108,7 +173,7 @@ Item {
             verticalAlignment: Text.AlignVCenter
             font.family: card.theme.fontFamily
             font.pixelSize: 24
-            color: card.theme.berry
+            color: favoriteButton.strongPress ? card.theme.paper : card.theme.berry
         }
     }
 }

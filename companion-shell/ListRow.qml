@@ -35,6 +35,7 @@ Button {
     bottomPadding: 0
     focusPolicy: Qt.StrongFocus
     opacity: enabled ? 1 : 0.48
+    z: (pressed || down || pull.activeMotion) ? 20 : 0
     Accessible.name: text
     Accessible.description: note
     Accessible.role: toggle ? Accessible.CheckBox : Accessible.Button
@@ -51,7 +52,7 @@ Button {
         return true;
     }
     Keys.onPressed: event => row.handleActivationKey(event)
-    PointerPull { id: pull; objectName: "listRowPointerPull"; control: row; theme: row.theme; pressed: row.down }
+    PointerPull { id: pull; objectName: "listRowPointerPull"; control: row; theme: row.theme; pressed: row.pressed || row.down }
 
     background: Item {
         Rectangle {
@@ -60,16 +61,27 @@ Button {
             anchors.margins: 4
             transform: Translate { x: pull.offset.x; y: pull.offset.y }
             radius: 12
-            border.width: row.visualFocus ? 2 : 0
-            border.color: row.theme.berry
-            readonly property color targetColor: row.visualFocus || row.down ? row.theme.pressed : row.hovered ? row.theme.hover
+            border.width: row.theme.highContrast ? 2 : 0
+            border.color: row.theme.stroke || row.theme.berry
+            readonly property color targetColor: row.visualFocus || row.pressed || row.down || pull.tracking ? row.theme.pressed : row.hovered ? row.theme.hover
                  : Qt.rgba(row.theme.hover.r, row.theme.hover.g, row.theme.hover.b, 0)
             color: targetColor
             Behavior on color {
                 id: rowColorBehavior
                 enabled: motion.enabled && !row.snappingMotion
-                ColorAnimation { id: rowColorMotion; duration: motion.duration(Qt.colorEqual(rowColorBehavior.targetValue, row.theme.pressed) ? "press" : "fade") }
+                ColorAnimation { id: rowColorMotion; duration: motion.duration((row.pressed || row.down || pull.tracking) ? "press" : "fade") }
             }
+        }
+        Rectangle {
+            objectName: "listRowFocusRing"
+            visible: row.visualFocus
+            anchors.fill: parent
+            anchors.margins: 1
+            transform: Translate { x: pull.offset.x; y: pull.offset.y }
+            radius: rowBackground.radius + 3
+            color: "transparent"
+            border.width: row.theme.highContrast ? 3 : 2
+            border.color: row.theme.berry
         }
         Rectangle {
             visible: row.divider

@@ -1042,6 +1042,14 @@ Item {
             }
         }
 
+        function test_default_kinetic_rebound_peak() {
+            const recipe = Motion.resolve({}, "sheet");
+            const plan = Motion.kineticPlan(recipe, 0, 1, 0, 300, "enter");
+            let peak = 0;
+            for (let ms = 0; ms <= 300; ++ms)
+                peak = Math.max(peak, Motion.samplePlan(plan, ms) - 1);
+            verify(peak >= 0.10 && peak <= 0.14, "marshmallow overshoot = " + peak);
+        }
         function test_kinetic_curve_endpoints_tangent_and_bounds() {
             for (const damping of [0, 0.35, 1]) {
                 for (const frequency of [0.5, 1, 2]) {

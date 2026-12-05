@@ -146,6 +146,15 @@ QtObject {
         self.assertEqual(value(self.helper, "command"), ["python3", "/fixture/pairctl.py", "restore"])
         self.assertEqual(self.warnings, [])
 
+    def test_theme_type_scale_reaches_panel_text_and_buttons(self):
+        self.panel.setProperty("theme", {"card": "#fff0f0", "ink": "#493239", "secondary": "#7b5d66",
+                                         "tint": "#f5d1d8", "berry": "#934358", "fontFamily": "sans",
+                                         "typeScale": {"caption": 20, "control": 23, "body": 24}})
+        QTest.qWait(10)
+        self.assertEqual(value(self.panel, "typeScale")["control"], 23)
+        self.assertEqual(value(self.panel, "controlTheme")["typeScale"]["control"], 23)
+        self.assertEqual(self.warnings, [])
+
     def test_unusable_helper_path_is_explained_plainly(self):
         self.panel.setProperty("helperPath", "pairctl.py")
         self.assertTrue(QMetaObject.invokeMethod(self.panel, "refresh"))

@@ -1,5 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import Quickshell
+import Quickshell.Io
 import "motion.js" as Motion
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -19,6 +21,32 @@ FocusScope {
         && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
     readonly property bool keyboardFocused: expanded && presentationVisible && Window.active
     property var media: null
+    property var spectrumCommand: Quickshell.env("MARSHMALLOW_DAEMON")
+        ? [Quickshell.env("MARSHMALLOW_DAEMON"), "--audio-spectrum"]
+        : ["sh", "-c", 'for daemon do if [ -x "$daemon" ]; then exec "$daemon" --audio-spectrum; fi; done; exec marshmallow-daemon --audio-spectrum',
+           "island-spectrum", Quickshell.shellPath("bin/marshmallow-daemon"),
+           Quickshell.shellPath("../build/standalone-rust/release/marshmallow-daemon")]
+    readonly property bool spectrumActive: presentationVisible && active && !expanded && primaryKind === "media"
+        && mediaPlaying && theme.animationsEnabled !== false && !theme.reducedMotion && islandMotion.ambient
+    property var spectrumLevels: []
+    onSpectrumActiveChanged: if (!spectrumActive) spectrumLevels = []
+    Process {
+        id: spectrum
+        objectName: "islandSpectrum"
+        command: island.spectrumCommand
+        running: island.spectrumActive
+        onExited: island.spectrumLevels = []
+        stdout: SplitParser {
+            onRead: line => {
+                if (!island.spectrumActive) return;
+                try {
+                    const frame = JSON.parse(line).bars;
+                    if (Array.isArray(frame) && frame.length === 6 && frame.every(Number.isFinite))
+                        island.spectrumLevels = frame.map(value => Math.max(0, Math.min(1, value)));
+                } catch (error) { /* Discard an incomplete frame. */ }
+            }
+        }
+    }
     property string notice: ""
     // One optional action for the notice, such as "열기" after a capture.
     property string noticeAction: ""
@@ -88,30 +116,27 @@ FocusScope {
         : primaryKind === "media" ? (media.playing ? "" : "일시 정지 · ") + media.title : ""
     readonly property string liveSymbol: primaryKind === "volume" ? "speaker"
         : primaryKind === "notice" ? "bell" : primaryKind === "media" ? (media.playing ? "play" : "pause") : "timer"
-    readonly property bool liveMediaPlaying: primaryKind === "media" && media.playing === true
     // When the last activity ends, the pill fades out showing what it showed,
     // at the same width, instead of switching to an older notice mid-fade.
     property string heldKind: ""
     property string heldLabel: ""
     property string heldSymbol: "timer"
-    property bool heldMediaPlaying: false
     function holdShown() {
         if (primaryKind === "") return;
         heldKind = primaryKind;
         heldLabel = liveLabel;
         heldSymbol = liveSymbol;
-        heldMediaPlaying = liveMediaPlaying;
     }
     onPrimaryKindChanged: holdShown()
     onLiveLabelChanged: holdShown()
     onLiveSymbolChanged: holdShown()
-    onLiveMediaPlayingChanged: holdShown()
     readonly property string shownKind: primaryKind !== "" ? primaryKind : heldKind
     readonly property string compactLabel: primaryKind !== "" ? liveLabel : heldLabel
     readonly property string compactSymbol: primaryKind !== "" ? liveSymbol : heldSymbol
-    readonly property bool shownMediaPlaying: primaryKind !== "" ? liveMediaPlaying : heldMediaPlaying
+    readonly property real layoutScale: theme.islandSize === "compact" ? 0.9 : theme.islandSize === "large" ? 1.14 : 1
+    readonly property int contentInset: Math.round(14 * layoutScale)
     readonly property real widthLimit: Math.max(0, Math.min(availableWidth,
-        Number.isFinite(theme.islandWidth) ? Math.max(280, Math.min(480, theme.islandWidth)) : 360))
+        Math.round(layoutScale * (Number.isFinite(theme.islandWidth) ? Math.max(280, Math.min(480, theme.islandWidth)) : 360))))
     readonly property int autoCollapseMs: (Number.isFinite(theme.islandAutoCollapseSeconds)
         ? Math.max(0, Math.min(30, theme.islandAutoCollapseSeconds)) : 6) * 1000
     readonly property int seekStep: Format.seekStep(theme)
@@ -137,6 +162,8 @@ FocusScope {
     property bool pullOpening: true
     property real pullBase: 0
     property real pullProgress: 0
+    property real pullWidthGain: 1
+    property real pullHeightGain: 1
     property var pullHandoff: null
     readonly property real pullSpan: Math.max(48, openHeight - foldedHeight)
     readonly property real pullCommit: Math.max(32, Math.min(72, pullSpan * 0.4))
@@ -171,6 +198,17 @@ FocusScope {
         morphStartHeight = pullOpening ? openHeight : foldedHeight;
         displayWidth = foldedWidth + (openWidth - foldedWidth) * pullProgress;
         displayHeight = foldedHeight + (openHeight - foldedHeight) * pullProgress;
+        pullWidthGain = pullHeightGain = travel >= 0 && travel <= pullSpan ? 1 : 0;
+        if (pullOpening && travel > pullSpan) {
+            const widthRatio = (openWidth - foldedWidth) / pullSpan;
+            const heightRatio = (openHeight - foldedHeight) / pullSpan;
+            const widthResponse = Motion.pullResponse(islandMotion, (travel - pullSpan) * widthRatio, 0, 10);
+            const heightResponse = Motion.pullResponse(islandMotion, (travel - pullSpan) * heightRatio, 0, 16);
+            displayWidth = Math.min(availableWidth, openWidth + widthResponse.offset);
+            displayHeight = Math.min(availableHeight, openHeight + heightResponse.offset);
+            pullWidthGain = widthResponse.gain;
+            pullHeightGain = heightResponse.gain;
+        }
         contentMix = pullProgress;
     }
     function endPull(commit, velocity) {
@@ -181,7 +219,7 @@ FocusScope {
         if (moving && active && presentationVisible) {
             // The finger moves the height one to one; the width keeps pace with it.
             const speed = Number.isFinite(velocity) ? velocity : 0;
-            pullHandoff = [speed * (openWidth - foldedWidth) / pullSpan, speed * (openHeight - foldedHeight) / pullSpan];
+            pullHandoff = [speed * pullWidthGain * (openWidth - foldedWidth) / pullSpan, speed * pullHeightGain * (openHeight - foldedHeight) / pullSpan];
         }
         if (commit) {
             if (opening) expand();
@@ -208,7 +246,7 @@ FocusScope {
     }
     // The larger end of the morph, with room for the spring's bounded overshoot.
     function reserve(start, target, limit) {
-        return Math.min(Math.max(0, limit), Math.max(start, target) * 1.025);
+        return Math.min(Math.max(0, limit), Math.max(start, target) * 1.12);
     }
     readonly property bool sizeHeld: holding()
     // Input follows where the pill is going: an opening island can be used
@@ -253,18 +291,18 @@ FocusScope {
     // Both ends are always known, so a pull can run between them before
     // the island has actually opened or closed.
     readonly property real foldedWidth: Math.min(widthLimit,
-        shownKind === "volume" ? 240 : Math.max(104, compactMetrics.width + 68 + (otherActivities > 0 ? 32 : 0) + compactActionWidth))
+        shownKind === "volume" ? 240 * layoutScale : Math.max(104 * layoutScale, compactMetrics.width + 68 * layoutScale + (shownKind === "media" ? 40 : 0) + (otherActivities > 0 ? 32 : 0) + compactActionWidth))
     readonly property real openWidth: widthLimit
     readonly property real targetWidth: expanded ? openWidth : foldedWidth
-    readonly property real expandedHeight: openHeader.implicitHeight + 14 + activities.implicitHeight + 28
+    readonly property real expandedHeight: openHeader.implicitHeight + activities.implicitHeight + 3 * contentInset
     readonly property real foldedHeight: Math.min(Math.max(0, availableHeight), Math.max(24, compactHeight))
     readonly property real openHeight: Math.min(Math.max(0, availableHeight), expandedHeight)
     readonly property real targetHeight: expanded ? openHeight : foldedHeight
     readonly property alias body: pill
 
-    width: holding() ? reserve(morphStartWidth, targetWidth, availableWidth) : Math.max(pill.width, targetWidth)
-    height: Math.max(holding() ? reserve(morphStartHeight, targetHeight, availableHeight)
-                               : Math.max(pill.height, targetHeight), compactAction ? 48 : 0)
+    width: Math.max(pill.width, holding() ? reserve(morphStartWidth, targetWidth, availableWidth) : targetWidth)
+    height: Math.max(pill.height, holding() ? reserve(morphStartHeight, targetHeight, availableHeight)
+                               : targetHeight, compactAction ? 48 : 0)
     Accessible.role: Accessible.Pane
     Accessible.name: "진행 중인 일"
     Accessible.description: "Space: 재생 또는 일시 정지. 좌우 화살표: " + seekStep
@@ -322,6 +360,8 @@ FocusScope {
     function scheduleMorph() {
         // A pull owns the size until it ends, which then schedules the morph.
         if (!motionReady || morphPending || pulling) return;
+        morphStartWidth = Math.max(displayWidth, pill.width);
+        morphStartHeight = Math.max(displayHeight, pill.height);
         morphPending = true;
         morphTurn.restart();
     }
@@ -698,37 +738,27 @@ FocusScope {
     }
     component Bars: Row {
         id: bars
-        spacing: 3
-        height: 16
+        spacing: 2
+        Layout.minimumHeight: 16
+        Layout.maximumHeight: 16
         Repeater {
-            model: [0.55, 1, 0.7]
+            model: 6
             Rectangle {
                 id: bar
-                required property real modelData
                 required property int index
-                width: 3
-                radius: 1.5
-                color: island.text
-                anchors.bottom: parent.bottom
                 objectName: "islandMediaBar-" + index
-                property real pulse: 0
-                readonly property bool animate: island.hasMedia && island.media.playing === true
-                    && islandMotion.ambient && bars.visible && island.presentationVisible
-                    && !island.expanded && island.primaryKind === "media"
-                function refresh() {
-                    equalizer.stop();
-                    pulse = 0;
-                    if (animate) equalizer.restart();
-                }
-                onAnimateChanged: refresh()
-                Component.onCompleted: refresh()
-                Connections { target: islandMotion; function onSignatureChanged() { bar.refresh(); } }
-                height: Math.max(3, 14 * modelData - pulse * Math.min(10, islandMotion.ambientAmplitude * 150))
-                SequentialAnimation {
-                    id: equalizer
-                    loops: Animation.Infinite
-                    NumberAnimation { target: bar; property: "pulse"; to: 1; duration: Math.round(islandMotion.duration("ambient") * (0.14 + bar.index * 0.045)); easing.type: Easing.InOutSine }
-                    NumberAnimation { target: bar; property: "pulse"; to: 0; duration: Math.round(islandMotion.duration("ambient") * (0.16 + bar.index * 0.035)); easing.type: Easing.InOutSine }
+                width: 3
+                anchors.bottom: parent.bottom
+                radius: width / 2
+                color: island.text
+                height: 3 + (bars.height - 3) * (island.spectrumLevels[index] || 0)
+                Behavior on height {
+                    id: response
+                    enabled: island.presentationVisible && islandMotion.ambient
+                    NumberAnimation {
+                        duration: response.targetValue > bar.height ? 40 : 100
+                        easing.type: Easing.OutQuad
+                    }
                 }
             }
         }
@@ -742,12 +772,10 @@ FocusScope {
         anchors.horizontalCenter: parent.horizontalCenter
         // The displayed spring is bounded both around its target and by the
         // space reserved by ScreenShell, including a narrow/rotated screen.
-        width: Math.min(Math.max(0, island.availableWidth),
-            Math.max(Math.min(island.morphStartWidth, island.targetWidth) * 0.975,
-                Math.min(Math.max(island.morphStartWidth, island.targetWidth) * 1.025, island.displayWidth)))
-        height: Math.min(Math.max(0, island.availableHeight),
-            Math.max(Math.min(island.morphStartHeight, island.targetHeight) * 0.975,
-                Math.min(Math.max(island.morphStartHeight, island.targetHeight) * 1.025, island.displayHeight)))
+        width: Math.min(island.reserve(island.morphStartWidth, island.targetWidth, island.availableWidth),
+            Math.max(Math.min(island.morphStartWidth, island.targetWidth) * 0.975, island.displayWidth))
+        height: Math.min(island.reserve(island.morphStartHeight, island.targetHeight, island.availableHeight),
+            Math.max(Math.min(island.morphStartHeight, island.targetHeight) * 0.975, island.displayHeight))
         radius: Math.min(island.roundness, height / 2)
         color: island.ground
         clip: true
@@ -807,15 +835,41 @@ FocusScope {
             ]
             enabled: false
             Accessible.ignored: true
+            Item {
+                visible: compactArtwork.showingArtwork
+                Layout.preferredWidth: Math.min(24, island.compactRest - 8)
+                Layout.preferredHeight: Layout.preferredWidth
+                clip: true
+                MediaArtwork {
+                    id: compactArtwork
+                    objectName: "islandCompactArtwork"
+                    // MediaArtwork insets its image by six pixels.
+                    anchors.fill: parent
+                    anchors.margins: -6
+                    theme: island.theme
+                    foreground: island.text
+                    artworkUrl: island.media ? (island.media.artworkUrl || "") : ""
+                    title: island.mediaTitle
+                    active: island.presentationVisible && !island.expanded && island.primaryKind === "media"
+                }
+                Rectangle {
+                    anchors.fill: parent
+                    anchors.margins: -4
+                    color: "transparent"
+                    border.color: island.ground
+                    border.width: 4
+                    radius: 10
+                }
+            }
             ShellGlyph {
-                visible: !(island.shownKind === "media" && island.shownMediaPlaying)
+                objectName: "islandCompactGlyph"
+                visible: !compactArtwork.showingArtwork
                 theme: island.theme
                 tone: island.text
                 source: Fluent.urlFor(island.compactSymbol)
                 Layout.preferredWidth: 18
                 Layout.preferredHeight: 18
             }
-            Bars { visible: island.shownKind === "media" && island.shownMediaPlaying }
             ProgressTrack {
                 visible: island.shownKind === "volume"
                 Layout.fillWidth: true
@@ -829,6 +883,7 @@ FocusScope {
                 textWeight: Font.DemiBold
                 font.features: island.tabularFigures
             }
+            Bars { visible: island.shownKind === "media"; Layout.preferredHeight: 16 }
             Label {
                 visible: island.otherActivities > 0
                 text: "+" + island.otherActivities
@@ -840,13 +895,13 @@ FocusScope {
         Item {
             id: open
             anchors.top: parent.top
-            anchors.topMargin: 14
+            anchors.topMargin: island.contentInset
             anchors.horizontalCenter: parent.horizontalCenter
             // Laid out at the opened size even while folded, so the target
             // height is known before opening and a morph never reflows it:
             // the pill's clip reveals and covers it instead.
-            width: Math.max(0, island.widthLimit - 28)
-            height: Math.max(0, (island.sizeHeld ? Math.max(island.morphStartHeight, island.targetHeight) : pill.height) - 28)
+            width: Math.max(0, island.widthLimit - 2 * island.contentInset)
+            height: Math.max(0, (island.sizeHeld ? Math.max(island.morphStartHeight, island.targetHeight) : pill.height) - 2 * island.contentInset)
             opacity: island.expandedOpacity
             transform: [
                 Scale {
@@ -886,7 +941,7 @@ FocusScope {
             }
             ScrollView {
                 id: activityView
-                y: openHeader.height + 14
+                y: openHeader.height + island.contentInset
                 width: parent.width
                 height: Math.max(0, parent.height - y)
                 padding: 0
