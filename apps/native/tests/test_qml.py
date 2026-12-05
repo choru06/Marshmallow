@@ -141,6 +141,40 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(self.window.property("liveRunning"))
         self.assertEqual(self.warnings, [])
 
+    def test_process_stop_requires_fresh_selection(self):
+        from unittest.mock import Mock, patch
+        row = {"pid": 42, "name": "Blender", "state": "S", "rssBytes": 4096,
+               "cpuPercent": 0.0, "parentPid": 5, "threads": 4}
+        identity = dict(row, uid=1000, startTicks=1, device=1, inode=1)
+        def reader():
+            return {"rows": [row], "identities": {42: identity}, "skipped": 0, "limited": False}
+        self.load("processes", process_reader=reader)
+        for _ in range(50):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertFalse(self.host.busy)
+        token = self.host.rows[0]["selectionToken"]
+        request = Mock()
+        request.confirm.return_value = "sent"
+        with patch("apps.native.process_host.StopRequest.prepare", return_value=request) as prepare:
+            self.assertFalse(self.host.prepareStop(42, "stale"))
+            prepare.assert_not_called()
+            self.assertTrue(self.host.prepareStop(42, token))
+            self.assertTrue(self.host.stopPending)
+            self.host.refreshProcesses()
+            self.assertFalse(self.host.busy)
+            self.host.cancelStop()
+            request.cancel.assert_called_once()
+            request.confirm.assert_not_called()
+            self.assertTrue(self.host.prepareStop(42, token))
+            self.host.confirmStop()
+            request.confirm.assert_called_once()
+            self.host.confirmStop()
+            request.confirm.assert_called_once()
+            self.assertIn("신호를 전달", self.host.stopMessage)
+        self.assertEqual(self.warnings, [])
+
     def test_calculator(self):
         self.load("calculator")
         field = self.item("expression")

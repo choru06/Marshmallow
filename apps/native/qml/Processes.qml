@@ -9,9 +9,15 @@ MallowWindow {
     title: qsTr("마시멜로 작업 관리자")
     width: 600
     height: 680
+    property int selectedPid: -1
+    property string selectedToken: ""
+    property string selectedName: ""
+    property bool selectedStopAllowed: false
     property bool liveRefresh: false
     readonly property bool liveRunning: liveTimer.running
     Component.onCompleted: host.refreshProcesses()
+    onActiveChanged: if (!active) host.cancelStop()
+    onVisibilityChanged: if (!visible || visibility === Window.Minimized) host.cancelStop()
     onClosing: {
         liveRefresh = false
         host.closeMonitor()
@@ -22,15 +28,41 @@ MallowWindow {
         interval: 2000
         repeat: true
         running: root.liveRefresh && root.visible && root.visibility !== Window.Minimized
-            && root.active && !root.host.busy && !root.host.failed
+            && root.active && !root.host.busy && !root.host.failed && !root.host.stopPending && !stopDialog.visible
         onTriggered: root.host.refreshProcesses()
     }
     Connections {
         target: root.host
         function onSnapshotChanged() {
+            root.selectedPid = -1
+            root.selectedToken = ""
+            root.selectedName = ""
+            root.selectedStopAllowed = false
             if (root.host.failed)
                 root.liveRefresh = false
         }
+        function onStopChanged() {
+            if (!root.host.stopPending && stopDialog.visible)
+                Qt.callLater(() => { if (!root.host.stopPending && stopDialog.visible) stopDialog.close() })
+        }
+    }
+
+    MallowConfirmDialog {
+        id: stopDialog
+        objectName: "stopDialog"
+        parent: Overlay.overlay
+        width: Math.min(420, parent.width - 32)
+        theme: root.theme
+        title: qsTr("프로세스 종료 요청")
+        message: root.host.stopTarget + "\n" + qsTr("저장하지 않은 작업이 사라질 수 있습니다. 이 프로세스에만 종료 신호(SIGTERM)를 보냅니다.")
+        confirmationText: qsTr("종료 요청")
+        onAccepted: {
+            if (root.visible && root.active && root.visibility !== Window.Minimized)
+                root.host.confirmStop()
+            else root.host.cancelStop()
+        }
+        onRejected: root.host.cancelStop()
+        onClosed: root.host.cancelStop()
     }
 
     function cpuText(value) {
@@ -115,7 +147,7 @@ MallowWindow {
             theme: root.theme
             Layout.fillWidth: true
             text: root.host.busy ? qsTr("조회 중…") : qsTr("새로 고침")
-            enabled: !root.host.busy
+            enabled: !root.host.busy && !root.host.stopPending
             onClicked: root.host.refreshProcesses()
         }
         MallowLabel {
@@ -146,9 +178,10 @@ MallowWindow {
                 id: item
                 required property var modelData
                 required property int index
+                objectName: "processRow" + modelData.pid
                 width: ListView.view.width
                 implicitHeight: Math.max(64, details.implicitHeight + 16)
-                highlighted: ListView.isCurrentItem && processes.activeFocus
+                highlighted: root.selectedPid === modelData.pid && root.selectedToken === modelData.selectionToken
                 Accessible.name: modelData.name + ", PID " + modelData.pid + ", " + root.stateName(modelData.state)
                     + ", " + (modelData.rssBytes / 1048576).toFixed(1) + " MiB, CPU " + root.cpuText(modelData.cpuPercent)
                 background: MallowCard {
@@ -172,17 +205,42 @@ MallowWindow {
                             + " · " + (item.modelData.rssBytes / 1048576).toFixed(1) + " MiB"
                             + " · CPU " + root.cpuText(item.modelData.cpuPercent)
                     }
+                    MallowLabel {
+                        theme: root.theme
+                        Layout.fillWidth: true
+                        visible: typeof item.modelData.parentPid === "number"
+                        text: visible ? qsTr("부모 PID %1 · 스레드 %2").arg(item.modelData.parentPid).arg(item.modelData.threads) : ""
+                    }
                 }
                 onClicked: {
                     processes.currentIndex = index
+                    root.selectedPid = modelData.pid
+                    root.selectedToken = modelData.selectionToken
+                    root.selectedName = modelData.name
+                    root.selectedStopAllowed = modelData.stopAllowed
                     processes.forceActiveFocus()
                 }
             }
         }
+        MallowButton {
+            objectName: "stopProcess"
+            theme: root.theme
+            Layout.fillWidth: true
+            enabled: root.selectedStopAllowed && !root.host.busy && !root.host.stopPending
+            text: qsTr("선택한 프로세스 종료…")
+            Accessible.description: root.selectedPid > 0 ? root.selectedName + " (PID " + root.selectedPid + ")" : qsTr("종료할 프로세스를 먼저 선택하세요.")
+            onClicked: if (root.host.prepareStop(root.selectedPid, root.selectedToken)) stopDialog.open()
+        }
         MallowLabel {
             theme: root.theme
             Layout.fillWidth: true
-            text: qsTr("CPU: 논리 코어 1개 = 100%. 공유 메모리는 중복 계산될 수 있습니다. 읽기 전용.")
+            visible: root.host.stopMessage.length > 0
+            text: root.host.stopMessage
+        }
+        MallowLabel {
+            theme: root.theme
+            Layout.fillWidth: true
+            text: qsTr("CPU: 논리 코어 1개 = 100%. 공유 메모리는 중복 계산될 수 있습니다.")
         }
     }
 }

@@ -27,7 +27,10 @@ def parse_stat(text, pid, page_size, *, include_cpu=False):
         user, system, start = (int(fields[i]) for i in (11, 12, 19))
         if min(user, system, start) < 0 or max(user, system, start) > 2**64 - 1:
             raise ValueError("invalid CPU counters")
-        row.update(cpuTicks=user + system, startTicks=start)
+        parent, threads = int(fields[1]), int(fields[17])
+        if not 0 <= parent <= 2**31 - 1 or not 0 <= threads <= 2**31 - 1:
+            raise ValueError("invalid process details")
+        row.update(cpuTicks=user + system, startTicks=start, parentPid=parent, threads=threads)
     return row
 
 
@@ -56,7 +59,8 @@ def _read_snapshot(root=Path("/proc"), *, uid=None, page_size=None,
                 try:
                     fd = os.open(name, flags, dir_fd=root_fd)
                     try:
-                        if os.fstat(fd).st_uid != uid:
+                        owner = os.fstat(fd)
+                        if owner.st_uid != uid:
                             continue
                         stat_fd = os.open("stat", os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,
                                           dir_fd=fd)
@@ -69,6 +73,7 @@ def _read_snapshot(root=Path("/proc"), *, uid=None, page_size=None,
                                              include_cpu=include_cpu)
                             if include_cpu:
                                 row["sampledNs"] = time.monotonic_ns()
+                                row.update(uid=owner.st_uid, device=owner.st_dev, inode=owner.st_ino)
                             rows.append(row)
                         finally:
                             os.close(stat_fd)
@@ -103,20 +108,27 @@ def cpu_percent(before, after, clock_ticks):
     return round(ticks * 100_000_000_000 / (clock_ticks * elapsed), 1)
 
 
-def sample_processes(root=Path("/proc"), *, clock_ticks=None):
+def sample_processes(root=Path("/proc"), *, clock_ticks=None, include_details=False):
     """Two bounded reads on a worker; retain all observed rows until UI selection."""
     clock_ticks = os.sysconf("SC_CLK_TCK") if clock_ticks is None else clock_ticks
     before = _read_snapshot(root, include_cpu=True)
     time.sleep(0.35)
     after = _read_snapshot(root, include_cpu=True)
     previous = {row["pid"]: row for row in before["rows"]}
-    rows = []
+    rows, identities = [], {}
     for row in after["rows"]:
         public = {key: row[key] for key in ("pid", "name", "state", "rssBytes")}
         public["cpuPercent"] = cpu_percent(previous.get(row["pid"]), row, clock_ticks)
+        if include_details:
+            public.update(parentPid=row["parentPid"], threads=row["threads"])
+            identities[row["pid"]] = {key: row[key] for key in ("pid", "uid", "name", "state", "startTicks",
+                                                                "device", "inode", "parentPid", "threads")}
         rows.append(public)
-    return {"rows": rows, "skipped": after["skipped"],
-            "limited": before["limited"] or after["limited"]}
+    result = {"rows": rows, "skipped": after["skipped"],
+              "limited": before["limited"] or after["limited"]}
+    if include_details:
+        result["identities"] = identities
+    return result
 
 
 def filter_processes(rows, query):

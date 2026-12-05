@@ -49,6 +49,8 @@ def main(argv=None):
     finally:
         if options.app == "notes":
             host.close_store()
+        elif options.app == "processes":
+            host.closeMonitor()
 
 
 if __name__ == "__main__":
