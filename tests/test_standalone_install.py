@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Exercise independent install/update/remove with a disposable distribution."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+import touch_session as session
+
+
+class StandaloneInstallTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="mm-standalone-install-")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.source = self.root / "distribution"
+        self.data = self.root / "data"
+        self.config = self.root / "config"
+        self.plasma = session.Layout(self.data, self.config)
+        self.standalone = session.Layout(self.data, self.config, standalone=True)
+        self.tools = self.root / "bin"
+        self.tools.mkdir()
+        self.calls = self.root / "kde-calls"
+        self.env = {"PATH": str(self.tools) + os.pathsep + os.defpath,
+                    "HOME": str(self.root), "XDG_DATA_HOME": str(self.data),
+                    "XDG_CONFIG_HOME": str(self.config), "XDG_CURRENT_DESKTOP": "KDE",
+                    "PYTHONDONTWRITEBYTECODE": "1", "LC_ALL": "C.UTF-8",
+                    "KDE_CALLS": str(self.calls)}
+        # Even on a runner with no KDE installed, detect any unintended
+        # Plasma config read/write or D-Bus reconfiguration.
+        for tool in ("kwriteconfig6", "kreadconfig6", "qdbus6"):
+            path = self.tools / tool
+            path.write_text('#!/bin/sh\nprintf "%s\\n" "$0" >> "$KDE_CALLS"\nexit 99\n')
+            path.chmod(0o755)
+        directories = {"companion-shell", "native-notifications", "apps/styles", "apps/lab",
+                       "data/plasma/wallpapers/org.marshmallow.lockscreen/contents/ui/weather"}
+        for name in session.BUNDLE_FILES + session.STANDALONE_DOCS:
+            if name in directories:
+                self.write(name + "/fixture", "fixture\n")
+            elif name not in ("touch_session.py", "manage.py"):
+                self.write(name, "fixture\n")
+        for name in ("touch_session.py", "manage.py"):
+            shutil.copy2(ROOT / name, self.source / name)
+        self.write("companion-shell/start.sh", "#!/bin/sh\nexit 0\n", executable=True)
+        self.write("companion-shell/standalone/start.sh", "#!/bin/sh\nexit 0\n", executable=True)
+        self.daemon = self.source / "build/standalone-rust/release/marshmallow-daemon"
+
+    def write(self, name, value, *, executable=False):
+        path = self.source / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(value, encoding="utf-8")
+        if executable:
+            path.chmod(0o755)
+        return path
+
+    def build(self, content="daemon-v1\n"):
+        return self.write(str(self.daemon.relative_to(self.source)), content, executable=True)
+
+    def cli(self, *args, installed=False, code=0):
+        script = (self.standalone.bundle if installed else self.source) / "touch_session.py"
+        result = subprocess.run([sys.executable, "-B", str(script), *args],
+                                env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        return result
+
+    def test_independent_lifecycle_never_touches_plasma_receipt_or_config(self):
+        # Legacy install without a daemon must still be supported.
+        self.cli("install", "--apply")
+        self.config.mkdir(exist_ok=True)
+        kwinrc = self.config / "kwinrc"
+        kwinrc.write_text("user-owned configuration\n")
+        receipt = self.plasma.receipt.read_bytes()
+        self.build()
+        preview = self.cli("install", "--standalone")
+        self.assertIn(str(self.standalone.bundle), preview.stdout)
+        self.assertFalse(self.standalone.base.exists())
+        applied = self.cli("install", "--standalone", "--apply")
+        self.assertIn("MARSHMALLOW_DAEMON=", applied.stdout)
+        self.assertIn("standalone/start.sh", applied.stdout)
+        binary = self.standalone.bundle / "companion-shell/bin/marshmallow-daemon"
+        self.assertEqual(binary.read_text(), "daemon-v1\n")
+        self.assertTrue(os.access(binary, os.X_OK))
+        for name in session.STANDALONE_DOCS:
+            self.assertTrue((self.standalone.bundle / name).is_file())
+        record = json.loads(self.standalone.receipt.read_bytes())
+        self.assertEqual(set(record["units"]), {"bundle"})
+        self.assertNotIn("kwin_meta", record)
+        self.assertFalse(self.standalone.autostart.exists())
+        self.assertIn("설치됨", self.cli("status", installed=True).stdout)
+        self.cli("update", "--apply", installed=True, code=1)
+        self.build("daemon-v2\n")
+        self.cli("update", "--standalone", "--apply")
+        self.assertEqual(binary.read_text(), "daemon-v2\n")
+        self.cli("recover", "--standalone", "--apply")
+        self.cli("remove", "--apply", installed=True)
+        self.assertFalse(self.standalone.bundle.exists())
+        self.assertFalse(self.standalone.receipt.exists())
+        self.assertEqual(self.plasma.receipt.read_bytes(), receipt)
+        self.assertTrue(self.plasma.bundle.is_dir())
+        self.assertEqual(kwinrc.read_text(), "user-owned configuration\n")
+        self.assertFalse(self.calls.exists())
+
+    def test_missing_daemon_fails_before_install_or_update_writes(self):
+        self.cli("install", "--standalone", "--apply", code=1)
+        self.assertFalse(self.data.exists())
+        self.build()
+        self.cli("install", "--standalone", "--apply")
+        binary = self.standalone.bundle / "companion-shell/bin/marshmallow-daemon"
+        receipt = self.standalone.receipt.read_bytes()
+        self.daemon.unlink()
+        self.cli("update", "--standalone", "--apply", code=1)
+        self.assertEqual(binary.read_text(), "daemon-v1\n")
+        self.assertEqual(self.standalone.receipt.read_bytes(), receipt)
+        self.assertFalse(self.standalone.journal.exists())
+
+    def test_prepackaged_daemon_is_tracked_without_rebuilding(self):
+        self.write("companion-shell/bin/marshmallow-daemon", "packaged\n", executable=True)
+        self.cli("install", "--standalone", "--apply")
+        binary = self.standalone.bundle / "companion-shell/bin/marshmallow-daemon"
+        self.assertEqual(binary.read_text(), "packaged\n")
+        self.assertIn("기록과 내용·권한이 일치", self.cli("status", installed=True).stdout)
+        self.cli("remove", "--standalone", "--apply")
+
+    def test_invalid_packaged_daemon_does_not_fall_back_to_build(self):
+        self.build()
+        shipped = self.write("companion-shell/bin/marshmallow-daemon", "not executable\n")
+        self.cli("install", "--standalone", "--apply", code=1)
+        self.assertFalse(self.data.exists())
+        shipped.unlink()
+        shipped.symlink_to(self.daemon)
+        self.cli("install", "--standalone", "--apply", code=1)
+        self.assertFalse(self.data.exists())
+
+    def test_symlinked_bin_and_missing_launcher_are_rejected(self):
+        self.build()
+        target = self.root / "external-bin"
+        target.mkdir()
+        (self.source / "companion-shell/bin").symlink_to(target, target_is_directory=True)
+        self.cli("install", "--standalone", "--apply", code=1)
+        self.assertFalse(self.data.exists())
+        self.assertEqual(list(target.iterdir()), [])
+        (self.source / "companion-shell/bin").unlink()
+        (self.source / "companion-shell/standalone/start.sh").unlink()
+        self.cli("install", "--standalone", "--apply", code=1)
+        self.assertFalse(self.data.exists())
+
+    def test_shared_options_and_automatic_restart_are_rejected(self):
+        for option in ("--autostart", "--desktop-font", "--gtk3"):
+            with self.subTest(option=option):
+                self.cli("install", "--standalone", "--apply", option, code=2)
+        self.cli("update", "--standalone", "--apply", "--restart", code=2)
+        self.assertFalse(self.data.exists())
+
+    def test_recovery_hint_selects_independent_receipt(self):
+        self.assertIn("--standalone", session.recovery_hint(self.standalone))
+        self.assertNotIn("--standalone", session.recovery_hint(self.plasma))
+        self.assertIn("--standalone", str(session.damaged_journal(self.standalone)))
+        self.assertNotIn("--standalone", str(session.damaged_journal(self.plasma)))
+
+
+if __name__ == "__main__":
+    unittest.main()
