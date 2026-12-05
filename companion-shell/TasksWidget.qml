@@ -8,6 +8,11 @@ ColumnLayout {
     required property var theme
     readonly property alias state: tasks
     property string pendingAdd: ""
+    property string editId: ""
+    property string editOriginal: ""
+    property string addDraft: ""
+    property string pendingEditText: ""
+    readonly property bool submitting: pendingAdd !== "" || pendingEditText !== ""
     property string submittedDraft: ""
     // The committed part of the field when it was submitted; the input method
     // may drop or commit the hand-added syllable while the field is read-only.
@@ -32,13 +37,64 @@ ColumnLayout {
         const at = Math.max(0, Math.min(entry.cursorPosition, entry.text.length));
         return entry.text.slice(0, at) + entry.preeditText + entry.text.slice(at);
     }
+    // Reuse the existing field without discarding a half-written new task.
+    function beginEdit(id) {
+        if (submitting || editId || !tasks.writable) return;
+        if (entry.inputMethodComposing && entry.activeFocus) Qt.inputMethod.commit();
+        if (entry.inputMethodComposing) {
+            submissionMessage = "입력 중인 글자를 먼저 확정하세요.";
+            return;
+        }
+        const item = tasks.items.find(value => value.id === id);
+        if (!item) return;
+        addDraft = entry.text;
+        editOriginal = item.text;
+        editId = id;
+        entry.text = item.text;
+        submissionMessage = "";
+        tasks.message = "";
+        entry.forceActiveFocus(Qt.TabFocusReason);
+        entry.selectAll();
+    }
+    function finishEdit(restoreFocus, message) {
+        const id = editId;
+        // If the user already moved to another control, don't steal focus on
+        // asynchronous save completion.
+        const focused = restoreFocus && (entry.activeFocus || submitButton.activeFocus || cancelEditButton.activeFocus);
+        pendingEditText = "";
+        editId = "";
+        editOriginal = "";
+        entry.text = addDraft;
+        addDraft = "";
+        tasks.message = "";
+        submissionMessage = message;
+        if (focused) {
+            for (let index = 0; index < rows.count; index++) {
+                const row = rows.itemAt(index);
+                if (row && row.taskId === id && row.focusEdit()) return;
+            }
+            entry.forceActiveFocus(Qt.TabFocusReason);
+        }
+    }
+    Keys.onEscapePressed: event => {
+        if (!editId || entry.inputMethodComposing) { event.accepted = false; return; }
+        // A save already accepted by Config cannot be cancelled here.
+        if (!pendingEditText) finishEdit(true, "");
+    }
     function submit() {
-        if (pendingAdd) return;
+        if (submitting) return;
         // Tapping "추가" does not move the keyboard focus, so the input method
         // may still hold the last Korean syllable. Commit it first, and if it
         // stays composing, add what is shown rather than drop the syllable.
         if (entry.inputMethodComposing && entry.activeFocus) Qt.inputMethod.commit();
         const draft = draftText().slice(0, tasks.textLimit);
+        if (editId) {
+            submissionMessage = "";
+            if (!tasks.rename(editId, editOriginal, draft)) return;
+            pendingEditText = draft.trim();
+            Qt.callLater(widget.resolveSubmission);
+            return;
+        }
         const id = tasks.add(draft);
         if (!id) return;
         pendingAdd = id;
@@ -49,6 +105,16 @@ ColumnLayout {
         Qt.callLater(widget.resolveSubmission);
     }
     function resolveSubmission() {
+        if (pendingEditText) {
+            const saved = tasks.savedItems.find(item => item.id === editId);
+            if (saved && saved.text === pendingEditText) {
+                finishEdit(true, "할 일을 수정했습니다.");
+            } else if (!tasks.saving) {
+                pendingEditText = "";
+                submissionMessage = "할 일을 저장하지 못했습니다. 입력한 내용을 보관했습니다. 다시 저장하세요.";
+            }
+            return;
+        }
         if (!pendingAdd) return;
         if (tasks.savedItems.some(item => item.id === pendingAdd)) {
             // Clear only what was submitted; clear() also cancels a pre-edit.
@@ -110,9 +176,9 @@ ColumnLayout {
             Layout.fillWidth: true
             implicitHeight: 50
             maximumLength: tasks.textLimit
-            readOnly: widget.pendingAdd !== "" || !tasks.writable
-            placeholderText: "새 할 일"
-            Accessible.name: "새 할 일, 최대 160자"
+            readOnly: widget.submitting || !tasks.writable
+            placeholderText: widget.editId ? "할 일 수정" : "새 할 일"
+            Accessible.name: widget.editId ? "할 일 수정, 최대 160자" : "새 할 일, 최대 160자"
             selectByMouse: true
             color: widget.theme.ink
             placeholderTextColor: widget.theme.secondary
@@ -123,7 +189,10 @@ ColumnLayout {
             leftPadding: 12
             rightPadding: 12
             onAccepted: widget.submit()
-            onTextEdited: widget.submissionMessage = ""
+            onTextEdited: {
+                widget.submissionMessage = "";
+                if (widget.editId) tasks.message = "";
+            }
             background: Rectangle {
                 radius: Math.min(14, widget.theme.radius)
                 color: widget.theme.card
@@ -132,13 +201,29 @@ ColumnLayout {
             }
         }
         TouchButton {
+            id: submitButton
             objectName: "taskAdd"
             theme: widget.theme
             baseHeight: 50
-            text: "추가"
+            text: widget.editId ? "저장" : "추가"
             strong: true
-            enabled: tasks.writable && !widget.pendingAdd && widget.draftText().trim() !== "" && tasks.items.length < tasks.limit
-            onClicked: widget.submit()
+            enabled: tasks.writable && !widget.submitting && widget.draftText().trim() !== ""
+                && (widget.editId !== "" || tasks.items.length < tasks.limit)
+            onClicked: {
+                if (widget.editId) entry.forceActiveFocus(Qt.TabFocusReason);
+                widget.submit();
+            }
+        }
+        TouchButton {
+            id: cancelEditButton
+            objectName: "taskEditCancel"
+            theme: widget.theme
+            baseHeight: 50
+            plain: true
+            text: "취소"
+            visible: widget.editId !== ""
+            enabled: !widget.pendingEditText
+            onClicked: widget.finishEdit(true, "")
         }
     }
     Text {
@@ -175,6 +260,11 @@ ColumnLayout {
             Layout.fillWidth: true
             spacing: 6
             function focusAction() { complete.forceActiveFocus(Qt.TabFocusReason); }
+            function focusEdit() {
+                if (!editButton.enabled) return false;
+                editButton.forceActiveFocus(Qt.TabFocusReason);
+                return true;
+            }
             Button {
                 id: complete
                 objectName: "taskToggle_" + taskRow.taskId
@@ -231,13 +321,26 @@ ColumnLayout {
                 }
             }
             TouchButton {
+                id: editButton
+                objectName: "taskEdit_" + taskRow.taskId
+                theme: widget.theme
+                Layout.preferredWidth: 48
+                Layout.alignment: Qt.AlignTop
+                baseHeight: 50
+                plain: true
+                enabled: tasks.writable && !widget.submitting && widget.editId === ""
+                symbol: "edit"
+                label: taskRow.modelData.text + " 수정"
+                onClicked: widget.beginEdit(taskRow.taskId)
+            }
+            TouchButton {
                 objectName: "taskDelete_" + taskRow.taskId
                 theme: widget.theme
                 Layout.preferredWidth: 48
                 Layout.alignment: Qt.AlignTop
                 baseHeight: 50
                 plain: true
-                enabled: tasks.writable
+                enabled: tasks.writable && widget.editId !== taskRow.taskId
                 symbol: "window-close"
                 label: taskRow.modelData.text + " 삭제"
                 onClicked: widget.changeTask(taskRow.taskId, true)
@@ -294,7 +397,7 @@ ColumnLayout {
         visible: text !== ""
         objectName: "tasksStatus"
         // Only this list's own results: a theme or preset message from another sheet never shows here.
-        text: widget.pendingAdd ? "저장 중…" : widget.submissionMessage || tasks.message || ""
+        text: widget.submitting ? "저장 중…" : widget.submissionMessage || tasks.message || ""
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
         color: widget.theme.berry
