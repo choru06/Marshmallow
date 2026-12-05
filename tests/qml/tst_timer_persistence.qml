@@ -168,6 +168,23 @@ TestCase {
         compare(config.doNotDisturb, true);
         compare(config.timerSession, null);
     }
+    function test_restore_after_clock_moved_back_does_not_freeze_the_countdown() {
+        verify(countdown.startFocus(25));
+        store.finishSave();
+        // The clock was set back an hour while the shell was away: the saved
+        // end now lies further ahead than the whole focus lasts.
+        const saved = JSON.parse(JSON.stringify(config.timerSession));
+        saved.endsAt = Date.now() + 25 * 60 * 1000 + 60 * 60 * 1000;
+        config.applyOptions(config.normalized({shellNotifications: true, doNotDisturb: true, timerSession: saved}));
+        countdown.endsAt = 0;
+        countdown.restored = false;
+        countdown.restore();
+        verify(countdown.running);
+        // At most the full focus remains, and it keeps counting down.
+        verify(countdown.endsAt <= Date.now() + 25 * 60 * 1000);
+        countdown.tick(Date.now() + 60 * 1000);
+        verify(countdown.remaining < 25 * 60, "remaining " + countdown.remaining);
+    }
     function test_failed_manual_quiet_write_does_not_lose_persisted_claim() {
         countdown.startFocus();
         store.finishSave();
