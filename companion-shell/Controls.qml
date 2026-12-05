@@ -253,6 +253,13 @@ Item {
         onTriggered: controls.remainingSeconds = Math.max(0, Math.ceil((controls.confirmationEnd - Date.now()) / 1000))
     }
     readonly property var idleInhibit: stateModel.standaloneMode === true ? (stateModel.idleInhibit || null) : null
+    // Standalone night light; hidden under Plasma and KWin, which have their own.
+    readonly property var nightLight: stateModel.standaloneMode === true && stateModel.nightLight
+        && stateModel.nightLight.hidden !== true ? stateModel.nightLight : null
+    function toggleNightLight() {
+        if (!nightLight) return;
+        if (nightLight.toggle() === "settings") stateModel.openPage("nightlight");
+    }
     readonly property var extras: stateModel.sessionExtras || null
 
     // ONE power mode control. The bridge's status is preferred; the session
@@ -1303,6 +1310,7 @@ Item {
                 id: toggles
                 Layout.fillWidth: true
                 visible: controls.wifi !== null || controls.bluetooth !== null || controls.dnd !== null || controls.sound !== null || !!controls.stateModel.notify
+                         || controls.nightLight !== null
                 readonly property bool wideRadios: width >= 360
                 columns: width >= 240 ? 2 : 1
                 // Radios sharing a row get equal columns. Otherwise, with Do not
@@ -1350,6 +1358,33 @@ Item {
                     on: !!controls.sound && controls.sound.muted === true
                     status: on ? "소리 꺼짐" : "꺼짐"
                     onClicked: controls.stateModel.runAction("sound", "mute")
+                }
+                RowLayout {
+                    objectName: "nightLightRow"
+                    visible: controls.nightLight !== null
+                    Layout.columnSpan: toggles.wideRadios ? 1 : toggles.columns
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    spacing: 4
+                    ToggleTile {
+                        id: nightLightTile
+                        objectName: "nightLightToggle"
+                        text: "야간 모드"
+                        symbol: "night-light"
+                        on: !!controls.nightLight && controls.nightLight.on === true
+                        status: controls.nightLight ? controls.nightLight.statusText : ""
+                        Accessible.description: controls.nightLight && controls.nightLight.supported !== true
+                            ? status + ". 누르면 야간 모드 설정을 엽니다" : status
+                        onClicked: controls.toggleNightLight()
+                    }
+                    ActionButton {
+                        objectName: "nightLightSettings"
+                        Layout.preferredWidth: 48
+                        Layout.fillHeight: true
+                        symbol: "settings"
+                        label: "야간 모드 설정"
+                        onClicked: controls.stateModel.openPage("nightlight")
+                    }
                 }
             }
 

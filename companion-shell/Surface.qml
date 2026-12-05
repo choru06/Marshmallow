@@ -35,7 +35,7 @@ FocusScope {
     readonly property bool full: shown === "apps"
     readonly property bool quick: shown === "controls" || wide || shown === "notifications" || shown === "memo" || shown === "tasks" || shown === "tips" || shown === "capture"
     readonly property bool sub: wide || shown === "notifications" || shown === "memo" || shown === "tasks" || shown === "tips" || shown === "capture"
-    readonly property bool wide: shown === "appearance" || shown === "motion" || shown === "app-lab" || shown === "weather" || shown === "wallpaper" || shown === "tools" || shown === "remote"
+    readonly property bool wide: shown === "appearance" || shown === "motion" || shown === "app-lab" || shown === "weather" || shown === "wallpaper" || shown === "nightlight" || shown === "tools" || shown === "remote"
     // The standalone wallpaper page opens from, and returns to, the weather page.
     readonly property string backPage: shown === "motion" ? "appearance" : shown === "wallpaper" ? "weather" : "controls"
     // Where the sheet was opened from. "lead" (the app chip at the top left)
@@ -890,7 +890,7 @@ FocusScope {
                             transform: Translate { x: view.titleLagX; y: view.titleLagY }
                             text: view.shown === "controls" ? Qt.formatTime(view.stateModel.clock.date, "HH:mm")
                                 : view.shown === "motion" ? "모션 스튜디오" : view.shown === "app-lab" ? "앱 꾸미기 실험실"
-                                : view.shown === "weather" ? "날씨와 배경" : view.shown === "wallpaper" ? "바탕화면" : view.shown === "tools" ? "빠른 도구" : view.shown === "capture" ? "화면 캡처" : view.shown === "remote" ? "원격 데스크톱"
+                                : view.shown === "weather" ? "날씨와 배경" : view.shown === "wallpaper" ? "바탕화면" : view.shown === "nightlight" ? "야간 모드" : view.shown === "tools" ? "빠른 도구" : view.shown === "capture" ? "화면 캡처" : view.shown === "remote" ? "원격 데스크톱"
                                 : view.wide ? "모양과 움직임" : view.shown === "notifications" ? "알림" : view.shown === "memo" ? "메모" : view.shown === "tasks" ? "할 일" : view.shown === "tips" ? "처음 쓰는 법"
                                 : view.choosingPair ? "두 창 나란히" : "열린 창"
                             color: view.theme.ink
@@ -996,7 +996,7 @@ FocusScope {
                 // page here, which briefly built the wrong one.
                 sourceComponent: view.shown === "apps" ? appsPage : view.shown === "controls" ? controlsPage
                                : view.shown === "motion" ? motionPage : view.shown === "app-lab" ? appLabPage
-                               : view.shown === "weather" ? weatherPage : view.shown === "wallpaper" ? wallpaperPage : view.shown === "tools" ? toolsPage
+                               : view.shown === "weather" ? weatherPage : view.shown === "wallpaper" ? wallpaperPage : view.shown === "nightlight" ? nightLightPage : view.shown === "tools" ? toolsPage
                                : view.shown === "capture" ? capturePage : view.shown === "remote" ? remotePage : view.shown === "appearance" ? appearancePage : view.shown === "notifications" ? notificationsPage
                                : view.shown === "memo" ? memoPage : view.shown === "tasks" ? tasksPage : view.shown === "tips" ? tipsPage : windowsPage
                 Component { id: appsPage; Launcher { stateModel: view.stateModel } }
@@ -1055,6 +1055,23 @@ FocusScope {
                                 picking: view.stateModel.wallpaperPicking === true
                                 pickerMessage: view.stateModel.wallpaperPickerMessage || ""
                                 onPickMedia: if (typeof view.stateModel.pickWallpaperMedia === "function") view.stateModel.pickWallpaperMedia()
+                            }
+                        }
+                    }
+                }
+                Component {
+                    id: nightLightPage
+                    Item {
+                        implicitHeight: nightLightSettings.implicitHeight
+                        FocusScrollView {
+                            id: nightLightScroll
+                            anchors.fill: parent
+                            StandaloneUi.NightLightSettings {
+                                id: nightLightSettings
+                                width: nightLightScroll.availableWidth
+                                theme: view.theme
+                                nightLight: view.stateModel.nightLight || null
+                                onOpenWeatherSettings: view.stateModel.openPage("weather")
                             }
                         }
                     }

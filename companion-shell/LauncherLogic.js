@@ -287,7 +287,8 @@ var settingPages = [
     {id:"weather", name:"날씨와 배경", keywords:["날씨","지역","배경화면","잠금화면","weather","wallpaper","location"], page:"weather", hint:"날씨와 배경"},
     {id:"app-lab", name:"앱 아이콘과 앱별 테마", keywords:["실험실","아이콘","앱 꾸미기","app lab","icon","application theme"], page:"app-lab", hint:"앱 꾸미기 실험실"},
     {id:"notifications", name:"알림과 방해 금지", keywords:["알림","방해 금지","방해금지","notifications","dnd","do not disturb"], page:"controls", hint:"제어 센터 · 알림"},
-    {id:"capture", name:"화면 캡처", keywords:["캡처","스크린샷","screenshot","capture"], page:"capture", hint:"화면 캡처 · Spectacle 필요", feature:"captureReady"}
+    {id:"capture", name:"화면 캡처", keywords:["캡처","스크린샷","screenshot","capture"], page:"capture", hint:"화면 캡처 · Spectacle 필요", feature:"captureReady"},
+    {id:"night-light", name:"야간 모드", keywords:["야간 모드","블루라이트 필터","블루라이트","색 온도","눈 보호","night light","blue light","color temperature"], page:"nightlight", hint:"독립 세션 · 야간 모드", feature:"nightLight"}
 ];
 // System pages are navigation targets, never executable search actions.
 var inputSettingModules = ["kcm_keys", "kcm_keyboard", "kcm_mouse", "kcm_touchpad"];

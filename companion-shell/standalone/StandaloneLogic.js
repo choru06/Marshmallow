@@ -170,6 +170,12 @@ function diagnosticRows(v) {
         if (typeof v.tools[tool]!=="boolean") return null;
         rows.push({label:tool,value:v.tools[tool]?"설치됨":"없음"});
     }
+    // Night light helpers: optional, so an older daemon report still renders.
+    for (const tool of ["hyprsunset","gammastep","wlsunset"]) {
+        if (!Object.prototype.hasOwnProperty.call(v.tools,tool)) continue;
+        if (typeof v.tools[tool]!=="boolean") return null;
+        rows.push({label:"야간 모드 · "+tool,value:v.tools[tool]?"설치됨":"없음"});
+    }
     return rows;
 }
 function screenLayout(screens) {

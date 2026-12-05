@@ -77,6 +77,12 @@ Scope {
     // Standalone sessions draw their own wallpaper (standalone/NativeWallpaper.qml).
     property string wallpaperMode: "theme"
     property string wallpaperMediaPath: ""
+    // Night light (standalone/NightLightState.qml); minutes of the local day.
+    property bool nightLightEnabled: false
+    property string nightLightSchedule: "off"
+    property int nightLightTemperature: 4000
+    property int nightLightStartMinute: 1260
+    property int nightLightEndMinute: 420
     property int focusMinutes: 25
     property int breakMinutes: 5
     property bool islandEnabled: true

@@ -13,6 +13,7 @@ Item {
     Shell.MediaState { id: sharedMedia }
     Standalone.IdleInhibitState { id: idleLease; executable:"fixture-daemon" }
     Component { id: extrasComponent; Shell.SessionExtras {} }
+    Component { id: nightLightComponent; Standalone.NightLightState { theme: config; standalone: true; compositor: "niri" } }
     QtObject { id: clock; property date date: new Date(2026, 11, 2, 18, 30) }
     QtObject {
         id: scene
@@ -28,6 +29,7 @@ Item {
         property var sessionActions: []
         property bool standaloneMode: false
         property var idleInhibit: null
+        property var nightLight: null
         property var sessionExtras: null
         property int sessionExtrasRequest: 0
         property bool sessionExtrasFocusRequested: false
@@ -107,6 +109,7 @@ Item {
             scene.sessionActions = [];
             scene.standaloneMode = false;
             scene.idleInhibit = null;
+            scene.nightLight = null;
             scene.screenIdleReady=false;
             idleLease.screenAvailable=false;
             const idleWorker=findChild(idleLease,"idleInhibitWorker");
@@ -1367,6 +1370,49 @@ Item {
             activate("session_logout");
             compare(scene.actions[1], {action: "session", value: "logout"}, "Plasma shows its own logout dialog");
             verify(!controls.logoutConfirmation);
+        }
+        function nightLight(found) {
+            const state = createTemporaryObject(nightLightComponent, root);
+            const prober = findChild(state, "nightLightProbe");
+            prober.stdout.text = JSON.stringify(found) + "\n";
+            prober.stdout.streamFinished();
+            return state;
+        }
+        function test_night_light_tile_switches_the_shared_state_by_keyboard_and_pointer() {
+            verify(!findChild(controls, "nightLightRow").visible, "Plasma has its own night colour");
+            scene.standaloneMode = true;
+            const state = nightLight([false, false, true, false]);
+            scene.nightLight = state;
+            const tile = button("nightLightToggle");
+            verify(tile.visible);
+            verify(!tile.on);
+            compare(tile.status, "꺼짐");
+            const store = findChild(config, "settingsStore");
+            activate("nightLightToggle");
+            verify(config.editingOptions.nightLightEnabled === true);
+            store.finishSave();
+            tryCompare(config, "nightLightEnabled", true);
+            verify(tile.on);
+            compare(tile.status, "켜짐 · 4000K");
+            mouseClick(tile);
+            verify(config.editingOptions.nightLightEnabled === false);
+            store.finishSave();
+            tryCompare(config, "nightLightEnabled", false);
+            verify(!tile.on);
+            mouseClick(button("nightLightSettings"));
+            compare(scene.page, "nightlight");
+            // KWin and Plasma: the shared state hides itself and so does the tile.
+            state.compositor = "kwin";
+            verify(!findChild(controls, "nightLightRow").visible);
+        }
+        function test_night_light_tile_explains_a_missing_helper() {
+            scene.standaloneMode = true;
+            scene.nightLight = nightLight([false, false, false, false]);
+            const tile = button("nightLightToggle");
+            compare(tile.status, "도우미 없음");
+            activate("nightLightToggle");
+            compare(scene.page, "nightlight", "the settings page says which helper to install");
+            compare(config.nightLightEnabled, false, "nothing was switched on");
         }
         function test_capture_tile_stays_visible_and_says_when_tools_are_missing() {
             const tile = button("captureScreen");
