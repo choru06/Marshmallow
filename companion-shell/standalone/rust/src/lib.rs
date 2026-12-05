@@ -236,6 +236,24 @@ pub fn action_command(verb: &str, id: &str, workspace: Option<i64>) -> io::Resul
     }
 }
 
+/// Hyprland 0.5x evaluates `dispatch` as Lua (`hl.dispatch(...)`) and rejects
+/// the legacy dispatcher strings before acting on them.
+pub fn lua_action_command(verb: &str, id: &str, workspace: Option<i64>) -> io::Result<String> {
+    action_command(verb, id, workspace)?;
+    match (verb, workspace) {
+        ("activate", None) => Ok(format!("dispatch hl.dsp.focus({{ window = \"address:{id}\" }})")),
+        ("close", None) => Ok(format!("dispatch hl.dsp.window.close({{ window = \"address:{id}\" }})")),
+        ("move-workspace", Some(n)) =>
+            Ok(format!("dispatch hl.dsp.window.move({{ workspace = {n}, window = \"address:{id}\", follow = false }})")),
+        _ => Err(invalid()),
+    }
+}
+
+/// A legacy command refused as Lua has had no effect, so the Lua form may be sent.
+fn refused_as_lua(reply: &[u8]) -> bool {
+    std::str::from_utf8(reply).is_ok_and(|s| s.contains("hl.dispatch"))
+}
+
 pub fn action_reply(backend: &dyn WindowBackend, request: &Value) -> Value {
     guarded_action_reply(backend, request, || true)
 }
@@ -368,11 +386,17 @@ impl WindowBackend for HyprlandBackend {
     }
     fn focus_workspace(&self, id: &str) -> io::Result<()> {
         let number = hypr_workspace_id(id).ok_or_else(invalid)?;
-        let data = self.request_bytes(&format!("dispatch workspace {number}"))?;
+        let mut data = self.request_bytes(&format!("dispatch workspace {number}"))?;
+        if refused_as_lua(&data) {
+            data = self.request_bytes(&format!("dispatch hl.dsp.focus({{ workspace = {number} }})"))?;
+        }
         if std::str::from_utf8(&data).is_ok_and(|s| s.trim() == "ok") { Ok(()) } else { Err(invalid()) }
     }
     fn dispatch(&self, verb: &str, id: &str, workspace: Option<i64>) -> io::Result<()> {
-        let data = self.request_bytes(&action_command(verb, id, workspace)?)?;
+        let mut data = self.request_bytes(&action_command(verb, id, workspace)?)?;
+        if refused_as_lua(&data) {
+            data = self.request_bytes(&lua_action_command(verb, id, workspace)?)?;
+        }
         if std::str::from_utf8(&data).is_ok_and(|s| s.trim() == "ok") { Ok(()) } else { Err(invalid()) }
     }
 
@@ -548,6 +572,14 @@ mod tests {
         assert_eq!(action_command("activate", "0xabc", None).unwrap(), "dispatch focuswindow address:0xabc");
         assert_eq!(action_command("close", "0xabc", None).unwrap(), "dispatch closewindow address:0xabc");
         assert_eq!(action_command("move-workspace", "0xabc", Some(2)).unwrap(), "dispatch movetoworkspacesilent 2,address:0xabc");
+        assert_eq!(lua_action_command("activate", "0xabc", None).unwrap(), "dispatch hl.dsp.focus({ window = \"address:0xabc\" })");
+        assert_eq!(lua_action_command("close", "0xabc", None).unwrap(), "dispatch hl.dsp.window.close({ window = \"address:0xabc\" })");
+        assert_eq!(lua_action_command("move-workspace", "0xabc", Some(2)).unwrap(),
+            "dispatch hl.dsp.window.move({ workspace = 2, window = \"address:0xabc\", follow = false })");
+        assert!(lua_action_command("close", "0xabc\" })", None).is_err());
+        assert!(lua_action_command("move-workspace", "0xabc", Some(0)).is_err());
+        assert!(refused_as_lua(b"error: 3 [string \"return hl.dispatch(closewindow address:0x1\"]:1: ')' expected"));
+        assert!(!refused_as_lua(b"ok"));
         for id in ["0x", "0xabc;exec evil", "activewindow", "0xabc\n"] {
             assert!(action_command("close", id, None).is_err());
         }
