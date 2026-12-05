@@ -3,28 +3,27 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import Quickshell
+import "RecentFileView.js" as FileView
 
 Group {
     id: card
     property bool requested: false
     property var recentRows: []
-    readonly property bool searching: search.text.trim().length > 0
-    readonly property var shownRows: matchingRows(recentRows, search.text)
+    property string selectedFolder: ""
+    property string sortMode: "recent"
+    readonly property var sortChoices: [
+        {id: "recent", label: "최근 사용순"},
+        {id: "name", label: "파일명순"},
+        {id: "folder", label: "폴더순"}
+    ]
+    readonly property var folderChoices: FileView.folderChoices(recentRows, selectedFolder)
+    readonly property bool searching: search.text.trim().length > 0 || selectedFolder.length > 0
+    readonly property var shownRows: FileView.visibleRows(recentRows, search.text, selectedFolder, sortMode)
     property string message: ""
     property int generation: 0
     readonly property bool busy: request.running
     // The desktop opener accepts a URI; acceptance is not proof that a window opened.
     property var openUri: uri => Qt.openUrlExternally(uri)
-
-    function matchingRows(rows, query) {
-        const normalize = value => String(value).normalize("NFKC").toLowerCase();
-        const words = normalize(query).trim().split(/\s+/).filter(Boolean);
-        if (!words.length) return rows;
-        return rows.filter(row => {
-            const searchable = normalize(row.name + " " + row.folder);
-            return words.every(word => searchable.includes(word));
-        });
-    }
 
     function validRows(value) {
         return Array.isArray(value) && value.length <= 20
@@ -58,7 +57,11 @@ Group {
         generation++;
         recentRows = [];
         message = "";
-        if (!requested && search) search.clear();
+        if (!requested) {
+            selectedFolder = "";
+            sortMode = "recent";
+            if (search) search.clear();
+        }
         if (requested && !busy) refresh();
     }
     BridgeProcess {
@@ -160,10 +163,45 @@ Group {
                 }
             }
         }
+        GridLayout {
+            Layout.fillWidth: true
+            columns: card.width < 400 || card.theme.typeScale.control > 18 ? 1 : 2
+            columnSpacing: 6
+            rowSpacing: 6
+            visible: card.requested
+            ToolChoice {
+                id: folderChoice
+                objectName: "recentFilesFolderFilter"
+                theme: card.theme
+                label: "최근 파일 폴더 필터"
+                Layout.preferredWidth: 1
+                model: card.folderChoices
+                currentIndex: card.folderChoices.findIndex(item => item.id === card.selectedFolder)
+                onModelChanged: currentIndex = Qt.binding(() => card.folderChoices.findIndex(item => item.id === card.selectedFolder))
+                onActivated: index => {
+                    if (index >= 0 && index < card.folderChoices.length)
+                        card.selectedFolder = card.folderChoices[index].id;
+                    currentIndex = Qt.binding(() => card.folderChoices.findIndex(item => item.id === card.selectedFolder));
+                }
+            }
+            ToolChoice {
+                objectName: "recentFilesSort"
+                theme: card.theme
+                label: "최근 파일 정렬"
+                Layout.preferredWidth: 1
+                model: card.sortChoices
+                currentIndex: card.sortChoices.findIndex(item => item.id === card.sortMode)
+                onActivated: index => {
+                    if (index >= 0 && index < card.sortChoices.length)
+                        card.sortMode = card.sortChoices[index].id;
+                    currentIndex = Qt.binding(() => card.sortChoices.findIndex(item => item.id === card.sortMode));
+                }
+            }
+        }
         ToolLabel {
             objectName: "recentFilesSearchResult"
             theme: card.theme
-            visible: card.requested && card.searching && card.recentRows.length > 0
+            visible: card.requested && card.searching && !card.busy && card.recentRows.length > 0
             text: card.shownRows.length
                 ? "검색 결과 " + card.shownRows.length + "개"
                 : "일치하는 파일이 없습니다."
