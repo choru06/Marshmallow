@@ -15,6 +15,33 @@ Item {
     readonly property bool available: !!remoteState && remoteState.available === true
     readonly property bool active: !!remoteState && remoteState.active === true
     readonly property bool clientRunning: !!remoteState && remoteState.clientRunning === true
+    readonly property string presentationPhase: active ? (remoteState.phase || "connecting") : "idle"
+    onPresentationPhaseChanged: if (heroPose && heroPose.initialized) heroPose.replayContinuous()
+    MotionStyle { id: heroMotion; theme: panel.theme; channel: "controls" }
+    MotionTransition {
+        id: heroPose
+        objectName: "remoteHeroTransition"
+        visible: false
+        style: heroMotion
+        animateOnCompleted: false
+        entryX: 0
+        entryY: heroMotion.spatial ? Math.min(8, heroMotion.travel) : 0
+        entryScale: heroMotion.spatial ? 0.96 : 1
+    }
+    MotionTransition {
+        id: shortcutPose
+        objectName: "remoteShortcutTransition"
+        visible: false
+        style: heroMotion
+        shown: panel.active
+        animateOnCompleted: false
+        entryX: 0
+        entryY: heroMotion.spatial ? -Math.min(8, heroMotion.travel) : 0
+        entryScale: heroMotion.spatial ? 0.96 : 1
+        exitX: 0
+        exitY: entryY
+        exitScale: entryScale
+    }
     readonly property var monitors: remoteState && Array.isArray(remoteState.monitors) ? remoteState.monitors : []
     readonly property var profiles: remoteState && Array.isArray(remoteState.profiles) ? remoteState.profiles : []
 
@@ -376,8 +403,13 @@ Item {
                         }
 
                         ColumnLayout {
+                            objectName: "remoteHeroStatus"
                             Layout.fillWidth: true
                             spacing: 2
+                            // Keep the actual connect/cancel targets stationary.
+                            transformOrigin: Item.Top
+                            scale: heroMotion.spatial ? heroPose.poseScale : 1
+                            transform: Translate { y: heroMotion.spatial ? heroPose.poseY : 0 }
                             Text {
                                 Layout.fillWidth: true
                                 objectName: "remoteHeroTitle"
@@ -415,8 +447,8 @@ Item {
                             visible: !panel.active
                             plain: true
                             curve: 22
-                            baseHeight: 44
-                            Layout.preferredWidth: 44
+                            baseHeight: 48
+                            Layout.preferredWidth: 48
                             symbol: "restore"
                             label: "모니터와 프로필 새로고침"
                             enabled: !!panel.remoteState && !panel.remoteState.loading
@@ -429,7 +461,7 @@ Item {
                             visible: panel.active
                             strong: true
                             curve: 22
-                            baseHeight: 44
+                            baseHeight: 48
                             text: panel.remoteState && panel.remoteState.phase === "disconnecting" ? "종료 중…"
                                 : panel.clientRunning ? "클라이언트 종료" : "연결 취소"
                             label: text
@@ -443,32 +475,49 @@ Item {
                         visible: panel.clientRunning
                         text: "로그인·연결 상태는 원격 창에서 확인하세요."
                     }
-                    // Active session shortcut strip
-                    Flow {
-                        visible: panel.active
+                    // Only the informational strip is retained on exit;
+                    // remote actions remain tied to the actual protocol phase.
+                    Item {
+                        id: shortcutClip
+                        objectName: "remoteShortcutReveal"
+                        readonly property real progress: heroMotion.spatial
+                            ? Math.max(0, Math.min(1, shortcutPose.reveal)) : panel.active ? 1 : 0
                         Layout.fillWidth: true
-                        spacing: 6
-                        Repeater {
-                            model: [
-                                "오른쪽 Shift + Enter · 전체화면",
-                                "오른쪽 Shift + G · 단축키 해제",
-                                "오른쪽 Shift + M · 최소화",
-                                "오른쪽 Shift + D · 종료"
-                            ]
-                            Rectangle {
-                                required property string modelData
-                                radius: 10
-                                color: panel.theme.card
-                                implicitHeight: 26
-                                implicitWidth: chipLabel.implicitWidth + 16
-                                Text {
-                                    id: chipLabel
-                                    anchors.centerIn: parent
-                                    text: parent.modelData
-                                    textFormat: Text.PlainText
-                                    color: panel.theme.secondary
-                                    font.family: panel.theme.fontFamily
-                                    font.pixelSize: panel.theme.typeScale.caption
+                        implicitHeight: shortcutFlow.implicitHeight * progress
+                        visible: panel.active || (heroMotion.spatial && shortcutPose.running && progress > 0)
+                        enabled: panel.active
+                        Accessible.ignored: !panel.active
+                        clip: progress < 1
+                        Flow {
+                            id: shortcutFlow
+                            width: shortcutClip.width
+                            opacity: shortcutPose.fadeAmount
+                            transformOrigin: Item.Top
+                            scale: heroMotion.spatial ? shortcutPose.poseScale : 1
+                            transform: Translate { y: heroMotion.spatial ? shortcutPose.poseY : 0 }
+                            spacing: 6
+                            Repeater {
+                                model: [
+                                    "오른쪽 Shift + Enter · 전체화면",
+                                    "오른쪽 Shift + G · 단축키 해제",
+                                    "오른쪽 Shift + M · 최소화",
+                                    "오른쪽 Shift + D · 종료"
+                                ]
+                                Rectangle {
+                                    required property string modelData
+                                    radius: 10
+                                    color: panel.theme.card
+                                    implicitHeight: 26
+                                    implicitWidth: chipLabel.implicitWidth + 16
+                                    Text {
+                                        id: chipLabel
+                                        anchors.centerIn: parent
+                                        text: parent.modelData
+                                        textFormat: Text.PlainText
+                                        color: panel.theme.secondary
+                                        font.family: panel.theme.fontFamily
+                                        font.pixelSize: panel.theme.typeScale.caption
+                                    }
                                 }
                             }
                         }

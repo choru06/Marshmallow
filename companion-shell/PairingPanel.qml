@@ -28,11 +28,32 @@ ColumnLayout {
         radius: Design.radius, typeScale: panel.typeScale, secondary: theme.secondary,
         fontFamily: textFamily, isDark: theme.isDark === true,
         fontAxes: weight => typeof theme.fontAxes === "function" ? theme.fontAxes(weight) : ({}),
-        motionEnabled: !reducedMotion && theme.motionEnabled !== false && theme.animationsEnabled !== false,
-        motionStrength: theme.motionStrength ?? 1, travel: theme.travel ?? Design.travel,
+        motionEnabled: theme.motionEnabled !== false && theme.animationsEnabled !== false,
+        reducedMotion: panel.reducedMotion, fades: theme.fades !== false,
+        motionBase: theme.motionBase, motionDessert: theme.motionDessert,
+        motionOverrides: theme.motionOverrides, speed: theme.speed,
+        motionStrength: theme.motionStrength ?? 1,
+        motionDistance: theme.motionDistance ?? theme.travel ?? Design.travel,
+        travel: theme.travel ?? Design.travel,
         duration: ms => panel.motionTime(ms)
     })
     readonly property bool busy: session.pending !== "" || helper.running || session.refreshAfterAction
+    // Key only semantic changes, not every title or helper output chunk.
+    readonly property string presentationPhase: busy ? "busy"
+        : session.canClear ? "clear" : session.canRestore ? "restore"
+        : session.listed ? "choose" : "initial"
+    onPresentationPhaseChanged: if (statusPose && statusPose.initialized) statusPose.replayContinuous()
+    MotionStyle { id: statusMotion; theme: panel.controlTheme; channel: "controls" }
+    MotionTransition {
+        id: statusPose
+        objectName: "pairStatusTransition"
+        visible: false
+        style: statusMotion
+        animateOnCompleted: false
+        entryX: 0
+        entryY: statusMotion.spatial ? Math.min(8, statusMotion.travel) : 0
+        entryScale: statusMotion.spatial ? 0.96 : 1
+    }
     // The arrangement buttons replace one another; the keyboard follows to the
     // one now shown once the operation and its refresh are over.
     property bool followAction: false
@@ -61,7 +82,7 @@ ColumnLayout {
     // The host can call this from its open-button handler when this page is already mounted.
     function refresh() { session.request("list", session.ratio === "1:1" ? undefined : session.ratio); }
     function motionTime(ms) {
-        if (reducedMotion || theme.animationsEnabled === false) return 0;
+        if (theme.animationsEnabled === false || theme.motionEnabled === false) return 0;
         return typeof theme.duration === "function" ? theme.duration(ms) : ms;
     }
 
@@ -364,12 +385,18 @@ ColumnLayout {
             Layout.preferredWidth: 3
             spacing: 8
             Text {
+                objectName: "pairStatusMessage"
                 Layout.fillWidth: true
                 color: panel.theme.secondary
                 font.family: panel.textFamily
                 font.pixelSize: panel.typeScale.control
                 wrapMode: Text.Wrap
                 textFormat: Text.PlainText
+                // Status paint may settle; input and window layout never move with it.
+                transformOrigin: Item.Top
+                scale: statusMotion.spatial ? statusPose.poseScale : 1
+                transform: Translate { y: statusMotion.spatial ? statusPose.poseY : 0 }
+                Accessible.role: Accessible.StaticText
                 text: {
                     if (panel.busy) return session.pending === "list" ? "열린 창을 확인하고 있습니다…"
                                         : session.pending === "restore" && session.canClear ? "배치 기록을 지우고 있습니다…"
@@ -565,42 +592,51 @@ ColumnLayout {
                         onClicked: session.request("swap")
                     }
                 }
-                PadButton {
-                    id: pairApply
-                    objectName: "pairApply"
-                    visible: !session.canRestore
+                // A stable primary-action slot prevents the controls below
+                // from jumping when apply, restore and clear replace each other.
+                Item {
+                    objectName: "pairActionSlot"
                     Layout.fillWidth: true
-                    implicitHeight: 56
-                    curve: 28
-                    strong: true
-                    enabled: !panel.busy && session.selected.length === 2
-                    text: "나란히 배치"
-                    symbol: "columns"
-                    onClicked: panel.runAction(pairApply, "pair")
-                }
-                PadButton {
-                    id: pairRestore
-                    objectName: "pairRestore"
-                    visible: session.canRestore && !session.canClear
-                    Layout.fillWidth: true
-                    implicitHeight: 56
-                    curve: 28
-                    filled: false
-                    enabled: !panel.busy
-                    text: "원래 배치로 복원"
-                    symbol: "restore"
-                    onClicked: panel.runAction(pairRestore, "restore")
-                }
-                // Only forgets the record; no window moves, so it stays quiet.
-                PadButton {
-                    id: pairClear
-                    objectName: "pairClear"
-                    visible: session.canClear
-                    Layout.alignment: Qt.AlignHCenter
-                    plain: true
-                    enabled: !panel.busy
-                    text: "배치 기록 지우기"
-                    onClicked: panel.runAction(pairClear, "restore")
+                    Layout.preferredHeight: 56
+                    Layout.minimumHeight: 56
+                    PadButton {
+                        id: pairApply
+                        objectName: "pairApply"
+                        visible: !session.canRestore
+                        anchors.fill: parent
+                        implicitHeight: 56
+                        curve: 28
+                        strong: true
+                        enabled: visible && !panel.busy && session.selected.length === 2
+                        text: "나란히 배치"
+                        symbol: "columns"
+                        onClicked: panel.runAction(pairApply, "pair")
+                    }
+                    PadButton {
+                        id: pairRestore
+                        objectName: "pairRestore"
+                        visible: session.canRestore && !session.canClear
+                        anchors.fill: parent
+                        implicitHeight: 56
+                        curve: 28
+                        filled: false
+                        enabled: visible && !panel.busy
+                        text: "원래 배치로 복원"
+                        symbol: "restore"
+                        onClicked: panel.runAction(pairRestore, "restore")
+                    }
+                    // Only forgets the record; no window moves, so it stays quiet.
+                    PadButton {
+                        id: pairClear
+                        objectName: "pairClear"
+                        visible: session.canClear
+                        anchors.centerIn: parent
+                        height: 56
+                        plain: true
+                        enabled: visible && !panel.busy
+                        text: "배치 기록 지우기"
+                        onClicked: panel.runAction(pairClear, "restore")
+                    }
                 }
             }
         }

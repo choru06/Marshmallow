@@ -176,3 +176,15 @@ test("launcher popup and explanatory disclosures use shared poses", () => {
     assert.match(qml("AppLab.qml"), /editorPose\.replayContinuous\(\)/);
     assert.match(qml("RemotePanel.qml"), /component Details: InlineDetails/);
 });
+
+test("arrangement and remote status transitions preserve action contracts", () => {
+    const qml = name => fs.readFileSync(path.join(__dirname, "../companion-shell", name), "utf8");
+    const pairing = qml("PairingPanel.qml");
+    assert.match(pairing, /motionOverrides: theme\.motionOverrides/);
+    assert.match(pairing, /onPresentationPhaseChanged:[^\n]*statusPose\.replayContinuous/);
+    assert.match(pairing, /objectName: "pairActionSlot"\s+Layout\.fillWidth: true\s+Layout\.preferredHeight: 56/);
+    const remote = qml("RemotePanel.qml");
+    assert.match(remote, /onPresentationPhaseChanged:[^\n]*heroPose\.replayContinuous/);
+    assert.match(remote, /id: shortcutPose[\s\S]*?shown: panel\.active/);
+    assert.match(remote, /enabled: panel\.active\s+Accessible\.ignored: !panel\.active/);
+});
