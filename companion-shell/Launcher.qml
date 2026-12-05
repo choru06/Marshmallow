@@ -42,23 +42,20 @@ ColumnLayout {
     function queueAppearance() {
         appearanceTurn.restart();
     }
-    function finishMotion() {
+    function finishMotion(preserveCategory) {
         categoryReleaseTurn.stop();
-        categoryEnter.stop();
-        categoryX.stop();
-        categoryKinetic.stop();
-        categoryFade.stop();
+        if (!preserveCategory) {
+            categoryPose.settle();
+            categoryKinetic.stop();
+            gridFrame.categoryGestureOffset = 0;
+        }
         gestureRebound.stop();
         menuArrival.stop();
         emptyEnter.stop();
         emptyFade.stop();
         emptyArrival = 1;
         emptyEffect = 1;
-        gridFrame.settleOffset = 0;
-        gridFrame.settleY = 0;
-        gridFrame.settleScale = 1;
         gridFrame.restingDrag = 0;
-        gridFrame.opacity = 1;
         appMenu.rest();
         settleAppearances();
     }
@@ -166,26 +163,27 @@ ColumnLayout {
         }
         const gesture = Number.isFinite(velocity);
         const carry = gesture ? gridFrame.dragOffset : 0;
+        const continuing = !gesture && (categoryPose.running || categoryKinetic.running);
         appMenu.close();
-        finishMotion();
+        finishMotion(continuing);
         settingsMode = false;
         category = categories[index][0];
-        if (gesture && launcherMotion.spatial) {
-            // Preserve the full horizontal pose. No unrelated vertical/scale
-            // jump on a swipe; the gesture owns the position.
-            gridFrame.settleOffset = carry;
-            categoryKinetic.start([launcherMotion.boundedGesturePlan(carry, 0, velocity, "settle",
-                Math.min(-28, carry), Math.max(28, carry))]);
-        } else if (enteringSpatial) {
-            gridFrame.settleOffset = direction * Math.max(launcherMotion.entryX, popTravel);
-            gridFrame.settleY = launcherMotion.entryY;
-            gridFrame.settleScale = Math.min(popScale, launcherMotion.entryScale);
-            categoryEnter.restart();
-            categoryX.restart();
-        }
-        if (launcherMotion.fade) {
-            gridFrame.opacity = 1 - (1 - launcherMotion.entryOpacity) * 0.25;
-            categoryFade.restart();
+        if (gesture) {
+            // A committed swipe owns horizontal position and velocity.
+            // Its bounded release remains independent of the entry recipe.
+            categoryPose.gestureEntry = true;
+            if (launcherMotion.spatial) {
+                gridFrame.categoryGestureOffset = carry;
+                categoryKinetic.start([launcherMotion.boundedGesturePlan(carry, 0, velocity, "settle",
+                    Math.min(-28, carry), Math.max(28, carry))]);
+            }
+            if (launcherMotion.fade) categoryPose.replay();
+        } else {
+            categoryPose.gestureEntry = false;
+            categoryPose.direction = direction < 0 ? -1 : 1;
+            // A chip selected during a swipe release keeps that release's
+            // bounded trajectory; otherwise retarget the current vector pose.
+            if (!categoryKinetic.running) categoryPose.replayContinuous();
         }
         queueAppearance();
         Qt.callLater(() => {
@@ -556,46 +554,23 @@ ColumnLayout {
     }
     spacing: 16
 
-    ParallelAnimation {
-        id: categoryEnter
-        NumberAnimation {
-            target: gridFrame
-            property: "settleY"
-            to: 0
-            duration: launcherMotion.duration("enter")
-            easing.type: launcherMotion.easing("enter")
-            easing.bezierCurve: launcherMotion.bezierCurve("enter")
-            easing.overshoot: launcherMotion.overshoot
-        }
-        NumberAnimation {
-            target: gridFrame
-            property: "settleScale"
-            to: 1
-            duration: launcherMotion.duration("enter")
-            easing.type: launcherMotion.easing("enter")
-            easing.bezierCurve: launcherMotion.bezierCurve("enter")
-            easing.overshoot: launcherMotion.overshoot
-        }
-    }
-    NumberAnimation {
-        id: categoryFade
-        target: gridFrame
-        property: "opacity"
-        to: 1
-        duration: launcherMotion.duration("fade")
-    }
-    NumberAnimation {
-        id: categoryX
-        target: gridFrame
-        property: "settleOffset"
-        to: 0
-        duration: launcherMotion.duration("enter")
-        easing.type: launcherMotion.easing("enter")
-        easing.bezierCurve: launcherMotion.bezierCurve("enter")
+    MotionTransition {
+        id: categoryPose
+        objectName: "launcherCategoryTransition"
+        // A controller must not add a row to the ColumnLayout.
+        visible: false
+        style: launcherMotion
+        animateOnCompleted: false
+        property int direction: 1
+        property bool gestureEntry: false
+        entryX: library.enteringSpatial && !gestureEntry
+            ? direction * Math.max(Math.abs(launcherMotion.entryX), library.popTravel) : 0
+        entryY: library.enteringSpatial && !gestureEntry ? launcherMotion.entryY : 0
+        entryScale: library.enteringSpatial && !gestureEntry ? Math.min(library.popScale, launcherMotion.entryScale) : 1
     }
     KineticDriver {
         id: categoryKinetic
-        onSampled: values => gridFrame.settleOffset = values[0]
+        onSampled: values => gridFrame.categoryGestureOffset = values[0]
     }
     KineticDriver {
         id: gestureRebound
@@ -608,6 +583,7 @@ ColumnLayout {
             property: "opacity"
             to: 1
             duration: launcherMotion.duration("fade")
+            easing.bezierCurve: launcherMotion.fadeCurve(true)
         }
         NumberAnimation {
             target: appMenu
@@ -1282,9 +1258,11 @@ ColumnLayout {
         Layout.preferredHeight: fitted ? appsHeight : -1
         Layout.maximumHeight: fitted ? appsHeight : Number.POSITIVE_INFINITY
         Layout.minimumHeight: fitted ? Math.min(grid.cellHeight, appsHeight) : 0
-        property real settleOffset: 0
-        property real settleY: 0
-        property real settleScale: 1
+        property real categoryGestureOffset: 0
+        readonly property real settleOffset: launcherMotion.spatial ? categoryPose.poseX + categoryGestureOffset : 0
+        readonly property real settleY: launcherMotion.spatial ? categoryPose.poseY : 0
+        readonly property real settleScale: launcherMotion.spatial ? categoryPose.poseScale : 1
+        opacity: launcherMotion.fade ? 1 - (1 - categoryPose.fadeAmount) * 0.25 : 1
         property real restingDrag: 0
         property real initialDrag: 0
         readonly property var dragResponse: launcherMotion.boundedDragResponse(categorySwipe.translation * 0.25,
@@ -1396,6 +1374,7 @@ ColumnLayout {
                             property: "appearanceOpacity"
                             to: 1
                             duration: launcherMotion.fade ? launcherMotion.duration("fade") : 0
+                            easing.bezierCurve: launcherMotion.fadeCurve(true)
                         }
                     }
                 }

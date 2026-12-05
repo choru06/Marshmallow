@@ -135,3 +135,16 @@ test("tool tabs and media picker retain outgoing content on the shared motion en
     assert.match(media, /enabled: card\.pickerOpen && card\.canPick/);
     assert.match(media, /if \(!card\.pickerRetaining\) card\.syncPicker\(\)/);
 });
+
+test("launcher category and notification history transitions use the shared engine", () => {
+    const qml = name => fs.readFileSync(path.join(__dirname, "../companion-shell", name), "utf8");
+    const launcher = qml("Launcher.qml");
+    assert.match(launcher, /id: categoryPose\s+objectName: "launcherCategoryTransition"/);
+    assert.match(launcher, /categoryPose\.replayContinuous\(\)/);
+    assert.doesNotMatch(launcher, /id: category(?:Enter|X|Fade)\b/);
+    const history = qml("Notifications.qml");
+    assert.match(history, /id: searchPose\s+objectName: "notificationSearchTransition"/);
+    assert.match(history, /id: emptyPose\s+objectName: "notificationEmptyTransition"/);
+    assert.match(history, /visible: emptyPose\.shown \|\| emptyPose\.running/);
+    assert.match(history, /id: searchSlot[\s\S]*?enabled: page\.searchOpen/);
+});

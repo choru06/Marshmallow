@@ -454,6 +454,28 @@ Item {
             compare(launcher.category, "");
             compare(scene.page, "apps");
         }
+        function test_rapid_category_selection_preserves_current_painted_pose() {
+            testTheme.motionEnabled = true;
+            testTheme.travel = 12;
+            testTheme.fades = true;
+            const frame = part("appGridFrame");
+            const pose = part("launcherCategoryTransition");
+            launcher.chooseCategory(1, 1);
+            tryVerify(() => pose.running && frame.settleOffset > 0);
+            const x = frame.settleOffset;
+            const y = frame.settleY;
+            const scale = frame.settleScale;
+            launcher.chooseCategory(0, -1);
+            fuzzyCompare(frame.settleOffset, x, 0.001);
+            fuzzyCompare(frame.settleY, y, 0.001);
+            fuzzyCompare(frame.settleScale, scale, 0.001);
+            compare(launcher.category, "");
+            tryCompare(pose, "running", false, 3000);
+            compare(frame.settleOffset, 0);
+            compare(frame.settleY, 0);
+            compare(frame.settleScale, 1);
+            compare(frame.opacity, 1);
+        }
         function test_recipe_change_settles_category_and_visible_menu() {
             testTheme.motionEnabled = true;
             testTheme.travel = 12;
