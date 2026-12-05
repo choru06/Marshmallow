@@ -5,6 +5,7 @@ import re
 import sqlite3
 import stat
 import time
+import unicodedata
 import uuid
 
 MAX_NOTES = 2000
@@ -53,6 +54,12 @@ def private_path(path):
             or info.st_mode & 0o077 or info.st_nlink != 1):
         raise NotesError("unsafe-storage")
     return path
+
+
+def search_key(value):
+    # Canonically equivalent Korean syllables and accented letters match,
+    # without changing the text stored in a note.
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFC", value).casefold())
 
 
 class NotesStore:
@@ -121,19 +128,23 @@ class NotesStore:
     def list(self, query="", trashed=False):
         if type(query) is not str or len(query) > MAX_TITLE or type(trashed) is not bool:
             raise NotesError("invalid-query")
+        needle = search_key(query)
+        # Browsing either list needs metadata only. In particular, do not
+        # materialize potentially large private bodies in SQLite's sorter.
+        columns = "id,title,revision,updated,trashed" + (",body" if needle else "")
         rows = self.db.execute(
-            "SELECT id,title,body,revision,updated,trashed FROM notes WHERE trashed=? ORDER BY updated DESC,id LIMIT ?",
+            f"SELECT {columns} FROM notes WHERE trashed=? ORDER BY updated DESC,id LIMIT ?",
             (int(trashed), MAX_NOTES + 1))
-        needle = query.casefold()
         found = []
-        # Walk the cursor so that large bodies are not all held at once. They
-        # are only matched here; list results never carry them.
         for count, row in enumerate(rows, 1):
             if count > MAX_NOTES:
                 raise NotesError("limit")
             note = dict(row)
+            if not needle:
+                found.append(note)
+                continue
             body = note.pop("body")
-            if needle in note["title"].casefold() or needle in body.casefold():
+            if needle in search_key(note["title"]) or needle in search_key(body):
                 found.append(note)
         return found
 

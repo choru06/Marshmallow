@@ -3,7 +3,8 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
-from apps.native.notes_store import NotesStore, NotesError, MAX_BODY
+import unicodedata
+from apps.native.notes_store import NotesStore, NotesError, MAX_BODY, MAX_NOTES
 
 
 class NotesTests(unittest.TestCase):
@@ -39,6 +40,43 @@ class NotesTests(unittest.TestCase):
         self.assertEqual(self.store.list("없는 말"), [])
         self.store.set_trashed(body_hit["id"], 1, True)
         self.assertEqual([n["id"] for n in self.store.list("우유", True)], [body_hit["id"]])
+
+    def test_unfiltered_lists_never_read_body(self):
+        first = self.store.save("", 0, "첫째", "private")
+        second = self.store.save("", 0, "둘째", "other")
+        trash = self.store.save("", 0, "휴지통", "secret")
+        self.store.set_trashed(trash["id"], 1, True)
+
+        def deny_body(action, table, column, *_):
+            if action == sqlite3.SQLITE_READ and table == "notes" and column == "body":
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        self.store.db.set_authorizer(deny_body)
+        try:
+            self.assertEqual([n["id"] for n in self.store.list()], [second["id"], first["id"]])
+            self.assertEqual([n["id"] for n in self.store.list(trashed=True)], [trash["id"]])
+            self.assertTrue(all("body" not in n for n in self.store.list()))
+        finally:
+            self.store.db.set_authorizer(None)
+        self.assertEqual([n["id"] for n in self.store.list("PRIVATE")], [first["id"]])
+
+    def test_search_matches_canonically_equivalent_unicode_without_changing_content(self):
+        title_hit = self.store.save("", 0, "한글 Café", "")
+        original = unicodedata.normalize("NFD", "한글 Café") + " Straße"
+        body_hit = self.store.save("", 0, "memo", original)
+        for query in ("한글", unicodedata.normalize("NFD", "한글"), "CAFÉ", "CAFE\u0301"):
+            self.assertEqual([n["id"] for n in self.store.list(query)], [body_hit["id"], title_hit["id"]])
+        self.assertEqual([n["id"] for n in self.store.list("STRASSE")], [body_hit["id"]])
+        self.assertEqual(self.store.get(body_hit["id"])["body"], original)
+
+    def test_list_limit_applies_even_if_no_body_matches(self):
+        self.store.db.executemany(
+            "INSERT INTO notes VALUES (?,?,?,?,?,0)",
+            [(f"{i:032x}", "", "", 1, i) for i in range(MAX_NOTES + 1)])
+        for query in ("", "not present"):
+            with self.assertRaisesRegex(NotesError, "limit"):
+                self.store.list(query)
 
     def test_conflicting_windows_do_not_overwrite(self):
         note = self.store.save("", 0, "first", "body")
