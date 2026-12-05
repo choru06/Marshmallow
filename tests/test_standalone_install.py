@@ -107,6 +107,48 @@ class StandaloneInstallTests(unittest.TestCase):
         self.assertEqual(kwinrc.read_text(), "user-owned configuration\n")
         self.assertFalse(self.calls.exists())
 
+    def test_plasma_only_modules_are_not_copied_or_fingerprinted(self):
+        omitted = ("companion-shell/NotificationAction.qml", "companion-shell/ClockWindowState.qml",
+                   "companion-shell/notification-center/open_history.py",
+                   "companion-shell/window-state/ActiveWindowMonitor.qml",
+                   "companion-shell/window-state/qmldir", "companion-shell/window-state/windowstate.py",
+                   "native-notifications/desktop_history.py")
+        retained = ("companion-shell/window-state/WindowStateLogic.js",
+                    "companion-shell/window-state/LICENSE.txt", "companion-shell/PairingPanel.qml",
+                    "companion-shell/pairing/backend/pairctl.py", "companion-shell/NotifyCenter.qml")
+        for name in omitted + retained:
+            self.write(name, "original\n")
+        self.build()
+        self.cli("install", "--apply")
+        self.cli("install", "--standalone", "--apply")
+        for name in omitted:
+            self.assertTrue((self.plasma.bundle / name).is_file(), name)
+            self.assertFalse((self.standalone.bundle / name).exists(), name)
+        for name in retained:
+            self.assertEqual((self.standalone.bundle / name).read_text(), "original\n", name)
+        receipt = self.standalone.receipt.read_bytes()
+        for name in omitted:
+            self.write(name, "changed Plasma source\n")
+        self.cli("update", "--standalone", "--apply")
+        self.assertEqual(self.standalone.receipt.read_bytes(), receipt)
+        self.write(retained[0], "changed shared source\n")
+        self.cli("update", "--standalone", "--apply")
+        self.assertEqual((self.standalone.bundle / retained[0]).read_text(), "changed shared source\n")
+        self.assertNotEqual(self.standalone.receipt.read_bytes(), receipt)
+        self.assertIn("설치됨", self.cli("status", installed=True).stdout)
+        self.cli("remove", "--apply", installed=True)
+        self.assertTrue(self.plasma.bundle.is_dir())
+
+    def test_symlinked_window_state_does_not_escape_bundle_selection(self):
+        self.build()
+        external = self.root / "external-window-state"
+        external.mkdir()
+        (external / "ActiveWindowMonitor.qml").write_text("external")
+        (self.source / "companion-shell/window-state").symlink_to(external, target_is_directory=True)
+        self.cli("install", "--standalone", "--apply", code=1)
+        self.assertFalse(self.standalone.bundle.exists())
+        self.assertEqual((external / "ActiveWindowMonitor.qml").read_text(), "external")
+
     def test_missing_daemon_fails_before_install_or_update_writes(self):
         self.cli("install", "--standalone", "--apply", code=1)
         self.assertFalse(self.data.exists())
