@@ -416,6 +416,22 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(self.window.property("statusText"), "취소했습니다.")
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_material_fallback_respects_accessibility(self):
+        self.load("gallery", appearance_settings={"material": "glass", "graphicsQuality": "detail",
+                  "graphicsOnBattery": True, "decoration": "sparkles"})
+        bg = self.window.property("background")
+        self.assertEqual(bg.property("material"), "glass")
+        self.assertFalse(bg.property("gpuActive"), "software rendering never loads a GPU effect")
+        self.assertFalse(bg.property("localBlurActive"))
+        self.assertTrue(self.host.theme["materialEffectsAllowed"])
+        self.assertTrue(bg.property("finishActive"))
+        self.host._appearance_settings["highContrast"] = True
+        self.assertTrue(self.host.selectTheme("Mint", False, 16, True))
+        QTest.qWait(40)
+        self.assertFalse(bg.property("finishActive"))
+        self.assertFalse(bg.property("gpuActive"))
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_shared_motion_resolver_and_reduced_motion(self):
         self.load("gallery", reduced_motion=False, motion_settings={
             "motionDessert": "jelly", "speed": 0.5, "motionOverrides": {"curve": "spring", "stretch": 1.5}})

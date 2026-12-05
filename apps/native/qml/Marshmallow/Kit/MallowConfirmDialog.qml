@@ -41,7 +41,12 @@ Dialog {
     closePolicy: Popup.CloseOnEscape
     padding: 16
     standardButtons: Dialog.NoButton
-    background: Rectangle {
+    background: MallowMaterialSurface {
+        theme: control.theme
+        material: control.theme.panelMaterial || "milk"
+        effectOpacity: control.theme.panelFxOpacity || 0
+        backdrop: ApplicationWindow.window ? ApplicationWindow.window.background : null
+        allowLocalBlur: true
         color: control.theme.window
         radius: Math.min(control.theme.radius, width / 2, height / 2)
         border.width: 1

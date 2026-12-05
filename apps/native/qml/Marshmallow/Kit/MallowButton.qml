@@ -46,7 +46,13 @@ Button {
         scale: control.paintedScale
         transform: Translate { y: control.paintedY }
     }
-    background: Rectangle {
+    background: MallowMaterialSurface {
+        theme: control.theme
+        material: control.theme.controlMaterial || "milk"
+        effectOpacity: control.theme.controlFxOpacity || 0
+        // Do not alter semantic accent/hover/focus/disabled backgrounds.
+        preserveContentColor: control.primary || !control.enabled || control.down || control.hovered || control.checked || control.visualFocus
+        decorative: false
         radius: Math.min(control.theme.radius, width / 2, height / 2)
         color: control.primary && control.enabled ? control.theme.accent
               : control.down || control.hovered || control.checked ? control.theme.tint : (control.theme.controlSurface || control.theme.card)

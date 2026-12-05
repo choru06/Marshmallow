@@ -5,7 +5,8 @@ import math
 from PySide6.QtCore import QObject, Property, Signal, Slot, QUrl, QTimer, QFileSystemWatcher, Qt
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlApplicationEngine, QJSEngine
-from .core import ROOT, theme_snapshot, shell_preferences, shell_settings_path, contrast
+from .core import (ROOT, theme_snapshot, shell_preferences, shell_settings_path, contrast,
+                   shader_pack_ready, on_battery, material_opacity)
 from .intents import CalculatorSession, Rejected
 
 
@@ -19,6 +20,7 @@ class AppHost(QObject):
         self._motion_settings = dict(motion_settings or {})
         self._appearance_settings = dict(appearance_settings or {})
         self._shell_overrides = None
+        self._shader_ready = shader_pack_ready()
         # Execute only the shipped resolver, never code from a settings file.
         self._motion_engine = QJSEngine(self)
         self._motion_resolver = None
@@ -93,6 +95,30 @@ class AppHost(QObject):
         except (TypeError, ValueError, KeyError, OverflowError):
             pass
 
+    def _apply_material_policy(self, theme):
+        options = self._appearance_settings
+        quality = options.get("graphicsQuality", "balanced")
+        if quality not in ("simple", "balanced", "detail"):
+            quality = "balanced"
+        accessibility = theme["highContrast"] or options.get("reduceTransparency") is True
+        battery = on_battery() and options.get("graphicsOnBattery") is not True
+        effective = "simple" if battery else quality
+        theme.update(berry=theme["accent"], graphicsQuality=quality, effectiveGraphicsQuality=effective,
+                     reduceTransparency=options.get("reduceTransparency") is True,
+                     materialEffectsAllowed=not accessibility and effective != "simple",
+                     gpuMaterialAllowed=not accessibility and effective != "simple" and self._shader_ready,
+                     decoration=options.get("decoration", "none"), effectLayers=options.get("effectLayers", []))
+        for key, default in (("glossStrength", 60), ("textureStrength", 45),
+                             ("decorationStrength", 40), ("effectStrength", 55)):
+            value = options.get(key, default)
+            theme[key] = max(0, min(100, value)) if type(value) in (int, float) and -1e6 <= value <= 1e6 else default
+        # Divide the total compositing allowance between the cached finish,
+        # glass optics and local blur. Text-bearing surfaces use the worst
+        # case of any light/dark overlay, not the nominal fill alone.
+        for surface, key in (("window", "panelFxOpacity"), ("card", "cardFxOpacity"),
+                             ("controlSurface", "controlFxOpacity")):
+            theme[key] = material_opacity(theme[surface], (theme["ink"], theme["muted"]))
+
     def follow_shell(self, path=None, overrides=None):
         """Observe atomic writes without modifying the shell's settings."""
         if self._shell_overrides is not None:
@@ -145,6 +171,7 @@ class AppHost(QObject):
     def _snapshot(self, flavour, dark, radius, reduced_motion):
         theme = theme_snapshot(flavour, dark, radius, reduced_motion)
         self._apply_palette(theme)
+        self._apply_material_policy(theme)
         # A missing/incompatible shared resolver fails to still motion.
         theme.update(motionSpatial=False, motionAvailable=False, pressedScale=1.0,
                      pressDepth=0.0, pressMs=0, releaseMs=0,

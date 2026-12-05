@@ -1,6 +1,7 @@
 """Pure, offline contracts: shared design tokens and bounded calculator."""
 from decimal import Decimal, DecimalException, Context, localcontext
 import json
+import hashlib
 import os
 from datetime import datetime
 from pathlib import Path
@@ -31,6 +32,54 @@ def luminance(color):
 def contrast(a, b):
     x, y = sorted((luminance(a), luminance(b)))
     return (y + 0.05) / (x + 0.05)
+
+
+def shader_pack_ready(directory=None):
+    """Verify the existing compiled edge shader and its source before loading."""
+    directory = ROOT / "companion-shell" / "shaders" if directory is None else Path(directory)
+    try:
+        source = directory / "surface-glass.frag"
+        binary = directory / "surface-glass.frag.qsb"
+        stamp = directory / "surface-glass.frag.qsb.stamp"
+        def digest(path, limit):
+            with path.open("rb") as handle:
+                data = handle.read(limit + 1)
+            if not data or len(data) > limit:
+                raise ValueError("invalid shader size")
+            return hashlib.sha256(data).hexdigest()
+        with stamp.open("r", encoding="ascii") as handle:
+            recorded = handle.read(256).splitlines()
+        return recorded == [digest(source, 256 * 1024) + "  -", digest(binary, 16 * 1024 * 1024) + "  -"]
+    except (OSError, ValueError, UnicodeError):
+        return False
+
+
+def on_battery(power_root=Path("/sys/class/power_supply")):
+    """Unknown status of an existing battery is treated conservatively."""
+    try:
+        for entry in power_root.iterdir():
+            try:
+                if (entry / "type").read_text().strip() != "Battery":
+                    continue
+                if (entry / "status").read_text().strip() not in ("Charging", "Full"):
+                    return True
+            except OSError:
+                return True
+    except OSError:
+        return True
+    return False
+
+
+def material_opacity(surface, inks, limit=0.30):
+    """Conservative bound against arbitrary opaque RGB decoration overlays."""
+    channels = [int(surface[i:i+2], 16) for i in (1, 3, 5)]
+    for step in range(round(limit * 100), -1, -1):
+        alpha = step / 100
+        grounds = ["#" + "".join(f"{round(c * (1-alpha) + pole * alpha):02x}" for c in channels)
+                   for pole in (0, 255)]
+        if all(contrast(ink, ground) >= 4.5 for ink in inks for ground in grounds):
+            return alpha
+    return 0.0
 
 
 def shell_settings_path():
@@ -94,14 +143,16 @@ def shell_preferences(path=None, *, hour=None, system_dark=False, strict=False):
                     "marshmallow", "porcelain", "paper", "honey", "sorbet", "knit", "sticker", "pearl")
     for key, choices in {
         "colorMode": ("palette", "accent", "custom"), "accentMode": ("palette", "custom"),
-        "pressColorMode": ("palette", "custom"), "material": material_ids
+        "pressColorMode": ("palette", "custom"), "material": material_ids,
+        "graphicsQuality": ("simple", "balanced", "detail"),
+        "decoration": ("none", "sparkles", "pearls", "sprinkles", "hearts", "bows", "flowers", "moons", "cherries", "paws")
     }.items():
         if data.get(key) in choices:
             appearance[key] = data[key]
     for key in ("customAccent", "customTint", "customPressColor"):
         if isinstance(data.get(key), str) and HEX.fullmatch(data[key]):
             appearance[key] = data[key]
-    for key in ("customColorsEnabled", "highContrast", "reduceTransparency"):
+    for key in ("customColorsEnabled", "highContrast", "reduceTransparency", "graphicsOnBattery"):
         if type(data.get(key)) is bool:
             appearance[key] = data[key]
     if type(data.get("opacityPercent")) in (int, float) and -1e6 <= data["opacityPercent"] <= 1e6:
@@ -111,6 +162,16 @@ def shell_preferences(path=None, *, hour=None, system_dark=False, strict=False):
             if k in ("panel", "dock", "widget", "control") and v in ("inherit",) + material_ids}
     if type(data.get("textScale")) in (int, float) and -1e6 <= data["textScale"] <= 1e6:
         appearance["textScale"] = max(0.9, min(1.3, data["textScale"]))
+    for key in ("glossStrength", "textureStrength", "decorationStrength", "effectStrength"):
+        value = data.get(key)
+        if type(value) in (int, float) and -1e6 <= value <= 1e6:
+            appearance[key] = round(max(0, min(100, value)))
+    if type(data.get("effectLayers")) is list:
+        layers = []
+        for value in data["effectLayers"][:64]:
+            if value in ("prism", "aurora", "sugar", "bubbles", "stitches", "foil") and value not in layers:
+                layers.append(value)
+        appearance["effectLayers"] = layers[:2]
     result["appearance_settings"] = appearance
     return result
 

@@ -6,6 +6,14 @@ ApplicationWindow {
     required property var host
     readonly property var theme: host.theme
     color: theme.window
+    background: MallowMaterialSurface {
+        theme: window.theme
+        material: theme.panelMaterial || "milk"
+        color: theme.window
+        radius: 0
+        effectOpacity: theme.panelFxOpacity || 0
+        readonly property bool mallowBackdrop: true
+    }
     palette.window: theme.window
     palette.windowText: theme.ink
     palette.base: theme.view

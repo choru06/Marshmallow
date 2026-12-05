@@ -2,7 +2,7 @@ import unittest
 import tempfile
 import json
 from pathlib import Path
-from apps.native.core import calculate, theme_snapshot, FLAVOURS, contrast, shell_preferences
+from apps.native.core import calculate, theme_snapshot, FLAVOURS, contrast, shell_preferences, shader_pack_ready, material_opacity, on_battery
 
 
 class CalculatorTests(unittest.TestCase):
@@ -64,6 +64,40 @@ class ThemeTests(unittest.TestCase):
             self.assertIsNone(shell_preferences(path, strict=True))
             path.write_text('{"speed": NaN}')
             self.assertEqual(shell_preferences(path), {})
+
+    def test_shader_digest_and_material_contrast_policy(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "surface-glass.frag"
+            binary = root / "surface-glass.frag.qsb"
+            stamp = root / "surface-glass.frag.qsb.stamp"
+            source.write_bytes(b"source")
+            binary.write_bytes(b"binary")
+            self.assertFalse(shader_pack_ready(root))
+            stamp.write_text(hashlib.sha256(b"source").hexdigest() + "  -\\n"
+                             + hashlib.sha256(b"binary").hexdigest() + "  -\\n")
+            self.assertTrue(shader_pack_ready(root))
+            binary.write_bytes(b"changed")
+            self.assertFalse(shader_pack_ready(root))
+            battery = root / "BAT0"
+            battery.mkdir()
+            (battery / "type").write_text("Battery")
+            (battery / "status").write_text("Discharging")
+            self.assertTrue(on_battery(root))
+        for flavour in FLAVOURS:
+            for dark in (False, True):
+                t = theme_snapshot(flavour, dark)
+                for role in ("window", "card"):
+                    value = material_opacity(t[role], (t["ink"], t["muted"]))
+                    self.assertGreaterEqual(value, 0)
+                    self.assertLessEqual(value, 0.30)
+                    for pole in (0, 255):
+                        painted = "#" + "".join(f"{round(int(t[role][i:i+2],16)*(1-value)+pole*value):02x}"
+                                                for i in (1,3,5))
+                        if value:
+                            self.assertGreaterEqual(contrast(t["ink"], painted), 4.5)
+                            self.assertGreaterEqual(contrast(t["muted"], painted), 4.5)
 
     def test_all_palettes(self):
         for flavour in FLAVOURS:
