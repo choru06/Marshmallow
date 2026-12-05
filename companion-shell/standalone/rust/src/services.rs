@@ -114,7 +114,10 @@ fn brightness_percent(current: u32, max: u32) -> Option<u32> {
     Some(((u64::from(current.min(max)) * 100 + u64::from(max) / 2) / u64::from(max)) as u32)
 }
 fn brightness_raw(percent: u32, max: u32) -> u32 {
-    ((u64::from(percent.min(100)) * u64::from(max) + 50) / 100) as u32
+    let raw = ((u64::from(percent.min(100)) * u64::from(max) + 50) / 100) as u32;
+    // Rounding must not turn a non-zero request into 0 (panel off) on coarse
+    // backlights such as max_brightness=10.
+    if percent > 0 && max > 0 { raw.max(1) } else { raw }
 }
 fn read_backlight(root: &Path) -> Option<Backlight> {
     let mut candidates = Vec::new();
@@ -905,6 +908,12 @@ mod tests {
         assert_eq!(brightness_percent(1, 0), None);
         assert_eq!(brightness_raw(150, 200), 200);
         assert_eq!(brightness_raw(50, 255), 128);
+        assert_eq!(brightness_raw(0, 10), 0, "an explicit zero still turns the panel off");
+        // A coarse panel (max 10) must not go dark for a small non-zero request.
+        assert_eq!(brightness_raw(1, 10), 1);
+        assert_eq!(brightness_raw(4, 10), 1);
+        assert_eq!(brightness_raw(1, 7), 1);
+        assert_eq!(brightness_raw(1, 0), 0);
         let root = std::env::temp_dir().join(format!("marshmallow-backlight-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("device")).unwrap();
