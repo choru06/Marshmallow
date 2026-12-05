@@ -9,6 +9,7 @@ MallowWindow {
     width: 840
     height: 620
     property var entries: []
+    property string listError: ""
     property bool trashView: false
     property bool selected: false
     property string noteId: ""
@@ -26,10 +27,28 @@ MallowWindow {
     readonly property bool dirty: selected && !noteTrashed &&
         (composing || titleField.text !== originalTitle || editor.text !== originalBody)
 
+    // Coalesce rapid committed edits; direct navigation, save and clear
+    // still refresh immediately and cancel any queued search.
+    Timer {
+        id: searchDelay
+        interval: 180
+        onTriggered: root.refresh()
+    }
     function refresh() {
+        searchDelay.stop()
         const result = host.listNotes(searchField.text, trashView)
-        if (result.ok) entries = result.value
-        else statusText = result.error
+        if (result.ok) {
+            entries = result.value
+            listError = ""
+        } else {
+            entries = []
+            listError = result.error
+        }
+    }
+    function clearSearch() {
+        searchField.clear()
+        refresh()
+        searchField.forceActiveFocus()
     }
     function fill(note) {
         navigating = true
@@ -292,15 +311,39 @@ MallowWindow {
                             MallowTabButton { theme: root.theme; text: qsTr("메모"); objectName: "notesTab" }
                             MallowTabButton { theme: root.theme; text: qsTr("휴지통"); objectName: "trashTab" }
                         }
-                        MallowField {
-                            id: searchField
-                            theme: root.theme
-                            placeholderText: qsTr("메모 검색")
-                            Accessible.name: qsTr("메모 검색")
-                            objectName: "noteSearch"
-                            maximumLength: 120
+                        RowLayout {
                             Layout.fillWidth: true
-                            onTextEdited: root.refresh()
+                            spacing: 8
+                            MallowField {
+                                id: searchField
+                                theme: root.theme
+                                placeholderText: qsTr("메모 검색")
+                                Accessible.name: qsTr("메모 검색")
+                                objectName: "noteSearch"
+                                maximumLength: 120
+                                Layout.fillWidth: true
+                                onTextEdited: {
+                                    if (text.length === 0) root.refresh()
+                                    else searchDelay.restart()
+                                }
+                                onAccepted: if (!inputMethodComposing) root.refresh()
+                                Keys.onEscapePressed: event => {
+                                    if (inputMethodComposing || text.length === 0) {
+                                        event.accepted = false
+                                        return
+                                    }
+                                    root.clearSearch()
+                                    event.accepted = true
+                                }
+                            }
+                            MallowButton {
+                                theme: root.theme
+                                objectName: "clearNoteSearch"
+                                text: qsTr("지우기")
+                                Accessible.name: qsTr("검색어 지우기")
+                                visible: searchField.text.length > 0
+                                onClicked: root.clearSearch()
+                            }
                         }
                         ListView {
                             id: list
@@ -310,6 +353,8 @@ MallowWindow {
                             clip: true
                             spacing: 4
                             model: root.entries
+                            // Results belong to the previous query until refresh.
+                            enabled: !searchDelay.running
                             ScrollBar.vertical: ScrollBar {}
                             delegate: MallowButton {
                                 id: entry
@@ -350,8 +395,12 @@ MallowWindow {
                         MallowLabel {
                             theme: root.theme
                             Layout.fillWidth: true
-                            visible: root.entries.length === 0
-                            text: root.trashView ? qsTr("휴지통이 비어 있습니다.") : qsTr("메모가 없습니다.")
+                            objectName: "notesListStatus"
+                            visible: searchDelay.running || root.listError.length > 0 || root.entries.length === 0
+                            text: searchDelay.running ? qsTr("검색 중…")
+                                  : root.listError.length > 0 ? root.listError
+                                  : searchField.text.length > 0 ? qsTr("검색 결과가 없습니다.")
+                                  : root.trashView ? qsTr("휴지통이 비어 있습니다.") : qsTr("메모가 없습니다.")
                         }
                         // An unsaved new note has no list row to return through.
                         MallowButton {
