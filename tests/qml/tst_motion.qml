@@ -628,7 +628,7 @@ Item {
             const fixed = Motion.resolve({motionOverrides: {gestureVelocityTiming: 0}}, "sheet");
             compare(Motion.gestureDuration(fixed, 60, 0, -4000, 300, "settle"), 300);
             const fadeOnly = style(config({fades: false, motionOverrides: {entryStyle: "fade", exitStyle: "fade"}}), "sheet");
-            compare(fadeOnly.duration("exit"), 0);
+            verify(fadeOnly.duration("exit") > 0, "legacy fade style retains spatial motion even without fades");
             verify(fadeOnly.gesturePlan(20, 240, 500, "exit").duration > 0);
         }
         function test_shared_element_geometry_has_exact_bounded_endpoints() {
@@ -1192,7 +1192,7 @@ Item {
             theme.setMotionOption("stretch", 0);
             settle(theme);
             compare(motion.pressedScale, 1);
-            compare(motion.entryScale, 1);
+            verify(motion.entryScale < 1, "structural scale has a minimum even when press stretch is zero");
             theme.setMotionOption("elasticity", 2);
             settle(theme);
             theme.setMotionOption("damping", 0);
@@ -1259,6 +1259,30 @@ Item {
             }
         }
 
+        function test_hig_structural_recipe_geometry_and_accessibility() {
+            for (const channel of Motion.channels) {
+                for (const entry of ["rise", "slide", "zoom", "fade"]) {
+                    for (const exit of ["sink", "slide", "shrink", "fade"]) {
+                        const settings = {motionDistance: 12, motionStrength: 1,
+                            motionOverrides: {entryStyle: entry, exitStyle: exit, stretch: 0}};
+                        const normal = Motion.resolve(settings, channel);
+                        verify(normal.entryScale < 1 && normal.exitScale < 1);
+                        verify(Math.abs(normal.entryX) + Math.abs(normal.entryY) > 0);
+                        verify(Math.abs(normal.exitX) + Math.abs(normal.exitY) > 0);
+                        const reduced = Motion.resolve(Object.assign({}, settings, {reducedMotion: true}), channel);
+                        compare([reduced.entryX, reduced.entryY, reduced.exitX, reduced.exitY], [0, 0, 0, 0]);
+                        compare([reduced.entryScale, reduced.exitScale], [1, 1]);
+                        const still = Motion.resolve(Object.assign({}, settings, {motionDistance: 0}), channel);
+                        compare(still.spatial, false);
+                        compare(still.fade, false);
+                        const disabled = Motion.resolve(Object.assign({}, settings, {animationsEnabled: false}), channel);
+                        compare(disabled.spatial, false);
+                        compare(disabled.fade, false);
+                    }
+                }
+            }
+        }
+
         function test_entry_exit_styles_and_stagger_are_bounded() {
             const theme = config();
             const motion = style(theme, "launcher");
@@ -1269,12 +1293,12 @@ Item {
             theme.setMotionOption("entryStyle", "zoom");
             settle(theme);
             compare(motion.entryX, 0);
-            compare(motion.entryY, 0);
+            verify(motion.entryY > 0, "zoom still has a short spatial path");
             verify(motion.entryScale < 1);
             theme.setMotionOption("exitStyle", "shrink");
             settle(theme);
             compare(motion.exitX, 0);
-            compare(motion.exitY, 0);
+            verify(motion.exitY > 0, "shrink still has a short spatial path");
             verify(motion.exitScale < 1);
             theme.setMotionOption("entryStyle", "fade");
             settle(theme);
@@ -1282,13 +1306,13 @@ Item {
             settle(theme);
             theme.setMotionOption("launcherFactor", 2);
             settle(theme);
-            compare(motion.entryScale, 1);
+            verify(motion.entryScale < 1);
             compare(motion.entryX, 0);
-            compare(motion.entryY, 0);
-            compare(motion.duration("enter"), motion.duration("fade"));
+            verify(motion.entryY > 0);
+            verify(motion.duration("enter") > 0);
             theme.setOption("fades", false);
             settle(theme);
-            compare(motion.duration("enter"), 0, "fade-only style without fading finishes immediately");
+            verify(motion.duration("enter") > 0, "minimal spatial style does not depend on fading");
             theme.setOption("fades", true);
             settle(theme);
             theme.setMotionOption("stagger", 60);
@@ -1369,7 +1393,7 @@ Item {
             legacyTheme.travel = 0;
             compare(motion.spatial, false);
             compare(motion.entryY, 0);
-            compare(motion.duration("enter"), 60);
+            compare(motion.duration("enter"), 0, "zero geometry is immediate, not dry-fade");
             legacyTheme.motionEnabled = false;
             compare(motion.duration("enter"), 0);
             compare(motion.entryOpacity, 1);
