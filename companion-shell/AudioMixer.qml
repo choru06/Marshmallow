@@ -109,8 +109,9 @@ Group {
                         heading: true
                         Layout.minimumWidth: 0
                         text: entry.appName
-                        maximumLineCount: 2
-                        wrapMode: Text.WrapAnywhere
+                        maximumLineCount: 1
+                        wrapMode: Text.NoWrap
+                        Accessible.name: entry.appName
                         elide: Text.ElideRight
                         Accessible.role: Accessible.StaticText
                     }
@@ -118,7 +119,9 @@ Group {
                         id: muteButton
                         objectName: "appMute_" + entry.streamToken
                         theme: mixer.theme
-                        Layout.maximumWidth: Math.max(48, headingRow.width * 0.56)
+                        Layout.minimumWidth: 48
+                        Layout.preferredWidth: 112
+                        Layout.maximumWidth: 112
                         baseHeight: 48
                         plain: !entry.muted
                         accent: entry.muted
