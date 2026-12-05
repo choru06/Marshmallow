@@ -1,0 +1,326 @@
+// SPDX-License-Identifier: MIT
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import "StandaloneLogic.js" as Logic
+import "../weather/WeatherLogic.js" as WeatherLogic
+import ".." as Shell
+
+// One output's lock screen: the Marshmallow lock design (palette artwork,
+// clock, date, an optional weather line) and the password prompt. The same
+// item is the settings preview, where nothing is authenticated.
+//
+// Privacy: this surface reads only the clock, the shared weather reading and
+// the palette. Notifications, media titles and window titles are never
+// passed in, so they cannot appear here.
+FocusScope {
+    id: surface
+    objectName: "lockSurface"
+    required property var theme
+    property var weather: null
+    // LockScreenController, or null in the preview.
+    property var controller: null
+    property bool preview: false
+    // Only the output that should take the keyboard first asks for focus.
+    property bool primary: true
+    property string userName: ""
+    readonly property alias field: passwordField
+    readonly property bool portrait: height > width
+    readonly property bool motionAllowed: !!theme && theme.animationsEnabled !== false && theme.reducedMotion !== true
+    property bool showPassword: false
+    // Best effort: Qt reports no Caps Lock state, so it is inferred from
+    // letters typed with or without Shift.
+    property bool capsLockLikely: false
+    property string previewMessage: ""
+    property date now: new Date()
+
+    readonly property string message: preview ? previewMessage
+        : !controller ? ""
+        : controller.waiting ? "잠시 뒤 다시 시도할 수 있습니다 · " + controller.retrySeconds + "초"
+        : controller.message
+    readonly property bool messageIsError: !preview && !!controller && (controller.messageIsError || controller.waiting)
+    readonly property bool inputEnabled: preview || (!!controller && controller.canSubmit)
+    readonly property bool useArtwork: !!theme && theme.isDark !== true && theme.colorMode === "palette"
+        && ["Strawberry", "Cream", "Lavender", "Mint"].includes(theme.flavour)
+    readonly property string weatherLine: {
+        const data = weather && weather.dataValid ? weather.data : null;
+        if (!data) return "";
+        return Logic.lockWeatherSummary(data, WeatherLogic.conditionLabel(data.code),
+            WeatherLogic.temperatureText(data.temperature, theme && theme.weatherUnits ? theme.weatherUnits : "celsius"));
+    }
+
+    Accessible.role: Accessible.Pane
+    Accessible.name: preview ? "잠금 화면 미리 보기" : "잠금 화면"
+    focus: primary
+
+    function submit() {
+        if (preview) {
+            passwordField.text = "";
+            previewMessage = "미리 보기에서는 비밀번호를 확인하지 않습니다.";
+            return;
+        }
+        if (controller) controller.submit(passwordField);
+    }
+    function clear() {
+        showPassword = false;
+        if (preview) {
+            passwordField.text = "";
+            previewMessage = "";
+        } else if (controller) controller.clearField(passwordField);
+    }
+    function noteKey(event) {
+        if (event.key === Qt.Key_CapsLock) {
+            capsLockLikely = !capsLockLikely;
+            return;
+        }
+        const text = event.text || "";
+        if (text.length !== 1 || text.toLowerCase() === text.toUpperCase()) return;
+        const shift = (event.modifiers & Qt.ShiftModifier) !== 0;
+        capsLockLikely = (text === text.toUpperCase()) !== shift;
+    }
+
+    Timer {
+        interval: 1000
+        repeat: true
+        running: surface.visible
+        triggeredOnStart: true
+        onTriggered: surface.now = new Date()
+    }
+    Connections {
+        target: surface.controller
+        function onAttemptChanged() {
+            surface.showPassword = false;
+            if (surface.primary || passwordField.activeFocus) passwordField.forceActiveFocus();
+            if (surface.controller.messageIsError && surface.motionAllowed) shake.restart();
+        }
+    }
+
+    // ---- background ------------------------------------------------------
+    Rectangle { anchors.fill: parent; color: surface.theme.paper }
+    Image {
+        objectName: "lockArtwork"
+        anchors.fill: parent
+        visible: surface.useArtwork && status === Image.Ready
+        source: surface.useArtwork ? Qt.resolvedUrl("../../art/" + surface.theme.flavour
+                                                    + (surface.portrait ? "-Portrait.svg" : "-Landscape.svg")) : ""
+        sourceSize.width: Math.max(1, Math.ceil(Math.max(width, height * (surface.portrait ? 0.625 : 1.6))))
+        fillMode: Image.PreserveAspectCrop
+        horizontalAlignment: Image.AlignRight
+        verticalAlignment: Image.AlignBottom
+        asynchronous: true
+        cache: false
+        Accessible.ignored: true
+    }
+    // Custom colours and dark palettes: the palette-drawn standalone artwork.
+    Loader {
+        anchors.fill: parent
+        active: !surface.useArtwork
+        sourceComponent: NativeWallpaper {
+            theme: surface.theme
+            mode: "theme"
+            preview: surface.preview
+            presentationActive: surface.visible
+        }
+    }
+
+    // ---- clock -----------------------------------------------------------
+    ColumnLayout {
+        id: clockColumn
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.top: parent.top
+        anchors.topMargin: Math.round(surface.height * (surface.portrait ? 0.12 : 0.10))
+        width: Math.min(parent.width - 32, 720)
+        spacing: 4
+        Text {
+            objectName: "lockClock"
+            Layout.fillWidth: true
+            horizontalAlignment: Text.AlignHCenter
+            textFormat: Text.PlainText
+            text: Qt.locale("ko_KR").toString(surface.now, Logic.lockClockFormat(surface.theme.widgetClockFormat))
+            color: surface.theme.ink
+            font.family: surface.theme.fontFamily
+            font.weight: Font.Bold
+            font.pixelSize: Math.round(Math.max(48, Math.min(120, Math.min(surface.width, surface.height) * (surface.preview ? 0.16 : 0.11))))
+            Accessible.role: Accessible.StaticText
+            Accessible.name: text
+        }
+        Text {
+            objectName: "lockDate"
+            Layout.fillWidth: true
+            horizontalAlignment: Text.AlignHCenter
+            textFormat: Text.PlainText
+            text: Qt.locale("ko_KR").toString(surface.now, "yyyy년 M월 d일 dddd")
+            color: surface.theme.ink
+            font.family: surface.theme.fontFamily
+            font.weight: Font.DemiBold
+            font.pixelSize: surface.preview ? surface.theme.typeScale.body : Math.round(surface.theme.typeScale.section * 1.2)
+            Accessible.role: Accessible.StaticText
+            Accessible.name: text
+        }
+        Text {
+            objectName: "lockWeather"
+            Layout.fillWidth: true
+            visible: text !== ""
+            horizontalAlignment: Text.AlignHCenter
+            textFormat: Text.PlainText
+            text: surface.weatherLine
+            color: surface.theme.secondary
+            font.family: surface.theme.fontFamily
+            font.pixelSize: surface.preview ? surface.theme.typeScale.caption : surface.theme.typeScale.body
+            Accessible.role: Accessible.StaticText
+            Accessible.name: "날씨 " + text
+        }
+    }
+
+    // ---- prompt ----------------------------------------------------------
+    Rectangle {
+        id: promptCard
+        objectName: "lockPrompt"
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: Math.round(surface.height * (surface.portrait ? 0.52 : 0.48))
+        width: Math.min(surface.width - 32, 420)
+        implicitHeight: promptColumn.implicitHeight + 32
+        height: implicitHeight
+        radius: surface.theme.radius + 8
+        color: Qt.rgba(surface.theme.card.r, surface.theme.card.g, surface.theme.card.b, 0.86)
+        border.width: 1
+        border.color: Qt.rgba(surface.theme.berry.r, surface.theme.berry.g, surface.theme.berry.b, 0.18)
+        transform: Translate { id: shakeOffset }
+        SequentialAnimation {
+            id: shake
+            NumberAnimation { target: shakeOffset; property: "x"; to: -10; duration: 60; easing.type: Easing.OutQuad }
+            NumberAnimation { target: shakeOffset; property: "x"; to: 8; duration: 90; easing.type: Easing.InOutQuad }
+            NumberAnimation { target: shakeOffset; property: "x"; to: 0; duration: 140; easing.type: Easing.OutBack }
+        }
+
+        ColumnLayout {
+            id: promptColumn
+            anchors.fill: parent
+            anchors.margins: 16
+            spacing: 10
+            Text {
+                objectName: "lockUser"
+                Layout.fillWidth: true
+                visible: text !== ""
+                horizontalAlignment: Text.AlignHCenter
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                text: surface.userName
+                color: surface.theme.ink
+                font.family: surface.theme.fontFamily
+                font.weight: Font.DemiBold
+                font.pixelSize: surface.theme.typeScale.body
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 6
+                TextField {
+                    id: passwordField
+                    objectName: "lockPasswordField"
+                    Layout.fillWidth: true
+                    implicitHeight: 52
+                    padding: 14
+                    focus: true
+                    maximumLength: 512
+                    echoMode: surface.showPassword ? TextInput.Normal : TextInput.Password
+                    passwordCharacter: "●"
+                    inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
+                    readOnly: !surface.inputEnabled
+                    placeholderText: surface.controller && surface.controller.secondaryPrompt ? "답변" : "비밀번호"
+                    color: surface.theme.ink
+                    placeholderTextColor: surface.theme.secondary
+                    selectionColor: surface.theme.berry
+                    selectedTextColor: surface.theme.paper
+                    font.family: surface.theme.fontFamily
+                    font.pixelSize: surface.theme.typeScale.body
+                    Accessible.name: surface.controller && surface.controller.secondaryPrompt ? surface.message : "비밀번호"
+                    onAccepted: surface.submit()
+                    Keys.onEscapePressed: surface.clear()
+                    Keys.onPressed: event => surface.noteKey(event)
+                    background: Rectangle {
+                        radius: 14
+                        color: surface.theme.paper
+                        border.color: passwordField.activeFocus ? surface.theme.berry : (surface.theme.stroke || surface.theme.tint)
+                        border.width: passwordField.activeFocus ? 2 : 1
+                    }
+                }
+                Shell.TouchButton {
+                    objectName: "lockTogglePassword"
+                    theme: surface.theme
+                    plain: true
+                    baseHeight: 52
+                    curve: 14
+                    text: surface.showPassword ? "숨김" : "보기"
+                    label: surface.showPassword ? "비밀번호 숨기기" : "비밀번호 보기"
+                    focusPolicy: Qt.TabFocus
+                    onClicked: {
+                        surface.showPassword = !surface.showPassword;
+                        passwordField.forceActiveFocus();
+                    }
+                }
+                Shell.TouchButton {
+                    objectName: "lockSubmit"
+                    theme: surface.theme
+                    accent: true
+                    baseHeight: 52
+                    curve: 14
+                    symbol: "next"
+                    label: "잠금 해제"
+                    enabled: surface.inputEnabled
+                    focusPolicy: Qt.TabFocus
+                    onClicked: surface.submit()
+                }
+            }
+            Text {
+                objectName: "lockCapsLock"
+                Layout.fillWidth: true
+                visible: surface.capsLockLikely && passwordField.activeFocus
+                horizontalAlignment: Text.AlignHCenter
+                textFormat: Text.PlainText
+                text: "Caps Lock이 켜져 있는 것 같습니다."
+                color: surface.theme.berry
+                font.family: surface.theme.fontFamily
+                font.pixelSize: surface.theme.typeScale.caption + 1
+            }
+            Text {
+                objectName: "lockMessage"
+                Layout.fillWidth: true
+                visible: text !== ""
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                text: surface.message
+                color: surface.messageIsError ? surface.theme.berry : surface.theme.secondary
+                font.family: surface.theme.fontFamily
+                font.pixelSize: surface.theme.typeScale.caption + 1
+                Accessible.role: surface.messageIsError ? Accessible.AlertMessage : Accessible.StaticText
+                Accessible.name: text
+            }
+        }
+    }
+
+    // Typing anywhere goes to the password field; Escape clears it.
+    Keys.onPressed: event => {
+        if (event.key === Qt.Key_Escape) {
+            surface.clear();
+            event.accepted = true;
+            return;
+        }
+        const text = event.text || "";
+        if (!passwordField.activeFocus && text.length > 0 && text.charCodeAt(0) >= 0x20 && text.charCodeAt(0) !== 0x7f) {
+            surface.noteKey(event);
+            passwordField.forceActiveFocus();
+            if (!passwordField.readOnly) passwordField.insert(passwordField.cursorPosition, text);
+            event.accepted = true;
+        } else if (!passwordField.activeFocus && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
+            passwordField.forceActiveFocus();
+            surface.submit();
+            event.accepted = true;
+        }
+    }
+    // A tap on the background hands the keyboard back to the field.
+    TapHandler {
+        onTapped: passwordField.forceActiveFocus()
+    }
+}

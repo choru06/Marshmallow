@@ -164,6 +164,10 @@ test('settings namespace is explicit and never exposes executable actions', () =
     assert.equal(logic.settingMatches('backup', {})[0].section, 'profiles');
     assert.equal(logic.settingMatches('capture', {}).length, 0);
     assert.equal(logic.settingMatches('capture', {captureReady:true})[0].id, 'capture');
+    // Night light exists only where the standalone session can apply it.
+    assert.equal(logic.settingMatches('야간 모드', {}).length, 0);
+    assert.equal(logic.settingMatches('야간 모드', {nightLight:true})[0].page, 'nightlight');
+    assert.equal(logic.settingMatches('blue light', {nightLight:true})[0].id, 'night-light');
     assert.equal(logic.settingMatches('globalThis.process.exit()', {}).length, 0);
     assert.equal(logic.settingMatches('', {}).length, 10);
     for (const entry of logic.settingPages) {

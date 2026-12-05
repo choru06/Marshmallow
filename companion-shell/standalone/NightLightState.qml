@@ -1,0 +1,336 @@
+// SPDX-License-Identifier: MIT
+pragma ComponentBehavior: Bound
+import QtQuick
+import Quickshell
+import Quickshell.Io
+import "NightLightLogic.js" as Logic
+
+// One night light for every output of the standalone session. The colour
+// temperature itself belongs to a compositor-side helper (hyprsunset on
+// Hyprland, gammastep or wlsunset on wlroots-style compositors); this only
+// decides what it should be, starts and stops that helper, and reports
+// honestly when none is installed. Plasma and KWin keep their own night colour.
+//
+// The helper holds the filter while it runs; ending it gives the display back,
+// so the shell leaves the screen neutral when it exits.
+Scope {
+    id: night
+    property var theme: null
+    property bool standalone: Quickshell.env("MARSHMALLOW_STANDALONE") === "1"
+    property string compositor: Quickshell.env("MARSHMALLOW_COMPOSITOR") || ""
+    property var programs: ({hyprsunset: "hyprsunset", hyprctl: "hyprctl", gammastep: "gammastep", wlsunset: "wlsunset"})
+    property bool autoProbe: true
+    property real rampMinutes: Logic.defaultRampMinutes
+    // Milliseconds since the epoch; refreshed by the timer below.
+    property double now: Date.now()
+
+    // ---- What should happen --------------------------------------------------
+    // undefined while probing, null when the probe failed, else {role: bool}.
+    property var installed: undefined
+    readonly property var choice: Logic.chooseBackend(compositor, installed, standalone)
+    readonly property bool hidden: choice.hidden
+    readonly property bool supported: choice.supported
+    readonly property string backend: choice.backend
+    readonly property var settings: Logic.settingsFrom(theme ? {
+        nightLightEnabled: theme.nightLightEnabled, nightLightSchedule: theme.nightLightSchedule,
+        nightLightTemperature: theme.nightLightTemperature, nightLightStartMinute: theme.nightLightStartMinute,
+        nightLightEndMinute: theme.nightLightEndMinute, weatherLocationName: theme.weatherLocationName,
+        weatherLatitude: theme.weatherLatitude, weatherLongitude: theme.weatherLongitude} : {})
+    onSettingsChanged: now = Date.now()
+    // A tap in the control centre, kept only until the schedule's next edge.
+    // Runtime only: a restarted shell follows the saved settings and schedule.
+    property var override: null
+    readonly property string scheduleKey: [settings.schedule, settings.startMinute, settings.endMinute,
+        settings.location ? settings.location.latitude + "," + settings.location.longitude : ""].join("|")
+    onScheduleKeyChanged: override = null
+    readonly property var plan: Logic.evaluate(settings, now, override, rampMinutes)
+    // hyprctl failed against our own helper: change values by restarting it.
+    property bool controlBroken: false
+    readonly property bool liveAdjust: choice.liveAdjust && !controlBroken
+    readonly property int desired: supported ? Logic.commandTemperature(plan, liveAdjust, settings.temperature) : 0
+    onDesiredChanged: Qt.callLater(reconcile)
+    onSupportedChanged: Qt.callLater(reconcile)
+
+    // ---- What is happening -----------------------------------------------------
+    // "off", "starting", "on" or "failed" (gave up after bounded restarts).
+    property string phase: "off"
+    property string message: ""
+    // Kelvin believed to be on screen; 0 is neutral.
+    property int applied: 0
+    // A hyprsunset someone else started (reached over hyprctl), not ours.
+    property bool external: false
+    property bool attachTried: false
+    property int failures: 0
+    property bool gaveUp: false
+    property bool destroying: false
+
+    // What the tile shows: the filter the schedule or a tap asks for.
+    readonly property bool on: supported && plan.wanted
+    readonly property string statusText: hidden ? ""
+        : choice.pending ? "확인 중…"
+        : !supported ? "도우미 없음"
+        : phase === "failed" ? "도우미 오류"
+        : Logic.statusText(plan, settings, now)
+    readonly property string detailText: !supported ? choice.message : message
+
+    // The tile's tap. Returns "settings" when the settings page should open.
+    function toggle() {
+        if (hidden) return "";
+        if (!supported || phase === "failed") return "settings";
+        const stamp = Date.now();
+        const action = Logic.toggleAction(settings, plan, stamp);
+        if (action.openSettings) return "settings";
+        if (action.options && (!theme || typeof theme.setOptions !== "function" || !theme.setOptions(action.options)))
+            return "";
+        override = action.override;
+        now = stamp;
+        return "";
+    }
+    function retry() {
+        gaveUp = false;
+        failures = 0;
+        controlBroken = false;
+        attachTried = false;
+        message = "";
+        if (phase === "failed") phase = applied ? "on" : "off";
+        if (installed === null || (!supported && !choice.pending && !hidden)) probe();
+        else reconcile();
+    }
+
+    // ---- Probe -------------------------------------------------------------------
+    function probe() {
+        if (!standalone || compositor === "kwin") return false;
+        const command = Logic.probeCommand(programs);
+        if (!command) { installed = null; return false; }
+        installed = undefined;
+        prober.running = false;
+        prober.command = command;
+        prober.running = true;
+        probeDeadline.restart();
+        return true;
+    }
+    function finishProbe(text) {
+        probeDeadline.stop();
+        const found = Logic.parseProbe(text);
+        installed = found ? found : null;
+    }
+    Process {
+        id: prober
+        objectName: "nightLightProbe"
+        stdout: StdioCollector { onStreamFinished: night.finishProbe(text) }
+    }
+    Timer {
+        id: probeDeadline
+        interval: 8000
+        onTriggered: if (night.installed === undefined) { prober.running = false; night.installed = null; }
+    }
+    Component.onCompleted: if (autoProbe && standalone && compositor !== "kwin") probe()
+
+    // ---- Reconcile ---------------------------------------------------------------
+    property int helperTemperature: 0
+    property bool helperReady: false
+    property bool helperStopping: false
+    property double helperStarted: 0
+    function reconcile() {
+        if (destroying) return;
+        if (!supported) {
+            if (helper.running && !helperStopping) stopHelper();
+            else if (!helper.running && external && applied !== 0 && !control.running) runControl(0, "set");
+            return;
+        }
+        if (gaveUp || retryTimer.running || control.running || helperStopping) return;
+        const want = desired;
+        if (want === 0) {
+            attachTried = false;
+            if (helper.running) { stopHelper(); return; }
+            if (external && applied !== 0) { runControl(0, "set"); return; }
+            applied = 0;
+            phase = "off";
+            return;
+        }
+        if (helper.running && !helperReady) return;
+        if (backend === "hyprsunset" && liveAdjust) {
+            if (helper.running || external) {
+                if (applied !== want) runControl(want, "set");
+                return;
+            }
+            // An already running hyprsunset (exec-once, or one left by an
+            // earlier shell) is used as it is: never a second instance.
+            if (!attachTried) {
+                attachTried = true;
+                runControl(want, "attach");
+                return;
+            }
+            startHelper(want);
+            return;
+        }
+        if (helper.running) {
+            if (helperTemperature !== want) stopHelper();
+            return;
+        }
+        startHelper(want);
+    }
+
+    // ---- hyprctl ------------------------------------------------------------------
+    function runControl(kelvin, purpose) {
+        const command = Logic.hyprctlCommand(programs.hyprctl, kelvin);
+        if (!command) return false;
+        control.purpose = purpose;
+        control.kelvin = kelvin;
+        control.exitCode = -1;
+        control.command = command;
+        control.running = true;
+        controlDeadline.restart();
+        if (kelvin !== 0 && phase !== "on") phase = "starting";
+        return true;
+    }
+    function finishControl() {
+        if (control.running || control.purpose === "") return;
+        controlDeadline.stop();
+        const ok = control.exitCode === 0;
+        const purpose = control.purpose;
+        const kelvin = control.kelvin;
+        control.purpose = "";
+        if (ok) {
+            if (!helper.running) external = true;
+            applied = kelvin;
+            phase = kelvin ? "on" : "off";
+            if (!gaveUp) message = "";
+        } else if (helper.running) {
+            // Our helper runs but does not answer: fall back to restarts.
+            controlBroken = true;
+        } else if (purpose !== "attach") {
+            // The other hyprsunset went away; its filter went with it.
+            external = false;
+            applied = 0;
+            attachTried = false;
+        }
+        Qt.callLater(reconcile);
+    }
+    Process {
+        id: control
+        objectName: "nightLightControl"
+        property string purpose: ""
+        property int kelvin: 0
+        property int exitCode: -1
+        onExited: (exitCode, exitStatus) => control.exitCode = exitStatus === 0 ? exitCode : -1
+        onRunningChanged: if (!running) Qt.callLater(night.finishControl)
+    }
+    Timer {
+        id: controlDeadline
+        interval: 5000
+        onTriggered: if (control.running) control.signal(9)
+    }
+
+    // ---- Helper process ---------------------------------------------------------------
+    function startHelper(kelvin) {
+        const command = Logic.helperCommand(backend, programs[backend], kelvin);
+        if (!command) {
+            giveUp("야간 모드 도우미 실행 명령을 만들 수 없습니다. 프로그램 경로를 확인하세요.");
+            return;
+        }
+        helperTemperature = kelvin;
+        helperReady = false;
+        helperStopping = false;
+        helperStarted = Date.now();
+        phase = "starting";
+        helper.command = command;
+        helper.running = true;
+        settle.restart();
+    }
+    function stopHelper() {
+        if (!helper.running) return;
+        helperStopping = true;
+        settle.stop();
+        helper.signal(15);
+        stopDeadline.restart();
+    }
+    function helperExited() {
+        if (helper.running) return;
+        settle.stop();
+        stopDeadline.stop();
+        helperReady = false;
+        // The compositor resets gamma/CTM when the helper's client goes away.
+        applied = 0;
+        const expected = helperStopping;
+        helperStopping = false;
+        if (destroying) return;
+        if (expected || desired === 0) {
+            if (desired === 0) phase = "off";
+            Qt.callLater(reconcile);
+            return;
+        }
+        // Unexpected: restart a few times with growing pauses, then stop visibly.
+        failures = Date.now() - helperStarted > 30000 ? 1 : failures + 1;
+        if (failures > Logic.maxRestarts) {
+            giveUp("야간 모드 도우미(" + backend + ")가 계속 종료되어 멈췄습니다. 설치 상태와 컴포지터 지원을 확인한 뒤 다시 시도하세요.");
+            return;
+        }
+        phase = "starting";
+        message = "야간 모드 도우미가 종료되어 다시 시작합니다…";
+        retryTimer.interval = Logic.restartDelay(failures);
+        retryTimer.restart();
+    }
+    function giveUp(text) {
+        gaveUp = true;
+        retryTimer.stop();
+        phase = "failed";
+        message = text;
+    }
+    Process {
+        id: helper
+        objectName: "nightLightHelper"
+        onRunningChanged: if (!running) Qt.callLater(night.helperExited)
+    }
+    // A helper that stays up this long has taken the display.
+    Timer {
+        id: settle
+        interval: 1500
+        onTriggered: {
+            if (!helper.running) return;
+            night.helperReady = true;
+            night.applied = night.helperTemperature;
+            night.phase = "on";
+            if (!night.gaveUp) night.message = "";
+            night.reconcile();
+        }
+    }
+    Timer {
+        id: stopDeadline
+        interval: 2000
+        onTriggered: if (helper.running) helper.signal(9)
+    }
+    Timer {
+        id: retryTimer
+        objectName: "nightLightRetry"
+        onTriggered: night.reconcile()
+    }
+    // ---- Clock -------------------------------------------------------------------------
+    Timer {
+        objectName: "nightLightClock"
+        interval: night.plan.ramping ? 10000 : 30000
+        repeat: true
+        running: night.supported && (night.settings.enabled || night.applied !== 0)
+        onTriggered: {
+            night.now = Date.now();
+            if (night.override && !Logic.overrideActive(night.override, night.now)) night.override = null;
+        }
+    }
+
+    // Leave the display neutral: ending the helper resets it; a hyprsunset we
+    // did not start is told to show identity instead. Detached, because this
+    // object (and its Process) is going away with the shell.
+    property var runDetached: command => Quickshell.execDetached(command)
+    function shutdown() {
+        if (destroying) return;
+        destroying = true;
+        retryTimer.stop();
+        settle.stop();
+        const identity = Logic.hyprctlCommand(programs.hyprctl, 0);
+        if (backend === "hyprsunset" && choice.liveAdjust && identity && (external || helper.running) && applied !== 0)
+            runDetached(identity);
+        if (helper.running) helper.signal(15);
+        applied = 0;
+    }
+    Component.onDestruction: shutdown()
+}

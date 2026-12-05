@@ -44,6 +44,10 @@ Item {
         visible: root.panel === "memo"
         stateModel: memoState
     }
+    Component {
+        id: selectionSpy
+        SignalSpy { target: calendar; signalName: "dateSelected" }
+    }
     TestCase {
         name: "PlannerWidgets"
         when: windowShown
@@ -253,6 +257,50 @@ Item {
             compare(findChild(calendar, "calendarSelectionRow").visible, true);
             compare(findChild(calendar, "calendarToday").visible, true);
             calendarScroll.width = 300;
+        }
+        function test_calendar_clock_ticks_do_not_reselect_or_scroll_same_day() {
+            const spy = createTemporaryObject(selectionSpy, root);
+            verify(spy.valid);
+            const oldWidth = calendarScroll.width;
+            try {
+                calendarScroll.width = 190;
+                calendar.showToday();
+                wait(20);
+                const dates = calendar.gridViewport;
+                const end = dates.contentWidth - dates.width;
+                verify(end > selectedDay().x);
+                dates.contentX = end;
+                spy.clear();
+                calendar.today = new Date(2024, 1, 28, 12, 1);
+                wait(20);
+                compare(spy.count, 0);
+                compareDate(calendar.selectedDate, 2024, 1, 28);
+                compare(dates.contentX, end);
+                verify(calendar.followingToday);
+                calendar.today = new Date(2024, 1, 29, 0);
+                tryCompare(spy, "count", 1);
+                compareDate(calendar.selectedDate, 2024, 1, 29);
+                calendar.today = new Date(2024, 1, 29, 0, 1);
+                wait(20);
+                compare(spy.count, 1);
+            } finally {
+                calendarScroll.width = oldWidth;
+            }
+        }
+        function test_calendar_today_button_restores_keyboard_to_selected_date() {
+            calendar.moveMonth(1, false);
+            wait(20);
+            const todayButton = findChild(calendar, "calendarToday");
+            verify(todayButton.visible);
+            todayButton.forceActiveFocus(Qt.TabFocusReason);
+            verify(todayButton.activeFocus);
+            keyClick(Qt.Key_Return);
+            compareDate(calendar.selectedDate, 2024, 1, 28);
+            verify(!todayButton.visible);
+            tryVerify(() => selectedDay().activeFocus);
+            keyClick(Qt.Key_Right);
+            compareDate(calendar.selectedDate, 2024, 1, 29);
+            tryVerify(() => selectedDay().activeFocus);
         }
         function test_calendar_midnight_only_follows_today_until_browsing() {
             calendar.showToday();
