@@ -13,7 +13,7 @@ Group {
     property string message: ""
     readonly property bool busy: request.running
     readonly property var visibleZones: {
-        const needle = zoneSearch.text.trim().toLowerCase().replace(/\s+/g, "_");
+        const needle = zoneSearch ? zoneSearch.text.trim().toLowerCase().replace(/\s+/g, "_") : "";
         return snapshot ? snapshot.zones.filter(zone => zone.toLowerCase().includes(needle)) : [];
     }
 
@@ -55,7 +55,7 @@ Group {
         generation++;
         snapshot = null;
         chosen = "";
-        zoneSearch.text = "";
+        if (zoneSearch) zoneSearch.text = "";
         message = "";
         if (requested && !busy) start("read", "");
     }
@@ -153,7 +153,7 @@ Group {
             objectName: "systemTimeSyncStatus"
             theme: card.theme
             text: !card.snapshot ? qsTr("시계 동기화: 확인되지 않음")
-                : card.snapshot.synchronized ? qsTr("시계 동기화: 완료") : qsTr("시계 동기화: 확인되지 않음")
+                : card.snapshot.synchronized ? qsTr("시계 동기화: 완료") : qsTr("시계 동기화: 안 됨")
         }
         TouchButton {
             objectName: "systemTimeNtp"
