@@ -1,4 +1,5 @@
 import QtQuick
+import "Format.js" as Format
 
 // One wall-clock countdown shared by every screen, widget and island. A delayed
 // frame (or resume from suspend) catches up instead of making the timer drift.
@@ -131,9 +132,19 @@ QtObject {
     }
     function start(minutes, asFocus, asRest) {
         if (!validMinutes(minutes)) return false;
+        return begin(Math.round(minutes * 60), asFocus, asRest);
+    }
+    // Keep the existing minutes API for presets, focus and legacy callers.
+    // Custom durations are plain timers and never replace an active session.
+    function startSeconds(seconds) {
+        if (active || finished) return false;
+        return begin(seconds, false, false);
+    }
+    function begin(seconds, asFocus, asRest) {
+        if (!Format.validTimerSeconds(seconds)) return false;
         const continuingFocus = focus && asFocus === true;
         const values = continuingFocus ? {} : endFocus();
-        total = Math.round(minutes * 60);
+        total = seconds;
         remaining = total;
         focus = asFocus === true;
         rest = !focus && asRest === true;

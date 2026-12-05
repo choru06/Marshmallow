@@ -43,3 +43,14 @@ test('storage capacity is validated and formatted without treating zero as missi
         {total:Number.MAX_SAFE_INTEGER+1,available:1}, {total:10,available:Infinity}])
         assert.equal(format.storageSpace(bad), null);
 });
+
+test('custom timer accepts minutes and seconds without silent coercion', () => {
+    for (const [minutes, seconds, expected] of [["","30",30],["0","01",1],["2","05",125],["180","0",10800],["１７","０５",1025],[" 3 ","",180],["","",null],["0","0",null],["180","1",null],["181","",null],["1","60",null],["-1","2",null],["1.5","0",null],["1e2","0",null],["1","2x",null],["1\n2","0",null],[1,"0",null],["0000","1",null]]) {
+        assert.equal(format.timerDuration(minutes, seconds), expected, JSON.stringify([minutes, seconds]));
+    }
+});
+
+test('timer state duration must be an integer between 1 second and 3 hours', () => {
+    for (const [value, expected] of [[1,true],[10800,true],[0,false],[10801,false],[1.5,false],['30',false],[null,false],[NaN,false],[Infinity,false]])
+        assert.equal(format.validTimerSeconds(value), expected, String(value));
+});
