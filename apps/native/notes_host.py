@@ -56,6 +56,10 @@ class NotesHost(AppHost):
     def listNotes(self, query, trashed):
         return self._call(self._store.list if self._store else None, query, trashed)
 
+    @Slot(str, bool, str, result="QVariantMap")
+    def listNotesSorted(self, query, trashed, sort):
+        return self._call(self._store.list if self._store else None, query, trashed, sort)
+
     @Slot(str, result="QVariantMap")
     def readNote(self, note_id):
         return self._call(self._store.get if self._store else None, note_id)
@@ -73,6 +77,12 @@ class NotesHost(AppHost):
         if type(revision) is float and revision.is_integer() and 0 <= revision <= 2**53-1:
             revision = int(revision)
         return self._call(self._store.set_trashed if self._store else None, note_id, revision, trashed)
+
+    @Slot(str, "QVariant", bool, result="QVariantMap")
+    def pinNote(self, note_id, revision, pinned):
+        if type(revision) is float and revision.is_integer() and 0 <= revision <= 2**53-1:
+            revision = int(revision)
+        return self._call(self._store.set_pinned if self._store else None, note_id, revision, pinned)
 
     def close_store(self):
         if self._store is not None:
