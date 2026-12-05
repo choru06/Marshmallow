@@ -151,6 +151,7 @@ FocusScope {
         if (dismissalReported) return;
         dismissalReported = true;
         if (dismissalReason === "expired") expired();
+        else if (dismissalReason === "close") closeRequested();
         else swiped();
     }
     function finishMotion() {
@@ -206,6 +207,17 @@ FocusScope {
         departurePhase = 0;
         departurePlan = notificationMotion.gesturePlan(restingOffset, destination, velocity, "exit", gesture);
         if (departurePlan.duration === 0) restingOffset = destination;
+    }
+    function requestClose() {
+        if (dismissing || activationBlocked || swipe.active) return;
+        activationBlocked = true;
+        rebound.stop();
+        dismissing = true;
+        dismissalReason = "close";
+        finishEntrance();
+        prepareDeparture(notificationMotion.exitX, 0, false);
+        departureY.to = notificationMotion.exitY;
+        departure.restart();
     }
     function expirePopup() {
         if (dismissing || interacting || expiryPaused || bodyExpanded) return;
@@ -427,7 +439,7 @@ FocusScope {
                     iconSize: 16
                     symbol: "window-close"
                     label: card.floating ? "팝업 닫기" : "알림 지우기"
-                    onClicked: if (!card.activationBlocked && !card.dismissing) card.closeRequested()
+                    onClicked: card.requestClose()
                 }
             }
             TouchButton {

@@ -245,7 +245,7 @@ Item {
             const close = findChild(card(0), "notificationClose");
             verify(close !== null);
             mouseClick(close);
-            compare(root.popupCalls, 1);
+            tryCompare(root, "popupCalls", 1);
             compare(root.dismissCalls, 0);
         }
         function test_tall_card_actions_remain_reachable_without_expiring_unread() {

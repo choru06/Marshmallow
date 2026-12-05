@@ -250,7 +250,7 @@ Item {
             compare(root.actionCalls, 1);
             compare(root.defaultCalls, 0);
             mouseClick(close);
-            compare(closeRequested.count, 1);
+            tryCompare(closeRequested, "count", 1);
             compare(root.defaultCalls, 0);
         }
 

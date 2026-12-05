@@ -1617,15 +1617,9 @@ Scope {
             id: leadBody
             visible: !(content.item && content.item.chipMorph && scene.sheetOrigin === "lead")
             opacity: scene.startupReveal ? scene.startupReveal.bar : 1
-            Behavior on opacity { enabled: !!scene.startupReveal && scene.startupReveal.enabled; NumberAnimation { duration: 180 } }
-            // The chip drops in from the screen's edge at a slightly smaller
-            // size while it appears, instead of only fading in.
-            // The startup reveal brings the bar from 0.65 to full opacity.
-            readonly property real revealPose: scene.startupReveal && scene.startupReveal.enabled && panelMotion.spatial
-                ? Math.max(0, Math.min(1, (opacity - 0.65) / 0.35)) : 1
-            scale: 0.9 + 0.1 * revealPose
+            scale: scene.startupReveal ? scene.startupReveal.barScale : 1
             transformOrigin: Item.Top
-            transform: Translate { y: -(1 - leadBody.revealPose) * Math.min(12, panelMotion.travel) }
+            transform: Translate { y: scene.startupReveal ? scene.startupReveal.barY : 0 }
             theme: scene.theme
             surfaceRole: "dock"
             decorative: false
@@ -1947,15 +1941,9 @@ Scope {
             id: statusBody
             visible: !(content.item && content.item.chipMorph && scene.sheetOrigin === "status")
             opacity: scene.startupReveal ? scene.startupReveal.bar : 1
-            Behavior on opacity { enabled: !!scene.startupReveal && scene.startupReveal.enabled; NumberAnimation { duration: 180 } }
-            // The chip drops in from the screen's edge at a slightly smaller
-            // size while it appears, instead of only fading in.
-            // The startup reveal brings the bar from 0.65 to full opacity.
-            readonly property real revealPose: scene.startupReveal && scene.startupReveal.enabled && panelMotion.spatial
-                ? Math.max(0, Math.min(1, (opacity - 0.65) / 0.35)) : 1
-            scale: 0.9 + 0.1 * revealPose
+            scale: scene.startupReveal ? scene.startupReveal.barScale : 1
             transformOrigin: Item.Top
-            transform: Translate { y: -(1 - statusBody.revealPose) * Math.min(12, panelMotion.travel) }
+            transform: Translate { y: scene.startupReveal ? scene.startupReveal.barY : 0 }
             theme: scene.theme
             surfaceRole: "dock"
             decorative: false
@@ -2504,6 +2492,7 @@ Scope {
             surfaceRole: "dock"
             x: dockShadow.padding + dockTransition.poseX
             y: parent.height - dock.baseHeight + dockShadow.padding + dockTransition.poseY + dock.swipeOffset
+                + (scene.startupReveal ? scene.startupReveal.dockY : 0)
             width: parent.width - 2 * dockShadow.padding
             height: dock.baseHeight - 2 * dockShadow.padding
             radius: Math.min(typeof scene.theme.surfaceRoundness === "number" ? scene.theme.surfaceRoundness + 8 : height / 2, width / 2, height / 2)
@@ -2515,7 +2504,8 @@ Scope {
             enabled: scene.dockShown
             opacity: (dockMotion.spatial ? 1 : dockMotion.fade ? Math.max(0, Math.min(1, dock.fadeAmount)) : 1) * (scene.startupReveal ? scene.startupReveal.dock : 1)
             transformOrigin: Item.Bottom
-            scale: dockMotion.spatial ? Math.min(1.04, dockTransition.poseScale) : 1
+            scale: (dockMotion.spatial ? Math.min(1.04, dockTransition.poseScale) : 1)
+                * (scene.startupReveal ? scene.startupReveal.dockScale : 1)
             HoverHandler {
                 id: dockHover
                 acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad

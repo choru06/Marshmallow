@@ -513,7 +513,8 @@ FocusScope {
         surfaceRole: "panel"
         preserveContentColor: !view.full
         anchors.fill: parent
-        color: view.full ? view.theme.surfaceColor(false, "panel") : "#3d493239"
+        color: view.full ? view.theme.surfaceColor(false, "panel")
+                         : Qt.rgba(view.theme.ink.r, view.theme.ink.g, view.theme.ink.b, 0.24)
         opacity: view.chipMorph ? view.chipProgress : view.full ? view.sharedContentOpacity : 1 - 0.45 * Math.min(1, Math.abs(view.dragY) / 160)
         transform: Translate { y: view.full ? view.motionOffset + view.dragY : 0 }
         radius: view.theme.roundedEdges ? view.theme.edgeRadius : 0

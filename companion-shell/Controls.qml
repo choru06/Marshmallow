@@ -660,6 +660,14 @@ Item {
         property var opener: null
         property bool snappingMotion: false
         property real reveal: expanded ? 1 : 0
+        property real effectProgress: expanded ? 1 : 0
+        Behavior on effectProgress {
+            enabled: motion.fade && controls.visible && !disclosure.snappingMotion
+            NumberAnimation {
+                duration: motion.duration("fade")
+                easing.bezierCurve: motion.fadeCurve(disclosure.expanded)
+            }
+        }
         readonly property real shown: Math.max(0, Math.min(1, reveal))
         readonly property real hiddenScale: Math.max(0.9, Math.min(0.97, motion.entryScale))
         readonly property real hiddenShift: -Math.max(6, Math.min(18, motion.travel > 0 ? motion.travel / 2 : 10))
@@ -686,6 +694,7 @@ Item {
             function onSignatureChanged() {
                 disclosure.snappingMotion = true;
                 disclosure.reveal = Qt.binding(() => disclosure.expanded ? 1 : 0);
+                disclosure.effectProgress = Qt.binding(() => disclosure.expanded ? 1 : 0);
                 disclosure.snappingMotion = false;
             }
         }
@@ -694,7 +703,7 @@ Item {
             width: disclosure.width
             spacing: 6
             enabled: disclosure.expanded
-            opacity: motion.fade ? Math.min(1, disclosure.shown * 2) : 1
+            opacity: motion.fade ? Math.max(0, Math.min(1, disclosure.effectProgress)) : 1
             transform: [
                 Scale {
                     origin.x: body.width / 2
