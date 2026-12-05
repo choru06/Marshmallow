@@ -94,6 +94,28 @@ Item {
             keyClick(Qt.Key_Space);
             return item;
         }
+        function test_disclosures_use_separate_effect_track_and_static_reduced_geometry() {
+            config.applyOptions(config.normalized({animationsEnabled: true,
+                reducedMotion: false, motionDistance: 12, motionStrength: 1, fades: true, speed: 0.5}));
+            const panel = control("themeColorComparisonReveal");
+            studio.colorComparisonOpen = true;
+            tryVerify(() => panel.transition.running && panel.visible);
+            verify(panel.enabled);
+            verify(panel.effectOpacity >= 0 && panel.effectOpacity <= 1);
+            tryCompare(panel.transition, "running", false, 3000);
+            compare(panel.effectOpacity, 1);
+            studio.colorComparisonOpen = false;
+            verify(!panel.enabled);
+            studio.colorComparisonOpen = true;
+            config.applyOptions(config.normalized({animationsEnabled: true, reducedMotion: true, fades: true}));
+            tryCompare(panel.transition, "running", false);
+            compare(panel.progress, 1);
+            compare(panel.transition.poseScale, 1);
+            compare(panel.transition.poseY, 0);
+            studio.colorComparisonOpen = false;
+            compare(panel.progress, 0);
+            verify(!panel.enabled);
+        }
         function test_effects_are_distinct_composable_and_clear_cached_paint() {
             const surface = specimen(surfaceComponent, {
                 theme: config, materialOverride: "milk", decorationOverride: "none",

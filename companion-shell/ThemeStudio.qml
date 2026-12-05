@@ -153,6 +153,8 @@ ColumnLayout {
         required property bool expanded
         default property alias content: body.data
         property alias spacing: body.spacing
+        readonly property alias transition: pose
+        readonly property real effectOpacity: body.opacity
         Layout.fillWidth: true
         implicitHeight: body.implicitHeight * progress
         readonly property real progress: panelMotion.spatial
@@ -167,7 +169,7 @@ ColumnLayout {
             style: panelMotion
             shown: panel.expanded
             animateOnCompleted: false
-            entryScale: 0.96
+            entryScale: panelMotion.spatial ? 0.96 : 1
             exitScale: entryScale
             entryX: 0
             exitX: 0
@@ -180,6 +182,7 @@ ColumnLayout {
             height: implicitHeight
             transformOrigin: Item.Top
             scale: panelMotion.spatial ? pose.poseScale : 1
+            opacity: pose.fadeAmount
             transform: Translate { y: panelMotion.spatial ? pose.poseY : 0 }
         }
     }
@@ -391,6 +394,7 @@ ColumnLayout {
                     }
                 }
                 RevealPanel {
+                    objectName: "themeSaveReveal"
                     theme: studio.theme
                     expanded: studio.saveOpen
                     RowLayout {
@@ -687,6 +691,7 @@ ColumnLayout {
                 onClicked: studio.hexOpen = !studio.hexOpen
             }
             RevealPanel {
+                objectName: "themeHexReveal"
                 theme: studio.theme
                 expanded: studio.hexOpen
                 spacing: 8
@@ -785,6 +790,7 @@ ColumnLayout {
                 onClicked: studio.colorComparisonOpen = !studio.colorComparisonOpen
             }
             RevealPanel {
+                objectName: "themeColorComparisonReveal"
                 theme: studio.theme
                 expanded: studio.colorComparisonOpen
                 GridLayout {

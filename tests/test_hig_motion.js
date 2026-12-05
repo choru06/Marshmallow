@@ -148,3 +148,15 @@ test("launcher category and notification history transitions use the shared engi
     assert.match(history, /visible: emptyPose\.shown \|\| emptyPose\.running/);
     assert.match(history, /id: searchSlot[\s\S]*?enabled: page\.searchOpen/);
 });
+
+test("lock error feedback and theme disclosures honor the shared motion policy", () => {
+    const qml = name => fs.readFileSync(path.join(__dirname, "../companion-shell", name), "utf8");
+    const lock = qml("standalone/LockSurface.qml");
+    assert.match(lock, /motionAllowed: feedbackMotion\.spatial/);
+    assert.match(lock, /Shell\.MotionTransition\s*\{\s*id: errorPose/);
+    assert.match(lock, /errorPose\.replayContinuous\(\)/);
+    assert.doesNotMatch(lock, /id: shakeOffset|id: shake\b/);
+    const studio = qml("ThemeStudio.qml");
+    assert.match(studio, /scale: panelMotion\.spatial \? pose\.poseScale : 1\s+opacity: pose\.fadeAmount/);
+    assert.match(studio, /entryScale: panelMotion\.spatial \? 0\.96 : 1/);
+});
