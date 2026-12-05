@@ -112,5 +112,57 @@ class SupervisorTests(unittest.TestCase):
                     try: proc.wait(timeout=3)
                     except subprocess.TimeoutExpired: proc.kill();proc.wait()
 
+    def test_signal_during_child_creation_is_not_lost(self):
+        # Isolate the signal from the test runner. Inject at the exact Popen
+        # boundary, rather than relying on a timing-sensitive real startup.
+        code = """
+import importlib.util, signal, sys
+from unittest.mock import patch
+spec = importlib.util.spec_from_file_location('supervisor', sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+class Child:
+    returncode = None
+    def poll(self): return self.returncode
+    def terminate(self): self.returncode = -signal.SIGTERM
+child = Child()
+def spawn(*args, **kwargs):
+    signal.raise_signal(signal.SIGTERM)
+    return child
+with patch.object(m.subprocess, 'Popen', side_effect=spawn):
+    sys.exit(m.supervise(['fake'], sys.argv[2]))
+"""
+        with tempfile.TemporaryDirectory(prefix="mm-signal-") as runtime:
+            result = subprocess.run([sys.executable, "-B", "-c", code, str(SUPERVISOR), runtime], timeout=5)
+            self.assertEqual(result.returncode, 0)
+            self.assertEqual(list(Path(runtime).iterdir()), [])
+
+    def test_logout_survives_client_closing_read_side(self):
+        with tempfile.TemporaryDirectory(prefix="mm-logout-") as runtime:
+            marker = Path(runtime) / "endpoint"
+            child = "import os,sys,time; from pathlib import Path; p=Path(sys.argv[1]); p.with_suffix('.tmp').write_text(os.environ['MARSHMALLOW_SESSION_CONTROL']); p.with_suffix('.tmp').replace(p); time.sleep(30)"
+            code = "import importlib.util,sys; s=importlib.util.spec_from_file_location('supervisor',sys.argv[1]); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); sys.exit(m.supervise([sys.executable,'-c',sys.argv[3],sys.argv[4]],sys.argv[2]))"
+            proc = subprocess.Popen([sys.executable, "-B", "-c", code, str(SUPERVISOR), runtime, child, str(marker)], start_new_session=True)
+            try:
+                deadline = time.monotonic() + 5
+                while not marker.exists() and time.monotonic() < deadline:
+                    time.sleep(.02)
+                endpoint = marker.read_text()
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                    client.connect(endpoint)
+                    client.shutdown(socket.SHUT_RD)
+                    client.sendall(b"logout\n")
+                try:
+                    result = proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    self.fail("Supervisor did not stop after accepting logout")
+                self.assertEqual(result, 0)
+                self.assertFalse(Path(endpoint).exists())
+            finally:
+                if proc.poll() is None:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                    proc.wait(timeout=3)
+
+
 if __name__=="__main__":
     unittest.main()
