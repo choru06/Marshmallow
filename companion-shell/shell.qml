@@ -100,7 +100,12 @@ ShellRoot {
         }
     }
     SystemClock { id: minuteClock; precision: SystemClock.Minutes }
-    CaptureState { id: sharedCapture; standaloneMode: root.standaloneMode && Quickshell.env("MARSHMALLOW_COMPOSITOR") !== "kwin"; outputName: root.activeOutput }
+    CaptureState {
+        id: sharedCapture
+        standaloneMode: root.standaloneMode && Quickshell.env("MARSHMALLOW_COMPOSITOR") !== "kwin"
+        portalMode: root.standaloneMode && Quickshell.env("MARSHMALLOW_CAPTURE_BACKEND") === "portal"
+        outputName: root.activeOutput
+    }
     RemoteState { id: sharedRemote }
     // One player choice for every output. A missing MPRIS service only hides media.
     Loader { id: playerChoice; source: Quickshell.shellPath("MediaState.qml") }
