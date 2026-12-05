@@ -347,7 +347,7 @@ Item {
             verify(child("colorSourceCodes").text.startsWith("#767676"));
             verify(child("colorContrastLevels").text.includes("일반 글자 AA 충족"));
             compare(child("colorMode").currentIndex, row.mode);
-            compare(child("colorBackground").text, "#FFF");
+            compare(child("colorBackground").text, "#fff", "the background stays exactly as typed");
             compare(child("colorOpacity").text, "100");
             verify(!apply.visible);
             tryVerify(() => child(["colorForeground", "colorRed", "colorHue"][row.mode]).activeFocus);
