@@ -2,8 +2,8 @@
 import QtQuick
 import QtTest
 import "../../companion-shell" as Shell
-import "../../data/plasma/wallpapers/org.marshmallow.lockscreen/contents/ui/weather" as Weather
-import "../../data/plasma/wallpapers/org.marshmallow.lockscreen/contents/ui/weather/WeatherLogic.js" as Logic
+import "../../companion-shell/weather" as Weather
+import "../../companion-shell/weather/WeatherLogic.js" as Logic
 
 Item {
     id: root

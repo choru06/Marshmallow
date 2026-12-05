@@ -395,6 +395,19 @@ Scope {
     property string rescueAction: ""
     readonly property bool rescueBusy: rescueAction !== "" || rescue.running || reloadingRestored
     readonly property string lastGoodPath: settingsPath + ".last-good"
+    // Manual checkpoint uses the same private, atomic recovery helper as
+    // automatic backups. It does not export data or flush an editor's draft.
+    property string manualBackupState: ""
+    readonly property bool canCreateRecoveryBackup: settingsLoaded && settingsWritable
+        && !settingsQuarantined && !savingSettings && !rescueBusy && saveStatus !== "failed"
+        && memoDraft === null
+    function createRecoveryBackup() {
+        if (!canCreateRecoveryBackup) return false;
+        manualBackupState = "running";
+        if (runRescue(backupAction)) return true;
+        manualBackupState = "failed";
+        return false;
+    }
     // Where this session's values came from: "loaded" (a readable file with the
     // user's own settings, or a restored backup) or "fresh" (no file, a file
     // holding only defaults, or a fresh start). Only a loaded session that has
@@ -453,6 +466,11 @@ Scope {
             rescueStatus = !observed ? "failed" : lastGoodAvailable ? "available" : "unavailable";
         } else if (action === "backup" || action === "seed") {
             if (ok && result.kept !== true) { lastGoodAvailable = true; lastGoodSavedAt = Qt.formatDateTime(new Date(), "yyyy-MM-dd HH:mm"); }
+            if (manualBackupState === "running") {
+                // A seed may deliberately preserve an older good backup.
+                // Do not claim that the newest work was copied in that case.
+                manualBackupState = !ok ? "failed" : result.kept === true ? "kept" : "saved";
+            }
         } else if (!ok) {
             // A timeout or an interrupted helper cannot prove the operation
             // never reached the filesystem. Keep writes blocked and recheck.

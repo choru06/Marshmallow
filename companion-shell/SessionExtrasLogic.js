@@ -23,6 +23,14 @@ function togglePin(history, value) {
     };
 }
 
+// Every mutation replaces the history object. Confirm only the exact snapshot.
+function clearRecorded(history, expected, keepPinned) {
+    if (!history || history !== expected || typeof keepPinned !== "boolean") return history;
+    if (keepPinned)
+        return history.recent.length ? {pinned: history.pinned, recent: []} : history;
+    return history.pinned.length || history.recent.length ? {pinned: [], recent: []} : history;
+}
+
 // Search is a projection only: preserve original clipboard text and pin order.
 function searchText(value) {
     return value.normalize("NFKC").toLowerCase();

@@ -108,7 +108,7 @@ Open-Meteo의 현재 값은 **기상 모델 기반 자료**입니다. 기기의 
 
 지역 선택 전 요청 금지, 깨어난 뒤 갱신과 제한된 재시도, 배경의 셸 장면 따르기(누락·새 스키마·잘못된 값의 대체 포함), 저장 실패, 이전 지역 응답 무시, 요청 중단·시간 초과, 오래된 자료, 단위·날씨 코드 검증, 장면 전환, 작은 화면의 키보드·포인터 조작을 자동 검사합니다. 날씨 UI 검사는 주입한 예시 응답을 사용하며 실제 Open-Meteo HTTP 응답의 필드·단위도 별도로 확인했습니다.
 
-공용 날씨 장면의 원본은 배경 패키지의 `data/plasma/wallpapers/org.marshmallow.lockscreen/contents/ui/weather/`입니다. Quickshell은 셸 폴더 밖의 QML 모듈을 읽지 않으므로 터치 셸은 같은 파일의 복사본 `companion-shell/weather/`를 사용합니다. 원본을 고친 뒤에는 `python3 source/build_design.py`로 복사본을 다시 만들고, `--check`가 두 사본의 일치를 확인합니다.
+공용 날씨 장면의 원본은 `companion-shell/weather/`입니다. 독립 셸은 이 경로를 직접 사용하며 `data/plasma/`에 의존하지 않습니다. 기존 Plasma 배경 패키지는 자체적으로 실행될 수 있도록 `data/plasma/wallpapers/org.marshmallow.lockscreen/contents/ui/weather/`에 생성된 복제본을 유지합니다. 원본을 고친 뒤에는 `python3 source/build_design.py`로 Plasma 복제본을 다시 만들고, `--check`로 두 사본의 일치를 확인합니다. 생성 주석이 있는 복제본만 생성기가 관리하며, 같은 이름의 관리되지 않는 파일이나 심볼릭 링크는 덮어쓰지 않습니다.
 
 실제 Qt에서 공용 장면·배경 설정·로컬 GIF와 VP9 WebM의 재생·정지 동작을 검사했습니다. 현재 환경에는 Plasma·Kirigami 잠금화면 호스트가 없으므로 최종 배경 적용, 실제 바탕화면·잠금화면이 셸 설정 변경을 따라가는지, 다양한 동영상 코덱, 실제 잠금화면의 가독성·성능은 대상 기기에서 확인해야 합니다.
 

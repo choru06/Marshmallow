@@ -3,6 +3,8 @@ name: Native apps / MallowKit
   push:
     paths:
       - 'apps/native/**'
+      - 'tests/test_note_editor.js'
+      - 'tests/qml_js_loader.js'
       - 'source/design.json'
       - 'companion-shell/motion.js'
       - 'companion-shell/MotionStyle.qml'
@@ -17,6 +19,8 @@ name: Native apps / MallowKit
   pull_request:
     paths:
       - 'apps/native/**'
+      - 'tests/test_note_editor.js'
+      - 'tests/qml_js_loader.js'
       - 'source/design.json'
       - 'companion-shell/motion.js'
       - 'companion-shell/MotionStyle.qml'
@@ -45,6 +49,8 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p test_notes.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_backup.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_documents.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_notes_drafts.py -v
+          node --test tests/test_note_editor.js
       - name: Prepare required Qt runtime
         run: |
           sudo apt-get update -qq
