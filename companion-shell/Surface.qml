@@ -17,13 +17,10 @@ FocusScope {
         theme: view.theme
         channel: "sheet"
         onSignatureChanged: {
-            if (!pageSlide || !pageFade) return;
+            if (!pageMotion || !panel) return;
             view.cancelGestures();
             view.stopSharedEntry();
-            pageSlide.stop();
-            pageFade.stop();
-            view.pageOffset = 0;
-            pageLoader.opacity = 1;
+            pageMotion.settle();
             view.snappingMotion = true;
             panel.layoutWidth = Qt.binding(() => panel.targetWidth);
             panel.layoutHeight = Qt.binding(() => panel.targetHeight);
@@ -186,13 +183,17 @@ FocusScope {
     readonly property real titleLagY: motion.layerLag(dragY, dismissGesture.active
         ? dismissGesture.visualVelocity * verticalResponse.gain
         : verticalRebound.running && verticalRebound.velocities.length ? verticalRebound.velocities[0] : 0, 5)
-    property real pageOffset: 0
-    // A new page arrives from its side slightly small and grows to full size
-    // as it lands. The scale follows the slide itself, so the two can never
-    // disagree and every path that settles the slide also settles the scale.
-    property real pageSlideDistance: 0
-    readonly property real pageScale: !positionalMotion || pageSlideDistance === 0 ? 1
-        : 1 - 0.04 * Math.max(0, Math.min(1, pageOffset / pageSlideDistance))
+    property int navigationDirection: 1
+    property string previousShown: ""
+    function navigationParent(page) {
+        if (page === "motion") return "appearance";
+        if (page === "wallpaper") return "weather";
+        if (["appearance", "app-lab", "weather", "tools", "remote", "notifications", "memo", "tasks", "tips", "capture"].includes(page))
+            return "controls";
+        return "";
+    }
+    readonly property real pageOffset: positionalMotion ? pageMotion.poseX : 0
+    readonly property real pageScale: positionalMotion ? pageMotion.poseScale : 1
     function returnVertical(velocity) {
         if (gestureClosing || verticalRebound.running) return;
         if (!positionalMotion) restingY = 0;
@@ -317,8 +318,7 @@ FocusScope {
         if (backHandoff) {
             horizontalRebound.stop();
             restingX = carry;
-            pageSlide.stop();
-            pageOffset = 0;
+            pageMotion.settle();
         }
         stateModel.openPage(destination);
         // Land on the control that opened this sub-page, once its page exists.
@@ -334,8 +334,7 @@ FocusScope {
             // settle both geometry channels on the same finite clock.
             if (alignDestination) {
                 backAlignmentX += previewX - panel.x;
-                pageFade.stop();
-                pageLoader.opacity = 1;
+                pageMotion.settle();
             }
             clearBackPreview();
             returnHorizontal(velocity);
@@ -459,22 +458,16 @@ FocusScope {
             Qt.callLater(view.consumeSettingTarget);
         }
         settled = reveal >= 1;
+        previousShown = shown;
         sharedReady = true;
         requestSharedEntry();
     }
     onRevealChanged: if (reveal >= 1) settled = true; else if (reveal <= 0) settled = false
     onShownChanged: {
         if (!backHandoff) cancelGestures();
-        if (settled && !chipMorph) {
-            pageFade.restart();
-            // Set here: this handler can run before a binding on the animation
-            // has seen the new page, which reversed the slide's direction.
-            if (!backHandoff) {
-                pageSlide.from = positionalMotion ? motion.travel * (shown === "controls" || shown === "appearance" ? -2 : 2) : 0;
-                pageSlideDistance = pageSlide.from;
-                pageSlide.restart();
-            }
-        }
+        navigationDirection = navigationParent(previousShown) === shown ? -1 : 1;
+        previousShown = shown;
+        if (settled && !chipMorph && !backHandoff) pageMotion.replayContinuous();
     }
     // A busy operation (두 창 나란히) keeps the sheet; say why instead of ignoring.
     property string refusalMessage: ""
@@ -573,7 +566,7 @@ FocusScope {
         y: placement.y
         visible: view.gesturesEnabled && !view.full && !view.closing && !view.dragging
             && !view.presentationAnimating && !horizontalRebound.running && !verticalRebound.running
-            && !panelWidthMotion.running && !panelHeightMotion.running && !pageSlide.running
+            && !panelWidthMotion.running && !panelHeightMotion.running && !pageMotion.running
             && placement.available && (inAvailable || outAvailable)
         radius: 20
         color: view.theme.card
@@ -964,34 +957,23 @@ FocusScope {
                 }
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                opacity: pageMotion.fadeAmount
                 transform: [
                     Scale {
-                        origin.x: pageLoader.width / 2
+                        origin.x: view.navigationDirection > 0 ? 0 : pageLoader.width
                         origin.y: pageLoader.height / 2
                         xScale: view.pageScale
                         yScale: view.pageScale
                     },
                     Translate { x: view.positionalMotion ? view.pageOffset : 0 }
                 ]
-                NumberAnimation {
-                    id: pageFade
-                    target: pageLoader
-                    property: "opacity"
-                    from: motion.entryOpacity
-                    to: 1
-                    duration: motion.duration("fade")
-                    easing.type: motion.easing("fade")
-                    easing.bezierCurve: motion.bezierCurve("fade")
-                }
-                NumberAnimation {
-                    id: pageSlide
-                    target: view
-                    property: "pageOffset"
-                    to: 0
-                    duration: motion.duration("settle")
-                    easing.type: motion.easing("settle")
-                    easing.bezierCurve: motion.bezierCurve("settle")
-                    easing.overshoot: motion.overshoot
+                MotionTransition {
+                    id: pageMotion
+                    style: motion
+                    animateOnCompleted: false
+                    entryX: motion.spatial ? view.navigationDirection * motion.travel * 2 : 0
+                    entryY: 0
+                    entryScale: motion.spatial ? 0.96 : 1
                 }
                 // Test `shown` itself: `full` and `wide` can still describe the last
                 // page here, which briefly built the wrong one.

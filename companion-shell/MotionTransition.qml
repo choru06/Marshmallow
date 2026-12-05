@@ -178,6 +178,9 @@ Item {
         releasePending = false;
     }
     function replay() { if (shown) moveToTarget(true); }
+    // A new logical destination during entry reuses the painted pose and
+    // derivative. Only a resting page starts at its new entry anchor.
+    function replayContinuous() { if (shown) moveToTarget(!running); }
     onShownChanged: if (!releasePending) moveToTarget(false)
     onTrackingChanged: if (initialized) {
         if (tracking) {

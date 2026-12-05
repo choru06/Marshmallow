@@ -2768,6 +2768,14 @@ Item {
         visible: controls.sessionActions.length > 0
         property bool snappingMotion: false
         property real confirmReveal: controls.confirming ? 1 : 0
+        property real confirmEffect: controls.confirming ? 1 : 0
+        Behavior on confirmEffect {
+            enabled: motion.fade && controls.visible && !sessionFooter.snappingMotion
+            NumberAnimation {
+                duration: motion.duration("fade")
+                easing.bezierCurve: motion.fadeCurve(controls.confirming)
+            }
+        }
         readonly property real shown: Math.max(0, Math.min(1, confirmReveal))
         readonly property real hiddenScale: Math.max(0.9, Math.min(0.97, motion.entryScale))
         height: visible ? sessionRow.implicitHeight + (confirmBar.implicitHeight - sessionRow.implicitHeight) * shown : 0
@@ -2785,6 +2793,7 @@ Item {
             function onSignatureChanged() {
                 sessionFooter.snappingMotion = true;
                 sessionFooter.confirmReveal = Qt.binding(() => controls.confirming ? 1 : 0);
+                sessionFooter.confirmEffect = Qt.binding(() => controls.confirming ? 1 : 0);
                 sessionFooter.snappingMotion = false;
             }
         }
@@ -2794,7 +2803,7 @@ Item {
             anchors.top: parent.top
             height: 1
             color: controls.theme.tint
-            opacity: 1 - sessionFooter.shown
+            opacity: 1 - sessionFooter.confirmEffect
         }
 
         // Leaving the session. Plasma's log out, restart and shut down open its
@@ -2809,6 +2818,7 @@ Item {
             height: implicitHeight
             visible: !controls.confirming || sessionFooter.confirmReveal < 1
             enabled: !controls.confirming
+            opacity: motion.fade ? 1 - sessionFooter.confirmEffect : 1
             transform: [
                 Scale {
                     origin.x: sessionRow.width / 2
@@ -2881,6 +2891,7 @@ Item {
             visible: controls.confirming || sessionFooter.confirmReveal > 0
             radius: Math.min(controls.cardRadius, 24)
             color: controls.theme.card
+            opacity: motion.fade ? sessionFooter.confirmEffect : 1
             Accessible.role: Accessible.AlertMessage
             Accessible.name: confirmText.text
             transform: [

@@ -110,6 +110,8 @@ MaterialSurface {
         padding: 0
         focusPolicy: Qt.StrongFocus
         Accessible.role: Accessible.Button
+        Accessible.checkable: true
+        Accessible.checked: disclosure.expanded
         Accessible.name: disclosure.title + (disclosure.summary !== "" ? ", " + disclosure.summary : "")
             + ", " + (disclosure.expanded ? "접기" : "펼치기")
         onClicked: disclosure.toggle()
