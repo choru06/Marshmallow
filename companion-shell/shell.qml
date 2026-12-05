@@ -42,6 +42,18 @@ ShellRoot {
             return fields;
         }
     }
+    // One source-transition policy, using the same native device mutation
+    // lease and result path as the manual power profile controls.
+    PowerPolicyState {
+        id: autoPower
+        enabled: root.standaloneMode && palette.settingsLoaded && palette.settingsWritable && palette.autoPowerMode
+        monitor: root.standaloneMode && root.taskMonitor && root.taskMonitor.standalone === true ? root.taskMonitor : null
+        deviceState: devices
+        onNotice: message => {
+            const scene = root.sceneFor("");
+            if (scene) scene.showNotice(message);
+        }
+    }
     Loader {
         id: volumeChoice
         active: root.standaloneMode
@@ -337,6 +349,7 @@ ShellRoot {
             sessionExtras: sharedSessionExtras
             notificationState: notifier
             idleInhibit: idleChoice.item
+            powerPolicy: root.standaloneMode ? autoPower : null
             appLab: appLaboratory
             weather: currentWeather
             notify: notifyCenter.item

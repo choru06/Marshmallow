@@ -22,6 +22,12 @@ for (const patch of [{memo: "draft"}, {doNotDisturb: "false"},
 equal(schema.quietOwnershipPatch({timerSession: {...ownedFocus, quietOwned: false}}, {doNotDisturb: true}), {doNotDisturb: true});
 equal(schema.quietOwnershipPatch({timerSession: null}, {doNotDisturb: false}), {doNotDisturb: false});
 const defaults = schema.normalize({});
+equal(defaults.autoPowerMode, false);
+equal(schema.normalize({autoPowerMode:true}).autoPowerMode, true);
+for (const invalid of [null, 1, "true", {}, []]) equal(schema.normalize({autoPowerMode:invalid}).autoPowerMode, false);
+equal(schema.profileKeys.includes("autoPowerMode"), false);
+equal(Object.hasOwn(JSON.parse(schema.exportProfile(schema.normalize({autoPowerMode:true}))).settings,"autoPowerMode"),false);
+equal(schema.lookOnly({autoPowerMode:true,flavour:"Mint"}),{flavour:"Mint"});
 equal(defaults.schemaVersion, 5);
 equal(defaults.textScale, 1);
 equal(schema.normalize({schemaVersion: 2}).textScale, 1);

@@ -264,9 +264,11 @@ Item {
     readonly property var powerOptions: powerState
         ? [["power-saver", "절전"], ["balanced", "균형"], ["performance", "성능"]].filter(option => powerState.profiles.includes(option[0]))
         : []
-    readonly property bool powerBusy: !devicePower && !!extras && extras.powerBusy === true
+    readonly property var powerPolicy: stateModel.standaloneMode === true ? stateModel.powerPolicy || null : null
+    readonly property bool powerBusy: (devicePower && !!stateModel.deviceState && stateModel.deviceState.mutationBusy)
+        || (!!powerPolicy && powerPolicy.busy) || (!devicePower && !!extras && extras.powerBusy === true)
     function choosePower(name) {
-        if (!powerState || !powerState.profiles.includes(name) || powerState.active === name) return;
+        if (powerBusy || !powerState || !powerState.profiles.includes(name) || powerState.active === name) return;
         if (devicePower) stateModel.runAction("power-profile", name);
         else if (extras) extras.choosePower(name);
     }
@@ -1972,7 +1974,7 @@ Item {
             Group {
                 objectName: "powerAndAwake"
                 theme: controls.theme
-                visible: controls.powerOptions.length > 0 || controls.keepAwakeAvailable
+                visible: controls.powerOptions.length > 0 || controls.keepAwakeAvailable || controls.powerPolicy !== null
                 ColumnLayout {
                     Layout.fillWidth: true
                     Layout.margins: 12
@@ -2001,6 +2003,11 @@ Item {
                             enabled: !controls.powerBusy
                             onChosen: value => controls.choosePower(value)
                         }
+                    }
+                    PowerPolicyCard {
+                        theme: controls.theme
+                        policy: controls.powerPolicy
+                        visible: controls.powerPolicy !== null
                     }
                     ColumnLayout {
                         objectName: "keepAwakeRow"

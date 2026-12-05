@@ -200,7 +200,7 @@ test('settings only name allowlisted focus targets', () => {
     assert.deepEqual(targets, {brightness: 'brightnessSlider', sound: 'volumeSlider', network: 'wifiToggle',
         bluetooth: 'bluetoothToggle', font: 'fontSelector', contrast:'highContrastToggle',
         transparency:'reduceTransparencyToggle', 'text-size':'textScaleSelector',
-        'reduce-motion':'reducedMotionToggle', profiles: 'backupSection', 'default-apps':'defaultAppsToggle'});
+        'reduce-motion':'reducedMotionToggle', profiles: 'backupSection', 'default-apps':'defaultAppsToggle', 'auto-power':'autoPowerModeToggle'});
     assert.equal(logic.settingFocusTarget({focusTarget: 'resetCustomization'}), '');
     assert.equal(logic.settingFocusTarget(null), '');
 });
@@ -359,5 +359,16 @@ test('default app search only navigates to the independent session control', () 
         assert.equal(found.page, 'controls');
         assert.equal(found.run, undefined);
         assert.ok(logic.settingSuggestions(word, {standalone:true}).some(entry => entry.id === 'default-apps'), word);
+    }
+});
+
+test('automatic power mode search only navigates when the setting can be used', () => {
+    for (const word of ['자동 전원 모드','배터리 절전','전원 연결','power policy','battery saver']) {
+        assert.equal(logic.settingMatches(word, {}).some(row => row.id === 'auto-power'), false);
+        const row = logic.settingMatches(word, {autoPower:true}).find(row => row.id === 'auto-power');
+        assert.ok(row, word);
+        assert.equal(logic.settingFocusTarget(row), 'autoPowerModeToggle');
+        assert.equal(row.run, undefined);
+        assert.ok(logic.settingSuggestions(word,{autoPower:true}).some(row=>row.id==='auto-power'));
     }
 });
