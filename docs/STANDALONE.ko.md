@@ -207,3 +207,7 @@ The resident system-bus thread accepts bounded, typed device-action requests for
 ## 독립 세션 Rust 전원 권한 관측
 
 제어 센터의 재부팅·종료 버튼은 더 이상 열릴 때마다 Python `power-actions` 프로세스를 실행하지 않는다. Rust 시스템 서비스가 logind 고유 소유자와 현재 PID의 실제 로그인 세션을 대조하고 Active/Remote 및 PreparingForSleep/PreparingForShutdown을 확인한 뒤 `Can*`의 `yes`만 허용 가능한 관측으로 전달한다. `challenge`는 대화형 권한이므로 표시하지 않는다. 세션 변경·절전·복귀·서비스 소유자 변경 신호에서 이전 관측을 폐기하고 갱신하며 주기 조회도 유지한다. 데몬 연결이 끊기거나 새 검증 필드가 없는 구버전 데몬이면 버튼을 숨긴다. 이는 표시용 관측이며 실제 쓰기는 기존 Python bridge가 사용자 확인 이후 세션·권한을 독립 재검증한다. 외부 절전 잠금이나 PAM 검증을 대체하지 않는다.
+
+## 공용 실행기의 독립 세션 경계
+
+`MARSHMALLOW_STANDALONE=1`은 `XDG_CURRENT_DESKTOP`의 KDE/Plasma 문자열보다 우선한다. 독립 KWin이나 이전 데스크톱 환경 변수가 남은 세션에서도 Plasma 연동용 `org.marshmallow.Shell` D-Bus 호환 sidecar(`--shell-bus`)를 실행하지 않는다. 독립 프로필의 `qs ipc --path ...` 경로와 Rust 창·기기 스트림은 유지한다. 공용 `start.sh --check`/`--dry-run`은 독립 모드에서 필수 파일/명령과 Rust 데몬 존재만 확인하며 Plasma용 capabilities 조회를 실행하지 않는다. 실제 연결 확인은 `standalone/start.sh --probe`를 사용한다. 공용 `--restart`는 경로가 같은 다른 로그인 세션의 셸을 종료할 수 있으므로 독립 모드에서는 거절한다. 현재 관리 세션을 안전하게 종료한 뒤 다시 시작한다. Plasma 모드의 점검/재시작/호환 sidecar 동작은 유지한다. 이 경계는 사용자 D-Bus 전체나 다른 외부 서비스의 격리를 보장하지 않는다.
