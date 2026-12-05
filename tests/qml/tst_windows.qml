@@ -17,6 +17,7 @@ Item {
         property var theme: root.themeObject
         property var windows: []
         property string activeAppId: ""
+        property string focusReturnKey: ""
         property var shortcuts: ["Overview", "Grid View", "Edit Tiles"]
         property bool standaloneMode: false
         property var standaloneWindowCapabilities: []
@@ -59,6 +60,7 @@ Item {
             root.height = 440;
             theme.applyOptions(theme.normalized({animationsEnabled: false}));
             windowState.calls = [];
+            windowState.focusReturnKey = "";
             windowState.shortcuts=["Overview","Grid View","Edit Tiles"];
             windowState.standaloneMode = false;
             windowState.standaloneWindowCapabilities = [];
@@ -95,6 +97,40 @@ Item {
             keyClick(Qt.Key_Return);
             compare(lastCall().action, "activate");
             compare(lastCall().argument, "b");
+        }
+        function test_same_app_windows_have_one_current_card_and_switch_to_sibling() {
+            windowState.standaloneMode = true;
+            windowState.standaloneWindowCapabilities = ["window-list", "window-focus"];
+            const a = windowRow("a", "firefox");
+            const b = windowRow("b", "firefox");
+            a.active = true;
+            b.active = false;
+            b.minimized = true;
+            open([a, b], "firefox");
+            compare(part("windowCard-a").current, true);
+            compare(part("windowCard-b").current, false);
+            compare(part("windowStatus-b").text, "최소화됨");
+            verify(part("windowStatus-b").visible);
+            verify(part("windowActivate-b").Accessible.description.includes("최소화됨"));
+            tryVerify(() => focused("windowActivate-b"));
+            keyClick(Qt.Key_Return);
+            compare(lastCall().argument, "b");
+            windowState.windows = [{...a,active:false},{...b,active:true,minimized:false}];
+            tryCompare(part("windowCard-b"), "current", true);
+            compare(part("windowCard-a").current, false);
+            compare(part("windowStatus-b").visible, false);
+        }
+        function test_ambiguous_plasma_app_does_not_mark_filtered_sibling_current() {
+            const a = windowRow("a", "firefox");
+            const b = windowRow("b", "firefox");
+            a.title = "문서 첫 번째";
+            b.title = "문서 두 번째";
+            open([a,b], "firefox");
+            compare(part("windowCard-a").current, false);
+            compare(part("windowCard-b").current, false);
+            page.filterText = "두 번째";
+            tryCompare(part("windowGrid"), "count", 1);
+            compare(part("windowCard-b").current, false);
         }
         function test_workspace_actions_follow_native_capabilities() {
             root.height=640;
