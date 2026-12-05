@@ -81,16 +81,25 @@ QtObject {
     }
     // A manual/visibility refresh can run before the coalesced configure().
     // Reconcile first; never relabel the old reading with the new location.
+    function invalidateLocation() {
+        // Invalidate the token even when A -> B -> A occurs before configure.
+        // Do not send a request for intermediate coordinates.
+        abortForecast();
+        resetBackoff();
+        lastSuccessAt = 0;
+        data = null;
+        error = "";
+        loadedLocation = "";
+    }
     function reconcileLocation() {
         const changed = loadedLocation !== locationKey;
         if (!enabled || !locationValid || changed) {
-            abortForecast();
-            resetBackoff();
-            lastSuccessAt = 0;
-            data = null;
-            error = "";
-            loadedLocation = locationKey;
-            if (enabled && locationValid) data = cachedReading();
+            invalidateLocation();
+            if (enabled && locationValid) {
+                loadedLocation = locationKey;
+                clockNow = Date.now();
+                data = cachedReading();
+            }
         }
         return changed;
     }
@@ -243,16 +252,15 @@ QtObject {
         try { cache.save(key, reading); } catch (_) {}
     }
     function scheduleConfigure() { if (ready) Qt.callLater(weather.configure); }
-    onLocationKeyChanged: scheduleConfigure()
+    onLocationKeyChanged: {
+        if (ready && loadedLocation !== locationKey) invalidateLocation();
+        scheduleConfigure();
+    }
     onEnabledChanged: {
         if (!enabled) {
-            abortForecast();
+            invalidateLocation();
             abortSearch();
-            resetBackoff();
-            lastSuccessAt = 0;
-            data = null;
             results = [];
-            error = "";
             searchError = "";
             // Turned off: the device keeps no reading of that place.
             if (ready) storeReading("", null);

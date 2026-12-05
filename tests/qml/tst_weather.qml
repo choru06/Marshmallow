@@ -289,6 +289,27 @@ Item {
             verify(weather.dataValid);
             compare(findChild(settings, "weatherTemperature").text, "5°C");
         }
+        function test_location_round_trip_invalidates_old_request_before_configure() {
+            selectSaved();
+            const originalKey = weather.locationKey;
+            // Leave the first Seoul request in flight. Change to Busan and
+            // back without letting the deferred configuration run.
+            config.applyOptions(config.normalized({weatherEnabled: true, weatherLocationName: "부산",
+                weatherLatitude: 35.18, weatherLongitude: 129.07, animationsEnabled: false}));
+            verify(network.requests[0].aborted);
+            config.applyOptions(config.normalized({weatherEnabled: true, weatherLocationName: "서울",
+                weatherLatitude: 37.566, weatherLongitude: 126.978, animationsEnabled: false}));
+            compare(weather.locationKey, originalKey);
+            compare(network.requests.length, 1, "intermediate coordinates never send requests");
+            network.respond(0, forecast(71, 30));
+            verify(!weather.dataValid);
+            verify(!weather.loading);
+            wait(30);
+            compare(network.requests.length, 2);
+            network.respond(1, forecast(0, 7));
+            verify(weather.dataValid);
+            compare(weather.data.temperature, 7);
+        }
         function test_location_change_and_disabled_weather_abort_and_ignore_old_replies() {
             selectSaved();
             config.setOptions({weatherLatitude: 35.18, weatherLongitude: 129.07, weatherLocationName: "부산"});
