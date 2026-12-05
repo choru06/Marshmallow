@@ -374,13 +374,16 @@ Item {
     property var externalStorage: null
     property string externalStorageMessage: ""
     property bool externalStorageAccept: false
-    // "list", "open" or "manager": what the running bridge request was asked to do.
+    // The confirmation is a panel-local selection, never a queued command.
+    property string externalUnmountToken: ""
+    // "list", "open", "unmount" or "manager".
     property string externalStorageMode: "list"
     Connections {
         target: controls
         function onInfoExpandedChanged() {
             if (controls.infoExpanded) return;
             controls.externalStorageAccept = false;
+            controls.externalUnmountToken = "";
             controls.externalStorage = null;
             controls.externalStorageMessage = "";
         }
@@ -388,12 +391,14 @@ Item {
     function startExternalStorage(mode, args, pending) {
         if (!infoExpanded || externalStorageRequest.running) return;
         externalStorageMode = mode;
+        externalUnmountToken = "";
         externalStorageAccept = true;
         externalStorageMessage = pending;
         if (!externalStorageRequest.start(["python3","-B",Quickshell.shellPath("bridge.py")].concat(args))) {
             externalStorageAccept = false;
-            if (mode === "list") externalStorage = null;
+            if (mode === "list" || mode === "unmount") externalStorage = null;
             externalStorageMessage = mode === "list" ? qsTr("외부 저장 장치를 확인하지 못했습니다. 다시 확인하세요.")
+                : mode === "unmount" ? qsTr("마운트 해제를 시작하지 못했습니다. 다시 확인하세요.")
                 : qsTr("파일 관리자를 열지 못했습니다. 기본 파일 관리자를 확인하세요.");
         }
     }
@@ -405,16 +410,37 @@ Item {
     function openExternalStorage(row) {
         if (row && row.url) startExternalStorage("open", ["open-external-storage", row.device], qsTr("폴더를 여는 중입니다."));
     }
+    function chooseExternalUnmount(row) {
+        if (!infoExpanded || externalStorageRequest.running || !row || !row.unmountToken) return;
+        externalUnmountToken = row.unmountToken;
+    }
+    function confirmExternalUnmount() {
+        if (!infoExpanded || externalStorageRequest.running || !externalStorage || !externalUnmountToken) return;
+        const row = externalStorage.rows.find(item => item.unmountToken === externalUnmountToken);
+        if (!row) { externalUnmountToken = ""; return; }
+        startExternalStorage("unmount", ["unmount-external-storage", row.device, row.unmountToken], qsTr("마운트를 해제하는 중입니다."));
+        Qt.callLater(() => { if (infoExpanded) externalStorageRefresh.forceActiveFocus(Qt.OtherFocusReason); });
+    }
     function openStorageManager() {
         startExternalStorage("manager", ["open-file-manager"], qsTr("파일 관리자를 여는 중입니다."));
     }
     BridgeProcess {
         id: externalStorageRequest
         objectName: "externalStorageRequest"
-        timeoutMs: 8000
+        timeoutMs: controls.externalStorageMode === "unmount" ? 32000 : 8000
         onFinished: result => {
             if (!controls.infoExpanded || !controls.externalStorageAccept) return;
             controls.externalStorageAccept = false;
+            if (controls.externalStorageMode === "unmount") {
+                const checked = result.ok ? Standalone.externalStorageRows(result.value) : null;
+                controls.externalStorage = checked;
+                controls.externalStorageMessage = checked
+                    ? qsTr("마운트 해제를 확인했습니다. 장치를 빼려면 파일 관리자에서 안전하게 제거하세요.")
+                    : result.error === "storage-changed" ? qsTr("장치 상태가 바뀌었습니다. 다시 확인하세요.")
+                    : result.error === "storage-unmount-failed" ? qsTr("마운트를 해제하지 못했습니다. 사용 중인 파일을 닫고 다시 확인하세요.")
+                    : qsTr("마운트 해제 상태를 확인하지 못했습니다. 장치를 빼지 말고 다시 확인하세요.");
+                return;
+            }
             if (controls.externalStorageMode !== "list") {
                 if (result.ok) {
                     controls.externalStorageMessage = "";
@@ -2650,9 +2676,59 @@ Item {
                                     label: qsTr("%1 폴더 열기").arg(storageRow.modelData.label)
                                     onClicked: controls.openExternalStorage(storageRow.modelData)
                                 }
+                                ActionButton {
+                                    id: unmountOpener
+                                    objectName: "externalStorageUnmount-" + storageRow.index
+                                    Layout.fillWidth: true
+                                    visible: !!storageRow.modelData.unmountToken && controls.stateModel.standaloneMode === true
+                                    enabled: !externalStorageRequest.running && controls.externalUnmountToken === ""
+                                    plain: true
+                                    text: qsTr("마운트 해제")
+                                    label: qsTr("%1 마운트 해제").arg(storageRow.modelData.label)
+                                    onClicked: {
+                                        controls.chooseExternalUnmount(storageRow.modelData);
+                                        Qt.callLater(() => { if (unmountCancel.visible) unmountCancel.forceActiveFocus(Qt.OtherFocusReason); });
+                                    }
+                                }
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    visible: !!storageRow.modelData.unmountToken
+                                        && controls.externalUnmountToken === storageRow.modelData.unmountToken
+                                    spacing: 4
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: qsTr("%1의 열린 파일을 닫고 마운트를 해제할까요?").arg(storageRow.modelData.label)
+                                        textFormat: Text.PlainText
+                                        wrapMode: Text.WrapAnywhere
+                                        color: controls.theme.ink
+                                        font.family: controls.theme.fontFamily
+                                        font.pixelSize: controls.theme.typeScale.caption
+                                    }
+                                    ActionButton {
+                                        id: unmountCancel
+                                        objectName: "externalStorageCancel-" + storageRow.index
+                                        Layout.fillWidth: true
+                                        text: qsTr("취소")
+                                        onClicked: {
+                                            controls.externalUnmountToken = "";
+                                            unmountOpener.forceActiveFocus(Qt.OtherFocusReason);
+                                        }
+                                        Keys.onEscapePressed: click()
+                                    }
+                                    ActionButton {
+                                        objectName: "externalStorageConfirm-" + storageRow.index
+                                        Layout.fillWidth: true
+                                        text: qsTr("해제 확인")
+                                        label: qsTr("%1 마운트 해제 확인").arg(storageRow.modelData.label)
+                                        enabled: !externalStorageRequest.running
+                                        onClicked: controls.confirmExternalUnmount()
+                                        Keys.onEscapePressed: unmountCancel.click()
+                                    }
+                                }
                             }
                         }
                         ActionButton {
+                            id: externalStorageRefresh
                             objectName: "externalStorageRefresh"
                             Layout.fillWidth: true
                             enabled: !externalStorageRequest.running

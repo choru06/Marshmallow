@@ -450,7 +450,10 @@ function externalStorageRows(value) {
             || typeof row.mounted !== "boolean" || typeof row.url !== "string" || row.url.length > 8192
             || (row.url !== "" && (!row.mounted || !row.url.startsWith("file:///")))) return null;
         seen.add(row.device);
-        rows.push({device:row.device,label:row.label,mounted:row.mounted,url:row.url});
+        const normalized = {device:row.device,label:row.label,mounted:row.mounted,url:row.url};
+        if (row.mounted && row.url && typeof row.unmountToken === "string" && /^[a-f0-9]{64}$/.test(row.unmountToken))
+            normalized.unmountToken = row.unmountToken;
+        rows.push(normalized);
     }
     return {rows:rows,truncated:value.truncated};
 }

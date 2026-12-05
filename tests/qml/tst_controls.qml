@@ -828,6 +828,40 @@ Item {
             verify(!capacity.visible);
             compare(controls.storageSpace, null);
         }
+        function test_external_storage_unmount_requires_explicit_confirmation() {
+            scene.standaloneMode = true;
+            controls.width = 240;
+            controls.height = 320;
+            activate("deviceInfoToggle");
+            const request = findChild(controls,"externalStorageRequest");
+            const worker = findChild(request,"bridgeWorker");
+            const token = "a".repeat(64);
+            const row = {device:"sdb1",label:"USB",mounted:true,url:"file:///run/media/test/USB",unmountToken:token};
+            const listing = {rows:[row],truncated:false};
+            activate("externalStorageRefresh");
+            finishRequest(request,listing);
+            activate("externalStorageUnmount-0");
+            verify(!request.running);
+            compare(controls.externalUnmountToken,token);
+            activate("externalStorageCancel-0");
+            compare(controls.externalUnmountToken,"");
+            verify(!request.running);
+            activate("externalStorageUnmount-0");
+            controls.infoExpanded = false;
+            compare(controls.externalUnmountToken,"");
+            controls.infoExpanded = true;
+            activate("externalStorageRefresh");
+            finishRequest(request,listing);
+            activate("externalStorageUnmount-0");
+            activate("externalStorageConfirm-0");
+            compare(worker.command.slice(-3),["unmount-external-storage","sdb1",token]);
+            verify(request.running);
+            finishRequest(request,{rows:[{device:"sdb1",label:"USB",mounted:false,url:""}],truncated:false});
+            compare(findChild(controls,"externalStorageState-0").text,"마운트되지 않음");
+            verify(controls.externalStorageMessage.includes("마운트 해제를 확인"));
+            verify(!findChild(controls,"externalStorageUnmount-0").visible);
+            controls.infoExpanded = false;
+        }
         function test_external_storage_is_read_only_and_rejects_late_replies() {
             controls.width = 240;
             controls.height = 320;
