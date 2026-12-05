@@ -36,3 +36,18 @@ function folderChoices(rows, selected) {
     paths.sort(comparePath);
     return [{id: "", label: "모든 폴더"}].concat(paths.map(path => ({id: path, label: path})));
 }
+
+// Copy the displayed snapshot, not a URI or shell command. Never normalize
+// names: Unicode spelling and case can identify different Linux files.
+function copyValue(row, kind) {
+    if (!row || !["name", "path"].includes(kind)) return null;
+    const name = row.name, folder = row.folder;
+    const unsafe = /[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
+    if (typeof name !== "string" || !name.length || name.length > 4096
+            || name === "." || name === ".." || name.includes("/") || unsafe.test(name)) return null;
+    if (typeof folder !== "string" || !folder.startsWith("/") || folder.length > 8192
+            || unsafe.test(folder) || folder.includes("//")
+            || (folder !== "/" && folder.endsWith("/"))
+            || folder.split("/").some(part => part === "." || part === "..")) return null;
+    return kind === "name" ? name : (folder === "/" ? folder : folder + "/") + name;
+}

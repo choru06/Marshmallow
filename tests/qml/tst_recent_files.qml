@@ -19,13 +19,16 @@ Item {
         property var request
         property var worker
         property string opened
+        property string copied
         readonly property string key: "a".repeat(64)
         function init() {
             failOnWarning(/.*/);
             opened = "";
+            copied = "";
             card = createTemporaryObject(component, root);
             verify(card !== null);
             card.openUri = uri => { opened = uri; return true; };
+            card.copyText = text => { copied = text; };
             request = findChild(card, "recentFilesRequest");
             worker = findChild(request, "bridgeWorker");
         }
@@ -201,6 +204,42 @@ Item {
             reply({ok:true,value:{rows:[first,second,third]}});
             tryCompare(card, "busy", false);
             compare(card.shownRows.map(item => item.id), [first.id,second.id,third.id]);
+        }
+        function test_copy_visible_snapshot_without_open_or_provider_request() {
+            card.requested = true;
+            const first = {id: key, name: "한글 #100%.blend", folder: "/home/user/Work", canOpen: true};
+            const second = {id: "b".repeat(64), name: "script.sh", folder: "/", canOpen: false};
+            reply({ok:true,value:{rows:[first,second]}});
+            tryCompare(card, "busy", false);
+            const serial = request.serial;
+            const name = findChild(card, "recentCopyName_" + key);
+            const path = findChild(card, "recentCopyPath_" + key);
+            tryVerify(() => name.width >= 48 && name.height >= 48 && path.width >= 48 && path.height >= 48);
+            name.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(copied, first.name);
+            path.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(copied, first.folder + "/" + first.name);
+            const script = findChild(card, "recentCopyPath_" + second.id);
+            script.clicked();
+            compare(copied, "/script.sh");
+            const search = findChild(card, "recentFilesSearch");
+            search.text = "blend";
+            card.copyRecord(second.id, "path");
+            compare(copied, "/script.sh");
+            card.copyRecord(key, "uri");
+            compare(copied, "/script.sh");
+            compare(opened, "");
+            compare(request.serial, serial);
+            card.refresh();
+            card.copyRecord(key, "path");
+            compare(copied, "/script.sh");
+            reply({ok:true,value:{rows:[first]}});
+            tryCompare(card, "busy", false);
+            card.requested = false;
+            card.copyRecord(key, "path");
+            compare(copied, "/script.sh");
         }
         function test_rejects_invalid_rows_and_nonlocal_reply() {
             card.requested = true;

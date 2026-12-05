@@ -24,6 +24,7 @@ Group {
     readonly property bool busy: request.running
     // The desktop opener accepts a URI; acceptance is not proof that a window opened.
     property var openUri: uri => Qt.openUrlExternally(uri)
+    property var copyText: text => { Quickshell.clipboardText = text; }
 
     function validRows(value) {
         return Array.isArray(value) && value.length <= 20
@@ -52,6 +53,14 @@ Group {
         const row = shownRows.find(item => item.id === id);
         if (!row || (kind === "file" && !row.canOpen)) return;
         start("resolve", ["resolve", id, kind]);
+    }
+    function copyRecord(id, kind) {
+        if (!requested || busy) return;
+        const row = shownRows.find(item => item.id === id);
+        const value = FileView.copyValue(row, kind);
+        if (value === null) return;
+        copyText(value);
+        message = kind === "name" ? "파일명을 복사했습니다." : "파일 경로를 복사했습니다.";
     }
     onRequestedChanged: {
         generation++;
@@ -253,6 +262,24 @@ Group {
                         text: "폴더 열기"
                         label: entry.modelData.name + "의 폴더 열기"
                         onClicked: card.select(entry.modelData.id, "folder")
+                    }
+                    TouchButton {
+                        objectName: "recentCopyName_" + entry.modelData.id
+                        theme: card.theme
+                        Layout.fillWidth: true
+                        enabled: !card.busy && FileView.copyValue(entry.modelData, "name") !== null
+                        text: "파일명 복사"
+                        label: entry.modelData.name + " 파일명 복사"
+                        onClicked: card.copyRecord(entry.modelData.id, "name")
+                    }
+                    TouchButton {
+                        objectName: "recentCopyPath_" + entry.modelData.id
+                        theme: card.theme
+                        Layout.fillWidth: true
+                        enabled: !card.busy && FileView.copyValue(entry.modelData, "path") !== null
+                        text: "경로 복사"
+                        label: entry.modelData.name + " 전체 경로 복사"
+                        onClicked: card.copyRecord(entry.modelData.id, "path")
                     }
                 }
             }
