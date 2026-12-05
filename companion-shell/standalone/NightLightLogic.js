@@ -104,9 +104,24 @@ function localAt(nowMs, offset, minute) {
 // Edges around nowMs: {at, on}. "on" edges start the night, "off" ones end it.
 function customEdges(nowMs, startMinute, endMinute) {
     var edges = [];
-    for (var offset = -2; offset <= 2; ++offset) {
-        edges.push({at: localAt(nowMs, offset, startMinute), on: true});
-        edges.push({at: localAt(nowMs, offset, endMinute), on: false});
+    if (startMinute === endMinute) return edges;
+    var overnight = startMinute > endMinute;
+    var windows = [];
+    // Pair each start with its intended end before normalising wall times.
+    // A spring-forward gap can collapse or invert a short window, or make
+    // consecutive overnight windows overlap. Only real state changes are
+    // edges: skip empty windows and merge overlapping/touching ones.
+    for (var offset = -3; offset <= 3; ++offset) {
+        var start = localAt(nowMs, offset, startMinute);
+        var end = localAt(nowMs, offset + (overnight ? 1 : 0), endMinute);
+        if (end <= start) continue;
+        var last = windows.length ? windows[windows.length - 1] : null;
+        if (last && start <= last.end) last.end = Math.max(last.end, end);
+        else windows.push({start: start, end: end});
+    }
+    for (var window of windows) {
+        edges.push({at: window.start, on: true});
+        edges.push({at: window.end, on: false});
     }
     return edges;
 }
