@@ -1,0 +1,157 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import Marshmallow.Kit 1.0
+
+Dialog {
+    id: panel
+    required property var theme
+    required property var host
+    readonly property var dataSnapshot: host.resources
+    readonly property var memory: dataSnapshot.memory || ({})
+    readonly property var gpu: dataSnapshot.gpu || ({ status: "unavailable", devices: [] })
+    objectName: "resourceDialog"
+    anchors.centerIn: parent
+    modal: true
+    focus: true
+    closePolicy: Popup.CloseOnEscape
+    padding: 12
+    title: qsTr("시스템 성능")
+
+    function percent(value) {
+        return typeof value === "number" && isFinite(value) ? value.toFixed(1) + "%" : qsTr("미확인")
+    }
+    function memorySize(value) {
+        return typeof value === "number" && isFinite(value)
+                ? (value / 1073741824).toFixed(2) + " GiB" : qsTr("미확인")
+    }
+    function vendorName(value) {
+        switch (value) {
+        case "0x1002": return "AMD"
+        case "0x10de": return "NVIDIA"
+        case "0x8086": return "Intel"
+        default: return qsTr("제조사 미확인")
+        }
+    }
+
+    background: Rectangle {
+        color: panel.theme.window
+        radius: panel.theme.radius
+        border.color: panel.theme.tint
+        border.width: 1
+    }
+    header: MallowLabel {
+        theme: panel.theme
+        heading: true
+        padding: 12
+        text: panel.title
+    }
+    contentItem: ScrollView {
+        id: scroll
+        contentWidth: availableWidth
+        clip: true
+
+        ColumnLayout {
+            width: scroll.availableWidth
+            spacing: 8
+
+            MallowLabel {
+                theme: panel.theme
+                Layout.fillWidth: true
+                text: panel.host.busy ? qsTr("조회 중… · 직전 측정값") : qsTr("호스트 전체 자원 · 조회 시점의 값")
+            }
+            ResourceGraph {
+                objectName: "systemCpuGraph"
+                theme: panel.theme
+                Layout.fillWidth: true
+                samples: panel.host.resourceHistory
+                metric: "cpu"
+                metricName: qsTr("CPU 전체")
+                currentText: panel.percent(panel.dataSnapshot.cpuPercent)
+            }
+            ResourceGraph {
+                objectName: "systemMemoryGraph"
+                theme: panel.theme
+                Layout.fillWidth: true
+                samples: panel.host.resourceHistory
+                metric: "memory"
+                metricName: qsTr("RAM")
+                currentText: panel.percent(panel.memory.percent)
+            }
+            MallowLabel {
+                theme: panel.theme
+                objectName: "systemMemoryDetail"
+                Layout.fillWidth: true
+                text: qsTr("RAM 사용 %1 / 전체 %2").arg(panel.memorySize(panel.memory.usedBytes))
+                    .arg(panel.memorySize(panel.memory.totalBytes))
+            }
+            MallowLabel {
+                theme: panel.theme
+                heading: true
+                Layout.fillWidth: true
+                text: qsTr("그래픽 장치")
+            }
+            MallowLabel {
+                theme: panel.theme
+                Layout.fillWidth: true
+                visible: panel.gpu.status !== "ok"
+                text: panel.gpu.status === "empty" ? qsTr("DRM 장치를 찾지 못했습니다.")
+                    : panel.gpu.status === "limited" ? qsTr("일부 장치만 확인했습니다.")
+                    : qsTr("GPU 정보를 조회할 수 없습니다.")
+            }
+            Repeater {
+                model: panel.gpu.devices || []
+                delegate: MallowCard {
+                    id: deviceCard
+                    required property var modelData
+                    theme: panel.theme
+                    Layout.fillWidth: true
+                    implicitHeight: deviceContent.implicitHeight + 24
+                    ColumnLayout {
+                        id: deviceContent
+                        anchors.fill: parent
+                        anchors.margins: 12
+                        MallowLabel {
+                            theme: panel.theme
+                            Layout.fillWidth: true
+                            heading: true
+                            text: panel.vendorName(deviceCard.modelData.vendor) + " · " + deviceCard.modelData.card
+                                + (deviceCard.modelData.device ? " · " + deviceCard.modelData.device : "")
+                        }
+                        MallowLabel {
+                            theme: panel.theme
+                            Layout.fillWidth: true
+                            text: qsTr("GPU 사용률 %1").arg(panel.percent(deviceCard.modelData.busyPercent))
+                        }
+                        MallowLabel {
+                            theme: panel.theme
+                            Layout.fillWidth: true
+                            text: qsTr("VRAM %1 / %2").arg(panel.memorySize(deviceCard.modelData.vramUsedBytes))
+                                .arg(panel.memorySize(deviceCard.modelData.vramTotalBytes))
+                        }
+                    }
+                }
+            }
+            MallowLabel {
+                theme: panel.theme
+                Layout.fillWidth: true
+                text: qsTr("GPU 수치는 AMDGPU 지원 장치만 조회합니다. 호스트 RAM은 컨테이너 제한과 다를 수 있습니다.")
+            }
+        }
+    }
+    footer: RowLayout {
+        MallowButton {
+            theme: panel.theme
+            Layout.fillWidth: true
+            text: qsTr("새로 고침")
+            enabled: !panel.host.busy && !panel.host.stopPending
+            onClicked: panel.host.refreshProcesses()
+        }
+        MallowButton {
+            theme: panel.theme
+            Layout.fillWidth: true
+            text: qsTr("닫기")
+            onClicked: panel.close()
+        }
+    }
+}

@@ -1,5 +1,6 @@
 """Process manager Qt host; scans on a worker, explicit one-shot stop requests."""
 import os
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 from PySide6.QtCore import Property, Signal, Slot, QTimer
@@ -7,6 +8,19 @@ from PySide6.QtCore import Property, Signal, Slot, QTimer
 from .host import AppHost
 from .processes import sample_processes, select_processes, MAX_ROWS
 from .process_stop import StopRequest, supported, eligible, LEASE_SECONDS
+from .process_resources import read_cpu, read_resources, append_history
+
+
+def _sample_with_resources():
+    before = read_cpu()
+    started = time.monotonic()
+    result = sample_processes(include_details=True)
+    result["resources"] = read_resources(before)
+    stamp = time.monotonic()
+    if stamp - started > 5:
+        result["resources"]["cpuPercent"] = None
+    result["resourceStamp"] = stamp
+    return result
 
 
 class ProcessHost(AppHost):
@@ -14,14 +28,17 @@ class ProcessHost(AppHost):
     busyChanged = Signal()
     queryChanged = Signal()
     stopChanged = Signal()
+    resourcesChanged = Signal()
 
     def __init__(self, *args, process_reader=None, **kwargs):
         super().__init__(*args, **kwargs)
-        self._reader = (lambda: sample_processes(include_details=True)) if process_reader is None else process_reader
+        self._reader = _sample_with_resources if process_reader is None else process_reader
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mallow-process")
         self._future = None
         self._closed = False
         self._rows = []
+        self._resources = {}
+        self._resource_history = []
         self._identities = {}
         self._generation = 0
         self._stop = None
@@ -39,6 +56,14 @@ class ProcessHost(AppHost):
         self._poll = QTimer(self)
         self._poll.setInterval(50)
         self._poll.timeout.connect(self._finish_refresh)
+
+    @Property("QVariantMap", notify=resourcesChanged)
+    def resources(self):
+        return self._resources
+
+    @Property("QVariantList", notify=resourcesChanged)
+    def resourceHistory(self):
+        return self._resource_history
 
     @Property("QVariantList", notify=snapshotChanged)
     def rows(self):
@@ -165,6 +190,10 @@ class ProcessHost(AppHost):
         try:
             result = self._future.result()
             self._rows = result["rows"]
+            self._resources = result.get("resources", {})
+            self._resource_history = append_history(self._resource_history, self._resources,
+                                                    result.get("resourceStamp", time.monotonic()))
+            self.resourcesChanged.emit()
             self._identities = result.get("identities", {})
             self._failed = False
             self._status = f"조회 {len(self._rows)}개 · 건너뜀 {result['skipped']}개"
@@ -172,6 +201,9 @@ class ProcessHost(AppHost):
                 self._status += " · 일부만 표시"
         except (OSError, ValueError, RuntimeError):
             self._rows = []
+            self._resources = {}
+            self._resource_history = append_history(self._resource_history, {}, time.monotonic())
+            self.resourcesChanged.emit()
             self._identities = {}
             self._failed = True
             self._status = "프로세스를 조회하지 못했습니다. 다시 시도하세요."

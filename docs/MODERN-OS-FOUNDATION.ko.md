@@ -132,3 +132,12 @@ P0: 독립 제품 출시 차단(또는 호스트 기능에 대한 명확한 대�
 - 수용 기준: PID 재사용·UID/이름/inode 변경·권한 거부·이미 종료·취소·중복 확인·보호 PID에서 신호 전송 없음, 일반 사용자 테스트 전용 자식으로만 SIGTERM 확인. QML 확인/취소·갱신 경합 및 물리 세션 검증 별도.
 
 검증 기록: 일반 사용자로 `python -B -m unittest discover -s apps/native/tests -p 'test_process*.py' -v` 실행, 19/19 통과. 테스트 전용 자식 프로세스의 pidfd SIGTERM과 종료 상태(-SIGTERM)를 확인했다. Qt 테스트는 추가했으나 로컬 Qt 런타임 부재로 미실행. 실제 Wayland 및 하드웨어 검증 미완료.
+
+## 9. OS-09/OS-35 후속: 시스템 성능 및 GPU capability
+
+- 목적: CPU/RAM 사용 추이와 GPU/VRAM 병목을 독립 앱에서 진단한다. 전체 CPU는 /proc/stat 첫 cpu 행의 두 시점 8개 카운터 변화(guest 중복 제외, idle+iowait 제외)로 0~100%, RAM은 MemTotal-MemAvailable 추정. 5초 초과 측정/카운터 역행/잘못된 값은 미확인.
+- GPU: /sys/class/drm cardN 최대 16개, vendor/device ID. AMDGPU의 gpu_busy_percent 및 mem_info_vram_used/total만 사용. NVIDIA/Intel은 장치 발견만, 미지원/오류는 0%로 대체하지 않는다. GPU는 장치 전체 측정이며 프로세스별 GPU/온도/제어는 후속. 외부 실행 파일, 권한 상승, 쓰기 없음.
+- UI: 기존 MallowKit 성능 대화상자, 좁은 화면 스크롤, CPU/RAM 최근 최대 60개 조회 순서 막대(시간축 아님), 5초 초과 간격에 공백 삽입, 명시적 새로 고침/기존 활성 창 자동 갱신만. 백그라운드·최소화 중 추가 수집 없음. 메모리에만 보관.
+- 수용 기준: guest 중복 방지, 카운터 역행/0 delta, RAM 잘못된 단위/범위/누락, 다중 GPU 및 0%와 미지원 구분, VRAM 모순 값 거절, 조회 실패·GPU 개수/이력 상한·공백. Qt 성능 화면 열기/닫기, 320px 검증 추가. 실제 AMD/NVIDIA/Intel 실기와 cgroup/프로세스별 GPU는 후속.
+- 참조: [Linux proc](https://docs.kernel.org/filesystems/proc.html), [AMDGPU sysfs](https://docs.kernel.org/gpu/amdgpu/driver-misc.html), [AMDGPU thermal](https://docs.kernel.org/gpu/amdgpu/thermal.html).
+- 기존 PR 중 #166 설정 검색, #170 출력 변경은 신규 중복 구현하지 않는다. GPU/성능 화면은 #160에서 개발한다.

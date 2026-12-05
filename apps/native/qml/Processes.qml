@@ -47,6 +47,15 @@ MallowWindow {
         }
     }
 
+    ResourceDialog {
+        id: resourceDialog
+        parent: Overlay.overlay
+        theme: root.theme
+        host: root.host
+        width: Math.min(560, parent.width - 24)
+        height: Math.min(620, parent.height - 24)
+    }
+
     MallowConfirmDialog {
         id: stopDialog
         objectName: "stopDialog"
@@ -93,10 +102,13 @@ MallowWindow {
             text: qsTr("작업 관리자")
             Layout.fillWidth: true
         }
-        MallowLabel {
+        MallowButton {
+            objectName: "openResources"
             theme: root.theme
-            text: qsTr("내 계정의 프로세스 · CPU와 실제 메모리(RSS)")
             Layout.fillWidth: true
+            text: qsTr("시스템 성능 · CPU / RAM / GPU")
+            enabled: !root.host.stopPending
+            onClicked: resourceDialog.open()
         }
         MallowField {
             id: search

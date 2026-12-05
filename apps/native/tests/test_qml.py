@@ -141,6 +141,34 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(self.window.property("liveRunning"))
         self.assertEqual(self.warnings, [])
 
+    def test_process_resource_view(self):
+        def reader():
+            return {"rows": [], "skipped": 0, "limited": False,
+                    "resources": {"cpuPercent": 20.0,
+                                  "memory": {"totalBytes": 2**30, "usedBytes": 2**29, "percent": 50.0},
+                                  "gpu": {"status": "ok", "devices": [
+                                      {"card": "card0", "vendor": "0x1002", "device": "0x1234",
+                                       "busyPercent": 0, "vramUsedBytes": 0, "vramTotalBytes": 2**30}]} }}
+        self.load("processes", process_reader=reader)
+        for _ in range(50):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertFalse(self.host.busy)
+        self.assertEqual(self.host.resources["cpuPercent"], 20.0)
+        self.assertEqual(self.host.resourceHistory[-1]["memory"], 50.0)
+        self.click("openResources")
+        QTest.qWait(50)
+        # Popup is a QObject rather than a QQuickWindow; find by QObject.
+        from PySide6.QtCore import QObject
+        dialog = self.window.findChild(QObject, "resourceDialog")
+        self.assertIsNotNone(dialog)
+        self.assertTrue(dialog.property("visible"))
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        QTest.qWait(50)
+        self.assertFalse(dialog.property("visible"))
+        self.assertEqual(self.warnings, [])
+
     def test_process_stop_requires_fresh_selection(self):
         from unittest.mock import Mock, patch
         row = {"pid": 42, "name": "Blender", "state": "S", "rssBytes": 4096,
