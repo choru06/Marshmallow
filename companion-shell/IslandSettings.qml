@@ -13,7 +13,8 @@ ColumnLayout {
             objectName: "islandEnabledToggle"
             theme: settings.theme
             text: "진행 중인 일"
-            note: "타이머·음악·기기 상태를 위쪽 가운데에 모읍니다"
+            note: "위쪽 가운데에 표시"
+            Accessible.description: "타이머·음악·기기 상태를 위쪽 가운데에 모읍니다"
             toggle: true
             current: settings.options.islandEnabled
             divider: false
@@ -65,7 +66,6 @@ ColumnLayout {
                     minimum: 280
                     maximum: 480
                     increment: 20
-                    unit: "px"
                     onSettled: amount => settings.theme.setOption("islandWidth", amount)
                 }
                 AdjustRow {
@@ -84,7 +84,7 @@ ColumnLayout {
             Text {
                 Layout.fillWidth: true
                 visible: settings.options.islandAutoCollapseSeconds === 0
-                text: "0초: 직접 접을 때까지 열어 둡니다."
+                text: "0초 = 직접 접기"
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
                 font.family: settings.theme.fontFamily
@@ -117,7 +117,7 @@ ColumnLayout {
             Layout.fillWidth: true
             objectName: "mediaArtworkNote"
             visible: settings.options.mediaArtworkMode === "all"
-            text: "앨범 표지를 표지 제공 서버에서 받아옵니다."
+            text: "표지를 온라인에서 받아옵니다"
             wrapMode: Text.Wrap
             font.family: settings.theme.fontFamily
             font.variableAxes: settings.theme.fontAxes(Font.Normal)

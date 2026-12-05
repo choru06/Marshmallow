@@ -107,6 +107,9 @@ Slider {
             bar.commit();
         }
     }
+    // Holding the bar keeps the sheet around it still.
+    PointerPull { control: bar; theme: bar.theme; pressed: bar.pressed || grab.pressed; follows: false }
+
     // Apply the level while the finger is still down, a few times a second.
     Timer { id: whileDragging; interval: 140; onTriggered: bar.commit() }
 
@@ -125,9 +128,9 @@ Slider {
         property bool dragging: false
         // A real mouse (or trackpad click) pressed the track and set the level there.
         property bool jumped: false
-        // A mostly vertical movement is a scroll of the sheet around the bar.
+        // A mostly vertical movement never changes the level.
         property bool scrolling: false
-        preventStealing: dragging
+        preventStealing: pressed
         readonly property real labelEnd: caption.x + caption.width + 22
         function levelAt(x) {
             return bar.clamped(bar.from + Math.max(0, Math.min(1, x / Math.max(1, width))) * (bar.to - bar.from));

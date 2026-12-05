@@ -43,7 +43,7 @@ ColumnLayout {
             objectName: "desktopWidgetToggle"
             theme: settings.theme
             text: "바탕 화면 카드"
-            note: "끄면 바탕 화면에 카드를 놓지 않습니다"
+            Accessible.description: "끄면 바탕 화면에 카드를 놓지 않습니다"
             toggle: true
             current: settings.options.desktopWidget
             divider: false
@@ -62,7 +62,7 @@ ColumnLayout {
             if (clock) clock.focusToggle();
         }
     }
-    Caption { text: "표시할 카드와 순서"; Accessible.role: Accessible.Heading; enabled: settings.options.desktopWidget; opacity: enabled ? 1 : 0.48 }
+    Caption { text: "카드와 순서"; Accessible.role: Accessible.Heading; enabled: settings.options.desktopWidget; opacity: enabled ? 1 : 0.48 }
     // The list, place, size, clock style and mascot only affect the desktop board.
     ColumnLayout {
         objectName: "widgetBoardChoices"
@@ -129,8 +129,9 @@ ColumnLayout {
     Caption {
         objectName: "widgetOverflowNote"
         visible: settings.options.desktopWidget && settings.omitted.length > 0
-        text: "화면에 자리가 모자라 " + settings.omitted.map(id => settings.theme.widgetName(id)).join(", ")
-            + " 카드을 표시하지 못했습니다. 목록 아래쪽의 카드부터 빠집니다. 순서를 바꾸거나 일부를 끄세요."
+        text: "자리 부족: " + settings.omitted.map(id => settings.theme.widgetName(id)).join(", ")
+            + " · 순서를 바꾸거나 일부를 끄세요"
+        Accessible.description: "목록 아래쪽의 카드부터 빠집니다."
         color: settings.theme.berry
     }
     GridLayout {
@@ -229,7 +230,7 @@ ColumnLayout {
             Layout.preferredWidth: 1
             Layout.alignment: Qt.AlignTop
             spacing: 10
-            Caption { text: "집중과 쉬는 시간"; Accessible.role: Accessible.Heading }
+            Caption { text: "타이머"; Accessible.role: Accessible.Heading }
             Group {
                 theme: settings.theme
                 AdjustRow {
@@ -256,7 +257,7 @@ ColumnLayout {
                     onSettled: amount => settings.theme.setOption("breakMinutes", amount)
                 }
             }
-            Caption { text: "다음 타이머부터 적용됩니다." }
+            Caption { text: "다음 타이머부터 적용" }
         }
     }
 }

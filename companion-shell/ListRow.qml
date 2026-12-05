@@ -51,12 +51,14 @@ Button {
         return true;
     }
     Keys.onPressed: event => row.handleActivationKey(event)
+    PointerPull { id: pull; objectName: "listRowPointerPull"; control: row; theme: row.theme; pressed: row.down }
 
     background: Item {
         Rectangle {
             id: rowBackground
             anchors.fill: parent
             anchors.margins: 4
+            transform: Translate { x: pull.offset.x; y: pull.offset.y }
             radius: 12
             border.width: row.visualFocus ? 2 : 0
             border.color: row.theme.berry
@@ -82,6 +84,7 @@ Button {
     }
     contentItem: RowLayout {
         spacing: 14
+        transform: Translate { x: pull.offset.x; y: pull.offset.y }
         ShellGlyph {
             visible: row.symbol !== ""
             theme: row.theme

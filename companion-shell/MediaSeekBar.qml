@@ -82,6 +82,7 @@ ColumnLayout {
             when: !seek.pressed
             restoreMode: Binding.RestoreNone
         }
+        PointerPull { control: seek; theme: progress.theme; pressed: seek.pressed; follows: false }
         onPressedChanged: {
             if (pressed) progress.beginEdit();
             else progress.finishEdit();

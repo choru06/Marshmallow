@@ -2,12 +2,21 @@ import QtQuick
 import "design.js" as Design
 
 // Observe the button's fixed input area while only its painted contents move.
+// While the control is held it also keeps the surrounding scrolling still.
 Item {
     id: pull
     required property Item control
     required property var theme
     required property bool pressed
     readonly property var hostWindow: control ? control.Window.window : null
+    // Sliders already move with the finger: they only need the hold.
+    property bool follows: true
+    readonly property bool usable: !!control && control.enabled && control.visible
+    // A preview may paint a button as pressed without anyone holding it.
+    readonly property bool contact: pressed && !!control && control.down !== false
+    // Lasts as long as the finger stays down, even after it slides off the button.
+    property bool holding: false
+    property var lockedViews: []
     MotionStyle { id: motion; theme: pull.theme; channel: "controls"; onSignatureChanged: if (rebound) pull.reset() }
     readonly property real limit: Math.min(6, motion.follow)
     readonly property bool available: control && control.enabled && control.visible && motion.spatial && limit > 0
@@ -20,6 +29,37 @@ Item {
     // It contains no absolute coordinates and is never persisted.
     property point contactPosition: Qt.point(0.5, 0.5)
 
+    function hold() {
+        if (holding) return;
+        holding = true;
+        // Every scrolling ancestor holds still, so an outer sheet cannot take
+        // the drag from a control inside a nested list.
+        const views = [];
+        for (let node = control.parent; node; node = node.parent) {
+            if (typeof node.acquireScrollLock !== "function") continue;
+            node.acquireScrollLock();
+            views.push(node);
+        }
+        lockedViews = views;
+        if (typeof control.focusPolicy === "number" && control.focusPolicy !== Qt.NoFocus && !control.activeFocus)
+            control.forceActiveFocus(Qt.MouseFocusReason);
+    }
+    function unhold() {
+        if (!holding) return;
+        holding = false;
+        const views = lockedViews;
+        lockedViews = [];
+        for (const view of views)
+            if (view && typeof view.releaseScrollLock === "function") view.releaseScrollLock();
+    }
+    function updateHold() {
+        if (usable && contact) hold();
+        else if (!usable || !pointer.active) unhold();
+    }
+    onUsableChanged: updateHold()
+    onContactChanged: updateHold()
+    Component.onCompleted: updateHold()
+    Component.onDestruction: unhold()
     function reset() {
         rebound.stop();
         tracking = false;
@@ -32,7 +72,7 @@ Item {
     }
     function follow() {
         // Qt clears the point coordinates before announcing the passive ungrab.
-        if (!pointer.active || !tracking || !pressed || !available) return;
+        if (!pointer.active || !tracking || !(pressed || holding) || !available) return;
         const dx = pointer.point.scenePosition.x - pointer.point.scenePressPosition.x;
         const dy = pointer.point.scenePosition.y - pointer.point.scenePressPosition.y;
         const scale = limit / (14 + Math.hypot(dx, dy));
@@ -54,7 +94,7 @@ Item {
             follow();
         } else if (tracking) Qt.callLater(() => {
             // A flick or exit can cancel the control while the point is still down.
-            if (tracking && pointer.active && !pressed) cancel();
+            if (tracking && pointer.active && !pressed && !holding) cancel();
         });
     }
 
@@ -62,7 +102,8 @@ Item {
         id: pointer
         parent: pull.control
         target: null
-        enabled: pull.available
+        enabled: pull.follows && pull.usable
+        onActiveChanged: pull.updateHold()
         acceptedButtons: Qt.LeftButton
         onGrabChanged: (transition, point) => {
             if (transition === PointerDevice.GrabPassive) {
@@ -75,21 +116,25 @@ Item {
             } else if (transition === PointerDevice.UngrabPassive) {
                 pull.release();
             } else if (transition === PointerDevice.CancelGrabPassive) {
+                pull.unhold();
                 pull.cancel();
             }
         }
         onPointChanged: pull.follow()
-        onCanceled: pull.cancel()
+        onCanceled: { pull.unhold(); pull.cancel(); }
     }
     Connections {
         target: pull.control
         ignoreUnknownSignals: true
-        function onCanceled() { pull.cancel(); }
+        // Letting go outside the button also reports a cancel; let that rebound finish.
+        function onCanceled() { pull.unhold(); if (!rebound.running) pull.cancel(); }
         function onActiveFocusChanged() { if (!pull.control.activeFocus) pull.cancel(); }
     }
     Connections {
         target: pull.hostWindow
-        function onActiveChanged() { if (pull.hostWindow && !pull.hostWindow.active) pull.cancel(); }
+        function onActiveChanged() {
+            if (pull.hostWindow && !pull.hostWindow.active) { pull.unhold(); pull.cancel(); }
+        }
     }
     NumberAnimation {
         id: rebound

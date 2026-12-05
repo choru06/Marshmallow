@@ -7,7 +7,7 @@ import "../../companion-shell" as Shell
 Item {
     id: root
     width: 360
-    height: 300
+    height: 400
     property string panel: "widgets"
     Shell.Config { id: config }
     Shell.TimerState { id: countdown; theme: config }
@@ -96,6 +96,40 @@ Item {
         }
     }
 
+    Shell.FocusScrollView {
+        id: heldScroll
+        width: 300
+        height: 380
+        visible: root.panel === "held"
+        Column {
+            width: heldScroll.availableWidth
+            spacing: 8
+            Shell.TouchButton { id: heldButton; theme: config; width: 200; text: "누르기" }
+            Shell.ListRow { id: heldRow; theme: config; width: parent.width; text: "행" }
+            Shell.Segmented {
+                id: heldSegments
+                theme: config
+                width: parent.width
+                options: [["a", "하나"], ["b", "둘"]]
+                current: "a"
+            }
+            Shell.LevelBar { id: heldLevel; theme: config; width: parent.width; label: "음량"; symbol: "speaker"; level: 40 }
+            Shell.AdjustRow {
+                id: heldAdjust
+                theme: config
+                width: parent.width
+                title: "속도"; keyName: "held"
+                value: 1; minimum: 0; maximum: 2; increment: 0.25
+            }
+            Item { id: heldFiller; width: 1; height: 600 }
+        }
+    }
+    Component {
+        id: disposableButton
+        Shell.TouchButton { theme: config; width: 120; text: "임시" }
+    }
+    SignalSpy { id: heldClicks; target: heldButton; signalName: "clicked" }
+
     TestCase {
         name: "KeyboardFocusScrolling"
         when: windowShown
@@ -127,6 +161,109 @@ Item {
                 wait(0);
             }
             verify(item.activeFocus, "Tab reaches the intended control");
+        }
+        function openHeld(options) {
+            config.applyOptions(config.normalized(Object.assign({animationsEnabled: false}, options || {})));
+            root.panel = "held";
+            heldButton.enabled = true;
+            heldButton.visible = true;
+            heldAdjust.visible = true;
+            heldFiller.visible = true;
+            heldScroll.scrollToTop();
+            wait(30);
+            heldClicks.clear();
+        }
+        function test_scroll_lock_counts_holders_and_never_goes_negative() {
+            openHeld();
+            compare(heldScroll.flickable.interactive, true);
+            heldScroll.releaseScrollLock();
+            compare(heldScroll.interactionLocks, 0);
+            heldScroll.acquireScrollLock();
+            heldScroll.acquireScrollLock();
+            compare(heldScroll.flickable.interactive, false);
+            heldScroll.releaseScrollLock();
+            compare(heldScroll.flickable.interactive, false);
+            heldScroll.releaseScrollLock();
+            compare(heldScroll.flickable.interactive, true);
+        }
+        function test_held_controls_keep_the_view_still_under_a_dragging_finger_data() {
+            return [{tag: "button"}, {tag: "row"}, {tag: "segment"}, {tag: "level"}, {tag: "slider"}];
+        }
+        function test_held_controls_keep_the_view_still_under_a_dragging_finger(data) {
+            openHeld();
+            const item = {button: heldButton, row: heldRow, segment: heldSegments,
+                          level: heldLevel, slider: findChild(heldAdjust, "heldSlider")}[data.tag];
+            const x = item.width / 4, y = item.height / 2;
+            const start = item.mapToItem(root, x, y);
+            const finger = touchEvent(root);
+            finger.press(0, root, start.x, start.y).commit();
+            wait(20);
+            compare(heldScroll.interactionLocks, 1);
+            for (let step = 1; step <= 6; ++step) {
+                finger.move(0, root, start.x, start.y - step * 20).commit();
+                wait(20);
+            }
+            compare(heldScroll.interactionLocks, 1, "still held after sliding off the control");
+            compare(heldScroll.flickable.contentY, heldScroll.flickable.originY);
+            finger.release(0, root, start.x, start.y - 120).commit();
+            tryCompare(heldScroll, "interactionLocks", 0);
+            compare(heldScroll.flickable.interactive, true);
+        }
+        function test_hold_is_released_when_the_control_is_disabled_hidden_or_destroyed() {
+            openHeld();
+            for (const property of ["enabled", "visible"]) {
+                mousePress(heldButton, 20, 20);
+                compare(heldScroll.interactionLocks, 1);
+                verify(heldButton.activeFocus, "focus stays on the held control");
+                heldButton[property] = false;
+                compare(heldScroll.interactionLocks, 0, property);
+                mouseRelease(root, 20, 20);
+                heldButton[property] = true;
+                wait(20);
+            }
+            heldAdjust.visible = false;
+            heldFiller.visible = false;
+            const temporary = disposableButton.createObject(heldButton.parent);
+            tryVerify(() => temporary.y > 0);
+            wait(30);
+            mousePress(temporary, 20, 20);
+            compare(heldScroll.interactionLocks, 1);
+            temporary.destroy();
+            tryCompare(heldScroll, "interactionLocks", 0);
+            mouseRelease(root, 20, 20);
+        }
+        function test_keyboard_activation_and_painted_pressed_state() {
+            openHeld();
+            heldButton.forceActiveFocus(Qt.TabFocusReason);
+            keyPress(Qt.Key_Space);
+            compare(heldScroll.interactionLocks, 1);
+            compare(heldButton.visualFocus, true);
+            keyRelease(Qt.Key_Space);
+            compare(heldScroll.interactionLocks, 0);
+            compare(heldClicks.count, 1);
+        }
+        function test_row_and_segment_content_follow_the_finger_and_rebound_data() {
+            return [{tag: "row", reduced: false}, {tag: "segment", reduced: false},
+                    {tag: "row-reduced", reduced: true}, {tag: "segment-reduced", reduced: true}];
+        }
+        function test_row_and_segment_content_follow_the_finger_and_rebound(data) {
+            openHeld({animationsEnabled: true, motionDistance: 12, reducedMotion: data.reduced});
+            const segment = data.tag.startsWith("segment");
+            const item = segment ? heldSegments : heldRow;
+            const pull = findChild(item, segment ? "segmentPointerPull" : "listRowPointerPull");
+            verify(pull !== null);
+            const x = item.width / 5, y = item.height / 2;
+            mousePress(item, x, y);
+            mouseMove(item, x + 40, y + 4, 20);
+            compare(heldScroll.interactionLocks, 1);
+            if (data.reduced) compare(pull.offset.x, 0);
+            else {
+                tryVerify(() => pull.offset.x > 0 && pull.offset.x <= 6);
+                if (segment) fuzzyCompare(findChild(item, "segmentedIndicator").mapToItem(item, 0, 0).x, 4 + pull.offset.x, 0.01);
+            }
+            mouseRelease(item, x + 40, y + 4);
+            compare(heldScroll.interactionLocks, 0);
+            tryVerify(() => pull.offset.x === 0);
         }
         function test_tab_to_last_media_button_scrolls_widget_board() {
             findChild(board, "widgetSettings").forceActiveFocus(Qt.TabFocusReason);

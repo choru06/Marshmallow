@@ -130,20 +130,13 @@ ColumnLayout {
             }
             RecoveryLine {
                 theme: card.theme
-                text: "지금 보이는 모양은 기본값입니다. 메모·할 일·고정한 앱·저장한 꾸밈은 원래 파일 안에 그대로 있습니다."
+                text: "지금은 기본 모양입니다. 원래 파일은 그대로 있습니다."
                 color: card.theme.secondary
-            }
-            RecoveryLine {
-                theme: card.theme
-                text: card.needed ? "파일 위치: " + card.theme.settingsPath : ""
-                color: card.theme.secondary
-                wrapMode: Text.WrapAnywhere
             }
             RecoveryLine {
                 theme: card.theme
                 visible: card.theme.lastGoodAvailable === true
-                text: "마지막으로 정상 저장된 백업" + (card.theme.lastGoodSavedAt ? " (" + card.theme.lastGoodSavedAt + ")" : "")
-                      + "이 있습니다. 되살리면 문제가 있던 파일은 옆에 따로 보관합니다."
+                text: "정상 백업 있음" + (card.theme.lastGoodSavedAt ? " (" + card.theme.lastGoodSavedAt + ")" : "")
             }
             Flow {
                 Layout.fillWidth: true
@@ -178,10 +171,28 @@ ColumnLayout {
                     }
                 }
             }
-            RecoveryLine {
+            TouchButton {
+                id: recoveryMore
+                property bool open: false
+                objectName: "settingsRecoveryDetailsToggle"
                 theme: card.theme
-                text: "직접 고치려면 셸을 끈 뒤 위 파일을 편집기로 열어 고치고 다시 시작하세요."
+                plain: true
+                text: open ? "자세히 닫기" : "자세히"
+                label: "설정 파일 복구 " + text
+                Accessible.description: recoveryDetails.text
+                Accessible.checkable: true
+                Accessible.checked: open
+                onClicked: open = !open
+            }
+            RecoveryLine {
+                id: recoveryDetails
+                objectName: "settingsRecoveryDetails"
+                theme: card.theme
+                visible: recoveryMore.open
+                text: (card.needed ? "파일 위치: " + card.theme.settingsPath + "\n" : "")
+                      + "메모·할 일·고정한 앱·저장한 꾸밈은 원래 파일에 남아 있습니다. 복구해도 문제가 있던 파일은 따로 보관합니다. 직접 고치려면 셸을 끈 뒤 파일을 고치고 다시 시작하세요."
                 color: card.theme.secondary
+                wrapMode: Text.WrapAtWordBoundaryOrAnywhere
             }
         }
     }
@@ -330,7 +341,8 @@ ColumnLayout {
                         theme: settings.theme
                         toggle: true
                         text: "스와이프 제스처"
-                        note: "앱 바·패널·알림을 밀어서 열고 닫기"
+                        note: "밀어서 열고 닫기"
+                        Accessible.description: "앱 바·패널·알림을 밀어서 열고 닫기"
                         // Read and flip the pending value, so a second tap during a write is not lost.
                         current: settings.optionsSnapshot.touchGesturesEnabled
                         onClicked: settings.theme.toggleOption("touchGesturesEnabled")
@@ -349,7 +361,7 @@ ColumnLayout {
                         toggle: true
                         text: "마시멜로 알림 사용"
                         note: settings.notificationState && settings.notificationState.message
-                            ? settings.notificationState.message : "Plasma 알림 대신 사용"
+                            ? settings.notificationState.message : "시스템 알림 대신"
                         current: settings.notificationState ? settings.notificationState.shellEnabled : settings.optionsSnapshot.shellNotifications
                         enabled: !settings.notificationState || (!settings.notificationState.busy && !settings.notificationState.preparing)
                         onClicked: settings.switchNotifier(!current)
@@ -413,7 +425,7 @@ ColumnLayout {
                 Caption {
                     objectName: "pressResponseStill"
                     visible: !settings.moving || settings.optionsSnapshot.motionDistance === 0 || settings.optionsSnapshot.motionStrength === 0
-                    text: "움직임이 꺼져 있거나 줄어 있어 누름 반응이 보이지 않습니다."
+                    text: "움직임 설정으로 누름 반응 꺼짐"
                     wrapMode: Text.Wrap
                     Accessible.role: Accessible.StaticText
                 }
@@ -432,7 +444,8 @@ ColumnLayout {
                         theme: settings.theme
                         toggle: true
                         text: "움직임 줄이기"
-                        note: "이동과 반동 없이 페이드만"
+                        note: "페이드만 사용"
+                        Accessible.description: "이동과 반동 없이 페이드만"
                         enabled: settings.optionsSnapshot.animationsEnabled
                         current: settings.optionsSnapshot.reducedMotion
                         onClicked: settings.theme.toggleOption("reducedMotion")
@@ -457,6 +470,7 @@ ColumnLayout {
                     Layout.fillWidth: true
                     label: "그래픽 품질"
                     options: [["simple", "간소화"], ["balanced", "균형"], ["detail", "정밀"]]
+                    Accessible.description: "간소화는 장식과 그림자를 줄여 가볍게 합니다."
                     current: settings.optionsSnapshot.graphicsQuality || "balanced"
                     onChosen: value => settings.theme.setOption("graphicsQuality", value)
                 }
@@ -468,16 +482,12 @@ ColumnLayout {
                         toggle: true
                         text: "배터리 사용 시 간소화"
                         note: settings.theme.graphicsOnBattery === true && settings.theme.onBatteryPower === true
-                            ? "현재 간소화 적용 중" : "전원 연결 시 선택한 품질로 복귀"
+                            ? "지금 적용 중" : ""
+                        Accessible.description: note || "전원 연결 시 선택한 품질로 복귀"
                         current: settings.optionsSnapshot.graphicsOnBattery === true
                         divider: false
                         onClicked: settings.theme.toggleOption("graphicsOnBattery")
                     }
-                }
-                Caption {
-                    text: "간소화는 장식과 그림자를 줄여 가볍게 합니다."
-                    wrapMode: Text.Wrap
-                    font.pixelSize: settings.theme.typeScale.caption
                 }
             }
         }

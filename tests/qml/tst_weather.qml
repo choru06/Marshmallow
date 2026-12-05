@@ -354,7 +354,11 @@ Item {
             activate("weatherMode_rain");
             compare(config.editingOptions.weatherSceneMode, "rain");
             store.finishSave();
-            const reach = findChild(settings, "weatherSceneReach").text;
+            const folded = findChild(settings, "weatherSceneReach");
+            verify(!folded.visible, "the explanation starts folded");
+            activate("weatherSceneReachToggle");
+            verify(folded.visible);
+            const reach = folded.text;
             verify(reach.includes("바탕화면") && reach.includes("잠금화면") && reach.includes("현재 날씨"));
             verify(!reach.includes("미리보기 전용"));
         }

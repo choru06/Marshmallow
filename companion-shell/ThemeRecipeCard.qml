@@ -30,13 +30,16 @@ Item {
         Accessible.checkable: true
         Accessible.checked: card.chosen
         onClicked: card.clicked()
+        PointerPull { id: applyPull; objectName: "recipePointerPull"; control: applyButton; theme: card.theme; pressed: applyButton.down }
         background: Rectangle {
+            transform: Translate { x: applyPull.offset.x; y: applyPull.offset.y }
             radius: Math.max(4, Math.min(card.theme.radius, 22))
             color: applyButton.down ? card.theme.pressed : applyButton.hovered ? card.theme.hover : card.theme.card
             border.width: card.chosen || applyButton.visualFocus ? 2 : 1
             border.color: card.chosen || applyButton.visualFocus ? card.theme.berry : card.theme.stroke
         }
         contentItem: ColumnLayout {
+            transform: Translate { x: applyPull.offset.x; y: applyPull.offset.y }
             spacing: 6
             ThemePreview {
                 theme: card.theme
@@ -86,7 +89,9 @@ Item {
         ToolTip.visible: hovered
         ToolTip.delay: 700
         ToolTip.text: card.favorite ? "즐겨찾기에서 빼기" : "즐겨찾기에 담기"
+        PointerPull { id: favoritePull; objectName: "favoritePointerPull"; control: favoriteButton; theme: card.theme; pressed: favoriteButton.down }
         background: Rectangle {
+            transform: Translate { x: favoritePull.offset.x; y: favoritePull.offset.y }
             anchors.centerIn: parent
             width: 40
             height: 40
@@ -97,6 +102,7 @@ Item {
             border.color: favoriteButton.visualFocus || card.favorite ? card.theme.berry : card.theme.stroke
         }
         contentItem: Text {
+            transform: Translate { x: favoritePull.offset.x; y: favoritePull.offset.y }
             text: card.favorite ? "♥" : "♡"
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter

@@ -147,7 +147,33 @@ Item {
             font.weight: Font.Bold
             Accessible.role: Accessible.Heading
         }
-        Caption { objectName: "motionCustomizedNote"; visible: studio.theme.motionCustomized; text: "세부 조절 값이 함께 적용됩니다." }
+        Caption { objectName: "motionCustomizedNote"; visible: studio.theme.motionCustomized; text: "세부 조절 적용 중" }
+    }
+    // Caveats stay folded; assistive technology still gets them from the button.
+    component Details: ColumnLayout {
+        id: details
+        required property string name
+        required property string body
+        property string about: ""
+        property bool open: false
+        Layout.fillWidth: true
+        spacing: 4
+        TouchButton {
+            objectName: details.name + "Toggle"
+            theme: studio.theme
+            plain: true
+            text: details.open ? "자세히 닫기" : "자세히"
+            label: details.about + " " + text
+            Accessible.description: details.body
+            Accessible.checkable: true
+            Accessible.checked: details.open
+            onClicked: details.open = !details.open
+        }
+        Caption {
+            objectName: details.name
+            visible: details.open
+            text: details.body
+        }
     }
     component HistoryButton: TouchButton {
         id: history
@@ -508,22 +534,22 @@ Item {
                     }
                     Caption {
                         visible: studio.tuningOpen && !studio.spatial
-                        text: !studio.theme.animationsEnabled ? "애니메이션이 꺼져 있어 바꿀 수 없습니다. 값은 그대로 보관됩니다."
-                            : "움직임 줄이기 중에는 이동 관련 값을 바꿀 수 없습니다. 값은 그대로 보관됩니다."
+                        text: !studio.theme.animationsEnabled ? "애니메이션 꺼짐 · 값은 유지"
+                            : "움직임 줄이기 중 · 이동 값 잠김"
                     }
                     TouchButton {
                         objectName: "motionChangedOnly"
                         theme: studio.theme
                         Layout.fillWidth: true
                         visible: studio.tuningOpen
-                        text: studio.changedOnly ? "모든 설정 보기" : "변경된 숫자 설정만 보기 (" + studio.changedControls.length + ")"
+                        text: studio.changedOnly ? "전체 보기" : "변경한 값만 (" + studio.changedControls.length + ")"
                         Accessible.checkable: true
                         Accessible.checked: studio.changedOnly
                         onClicked: studio.changedOnly = !studio.changedOnly
                     }
                     Caption {
                         visible: studio.tuningOpen && studio.changedOnly && studio.changedControls.length === 0
-                        text: "변경된 숫자 설정이 없습니다. 위쪽의 방식 선택은 계속 표시됩니다."
+                        text: "변경한 숫자 값이 없습니다"
                     }
                     Repeater {
                         model: studio.tuningOpen ? Recipes.choices.filter(choice => !/^timeline(?:X|Y|Scale|Rotation|Opacity)(?:Mode|Timing)$/.test(choice.key)) : []
@@ -842,7 +868,16 @@ Item {
                     }
                     Caption {
                         visible: curveEditor.visible
-                        text: curveEditor.timelineMode
+                        text: !curveEditor.timelineMode ? "점을 끌어 조절"
+                            : curveEditor.ownsTimes ? "키 " + curveEditor.handleCount + "/6"
+                            : curveEditor.trackAxis === "rotation" ? "견본 전용 회전"
+                            : curveEditor.trackAxis === "opacity" ? "진입 페이드" : "세로로 끌어 독립 곡선"
+                    }
+                    Details {
+                        visible: curveEditor.visible
+                        name: "motionCurveDetails"
+                        about: "곡선 편집"
+                        body: curveEditor.timelineMode
                             ? (curveEditor.ownsTimes
                                 ? "내부 키 " + curveEditor.handleCount + "/6 · 키 추가는 가장 넓은 간격, 삭제는 표시된 선택 키. 시간 간격 0.04 이상."
                                 : curveEditor.trackAxis==="rotation" ? "견본 전용 회전입니다. 시작 회전각을 지정하고 키 값을 편집하세요."
@@ -884,7 +919,7 @@ Item {
                             objectName: "studioFadesToggle"
                             theme: studio.theme
                             text: "페이드"
-                            note: "나타나고 사라질 때 투명도를 바꿉니다."
+                            Accessible.description: "나타나고 사라질 때 투명도를 바꿉니다."
                             toggle: true
                             enabled: studio.theme.animationsEnabled
                             current: studio.options.fades
@@ -894,7 +929,7 @@ Item {
                             objectName: "studioAmbientToggle"
                             theme: studio.theme
                             text: "작은 생동감"
-                            note: "마스코트와 진행 중인 일의 은은한 움직임입니다."
+                            Accessible.description: "마스코트와 진행 중인 일의 은은한 움직임입니다."
                             toggle: true
                             enabled: studio.spatial
                             current: Recipes.value(studio.options, "ambientEnabled") === true
@@ -937,7 +972,7 @@ Item {
                         Layout.fillWidth: true
                         implicitHeight: 52
                         maximumLength: 40
-                        placeholderText: studio.options.motionRecipes.length >= 4 ? "4개까지 저장됩니다. 같은 이름이면 덮어씁니다." : "조합 이름"
+                        placeholderText: studio.options.motionRecipes.length >= 4 ? "가득 참 · 같은 이름은 덮어쓰기" : "조합 이름"
                         Accessible.name: "저장할 움직임 레시피 이름"
                         font.family: studio.theme.fontFamily
                         font.pixelSize: studio.theme.typeScale.control
@@ -1026,7 +1061,7 @@ Item {
                         objectName: "motionExchangeToggle"
                         theme: studio.theme
                         Layout.fillWidth: true
-                        text: studio.exchangeOpen ? "레시피 공유 닫기" : "레시피 공유 (JSON)"
+                        text: studio.exchangeOpen ? "공유 닫기" : "조합 공유"
                         Accessible.checkable: true
                         Accessible.checked: studio.exchangeOpen
                         onClicked: studio.exchangeOpen = !studio.exchangeOpen
@@ -1035,12 +1070,17 @@ Item {
                         visible: studio.exchangeOpen
                         Layout.fillWidth: true
                         spacing: 8
-                        Caption { text: "움직임 값만 공유합니다. 가져온 조합은 저장만 하며, 불러오기를 눌러야 적용됩니다." }
+                        Details {
+                            name: "motionExchangeDetails"
+                            about: "조합 공유"
+                            body: "움직임 값만 공유합니다. 가져온 조합은 저장만 하며, 불러오기를 눌러야 적용됩니다."
+                        }
                         TouchButton {
                             objectName: "motionExportRecipe"
                             theme: studio.theme
                             Layout.fillWidth: true
-                            text: "현재 레시피 내보내기"
+                            text: "내보내기"
+                            label: "현재 레시피 내보내기"
                             enabled: !studio.theme.savingSettings
                             onClicked: recipeExchange.text = studio.theme.exportMotionRecipe(recipeName.text)
                         }
@@ -1052,7 +1092,7 @@ Item {
                             clip: true
                             selectByMouse: true
                             wrapMode: TextEdit.WrapAnywhere
-                            placeholderText: "레시피 JSON을 붙여넣거나 내보내세요."
+                            placeholderText: "공유 코드 붙여 넣기"
                             Accessible.name: "움직임 레시피 JSON"
                             font.family: studio.theme.fontFamily
                             font.pixelSize: studio.theme.typeScale.caption

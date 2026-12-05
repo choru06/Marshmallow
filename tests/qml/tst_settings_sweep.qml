@@ -283,7 +283,8 @@ Item {
         function test_scope_and_reset_confirmation() {
             workspace.appearance.selectedSection = "profiles";
             config.setOption("flavour", "Mint"); flush();
-            compare(control("presetScope").text, "모양과 바탕 화면 카드를 바꿉니다. 메모·할 일과 사용 설정은 그대로입니다.");
+            compare(control("presetScope").text, "모양과 카드만 바꿉니다");
+            verify(control("presetScopeDetails").text.indexOf("메모·할 일과 사용 설정은 그대로") >= 0);
             verify(!control("presetScopeDetails").visible);
             mouseClick(control("presetScopeToggle"));
             verify(control("presetScopeDetails").visible);
@@ -306,7 +307,8 @@ Item {
             config.applyOptions(config.normalized({desktopWidget: false, widgetEnabled: []}));
             const quick = control("enableClockCard");
             verify(!quick.visible);
-            compare(control("desktopWidgetToggle").note, "끄면 바탕 화면에 카드를 놓지 않습니다");
+            compare(control("desktopWidgetToggle").note, "");
+            compare(control("desktopWidgetToggle").Accessible.description, "끄면 바탕 화면에 카드를 놓지 않습니다");
             config.setOption("desktopWidget", true); flush();
             verify(quick.visible);
             mouseClick(quick);

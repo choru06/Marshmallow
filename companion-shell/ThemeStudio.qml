@@ -350,12 +350,12 @@ ColumnLayout {
                 Caption {
                     objectName: "eveningHoursNote"
                     visible: studio.options.appearanceMode === "evening" && studio.options.nightStartHour === studio.options.nightEndHour
-                    text: "시작과 끝이 같으면 어두워지지 않습니다."
+                    text: "시작·끝이 같으면 늘 밝게"
                     color: studio.theme.berry
                 }
                 Caption {
                     visible: studio.theme.requestedDark === true && !studio.theme.isDark
-                    text: "어두운 색상 파일을 읽을 수 없어 밝게 표시합니다."
+                    text: "어두운 색상을 읽지 못해 밝게 표시"
                     color: studio.theme.berry
                 }
                 RowLayout {
@@ -396,7 +396,7 @@ ColumnLayout {
                         StudioField {
                             id: lookName
                             objectName: "inlineProfileName"
-                            placeholderText: studio.canSaveLook ? "저장할 이름" : "8개까지 저장할 수 있습니다"
+                            placeholderText: studio.canSaveLook ? "저장할 이름" : "저장 8개 가득 참"
                             Accessible.name: "저장할 꾸밈 이름"
                             maximumLength: 32
                             enabled: studio.canSaveLook
@@ -483,7 +483,7 @@ ColumnLayout {
         Caption {
             objectName: "themeGalleryEmpty"
             visible: studio.filteredRecipes.length === 0
-            text: "즐겨찾기한 테마가 없습니다. 카드의 ♡를 누르면 여기에 모입니다."
+            text: "카드의 ♡로 즐겨찾기"
         }
         GridLayout {
             Layout.fillWidth: true
@@ -605,8 +605,9 @@ ColumnLayout {
                 objectName: "themeColorMode"
                 Layout.fillWidth: true
                 Accessible.name: "테마 색 바꾸기"
-                readonly property var options: [["palette", "테마 색 그대로"], ["accent", "강조색만 바꾸기"],
-                    ["custom", "강조색과 바탕색"]]
+                // [value, shown label, spoken name]
+                readonly property var options: [["palette", "테마 색", "테마 색 그대로"], ["accent", "강조색", "강조색만 바꾸기"],
+                    ["custom", "강조·바탕", "강조색과 바탕색"]]
                 currentIndex: options.findIndex(option => option[0] === studio.colorMode)
                 padding: 4
                 spacing: 2
@@ -623,7 +624,7 @@ ColumnLayout {
                         required property var modelData
                         text: modelData[1]
                         focusPolicy: checked || activeFocus ? Qt.StrongFocus : Qt.ClickFocus
-                        Accessible.name: text
+                        Accessible.name: modelData[2]
                         padding: 4
                         implicitHeight: Math.max(48, contentItem.implicitHeight + 8)
                         height: colorModes.availableHeight
@@ -712,7 +713,7 @@ ColumnLayout {
                         objectName: "applyCustomColors"
                         theme: studio.theme
                         Layout.fillWidth: true
-                        text: studio.colorMode === "accent" ? "강조색 적용" : "이 색으로 섞기"
+                        text: studio.colorMode === "accent" ? "강조색 적용" : "두 색 적용"
                         enabled: studio.validColorDraft
                         onClicked: studio.applyColors()
                     }
@@ -720,7 +721,7 @@ ColumnLayout {
                 Caption {
                     objectName: "themeColorValidation"
                     visible: !studio.validColorDraft
-                    text: "# 뒤에 6자리 색상 코드를 입력해 주세요. 예: #F5CEDB"
+                    text: "6자리 색상 코드 · 예: #F5CEDB"
                     color: studio.theme.berry
                     Accessible.role: Accessible.AlertMessage
                 }
@@ -862,7 +863,7 @@ ColumnLayout {
             }
             Caption {
                 visible: studio.hasTranslucentSurface && !studio.blurAvailable
-                text: "이 화면은 배경 흐림을 지원하지 않아 불투명하게 표시합니다."
+                text: "배경 흐림 미지원 · 불투명 표시"
             }
         }
 
@@ -969,7 +970,6 @@ ColumnLayout {
                     minimum: 8
                     maximum: 40
                     increment: 2
-                    unit: "px"
                     onSettled: amount => studio.theme.setOption("surfaceRoundness", amount)
                 }
                 AdjustRow {

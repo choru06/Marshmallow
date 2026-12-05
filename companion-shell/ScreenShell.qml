@@ -12,6 +12,7 @@ import "ListSync.js" as ListSync
 import "icons/Fluent.js" as Fluent
 import "app-icons" as Artwork
 import "app-launch" as AppLaunch
+import "standalone" as StandaloneUi
 
 Scope {
     id: scene
@@ -63,6 +64,7 @@ Scope {
     property string displayedPage: ""
     onPageChanged: {
         pendingSettingTarget = "";
+        if (page !== "wallpaper" && !wallpaperPicking) wallpaperPickerMessage = "";
         if (page !== "") displayedPage = page;
         // "프리셋을 적용했습니다." belongs to the sheet it was shown on, not to the next one.
         else {
@@ -232,20 +234,27 @@ Scope {
     property string activeAppId: ""
     readonly property var activeEntry: activeAppId ? (Artwork.AppIcons.entries[activeAppId] || null) : null
     readonly property bool shellFocused: page !== "" || overlay.visible || island.keyboardFocused
-                                        || desktopWidgets.keyboardActive || dockKeyboardGrant || (dockKeyboard && dockShown)
+                                        || islandPress.pressed || reachPress.pressed || island.expanded || island.morphing || pullActive
+                                        || status.pressed || statusSwipe.pressed || leadButton.pressed || leadSwipe.pressed
+                                        || desktopWidgets.keyboardActive || dockKeyboardGrant
+                                        || (dockShown && (dockAutomatic || dockProtected || dockKeyboard))
     readonly property bool shellHeld: shellFocus.count > 0
     property bool countedFocus: false
     // KWin's report does not depend on focus, so it is never held back.
     readonly property bool liveSteady: windowState.item ? windowState.item.focusIndependent === true : false
     function syncWindowState() {
-        const held = shellHeld || releaseHold.running;
+        const held = shellFocused || shellHeld || releaseHold.running;
         if (held && !liveSteady) return;
         expandedWindow = liveExpanded;
         fullscreenWindow = liveFullscreen;
         if (!held) activeAppId = liveAppId;
     }
     readonly property string liveAppId: standaloneMonitor ? (taskMonitor.activeOutput === targetScreen.name ? taskMonitor.activeAppId : "") : windowState.item && windowState.item.activeAppId ? windowState.item.activeAppId : ""
-    onLiveAppIdChanged: syncWindowState()
+    onLiveAppIdChanged: {
+        // The compositor can clear focus just before the shell receives the press.
+        if (!liveAppId && activeAppId && !shellHeld) releaseHold.restart();
+        syncWindowState();
+    }
     onLiveExpandedChanged: syncWindowState()
     onLiveFullscreenChanged: syncWindowState()
     onLiveSteadyChanged: syncWindowState()
@@ -379,7 +388,7 @@ Scope {
     }
     // Focus returns to the app a moment after the shell surface lets go.
     onShellHeldChanged: if (!shellHeld) releaseHold.restart()
-    Timer { id: releaseHold; interval: 250; onTriggered: scene.syncWindowState() }
+    Timer { id: releaseHold; interval: 300; onTriggered: scene.syncWindowState() }
     Component.onCompleted: syncWindowState()
     Component.onDestruction: {
         if (sheetOwner && sheetOwner.owner === scene) sheetOwner.owner = null;
@@ -695,11 +704,76 @@ Scope {
     property bool dockPendingKeyboard: false
     property bool dockTouch: false
     readonly property bool gesturesEnabled: theme.touchGesturesEnabled !== false
+    // A downward pull on a top chip drives its sheet live: the finger owns
+    // the sheet's progress until release, then the sheet finishes opening
+    // (commit) or springs back up (cancel) from where it is, at the release
+    // velocity. Progress is in sheet-reveal units, velocity in units/second.
+    property string pullPage: ""
+    property string pullOrigin: ""
+    property bool pullActive: false
+    property real pullProgress: 0
+    property real pullVelocity: 0
+    // Keeps the overlay's opacity on the sheet's own tracked fade until the
+    // release motion that followed a pull has settled.
+    property bool pullDriven: false
+    property bool pullCommitting: false
+    // Finger travel, in pixels, that brings a pulled sheet fully into place.
+    readonly property real pullTravel: 120
+    function beginPull(name, origin) {
+        if (page !== "" || notificationBusy || (content.item && content.item.operationBusy)) return false;
+        finishStartup();
+        // A pulled sheet is attached to the finger, not grown from the chip.
+        sheetSourceRect = Qt.rect(0, 0, 0, 0);
+        sheetSourceRadius = 0;
+        sheetOrigin = origin;
+        displayedPage = name;
+        pullPage = name;
+        pullOrigin = origin;
+        pullProgress = 0;
+        pullVelocity = 0;
+        pullDriven = true;
+        pullActive = true;
+        return true;
+    }
+    function trackPull(gesture) {
+        if (!pullActive || !gesture) return;
+        const progress = Math.max(0, Math.min(1, gesture.translation / pullTravel));
+        pullVelocity = progress >= 1 ? 0 : gesture.visualVelocity / pullTravel;
+        pullProgress = progress;
+    }
+    // SwipeGesture reports active=false before committed/canceled, so the
+    // sheet's release begins here and the commit only decides its target.
+    function endPull() {
+        if (!pullActive) return;
+        pullActive = false;
+        // Without a sheet to finish the release there is nothing to wait for.
+        Qt.callLater(() => { if (!content.item || !content.item.presentationAnimating) settlePull(); });
+    }
+    function commitPull(name, origin) {
+        if (!pullDriven || pullPage !== name) return openPage(name, origin);
+        pullCommitting = true;
+        // The tracked sheet is already on screen: open without re-running the
+        // overlay's own fade or reveal from zero.
+        content.snappingMotion = true;
+        const opened = openPage(name, origin);
+        content.snappingMotion = false;
+        pullCommitting = false;
+        return opened;
+    }
+    function settlePull() {
+        if (pullActive) return;
+        pullDriven = false;
+        pullPage = "";
+        pullOrigin = "";
+        pullProgress = 0;
+        pullVelocity = 0;
+    }
     function cancelShellGestures() {
         if (edgeSwipe) edgeSwipe.cancel();
         if (dockSwipe) dockSwipe.cancel();
         if (leadSwipe) leadSwipe.cancel();
         if (statusSwipe) statusSwipe.cancel();
+        endPull();
     }
     Connections {
         target: scene.targetScreen
@@ -822,6 +896,105 @@ Scope {
         function toggleIsland(): void { island.toggleExpanded(); }
     }
 
+    // ---- Standalone wallpaper and window switcher (Wave 4A) ----------------
+    // Plasma draws org.marshmallow.lockscreen and KWin shows the
+    // org.marshmallow.switcher tabbox; a standalone session has neither, so the
+    // shell draws both itself. Nothing here loads under Plasma.
+    Loader {
+        id: nativeWallpaper
+        active: scene.standaloneMode
+        sourceComponent: PanelWindow {
+            screen: scene.targetScreen
+            anchors { left: true; right: true; top: true; bottom: true }
+            // Painted at once in the palette's own colour, before the artwork.
+            color: scene.theme.wallpaper
+            exclusionMode: ExclusionMode.Ignore
+            // Input-transparent: every touch and click goes to the desktop below.
+            mask: Region {}
+            WlrLayershell.namespace: "desktop"
+            WlrLayershell.layer: WlrLayer.Background
+            WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+            StandaloneUi.NativeWallpaper {
+                anchors.fill: parent
+                theme: scene.theme
+                weather: scene.weather
+                // A maximized or fullscreen window covers it: stop every animation.
+                presentationActive: !scene.expandedWindow && !scene.fullscreenWindow
+            }
+        }
+    }
+    Loader {
+        id: nativeSwitcher
+        active: scene.standaloneMode
+        sourceComponent: StandaloneUi.NativeSwitcher {
+            targetScreen: scene.targetScreen
+            theme: scene.theme
+            monitor: scene.standaloneMonitor ? scene.taskMonitor : null
+            onActivateRequested: windowId => scene.runAction("activate", windowId)
+        }
+    }
+    readonly property bool switcherShown: !!nativeSwitcher.item && nativeSwitcher.item.shown
+    // Alt+Tab / Super+Tab. The first press opens the strip on the previous
+    // window; each further press moves along (reverse: backwards).
+    function openSwitcher(reverse) {
+        const item = nativeSwitcher.item;
+        // Without the strip, the window list sheet still answers the shortcut.
+        if (!item) return togglePage("windows") ? "windows" : "busy";
+        // The strip takes the keyboard; an open sheet would fight it for focus.
+        if (page !== "" && !closeSheet()) return "busy";
+        island.collapse();
+        dock.hideBubble();
+        return item.open(reverse === true, true);
+    }
+    function cycleSwitcher(reverse) {
+        const item = nativeSwitcher.item;
+        return item && item.shown ? item.cycle(reverse === true) : openSwitcher(reverse);
+    }
+    function switcherCommand(direction) {
+        const item = nativeSwitcher.item;
+        const verb = String(direction || "next").toLowerCase();
+        if (["next", "forward", "open"].includes(verb)) return cycleSwitcher(false);
+        if (["previous", "prev", "back", "reverse"].includes(verb)) return cycleSwitcher(true);
+        if (!item) return "unavailable";
+        if (["commit", "activate", "enter"].includes(verb)) return item.commit();
+        if (["cancel", "close", "escape"].includes(verb)) return item.cancel();
+        return "invalid-direction";
+    }
+    // The wallpaper photo chooser. A file dialog is an ordinary window, which
+    // the Overlay sheet would cover, so the sheet steps aside while it is open
+    // and comes back to the wallpaper page with the result.
+    property bool wallpaperPicking: false
+    property string wallpaperPickerMessage: ""
+    function pickWallpaperMedia() {
+        if (wallpaperPicker.running) return false;
+        wallpaperPickerMessage = "";
+        wallpaperPicking = true;
+        closeSheet();
+        wallpaperPicker.running = true;
+        return true;
+    }
+    Process {
+        id: wallpaperPicker
+        // Fixed script, no user input: the first installed chooser wins.
+        command: ["sh", "-c",
+            "if command -v kdialog >/dev/null 2>&1; then exec kdialog --title '바탕화면 사진' --getopenfilename \"$HOME\" "
+            + "'image/png image/jpeg image/webp image/gif image/bmp image/svg+xml'; fi; "
+            + "if command -v zenity >/dev/null 2>&1; then exec zenity --file-selection --title='바탕화면 사진' "
+            + "--file-filter='사진 | *.png *.jpg *.jpeg *.webp *.gif *.bmp *.svg *.PNG *.JPG *.JPEG *.WEBP *.GIF'; fi; "
+            + "exit 127"]
+        stdout: StdioCollector { id: wallpaperPickerOutput }
+        onExited: (code, status) => {
+            const path = String(wallpaperPickerOutput.text || "").split("\n")[0].trim();
+            scene.wallpaperPicking = false;
+            if (code === 0 && path) {
+                scene.theme.setOptions({wallpaperMode: "media", wallpaperMediaPath: path}, "바탕화면 사진을 바꿨습니다.");
+            } else if (code === 127) {
+                scene.wallpaperPickerMessage = "사진 고르기 창이 없어요. 경로를 직접 넣어 주세요.";
+            }
+            scene.openPage("wallpaper");
+        }
+    }
+
     function openCustomization(section, focusTarget) {
         appearanceSection = ["appearance", "widgets", "island", "profiles"].includes(section) ? section : "appearance";
         if (!openPage("appearance")) return false;
@@ -838,7 +1011,7 @@ Scope {
         finishStartup();
         if (notificationBusy || (content.item && content.item.operationBusy)) return false;
         rememberFocusReturn();
-        captureSheetSource(origin);
+        if (!pullCommitting) captureSheetSource(origin);
         island.collapse();
         dockPending = false;
         dismissDock();
@@ -1360,7 +1533,26 @@ Scope {
                 ? Math.max(0, Math.min(1, (opacity - 0.65) / 0.35)) : 1
             scale: 0.9 + 0.1 * revealPose
             transformOrigin: Item.Top
-            transform: Translate { y: -(1 - leadBody.revealPose) * Math.min(12, panelMotion.travel) }
+            // While a finger pulls the chip's sheet down, the chip leans a few
+            // pixels with it and springs back once released.
+            readonly property real pullNudge: leadSwipe.active && panelMotion.spatial
+                ? Math.min(6, Math.max(0, leadSwipe.translation) * 0.08) : 0
+            transform: [
+                Translate { y: -(1 - leadBody.revealPose) * Math.min(12, panelMotion.travel) },
+                Translate {
+                    objectName: "leadBodyPullNudge"
+                    y: leadBody.pullNudge
+                    Behavior on y {
+                        enabled: !leadSwipe.active && panelMotion.spatial
+                        NumberAnimation {
+                            duration: panelMotion.duration("release")
+                            easing.type: panelMotion.easing("release")
+                            easing.bezierCurve: panelMotion.bezierCurve("release")
+                            easing.overshoot: panelMotion.overshoot
+                        }
+                    }
+                }
+            ]
             theme: scene.theme
             surfaceRole: "dock"
             decorative: false
@@ -1448,7 +1640,13 @@ Scope {
                 direction: 1
                 commitDistance: 48
                 minimumFlickDistance: 24
-                onCommitted: scene.openPage("windows", "lead")
+                onActiveChanged: {
+                    if (active) scene.beginPull("windows", "lead");
+                    else scene.endPull();
+                }
+                onTranslationChanged: scene.trackPull(leadSwipe)
+                onVisualVelocityChanged: scene.trackPull(leadSwipe)
+                onCommitted: scene.commitPull("windows", "lead")
             }
         }
     }
@@ -1471,17 +1669,14 @@ Scope {
             - 2 * (Math.max(lead.implicitWidth + lead.margins.left, top.implicitWidth + top.margins.right) + 8))
         // The island opens in place: the one pill stretches out and down from
         // where it sits between the chips. It only takes a row of its own
-        // under them where the chips leave no room for a pill at all, or, once
-        // opened, too little room for its controls.
-        readonly property bool separateRow: compactSafeWidth < 104 || (island.expanded && compactSafeWidth < 240)
+        // under them when the expanded controls would not fit between the chips.
+        readonly property bool separateRow: compactSafeWidth < 240
         // Beside the chips the island starts where they do, inside the reserved strip.
         margins.top: separateRow ? Math.max(lead.implicitHeight, top.implicitHeight) + 8
                                  : scene.flatClock ? 0 : scene.floatingChipTop
         readonly property int islandShadowPad: 22
-        // Island holds its size for a whole morph, so this window is resized
-        // (a new buffer and a layer-shell configure) once when a morph starts
-        // and once when it ends, not on every frame of it.
-        implicitWidth: Math.ceil(island.width) + 2 * islandShadowPad
+        // Keep the compositor's horizontal centre fixed throughout the morph.
+        implicitWidth: Math.ceil(island.widthLimit) + 2 * islandShadowPad
         implicitHeight: Math.ceil(island.height) + islandShadowPad
         color: "transparent"
         // The input region follows the pill's destination, not its animation.
@@ -1503,7 +1698,7 @@ Scope {
             y: island.y + island.inputHeight
             width: wanted ? Math.max(0, island.inputWidth - 2 * island.inputRadius) : 0
             height: wanted ? Design.touchTarget - island.inputHeight : 0
-            TapHandler { onTapped: island.expand() }
+            TapHandler { id: reachPress; onTapped: island.expand() }
         }
         exclusionMode: ExclusionMode.Ignore
         WlrLayershell.namespace: "dock"
@@ -1514,7 +1709,8 @@ Scope {
         WlrLayershell.layer: WlrLayer.Overlay
         Island {
             id: island
-            x: islandWindow.islandShadowPad
+            TapHandler { id: islandPress; gesturePolicy: TapHandler.DragThreshold }
+            x: Math.round((parent.width - width) / 2)
             y: 0
             theme: scene.theme
             availableWidth: islandWindow.separateRow
@@ -1594,7 +1790,26 @@ Scope {
                 ? Math.max(0, Math.min(1, (opacity - 0.65) / 0.35)) : 1
             scale: 0.9 + 0.1 * revealPose
             transformOrigin: Item.Top
-            transform: Translate { y: -(1 - statusBody.revealPose) * Math.min(12, panelMotion.travel) }
+            // While a finger pulls the chip's sheet down, the chip leans a few
+            // pixels with it and springs back once released.
+            readonly property real pullNudge: statusSwipe.active && panelMotion.spatial
+                ? Math.min(6, Math.max(0, statusSwipe.translation) * 0.08) : 0
+            transform: [
+                Translate { y: -(1 - statusBody.revealPose) * Math.min(12, panelMotion.travel) },
+                Translate {
+                    objectName: "statusBodyPullNudge"
+                    y: statusBody.pullNudge
+                    Behavior on y {
+                        enabled: !statusSwipe.active && panelMotion.spatial
+                        NumberAnimation {
+                            duration: panelMotion.duration("release")
+                            easing.type: panelMotion.easing("release")
+                            easing.bezierCurve: panelMotion.bezierCurve("release")
+                            easing.overshoot: panelMotion.overshoot
+                        }
+                    }
+                }
+            ]
             theme: scene.theme
             surfaceRole: "dock"
             decorative: false
@@ -1791,7 +2006,13 @@ Scope {
                 direction: 1
                 commitDistance: 48
                 minimumFlickDistance: 24
-                onCommitted: scene.openPage("controls", "status")
+                onActiveChanged: {
+                    if (active) scene.beginPull("controls", "status");
+                    else scene.endPull();
+                }
+                onTranslationChanged: scene.trackPull(statusSwipe)
+                onVisualVelocityChanged: scene.trackPull(statusSwipe)
+                onCommitted: scene.commitPull("controls", "status")
             }
         }
     }
@@ -2039,8 +2260,10 @@ Scope {
             style: dockMotion
             shown: scene.dockShown
             tracking: edgeSwipe.active
-            trackProgress: Math.min(1, Math.max(0, -edgeSwipe.translation) / 64)
-            trackVelocity: trackProgress >= 1 ? 0 : -edgeSwipe.visualVelocity / 64
+            // The dock rises with the finger: one dock height of travel is a full reveal.
+            readonly property real pullTravel: Math.max(64, dock.baseHeight)
+            trackProgress: Math.min(1, Math.max(0, -edgeSwipe.translation) / pullTravel)
+            trackVelocity: trackProgress >= 1 ? 0 : -edgeSwipe.visualVelocity / pullTravel
             measurePaintVelocity: dockShadow.gpuTrailAvailable
         }
         readonly property real reveal: dockTransition.reveal
@@ -2726,11 +2949,17 @@ Scope {
             id: edgeArea
             // Only the centre grip captures input. The sides still reach the app.
             width: scene.dockAutomatic && scene.page === "" && !scene.dockShown ? Math.min(144, parent.width) : 0
-            height: width > 0 ? 48 : 0
+            // With touch gestures on, the dock only answers an upward swipe, so
+            // the grip stays a thin strip: a tap on an app's bottom controls
+            // reaches the app instead of popping the dock up.
+            height: width > 0 ? (scene.gesturesEnabled ? 20 : 48) : 0
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.bottom: parent.bottom
             Rectangle {
-                anchors.centerIn: parent
+                objectName: "dockEdgePill"
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: scene.gesturesEnabled ? 5 : Math.round((parent.height - height) / 2)
                 width: Math.min(40, parent.width)
                 height: 5
                 radius: height / 2
@@ -2740,8 +2969,9 @@ Scope {
             }
             // A mouse reveals the dock only from the last few pixels of the
             // screen, and only after resting there: passing over the bottom of a
-            // video, a chat box or a terminal does not pop it up. Touch keeps
-            // the whole 48px grip and reveals at once.
+            // video, a chat box or a terminal does not pop it up. With touch
+            // gestures off, a tap on the 48px grip reveals it at once; with
+            // them on, touch must swipe it up.
             Item {
                 id: edgeHoverStrip
                 objectName: "edgeHoverStrip"
@@ -2768,9 +2998,16 @@ Scope {
             }
             TapHandler {
                 id: edgePress
+                objectName: "dockEdgePress"
+                // A touch tap never reveals the dock while gestures are on.
+                acceptedDevices: scene.gesturesEnabled ? (PointerDevice.Mouse | PointerDevice.TouchPad) : PointerDevice.AllDevices
                 gesturePolicy: TapHandler.DragThreshold
                 onPressedChanged: if (pressed) edgeDwell.stop()
-                onTapped: (point) => scene.revealDock(false, point.device.type === PointerDevice.TouchScreen)
+                onTapped: (point) => {
+                    const touch = point.device.type === PointerDevice.TouchScreen;
+                    if (touch && scene.gesturesEnabled) return;
+                    scene.revealDock(false, touch);
+                }
             }
             SwipeGesture {
                 id: edgeSwipe
@@ -2798,7 +3035,7 @@ Scope {
         anchors { left: true; right: true; top: true; bottom: true }
         visible: scene.page !== "" || (scene.theme.motionEnabled && content.reveal > 0)
                  || (panelMotion.fade && content.fadeAmount > panelMotion.exitOpacity)
-                 || surfaceAnimating
+                 || surfaceAnimating || scene.pullDriven
         // Mirrors the loaded sheet's own transition. Read through a handler, not a
         // binding: unloading the sheet when the window hides must not re-enter
         // this visibility binding.
@@ -2872,7 +3109,8 @@ Scope {
                     content.snappingMotion = false;
                 }
             }
-            opacity: panelMotion.fade ? Math.max(0, Math.min(1, fadeAmount)) : 1
+            // A pulled sheet keeps its own tracked fade until its release settles.
+            opacity: panelMotion.fade ? Math.max(0, Math.min(1, scene.pullDriven && item ? item.transitionFade : fadeAmount)) : 1
             enabled: scene.page !== ""
             sourceComponent: Surface {
                 stateModel: scene
@@ -2881,11 +3119,15 @@ Scope {
                 sharedSourceRect: scene.sheetSourceRect
                 sharedSourceRadius: scene.sheetSourceRadius
             }
-            onItemChanged: overlay.surfaceAnimating = !!item && item.presentationAnimating
+            onItemChanged: {
+                overlay.surfaceAnimating = !!item && item.presentationAnimating;
+                if (!item) scene.settlePull();
+            }
             Connections {
                 target: content.item
                 function onPresentationAnimatingChanged() {
                     overlay.surfaceAnimating = content.item.presentationAnimating;
+                    if (!content.item.presentationAnimating) scene.settlePull();
                 }
             }
         }

@@ -14,6 +14,22 @@ ScrollView {
     ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
     ScrollBar.vertical.policy: ScrollBar.AsNeeded
 
+    // A held control owns the pointer: the view neither flicks nor moves under
+    // it until every holder has let go.
+    property int interactionLocks: 0
+    readonly property bool interactionLocked: interactionLocks > 0
+    property bool revealPending: false
+    function acquireScrollLock() { interactionLocks = Math.max(0, interactionLocks) + 1; }
+    function releaseScrollLock() { interactionLocks = Math.max(0, interactionLocks - 1); }
+    onInteractionLockedChanged: {
+        if (interactionLocked) {
+            if (flickable) flickable.cancelFlick();
+        } else if (revealPending) {
+            revealPending = false;
+            scheduleReveal();
+        }
+    }
+
     function scheduleReveal() { Qt.callLater(view.ensureFocusVisible); }
     function scrollToTop() {
         if (!flickable) return;
@@ -33,6 +49,7 @@ ScrollView {
         const scroll = flickable;
         const focused = focusedItem;
         if (!visible || !scroll || scroll.height <= 0) return;
+        if (interactionLocked) { revealPending = true; return; }
         const low = scroll.originY;
         const high = low + Math.max(0, scroll.contentHeight - scroll.height);
         const bounded = Math.max(low, Math.min(high, scroll.contentY));
@@ -90,6 +107,12 @@ ScrollView {
         function onScaleChanged() { view.scheduleReveal(); }
         function onRotationChanged() { view.scheduleReveal(); }
         function onParentChanged() { view.scheduleReveal(); }
+    }
+    Binding {
+        target: view.flickable
+        property: "interactive"
+        value: view.interactionLocks === 0
+        when: view.flickable !== null
     }
     Binding {
         target: view.flickable

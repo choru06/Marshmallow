@@ -343,11 +343,14 @@ Item {
             release(touch);
             compare(scene.page, "apps");
         }
-        function test_edge_grip_reveals_on_release_with_48px_target() {
+        function test_edge_grip_reveals_on_release_from_a_thin_swipe_strip() {
             scene.dismissDock();
             wait(120);
             const grip = part("edgeArea");
-            compare(grip.height, 48);
+            compare(grip.height, 20, "with gestures on the grip only covers the last pixels");
+            const pill = findChild(grip, "dockEdgePill");
+            verify(pill !== null);
+            compare(pill.y + pill.height, grip.height - 5, "the pill sits just above the bottom edge");
             const touch = begin(grip, 0, -48);
             compare(scene.dockRequested, false);
             release(touch);
@@ -380,11 +383,56 @@ Item {
             wait(100);
             compare(scene.dockRequested, false, "canceled touch must not synthesize a hover reveal");
         }
+        // A tap on an app's bottom controls must reach the app: with touch
+        // gestures on, only an upward swipe brings the dock.
+        function test_edge_touch_tap_never_reveals_with_gestures_on() {
+            scene.dismissDock();
+            wait(120);
+            const grip = part("edgeArea");
+            verify(grip.width > 0);
+            const p = grip.mapToItem(root, grip.width / 2, grip.height / 2);
+            const tap = touchEvent(root);
+            tap.press(0, root, p.x, p.y).commit();
+            wait(40);
+            tap.release(0, root, p.x, p.y).commit();
+            wait(250);
+            compare(scene.dockRequested, false, "a touch tap does not pop the dock up");
+            compare(part("dockBody").visible, false);
+            mouseClick(grip, grip.width / 2, grip.height / 2);
+            compare(scene.dockRequested, true, "a mouse click on the grip still reveals it");
+            compare(scene.dockTouch, false);
+        }
+        function test_edge_swipe_reveals_the_dock_with_the_finger() {
+            scene.dismissDock();
+            wait(120);
+            tryCompare(part("dock"), "reveal", 0);
+            const grip = part("edgeArea");
+            const p = grip.mapToItem(root, grip.width / 2, grip.height / 2);
+            const finger = touchEvent(root);
+            finger.press(0, root, p.x, p.y).commit();
+            wait(20);
+            let last = 0;
+            for (let i = 1; i <= 4; ++i) {
+                finger.move(0, root, p.x, p.y - 12 * i).commit();
+                wait(20);
+                const reveal = part("dock").reveal;
+                if (i > 1) verify(reveal > last, "reveal grows with the finger: " + reveal + " > " + last);
+                last = reveal;
+            }
+            verify(last > 0 && last < 1, "a partial pull shows a partial dock");
+            verify(part("dockBody").visible);
+            compare(scene.dockRequested, false, "nothing commits while the finger is down");
+            finger.release(0, root, p.x, p.y - 48).commit();
+            wait(0);
+            compare(scene.dockRequested, true);
+            tryCompare(part("dock"), "reveal", 1);
+        }
         function test_edge_touch_tap_works_with_swipes_disabled() {
             testTheme.touchGesturesEnabled = false;
             scene.dismissDock();
             wait(120);
             const grip = part("edgeArea");
+            compare(grip.height, 48, "without gestures touch keeps the whole grip");
             const p = grip.mapToItem(root, grip.width / 2, grip.height / 2);
             const tap = touchEvent(root);
             tap.press(0, root, p.x, p.y).commit();
@@ -513,10 +561,10 @@ Item {
             scene.dismissDock();
             wait(120);
             const grip = part("edgeArea");
-            compare(grip.height, 48, "touch keeps its whole grip");
+            compare(grip.height, 20, "touch gestures keep only a thin swipe strip");
             const strip = part("edgeHoverStrip");
             verify(strip.height <= 8 && strip.height > 0);
-            const above = grip.mapToItem(root, grip.width / 2, 12);
+            const above = grip.mapToItem(root, grip.width / 2, Math.max(0, strip.y - 6));
             mouseMove(root, above.x, above.y);
             wait(400);
             compare(scene.dockRequested, false, "hovering above the strip does nothing");

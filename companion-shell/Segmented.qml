@@ -38,6 +38,8 @@ Rectangle {
         return -1;
     }
     readonly property real slot: width / Math.max(1, options.length)
+    // The selection pill travels with its own option while that one is held.
+    readonly property var chosenItem: choices.count > 0 && chosenIndex >= 0 ? choices.itemAt(chosenIndex) : null
     // A setting can change while its binding is still evaluating. Focus
     // changes read current through the delegates' focusPolicy and must not
     // run inside that binding. Direct user navigation already focuses the
@@ -76,6 +78,10 @@ Rectangle {
         height: Math.max(0, track.height - 8)
         radius: height / 2
         color: track.theme.tint
+        transform: Translate {
+            x: track.chosenItem ? track.chosenItem.pullOffset.x : 0
+            y: track.chosenItem ? track.chosenItem.pullOffset.y : 0
+        }
         Behavior on x {
             enabled: motion.spatial && !track.snappingMotion
             NumberAnimation {
@@ -98,6 +104,8 @@ Rectangle {
                 required property int index
                 required property var modelData
                 readonly property bool on: track.current === modelData[0]
+                readonly property point pullOffset: pull.offset
+                PointerPull { id: pull; objectName: "segmentPointerPull"; control: option; theme: track.theme; pressed: option.down }
                 width: track.width / Math.max(1, track.options.length)
                 height: track.height
                 // The group is one tab stop. Arrow keys move both focus and choice.
@@ -122,6 +130,7 @@ Rectangle {
                     Rectangle {
                         anchors.fill: parent
                         anchors.margins: 4
+                        transform: Translate { x: pull.offset.x; y: pull.offset.y }
                         radius: height / 2
                         border.width: option.visualFocus ? 2 : 0
                         border.color: track.theme.berry
@@ -130,6 +139,7 @@ Rectangle {
                     }
                 }
                 contentItem: Text {
+                    transform: Translate { x: pull.offset.x; y: pull.offset.y }
                     text: option.modelData[1]
                     textFormat: Text.PlainText
                     horizontalAlignment: Text.AlignHCenter

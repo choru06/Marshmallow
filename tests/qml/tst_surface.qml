@@ -59,6 +59,16 @@ Item {
         property bool blurAvailable: false
         property bool busy: false
         function openPage(name) { page = name; displayedPage = name; }
+        // Live pull from a top chip (ScreenShell.beginPull/trackPull/endPull).
+        property string pullPage: ""
+        property bool pullActive: false
+        property real pullProgress: 0
+        property real pullVelocity: 0
+        // Standalone wallpaper page (Wave 4A): ScreenShell runs the file chooser.
+        property bool wallpaperPicking: false
+        property string wallpaperPickerMessage: ""
+        property int wallpaperPicks: 0
+        function pickWallpaperMedia() { wallpaperPicks += 1; return true; }
     }
     Shell.Surface { id: surface; anchors.fill: parent; stateModel: state }
 
@@ -92,6 +102,10 @@ Item {
             surface.reveal = 1;
             surface.sheetOrigin = "";
             state.busy = false;
+            state.pullActive = false;
+            state.pullPage = "";
+            state.pullProgress = 0;
+            state.pullVelocity = 0;
             root.width = 1000;
             root.height = 800;
             state.openPage("controls");
@@ -671,6 +685,113 @@ Item {
             surface.goBack();
             compare(state.page, "controls");
         }
+        function test_standalone_wallpaper_page_returns_to_weather_and_asks_for_the_chooser() {
+            state.wallpaperPicks = 0;
+            state.wallpaperPickerMessage = "";
+            state.openPage("wallpaper");
+            waitForRendering(surface);
+            verify(surface.wide && surface.sub);
+            compare(surface.backPage, "weather");
+            compare(findChild(surface, "sheetTitle").text, "바탕화면");
+            const preview = findChild(surface, "wallpaperPreview");
+            verify(preview !== null);
+            compare(preview.effectiveMode, "theme");
+            verify(findChild(surface, "nativeWallpaperTheme").visible);
+            const settings = preview.parent.parent;
+            settings.pickMedia();
+            compare(state.wallpaperPicks, 1);
+            state.wallpaperPickerMessage = "사진 고르기 창이 없어요. 경로를 직접 넣어 주세요.";
+            tryCompare(findChild(surface, "wallpaperStatus"), "text", "사진 고르기 창이 없어요. 경로를 직접 넣어 주세요.");
+            state.wallpaperPickerMessage = "";
+            // The weather page holds live search state; it is not built as a back preview.
+            surface.beginBackPreview();
+            compare(surface.previewPage, "");
+            state.openPage("controls");
+        }
+        function closeToRest() {
+            const pose = findChild(surface, "sheetMotionTransition");
+            state.page = "";
+            tryCompare(pose, "running", false);
+            return pose;
+        }
+        function beginPull(page) {
+            state.displayedPage = page;
+            state.pullPage = page;
+            state.pullProgress = 0;
+            state.pullVelocity = 0;
+            state.pullActive = true;
+        }
+        function test_control_center_drops_from_the_top_by_a_clear_distance() {
+            verify(surface.fromTop);
+            verify(surface.topDrop >= 72 && surface.topDrop <= 120, "drop " + surface.topDrop);
+            const pose = findChild(surface, "sheetMotionTransition");
+            compare(pose.entryY, -surface.topDrop);
+            compare(pose.exitY, -surface.topDrop);
+            theme.durationLimit = 1200;
+            pose.replay();
+            wait(30);
+            verify(surface.motionOffset < -surface.topDrop / 3, "enters from above: " + surface.motionOffset);
+            tryCompare(pose, "running", false);
+            compare(surface.motionOffset, 0);
+            theme.reducedMotion = true;
+            compare(surface.topDrop, 0, "reduced motion keeps the sheet in place");
+        }
+        // The top-right chip's pull drives the control center with the finger.
+        function test_status_pull_tracks_the_sheet_live() {
+            const pose = closeToRest();
+            fuzzyCompare(surface.motionOffset, -surface.topDrop, 0.5);
+            beginPull("controls");
+            verify(pose.tracking);
+            fuzzyCompare(surface.motionOffset, -surface.topDrop, 0.5, "the pull starts at the top edge");
+            let last = surface.motionOffset;
+            for (const progress of [0.2, 0.4, 0.6]) {
+                state.pullProgress = progress;
+                verify(surface.motionOffset > last, "the sheet follows the finger down");
+                fuzzyCompare(surface.motionOffset, -surface.topDrop * (1 - progress), 0.5);
+                last = surface.motionOffset;
+            }
+            verify(surface.transitionFade > 0 && surface.transitionFade <= 1);
+            verify(!pose.running, "no timed animation runs while the finger holds the sheet");
+            // Commit: active ends first, then the page opens from the tracked pose.
+            state.pullVelocity = 2;
+            state.pullActive = false;
+            state.page = "controls";
+            fuzzyCompare(surface.motionOffset, last, 0.5, "release does not jump");
+            verify(pose.running);
+            wait(20);
+            verify(surface.motionOffset >= last - 0.5, "the release keeps moving down: " + surface.motionOffset);
+            tryCompare(pose, "running", false, 3000);
+            compare(surface.motionOffset, 0);
+            compare(pose.reveal, 1);
+        }
+        function test_cancelled_pull_springs_back_up() {
+            const pose = closeToRest();
+            beginPull("controls");
+            state.pullProgress = 0.5;
+            const held = surface.motionOffset;
+            fuzzyCompare(held, -surface.topDrop / 2, 0.5);
+            state.pullVelocity = -1;
+            state.pullActive = false;
+            fuzzyCompare(surface.motionOffset, held, 0.5, "cancel starts from the tracked pose");
+            verify(surface.presentationAnimating, "the overlay stays while the sheet returns");
+            tryCompare(pose, "running", false, 3000);
+            fuzzyCompare(surface.motionOffset, -surface.topDrop, 0.5);
+            compare(pose.reveal, 0);
+            compare(state.page, "");
+        }
+        function test_lead_pull_tracks_the_windows_sheet_from_the_top() {
+            closeToRest();
+            surface.sheetOrigin = "lead";
+            beginPull("windows");
+            verify(surface.leading && surface.fromTop);
+            state.pullProgress = 0.5;
+            fuzzyCompare(surface.motionOffset, -surface.topDrop / 2, 0.5);
+            state.pullActive = false;
+            state.openPage("windows");
+            tryCompare(findChild(surface, "sheetMotionTransition"), "running", false, 3000);
+            compare(surface.motionOffset, 0);
+            surface.sheetOrigin = "";
+        }
         function test_custom_entry_and_exit_use_the_requested_axes() {
             theme.durationLimit = 1200;
             theme.motionOverrides = {entryStyle: "slide", exitStyle: "fade"};
@@ -678,13 +799,15 @@ Item {
             pose.replay();
             wait(35);
             verify(surface.motionOffsetX > 0);
-            compare(surface.motionOffset, 0);
+            // The control center hangs from the top: whatever the recipe's
+            // style, it also drops from above and lifts back up.
+            verify(surface.motionOffset < 0);
             const x = surface.motionOffsetX;
             state.page = "";
             fuzzyCompare(surface.motionOffsetX, x, 0.01, "closing keeps the actual current position");
             tryCompare(pose, "running", false);
             fuzzyCompare(surface.motionOffsetX, 0, 0.001);
-            compare(surface.motionOffset, 0);
+            fuzzyCompare(surface.motionOffset, -surface.topDrop, 0.001);
         }
         function test_midflight_direction_reversal_preserves_the_sheet_pose() {
             theme.durationLimit = 1200;

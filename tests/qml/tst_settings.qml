@@ -1,6 +1,7 @@
 import QtQuick
 import QtTest
 import "../../companion-shell" as Shell
+import "../../companion-shell/standalone" as Standalone
 
 TestCase {
     id: test
@@ -17,6 +18,7 @@ TestCase {
         width: test.width
         theme: config
     }
+    Component { id: wallpaperSettingsPage; Standalone.NativeWallpaperSettings { width: 640; theme: config } }
     Component { id: lazyAppearance; Shell.AppearanceSettings { width: 800; theme: config; selectedSection: "widgets" } }
     readonly property var store: findChild(config, "settingsStore")
     SignalSpy { id: pinnedSpy; target: config; signalName: "pinnedAppsChanged" }
@@ -588,5 +590,59 @@ TestCase {
         store.finishSave();
         compare(config.customProfiles.length, 1);
         compare(config.customProfiles[0].name, "키보드 프리셋");
+    }
+
+    // Wave 4A: the standalone wallpaper page drives the same item the desktop shows.
+    function test_native_wallpaper_settings_follow_mode_palette_and_photo() {
+        const page = createTemporaryObject(wallpaperSettingsPage, test);
+        verify(page !== null);
+        const preview = findChild(page, "wallpaperPreview");
+        const artwork = findChild(page, "nativeWallpaperTheme");
+        const mediaRow = findChild(page, "wallpaperMediaRow");
+        const status = findChild(page, "wallpaperStatus");
+        compare(preview.effectiveMode, "theme");
+        verify(artwork.visible);
+        verify(!mediaRow.visible);
+        compare(findChild(page, "wallpaperModeChooser").current, "theme");
+        // The artwork is drawn from the palette in use, not a fixed picture.
+        compare(Qt.colorEqual(preview.base, config.wallpaper), true);
+        verify(config.setOption("flavour", "Mint"));
+        store.finishSave();
+        tryVerify(() => Qt.colorEqual(preview.base, config.wallpaper));
+        tryVerify(() => Qt.colorEqual(preview.accent, config.berry));
+        // Reduced motion stops the drift without hiding the artwork.
+        verify(config.setOption("reducedMotion", true));
+        store.finishSave();
+        tryCompare(preview, "driftRunning", false);
+        verify(artwork.visible);
+
+        page.choose("weather");
+        compare(config.editingOptions.wallpaperMode, "weather");
+        tryCompare(findChild(page, "nativeWallpaperWeather"), "visible", true);
+        verify(!artwork.visible);
+        store.finishSave();
+        compare(config.wallpaperMode, "weather");
+
+        page.choose("media");
+        tryCompare(mediaRow, "visible", true);
+        compare(status.text, "사진을 골라 주세요.");
+        verify(page.usePath("/tmp/notes.txt"));
+        tryCompare(status, "text", "PNG·JPG·WebP·GIF 사진만 쓸 수 있어요.");
+        verify(artwork.visible);
+        // A local photo, given as a file URL, is saved as a plain path and covers the artwork.
+        verify(page.usePath(Qt.resolvedUrl("../../art/Lockscreen-Landscape.png").toString()));
+        verify(config.editingOptions.wallpaperMediaPath.startsWith("/"));
+        tryCompare(preview, "mediaReady", true, 5000);
+        tryCompare(artwork, "visible", false);
+        compare(findChild(page, "nativeWallpaperImage").fillMode, Image.PreserveAspectCrop);
+        compare(status.text, "Lockscreen-Landscape.png");
+        // A missing file leaves the theme artwork in place and says so.
+        ignoreWarning(/Cannot open: file:\/\/\/nonexistent-marshmallow\/photo\.png/);
+        verify(page.usePath("/nonexistent-marshmallow/photo.png"));
+        tryCompare(preview, "mediaError", "unreadable", 5000);
+        verify(artwork.visible);
+        compare(status.text, "사진을 열 수 없어요. 위치와 권한을 확인해 주세요.");
+        store.finishSave();
+        compare(config.wallpaperMode, "media");
     }
 }

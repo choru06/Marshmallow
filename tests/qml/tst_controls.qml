@@ -625,6 +625,7 @@ Item {
             activate("standaloneDiagnosticsRefresh");
             verify(request.running);
             const value={schema:1,backend:"niri",waylandSocket:true,pipewireSocket:true,managedSession:"ready",
+                ownership:{notifications:"ready",tray:"external-owner",impanel:"unavailable",fcitx5:"unknown"},
                 services:{portal:"running",fcitx5:"not-running",screensaver:"unknown"},
                 portalVersions:{ScreenCast:5,Screenshot:2,FileChooser:3,GlobalShortcuts:null},
                 imeEnvironment:{GTK_IM_MODULE:"fcitx",QT_IM_MODULE:"unset",XMODIFIERS:"other"},
@@ -635,12 +636,59 @@ Item {
             worker.running=false;
             worker.exited(0,0);
             tryVerify(()=>!request.running);
-            compare(controls.diagnosticRows.length,22);
+            compare(controls.diagnosticRows.length,26);
+            verify(controls.diagnosticRows.some(row=>row.label==="시스템 트레이" && row.value==="외부 서비스 사용 중"));
             verify(controls.diagnosticRows.some(row=>row.label==="Fcitx5 현재 입력기" && row.value==="hangul"));
             verify(controls.diagnosticMessage.includes("관측"));
             activate("standaloneDiagnosticsToggle");
             verify(!controls.diagnosticsExpanded);
             compare(scene.actions.length,0);
+        }
+        function finishRequest(request, value) {
+            const worker = findChild(request, "bridgeWorker");
+            verify(worker.running);
+            worker.stdout.text = JSON.stringify({ok:true, value:value});
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(0,0);
+            tryVerify(() => !request.running);
+        }
+        function test_standalone_power_confirms_selected_operation() {
+            scene.standaloneMode = true;
+            controls.powerActions = ["reboot","poweroff"];
+            const request = findChild(controls, "standaloneSessionRequest");
+            for (const [kind, suffix] of [["reboot","Reboot"],["poweroff","Poweroff"]]) {
+                activate("session_" + kind);
+                verify(!request.running);
+                verify(findChild(controls,"cancelStandalone" + suffix).activeFocus);
+                activate("confirmStandalone" + suffix);
+                compare(findChild(request,"bridgeWorker").command.slice(-2), ["session",kind]);
+                finishRequest(request, null);
+            }
+        }
+        function test_display_confirmation_keep_and_close() {
+            scene.standaloneMode = true;
+            controls.infoExpanded = true;
+            const preview = findChild(controls,"displayPreview");
+            const ready = {canApply:true, outputs:[{name:"DP-1", rotation:"normal", scale:1}]};
+            finishRequest(preview, ready);
+            const worker = findChild(controls,"displayApply");
+            for (const keep of [true,false]) {
+                controls.changeDisplay("--rotation", "90");
+                compare(worker.command.slice(-6), ["--apply","--gui-confirm","--output","DP-1","--rotation","90"]);
+                worker.stdout.read(JSON.stringify({event:"pending",seconds:15,output:"DP-1",transform:"90",scale:1}));
+                compare(controls.remainingSeconds,15);
+                if (keep) controls.answerDisplay(true);
+                else controls.infoExpanded = false;
+                compare(worker.writes[worker.writes.length-1], keep ? "KEEP\n" : "REVERT\n");
+                compare(controls.remainingSeconds,0);
+                worker.running = false;
+                worker.exited(0,0);
+                if (keep) {
+                    tryVerify(() => preview.running);
+                    finishRequest(preview, ready);
+                }
+            }
         }
         function test_suspend_requires_fresh_confirmation_and_capability() {
             scene.standaloneMode=true;
@@ -656,7 +704,10 @@ Item {
             scene.sessionActions=["lock","logout","suspend"];
             activate("session_suspend");
             activate("confirmStandaloneSuspend");
-            tryCompare(scene,"actions",[{action:"session",value:"suspend"}]);
+            const request = findChild(controls, "standaloneSessionRequest");
+            const worker = findChild(request, "bridgeWorker");
+            compare(worker.command.slice(-4), ["session","suspend",String(config.paper),String(config.berry)]);
+            finishRequest(request, null);
             verify(!controls.suspendConfirmation);
         }
         function radioNamed(item, name) {
@@ -1129,8 +1180,9 @@ Item {
             compare(bar.value, 35, "the bar waits for the device's answer");
             tryCompare(bar, "value", 30, 4000, "the device's own level returns when no echo arrives");
         }
-        // C12: a vertical scroll that starts on the bar scrolls the sheet.
-        function test_vertical_drag_on_the_bar_scrolls_instead_of_changing_volume() {
+        // A held bar owns the finger: a vertical drag neither scrolls the sheet nor
+        // changes the level, and the sheet is free again after release.
+        function test_vertical_drag_on_a_held_bar_neither_scrolls_nor_changes_volume() {
             controls.height = 220;
             scene.liveVolume = pipewire;
             const bar = findChild(controls, "volumeSlider");
@@ -1148,6 +1200,7 @@ Item {
             finger.press(0, bar, 100, y).commit();
             // A thumb starts diagonally before the scroll becomes clearly vertical.
             const path = [[9, -9], [12, -30], [14, -50], [16, -70], [18, -90]];
+            compare(flick.interactive, false, "the sheet is locked from the first contact");
             for (const [dx, dy] of path) {
                 finger.move(0, bar, 100 + dx, y + dy).commit();
                 wait(20);
@@ -1156,7 +1209,26 @@ Item {
             wait(50);
             compare(bar.value, 30, "the level is unchanged");
             compare(volumeActions().length, 0);
-            verify(flick.contentY > before, "the sheet scrolled");
+            compare(flick.contentY, before, "the sheet stayed still");
+            compare(flick.interactionLocks, 0);
+            compare(flick.interactive, true);
+        }
+        function test_held_quick_toggle_locks_the_sheet_and_its_content_follows() {
+            config.applyOptions(config.normalized({animationsEnabled: true, motionDistance: 12}));
+            scene.device = {wifi: {enabled: true, name: "연결됨"}};
+            wait(20);
+            const tile = button("wifiToggle");
+            const flick = findChild(controls, "controlsScroller");
+            const pull = findChild(tile, "tilePointerPull");
+            verify(pull !== null);
+            mousePress(tile, 30, 30);
+            compare(flick.interactionLocks, 1);
+            mouseMove(tile, 60, 40, 20);
+            tryVerify(() => pull.offset.x > 0);
+            compare(tile.background.mapToItem(tile, 0, 0).x > 0, true);
+            mouseRelease(tile, 60, 40);
+            compare(flick.interactionLocks, 0);
+            tryVerify(() => pull.offset.x === 0);
         }
     }
 }

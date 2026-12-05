@@ -269,6 +269,23 @@ Item {
                 compare(hosted.body.opacity, 0);
             }
         }
+        function test_held_action_keeps_the_activities_still_and_the_pill_in_place() {
+            openTimer();
+            tryCompare(island, "morphing", false);
+            const more = findChild(island, "islandAddMinute");
+            const scroll = findChild(island, "islandScroll");
+            const width = island.body.width, height = island.body.height;
+            mousePress(more, 30, 24);
+            compare(scroll.interactionLocks, 1);
+            compare(scroll.interactive, false);
+            verify(more.activeFocus);
+            verify(more.width >= 48 && more.height >= 48);
+            compare(island.body.width, width);
+            compare(island.body.height, height);
+            mouseRelease(more, 30, 24);
+            compare(scroll.interactionLocks, 0);
+            compare(countdown.remaining, 360);
+        }
         function test_timer_pause_add_resume_and_cancel() {
             openTimer();
             const pause = findChild(island, "islandTimerPause");

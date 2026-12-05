@@ -193,6 +193,11 @@ Item {
     }
 
     function codecHint() {
+        if (codec === "rfx") return "HDR·선명한 글자";
+        if (codec === "avc444") return "부드러운 영상";
+        return "구형 서버 호환";
+    }
+    function codecDescription() {
         if (codec === "rfx") return "RGB 기반 RemoteFX — HDR 호스트의 하얀 들뜸을 줄이고 글자를 선명하게 유지합니다.";
         if (codec === "avc444") return "H.264 4:4:4 — 영상·스크롤이 부드럽고 색 번짐이 적습니다.";
         return "32비트 트루 컬러 — 구버전 원격 서버 호환용 기본 모드입니다.";
@@ -256,6 +261,33 @@ Item {
         font.family: panel.theme.fontFamily
         font.variableAxes: panel.theme.fontAxes(Font.Normal)
         font.pixelSize: panel.theme.typeScale.caption + 1
+    }
+
+    // Caveats stay folded; assistive technology still gets them from the button.
+    component Details: ColumnLayout {
+        id: details
+        required property string name
+        required property string body
+        property string about: ""
+        property bool open: false
+        Layout.fillWidth: true
+        spacing: 4
+        TouchButton {
+            objectName: details.name + "Toggle"
+            theme: panel.theme
+            plain: true
+            text: details.open ? "자세히 닫기" : "자세히"
+            label: details.about + " " + text
+            Accessible.description: details.body
+            Accessible.checkable: true
+            Accessible.checked: details.open
+            onClicked: details.open = !details.open
+        }
+        Caption {
+            objectName: details.name
+            visible: details.open
+            text: details.body
+        }
     }
 
     component SectionTitle: Text {
@@ -465,7 +497,7 @@ Item {
             Caption {
                 objectName: "remoteUnavailable"
                 visible: !!panel.remoteState && panel.remoteState.probedOnce && !panel.available && !probeBanner.visible
-                text: "FreeRDP 3(sdl-freerdp3)이 설치되어 있지 않습니다. freerdp 패키지를 설치한 뒤 새로고침하세요."
+                text: "FreeRDP 3 필요 · freerdp 설치 후 새로고침"
                 color: panel.theme.berry
             }
 
@@ -577,7 +609,7 @@ Item {
                         onTextEdited: panel.profileName = text
                     }
 
-                    FieldLabel { text: "서버 주소 (IP 또는 호스트:포트)" }
+                    FieldLabel { text: "서버 주소" }
                     ToolField {
                         objectName: "remoteServerField"
                         theme: panel.theme
@@ -604,7 +636,7 @@ Item {
                     }
 
                     FieldLabel {
-                        text: panel.hasSavedSecret ? "비밀번호 (시스템 키링에 저장됨)" : "비밀번호"
+                        text: panel.hasSavedSecret ? "비밀번호 · 저장됨" : "비밀번호"
                     }
                     RowLayout {
                         Layout.fillWidth: true
@@ -618,7 +650,7 @@ Item {
                             maximumLength: 128
                             selectByMouse: true
                             echoMode: panel.showPassword ? TextInput.Normal : TextInput.Password
-                            placeholderText: panel.hasSavedSecret ? "저장된 비밀번호 사용 (변경 시 입력)" : "Windows 비밀번호 입력"
+                            placeholderText: panel.hasSavedSecret ? "변경할 때만 입력" : "Windows 비밀번호"
                             text: panel.passwordText
                             enabled: !panel.active
                             color: panel.theme.ink
@@ -662,7 +694,7 @@ Item {
                             baseHeight: 44
                             plain: !panel.savePassword
                             accent: panel.savePassword
-                            text: panel.savePassword ? "✓ 키링에 비밀번호 저장" : "키링에 비밀번호 저장"
+                            text: panel.savePassword ? "✓ 비밀번호 저장" : "비밀번호 저장"
                             label: "시스템 키링에 비밀번호 저장"
                             enabled: !panel.active
                             Accessible.role: Accessible.CheckBox
@@ -690,7 +722,7 @@ Item {
                     Layout.alignment: Qt.AlignTop
                     Layout.preferredWidth: 1
 
-                    SectionTitle { text: "화면 · 해상도 · HDR 보정" }
+                    SectionTitle { text: "화면" }
 
                     FieldLabel { text: "표시할 화면" }
                     ColumnLayout {
@@ -728,7 +760,7 @@ Item {
 
                     RowLayout {
                         Layout.fillWidth: true
-                        FieldLabel { text: "Windows DPI 배율" }
+                        FieldLabel { text: "배율" }
                         Text {
                             text: panel.dpiScale === 0 ? "자동 · " + panel.resolvedDpi + "%" : panel.dpiScale + "%"
                             textFormat: Text.PlainText
@@ -749,7 +781,7 @@ Item {
                         onChosen: value => panel.dpiScale = value
                     }
 
-                    FieldLabel { text: "화질 · 색감 코덱" }
+                    FieldLabel { text: "화질" }
                     Segmented {
                         objectName: "remoteCodec"
                         theme: panel.theme
@@ -763,6 +795,7 @@ Item {
                     Caption {
                         objectName: "remoteCodecHint"
                         text: panel.codecHint()
+                        Accessible.description: panel.codecDescription()
                     }
 
                     // HDR Host Glare Compensation sub-panel
@@ -789,7 +822,7 @@ Item {
                                 baseHeight: 44
                                 plain: !panel.hdrCompensate
                                 accent: panel.hdrCompensate
-                                text: panel.hdrCompensate ? "✓ HDR 호스트 눈부심 보정" : "HDR 호스트 눈부심 보정"
+                                text: panel.hdrCompensate ? "✓ HDR 눈부심 보정" : "HDR 눈부심 보정"
                                 label: "HDR 호스트 눈부심 보정"
                                 enabled: !panel.active && (!panel.remoteState || panel.remoteState.brightnessAvailable)
                                 Accessible.role: Accessible.CheckBox
@@ -800,8 +833,9 @@ Item {
 
                             Caption {
                                 text: panel.targetMonitorObj && panel.targetMonitorObj.brightness !== null
-                                    ? "연결 중 화면 밝기를 " + panel.targetMonitorObj.brightness + "% → " + panel.hdrBrightness + "%로 낮추고, 종료하면 자동으로 복원합니다."
-                                    : "HDR 원격 화면의 과도한 밝기를 줄이고 종료 시 원래 밝기로 복원합니다."
+                                    ? "밝기 " + panel.targetMonitorObj.brightness + "% → " + panel.hdrBrightness + "% · 종료 시 복원"
+                                    : "연결 중에만 밝기 낮춤"
+                                Accessible.description: "HDR 원격 화면의 과도한 밝기를 줄이고 종료 시 원래 밝기로 복원합니다."
                             }
 
                             RowLayout {
@@ -853,7 +887,7 @@ Item {
 
             // Card 3: Input & Convenience
             CardBox {
-                SectionTitle { text: "입력과 편의 기능" }
+                SectionTitle { text: "입력·공유" }
                 Flow {
                     Layout.fillWidth: true
                     spacing: 8
@@ -863,7 +897,7 @@ Item {
                         baseHeight: 44
                         plain: !panel.multitouch
                         accent: panel.multitouch
-                        text: panel.multitouch ? "✓ 네이티브 터치·펜 (멀티터치)" : "네이티브 터치·펜"
+                        text: panel.multitouch ? "✓ 터치·펜" : "터치·펜"
                         label: "네이티브 멀티터치와 펜 입력 전달"
                         enabled: !panel.active
                         Accessible.role: Accessible.CheckBox
@@ -877,8 +911,9 @@ Item {
                         baseHeight: 44
                         plain: !panel.grabKeyboard
                         accent: panel.grabKeyboard
-                        text: panel.grabKeyboard ? "✓ 단축키 모두 전달 (Alt+Tab·Win·한/영)" : "단축키 모두 전달"
+                        text: panel.grabKeyboard ? "✓ 단축키 전달" : "단축키 전달"
                         label: "원격 화면으로 단축키 모두 전달"
+                        Accessible.description: "Alt+Tab·Win·한/영 키를 포함합니다."
                         enabled: !panel.active
                         Accessible.role: Accessible.CheckBox
                         Accessible.checkable: true
@@ -914,8 +949,10 @@ Item {
                         onClicked: panel.audio = !panel.audio
                     }
                 }
-                Caption {
-                    text: "전체화면 제어: 오른쪽 Shift + Enter(창 전환) · G(단축키 일시 해제) · M(최소화) · D(연결 종료)"
+                Details {
+                    name: "remoteShortcutDetails"
+                    about: "원격 입력"
+                    body: "단축키 전달에는 Alt+Tab·Win·한/영이 포함됩니다.\n전체화면 제어: 오른쪽 Shift + Enter(창 전환) · G(단축키 일시 해제) · M(최소화) · D(연결 종료)"
                 }
             }
 

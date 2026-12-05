@@ -17,7 +17,7 @@ Item {
     onVisibleChanged: if (!visible && !captureProbe.running) recheckMessage = ""
     function recheck() {
         if (captureProbe.running) return false;
-        recheckMessage = "설치 상태를 확인하는 중입니다.";
+        recheckMessage = "설치 확인 중…";
         const owner = stateModel;
         if (owner && typeof owner.refreshCapabilities === "function") owner.refreshCapabilities();
         else if (typeof captureState.refreshCapabilities === "function") captureState.refreshCapabilities();
@@ -49,6 +49,32 @@ Item {
         color: panel.theme.secondary
         font.family: panel.theme.fontFamily
         font.pixelSize: panel.theme.typeScale.caption + 1
+    }
+    // Caveats stay folded; assistive technology still gets them from the button.
+    component Details: ColumnLayout {
+        id: details
+        required property string name
+        required property string body
+        property string about: ""
+        property bool open: false
+        Layout.fillWidth: true
+        spacing: 4
+        TouchButton {
+            objectName: details.name + "Toggle"
+            theme: panel.theme
+            plain: true
+            text: details.open ? "자세히 닫기" : "자세히"
+            label: details.about + " " + text
+            Accessible.description: details.body
+            Accessible.checkable: true
+            Accessible.checked: details.open
+            onClicked: details.open = !details.open
+        }
+        Caption {
+            objectName: details.name
+            visible: details.open
+            text: details.body
+        }
     }
     component Heading: Text {
         Layout.fillWidth: true
@@ -91,9 +117,15 @@ Item {
             Caption {
                 objectName: "captureUnavailable"
                 visible: !panel.captureState.available
-                text: panel.captureState.standaloneMode ? "화면 캡처에는 grim과 slurp가 필요합니다. 설치한 뒤 ‘다시 확인’을 누르세요."
-                    : "화면 캡처에는 Spectacle이 필요합니다. 설치한 뒤 ‘다시 확인’을 누르세요."
+                text: "캡처 도구 설치 후 ‘다시 확인’"
                 color: panel.theme.ink
+            }
+            Details {
+                visible: !panel.captureState.available
+                name: "captureToolDetails"
+                about: "캡처 도구"
+                body: panel.captureState.standaloneMode ? "화면 캡처에는 grim과 slurp가 필요합니다."
+                    : "화면 캡처에는 Spectacle이 필요합니다."
             }
             TouchButton {
                 objectName: "captureRecheck"
@@ -149,7 +181,7 @@ Item {
             Caption {
                 objectName: "captureModeHint"
                 visible: panel.captureState.mode === "region"
-                text: "영역을 끌어 고른 뒤 Enter. 취소는 Esc."
+                text: "끌어서 선택 · Enter 확정 · Esc 취소"
             }
             Caption { text: "지연" }
             RowLayout {
@@ -182,7 +214,7 @@ Item {
                 Layout.fillWidth: true
                 baseHeight: 50
                 plain: !panel.captureState.includePointer
-                text: "마우스 포인터 포함"
+                text: "포인터 포함"
                 label: "마우스 포인터 포함"
                 accent: panel.captureState.includePointer
                 enabled: !panel.captureState.busy && !panel.captureState.opening

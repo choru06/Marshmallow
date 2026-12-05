@@ -24,6 +24,32 @@ ColumnLayout {
         font.family: page.theme.fontFamily
         font.pixelSize: page.theme.typeScale.caption + 1
     }
+    // Caveats stay folded; assistive technology still gets them from the button.
+    component Details: ColumnLayout {
+        id: details
+        required property string name
+        required property string body
+        property string about: ""
+        property bool open: false
+        Layout.fillWidth: true
+        spacing: 4
+        TouchButton {
+            objectName: details.name + "Toggle"
+            theme: page.theme
+            plain: true
+            text: details.open ? "자세히 닫기" : "자세히"
+            label: details.about + " " + text
+            Accessible.description: details.body
+            Accessible.checkable: true
+            Accessible.checked: details.open
+            onClicked: details.open = !details.open
+        }
+        Caption {
+            objectName: details.name
+            visible: details.open
+            text: details.body
+        }
+    }
     component Heading: Text {
         Layout.fillWidth: true
         textFormat: Text.PlainText
@@ -207,7 +233,13 @@ ColumnLayout {
     }
     Caption {
         visible: !page.selected
-        text: "앱을 고르면 아이콘과 외형을 바꿀 수 있습니다. 원래 파일은 그대로 두며 언제든 되돌릴 수 있습니다."
+        text: "앱을 선택하세요"
+    }
+    Details {
+        visible: !page.selected
+        name: "appLabIntroDetails"
+        about: "앱 꾸미기"
+        body: "앱을 고르면 아이콘과 외형을 바꿀 수 있습니다. 원래 파일은 그대로 두며 언제든 되돌릴 수 있습니다."
     }
     Status { objectName: "appLabMessage"; operations: ["", "list", "detail"] }
     ColumnLayout {
@@ -230,7 +262,7 @@ ColumnLayout {
                     objectName: "appLabPreview"
                     theme: page.theme
                     Layout.fillWidth: true
-                    text: page.lab.previews.length ? "다시 만들기" : "테마 아이콘 만들기"
+                    text: page.lab.previews.length ? "다시 만들기" : "아이콘 만들기"
                     enabled: !!page.selected && !page.lab.busy && page.lab.profileColorsValid
                     onClicked: page.lab.previewIcons()
                 }
@@ -286,10 +318,9 @@ ColumnLayout {
                                 Text {
                                     Layout.fillWidth: true
                                     visible: !preview.modelData.available
-                                    text: preview.modelData.reason || "이 앱에서는 만들 수 없습니다."
+                                    text: "지원 안 됨"
                                     textFormat: Text.PlainText
-                                    wrapMode: Text.Wrap
-                                    maximumLineCount: 4
+                                    horizontalAlignment: Text.AlignHCenter
                                     elide: Text.ElideRight
                                     color: page.theme.secondary
                                     font.family: page.theme.fontFamily
@@ -298,6 +329,13 @@ ColumnLayout {
                             }
                         }
                     }
+                }
+                Details {
+                    readonly property var blocked: (page.lab.previews || []).filter(item => !item.available)
+                    visible: blocked.length > 0
+                    name: "appLabIconDetails"
+                    about: "만들 수 없는 아이콘"
+                    body: blocked.map(item => item.label + ": " + (item.reason || "이 앱에서는 만들 수 없습니다.")).join("\n")
                 }
                 Flow {
                     Layout.fillWidth: true
@@ -321,12 +359,12 @@ ColumnLayout {
                 }
                 Caption {
                     objectName: "appLabIconState"
-                    text: page.lab.hasIconOverride ? "사용 중: 만든 아이콘" : "사용 중: 원래 아이콘"
+                    text: page.lab.hasIconOverride ? "만든 아이콘 사용 중" : "원래 아이콘"
                 }
                 Caption {
                     objectName: "appLabStalePreview"
                     visible: page.lab.previewsStale
-                    text: "색이나 모서리가 바뀌었습니다. 다시 만든 뒤 적용하세요."
+                    text: "변경됨 · 다시 만든 뒤 적용"
                     color: page.theme.berry
                 }
                 Status { objectName: "appLabIconMessage"; operations: ["preview-icons", "apply-icon", "reset-icon"] }
@@ -336,8 +374,17 @@ ColumnLayout {
                 Layout.preferredWidth: 1
                 Layout.alignment: Qt.AlignTop
                 spacing: 12
-                Heading { text: "색과 실행 방식" }
-                Caption { visible: text !== ""; text: page.lab.profileHint }
+                Heading { text: "색·실행" }
+                Caption {
+                    visible: !!page.lab.detail && !page.lab.profileSupported
+                    text: "앱 테마 미지원"
+                }
+                Details {
+                    visible: page.lab.profileHint !== ""
+                    name: "appLabCompatibility"
+                    about: "앱 호환성"
+                    body: page.lab.profileHint
+                }
                 Segmented {
                     objectName: "appLabEngine"
                     theme: page.theme
@@ -375,7 +422,7 @@ ColumnLayout {
                     implicitHeight: 52
                     enabled: !page.lab.busy && !!page.lab.detail
                     text: page.lab.profileDraft.accent
-                    placeholderText: "강조색 #RRGGBB · 비우면 기본색"
+                    placeholderText: "강조색 #RRGGBB (선택)"
                     Accessible.name: "앱과 아이콘 강조색, 비우면 기본색"
                     maximumLength: 32
                     selectByMouse: true
@@ -397,7 +444,7 @@ ColumnLayout {
                 }
                 Caption {
                     visible: !page.lab.profileColorsValid
-                    text: "강조색은 #과 여섯 자리 16진수로 입력하거나 비워 주세요. 예: #336699"
+                    text: "예: #336699 · 비우면 기본색"
                     color: page.theme.berry
                     Accessible.role: Accessible.AlertMessage
                 }
@@ -412,7 +459,6 @@ ColumnLayout {
                         maximum: 40
                         increment: 2
                         value: page.lab.profileDraft.radius
-                        unit: "px"
                         divider: false
                         onSettled: value => page.lab.changeProfile("radius", value)
                     }
@@ -446,7 +492,7 @@ ColumnLayout {
                 }
                 Caption {
                     objectName: "appLabProfileState"
-                    text: page.lab.hasProfile ? "다음 실행부터 저장한 외형을 씁니다." : "저장한 외형 없음 · 기본 실행"
+                    text: page.lab.hasProfile ? "저장됨 · 다음 실행부터" : "기본 실행"
                 }
                 Status { objectName: "appLabProfileMessage"; operations: ["save-profile", "reset-profile", "launch"] }
             }

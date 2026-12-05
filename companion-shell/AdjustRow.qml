@@ -118,6 +118,7 @@ Item {
                 }
             }
             onMoved: if (!pressed && !pointerArmed && !releasePending) commit()
+            PointerPull { control: slider; theme: row.theme; pressed: slider.pressed; follows: false }
             background: Item {
                 Rectangle {
                     anchors.fill: parent

@@ -503,8 +503,15 @@ FocusScope {
         required property var control
         property bool solid: false
         property real pressure: 0
-        readonly property real contentOffsetX: 0
-        readonly property real contentOffset: controlMotion.spatial ? pressure * controlMotion.pressDepth : 0
+        readonly property real contentOffsetX: pull.offset.x
+        readonly property real contentOffset: (controlMotion.spatial ? pressure * controlMotion.pressDepth : 0) + pull.offset.y
+        PointerPull {
+            id: pull
+            objectName: "islandPointerPull"
+            control: actionSurface.control
+            theme: island.theme
+            pressed: actionSurface.control.down
+        }
         function settlePressure() {
             pressureChange.stop();
             pressure = island.presentationVisible && controlMotion.spatial && control.down ? 1 : 0;
@@ -527,7 +534,7 @@ FocusScope {
         border.width: control.visualFocus ? 2 : 0
         border.color: solid ? island.ground : island.text
         transform: [
-            Translate { y: actionSurface.contentOffset },
+            Translate { x: actionSurface.contentOffsetX; y: actionSurface.contentOffset },
             Scale {
                 origin.x: actionSurface.width / 2
                 origin.y: actionSurface.height / 2
@@ -682,6 +689,8 @@ FocusScope {
             Accessible.name: island.compactLabel + " · 자세히 보기"
             Accessible.description: island.compactMediaToggle ? "가운데 버튼: 재생 또는 일시 정지" : ""
             onClicked: island.expand()
+            // The pill and its input area stay put; only the folded row follows.
+            PointerPull { id: compactPull; objectName: "islandCompactPull"; control: compactButton; theme: island.theme; pressed: compactButton.down }
             TapHandler {
                 objectName: "islandMiddleClick"
                 acceptedButtons: Qt.MiddleButton
@@ -711,7 +720,7 @@ FocusScope {
                     xScale: island.compactScale
                     yScale: island.compactScale
                 },
-                Translate { y: island.compactShift }
+                Translate { x: compactPull.offset.x; y: island.compactShift + compactPull.offset.y }
             ]
             enabled: false
             Accessible.ignored: true
@@ -806,7 +815,12 @@ FocusScope {
                     contentHeight: activities.implicitHeight
                     flickableDirection: Flickable.VerticalFlick
                     boundsBehavior: Flickable.StopAtBounds
-                    interactive: island.expanded && contentHeight > height
+                    // Held controls keep the activities still (see PointerPull).
+                    property int interactionLocks: 0
+                    function acquireScrollLock() { interactionLocks = Math.max(0, interactionLocks) + 1; }
+                    function releaseScrollLock() { interactionLocks = Math.max(0, interactionLocks - 1); }
+                    onInteractionLocksChanged: if (interactionLocks > 0) cancelFlick()
+                    interactive: island.expanded && contentHeight > height && interactionLocks === 0
                     clip: true
                     onMovementStarted: island.restartRest()
                     onMovementEnded: island.restartRest()
@@ -845,7 +859,7 @@ FocusScope {
                                 onClicked: island.runNoticeAction()
                                 background: ActionSurface { id: noticeActionSurface; control: noticeActionButton; solid: true }
                                 contentItem: Label {
-                                    transform: Translate { y: noticeActionSurface.contentOffset }
+                                    transform: Translate { x: noticeActionSurface.contentOffsetX; y: noticeActionSurface.contentOffset }
                                     text: island.noticeAction
                                     horizontalAlignment: Text.AlignHCenter
                                     verticalAlignment: Text.AlignVCenter
@@ -916,7 +930,7 @@ FocusScope {
                                     onClicked: island.timer.add(1)
                                     background: ActionSurface { id: moreSurface; control: more }
                                     contentItem: Label {
-                                        transform: Translate { y: moreSurface.contentOffset }
+                                        transform: Translate { x: moreSurface.contentOffsetX; y: moreSurface.contentOffset }
                                         text: "+1분"
                                         horizontalAlignment: Text.AlignHCenter
                                         verticalAlignment: Text.AlignVCenter
@@ -1123,7 +1137,7 @@ FocusScope {
         onClicked: island.runNoticeAction()
         background: ActionSurface { id: compactActionSurface; control: noticeCompactButton; solid: true }
         contentItem: Label {
-            transform: Translate { y: compactActionSurface.contentOffset }
+            transform: Translate { x: compactActionSurface.contentOffsetX; y: compactActionSurface.contentOffset }
             text: island.noticeAction
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter

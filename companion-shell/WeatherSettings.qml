@@ -42,6 +42,32 @@ ColumnLayout {
         font.family: settings.theme.fontFamily
         font.pixelSize: settings.theme.typeScale.caption + 1
     }
+    // Caveats stay folded; assistive technology still gets them from the button.
+    component Details: ColumnLayout {
+        id: details
+        required property string name
+        required property string body
+        property string about: ""
+        property bool open: false
+        Layout.fillWidth: true
+        spacing: 4
+        TouchButton {
+            objectName: details.name + "Toggle"
+            theme: settings.theme
+            plain: true
+            text: details.open ? "자세히 닫기" : "자세히"
+            label: details.about + " " + text
+            Accessible.description: details.body
+            Accessible.checkable: true
+            Accessible.checked: details.open
+            onClicked: details.open = !details.open
+        }
+        Caption {
+            objectName: details.name
+            visible: details.open
+            text: details.body
+        }
+    }
     component Heading: Text {
         Layout.fillWidth: true
         textFormat: Text.PlainText
@@ -104,7 +130,7 @@ ColumnLayout {
             Caption {
                 objectName: "weatherSearchPrivacy"
                 visible: !settings.weather.searching && !settings.weather.searchError && settings.weather.results.length === 0
-                text: "검색어는 Open-Meteo로 전송됩니다."
+                text: "검색어는 Open-Meteo로 전송"
             }
             Caption {
                 objectName: "weatherSearchStatus"
@@ -160,7 +186,7 @@ ColumnLayout {
                     objectName: "weatherEnabledToggle"
                     theme: settings.theme
                     text: "이 지역의 날씨 사용"
-                    note: settings.options.weatherLocationName ? "30분마다 새로 확인" : "먼저 지역을 선택하세요"
+                    note: settings.options.weatherLocationName ? "30분마다 갱신" : "지역 선택 필요"
                     toggle: true
                     current: settings.options.weatherEnabled
                     enabled: !!settings.options.weatherLocationName
@@ -181,7 +207,7 @@ ColumnLayout {
             TouchButton {
                 objectName: "weatherForgetLocation"
                 theme: settings.theme
-                text: "저장한 지역 지우기"
+                text: "지역 지우기"
                 enabled: !!settings.options.weatherLocationName
                 onClicked: settings.theme.setOptions({weatherEnabled: false, weatherLocationName: "", weatherLatitude: 0, weatherLongitude: 0}, "저장한 날씨 지역을 지웠습니다.")
             }
@@ -213,8 +239,8 @@ ColumnLayout {
             }
             Caption {
                 text: settings.options.weatherSceneMode === "live"
-                    ? settings.weather.data ? "현재 날씨 · " + WeatherLogic.conditionLabel(settings.weather.data.code) : "날씨를 읽기 전에는 맑은 장면입니다."
-                    : "고른 장면을 늘 보여 줍니다. 기온과 예보는 실제 날씨입니다."
+                    ? settings.weather.data ? "현재 날씨 · " + WeatherLogic.conditionLabel(settings.weather.data.code) : "날씨 대기 중 · 맑음"
+                    : "장면 고정 · 예보는 실제"
             }
             GridLayout {
                 objectName: "weatherSceneChoices"
@@ -263,7 +289,8 @@ ColumnLayout {
                     objectName: "weatherAnimationsToggle"
                     theme: settings.theme
                     text: "날씨 움직임"
-                    note: settings.options.reducedMotion ? "움직임 줄이기가 켜져 있습니다" : "햇살·빗방울·내리는 눈"
+                    note: settings.options.reducedMotion ? "움직임 줄이기 켜짐" : ""
+                    Accessible.description: note || "햇살·빗방울·내리는 눈"
                     toggle: true
                     current: settings.options.weatherAnimations
                     onClicked: settings.theme.toggleOption("weatherAnimations")
@@ -289,9 +316,10 @@ ColumnLayout {
                 compact: true
                 onConfigureRequested: search.forceActiveFocus(Qt.TabFocusReason)
             }
-            Caption {
-                objectName: "weatherSceneReach"
-                text: "‘마시멜로 날씨’ 배경을 날씨 장면 모드로 쓰는 바탕화면·잠금화면도 이 장면·움직임·강도를 따릅니다. ‘현재 날씨’는 그 배경에서 지역과 날씨 요청을 허용했을 때만 따릅니다. 배경 종류와 지역은 각 설정에서 고릅니다."
+            Details {
+                name: "weatherSceneReach"
+                about: "날씨 장면 적용 범위"
+                body: "‘마시멜로 날씨’ 배경을 날씨 장면 모드로 쓰는 바탕화면·잠금화면도 이 장면·움직임·강도를 따릅니다. ‘현재 날씨’는 그 배경에서 지역과 날씨 요청을 허용했을 때만 따릅니다. 배경 종류와 지역은 각 설정에서 고릅니다."
             }
             Flow {
                 Layout.fillWidth: true

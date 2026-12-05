@@ -151,7 +151,7 @@ ColumnLayout {
     Caption { text: "추천"; Accessible.role: Accessible.Heading }
     Caption {
         objectName: "presetScope"
-        text: "모양과 바탕 화면 카드를 바꿉니다. 메모·할 일과 사용 설정은 그대로입니다."
+        text: "모양과 카드만 바꿉니다"
     }
     TouchButton {
         objectName: "presetScopeToggle"
@@ -167,7 +167,7 @@ ColumnLayout {
         expanded: settings.scopeOpen
         Caption {
             objectName: "presetScopeDetails"
-            text: "테마, 글꼴, 카드 배치, 진행 중인 일과 움직임 스타일도 함께 적용됩니다. 애니메이션 켜기·끄기, 움직임 줄이기, 스와이프 제스처, 앱 바 자동 숨기기와 날씨 단위는 그대로입니다."
+            text: "메모·할 일과 사용 설정은 그대로입니다. 테마, 글꼴, 카드 배치, 진행 중인 일과 움직임 스타일도 함께 적용됩니다. 애니메이션 켜기·끄기, 움직임 줄이기, 스와이프 제스처, 앱 바 자동 숨기기와 날씨 단위는 그대로입니다."
         }
     }
     GridLayout {
@@ -272,7 +272,7 @@ ColumnLayout {
         Field {
             id: profileName
             objectName: "profileName"
-            placeholderText: settings.profiles.length >= 8 ? "8개까지 저장할 수 있습니다" : "지금 설정을 저장할 이름"
+            placeholderText: settings.profiles.length >= 8 ? "저장 8개 가득 참" : "저장할 이름"
             enabled: settings.profiles.length < 8
             maximumLength: 32
             Accessible.name: "저장할 꾸밈 이름"
@@ -305,7 +305,26 @@ ColumnLayout {
         theme: settings.theme
         expanded: settings.backupOpen
         spacing: 10
-        Caption { text: "메모·할 일 내용과 앱 사용 기록은 포함되지 않습니다." }
+        Caption { text: "메모·사용 기록 제외" }
+        TouchButton {
+            id: backupMore
+            property bool open: false
+            objectName: "backupDetailsToggle"
+            theme: settings.theme
+            plain: true
+            text: open ? "자세히 닫기" : "자세히"
+            label: "백업과 초기화 " + text
+            Accessible.description: backupDetails.text
+            Accessible.checkable: true
+            Accessible.checked: open
+            onClicked: open = !open
+        }
+        Caption {
+            id: backupDetails
+            objectName: "backupDetails"
+            visible: backupMore.open
+            text: "백업에는 메모·할 일 내용과 앱 사용 기록이 포함되지 않습니다. ‘기본값으로’는 테마, 글꼴, 움직임 스타일, 바탕 화면 카드와 진행 중인 일을 되돌립니다."
+        }
         Flow {
             Layout.fillWidth: true
             spacing: 8
@@ -337,7 +356,7 @@ ColumnLayout {
             TextArea {
                 id: transfer
                 objectName: "customizationJson"
-                placeholderText: "설정 JSON"
+                placeholderText: "백업 코드"
                 Accessible.name: "설정 JSON"
                 textFormat: TextEdit.PlainText
                 wrapMode: TextEdit.WrapAnywhere
@@ -372,14 +391,13 @@ ColumnLayout {
             implicitHeight: 1
             color: settings.theme.stroke
         }
-        Caption {
-            text: "테마, 글꼴, 움직임 스타일, 바탕 화면 카드와 진행 중인 일을 기본값으로 되돌립니다."
-        }
+        Caption { text: "꾸밈만 초기화" }
         TouchButton {
             objectName: "resetCustomization"
             theme: settings.theme
             text: settings.confirmReset ? "기본값으로 되돌리기 확인" : "기본값으로"
             label: text
+            Accessible.description: "테마, 글꼴, 움직임 스타일, 바탕 화면 카드와 진행 중인 일을 기본값으로 되돌립니다."
             strong: true
             onClicked: {
                 if (!settings.confirmReset) {

@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import Quickshell
+import Quickshell.Io
 import "icons/Fluent.js" as Fluent
 import "Format.js" as Format
 import "standalone/StandaloneLogic.js" as Standalone
@@ -82,7 +83,117 @@ Item {
     readonly property var displayLayout: Standalone.screenLayout(stateModel.standaloneMode === true ? (stateModel.standaloneScreens || []) : [])
     readonly property string currentDisplay: stateModel.targetScreen ? String(stateModel.targetScreen.name) : ""
     function displayGeometry(name) { return displayLayout.find(row=>row.name===name) || null; }
-    readonly property var sessionActions: stateModel.sessionActions || []
+    readonly property bool standaloneVisible: visible && stateModel.standaloneMode === true
+    property var powerActions: []
+    readonly property var sessionActions: (stateModel.sessionActions || []).concat(standaloneVisible ? powerActions : [])
+    onStandaloneVisibleChanged: {
+        powerActions = [];
+        if (standaloneVisible) powerProbe.start(["python3","-B",Quickshell.shellPath("bridge.py"),"power-actions"]);
+    }
+    BridgeProcess {
+        id: powerProbe
+        onFinished: result => {
+            controls.powerActions = controls.standaloneVisible && result.ok && Array.isArray(result.value)
+                ? result.value.filter(kind => ["reboot","poweroff"].includes(kind)) : [];
+        }
+    }
+    BridgeProcess {
+        id: sessionRequest
+        objectName: "standaloneSessionRequest"
+        onFinished: result => {
+            if (!result.ok) controls.stateModel.actionMessage = result.message || qsTr("세션 작업에 실패했습니다.");
+        }
+    }
+    function runSession(kind) {
+        if (!sessionActions.includes(kind) || sessionRequest.running) return;
+        if (!standaloneVisible || kind === "logout") {
+            stateModel.runAction("session", kind);
+            return;
+        }
+        const command = ["python3","-B",Quickshell.shellPath("bridge.py"),"session",kind];
+        if (kind === "lock" || kind === "suspend") {
+            for (const color of [theme.paper, theme.berry])
+                command.push(Qt.rgba(color.r, color.g, color.b, 1).toString());
+        }
+        sessionRequest.start(command);
+    }
+
+    readonly property bool displayOpen: standaloneVisible && infoExpanded
+    readonly property string displayNames: JSON.stringify(displayLayout.map(row => row.name))
+    onDisplayNamesChanged: if (displayOpen) refreshDisplay()
+    property var editableOutput: null
+    property string displayMessage: ""
+    property int remainingSeconds: 0
+    property double confirmationEnd: 0
+    readonly property var outputCommand: ["python3","-B",Quickshell.shellPath("standalone/outputctl.py")]
+    function refreshDisplay() {
+        editableOutput = null;
+        if (!displayOpen || displayApply.running || displayPreview.running) return;
+        displayPreview.names = displayNames;
+        displayPreview.start(outputCommand.concat(["--preview"]));
+    }
+    onDisplayOpenChanged: {
+        displayMessage = "";
+        if (!displayOpen && displayApply.running) answerDisplay(false);
+        refreshDisplay();
+    }
+    BridgeProcess {
+        id: displayPreview
+        objectName: "displayPreview"
+        property string names: ""
+        onFinished: result => {
+            if (!controls.displayOpen) return;
+            if (names !== controls.displayNames) {
+                Qt.callLater(controls.refreshDisplay);
+                return;
+            }
+            const value = result.ok && result.value;
+            controls.editableOutput = value && value.canApply === true && Array.isArray(value.outputs) && value.outputs.length === 1 ? value.outputs[0] : null;
+            if (!controls.editableOutput) controls.displayMessage = (value && value.reason) || qsTr("화면 변경 기능을 확인할 수 없습니다.");
+        }
+    }
+    function changeDisplay(option, value) {
+        if (!displayOpen || !editableOutput || displayApply.running) return;
+        displayMessage = "";
+        displayApply.command = outputCommand.concat(["--apply","--gui-confirm","--output",editableOutput.name,option,String(value)]);
+        displayApply.running = true;
+    }
+    function answerDisplay(keep) {
+        if (!displayApply.running || (keep && (!remainingSeconds || Date.now() >= confirmationEnd))) return;
+        displayApply.write(keep ? "KEEP\n" : "REVERT\n");
+        remainingSeconds = 0;
+    }
+    Process {
+        id: displayApply
+        objectName: "displayApply"
+        stdinEnabled: true
+        stdout: SplitParser {
+            onRead: line => {
+                let event;
+                try { event = JSON.parse(line); } catch (_) { return; }
+                if (event.event === "pending" && event.seconds === 15) {
+                    if (!controls.displayOpen) { controls.answerDisplay(false); return; }
+                    controls.confirmationEnd = Date.now() + event.seconds * 1000;
+                    controls.remainingSeconds = event.seconds;
+                    Qt.callLater(() => controls.revealItem(displayDecision));
+                } else if (event.event === "kept" || event.event === "reverted") {
+                    controls.remainingSeconds = 0;
+                    controls.displayMessage = event.event === "kept" ? qsTr("변경을 유지했습니다.") : qsTr("이전 설정으로 되돌렸습니다.");
+                }
+            }
+        }
+        onExited: (code, status) => {
+            controls.remainingSeconds = 0;
+            if (code !== 0 || status !== 0) controls.displayMessage = qsTr("화면 변경에 실패했습니다. 현재 설정을 확인하세요.");
+            Qt.callLater(controls.refreshDisplay);
+        }
+    }
+    Timer {
+        interval: 200
+        repeat: true
+        running: controls.remainingSeconds > 0
+        onTriggered: controls.remainingSeconds = Math.max(0, Math.ceil((controls.confirmationEnd - Date.now()) / 1000))
+    }
     readonly property var idleInhibit: stateModel.standaloneMode === true ? (stateModel.idleInhibit || null) : null
     readonly property var extras: stateModel.sessionExtras || null
 
@@ -162,7 +273,10 @@ Item {
 
     property bool logoutConfirmation: false
     property bool suspendConfirmation: false
-    readonly property bool confirming: logoutConfirmation || suspendConfirmation
+    property bool powerConfirmation: false
+    readonly property bool confirming: logoutConfirmation || suspendConfirmation || powerConfirmation
+    readonly property string confirmLabel: ({logout:"로그아웃", suspend:"절전", reboot:"다시 시작", poweroff:"종료"})[confirmKind] || ""
+    readonly property string confirmSuffix: confirmKind[0].toUpperCase() + confirmKind.slice(1)
     // The last confirmation kind, kept while the bar slides away.
     property string confirmKind: "logout"
     property var sessionOpener: null
@@ -182,6 +296,12 @@ Item {
         onFinished: result => {
             if (!controls.diagnosticsExpanded || controls.stateModel.standaloneMode !== true) return;
             const rows=result.ok ? Standalone.diagnosticRows(result.value) : null;
+            const owners = result.ok && result.value && result.value.ownership;
+            if (rows && owners) {
+                const labels = {ready:"준비됨", "external-owner":"외부 서비스 사용 중", unavailable:"사용 불가", unknown:"확인할 수 없음"};
+                for (const [name, label] of [["notifications","알림"],["tray","시스템 트레이"],["impanel","입력 후보창"],["fcitx5","입력기 서비스"]])
+                    rows.push({label:label, value:labels[owners[name]] || labels.unknown});
+            }
             controls.diagnosticRows=rows || [];
             controls.diagnosticMessage=rows ? qsTr("지금 관측된 상태입니다. 실제 동작까지 보장하지는 않습니다.")
                 : qsTr("점검에 실패했습니다. 다시 확인하세요.");
@@ -190,8 +310,7 @@ Item {
     Timer { id: logoutDeadline; interval: 15000; onTriggered: controls.closeSessionConfirmation(false) }
     Timer { id: suspendDeadline; interval: 15000; onTriggered: controls.closeSessionConfirmation(false) }
     onSessionActionsChanged: {
-        if (logoutConfirmation && !sessionActions.includes("logout")) closeSessionConfirmation(false);
-        if (suspendConfirmation && !sessionActions.includes("suspend")) closeSessionConfirmation(false);
+        if (confirming && !sessionActions.includes(confirmKind)) closeSessionConfirmation(false);
     }
     // System Settings modules offered by name, when installed.
     readonly property var systemPages: [["kcm_kscreen", "화면", "display"], ["kcm_networkmanagement", "인터넷", "wifi"],
@@ -246,11 +365,12 @@ Item {
     // its own dialog). The confirmation replaces the session row in place and
     // keyboard users land on "취소", so Space/Enter backs out at once.
     function needsSessionConfirmation(kind) {
-        return kind === "suspend" || (kind === "logout" && stateModel.standaloneMode === true);
+        return kind === "suspend" || (["logout","reboot","poweroff"].includes(kind) && stateModel.standaloneMode === true);
     }
     function openSessionConfirmation(kind, fromKeyboard, opener) {
         confirmKind = kind;
         sessionOpener = opener || null;
+        powerConfirmation = ["reboot","poweroff"].includes(kind);
         logoutConfirmation = kind === "logout";
         suspendConfirmation = kind === "suspend";
         if (logoutConfirmation) { suspendDeadline.stop(); logoutDeadline.restart(); }
@@ -260,6 +380,7 @@ Item {
     // Closing returns keyboard focus to the session button that asked.
     function closeSessionConfirmation(restoreFocus) {
         const hadFocus = sessionCancel.activeFocus || sessionConfirm.activeFocus;
+        powerConfirmation = false;
         logoutConfirmation = false;
         suspendConfirmation = false;
         logoutDeadline.stop();
@@ -272,7 +393,7 @@ Item {
         const kind = confirmKind;
         if (!sessionActions.includes(kind)) return;
         closeSessionConfirmation(true);
-        stateModel.runAction("session", kind);
+        runSession(kind);
     }
 
     function revealItem(item) {
@@ -535,6 +656,7 @@ Item {
         Accessible.description: status
         contentItem: RowLayout {
             spacing: 8
+            transform: Translate { x: row.background.contentOffsetX; y: row.background.contentOffset }
             Text {
                 Layout.fillWidth: true
                 text: row.text
@@ -727,8 +849,10 @@ Item {
             event.accepted = true;
             if (!event.isAutoRepeat && enabled) click();
         }
+        PointerPull { id: tilePull; objectName: "tilePointerPull"; control: tile; theme: controls.theme; pressed: tile.down }
         background: Rectangle {
             id: tileFace
+            transform: Translate { x: tilePull.offset.x; y: tilePull.offset.y }
             property bool snappingMotion: false
             radius: Math.min(controls.cardRadius, height / 2)
             border.width: tile.visualFocus ? 2 : 0
@@ -767,6 +891,7 @@ Item {
         }
         contentItem: RowLayout {
             spacing: 8
+            transform: Translate { x: tilePull.offset.x; y: tilePull.offset.y }
             Rectangle {
                 Layout.preferredWidth: 30
                 Layout.preferredHeight: 30
@@ -813,6 +938,12 @@ Item {
     Flickable {
         id: scroller
         objectName: "controlsScroller"
+        // Held controls keep the sheet still (see PointerPull).
+        property int interactionLocks: 0
+        function acquireScrollLock() { interactionLocks = Math.max(0, interactionLocks) + 1; }
+        function releaseScrollLock() { interactionLocks = Math.max(0, interactionLocks - 1); }
+        onInteractionLocksChanged: if (interactionLocks > 0) cancelFlick()
+        interactive: interactionLocks === 0
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
@@ -980,11 +1111,15 @@ Item {
                     Flickable {
                         id: radioList
                         objectName: "radioDrawerList"
+                        property int interactionLocks: 0
+                        function acquireScrollLock() { interactionLocks = Math.max(0, interactionLocks) + 1; }
+                        function releaseScrollLock() { interactionLocks = Math.max(0, interactionLocks - 1); }
+                        onInteractionLocksChanged: if (interactionLocks > 0) cancelFlick()
                         Layout.fillWidth: true
                         implicitHeight: Math.min(contentHeight, 240)
                         contentWidth: width
                         contentHeight: radioRows.implicitHeight
-                        interactive: contentHeight > height
+                        interactive: contentHeight > height && interactionLocks === 0
                         flickableDirection: Flickable.VerticalFlick
                         boundsBehavior: Flickable.StopAtBounds
                         clip: true
@@ -1831,6 +1966,82 @@ Item {
                             }
                         }
                     }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        visible: !!controls.editableOutput
+                        enabled: !displayApply.running
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Repeater {
+                                model: ["normal","90","180","270"]
+                                ActionButton {
+                                    required property string modelData
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
+                                    text: modelData === "normal" ? "기본 0°" : modelData + "°"
+                                    accent: !!controls.editableOutput && controls.editableOutput.rotation === modelData
+                                    onClicked: if (!accent) controls.changeDisplay("--rotation", modelData)
+                                }
+                            }
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text {
+                                text: qsTr("배율")
+                                color: controls.theme.ink
+                                Layout.fillWidth: true
+                            }
+                            ComboBox {
+                                id: scaleSelector
+                                PointerPull { id: scalePull; control: scaleSelector; theme: controls.theme; pressed: scaleSelector.pressed }
+                                Translate { id: scaleShift; x: scalePull.offset.x; y: scalePull.offset.y }
+                                Component.onCompleted: {
+                                    if (background) background.transform = [scaleShift];
+                                    if (contentItem) contentItem.transform = [scaleShift];
+                                }
+                                Accessible.name: qsTr("화면 배율")
+                                implicitHeight: 48
+                                model: [1,1.25,1.5,1.75,2,2.5,3]
+                                currentIndex: controls.editableOutput ? model.indexOf(controls.editableOutput.scale) : -1
+                                displayText: controls.editableOutput ? Math.round(controls.editableOutput.scale * 100) + "%" : ""
+                                delegate: ItemDelegate {
+                                    id: scaleChoice
+                                    PointerPull { id: choicePull; control: scaleChoice; theme: controls.theme; pressed: scaleChoice.down }
+                                    Component.onCompleted: {
+                                        for (const part of [background, contentItem])
+                                            if (part) part.transform = [choiceShift];
+                                    }
+                                    Translate { id: choiceShift; x: choicePull.offset.x; y: choicePull.offset.y }
+                                    required property real modelData
+                                    width: scaleSelector.width
+                                    height: 48
+                                    text: Math.round(modelData * 100) + "%"
+                                }
+                                onActivated: index => controls.changeDisplay("--scale", model[index])
+                            }
+                        }
+                    }
+                    Reveal {
+                        id: displayDecision
+                        expanded: controls.remainingSeconds > 0
+                        Text {
+                            text: qsTr("%1초 후 되돌립니다").arg(controls.remainingSeconds)
+                            color: controls.theme.ink
+                            Accessible.role: Accessible.AlertMessage
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            ActionButton { text: "되돌리기"; Layout.fillWidth: true; onClicked: controls.answerDisplay(false) }
+                            ActionButton { text: "변경 유지"; Layout.fillWidth: true; onClicked: controls.answerDisplay(true) }
+                        }
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        visible: !!text
+                        text: controls.displayMessage
+                        color: controls.theme.secondary
+                        wrapMode: Text.Wrap
+                    }
                 }
 
                 Group {
@@ -1971,7 +2182,7 @@ Item {
                 spacing: 0
                 Repeater {
                     model: [["lock", "잠금", "lock"], ["suspend", "절전", "power"], ["logout", "로그아웃", "logout"],
-                            ["reboot", "다시 시작", "restart"], ["shutdown", "종료", "power"]]
+                            ["reboot", "다시 시작", "restart"], [controls.stateModel.standaloneMode === true ? "poweroff" : "shutdown", "종료", "power"]]
                     Item {
                         id: leave
                         required property var modelData
@@ -1996,7 +2207,7 @@ Item {
                                     const kind = leave.modelData[0];
                                     if (controls.needsSessionConfirmation(kind))
                                         controls.openSessionConfirmation(kind, visualFocus, leaveButton);
-                                    else controls.stateModel.runAction("session", kind);
+                                    else controls.runSession(kind);
                                 }
                             }
                             Text {
@@ -2049,7 +2260,8 @@ Item {
                     Layout.fillWidth: true
                     text: controls.confirmKind === "logout"
                         ? "로그아웃하면 열린 창이 모두 닫힙니다. 저장하지 않은 작업을 먼저 저장하세요."
-                        : "화면을 잠그고 절전합니다."
+                        : controls.confirmKind === "suspend" ? "화면을 잠그고 절전합니다."
+                        : controls.confirmKind === "reboot" ? "컴퓨터를 다시 시작할까요?" : "컴퓨터를 종료할까요?"
                     textFormat: Text.PlainText
                     wrapMode: Text.Wrap
                     color: controls.theme.ink
@@ -2063,7 +2275,7 @@ Item {
                     enabled: controls.confirming
                     TouchButton {
                         id: sessionCancel
-                        objectName: controls.confirmKind === "logout" ? "cancelStandaloneLogout" : "cancelStandaloneSuspend"
+                        objectName: "cancelStandalone" + controls.confirmSuffix
                         theme: controls.theme
                         Layout.fillWidth: true
                         Layout.preferredWidth: 1
@@ -2071,20 +2283,20 @@ Item {
                         curve: 24
                         plain: true
                         text: "취소"
-                        label: controls.confirmKind === "logout" ? "로그아웃 취소" : "절전 취소"
+                        label: controls.confirmLabel + " 취소"
                         onClicked: controls.closeSessionConfirmation(true)
                     }
                     TouchButton {
                         id: sessionConfirm
-                        objectName: controls.confirmKind === "logout" ? "confirmStandaloneLogout" : "confirmStandaloneSuspend"
+                        objectName: "confirmStandalone" + controls.confirmSuffix
                         theme: controls.theme
                         Layout.fillWidth: true
                         Layout.preferredWidth: 1
                         baseHeight: 48
                         curve: 24
                         strong: true
-                        text: controls.confirmKind === "logout" ? "로그아웃" : "절전"
-                        label: controls.confirmKind === "logout" ? "로그아웃 확인" : "절전 확인"
+                        text: controls.confirmLabel
+                        label: controls.confirmLabel + " 확인"
                         enabled: controls.sessionActions.includes(controls.confirmKind)
                         onClicked: controls.confirmSessionAction()
                     }
