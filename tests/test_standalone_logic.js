@@ -315,6 +315,10 @@ test("diagnostics only renders known observation fields and never service identi
     assert.equal(context.diagnosticRows({...v,services:{...v.services,portal:{toString:null}}}),null);
     assert.equal(context.diagnosticRows({...v,portalVersions:{...v.portalVersions,ScreenCast:"5"}}),null);
     assert.equal(context.diagnosticRows({...v,imeEnvironment:{...v.imeEnvironment,QT_IM_MODULE:"secret"}}),null);
+    const night=context.diagnosticRows({...v,tools:{...v.tools,hyprsunset:true,gammastep:false}});
+    assert.equal(night.length,20);
+    assert.deepEqual(JSON.parse(JSON.stringify(night.slice(-2))),[{label:"야간 모드 · hyprsunset",value:"설치됨"},{label:"야간 모드 · gammastep",value:"없음"}]);
+    assert.equal(context.diagnosticRows({...v,tools:{...v.tools,wlsunset:"yes"}}),null);
 });
 
 

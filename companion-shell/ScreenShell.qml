@@ -259,6 +259,8 @@ Scope {
     }
     property var notificationState: null
     property var idleInhibit: null
+    // standalone/NightLightState.qml, shared by every output; null under Plasma.
+    property var nightLight: null
     readonly property bool screenIdleReady: screenIdleAdapter.status === Loader.Ready && top.visible
     property var appLab: null
     property var weather: null

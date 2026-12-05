@@ -86,7 +86,7 @@ for file in DdayWidget.qml HabitWidget.qml ShortcutsWidget.qml SystemWidget.qml 
             app-icons/AppIcons.qml app-icons/qmldir app-icons/originals.py \
             BridgeProcess.qml DeviceState.qml AudioPrivacyState.qml AudioPrivacyLogic.js AudioDeviceState.qml AudioDeviceLogic.js AudioDevicePanel.qml NotifierState.qml PairingPanel.qml ClockWindowState.qml window-state/ActiveWindowState.qml window-state/ActiveWindowMonitor.qml window-state/qmldir \
             window-state/KWinWindowFeed.qml window-state/WindowStateLogic.js window-state/windowstate.py window-state/windowstate.js \
-            standalone/StandaloneWindowMonitor.qml standalone/IdleInhibitState.qml standalone/ScreenIdleAdapter.qml standalone/StandaloneLogic.js standalone/PolkitAgentGate.qml standalone/PolkitAgentHost.qml standalone/PolkitPrompt.qml standalone/PolkitLogic.js standalone/backend.py standalone/daemon.py standalone/gesture.sh standalone/session_profile.py standalone/session_diagnostics.py standalone/session_supervisor.py standalone/outputctl.py \
+            standalone/StandaloneWindowMonitor.qml standalone/IdleInhibitState.qml standalone/NightLightState.qml standalone/NightLightSettings.qml standalone/NightLightLogic.js standalone/ScreenIdleAdapter.qml standalone/StandaloneLogic.js standalone/PolkitAgentGate.qml standalone/PolkitAgentHost.qml standalone/PolkitPrompt.qml standalone/PolkitLogic.js standalone/backend.py standalone/daemon.py standalone/gesture.sh standalone/session_profile.py standalone/session_diagnostics.py standalone/session_supervisor.py standalone/outputctl.py \
             NotificationAction.qml notification-center/NotificationCenter.qml notification-center/qmldir notification-center/open_history.py \
             pairing/backend/pairctl.py pairing/backend/windowpair.js \
             AppLab.qml AppLabState.qml AppLabTransport.qml WeatherSettings.qml WeatherWidget.qml \
@@ -102,7 +102,7 @@ for file in DdayWidget.qml HabitWidget.qml ShortcutsWidget.qml SystemWidget.qml 
             icons/wifi.svg icons/bluetooth.svg icons/next.svg icons/back.svg icons/display.svg icons/battery.svg icons/moon.svg icons/pin.svg icons/lock.svg icons/logout.svg \
             icons/restart.svg icons/power.svg icons/play.svg icons/pause.svg icons/skip-next.svg icons/skip-back.svg icons/timer.svg icons/camera.svg icons/edit.svg icons/help.svg \
             icons/columns.svg icons/dismiss.svg icons/grid.svg icons/keyboard.svg icons/list.svg icons/palette.svg \
-            icons/restore.svg icons/speaker.svg icons/microphone.svg icons/sun.svg icons/swap.svg; do
+            icons/restore.svg icons/speaker.svg icons/microphone.svg icons/sun.svg icons/swap.svg icons/night-light.svg; do
     [ -f "$base/$file" ] && [ -r "$base/$file" ] || fail "배포 파일을 읽을 수 없습니다: $file"
 done
 

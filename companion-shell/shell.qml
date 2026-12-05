@@ -104,6 +104,14 @@ ShellRoot {
         theme: palette
         outputName: root.activeOutput
     }
+    // Night light lives in the standalone session only: Plasma and KWin keep
+    // their own night colour, so nothing here touches the display there.
+    Loader {
+        id: nightLightChoice
+        active: root.standaloneMode && Quickshell.env("MARSHMALLOW_COMPOSITOR") !== "kwin"
+        source: Quickshell.shellPath("standalone/NightLightState.qml")
+        Binding { target: nightLightChoice.item; property: "theme"; value: palette; when: nightLightChoice.item !== null }
+    }
     NotifierState {
         id: notifier
         standaloneMode: root.standaloneMode
@@ -346,6 +354,7 @@ ShellRoot {
             sessionExtras: sharedSessionExtras
             notificationState: notifier
             idleInhibit: idleChoice.item
+            nightLight: nightLightChoice.item
             appLab: appLaboratory
             weather: currentWeather
             notify: notifyCenter.item

@@ -99,3 +99,33 @@ NextKDE 비교 리포트를 참고한 독립 구현입니다. 루트 권한, 새
 획득 전후에 logind 고유 소유자와 호출 프로세스의 실제 로그인 세션을 대조하고, 활성 로컬 세션이며 절전/종료 준비 중이 아닐 때만 허용한다. 세션의 Active/Remote 변경(속성 무효화 포함), 해당 세션 제거, 절전/종료 준비 신호 또는 logind 소유자 변경을 관측하면 즉시 FD를 해제한다. 신호 누락 또는 서비스 무응답에 대비하여 15초마다 최대 2초의 제한으로 동일 세션을 재검증한다. 만료, 취소, 표준 입력 EOF에서도 해제하며 자동 재획득하지 않는다. 사용자 systemd 서비스처럼 logind 세션을 확인할 수 없는 실행 환경에서는 사용할 수 없다. 실제 장치의 절전 정책과 신호 전달은 별도 검증이 필요하다.
 
 참고: https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.login1.html
+
+## 독립 세션 야간 모드
+
+화면의 푸른빛을 줄이는 야간 모드는 독립 세션에서만 동작합니다. Wayland에서는 셸이 화면 색을 직접 바꿀 수 없으므로 컴포지터 쪽 도우미 프로그램이 색 온도를 적용하고, 셸(`standalone/NightLightState.qml`)은 언제 몇 K로 할지 정해 도우미를 시작·조정·종료합니다. 도우미를 자동으로 설치하지 않으며, 없으면 무엇이 필요한지 제어 센터와 설정에 그대로 알립니다. Plasma 세션과 KWin 독립 세션에는 KDE 자체 야간 색상이 있으므로 이 기능과 타일을 숨기고 화면에 손대지 않습니다.
+
+| 컴포지터 (`MARSHMALLOW_COMPOSITOR`) | 사용하는 도우미 | 값 바꾸기 |
+| --- | --- | --- |
+| hyprland | `hyprsunset` (+ `hyprctl hyprsunset temperature N`/`identity`) | 실행 중에 바로 조정, 일정 경계에서 약 3분 동안 천천히 전환 |
+| hyprland(hyprsunset 없음), niri, wayfire, labwc 등 | `gammastep`, 없으면 `wlsunset` (wlr-gamma-control) | 도우미를 다시 시작해 한 번에 전환 |
+| kwin, Plasma | 사용하지 않음 (KDE 야간 색상) | — |
+
+- 설치 여부는 셸 시작 시 한 번 `python3 -c`로 `shutil.which`를 확인합니다. 프로그램 이름은 인자로만 넘기며 셸 해석을 거치지 않습니다. 설정 페이지의 ‘다시 확인’으로 셸을 다시 시작하지 않고 다시 확인할 수 있고, 세션 진단에도 `hyprsunset`·`gammastep`·`wlsunset` 설치 여부가 표시됩니다.
+- 모든 명령은 인자 배열로 만들고 온도는 1000–10000K 정수, 프로그램은 명령 이름 또는 절대 경로만 허용합니다 (`standalone/NightLightLogic.js`). gammastep은 `-m wayland -l 0:0 -t N:N -r`(낮·밤 같은 값, 자체 페이드 없음), wlsunset은 `-t N -T N+1`(1K 차이의 사실상 고정 값)로 실행합니다.
+- Hyprland에서는 먼저 `hyprctl`로 이미 실행 중인 hyprsunset(예: `exec-once`, 이전 셸이 남긴 것)에 값을 보내 보고, 응답이 없을 때만 셸이 hyprsunset을 직접 실행합니다. 두 번째 인스턴스를 만들지 않습니다. hyprsunset 0.4 이상은 자체 설정 파일(`~/.config/hypr/hyprsunset.conf`)의 시간대 프로필도 따르므로, 그 파일에 일정이 있으면 셸의 일정과 겹칠 수 있습니다.
+- 셸이 실행한 도우미가 예기치 않게 끝나면 2·4·8·16초 간격으로 최대 4번 다시 시작하고, 그래도 끝나면 멈춘 뒤 ‘도우미 오류’와 이유를 표시합니다. 다시 시작 루프는 없으며 설정 페이지의 ‘다시 시도’로만 재개합니다. 30초 이상 정상 동작하면 실패 횟수를 새로 셉니다.
+- 끄거나 셸이 끝나면 도우미를 종료합니다. 컴포지터는 도우미 연결이 끊기면 감마/CTM을 원래대로 되돌리므로 화면은 기본 색으로 돌아갑니다. 셸이 시작하지 않은 hyprsunset에는 `hyprctl hyprsunset identity`를 보냅니다. 셸이 강제 종료(SIGKILL)되면 도우미가 남을 수 있으며, 다음 셸이 hyprsunset이면 이를 이어받고, gammastep/wlsunset이면 새 인스턴스가 감마 제어를 얻지 못해 오류로 표시됩니다.
+
+### 설정
+
+`marshmallow-touch.json`에 `nightLightEnabled`, `nightLightTemperature`(2500–6500K, 기본 4000K), `nightLightSchedule`(`off`·`custom`·`sun`), `nightLightStartMinute`·`nightLightEndMinute`(하루 중 분, 기본 21:00–07:00)로 저장합니다. 기존 파일에는 값이 없으므로 기본값(꺼짐)으로 읽고 스키마 버전은 그대로입니다. 기기별 선호라 모양 프로필 내보내기·가져오기에는 포함하지 않습니다.
+
+- **일정 없음**: 켜 두는 동안 계속 적용합니다.
+- **직접 시간 지정**: 시작이 끝보다 늦으면 자정을 넘깁니다(22:00–06:30). 시간은 벽시계 기준이라 서머타임이 바뀌는 날에도 22:00은 22:00이며, 없는 시각(봄의 02:30)은 다음 유효 시각으로 옮깁니다. 시작과 끝이 같으면 적용하지 않습니다.
+- **해질녘~해뜰녘**: 날씨 설정에 저장한 지역의 위도·경도로 일출·일몰을 기기 안에서 계산합니다(NOAA 근사식, 중위도에서 약 1–2분 오차). 네트워크 요청을 하지 않으며 날씨 사용을 꺼도 지역만 있으면 동작합니다. 지역이 없으면 적용하지 않고 지역을 고르라고 안내합니다. 백야·극야에는 종일 끄거나 켭니다.
+- 제어 센터 타일은 지금 화면 상태를 보여 줍니다. 일정 없이 쓰면 설정을 켜고 끄고, 일정이 있으면 다음 일정 경계까지만 반대로 바꿉니다(다시 누르면 일정으로 돌아감). 이 일시 변경은 저장하지 않으므로 셸을 다시 시작하면 설정과 일정대로 복원합니다.
+- 일정 경계의 천천한 전환은 화면 색에만 적용합니다. 움직임 줄이기는 셸 UI의 움직임에만 영향을 주며 색 전환 속도는 바꾸지 않습니다.
+
+### 검증 범위
+
+`node --test tests/test_night_light.js`(일정·자정·서머타임·일출 계산·명령 검증), `tests/test_settings_schema.js`·`test_settings_migration.js`(스키마), QML `tst_night_light`·`tst_controls`(프로세스 대역으로 시작·조정·종료·재시작 제한·설정 UI)로 확인합니다. 실제 hyprsunset·gammastep·wlsunset과 컴포지터에서의 색 변화, 셸 종료 시 원복은 중첩 Hyprland 또는 실기기에서 따로 확인해야 합니다.
