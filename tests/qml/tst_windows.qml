@@ -514,7 +514,7 @@ Item {
                 field.text = pair[0];
                 tryCompare(grid, "count", 1);
                 tryVerify(() => grid.currentItem && grid.currentItem.windowId === pair[1]);
-                compare(part("windowFilterCount").text, "1개");
+                tryCompare(part("windowFilterCount"), "text", "1개");
             }
             compare(windowState.calls.length, 0, "searching never activates a window");
             field.text = "firefox 없는";
