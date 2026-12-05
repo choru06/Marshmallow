@@ -1359,6 +1359,26 @@ Item {
             verify(findChild(controls, "cancelStandaloneSuspend").activeFocus);
             compare(scene.actions.length, 0);
         }
+        function test_session_confirmation_reduced_motion_keeps_identity_geometry() {
+            scene.standaloneMode = true;
+            scene.sessionActions = ["lock", "logout", "suspend"];
+            config.applyOptions(config.normalized({animationsEnabled: true, reducedMotion: true, fades: true}));
+            const footer = findChild(controls, "sessionFooter");
+            const row = findChild(controls, "sessionRow");
+            const bar = findChild(controls, "sessionConfirmBar");
+            activate("session_logout");
+            compare(footer.confirmReveal, 1);
+            verify(!row.enabled);
+            fuzzyCompare(row.mapToItem(footer, 0, 0).y, 0, 0.001);
+            fuzzyCompare(bar.mapToItem(footer, 0, 0).y, 0, 0.001);
+            tryCompare(footer, "confirmEffect", 1, 500);
+            verify(!row.visible);
+            activate("cancelStandaloneLogout");
+            compare(footer.confirmReveal, 0);
+            tryCompare(footer, "confirmEffect", 0, 500);
+            verify(row.visible && row.enabled);
+            verify(!bar.visible);
+        }
         function test_suspend_asks_first_even_outside_the_managed_session() {
             scene.sessionActions = ["lock", "suspend", "logout"];
             activate("session_suspend");

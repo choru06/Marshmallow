@@ -671,7 +671,7 @@ Item {
         readonly property real shown: Math.max(0, Math.min(1, reveal))
         readonly property real hiddenScale: Math.max(0.9, Math.min(0.97, motion.entryScale))
         readonly property real hiddenShift: -Math.max(6, Math.min(18, motion.travel > 0 ? motion.travel / 2 : 10))
-        readonly property real poseScale: 1 - (1 - reveal) * (1 - hiddenScale)
+        readonly property real poseScale: motion.spatial ? 1 - (1 - reveal) * (1 - hiddenScale) : 1
         signal settled()
         Layout.fillWidth: true
         implicitHeight: body.implicitHeight * shown
@@ -711,7 +711,7 @@ Item {
                     xScale: disclosure.poseScale
                     yScale: disclosure.poseScale
                 },
-                Translate { y: (1 - disclosure.reveal) * disclosure.hiddenShift }
+                Translate { y: motion.spatial ? (1 - disclosure.reveal) * disclosure.hiddenShift : 0 }
             ]
         }
     }
@@ -2779,7 +2779,7 @@ Item {
         readonly property real shown: Math.max(0, Math.min(1, confirmReveal))
         readonly property real hiddenScale: Math.max(0.9, Math.min(0.97, motion.entryScale))
         height: visible ? sessionRow.implicitHeight + (confirmBar.implicitHeight - sessionRow.implicitHeight) * shown : 0
-        clip: confirmReveal > 0 && confirmReveal < 1
+        clip: (confirmReveal > 0 && confirmReveal < 1) || (motion.fade && confirmEffect > 0 && confirmEffect < 1)
         Behavior on confirmReveal {
             enabled: motion.spatial && controls.visible && !sessionFooter.snappingMotion
             NumberAnimation {
@@ -2803,7 +2803,7 @@ Item {
             anchors.top: parent.top
             height: 1
             color: controls.theme.tint
-            opacity: 1 - sessionFooter.confirmEffect
+            opacity: motion.fade ? 1 - Math.max(0, Math.min(1, sessionFooter.confirmEffect)) : (controls.confirming ? 0 : 1)
         }
 
         // Leaving the session. Plasma's log out, restart and shut down open its
@@ -2817,16 +2817,17 @@ Item {
             implicitHeight: sessionRowContent.implicitHeight + 6
             height: implicitHeight
             visible: !controls.confirming || sessionFooter.confirmReveal < 1
+                || (motion.fade && sessionFooter.confirmEffect < 1)
             enabled: !controls.confirming
-            opacity: motion.fade ? 1 - sessionFooter.confirmEffect : 1
+            opacity: motion.fade ? 1 - Math.max(0, Math.min(1, sessionFooter.confirmEffect)) : 1
             transform: [
                 Scale {
                     origin.x: sessionRow.width / 2
                     origin.y: sessionRow.height
-                    xScale: 1 - sessionFooter.confirmReveal * (1 - sessionFooter.hiddenScale)
-                    yScale: 1 - sessionFooter.confirmReveal * (1 - sessionFooter.hiddenScale)
+                    xScale: motion.spatial ? 1 - sessionFooter.confirmReveal * (1 - sessionFooter.hiddenScale) : 1
+                    yScale: xScale
                 },
-                Translate { y: sessionFooter.confirmReveal * 24 }
+                Translate { y: motion.spatial ? sessionFooter.confirmReveal * Math.min(24, 2 * motion.travel) : 0 }
             ]
             RowLayout {
                 id: sessionRowContent
@@ -2889,19 +2890,20 @@ Item {
             implicitHeight: confirmColumn.implicitHeight + 24
             height: implicitHeight
             visible: controls.confirming || sessionFooter.confirmReveal > 0
+                || (motion.fade && sessionFooter.confirmEffect > 0)
             radius: Math.min(controls.cardRadius, 24)
             color: controls.theme.card
-            opacity: motion.fade ? sessionFooter.confirmEffect : 1
+            opacity: motion.fade ? Math.max(0, Math.min(1, sessionFooter.confirmEffect)) : 1
             Accessible.role: Accessible.AlertMessage
             Accessible.name: confirmText.text
             transform: [
                 Scale {
                     origin.x: confirmBar.width / 2
                     origin.y: confirmBar.height
-                    xScale: 1 - (1 - sessionFooter.confirmReveal) * (1 - sessionFooter.hiddenScale)
-                    yScale: 1 - (1 - sessionFooter.confirmReveal) * (1 - sessionFooter.hiddenScale)
+                    xScale: motion.spatial ? 1 - (1 - sessionFooter.confirmReveal) * (1 - sessionFooter.hiddenScale) : 1
+                    yScale: xScale
                 },
-                Translate { y: (1 - sessionFooter.confirmReveal) * Math.max(24, confirmBar.height * 0.6) }
+                Translate { y: motion.spatial ? (1 - sessionFooter.confirmReveal) * Math.min(24, 2 * motion.travel) : 0 }
             ]
             ColumnLayout {
                 id: confirmColumn

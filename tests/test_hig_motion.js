@@ -108,3 +108,15 @@ test("common layout templates never interpolate spatial reveal in reduced motion
     assert.match(empty, /easing\.bezierCurve: motion\.fadeCurve\(true\)/);
     assert.doesNotMatch(empty, /opacity:[^\n]*empty\.trailing\b/);
 });
+
+test("notification reading motion and session confirmation follow the spatial policy", () => {
+    const qml = name => fs.readFileSync(path.join(__dirname, "../companion-shell", name), "utf8");
+    const toast = qml("ToastCard.qml");
+    assert.match(toast, /id: bodyPose\s+style: notificationMotion/);
+    assert.match(toast, /bodyPose\.replayContinuous\(\)/);
+    assert.doesNotMatch(toast, /id: bodyRevealMotion/);
+    const controls = qml("Controls.qml");
+    assert.match(controls, /poseScale: motion\.spatial \?/);
+    assert.match(controls, /xScale: motion\.spatial \? 1 - sessionFooter\.confirmReveal/);
+    assert.match(controls, /xScale: motion\.spatial \? 1 - \(1 - sessionFooter\.confirmReveal\)/);
+});

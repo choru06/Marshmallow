@@ -19,31 +19,23 @@ FocusScope {
     // Expansion is a reading affordance, not a gesture or activation.
     // Keep it independent of motion preferences and bound the visible text.
     property bool bodyExpanded: false
-    property real bodyReveal: 1
     property real collapsedBodyHeight: 0
-    readonly property bool expandingBody: bodyRevealMotion.running
+    readonly property real bodyMotionAmount: moving ? notificationMotion.resolved.notificationExpandReveal : 0
+    readonly property real bodyReveal: 1 - bodyMotionAmount * (1 - Math.max(0, Math.min(1, bodyPose.reveal)))
+    readonly property bool expandingBody: bodyPose.running
     readonly property bool canExpandBody: bodyExpanded || bodyText.truncated
     function toggleBody() {
         if (activationBlocked || dismissing || swipe.active || !canExpandBody) return;
-        bodyRevealMotion.stop();
-        if (bodyExpanded) {
-            bodyExpanded = false;
-            bodyReveal = 1;
-        } else {
-            collapsedBodyHeight = bodyText.implicitHeight;
-            bodyExpanded = true;
-            bodyReveal = 1;
-            const amount = notificationMotion.resolved.notificationExpandReveal;
-            if (moving && amount > 0 && notificationMotion.duration("settle") > 0) {
-                bodyReveal = 1 - amount;
-                bodyRevealMotion.start();
-            }
-        }
+        if (!bodyExpanded) collapsedBodyHeight = bodyText.implicitHeight;
+        bodyExpanded = !bodyExpanded;
+        // Keep layout at its final size, but carry the text's current painted
+        // pose and derivative if the user reverses a still-running reveal.
+        if (bodyMotionAmount > 0) bodyPose.replayContinuous();
+        else bodyPose.settle();
     }
     onNoteChanged: {
         bodyExpanded = false;
-        bodyRevealMotion.stop();
-        bodyReveal = 1;
+        if (bodyPose) bodyPose.settle();
     }
     // Shown after the app name in the list, such as "3분 전".
     property string when: ""
@@ -162,8 +154,7 @@ FocusScope {
         // Preference changes settle the requested state, including an in-flight dismissal.
         finishEntrance();
         finishRestack();
-        bodyRevealMotion.stop();
-        bodyReveal = 1;
+        bodyPose.settle();
         rebound.stop();
         departure.stop();
         departurePlan = null;
@@ -423,6 +414,15 @@ FocusScope {
                                 font.variableAxes: card.theme.fontAxes(Font.Normal)
                                 font.pixelSize: card.theme.typeScale.caption + 1
                                 color: card.theme.ink
+                                transform: [
+                                    Scale {
+                                        origin.x: bodyText.width / 2
+                                        origin.y: 0
+                                        xScale: card.moving ? bodyPose.poseScale : 1
+                                        yScale: xScale
+                                    },
+                                    Translate { y: card.moving ? bodyPose.poseY : 0 }
+                                ]
                             }
                         }
                     }
@@ -545,13 +545,13 @@ FocusScope {
         id: rebound
         onSampled: values => card.restingOffset = values[0]
     }
-    NumberAnimation {
-        id: bodyRevealMotion
-        target: card
-        property: "bodyReveal"
-        to: 1
-        duration: notificationMotion.duration("settle")
-        easing.type: Easing.OutCubic
+    MotionTransition {
+        id: bodyPose
+        style: notificationMotion
+        animateOnCompleted: false
+        entryX: 0
+        entryY: -Math.min(8, notificationMotion.travel) * card.bodyMotionAmount
+        entryScale: 1 - Math.max(0.03, 1 - notificationMotion.entryScale) * card.bodyMotionAmount
     }
     NumberAnimation {
         id: restack
