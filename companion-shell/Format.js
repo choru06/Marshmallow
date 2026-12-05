@@ -24,3 +24,23 @@ function seekStep(theme) {
     var value = theme ? theme.mediaSeekStep : undefined;
     return typeof value === "number" && isFinite(value) ? Math.max(5, Math.min(60, Math.round(value))) : 10;
 }
+
+// Capacity is received in decimal bytes. A missing or unsafe observation
+// must never look like an empty disk or a full one.
+function storageSpace(value) {
+    if (!value || typeof value !== "object" || Array.isArray(value)
+            || !Number.isSafeInteger(value.total) || !Number.isSafeInteger(value.available)
+            || value.total <= 0 || value.available < 0 || value.available > value.total) return null;
+    return {total: value.total, available: value.available};
+}
+
+function storageBytes(value) {
+    if (!Number.isSafeInteger(value) || value < 0) return "";
+    const units = ["B", "KB", "MB", "GB", "TB", "PB"];
+    let scaled = value, index = 0;
+    while (scaled >= 1000 && index < units.length - 1) {
+        scaled /= 1000;
+        index++;
+    }
+    return (index === 0 ? String(scaled) : scaled.toFixed(1)) + " " + units[index];
+}

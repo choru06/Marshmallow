@@ -53,7 +53,7 @@ class FakeBus:
             return Variant('(s)', (':1.7',))
         if method == 'Get':
             return Variant('(v)', (self.version,))
-        if method == 'OpenFile':
+        if method in ('OpenFile', 'Screenshot'):
             if self.callback is None:
                 raise AssertionError('subscribe before request')
             if self.open_error:

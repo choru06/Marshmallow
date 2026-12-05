@@ -111,6 +111,8 @@ Scope {
         activeCodec = profile && profile.codec ? String(profile.codec) : "rfx";
         activeBrightness = -1;
         sessionProcess.finishedReported = false;
+        sessionProcess.exitObserved = false;
+        sessionDrain.stop();
         sessionProcess.command = ["python3", "-B", helper, "connect"];
         sessionProcess.environment = ({
             MARSHMALLOW_RDP_PAYLOAD: JSON.stringify({
@@ -120,6 +122,7 @@ Scope {
             })
         });
         sessionProcess.running = true;
+        sessionLaunchCheck.restart();
         if (profile && profile.fullscreen !== false) hideRequested();
         return true;
     }
@@ -132,12 +135,34 @@ Scope {
         return true;
     }
 
+    function finishSession(ok, message, announce) {
+        if (!active || sessionProcess.finishedReported) return;
+        sessionProcess.finishedReported = true;
+        sessionLaunchCheck.stop();
+        sessionDrain.stop();
+        activeBrightness = -1;
+        if (ok) {
+            errorMessage = "";
+            statusText = message || "원격 연결을 마쳤습니다.";
+        } else {
+            statusText = "";
+            errorMessage = message || "원격 연결에 실패했습니다. 다시 시도하세요.";
+        }
+        phase = "idle";
+        if (announce) notified(ok ? statusText : errorMessage);
+        refresh();
+    }
+
     function handleSessionLine(line) {
         if (!line || !line.trim()) return;
         let msg = null;
         try { msg = JSON.parse(line); } catch (_) { return; }
-        if (!msg || typeof msg !== "object") return;
+        if (!msg || typeof msg !== "object" || !active || sessionProcess.finishedReported) return;
+        // SIGTERM and buffered stdout can cross. Once cancellation starts,
+        // only a terminal event may leave that state; never announce success.
+        if (phase === "disconnecting" && msg.event !== "finished") return;
         if (msg.event === "connecting") {
+            if (phase !== "connecting") return;
             phase = "connecting";
             activeServer = msg.server || activeServer;
             activeMonitor = msg.monitor || "";
@@ -148,6 +173,7 @@ Scope {
                 ? "원격 PC에 연결 중… (HDR 눈부심 보정 " + activeBrightness + "%)"
                 : "원격 PC에 연결하고 있습니다…";
         } else if (msg.event === "connected") {
+            if (phase !== "connecting") return;
             phase = "connected";
             activeServer = msg.server || activeServer;
             activeMonitor = msg.monitor || activeMonitor;
@@ -156,20 +182,8 @@ Scope {
             activeBrightness = typeof msg.brightnessApplied === "number" ? msg.brightnessApplied : activeBrightness;
             statusText = "연결됨 · " + activeServer;
             notified("원격 연결됨 · " + activeServer);
-        } else if (msg.event === "finished") {
-            sessionProcess.finishedReported = true;
-            phase = "idle";
-            activeBrightness = -1;
-            if (msg.ok) {
-                errorMessage = "";
-                statusText = msg.message || "원격 연결을 마쳤습니다.";
-                notified(statusText);
-            } else {
-                statusText = "";
-                errorMessage = msg.message || "원격 연결에 실패했습니다.";
-                notified(errorMessage);
-            }
-            refresh();
+        } else if (msg.event === "finished" && typeof msg.ok === "boolean") {
+            finishSession(msg.ok, typeof msg.message === "string" ? msg.message : "", true);
         }
     }
 
@@ -234,22 +248,50 @@ Scope {
         id: sessionProcess
         objectName: "remoteSessionProcess"
         property bool finishedReported: false
+        property bool exitObserved: false
+        property int exitCode: -1
+        property int exitStatus: -1
         stdout: SplitParser {
             onRead: line => remote.handleSessionLine(line)
         }
         stderr: StdioCollector {}
+        onStarted: {
+            // A cancel can be requested while executable startup is pending.
+            if (remote.phase === "disconnecting") sessionProcess.signal(15);
+        }
+        onRunningChanged: {
+            if (!running && remote.active && !finishedReported && !exitObserved)
+                sessionLaunchCheck.restart();
+        }
         onExited: (code, status) => {
-            if (finishedReported) return;
-            remote.phase = "idle";
-            remote.activeBrightness = -1;
-            if (code === 0 && status === 0) {
-                remote.errorMessage = "";
-                remote.statusText = "원격 연결을 마쳤습니다.";
-            } else {
-                remote.statusText = "";
-                remote.errorMessage = "원격 연결을 시작하지 못했습니다.";
-            }
-            remote.refresh();
+            if (!remote.active || finishedReported) return;
+            exitObserved = true;
+            exitCode = code;
+            exitStatus = status;
+            sessionLaunchCheck.stop();
+            // SplitParser can still deliver the terminal line after exited.
+            // Keep the session unavailable until the line or bounded fallback.
+            sessionDrain.restart();
+        }
+    }
+    Timer {
+        id: sessionLaunchCheck
+        interval: 1000
+        onTriggered: {
+            if (remote.active && !sessionProcess.running && !sessionProcess.exitObserved)
+                remote.finishSession(false, "원격 도구를 시작하지 못했습니다. 다시 시도하세요.", true);
+        }
+    }
+    Timer {
+        id: sessionDrain
+        interval: 500
+        onTriggered: {
+            const ok = sessionProcess.exitCode === 0 && sessionProcess.exitStatus === 0;
+            const message = ok ? "원격 연결을 마쳤습니다."
+                : remote.phase === "disconnecting"
+                    ? "연결 종료를 확인하지 못했습니다. 열린 원격 창을 확인하세요."
+                    : "원격 도구가 종료되었습니다. 다시 연결하세요.";
+            remote.finishSession(ok, message, true);
         }
     }
 }

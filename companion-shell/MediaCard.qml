@@ -141,6 +141,21 @@ Rectangle {
                 onClicked: card.playback.raisePlayer()
             }
         }
+        // Keep the mode action in its own row: the existing player name and
+        // two 48px action targets still fit on narrow cards and large text.
+        TouchButton {
+            objectName: "mediaCardSelectionMode"
+            theme: card.theme
+            Layout.fillWidth: true
+            baseHeight: 48
+            visible: card.present && typeof card.playback.togglePlayerSelection === "function"
+            text: card.playback.pinned === true ? "고정 해제 · 자동 선택" : "현재 재생기 고정"
+            label: text
+            accent: card.playback.pinned === true
+            Accessible.description: card.playback.pinned === true
+                ? "선택한 재생기를 계속 표시하고 있습니다." : "재생 중인 앱을 자동으로 선택합니다."
+            onClicked: card.playback.togglePlayerSelection()
+        }
         MediaSeekBar {
             objectName: "mediaCardSeek"
             theme: card.theme

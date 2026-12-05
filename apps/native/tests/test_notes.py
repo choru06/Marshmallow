@@ -41,6 +41,23 @@ class NotesTests(unittest.TestCase):
         self.store.set_trashed(body_hit["id"], 1, True)
         self.assertEqual([n["id"] for n in self.store.list("우유", True)], [body_hit["id"]])
 
+    def test_search_requires_every_term_in_either_title_or_body(self):
+        split_hit = self.store.save("", 0, "프로젝트 Café", "납기 금요일")
+        body_hit = self.store.save("", 0, "기록", "금요일\nCAFE\u0301")
+        self.store.save("", 0, "Café", "월요일")
+        self.store.save("", 0, "금요일", "다른 프로젝트")
+        trash = self.store.save("", 0, "Café 금요일", "")
+        self.store.set_trashed(trash["id"], 1, True)
+
+        for query in ("CAFÉ 금요일", "금요일 CAFÉ", "  CAFÉ\t금요일  ", "CAFÉ 금요일 CAFÉ"):
+            with self.subTest(query=query):
+                found = self.store.list(query)
+                self.assertEqual([n["id"] for n in found], [body_hit["id"], split_hit["id"]])
+                self.assertTrue(all("body" not in n for n in found))
+        self.assertEqual(self.store.list("CAFÉ 금요일 없는말"), [])
+        self.assertEqual([n["id"] for n in self.store.list("금요일 café", True)], [trash["id"]])
+        self.assertEqual(self.store.get(body_hit["id"]), body_hit)
+
     def test_unfiltered_lists_never_read_body(self):
         first = self.store.save("", 0, "첫째", "private")
         second = self.store.save("", 0, "둘째", "other")
@@ -57,6 +74,10 @@ class NotesTests(unittest.TestCase):
             self.assertEqual([n["id"] for n in self.store.list()], [second["id"], first["id"]])
             self.assertEqual([n["id"] for n in self.store.list(trashed=True)], [trash["id"]])
             self.assertTrue(all("body" not in n for n in self.store.list()))
+            for query in (" ", " \t\n", "\u3000"):
+                with self.subTest(query=query):
+                    self.assertEqual([n["id"] for n in self.store.list(query)], [second["id"], first["id"]])
+                    self.assertEqual([n["id"] for n in self.store.list(query, True)], [trash["id"]])
         finally:
             self.store.db.set_authorizer(None)
         self.assertEqual([n["id"] for n in self.store.list("PRIVATE")], [first["id"]])

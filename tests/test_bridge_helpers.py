@@ -35,6 +35,37 @@ class BridgeHelperTests(unittest.TestCase):
                                     capture_output=True, text=True, timeout=30)
             return result, time.monotonic() - started
 
+    def test_home_storage_counts_available_not_reserved_blocks_and_never_paths(self):
+        from types import SimpleNamespace
+        spec = importlib.util.spec_from_file_location("bridge_storage", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        info = SimpleNamespace(f_frsize=4096, f_bsize=8192, f_blocks=1000, f_bfree=250, f_bavail=200)
+        with patch.object(bridge.Path, "home", return_value=Path("/fixture/home")), \
+                patch.object(bridge.os, "statvfs", return_value=info) as probe:
+            self.assertEqual(bridge.main(["storage"]), {"total":4096000, "available":819200})
+            probe.assert_called_once_with(Path("/fixture/home"))
+            info.f_bavail = 0
+            self.assertEqual(bridge.home_storage()["available"], 0)
+            info.f_frsize = 0
+            self.assertEqual(bridge.home_storage()["total"], 8192000)
+            for total, available in ((0, 0), (100, -1), (100, 101), (2**53, 1)):
+                info.f_blocks, info.f_bavail = total, available
+                with self.assertRaises(bridge.BridgeError):
+                    bridge.home_storage()
+        with patch.object(bridge.os, "statvfs", side_effect=OSError):
+            with self.assertRaises(bridge.BridgeError) as failed:
+                bridge.home_storage()
+            self.assertEqual(failed.exception.code, "storage-unavailable")
+
+    def test_home_storage_bridge_needs_no_external_tools(self):
+        result, _ = self.run_bridge({}, "storage")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        value = json.loads(result.stdout)["value"]
+        self.assertEqual(set(value), {"total", "available"})
+        self.assertGreater(value["total"], 0)
+        self.assertTrue(0 <= value["available"] <= value["total"])
+
     def test_file_place_only_resolves_fixed_existing_user_directories(self):
         from urllib.parse import unquote, urlsplit
         reply, calls = self.bridge({}, "file-place", "home")
@@ -74,7 +105,8 @@ class BridgeHelperTests(unittest.TestCase):
         self.assertTrue(reply["ok"], reply)
         self.assertCountEqual(calls, ["bluetoothctl show", "wpctl get-volume @DEFAULT_AUDIO_SINK@",
                                      "nmcli -t -f WIFI-HW,WIFI radio", "nmcli -t -f TYPE,STATE,CONNECTION device",
-                                     "nmcli -t -f CONNECTIVITY general status"])
+                                     "nmcli -t -f CONNECTIVITY general status", "wpctl get-volume @DEFAULT_AUDIO_SOURCE@"])
+        self.assertEqual(reply["value"]["mic"], {"available": True, "muted": True, "value": 40})
         self.assertEqual(reply["value"]["sound"], {"value": 40, "muted": True})
         self.assertEqual(reply["value"]["bluetooth"], {"enabled": True})
         # The connectivity read failed (exit 99), so that optional field is omitted.
@@ -267,11 +299,50 @@ esac"""
             self.assertEqual(calls, [])
         for action, arg in (("mute", "1"), ("unmute", "0"), ("toggle", "toggle")):
             reply, calls = self.bridge(tools, "mic", action)
-            self.assertEqual(reply["value"], {"mic": {"available": True, "muted": True}})
+            self.assertEqual(reply["value"], {"mic": {"available": True, "muted": True, "value": 63}})
             self.assertEqual(calls, [f"wpctl set-mute @DEFAULT_AUDIO_SOURCE@ {arg}",
                                      "wpctl get-volume @DEFAULT_AUDIO_SOURCE@"])
         reply, _ = self.bridge({}, "mic")
         self.assertEqual(reply["value"], {"mic": {"available": False, "muted": False}})
+
+    def test_microphone_level_is_absolute_and_preserves_mute(self):
+        body = """case "$1" in
+set-volume)
+    [ "$2" = '-l' ] && [ "$3" = '1' ] && [ "$4" = '@DEFAULT_AUDIO_SOURCE@' ] || exit 99
+    printf '%s' "$5" > "$HOME/mic-level";;
+get-volume)
+    [ "$2" = '@DEFAULT_AUDIO_SOURCE@' ] || exit 99
+    level=0.30
+    if [ -f "$HOME/mic-level" ]; then read -r level < "$HOME/mic-level" || true; fi
+    echo "Volume: $level [MUTED]";;
+esac"""
+        for arg, expected in (("0", "0.00"), ("65", "0.65"), ("100", "1.00")):
+            with self.subTest(arg=arg):
+                reply, calls = self.bridge({"wpctl": body}, "mic-volume", arg)
+                self.assertEqual(reply, {"ok": True, "value": {"mic": {
+                    "available": True, "muted": True, "value": int(arg)}}})
+                self.assertEqual(calls, [f"wpctl set-volume -l 1 @DEFAULT_AUDIO_SOURCE@ {expected}",
+                                         "wpctl get-volume @DEFAULT_AUDIO_SOURCE@"])
+        for bad in ("-1", "101", "NaN", "1.5", "--help"):
+            reply, calls = self.bridge({"wpctl": body}, "mic-volume", bad)
+            self.assertFalse(reply["ok"])
+            self.assertEqual(calls, [])
+
+    def test_microphone_level_failure_reports_actual_state(self):
+        body = """case "$1" in
+set-volume) exit 0;;
+get-volume) echo 'Volume: 0.30';;
+esac"""
+        reply, calls = self.bridge({"wpctl": body}, "mic-volume", "80")
+        self.assertFalse(reply["ok"])
+        self.assertEqual(reply["error"], "mic-volume-unconfirmed")
+        self.assertEqual(reply["value"], {"mic": {"available": True, "muted": False, "value": 30}})
+        self.assertEqual(len(calls), 2)
+        reply, _ = self.bridge({"wpctl": "exit 1"}, "mic-volume", "80")
+        self.assertFalse(reply["ok"])
+        self.assertEqual(reply["value"], {"mic": {"available": False, "muted": False}})
+        reply, _ = self.bridge({}, "status")
+        self.assertEqual(reply["value"]["mic"], {"available": False, "muted": False})
 
     def test_notifier_refusal_keeps_its_user_facing_reason_in_cli_reply(self):
         response = json.dumps({"type": "s", "data": [json.dumps({"status": "unmanaged", "removed": 0, "unmanaged": 1, "panels": 0})]})
@@ -412,9 +483,12 @@ esac"""
             env = {"MARSHMALLOW_STANDALONE":"1", "MARSHMALLOW_COMPOSITOR":"kwin",
                    "MARSHMALLOW_SESSION_CONTROL":folder + "/control", "WAYLAND_DISPLAY":"test"}
             for active in (True, False):
-                replies = [False, False, False, None, active]
+                context = (":1.42", "/org/freedesktop/login1/session/_32")
+                replies = [False, False, None, active] + ([True] if active else [])
                 with patch.dict(os.environ, env, clear=True), patch.object(bridge, "managed_session_request", return_value=True), \
-                     patch.object(bridge, "suspend_context", return_value=(":1.42", "session")), \
+                     patch.object(bridge, "local_session", return_value=context), \
+                     patch.object(bridge, "screensaver_binding", return_value=":1.9"), \
+                     patch.object(bridge, "suspend_context", return_value=context), \
                      patch.object(bridge, "dbus", side_effect=replies) as screen, patch.object(bridge, "output") as power, \
                      patch.object(bridge.time, "monotonic", side_effect=[0,1,5]), patch.object(bridge.time, "sleep"):
                     if active:
@@ -424,7 +498,9 @@ esac"""
                         with self.assertRaises(bridge.BridgeError):
                             bridge.main(["session","suspend"])
                         power.assert_not_called()
-                    self.assertEqual([call.args[3] for call in screen.call_args_list][-2:], ["Lock","GetActive"])
+                    methods = [call.args[3] for call in screen.call_args_list]
+                    self.assertEqual(methods, ["GetActive", "GetActive", "Lock", "GetActive"] + (["GetActive"] if active else []))
+                    self.assertTrue(all(call.args[0] == ":1.9" for call in screen.call_args_list))
 
     def test_standalone_lock_accepts_only_hex_theme_colors(self):
         env = {"MARSHMALLOW_STANDALONE":"1","MARSHMALLOW_COMPOSITOR":"niri","WAYLAND_DISPLAY":"wayland-test"}

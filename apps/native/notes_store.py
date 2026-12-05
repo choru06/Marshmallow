@@ -128,10 +128,11 @@ class NotesStore:
     def list(self, query="", trashed=False):
         if type(query) is not str or len(query) > MAX_TITLE or type(trashed) is not bool:
             raise NotesError("invalid-query")
-        needle = search_key(query)
+        # Match every distinct word, in any order, across title and body.
+        terms = tuple(dict.fromkeys(search_key(query).split()))
         # Browsing either list needs metadata only. In particular, do not
         # materialize potentially large private bodies in SQLite's sorter.
-        columns = "id,title,revision,updated,trashed" + (",body" if needle else "")
+        columns = "id,title,revision,updated,trashed" + (",body" if terms else "")
         rows = self.db.execute(
             f"SELECT {columns} FROM notes WHERE trashed=? ORDER BY updated DESC,id LIMIT ?",
             (int(trashed), MAX_NOTES + 1))
@@ -140,12 +141,17 @@ class NotesStore:
             if count > MAX_NOTES:
                 raise NotesError("limit")
             note = dict(row)
-            if not needle:
+            if not terms:
                 found.append(note)
                 continue
             body = note.pop("body")
-            if needle in search_key(note["title"]) or needle in search_key(body):
-                found.append(note)
+            title = search_key(note["title"])
+            missing = [term for term in terms if term not in title]
+            if missing:
+                body_key = search_key(body)
+                if not all(term in body_key for term in missing):
+                    continue
+            found.append(note)
         return found
 
     def get(self, note_id):

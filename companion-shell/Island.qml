@@ -1190,6 +1190,25 @@ FocusScope {
                                     onClicked: island.media.raisePlayer()
                                 }
                             }
+                            RoundButton {
+                                objectName: "islandPlayerSelectionMode"
+                                Layout.fillWidth: true
+                                visible: !!island.media && island.media.present === true
+                                    && typeof island.media.togglePlayerSelection === "function"
+                                text: island.media && island.media.pinned === true ? "고정 해제 · 자동 선택" : "현재 재생기 고정"
+                                Accessible.name: text
+                                Accessible.description: island.media && island.media.pinned === true
+                                    ? "선택한 재생기를 계속 표시하고 있습니다." : "재생 중인 앱을 자동으로 선택합니다."
+                                onClicked: island.media.togglePlayerSelection()
+                                Keys.onReturnPressed: event => {
+                                    event.accepted = true;
+                                    if (!event.isAutoRepeat && enabled) click();
+                                }
+                                Keys.onEnterPressed: event => {
+                                    event.accepted = true;
+                                    if (!event.isAutoRepeat && enabled) click();
+                                }
+                            }
                             MediaSeekBar {
                                 id: mediaSeek
                                 objectName: "islandMediaSeek"

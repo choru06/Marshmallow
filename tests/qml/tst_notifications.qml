@@ -41,6 +41,7 @@ Item {
     QtObject {
         id: notificationCenter
         property var list: []
+        property var arrivalOrder: ({})
         function clean(text) { return text || ""; }
         function iconFor(note) { return ""; }
         function age(note, date) { return "방금"; }
@@ -97,6 +98,7 @@ Item {
             root.dismissCalls = 0;
             root.clearAllCalls = 0;
             notificationCenter.list = [];
+            notificationCenter.arrivalOrder = ({});
             notificationState.page = "notifications";
             swiped.clear();
             expired.clear();
@@ -499,6 +501,59 @@ Item {
             tryCompare(clear, "armed", false, 5000, "an unanswered question expires");
             compare(notificationCenter.list.length, 1);
         }
+        function test_clear_confirmation_is_cancelled_by_new_or_replaced_notifications() {
+            const first = root.note(1);
+            const second = root.note(2);
+            notificationCenter.list = [first, second];
+            notificationCenter.arrivalOrder = ({1: 1, 2: 2});
+            const history = createTemporaryObject(historyComponent, root);
+            verify(history !== null);
+            waitForRendering(history);
+            const clear = findChild(history, "notificationClearAll");
+            mouseClick(clear);
+            verify(clear.armed);
+            notificationCenter.list = [root.note(3), first, second];
+            notificationCenter.arrivalOrder = ({1: 1, 2: 2, 3: 3});
+            tryCompare(clear, "armed", false);
+            mouseClick(clear);
+            compare(notificationCenter.list.length, 3, "a changed scope needs a fresh confirmation");
+            verify(clear.armed);
+            notificationCenter.arrivalOrder = ({1: 4, 2: 2, 3: 3});
+            tryCompare(clear, "armed", false, 1000);
+            mouseClick(clear);
+            verify(clear.armed);
+            clear.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Escape);
+            compare(clear.armed, false);
+            compare(notificationCenter.list.length, 3);
+            mouseClick(clear);
+            mouseClick(clear);
+            compare(notificationCenter.list.length, 0);
+            compare(root.dismissCalls, 3);
+            compare(root.clearAllCalls, 0);
+        }
+        function test_filtered_clear_ignores_unrelated_arrival_but_never_clears_it() {
+            const first = root.note(1);
+            const other = root.note(2);
+            other.appName = "메일";
+            notificationCenter.list = [first, other];
+            notificationCenter.arrivalOrder = ({1: 1, 2: 2});
+            const history = createTemporaryObject(historyComponent, root);
+            verify(history !== null);
+            waitForRendering(history);
+            mouseClick(findChild(history, "notificationFilter_알림 테스트"));
+            const clear = findChild(history, "notificationClearAll");
+            mouseClick(clear);
+            verify(clear.armed);
+            const newOther = root.note(3);
+            newOther.appName = "메일";
+            notificationCenter.list = [newOther, first, other];
+            notificationCenter.arrivalOrder = ({1: 1, 2: 2, 3: 3});
+            verify(clear.armed, "the confirmed app's scope has not changed");
+            mouseClick(clear);
+            compare(root.dismissCalls, 1);
+            compare(notificationCenter.list.map(item => item.id), [3, 2]);
+        }
         function test_filters_count_apps_and_keep_surviving_cards() {
             const first = root.note(1);
             const other = root.note(2);
@@ -570,7 +625,8 @@ Item {
             compare(clear.text, "모두 지우기");
             mouseClick(clear);
             mouseClick(clear);
-            compare(root.clearAllCalls, 1);
+            compare(root.clearAllCalls, 0, "bulk clear never touches hidden transient popups");
+            compare(root.dismissCalls, 3);
             compare(notificationCenter.list.length, 0);
         }
         function test_filter_chips_scroll_to_keyboard_focus_and_fall_back_after_swipe() {

@@ -59,6 +59,7 @@ Item {
     QtObject {
         id: tasks
         property var appCounts: ({})
+        property var attentionIds: []
         property var activated: []
         property var closed: []
         property var lastRect: null
@@ -114,6 +115,7 @@ Item {
         function cleanup() {
             mouseMove(root, root.width / 2, 10);
             tasks.appCounts = {};
+            tasks.attentionIds = [];
             tasks.activated = [];
             tasks.closed = [];
             tasks.lastRect = null;
@@ -765,6 +767,49 @@ Item {
             keyClick(Qt.Key_Menu);
             tryCompare(part("bubble"), "visible", true);
             compare(part("dockMenuChoice-1").modelData[0], "pin");
+            scene.taskMonitor = null;
+        }
+        function test_front_app_and_attention_are_marked() {
+            scene.taskMonitor = tasks;
+            tasks.appCounts = {"test.app1": 1, "test.app2": 1, "test.app3": 2};
+            const entries = scene.pinnedEntries.map(row => Object.assign({}, row));
+            for (const at of [1, 2, 3]) entries[at].running = "test.app" + at;
+            scene.pinnedEntries = entries;
+            const front = part("pinned-test.app1");
+            const other = part("pinned-test.app2");
+            compare(front.frontApp, false, "no app is in front yet");
+            scene.activeAppId = "test.app1";
+            compare(front.frontApp, true);
+            compare(other.frontApp, false);
+            compare(part("pinned-test.app0").frontApp, false, "an app without a window is never in front");
+            tryCompare(part("runningIndicator-test.app1"), "width", 22);
+            tryCompare(part("runningIndicator-test.app2"), "width", 14);
+            verify(front.Accessible.name.indexOf("사용 중") >= 0, front.Accessible.name);
+            verify(other.Accessible.name.indexOf("사용 중") < 0, other.Accessible.name);
+            // Several windows keep their two dots; the plate alone says "in front".
+            scene.activeAppId = "test.app3";
+            compare(part("pinned-test.app3").frontApp, true);
+            compare(front.frontApp, false);
+            compare(part("runningIndicator-test.app3").width, 6);
+            tryCompare(part("runningIndicator-test.app1"), "width", 14);
+            // A window asking for attention marks its icon, unless it is already in front.
+            compare(part("attentionDot-test.app2").visible, false);
+            tasks.attentionIds = ["test.app2", "test.app3"];
+            compare(other.wantsAttention, true);
+            compare(part("pinned-test.app3").wantsAttention, false, "the app in front already has the user's eyes");
+            tryCompare(part("attentionDot-test.app2"), "visible", true);
+            compare(part("attentionDot-test.app3").visible, false);
+            verify(other.Accessible.name.indexOf("확인 필요") >= 0, other.Accessible.name);
+            // A hidden app bar still says so on its edge grip.
+            const pill = part("dockEdgePill");
+            scene.dismissDock();
+            tryCompare(pill, "visible", true);
+            compare(pill.attention, true);
+            compare(Qt.colorEqual(pill.color, testTheme.berry), true);
+            tasks.attentionIds = [];
+            compare(pill.attention, false);
+            compare(Qt.colorEqual(pill.color, testTheme.secondary), true);
+            compare(other.wantsAttention, false);
             scene.taskMonitor = null;
         }
         function test_window_cards_use_individual_keys_and_handle_stale_windows() {
