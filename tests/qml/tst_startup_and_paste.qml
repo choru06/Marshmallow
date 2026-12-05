@@ -57,6 +57,30 @@ Item {
             paste.activeKey = "123";
             compare(worker.command[4], "123");
         }
+        function test_paste_gate_cancels_when_shared_history_is_deleted() {
+            const paste = createTemporaryObject(gate, root);
+            verify(paste !== null);
+            paste.allowed = true;
+            paste.shellFocused = true;
+            paste.eligibleValues = ["first", "second"];
+            Quickshell.clipboardText = "first";
+            verify(paste.arm("123", "first"));
+            paste.eligibleValues = ["second", "first"];
+            verify(paste.pending, "reordering does not invalidate the selection");
+            paste.eligibleValues = ["second"];
+            verify(!paste.pending);
+            verify(paste.message.includes("삭제"));
+            paste.activeKey = "123";
+            paste.shellFocused = false;
+            verify(!paste.worker.running);
+            paste.activeKey = "";
+            paste.shellFocused = true;
+            verify(!paste.arm("123", "first"));
+            verify(paste.arm("123", "second"));
+            paste.eligibleValues = [];
+            verify(!paste.pending);
+            verify(!paste.worker.running);
+        }
         function test_paste_gate_cancels_on_focus_or_clipboard_change() {
             const paste = createTemporaryObject(gate, root);
             paste.allowed = true;
