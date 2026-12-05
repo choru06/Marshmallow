@@ -11,11 +11,22 @@ const base = {version: 1, backend: "hyprland", ok: true, outputs: ["DP-1"], capa
 const row = {id: "0xabc", appId: "firefox", output: "DP-1", active: true};
 test("normalizes counts and active output", () => {
     assert.deepEqual(decode({...base, windows: [row, {...row, id: "0xdef", active: false}]}),
-        {appIds: ["firefox"], appCounts: {firefox: 2}, activeAppId: "firefox", activeOutput: "DP-1", backend: "hyprland", sessionEpoch: 0, capabilities: ["window-list"], windows: [{...row, title:"firefox", icon:"firefox"}, {...row, id:"0xdef", active:false, title:"firefox", icon:"firefox"}]});
+        {appIds: ["firefox"], appCounts: {firefox: 2}, attentionIds: [], activeAppId: "firefox", activeOutput: "DP-1", backend: "hyprland", sessionEpoch: 0, capabilities: ["window-list"], windows: [{...row, title:"firefox", icon:"firefox"}, {...row, id:"0xdef", active:false, title:"firefox", icon:"firefox"}]});
 });
 test("rejects stale, malformed or incompatible reports", () => {
     for (const v of [{...base, ok: false}, {...base, version: 2}, {...base, windows: [row, row]}, {...base, windows: [{...row, active: 1}]}])
         assert.equal(decode(v), null);
+});
+test("urgent windows name the apps that ask for attention", () => {
+    const waiting = {...row, id: "0xdef", appId: "chat", active: false, urgent: true};
+    const result = decode({...base, windows: [{...row, urgent: true}, waiting, {...waiting, id: "0x123"},
+        {...waiting, id: "0x456", appId: "mail", urgent: 1}, {...waiting, id: "0x789", appId: "", urgent: true}]});
+    assert.deepEqual(result.attentionIds, ["chat"], "the window in front, a malformed flag and an unnamed app do not ask");
+    assert.equal(result.windows[1].urgent, true);
+    assert.equal("urgent" in result.windows[3], false);
+    assert.deepEqual(decode({...base, windows: [{...waiting, appId: "__proto__"}]}).attentionIds, ["__proto__"]);
+    assert.equal(decode({version: 1, backend: "ext-toplevel", ok: true, outputs: [], capabilities: ["window-list"],
+        windows: [{id: "ext-toplevel:1", appId: "chat", output: null, active: false, urgent: true}]}), null);
 });
 test("prototype-like app IDs are ordinary data", () => {
     assert.deepEqual(decode({...base, windows: [{...row, appId: "__proto__"}]}).appCounts, JSON.parse('{"__proto__":1}'));

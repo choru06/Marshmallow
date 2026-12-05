@@ -22,6 +22,8 @@ QtObject {
     property var nativeFields: ({})
     readonly property var appIds: ready ? snapshot.appIds : []
     readonly property var appCounts: ready ? snapshot.appCounts : ({})
+    // Apps with a window asking for attention, for the app bar.
+    readonly property var attentionIds: ready ? snapshot.attentionIds : []
     readonly property var windows: ready ? snapshot.windows.map(row => Object.assign({}, row, {output: row.output || Logic.outputForGeometry(row.geometry, Quickshell.screens)})) : []
     readonly property var capabilities: ready ? snapshot.capabilities : []
     property var workspaceRows: []
