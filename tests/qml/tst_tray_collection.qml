@@ -106,6 +106,68 @@ Item {
             compare(tray.shown.length, 3);
             compare(tray.showPassive, true);
         }
+        function test_arrow_navigation_preserves_identity_and_never_activates() {
+            failOnWarning(/.*/);
+            const tray = createTemporaryObject(component, root, {entries: [activeItem, passiveItem, extraItem]});
+            verify(tray !== null);
+            const field = findChild(tray, "traySearch");
+            const first = findChild(tray, "trayActivate-active");
+            const menu = findChild(tray, "trayMenu-active");
+            const extra = findChild(tray, "trayActivate-extra");
+            field.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            tryVerify(() => first.activeFocus);
+            keyClick(Qt.Key_Down);
+            tryVerify(() => extra.activeFocus);
+            keyClick(Qt.Key_Down);
+            verify(extra.activeFocus, "end of list does not wrap");
+            keyClick(Qt.Key_Up);
+            tryVerify(() => first.activeFocus);
+            keyClick(Qt.Key_Up);
+            tryVerify(() => field.activeFocus);
+
+            menu.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            tryVerify(() => extra.activeFocus, "fall back to the main button when no menu exists");
+            extraItem.status = 2;
+            tryVerify(() => tray.shown.length === 2 && tray.shown[0] === extraItem);
+            verify(extra.activeFocus);
+            keyClick(Qt.Key_Down);
+            tryVerify(() => first.activeFocus, "use the current order after reordering");
+            keyClick(Qt.Key_Escape);
+            tryVerify(() => field.activeFocus);
+            compare(activeItem.activations, 0);
+            compare(activeItem.menus, 0);
+            compare(extraItem.activations, 0);
+        }
+        function test_arrow_navigation_skips_disabled_menu_only_rows() {
+            failOnWarning(/.*/);
+            const tray = createTemporaryObject(component, root, {entries: [activeItem, passiveItem, extraItem],
+                panelWindow: null, showPassive: true});
+            verify(tray !== null);
+            const field = findChild(tray, "traySearch");
+            const first = findChild(tray, "trayActivate-active");
+            const passive = findChild(tray, "trayActivate-passive");
+            const extra = findChild(tray, "trayActivate-extra");
+            verify(!passive.enabled);
+            field.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            tryVerify(() => first.activeFocus);
+            keyClick(Qt.Key_Down);
+            tryVerify(() => extra.activeFocus);
+            keyClick(Qt.Key_Up);
+            tryVerify(() => first.activeFocus);
+            field.forceActiveFocus(Qt.TabFocusReason);
+            field.text = "대기";
+            tryVerify(() => tray.shown.length === 1 && tray.shown[0] === passiveItem);
+            keyClick(Qt.Key_Down);
+            verify(field.activeFocus);
+            compare(passiveItem.menus, 0);
+            keyClick(Qt.Key_Escape);
+            compare(field.text, "");
+            compare(activeItem.activations, 0);
+            compare(extraItem.activations, 0);
+        }
         function test_attention_moves_existing_row_and_keeps_other_focus() {
             failOnWarning(/.*/);
             const tray = createTemporaryObject(component, root, {entries: [activeItem, extraItem]});
