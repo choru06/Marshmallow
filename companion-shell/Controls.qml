@@ -329,6 +329,7 @@ Item {
     property bool moreExpanded: false
     property bool infoExpanded: false
     property bool recentFilesExpanded: false
+    property bool audioDevicesExpanded: false
     property var storageSpace: null
     property string storageMessage: ""
     property bool storageAccept: false
@@ -1687,6 +1688,31 @@ Item {
                                 }
                             }
                         }
+                    }
+                }
+                // Output and input devices and per-app volume, read straight from
+                // PipeWire. The panel and its node bindings exist only while open.
+                DisclosureRow {
+                    id: audioDevicesToggle
+                    objectName: "audioDevicesToggle"
+                    visible: controls.micAvailable || controls.hasOutputs
+                    plain: true
+                    symbol: "speaker"
+                    text: "소리 장치와 앱 음량"
+                    label: controls.audioDevicesExpanded ? "소리 장치와 앱 음량 접기" : "소리 장치와 앱 음량 열기"
+                    expanded: controls.audioDevicesExpanded
+                    onClicked: controls.audioDevicesExpanded = !controls.audioDevicesExpanded
+                }
+                Reveal {
+                    id: audioDevicesSection
+                    objectName: "audioDevicesSection"
+                    expanded: controls.audioDevicesExpanded && audioDevicesToggle.visible
+                    opener: () => { controls.audioDevicesExpanded = true; }
+                    Loader {
+                        objectName: "audioDevicesLoader"
+                        Layout.fillWidth: true
+                        active: audioDevicesSection.visible && controls.visible
+                        sourceComponent: AudioDevicePanel { theme: controls.theme; fallbackFocus: audioDevicesToggle }
                     }
                 }
             }

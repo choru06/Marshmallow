@@ -120,6 +120,7 @@ Item {
             controls.editingShortcuts = false;
             controls.moreExpanded = false;
             controls.infoExpanded = false;
+            controls.audioDevicesExpanded = false;
             findChild(controls, "timerCard").optionsOpen = false;
             scene.sessionExtrasRequest = 0;
             scene.sessionExtrasFocusRequested = false;
@@ -1475,6 +1476,24 @@ Item {
             scene.device = {sinks: [{id: 3}], defaultSink: 3};
             verify(picker.visible);
             compare(picker.note, "기본 출력");
+        }
+        function test_audio_device_section_loads_only_while_open() {
+            const toggle = findChild(controls, "audioDevicesToggle");
+            const loader = findChild(controls, "audioDevicesLoader");
+            verify(!toggle.visible, "no sound at all hides the section");
+            scene.device = {sound: {value: 42, muted: false}};
+            verify(toggle.visible);
+            verify(!loader.active, "nothing is bound while the section is closed");
+            const opened = activate("audioDevicesToggle");
+            verify(controls.audioDevicesExpanded);
+            tryCompare(loader, "status", Loader.Ready);
+            verify(loader.item.fallbackFocus === opened);
+            verify(findChild(loader.item, "audioDevicesUnavailable").visible, "the PipeWire double is not ready");
+            compare(scene.actions.length, 0, "opening the section asks the bridge for nothing");
+            keyClick(Qt.Key_Space);
+            verify(!controls.audioDevicesExpanded);
+            tryCompare(loader, "active", false);
+            verify(controls.focusControl("audioDevicesToggle"));
         }
         function test_audio_picker_can_load_outputs_from_a_basic_status() {
             scene.device = {sound: {value: 42, muted: false}};
