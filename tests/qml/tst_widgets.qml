@@ -402,6 +402,82 @@ Item {
                 DesktopEntries.applications = original;
             }
         }
+        function test_shortcuts_empty_state_explains_pinning() {
+            showCards(["shortcuts"]);
+            const card = findChild(board, "widget-shortcuts");
+            const hint = findChild(card, "widgetShortcutsEmptyHint");
+            const open = findChild(card, "widgetShortcutsOpenApps");
+            verify(hint && hint.visible && hint.text.length > 0);
+            compare(hint.font.family, theme.fontFamily);
+            compare(hint.wrapMode, Text.Wrap);
+            compare(open.Accessible.description, hint.text);
+            verify(open.height >= 48);
+            verify(hint.y + hint.height <= open.y, "the hint sits above the button");
+            theme.pinnedApps = ["firefox"];
+            tryCompare(hint, "visible", false);
+            theme.pinnedApps = [];
+            tryCompare(hint, "visible", true);
+        }
+        function test_shortcuts_arrow_keys_move_between_pins_across_pages() {
+            const original = DesktopEntries.applications;
+            const entries = Array.from({length: 8}, (_, i) => ({
+                id: "key-pinned-" + i, name: "Key App " + i, keywords: [], categories: []
+            }));
+            DesktopEntries.applications = ({values: original.values.concat(entries)});
+            try {
+                theme.pinnedApps = entries.map(entry => entry.id);
+                showCards(["shortcuts"]);
+                const widget = findChild(board, "widgetShortcuts");
+                const focused = () => {
+                    const item = widget.Window.activeFocusItem;
+                    return item && item.objectName.startsWith("widgetApp-") ? item.objectName.slice(10) : "";
+                };
+                tryCompare(widget, "pageCount", 2);
+                findChild(widget, "widgetApp-key-pinned-0").forceActiveFocus(Qt.TabFocusReason);
+                keyClick(Qt.Key_Right);
+                compare(focused(), "key-pinned-1");
+                verify(widget.Window.activeFocusItem.visualFocus, "keyboard moves show the focus ring");
+                keyClick(Qt.Key_Left);
+                compare(focused(), "key-pinned-0");
+                keyClick(Qt.Key_Left);
+                compare(focused(), "key-pinned-0", "the first pin stays put");
+                keyClick(Qt.Key_End);
+                compare(widget.page, 1);
+                compare(focused(), "key-pinned-7");
+                keyClick(Qt.Key_Home);
+                compare(widget.page, 0);
+                compare(focused(), "key-pinned-0");
+                for (let i = 0; i < 4; i++) keyClick(Qt.Key_Right);
+                compare(focused(), "key-pinned-4");
+                keyClick(Qt.Key_Right);
+                compare(widget.page, 1, "stepping past the page edge turns the page");
+                compare(focused(), "key-pinned-5");
+                keyClick(Qt.Key_Left);
+                compare(widget.page, 0);
+                compare(focused(), "key-pinned-4");
+                const columns = Math.min(findChild(widget, "widgetApp-key-pinned-0").parent.columns, widget.pageSize);
+                findChild(widget, "widgetApp-key-pinned-0").forceActiveFocus(Qt.TabFocusReason);
+                keyClick(Qt.Key_Down);
+                compare(focused(), "key-pinned-" + (columns < widget.pageSize ? columns : 5));
+                keyClick(Qt.Key_Up);
+                compare(focused(), "key-pinned-0");
+                // Return still launches the focused pin after arrow moves, once.
+                let launches = 0;
+                const count = () => launches++;
+                widget.launchRequested.connect(count);
+                keyClick(Qt.Key_Right);
+                keyClick(Qt.Key_Return);
+                widget.launchRequested.disconnect(count);
+                compare(launches, 1);
+                compare(scene.launched.entry.id, "key-pinned-1");
+                scene.launched = null;
+                keyClick(Qt.Key_Right, Qt.ControlModifier);
+                compare(focused(), "key-pinned-1", "modified arrows are left to the page");
+            } finally {
+                theme.pinnedApps = [];
+                DesktopEntries.applications = original;
+            }
+        }
         function test_shortcuts_pages_preserve_live_delegate_and_guard_removed_pin() {
             const original = DesktopEntries.applications;
             const entries = Array.from({length: 8}, (_, i) => ({
