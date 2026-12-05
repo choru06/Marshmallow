@@ -424,7 +424,7 @@ Item {
         function test_widget_reflow_keeps_instance_and_settles_on_motion_disable() {
             theme.motionEnabled = true;
             theme.travel = 12;
-            theme.motionOverrides = {widgetReflow: 1, ambientFactor: 2};
+            theme.motionOverrides = {ambientFactor: 2};
             theme.widgetEnabled = ["clock", "timer", "memo"];
             wait(100);
             const timer = findChild(board, "widget-timer");

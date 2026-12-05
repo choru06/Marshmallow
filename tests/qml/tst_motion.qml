@@ -824,9 +824,9 @@ Item {
             verify(Math.abs(Motion.splineSlope([0, 1, 0, 1, 1, 1], 0)) <= 32);
         }
 
-        function test_ordinary_dock_retarget_inherits_momentum_only_when_enabled() {
+        function test_ordinary_dock_retarget_inherits_momentum_by_default() {
             const theme = config({speed: 0.5, motionOverrides: {dockFactor: 2, entryStyle: "slide",
-                exitStyle: "sink", curve: "spring", damping: 0, transitionMomentum: 1}});
+                exitStyle: "sink", curve: "spring", damping: 0}});
             const motion = style(theme, "dock");
             const other = style(theme, "sheet");
             const pose = createTemporaryObject(transitionFactory, root, {style: motion, shown: true});
@@ -854,7 +854,7 @@ Item {
             wait(40);
             verify(pose.running);
             pose.shown = true;
-            compare(pose.kineticActive, false, "default preserves the existing ordinary curve");
+            compare(pose.kineticActive, false, "explicit legacy zero preserves the existing ordinary curve");
             tryCompare(pose, "running", false, 2500);
             compare(pose.reveal, 1);
         }

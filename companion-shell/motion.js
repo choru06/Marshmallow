@@ -138,10 +138,10 @@ var controls = [
     { key: "gestureElevation", label: "제스처 그림자", description: "독과 패널을 움직이면 깊이와 그림자가 변합니다. 0이면 고정 그림자입니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "질감" },
     { key: "sheetSharedElement", label: "호출 위치 연결", description: "독 버튼·상단 칩에서 패널로 이어지는 표면 모핑입니다. 0이면 기존 전환입니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "전환" },
     { key: "sheetBackPreview", label: "뒤로가기 미리보기", description: "패널 뒤에서 이전 페이지가 드러나는 정도입니다. 0이면 기존 방식입니다.", min: 0, max: 1, step: 0.05, defaultValue: 0.8, unit: "", group: "제스처 물리" },
-    { key: "widgetReflow", label: "위젯 재배치 모션", description: "위젯 순서와 배치 변경에서 기존 위치부터 자연스럽게 이동합니다. 0이면 즉시 배치합니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "전환" },
+    { key: "widgetReflow", label: "위젯 재배치 모션", description: "위젯 순서와 배치 변경에서 기존 위치부터 자연스럽게 이동합니다. 0이면 즉시 배치합니다.", min: 0, max: 1, step: 0.05, defaultValue: 1, unit: "", group: "전환" },
     { key: "notificationExpandReveal", label: "알림 펼침 효과", description: "긴 본문을 펼칠 때 추가 줄이 드러나는 정도입니다. 0이면 즉시 표시됩니다.", min: 0, max: 1, step: 0.05, defaultValue: 0.75, unit: "", group: "전환" },
-    { key: "transitionMomentum", label: "전환 관성 인계", description: "일반 독·패널 전환의 방향을 바꿀 때 현재 위치와 속도를 이어받습니다. 0이면 기존 곡선으로 다시 시작합니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "전환" },
-    { key: "islandMorphMomentum", label: "아일랜드 관성 모핑", description: "크기가 연속 변경될 때 현재 속도를 새 목표에 인계합니다. 0은 기존 전환입니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "전환" },
+    { key: "transitionMomentum", label: "전환 관성 인계", description: "일반 독·패널 전환의 방향을 바꿀 때 현재 위치와 속도를 이어받습니다. 0이면 기존 곡선으로 다시 시작합니다.", min: 0, max: 1, step: 0.05, defaultValue: 1, unit: "", group: "전환" },
+    { key: "islandMorphMomentum", label: "아일랜드 관성 모핑", description: "크기가 연속 변경될 때 현재 속도를 새 목표에 인계합니다. 0은 기존 전환입니다.", min: 0, max: 1, step: 0.05, defaultValue: 1, unit: "", group: "전환" },
     { key: "islandContentBlend", label: "아일랜드 콘텐츠 연결", description: "접힘·펼침 콘텐츠의 교차 페이드 및 레이어 이동 정도입니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "전환" },
     { key: "gestureVelocityDeformation", label: "속도 연동 변형", description: "알림 및 견본에서 이동 속도에 따라 늘어남을 더합니다. 정지하면 원래 모양으로 돌아갑니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "제스처 물리" },
     { key: "gestureDeformation", label: "당김 형태 변형", description: "알림과 스와이프 견본의 이동 방향 늘어남 및 수직 압축. 0이면 꺼집니다.", min: 0, max: 1, step: 0.05, defaultValue: 0, unit: "", group: "제스처 물리" },
@@ -871,6 +871,15 @@ function gestureShape(offset, detent, strength, spatial, velocity, velocityStren
 }
 
 // Preserve velocity except where the bounded paint has already hit an edge.
+// Fixed logical owner budget: depends on the output and configured island size,
+// never on an activity's implicit content height or the current painted pose.
+function islandOverlayHeight(outputHeight, topMargin, shadowPad, layoutScale) {
+    var cap = Math.floor(640 * bounded(layoutScale, 1, 0.9, 1.14));
+    var available = bounded(outputHeight, cap, 0, 32768)
+        - bounded(topMargin, 0, 0, 32768) - bounded(shadowPad, 0, 0, 256) - 8;
+    return Math.max(48, Math.min(cap, Math.floor(available)));
+}
+
 function boundedPoseVelocity(value, velocity, lower, upper) {
     if (![value, velocity, lower, upper].every(Number.isFinite) || upper < lower) return 0;
     if (value < lower || value > upper || (value <= lower && velocity < 0) || (value >= upper && velocity > 0)) return 0;

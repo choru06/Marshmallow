@@ -185,7 +185,7 @@ Item {
             theme.motionEnabled = true;
             theme.travel = 12;
             theme.fades = true;
-            theme.motionOverrides = {islandMorphMomentum: 1, islandContentBlend: 1, ambientFactor: 2};
+            theme.motionOverrides = {islandContentBlend: 1, ambientFactor: 2};
             countdown.running = true;
             wait(100);
             island.expand();
