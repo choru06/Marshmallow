@@ -558,6 +558,30 @@ def xdg_home(name, default):
     return Path(value) if value and Path(value).is_absolute() else Path.home() / default
 
 
+def open_trash():
+    """Delegate recovery to a trash-aware file manager, never edit its contents."""
+    desktop = os.environ.get("XDG_CURRENT_DESKTOP", "").casefold().split(":")
+    kio = shutil.which("kioclient6") or shutil.which("kioclient")
+    gio = shutil.which("gio")
+    # On KDE use its virtual trash URL; elsewhere use GIO if installed.
+    # Do not try a second launcher after a failed/possibly accepted request.
+    if kio and ("kde" in desktop or not gio):
+        command = [kio, "exec", "trash:/"]
+    elif gio:
+        command = [gio, "open", "trash:///"]
+    else:
+        raise BridgeError("trash-unavailable", "휴지통을 열 수 없습니다. 파일 관리자의 휴지통을 확인하세요.")
+    try:
+        # The launcher hands the URL to a file manager that outlives it. Give it
+        # no pipe of ours: an inherited one would keep this call waiting until
+        # that file manager exits, and report a trash that did open as failed.
+        subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, start_new_session=True, check=True, timeout=6)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise BridgeError("trash-open-failed", "휴지통 열기 요청에 실패했습니다. 파일 관리자에서 다시 시도하세요.") from error
+    return {"requested": True}
+
+
 def desktop_shortcut(app_id):
     """Link a catalog desktop entry into the configured user's desktop, never overwrite."""
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,179}", app_id):
@@ -1085,6 +1109,8 @@ def main(args):
         return {"capture": capture_available()}
     if args == ["storage"]:
         return home_storage()
+    if args == ["open-trash"]:
+        return open_trash()
     if args == ["status"]:
         return status()
     if args and args[0] in ("status-live", "glance-live"):
@@ -1097,6 +1123,29 @@ def main(args):
         return sinks()
     if args in (["wifi-list"], ["wifi-list", ""]):
         return {"wifiList": wifi_list()}
+    if args == ["wifi-nearby"] or (len(args) == 2 and args[0] == "wifi-join-open"):
+        # Import only for these optional commands; bridge helpers are also loaded
+        # by tests using a file spec without the shell directory on sys.path.
+        import wifi_nearby
+        try:
+            if args == ["wifi-nearby"]:
+                return {"wifiNearby": wifi_nearby.scan(output)}
+            selected = json.loads(args[1])
+            if not isinstance(selected, dict) or set(selected) != {"bssid", "name"}:
+                raise ValueError("Invalid network selection")
+            wifi_nearby.join_open(output, selected["bssid"], selected["name"])
+        except wifi_nearby.WifiError as error:
+            value = None
+            if error.code == "wifi-open-autoconnect":
+                # The join may have changed the network: report it with the warning.
+                current = wifi()
+                value = {"wifiList": wifi_list(), **({"wifi": current} if current is not None else {})}
+            raise BridgeError(error.code, error.message, value=value) from error
+        current = wifi()
+        result = {"wifiList": wifi_list()}
+        if current is not None:
+            result["wifi"] = current
+        return result
     if args in (["bt-list"], ["bt-list", ""]):
         return {"btDevices": bt_devices()}
     if args == ["mic"]:

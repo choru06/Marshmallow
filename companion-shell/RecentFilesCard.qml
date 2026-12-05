@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: MIT
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Layouts
+import Quickshell
+
+Group {
+    id: card
+    property bool requested: false
+    property var recentRows: []
+    property string message: ""
+    property int generation: 0
+    readonly property bool busy: request.running
+    // The desktop opener accepts a URI; acceptance is not proof that a window opened.
+    property var openUri: uri => Qt.openUrlExternally(uri)
+
+    function validRows(value) {
+        return Array.isArray(value) && value.length <= 20
+            && value.every(row => row && typeof row.id === "string" && /^[0-9a-f]{64}$/.test(row.id)
+                && typeof row.name === "string" && row.name.length > 0 && row.name.length <= 4096
+                && typeof row.folder === "string" && row.folder.startsWith("/") && row.folder.length <= 8192
+                && typeof row.canOpen === "boolean")
+            && new Set(value.map(row => row.id)).size === value.length;
+    }
+    function start(kind, args) {
+        if (!requested || request.running) return false;
+        request.generation = generation;
+        request.kind = kind;
+        message = "";
+        if (request.start(["python3", "-B", Quickshell.shellPath("recent_files.py")].concat(args))) return true;
+        message = "요청을 시작하지 못했습니다. 다시 시도하세요.";
+        return false;
+    }
+    function refresh() {
+        if (!requested || busy) return;
+        recentRows = [];
+        start("list", ["list"]);
+    }
+    function select(id, kind) {
+        if (!["file", "folder"].includes(kind)) return;
+        const row = recentRows.find(item => item.id === id);
+        if (!row || (kind === "file" && !row.canOpen)) return;
+        start("resolve", ["resolve", id, kind]);
+    }
+    onRequestedChanged: {
+        generation++;
+        recentRows = [];
+        message = "";
+        if (requested && !busy) refresh();
+    }
+    BridgeProcess {
+        id: request
+        objectName: "recentFilesRequest"
+        timeoutMs: 5000
+        property int generation: -1
+        property string kind: ""
+        onFinished: result => {
+            if (!card.requested) return;
+            if (generation !== card.generation) {
+                // Reopened while a previous read drained: issue a new read.
+                Qt.callLater(card.refresh);
+                return;
+            }
+            if (!result.ok || !result.value) {
+                card.message = result.message || "최근 파일을 확인하지 못했습니다. 다시 시도하세요.";
+                return;
+            }
+            if (kind === "list") {
+                if (!card.validRows(result.value.rows)) {
+                    card.message = "최근 파일 기록을 확인하지 못했습니다.";
+                    return;
+                }
+                card.recentRows = result.value.rows;
+                card.message = card.recentRows.length ? "" : "표시할 최근 파일이 없습니다.";
+            } else {
+                const uri = result.value.uri;
+                if (typeof uri !== "string" || !uri.startsWith("file:///") || /[?#\x00-\x1f]/.test(uri)
+                        || !card.openUri(uri)) {
+                    card.message = "파일을 열지 못했습니다. 다시 확인하세요.";
+                    return;
+                }
+                card.message = "열기 요청을 전달했습니다.";
+            }
+        }
+    }
+    ColumnLayout {
+        Layout.fillWidth: true
+        Layout.margins: 12
+        spacing: 8
+        ToolLabel {
+            theme: card.theme
+            text: "기존 앱의 최근 파일 기록만 표시합니다."
+        }
+        TouchButton {
+            objectName: "recentFilesRefresh"
+            theme: card.theme
+            Layout.fillWidth: true
+            text: card.busy ? "확인 중…" : "새로 고침"
+            enabled: card.requested && !card.busy
+            onClicked: card.refresh()
+        }
+        ToolLabel {
+            objectName: "recentFilesMessage"
+            theme: card.theme
+            visible: card.message !== ""
+            text: card.message
+            Accessible.role: Accessible.AlertMessage
+        }
+        Repeater {
+            model: card.recentRows
+            ColumnLayout {
+                id: entry
+                required property var modelData
+                Layout.fillWidth: true
+                spacing: 4
+                ToolLabel {
+                    theme: card.theme
+                    heading: true
+                    text: entry.modelData.name
+                }
+                ToolLabel {
+                    theme: card.theme
+                    text: entry.modelData.folder
+                    maximumLineCount: 2
+                    elide: Text.ElideRight
+                    Accessible.name: entry.modelData.folder
+                }
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: card.width < 320 || card.theme.typeScale.control > 18 ? 1 : 2
+                    columnSpacing: 4
+                    rowSpacing: 4
+                    TouchButton {
+                        objectName: "recentOpen_" + entry.modelData.id
+                        theme: card.theme
+                        Layout.fillWidth: true
+                        visible: entry.modelData.canOpen
+                        enabled: !card.busy
+                        text: "파일 열기"
+                        label: entry.modelData.name + " 열기"
+                        onClicked: card.select(entry.modelData.id, "file")
+                    }
+                    TouchButton {
+                        objectName: "recentFolder_" + entry.modelData.id
+                        theme: card.theme
+                        Layout.fillWidth: true
+                        enabled: !card.busy
+                        text: "폴더 열기"
+                        label: entry.modelData.name + "의 폴더 열기"
+                        onClicked: card.select(entry.modelData.id, "folder")
+                    }
+                }
+            }
+        }
+    }
+}

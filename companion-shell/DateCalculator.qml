@@ -15,7 +15,11 @@ ToolPage {
     readonly property bool weekdaysOnly: countingMode.currentIndex === 1
     readonly property var periodCount: weekdaysOnly ? CivilDate.weekdaysBetween(startDate, endDate) : difference
     readonly property var offset: CivilDate.parseDays(offsetField.text)
-    readonly property var shiftedDate: weekdaysOnly ? CivilDate.addWeekdays(startDate, offset) : CivilDate.addDays(startDate, offset)
+    readonly property string offsetUnit: weekdaysOnly ? "weekday" : (offsetUnitChoice.currentValue || "day")
+    readonly property string offsetLabel: ({day: "일", weekday: "평일", week: "주", month: "개월", year: "년"})[offsetUnit] || "일"
+    readonly property var shiftedDate: CivilDate.shiftDate(startDate, offset, offsetUnit)
+    readonly property bool clampedDay: !!shiftedDate && !!startDate
+        && (offsetUnit === "month" || offsetUnit === "year") && shiftedDate.day !== startDate.day
     signal copyRequested(string text)
     // The fields start at today and today + 7 once. They never follow the
     // clock afterwards: a minute tick must not overwrite a typed date.
@@ -176,6 +180,15 @@ ToolPage {
             }
         }
         Heading { Layout.topMargin: 8; text: calculator.weekdaysOnly ? "기준 날짜에서 평일 더하기" : "기준 날짜에서 더하기" }
+        ToolChoice {
+            id: offsetUnitChoice
+            objectName: "dateOffsetUnit"
+            theme: calculator.theme
+            label: "날짜 이동 단위"
+            visible: !calculator.weekdaysOnly
+            model: [{id: "day", label: "일"}, {id: "week", label: "주 · 7일"},
+                    {id: "month", label: "개월"}, {id: "year", label: "년"}]
+        }
         RowLayout {
             Layout.fillWidth: true
             spacing: 8
@@ -185,7 +198,7 @@ ToolPage {
                 text: "7"
                 maximumLength: 9
                 inputMethodHints: Qt.ImhFormattedNumbersOnly
-                Accessible.name: calculator.weekdaysOnly ? "더하거나 뺄 평일 수" : "더하거나 뺄 일수"
+                Accessible.name: calculator.weekdaysOnly ? "더하거나 뺄 평일 수" : "더하거나 뺄 " + calculator.offsetLabel + " 수"
                 Accessible.description: calculator.weekdaysOnly ? "기준 날짜 제외, 월요일부터 금요일까지 정수 일수" : "음수는 이전 날짜, 정수만 입력"
             }
             TouchButton {
@@ -201,7 +214,7 @@ ToolPage {
             objectName: "dateOffsetError"
             visible: !calculator.shiftedDate
             text: !calculator.startDate ? "기준 날짜를 먼저 확인하세요."
-                : calculator.offset === null ? "일수는 정수로 입력하세요. 빼려면 -를 붙이세요."
+                : calculator.offset === null ? calculator.offsetLabel + " 단위는 정수로 입력하세요. 빼려면 -를 붙이세요."
                 : "0001년~9999년 범위를 벗어납니다."
             color: calculator.theme.berry
         }
@@ -221,6 +234,11 @@ ToolPage {
                     objectName: "dateOffsetResult"
                     font.pixelSize: 24
                     text: calculator.shiftedDate ? CivilDate.fullLabel(calculator.shiftedDate) : "날짜와 일수를 확인하세요"
+                }
+                Caption {
+                    objectName: "dateClampNotice"
+                    visible: calculator.clampedDay
+                    text: "해당 월에 " + (calculator.startDate ? calculator.startDate.day : 0) + "일이 없어 마지막 날짜로 계산했습니다."
                 }
                 TouchButton {
                     objectName: "dateCopyResult"

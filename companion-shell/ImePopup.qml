@@ -37,6 +37,23 @@ PanelWindow {
     WlrLayershell.namespace: "dock"
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+    // A touch/mouse gesture belongs to the lookup revision visible when it
+    // starts, not whatever table Fcitx has published by the time it ends.
+    component LookupButton: TouchButton {
+        property string lookupAction: ""
+        property int candidateIndex: -1
+        property var pressedRevision: null
+        focusPolicy: Qt.NoFocus
+        onPressed: pressedRevision = popup.ime && popup.ime.state ? popup.ime.state.revision : null
+        onCanceled: pressedRevision = null
+        onClicked: {
+            // An accessibility activation may arrive without a pointer press.
+            const revision = pressedRevision !== null ? pressedRevision
+                : popup.ime && popup.ime.state ? popup.ime.state.revision : null;
+            pressedRevision = null;
+            if (popup.ime) popup.ime.send(lookupAction, candidateIndex, revision);
+        }
+    }
     MaterialSurface {
         id: face
         anchors.fill: parent
@@ -75,35 +92,33 @@ PanelWindow {
                 }
                 Repeater {
                     model: popup.ime && popup.ime.hasLookup ? popup.ime.state.rows : []
-                    TouchButton {
+                    LookupButton {
                         required property var modelData
                         theme: popup.theme
                         Layout.fillWidth: true
                         text: (modelData.label ? modelData.label + "  " : "") + modelData.text
                         enabled: !!modelData.label
-                        focusPolicy: Qt.NoFocus
                         accent: popup.ime.state.cursor === modelData.index
-                        onClicked: popup.ime.send("select", modelData.index)
+                        lookupAction: "select"
+                        candidateIndex: modelData.index
                     }
                 }
                 RowLayout {
                     Layout.fillWidth: true
                     visible: !!popup.ime && popup.ime.hasLookup && (popup.ime.state.previous || popup.ime.state.following)
-                    TouchButton {
+                    LookupButton {
                         theme: popup.theme
                         text: "이전"
                         Layout.fillWidth: true
-                        focusPolicy: Qt.NoFocus
                         enabled: !!popup.ime && popup.ime.hasLookup && popup.ime.state.previous
-                        onClicked: popup.ime.send("prev", -1)
+                        lookupAction: "prev"
                     }
-                    TouchButton {
+                    LookupButton {
                         theme: popup.theme
                         text: "다음"
                         Layout.fillWidth: true
-                        focusPolicy: Qt.NoFocus
                         enabled: !!popup.ime && popup.ime.hasLookup && popup.ime.state.following
-                        onClicked: popup.ime.send("next", -1)
+                        lookupAction: "next"
                     }
                 }
             }

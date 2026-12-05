@@ -23,6 +23,28 @@ function togglePin(history, value) {
     };
 }
 
+// Search is a projection only: preserve original clipboard text and pin order.
+function searchText(value) {
+    return value.normalize("NFKC").toLowerCase();
+}
+
+function filterHistory(history, query, pinnedOnly) {
+    const words = searchText(query).trim().split(/\s+/).filter(Boolean);
+    const values = pinnedOnly ? history.pinned : history.pinned.concat(history.recent);
+    return values.filter(value => {
+        if (!words.length) return true;
+        const candidate = searchText(value);
+        return words.every(word => candidate.includes(word));
+    });
+}
+
+// After deletion, keep the next surviving row (or previous at the end).
+function nextAfterRemoval(values, removed) {
+    const index = values.indexOf(removed);
+    if (index < 0) return "";
+    return values[index + 1] || values[index - 1] || "";
+}
+
 function validPower(value) {
     const allowed = ["power-saver", "balanced", "performance"];
     return !!value && Array.isArray(value.profiles) && value.profiles.every(p => allowed.includes(p))

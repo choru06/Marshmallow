@@ -60,8 +60,9 @@ Item {
         : wifiState === "connected" ? (wifi.name ? "연결됨 · " + wifi.name : "연결됨") : ""
     // The saved profile a tap in the network list is activating.
     property string wifiConnecting: ""
+    property string nearbyJoining: ""
     function connectWifi(name) {
-        if (wifiConnecting !== "") return;
+        if (wifiConnecting !== "" || nearbyJoining !== "") return;
         wifiConnecting = name;
         wifiConnectDeadline.restart();
         stateModel.runAction("wifi-connect", name);
@@ -73,8 +74,67 @@ Item {
         target: controls.stateModel
         ignoreUnknownSignals: true
         function onActionMessageChanged() {
-            if (controls.stateModel.actionMessage) controls.finishWifiConnect();
+            if (controls.stateModel.actionMessage) {
+                controls.finishWifiConnect();
+                controls.nearbyJoining = "";
+            }
         }
+        // A failure can still be a joined network whose autoconnect could not
+        // be switched off; the helper's own message says which.
+        function onWifiOpenJoinFinished(ok, message) {
+            controls.nearbyJoining = "";
+            if (!radioDrawer.nearbyOpen) return;
+            radioDrawer.nearbyRows = [];
+            radioDrawer.nearbyMessage = ok ? "연결했습니다. 다시 검색하세요." : message || "연결하지 못했습니다. 다시 검색하세요.";
+        }
+    }
+    // Nearby networks are transient and read only on a deliberate gesture.
+    // A late response after closing the drawer or switching radios is ignored.
+    BridgeProcess {
+        id: nearbyScan
+        objectName: "nearbyWifiRequest"
+        timeoutMs: 15000
+        property int generation: -1
+        onFinished: result => {
+            if (generation !== radioDrawer.nearbyGeneration || !radioDrawer.nearbyOpen
+                    || !radioDrawer.radioOn || !radioDrawer.isWifi) return;
+            const rows = result.ok && result.value ? result.value.wifiNearby : null;
+            if (!controls.validNearbyRows(rows)) {
+                radioDrawer.nearbyRows = [];
+                radioDrawer.nearbyMessage = result.message || "주변 Wi-Fi를 찾지 못했습니다. 다시 시도하세요.";
+                return;
+            }
+            radioDrawer.nearbyRows = rows;
+            radioDrawer.nearbyMessage = rows.length ? "" : "주변 Wi-Fi가 없습니다.";
+        }
+    }
+    function validNearbyRows(rows) {
+        return Array.isArray(rows) && rows.length <= 40
+            && rows.every(row => row && typeof row.name === "string" && row.name.length > 0 && row.name.length <= 256
+                && typeof row.bssid === "string" && /^(?:[0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(row.bssid)
+                && Number.isInteger(row.signal) && row.signal >= 0 && row.signal <= 100
+                && typeof row.open === "boolean" && typeof row.active === "boolean")
+            && new Set(rows.map(row => row.bssid)).size === rows.length;
+    }
+    function scanNearbyWifi() {
+        if (!radioDrawer.expanded || !radioDrawer.isWifi || !radioDrawer.radioOn || nearbyScan.running || nearbyJoining !== "") return;
+        radioDrawer.nearbyOpen = true;
+        radioDrawer.nearbyRows = [];
+        radioDrawer.nearbyMessage = "";
+        nearbyScan.generation = ++radioDrawer.nearbyGeneration;
+        nearbyScan.start(["python3", "-B", Quickshell.shellPath("bridge.py"), "wifi-nearby"]);
+    }
+    function joinNearbyWifi(row) {
+        if (!radioDrawer.expanded || !radioDrawer.isWifi || !radioDrawer.radioOn
+                || !radioDrawer.nearbyOpen || nearbyScan.running || nearbyJoining !== "" || wifiConnecting !== ""
+                || !radioDrawer.nearbyRows.some(item => item.bssid === row.bssid && item.name === row.name
+                    && item.open === row.open && !item.active)) return;
+        if (!row.open) {
+            if (radioDrawer.moduleReady) openModule(radioDrawer.module);
+            return;
+        }
+        nearbyJoining = row.bssid;
+        stateModel.runAction("wifi-join-open", JSON.stringify({bssid: row.bssid, name: row.name}));
     }
     onDeviceChanged: {
         if (wifiConnecting === "" || !device) return;
@@ -268,6 +328,7 @@ Item {
     // information always opens closed.
     property bool moreExpanded: false
     property bool infoExpanded: false
+    property bool recentFilesExpanded: false
     property var storageSpace: null
     property string storageMessage: ""
     property bool storageAccept: false
@@ -357,6 +418,7 @@ Item {
         diagnosticRows = [];
         diagnosticMessage = "";
         infoExpanded = false;
+        recentFilesExpanded = false;
         editingShortcuts = false;
         timerCard.optionsOpen = false;
     }
@@ -1235,6 +1297,19 @@ Item {
                 readonly property bool loadFailed: radioOn && !entries && !!controls.stateModel.actionMessage
                 readonly property string module: isWifi ? "kcm_networkmanagement" : "kcm_bluetooth"
                 readonly property bool moduleReady: controls.modules.includes(module)
+                property bool nearbyOpen: false
+                property int nearbyGeneration: 0
+                property var nearbyRows: []
+                property string nearbyMessage: ""
+                function clearNearby() {
+                    nearbyGeneration++;
+                    nearbyOpen = false;
+                    nearbyRows = [];
+                    nearbyMessage = "";
+                }
+                onExpandedChanged: if (!expanded) clearNearby()
+                onIsWifiChanged: if (!isWifi) clearNearby()
+                onRadioOnChanged: if (!radioOn) clearNearby()
 
                 Group {
                     theme: controls.theme
@@ -1257,6 +1332,13 @@ Item {
                         text: "다시 시도"
                         label: radioDrawer.isWifi ? "Wi-Fi 목록 다시 불러오기" : "블루투스 기기 목록 다시 불러오기"
                         onClicked: controls.stateModel.runAction(radioDrawer.isWifi ? "wifi-list" : "bt-list", "")
+                    }
+                    DrawerRow {
+                        objectName: "wifiNearbyScan"
+                        visible: radioDrawer.isWifi && radioDrawer.radioOn
+                        enabled: !nearbyScan.running && controls.nearbyJoining === "" && controls.wifiConnecting === ""
+                        text: nearbyScan.running && radioDrawer.nearbyOpen ? "찾는 중…" : "주변 Wi-Fi 찾기"
+                        onClicked: controls.scanNearbyWifi()
                     }
                     Flickable {
                         id: radioList
@@ -1332,7 +1414,45 @@ Item {
                                     }
                                 }
                             }
+                            DrawerMessage {
+                                visible: radioDrawer.isWifi && radioDrawer.nearbyOpen && radioDrawer.nearbyRows.length > 0
+                                text: "주변 Wi-Fi"
+                                Accessible.role: Accessible.Heading
+                            }
+                            Repeater {
+                                model: radioDrawer.isWifi && radioDrawer.radioOn && radioDrawer.nearbyOpen ? radioDrawer.nearbyRows : []
+                                DrawerRow {
+                                    required property var modelData
+                                    objectName: "wifiNearby_" + modelData.bssid
+                                    text: modelData.name
+                                    label: modelData.name + (modelData.active ? " 연결됨" : modelData.open ? " 암호 없는 Wi-Fi 연결" : " 보안 설정 열기")
+                                    current: modelData.active
+                                    enabled: !current && !nearbyScan.running && controls.nearbyJoining === "" && controls.wifiConnecting === ""
+                                        && (modelData.open || radioDrawer.moduleReady)
+                                    navigation: !modelData.open && radioDrawer.moduleReady && !current
+                                    status: current ? "연결됨" : controls.nearbyJoining === modelData.bssid ? "연결 중…"
+                                        : (modelData.open ? "암호 없음" : "보안 설정") + " · " + modelData.signal + "%"
+                                    onClicked: controls.joinNearbyWifi(modelData)
+                                }
+                            }
                         }
+                    }
+                    Text {
+                        objectName: "wifiNearbyMessage"
+                        visible: radioDrawer.isWifi && radioDrawer.nearbyOpen && radioDrawer.nearbyMessage !== ""
+                        Layout.fillWidth: true
+                        leftPadding: 12
+                        rightPadding: 12
+                        topPadding: 6
+                        bottomPadding: 6
+                        text: radioDrawer.nearbyMessage
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        font.family: controls.theme.fontFamily
+                        font.variableAxes: controls.theme.fontAxes(Font.Normal)
+                        font.pixelSize: controls.theme.typeScale.caption
+                        color: controls.theme.secondary
+                        Accessible.role: Accessible.StaticText
                     }
                     DrawerRow {
                         objectName: "radioDrawerSettings"
@@ -1957,6 +2077,24 @@ Item {
                         stateModel: controls.stateModel
                         artwork: controls.stateModel.shellMedia ? controls.stateModel.shellMedia.artworkUrl || "" : ""
                     }
+                }
+            }
+
+            DisclosureRow {
+                id: recentFilesToggle
+                objectName: "recentFilesToggle"
+                text: "최근 파일"
+                label: controls.recentFilesExpanded ? "최근 파일 접기" : "최근 파일 보기"
+                symbol: "list"
+                expanded: controls.recentFilesExpanded
+                onClicked: controls.recentFilesExpanded = !controls.recentFilesExpanded
+            }
+            Reveal {
+                expanded: controls.recentFilesExpanded
+                opener: () => { controls.recentFilesExpanded = true; }
+                RecentFilesCard {
+                    theme: controls.theme
+                    requested: controls.visible && controls.recentFilesExpanded
                 }
             }
 
