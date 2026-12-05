@@ -245,6 +245,64 @@ Item {
             compare(mockRemote.calls[1].id, "rdp-home");
         }
 
+        function test_cancel_ignores_late_connect_events_and_finishes_once() {
+            const state = createRemote();
+            const worker = findChild(state, "remoteSessionProcess");
+            finish(findChild(state, "remoteProbeProcess"), {ok: true, value: probeResult(mockRemote.profiles)});
+            create(panelComponent, {remoteState: state});
+            verify(state.connect(mockRemote.profiles[0], "", false));
+            compare(child("remoteConnectButton").text, "연결 취소");
+            child("remoteConnectButton").clicked();
+            compare(state.phase, "disconnecting");
+            compare(child("remoteConnectButton").text, "종료 중…");
+            compare(child("remoteConnectButton").enabled, false);
+            compare(worker.sentSignals, [15]);
+            state.handleSessionLine(JSON.stringify({event: "connecting", server: "late.local"}));
+            state.handleSessionLine(JSON.stringify({event: "connected", server: "late.local"}));
+            compare(state.phase, "disconnecting");
+            verify(!state.statusText.includes("연결됨"));
+            verify(!state.connect(mockRemote.profiles[0], "", false));
+            state.handleSessionLine(JSON.stringify({event: "finished", ok: true, message: "취소 완료"}));
+            compare(state.phase, "idle");
+            compare(state.statusText, "취소 완료");
+            state.handleSessionLine(JSON.stringify({event: "connected", server: "late.local"}));
+            state.handleSessionLine(JSON.stringify({event: "finished", ok: false, message: "중복"}));
+            compare(state.phase, "idle");
+            compare(state.statusText, "취소 완료");
+            compare(state.errorMessage, "");
+            worker.running = false;
+            worker.exited(0, 0);
+            verify(state.connect(mockRemote.profiles[0], "", false));
+        }
+        function test_session_failed_start_recovers_and_can_retry() {
+            const state = createRemote();
+            finish(findChild(state, "remoteProbeProcess"), {ok: true, value: probeResult(mockRemote.profiles)});
+            const worker = findChild(state, "remoteSessionProcess");
+            verify(state.connect(mockRemote.profiles[0], "", false));
+            worker.running = false; // FailedToStart: no exited or final line.
+            tryCompare(state, "phase", "idle", 2000);
+            verify(state.errorMessage.includes("다시"));
+            verify(state.connect(mockRemote.profiles[0], "", false));
+            compare(state.phase, "connecting");
+        }
+        function test_session_exit_waits_for_terminal_line_before_fallback() {
+            const state = createRemote();
+            finish(findChild(state, "remoteProbeProcess"), {ok: true, value: probeResult(mockRemote.profiles)});
+            const worker = findChild(state, "remoteSessionProcess");
+            verify(state.connect(mockRemote.profiles[0], "", false));
+            worker.exited(1, 0);
+            worker.running = false;
+            compare(state.phase, "connecting");
+            verify(!state.connect(mockRemote.profiles[0], "", false));
+            state.handleSessionLine(JSON.stringify({event: "finished", ok: false, message: "인증을 확인하세요."}));
+            compare(state.phase, "idle");
+            compare(state.errorMessage, "인증을 확인하세요.");
+            verify(state.connect(mockRemote.profiles[0], "", false));
+            worker.exited(1, 0);
+            worker.running = false;
+            tryCompare(state, "phase", "idle", 2000);
+            verify(state.errorMessage.includes("다시"));
+        }
         function test_probe_failure_shows_retry_until_a_successful_probe() {
             const state = createRemote();
             create(panelComponent, {remoteState: state});
@@ -282,6 +340,7 @@ Item {
 
             state.errorMessage = "";
             child("remoteScroller").contentY = 0;
+            state.phase = "connecting";
             state.handleSessionLine(JSON.stringify({event: "finished", ok: false, message: "연결 실패"}));
             verify(probe.running);
             const manage = findChild(state, "remoteManageProcess");
