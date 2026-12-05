@@ -488,6 +488,16 @@ Scope {
     property string actionMessage: ""
     readonly property string helper: Quickshell.shellPath("bridge.py")
     readonly property bool dockPinned: theme.dockAutoHide === false
+    // Apps with a window asking for attention. Plasma's task model reports
+    // them; a monitor that does not leaves the list empty.
+    readonly property var attentionIds: taskMonitor && Array.isArray(taskMonitor.attentionIds) ? taskMonitor.attentionIds : []
+    // Whether a window's application ID belongs to this dock row.
+    function rowIsApp(row, appId) {
+        const id = String(appId || "").toLowerCase();
+        if (!id || !row || !row.entry) return false;
+        return id === row.running || id === String(row.entry.id).toLowerCase()
+            || (Artwork.AppIcons.entries || {})[id] === row.entry;
+    }
     // Plasma's task model (window-state/ActiveWindowMonitor.qml), shared by
     // every output through shell.qml. Null where it is not available.
     property bool standaloneMode: false
@@ -2541,7 +2551,12 @@ Scope {
                                 // Open windows: none, one (a bar) or several (two dots).
                                 readonly property int windowCount: row.running === "" ? 0
                                     : Math.max(1, Number(scene.runningCounts[row.running]) || 1)
-                                readonly property real indicatorWidth: windowCount >= 2 ? 6 : windowCount === 1 ? 14 : 4
+                                // The app in front wears a tinted plate and a longer bar.
+                                readonly property bool frontApp: row.running !== "" && scene.rowIsApp(row, scene.activeAppId)
+                                // Another app's window is asking to be looked at.
+                                readonly property bool wantsAttention: !frontApp && row.running !== ""
+                                    && scene.attentionIds.some(id => scene.rowIsApp(row, id))
+                                readonly property real indicatorWidth: windowCount >= 2 ? 6 : windowCount === 1 ? (frontApp ? 22 : 14) : 4
                                 readonly property bool launchPending: !!scene.pendingLaunchAnchor
                                     && scene.pendingLaunchAnchor.id===Motion.launchAnchorId(row.entry.id)
                                 Layout.preferredWidth: dock.buttonSize
@@ -2550,6 +2565,7 @@ Scope {
                                 focusPolicy: Qt.StrongFocus
                                 Accessible.name: row.entry.name + (windowCount >= 2 ? ", 창 " + windowCount + "개 열림"
                                                                    : row.running ? ", 실행 중" : launchPending ? ", 실행 요청 중" : "")
+                                                 + (frontApp ? ", 사용 중" : wantsAttention ? ", 확인 필요" : "")
                                 function activateFromKey(event) {
                                     event.accepted = true;
                                     if (event.isAutoRepeat) return;
@@ -2596,6 +2612,7 @@ Scope {
                                     theme: scene.theme
                                     pressed: pinned.down
                                     hovered: pinned.hovered
+                                    selected: pinned.frontApp
                                     keyboardFocus: pinned.visualFocus
                                     baseColor: "transparent"
                                     curve: 18
@@ -2664,6 +2681,19 @@ Scope {
                                                 runningIndicator.snappingMotion = false;
                                             }
                                         }
+                                    }
+                                    Rectangle {
+                                        objectName: "attentionDot-" + pinned.row.entry.id
+                                        anchors.right: pinnedImage.right
+                                        anchors.top: pinnedImage.top
+                                        anchors.margins: -2
+                                        width: 14
+                                        height: 14
+                                        radius: 7
+                                        color: scene.theme.berry
+                                        border.width: 2
+                                        border.color: scene.theme.paper
+                                        visible: pinned.wantsAttention
                                     }
                                     Rectangle {
                                         id: secondWindowDot
@@ -3039,15 +3069,17 @@ Scope {
             anchors.bottom: parent.bottom
             Rectangle {
                 objectName: "dockEdgePill"
+                // A hidden app bar still says that a window is waiting.
+                readonly property bool attention: scene.attentionIds.length > 0
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: scene.gesturesEnabled ? 5 : Math.round((parent.height - height) / 2)
-                width: Math.min(40, parent.width)
+                width: Math.min(attention ? 64 : 40, parent.width)
                 height: 5
                 radius: height / 2
                 visible: !scene.dockShown && edgeArea.width > 0
-                color: scene.theme.secondary
-                opacity: 0.75
+                color: attention ? scene.theme.berry : scene.theme.secondary
+                opacity: attention ? 1 : 0.75
             }
             // A mouse reveals the dock only from the last few pixels of the
             // screen, and only after resting there: passing over the bottom of a
