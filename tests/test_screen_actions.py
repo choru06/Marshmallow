@@ -124,8 +124,7 @@ Scope {
     property var taskMonitor: null
     property var sessionActions: []
     property var audioState: null
-    readonly property var liveVolume: audioState && audioState.ready === true
-        && audioState.percent >= 0 ? audioState : null
+    readonly property var liveVolume: audioState && audioState.ready === true && audioState.percent >= 0 ? audioState : null
     property bool countedFocus: false
     property int sessionExtrasRequest: 0
     property QtObject shellFocus: QtObject { property int count: 0 }
@@ -191,8 +190,8 @@ QtObject {
     property QtObject audio: QtObject {
         property bool ready: true
         property bool sinkReady: true
-        property bool sourceReady: false
-        property int micPercent: -1
+        property bool sourceReady: true
+        property int micPercent: 45
         property int percent: 30
         property bool muted: false
         property int writes: 0
