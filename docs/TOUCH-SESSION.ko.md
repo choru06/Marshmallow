@@ -125,3 +125,7 @@ python3 touch_session.py recover --apply
 `recover`는 읽기 전용 미리보기입니다. `recover --apply`는 적용 전 중단된 작업을 이전 설치 상태로 되돌리거나, 이미 적용이 완료된 작업의 남은 임시 파일을 정리합니다. 복구 뒤 새 설치·업데이트·제거를 실행하지 않습니다. 상태를 확인한 뒤 원하는 작업을 별도로 실행하세요.
 
 설치할 때 `--data-home`·`--config-home`을 지정했다면 같은 값을 붙여 실행합니다. 설정 경로가 다르면 기록된 `--config-home` 값을 안내합니다. 복구 중 사용자 파일과 충돌하면 해당 파일과 복구 기록을 보존하므로, 출력한 경로의 사용자 파일을 먼저 별도로 보관하세요. [복구 상태별 설명](UPDATES.ko.md#중단된-작업만-복구하기)
+
+## 독립 번들의 Plasma 전용 모듈 제외
+
+`python3 touch_session.py install --standalone --apply` 및 독립 번들 업데이트에서는 Plasma 알림 센터 어댑터와 `native-notifications`, KDE TaskManager/KWin 창 상태 어댑터, Plasma 배경화면용 날씨 복제본을 제외합니다. 일반 Plasma 설치의 구성은 변경하지 않습니다. 독립 모드의 공용 실행기 및 doctor는 해당 파일을 요구하지 않으며, 공통 `WindowStateLogic.js`, 네이티브 알림 센터, KWin 창 페어링과 `companion-shell/weather/`의 공통 날씨 원본은 계속 포함합니다. 독립 설치 원본에 `data/plasma/`가 없어도 설치·갱신할 수 있습니다. 제외된 소스만 변경된 경우 독립 번들의 업데이트 대상이 되지 않습니다. 기존 독립 번들은 새 배포본에서 `update --standalone --apply`로 전환하며 설치 기록에 따라 일반 트랜잭션으로 교체됩니다. 기존 설치 파일의 사용자 수정본을 덮어쓰지 않습니다. 독립 KWin 지원은 유지되며, 이 변경은 Qt/Quickshell·공통 자원이나 Rust KWin 어댑터 전체를 제거하지 않습니다.

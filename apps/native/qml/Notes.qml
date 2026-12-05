@@ -410,8 +410,11 @@ MallowWindow {
         if (dirty && !closeConfirmed) {
             event.accepted = false
             closeDialog.open()
-        } else if (!closeConfirmed && !clearCheckpoint()) {
-            event.accepted = false
+        } else if (!closeConfirmed) {
+            // Best effort: a recovery copy that cannot be removed (full or
+            // read-only disk) is offered again next time; it never keeps the
+            // window from closing.
+            clearCheckpoint()
         }
     }
     NotesConfirmDialog {
@@ -423,7 +426,7 @@ MallowWindow {
         message: qsTr("창을 닫으면 저장하지 않은 편집 내용이 사라집니다.")
         confirmationText: qsTr("저장하지 않고 닫기")
         onAccepted: {
-            if (!root.clearCheckpoint()) return
+            root.clearCheckpoint()
             root.closeConfirmed = true
             root.close()
         }

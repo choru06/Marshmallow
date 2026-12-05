@@ -85,6 +85,70 @@ Item {
             compare(opened, "");
             compare(card.recentRows.length, 0);
         }
+        function test_search_matches_name_and_folder_without_reading_again() {
+            card.requested = true;
+            const second = {id: "b".repeat(64), name: "Texture.PNG", folder: "/home/user/작업", canOpen: false};
+            const third = {id: "c".repeat(64), name: "Cafe\u0301.blend", folder: "/home/user/Archive", canOpen: true};
+            reply({ok:true,value:{rows:[row(true),second,third]}});
+            tryCompare(card, "busy", false);
+            const serial = request.serial;
+            const search = findChild(card, "recentFilesSearch");
+            const result = findChild(card, "recentFilesSearchResult");
+            search.forceActiveFocus(Qt.TabFocusReason);
+            search.text = "ＢＬＥＮＤ Documents";
+            compare(card.shownRows.map(item => item.id), [key]);
+            compare(result.text, "검색 결과 1개");
+            search.text = "작업 png";
+            compare(card.shownRows.map(item => item.id), [second.id]);
+            verify(findChild(card, "recentOpen_" + second.id).visible === false);
+            card.select(key, "file");
+            compare(request.serial, serial, "hidden result cannot be opened");
+            keyClick(Qt.Key_Down);
+            const folder = findChild(card, "recentFolder_" + second.id);
+            tryCompare(folder, "activeFocus", true);
+            keyClick(Qt.Key_Return);
+            compare(worker.command.slice(-3), ["resolve", second.id, "folder"]);
+            reply({ok:true,value:{uri:"file:///home/user/작업"}});
+            tryCompare(card, "busy", false);
+            compare(opened, "file:///home/user/작업");
+            search.forceActiveFocus(Qt.TabFocusReason);
+            search.text = "CAFÉ";
+            compare(card.shownRows.map(item => item.id), [third.id]);
+            search.text = "없는 파일";
+            compare(card.shownRows.length, 0);
+            compare(result.text, "일치하는 파일이 없습니다.");
+            keyClick(Qt.Key_Escape);
+            compare(search.text, "");
+            compare(card.shownRows.length, 3);
+            compare(request.serial, serial + 1, "only the explicit folder open used the helper");
+        }
+        function test_search_survives_refresh_but_is_cleared_when_closed() {
+            card.requested = true;
+            reply({ok:true,value:{rows:[row(true)]}});
+            tryCompare(card, "busy", false);
+            const search = findChild(card, "recentFilesSearch");
+            const clear = findChild(card, "recentFilesSearchClear");
+            search.text = "blend";
+            verify(clear.visible);
+            tryVerify(() => clear.width >= 48 && clear.height >= 48);
+            card.refresh();
+            compare(search.text, "blend");
+            reply({ok:true,value:{rows:[row(true)]}});
+            tryCompare(card, "busy", false);
+            compare(card.shownRows.length, 1);
+            clear.clicked();
+            compare(search.text, "");
+            tryCompare(search, "activeFocus", true);
+            search.text = "한글";
+            card.requested = false;
+            compare(search.text, "");
+            compare(card.shownRows.length, 0);
+            card.requested = true;
+            compare(search.text, "");
+            reply({ok:true,value:{rows:[row(true)]}});
+            tryCompare(card, "busy", false);
+            compare(card.shownRows.length, 1);
+        }
         function test_rejects_invalid_rows_and_nonlocal_reply() {
             card.requested = true;
             reply({ok:true,value:{rows:[row(true),row(true)]}});

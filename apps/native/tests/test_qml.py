@@ -129,6 +129,68 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(self.item("result").property("text"), "0.25")
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_calculator_continues_result_with_touch_and_keyboard(self):
+        self.load("calculator")
+        field = self.item("expression")
+        field.setProperty("text", "2+3")
+        field.setProperty("cursorPosition", 3)
+        self.click("key=")
+        self.assertEqual(self.item("result").property("text"), "5")
+        self.click("key×")
+        self.assertEqual(field.property("text"), "5×")
+        self.assertEqual(self.item("result").property("text"), "—")
+        self.click("key4")
+        self.click("key=")
+        self.assertEqual(self.item("result").property("text"), "20")
+        field.forceActiveFocus()
+        field.setProperty("cursorPosition", len(field.property("text")))
+        QTest.keyClick(self.window, Qt.Key.Key_Minus)
+        self.assertEqual(field.property("text"), "20-")
+        QTest.keyClick(self.window, Qt.Key.Key_3)
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        QTest.qWait(30)
+        self.assertEqual(self.item("result").property("text"), "17")
+        self.assertEqual([row["answer"] for row in self.host.calculationHistory],
+                         ["17", "20", "5"])
+        # Continuing from a result must leave the field following the host:
+        # an entry reused from the history replaces what the field shows.
+        self.click("openCalculationHistory")
+        self.click("historyExpression2")
+        QTest.qWait(150)
+        self.assertEqual(field.property("text"), "2+3")
+        self.click("key=")
+        self.assertEqual(self.item("result").property("text"), "5")
+        self.click("useCalculatorResult")
+        self.assertEqual(field.property("text"), "5")
+        # Re-evaluating 2+3 moved it to the top; 20-3 is next.
+        self.click("openCalculationHistory")
+        self.click("historyExpression1")
+        QTest.qWait(150)
+        self.assertEqual(field.property("text"), "20-3")
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_calculator_continuation_keeps_explicit_expression_edits(self):
+        self.load("calculator")
+        field = self.item("expression")
+        field.setProperty("text", "2+3")
+        field.setProperty("cursorPosition", 3)
+        self.host.evaluateCalculator()
+        field.forceActiveFocus()
+        field.setProperty("cursorPosition", 1)
+        QTest.keyClick(self.window, Qt.Key.Key_Minus)
+        self.assertEqual(field.property("text"), "2-+3")
+
+        field.setProperty("text", "2+3")
+        self.host.evaluateCalculator()
+        field.setProperty("cursorPosition", 3)
+        QTest.keyClick(self.window, Qt.Key.Key_Left, Qt.KeyboardModifier.ShiftModifier)
+        QTest.keyClick(self.window, Qt.Key.Key_4)
+        self.assertEqual(field.property("text"), "2+4")
+        self.host.evaluateCalculator()
+        QTest.keyClick(self.window, Qt.Key.Key_Percent)
+        self.assertEqual(field.property("text"), "2+4%")
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_calculator_history_reuse_and_clear(self):
         self.load("calculator")
         field = self.item("expression")
@@ -293,6 +355,33 @@ class QmlTests(unittest.TestCase):
             other.close()
         self.click("discardNote")
         self.assertFalse(self.warnings, self.warnings)
+
+    def test_notes_close_is_never_blocked_by_a_failing_draft_store(self):
+        import sqlite3
+        self.load("notes")
+        self.assertTrue(self.host.draftAvailable)
+
+        def broken(*_args):
+            raise sqlite3.OperationalError("disk is full")
+
+        # A full or read-only disk: the recovery copy can no longer be removed.
+        self.host._draft.clear = broken
+        self.window.close()
+        QTest.qWait(50)
+        self.assertFalse(self.window.isVisible(), "a clean window must close")
+
+        self.window.show()
+        QTest.qWait(50)
+        self.window.setProperty("closeConfirmed", False)
+        self.click("newNote")
+        self.item("noteBody").setProperty("text", "unsaved")
+        self.assertTrue(self.window.property("dirty"))
+        self.window.close()
+        QTest.qWait(200)
+        self.assertTrue(self.window.isVisible(), "unsaved text still asks first")
+        self.click("confirmButton")
+        QTest.qWait(200)
+        self.assertFalse(self.window.isVisible(), "discarding must close the window")
 
     def test_notes_markdown_preview_preserves_source_and_undo(self):
         self.load("notes")
