@@ -248,11 +248,11 @@ var choices = [
     ] },
     { key: "entryStyle", label: "나타나는 방식", options: [
         { id: "auto", label: "조합에 맞게" }, { id: "rise", label: "떠오르기" },
-        { id: "slide", label: "옆에서" }, { id: "zoom", label: "커지기" }, { id: "fade", label: "페이드만" }
+        { id: "slide", label: "옆에서" }, { id: "zoom", label: "커지기" }, { id: "fade", label: "최소 움직임" }
     ] },
     { key: "exitStyle", label: "사라지는 방식", options: [
         { id: "auto", label: "조합에 맞게" }, { id: "sink", label: "내려가기" },
-        { id: "slide", label: "옆으로" }, { id: "shrink", label: "작아지기" }, { id: "fade", label: "페이드만" }
+        { id: "slide", label: "옆으로" }, { id: "shrink", label: "작아지기" }, { id: "fade", label: "최소 움직임" }
     ] }
 ];
 
@@ -1555,7 +1555,7 @@ function resolve(settings, channel) {
     var economy = value(settings, "motionQuality") === "economy";
     var strength = value(settings, "motionStrength");
     var distance = value(settings, "motionDistance");
-    // Legacy themes use travel=0 to turn off geometry without disabling fades.
+    // Zero distance/strength requests an immediate transition. Only reduced motion permits a geometry-free fade.
     var spatial = enabled && !reduced && strength > 0 && distance > 0;
     var travel = spatial ? Math.min(64, distance * strength * base.travel * dessert.travel) : 0;
     var stretch = spatial ? Math.min(0.16, 0.035 * strength * value(settings, "stretch") * base.scale * dessert.scale) : 0;
@@ -1563,7 +1563,7 @@ function resolve(settings, channel) {
     var elasticity = value(settings, "elasticity");
     var overshoot = spatial ? Math.min(3, base.bounce * dessert.bounce * elasticity * strength * (1 - 0.8 * damping)) : 0;
     var opacity = value(settings, "opacity");
-    var fade = enabled && settings.fades !== false && opacity > 0;
+    var fade = enabled && (spatial || reduced) && settings.fades !== false && opacity > 0;
     var entryStyle = value(settings, "entryStyle");
     var exitStyle = value(settings, "exitStyle");
     if (entryStyle === "auto") entryStyle = channel === "notifications" && dessertId === "marshmallow" ? "slide" : dessert.entry;
@@ -1600,8 +1600,10 @@ function resolve(settings, channel) {
         else if (role === "exit") curves[role] = { type: "bezier", points: [0.4, 0, 0.8, 1, 1, 1] };
         else curves[role] = { type: "bezier", points: [base.curve[0], base.curve[1], base.curve[2], base.curve[3] + Math.min(0.85, overshoot * 0.55), 1, 1] };
     });
-    var entryMoves = spatial && (entryStyle === "rise" || entryStyle === "slide");
-    var exitMoves = spatial && (exitStyle === "sink" || exitStyle === "slide");
+    // Preserve legacy recipe IDs in saved settings, but never resolve "fade"
+    // to a dry-fade in ordinary motion. Zoom/shrink retain a short path, too.
+    var entryTravel = !spatial ? 0 : entryStyle === "fade" || entryStyle === "zoom" ? Math.min(6, travel) : travel;
+    var exitTravel = !spatial ? 0 : exitStyle === "fade" || exitStyle === "shrink" ? Math.min(6, travel) : travel;
     return {
         base: baseId, dessert: dessertId, channel: channel,
         enabled: enabled, reduced: reduced, spatial: spatial,
@@ -1612,12 +1614,12 @@ function resolve(settings, channel) {
         follow: spatial ? Math.min(6, travel / 3 * value(settings, "follow") * base.follow * dessert.follow) : 0,
         pressedScale: 1 - stretch,
         entryStyle: entryStyle, exitStyle: exitStyle,
-        entryScale: spatial && entryStyle !== "fade" ? 1 - Math.min(0.24, stretch * (entryStyle === "zoom" ? 2.2 : 0.65)) : 1,
-        exitScale: spatial && exitStyle !== "fade" ? 1 - Math.min(0.24, stretch * (exitStyle === "shrink" ? 2 : 0.4)) : 1,
-        entryX: entryMoves && entryStyle === "slide" ? travel * 1.6 : 0,
-        entryY: entryMoves && entryStyle === "rise" ? travel : 0,
-        exitX: exitMoves && exitStyle === "slide" ? travel * 1.6 : 0,
-        exitY: exitMoves && exitStyle === "sink" ? travel : 0,
+        entryScale: spatial ? 1 - Math.max(0.02, Math.min(0.24, stretch * (entryStyle === "fade" ? 0 : entryStyle === "zoom" ? 2.2 : 0.65))) : 1,
+        exitScale: spatial ? 1 - Math.max(0.02, Math.min(0.24, stretch * (exitStyle === "fade" ? 0 : exitStyle === "shrink" ? 2 : 0.4))) : 1,
+        entryX: entryStyle === "slide" ? entryTravel * 1.6 : 0,
+        entryY: entryStyle !== "slide" ? entryTravel : 0,
+        exitX: exitStyle === "slide" ? exitTravel * 1.6 : 0,
+        exitY: exitStyle !== "slide" ? exitTravel : 0,
         entryOpacity: fade ? 1 - opacity : 1, exitOpacity: fade ? 1 - opacity : 1,
         overshoot: overshoot, damping: damping, curveChoice: choice,
         pressRipple: !economy && channel === "controls" ? value(settings, "pressRipple") : 0,

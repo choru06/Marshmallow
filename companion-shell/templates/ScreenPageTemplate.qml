@@ -72,6 +72,8 @@ FocusScope {
     property bool snappingMotion: false
     // 0 = the body is shown, 1 = the empty state is.
     property real emptyReveal: empty ? 1 : 0
+    // Effects are independently monotone; a spatial spring may reverse.
+    property real effectProgress: empty ? 1 : 0
     readonly property real emptyShown: Math.max(0, Math.min(1, emptyReveal))
     readonly property real swapScale: 0.96
     readonly property real swapTravel: Math.min(Design.travel, motion.travel)
@@ -101,7 +103,15 @@ FocusScope {
             if (!footerArea) return;
             page.snappingMotion = true;
             page.emptyReveal = Qt.binding(() => page.empty ? 1 : 0);
+            page.effectProgress = Qt.binding(() => page.empty ? 1 : 0);
             page.snappingMotion = false;
+        }
+    }
+    Behavior on effectProgress {
+        enabled: !page.snappingMotion && motion.fade && motion.duration("fade") > 0
+        NumberAnimation {
+            duration: motion.duration("fade")
+            easing.bezierCurve: motion.fadeCurve(page.empty)
         }
     }
     Behavior on emptyReveal {
@@ -175,7 +185,7 @@ FocusScope {
                 contentHeight: bodyColumn.implicitHeight
                 visible: page.emptyReveal < 1
                 enabled: !page.empty
-                opacity: motion.fade ? 1 - page.emptyShown : 1
+                opacity: motion.fade ? 1 - page.effectProgress : 1
                 transform: [
                     Scale {
                         origin.x: scroll.width / 2
@@ -199,7 +209,7 @@ FocusScope {
                 implicitHeight: page.customEmptyState ? emptySlot.implicitHeight : builtInEmpty.implicitHeight
                 visible: page.emptyReveal > 0
                 enabled: page.empty
-                opacity: motion.fade ? page.emptyShown : 1
+                opacity: motion.fade ? page.effectProgress : 1
                 transform: [
                     Scale {
                         origin.x: emptyArea.width / 2

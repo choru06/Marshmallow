@@ -87,6 +87,7 @@ Item {
     function finishMotion() {
         snappingMotion = true;
         filterBar.reveal = Qt.binding(() => page.filterShown ? 1 : 0);
+        filterBar.effectProgress = Qt.binding(() => page.filterShown ? 1 : 0);
         slide = Qt.binding(() => page.choosingPair ? 1 : 0);
         pairFade = Qt.binding(() => page.choosingPair ? 1 : 0);
         snappingMotion = false;
@@ -414,9 +415,10 @@ Item {
                 id: filterBar
                 objectName: "windowFilter"
                 property real reveal: page.filterShown ? 1 : 0
+                property real effectProgress: page.filterShown ? 1 : 0
                 // The pill grows from 0.94 while sliding down, on the recipe's
                 // spring; without spatial motion it holds its place and fades.
-                readonly property bool popping: motion.spatial && motion.entryStyle !== "fade"
+                readonly property bool popping: motion.spatial
                 readonly property string role: !popping ? "fade" : page.filterShown ? "enter" : "exit"
                 readonly property real shownAmount: Math.max(0, Math.min(1, reveal))
                 Behavior on reveal {
@@ -427,7 +429,14 @@ Item {
                         easing.bezierCurve: motion.bezierCurve(filterBar.role)
                     }
                 }
-                visible: reveal > 0
+                Behavior on effectProgress {
+                    enabled: motion.fade && !page.snappingMotion
+                    NumberAnimation {
+                        duration: motion.duration("fade")
+                        easing.bezierCurve: motion.fadeCurve(page.filterShown)
+                    }
+                }
+                visible: page.filterShown || reveal > 0 || (motion.fade && effectProgress > 0)
                 clip: true
                 Layout.fillWidth: true
                 // The pill opens downward from the sheet's title, pushing the grid.
@@ -441,7 +450,7 @@ Item {
                     width: Math.min(parent.width, Math.max(200, filterRow.implicitWidth + filterRow.anchors.leftMargin + filterRow.anchors.rightMargin))
                     height: 48
                     radius: 24
-                    opacity: motion.fade ? filterBar.shownAmount : filterBar.reveal > 0 ? 1 : 0
+                    opacity: motion.fade ? filterBar.effectProgress : filterBar.reveal > 0 ? 1 : 0
                     color: page.theme.card
                     border.width: filterField.activeFocus ? 2 : 1
                     border.color: filterField.activeFocus ? page.theme.berry : page.theme.tint

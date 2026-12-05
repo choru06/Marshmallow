@@ -21,6 +21,10 @@ Item {
             sampleState.page = "tools";
             sampleState.toolTab = "units";
             sampleTheme.isDark = false;
+            sampleTheme.motionEnabled = false;
+            sampleTheme.reducedMotion = true;
+            sampleTheme.fades = false;
+            sampleTheme.travel = 0;
             Quickshell.clipboardText = "";
         }
         function create(component, options) {
@@ -365,6 +369,26 @@ Item {
             keyClick(Qt.Key_Down);
             compare(choice.currentValue, "cm");
             tryVerify(() => fullyVisible(choice), 1000, "Choosing a unit with an arrow key resumes tracking");
+        }
+        function test_tabs_use_motion_and_keep_input_when_accessibility_changes() {
+            sampleTheme.motionEnabled = true;
+            sampleTheme.reducedMotion = false;
+            sampleTheme.fades = true;
+            sampleTheme.travel = 12;
+            create(toolsComponent);
+            child("unitAmount").text = "123";
+            const transition = child("toolsTabTransition");
+            sampleState.toolTab = "ratio";
+            tryVerify(() => transition.running);
+            verify(transition.poseScale < 1 && transition.poseY > 0);
+            sampleTheme.reducedMotion = true;
+            tryCompare(transition, "running", false);
+            compare(transition.poseScale, 1);
+            compare(transition.poseY, 0);
+            sampleTheme.motionEnabled = false;
+            sampleState.toolTab = "units";
+            tryCompare(transition, "running", false);
+            compare(child("unitAmount").text, "123");
         }
         function test_tabs_roving_keys_and_inputs_survive_switches() {
             create(toolsComponent);

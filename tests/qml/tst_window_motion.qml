@@ -84,6 +84,25 @@ Item {
             compare(card.offsetY, 0);
             compare(card.visualScale, 1);
         }
+        function test_filter_effect_is_monotone_even_with_a_spring() {
+            theme.applyOptions(theme.normalized({animationsEnabled: true,
+                motionOverrides: {entryStyle: "fade", curve: "spring", elasticity: 2, damping: 0}}));
+            page.openFilter();
+            const filter = findChild(page, "windowFilter");
+            verify(filter !== null);
+            verify(filter.popping, "legacy minimal motion still moves in space");
+            let previous = filter.effectProgress;
+            for (let i = 0; i < 40 && filter.effectProgress < 1; i++) {
+                wait(10);
+                verify(filter.effectProgress >= previous - 0.001);
+                verify(filter.effectProgress <= 1);
+                previous = filter.effectProgress;
+            }
+            tryCompare(filter, "effectProgress", 1);
+            theme.applyOptions(theme.normalized({animationsEnabled: false}));
+            page.clearFilter();
+            tryCompare(filter, "effectProgress", 0);
+        }
         function test_recipe_change_stops_real_entry_and_stays_settled() {
             slowMotion();
             const card = addWindow("e");

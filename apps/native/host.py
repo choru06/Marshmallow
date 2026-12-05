@@ -1,9 +1,11 @@
 """Qt reference host. Shared by the launcher and integration tests."""
 from pathlib import Path
+import json
+import math
 from PySide6.QtCore import QObject, Property, Signal, Slot, QUrl, QTimer
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtQml import QQmlApplicationEngine
-from .core import theme_snapshot
+from PySide6.QtQml import QQmlApplicationEngine, QJSEngine
+from .core import ROOT, theme_snapshot
 from .intents import CalculatorSession, Rejected
 
 
@@ -11,10 +13,55 @@ class AppHost(QObject):
     themeChanged = Signal()
 
     def __init__(self, flavour="Strawberry", dark=False, radius=None, reduced_motion=False,
-                 font_family="Sans Serif"):
+                 font_family="Sans Serif", motion_settings=None):
         super().__init__()
-        self._theme = theme_snapshot(flavour, dark, radius, reduced_motion)
         self._font_family = font_family
+        self._motion_settings = dict(motion_settings or {})
+        # Execute only the shipped resolver, never code from a settings file.
+        self._motion_engine = QJSEngine(self)
+        self._motion_resolver = None
+        try:
+            source = (ROOT / "companion-shell" / "motion.js").read_text(encoding="utf-8")
+            source = source.removeprefix(".pragma library")
+            evaluated = self._motion_engine.evaluate(source, "motion.js")
+            if not evaluated.isError():
+                candidate = self._motion_engine.globalObject().property("resolve")
+                if candidate.isCallable():
+                    self._motion_resolver = candidate
+        except OSError:
+            pass
+        self._theme = self._snapshot(flavour, dark, radius, reduced_motion)
+
+    def _snapshot(self, flavour, dark, radius, reduced_motion):
+        theme = theme_snapshot(flavour, dark, radius, reduced_motion)
+        # A missing/incompatible shared resolver fails to still motion.
+        theme.update(motionSpatial=False, motionAvailable=False, pressedScale=1.0,
+                     pressDepth=0.0, pressMs=0, releaseMs=0,
+                     pressCurve=[0.2, 0, 0.4, 1, 1, 1],
+                     releaseCurve=[1/3, 1, 2/3, 1, 1, 1])
+        if self._motion_resolver is None:
+            return theme
+        settings = dict(self._motion_settings, reducedMotion=reduced_motion)
+        try:
+            # JSON.parse receives a quoted string literal, never user code.
+            payload = json.dumps(settings, allow_nan=False)
+            argument = self._motion_engine.evaluate("JSON.parse(" + json.dumps(payload) + ")")
+            channel = self._motion_engine.evaluate('"controls"')
+            value = self._motion_resolver.call([argument, channel])
+            if value.isError():
+                return theme
+            resolved = value.toVariant()
+            spatial = bool(resolved["spatial"])
+            def duration(role, cap):
+                return min(cap, max(0, math.floor(resolved["durations"][role] / resolved["speed"] + 0.5))) if spatial else 0
+            theme.update(motionAvailable=True, motionSpatial=spatial,
+                         pressedScale=resolved["pressedScale"], pressDepth=resolved["pressDepth"],
+                         pressMs=duration("press", 500), releaseMs=duration("release", 1600),
+                         pressCurve=resolved["curves"]["press"]["points"],
+                         releaseCurve=resolved["curves"]["release"]["points"])
+        except (KeyError, TypeError, ValueError, OverflowError, ZeroDivisionError):
+            pass
+        return theme
 
     @Property("QVariantMap", notify=themeChanged)
     def theme(self):
@@ -23,7 +70,7 @@ class AppHost(QObject):
     @Slot(str, bool, int, bool, result=bool)
     def selectTheme(self, flavour, dark, radius, reduced_motion):
         try:
-            new = theme_snapshot(flavour, dark, radius, reduced_motion)
+            new = self._snapshot(flavour, dark, radius, reduced_motion)
         except (ValueError, KeyError, OSError):
             return False
         if new != self._theme:
