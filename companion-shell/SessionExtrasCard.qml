@@ -169,9 +169,11 @@ Group {
         ToolLabel {
             objectName: "clipboardEmptyState"
             theme: card.theme
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
             visible: card.extras.recordingReady && card.visibleHistory.length === 0
-            text: card.extras.history.length === 0 ? "복사한 텍스트가 여기에 나타납니다."
-                : card.pinnedOnly && !filter.text.trim() ? "고정한 기록이 없습니다." : "검색 결과가 없습니다."
+            text: card.extras.history.length === 0 ? "복사한 텍스트가 여기에 표시됩니다."
+                : card.pinnedOnly && !filter.text.trim() ? "고정한 기록이 없습니다." : "일치하는 기록이 없습니다."
         }
         TouchButton {
             objectName: "clipboardResetFilter"
@@ -203,14 +205,6 @@ Group {
             theme: card.theme
             visible: card.extras.automaticPaste
             text: "이전 창으로 돌아간 것이 확인될 때만 붙여넣습니다."
-        }
-        ToolLabel {
-            objectName: "clipboardEmptyState"
-            theme: card.theme
-            Layout.fillWidth: true
-            visible: card.extras.recordingReady && records.count === 0
-            text: filter.text !== "" ? "일치하는 기록이 없습니다." : "복사한 텍스트가 여기에 표시됩니다."
-            wrapMode: Text.Wrap
         }
         Repeater {
             id: records

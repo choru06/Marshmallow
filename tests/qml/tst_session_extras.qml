@@ -155,6 +155,14 @@ Item {
             search.text = "missing";
             compare(card.visibleHistory.length, 0);
             verify(findChild(card, "clipboardEmptyState").visible);
+            compare(findChild(card, "clipboardEmptyState").text, "일치하는 기록이 없습니다.");
+            // One empty-state message: a second, stale label would hide behind findChild.
+            const emptyStates = [];
+            (function collect(item) {
+                if (item.objectName === "clipboardEmptyState") emptyStates.push(item);
+                for (let i = 0; i < item.children.length; ++i) collect(item.children[i]);
+            })(card);
+            compare(emptyStates.length, 1);
             findChild(card, "clipboardResetFilter").clicked();
             compare(card.visibleHistory.length, 2);
             findChild(card, "clipboardPinnedOnly").clicked();
