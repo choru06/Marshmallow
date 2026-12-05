@@ -1146,6 +1146,9 @@ Item {
                 visible: controls.wifi !== null || controls.bluetooth !== null || controls.dnd !== null || controls.sound !== null || !!controls.stateModel.notify
                 readonly property bool wideRadios: width >= 360
                 columns: width >= 240 ? 2 : 1
+                // Radios sharing a row get equal columns. Otherwise, with Do not
+                // disturb below, Wi-Fi took the row and pushed Bluetooth out of the panel.
+                uniformCellWidths: wideRadios
                 columnSpacing: 8
                 rowSpacing: 6
                 RadioTile {

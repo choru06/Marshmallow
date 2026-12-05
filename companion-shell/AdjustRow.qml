@@ -18,7 +18,10 @@ Item {
 
     Layout.fillWidth: true
     readonly property bool stacked: width < 360 || titleText.implicitWidth > 78 || valueText.implicitWidth > 46
-    implicitHeight: stacked ? 82 : 60
+    // Stacked, the title sits above the slider with room from the card edge
+    // or the hairline of the row above.
+    readonly property int stackedTopPadding: 12
+    implicitHeight: stacked ? Math.max(82, stackedTopPadding + Math.ceil(titleText.implicitHeight) + 48 + 4) : 60
     opacity: enabled ? 1 : 0.48
     property bool syncingValue: false
     onValueChanged: reconcile()
@@ -48,9 +51,12 @@ Item {
         anchors.fill: parent
         anchors.leftMargin: 16
         anchors.rightMargin: 16
+        anchors.topMargin: row.stacked ? row.stackedTopPadding : 0
+        anchors.bottomMargin: row.stacked ? 4 : 0
         columnSpacing: 14
         Text {
             id: titleText
+            objectName: row.keyName + "Title"
             Layout.row: 0
             Layout.column: 0
             Layout.fillWidth: row.stacked

@@ -64,6 +64,9 @@ Item {
         property var targetScreen: output
         property var theme: popupTheme
         property var notify: center
+        // ScreenShell.islandRowBottom / islandBottom: 0 unless the island has its own row.
+        property real islandRowBottom: 0
+        property real islandBottom: 0
     }
     Component {
         id: noteComponent
@@ -96,6 +99,8 @@ Item {
             failOnWarning(/.?/);
             output.width = 360;
             output.height = 480;
+            scene.islandRowBottom = 0;
+            scene.islandBottom = 0;
             popupTheme.motionEnabled = true;
             popupTheme.reducedMotion = false;
             popupTheme.touchGesturesEnabled = true;
@@ -187,6 +192,26 @@ Item {
                 verify(button.width >= 48 && button.height >= 48);
                 verify(position.x >= 0 && position.x + button.width <= stack.width);
             }
+        }
+        function test_popups_start_below_the_islands_own_row() {
+            output.width = 800;
+            output.height = 1280;
+            make(1);
+            const plainTop = stack.y + card(0).mapToItem(stack.contentItem, 0, 0).y;
+            scene.islandRowBottom = 114;
+            tryVerify(() => stack.y + card(0).mapToItem(stack.contentItem, 0, 0).y >= 114,
+                      1000, "the newest popup is not hidden behind the folded island");
+            verify(plainTop < 114, "the clearance is what moved it");
+            // The open island reaches further down; popups move below it.
+            scene.islandBottom = 300;
+            tryVerify(() => stack.y + card(0).mapToItem(stack.contentItem, 0, 0).y >= 300,
+                      1000, "the newest popup is not hidden behind the open island");
+            // A short output still keeps the stack and its last action on screen.
+            output.width = 640;
+            output.height = 240;
+            tryVerify(() => stack.y + stack.height <= output.height);
+            tryVerify(() => stack.inputRegion.y + stack.inputRegion.height <= stack.height);
+            assertInputBounds();
         }
         function test_four_popups_fit_a_short_landscape_output() {
             output.width = 640;

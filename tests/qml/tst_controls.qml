@@ -302,6 +302,25 @@ Item {
             verify(wifiSettings.visible && bluetoothSettings.visible);
             verify(!settings.visible);
         }
+        function test_connected_radios_share_the_row_evenly() {
+            // A long network name must not push Bluetooth past the panel edge.
+            scene.device = {wifi: {enabled: true, name: "U+Net4830", state: "connected"}, dnd: {enabled: false},
+                            bluetooth: {enabled: true}};
+            scene.modules = ["kcm_networkmanagement", "kcm_bluetooth"];
+            for (const width of [360, 392, 400, 404, 410, 420, 440, 480]) {
+                controls.width = width;
+                wait(20);
+                const wifi = button("wifiToggle");
+                const bluetooth = button("bluetoothToggle");
+                const bluetoothSettings = button("bluetoothSettings");
+                verify(bluetooth.mapToItem(controls, 0, 0).x >= wifi.mapToItem(controls, wifi.width, 0).x,
+                       "Bluetooth stays beside Wi-Fi at " + width);
+                verify(bluetoothSettings.mapToItem(controls, bluetoothSettings.width, 0).x <= width + 1,
+                       "Bluetooth stays inside the panel at " + width);
+                verify(Math.abs(wifi.width - bluetooth.width) <= 2,
+                       "both radios get the same width at " + width + ": " + wifi.width + " vs " + bluetooth.width);
+            }
+        }
         function test_wifi_status_names_each_state() {
             const cases = [
                 [{enabled: true, name: "", state: "connecting"}, "연결 중…", true],

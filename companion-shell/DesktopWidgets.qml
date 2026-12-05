@@ -26,7 +26,8 @@ PanelWindow {
     anchors.bottom: bottomSide
     anchors.left: !rightSide
     anchors.right: rightSide
-    margins.top: 64
+    // Below the top bar, and below the island's own row on a narrow output.
+    margins.top: Math.max(64, Math.ceil(Number(shell.islandRowBottom) || 0) - pad)
     margins.bottom: 88
     margins.left: 8
     margins.right: 8

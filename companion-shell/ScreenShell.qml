@@ -309,7 +309,7 @@ Scope {
                 // The action opens the guide directly, without finding the clock first.
                 scene.islandNoticeAction = {kind: "start-hint", label: "쓰는 법", name: "startHintGuide",
                                             run: () => scene.openPage("tips")};
-                scene.islandNotice = "오른쪽 위 시계 → 처음 쓰는 법에서 시작해 보세요";
+                scene.islandNotice = "처음이라면 여기서 시작하세요";
                 firstNotice.restart();
             }
         }
@@ -1658,6 +1658,15 @@ Scope {
         ime: scene.sessionExtras ? scene.sessionExtras.ime : null
         ownerOutput: scene.imeOutput
     }
+    // On a narrow output the island takes a row of its own under the chips.
+    // Desktop cards and notification popups start below that row instead of
+    // under the folded pill. It only moves when the output or chips change.
+    readonly property real islandRowBottom: islandWindow.separateRow
+        ? islandWindow.margins.top + island.compactHeight + 8 : 0
+    // Popups also stay clear of the island while it is open in that row, so a
+    // new notification is never hidden behind it.
+    readonly property real islandBottom: islandWindow.separateRow && island.active
+        ? Math.max(islandRowBottom, islandWindow.margins.top + island.targetHeight + 8) : islandRowBottom
     // Centre: the island for a timer, music, or a level that just changed.
     PanelWindow {
         id: islandWindow

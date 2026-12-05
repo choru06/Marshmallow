@@ -806,15 +806,24 @@ Item {
                     }
                 }
             }
+            // The mascot and its message are centred as one block. When the
+            // sheet is too short for both, only the message stays.
             Mascot {
-                visible: list.count === 0 && page.stateModel.windowMessage !== "" && !page.filtering
+                id: emptyMascot
+                objectName: "windowEmptyMascot"
+                readonly property int gap: 12
+                readonly property bool fits: parent.height >= height + gap + emptyMessage.height
+                visible: fits && list.count === 0 && page.stateModel.windowMessage !== "" && !page.filtering
                 anchors.horizontalCenter: parent.horizontalCenter
-                y: Math.max(0, parent.height / 2 - height - 22)
+                y: Math.round((parent.height - height - gap - emptyMessage.height) / 2)
                 theme: page.theme
             }
             Text {
+                id: emptyMessage
+                objectName: "windowEmptyMessage"
                 anchors.horizontalCenter: parent.horizontalCenter
-                y: parent.height / 2 + 2
+                y: emptyMascot.visible ? emptyMascot.y + emptyMascot.height + emptyMascot.gap
+                                       : Math.max(0, Math.round((parent.height - height) / 2))
                 width: Math.max(0, parent.width - 20)
                 horizontalAlignment: Text.AlignHCenter
                 visible: list.count === 0

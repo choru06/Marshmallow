@@ -121,6 +121,21 @@ Item {
             tryCompare(adjust, "value", 0.5);
         }
 
+        function test_stacked_adjust_row_keeps_its_title_off_the_edge() {
+            // Narrow rows put the title above the slider. The title must not
+            // touch the top of the card or the hairline of the row above.
+            adjust.width = 300;
+            wait(20);
+            verify(adjust.stacked);
+            const title = findChild(adjust, "speedTitle");
+            const slider = findChild(adjust, "speedSlider");
+            verify(title.mapToItem(adjust, 0, 0).y >= 8, "title top " + title.mapToItem(adjust, 0, 0).y);
+            verify(slider.mapToItem(adjust, 0, slider.height).y <= adjust.height + 0.5, "slider stays in the row");
+            verify(slider.height >= 48);
+            adjust.width = 400;
+            wait(20);
+            verify(!adjust.stacked);
+        }
         function test_adjust_row_programmatic_updates_are_not_user_writes() {
             settled.clear();
             const slider = findChild(adjust, "speedSlider");

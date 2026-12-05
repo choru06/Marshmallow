@@ -267,6 +267,27 @@ Item {
             windowState.standaloneWindowCapabilities = ["window-focus"];
             tryCompare(part("windowWorkspaceRow"),"visible",false);
         }
+        function test_empty_state_mascot_never_covers_its_message() {
+            windowState.windowMessage = "열린 창이 없습니다.";
+            for (const height of [440, 300, 240, 210, 190]) {
+                root.height = height;
+                open([]);
+                const mascot = part("windowEmptyMascot");
+                const message = part("windowEmptyMessage");
+                verify(message.visible);
+                if (mascot.visible) {
+                    const bottom = mascot.mapToItem(page, 0, mascot.height).y;
+                    const top = message.mapToItem(page, 0, 0).y;
+                    verify(bottom <= top, "mascot ends above the message at " + height + ": " + bottom + " > " + top);
+                }
+                const area = message.parent;
+                verify(message.y >= 0 && message.y + message.height <= area.height + 1, "message stays inside at " + height);
+                page.destroy();
+                page = null;
+                wait(0);
+            }
+            windowState.windowMessage = "";
+        }
         function test_a_row_can_say_it_is_active() {
             const rows = [windowRow("a"), windowRow("b")];
             rows[1].active = true;

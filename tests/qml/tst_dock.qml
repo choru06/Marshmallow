@@ -198,7 +198,7 @@ Item {
         }
         function test_opening_a_page_retires_the_first_start_hint() {
             testTheme.startHintShown = false;
-            scene.islandNotice = "오른쪽 위 시계 → 처음 쓰는 법에서 시작해 보세요";
+            scene.islandNotice = "처음이라면 여기서 시작하세요";
             scene.firstNoticeTimer.restart();
             scene.openPage("controls");
             compare(scene.islandNotice, "");

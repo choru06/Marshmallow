@@ -46,7 +46,11 @@ PanelWindow {
     visible: notes.length > 0
     anchors.top: true
     anchors.right: true
-    margins.top: Math.min(56, Math.max(edgeMargin, shell.targetScreen.height - 48 - 2 * pad - edgeMargin))
+    // Under the status chip, and below the island's own row on a narrow output,
+    // folded or open, so a new popup is never hidden behind it.
+    readonly property real topClearance: Math.max(56, Math.ceil(Math.max(Number(shell.islandRowBottom) || 0,
+                                                                         Number(shell.islandBottom) || 0)) - pad)
+    margins.top: Math.min(topClearance, Math.max(edgeMargin, shell.targetScreen.height - 48 - 2 * pad - edgeMargin))
     margins.right: edgeMargin
     // Shadow space belongs to the native window's budget, not outside it.
     implicitWidth: Math.max(2 * pad + 1, Math.min(380 + 2 * pad, availableWidth))
