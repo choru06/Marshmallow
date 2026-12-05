@@ -87,7 +87,7 @@ Item {
         function test_filter_effect_is_monotone_even_with_a_spring() {
             theme.applyOptions(theme.normalized({animationsEnabled: true,
                 motionOverrides: {entryStyle: "fade", curve: "spring", elasticity: 2, damping: 0}}));
-            page.filterShown = true;
+            page.openFilter();
             const filter = findChild(page, "windowFilter");
             verify(filter !== null);
             verify(filter.popping, "legacy minimal motion still moves in space");
@@ -100,7 +100,7 @@ Item {
             }
             tryCompare(filter, "effectProgress", 1);
             theme.applyOptions(theme.normalized({animationsEnabled: false}));
-            page.filterShown = false;
+            page.clearFilter();
             tryCompare(filter, "effectProgress", 0);
         }
         function test_recipe_change_stops_real_entry_and_stays_settled() {
