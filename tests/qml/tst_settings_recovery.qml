@@ -308,6 +308,8 @@ Item {
             compare(findChild(memo, "memoStatus").text, "저장됨");
             compare(JSON.parse(TestFileStore.files[path]).memo, "첫 초안과 새 내용");
             TestFileStore.deferWrites = false;
+            memo.destroy();
+            wait(0);
         }
 
         function test_memo_newer_text_survives_an_older_failed_write_and_reopen() {
@@ -339,6 +341,8 @@ Item {
             compare(note.text, "최신 초안");
             tryCompare(theme, "memo", "최신 초안", 3000);
             compare(theme.memoDraft, null);
+            memo.destroy();
+            wait(0);
         }
 
         function test_memo_can_return_to_saved_text_while_older_write_is_pending() {
@@ -361,6 +365,8 @@ Item {
             compare(theme.memoDraft, null);
             compare(JSON.parse(TestFileStore.files[path]).memo, "소중한 메모");
             TestFileStore.deferWrites = false;
+            memo.destroy();
+            wait(0);
         }
 
         function test_unrelated_write_failure_does_not_report_a_memo_failure() {
@@ -377,6 +383,8 @@ Item {
             compare(theme.memoDraft, null);
             TestFileStore.failWrites = false;
             TestFileStore.deferWrites = false;
+            memo.destroy();
+            wait(0);
         }
 
         function test_memo_closed_before_its_write_fails_is_kept() {
