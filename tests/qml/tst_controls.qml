@@ -737,6 +737,35 @@ Item {
             compare(scene.actions[scene.actions.length - 1], {action: "wifi-connect", value: "Saved"});
             compare(scene.secureJoins.length, joins);
         }
+        function test_same_name_different_security_does_not_join_saved_profile_by_name() {
+            const personal = {name: "Campus", bssid: "00:11:22:33:44:66", signal: 50, open: false, security: "personal", active: false};
+            const enterprise = {name: "Campus", bssid: "00:11:22:33:44:77", signal: 95, open: false, security: "enterprise", active: false};
+            scene.standaloneMode = true;
+            scene.wifiSecureJoinReady = true;
+            scene.device = {wifi: {enabled: true, name: "", state: "disconnected"}, wifiList: [{name: "Campus", active: false}]};
+            activate("wifiSettings");
+            scanNearby([enterprise, personal]);
+            const first = button("wifiNearby_" + enterprise.bssid);
+            const second = button("wifiNearby_" + personal.bssid);
+            verify(first.status.includes("보안 방식 확인 필요"));
+            verify(second.status.includes("보안 방식 확인 필요"));
+            const before = scene.actions.length;
+            activate("wifiNearby_" + enterprise.bssid);
+            compare(scene.actions.length, before);
+            verify(!findChild(controls, "wifiSecureJoinForm").visible);
+            verify(findChild(controls, "wifiNearbyMessage").text.includes("저장된 네트워크 목록"));
+            activate("wifiNearby_" + personal.bssid);
+            compare(scene.actions.length, before);
+            compare(scene.secureJoins.length, 0);
+            // Without a saved profile the distinct personal row still allows
+            // its explicit BSSID-bound password form; enterprise does not.
+            scene.device = {wifi: {enabled: true, name: "", state: "disconnected"}, wifiList: []};
+            activate("wifiNearby_" + enterprise.bssid);
+            verify(!findChild(controls, "wifiSecureJoinForm").visible);
+            activate("wifiNearby_" + personal.bssid);
+            tryVerify(() => findChild(controls, "wifiSecureJoinForm").visible);
+            compare(controls.secureJoinTarget.bssid, personal.bssid);
+        }
         function test_secured_wifi_form_closes_with_the_drawer() {
             const home = {name: "Home", bssid: "00:11:22:33:44:66", signal: 81, open: false, security: "personal", active: false};
             scene.standaloneMode = true;
