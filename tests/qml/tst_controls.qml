@@ -569,6 +569,32 @@ Item {
             verify(findChild(controls, "wifiNearbyMessage").text.includes("다시 시도"));
             verify(findChild(controls, "wifiNearby_" + row.bssid) === null);
         }
+        function test_bluetooth_battery_is_optional_and_does_not_change_actions() {
+            const address = "00:11:22:AA:BB:CC";
+            const name = "btDevice_" + address;
+            function update(connected, level) {
+                const device = {address: address, name: "헤드폰", connected: connected};
+                if (level !== undefined) device.batteryPercent = level;
+                scene.device = {wifi: {enabled: false, name: ""}, bluetooth: {enabled: true}, btDevices: [device]};
+            }
+            update(true, 64);
+            activate("bluetoothSettings");
+            tryVerify(() => findChild(controls, name) !== null);
+            compare(button(name).detail, "배터리 64%");
+            compare(button(name).status, "연결됨");
+            compare(button(name).Accessible.description, "연결됨, 배터리 64%");
+            update(true, 0);
+            tryCompare(button(name), "detail", "배터리 0%");
+            update(true, 101);
+            tryCompare(button(name), "detail", "");
+            update(true, undefined);
+            tryCompare(button(name), "detail", "");
+            update(false, 64);
+            tryCompare(button(name), "detail", "");
+            compare(button(name).status, "연결");
+            activate(name);
+            compare(scene.actions[scene.actions.length - 1], {action: "bt-connect", value: address});
+        }
         function test_cached_radio_rows_switch_devices_and_close_with_controls() {
             const address = "00:11:22:AA:BB:CC";
             scene.device = {

@@ -181,6 +181,22 @@ test("malformed known device records clear only that service", () => {
 });
 
 
+test("optional Bluetooth battery readings never invalidate a paired device or show a disconnected reading", () => {
+    const cases = [{"connected":true,"level":0,"expected":0},{"connected":true,"level":100,"expected":100},{"connected":true,"level":61,"expected":61},{"connected":false,"level":61,"expected":null},{"connected":true,"level":101,"expected":null},{"connected":true,"level":-1,"expected":null},{"connected":true,"level":1.5,"expected":null},{"connected":true,"level":"61","expected":null},{"connected":true,"level":null,"expected":null},{"connected":true,"expected":null}];
+    for (const entry of cases) {
+        const row = {address: "AA:BB:CC:DD:EE:FF", name: "headset", connected: entry.connected};
+        if ("level" in entry) row.batteryPercent = entry.level;
+        const record = {version:1,kind:"device",service:"bluetooth",ok:true,
+            value:{bluetooth:{enabled:true},btDevices:[row]}};
+        const result = context.decodeDevice(record).value.btDevices[0];
+        assert.equal(result.address, row.address);
+        assert.equal(result.connected, row.connected);
+        assert.equal(context.bluetoothBatteryPercent(row), entry.expected);
+        assert.equal(result.batteryPercent ?? null, entry.expected);
+        if (entry.expected === null) assert.equal("batteryPercent" in result, false);
+    }
+});
+
 test("connection epochs are bounded integers and preserved in decoded snapshots", () => {
     assert.equal(decode({...base,windows:[row],sessionEpoch:1}).sessionEpoch,1);
     assert.equal(decode({...base,windows:[row]}).sessionEpoch,0);
