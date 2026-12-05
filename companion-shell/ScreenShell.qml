@@ -2300,7 +2300,6 @@ Scope {
                 dockReboundMotion.stop();
                 dock.restingSwipeOffset = 0;
                 dock.swipeStartOffset = 0;
-                bubble.pop = Qt.binding(() => bubble.popTarget);
                 dock.snappingMotion = false;
             }
         }
@@ -2377,6 +2376,21 @@ Scope {
         }
         onPreviewRowsChanged: syncPreview()
         readonly property bool bubbleShown: bubbleText !== "" && scene.dockShown
+        // The bubble's visual lifetime is independent of its logical content:
+        // hideBubble clears window identities immediately, including capture.
+        MotionTransition {
+            id: bubblePose
+            objectName: "dockBubbleTransition"
+            visible: false
+            style: dockMotion
+            presentationActive: dock.bubbleShown
+            animateOnCompleted: false
+            entryX: 0
+            entryY: dockMotion.spatial ? Math.min(10, dockMotion.travel) : 0
+            entryScale: dockMotion.spatial ? Math.max(0.9, Math.min(0.97, dockMotion.entryScale)) : 1
+            onPresentationActiveChanged: if (presentationActive && initialized) replayContinuous()
+        }
+        onBubbleMenuChanged: if (bubbleShown && bubblePose && bubblePose.initialized) bubblePose.replayContinuous()
         function showBubble(text, item, row, menu) {
             bubbleRest.stop();
             previewDwell.stop();
@@ -2453,6 +2467,7 @@ Scope {
         ListModel { id: pinnedRows }
         readonly property var entryByKey: ({})
         property int entryVersion: 0
+        property bool pinnedReady: false
         function rowFor(key, running, pinnedApp, version) {
             return {entry: entryByKey[key] || null, pinned: pinnedApp === true, running: running || ""};
         }
@@ -2479,6 +2494,7 @@ Scope {
                                             {running: row.running || "", isPinned: row.pinned === true});
             }
             ListSync.syncKeyed(pinnedRows, "appKey", keys, values);
+            pinnedReady = true;
             overflowCount = overflow;
             for (const key of Object.keys(entryByKey)) if (!keys.includes(key)) delete entryByKey[key];
             if (bubbleRow && bubbleRow.entry) {
@@ -2572,10 +2588,13 @@ Scope {
         color: "transparent"
         mask: Region {
             Region {
-                x: Math.round(bubble.x); y: Math.round(bubble.y)
-                width: dock.bubbleShown && dock.bubbleMenu ? bubble.width : 0
-                height: dock.bubbleShown && dock.bubbleMenu ? bubble.height : 0
-                radius: bubble.radius
+                // The bubble scales around its lower centre. The native
+                // input region follows the same bounded paint pose.
+                x: Math.round(bubble.x + bubble.width * (1 - bubble.scale) / 2)
+                y: Math.round(bubble.y + bubble.height * (1 - bubble.scale) + bubble.paintLift)
+                width: dock.bubbleShown && dock.bubbleMenu ? Math.round(bubble.width * bubble.scale) : 0
+                height: dock.bubbleShown && dock.bubbleMenu ? Math.round(bubble.height * bubble.scale) : 0
+                radius: Math.round(bubble.radius * bubble.scale)
             }
             Region {
                 id: dockHit
@@ -2797,6 +2816,18 @@ Scope {
                                 readonly property real indicatorWidth: windowCount >= 2 ? 6 : windowCount === 1 ? (frontApp ? 22 : 14) : 4
                                 readonly property bool launchPending: !!scene.pendingLaunchAnchor
                                     && scene.pendingLaunchAnchor.id===Motion.launchAnchorId(row.entry.id)
+                                readonly property bool entering: iconArrival.running
+                                MotionTransition {
+                                    id: iconArrival
+                                    objectName: "dockIconEntry-" + pinned.appKey
+                                    visible: false
+                                    style: dockMotion
+                                    presentationActive: scene.dockShown
+                                    animateOnCompleted: dock.pinnedReady && scene.dockShown
+                                    entryX: 0
+                                    entryY: dockMotion.spatial ? Math.min(6, dockMotion.travel) : 0
+                                    entryScale: dockMotion.spatial ? 0.94 : 1
+                                }
                                 Layout.preferredWidth: dock.buttonSize
                                 Layout.preferredHeight: dock.buttonSize
                                 padding: 0
@@ -2856,7 +2887,15 @@ Scope {
                                     curve: 18
                                 }
                                 contentItem: Item {
-                                    transform: Translate { x: pinnedFace.contentOffsetX; y: pinnedFace.contentOffset }
+                                    // Entry affects only paint; the 48/56px
+                                    // button and its launch anchor stay fixed.
+                                    scale: dockMotion.spatial ? Math.min(1, Math.max(0.9, iconArrival.poseScale)) : 1
+                                    opacity: dockMotion.fade ? iconArrival.fadeAmount : 1
+                                    transform: Translate {
+                                        x: pinnedFace.contentOffsetX
+                                        y: pinnedFace.contentOffset + (dockMotion.spatial
+                                            ? Math.max(0, Math.min(3, iconArrival.poseY)) : 0)
+                                    }
                                     Image {
                                         id: pinnedImage
                                         objectName: "pinnedImage-" + pinned.row.entry.id
@@ -2915,7 +2954,7 @@ Scope {
                                             function onSignatureChanged() {
                                                 runningIndicator.snappingMotion = true;
                                                 runningIndicator.width = Qt.binding(() => pinned.indicatorWidth);
-                                                runningIndicator.opacity = Qt.binding(() => pinned.row.running !== "" ? 1 : 0);
+                                                runningIndicator.opacity = Qt.binding(() => pinned.row.running !== "" ? 1 : pinned.launchPending ? 0.55 : 0);
                                                 runningIndicator.snappingMotion = false;
                                             }
                                         }
@@ -3040,15 +3079,12 @@ Scope {
             color: scene.theme.isDark ? scene.theme.card : scene.theme.ink
             // The label or menu pops up out of its icon: it grows from its
             // lower edge and rises into place, on the dock's own motion recipe.
-            readonly property real popTarget: dock.bubbleShown || !dockMotion.spatial ? 1 : 0
-            property real pop: popTarget
-            scale: 0.9 + 0.1 * pop
+            readonly property real pop: dockMotion.spatial ? Math.max(0, Math.min(1, bubblePose.reveal)) : 1
+            readonly property real paintLift: dockMotion.spatial ? Math.max(0, Math.min(10, bubblePose.poseY)) : 0
+            scale: dockMotion.spatial ? Math.max(0.9, Math.min(1, bubblePose.poseScale)) : 1
+            opacity: dockMotion.fade ? bubblePose.fadeAmount : 1
             transformOrigin: Item.Bottom
-            transform: Translate { y: (1 - bubble.pop) * Math.min(12, dockMotion.travel) }
-            Behavior on pop {
-                enabled: dockMotion.spatial && !dock.snappingMotion
-                NumberAnimation { id: bubbleMotion; duration: dockMotion.duration("enter"); easing.type: dockMotion.easing("enter"); easing.bezierCurve: dockMotion.bezierCurve("enter"); easing.overshoot: dockMotion.overshoot }
-            }
+            transform: Translate { y: bubble.paintLift }
             HoverHandler {
                 id: bubbleHover
                 acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
@@ -3131,6 +3167,22 @@ Scope {
                                 height: previewStrip.height
                                 radius: 14
                                 color: scene.theme.card
+                                objectName: "dockWindowCard-" + windowKey
+                                readonly property bool entering: previewArrival.running
+                                // The preview's descriptive header moves, but
+                                // the open/close buttons keep their full hit slots.
+                                opacity: dockMotion.fade ? previewArrival.fadeAmount : 1
+                                MotionTransition {
+                                    id: previewArrival
+                                    objectName: "dockWindowEntry-" + windowCard.windowKey
+                                    visible: false
+                                    style: dockMotion
+                                    presentationActive: dock.bubbleShown && dock.bubbleMenu
+                                    animateOnCompleted: presentationActive
+                                    entryX: 0
+                                    entryY: dockMotion.spatial ? Math.min(8, dockMotion.travel) : 0
+                                    entryScale: dockMotion.spatial ? 0.94 : 1
+                                }
                                 ColumnLayout {
                                     anchors.fill: parent
                                     anchors.margins: 6
@@ -3149,7 +3201,14 @@ Scope {
                                         onLoaded: if (item) item.windowId = windowCard.windowKey
                                     }
                                     RowLayout {
+                                        id: previewHeader
+                                        objectName: "dockWindowHeader-" + windowCard.windowKey
                                         Layout.fillWidth: true
+                                        scale: dockMotion.spatial ? Math.max(0.94, Math.min(1, previewArrival.poseScale)) : 1
+                                        transform: Translate {
+                                            y: dockMotion.spatial ? Math.max(0, Math.min(previewHeader.height * (1 - previewHeader.scale) / 2,
+                                                previewArrival.poseY)) : 0
+                                        }
                                         Image {
                                             Layout.preferredWidth: 24
                                             Layout.preferredHeight: 24

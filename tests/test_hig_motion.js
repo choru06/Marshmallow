@@ -219,3 +219,16 @@ test("control disclosures settle offscreen and new widgets enter only after init
     assert.match(widgets, /y: card\.offsetY \+ card\.entryOffsetY/);
     assert.match(widgets, /Math\.max\(-y - offsetY, Math\.min/);
 });
+
+test("dock entries and window previews keep stable identity and share presentation motion", () => {
+    const qml = name => fs.readFileSync(path.join(__dirname, "../companion-shell", name), "utf8");
+    const dock = qml("ScreenShell.qml");
+    assert.match(dock, /id: bubblePose\s+objectName: "dockBubbleTransition"/);
+    assert.doesNotMatch(dock, /Behavior on pop\s*\{/);
+    assert.match(dock, /bubble\.height \* \(1 - bubble\.scale\) \+ bubble\.paintLift/);
+    assert.match(dock, /id: iconArrival[\s\S]*?animateOnCompleted: dock\.pinnedReady && scene\.dockShown/);
+    assert.match(dock, /ListSync\.syncKeyed\(pinnedRows, "appKey"/);
+    assert.match(dock, /id: previewArrival[\s\S]*?presentationActive: dock\.bubbleShown && dock\.bubbleMenu/);
+    assert.match(dock, /ListSync\.syncKeyed\(windowCardRows, "windowKey"/);
+    assert.match(dock, /runningIndicator\.opacity = Qt\.binding\(\(\) => pinned\.row\.running !== "" \? 1 : pinned\.launchPending \? 0\.55 : 0\)/);
+});
