@@ -21,7 +21,9 @@ PORTAL_PATH = "/org/freedesktop/portal/desktop"
 BUS = "org.freedesktop.DBus"
 BUS_PATH = "/org/freedesktop/DBus"
 INTERFACES = ("ScreenCast", "Screenshot", "FileChooser", "GlobalShortcuts")
-NAMES = {"portal": PORTAL, "fcitx5": "org.fcitx.Fcitx5", "screensaver": "org.freedesktop.ScreenSaver"}
+NAMES = {"portal": PORTAL, "fcitx5": "org.fcitx.Fcitx5", "screensaver": "org.freedesktop.ScreenSaver",
+         "notifications": "org.freedesktop.Notifications", "tray": "org.kde.StatusNotifierWatcher",
+         "impanel": "org.kde.impanel"}
 
 
 QUERY_DEADLINE = ContextVar("diagnostics_deadline", default=None)
@@ -66,6 +68,36 @@ def get_owner(name):
     except (OSError, ValueError, subprocess.SubprocessError):
         pass
     return None
+
+
+def ownership(name, owner):
+    if owner is False:
+        return "unavailable"
+    if not isinstance(owner, str):
+        return "unknown"
+    try:
+        pid = scalar(query(["call", BUS, BUS_PATH, BUS, "GetConnectionUnixProcessID", "s", owner]), "u")
+        if type(pid) is not int or pid <= 0:
+            return "unknown"
+        proc = Path("/proc") / str(pid)
+        if name == "fcitx5":
+            expected = (proc / "exe").resolve(strict=True).name == "fcitx5"
+        elif name == "impanel":
+            expected = False
+            if (proc / "exe").resolve(strict=True).name.startswith("python"):
+                args = (proc / "cmdline").read_bytes().split(b"\0")
+                helper = os.fsencode(Path(__file__).resolve().parents[1] / "kimpanel_bridge.py")
+                expected = helper in args[1:3]
+        else:
+            # Controls launches this diagnostic directly from its shell process.
+            exe = (proc / "exe").resolve(strict=True).name
+            expected = exe in ("qs", "quickshell") and pid == os.getppid()
+            if exe in ("qs", "quickshell") and not expected:
+                args = (proc / "cmdline").read_bytes().split(b"\0")
+                expected = os.fsencode(Path(__file__).resolve().parents[1] / "shell.qml") in args
+        return "ready" if expected else "external-owner"
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return "unknown"
 
 
 def portal_versions(owner):
@@ -179,6 +211,7 @@ def collect():
         ime["XMODIFIERS"] = xmod[4:]
     return {"schema": 1, "backend": backend, "waylandSocket": wayland,
             "pipewireSocket": socket_present(runtime / "pipewire-0"),
+            "ownership": {name: ownership(name, owners[name]) for name in ("notifications", "tray", "impanel", "fcitx5")},
             "services": states, "managedSession": managed_state(), "portalVersions": portal_versions(owners["portal"]),
             "tools": tools, "imeEnvironment": ime,
             "inputMethods": input_method_details(owners["fcitx5"]),

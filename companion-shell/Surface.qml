@@ -5,6 +5,7 @@ import QtQuick.Layouts
 import Quickshell
 import "motion.js" as Motion
 import "gesture.js" as Gesture
+import "standalone" as StandaloneUi
 
 FocusScope {
     id: view
@@ -34,8 +35,9 @@ FocusScope {
     readonly property bool full: shown === "apps"
     readonly property bool quick: shown === "controls" || wide || shown === "notifications" || shown === "memo" || shown === "tasks" || shown === "tips" || shown === "capture"
     readonly property bool sub: wide || shown === "notifications" || shown === "memo" || shown === "tasks" || shown === "tips" || shown === "capture"
-    readonly property bool wide: shown === "appearance" || shown === "motion" || shown === "app-lab" || shown === "weather" || shown === "tools" || shown === "remote"
-    readonly property string backPage: shown === "motion" ? "appearance" : "controls"
+    readonly property bool wide: shown === "appearance" || shown === "motion" || shown === "app-lab" || shown === "weather" || shown === "wallpaper" || shown === "tools" || shown === "remote"
+    // The standalone wallpaper page opens from, and returns to, the weather page.
+    readonly property string backPage: shown === "motion" ? "appearance" : shown === "wallpaper" ? "weather" : "controls"
     // Where the sheet was opened from. "lead" (the app chip at the top left)
     // grows a regular sheet from that corner instead of the dock at the bottom.
     // Full-screen and status-chip (quick) sheets keep their own places.
@@ -99,8 +101,12 @@ FocusScope {
         objectName: "sheetMotionTransition"
         style: motion
         shown: !view.closing
-        entryY: motion.entryY * (view.full ? 1.25 : 1) * (view.fromTop ? -1 : 1)
-        exitY: motion.exitY * (view.full ? 1.25 : 1) * (view.fromTop ? -1 : 1)
+        // A downward pull on a top chip owns the sheet's progress until release.
+        tracking: view.pullTracking
+        trackProgress: view.pullTracking ? Math.max(0, Math.min(1, Number(view.stateModel.pullProgress) || 0)) : 0
+        trackVelocity: view.pullTracking ? Number(view.stateModel.pullVelocity) || 0 : 0
+        entryY: view.fromTop ? -view.topDrop : motion.entryY * (view.full ? 1.25 : 1)
+        exitY: view.fromTop ? -view.topDrop : motion.exitY * (view.full ? 1.25 : 1)
         entryScale: view.full ? 1 : view.anchoredScale(motion.entryScale)
         exitScale: view.full ? 1 : view.anchoredScale(motion.exitScale)
         measurePaintVelocity: !!panelShadow.item && panelShadow.item.gpuTrailAvailable
@@ -110,6 +116,13 @@ FocusScope {
     // 0.96 from the app chip at the top left, 0.97 from the status chips at
     // the top right. The recipe still decides whether there is any scale at
     // all; a fade-only or reduced recipe keeps 1. Dock sheets rise as the recipe says.
+    // Sheets hanging from the top drop down from above and lift back up: a
+    // clear vertical travel (72-120px, scaled by the recipe), whatever the
+    // recipe's own entry style. Reduced or still motion keeps them in place.
+    readonly property real topDrop: !motion.spatial || !(motion.travel > 0) ? 0
+        : Math.round(Math.max(72, Math.min(120, motion.travel * 1.6)))
+    readonly property bool pullTracking: stateModel.pullActive === true && stateModel.pullPage === shown
+    readonly property real transitionFade: sheetTransition.fadeAmount
     function anchoredScale(recipe) {
         if (!(recipe < 1)) return recipe;
         return leading ? 0.96 : quick ? 0.97 : recipe;
@@ -145,7 +158,8 @@ FocusScope {
     readonly property var previewPose: Motion.backPreviewPose(dragX, backSwipe.effectiveCommitDistance, motion.resolved.sheetBackPreview)
     readonly property bool predictiveVisible: predictiveEnabled && previewPage !== "" && previewPose.opacity > 0
     function beginBackPreview() {
-        if (!predictiveEnabled || !sub) return;
+        // The weather page has its own search state; it is not previewed.
+        if (!predictiveEnabled || !sub || backPage === "weather") return;
         // Never instantiate a second editable page with navigation handlers.
         previewPage = backPage;
     }
@@ -811,7 +825,7 @@ FocusScope {
                     curve: 24
                     plain: true
                     symbol: "go-previous"
-                    label: view.backPage === "appearance" ? "모양과 움직임으로 돌아가기" : "제어 센터로 돌아가기"
+                    label: view.backPage === "appearance" ? "모양과 움직임으로 돌아가기" : view.backPage === "weather" ? "날씨와 배경으로 돌아가기" : "제어 센터로 돌아가기"
                     onClicked: view.goBack()
                 }
                 Item {
@@ -847,7 +861,7 @@ FocusScope {
                             transform: Translate { x: view.titleLagX; y: view.titleLagY }
                             text: view.shown === "controls" ? Qt.formatTime(view.stateModel.clock.date, "HH:mm")
                                 : view.shown === "motion" ? "모션 스튜디오" : view.shown === "app-lab" ? "앱 꾸미기 실험실"
-                                : view.shown === "weather" ? "날씨와 배경" : view.shown === "tools" ? "빠른 도구" : view.shown === "capture" ? "화면 캡처" : view.shown === "remote" ? "원격 데스크톱"
+                                : view.shown === "weather" ? "날씨와 배경" : view.shown === "wallpaper" ? "바탕화면" : view.shown === "tools" ? "빠른 도구" : view.shown === "capture" ? "화면 캡처" : view.shown === "remote" ? "원격 데스크톱"
                                 : view.wide ? "모양과 움직임" : view.shown === "notifications" ? "알림" : view.shown === "memo" ? "메모" : view.shown === "tasks" ? "할 일" : view.shown === "tips" ? "처음 쓰는 법"
                                 : view.choosingPair ? "두 창 나란히" : "열린 창"
                             color: view.theme.ink
@@ -945,7 +959,7 @@ FocusScope {
                 // page here, which briefly built the wrong one.
                 sourceComponent: view.shown === "apps" ? appsPage : view.shown === "controls" ? controlsPage
                                : view.shown === "motion" ? motionPage : view.shown === "app-lab" ? appLabPage
-                               : view.shown === "weather" ? weatherPage : view.shown === "tools" ? toolsPage
+                               : view.shown === "weather" ? weatherPage : view.shown === "wallpaper" ? wallpaperPage : view.shown === "tools" ? toolsPage
                                : view.shown === "capture" ? capturePage : view.shown === "remote" ? remotePage : view.shown === "appearance" ? appearancePage : view.shown === "notifications" ? notificationsPage
                                : view.shown === "memo" ? memoPage : view.shown === "tasks" ? tasksPage : view.shown === "tips" ? tipsPage : windowsPage
                 Component { id: appsPage; Launcher { stateModel: view.stateModel } }
@@ -978,8 +992,32 @@ FocusScope {
                                 width: weatherScroll.availableWidth
                                 theme: view.theme
                                 weather: view.stateModel.weather
-                                onOpenWallpaperSettings: Quickshell.execDetached(["systemsettings", "kcm_wallpaper"])
+                                // A standalone session has no Plasma wallpaper module: the
+                                // shell draws the wallpaper and owns its settings page.
+                                onOpenWallpaperSettings: {
+                                    if (view.stateModel.standaloneMode === true) view.stateModel.openPage("wallpaper");
+                                    else Quickshell.execDetached(["systemsettings", "kcm_wallpaper"]);
+                                }
                                 onOpenLockScreenSettings: Quickshell.execDetached(["systemsettings", "kcm_screenlocker"])
+                            }
+                        }
+                    }
+                }
+                Component {
+                    id: wallpaperPage
+                    Item {
+                        implicitHeight: wallpaperSettings.implicitHeight
+                        FocusScrollView {
+                            id: wallpaperScroll
+                            anchors.fill: parent
+                            StandaloneUi.NativeWallpaperSettings {
+                                id: wallpaperSettings
+                                width: wallpaperScroll.availableWidth
+                                theme: view.theme
+                                weather: view.stateModel.weather || null
+                                picking: view.stateModel.wallpaperPicking === true
+                                pickerMessage: view.stateModel.wallpaperPickerMessage || ""
+                                onPickMedia: if (typeof view.stateModel.pickWallpaperMedia === "function") view.stateModel.pickWallpaperMedia()
                             }
                         }
                     }

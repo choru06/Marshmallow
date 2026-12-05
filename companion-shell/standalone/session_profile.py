@@ -34,7 +34,10 @@ def configs(backend, profile, shell, gesture, hypr_format):
         # config separate; access to restricted Wayland globals remains policy.
         return {}
     shell_qml = str(Path(gesture).parents[1] / "shell.qml")
-    capture = ["qs", "ipc", "--path", shell_qml, "call", "marshmallow", "capture"]
+    ipc = ["qs", "ipc", "--path", shell_qml, "call", "marshmallow"]
+    capture = [*ipc, "capture"]
+    switcher_args = [*ipc, "switcher", "next"]
+    switcher = " ".join(switcher_args)
     region = " ".join([*capture, "region"])
     full = " ".join([*capture, "full"])
     if backend == "wayfire":
@@ -44,7 +47,8 @@ def configs(backend, profile, shell, gesture, hypr_format):
         for key, action in ACTIONS:
             lines += ["binding_mm_" + action + " = <super> <shift> KEY_" + key,
                       "command_mm_" + action + " = " + gesture + " " + action]
-        lines += ["binding_mm_region = <super> <shift> KEY_S", "command_mm_region = " + region,
+        lines += ["binding_mm_switcher = <super> KEY_TAB", "command_mm_switcher = " + switcher,
+                  "binding_mm_region = <super> <shift> KEY_S", "command_mm_region = " + region,
                   "binding_mm_full = KEY_SYSRQ", "command_mm_full = " + full]
         # Enable an explicit, documented touchscreen experiment by editing
         # this disposable file; no system gesture binding is installed.
@@ -55,7 +59,7 @@ def configs(backend, profile, shell, gesture, hypr_format):
         keyboard = ET.SubElement(root, "keyboard")
         ET.SubElement(keyboard, "default")
         bindings = [("W-S-" + key.lower(), gesture + " " + action) for key, action in ACTIONS]
-        for key, command in [*bindings, ("W-S-s", region), ("Print", full)]:
+        for key, command in [*bindings, ("W-Tab", switcher), ("W-S-s", region), ("Print", full)]:
             bind = ET.SubElement(keyboard, "keybind", {"key": key})
             cmd = ET.SubElement(bind, "action", {"name": "Execute"})
             ET.SubElement(cmd, "command").text = command
@@ -65,13 +69,13 @@ def configs(backend, profile, shell, gesture, hypr_format):
             lines = ['hl.on("hyprland.start", function() hl.exec_cmd(' + json.dumps(shell) + ') end)']
             for key, action in ACTIONS:
                 lines.append('hl.bind("SUPER + SHIFT + ' + key + '", hl.dsp.exec_cmd(' + json.dumps(gesture + " " + action) + '))')
-            for key, command in [("SUPER + SHIFT + S", region), ("Print", full)]:
+            for key, command in [("SUPER + Tab", switcher), ("SUPER + SHIFT + S", region), ("Print", full)]:
                 lines.append('hl.bind("' + key + '", hl.dsp.exec_cmd(' + json.dumps(command) + '))')
             lines += ['-- Optional touchpad experiment (not touchscreen):', '-- hl.gesture({ fingers = 4, direction = "up", action = function() hl.exec_cmd(' + json.dumps(gesture + " apps") + ') end })']
             return {"hyprland.lua": "\n".join(lines) + "\n"}
         lines = ["monitor = , preferred, auto, 1", "exec-once = " + shell]
         lines += ["bind = SUPER SHIFT, " + key + ", exec, " + gesture + " " + action for key, action in ACTIONS]
-        lines += ["bind = SUPER SHIFT, S, exec, " + region, "bind = , Print, exec, " + full]
+        lines += ["bind = SUPER, Tab, exec, " + switcher, "bind = SUPER SHIFT, S, exec, " + region, "bind = , Print, exec, " + full]
         lines += ["# Optional touchpad gesture, Hyprland 0.51-0.54:", "# gesture = 4, up, dispatcher, exec, " + gesture + " apps"]
         return {"hyprland.conf": "\n".join(lines) + "\n"}
     lines = ["spawn-at-startup " + json.dumps(shell), "binds {"]
@@ -79,7 +83,8 @@ def configs(backend, profile, shell, gesture, hypr_format):
     for key, mode in [("Super+Shift+S", "region"), ("Print", "full")]:
         args = " ".join(json.dumps(arg) for arg in [*capture, mode])
         lines.append("    " + key + " { spawn " + args + "; }")
-    lines += ["    Mod+Shift+Escape { quit; }", "}", ""]
+    switcher_spawn = " ".join(json.dumps(arg) for arg in switcher_args)
+    lines += ["    Super+Tab { spawn " + switcher_spawn + "; }", "    Mod+Shift+Escape { quit; }", "}", ""]
     return {"niri.kdl": "\n".join(lines)}
 
 

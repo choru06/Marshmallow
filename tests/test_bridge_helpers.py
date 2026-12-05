@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """bridge.py with fake device tools: slow or broken CLIs still give one JSON reply."""
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = ROOT / "companion-shell/bridge.py"
@@ -355,6 +357,56 @@ esac"""
     def test_dead_capture_command_is_gone(self):
         reply, calls = self.bridge({"spectacle": "exit 0"}, "capture")
         self.assertEqual(reply, {"ok": False, "error": "ValueError"})
+        self.assertEqual(calls, [])
+
+    def test_standalone_power_checks_session_and_noninteractive_authorization(self):
+        def bus(remote, allowed):
+            return f"""case "$*" in
+                *GetNameOwner*) echo '{{"type":"s","data":[":1.42"]}}';;
+                *GetSessionByPID*) echo '{{"type":"o","data":["/org/freedesktop/login1/session/_32"]}}';;
+                *Active) echo '{{"type":"b","data":true}}';;
+                *Remote) echo '{{"type":"b","data":{remote}}}';;
+                *Can*) echo '{{"type":"s","data":["{allowed}"]}}';;
+                *'b false') exit 0;; *) exit 1;; esac"""
+        env = {"MARSHMALLOW_STANDALONE":"1"}
+        for action, method in (("reboot","Reboot"), ("poweroff","PowerOff")):
+            for remote, allowed, ok in (("false","yes",True), ("true","yes",False), ("false","challenge",False)):
+                reply, calls = self.bridge({"busctl":bus(remote, allowed)}, "session", action, env=env)
+                self.assertEqual(reply["ok"], ok, reply)
+                self.assertEqual(any(call.endswith(method + " b false") for call in calls), ok)
+                if ok:
+                    self.assertIn(":1.42", calls[-1])
+                    self.assertTrue(calls[-2].endswith("Can" + method))
+
+    def test_kwin_suspend_waits_for_confirmed_lock(self):
+        spec = importlib.util.spec_from_file_location("bridge", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        with tempfile.TemporaryDirectory() as folder:
+            env = {"MARSHMALLOW_STANDALONE":"1", "MARSHMALLOW_COMPOSITOR":"kwin",
+                   "MARSHMALLOW_SESSION_CONTROL":folder + "/control", "WAYLAND_DISPLAY":"test"}
+            for active in (True, False):
+                replies = [False, False, False, None, active]
+                with patch.dict(os.environ, env, clear=True), patch.object(bridge, "managed_session_request", return_value=True), \
+                     patch.object(bridge, "suspend_context", return_value=(":1.42", "session")), \
+                     patch.object(bridge, "dbus", side_effect=replies) as screen, patch.object(bridge, "output") as power, \
+                     patch.object(bridge.time, "monotonic", side_effect=[0,1,5]), patch.object(bridge.time, "sleep"):
+                    if active:
+                        bridge.main(["session","suspend"])
+                        self.assertEqual(power.call_args.args[0][-3:], ["Suspend","b","false"])
+                    else:
+                        with self.assertRaises(bridge.BridgeError):
+                            bridge.main(["session","suspend"])
+                        power.assert_not_called()
+                    self.assertEqual([call.args[3] for call in screen.call_args_list][-2:], ["Lock","GetActive"])
+
+    def test_standalone_lock_accepts_only_hex_theme_colors(self):
+        env = {"MARSHMALLOW_STANDALONE":"1","MARSHMALLOW_COMPOSITOR":"niri","WAYLAND_DISPLAY":"wayland-test"}
+        reply, calls = self.bridge({"swaylock":"exit 0"}, "session", "lock", "#102030", "abcDEF", env=env)
+        self.assertTrue(reply["ok"])
+        self.assertEqual(calls, ["swaylock --daemonize --color 102030 --ring-color abcDEF"])
+        reply, calls = self.bridge({"swaylock":"exit 0"}, "session", "lock", "--image", "#abcdef", env=env)
+        self.assertFalse(reply["ok"])
         self.assertEqual(calls, [])
 
     def test_lock_uses_the_session_id_then_the_screensaver(self):

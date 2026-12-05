@@ -76,6 +76,19 @@ class SessionProfileTests(unittest.TestCase):
             argv = " ".join(json.dumps(arg) for arg in [*capture, mode])
             self.assertIn(f"{key} {{ spawn {argv}; }}", config("niri"))
 
+    def test_switcher_shortcuts_call_shell_ipc_on_all_supported_backends(self):
+        ipc = ["qs","ipc","--path",str(ROOT / "companion-shell/shell.qml"),"call","marshmallow","switcher","next"]
+        command = " ".join(ipc)
+        for backend, fmt, expected in (
+            ("wayfire","lua","binding_mm_switcher = <super> KEY_TAB\ncommand_mm_switcher = " + command),
+            ("labwc","lua",'<keybind key="W-Tab"><action name="Execute"><command>' + command),
+            ("hyprland","conf","bind = SUPER, Tab, exec, " + command),
+            ("hyprland","lua",'hl.bind("SUPER + Tab", hl.dsp.exec_cmd("' + command + '"))'),
+            ("niri","lua","Super+Tab { spawn " + " ".join(map(json.dumps, ipc)) + "; }"),
+        ):
+            files = profile.configs(backend, "/tmp/profile", "/tmp/shell", str(ROOT / "companion-shell/standalone/gesture.sh"), fmt)
+            self.assertIn(expected, next(iter(files.values())))
+
     def test_refuses_paths_that_can_change_config_grammar(self):
         with tempfile.TemporaryDirectory(prefix="mm-profile-") as folder:
             parent = Path(folder)

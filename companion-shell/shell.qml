@@ -186,6 +186,19 @@ ShellRoot {
         if (scene.page === plan.page) return "accepted";
         return scene.openPage(plan.page) ? "accepted" : "busy";
     }
+    // The native window switcher (standalone/NativeSwitcher.qml) on the output
+    // in use. A strip already open elsewhere keeps the cycle where it started.
+    function switcherAction(direction) {
+        // Plasma sessions have KWin's own tabbox; a direct call still helps.
+        if (!standaloneMode) {
+            if (!["next", "previous", "prev"].includes(String(direction || "next").toLowerCase())) return "unavailable";
+            togglePage("windows");
+            return "windows";
+        }
+        const scenes = Array.from(outputs.instances);
+        const scene = scenes.find(s => s.switcherShown) || sceneFor("");
+        return scene ? scene.switcherCommand(direction) : "no-output";
+    }
     IpcHandler {
         target: "marshmallow"
         function gesture(action: string, output: string): string { return root.gestureAction(action, output); }
@@ -202,6 +215,9 @@ ShellRoot {
             if (scene) scene.toggleDock();
         }
         function capture(mode: string): bool { return sharedCapture.start(mode, 0, false); }
+        // Alt+Tab / Super+Tab: next, previous, commit or cancel. The standalone
+        // session's switcher.sh falls back to toggleWindows when this fails.
+        function switcher(direction: string): string { return root.switcherAction(direction); }
         function openCapture(): void {
             const scene = root.sceneFor("capture");
             if (scene) scene.openPage("capture");

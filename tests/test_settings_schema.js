@@ -285,6 +285,28 @@ equal(schema.normalize({timerSession: {total: 600, paused: true, pausedMilliseco
 for (const bad of [[], "x", {total: 0, endsAt: 1}, {total: 99999, endsAt: 1}, {total: 60, endsAt: -1},
                    {total: 60, paused: true, pausedMilliseconds: 61000}, {total: 1.5, endsAt: 5}])
     equal(schema.normalize({timerSession: bad}).timerSession, null);
+// Standalone wallpaper (Wave 4A): legacy files without the keys load as the
+// theme wallpaper; the mode is part of the look, the photo path stays private.
+equal(defaults.wallpaperMode, "theme");
+equal(defaults.wallpaperMediaPath, "");
+equal(schema.normalize({schemaVersion: 5, flavour: "Mint"}).wallpaperMode, "theme");
+for (const mode of ["theme", "weather", "media"]) equal(schema.normalize({wallpaperMode: mode}).wallpaperMode, mode);
+for (const mode of ["artwork", "animation", "", null, 3, ["media"]]) equal(schema.normalize({wallpaperMode: mode}).wallpaperMode, "theme");
+equal(schema.normalize({wallpaperMediaPath: "/home/me/사진/봄 #1.png"}).wallpaperMediaPath, "/home/me/사진/봄 #1.png");
+equal(schema.normalize({wallpaperMediaPath: "file:///home/me/a%20b.gif"}).wallpaperMediaPath, "/home/me/a b.gif");
+equal(schema.normalize({wallpaperMediaPath: "  /tmp/x.jpg\n"}).wallpaperMediaPath, "/tmp/x.jpg");
+for (const bad of ["relative/x.png", "//server/x.png", "https://example.com/x.png", "file://host/x.png", "file:///x.png?y",
+                   "/tmp/a\u0000b.png", "/tmp/a\\b.png", "/" + "a".repeat(5000), 42, null, ["/x.png"]])
+    equal(schema.normalize({wallpaperMediaPath: bad}).wallpaperMediaPath, "");
+const wallpaperSettings = schema.normalize({wallpaperMode: "media", wallpaperMediaPath: "/home/me/private.png"});
+equal(schema.normalize(wallpaperSettings).wallpaperMediaPath, "/home/me/private.png");
+equal(schema.profileKeys.includes("wallpaperMode"), true);
+equal(schema.profileKeys.includes("wallpaperMediaPath"), false);
+equal(JSON.parse(schema.exportProfile(wallpaperSettings)).settings.wallpaperMode, "media");
+equal(Object.hasOwn(JSON.parse(schema.exportProfile(wallpaperSettings)).settings, "wallpaperMediaPath"), false);
+equal(schema.importProfile(JSON.stringify({...backup, settings: {wallpaperMode: "weather"}})), {wallpaperMode: "weather"});
+rejects(() => schema.importProfile(JSON.stringify({...backup, settings: {wallpaperMode: "video"}})), /설정|범위/);
+rejects(() => schema.importProfile(JSON.stringify({...backup, settings: {wallpaperMediaPath: "/tmp/x.png"}})), /지원하지 않는 설정/);
 equal(schema.preset("__proto__"), null);
 equal(schema.preset("unknown"), null);
 console.log(`PASS settings schema: ${assertions} migration, validation, privacy, schedule, and preset assertions`);

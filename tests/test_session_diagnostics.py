@@ -6,7 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
-import socket
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -77,23 +77,35 @@ class SessionDiagnosticsTests(unittest.TestCase):
             self.assertEqual(diagnostics.main(["--bridge"]),0)
             self.assertEqual(json.loads(stream.getvalue()),{"ok":True,"value":{"schema":1}})
 
+    def test_ownership_distinguishes_external_missing_and_failed_inspection(self):
+        self.assertEqual(diagnostics.ownership("tray", False), "unavailable")
+        self.assertEqual(diagnostics.ownership("impanel", None), "unknown")
+        with patch.object(diagnostics, "query", return_value={"type":"u","data":[os.getpid()]}) as query:
+            self.assertEqual(diagnostics.ownership("notifications", ":1.9"), "external-owner")
+            self.assertEqual(query.call_args.args[0][-3:], ["GetConnectionUnixProcessID", "s", ":1.9"])
+        with patch.object(diagnostics, "query", return_value={"type":"u","data":True}):
+            self.assertEqual(diagnostics.ownership("tray", ":1.9"), "unknown")
+        with patch.object(diagnostics, "query", return_value={"type":"u","data":os.getppid()}), \
+             patch.object(Path, "resolve", return_value=Path("/usr/bin/qs")):
+            self.assertEqual(diagnostics.ownership("tray", ":1.9"), "ready")
+
     def test_reports_only_socket_and_environment_status(self):
         with tempfile.TemporaryDirectory() as folder:
-            with socket.socket(socket.AF_UNIX) as display, socket.socket(socket.AF_UNIX) as pipewire:
-                display.bind(folder + "/wayland-0")
-                pipewire.bind(folder + "/pipewire-0")
-                env = {"XDG_RUNTIME_DIR":folder, "WAYLAND_DISPLAY":"wayland-0",
-                       "MARSHMALLOW_COMPOSITOR":"niri", "QT_IM_MODULE":"fcitx",
-                       "XMODIFIERS":"@im=fcitx", "GTK_IM_MODULE":"private-setting"}
-                with patch.dict(os.environ, env, clear=True), patch.object(diagnostics, "get_owner", return_value=False):
-                    value = diagnostics.diagnose()
-                    self.assertEqual(value["backend"], "niri")
-                    self.assertTrue(value["waylandSocket"])
-                    self.assertTrue(value["pipewireSocket"])
-                    self.assertEqual(value["managedSession"],"unmanaged")
-                    self.assertEqual(value["imeEnvironment"], {"GTK_IM_MODULE":"other", "QT_IM_MODULE":"fcitx", "XMODIFIERS":"fcitx"})
-                    self.assertNotIn(folder, str(value))
-                    self.assertNotIn("private-setting", str(value))
+            # Diagnostics only needs the file type, even on a host without Wayland.
+            for name in ("wayland-0", "pipewire-0"):
+                os.mknod(Path(folder) / name, stat.S_IFSOCK | 0o600)
+            env = {"XDG_RUNTIME_DIR":folder, "WAYLAND_DISPLAY":"wayland-0",
+                   "MARSHMALLOW_COMPOSITOR":"niri", "QT_IM_MODULE":"fcitx",
+                   "XMODIFIERS":"@im=fcitx", "GTK_IM_MODULE":"private-setting"}
+            with patch.dict(os.environ, env, clear=True), patch.object(diagnostics, "get_owner", return_value=False):
+                value = diagnostics.diagnose()
+                self.assertEqual(value["backend"], "niri")
+                self.assertTrue(value["waylandSocket"])
+                self.assertTrue(value["pipewireSocket"])
+                self.assertEqual(value["managedSession"],"unmanaged")
+                self.assertEqual(value["imeEnvironment"], {"GTK_IM_MODULE":"other", "QT_IM_MODULE":"fcitx", "XMODIFIERS":"fcitx"})
+                self.assertNotIn(folder, str(value))
+                self.assertNotIn("private-setting", str(value))
 
 
 if __name__ == "__main__":

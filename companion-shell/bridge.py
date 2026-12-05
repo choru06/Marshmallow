@@ -657,7 +657,13 @@ def standalone_locker():
     return None
 
 
-def lock_standalone():
+def lock_color(value):
+    if not isinstance(value, str) or not re.fullmatch(r"#?[0-9a-fA-F]{6}", value):
+        raise ValueError("invalid lock screen color")
+    return value.lstrip("#")
+
+
+def lock_standalone(background="f9eef1", ring="a64368"):
     locker = standalone_locker()
     if locker is None:
         raise BridgeError("lock-unavailable", "이 세션에서 사용할 수 있는 잠금 도구를 찾지 못했습니다.")
@@ -676,7 +682,8 @@ def lock_standalone():
         # swaylock --daemonize returns only after the compositor locks.
         # Do not pipe stdout/stderr into the helper: the detached locker may
         # inherit those descriptors. Do not implement an insecure QML cover.
-        subprocess.run([locker[1], "--daemonize"], stdin=subprocess.DEVNULL,
+        subprocess.run([locker[1], "--daemonize", "--color", lock_color(background),
+                        "--ring-color", lock_color(ring)], stdin=subprocess.DEVNULL,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                        start_new_session=True, check=True, timeout=8)
     except BridgeError:
@@ -794,8 +801,8 @@ def system_bus_scalar(command, signature):
     return value
 
 
-def suspend_context():
-    """Only offer sleep for a local, active session with noninteractive authorization."""
+def local_session():
+    """Resolve this process to an active, local session on one logind owner."""
     try:
         owner = system_bus_scalar(["call", "org.freedesktop.DBus", "/org/freedesktop/DBus",
                                    "org.freedesktop.DBus", "GetNameOwner", "s", LOGIN1], "s")
@@ -807,18 +814,37 @@ def suspend_context():
         for name, expected in (("Active", True), ("Remote", False)):
             if system_bus_scalar(["get-property", owner, path, LOGIN1_SESSION, name], "b") is not expected:
                 return None
-        if system_bus_scalar(["call", owner, LOGIN1_PATH, LOGIN1_MANAGER, "CanSuspend"], "s") != "yes":
-            return None
         return (owner, path)
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
 
 
-def lock_and_suspend():
-    # Do not trust the UI's earlier capability probe or invoke another
-    # desktop's screen saver over a shared session bus.
+POWER_METHODS = {"reboot": "Reboot", "poweroff": "PowerOff"}
+
+
+def can_power(context, method):
+    if not context:
+        return False
+    try:
+        return system_bus_scalar(["call", context[0], LOGIN1_PATH, LOGIN1_MANAGER, "Can" + method], "s") == "yes"
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
+def power_actions():
+    context = local_session()
+    return [action for action, method in POWER_METHODS.items() if can_power(context, method)]
+
+
+def suspend_context():
+    context = local_session()
+    return context if can_power(context, "Suspend") else None
+
+
+def lock_and_suspend(*colors):
+    # Recheck the session and locker when the user confirms.
     locker = standalone_locker()
-    if not locker or locker[0] != "swaylock" or not managed_session_request("probe"):
+    if not locker or not managed_session_request("probe"):
         raise BridgeError("suspend-unavailable", "관리 세션과 지원되는 잠금 도구가 필요합니다.")
     endpoint = Path(os.environ["MARSHMALLOW_SESSION_CONTROL"])
     context = suspend_context()
@@ -831,13 +857,13 @@ def lock_and_suspend():
             if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid() or metadata.st_nlink != 1 or metadata.st_mode & 0o077:
                 raise ValueError("invalid suspend lock")
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            # swaylock --daemonize acknowledges that the compositor locked.
+            # lock_standalone waits for swaylock or a positive GetActive.
             # Recheck the actual local session and unique logind owner after lock.
-            lock_standalone()
+            lock_standalone(*colors)
             if not managed_session_request("probe") or suspend_context() != context:
                 raise BridgeError("suspend-unavailable", "잠금 이후 세션 또는 절전 권한이 변경되었습니다.")
             owner, _ = context
-            output(["busctl", "--system", "--auto-start=no", "call", owner, LOGIN1_PATH, LOGIN1_MANAGER, "Suspend", "b", "false"], timeout=10)
+            output(["busctl", "--system", "--allow-interactive-authorization=no", "--auto-start=no", "call", owner, LOGIN1_PATH, LOGIN1_MANAGER, "Suspend", "b", "false"], timeout=10)
         finally:
             os.close(fd)
     except BridgeError:
@@ -860,8 +886,9 @@ def capabilities():
         locker = standalone_locker()
         managed = managed_session_request("probe")
         session = (["lock"] if locker else []) + (["logout"] if managed else [])
-        if managed and locker and locker[0] == "swaylock" and suspend_context():
+        if managed and locker and suspend_context():
             session.append("suspend")
+        session.extend(power_actions())
         return {"shortcuts": [], "homeAction": "", "session": session,
                 "capture": capture_available(),
                 "modules": [], "pairing": pairing is True, "notifications": False,
@@ -976,15 +1003,23 @@ def main(args):
             raise WindowClosedError()
         # The runner encodes its action in the ID prefix: 0 activates, 1 asks the window to close.
         return dbus("org.kde.KWin", "/WindowsRunner", "org.kde.krunner1", "Run", "ss", "1_" + args[1][2:], "")
-    if args == ["session", "suspend"]:
-        if os.environ.get("MARSHMALLOW_STANDALONE") != "1":
-            raise BridgeError("session-unsupported", "독립 세션 전용 작업입니다.")
-        return lock_and_suspend()
+    if os.environ.get("MARSHMALLOW_STANDALONE") == "1":
+        if args == ["power-actions"]:
+            return power_actions()
+        if len(args) in (2, 4) and args[0] == "session" and args[1] in ("lock", "suspend"):
+            colors = [lock_color(color) for color in args[2:]]
+            return (lock_standalone if args[1] == "lock" else lock_and_suspend)(*colors)
+        if len(args) == 2 and args[0] == "session" and args[1] in POWER_METHODS:
+            method = POWER_METHODS[args[1]]
+            context = local_session()
+            if not can_power(context, method):
+                raise BridgeError("power-unavailable", "현재 로컬 세션에서 전원 제어 권한을 확인하지 못했습니다.")
+            output(["busctl", "--system", "--allow-interactive-authorization=no", "--auto-start=no", "call", context[0], LOGIN1_PATH,
+                    LOGIN1_MANAGER, method, "b", "false"], timeout=10)
+            return None
     if len(args) == 2 and args[0] == "session" and args[1] in SESSION:
         if os.environ.get("MARSHMALLOW_STANDALONE") == "1":
-            if args[1] == "lock":
-                lock_standalone()
-            elif args[1] == "logout" and managed_session_request("logout"):
+            if args[1] == "logout" and managed_session_request("logout"):
                 return None
             else:
                 raise BridgeError("session-unsupported", "독립 세션 종료 기능을 사용할 수 없습니다.")

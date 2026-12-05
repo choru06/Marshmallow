@@ -3,7 +3,7 @@
 """Experimental output scaling/rotation adapters.
 
 Query and preview in existing standalone sessions. Apply only in a generated
-managed session with one enabled output; use a TTY confirmation and rollback.
+managed session with one enabled output; use a bounded confirmation and rollback.
 No enable/disable, mode changes, arbitrary compositor commands or config edits.
 """
 import argparse
@@ -276,13 +276,35 @@ def confirm_tty():
     return read_confirmation(fd)
 
 
+def apply_reason(backend, states):
+    if len(states) != 1:
+        return "활성 화면이 하나일 때만 변경할 수 있습니다."
+    if backend == "hyprland" and os.environ.get("MARSHMALLOW_HYPRLAND_FORMAT") not in ("conf", "lua"):
+        return "Hyprland 관리 프로필 형식을 확인할 수 없습니다."
+    try:
+        managed_socket()
+    except (OSError, KeyError, ValueError):
+        return "Marshmallow 관리 세션에서만 변경할 수 있습니다."
+    return ""
+
+
+def confirm_gui(output, rotation, scale):
+    print(json.dumps({"event": "pending", "seconds": 15, "output": output,
+                      "transform": rotation, "scale": scale}), flush=True)
+    return read_confirmation(sys.stdin.fileno())
+
+
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output")
     parser.add_argument("--scale",type=float)
     parser.add_argument("--rotation",choices=ROTATIONS)
     parser.add_argument("--apply",action="store_true",help="apply then require TTY confirmation; default is preview")
+    parser.add_argument("--gui-confirm", action="store_true")
+    parser.add_argument("--preview", action="store_true", help="emit display eligibility for Controls")
     args=parser.parse_args(argv)
+    if args.gui_confirm and not args.apply:
+        parser.error("--gui-confirm requires --apply")
     try:
         backend=os.environ.get("MARSHMALLOW_COMPOSITOR")
         if os.environ.get("MARSHMALLOW_STANDALONE")!="1" or backend not in BACKENDS or not os.environ.get("WAYLAND_DISPLAY"):
@@ -291,7 +313,9 @@ def main(argv=None):
         if not args.output:
             if args.apply or args.scale is not None or args.rotation:
                 raise ValueError("an output name is required")
-            print(json.dumps({"backend":backend,"outputs":states},ensure_ascii=False,indent=2))
+            reason = apply_reason(backend, states)
+            value = {"backend": backend, "outputs": states, "canApply": not reason, "reason": reason}
+            print(json.dumps({"ok": True, "value": value} if args.preview else value, ensure_ascii=False))
             return 0
         matches=[s for s in states if s["name"]==args.output]
         if len(matches)!=1 or (args.scale is None and args.rotation is None):
@@ -302,12 +326,13 @@ def main(argv=None):
         if args.scale is not None and (not valid_scale(scale) or not 1<=scale<=3):
             raise ValueError("experimental scale range is 1 to 3")
         hypr_format=os.environ.get("MARSHMALLOW_HYPRLAND_FORMAT","")
-        commands=plan(backend,original,scale,rotation,hypr_format)
         if not args.apply:
+            reason = apply_reason(backend, states)
+            commands = [] if backend == "hyprland" and hypr_format not in ("lua","conf") else plan(backend,original,scale,rotation,hypr_format)
             print(json.dumps({"backend":backend,"original":original,"scale":scale,"rotation":rotation,
-                              "commands":commands,"canApply":len(states)==1},ensure_ascii=False,indent=2))
+                              "commands":commands,"canApply":not reason,"reason":reason},ensure_ascii=False,indent=2))
             return 0
-        if not sys.stdin.isatty():
+        if not args.gui_confirm and not sys.stdin.isatty():
             raise ValueError("interactive terminal required for safe confirmation")
         endpoint=managed_socket()
         with open_output_lock(endpoint):
@@ -326,10 +351,14 @@ def main(argv=None):
                     raise KeyboardInterrupt
             previous={sig:signal.signal(sig,interrupted) for sig in (signal.SIGTERM,signal.SIGHUP,signal.SIGINT)}
             try:
-                kept=transact(backend,current,scale,rotation,hypr_format,confirm_tty)
+                confirm = (lambda: confirm_gui(args.output, rotation, scale)) if args.gui_confirm else confirm_tty
+                kept=transact(backend,current,scale,rotation,hypr_format,confirm)
             finally:
                 for sig,handler in previous.items():
                     signal.signal(sig,handler)
+        if args.gui_confirm:
+            print(json.dumps({"event": "kept" if kept else "reverted"}), flush=True)
+            return 0
         print("Kept new output configuration." if kept else "Restored previous output configuration.")
         return 0
     except (OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError,KeyboardInterrupt) as error:
@@ -338,4 +367,12 @@ def main(argv=None):
 
 
 if __name__=="__main__":
+    if "--gui-confirm" in sys.argv[1:]:
+        # Destroying the QML Process may SIGKILL its immediate child. Keep the
+        # transaction alive to observe pipe EOF and finish restoring the output.
+        worker = os.fork()
+        if worker:
+            _, status = os.waitpid(worker, 0)
+            sys.exit(os.waitstatus_to_exitcode(status))
+        os.setsid()
     sys.exit(main())

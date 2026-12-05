@@ -17,6 +17,13 @@ const BUS: &str = "org.freedesktop.DBus";
 const PPD: &str = "org.freedesktop.UPower.PowerProfiles";
 const PPD_PATH: &str = "/org/freedesktop/UPower/PowerProfiles";
 const SERVICES: [&str; 4] = [NM, BLUEZ, POWER, PPD];
+const LOGIN: &str = "org.freedesktop.login1";
+const SESSION_SERVICES: [(&str, &str); 4] = [
+    ("notifications", "org.freedesktop.Notifications"),
+    ("statusNotifierWatcher", "org.kde.StatusNotifierWatcher"),
+    ("impanel", "org.kde.impanel"),
+    ("fcitx5", "org.fcitx.Fcitx5"),
+];
 const DEADLINE: Duration = Duration::from_secs(4);
 
 fn label(service: &str) -> &str {
@@ -33,6 +40,17 @@ async fn unique_owner(conn: &Connection, service: &str) -> zbus::Result<Option<S
     Ok(Some(owner))
 }
 
+fn wifi_state(hardware: bool, states: &[u32]) -> &'static str {
+    if !hardware { "blocked" }
+    else if states.contains(&100) { "connected" }
+    else if states.iter().any(|state| (40..=90).contains(state)) { "connecting" }
+    else { "disconnected" }
+}
+
+fn connectivity(value: Option<u32>) -> &'static str {
+    match value { Some(4) => "full", Some(2 | 3) => "limited", Some(1) => "none", _ => "unknown" }
+}
+
 async fn network(conn: &Connection, owner: &str) -> zbus::Result<Value> {
     let nm = Proxy::new(conn, owner, NM_PATH, NM).await?;
     let enabled: bool = nm.get_property("WirelessEnabled").await?;
@@ -40,11 +58,13 @@ async fn network(conn: &Connection, owner: &str) -> zbus::Result<Value> {
     let devices: Vec<OwnedObjectPath> = nm.call("GetDevices", &()).await?;
     let mut present = false;
     let mut name = String::new();
+    let mut states = Vec::new();
     for path in devices.iter().take(128) {
         let device = Proxy::new(conn, owner, path.as_str(), "org.freedesktop.NetworkManager.Device").await?;
         if device.get_property::<u32>("DeviceType").await? != 2 { continue; }
         present = true;
         let state: u32 = device.get_property("State").await?;
+        states.push(state);
         if state == 100 && name.is_empty() {
             let active: OwnedObjectPath = device.get_property("ActiveConnection").await?;
             if active.as_str() != "/" {
@@ -53,7 +73,9 @@ async fn network(conn: &Connection, owner: &str) -> zbus::Result<Value> {
             }
         }
     }
-    Ok(json!({"wifi": if present {json!({"enabled":enabled && hardware,"name":name,"blocked":!hardware})} else {Value::Null},"radioControl":present,"connectionControl":present,"radioSetting":enabled}))
+    let state = wifi_state(hardware, &states);
+    let connection = if state == "connected" { nm.get_property::<u32>("Connectivity").await.ok() } else { None };
+    Ok(json!({"wifi": if present {json!({"enabled":enabled && hardware,"name":name,"blocked":!hardware,"state":state,"connectivity":connectivity(connection)})} else {Value::Null},"radioControl":present,"connectionControl":present,"radioSetting":enabled}))
 }
 
 type Properties = HashMap<String, OwnedValue>;
@@ -125,6 +147,61 @@ async fn power_profiles(conn:&Connection,owner:&str)->zbus::Result<Value>{
     supported.sort();supported.dedup();
     if !supported.contains(&active){return Err(zbus::Error::Failure("invalid power profile".into()));}
     Ok(json!({"powerProfile":active,"powerProfiles":supported,"profileControl":true}))
+}
+
+// logind returns "challenge" when authorization may be requested interactively.
+fn capability(value: Option<&str>) -> bool {
+    matches!(value, Some("yes" | "challenge"))
+}
+
+fn normalized_capabilities(suspend: Option<&str>, reboot: Option<&str>, power_off: Option<&str>) -> Value {
+    json!({"powerCapabilities":{
+        "available":suspend.is_some() || reboot.is_some() || power_off.is_some(),
+        "suspend":capability(suspend),"reboot":capability(reboot),"powerOff":capability(power_off)
+    }})
+}
+
+async fn power_capabilities(conn: &Connection) -> Value {
+    let result = tokio::time::timeout(DEADLINE, async {
+        let owner = unique_owner(conn, LOGIN).await?.ok_or_else(|| zbus::Error::Failure("logind unavailable".into()))?;
+        let proxy = Proxy::new(conn, owner.as_str(), "/org/freedesktop/login1", "org.freedesktop.login1.Manager").await?;
+        let (suspend, reboot, power_off): (zbus::Result<String>, zbus::Result<String>, zbus::Result<String>) = tokio::join!(
+            proxy.call("CanSuspend", &()), proxy.call("CanReboot", &()), proxy.call("CanPowerOff", &()));
+        if unique_owner(conn, LOGIN).await?.as_deref() != Some(owner.as_str()) {
+            return Err(zbus::Error::Failure("logind owner changed".into()));
+        }
+        Ok::<_, zbus::Error>((suspend, reboot, power_off))
+    }).await;
+    match result {
+        Ok(Ok((s, r, p))) => normalized_capabilities(s.as_deref().ok(), r.as_deref().ok(), p.as_deref().ok()),
+        _ => normalized_capabilities(None, None, None),
+    }
+}
+
+async fn session_services() -> Value {
+    let result = tokio::time::timeout(DEADLINE, async {
+        let conn = Connection::session().await?;
+        let proxy = Proxy::new(&conn, BUS, "/org/freedesktop/DBus", BUS).await?;
+        let mut services = serde_json::Map::new();
+        for (key, name) in SESSION_SERVICES {
+            let owned: zbus::Result<bool> = proxy.call("NameHasOwner", &(name,)).await;
+            services.insert(key.into(), json!(match owned { Ok(true) => "owned", Ok(false) => "unowned", Err(_) => "unavailable" }));
+        }
+        Ok::<_, zbus::Error>(services)
+    }).await;
+    let (available, services) = match result {
+        Ok(Ok(services)) => (true, services),
+        _ => (false, SESSION_SERVICES.into_iter().map(|(key,_)| (key.into(), json!("unavailable"))).collect()),
+    };
+    json!({"sessionServices":{"available":available,"services":services}})
+}
+
+async fn diagnostics(conn: &Connection) -> (Value, Value) {
+    tokio::join!(power_capabilities(conn), session_services())
+}
+
+fn diagnostic_record(service: &str, value: Value) -> Value {
+    json!({"version":1,"kind":"device","service":service,"ok":true,"value":value})
 }
 
 #[derive(Debug)]
@@ -374,7 +451,7 @@ fn relevant(service: &str, message: &Message) -> bool {
     if member != "PropertiesChanged" { return false; }
     let Ok((interface, changed, invalidated)) = message.body().deserialize::<(String, Properties, Vec<String>)>() else {return false;};
     let fields: &[&str] = match (service,interface.as_str()) {
-        (NM,"org.freedesktop.NetworkManager") => &["WirelessEnabled","WirelessHardwareEnabled","ActiveConnections","Devices"],
+        (NM,"org.freedesktop.NetworkManager") => &["WirelessEnabled","WirelessHardwareEnabled","ActiveConnections","Devices","Connectivity"],
         (NM,"org.freedesktop.NetworkManager.Device") => &["State","ActiveConnection"],
         (NM,"org.freedesktop.NetworkManager.Connection.Active") => &["Id","State"],
         (BLUEZ,"org.bluez.Adapter1") => &["Powered"],
@@ -409,10 +486,24 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
         publish(&v).ok()?;
         last.insert(service,v);
     }
+    let mut diagnostic_timer = tokio::time::interval(Duration::from_secs(30));
+    let mut diagnostic_read = None;
     loop {
         let next = recovery.values().filter_map(|r|r.next).min();
         let deadline = next.unwrap_or_else(||tokio::time::Instant::now()+Duration::from_secs(3600));
         let (service,owner_changed) = tokio::select! {
+            _ = diagnostic_timer.tick(), if diagnostic_read.is_none() => {
+                diagnostic_read = Some(Box::pin(diagnostics(&conn)));
+                continue;
+            }
+            (power, session) = async { diagnostic_read.as_mut().unwrap().await }, if diagnostic_read.is_some() => {
+                diagnostic_read = None;
+                for (service, value) in [("power-capabilities", power), ("session-services", session)] {
+                    let record = diagnostic_record(service, value);
+                    if last.get(service) != Some(&record) { publish(&record).ok()?; last.insert(service, record); }
+                }
+                continue;
+            }
             req = requests.recv() => {
                 let req=req?;
                 let (value,error)=radio_action(&conn,&req).await;
@@ -812,6 +903,33 @@ mod tests {
         assert!(matches_radio(NM,&json!({"wifi":{"enabled":false,"blocked":true},"radioControl":true,"radioSetting":false}),false));
         assert!(!matches_radio(BLUEZ,&json!({"bluetooth":null}),false));
     }
+    #[test]
+    fn wifi_state_maps_boundaries_and_prioritizes_connected_devices() {
+        for state in [0, 10, 20, 30, 39, 91, 99, 101, 110, 120, u32::MAX] {
+            assert_eq!(wifi_state(true, &[state]), "disconnected");
+            assert_eq!(wifi_state(false, &[state]), "blocked");
+        }
+        for state in 40..=90 { assert_eq!(wifi_state(true, &[state]), "connecting"); }
+        assert_eq!(wifi_state(true, &[100]), "connected");
+        assert_eq!(wifi_state(false, &[100]), "blocked");
+        assert_eq!(wifi_state(true, &[]), "disconnected");
+        assert_eq!(wifi_state(true, &[40, 100, 30]), "connected");
+        assert_eq!(wifi_state(true, &[30, 90]), "connecting");
+    }
+
+    #[test]
+    fn connectivity_and_capability_values_are_normalized_conservatively() {
+        for (input, expected) in [(None,"unknown"),(Some(0),"unknown"),(Some(1),"none"),
+            (Some(2),"limited"),(Some(3),"limited"),(Some(4),"full"),(Some(5),"unknown"),(Some(u32::MAX),"unknown")] {
+            assert_eq!(connectivity(input), expected);
+        }
+        for value in [Some("yes"), Some("challenge")] { assert!(capability(value)); }
+        for value in [None, Some("no"), Some("na"), Some(""), Some("YES"), Some("unknown")] { assert!(!capability(value)); }
+        assert_eq!(normalized_capabilities(None, None, None), json!({"powerCapabilities":{"available":false,"suspend":false,"reboot":false,"powerOff":false}}));
+        assert_eq!(normalized_capabilities(Some("challenge"), None, Some("no")), json!({"powerCapabilities":{"available":true,"suspend":true,"reboot":false,"powerOff":false}}));
+        assert_eq!(normalized_capabilities(Some("na"), Some("yes"), Some("yes")), json!({"powerCapabilities":{"available":true,"suspend":false,"reboot":true,"powerOff":true}}));
+    }
+
     #[test]
     fn retry_only_transient_failures_and_reset_after_recovery() {
         let now=tokio::time::Instant::now();

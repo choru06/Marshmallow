@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
+import contextlib
+import io
 import importlib.util
 import json
 import os
@@ -61,6 +63,48 @@ class OutputTests(unittest.TestCase):
                 self.assertEqual(out.read_confirmation(read,.02),expected)
             finally:
                 os.close(read);os.close(write)
+
+    def test_gui_event_and_decisions_use_pipes(self):
+        for data, kept in ((b"KEEP\n", True), (b"REVERT\n", False), (b"", False)):
+            read, write = os.pipe()
+            os.write(write, data)
+            os.close(write)
+            with os.fdopen(read) as source, patch.object(out.sys, "stdin", source), contextlib.redirect_stdout(io.StringIO()) as stream:
+                self.assertEqual(out.confirm_gui("DP-1", "90", 1.25), kept)
+            self.assertEqual(json.loads(stream.getvalue()), {"event":"pending","output":"DP-1",
+                             "transform":"90","scale":1.25,"seconds":15})
+
+    def test_gui_apply_commits_or_restores_before_final_event(self):
+        original = out.row("DP-1", 1, "normal", id=7)
+        changed = dict(original, rotation="90")
+        env = {"MARSHMALLOW_STANDALONE":"1", "MARSHMALLOW_COMPOSITOR":"kwin", "WAYLAND_DISPLAY":"test"}
+        for answer, final in ((b"KEEP\n","kept"), (b"REVERT\n","reverted"), (b"","reverted")):
+            states = [[original], [original], [changed], [changed]]
+            if final == "reverted":
+                states.append([original])
+            read, write = os.pipe()
+            os.write(write, answer)
+            os.close(write)
+            with tempfile.TemporaryDirectory() as tmp, os.fdopen(read) as stdin, \
+                 patch.dict(os.environ, env, clear=True), patch.object(out.sys, "stdin", stdin), \
+                 patch.object(out, "managed_socket", return_value=Path(tmp)/"control"), \
+                 patch.object(out, "current_outputs", side_effect=states), patch.object(out, "run") as run, \
+                 contextlib.redirect_stdout(io.StringIO()) as stream:
+                self.assertEqual(out.main(["--output","DP-1","--rotation","90","--apply","--gui-confirm"]), 0)
+                events = [json.loads(line)["event"] for line in stream.getvalue().splitlines()]
+                self.assertEqual(events, ["pending", final])
+                self.assertEqual(run.call_count, 1 if final == "kept" else 2)
+                if final == "reverted":
+                    self.assertIn("output.7.rotation.normal", run.call_args.args[0])
+
+    def test_preview_requires_single_managed_supported_output(self):
+        state = out.row("DP-1", 1, "normal")
+        with patch.object(out, "managed_socket", side_effect=ValueError):
+            self.assertIn("관리", out.apply_reason("niri", [state]))
+        with patch.object(out, "managed_socket"), patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(out.apply_reason("niri", [state]), "")
+            self.assertIn("하나", out.apply_reason("niri", [state, state]))
+            self.assertIn("형식", out.apply_reason("hyprland", [state]))
 
     def test_private_lock_rejects_symlink_and_competing_writer(self):
         with tempfile.TemporaryDirectory() as tmp:

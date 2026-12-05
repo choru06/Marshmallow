@@ -68,6 +68,9 @@ Scope {
     property string weatherSceneMode: "live"
     property bool weatherAnimations: true
     property int weatherIntensity: 60
+    // Standalone sessions draw their own wallpaper (standalone/NativeWallpaper.qml).
+    property string wallpaperMode: "theme"
+    property string wallpaperMediaPath: ""
     property int focusMinutes: 25
     property int breakMinutes: 5
     property bool islandEnabled: true

@@ -21,7 +21,7 @@ var profileKeys = [
     "roundedEdges", "edgeRadius", "fades", "desktopWidget", "widgetOrder",
     "widgetEnabled", "widgetPosition", "widgetSize", "widgetClockFormat", "widgetShowMascot",
     "calendarWeekStart", "tasksShowCompleted", "mediaArtworkMode", "mediaSeekStep",
-    "weatherUnits", "weatherSceneMode", "weatherAnimations", "weatherIntensity",
+    "weatherUnits", "weatherSceneMode", "weatherAnimations", "weatherIntensity", "wallpaperMode",
     "focusMinutes", "breakMinutes", "islandEnabled", "islandShowMedia", "islandShowTimer",
     "islandShowVolume", "islandShowNotices", "islandAutoCollapseSeconds", "islandWidth"
 ];
@@ -122,6 +122,22 @@ function appIds(values, fallback, limit) {
 }
 // Preserve the original persistence boundary in this schema path, too. QML
 // counts UTF-16 positions; never save half an emoji cut at the 2000th position.
+// The standalone wallpaper's own photo. Only an absolute local path survives,
+// stored as a plain path so a literal # or ? never becomes a URL suffix. The
+// photo is personal, like the weather location, and never part of a profile.
+var wallpaperModes = ["theme", "weather", "media"];
+function wallpaperPath(value) {
+    if (typeof value !== "string") return "";
+    var path = value.trim();
+    if (/^file:\/\//i.test(path)) {
+        var match = /^file:\/\/(?:localhost)?(\/[^?#]*)$/i.exec(path);
+        if (!match) return "";
+        try { path = decodeURIComponent(match[1]); } catch (_) { return ""; }
+    }
+    if (path.length === 0 || path.length > 4096 || path.charAt(0) !== "/" || path.slice(0, 2) === "//"
+        || /[\x00-\x1f\x7f\\]/.test(path)) return "";
+    return path;
+}
 function memoText(value) {
     if (typeof value !== "string") return "";
     var end = Math.min(2000, value.length);
@@ -267,6 +283,8 @@ function normalize(data, design) {
         weatherSceneMode: choice(data.weatherSceneMode, ["live", "clear", "cloudy", "rain", "snow", "storm", "fog"], "live"),
         weatherAnimations: flag(data.weatherAnimations, true),
         weatherIntensity: Math.round(bounded(data.weatherIntensity, 60, 0, 100)),
+        wallpaperMode: choice(data.wallpaperMode, wallpaperModes, "theme"),
+        wallpaperMediaPath: wallpaperPath(data.wallpaperMediaPath),
         focusMinutes: Math.round(bounded(data.focusMinutes, 25, 5, 120)),
         breakMinutes: Math.round(bounded(data.breakMinutes, 5, 1, 30)),
         islandEnabled: flag(data.islandEnabled, true),

@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: MIT
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import ".." as Shell
+import "../weather/WeatherLogic.js" as WeatherLogic
+
+// The standalone session's wallpaper choice, in place of Plasma's
+// kcm_wallpaper. Visual first: the card above is the real wallpaper item.
+ColumnLayout {
+    id: settings
+    required property var theme
+    property var weather: null
+    // ScreenShell runs the file chooser; the sheet steps aside meanwhile.
+    property bool picking: false
+    property string pickerMessage: ""
+    signal pickMedia()
+    readonly property var options: theme.editingOptions || ({})
+    readonly property string mode: ["theme", "weather", "media"].includes(options.wallpaperMode) ? options.wallpaperMode : "theme"
+    readonly property string mediaPath: typeof options.wallpaperMediaPath === "string" ? options.wallpaperMediaPath : ""
+    readonly property alias previewItem: preview
+    spacing: 16
+
+    function choose(value) {
+        if (typeof theme.setOption === "function") theme.setOption("wallpaperMode", value);
+    }
+    function usePath(text) {
+        const value = String(text || "").trim();
+        if (typeof theme.setOptions !== "function") return false;
+        return theme.setOptions({wallpaperMode: "media", wallpaperMediaPath: value});
+    }
+    readonly property string fileName: mediaPath ? mediaPath.slice(mediaPath.lastIndexOf("/") + 1) : ""
+    readonly property string statusText: pickerMessage ? pickerMessage
+        : picking ? "사진을 고르는 중…"
+        : mode === "theme" ? "지금 테마 색으로 그려요."
+        : mode === "weather" ? (weather && weather.dataValid ? WeatherLogic.conditionLabel(weather.data.code) : "날씨 설정의 장면")
+            + (preview.isDay ? " · 낮" : " · 밤")
+        : preview.statusText || fileName
+
+    component Caption: Text {
+        Layout.fillWidth: true
+        textFormat: Text.PlainText
+        wrapMode: Text.Wrap
+        color: settings.theme.secondary
+        font.family: settings.theme.fontFamily
+        font.pixelSize: settings.theme.typeScale.caption + 1
+    }
+
+    // Live preview: same item, same palette, same motion policy as the desktop.
+    Rectangle {
+        objectName: "wallpaperPreviewCard"
+        Layout.fillWidth: true
+        Layout.maximumWidth: 560
+        Layout.alignment: Qt.AlignHCenter
+        implicitHeight: Math.round(width * 9 / 16)
+        radius: settings.theme.radius
+        color: settings.theme.card
+        clip: true
+        Accessible.role: Accessible.Graphic
+        Accessible.name: "바탕화면 미리 보기"
+        Accessible.description: settings.statusText
+        NativeWallpaper {
+            id: preview
+            objectName: "wallpaperPreview"
+            anchors.fill: parent
+            theme: settings.theme
+            weather: settings.weather
+            mode: settings.mode
+            mediaPath: settings.mediaPath
+            preview: true
+            presentationActive: settings.visible
+        }
+    }
+
+    Shell.Segmented {
+        objectName: "wallpaperModeChooser"
+        Layout.fillWidth: true
+        theme: settings.theme
+        label: "바탕화면 종류"
+        options: [["theme", "테마 배경"], ["weather", "날씨 장면"], ["media", "사진"]]
+        current: settings.mode
+        onChosen: value => settings.choose(value)
+    }
+
+    RowLayout {
+        objectName: "wallpaperMediaRow"
+        visible: settings.mode === "media"
+        Layout.fillWidth: true
+        spacing: 8
+        TextField {
+            id: pathField
+            objectName: "wallpaperMediaPath"
+            Layout.fillWidth: true
+            implicitHeight: 52
+            maximumLength: 4096
+            text: settings.mediaPath
+            placeholderText: "/home/…/사진.jpg"
+            Accessible.name: "바탕화면 사진 경로"
+            selectByMouse: true
+            leftPadding: 14
+            rightPadding: 14
+            color: settings.theme.ink
+            placeholderTextColor: settings.theme.secondary
+            selectionColor: settings.theme.berry
+            selectedTextColor: settings.theme.paper
+            font.family: settings.theme.fontFamily
+            font.pixelSize: settings.theme.typeScale.control
+            onAccepted: settings.usePath(text)
+            onActiveFocusChanged: if (!activeFocus && text.trim() !== settings.mediaPath) settings.usePath(text)
+            background: Rectangle {
+                radius: settings.theme.radius
+                color: settings.theme.card
+                border.width: pathField.activeFocus ? 2 : 0
+                border.color: settings.theme.berry
+            }
+        }
+        Shell.TouchButton {
+            objectName: "wallpaperPickMedia"
+            theme: settings.theme
+            baseHeight: 52
+            symbol: "document-open"
+            text: "고르기"
+            label: "바탕화면 사진 고르기"
+            enabled: !settings.picking
+            onClicked: settings.pickMedia()
+        }
+    }
+
+    Caption {
+        objectName: "wallpaperStatus"
+        visible: text !== ""
+        text: settings.statusText
+        color: settings.pickerMessage || (settings.mode === "media" && preview.mediaError !== "" && preview.mediaError !== "empty")
+            ? settings.theme.berry : settings.theme.secondary
+        Accessible.role: settings.pickerMessage || preview.mediaError ? Accessible.AlertMessage : Accessible.StaticText
+        Accessible.name: text
+    }
+}
