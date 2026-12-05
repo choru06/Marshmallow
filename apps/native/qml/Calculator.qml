@@ -57,6 +57,17 @@ MallowWindow {
     function evaluate() {
         host.evaluateCalculator()
     }
+    function continueFromAnswer(operator) {
+        if (!["+", "-", "−", "*", "×", "/", "÷"].includes(operator)
+                || expression.inputMethodComposing || !answer.length
+                || expression.cursorPosition !== expression.text.length
+                || expression.selectionStart !== expression.selectionEnd
+                || answer.length + operator.length > expression.maximumLength) return false
+        const next = answer + operator
+        expression.text = next
+        expression.cursorPosition = next.length
+        return true
+    }
     function key(text) {
         if (text === "AC") {
             expression.clear()
@@ -68,6 +79,8 @@ MallowWindow {
                 expression.remove(expression.selectionStart, expression.selectionEnd)
             else if (expression.cursorPosition > 0)
                 expression.remove(expression.cursorPosition - 1, expression.cursorPosition)
+        } else if (continueFromAnswer(text)) {
+            // The completed result is the left operand of the next calculation.
         } else {
             const start = expression.selectionStart
             const end = expression.selectionEnd
@@ -133,6 +146,7 @@ MallowWindow {
                         maximumLength: 128
                         placeholderText: qsTr("예: (128 + 64) × 1.5")
                         Accessible.name: qsTr("계산할 식")
+                        Accessible.description: qsTr("계산 후 식 끝에서 사칙연산자를 누르면 결과로 이어 계산합니다. 식 중간에서는 원래 식을 수정합니다.")
                         onAccepted: root.evaluate()
                         onInputMethodComposingChanged: root.host.setCalculatorComposing(inputMethodComposing)
                         text: root.host.calculator.expression
@@ -141,6 +155,11 @@ MallowWindow {
                                 root.host.editCalculator(text)
                         }
                         Keys.onEscapePressed: clear()
+                        Keys.onPressed: event => {
+                            if (!(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
+                                    && root.continueFromAnswer(event.text))
+                                event.accepted = true
+                        }
                     }
                     MallowLabel {
                         theme: root.theme
