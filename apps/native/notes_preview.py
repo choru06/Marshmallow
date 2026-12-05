@@ -10,7 +10,11 @@ from .notes_store import MAX_BODY, NotesError
 TAGS = frozenset("p div span h1 h2 h3 h4 h5 h6 ul ol li blockquote pre code b strong i em u s strike del table thead tbody tr th td br hr".split())
 VOID = frozenset(("br", "hr"))
 SKIP = frozenset("script style iframe object svg math template audio video".split())
-MAX_HTML = 4 * 1024 * 1024
+MAX_HTML = 512 * 1024
+# Qt's Markdown reader slows quadratically with the number of list items, and
+# it runs on the GUI thread: 2,000 bullet lines parse in well under a second,
+# 16,000 take several seconds. Longer notes stay readable in the editor.
+MAX_PREVIEW_LINES = 2000
 
 
 def _safe_style(style, fixed_font):
@@ -96,7 +100,7 @@ def safe_preview_html(source, fixed_font="monospace"):
 
 def render_preview(body):
     """Parse with Qt's native Markdown reader, without laying out resources."""
-    if type(body) is not str or len(body) > MAX_BODY:
+    if type(body) is not str or len(body) > MAX_BODY or body.count("\n") >= MAX_PREVIEW_LINES:
         raise NotesError("preview-limit")
     # Import lazily so the HTML boundary can be tested without Qt.
     from PySide6.QtCore import QByteArray
