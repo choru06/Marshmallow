@@ -84,7 +84,7 @@ def date_of(bookmark):
     return 0
 
 
-def entries(path, *, properties_key=None):
+def entries(path, *, properties_key=None, include_properties=False):
     records = {}
     private = set()
     for item in read_bookmarks(path):
@@ -108,7 +108,7 @@ def entries(path, *, properties_key=None):
             key = hashlib.sha256(uri.encode('utf-8')).hexdigest()
             can_open = not mode & 0o111 and target.suffix.casefold() not in UNSAFE_SUFFIXES
             row = {'id': key, 'name': target.name, 'folder': str(target.parent), 'canOpen': can_open}
-            if key == properties_key:
+            if include_properties or key == properties_key:
                 row['sizeBytes'] = str(info.st_size)
                 row['modifiedMs'] = info.st_mtime_ns // 1_000_000
             rows.append((row, target))
@@ -119,8 +119,8 @@ def entries(path, *, properties_key=None):
     return rows
 
 
-def list_recent(path):
-    return [row for row, _ in entries(path)]
+def list_recent(path, *, include_properties=False):
+    return [row for row, _ in entries(path, include_properties=include_properties)]
 
 
 def resolve(path, key, kind):
@@ -147,6 +147,8 @@ def main(args):
     path = database(os.environ)
     if args == ['list']:
         return {'rows': list_recent(path)}
+    if args == ['list-properties']:
+        return {'rows': list_recent(path, include_properties=True)}
     if len(args) == 2 and args[0] == 'properties':
         return properties(path, args[1])
     if len(args) == 3 and args[0] == 'resolve':
