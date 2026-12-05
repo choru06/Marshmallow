@@ -128,12 +128,12 @@ Item {
 
             menu.forceActiveFocus(Qt.TabFocusReason);
             keyClick(Qt.Key_Down);
-            tryVerify(() => extra.activeFocus, "fall back to the main button when no menu exists");
+            tryVerify(() => extra.activeFocus, 1000, "fall back to the main button when no menu exists");
             extraItem.status = 2;
             tryVerify(() => tray.shown.length === 2 && tray.shown[0] === extraItem);
             verify(extra.activeFocus);
             keyClick(Qt.Key_Down);
-            tryVerify(() => first.activeFocus, "use the current order after reordering");
+            tryVerify(() => first.activeFocus, 1000, "use the current order after reordering");
             keyClick(Qt.Key_Escape);
             tryVerify(() => field.activeFocus);
             compare(activeItem.activations, 0);
