@@ -66,6 +66,61 @@ class BridgeHelperTests(unittest.TestCase):
         self.assertGreater(value["total"], 0)
         self.assertTrue(0 <= value["available"] <= value["total"])
 
+
+    def test_storage_breakdown_counts_allocated_bytes_without_following_links(self):
+        spec = importlib.util.spec_from_file_location("bridge_breakdown", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            home = root / "home"
+            home.mkdir()
+            outside = root / "outside"
+            outside.mkdir()
+            (outside / "private").write_bytes(b"x" * 65536)
+            work = home / "프로젝트 #1"
+            work.mkdir()
+            first = work / "asset"
+            first.write_bytes(b"x" * 8192)
+            os.link(first, work / "duplicate")
+            (work / "outside").symlink_to(outside, target_is_directory=True)
+            (work / "loop").symlink_to(work, target_is_directory=True)
+            os.mkfifo(work / "pipe")
+            direct = home / "document"
+            direct.write_bytes(b"x" * 4096)
+            result = bridge.home_storage_breakdown(home)
+            self.assertFalse(result["partial"])
+            rows = {(row["kind"],row["name"]):row["bytes"] for row in result["rows"]}
+            self.assertEqual(rows, {("folder","프로젝트 #1"):first.stat().st_blocks*512,
+                                    ("files",""):direct.stat().st_blocks*512})
+            self.assertEqual(first.read_bytes(), b"x"*8192)
+            self.assertEqual((outside/"private").stat().st_size, 65536)
+            self.assertNotIn(str(home), json.dumps(result))
+            limited = bridge.home_storage_breakdown(home,max_entries=1)
+            self.assertTrue(limited["partial"])
+            self.assertEqual(limited["scanned"],1)
+            expired = bridge.home_storage_breakdown(home,seconds=0)
+            self.assertTrue(expired["partial"])
+            self.assertEqual(expired["scanned"],0)
+
+    def test_storage_breakdown_ranks_only_eight_groups_and_is_explicit(self):
+        spec = importlib.util.spec_from_file_location("bridge_breakdown_rank", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            for index in range(10):
+                directory = home / str(index)
+                directory.mkdir()
+                (directory / "data").write_bytes(b"x" * ((index+1)*4096))
+            with patch.object(bridge.Path,"home",return_value=home):
+                result = bridge.main(["storage-breakdown"])
+            self.assertFalse(result["partial"])
+            self.assertEqual(len(result["rows"]),8)
+            self.assertEqual([row["bytes"] for row in result["rows"]],
+                             sorted([row["bytes"] for row in result["rows"]],reverse=True))
+            self.assertEqual(result["scanned"],20)
+
     def test_file_place_only_resolves_fixed_existing_user_directories(self):
         from urllib.parse import unquote, urlsplit
         reply, calls = self.bridge({}, "file-place", "home")

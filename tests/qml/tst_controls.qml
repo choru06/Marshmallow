@@ -1187,6 +1187,33 @@ Item {
             verify(!capacity.visible);
             compare(controls.storageSpace, null);
         }
+        function test_storage_breakdown_is_explicit_bounded_and_discards_late_results() {
+            controls.width = 260;
+            controls.height = 380;
+            const request = findChild(controls,"storageBreakdownRequest");
+            const button = findChild(controls,"homeStorageBreakdownRefresh");
+            verify(!request.running);
+            activate("deviceInfoToggle");
+            verify(!request.running);
+            verify(button.width >= 48 && button.height >= 48);
+            activate("homeStorageBreakdownRefresh");
+            compare(findChild(request,"bridgeWorker").command.slice(-1),["storage-breakdown"]);
+            verify(!button.enabled);
+            const result = {rows:[{kind:"folder",name:"Work",bytes:3000000000}],partial:true,scanned:42};
+            finishRequest(request,result);
+            tryVerify(()=>findChild(controls,"homeStorageBreakdownRow-0") !== null);
+            verify(findChild(controls,"homeStorageBreakdownMessage").text.includes("일부"));
+            activate("homeStorageBreakdownRefresh");
+            controls.infoExpanded = false;
+            controls.infoExpanded = true;
+            finishRequest(request,result);
+            compare(controls.storageBreakdown,null);
+            compare(controls.breakdownMessage,"");
+            activate("homeStorageBreakdownRefresh");
+            finishRequest(request,{rows:[{kind:"folder",name:"bad",bytes:-1}],partial:false,scanned:1});
+            compare(controls.storageBreakdown,null);
+            verify(controls.breakdownMessage.includes("확인하지 못했습니다"));
+        }
         function test_external_storage_is_read_only_and_rejects_late_replies() {
             controls.width = 240;
             controls.height = 320;

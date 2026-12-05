@@ -45,6 +45,28 @@ function storageBytes(value) {
     return (index === 0 ? String(scaled) : scaled.toFixed(1)) + " " + units[index];
 }
 
+// The breakdown is an estimate, not a filesystem capacity. Reject the whole
+// reply if a row could be misleading or the bounded protocol is violated.
+function storageBreakdown(value) {
+    if (!value || !Array.isArray(value.rows) || value.rows.length > 8
+            || typeof value.partial !== "boolean" || !Number.isInteger(value.scanned)
+            || value.scanned < 0 || value.scanned > 20000) return null;
+    const seen = new Set(), rows = [];
+    let previous = Number.MAX_SAFE_INTEGER;
+    for (const row of value.rows) {
+        if (!row || !["folder","files"].includes(row.kind) || typeof row.name !== "string"
+                || !Number.isSafeInteger(row.bytes) || row.bytes <= 0 || row.bytes > previous) return null;
+        if (row.kind === "files" ? row.name !== "" : (!row.name || row.name.length > 255
+                || row.name === "." || row.name === ".." || /[\/\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(row.name))) return null;
+        const key = row.kind + ":" + row.name;
+        if (seen.has(key)) return null;
+        seen.add(key);
+        previous = row.bytes;
+        rows.push({kind:row.kind,name:row.name,bytes:row.bytes});
+    }
+    return {rows:rows,partial:value.partial,scanned:value.scanned};
+}
+
 // A timer duration is an integer count of seconds, shared by input and state.
 function validTimerSeconds(seconds) {
     return Number.isInteger(seconds) && seconds >= 1 && seconds <= 180 * 60;
