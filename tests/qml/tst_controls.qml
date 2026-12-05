@@ -805,7 +805,13 @@ Item {
             verify(!findChild(extras, "clipboardWatcher").running);
             extras.recordingReady = false;
             extras.recording = false;
+            // Leave focus on a persistent control before removing the fixture.
+            button("moreShortcutsToggle").forceActiveFocus(Qt.TabFocusReason);
+            scene.sessionExtrasFocusRequested = false;
+            scene.sessionExtrasRequest = 0;
             scene.sessionExtras = null;
+            controls.moreExpanded = false;
+            tryCompare(findChild(controls, "sessionExtrasLoader"), "item", null);
         }
 
         function test_session_helper_power_and_keep_awake_are_not_duplicated() {
@@ -891,7 +897,10 @@ Item {
                 const shortcut = button(name);
                 compare(shortcut.text, text);
                 verify(shortcut.activeFocus, name + " receives Tab focus");
-                verify(shortcut.mapToItem(controls, shortcut.width, 0).x <= controls.width);
+                // The newly visible layout may finish on a later polish pass.
+                // Still require the entire target to fit, without relaxing the bound.
+                tryVerify(() => shortcut.mapToItem(controls, shortcut.width, 0).x <= controls.width,
+                          1000, name + " fits the compact control centre");
                 keyClick(Qt.Key_Return);
                 compare(scene.page, destination);
                 keyClick(Qt.Key_Tab);
