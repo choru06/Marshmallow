@@ -1,0 +1,124 @@
+# SPDX-License-Identifier: MIT
+"""Sleep guard tests without a compositor, real logind or a system sleep."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import types
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'companion-shell'))
+# The guard needs just the existing same-UID supervisor probe.
+sys.modules.setdefault('bridge', types.SimpleNamespace(managed_session_request=lambda _: False))
+import sleep_guard as guard
+
+
+class GuardTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix='mm-sleep-')
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.control = self.root / 'control'
+        self.env = {'MARSHMALLOW_STANDALONE': '1', 'MARSHMALLOW_SLEEP_GUARD': '1',
+                    'MARSHMALLOW_COMPOSITOR': 'niri', 'WAYLAND_DISPLAY': 'wayland-test',
+                    'MARSHMALLOW_SESSION_CONTROL': str(self.control)}
+        self.context = (':1.5', '/org/freedesktop/login1/session/_1')
+
+    def test_opt_in_and_supported_backend_only(self):
+        self.assertTrue(guard.enabled(self.env))
+        for key, value in (('MARSHMALLOW_STANDALONE', '0'), ('MARSHMALLOW_SLEEP_GUARD', '0'),
+                           ('MARSHMALLOW_COMPOSITOR', 'kwin'), ('WAYLAND_DISPLAY', ''),
+                           ('MARSHMALLOW_LOCKER', 'kwin'), ('MARSHMALLOW_SESSION_CONTROL', '')):
+            with self.subTest(key=key), patch.dict(self.env, {key: value}):
+                self.assertFalse(guard.enabled(self.env))
+
+    def test_command_uses_fixed_config_and_quoted_callback(self):
+        import shlex
+        argv = guard.watcher_command('/tmp/swayidle', '/tmp/python space', '/tmp/guard; test.py')
+        self.assertEqual(argv[:5], ['/tmp/swayidle', '-C', '/dev/null', '-w', 'before-sleep'])
+        self.assertEqual(shlex.split(argv[5]), ['/tmp/python space', '-B', '/tmp/guard; test.py', 'before-sleep'])
+
+    def test_session_resolution_rejects_foreign_remote_and_inactive(self):
+        for values, expected in (([self.context[0], self.context[1], True, False], self.context),
+                                 ([self.context[0], self.context[1], False], None),
+                                 ([self.context[0], self.context[1], True, True], None),
+                                 (['org.freedesktop.login1'], None),
+                                 ([self.context[0], '/wrong'], None)):
+            with self.subTest(values=values), patch.object(guard, 'scalar', side_effect=values):
+                self.assertEqual(guard.active_session(time.monotonic() + 2), expected)
+
+    def test_event_rechecks_session_and_never_locks_foreign_session(self):
+        for observed in (None, (':1.6', self.context[1]), (self.context[0], '/org/freedesktop/login1/session/_2')):
+            with self.subTest(observed=observed), patch.dict(os.environ, self.env, clear=True), \
+                 patch.object(guard, 'active_session', return_value=observed), \
+                 patch.object(guard.bridge, 'managed_session_request', return_value=True), \
+                 patch.object(guard, 'lock_before_deadline') as lock:
+                self.assertFalse(guard.before_sleep(self.context))
+                lock.assert_not_called()
+        with patch.dict(os.environ, self.env, clear=True), patch.object(guard, 'active_session', return_value=self.context), \
+             patch.object(guard.bridge, 'managed_session_request', return_value=True), \
+             patch.object(guard.shutil, 'which', return_value='/tmp/swaylock'), \
+             patch.object(guard, 'lock_before_deadline', return_value=True) as lock:
+            self.assertTrue(guard.before_sleep(self.context))
+            lock.assert_called_once()
+
+    def test_singleton_lock_rejects_second_instance_and_symlink(self):
+        path = self.root / 'sleep-guard.lock'
+        with guard.singleton(path):
+            with self.assertRaises(OSError):
+                with guard.singleton(path):
+                    self.fail('duplicate watcher acquired')
+        path.unlink()
+        target = self.root / 'target'
+        target.write_text('untouched')
+        path.symlink_to(target)
+        with self.assertRaises(OSError):
+            with guard.singleton(path):
+                self.fail('symlink acquired')
+        self.assertEqual(target.read_text(), 'untouched')
+
+    def test_real_child_ready_and_failure_paths_preserve_locker(self):
+        script = self.root / 'locker'
+        script.write_text('#!' + sys.executable + '\n' + '''import os,sys,time
+fd=int(sys.argv[sys.argv.index('--ready-fd')+1])
+mode=os.environ['MODE']
+if mode=='exit': sys.exit(0)
+if mode=='ready': os.write(fd,b'\\n')
+if mode=='invalid': os.write(fd,b'x')
+time.sleep(20)
+''')
+        script.chmod(0o700)
+        real_spawn = subprocess.Popen
+        children = []
+        def spawn(*args, **kwargs):
+            child = real_spawn(*args, **kwargs)
+            children.append(child)
+            return child
+        try:
+            with patch.object(guard.subprocess, 'Popen', side_effect=spawn):
+                for mode in ('ready', 'exit', 'invalid', 'never'):
+                    with self.subTest(mode=mode), patch.dict(os.environ, {'MODE': mode}):
+                        self.assertEqual(guard.lock_before_deadline(str(script), time.monotonic() + (0.2 if mode == 'never' else 3)), mode == 'ready')
+                        if mode != 'exit':
+                            self.assertIsNone(children[-1].poll())
+        finally:
+            for child in children:
+                if child.poll() is None:
+                    child.kill()
+                child.wait(timeout=2)
+
+    def test_watcher_stop_terminates_only_owned_watcher(self):
+        child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'], start_new_session=True)
+        try:
+            guard.stop_watcher(child)
+            self.assertIsNotNone(child.poll())
+        finally:
+            if child.poll() is None:
+                child.kill(); child.wait(timeout=2)
+
+
+if __name__ == '__main__':
+    unittest.main()

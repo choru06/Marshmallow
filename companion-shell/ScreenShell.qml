@@ -281,6 +281,8 @@ Scope {
     }
     onMediaProgressWantedChanged: followMediaProgress()
     onShellMediaChanged: followMediaProgress()
+    property var privacyState: null
+    readonly property bool audioInputActive: !!privacyState && privacyState.active === true
     property var sharedVolume: null
     Loader { id: volumeState; active: scene.sharedVolume === null; source: Qt.resolvedUrl("VolumeState.qml") }
     readonly property var audioState: sharedVolume || volumeState.item
@@ -1925,6 +1927,16 @@ Scope {
                     Layout.preferredWidth: 16
                     Layout.preferredHeight: 16
                 }
+                ShellGlyph {
+                    objectName: "audioInputIndicator"
+                    visible: scene.audioInputActive
+                    theme: scene.theme
+                    tone: scene.theme.berry
+                    source: Fluent.urlFor("audio-input-microphone")
+                    Layout.preferredWidth: 18
+                    Layout.preferredHeight: 18
+                    Accessible.ignored: true
+                }
                 // Only while muted: why there is no sound, without opening Controls.
                 ShellGlyph {
                     visible: scene.soundMuted
@@ -1981,6 +1993,7 @@ Scope {
             text: Qt.formatTime(scene.clock.date, "HH:mm")
             Accessible.name: "제어 센터 열기, " + text
                 + (bellSegment.visible ? ", 알림 " + scene.notify.count + "개" : "")
+                + (scene.audioInputActive ? ", 오디오 입력 연결 중" : "")
                 + (scene.soundMuted ? ", 음소거" : "")
                 + (scene.charging ? ", 충전 중" : "")
             focusPolicy: Qt.StrongFocus

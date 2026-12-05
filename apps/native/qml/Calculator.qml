@@ -105,6 +105,12 @@ MallowWindow {
                         Keys.onEscapePressed: clear()
                     }
                     MallowLabel {
+                        theme: root.theme
+                        text: qsTr("10% = 0.1 · 할인: 200 × (1 − 10%)")
+                        Layout.fillWidth: true
+                        font.pixelSize: root.theme.caption
+                    }
+                    MallowLabel {
                         objectName: "result"
                         theme: root.theme
                         heading: true
@@ -155,7 +161,7 @@ MallowWindow {
                 Repeater {
                     model: ["AC", "(", ")", "⌫", "7", "8", "9", "÷",
                             "4", "5", "6", "×", "1", "2", "3", "−",
-                            "0", ".", "=", "+"]
+                            "0", ".", "%", "+", "="]
                     MallowButton {
                         required property string modelData
                         objectName: "key" + modelData
@@ -164,8 +170,10 @@ MallowWindow {
                         primary: modelData === "="
                         Layout.fillWidth: true
                         Layout.preferredWidth: 48
+                        Layout.columnSpan: modelData === "=" ? 4 : 1
                         Accessible.name: modelData === "⌫" ? qsTr("한 글자 지우기")
                                          : modelData === "AC" ? qsTr("모두 지우기")
+                                         : modelData === "%" ? qsTr("백분율, 100으로 나누기")
                                          : modelData === "=" ? qsTr("계산") : text
                         onClicked: root.key(modelData)
                     }
