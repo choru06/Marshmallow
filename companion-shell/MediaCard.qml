@@ -19,7 +19,7 @@ Rectangle {
     readonly property var pickerPlayers: Array.isArray(playback.players) ? playback.players : []
     readonly property bool canPick: pickerPlayers.length > 1 && typeof playback.selectPlayerInstance === "function"
     property bool pickerOpen: false
-    readonly property bool pickerRetaining: canPick && (pickerOpen || (pickerPose && pickerPose.running))
+    readonly property bool pickerRetaining: canPick && (pickerOpen || (pickerPose && pickerPose.retained))
     property var pickerRecords: []
     property int nextPickerKey: 0
     ListModel { id: pickerModel }
@@ -30,7 +30,7 @@ Rectangle {
     function syncPicker() {
         if (!pickerRows || !pickerPose) return;
         const next = [];
-        for (const candidate of canPick && (pickerOpen || pickerPose.running) ? pickerPlayers : []) {
+        for (const candidate of pickerRetaining ? pickerPlayers : []) {
             if (!candidate || next.some(value => value.player === candidate)) continue;
             next.push(pickerRecords.find(value => value.player === candidate)
                 || {key: String(++nextPickerKey), player: candidate});
@@ -75,18 +75,11 @@ Rectangle {
         onTriggered: if (!card.pickerRetaining) card.syncPicker()
     }
     MotionStyle { id: pickerMotion; theme: card.theme; channel: "controls" }
-    MotionTransition {
+    DisclosureMotion {
         id: pickerPose
         objectName: "mediaPickerTransition"
         style: pickerMotion
         shown: card.pickerOpen && card.canPick
-        animateOnCompleted: false
-        entryX: 0
-        entryY: -Math.min(8, pickerMotion.travel)
-        entryScale: pickerMotion.spatial ? 0.96 : 1
-        exitX: 0
-        exitY: entryY
-        exitScale: entryScale
     }
     onCanPickChanged: if (!canPick) closePicker(false)
     onVisibleChanged: if (!visible) closePicker(false)
@@ -280,9 +273,8 @@ Rectangle {
         Item {
             id: pickerClip
             objectName: "mediaPickerBody"
-            readonly property real progress: pickerMotion.spatial
-                ? Math.max(0, Math.min(1, pickerPose.reveal)) : card.pickerOpen ? 1 : 0
-            visible: card.pickerRetaining
+            readonly property real progress: pickerPose.progress
+            visible: card.canPick && pickerPose.paintVisible
             enabled: card.pickerOpen && card.canPick
             Layout.fillWidth: true
             implicitHeight: pickerContent.implicitHeight * progress
@@ -291,10 +283,10 @@ Rectangle {
                 id: pickerContent
                 width: pickerClip.width
                 spacing: 6
-                opacity: pickerPose.fadeAmount
+                opacity: pickerPose.paintOpacity
                 transformOrigin: Item.Top
-                scale: pickerMotion.spatial ? pickerPose.poseScale : 1
-                transform: Translate { y: pickerMotion.spatial ? pickerPose.poseY : 0 }
+                scale: pickerPose.paintScale
+                transform: Translate { y: pickerPose.paintY }
                 Repeater {
                     id: pickerRows
                     model: pickerModel

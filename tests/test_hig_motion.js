@@ -99,7 +99,8 @@ test("audited shell consumers cannot silently restore old HIG bypasses", () => {
 
 test("common layout templates never interpolate spatial reveal in reduced motion", () => {
     const qml = name => fs.readFileSync(path.join(__dirname, "../companion-shell/templates", name), "utf8");
-    for (const [name, property] of [["DisclosureSection.qml", "reveal"], ["InlineConfirmBar.qml", "reveal"], ["ScreenPageTemplate.qml", "emptyReveal"]]) {
+    assert.match(qml("DisclosureSection.qml"), /readonly property real reveal: bodyPose\.progress/);
+    for (const [name, property] of [["InlineConfirmBar.qml", "reveal"], ["ScreenPageTemplate.qml", "emptyReveal"]]) {
         const source = qml(name);
         assert.match(source, new RegExp("Behavior on " + property + " \\{\\s*enabled: [^\\n]*motion\\.spatial"), name);
     }
@@ -131,7 +132,7 @@ test("tool tabs and media picker retain outgoing content on the shared motion en
     assert.match(tools, /shown: pane\.selected/);
     const media = qml("MediaCard.qml");
     assert.match(media, /id: pickerPose\s+objectName: "mediaPickerTransition"\s+style: pickerMotion/);
-    assert.match(media, /pickerOpen \|\| \(pickerPose && pickerPose\.running\)/);
+    assert.match(media, /pickerOpen \|\| \(pickerPose && pickerPose\.retained\)/);
     assert.match(media, /enabled: card\.pickerOpen && card\.canPick/);
     assert.match(media, /if \(!card\.pickerRetaining\) card\.syncPicker\(\)/);
 });
@@ -157,8 +158,8 @@ test("lock error feedback and theme disclosures honor the shared motion policy",
     assert.match(lock, /errorPose\.replayContinuous\(\)/);
     assert.doesNotMatch(lock, /id: shakeOffset|id: shake\b/);
     const studio = qml("ThemeStudio.qml");
-    assert.match(studio, /scale: panelMotion\.spatial \? pose\.poseScale : 1\s+opacity: pose\.fadeAmount/);
-    assert.match(studio, /entryScale: panelMotion\.spatial \? 0\.96 : 1/);
+    assert.match(studio, /scale: pose\.paintScale\s+opacity: pose\.paintOpacity/);
+    assert.match(studio, /DisclosureMotion\s*\{\s*id: pose/);
 });
 
 test("launcher popup and explanatory disclosures use shared poses", () => {
@@ -170,7 +171,7 @@ test("launcher popup and explanatory disclosures use shared poses", () => {
     assert.doesNotMatch(launcher, /id: menuArrival/);
     const details = qml("InlineDetails.qml");
     assert.match(details, /shown: details\.open/);
-    assert.match(details, /opacity: pose\.fadeAmount/);
+    assert.match(details, /opacity: pose\.paintOpacity/);
     assert.match(details, /Accessible\.ignored: !details\.open/);
     assert.match(qml("AppLab.qml"), /component Details: InlineDetails/);
     assert.match(qml("AppLab.qml"), /editorPose\.replayContinuous\(\)/);
@@ -187,4 +188,20 @@ test("arrangement and remote status transitions preserve action contracts", () =
     assert.match(remote, /onPresentationPhaseChanged:[^\n]*heroPose\.replayContinuous/);
     assert.match(remote, /id: shortcutPose[\s\S]*?shown: panel\.active/);
     assert.match(remote, /enabled: panel\.active\s+Accessible\.ignored: !panel\.active/);
+});
+
+test("all audited disclosures use the same bounded layout and retained pose controller", () => {
+    const qml = name => fs.readFileSync(path.join(__dirname, "../companion-shell", name), "utf8");
+    const controller = qml("DisclosureMotion.qml");
+    assert.match(controller, /MotionTransition\s*\{/);
+    assert.match(controller, /!style\.spatial \|\| \(reserveOnOpen && shown\)/);
+    assert.match(controller, /retained: shown \|\| running/);
+    assert.match(controller, /Math\.max\(0, Math\.min\(1, reveal\)\)/);
+    for (const [name, id] of [["InlineDetails.qml", "pose"], ["ThemeStudio.qml", "pose"],
+        ["MediaCard.qml", "pickerPose"], ["Notifications.qml", "searchPose"],
+        ["RemotePanel.qml", "shortcutPose"], ["templates/DisclosureSection.qml", "bodyPose"]]) {
+        assert.match(qml(name), new RegExp("DisclosureMotion\\s*\\{\\s*id: " + id), name);
+    }
+    assert.match(qml("Notifications.qml"), /reserveOnOpen: true/);
+    assert.match(qml("TrayDrawer.qml"), /retaining: expanded \|\| presentationActive/);
 });

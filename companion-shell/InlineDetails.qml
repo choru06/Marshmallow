@@ -16,18 +16,10 @@ ColumnLayout {
     Layout.fillWidth: true
     spacing: 4
     MotionStyle { id: motion; theme: details.theme; channel: "controls" }
-    MotionTransition {
+    DisclosureMotion {
         id: pose
-        visible: false
         style: motion
         shown: details.open
-        animateOnCompleted: false
-        entryX: 0
-        exitX: 0
-        entryY: motion.spatial ? -Math.min(8, motion.travel) : 0
-        exitY: entryY
-        entryScale: motion.spatial ? 0.96 : 1
-        exitScale: entryScale
     }
     TouchButton {
         objectName: details.name + "Toggle"
@@ -43,11 +35,10 @@ ColumnLayout {
     Item {
         id: slot
         objectName: details.name + "Reveal"
-        readonly property real progress: motion.spatial
-            ? Math.max(0, Math.min(1, pose.reveal)) : details.open ? 1 : 0
+        readonly property real progress: pose.progress
         Layout.fillWidth: true
         implicitHeight: caption.implicitHeight * progress
-        visible: details.open || (motion.spatial && pose.running && progress > 0)
+        visible: pose.paintVisible
         enabled: details.open
         clip: progress < 1
         Text {
@@ -62,10 +53,10 @@ ColumnLayout {
             font.variableAxes: details.theme.fontAxes(Font.Normal)
             font.pixelSize: details.theme.typeScale.caption + 1
             Accessible.ignored: !details.open
-            opacity: pose.fadeAmount
+            opacity: pose.paintOpacity
             transformOrigin: Item.Top
-            scale: motion.spatial ? pose.poseScale : 1
-            transform: Translate { y: motion.spatial ? pose.poseY : 0 }
+            scale: pose.paintScale
+            transform: Translate { y: pose.paintY }
         }
     }
 }

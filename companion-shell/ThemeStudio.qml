@@ -157,33 +157,26 @@ ColumnLayout {
         readonly property real effectOpacity: body.opacity
         Layout.fillWidth: true
         implicitHeight: body.implicitHeight * progress
-        readonly property real progress: panelMotion.spatial
-            ? Math.max(0, Math.min(1, pose.reveal)) : (expanded ? 1 : 0)
-        visible: expanded || progress > 0
+        readonly property real progress: pose.progress
+        visible: pose.paintVisible
         enabled: expanded
         clip: true
 
         MotionStyle { id: panelMotion; theme: panel.theme; channel: "controls" }
-        MotionTransition {
+        DisclosureMotion {
             id: pose
             style: panelMotion
             shown: panel.expanded
-            animateOnCompleted: false
-            entryScale: panelMotion.spatial ? 0.96 : 1
-            exitScale: entryScale
-            entryX: 0
-            exitX: 0
-            entryY: Math.min(8, panelMotion.travel)
-            exitY: entryY
+            direction: 1
         }
         ColumnLayout {
             id: body
             width: panel.width
             height: implicitHeight
             transformOrigin: Item.Top
-            scale: panelMotion.spatial ? pose.poseScale : 1
-            opacity: pose.fadeAmount
-            transform: Translate { y: panelMotion.spatial ? pose.poseY : 0 }
+            scale: pose.paintScale
+            opacity: pose.paintOpacity
+            transform: Translate { y: pose.paintY }
         }
     }
     component StudioField: TextField {

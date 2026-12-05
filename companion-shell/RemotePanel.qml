@@ -28,19 +28,11 @@ Item {
         entryY: heroMotion.spatial ? Math.min(8, heroMotion.travel) : 0
         entryScale: heroMotion.spatial ? 0.96 : 1
     }
-    MotionTransition {
+    DisclosureMotion {
         id: shortcutPose
         objectName: "remoteShortcutTransition"
-        visible: false
         style: heroMotion
         shown: panel.active
-        animateOnCompleted: false
-        entryX: 0
-        entryY: heroMotion.spatial ? -Math.min(8, heroMotion.travel) : 0
-        entryScale: heroMotion.spatial ? 0.96 : 1
-        exitX: 0
-        exitY: entryY
-        exitScale: entryScale
     }
     readonly property var monitors: remoteState && Array.isArray(remoteState.monitors) ? remoteState.monitors : []
     readonly property var profiles: remoteState && Array.isArray(remoteState.profiles) ? remoteState.profiles : []
@@ -480,21 +472,20 @@ Item {
                     Item {
                         id: shortcutClip
                         objectName: "remoteShortcutReveal"
-                        readonly property real progress: heroMotion.spatial
-                            ? Math.max(0, Math.min(1, shortcutPose.reveal)) : panel.active ? 1 : 0
+                        readonly property real progress: shortcutPose.progress
                         Layout.fillWidth: true
                         implicitHeight: shortcutFlow.implicitHeight * progress
-                        visible: panel.active || (heroMotion.spatial && shortcutPose.running && progress > 0)
+                        visible: shortcutPose.paintVisible
                         enabled: panel.active
                         Accessible.ignored: !panel.active
                         clip: progress < 1
                         Flow {
                             id: shortcutFlow
                             width: shortcutClip.width
-                            opacity: shortcutPose.fadeAmount
+                            opacity: shortcutPose.paintOpacity
                             transformOrigin: Item.Top
-                            scale: heroMotion.spatial ? shortcutPose.poseScale : 1
-                            transform: Translate { y: heroMotion.spatial ? shortcutPose.poseY : 0 }
+                            scale: shortcutPose.paintScale
+                            transform: Translate { y: shortcutPose.paintY }
                             spacing: 6
                             Repeater {
                                 model: [

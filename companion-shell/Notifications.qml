@@ -110,18 +110,12 @@ Item {
     ListModel { id: rows }
     ListModel { id: filters }
     MotionStyle { id: historyMotion; theme: page.theme; channel: "notifications" }
-    MotionTransition {
+    DisclosureMotion {
         id: searchPose
         objectName: "notificationSearchTransition"
         style: historyMotion
         shown: page.searchOpen
-        animateOnCompleted: false
-        entryX: 0
-        entryY: -Math.min(8, historyMotion.travel)
-        entryScale: historyMotion.spatial ? 0.96 : 1
-        exitX: 0
-        exitY: entryY
-        exitScale: entryScale
+        reserveOnOpen: true
     }
     MotionTransition {
         id: emptyPose
@@ -147,11 +141,10 @@ Item {
             objectName: "notificationSearchSlot"
             // Opening reserves final layout space before focus enters it.
             // Closing retains the paint while blocking all search input.
-            readonly property real closingProgress: historyMotion.spatial
-                ? Math.max(0, Math.min(1, searchPose.reveal)) : 0
+            readonly property real closingProgress: searchPose.progress
             Layout.fillWidth: true
-            implicitHeight: searchBar.implicitHeight * (page.searchOpen ? 1 : closingProgress)
-            visible: page.searchOpen || (historyMotion.spatial && searchPose.running && closingProgress > 0)
+            implicitHeight: searchBar.implicitHeight * searchPose.progress
+            visible: searchPose.paintVisible
             enabled: page.searchOpen
             clip: !page.searchOpen
             RowLayout {
@@ -160,10 +153,10 @@ Item {
                 anchors.right: parent.right
                 anchors.top: parent.top
                 enabled: page.searchOpen
-                opacity: searchPose.fadeAmount
+                opacity: searchPose.paintOpacity
                 transformOrigin: Item.Top
-                scale: historyMotion.spatial ? searchPose.poseScale : 1
-                transform: Translate { y: historyMotion.spatial ? searchPose.poseY : 0 }
+                scale: searchPose.paintScale
+                transform: Translate { y: searchPose.paintY }
                 spacing: 8
                 ToolField {
                     id: searchField

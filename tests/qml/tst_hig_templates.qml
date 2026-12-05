@@ -58,6 +58,33 @@ Item {
                 reducedMotion: false, fades: true, speed: 0.5,
                 motionDistance: 12, motionStrength: 1}));
         }
+        function test_disclosure_reversal_keeps_pose_and_disabled_content() {
+            const drawer = createTemporaryObject(drawerFixture, root);
+            const pose = findChild(drawer, "disclosureTransition");
+            const body = findChild(drawer, "disclosureBody");
+            verify(pose !== null && body !== null);
+            drawer.open();
+            tryVerify(() => pose.running && pose.progress > 0);
+            drawer.close(false);
+            verify(!body.enabled);
+            const y = pose.poseY;
+            const scale = pose.poseScale;
+            drawer.open();
+            fuzzyCompare(pose.poseY, y, 0.001);
+            fuzzyCompare(pose.poseScale, scale, 0.001);
+            verify(body.enabled);
+            tryCompare(pose, "running", false, 3000);
+            compare(drawer.reveal, 1);
+            config.applyOptions(config.normalized({animationsEnabled: true,
+                reducedMotion: true, fades: true}));
+            drawer.close(false);
+            compare(drawer.reveal, 0);
+            compare(pose.paintScale, 1);
+            compare(pose.paintY, 0);
+            verify(!body.enabled && !body.visible);
+            tryCompare(pose, "running", false, 1000);
+            verify(!drawer.presentationActive);
+        }
         function test_tray_loader_survives_close_and_reversal() {
             const drawer = createTemporaryObject(drawerFixture, root);
             verify(drawer !== null);

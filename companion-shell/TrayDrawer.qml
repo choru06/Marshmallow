@@ -11,7 +11,7 @@ Templates.DisclosureSection {
     property var panelWindow: null
     title: "앱 상태 보관함"
     symbol: "view-grid"
-    readonly property bool retaining: expanded || reveal > 0 || effectProgress > 0
+    readonly property bool retaining: expanded || presentationActive
     function ensureLoaded() {
         if (nativeTray.source.toString() === "")
             nativeTray.setSource(Qt.resolvedUrl("TrayCollection.qml"),
