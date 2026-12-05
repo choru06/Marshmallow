@@ -372,12 +372,12 @@ class CaptureStateTests(CaptureFixture):
         self.start_capture()
         self.complete()
 
-    def test_result_opening_sends_basename_only_and_serializes(self):
+    def test_result_opening_sends_exact_path_and_serializes(self):
         self.start_capture()
         self.complete()
         self.assertTrue(call(self.state, "openLastFile"))
         self.assertEqual(variant(self.opener.property("command")),
-                         ["python3", str(SHELL / "capture.py"), "open", "file", IMAGE["file"]])
+                         ["python3", str(SHELL / "capture.py"), "open-path", "file", IMAGE["path"]])
         self.assertFalse(call(self.state, "openLastFolder"))
         call(self.opener, "complete", '{"ok":true,"value":null}', 0, 0)
         QTest.qWait(5)
@@ -388,6 +388,31 @@ class CaptureStateTests(CaptureFixture):
         QTest.qWait(5)
         self.assertEqual(self.state.property("errorMessage"), "파일이 없습니다.")
         self.assertEqual(variant(self.state.property("lastCapture")), IMAGE)
+
+    def test_history_preserves_previous_results_and_rejects_expired_selection(self):
+        images = []
+        for index in range(10):
+            file = f"marshmallow-20261205-123456-{index}.png"
+            image = {**IMAGE, "file": file, "path": IMAGE["folder"] + "/" + file}
+            self.start_capture()
+            self.complete(image)
+            images.append(image)
+        self.assertEqual(variant(self.state.property("recentCaptures")), images[-1:-9:-1])
+        self.assertEqual(variant(self.state.property("lastCapture")), images[-1])
+        self.start_capture()
+        self.complete(raw='{"ok":false,"message":"저장 실패"}', code=1)
+        self.assertEqual(variant(self.state.property("recentCaptures")), images[-1:-9:-1])
+        self.assertFalse(call(self.state, "openCapture", "file", images[0]["path"]))
+        self.assertFalse(call(self.state, "copyCapturePath", images[0]["path"]))
+        self.assertTrue(call(self.state, "openCapture", "file", images[2]["path"]))
+        self.assertEqual(variant(self.opener.property("command"))[-3:], ["open-path", "file", images[2]["path"]])
+        self.assertFalse(call(self.state, "clearRecent"))
+        call(self.opener, "complete", '{"ok":true}', 0, 0)
+        QTest.qWait(5)
+        self.assertTrue(call(self.state, "clearRecent"))
+        self.assertEqual(variant(self.state.property("recentCaptures")), [])
+        self.assertIsNone(variant(self.state.property("lastCapture")))
+        self.assertFalse(call(self.state, "copyCaptureImage", images[2]["path"]))
 
     def test_copy_path_uses_system_clipboard_property(self):
         self.assertFalse(call(self.state, "copyLastPath"))
@@ -721,6 +746,28 @@ QtObject {
         self.assertTrue(self.button("captureResult_copy").isVisible())
         self.click("captureResult_copy")
         self.assertIn("복사", self.state.property("statusText"))
+
+    def test_recent_history_selection_targets_older_image_and_keeps_latest(self):
+        self.start_capture()
+        self.complete()
+        file = "marshmallow-20261205-123456-new.png"
+        newer = {**IMAGE, "file": file, "path": IMAGE["folder"] + "/" + file}
+        self.start_capture()
+        self.complete(newer)
+        self.click("captureHistoryToggle")
+        old = self.button("captureHistory_1")
+        self.assertGreaterEqual(old.width(), 48)
+        self.assertGreaterEqual(old.height(), 48)
+        self.click("captureHistory_1")
+        self.assertEqual(self.panel.property("selectedPath"), IMAGE["path"])
+        self.click("captureResult_image")
+        self.assertEqual(variant(self.opener.property("command"))[-2:], ["copy-image", IMAGE["path"]])
+        self.assertEqual(variant(self.state.property("lastCapture")), newer)
+        call(self.opener, "complete", '{"ok":true}', 0, 0)
+        QTest.qWait(5)
+        self.click("captureClearHistory")
+        self.assertEqual(variant(self.state.property("recentCaptures")), [])
+        self.assertFalse(self.button("captureResult_copy").isVisible())
 
     def test_copy_image_button_has_a_touch_target_and_keyboard_action(self):
         self.assertFalse(call(self.state, "copyLastImage"))
