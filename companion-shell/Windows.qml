@@ -724,6 +724,7 @@ Item {
                     Accessible.name: windowTitle
                     Accessible.description: (card.current ? "현재 창. " : "")
                         + (card.minimized ? qsTr("최소화됨. ") : "")
+                        + (card.outputName ? qsTr("%1 화면. ").arg(card.outputName) : "")
                         + (page.canActivateWindows ? qsTr("이 창으로 전환. ") : qsTr("창 정보 보기. "))
                         + (page.canCloseWindow(card.windowId) ? qsTr("Delete 또는 Ctrl+W로 닫기") : "")
                     onClicked: {
