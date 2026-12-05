@@ -21,7 +21,13 @@ class QmlTests(unittest.TestCase):
         cls.app = QGuiApplication.instance() or QGuiApplication([])
 
     def load(self, name, **options):
+        seed_draft = options.pop("seed_draft", None)
         self.notes_temp = tempfile.TemporaryDirectory() if name == "notes" else None
+        if seed_draft is not None:
+            from apps.native.notes_drafts import DraftStore
+            from contextlib import closing
+            with closing(DraftStore(Path(self.notes_temp.name) / "draft-recovery.sqlite3")) as store:
+                store.checkpoint(*seed_draft)
         self.host = make_host(name, reduced_motion=options.pop("reduced_motion", True), **options,
                               notes_path=Path(self.notes_temp.name) / "notes.sqlite3" if self.notes_temp else None)
         self.engine, url = create_engine(name, self.host)
@@ -286,6 +292,65 @@ class QmlTests(unittest.TestCase):
         finally:
             other.close()
         self.click("discardNote")
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_notes_recovery_checkpoint_and_explicit_save(self):
+        self.load("notes")
+        self.click("newNote")
+        self.item("noteTitle").setProperty("text", "recoverable")
+        self.item("noteBody").setProperty("text", "한글 😀")
+        QTest.qWait(950)
+        self.assertEqual(self.host.draftStatus, "복구용 초안 보관됨 · 메모는 미저장")
+        self.assertEqual(self.host._draft.snapshot, {"title": "recoverable", "body": "한글 😀"})
+        self.assertEqual(self.host.listNotes("", False)["value"], [])
+        self.click("saveNote")
+        self.assertIsNone(self.host._draft.snapshot)
+        self.assertFalse(self.window.property("dirty"))
+        self.assertEqual(self.host.listNotes("", False)["value"][0]["title"], "recoverable")
+        self.item("noteBody").setProperty("text", "second edit")
+        QTest.qWait(950)
+        self.assertIsNotNone(self.host._draft.snapshot)
+        self.click("discardNote")
+        self.assertIsNone(self.host._draft.snapshot)
+        self.assertEqual(self.item("noteBody").property("text"), "한글 😀")
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_notes_recovery_deferral_then_restore_as_new(self):
+        self.load("notes", seed_draft=("old draft", "recover this"))
+        self.assertTrue(self.host.draftPending)
+        self.click("openDraftRecovery")
+        self.click("cancelButton")
+        self.assertTrue(self.host.draftPending)
+        self.click("newNote")
+        self.item("noteBody").setProperty("text", "other draft")
+        QTest.qWait(950)
+        self.assertEqual(self.host._draft.snapshot["body"], "recover this")
+        self.assertFalse(self.item("openDraftRecovery").property("enabled"))
+        self.click("discardNote")
+        self.click("openDraftRecovery")
+        self.click("confirmButton")
+        self.assertFalse(self.host.draftPending)
+        self.assertEqual(self.window.property("noteId"), "")
+        self.assertTrue(self.window.property("dirty"))
+        self.assertEqual(self.item("noteBody").property("text"), "recover this")
+        self.assertEqual(self.host.listNotes("", False)["value"], [])
+        self.click("saveNote")
+        self.assertIsNone(self.host._draft.snapshot)
+        self.assertEqual(self.host.listNotes("", False)["value"][0]["title"], "old draft")
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_notes_recovery_discard_requires_confirmation(self):
+        self.load("notes", seed_draft=("draft", "keep"))
+        self.click("openDraftRecovery")
+        self.click("discardPendingDraft")
+        self.click("cancelButton")
+        self.assertTrue(self.host.draftPending)
+        self.click("openDraftRecovery")
+        self.click("discardPendingDraft")
+        self.click("confirmButton")
+        self.assertFalse(self.host.draftPending)
+        self.assertIsNone(self.host._draft.snapshot)
+        self.assertEqual(self.host.listNotes("", False)["value"], [])
         self.assertFalse(self.warnings, self.warnings)
 
     def test_notes_editor_undo_redo_and_identical_document_history(self):

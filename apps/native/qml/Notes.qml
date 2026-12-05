@@ -25,6 +25,8 @@ MallowWindow {
     property string statusText: host.notesStatus
     property bool navigating: false
     property bool closeConfirmed: false
+    property bool recoveryReady: false
+    property bool recoveredDraft: false
     property bool bodySearchOpen: false
     property var bodyMatches: []
     property int bodyMatchIndex: -1
@@ -39,9 +41,51 @@ MallowWindow {
     readonly property bool dialogOpen: switchDialog.visible || closeDialog.visible || trashDialog.visible
         || backupDialog.visible || exportDialog.visible || importDialog.visible
         || exportDocumentDialog.visible || importDocumentDialog.visible
+        || recoveryDialog.visible || discardRecoveryDialog.visible
     readonly property bool composing: titleField.inputMethodComposing || editor.inputMethodComposing
     readonly property bool dirty: selected && !noteTrashed &&
-        (composing || titleField.text !== originalTitle || editor.text !== originalBody)
+        (recoveredDraft || composing || titleField.text !== originalTitle || editor.text !== originalBody)
+    onDirtyChanged: scheduleDraft()
+    onComposingChanged: scheduleDraft()
+
+    // Start once per burst, not restart on every keystroke: continuous typing
+    // still produces a checkpoint about every 750 ms.
+    Timer {
+        id: draftTimer
+        interval: 750
+        onTriggered: root.writeCheckpoint()
+    }
+    function scheduleDraft() {
+        if (!recoveryReady || navigating || !host.draftAvailable || host.draftPending) return
+        if (composing) {
+            draftTimer.stop()
+            return
+        }
+        if (dirty) {
+            if (!draftTimer.running) draftTimer.start()
+        } else clearCheckpoint()
+    }
+    function writeCheckpoint() {
+        if (!recoveryReady || navigating || !host.draftAvailable || host.draftPending || composing) return
+        if (dirty) host.checkpointDraft(titleField.text, editor.text)
+        else clearCheckpoint()
+    }
+    function clearCheckpoint() {
+        draftTimer.stop()
+        // Never touch the unresolved recovery copy, or another window's slot.
+        if (!host.draftAvailable || host.draftPending) return true
+        return host.clearDraft().ok
+    }
+    function restoreDraft() {
+        if (dirty || composing || !host.draftPending) return
+        const result = host.claimDraft()
+        if (!result.ok) return
+        trashView = false
+        fill({id:"", revision:0, title:result.value.title, body:result.value.body, trashed:0}, true)
+        statusText = qsTr("초안을 복구했습니다. 저장하면 별도 메모가 됩니다.")
+        refresh()
+        editor.forceActiveFocus()
+    }
 
     // Coalesce rapid committed edits; direct navigation, save and clear
     // still refresh immediately and cancel any queued search.
@@ -66,20 +110,23 @@ MallowWindow {
         refresh()
         searchField.forceActiveFocus()
     }
-    function fill(note) {
+    function fill(note, recovered = false) {
         navigating = true
+        draftTimer.stop()
+        recoveredDraft = recovered
         closeBodySearch(false)
         noteId = note.id
         revision = note.revision
         noteTrashed = !!note.trashed
         notePinned = !!note.pinned
-        originalTitle = note.title
-        originalBody = note.body
+        originalTitle = recovered ? "" : note.title
+        originalBody = recovered ? "" : note.body
         NoteEditor.resetText(titleField, note.title)
         NoteEditor.resetText(editor, note.body)
         selected = true
         pane.detailSelected = true
         navigating = false
+        scheduleDraft()
     }
     function openNote(id) {
         const result = host.readNote(id)
@@ -188,11 +235,15 @@ MallowWindow {
             return false
         }
         // Do not reassign the editor text after saving; keep selection/cursor.
+        navigating = true
         noteId = result.value.id
         revision = result.value.revision
         notePinned = !!result.value.pinned
         originalTitle = result.value.title
         originalBody = result.value.body
+        recoveredDraft = false
+        navigating = false
+        clearCheckpoint()
         statusText = asCopy ? qsTr("별도 메모로 저장했습니다.") : qsTr("저장했습니다.")
         refresh()
         return true
@@ -202,9 +253,13 @@ MallowWindow {
             statusText = qsTr("입력 중인 글자를 먼저 확정하세요.")
             return
         }
+        navigating = true
         closeBodySearch(false)
         NoteEditor.resetText(titleField, originalTitle)
         NoteEditor.resetText(editor, originalBody)
+        recoveredDraft = false
+        navigating = false
+        clearCheckpoint()
         statusText = qsTr("저장하지 않은 변경을 취소했습니다.")
     }
     function exportBackup(url) {
@@ -284,11 +339,16 @@ MallowWindow {
         }
     }
 
-    Component.onCompleted: refresh()
+    Component.onCompleted: {
+        refresh()
+        recoveryReady = true
+    }
     onClosing: function(event) {
         if (dirty && !closeConfirmed) {
             event.accepted = false
             closeDialog.open()
+        } else if (!closeConfirmed && !clearCheckpoint()) {
+            event.accepted = false
         }
     }
     NotesConfirmDialog {
@@ -300,6 +360,7 @@ MallowWindow {
         message: qsTr("창을 닫으면 저장하지 않은 편집 내용이 사라집니다.")
         confirmationText: qsTr("저장하지 않고 닫기")
         onAccepted: {
+            if (!root.clearCheckpoint()) return
             root.closeConfirmed = true
             root.close()
         }
@@ -334,6 +395,58 @@ MallowWindow {
         onAccepted: root.saveAndMove()
         // Cancel means keep editing, also from the compact list.
         onRejected: pane.detailSelected = true
+    }
+    MallowConfirmDialog {
+        id: recoveryDialog
+        objectName: "draftRecoveryDialog"
+        property bool wantsDiscard: false
+        parent: Overlay.overlay
+        width: Math.min(420, parent.width - 32)
+        theme: root.theme
+        title: qsTr("저장하지 않은 초안 복구")
+        message: qsTr("이전 실행의 복구용 초안이 남아 있습니다. 새 메모로 복구하며 기존 메모는 변경하지 않습니다.")
+        confirmationText: qsTr("복구")
+        cancelText: qsTr("나중에")
+        contentItem: ColumnLayout {
+            spacing: 12
+            MallowLabel {
+                theme: root.theme
+                Layout.fillWidth: true
+                text: recoveryDialog.message
+            }
+            MallowButton {
+                theme: root.theme
+                objectName: "discardPendingDraft"
+                text: qsTr("복구본 삭제…")
+                Layout.fillWidth: true
+                onClicked: {
+                    recoveryDialog.wantsDiscard = true
+                    recoveryDialog.close()
+                }
+            }
+        }
+        onAccepted: root.restoreDraft()
+        onClosed: {
+            if (wantsDiscard) {
+                wantsDiscard = false
+                discardRecoveryDialog.open()
+            }
+        }
+    }
+    NotesConfirmDialog {
+        id: discardRecoveryDialog
+        objectName: "discardDraftDialog"
+        parent: Overlay.overlay
+        width: Math.min(420, parent.width - 32)
+        theme: root.theme
+        title: qsTr("복구본을 삭제할까요?")
+        message: qsTr("복구용 초안만 삭제합니다. 저장된 메모는 변경하지 않습니다.")
+        confirmationText: qsTr("삭제")
+        onAccepted: {
+            const result = root.host.discardPendingDraft()
+            if (result.ok) root.statusText = qsTr("복구본을 삭제했습니다.")
+            root.scheduleDraft()
+        }
     }
     NotesConfirmDialog {
         id: trashDialog
@@ -473,6 +586,27 @@ MallowWindow {
                 enabled: root.host.notesAvailable
                 onClicked: root.newNote()
             }
+        }
+        MallowButton {
+            theme: root.theme
+            objectName: "openDraftRecovery"
+            text: qsTr("복구할 초안이 있습니다")
+            Accessible.name: qsTr("이전 실행의 미저장 초안 복구")
+            visible: root.host.draftPending
+            enabled: !root.dirty && !root.composing
+            Layout.fillWidth: true
+            onClicked: recoveryDialog.open()
+        }
+        MallowLabel {
+            theme: root.theme
+            objectName: "draftStatus"
+            Layout.fillWidth: true
+            text: root.host.draftPending && root.dirty ? qsTr("이전 복구본을 보존 중입니다. 현재 초안은 직접 저장하세요.")
+                  : root.host.draftAvailable && root.dirty && root.composing ? qsTr("입력을 확정하면 복구용 초안을 보관합니다.")
+                  : draftTimer.running ? qsTr("복구용 초안 보관 대기 중…")
+                  : root.host.draftStatus
+            visible: text.length > 0
+            textFormat: Text.PlainText
         }
         MallowAdaptivePane {
             id: pane
@@ -689,6 +823,7 @@ MallowWindow {
                             placeholderText: qsTr("제목")
                             Accessible.name: qsTr("메모 제목")
                             Layout.fillWidth: true
+                            onTextChanged: root.scheduleDraft()
                         }
                         RowLayout {
                             visible: root.selected && !root.bodySearchOpen
@@ -804,7 +939,10 @@ MallowWindow {
                                 placeholderText: qsTr("여기에 기록하세요")
                                 Accessible.name: qsTr("메모 본문")
                                 persistentSelection: root.bodySearchOpen
-                                onTextChanged: root.rebuildBodyMatches(false)
+                                onTextChanged: {
+                                    root.rebuildBodyMatches(false)
+                                    root.scheduleDraft()
+                                }
                                 Keys.onEscapePressed: event => {
                                     if (!root.bodySearchOpen || inputMethodComposing) {
                                         event.accepted = false
