@@ -1,5 +1,7 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Layouts
+import "MallowKeys.js" as Activation
 
 Button {
     id: control
@@ -21,7 +23,11 @@ Button {
     implicitWidth: Math.max(theme.target, contentItem.implicitWidth + 24)
     implicitHeight: Math.max(theme.target, contentItem.implicitHeight + 16)
     padding: 12
+    Layout.minimumWidth: theme.target
+    Layout.minimumHeight: theme.target
     focusPolicy: Qt.StrongFocus
+    Keys.onPressed: event => Activation.activate(control, event)
+    Keys.onReleased: event => Activation.release(event)
     hoverEnabled: true
     font.pixelSize: theme.body
     contentItem: Text {
@@ -49,7 +55,8 @@ Button {
               : control.primary && control.enabled ? control.theme.accent
               : control.hovered || control.checked ? control.theme.tint : (control.theme.controlSurface || control.theme.card)
         border.width: control.visualFocus ? 2 : 0
-        border.color: control.primary ? control.theme.onAccent : control.theme.accent
+        border.color: control.down && control.enabled ? control.pressedInk
+            : control.primary ? control.theme.onAccent : control.theme.accent
         // Only paint moves; the real input area never changes.
         transform: [
             Translate { y: control.paintedY },

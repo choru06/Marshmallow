@@ -1,5 +1,7 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Layouts
+import "MallowKeys.js" as Activation
 
 TabButton {
     id: control
@@ -7,7 +9,11 @@ TabButton {
     implicitHeight: Math.max(theme.target, contentItem.implicitHeight + topPadding + bottomPadding)
     implicitWidth: Math.max(theme.target, contentItem.implicitWidth + leftPadding + rightPadding)
     padding: 8
+    Layout.minimumWidth: theme.target
+    Layout.minimumHeight: theme.target
     focusPolicy: Qt.StrongFocus
+    Keys.onPressed: event => Activation.activate(control, event)
+    Keys.onReleased: event => Activation.release(event)
     font.pixelSize: theme.body
     MallowPressMotion {
         id: pressMotion
@@ -41,6 +47,7 @@ TabButton {
         ]
         radius: Math.min(control.theme.radius, width / 2, height / 2)
         border.width: control.visualFocus ? 2 : 0
-        border.color: control.checked ? control.theme.onAccent : control.theme.accent
+        border.color: control.down && control.enabled ? (control.checked ? (control.theme.onPressedStrong || control.theme.onAccent) : (control.theme.onPressed || control.theme.ink))
+            : control.checked ? control.theme.onAccent : control.theme.accent
     }
 }

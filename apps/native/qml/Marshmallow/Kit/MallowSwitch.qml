@@ -1,5 +1,7 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Layouts
+import "MallowKeys.js" as Activation
 import "../../../../../companion-shell" as Shell
 
 Switch {
@@ -9,7 +11,11 @@ Switch {
     implicitWidth: Math.max(theme.target, contentItem.implicitWidth + leftPadding + rightPadding)
     padding: 8
     spacing: 8
+    Layout.minimumWidth: theme.target
+    Layout.minimumHeight: theme.target
     focusPolicy: Qt.StrongFocus
+    Keys.onPressed: event => Activation.activate(control, event)
+    Keys.onReleased: event => Activation.release(event)
     font.pixelSize: theme.body
     readonly property real paintedPosition: Math.max(0, Math.min(1, thumbPosition))
     property real thumbPosition: 0

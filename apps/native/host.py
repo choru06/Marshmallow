@@ -6,7 +6,7 @@ from PySide6.QtCore import QObject, Property, Signal, Slot, QUrl, QTimer, QFileS
 from PySide6.QtGui import QGuiApplication, QFontDatabase
 from PySide6.QtQml import QQmlApplicationEngine, QJSEngine
 from .core import (ROOT, theme_snapshot, shell_preferences, shell_settings_path, contrast,
-                   shader_pack_ready, on_battery, material_opacity, effective_graphics_quality)
+                   shader_pack_ready, on_battery, material_opacity, effective_graphics_quality, accessible_palette)
 from .intents import CalculatorSession, Rejected
 
 
@@ -76,38 +76,24 @@ class AppHost(QObject):
         if type(scale) in (float, int) and -1e6 <= scale <= 1e6:
             for role in ("body", "section", "caption"):
                 theme[role] = round(theme[role] * min(1.3, max(0.9, scale)))
-        if self._palette_resolver is None or not options:
-            return
-        try:
-            base = dict(wallpaper=theme["window"], paper=theme["view"], card=theme["card"],
-                        tint=theme["tint"], berry=theme["accent"], ink=theme["ink"], secondary=theme["muted"])
-            value = self._palette_resolver.call([self._js_json(self._palette_engine, base),
-                self._js_json(self._palette_engine, options), self._palette_engine.evaluate("true" if theme["dark"] else "false")])
-            if value.isError():
-                return
-            palette = value.toVariant()
-            grounds = [palette[key] for key in ("window", "view", "card", "controlSurface", "tint")]
-            minimum = 7 if options.get("highContrast") is True else 4.5
-            for role in ("ink", "muted"):
-                if not all(contrast(palette[role], ground) >= minimum for ground in grounds):
-                    candidate = max(("#FFFFFF", "#000000"), key=lambda c: min(contrast(c, g) for g in grounds))
-                    if not all(contrast(candidate, ground) >= minimum for ground in grounds):
-                        return
-                    palette[role] = candidate
-            palette["onAccent"] = max(("#FFFFFF", "#000000"), key=lambda c: contrast(c, palette["accent"]))
-            # Native glyphs must stay readable on the actual pressed surfaces.
-            for color, foreground, preferred in (("pressed", "onPressed", "ink"),
-                                                  ("pressedStrong", "onPressedStrong", "onAccent")):
-                if contrast(palette[preferred], palette[color]) >= minimum:
-                    palette[foreground] = palette[preferred]
-                else:
-                    palette[foreground] = max(("#FFFFFF", "#000000"), key=lambda c: contrast(c, palette[color]))
-                if contrast(palette[foreground], palette[color]) < minimum:
-                    palette[color] = palette["accent"] if color == "pressedStrong" else palette["tint"]
-                    palette[foreground] = palette["onAccent"] if color == "pressedStrong" else palette["ink"]
-            theme.update(palette, highContrast=minimum == 7)
-        except (TypeError, ValueError, KeyError, OverflowError):
-            pass
+        minimum = 7 if options.get("highContrast") is True else 4.5
+        # Apply the accessibility contract even if the optional shared JS
+        # resolver is unavailable or returns an invalid custom palette.
+        palette = dict(theme)
+        if self._palette_resolver is not None and options:
+            try:
+                base = dict(wallpaper=theme["window"], paper=theme["view"], card=theme["card"],
+                            tint=theme["tint"], berry=theme["accent"], ink=theme["ink"], secondary=theme["muted"])
+                value = self._palette_resolver.call([self._js_json(self._palette_engine, base),
+                    self._js_json(self._palette_engine, options), self._palette_engine.evaluate("true" if theme["dark"] else "false")])
+                if not value.isError():
+                    palette.update(value.toVariant())
+                palette = accessible_palette(palette, theme["dark"], minimum)
+            except (TypeError, ValueError, KeyError, OverflowError):
+                palette = accessible_palette(theme, theme["dark"], minimum)
+        else:
+            palette = accessible_palette(theme, theme["dark"], minimum)
+        theme.update(palette, highContrast=minimum == 7)
 
     def _font_for_choice(self, choice):
         system = QGuiApplication.font().family()

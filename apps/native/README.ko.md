@@ -47,3 +47,5 @@ python -m apps.native notes
 python -m unittest discover -s apps/native/tests -p test_intents.py -v
 python -m unittest discover -s apps/native/tests -p test_notes.py -v
 ```
+
+공통 버튼·탭·스위치는 Enter/Return과 Space를 지원하며 키 반복으로 중복 실행하지 않는다(Enter). 레이아웃에 48 논리 px 최소 크기를 명시한다. 공유 팔레트 해석이 실패해도 네이티브 실제 불투명 표면의 대비를 보정하고 고대비 선택을 유지한다. 기본 4.5:1, 고대비 7:1에서 본문·보조·강조 색과 눌림 상태의 글자를 검사한다.

@@ -2,7 +2,7 @@ import unittest
 import tempfile
 import json
 from pathlib import Path
-from apps.native.core import calculate, theme_snapshot, FLAVOURS, contrast, shell_preferences, shader_pack_ready, material_opacity, on_battery, effective_graphics_quality
+from apps.native.core import calculate, theme_snapshot, FLAVOURS, contrast, shell_preferences, shader_pack_ready, material_opacity, on_battery, effective_graphics_quality, accessible_palette
 
 
 class CalculatorTests(unittest.TestCase):
@@ -142,6 +142,27 @@ class ThemeTests(unittest.TestCase):
                         if value:
                             self.assertGreaterEqual(contrast(t["ink"], painted), 4.5)
                             self.assertGreaterEqual(contrast(t["muted"], painted), 4.5)
+
+    def test_accessible_palette_repairs_mixed_tones_without_losing_high_contrast(self):
+        backgrounds = ("window", "view", "card", "controlSurface", "tint")
+        for flavour in FLAVOURS:
+            for dark in (False, True):
+                base = theme_snapshot(flavour, dark)
+                base.update(controlSurface=base["card"], pressed=base["tint"], pressedStrong=base["accent"])
+                for minimum in (4.5, 7):
+                    for seed in ("#000000", "#FFFFFF", "#777777", "#FF0000", "#00FF00", "#0000FF"):
+                        mixed = dict(base, window=seed, card="#777777", accent=seed,
+                                     pressed="#777777", pressedStrong="#888888")
+                        original = dict(mixed)
+                        repaired = accessible_palette(mixed, dark, minimum)
+                        self.assertEqual(mixed, original)
+                        for foreground in ("ink", "muted", "accent"):
+                            for bg in backgrounds:
+                                self.assertGreaterEqual(contrast(repaired[foreground], repaired[bg]), minimum)
+                        for fg, bg in (("onAccent", "accent"), ("onPressed", "pressed"),
+                                       ("onPressedStrong", "pressedStrong")):
+                            self.assertGreaterEqual(contrast(repaired[fg], repaired[bg]), minimum)
+                        self.assertEqual(accessible_palette(repaired, dark, minimum), repaired)
 
     def test_all_palettes(self):
         for flavour in FLAVOURS:

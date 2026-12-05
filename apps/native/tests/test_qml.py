@@ -553,6 +553,38 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(self.host.theme["releaseMs"], 0)
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_keyboard_activation_focus_and_high_contrast_fallback(self):
+        self.load("gallery", appearance_settings={"highContrast": True, "colorMode": "custom",
+            "customTint": "#777777", "customAccent": "#888888"})
+        # Exercise the fallback, not only the normal shared palette path.
+        self.host._palette_resolver = None
+        self.assertTrue(self.host.selectTheme("Mint", False, 16, True))
+        theme = self.host.theme
+        self.assertTrue(theme["highContrast"])
+        self.assertFalse(theme["materialEffectsAllowed"])
+        for foreground in ("ink", "muted", "accent"):
+            for bg in ("window", "view", "card", "controlSurface", "tint"):
+                self.assertGreaterEqual(contrast(theme[foreground], theme[bg]), 7)
+        switch = self.item("sampleSwitch")
+        switch.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        self.assertTrue(switch.property("checked"))
+        QTest.keyClick(self.window, Qt.Key.Key_Enter)
+        self.assertFalse(switch.property("checked"))
+        self.item("tabDialogs").forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        QTest.qWait(50)
+        origin = self.item("openConfirm")
+        origin.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        QTest.qWait(50)
+        self.assertTrue(self.item("cancelButton").property("activeFocus"))
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        QTest.qWait(50)
+        self.assertTrue(origin.property("activeFocus"), "Esc restores the opener")
+        self.assertEqual(self.window.property("statusText"), "취소했습니다.")
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_gallery(self):
         self.load("gallery")
         self.click("paletteMint")

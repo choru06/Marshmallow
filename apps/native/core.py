@@ -34,6 +34,55 @@ def contrast(a, b):
     return (y + 0.05) / (x + 0.05)
 
 
+def accessible_palette(colors, dark, minimum=4.5):
+    """Repair actual opaque native surfaces, including high-contrast fallback.
+
+    Keep the resolved colors when they satisfy the contract. Only move a tone
+    toward its semantic light/dark pole as far as needed for readable paint.
+    Never discard the user's accessibility choice with a failed custom palette.
+    """
+    result = dict(colors)
+    backgrounds = ("window", "view", "card", "controlSurface", "tint")
+    white, black = "#FFFFFF", "#000000"
+    paper, ink = (black, white) if dark else (white, black)
+
+    def best_text(background):
+        return max((white, black), key=lambda c: contrast(c, background))
+
+    def toward(color, pole, acceptable):
+        if acceptable(color):
+            return color
+        start = [int(color[i:i+2], 16) for i in (1, 3, 5)]
+        end = 255 if pole == white else 0
+        for step in range(1, 101):
+            candidate = "#" + "".join(f"{round(v + (end-v)*step/100):02X}" for v in start)
+            if acceptable(candidate):
+                return candidate
+        raise ValueError("No accessible tone")
+
+    for role in backgrounds:
+        # Reserve a common legible polarity, including on mixed custom tones.
+        result[role] = toward(result[role], paper, lambda c: contrast(c, ink) >= minimum)
+
+    def readable(color):
+        return toward(color, ink, lambda c: all(
+            contrast(c, result[role]) >= minimum for role in backgrounds))
+
+    for role in ("ink", "muted", "accent"):
+        result[role] = readable(result[role])
+    result["onAccent"] = best_text(result["accent"])
+
+    for color, foreground, preferred in (("pressed", "onPressed", "ink"),
+                                          ("pressedStrong", "onPressedStrong", "onAccent")):
+        # A custom pressed tone may sit between black and white at 7:1.
+        # Move only that tone, not the user's whole palette.
+        result[color] = toward(result[color], paper if color == "pressed" else ink,
+                               lambda c: contrast(best_text(c), c) >= minimum)
+        result[foreground] = (result[preferred] if contrast(result[preferred], result[color]) >= minimum
+                              else best_text(result[color]))
+    return result
+
+
 def shader_pack_ready(directory=None):
     """Verify the existing compiled edge shader and its source before loading."""
     directory = ROOT / "companion-shell" / "shaders" if directory is None else Path(directory)

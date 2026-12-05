@@ -8,5 +8,6 @@ Label {
     color: theme.ink
     font.pixelSize: heading ? theme.section : theme.body
     font.bold: heading
+    Accessible.role: heading ? Accessible.Heading : Accessible.StaticText
     wrapMode: Text.Wrap
 }
