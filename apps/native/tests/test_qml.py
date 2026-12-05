@@ -356,6 +356,33 @@ class QmlTests(unittest.TestCase):
         self.click("discardNote")
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_notes_close_is_never_blocked_by_a_failing_draft_store(self):
+        import sqlite3
+        self.load("notes")
+        self.assertTrue(self.host.draftAvailable)
+
+        def broken(*_args):
+            raise sqlite3.OperationalError("disk is full")
+
+        # A full or read-only disk: the recovery copy can no longer be removed.
+        self.host._draft.clear = broken
+        self.window.close()
+        QTest.qWait(50)
+        self.assertFalse(self.window.isVisible(), "a clean window must close")
+
+        self.window.show()
+        QTest.qWait(50)
+        self.window.setProperty("closeConfirmed", False)
+        self.click("newNote")
+        self.item("noteBody").setProperty("text", "unsaved")
+        self.assertTrue(self.window.property("dirty"))
+        self.window.close()
+        QTest.qWait(200)
+        self.assertTrue(self.window.isVisible(), "unsaved text still asks first")
+        self.click("confirmButton")
+        QTest.qWait(200)
+        self.assertFalse(self.window.isVisible(), "discarding must close the window")
+
     def test_notes_recovery_checkpoint_and_explicit_save(self):
         self.load("notes")
         self.click("newNote")
