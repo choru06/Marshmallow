@@ -57,6 +57,8 @@ kind=action, requestId, ok, completed, error 응답을 보낸다. 자동 재시�
 창 닫기는 정상 종료 요청이며 강제 kill이 아니다. 최대 16개 창에 순차 요청한다.
 UI 연결 시 실패/종료에서 스냅샷을 폐기한다.
 
+독립 셸의 Alt+Tab 전환기는 열릴 때 최근 사용 순서를 고정한다. 선택한 창이 닫히거나 앱 식별자가 바뀌면 다른 창을 자동 선택하지 않고, 다음 Tab/방향키 또는 카드 선택을 기다린다. 확정할 때는 현재 창 목록과 활성 상태를 다시 확인한다. 창 제어 권한이 사라지거나 연결/세션 세대가 바뀌면 선택과 최근 사용 순서를 폐기하며, 새 연결에 이전 단축키의 확정을 전달하지 않는다. 실제 컴포지터의 키 입력과 포커스 검증은 별도이다.
+
 ## 검증
 
     cargo test --locked --manifest-path companion-shell/standalone/rust/Cargo.toml --target-dir build/standalone-rust
