@@ -24,7 +24,7 @@ fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "session identity or service changed")
 }
 
-async fn owner(conn: &Connection) -> zbus::Result<String> {
+pub(super) async fn owner(conn: &Connection) -> zbus::Result<String> {
     let bus = Proxy::new(conn, DBUS, DBUS_PATH, DBUS).await?;
     let owner: String = bus.call("GetNameOwner", &(LOGIN,)).await?;
     if !owner.starts_with(':') {
@@ -33,7 +33,7 @@ async fn owner(conn: &Connection) -> zbus::Result<String> {
     Ok(owner)
 }
 
-async fn session_path(conn: &Connection, owner: &str) -> zbus::Result<OwnedObjectPath> {
+pub(super) async fn session_path(conn: &Connection, owner: &str) -> zbus::Result<OwnedObjectPath> {
     let manager = Proxy::new(conn, owner, MANAGER_PATH, MANAGER).await?;
     let path: OwnedObjectPath = manager.call("GetSessionByPID", &(std::process::id(),)).await?;
     if !path.as_str().strip_prefix("/org/freedesktop/login1/session/")
@@ -43,7 +43,7 @@ async fn session_path(conn: &Connection, owner: &str) -> zbus::Result<OwnedObjec
     Ok(path)
 }
 
-async fn boolean(conn: &Connection, owner: &str, path: &str, interface: &str, name: &str) -> zbus::Result<bool> {
+pub(super) async fn boolean(conn: &Connection, owner: &str, path: &str, interface: &str, name: &str) -> zbus::Result<bool> {
     // A direct Properties.Get bypasses the proxy's property cache.
     let proxy = Proxy::new(conn, owner, path, PROPERTIES).await?;
     let value: OwnedValue = proxy.call("Get", &(interface, name)).await?;
