@@ -192,6 +192,19 @@ class CaptureStateTests(CaptureFixture):
                          ["python3", str(SHELL / "capture.py"), "capture", "window", "true"])
         self.complete()
 
+    def test_custom_delay_and_cancel_never_start_a_worker_early(self):
+        for seconds in (1, 4, 15, 60):
+            self.assertTrue(call(self.state, "start", "full", seconds, False))
+            self.assertEqual(self.state.property("remainingSeconds"), seconds)
+            self.assertEqual(self.state.property("phase"), "waiting")
+            self.assertEqual(self.state.findChild(QObject, "captureCountdown").property("interval"), seconds * 1000)
+            self.assertEqual(self.worker.property("starts"), 0)
+            self.assertTrue(call(self.state, "cancel"))
+            self.assertEqual(self.state.property("phase"), "idle")
+        self.start_capture("current", 60)
+        self.assertEqual(self.worker.property("starts"), 1)
+        self.complete()
+
     def test_duplicate_start_cannot_replace_an_active_job(self):
         self.start_capture("region", 0, False)
         self.assertFalse(call(self.state, "start", "full", 5, True))
@@ -200,7 +213,7 @@ class CaptureStateTests(CaptureFixture):
         self.complete()
 
     def test_invalid_options_and_unavailable_tool_never_start(self):
-        for args in (("command", 0, False), ("full", 4, False), ("full", "3", False), ("full", 0, "false")):
+        for args in (("command", 0, False), ("full", -1, False), ("full", 61, False), ("full", 3.5, False), ("full", "3", False), ("full", 0, "false")):
             self.assertFalse(call(self.state, "start", *args))
         self.state.setProperty("available", False)
         self.assertFalse(call(self.state, "start", "full", 0, False))
@@ -637,6 +650,7 @@ QtObject {
     property color card: "#fff0f0"
     property color paper: "#fff8f8"
     property color tint: "#f5d1d8"
+    property color stroke: "#e1bbc3"
     property color pressed: "#eec4cc"
     property color hover: "#fbe9ec"
     property color berry: "#934358"
@@ -718,6 +732,40 @@ QtObject {
         self.assertEqual(self.hide_count, 1)
         self.assertTrue(self.state.property("busy"))
         call(self.state, "cancel")
+
+    def test_custom_delay_field_accepts_keyboard_and_preset_recovers_invalid_input(self):
+        field = self.button("captureCustomDelay")
+        self.assertGreaterEqual(field.width(), 48)
+        self.assertGreaterEqual(field.height(), 48)
+        def type_delay(value):
+            field.forceActiveFocus(Qt.TabFocusReason)
+            QTest.keyClick(self.window, Qt.Key_A, Qt.ControlModifier)
+            QTest.keyClick(self.window, Qt.Key_Backspace)
+            for character in value:
+                QTest.keyClick(self.window, getattr(Qt, "Key_" + character))
+            QTest.qWait(10)
+        for bad in ("", "61", "123"):
+            type_delay(bad)
+            self.assertFalse(self.button("captureStart").isEnabled())
+            self.assertTrue(self.button("captureDelayError").isVisible())
+        self.click("captureDelay_5")
+        self.assertEqual(field.property("text"), "5")
+        self.assertTrue(self.button("captureStart").isEnabled())
+        type_delay("17")
+        self.assertEqual(self.state.property("delaySeconds"), 17)
+        self.assertFalse(self.button("captureDelay_5").property("accent"))
+        self.click("captureStart")
+        self.assertEqual(self.state.property("remainingSeconds"), 17)
+        self.assertFalse(field.isEnabled())
+        self.assertEqual(self.worker.property("starts"), 0)
+        call(self.state, "cancel")
+        self.state.setProperty("delaySeconds", 30)
+        self.assertEqual(field.property("text"), "30")
+        type_delay("61")
+        self.panel.setVisible(False)
+        self.panel.setVisible(True)
+        self.assertEqual(field.property("text"), "30")
+        self.assertTrue(self.button("captureStart").isEnabled())
 
     def test_keyboard_focus_scrolls_to_lower_controls(self):
         first = self.button("captureMode_full")

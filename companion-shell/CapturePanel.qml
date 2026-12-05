@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import Quickshell
+import "Format.js" as Format
 
 Item {
     id: panel
@@ -16,15 +17,28 @@ Item {
     property string recheckMessage: ""
     property bool historyExpanded: false
     property string selectedPath: ""
+    readonly property var requestedDelay: Format.captureDelay(delayField.text)
+    function chooseDelay(seconds) {
+        if (captureState.busy || captureState.opening || !Format.validCaptureDelay(seconds)) return;
+        captureState.delaySeconds = seconds;
+        delayField.text = String(seconds);
+    }
     readonly property var selectedCapture: selectedPath === "" ? captureState.lastCapture
         : captureState.lookupCapture(selectedPath)
     onVisibleChanged: if (!visible) {
         if (!captureProbe.running) recheckMessage = "";
         historyExpanded = false;
         selectedPath = "";
+        delayField.text = String(captureState.delaySeconds);
     }
     Connections {
         target: panel.captureState
+        function onDelaySecondsChanged() {
+            // Keep a valid edit (including full-width digits) intact. A change
+            // on another screen supersedes the local value.
+            if (panel.requestedDelay !== panel.captureState.delaySeconds)
+                delayField.text = String(panel.captureState.delaySeconds);
+        }
         function onRecentCapturesChanged() {
             if (panel.captureState.recentCaptures.length === 0) {
                 panel.selectedPath = "";
@@ -227,14 +241,42 @@ Item {
                         Layout.preferredWidth: 1
                         Layout.minimumWidth: 48
                         baseHeight: 50
-                        accent: panel.captureState.delaySeconds === modelData[0]
+                        accent: panel.requestedDelay === modelData[0]
                         enabled: !panel.captureState.busy && !panel.captureState.opening
                         Accessible.role: Accessible.RadioButton
                         Accessible.checkable: true
                         Accessible.checked: accent
-                        onClicked: panel.captureState.delaySeconds = modelData[0]
+                        onClicked: panel.chooseDelay(modelData[0])
                     }
                 }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                ToolField {
+                    id: delayField
+                    objectName: "captureCustomDelay"
+                    theme: panel.theme
+                    label: "캡처 지연 시간, 0~60초"
+                    text: String(panel.captureState.delaySeconds)
+                    placeholderText: "0~60"
+                    inputMethodHints: Qt.ImhDigitsOnly
+                    maximumLength: 16
+                    Layout.minimumWidth: 48
+                    enabled: !panel.captureState.busy && !panel.captureState.opening
+                    onTextEdited: {
+                        if (panel.requestedDelay !== null && !inputMethodComposing)
+                            panel.captureState.delaySeconds = panel.requestedDelay;
+                    }
+                }
+                Caption { Layout.fillWidth: false; text: "초" }
+            }
+            Caption {
+                objectName: "captureDelayError"
+                visible: panel.requestedDelay === null
+                text: "0~60 사이의 정수를 입력하세요. 0은 즉시 캡처합니다."
+                color: panel.theme.berry
+                Accessible.role: Accessible.AlertMessage
             }
             // A switch, so "off" is visible and not just a quiet label.
             Group {
@@ -263,7 +305,8 @@ Item {
                 label: panel.captureState.busy ? text : "캡처 시작"
                 strong: true
                 enabled: panel.captureState.available && !panel.captureState.busy && !panel.captureState.opening
-                onClicked: panel.captureState.startForOutput(panel.captureState.mode, panel.captureState.delaySeconds, panel.captureState.includePointer, panel.requestingOutput)
+                    && panel.requestedDelay !== null && !delayField.inputMethodComposing
+                onClicked: panel.captureState.startForOutput(panel.captureState.mode, panel.requestedDelay, panel.captureState.includePointer, panel.requestingOutput)
             }
             TouchButton {
                 objectName: "captureCancel"
