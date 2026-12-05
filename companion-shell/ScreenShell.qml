@@ -371,17 +371,12 @@ Scope {
         shownLevel = audioState.percent;
         levelRest.restart();
     }
+    // The root routes shared battery notices to one output; independently
+    // constructed scenes still receive notices from their own local source.
     Connections {
-        target: scene.batteryState
+        target: scene.sharedBattery === undefined ? scene.batteryState : null
         ignoreUnknownSignals: true
-        function onLowChanged() {
-            if (scene.levelArmed && scene.batteryState.low)
-                scene.showNotice("배터리 " + scene.batteryState.percent + "% · 충전기를 연결하세요");
-        }
-        function onPluggedChanged() {
-            if (scene.levelArmed && scene.batteryState.present)
-                scene.showNotice(scene.batteryState.plugged ? "전원 연결 · " + scene.batteryState.percent + "%" : "배터리 사용 · " + scene.batteryState.percent + "%");
-        }
+        function onNotice(kind, message) { scene.showNotice(message); }
     }
     onShellFocusedChanged: {
         if (shellFocused === countedFocus) return;
@@ -484,7 +479,7 @@ Scope {
     // The root supplies one shared monitor; an independently created scene
     // can still monitor its own optional battery.
     property var sharedBattery: undefined
-    Loader { id: battery; active: scene.sharedBattery === undefined; source: Qt.resolvedUrl("BatteryState.qml") }
+    Loader { id: battery; active: scene.sharedBattery === undefined; source: Qt.resolvedUrl("BatteryStatus.qml") }
     readonly property var batteryState: sharedBattery === undefined ? battery.item : sharedBattery
     readonly property bool charging: scene.batteryState !== null && scene.batteryState.present === true && scene.batteryState.plugged === true
     property string windowMessage: ""
@@ -1909,15 +1904,21 @@ Scope {
                 RowLayout {
                     visible: scene.batteryState !== null && scene.batteryState.present === true
                     spacing: 4
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: !visible ? "" : "배터리 " + scene.batteryState.percent + "% · "
+                        + (scene.charging ? "전원 연결" : scene.batteryState.critical ? "배터리 매우 부족"
+                            : scene.batteryState.low ? "배터리 부족" : "배터리 사용")
                     ShellGlyph {
                         theme: scene.theme
                         tone: scene.charging ? scene.theme.berry : scene.theme.ink
                         source: Fluent.urlFor("battery")
+                        Accessible.ignored: true
                         Layout.preferredWidth: 18
                         Layout.preferredHeight: 18
                     }
                     Text {
                         text: scene.batteryState ? scene.batteryState.percent + "%" : ""
+                        Accessible.ignored: true
                         font.features: ({"tnum": 1})
                         font.family: scene.theme.fontFamily
                         font.pixelSize: 14
