@@ -21,7 +21,9 @@ Item {
             property var server: null
             property bool tracked: false
             property bool resident: false
-            property bool transient: false
+            // What the server and the centre hold: this object, or deliver()'s
+            // view of it that also answers `transient`.
+            property var face: note
             property int urgency: 1
             property string appName: "메신저"
             property string summary: "새 메시지 3개"
@@ -33,9 +35,9 @@ Item {
             property var actions: []
             property int expireCalls: 0
             signal closed()
-            onTrackedChanged: if (tracked && server) server.track(note)
-            function expire() { expireCalls++; closed(); if (server) server.untrack(note); }
-            function dismiss() { closed(); if (server) server.untrack(note); }
+            onTrackedChanged: if (tracked && server) server.track(face)
+            function expire() { expireCalls++; closed(); if (server) server.untrack(face); }
+            function dismiss() { closed(); if (server) server.untrack(face); }
         }
     }
     TestCase {
@@ -51,7 +53,20 @@ Item {
         }
         function deliver(properties) {
             const values = Object.assign({id: root.nextId++, server: server}, properties || {});
-            const note = createTemporaryObject(noteComponent, root, values);
+            // `transient` is a reserved word in QML source, so the double cannot
+            // declare the property Quickshell's notification has. Answer it here.
+            const transient = values.transient === true;
+            delete values.transient;
+            const made = createTemporaryObject(noteComponent, root, values);
+            const note = !transient ? made : new Proxy(made, {
+                get: (target, key) => {
+                    if (key === "transient") return true;
+                    const value = target[key];
+                    return typeof value === "function" && !value.connect ? value.bind(target) : value;
+                },
+                set: (target, key, value) => { target[key] = value; return true; }
+            });
+            made.face = note;
             server.notification(note);
             return note;
         }
