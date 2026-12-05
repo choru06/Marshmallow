@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtCore
 import Quickshell
 import Quickshell.Io
 import "app-icons" as Artwork
@@ -267,6 +268,19 @@ ShellRoot {
         function openSessionExtras(): void {
             const scene = root.sceneFor("controls");
             if (scene) scene.openSessionExtras();
+        }
+        // Open existing clipboard controls; recording remains an explicit choice.
+        function openClipboard(): bool {
+            const scene = root.sceneFor("controls");
+            return !!scene && scene.openSessionExtras(true);
+        }
+        // Delegate to the user's default directory handler, not a hard-coded app.
+        function openFileManager(): bool {
+            const home = StandardPaths.writableLocation(StandardPaths.HomeLocation);
+            if (home.toString().startsWith("file:///") && Qt.openUrlExternally(home)) return true;
+            const scene = root.sceneFor("");
+            if (scene) scene.showNotice("파일 관리자를 열지 못했습니다. 앱 보관함에서 찾아 주세요.");
+            return false;
         }
         function toggleNotifications(): void { root.togglePage(notifyCenter.item ? "notifications" : "controls"); }
         // Super+I: the island ("진행 중인 일") on the output in use.

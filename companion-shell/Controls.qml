@@ -435,7 +435,7 @@ Item {
         target.forceActiveFocus(Qt.TabFocusReason);
         if (!target.activeFocus) return false;
         revealItem(target);
-        Qt.callLater(() => { if (target.activeFocus) revealItem(target); });
+        Qt.callLater(() => { if (target && target.activeFocus) revealItem(target); });
         // A section that just opened is laid out on a later frame.
         revealFollow.target = target;
         revealFollow.remaining = 4;
@@ -1876,6 +1876,12 @@ Item {
                         scrollPending = false;
                         const y = sessionCard.mapToItem(contents, 0, 0).y;
                         scroller.contentY = Math.max(0, Math.min(y, scroller.contentHeight - scroller.height));
+                        if (controls.stateModel.sessionExtrasFocusRequested === true)
+                            controls.focusControl(item.extras.recording ? "clipboardHistorySearch" : "clipboardRecordingToggle");
+                    }
+                    onActiveChanged: if (!active) {
+                        handledRequest = 0;
+                        scrollPending = false;
                     }
                     onLoaded: revealRequested()
                     Connections {

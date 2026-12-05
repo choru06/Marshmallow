@@ -206,8 +206,10 @@ Scope {
     readonly property var trayParentWindow: overlay
     property int sessionExtrasRequest: 0
     property int sessionExtrasSerial: 0
-    function openSessionExtras() {
+    property bool sessionExtrasFocusRequested: false
+    function openSessionExtras(keyboard) {
         if (!sessionExtras || !openPage("controls")) return false;
+        sessionExtrasFocusRequested = keyboard === true;
         sessionExtrasRequest = ++sessionExtrasSerial;
         return true;
     }
@@ -494,6 +496,7 @@ Scope {
     // Plasma's task model (window-state/ActiveWindowMonitor.qml), shared by
     // every output through shell.qml. Null where it is not available.
     property bool standaloneMode: false
+    readonly property bool profileShortcuts: standaloneMode && Quickshell.env("MARSHMALLOW_PROFILE_SHORTCUTS") === "2"
     property var taskMonitor: null
     readonly property bool standaloneMonitor: !!taskMonitor && taskMonitor.standalone === true
     readonly property var runningCounts: taskMonitor && taskMonitor.appCounts ? taskMonitor.appCounts : ({})
